@@ -65,8 +65,11 @@ internal sealed partial class Parser
             Consume(); // '{'
             while (CurrentToken.Kind is not TokenKind.RightBrace and not TokenKind.EndToken)
             {
+                int armStart = current;
                 var arm = ParseMacroArm();
                 arms.Add(arm);
+                if (current == armStart && CurrentToken.Kind is not TokenKind.EndToken)
+                    Consume();
             }
             ExpectToken(TokenKind.RightBrace, "'}'", "to close macro definition");
         }

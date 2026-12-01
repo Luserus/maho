@@ -52,12 +52,14 @@ internal sealed class MacroExpansionPass : ResolutionPass
                     ? tree.SourceText
                     : (root.GetSource() ?? (root.Members.Count > 0 ? root.Members[0].GetSource() : null) ?? tree.SourceText);
 
+                context.CurrentTreeFilePath = tree.FilePath;
                 if (ExpandCompilationUnit(root, expander, literalMacroTable, currentDepth, sourceText))
                 {
                     tree.WasMacroExpanded = true;
                     anyExpanded = true;
                 }
             }
+            context.CurrentTreeFilePath = null;
 
             if (anyExpanded)
                 currentDepth++;
@@ -415,6 +417,13 @@ internal sealed class MacroExpansionPass : ResolutionPass
                     lit.Literal.TrailingTrivia);
 
                 var replacementLiteral = new LiteralExpression(unsuffixedToken);
+                if (lit.Literal.Source is { } litSource && lit.Literal.GetSuffixSpan() is var suffixSpan && !suffixSpan.IsEmpty)
+                {
+                    var suffixTextSpan = new TextSpan(lit.Literal.Span.End - suffixSpan.Length, suffixSpan.Length);
+                    expander.Context?.RecordMacroInvocationSite(
+                        litSource,
+                        new ResolvedTree.MacroInvocationSite(suffixTextSpan, suffix, null, literalMacro, IsLiteralSuffix: true));
+                }
                 var expanded = SubstituteParameter(literalMacro.Body, literalMacro.ParameterIdentifier.Value, replacementLiteral);
                 changed = true;
                 return expanded;

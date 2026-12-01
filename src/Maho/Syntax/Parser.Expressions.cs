@@ -161,7 +161,9 @@ internal sealed partial class Parser
 
     private bool LooksLikeLambda()
     {
-        if (CurrentToken.Kind is TokenKind.Identifier && Peek().Kind is TokenKind.Equals && Peek(2).Kind is TokenKind.GreaterThanSign)
+        if (CurrentToken.Kind is TokenKind.Identifier &&
+            CanBeDeclaredIdentifier(CurrentToken.MatchingKind) &&
+            Peek().Kind is TokenKind.Equals && Peek(2).Kind is TokenKind.GreaterThanSign)
             return true;
 
         if (CurrentToken.Kind is not TokenKind.LeftParen)
@@ -212,9 +214,11 @@ internal sealed partial class Parser
         Token? arrowToken = null;
         TypeSyntax? returnType = null;
 
-        if (CurrentToken.Kind is TokenKind.Identifier && Peek().Kind is TokenKind.Equals && Peek(2).Kind is TokenKind.GreaterThanSign)
+        if (CurrentToken.Kind is TokenKind.Identifier &&
+            CanBeDeclaredIdentifier(CurrentToken.MatchingKind) &&
+            Peek().Kind is TokenKind.Equals && Peek(2).Kind is TokenKind.GreaterThanSign)
         {
-            var ident = ParseNamedSyntax();
+            var ident = ParseNamedSyntax(validateDeclarationName: true);
             parameters.Add(new LambdaParameterSyntax(ident, null));
         }
         else
@@ -223,15 +227,17 @@ internal sealed partial class Parser
 
             while (CurrentToken.Kind is not TokenKind.RightParen and not TokenKind.EndToken)
             {
-                if (CurrentToken.Kind is TokenKind.Identifier && (Peek().Kind is TokenKind.Comma or TokenKind.RightParen))
+                if (CurrentToken.Kind is TokenKind.Identifier &&
+                    CanBeDeclaredIdentifier(CurrentToken.MatchingKind) &&
+                    (Peek().Kind is TokenKind.Comma or TokenKind.RightParen))
                 {
-                    var paramIdent = ParseNamedSyntax();
+                    var paramIdent = ParseNamedSyntax(validateDeclarationName: true);
                     parameters.Add(new LambdaParameterSyntax(paramIdent, null));
                 }
                 else
                 {
                     var paramType = ParseTypeSyntax();
-                    var paramIdent = ParseNamedSyntax();
+                    var paramIdent = ParseNamedSyntax(validateDeclarationName: true);
                     parameters.Add(new LambdaParameterSyntax(paramIdent, paramType));
                 }
 
@@ -854,6 +860,7 @@ internal sealed partial class Parser
 
         while (CurrentToken.Kind is not TokenKind.RightBrace and not TokenKind.EndToken)
         {
+            int armStart = current;
             var pattern = ParsePattern();
             var arrowToken = ConsumeArrow();
             var armExpr = ParseExpectedExpression("for the match arm body", MissingTokenAnchor.AfterPrevious);
@@ -863,6 +870,9 @@ internal sealed partial class Parser
                 commaToken = Consume();
 
             arms.Add(new MatchArm(pattern, arrowToken, armExpr, commaToken));
+
+            if (current == armStart && CurrentToken.Kind is not TokenKind.EndToken)
+                Consume();
         }
 
         var closeBrace = ExpectToken(TokenKind.RightBrace, "'}'", "to close the match body");
@@ -998,6 +1008,7 @@ internal sealed partial class Parser
                 var fieldPatterns = new List<FieldPatternSyntax>();
                 while (CurrentToken.Kind is not TokenKind.RightBrace and not TokenKind.EndToken)
                 {
+                    int fieldStart = current;
                     var fieldName = new SimpleName(ExpectIdentifierToken("for struct field pattern name"));
                     Token? colonToken = null;
                     PatternSyntax fieldPattern;
@@ -1012,6 +1023,8 @@ internal sealed partial class Parser
                     }
                     fieldPatterns.Add(new FieldPatternSyntax(fieldName, colonToken, fieldPattern));
                     if (CurrentToken.Kind is TokenKind.Comma)
+                        Consume();
+                    else if (current == fieldStart && CurrentToken.Kind is not TokenKind.EndToken)
                         Consume();
                 }
                 var closeBrace = ExpectToken(TokenKind.RightBrace, "'}'", "to close struct variant pattern");

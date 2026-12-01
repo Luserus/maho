@@ -1,0 +1,1306 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using Maho.Resolution;
+using Maho.Syntax;
+using Maho.Text;
+
+namespace Maho.Tooling;
+
+/// <summary>
+/// Produces strictly non-overlapping, single-line, source-ordered <see cref="SemanticTokenInfo"/> entries
+/// for a <see cref="SemanticModel"/> by combining AST declarations, resolved symbol references,
+/// preserved macro invocation sites, literal escape spans, and token/trivia stream fallbacks.
+/// </summary>
+internal sealed class SemanticTokenClassifier
+{
+    private readonly SemanticModel model;
+    private readonly Compilation compilation;
+    private readonly ResolutionContext context;
+    private readonly SyntaxTree tree;
+    private readonly SourceText sourceText;
+    private readonly List<CandidateSpan> candidates = [];
+
+    private readonly record struct CandidateSpan(
+        int Start,
+        int Length,
+        string TokenType,
+        IReadOnlyList<string>? Modifiers,
+        int Priority);
+
+    public SemanticTokenClassifier(SemanticModel model)
+    {
+        this.model = model;
+        compilation = model.Compilation;
+        context = compilation.Context;
+        tree = model.SyntaxTree;
+        sourceText = tree.SourceText;
+    }
+
+    public IReadOnlyList<SemanticTokenInfo> Classify()
+    {
+        CollectAstDeclarationsAndKeywords(tree.Root);
+        CollectResolvedNodeReferences();
+        CollectMacroInvocationSites();
+        CollectLiteralTokens();
+        CollectTokenStreamAndTriviaFallbacks();
+
+        return BuildOrderedNonOverlappingTokens();
+    }
+
+    private void AddCandidate(TextSpan span, string tokenType, IReadOnlyList<string>? modifiers = null, int priority = 100)
+    {
+        if (span.Length <= 0)
+            return;
+
+        if ((uint)span.Start >= (uint)sourceText.Length || (uint)span.End > (uint)sourceText.Length)
+            return;
+
+        candidates.Add(new CandidateSpan(span.Start, span.Length, tokenType, modifiers, priority));
+    }
+
+    private void AddToken(Token? token, string tokenType, IReadOnlyList<string>? modifiers = null, int priority = 100)
+    {
+        if (token is null || !ReferenceEquals(token.Source, sourceText) || token.Kind is TokenKind.MissingToken or TokenKind.EndToken or TokenKind.NullToken)
+            return;
+
+        AddCandidate(token.Span, tokenType, modifiers, priority);
+    }
+
+    private bool BelongsToCurrentTree(SyntaxNode node)
+    {
+        var nodeSource = node.GetSource();
+        return nodeSource is null || ReferenceEquals(nodeSource, sourceText);
+    }
+
+    // --- Stage 1: AST Walk for Declarations, Contextual Keywords, Modifiers, and Structural Tokens ---
+
+    private void CollectAstDeclarationsAndKeywords(SyntaxNode node)
+    {
+        if (!BelongsToCurrentTree(node))
+            return;
+
+        switch (node)
+        {
+            case PragmaDirective pragma:
+                AddToken(pragma.HashToken, "keyword", priority: 110);
+                AddToken(pragma.PragmaKeyword, "keyword", priority: 110);
+                AddToken(pragma.Name, "keyword", priority: 110);
+                AddToken(pragma.Value, "keyword", priority: 110);
+                return;
+
+            case UsingDirective usingDir:
+                AddToken(usingDir.Keyword, "keyword", priority: 110);
+                EmitNamedAs(usingDir.Namespace, "namespace", modifiers: null, priority: 105);
+                return;
+
+            case ExternUsingDirective extUsing:
+                AddToken(extUsing.ExternKeyword, "keyword", priority: 110);
+                AddToken(extUsing.UsingKeyword, "keyword", priority: 110);
+                EmitNamedAs(extUsing.AliasName, "namespace", modifiers: null, priority: 105);
+                return;
+
+            case NamespaceDeclaration nsDecl:
+                AddToken(nsDecl.Keyword, "keyword", priority: 110);
+                EmitNamedAs(nsDecl.Name, "namespace", ["declaration"], priority: 115);
+                CollectChildren(nsDecl.Body);
+                return;
+
+            case TypeDeclaration td:
+                ClassifyAttributeLists(td.Attributes);
+                ClassifyModifierTokens(td.Modifiers);
+                AddToken(td.Keyword, "keyword", priority: 110);
+                string typeKind = td.Kind switch
+                {
+                    TypeKind.Struct => "struct",
+                    TypeKind.Class => "class",
+                    TypeKind.Interface => "interface",
+                    TypeKind.Enum => "enum",
+                    _ => "type"
+                };
+                EmitDeclarationNamed(td.Name, typeKind, IsDefaultLibrarySymbol(td) ? ["declaration", "defaultLibrary"] : ["declaration"]);
+                if (td.DiscriminantType is not null)
+                    CollectAstDeclarationsAndKeywords(td.DiscriminantType);
+                if (td.UnionConstituents is { } constituents)
+                {
+                    foreach (var c in constituents)
+                        CollectAstDeclarationsAndKeywords(c);
+                }
+                if (td.Base is not null)
+                    CollectAstDeclarationsAndKeywords(td.Base);
+                foreach (var c in td.Constraints)
+                    CollectAstDeclarationsAndKeywords(c);
+                CollectAstDeclarationsAndKeywords(td.Body);
+                return;
+
+            case TypeEnumBody enumBody:
+                foreach (var variant in enumBody.Variants)
+                    CollectAstDeclarationsAndKeywords(variant);
+                foreach (var member in enumBody.Members)
+                    CollectAstDeclarationsAndKeywords(member);
+                return;
+
+            case EnumUnitVariant unitVar:
+                ClassifyAttributeLists(unitVar.Attributes);
+                EmitDeclarationNamed(unitVar.Name, "enumMember", ["declaration"]);
+                if (unitVar.ExplicitValue is not null)
+                    CollectAstDeclarationsAndKeywords(unitVar.ExplicitValue);
+                return;
+
+            case EnumTupleVariant tupleVar:
+                ClassifyAttributeLists(tupleVar.Attributes);
+                EmitDeclarationNamed(tupleVar.Name, "enumMember", ["declaration"]);
+                foreach (var p in tupleVar.Parameters)
+                    CollectAstDeclarationsAndKeywords(p);
+                if (tupleVar.ExplicitValue is not null)
+                    CollectAstDeclarationsAndKeywords(tupleVar.ExplicitValue);
+                return;
+
+            case EnumStructVariant structVar:
+                ClassifyAttributeLists(structVar.Attributes);
+                EmitDeclarationNamed(structVar.Name, "enumMember", ["declaration"]);
+                foreach (var f in structVar.Fields)
+                    CollectAstDeclarationsAndKeywords(f);
+                if (structVar.ExplicitValue is not null)
+                    CollectAstDeclarationsAndKeywords(structVar.ExplicitValue);
+                return;
+
+            case FunctionDeclaration fd:
+                ClassifyAttributeLists(fd.Attributes);
+                CollectAstDeclarationsAndKeywords(fd.Signature);
+                CollectAstDeclarationsAndKeywords(fd.Body);
+                return;
+
+            case FunctionSignature sig:
+                ClassifyModifierTokens(sig.PreModifiers);
+                AddToken(sig.FuncKeyword, "keyword", priority: 110);
+                bool isMethod = model.GetSymbol(sig) is MethodSymbol ||
+                                context.MethodSymbols.Any(m => m.Syntax != null && ReferenceEquals(m.Syntax.Signature, sig));
+                bool isStaticFn = sig.Modifiers.Any(m => m.MatchingKind is MatchingKeywordKind.Static);
+                var fnMods = BuildDeclarationModifiers(isStatic: isStaticFn, isDefaultLib: sig.Modifiers.Any(m => m.MatchingKind is MatchingKeywordKind.Intrinsic));
+                EmitDeclarationNamed(sig.Identifier, isMethod ? "method" : "function", fnMods);
+                foreach (var p in sig.Parameters)
+                    CollectAstDeclarationsAndKeywords(p);
+                ClassifyModifierTokens(sig.PostModifiers);
+                AddToken(sig.ArrowToken, "operator", priority: 100);
+                CollectAstDeclarationsAndKeywords(sig.ReturnType);
+                foreach (var c in sig.Constraints)
+                    CollectAstDeclarationsAndKeywords(c);
+                if (sig.BaseClause is not null)
+                    CollectAstDeclarationsAndKeywords(sig.BaseClause);
+                return;
+
+            case Parameter param:
+                ClassifyAttributeLists(param.Attributes);
+                CollectAstDeclarationsAndKeywords(param.Declarator);
+                if (param.Initializer is not null)
+                    CollectAstDeclarationsAndKeywords(param.Initializer);
+                return;
+
+            case ParameterVariableDeclarator pvd:
+                ClassifyModifierTokens(pvd.Modifiers);
+                if (pvd.IsReceiver)
+                {
+                    // Receiver 'this' shares a synthetic type and name token at the same span; emit once as keyword.
+                    EmitNamedAs(pvd.Identifier, "keyword", modifiers: null, priority: 120);
+                }
+                else
+                {
+                    CollectAstDeclarationsAndKeywords(pvd.Type);
+                    EmitDeclarationNamed(pvd.Identifier, "parameter", ["declaration"]);
+                }
+                return;
+
+            case VariableDeclaration vd:
+                ClassifyAttributeLists(vd.Attributes);
+                ClassifyModifierTokens(vd.Modifiers);
+                CollectAstDeclarationsAndKeywords(vd.Type);
+                bool isField = context.FieldSymbols.Any(f => ReferenceEquals(f.Syntax, vd));
+                bool isStaticVar = vd.Modifiers.Any(m => m.MatchingKind is MatchingKeywordKind.Static);
+                bool isReadonlyVar = vd.Modifiers.Any(m => m.MatchingKind is MatchingKeywordKind.Const);
+                EmitDeclarationNamed(
+                    vd.Declarator.Identifier,
+                    isField ? "property" : "variable",
+                    BuildDeclarationModifiers(isStatic: isStaticVar, isReadonly: isReadonlyVar));
+                if (vd.Declarator.Initializer is not null)
+                    CollectAstDeclarationsAndKeywords(vd.Declarator.Initializer);
+                return;
+
+            case ConstantDeclaration cd:
+                ClassifyAttributeLists(cd.Attributes);
+                ClassifyModifierTokens(cd.Modifiers);
+                AddToken(cd.ConstKeyword, "keyword", priority: 110);
+                if (cd.Type is not null)
+                    CollectAstDeclarationsAndKeywords(cd.Type);
+                EmitDeclarationNamed(cd.Identifier, "variable", ["declaration", "readonly"]);
+                AddToken(cd.EqualsToken, "operator", priority: 100);
+                CollectAstDeclarationsAndKeywords(cd.Value);
+                return;
+
+            case MemberPropertyDeclaration prop:
+                ClassifyAttributeLists(prop.Attributes);
+                ClassifyModifierTokens(prop.Modifiers);
+                CollectAstDeclarationsAndKeywords(prop.Type);
+                bool isStaticProp = prop.Modifiers.Any(m => m.MatchingKind is MatchingKeywordKind.Static);
+                EmitDeclarationNamed(prop.Identifier, "property", BuildDeclarationModifiers(isStatic: isStaticProp));
+                CollectAstDeclarationsAndKeywords(prop.Body);
+                return;
+
+            case PropertyAccessorDeclaration acc:
+                ClassifyAttributeLists(acc.Attributes);
+                ClassifyModifierTokens(acc.Modifiers);
+                AddToken(acc.Keyword, "keyword", priority: 110);
+                CollectChildren(acc.Body);
+                return;
+
+            case AliasDeclaration alias:
+                AddToken(alias.Keyword, "keyword", priority: 110);
+                EmitDeclarationNamed(alias.Name, "type", ["declaration"]);
+                foreach (var c in alias.Constraints)
+                    CollectAstDeclarationsAndKeywords(c);
+                AddToken(alias.EqualsToken, "operator", priority: 100);
+                CollectAstDeclarationsAndKeywords(alias.Target);
+                return;
+
+            case ExtensionDeclaration ext:
+                ClassifyAttributeLists(ext.Attributes);
+                ClassifyModifierTokens(ext.Modifiers);
+                AddToken(ext.Keyword, "keyword", priority: 110);
+                if (ext.GenericParameters is { } extGenParams)
+                {
+                    foreach (var gp in extGenParams)
+                        CollectAstDeclarationsAndKeywords(gp);
+                }
+                CollectAstDeclarationsAndKeywords(ext.TargetType);
+                if (ext.Base is not null)
+                    CollectAstDeclarationsAndKeywords(ext.Base);
+                foreach (var c in ext.Constraints)
+                    CollectAstDeclarationsAndKeywords(c);
+                CollectAstDeclarationsAndKeywords(ext.Body);
+                return;
+
+            case AttributeSignature attrSig:
+                ClassifyAttributeLists(attrSig.Attributes);
+                ClassifyModifierTokens(attrSig.Modifiers);
+                AddToken(attrSig.Keyword, "keyword", priority: 110);
+                EmitDeclarationNamed(attrSig.Name, "decorator", ["declaration"]);
+                if (attrSig.Parameters is not null)
+                    CollectAstDeclarationsAndKeywords(attrSig.Parameters);
+                return;
+
+            case AttributeApplication attrApp:
+                if (attrApp.IsMacroAttribute)
+                {
+                    AddToken(attrApp.DollarToken, "macro", priority: 115);
+                    EmitNamedAs(attrApp.Name, "macro", modifiers: null, priority: 115);
+                }
+                else
+                {
+                    EmitNamedAs(attrApp.Name, "decorator", modifiers: null, priority: 105);
+                }
+                foreach (var arg in attrApp.Arguments)
+                    CollectAstDeclarationsAndKeywords(arg);
+                return;
+
+            case GenericParameterSyntax gp:
+                AddToken(gp.Identifier, "typeParameter", ["declaration"], priority: 115);
+                if (gp.ValueKindToken is not null)
+                    AddToken(gp.ValueKindToken, "keyword", priority: 110);
+                if (gp.DefaultType is not null)
+                    CollectAstDeclarationsAndKeywords(gp.DefaultType);
+                return;
+
+            case MacroDeclaration macroDecl:
+                ClassifyAttributeLists(macroDecl.Attributes);
+                ClassifyModifierTokens(macroDecl.Modifiers);
+                AddToken(macroDecl.MacroKeyword, "keyword", priority: 115);
+                AddToken(macroDecl.DollarToken, "macro", ["declaration"], priority: 118);
+                AddToken(macroDecl.Name, "macro", ["declaration"], priority: 118);
+                foreach (var arm in macroDecl.Arms)
+                    CollectAstDeclarationsAndKeywords(arm);
+                return;
+
+            case MacroArmSyntax arm:
+                if (arm.Pattern is not null)
+                    CollectChildren(arm.Pattern);
+                AddToken(arm.ArrowToken, "operator", priority: 105);
+                // Template tokens are classified by the token-stream fallback pass cleanly.
+                return;
+
+            case MacroPatternParameter mpp:
+                AddToken(mpp.AtToken, "parameter", ["declaration"], priority: 115);
+                if (mpp.LiteralExpression is not null)
+                    CollectAstDeclarationsAndKeywords(mpp.LiteralExpression);
+                else
+                    AddToken(mpp.Name, "parameter", ["declaration"], priority: 115);
+                if (mpp.Kind != MacroParameterKind.Literal && mpp.ColonToken is not null)
+                {
+                    // Classify explicit fragment kind keyword ('expr', 'type', 'stmt', 'ident', 'token', 'tokens').
+                    Token? kindTok = FindTokenImmediatelyAfter(mpp.ColonToken);
+                    AddToken(kindTok, "keyword", priority: 115);
+                }
+                return;
+
+            case LiteralMacroDeclaration litMacro:
+                ClassifyAttributeLists(litMacro.Attributes);
+                ClassifyModifierTokens(litMacro.Modifiers);
+                AddToken(litMacro.LiteralKeyword, "keyword", priority: 115);
+                AddToken(litMacro.Suffix, "macro", ["declaration"], priority: 118);
+                AddToken(litMacro.KindToken, "keyword", priority: 115);
+                AddToken(litMacro.ParameterIdentifier, "parameter", ["declaration"], priority: 115);
+                CollectAstDeclarationsAndKeywords(litMacro.Body);
+                return;
+
+            case MacroInvocationExpression macroInv:
+                AddToken(macroInv.DollarToken, "macro", priority: 118);
+                AddToken(macroInv.Name, "macro", priority: 118);
+                return;
+
+            case TopLevelBlockDeclaration topBlock:
+                ClassifyModifierTokens(topBlock.Modifiers);
+                foreach (var m in topBlock.Members)
+                    CollectAstDeclarationsAndKeywords(m);
+                return;
+
+            case MemberBlockDeclaration memBlock:
+                ClassifyModifierTokens(memBlock.Modifiers);
+                foreach (var m in memBlock.Members)
+                    CollectAstDeclarationsAndKeywords(m);
+                return;
+
+            case BlockExpression blockExpr:
+                ClassifyModifierTokens(blockExpr.Modifiers);
+                foreach (var l in blockExpr.Locals)
+                    CollectAstDeclarationsAndKeywords(l);
+                if (blockExpr.FinalExpression is not null)
+                    CollectAstDeclarationsAndKeywords(blockExpr.FinalExpression);
+                return;
+
+            case ScopeResolutionExpression scopeExpr:
+                AddToken(scopeExpr.Qualifier, scopeExpr.Qualifier.MatchingKind is MatchingKeywordKind.Global ? "keyword" : ResolveQualifierTokenType(scopeExpr.Qualifier), priority: 95);
+                AddToken(scopeExpr.ColonColonToken, "operator", priority: 95);
+                CollectAstDeclarationsAndKeywords(scopeExpr.Member);
+                return;
+
+            case ScopeQualifiedType sqt:
+                AddToken(sqt.Qualifier, sqt.Qualifier.MatchingKind is MatchingKeywordKind.Global ? "keyword" : ResolveQualifierTokenType(sqt.Qualifier), priority: 95);
+                AddToken(sqt.ColonColonToken, "operator", priority: 95);
+                CollectAstDeclarationsAndKeywords(sqt.MemberType);
+                return;
+
+            case SimpleType st:
+                if (st.Name.MatchingKind is MatchingKeywordKind.Var)
+                    AddToken(st.Name, "keyword", priority: 110);
+                else if (st.Name.MatchingKind is MatchingKeywordKind.This)
+                    AddToken(st.Name, "keyword", priority: 110);
+                return;
+
+            case FunctionTypeSyntax fts:
+                AddToken(fts.FuncKeyword, "keyword", priority: 110);
+                foreach (var pt in fts.ParameterTypes)
+                    CollectAstDeclarationsAndKeywords(pt);
+                AddToken(fts.ArrowToken, "operator", priority: 100);
+                CollectAstDeclarationsAndKeywords(fts.ReturnType);
+                return;
+
+            case PrefixModifiedType pmt:
+                CollectChildren(pmt.Modifier);
+                CollectAstDeclarationsAndKeywords(pmt.Type);
+                return;
+
+            case DynTypeModifier dynMod:
+                AddToken(dynMod.DynKeyword, "modifier", priority: 110);
+                return;
+
+            case UntaggedTypeModifier untaggedMod:
+                AddToken(untaggedMod.UntaggedKeyword, "modifier", priority: 110);
+                return;
+
+            case ReferenceTypeModifier refMod:
+                AddToken(refMod.MutToken, "modifier", priority: 110);
+                return;
+
+            case PointerTypeModifier ptrMod:
+                AddToken(ptrMod.MutToken, "modifier", priority: 110);
+                return;
+
+            case BaseTypeItemSyntax baseItem:
+                AddToken(baseItem.VisibilityModifier, "modifier", priority: 110);
+                CollectAstDeclarationsAndKeywords(baseItem.Type);
+                return;
+
+            case TypeConstraintClause tcc:
+                AddToken(tcc.Keyword, "keyword", priority: 110);
+                AddToken(tcc.GenericParameter.Name, "typeParameter", priority: 105);
+                foreach (var c in tcc.Constraints)
+                    CollectAstDeclarationsAndKeywords(c);
+                return;
+
+            case DerivedGenericArgumentSyntax derived:
+                AddToken(derived.DerivedKeyword, "keyword", priority: 110);
+                CollectAstDeclarationsAndKeywords(derived.TargetType);
+                return;
+
+            case ConformanceQualifiedType conf:
+                CollectAstDeclarationsAndKeywords(conf.TargetType);
+                AddToken(conf.AsKeyword, "keyword", priority: 110);
+                CollectAstDeclarationsAndKeywords(conf.InterfaceType);
+                return;
+
+            case AsExpression asExpr:
+                CollectAstDeclarationsAndKeywords(asExpr.Expression);
+                AddToken(asExpr.AsKeyword, "keyword", priority: 110);
+                CollectAstDeclarationsAndKeywords(asExpr.Type);
+                return;
+
+            case TypeAsExpression typeAs:
+                CollectAstDeclarationsAndKeywords(typeAs.TargetType);
+                AddToken(typeAs.AsKeyword, "keyword", priority: 110);
+                CollectAstDeclarationsAndKeywords(typeAs.InterfaceType);
+                return;
+
+            case ObjectInitializerExpression objInit:
+                AddToken(objInit.Keyword, "keyword", priority: 110);
+                if (objInit.AllocationTypeArguments is { } allocTArgs)
+                    foreach (var ta in allocTArgs) CollectAstDeclarationsAndKeywords(ta);
+                if (objInit.AllocationArguments is { } allocArgs)
+                    foreach (var aa in allocArgs) CollectAstDeclarationsAndKeywords(aa);
+                CollectAstDeclarationsAndKeywords(objInit.Type);
+                foreach (var expr in objInit.Initializer.Expressions)
+                {
+                    if (expr is AssignmentExpression { LhsExpression: IdentifierNameExpression fieldId } assign)
+                    {
+                        AddToken(fieldId.Identifier, "property", priority: 110);
+                        AddToken(assign.EqualsOperator, "operator", priority: 100);
+                        CollectAstDeclarationsAndKeywords(assign.RhsExpression);
+                    }
+                    else
+                    {
+                        CollectAstDeclarationsAndKeywords(expr);
+                    }
+                }
+                return;
+
+            case ObjectCreationExpression objCreate:
+                AddToken(objCreate.Keyword, "keyword", priority: 110);
+                CollectChildren(objCreate);
+                return;
+
+            case NameofExpression nameofExpr:
+                AddToken(nameofExpr.Keyword, "keyword", priority: 110);
+                CollectAstDeclarationsAndKeywords(nameofExpr.Argument);
+                return;
+
+            case DefaultExpression defExpr:
+                AddToken(defExpr.DefaultKeyword, "keyword", priority: 110);
+                if (defExpr.ExplicitType is not null)
+                    CollectAstDeclarationsAndKeywords(defExpr.ExplicitType);
+                return;
+
+            case IfExpression ifExpr:
+                AddToken(ifExpr.Keyword, "keyword", priority: 110);
+                if (ifExpr.Declaration is not null)
+                    CollectAstDeclarationsAndKeywords(ifExpr.Declaration);
+                CollectAstDeclarationsAndKeywords(ifExpr.Condition);
+                CollectAstDeclarationsAndKeywords(ifExpr.ThenExpression);
+                if (ifExpr.ElseExpression is not null)
+                    CollectAstDeclarationsAndKeywords(ifExpr.ElseExpression);
+                return;
+
+            case ElseExpression elseExpr:
+                AddToken(elseExpr.Keyword, "keyword", priority: 110);
+                CollectAstDeclarationsAndKeywords(elseExpr.Expression);
+                return;
+
+            case WhileExpression whileExpr:
+                AddToken(whileExpr.Keyword, "keyword", priority: 110);
+                if (whileExpr.Declaration is not null)
+                    CollectAstDeclarationsAndKeywords(whileExpr.Declaration);
+                CollectAstDeclarationsAndKeywords(whileExpr.Condition);
+                CollectAstDeclarationsAndKeywords(whileExpr.Body);
+                return;
+
+            case ForExpression forExpr:
+                AddToken(forExpr.Keyword, "keyword", priority: 110);
+                if (forExpr.Declaration is not null)
+                    CollectAstDeclarationsAndKeywords(forExpr.Declaration);
+                if (forExpr.VariableExpression is not null)
+                    CollectAstDeclarationsAndKeywords(forExpr.VariableExpression);
+                AddToken(forExpr.InKeyword, "keyword", priority: 110);
+                CollectAstDeclarationsAndKeywords(forExpr.Collection);
+                CollectAstDeclarationsAndKeywords(forExpr.Body);
+                return;
+
+            case MatchExpression matchExpr:
+                AddToken(matchExpr.MatchKeyword, "keyword", priority: 110);
+                CollectAstDeclarationsAndKeywords(matchExpr.Expression);
+                foreach (var arm in matchExpr.Arms)
+                    CollectAstDeclarationsAndKeywords(arm);
+                return;
+
+            case MatchArm matchArm:
+                CollectAstDeclarationsAndKeywords(matchArm.Pattern);
+                AddToken(matchArm.ArrowToken, "operator", priority: 100);
+                CollectAstDeclarationsAndKeywords(matchArm.Expression);
+                return;
+
+            case TryExpression tryExpr:
+                AddToken(tryExpr.TryKeyword, "keyword", priority: 110);
+                CollectAstDeclarationsAndKeywords(tryExpr.TryBlock);
+                foreach (var c in tryExpr.CatchClauses)
+                    CollectAstDeclarationsAndKeywords(c);
+                if (tryExpr.FinallyClause is not null)
+                    CollectAstDeclarationsAndKeywords(tryExpr.FinallyClause);
+                return;
+
+            case CatchClause catchClause:
+                AddToken(catchClause.CatchKeyword, "keyword", priority: 110);
+                if (catchClause.Type is not null)
+                    CollectAstDeclarationsAndKeywords(catchClause.Type);
+                if (catchClause.VariableIdentifier is not null)
+                    AddToken(catchClause.VariableIdentifier, "variable", ["declaration"], priority: 115);
+                CollectAstDeclarationsAndKeywords(catchClause.Block);
+                return;
+
+            case FinallyClause finallyClause:
+                AddToken(finallyClause.FinallyKeyword, "keyword", priority: 110);
+                CollectAstDeclarationsAndKeywords(finallyClause.Block);
+                return;
+
+            case ReturnStatement retStmt:
+                AddToken(retStmt.Keyword, "keyword", priority: 110);
+                if (retStmt.Expression is not null)
+                    CollectAstDeclarationsAndKeywords(retStmt.Expression);
+                return;
+
+            case ThrowStatement throwStmt:
+                AddToken(throwStmt.Keyword, "keyword", priority: 110);
+                if (throwStmt.Expression is not null)
+                    CollectAstDeclarationsAndKeywords(throwStmt.Expression);
+                return;
+
+            case LocalYieldStatement yieldStmt:
+                AddToken(yieldStmt.Keyword, "keyword", priority: 110);
+                if (yieldStmt.Expression is not null)
+                    CollectAstDeclarationsAndKeywords(yieldStmt.Expression);
+                return;
+
+            case TopLevelGotoStatement topGoto:
+                AddToken(topGoto.Keyword, "keyword", priority: 110);
+                AddToken(topGoto.Identifier, "label", priority: 110);
+                return;
+
+            case LocalGotoStatement localGoto:
+                AddToken(localGoto.Keyword, "keyword", priority: 110);
+                AddToken(localGoto.Identifier, "label", priority: 110);
+                return;
+
+            case TopLevelLabelStatement topLabel:
+                AddToken(topLabel.Identifier, "label", ["declaration"], priority: 115);
+                return;
+
+            case LocalLabelStatement localLabel:
+                AddToken(localLabel.Identifier, "label", ["declaration"], priority: 115);
+                return;
+
+            case LambdaExpression lambda:
+                foreach (var p in lambda.Parameters)
+                {
+                    if (p.Type is not null)
+                        CollectAstDeclarationsAndKeywords(p.Type);
+                    EmitDeclarationNamed(p.Identifier, "parameter", ["declaration"]);
+                }
+                AddToken(lambda.ArrowToken, "operator", priority: 100);
+                if (lambda.ReturnType is not null)
+                    CollectAstDeclarationsAndKeywords(lambda.ReturnType);
+                AddToken(lambda.EqualsGreaterThanToken, "operator", priority: 100);
+                CollectAstDeclarationsAndKeywords(lambda.Body);
+                return;
+
+            case NamedArgumentExpression namedArg:
+                AddToken(namedArg.Name, "parameter", priority: 108);
+                CollectAstDeclarationsAndKeywords(namedArg.Value);
+                return;
+
+            case IdentifierNameExpression idExpr when idExpr.Identifier.MatchingKind is MatchingKeywordKind.This or MatchingKeywordKind.True or MatchingKeywordKind.False or MatchingKeywordKind.Null:
+                AddToken(idExpr.Identifier, "keyword", priority: 110);
+                return;
+
+            case LiteralExpression litExpr when litExpr.Literal.MatchingKind is MatchingKeywordKind.True or MatchingKeywordKind.False or MatchingKeywordKind.Null:
+                AddToken(litExpr.Literal, "keyword", priority: 115);
+                return;
+
+            case VariablePattern varPat:
+                if (!model.NodeSymbols.ContainsKey(varPat))
+                    EmitDeclarationNamed(varPat.Name, "variable", ["declaration"], priority: 105);
+                return;
+
+            case FieldPatternSyntax fieldPat:
+                EmitNamedAs(fieldPat.FieldName, "property", modifiers: null, priority: 105);
+                CollectAstDeclarationsAndKeywords(fieldPat.Pattern);
+                return;
+
+            default:
+                CollectChildren(node);
+                return;
+        }
+    }
+
+    private void CollectChildren(SyntaxNode node)
+    {
+        foreach (var (_, child) in SyntaxSpan.GetChildren(node))
+            CollectAstDeclarationsAndKeywords(child);
+    }
+
+    private void ClassifyAttributeLists(IReadOnlyList<AttributeListSyntax> lists)
+    {
+        foreach (var list in lists)
+            CollectAstDeclarationsAndKeywords(list);
+    }
+
+    private void ClassifyModifierTokens(IReadOnlyList<Token> modifiers)
+    {
+        foreach (var mod in modifiers)
+            AddToken(mod, "modifier", priority: 110);
+    }
+
+    // --- Stage 2: Resolved Symbol Bindings Mapped Strictly to Leaf Tokens ---
+
+    private void CollectResolvedNodeReferences()
+    {
+        foreach (var (node, handle) in model.NodeSymbols)
+        {
+            if (!BelongsToCurrentTree(node))
+                continue;
+
+            var symbol = context.GetSymbol(handle);
+            var (tokenType, modifiers) = ClassifySymbol(handle, symbol);
+
+            switch (node)
+            {
+                case IdentifierNameExpression idExpr:
+                    if (idExpr.Identifier.MatchingKind is not MatchingKeywordKind.This)
+                        AddToken(idExpr.Identifier, tokenType, modifiers, priority: 120);
+                    break;
+
+                case GenericNameExpression genExpr:
+                    AddToken(genExpr.Identifier, tokenType, modifiers, priority: 120);
+                    break;
+
+                case MemberAccessExpression access:
+                    AddToken(access.Identifier, tokenType, modifiers, priority: 120);
+                    break;
+
+                case ScopeResolutionExpression scopeExpr:
+                    if (scopeExpr.Qualifier.MatchingKind is MatchingKeywordKind.Global)
+                        AddToken(scopeExpr.Qualifier, "keyword", priority: 115);
+                    else
+                        AddToken(scopeExpr.Qualifier, ResolveQualifierTokenType(scopeExpr.Qualifier), priority: 115);
+                    AddToken(scopeExpr.ColonColonToken, "operator", priority: 100);
+                    EmitNamedExpressionLeaf(scopeExpr.Member, tokenType, modifiers, priority: 122);
+                    break;
+
+                case ScopeQualifiedType sqt:
+                    if (sqt.Qualifier.MatchingKind is MatchingKeywordKind.Global)
+                        AddToken(sqt.Qualifier, "keyword", priority: 115);
+                    else
+                        AddToken(sqt.Qualifier, ResolveQualifierTokenType(sqt.Qualifier), priority: 115);
+                    AddToken(sqt.ColonColonToken, "operator", priority: 100);
+                    break;
+
+                case QualifiedType qt:
+                    // Intermediate segments that aren't separately bound are likely namespaces or enclosing types.
+                    if (qt.Left is SimpleType leftSimple && !model.NodeSymbols.ContainsKey(leftSimple))
+                        AddToken(leftSimple.Name, ResolveQualifierTokenType(leftSimple.Name), priority: 108);
+                    break;
+
+                case SimpleType st:
+                    if (st.Name.MatchingKind is not MatchingKeywordKind.Var and not MatchingKeywordKind.This)
+                        AddToken(st.Name, tokenType, modifiers, priority: 120);
+                    break;
+
+                case GenericType gt:
+                    AddToken(gt.Name, tokenType, modifiers, priority: 120);
+                    break;
+
+                case NamedExpressionGenericArgument namedGenArg:
+                    AddToken(namedGenArg.Expression.Identifier, tokenType, modifiers, priority: 120);
+                    break;
+
+                case CallExpression call:
+                    // Bind only the callee leaf identifier if the callee itself wasn't given a tighter binding.
+                    EmitCalleeToken(call.Callee, tokenType, modifiers);
+                    break;
+
+                case ConstructorCallExpression:
+                case ObjectInitializerExpression:
+                case BinaryExpression:
+                case UnaryExpression:
+                case AssignmentExpression:
+                case IndexExpression:
+                case AsExpression:
+                case ForExpression:
+                case VariableDeclaration:
+                case GenericParameterSyntax:
+                case Parameter:
+                    // Do not emit compound spans (their leaf tokens are handled individually).
+                    break;
+
+                case AttributeApplication attrApp:
+                    if (attrApp.IsMacroAttribute)
+                    {
+                        AddToken(attrApp.DollarToken, "macro", priority: 120);
+                        EmitNamedAs(attrApp.Name, "macro", modifiers: null, priority: 120);
+                    }
+                    else
+                    {
+                        EmitNamedAs(attrApp.Name, "decorator", modifiers, priority: 120);
+                    }
+                    break;
+
+                case EnumVariantPattern variantPat:
+                    if (variantPat.TypeQualifier is null && variantPat.Name is QualifiedName qn && qn.Parts.Count > 1)
+                    {
+                        for (int i = 0; i < qn.Parts.Count - 1; i++)
+                            EmitNamedAs(qn.Parts[i], "enum", modifiers: null, priority: 118);
+                        EmitNamedAs(qn.Parts[^1], tokenType, modifiers, priority: 122);
+                    }
+                    else
+                    {
+                        EmitNamedLeaf(variantPat.Name, tokenType, modifiers, priority: 122);
+                    }
+                    break;
+
+                case VariablePattern varPat:
+                    EmitNamedLeaf(varPat.Name, "variable", ["declaration"], priority: 120);
+                    break;
+
+                case SimpleName sn:
+                    AddToken(sn.Name, tokenType, modifiers, priority: 120);
+                    break;
+
+                case LiteralExpression litExpr when litExpr.HasSuffix && model.LiteralInfos.ContainsKey(litExpr):
+                    if (ReferenceEquals(litExpr.Literal.Source, sourceText))
+                    {
+                        int suffixLen = litExpr.Literal.GetSuffixSpan().Length;
+                        if (suffixLen > 0 && suffixLen <= litExpr.Literal.Span.Length)
+                            AddCandidate(new TextSpan(litExpr.Literal.Span.End - suffixLen, suffixLen), tokenType, modifiers, priority: 125);
+                    }
+                    break;
+
+                case Token tok:
+                    AddToken(tok, tokenType, modifiers, priority: 120);
+                    break;
+
+                default:
+                    if (node is NamedExpression named)
+                        EmitNamedExpressionLeaf(named, tokenType, modifiers, priority: 120);
+                    break;
+            }
+        }
+    }
+
+    private void EmitCalleeToken(Expression callee, string tokenType, IReadOnlyList<string>? modifiers)
+    {
+        switch (callee)
+        {
+            case IdentifierNameExpression id when !model.NodeSymbols.ContainsKey(id):
+                AddToken(id.Identifier, tokenType, modifiers, priority: 118);
+                break;
+            case GenericNameExpression gen when !model.NodeSymbols.ContainsKey(gen):
+                AddToken(gen.Identifier, tokenType, modifiers, priority: 118);
+                break;
+            case MemberAccessExpression ma:
+                AddToken(ma.Identifier, tokenType, modifiers, priority: 120);
+                break;
+            case ScopeResolutionExpression sr:
+                EmitNamedExpressionLeaf(sr.Member, tokenType, modifiers, priority: 120);
+                break;
+        }
+    }
+
+    private void EmitNamedExpressionLeaf(NamedExpression expr, string tokenType, IReadOnlyList<string>? modifiers, int priority)
+    {
+        if (expr is IdentifierNameExpression id)
+            AddToken(id.Identifier, tokenType, modifiers, priority);
+        else if (expr is GenericNameExpression gen)
+            AddToken(gen.Identifier, tokenType, modifiers, priority);
+    }
+
+    private void EmitDeclarationNamed(NamedSyntax name, string tokenType, IReadOnlyList<string>? modifiers, int priority = 122)
+    {
+        switch (name)
+        {
+            case SimpleName sn:
+                AddToken(sn.Name, tokenType, modifiers, priority);
+                break;
+            case GenericName gn:
+                AddToken(gn.Name, tokenType, modifiers, priority);
+                foreach (var gp in gn.GenericParameters)
+                    CollectAstDeclarationsAndKeywords(gp);
+                break;
+            case TupleName tn:
+                foreach (var part in tn.Elements)
+                    EmitDeclarationNamed(part, tokenType, modifiers, priority);
+                break;
+            case ScopeQualifiedName sqn:
+                AddToken(sqn.Qualifier, sqn.Qualifier.MatchingKind is MatchingKeywordKind.Global ? "keyword" : "namespace", priority: 115);
+                EmitDeclarationNamed(sqn.MemberName, tokenType, modifiers, priority);
+                break;
+            case QualifiedName qn when qn.Parts.Count > 0:
+                for (int i = 0; i < qn.Parts.Count - 1; i++)
+                    EmitNamedAs(qn.Parts[i], "type", modifiers: null, priority: 110);
+                EmitDeclarationNamed(qn.Parts[^1], tokenType, modifiers, priority);
+                break;
+        }
+    }
+
+    private void EmitNamedAs(NamedSyntax name, string tokenType, IReadOnlyList<string>? modifiers, int priority)
+    {
+        switch (name)
+        {
+            case SimpleName sn:
+                AddToken(sn.Name, tokenType, modifiers, priority);
+                break;
+            case GenericName gn:
+                AddToken(gn.Name, tokenType, modifiers, priority);
+                foreach (var gp in gn.GenericParameters)
+                    CollectAstDeclarationsAndKeywords(gp);
+                break;
+            case QualifiedName qn:
+                foreach (var part in qn.Parts)
+                    EmitNamedAs(part, tokenType, modifiers, priority);
+                break;
+            case ScopeQualifiedName sqn:
+                AddToken(sqn.Qualifier, sqn.Qualifier.MatchingKind is MatchingKeywordKind.Global ? "keyword" : "namespace", priority: 115);
+                EmitNamedAs(sqn.MemberName, tokenType, modifiers, priority);
+                break;
+        }
+    }
+
+    private void EmitNamedLeaf(NamedSyntax name, string tokenType, IReadOnlyList<string>? modifiers, int priority)
+    {
+        switch (name)
+        {
+            case SimpleName sn:
+                AddToken(sn.Name, tokenType, modifiers, priority);
+                break;
+            case GenericName gn:
+                AddToken(gn.Name, tokenType, modifiers, priority);
+                break;
+            case QualifiedName qn when qn.Parts.Count > 0:
+                EmitNamedLeaf(qn.Parts[^1], tokenType, modifiers, priority);
+                break;
+            case ScopeQualifiedName sqn:
+                EmitNamedLeaf(sqn.MemberName, tokenType, modifiers, priority);
+                break;
+        }
+    }
+
+    private string ResolveQualifierTokenType(Token qualifier)
+    {
+        var name = qualifier.Value;
+        if (context.GlobalNamespace.Next.ContainsKey(new SymbolPart(qualifier)) ||
+            context.ModulesByName.ContainsKey(name) ||
+            context.ExternAliasesByName.ContainsKey(name))
+        {
+            return "namespace";
+        }
+
+        var sym = context.TypeSymbols.FirstOrDefault(t => t.Name.Text == name);
+        if (sym is not null)
+            return ClassifyTypeKind(sym.TypeKind);
+
+        return "namespace";
+    }
+
+    private (string TokenType, IReadOnlyList<string>? Modifiers) ClassifySymbol(SymbolHandle handle, Symbol? symbol)
+    {
+        string tokenType = handle.Kind switch
+        {
+            SymbolKind.Function => "function",
+            SymbolKind.Method => "method",
+            SymbolKind.Type or SymbolKind.NestedType => symbol switch
+            {
+                TypeSymbol t => ClassifyTypeKind(t.TypeKind),
+                NestedTypeSymbol nt => ClassifyTypeKind(nt.TypeKind),
+                _ => "type"
+            },
+            SymbolKind.GenericParameter => "typeParameter",
+            SymbolKind.Namespace or SymbolKind.Module => "namespace",
+            SymbolKind.Alias => "type",
+            SymbolKind.Extension => "type",
+            SymbolKind.GlobalVariable or SymbolKind.Variable => "variable",
+            SymbolKind.Constant => "variable",
+            SymbolKind.Parameter => "parameter",
+            SymbolKind.Field or SymbolKind.Property => "property",
+            SymbolKind.EnumVariant => "enumMember",
+            SymbolKind.Macro => "macro",
+            SymbolKind.Attribute or SymbolKind.NestedAttribute => "decorator",
+            SymbolKind.Label => "label",
+            _ => "variable"
+        };
+
+        List<string>? mods = null;
+        if (handle.Kind == SymbolKind.Constant ||
+            (symbol is LocalVariableSymbol lvs && lvs.Flags.HasFlag(VariableFlags.Const)) ||
+            (symbol is GlobalVariableSymbol gvs && gvs.Flags.HasFlag(VariableFlags.Const)))
+        {
+            mods ??= [];
+            mods.Add("readonly");
+        }
+
+        bool isStatic = symbol switch
+        {
+            FunctionSymbol f => f.Flags.HasFlag(FunctionFlags.Static),
+            MethodSymbol m => m.Flags.HasFlag(FunctionFlags.Static),
+            FieldSymbol fld => fld.Flags.HasFlag(VariableFlags.Static),
+            PropertySymbol p => p.Flags.HasFlag(FunctionFlags.Static),
+            GlobalVariableSymbol g => g.Flags.HasFlag(VariableFlags.Static),
+            _ => false
+        };
+        if (isStatic)
+        {
+            mods ??= [];
+            mods.Add("static");
+        }
+
+        if (IsDefaultLibrary(symbol))
+        {
+            mods ??= [];
+            mods.Add("defaultLibrary");
+        }
+
+        return (tokenType, mods);
+    }
+
+    private static string ClassifyTypeKind(Resolution.TypeKind kind) => kind switch
+    {
+        Resolution.TypeKind.Struct => "struct",
+        Resolution.TypeKind.Class => "class",
+        Resolution.TypeKind.Interface => "interface",
+        Resolution.TypeKind.Enum => "enum",
+        _ => "type"
+    };
+
+    private bool IsDefaultLibrarySymbol(TypeDeclaration td) =>
+        td.Attributes.Any(list => list.Attributes.Any(a => a.Name.ToString() == "IntrinsicType"));
+
+    private bool IsDefaultLibrary(Symbol? symbol) => symbol switch
+    {
+        TypeSymbol t => t.Flags.HasFlag(TypeFlags.Intrinsic) || IsInStdNamespace(t.ContainingNamespace),
+        FunctionSymbol f => f.Flags.HasFlag(FunctionFlags.Intrinsic) || IsInStdNamespace(f.ContainingNamespace),
+        _ => false
+    };
+
+    private bool IsInStdNamespace(NamespaceTrieNode? ns)
+    {
+        var cur = ns;
+        while (cur is not null && cur != context.GlobalNamespace)
+        {
+            if (cur.Name.Text == "Std")
+                return true;
+            cur = cur.Parent;
+        }
+        return false;
+    }
+
+    private static List<string> BuildDeclarationModifiers(bool isStatic = false, bool isReadonly = false, bool isDefaultLib = false)
+    {
+        var mods = new List<string>(3) { "declaration" };
+        if (isReadonly)
+            mods.Add("readonly");
+        if (isStatic)
+            mods.Add("static");
+        if (isDefaultLib)
+            mods.Add("defaultLibrary");
+        return mods;
+    }
+
+    // --- Stage 3: Macro Invocation Sites ---
+
+    private void CollectMacroInvocationSites()
+    {
+        foreach (var site in model.MacroInvocations)
+            AddCandidate(site.Span, "macro", priority: 125);
+    }
+
+    // --- Stage 4: Resolved Literal Spans ---
+
+    private void CollectLiteralTokens()
+    {
+        foreach (var (lit, info) in model.LiteralInfos)
+        {
+            if (!ReferenceEquals(lit.Literal.Source, sourceText))
+                continue;
+
+            var tokSpan = lit.Literal.Span;
+            if (tokSpan.Length == 0 || tokSpan.End > sourceText.Length)
+                continue;
+
+            int suffixLen = lit.HasSuffix && (model.NodeSymbols.ContainsKey(lit) || HasSuffixMacroSite(tokSpan))
+                ? lit.Literal.GetSuffixSpan().Length
+                : 0;
+            int litEnd = Math.Max(tokSpan.Start, tokSpan.End - suffixLen);
+            EmitQuotedLiteralWithEscapes(tokSpan.Start, litEnd, info, priority: 120);
+        }
+    }
+
+    private bool HasSuffixMacroSite(TextSpan literalSpan) =>
+        model.MacroInvocations.Any(m => m.IsLiteralSuffix && m.Span.Start >= literalSpan.Start && m.Span.End <= literalSpan.End);
+
+    private void EmitQuotedLiteralWithEscapes(int start, int litEnd, ResolvedLiteralInfo info, int priority)
+    {
+        int cursor = start;
+
+        foreach (var esc in info.EscapeSpans)
+        {
+            if (esc.Start < cursor || esc.End > litEnd)
+                continue;
+
+            if (esc.Start > cursor)
+                AddCandidate(new TextSpan(cursor, esc.Start - cursor), "string", priority: priority);
+
+            AddCandidate(esc, "escapeSequence", priority: priority + 1);
+            cursor = esc.End;
+        }
+
+        if (litEnd > cursor)
+            AddCandidate(new TextSpan(cursor, litEnd - cursor), "string", priority: priority);
+    }
+
+    // --- Stage 5: Token & Trivia Stream Fallbacks (Comments, Numbers, Operators, Macro Templates, Error Recovery) ---
+
+    private void CollectTokenStreamAndTriviaFallbacks()
+    {
+        if (tree.Tokens is null)
+            return;
+
+        for (int i = 0; i < tree.Tokens.Count; i++)
+        {
+            var token = tree.Tokens[i];
+            if (!ReferenceEquals(token.Source, sourceText))
+                continue;
+
+            EmitCommentTrivia(token.LeadingTrivia);
+            EmitCommentTrivia(token.TrailingTrivia);
+
+            if (token.Kind is TokenKind.EndToken or TokenKind.MissingToken or TokenKind.NullToken or TokenKind.BadToken)
+                continue;
+
+            switch (token.Kind)
+            {
+                case TokenKind.Integer or TokenKind.Float:
+                    AddCandidate(token.Span, "number", priority: 90);
+                    break;
+
+                case TokenKind.SuffixedInteger or TokenKind.SuffixedFloat:
+                    {
+                        var suffixSpan = token.GetSuffixSpan();
+                        int suffixLen = suffixSpan.Length;
+                        int numLen = Math.Max(0, token.Span.Length - suffixLen);
+                        if (numLen > 0)
+                            AddCandidate(new TextSpan(token.Span.Start, numLen), "number", priority: 90);
+                        if (suffixLen > 0)
+                            AddCandidate(new TextSpan(token.Span.End - suffixLen, suffixLen), "macro", priority: 85);
+                        break;
+                    }
+
+                case TokenKind.String or TokenKind.Char:
+                    {
+                        var info = LiteralEscapeParser.Parse(token);
+                        EmitQuotedLiteralWithEscapes(token.Span.Start, token.Span.End, info, priority: 90);
+                        break;
+                    }
+
+                case TokenKind.SuffixedString or TokenKind.SuffixedChar:
+                    {
+                        var suffixSpan = token.GetSuffixSpan();
+                        int suffixLen = suffixSpan.Length;
+                        int litEnd = Math.Max(token.Span.Start, token.Span.End - suffixLen);
+                        var info = LiteralEscapeParser.Parse(token);
+                        EmitQuotedLiteralWithEscapes(token.Span.Start, litEnd, info, priority: 90);
+                        if (suffixLen > 0)
+                            AddCandidate(new TextSpan(token.Span.End - suffixLen, suffixLen), "macro", priority: 85);
+                        break;
+                    }
+
+                case TokenKind.Dollar when i + 1 < tree.Tokens.Count && tree.Tokens[i + 1].Kind is TokenKind.Identifier:
+                    {
+                        var next = tree.Tokens[i + 1];
+                        if (ReferenceEquals(next.Source, sourceText) && token.Span.End == next.Span.Start)
+                        {
+                            AddCandidate(TextSpan.FromBounds(token.Span.Start, next.Span.End), "macro", priority: 88);
+                        }
+                        break;
+                    }
+
+                case TokenKind.AtSymbol when i + 1 < tree.Tokens.Count && tree.Tokens[i + 1].Kind is TokenKind.Identifier:
+                    {
+                        var next = tree.Tokens[i + 1];
+                        if (ReferenceEquals(next.Source, sourceText) && token.Span.End == next.Span.Start)
+                        {
+                            AddCandidate(TextSpan.FromBounds(token.Span.Start, next.Span.End), "parameter", priority: 88);
+                        }
+                        break;
+                    }
+
+                case TokenKind.Identifier when token.MatchingKind is not MatchingKeywordKind.None:
+                    {
+                        string? kwType = ClassifyFallbackKeyword(token.MatchingKind);
+                        if (kwType is not null)
+                            AddCandidate(token.Span, kwType, priority: 40);
+                        break;
+                    }
+
+                default:
+                    if (IsOperatorTokenKind(token.Kind))
+                        AddCandidate(token.Span, "operator", priority: 50);
+                    break;
+            }
+        }
+    }
+
+    private void EmitCommentTrivia(SyntaxTrivia[]? trivia)
+    {
+        if (trivia is null || trivia.Length == 0)
+            return;
+
+        foreach (var tr in trivia)
+        {
+            if (tr.Kind is not SyntaxTriviaKind.SingleLineComment and not SyntaxTriviaKind.MultiLineComment)
+                continue;
+
+            if ((uint)tr.Span.Start >= (uint)sourceText.Length || (uint)tr.Span.End > (uint)sourceText.Length || tr.Span.Length == 0)
+                continue;
+
+            var text = sourceText.AsSpan(tr.Span);
+            bool isDoc = (tr.Kind is SyntaxTriviaKind.SingleLineComment && text.StartsWith("///")) ||
+                         (tr.Kind is SyntaxTriviaKind.MultiLineComment && text.StartsWith("/**"));
+            AddCandidate(tr.Span, "comment", isDoc ? ["documentation"] : null, priority: 130);
+        }
+    }
+
+    private Token? FindTokenImmediatelyAfter(Token anchor)
+    {
+        if (tree.Tokens is null)
+            return null;
+
+        for (int i = 0; i < tree.Tokens.Count - 1; i++)
+        {
+            if (tree.Tokens[i].Span.Start == anchor.Span.Start && ReferenceEquals(tree.Tokens[i].Source, sourceText))
+                return tree.Tokens[i + 1];
+        }
+
+        return null;
+    }
+
+    private static string? ClassifyFallbackKeyword(MatchingKeywordKind kind) => kind switch
+    {
+        MatchingKeywordKind.Public or MatchingKeywordKind.Private or MatchingKeywordKind.Internal or MatchingKeywordKind.Protected or
+        MatchingKeywordKind.Unsealed or MatchingKeywordKind.Virtual or MatchingKeywordKind.Override or MatchingKeywordKind.Static or
+        MatchingKeywordKind.Partial or MatchingKeywordKind.Unsafe or MatchingKeywordKind.Mut or MatchingKeywordKind.Dyn or
+        MatchingKeywordKind.Untagged or MatchingKeywordKind.Extern or MatchingKeywordKind.Intrinsic or MatchingKeywordKind.Global or
+        MatchingKeywordKind.Const => "modifier",
+
+        MatchingKeywordKind.If or MatchingKeywordKind.Else or MatchingKeywordKind.While or MatchingKeywordKind.For or
+        MatchingKeywordKind.Return or MatchingKeywordKind.Goto or MatchingKeywordKind.Using or MatchingKeywordKind.Namespace or
+        MatchingKeywordKind.Attribute or MatchingKeywordKind.Struct or MatchingKeywordKind.Class or MatchingKeywordKind.Enum or
+        MatchingKeywordKind.Union or MatchingKeywordKind.Interface or MatchingKeywordKind.New or MatchingKeywordKind.Where or
+        MatchingKeywordKind.With or MatchingKeywordKind.Macro or MatchingKeywordKind.Nameof or MatchingKeywordKind.As or
+        MatchingKeywordKind.Operator or MatchingKeywordKind.Prefix or MatchingKeywordKind.Postfix or MatchingKeywordKind.Match or
+        MatchingKeywordKind.Literal or MatchingKeywordKind.True or MatchingKeywordKind.False or MatchingKeywordKind.Null or
+        MatchingKeywordKind.Default or MatchingKeywordKind.This or MatchingKeywordKind.Func or MatchingKeywordKind.In or
+        MatchingKeywordKind.Yield or MatchingKeywordKind.Break or MatchingKeywordKind.Throw or MatchingKeywordKind.Try or
+        MatchingKeywordKind.Catch or MatchingKeywordKind.Finally or MatchingKeywordKind.Ext or MatchingKeywordKind.Extension or
+        MatchingKeywordKind.Derived => "keyword",
+
+        _ => null
+    };
+
+    private static bool IsOperatorTokenKind(TokenKind kind) => kind is
+        TokenKind.Plus or TokenKind.Minus or TokenKind.Asterisk or TokenKind.ForwardSlash or TokenKind.Percentage or
+        TokenKind.Ampersand or TokenKind.VerticalBar or TokenKind.Caret or TokenKind.Tilde or TokenKind.ExclamationMark or
+        TokenKind.Equals or TokenKind.LessThanSign or TokenKind.GreaterThanSign or TokenKind.QuestionMark or
+        TokenKind.Colon or TokenKind.ColonColon or TokenKind.DotDotDot or
+        TokenKind.EqualsEquals or TokenKind.ExclamationEquals or TokenKind.EqualsGreaterThan or
+        TokenKind.LessThanLessThanSigns or TokenKind.GreaterThanGreaterThanSigns or TokenKind.LessThanLessThanLessThanSigns or
+        TokenKind.LessThanEquals or TokenKind.GreaterThanEquals or
+        TokenKind.AmpersandAmpersand or TokenKind.VerticalBarVerticalBar or
+        TokenKind.PlusPlus or TokenKind.MinusMinus or
+        TokenKind.PlusEquals or TokenKind.MinusEquals or TokenKind.AsteriskEquals or
+        TokenKind.ForwardSlashEquals or TokenKind.PercentageEquals or TokenKind.MinusGreaterThan;
+
+    // --- Stage 6: Split Multiline Spans & Deduplicate Overlaps ---
+
+    private static readonly Comparer<CandidateSpan> ByStartComparer =
+        Comparer<CandidateSpan>.Create((a, b) => a.Start.CompareTo(b.Start));
+
+    private List<SemanticTokenInfo> BuildOrderedNonOverlappingTokens()
+    {
+        if (candidates.Count == 0)
+            return [];
+
+        // Higher priority wins; ties break toward narrower span so inner/specific tokens win.
+        var prioritized = candidates
+            .OrderByDescending(c => c.Priority)
+            .ThenBy(c => c.Length)
+            .ThenBy(c => c.Start)
+            .ToList();
+
+        var accepted = new List<CandidateSpan>(prioritized.Count);
+        foreach (var candidate in prioritized)
+        {
+            int end = candidate.Start + candidate.Length;
+            int idx = accepted.BinarySearch(candidate, ByStartComparer);
+            if (idx >= 0)
+                continue;
+
+            int insertIdx = ~idx;
+            if (insertIdx > 0)
+            {
+                var prev = accepted[insertIdx - 1];
+                if (prev.Start + prev.Length > candidate.Start)
+                    continue;
+            }
+            if (insertIdx < accepted.Count && accepted[insertIdx].Start < end)
+                continue;
+
+            accepted.Insert(insertIdx, candidate);
+        }
+
+        var result = new List<SemanticTokenInfo>(accepted.Count);
+        foreach (var item in accepted)
+            EmitSplitLines(item, result);
+
+        return result;
+    }
+
+    private void EmitSplitLines(CandidateSpan item, List<SemanticTokenInfo> output)
+    {
+        int start = item.Start;
+        int end = item.Start + item.Length;
+        int startLine = sourceText.GetLineIndex(start);
+        int endLine = sourceText.GetLineIndex(Math.Max(start, end - 1));
+
+        if (startLine == endLine)
+        {
+            int col = start - sourceText.Lines[startLine].Start + 1;
+            output.Add(new SemanticTokenInfo(startLine + 1, col, item.Length, item.TokenType, item.Modifiers));
+            return;
+        }
+
+        for (int lineIdx = startLine; lineIdx <= endLine; lineIdx++)
+        {
+            var line = sourceText.Lines[lineIdx];
+            int segStart = Math.Max(start, line.Start);
+            int lineContentEnd = line.Start + line.Length;
+            int segEnd = Math.Min(end, lineContentEnd);
+            if (segEnd <= segStart)
+                continue;
+
+            int col = segStart - line.Start + 1;
+            output.Add(new SemanticTokenInfo(lineIdx + 1, col, segEnd - segStart, item.TokenType, item.Modifiers));
+        }
+    }
+}

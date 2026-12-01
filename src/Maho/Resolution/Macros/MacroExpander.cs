@@ -17,6 +17,7 @@ internal sealed class MacroExpander
     private readonly ulong recursionLimit;
     private readonly Dictionary<SymbolPart, MacroDeclaration> macroTable;
     private readonly ResolutionContext? context;
+    internal ResolutionContext? Context => context;
     private int hygieneCounter;
 
     public MacroExpander(DiagnosticsManager diagnostics, ulong recursionLimit, Dictionary<SymbolPart, MacroDeclaration> macroTable, ResolutionContext? context = null)
@@ -39,10 +40,17 @@ internal sealed class MacroExpander
     private static TextSpan GetInvocationSpan(MacroInvocationExpression invocation) =>
         TextSpan.FromBounds(invocation.DollarToken.Span.Start, (invocation.RightParen ?? invocation.Name).Span.End);
 
-    private static ExpansionOrigin CreateOrigin(MacroDeclaration macro, MacroInvocationExpression invocation, SourceText sourceText, ExpansionOrigin? parentOrigin)
+    private ExpansionOrigin CreateOrigin(MacroDeclaration macro, MacroInvocationExpression invocation, SourceText sourceText, ExpansionOrigin? parentOrigin)
     {
         var invSpan = GetInvocationSpan(invocation);
         var invSource = invocation.DollarToken.Source ?? sourceText;
+        var nameSource = invocation.Name.Source ?? invSource;
+        if (context is not null && ReferenceEquals(nameSource, invSource) && invocation.Name.Span.Length > 0)
+        {
+            int start = invocation.DollarToken.Span.Length > 0 ? invocation.DollarToken.Span.Start : invocation.Name.Span.Start;
+            var macroCallSpan = TextSpan.FromBounds(start, invocation.Name.Span.End);
+            context.RecordMacroInvocationSite(nameSource, new ResolvedTree.MacroInvocationSite(macroCallSpan, macro.Name.Value, macro, null));
+        }
         var defSpan = TextSpan.FromBounds(macro.MacroKeyword.Span.Start, macro.Name.Span.End);
         var defSource = macro.Name.Source ?? macro.GetSource();
         return new ExpansionOrigin(invocation.Name, invSpan, invSource, defSpan, defSource, parentOrigin);

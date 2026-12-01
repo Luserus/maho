@@ -1,0 +1,113 @@
+{
+  "name": "maho-lang",
+  "displayName": "Maho Language Support",
+  "description": "Semantic highlighting, diagnostics, and language server integration for the Maho programming language via miryo ls.",
+  "version": "0.2.0",
+  "publisher": "maho",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Programming Languages"
+  ],
+  "main": "./out/extension.js",
+  "contributes": {
+    "languages": [
+      {
+        "id": "maho",
+        "aliases": [
+          "Maho",
+          "maho"
+        ],
+        "extensions": [
+          ".mh"
+        ],
+        "configuration": "./language-configuration.json"
+      },
+      {
+        "id": "maho-project",
+        "aliases": [
+          "Maho Project",
+          "mhpr"
+        ],
+        "extensions": [
+          ".mhpr",
+          ".mrws"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "maho",
+        "scopeName": "source.maho",
+        "path": "./syntaxes/maho.tmLanguage.json"
+      },
+      {
+        "language": "maho-project",
+        "scopeName": "source.mhpr",
+        "path": "./syntaxes/mhpr.tmLanguage.json"
+      }
+    ],
+    "semanticTokenScopes": [
+      {
+        "language": "maho",
+        "scopes": {
+          "escapeSequence": [
+            "constant.character.escape.maho"
+          ],
+          "decorator": [
+            "entity.name.type.attribute.maho",
+            "storage.type.annotation.maho"
+          ],
+          "label": [
+            "entity.name.label.maho"
+          ],
+          "macro": [
+            "entity.name.function.macro.maho",
+            "support.function.macro.maho"
+          ],
+          "modifier": [
+            "storage.modifier.maho"
+          ],
+          "comment.documentation": [
+            "comment.block.documentation.maho"
+          ]
+        }
+      }
+    ],
+    "configuration": {
+      "title": "Maho",
+      "properties": {
+        "maho.miryoPath": {
+          "type": "string",
+          "default": "",
+          "description": "Optional explicit path to the miryo executable used to route 'miryo ls --stdio'."
+        },
+        "maho.trace.server": {
+          "type": "string",
+          "enum": [
+            "off",
+            "messages",
+            "verbose"
+          ],
+          "default": "off",
+          "description": "Traces the communication between VS Code and miryo ls."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "vscode:prepublish": "npm run compile",
+    "compile": "tsc -p ./",
+    "watch": "tsc -watch -p ./"
+  },
+  "dependencies": {
+    "vscode-languageclient": "^9.0.1"
+  },
+  "devDependencies": {
+    "@types/node": "^20.11.0",
+    "@types/vscode": "^1.85.0",
+    "typescript": "^5.4.0"
+  }
+}

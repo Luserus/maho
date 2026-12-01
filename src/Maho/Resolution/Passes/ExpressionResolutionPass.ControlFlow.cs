@@ -678,6 +678,22 @@ internal sealed partial class ExpressionResolutionPass
                         {
                             found = true;
                             matchedVariants.Add(variantName);
+                            context.ResolvedTree.AddReference(variantPat, vHandle);
+                            if (variantPat.FieldPatterns is { } fieldPatterns)
+                            {
+                                foreach (var fp in fieldPatterns)
+                                {
+                                    var fieldName = context.GetScopedSymbolName(fp.FieldName).Last.Text;
+                                    foreach (var fh in v.Fields)
+                                    {
+                                        if (context.GetFieldSymbol(fh)?.Name.Text == fieldName)
+                                        {
+                                            context.ResolvedTree.AddReference(fp.FieldName, fh);
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
                             break;
                         }
                     }
@@ -698,6 +714,8 @@ internal sealed partial class ExpressionResolutionPass
                     if (matched != default)
                     {
                         matchedTypes.Add(matched);
+                        if (matched.Handle is { } matchedHandle)
+                            context.ResolvedTree.AddReference(variantPat, matchedHandle);
                     }
                     else
                     {
@@ -1515,6 +1533,39 @@ internal sealed partial class ExpressionResolutionPass
         if (syntax is GroupedType grouped)
         {
             return ResolveTypeSyntax(grouped.InnerType, scope, reportDiagnostics, isTraitBoundContext, isDynTargetContext, allowAlias);
+        }
+
+        if (syntax is NamedExpressionGenericArgument namedGenArg)
+        {
+            var partName = new SymbolName(new SymbolPart(namedGenArg.Expression.Identifier));
+            var typeSyms = scope.ResolveType(partName);
+            if (typeSyms.Count > 0)
+            {
+                var h = ResolutionContext.GetHandle(typeSyms[0]);
+                context.ResolvedTree.AddReference(namedGenArg.Expression, h);
+                context.ResolvedTree.AddReference(namedGenArg, h);
+                var res = TypeRef.Resolved(h);
+                if (HasUninstantiatedThisGenericParameter(h, out var missingParamName))
+                {
+                    if (reportDiagnostics)
+                        context.Diagnostics.ReportMissingExplicitThisTypeArgument(namedGenArg.GetSpan() ?? default, context.GetSymbol(h)?.Name.Text ?? res.ToDisplayString(context), missingParamName, namedGenArg.GetSource());
+                    return TypeRef.Error;
+                }
+                return res;
+            }
+
+            var valSym = scope[partName].FirstOrDefault();
+            if (valSym is not null)
+            {
+                var vh = ResolutionContext.GetHandle(valSym);
+                context.ResolvedTree.AddReference(namedGenArg.Expression, vh);
+                context.ResolvedTree.AddReference(namedGenArg, vh);
+                if (valSym is ConstantSymbol cs && cs.Value.Kind != ConstantValueKind.None)
+                    return TypeRef.Literal(CompileTimeLiteralKind.Int, cs.Value.ToString() ?? string.Empty);
+                return GetTypeFromSymbol(valSym);
+            }
+
+            return TypeRef.Unresolved;
         }
 
         if (syntax is DerivedGenericArgumentSyntax derivedArg)

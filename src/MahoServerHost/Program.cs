@@ -167,9 +167,10 @@ public static class MahoServerDaemon
                         return;
                     }
 
-                    if (method != null && method.StartsWith("textDocument/"))
+                    if (method != null && (method.StartsWith("textDocument/", StringComparison.Ordinal) ||
+                                           string.Equals(method, "tooling/analyze", StringComparison.Ordinal)))
                     {
-                        HandleToolingQuery(doc.RootElement, method, writer);
+                        HandleToolingQuery(line, method, writer);
                         return;
                     }
                 }
@@ -179,23 +180,9 @@ public static class MahoServerDaemon
                 if (request is null)
                     return;
 
-                var compilationOptions = new CompilationOptions
-                {
-                    ColorMode = (DiagnosticColorMode)request.Options.ColorMode,
-                    PathStyle = (DiagnosticPathStyle)request.Options.PathStyle,
-                    OutputFormat = (DiagnosticFormat)request.Options.OutputFormat,
-                    WarningsAsErrors = request.Options.WarningsAsErrors,
-                    EntryFile = request.Options.EntryFile,
-                    ImplicitTopLevel = request.Options.ImplicitTopLevel,
-                    RootDirectory = request.Options.RootDirectory,
-                    ModuleName = string.IsNullOrWhiteSpace(request.ModuleName) ? null : request.ModuleName,
-                    ReferencedProjects = request.Options.ReferencedProjects,
-                    GlobalAliases = request.Options.GlobalAliases,
-                    ProjectFilePath = request.Options.ProjectFilePath,
-                    MacroRecursionLimit = request.Options.MacroRecursionLimit
-                };
+                var compilationOptions = BuildCompilationOptions(request.Options, request.ModuleName);
 
-                string cacheKey = request.Options.ProjectFilePath ?? request.Options.RootDirectory ?? request.ProjectName ?? (request.SourcePaths.Length > 0 ? request.SourcePaths[0] : "default");
+                string cacheKey = GetCacheKey(request.Options, request.ProjectName, request.SourcePaths);
                 CompilationCache.TryGetValue(cacheKey, out var cachedComp);
 
                 var compilation = MahoCompiler.AnalyzeFiles(
@@ -207,18 +194,11 @@ public static class MahoServerDaemon
 
                 CompilationCache[cacheKey] = compilation;
 
-                var filesList = compilation.SyntaxTrees.Select(tree => new CompilerServerFileResult(
-                    tree.FilePath,
-                    tree.Diagnostics.Select(DiagnosticWireMapper.ToWireDiagnostic).ToArray(),
-                    null,
-                    false)).ToList();
-
-                foreach (var (path, (errorMsg, isInternal)) in compilation.FileErrors)
-                    filesList.Add(new CompilerServerFileResult(path, [], errorMsg, isInternal));
+                var filesList = BuildFileResults(compilation);
 
                 var response = new CompilerServerResponse(
                     request.ProjectName ?? compilation.ProjectName,
-                    filesList.ToArray(),
+                    filesList,
                     compilation.EntryFile,
                     ReferenceEquals(compilation, cachedComp) ? 0 : compilation.Elapsed.Ticks,
                     compilation.HasErrors,
@@ -246,17 +226,76 @@ public static class MahoServerDaemon
         }
     }
 
-    private static void HandleToolingQuery(JsonElement root, string method, StreamWriter writer)
+    private static CompilationOptions BuildCompilationOptions(CompilerOptions opts, string? moduleName) => new()
     {
-        string? filePath = root.TryGetProperty("filePath", out var fp) ? fp.GetString() : null;
-        string? projectKey = root.TryGetProperty("project", out var pk) ? pk.GetString() : null;
-        int line = root.TryGetProperty("line", out var l) ? l.GetInt32() : 1;
-        int column = root.TryGetProperty("column", out var c) ? c.GetInt32() : 1;
+        ColorMode = (DiagnosticColorMode)opts.ColorMode,
+        PathStyle = (DiagnosticPathStyle)opts.PathStyle,
+        OutputFormat = (DiagnosticFormat)opts.OutputFormat,
+        WarningsAsErrors = opts.WarningsAsErrors,
+        EntryFile = opts.EntryFile,
+        ImplicitTopLevel = opts.ImplicitTopLevel,
+        RootDirectory = opts.RootDirectory,
+        ModuleName = string.IsNullOrWhiteSpace(moduleName) ? null : moduleName,
+        ReferencedProjects = opts.ReferencedProjects,
+        GlobalAliases = opts.GlobalAliases,
+        ProjectFilePath = opts.ProjectFilePath,
+        MacroRecursionLimit = opts.MacroRecursionLimit
+    };
+
+    private static string GetCacheKey(CompilerOptions opts, string? projectName, string[] sourcePaths) =>
+        opts.ProjectFilePath ?? opts.RootDirectory ?? projectName ?? (sourcePaths.Length > 0 ? sourcePaths[0] : "default");
+
+    private static CompilerServerFileResult[] BuildFileResults(Compilation compilation)
+    {
+        var filesList = compilation.SyntaxTrees.Select(tree => new CompilerServerFileResult(
+            tree.FilePath,
+            tree.Diagnostics.Select(DiagnosticWireMapper.ToWireDiagnostic).ToArray(),
+            null,
+            false)).ToList();
+
+        foreach (var (path, (errorMsg, isInternal)) in compilation.FileErrors)
+            filesList.Add(new CompilerServerFileResult(path, [], errorMsg, isInternal));
+
+        return filesList.ToArray();
+    }
+
+    private static void HandleToolingQuery(string rawJson, string method, StreamWriter writer)
+    {
+        var req = JsonSerializer.Deserialize<CompilerToolingRequest>(rawJson, JsonOptions);
+        if (req is null || string.IsNullOrWhiteSpace(req.FilePath))
+        {
+            writer.WriteLine(JsonSerializer.Serialize(new CompilerToolingResponse(false, Error: "Invalid tooling request."), JsonOptions));
+            return;
+        }
+
+        string filePath = Path.GetFullPath(req.FilePath);
+        int line = req.Line <= 0 ? 1 : req.Line;
+        int column = req.Column <= 0 ? 1 : req.Column;
+        bool hasOverrides = req.SourceOverrides is { Count: > 0 };
 
         Compilation? comp = null;
-        if (projectKey != null && CompilationCache.TryGetValue(projectKey, out var cached))
-            comp = cached;
-        else if (filePath != null)
+
+        if (req.SourcePaths is { Length: > 0 })
+        {
+            var opts = req.Options ?? new CompilerOptions();
+            var compilationOptions = BuildCompilationOptions(opts, req.ModuleName);
+            string diskKey = GetCacheKey(opts, req.ProjectName, req.SourcePaths);
+            string activeKey = hasOverrides ? "editor:" + diskKey : diskKey;
+
+            if (!CompilationCache.TryGetValue(activeKey, out var cachedComp) && hasOverrides)
+                CompilationCache.TryGetValue(diskKey, out cachedComp);
+
+            comp = MahoCompiler.AnalyzeFiles(
+                req.SourcePaths,
+                req.RootDirectory ?? opts.RootDirectory,
+                compilationOptions,
+                req.ProjectName,
+                cachedCompilation: cachedComp,
+                sourceOverrides: req.SourceOverrides);
+
+            CompilationCache[activeKey] = comp;
+        }
+        else
         {
             foreach (var kvp in CompilationCache)
             {
@@ -266,11 +305,17 @@ public static class MahoServerDaemon
                     break;
                 }
             }
+
+            if (comp is null && File.Exists(filePath))
+            {
+                comp = MahoCompiler.AnalyzeFiles([filePath], Path.GetDirectoryName(filePath));
+                CompilationCache[filePath] = comp;
+            }
         }
 
-        if (comp == null || filePath == null)
+        if (comp is null)
         {
-            writer.WriteLine(JsonSerializer.Serialize(new { error = "No active compilation found for file." }, JsonOptions));
+            writer.WriteLine(JsonSerializer.Serialize(new CompilerToolingResponse(false, Error: "No active compilation found for file."), JsonOptions));
             return;
         }
 
@@ -283,10 +328,16 @@ public static class MahoServerDaemon
             "textDocument/completion" => comp.GetCompletions(filePath, line, column),
             "textDocument/signatureHelp" => comp.GetSignatureHelp(filePath, line, column),
             "textDocument/semanticTokens" => comp.GetSemanticTokens(filePath),
+            "tooling/analyze" => null,
             _ => null
         };
 
-        writer.WriteLine(JsonSerializer.Serialize(new { result }, JsonOptions));
+        JsonElement? resultElem = result is null
+            ? null
+            : JsonSerializer.SerializeToElement(result, JsonOptions);
+
+        var files = BuildFileResults(comp);
+        writer.WriteLine(JsonSerializer.Serialize(new CompilerToolingResponse(true, resultElem, files), JsonOptions));
     }
 
     private static bool TryParseArguments(string[] args, out string pipeName, out string version, out TimeSpan? idleTimeout, out bool oneShot, out bool useColors)

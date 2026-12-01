@@ -24,6 +24,7 @@ public sealed class SemanticModel
     internal Dictionary<Expression, TypeRef> ExpressionTypes { get; }
     internal Dictionary<LiteralExpression, ResolvedLiteralInfo> LiteralInfos { get; }
     internal Dictionary<SymbolHandle, ControlFlowGraph> ControlFlowGraphs { get; }
+    internal List<ResolvedTree.MacroInvocationSite> MacroInvocations { get; }
 
     /// <summary> Gets the syntax and semantic diagnostics reported for this syntax tree. </summary>
     public IReadOnlyList<DiagnosticInfo> Diagnostics => SyntaxTree.Diagnostics;
@@ -34,7 +35,8 @@ public sealed class SemanticModel
         Dictionary<SyntaxNode, SymbolHandle> nodeSymbols,
         Dictionary<Expression, TypeRef> expressionTypes,
         Dictionary<LiteralExpression, ResolvedLiteralInfo> literalInfos,
-        Dictionary<SymbolHandle, ControlFlowGraph> controlFlowGraphs)
+        Dictionary<SymbolHandle, ControlFlowGraph> controlFlowGraphs,
+        List<ResolvedTree.MacroInvocationSite>? macroInvocations = null)
     {
         Compilation = compilation;
         SyntaxTree = syntaxTree;
@@ -42,6 +44,7 @@ public sealed class SemanticModel
         ExpressionTypes = expressionTypes;
         LiteralInfos = literalInfos;
         ControlFlowGraphs = controlFlowGraphs;
+        MacroInvocations = macroInvocations ?? [];
     }
 
     /// <summary> Gets the resolved symbol for an AST node within this tree. </summary>
@@ -85,16 +88,28 @@ public sealed class SemanticModel
         while (true)
         {
             SyntaxNode? matchingChild = null;
+            SyntaxNode? boundaryChild = null;
             foreach (var (_, child) in SyntaxSpan.GetChildren(current))
             {
+                var childSource = child.GetSource();
+                if (childSource is not null && !ReferenceEquals(childSource, SyntaxTree.SourceText))
+                    continue;
+
                 var span = child.GetSpan();
-                if (span.HasValue && offset >= span.Value.Start && offset <= span.Value.End)
+                if (!span.HasValue)
+                    continue;
+
+                if (offset >= span.Value.Start && offset < span.Value.End)
                 {
                     matchingChild = child;
                     break;
                 }
+
+                if (boundaryChild is null && offset == span.Value.End)
+                    boundaryChild = child;
             }
 
+            matchingChild ??= boundaryChild;
             if (matchingChild is null)
                 break;
 
@@ -113,6 +128,36 @@ public sealed class SemanticModel
     /// <returns>A <see cref="DefinitionLocation"/> if resolved; otherwise <see langword="null"/>.</returns>
     public DefinitionLocation? FindDefinition(int line, int column)
     {
+        if (FindMacroSiteAt(line, column) is { } macroSite)
+        {
+            if (macroSite.MacroSyntax is { } macroDecl)
+            {
+                var macroSource = macroDecl.Name.Source ?? macroDecl.GetSource() ?? SyntaxTree.SourceText;
+                var macroSpan = macroDecl.GetSpan() ?? default;
+                var macroNameSpan = macroDecl.Name.GetSpan() ?? macroSpan;
+                return new DefinitionLocation(
+                    macroSource.FilePath ?? SyntaxTree.FilePath,
+                    TextSpanInfo.FromSpan(macroSpan, macroSource),
+                    TextSpanInfo.FromSpan(macroNameSpan, macroSource),
+                    macroDecl.Name.Value,
+                    nameof(SymbolKind.Macro),
+                    null);
+            }
+            if (macroSite.LiteralMacroSyntax is { } litDecl)
+            {
+                var litSource = litDecl.Suffix.Source ?? litDecl.GetSource() ?? SyntaxTree.SourceText;
+                var litSpan = litDecl.GetSpan() ?? default;
+                var litNameSpan = litDecl.Suffix.GetSpan() ?? litSpan;
+                return new DefinitionLocation(
+                    litSource.FilePath ?? SyntaxTree.FilePath,
+                    TextSpanInfo.FromSpan(litSpan, litSource),
+                    TextSpanInfo.FromSpan(litNameSpan, litSource),
+                    litDecl.Suffix.Value,
+                    nameof(SymbolKind.Macro),
+                    null);
+            }
+        }
+
         var hit = FindNodeAndAncestorsAt(line, column);
         if (hit is null)
             return null;
@@ -162,6 +207,8 @@ public sealed class SemanticModel
         var targetHandle = ResolutionContext.GetHandle(symbol);
         var results = new List<ReferenceLocation>();
 
+        var seenRefs = new HashSet<(string FilePath, int Start, int Length)>();
+
         if (includeDeclaration)
         {
             var defSyntax = GetSymbolDeclarationSyntax(symbol);
@@ -172,7 +219,8 @@ public sealed class SemanticModel
                 var defSpan = GetSymbolNameSpan(symbol) ?? defSyntax.GetSpan() ?? default;
                 var spanInfo = TextSpanInfo.FromSpan(defSpan, defSource ?? SyntaxTree.SourceText);
                 string? contextLine = GetContextLine(defSource ?? SyntaxTree.SourceText, defSpan);
-                results.Add(new ReferenceLocation(defPath, spanInfo, true, contextLine));
+                if (seenRefs.Add((defPath, spanInfo.Start, spanInfo.Length)))
+                    results.Add(new ReferenceLocation(defPath, spanInfo, true, contextLine));
             }
         }
 
@@ -186,10 +234,15 @@ public sealed class SemanticModel
             {
                 if (boundHandle == targetHandle)
                 {
-                    var span = refNode.GetSpan() ?? default;
+                    var refSource = refNode.GetSource();
+                    if (refSource is not null && !ReferenceEquals(refSource, tree.SourceText))
+                        continue;
+
+                    var span = GetReferenceHighlightSpan(refNode) ?? refNode.GetSpan() ?? default;
                     var spanInfo = TextSpanInfo.FromSpan(span, tree.SourceText);
                     string? contextLine = GetContextLine(tree.SourceText, span);
-                    results.Add(new ReferenceLocation(tree.FilePath, spanInfo, false, contextLine));
+                    if (seenRefs.Add((tree.FilePath, spanInfo.Start, spanInfo.Length)))
+                        results.Add(new ReferenceLocation(tree.FilePath, spanInfo, false, contextLine));
                 }
             }
         }
@@ -205,6 +258,28 @@ public sealed class SemanticModel
     /// <returns>Hover tooltip information, or <see langword="null"/> if no symbol or typed expression is found at the position.</returns>
     public HoverInfo? GetHover(int line, int column)
     {
+        if (FindMacroSiteAt(line, column) is { } macroSite)
+        {
+            var spanInfoMacro = TextSpanInfo.FromSpan(macroSite.Span, SyntaxTree.SourceText);
+            if (macroSite.MacroSyntax is { } mDecl)
+            {
+                string? doc = null;
+                if (mDecl.MacroKeyword.LeadingTrivia is { Length: > 0 } trivia)
+                {
+                    var src = mDecl.GetSource() ?? mDecl.MacroKeyword.Source ?? SyntaxTree.SourceText;
+                    var docLines = trivia
+                        .Where(tr => tr.Kind == SyntaxTriviaKind.SingleLineComment || tr.Kind == SyntaxTriviaKind.MultiLineComment)
+                        .Select(tr => src.ToString(tr.Span).TrimStart('/', '*', ' '))
+                        .ToList();
+                    if (docLines.Count > 0)
+                        doc = string.Join(Environment.NewLine, docLines);
+                }
+                return new HoverInfo(spanInfoMacro, $"macro ${macroSite.MacroName}", null, doc);
+            }
+            if (macroSite.LiteralMacroSyntax is not null)
+                return new HoverInfo(spanInfoMacro, $"literal macro {macroSite.MacroName}", null, null);
+        }
+
         var hit = FindNodeAndAncestorsAt(line, column);
         if (hit is null)
             return null;
@@ -367,93 +442,55 @@ public sealed class SemanticModel
     }
 
     /// <summary>
-    /// LSP Semantic Tokens: generates non-overlapping semantic classification tokens for the entire syntax tree,
-    /// splitting quoted literals around escape sequences into <c>"string"</c> and <c>"escapeSequence"</c> spans.
+    /// LSP Semantic Tokens: generates non-overlapping, single-line semantic classification tokens for the entire syntax tree,
+    /// covering declarations, resolved symbol references, macros, attributes, contextual keywords, operators, comments,
+    /// numbers, and quoted literals with split <c>"escapeSequence"</c> spans.
     /// </summary>
     /// <returns>A list of classified semantic highlighting tokens ordered by line and column.</returns>
-    public IReadOnlyList<SemanticTokenInfo> GetSemanticTokens()
-    {
-        var tokens = new List<SemanticTokenInfo>();
-
-        foreach (var (node, handle) in NodeSymbols)
-        {
-            var span = node.GetSpan();
-            if (!span.HasValue || span.Value.Length == 0)
-                continue;
-
-            string tokenType = handle.Kind switch
-            {
-                SymbolKind.Function or SymbolKind.Method => "function",
-                SymbolKind.Type or SymbolKind.NestedType => "type",
-                SymbolKind.GlobalVariable or SymbolKind.Variable => "variable",
-                SymbolKind.Parameter => "parameter",
-                SymbolKind.Field => "property",
-                SymbolKind.Property => "property",
-                SymbolKind.EnumVariant => "enumMember",
-                SymbolKind.Macro => "macro",
-                _ => "variable"
-            };
-
-            if (node is LiteralExpression litExpr && LiteralInfos.ContainsKey(litExpr))
-            {
-                // Highlight only the attached suffix with the bound literal handler symbol so quoted segments stay separate.
-                int suffixLen = litExpr.HasSuffix ? litExpr.Literal.GetSuffixSpan().Length : 0;
-                if (suffixLen > 0 && suffixLen <= span.Value.Length)
-                    EmitTokenSpan(tokens, span.Value.End - suffixLen, suffixLen, tokenType);
-                continue;
-            }
-
-            EmitTokenSpan(tokens, span.Value.Start, span.Value.Length, tokenType);
-        }
-
-        AddLiteralSemanticTokens(tokens);
-
-        return tokens.OrderBy(t => t.Line).ThenBy(t => t.Column).ToList();
-    }
-
-    private void AddLiteralSemanticTokens(List<SemanticTokenInfo> tokens)
-    {
-        foreach (var (lit, info) in LiteralInfos)
-        {
-            var tokSpan = lit.Literal.Span;
-            if (tokSpan.Length == 0 || tokSpan.End > SyntaxTree.SourceText.Length)
-                continue;
-
-            int suffixLen = lit.HasSuffix && NodeSymbols.ContainsKey(lit)
-                ? lit.Literal.GetSuffixSpan().Length
-                : 0;
-            int litEnd = Math.Max(tokSpan.Start, tokSpan.End - suffixLen);
-            int cursor = tokSpan.Start;
-
-            foreach (var esc in info.EscapeSpans)
-            {
-                if (esc.Start < cursor || esc.End > litEnd)
-                    continue;
-
-                if (esc.Start > cursor)
-                    EmitTokenSpan(tokens, cursor, esc.Start - cursor, "string");
-
-                EmitTokenSpan(tokens, esc.Start, esc.Length, "escapeSequence");
-                cursor = esc.End;
-            }
-
-            if (litEnd > cursor)
-                EmitTokenSpan(tokens, cursor, litEnd - cursor, "string");
-        }
-    }
-
-    private void EmitTokenSpan(List<SemanticTokenInfo> tokens, int startOffset, int length, string tokenType)
-    {
-        if (length <= 0)
-            return;
-
-        var span = new TextSpan(startOffset, length);
-        int line = span.GetStartLine(SyntaxTree.SourceText) + 1;
-        int col = span.GetStartColumn(SyntaxTree.SourceText) + 1;
-        tokens.Add(new SemanticTokenInfo(line, col, length, tokenType));
-    }
+    public IReadOnlyList<SemanticTokenInfo> GetSemanticTokens() =>
+        new SemanticTokenClassifier(this).Classify();
 
     // --- Private Helpers ---
+
+    private ResolvedTree.MacroInvocationSite? FindMacroSiteAt(int line, int column)
+    {
+        if (MacroInvocations.Count == 0)
+            return null;
+
+        var lines = SyntaxTree.SourceText.Lines;
+        if (line < 1 || line > lines.Length)
+            return null;
+
+        int offset = lines[line - 1].Start + Math.Max(0, column - 1);
+        foreach (var site in MacroInvocations)
+        {
+            if (offset >= site.Span.Start && offset <= site.Span.End)
+                return site;
+        }
+        return null;
+    }
+
+    private static TextSpan? GetReferenceHighlightSpan(SyntaxNode refNode) => refNode switch
+    {
+        CallExpression call => call.Callee switch
+        {
+            IdentifierNameExpression id => id.Identifier.Span,
+            GenericNameExpression gen => gen.Identifier.Span,
+            MemberAccessExpression ma => ma.Identifier.Span,
+            ScopeResolutionExpression sr => GetReferenceHighlightSpan(sr.Member),
+            _ => call.Callee.GetSpan()
+        },
+        MemberAccessExpression access => access.Identifier.Span,
+        ScopeResolutionExpression scope => GetReferenceHighlightSpan(scope.Member),
+        IdentifierNameExpression id => id.Identifier.Span,
+        GenericNameExpression gen => gen.Identifier.Span,
+        SimpleType st => st.Name.Span,
+        GenericType gt => gt.Name.Span,
+        AttributeApplication attr => attr.Name.GetSpan(),
+        EnumVariantPattern evp => evp.Name.GetSpan(),
+        VariablePattern vp => vp.Name.GetSpan(),
+        _ => null
+    };
 
     private Symbol? ResolveSymbolAtNode(SyntaxNode node, List<SyntaxNode> ancestors)
     {
@@ -485,15 +522,43 @@ public sealed class SemanticModel
             TopLevelTypeDeclaration topType => FindDeclaredSymbol(topType.Type),
             TopLevelFunctionDeclaration topFn => FindDeclaredSymbol(topFn.Function),
             TopLevelVariableDeclaration topVar => FindDeclaredSymbol(topVar.Declaration),
+            TopLevelConstantDeclaration topConst => FindDeclaredSymbol(topConst.Declaration),
+            TopLevelAliasDeclaration topAlias => FindDeclaredSymbol(topAlias.Alias),
+            TopLevelMacroDeclaration topMacro => FindDeclaredSymbol(topMacro.Macro),
+            TopLevelAttributeDeclaration topAttr => FindDeclaredSymbol(topAttr.Attribute),
+            TopLevelExtensionDeclaration topExt => FindDeclaredSymbol(topExt.Extension),
+            MemberTypeDeclaration memType => FindDeclaredSymbol(memType.Type),
             MemberFunctionDeclaration memFn => FindDeclaredSymbol(memFn.Function),
             MemberFieldDeclaration memFld => FindDeclaredSymbol(memFld.Declaration),
+            MemberConstantDeclaration memConst => FindDeclaredSymbol(memConst.Declaration),
+            MemberAliasDeclaration memAlias => FindDeclaredSymbol(memAlias.Alias),
+            MemberMacroDeclaration memMacro => FindDeclaredSymbol(memMacro.Macro),
+            MemberAttributeDeclaration memAttr => FindDeclaredSymbol(memAttr.Attribute),
+            LocalTypeDeclaration localType => FindDeclaredSymbol(localType.Type),
+            LocalFunctionDeclaration localFn => FindDeclaredSymbol(localFn.Function),
+            LocalVariableDeclarationStatement localVar => FindDeclaredSymbol(localVar.Declaration),
+            LocalConstantDeclaration localConst => FindDeclaredSymbol(localConst.Declaration),
+            LocalAliasDeclaration localAlias => FindDeclaredSymbol(localAlias.Alias),
+            LocalMacroDeclaration localMacro => FindDeclaredSymbol(localMacro.Macro),
+            LocalAttributeDeclaration localAttr => FindDeclaredSymbol(localAttr.Attribute),
             TypeDeclaration td => context.TypeSymbols.FirstOrDefault(t => t.Syntax == td)
                 ?? (Symbol?)context.NestedTypeSymbols.FirstOrDefault(nt => nt.Syntax == td),
             FunctionDeclaration fd => context.FunctionSymbols.FirstOrDefault(f => f.Syntax == fd)
                 ?? (Symbol?)context.MethodSymbols.FirstOrDefault(m => m.Syntax == fd),
             VariableDeclaration vd => context.GlobalVariableSymbols.FirstOrDefault(g => g.Syntax == vd)
-                ?? (Symbol?)context.FieldSymbols.FirstOrDefault(f => f.Syntax == vd),
+                ?? context.FieldSymbols.FirstOrDefault(f => f.Syntax == vd)
+                ?? (Symbol?)context.LocalVariableSymbols.FirstOrDefault(l => l.Syntax == vd),
+            ConstantDeclaration cd => context.ConstantSymbols.FirstOrDefault(c => c.Syntax == cd),
+            MemberPropertyDeclaration pd => context.PropertySymbols.FirstOrDefault(p => p.Syntax == pd),
+            EnumVariant ev => context.EnumVariantSymbols.FirstOrDefault(v => v.Syntax == ev),
+            MacroDeclaration md => context.MacroSymbols.FirstOrDefault(m => m.Syntax == md),
+            AliasDeclaration ad => context.AliasSymbols.FirstOrDefault(a => a.Syntax == ad),
+            AttributeSignature attrSig => context.AttributeSymbols.FirstOrDefault(a => a.Syntax == attrSig)
+                ?? (Symbol?)context.NestedAttributeSymbols.FirstOrDefault(na => na.Syntax == attrSig),
+            GenericParameterSyntax gp => context.GenericParameterSymbols.FirstOrDefault(g => g.Syntax == gp),
+            ExtensionDeclaration ed => context.ExtensionSymbols.FirstOrDefault(e => e.Syntax == ed),
             Parameter p => context.ParameterSymbols.FirstOrDefault(ps => ps.Syntax == p),
+            TopLevelLabelStatement or LocalLabelStatement => context.LabelSymbols.FirstOrDefault(l => l.Syntax == node),
             _ => null
         };
     }
@@ -506,8 +571,18 @@ public sealed class SemanticModel
         MethodSymbol m => m.Syntax,
         GlobalVariableSymbol g => g.Syntax,
         FieldSymbol fld => fld.Syntax,
+        LocalVariableSymbol lv => lv.Syntax,
+        ConstantSymbol c => c.Syntax,
+        PropertySymbol prop => prop.Syntax,
+        EnumVariantSymbol ev => ev.Syntax,
+        MacroSymbol macro => macro.Syntax,
+        AttributeSymbol attr => attr.Syntax,
+        NestedAttributeSymbol nattr => nattr.Syntax,
+        GenericParameterSymbol gp => gp.Syntax,
+        ExtensionSymbol ext => ext.Syntax,
         ParameterSymbol p => p.Syntax,
         AliasSymbol a => a.Syntax,
+        LabelSymbol lbl => lbl.Syntax,
         _ => null
     };
 
@@ -519,8 +594,18 @@ public sealed class SemanticModel
         MethodSymbol m => m.Syntax?.Signature.Identifier.GetSpan(),
         GlobalVariableSymbol g => g.Syntax?.Declarator.Identifier.GetSpan(),
         FieldSymbol fld => fld.Syntax?.Declarator.Identifier.GetSpan(),
+        LocalVariableSymbol lv => lv.Syntax?.Declarator.Identifier.GetSpan(),
+        ConstantSymbol c => c.Syntax?.Identifier.GetSpan(),
+        PropertySymbol prop => prop.Syntax?.Identifier.GetSpan(),
+        EnumVariantSymbol ev => ev.Syntax?.Name.GetSpan(),
+        MacroSymbol macro => macro.Syntax.Name.GetSpan(),
+        AttributeSymbol attr => attr.Syntax?.Name.GetSpan(),
+        NestedAttributeSymbol nattr => nattr.Syntax?.Name.GetSpan(),
+        GenericParameterSymbol gp => gp.Syntax?.Identifier.GetSpan(),
+        ExtensionSymbol ext => ext.Syntax?.TargetType.GetSpan(),
         ParameterSymbol p => p.Syntax?.Declarator.Identifier.GetSpan(),
         AliasSymbol a => a.Syntax?.Name.GetSpan(),
+        LabelSymbol lbl => (lbl.Syntax as LocalLabelStatement)?.Identifier.GetSpan() ?? (lbl.Syntax as TopLevelLabelStatement)?.Identifier.GetSpan(),
         _ => null
     };
 
@@ -550,10 +635,19 @@ public sealed class SemanticModel
         TypeSymbol t => $"{t.TypeKind.ToString().ToLowerInvariant()} {t.Name.Text}",
         NestedTypeSymbol nt => $"{nt.TypeKind.ToString().ToLowerInvariant()} {nt.Name.Text}",
         GlobalVariableSymbol g => $"global {g.Name.Text}: {g.Type.ToDisplayString(Compilation.Context)}",
+        LocalVariableSymbol lv => $"let {lv.Name.Text}: {lv.Type.ToDisplayString(Compilation.Context)}",
+        ConstantSymbol c => $"const {c.Name.Text}: {c.Type.ToDisplayString(Compilation.Context)}",
         FieldSymbol fld => $"field {fld.Name.Text}: {fld.Type.ToDisplayString(Compilation.Context)}",
         ParameterSymbol p => $"parameter {p.Name.Text}: {p.Type.ToDisplayString(Compilation.Context)}",
         PropertySymbol prop => $"property {prop.Name.Text}: {prop.Type.ToDisplayString(Compilation.Context)}",
+        EnumVariantSymbol ev => $"variant {ev.Name.Text}",
+        MacroSymbol macro => $"macro ${macro.Name.Text}",
+        GenericParameterSymbol gp => $"type parameter {gp.Name.Text}",
+        AttributeSymbol attr => $"attribute {attr.Name.Text}",
+        NestedAttributeSymbol nattr => $"attribute {nattr.Name.Text}",
+        ExtensionSymbol ext => $"extension {ext.TargetTypeRef.ToDisplayString(Compilation.Context)}",
         AliasSymbol a => $"alias {a.Name.Text} = {a.Target.ToDisplayString(Compilation.Context)}",
+        LabelSymbol lbl => $"label {lbl.Name.Text}",
         _ => symbol.Name.Text
     };
 
@@ -564,9 +658,12 @@ public sealed class SemanticModel
         TypeSymbol t => ResolutionContext.GetQualifiedSymbolName(t, Compilation.Context),
         NestedTypeSymbol nt => ResolutionContext.GetQualifiedSymbolName(nt, Compilation.Context),
         GlobalVariableSymbol g => g.Type.ToDisplayString(Compilation.Context),
+        LocalVariableSymbol lv => lv.Type.ToDisplayString(Compilation.Context),
+        ConstantSymbol c => c.Type.ToDisplayString(Compilation.Context),
         FieldSymbol fld => fld.Type.ToDisplayString(Compilation.Context),
         ParameterSymbol p => p.Type.ToDisplayString(Compilation.Context),
         PropertySymbol prop => prop.Type.ToDisplayString(Compilation.Context),
+        EnumVariantSymbol ev => Compilation.Context.GetTypeSymbol(ev.ContainingType)?.Name.Text,
         _ => null
     };
 
@@ -604,53 +701,30 @@ public sealed class SemanticModel
     {
         foreach (var member in members)
         {
+            if (member.GetSource() is { } memSrc && !ReferenceEquals(memSrc, SyntaxTree.SourceText))
+                continue;
+
             switch (member)
             {
-                case TopLevelTypeDeclaration topType:
+                case NamespaceDeclaration nsDecl:
                     {
-                        var td = topType.Type;
-                        var span = td.GetSpan() ?? default;
-                        var nameSpan = td.Name.GetSpan() ?? span;
+                        var span = nsDecl.GetSpan() ?? default;
+                        var nameSpan = nsDecl.Name.GetSpan() ?? span;
                         var children = new List<DocumentSymbolInfo>();
-
-                        if (td.Body is TypeBlockBody block)
-                        {
-                            foreach (var m in block.Members)
-                            {
-                                if (m is MemberFunctionDeclaration memFn)
-                                {
-                                    var fn = memFn.Function;
-                                    var mSpan = fn.GetSpan() ?? default;
-                                    var mNameSpan = fn.Signature.Identifier.GetSpan() ?? mSpan;
-                                    children.Add(new DocumentSymbolInfo(
-                                        GetNameText(fn.Signature.Identifier),
-                                        "method",
-                                        TextSpanInfo.FromSpan(mSpan, SyntaxTree.SourceText),
-                                        TextSpanInfo.FromSpan(mNameSpan, SyntaxTree.SourceText),
-                                        fn.Signature.ReturnType?.ToString()));
-                                }
-                                else if (m is MemberFieldDeclaration memFld)
-                                {
-                                    var fld = memFld.Declaration;
-                                    var fSpan = fld.GetSpan() ?? default;
-                                    var fNameSpan = fld.Declarator.Identifier.GetSpan() ?? fSpan;
-                                    children.Add(new DocumentSymbolInfo(
-                                        GetNameText(fld.Declarator.Identifier),
-                                        "field",
-                                        TextSpanInfo.FromSpan(fSpan, SyntaxTree.SourceText),
-                                        TextSpanInfo.FromSpan(fNameSpan, SyntaxTree.SourceText),
-                                        fld.Type.ToString()));
-                                }
-                            }
-                        }
-
+                        if (nsDecl.Body is NamespaceBlockBody nsBlock)
+                            ExtractDocumentSymbols(nsBlock.Members, children);
                         results.Add(new DocumentSymbolInfo(
-                            GetNameText(td.Name),
-                            td.Kind.ToString().ToLowerInvariant(),
+                            GetNameText(nsDecl.Name),
+                            "namespace",
                             TextSpanInfo.FromSpan(span, SyntaxTree.SourceText),
                             TextSpanInfo.FromSpan(nameSpan, SyntaxTree.SourceText),
                             null,
                             children.Count > 0 ? children : null));
+                        break;
+                    }
+                case TopLevelTypeDeclaration topType:
+                    {
+                        results.Add(BuildTypeDocumentSymbol(topType.Type));
                         break;
                     }
                 case TopLevelFunctionDeclaration topFn:
@@ -677,6 +751,162 @@ public sealed class SemanticModel
                             TextSpanInfo.FromSpan(span, SyntaxTree.SourceText),
                             TextSpanInfo.FromSpan(nameSpan, SyntaxTree.SourceText),
                             varDecl.Type.ToString()));
+                        break;
+                    }
+                case TopLevelConstantDeclaration topConst:
+                    {
+                        var cd = topConst.Declaration;
+                        var span = cd.GetSpan() ?? default;
+                        var nameSpan = cd.Identifier.GetSpan() ?? span;
+                        results.Add(new DocumentSymbolInfo(
+                            GetNameText(cd.Identifier),
+                            "constant",
+                            TextSpanInfo.FromSpan(span, SyntaxTree.SourceText),
+                            TextSpanInfo.FromSpan(nameSpan, SyntaxTree.SourceText),
+                            cd.Type?.ToString()));
+                        break;
+                    }
+                case TopLevelMacroDeclaration topMacro:
+                    {
+                        var md = topMacro.Macro;
+                        var span = md.GetSpan() ?? default;
+                        var nameSpan = md.Name.GetSpan() ?? span;
+                        results.Add(new DocumentSymbolInfo(
+                            "$" + md.Name.Value,
+                            "macro",
+                            TextSpanInfo.FromSpan(span, SyntaxTree.SourceText),
+                            TextSpanInfo.FromSpan(nameSpan, SyntaxTree.SourceText)));
+                        break;
+                    }
+                case TopLevelAliasDeclaration topAlias:
+                    {
+                        var ad = topAlias.Alias;
+                        var span = ad.GetSpan() ?? default;
+                        var nameSpan = ad.Name.GetSpan() ?? span;
+                        results.Add(new DocumentSymbolInfo(
+                            GetNameText(ad.Name),
+                            "type",
+                            TextSpanInfo.FromSpan(span, SyntaxTree.SourceText),
+                            TextSpanInfo.FromSpan(nameSpan, SyntaxTree.SourceText),
+                            ad.Target.ToString()));
+                        break;
+                    }
+                case TopLevelExtensionDeclaration topExt:
+                    {
+                        var ed = topExt.Extension;
+                        var span = ed.GetSpan() ?? default;
+                        var nameSpan = ed.TargetType.GetSpan() ?? span;
+                        var children = new List<DocumentSymbolInfo>();
+                        ExtractTypeBodyMembers(ed.Body, children);
+                        results.Add(new DocumentSymbolInfo(
+                            $"extension {ed.TargetType}",
+                            "struct",
+                            TextSpanInfo.FromSpan(span, SyntaxTree.SourceText),
+                            TextSpanInfo.FromSpan(nameSpan, SyntaxTree.SourceText),
+                            null,
+                            children.Count > 0 ? children : null));
+                        break;
+                    }
+            }
+        }
+    }
+
+    private DocumentSymbolInfo BuildTypeDocumentSymbol(TypeDeclaration td)
+    {
+        var span = td.GetSpan() ?? default;
+        var nameSpan = td.Name.GetSpan() ?? span;
+        var children = new List<DocumentSymbolInfo>();
+        ExtractTypeBodyMembers(td.Body, children);
+
+        return new DocumentSymbolInfo(
+            GetNameText(td.Name),
+            td.Kind.ToString().ToLowerInvariant(),
+            TextSpanInfo.FromSpan(span, SyntaxTree.SourceText),
+            TextSpanInfo.FromSpan(nameSpan, SyntaxTree.SourceText),
+            null,
+            children.Count > 0 ? children : null);
+    }
+
+    private void ExtractTypeBodyMembers(TypeBody body, List<DocumentSymbolInfo> children)
+    {
+        if (body is TypeEnumBody enumBody)
+        {
+            foreach (var variant in enumBody.Variants)
+            {
+                var vSpan = variant.GetSpan() ?? default;
+                var vNameSpan = variant.Name.GetSpan() ?? vSpan;
+                children.Add(new DocumentSymbolInfo(
+                    GetNameText(variant.Name),
+                    "enumMember",
+                    TextSpanInfo.FromSpan(vSpan, SyntaxTree.SourceText),
+                    TextSpanInfo.FromSpan(vNameSpan, SyntaxTree.SourceText)));
+            }
+            ExtractMemberListSymbols(enumBody.Members, children);
+        }
+        else if (body is TypeBlockBody block)
+        {
+            ExtractMemberListSymbols(block.Members, children);
+        }
+    }
+
+    private void ExtractMemberListSymbols(IEnumerable<Member> members, List<DocumentSymbolInfo> children)
+    {
+        foreach (var m in members)
+        {
+            switch (m)
+            {
+                case MemberTypeDeclaration memType:
+                    children.Add(BuildTypeDocumentSymbol(memType.Type));
+                    break;
+                case MemberFunctionDeclaration memFn:
+                    {
+                        var fn = memFn.Function;
+                        var mSpan = fn.GetSpan() ?? default;
+                        var mNameSpan = fn.Signature.Identifier.GetSpan() ?? mSpan;
+                        children.Add(new DocumentSymbolInfo(
+                            GetNameText(fn.Signature.Identifier),
+                            "method",
+                            TextSpanInfo.FromSpan(mSpan, SyntaxTree.SourceText),
+                            TextSpanInfo.FromSpan(mNameSpan, SyntaxTree.SourceText),
+                            fn.Signature.ReturnType?.ToString()));
+                        break;
+                    }
+                case MemberFieldDeclaration memFld:
+                    {
+                        var fld = memFld.Declaration;
+                        var fSpan = fld.GetSpan() ?? default;
+                        var fNameSpan = fld.Declarator.Identifier.GetSpan() ?? fSpan;
+                        children.Add(new DocumentSymbolInfo(
+                            GetNameText(fld.Declarator.Identifier),
+                            "field",
+                            TextSpanInfo.FromSpan(fSpan, SyntaxTree.SourceText),
+                            TextSpanInfo.FromSpan(fNameSpan, SyntaxTree.SourceText),
+                            fld.Type.ToString()));
+                        break;
+                    }
+                case MemberPropertyDeclaration memProp:
+                    {
+                        var pSpan = memProp.GetSpan() ?? default;
+                        var pNameSpan = memProp.Identifier.GetSpan() ?? pSpan;
+                        children.Add(new DocumentSymbolInfo(
+                            GetNameText(memProp.Identifier),
+                            "property",
+                            TextSpanInfo.FromSpan(pSpan, SyntaxTree.SourceText),
+                            TextSpanInfo.FromSpan(pNameSpan, SyntaxTree.SourceText),
+                            memProp.Type.ToString()));
+                        break;
+                    }
+                case MemberConstantDeclaration memConst:
+                    {
+                        var cd = memConst.Declaration;
+                        var cSpan = cd.GetSpan() ?? default;
+                        var cNameSpan = cd.Identifier.GetSpan() ?? cSpan;
+                        children.Add(new DocumentSymbolInfo(
+                            GetNameText(cd.Identifier),
+                            "constant",
+                            TextSpanInfo.FromSpan(cSpan, SyntaxTree.SourceText),
+                            TextSpanInfo.FromSpan(cNameSpan, SyntaxTree.SourceText),
+                            cd.Type?.ToString()));
                         break;
                     }
             }

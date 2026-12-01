@@ -70,14 +70,15 @@ public static class MahoCompiler
         CompilationOptions? options = null,
         string? projectName = null,
         IReadOnlyList<Compilation>? referencedCompilations = null,
-        Compilation? cachedCompilation = null)
+        Compilation? cachedCompilation = null,
+        IReadOnlyDictionary<string, string>? sourceOverrides = null)
     {
         options ??= CompilationOptions.Default;
 
         if (rootPath is not null && options.RootDirectory is null)
             options = options with { RootDirectory = rootPath };
 
-        return Compilation.FromFiles(filePaths, projectName, options, referencedCompilations, cachedCompilation);
+        return Compilation.FromFiles(filePaths, projectName, options, referencedCompilations, cachedCompilation, sourceOverrides);
     }
 
     /// <summary>

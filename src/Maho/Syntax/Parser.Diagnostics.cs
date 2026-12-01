@@ -129,9 +129,10 @@ internal sealed partial class Parser
     }
 
     /// <summary> Expects an identifier token and recovers with a synthetic placeholder if needed. </summary>
-    private Token ExpectIdentifierToken(string? context = null)
+    private Token ExpectIdentifierToken(string? context = null, bool validateDeclarationName = false)
     {
-        if (CurrentToken.Kind is TokenKind.Identifier)
+        if (CurrentToken.Kind is TokenKind.Identifier &&
+            (!validateDeclarationName || CanBeDeclaredIdentifier(CurrentToken.MatchingKind)))
             return Consume();
 
         diagnostics.ReportExpectedIdentifier(CurrentToken.Span, GetTokenDisplay(CurrentToken), context, CurrentToken.Source);

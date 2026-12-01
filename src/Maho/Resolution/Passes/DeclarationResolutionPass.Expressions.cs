@@ -386,11 +386,12 @@ internal sealed partial class DeclarationResolutionPass
         switch (pattern)
         {
             case VariablePattern varPat:
-                context.CreateLocalVariableSymbol(
+                var varSym = context.CreateLocalVariableSymbol(
                     armScope,
                     context.GetScopedSymbolName(varPat.Name).Last,
                     default,
                     null);
+                context.ResolvedTree.AddReference(varPat, ResolutionContext.GetHandle(varSym));
                 break;
 
             case LiteralPattern lit:
@@ -415,12 +416,13 @@ internal sealed partial class DeclarationResolutionPass
                 if (typePat.Variable is not null)
                 {
                     var resolvedType = ResolveType(typePat.Type, armScope, reportDiagnostics: false);
-                    var varSym = context.CreateLocalVariableSymbol(
+                    var varSym2 = context.CreateLocalVariableSymbol(
                         armScope,
                         context.GetScopedSymbolName(typePat.Variable).Last,
                         default,
                         null);
-                    varSym.Type = resolvedType;
+                    varSym2.Type = resolvedType;
+                    context.ResolvedTree.AddReference(typePat.Variable, ResolutionContext.GetHandle(varSym2));
                 }
                 break;
         }

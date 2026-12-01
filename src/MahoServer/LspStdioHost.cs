@@ -1,0 +1,758 @@
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using System.Threading;
+using System.Threading.Tasks;
+
+namespace Maho.Server;
+
+/// <summary>
+/// Generic Language Server Protocol (LSP 3.17) router living inside <c>MahoServer</c>.
+/// Tracks open unsaved editor buffers, queries a caller-supplied project resolver callback
+/// (for <c>.mhpr</c> / version discovery in Miryo), and dispatches incremental analysis and semantic
+/// queries to the appropriate versioned <c>maho-server</c> daemon via <see cref="CompilerServerClient"/>.
+/// </summary>
+public sealed class LspStdioHost
+{
+    private readonly string defaultVersion;
+    private readonly string? mahoHome;
+    private readonly Func<string, CompilerProjectContext?> projectResolver;
+    private readonly LspTransport transport;
+
+    private readonly ConcurrentDictionary<string, string> openDocuments = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, HashSet<string>> publishedUrisByProject = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, CancellationTokenSource> pendingDebounce = new(StringComparer.OrdinalIgnoreCase);
+    private readonly SemaphoreSlim analyzeGate = new(1, 1);
+
+    private bool supportsSemanticTokensRefresh;
+    private bool shutdownRequested;
+    private int serverRequestCounter;
+
+    public LspStdioHost(
+        string defaultVersion,
+        string? mahoHome,
+        Func<string, CompilerProjectContext?> projectResolver,
+        Stream input,
+        Stream output)
+    {
+        this.defaultVersion = defaultVersion;
+        this.mahoHome = mahoHome;
+        this.projectResolver = projectResolver ?? throw new ArgumentNullException(nameof(projectResolver));
+        transport = new LspTransport(input, output);
+    }
+
+    /// <summary>Runs the LSP JSON-RPC loop until client <c>exit</c> or EOF, returning standard exit code (0 on clean shutdown, 1 otherwise).</summary>
+    public async Task<int> RunAsync(CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            while (!cancellationToken.IsCancellationRequested)
+            {
+                using JsonDocument? doc = await transport.ReadMessageAsync(cancellationToken).ConfigureAwait(false);
+                if (doc is null)
+                    return shutdownRequested ? 0 : 1;
+
+                var root = doc.RootElement;
+                if (!root.TryGetProperty("method", out var methodProp))
+                    continue; // Ignore responses to server-initiated requests (e.g. semanticTokens/refresh)
+
+                string? method = methodProp.GetString();
+                if (method is null)
+                    continue;
+
+                bool hasId = root.TryGetProperty("id", out var idElem);
+                JsonElement idClone = hasId ? idElem.Clone() : default;
+                JsonElement paramsElem = root.TryGetProperty("params", out var p) ? p.Clone() : default;
+
+                if (method == "exit")
+                    return shutdownRequested ? 0 : 1;
+
+                if (hasId)
+                {
+                    object? responseResult = await HandleRequestAsync(method, paramsElem, cancellationToken).ConfigureAwait(false);
+                    await SendResponseAsync(idClone, responseResult, cancellationToken).ConfigureAwait(false);
+                }
+                else
+                {
+                    await HandleNotificationAsync(method, paramsElem, cancellationToken).ConfigureAwait(false);
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            return shutdownRequested ? 0 : 1;
+        }
+        catch (Exception ex)
+        {
+            try { await Console.Error.WriteLineAsync($"[maho-ls] fatal error: {ex.Message}").ConfigureAwait(false); } catch { }
+            return 1;
+        }
+
+        return shutdownRequested ? 0 : 1;
+    }
+
+    /// <summary>
+    /// Called by the host wrapper (e.g. Miryo's file watcher) when project files (<c>.mhpr</c>, <c>.mh</c>)
+    /// change externally so diagnostics and semantic tokens refresh automatically.
+    /// </summary>
+    public async Task NotifyProjectChangedAsync(CancellationToken cancellationToken = default)
+    {
+        foreach (string path in openDocuments.Keys.ToArray())
+            await AnalyzeAndPublishAsync(path, cancellationToken).ConfigureAwait(false);
+
+        if (supportsSemanticTokensRefresh)
+        {
+            int reqId = Interlocked.Increment(ref serverRequestCounter);
+            await transport.WriteMessageAsync(new
+            {
+                jsonrpc = "2.0",
+                id = reqId,
+                method = "workspace/semanticTokens/refresh"
+            }, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    private async Task<object?> HandleRequestAsync(string method, JsonElement @params, CancellationToken ct)
+    {
+        switch (method)
+        {
+            case "initialize":
+                if (@params.ValueKind == JsonValueKind.Object &&
+                    @params.TryGetProperty("capabilities", out var caps) &&
+                    caps.TryGetProperty("workspace", out var wsCaps) &&
+                    wsCaps.TryGetProperty("semanticTokens", out var stCaps) &&
+                    stCaps.TryGetProperty("refreshSupport", out var rsProp) &&
+                    rsProp.ValueKind == JsonValueKind.True)
+                {
+                    supportsSemanticTokensRefresh = true;
+                }
+
+                return new
+                {
+                    capabilities = new
+                    {
+                        positionEncoding = "utf-16",
+                        textDocumentSync = new
+                        {
+                            openClose = true,
+                            change = 2, // Incremental
+                            save = new { includeText = true }
+                        },
+                        semanticTokensProvider = new
+                        {
+                            legend = new
+                            {
+                                tokenTypes = SemanticTokensEncoder.TokenTypes,
+                                tokenModifiers = SemanticTokensEncoder.TokenModifiers
+                            },
+                            full = true,
+                            range = true
+                        },
+                        hoverProvider = true,
+                        definitionProvider = true,
+                        referencesProvider = true,
+                        documentSymbolProvider = true,
+                        completionProvider = new { triggerCharacters = new[] { ".", ":" } },
+                        signatureHelpProvider = new { triggerCharacters = new[] { "(", "," } }
+                    },
+                    serverInfo = new { name = "miryo-ls (via MahoServer)", version = defaultVersion }
+                };
+
+            case "shutdown":
+                shutdownRequested = true;
+                return null;
+
+            case "textDocument/semanticTokens/full":
+                {
+                    string? path = ExtractTextDocumentPath(@params);
+                    if (path is null) return new { data = Array.Empty<int>() };
+                    var resp = await ExecuteToolingAsync("textDocument/semanticTokens", path, 1, 1, ct).ConfigureAwait(false);
+                    return new { data = SemanticTokensEncoder.Encode(resp?.Result) };
+                }
+
+            case "textDocument/semanticTokens/range":
+                {
+                    string? path = ExtractTextDocumentPath(@params);
+                    if (path is null) return new { data = Array.Empty<int>() };
+                    int startLine = 0, startChar = 0, endLine = int.MaxValue, endChar = int.MaxValue;
+                    if (@params.TryGetProperty("range", out var range))
+                    {
+                        if (range.TryGetProperty("start", out var st))
+                        {
+                            startLine = st.TryGetProperty("line", out var sl) ? sl.GetInt32() : 0;
+                            startChar = st.TryGetProperty("character", out var sc) ? sc.GetInt32() : 0;
+                        }
+                        if (range.TryGetProperty("end", out var en))
+                        {
+                            endLine = en.TryGetProperty("line", out var el) ? el.GetInt32() : int.MaxValue;
+                            endChar = en.TryGetProperty("character", out var ec) ? ec.GetInt32() : int.MaxValue;
+                        }
+                    }
+                    var resp = await ExecuteToolingAsync("textDocument/semanticTokens", path, 1, 1, ct).ConfigureAwait(false);
+                    return new { data = SemanticTokensEncoder.Encode(resp?.Result, startLine, startChar, endLine, endChar) };
+                }
+
+            case "textDocument/hover":
+                {
+                    if (!TryExtractPositionParams(@params, out string? path, out int line, out int col))
+                        return null;
+                    var resp = await ExecuteToolingAsync("textDocument/hover", path!, line, col, ct).ConfigureAwait(false);
+                    return ConvertHover(resp?.Result);
+                }
+
+            case "textDocument/definition":
+                {
+                    if (!TryExtractPositionParams(@params, out string? path, out int line, out int col))
+                        return null;
+                    var resp = await ExecuteToolingAsync("textDocument/definition", path!, line, col, ct).ConfigureAwait(false);
+                    return ConvertDefinition(resp?.Result);
+                }
+
+            case "textDocument/references":
+                {
+                    if (!TryExtractPositionParams(@params, out string? path, out int line, out int col))
+                        return Array.Empty<object>();
+                    var resp = await ExecuteToolingAsync("textDocument/references", path!, line, col, ct).ConfigureAwait(false);
+                    return ConvertReferences(resp?.Result);
+                }
+
+            case "textDocument/documentSymbol":
+                {
+                    string? path = ExtractTextDocumentPath(@params);
+                    if (path is null) return Array.Empty<object>();
+                    var resp = await ExecuteToolingAsync("textDocument/documentSymbol", path, 1, 1, ct).ConfigureAwait(false);
+                    return ConvertDocumentSymbols(resp?.Result);
+                }
+
+            case "textDocument/completion":
+                {
+                    if (!TryExtractPositionParams(@params, out string? path, out int line, out int col))
+                        return Array.Empty<object>();
+                    var resp = await ExecuteToolingAsync("textDocument/completion", path!, line, col, ct).ConfigureAwait(false);
+                    return ConvertCompletions(resp?.Result);
+                }
+
+            case "textDocument/signatureHelp":
+                {
+                    if (!TryExtractPositionParams(@params, out string? path, out int line, out int col))
+                        return null;
+                    var resp = await ExecuteToolingAsync("textDocument/signatureHelp", path!, line, col, ct).ConfigureAwait(false);
+                    return ConvertSignatureHelp(resp?.Result);
+                }
+
+            default:
+                return null;
+        }
+    }
+
+    private async Task HandleNotificationAsync(string method, JsonElement @params, CancellationToken ct)
+    {
+        switch (method)
+        {
+            case "textDocument/didOpen":
+                {
+                    if (@params.TryGetProperty("textDocument", out var td) &&
+                        td.TryGetProperty("uri", out var uriProp) &&
+                        td.TryGetProperty("text", out var textProp))
+                    {
+                        string? path = UriToPath(uriProp.GetString());
+                        if (path is not null)
+                        {
+                            openDocuments[path] = textProp.GetString() ?? string.Empty;
+                            await AnalyzeAndPublishAsync(path, ct).ConfigureAwait(false);
+                        }
+                    }
+                    break;
+                }
+
+            case "textDocument/didChange":
+                {
+                    string? path = ExtractTextDocumentPath(@params);
+                    if (path is not null && @params.TryGetProperty("contentChanges", out var changes) && changes.ValueKind == JsonValueKind.Array)
+                    {
+                        string current = openDocuments.GetValueOrDefault(path) ?? (File.Exists(path) ? File.ReadAllText(path) : string.Empty);
+                        current = ApplyContentChanges(current, changes);
+                        openDocuments[path] = current;
+                        ScheduleDebouncedPublish(path);
+                    }
+                    break;
+                }
+
+            case "textDocument/didSave":
+                {
+                    string? path = ExtractTextDocumentPath(@params);
+                    if (path is not null)
+                    {
+                        if (@params.TryGetProperty("text", out var textProp) && textProp.ValueKind == JsonValueKind.String)
+                            openDocuments[path] = textProp.GetString() ?? string.Empty;
+                        await AnalyzeAndPublishAsync(path, ct).ConfigureAwait(false);
+                    }
+                    break;
+                }
+
+            case "textDocument/didClose":
+                {
+                    string? path = ExtractTextDocumentPath(@params);
+                    if (path is not null)
+                    {
+                        openDocuments.TryRemove(path, out _);
+                        await AnalyzeAndPublishAsync(path, ct).ConfigureAwait(false);
+                    }
+                    break;
+                }
+        }
+    }
+
+    private void ScheduleDebouncedPublish(string filePath)
+    {
+        var cts = new CancellationTokenSource();
+        var prev = pendingDebounce.AddOrUpdate(filePath, cts, (_, existing) =>
+        {
+            existing.Cancel();
+            existing.Dispose();
+            return cts;
+        });
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(50, cts.Token).ConfigureAwait(false);
+                await AnalyzeAndPublishAsync(filePath, cts.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception ex)
+            {
+                try { await Console.Error.WriteLineAsync($"[maho-ls] background publish error: {ex.Message}").ConfigureAwait(false); } catch { }
+            }
+        });
+    }
+
+    private async Task AnalyzeAndPublishAsync(string filePath, CancellationToken ct)
+    {
+        var resp = await ExecuteToolingAsync("tooling/analyze", filePath, 1, 1, ct).ConfigureAwait(false);
+        if (resp?.Files is { Length: > 0 } files)
+            await PublishDiagnosticsAsync(filePath, files, ct).ConfigureAwait(false);
+    }
+
+    private async Task<CompilerToolingResponse?> ExecuteToolingAsync(string method, string filePath, int line1, int col1, CancellationToken ct)
+    {
+        await analyzeGate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            var project = ResolveProject(filePath);
+            var overrides = BuildProjectOverrides(project.SourcePaths, filePath);
+
+            var request = new CompilerToolingRequest(
+                CompilerProtocol.Version,
+                method,
+                filePath,
+                line1,
+                col1,
+                project.ProjectName,
+                project.ModuleName,
+                project.RootDirectory,
+                project.SourcePaths,
+                project.Options,
+                CheckOnly: true,
+                SourceOverrides: overrides);
+
+            var response = CompilerServerClient.QueryTooling(project.TargetVersion, request, mahoHome);
+            return response;
+        }
+        finally
+        {
+            analyzeGate.Release();
+        }
+    }
+
+    private CompilerProjectContext ResolveProject(string filePath)
+    {
+        var resolved = projectResolver(filePath);
+        if (resolved is not null)
+            return resolved;
+
+        string fullPath = Path.GetFullPath(filePath);
+        string dir = Path.GetDirectoryName(fullPath) ?? Directory.GetCurrentDirectory();
+        string name = Path.GetFileNameWithoutExtension(fullPath);
+
+        return new CompilerProjectContext(
+            defaultVersion,
+            name,
+            name,
+            dir,
+            [fullPath],
+            new CompilerOptions
+            {
+                EntryFile = fullPath,
+                ImplicitTopLevel = true,
+                RootDirectory = dir
+            });
+    }
+
+    private Dictionary<string, string>? BuildProjectOverrides(string[] sourcePaths, string focusPath)
+    {
+        if (openDocuments.IsEmpty)
+            return null;
+
+        Dictionary<string, string>? map = null;
+        var pathSet = new HashSet<string>(sourcePaths.Select(Path.GetFullPath), StringComparer.OrdinalIgnoreCase)
+        {
+            Path.GetFullPath(focusPath)
+        };
+
+        foreach (var (docPath, text) in openDocuments)
+        {
+            if (pathSet.Contains(docPath))
+            {
+                map ??= new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                map[docPath] = text;
+            }
+        }
+
+        return map;
+    }
+
+    private async Task PublishDiagnosticsAsync(string anchorPath, CompilerServerFileResult[] files, CancellationToken ct)
+    {
+        string projectKey = projectResolver(anchorPath)?.Options.ProjectFilePath ?? Path.GetDirectoryName(anchorPath) ?? anchorPath;
+        var currentUris = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var file in files)
+        {
+            string uri = PathToUri(file.SourcePath);
+            currentUris.Add(uri);
+
+            var diags = new List<object>(file.Diagnostics.Count);
+            foreach (var d in file.Diagnostics)
+            {
+                diags.Add(new
+                {
+                    range = ToLspRange(d.Span),
+                    severity = d.Severity switch
+                    {
+                        CompilerDiagnosticSeverity.Error => 1,
+                        CompilerDiagnosticSeverity.Warning => 2,
+                        _ => 3
+                    },
+                    code = d.Code,
+                    source = "maho",
+                    message = d.Message
+                });
+            }
+
+            if (!string.IsNullOrWhiteSpace(file.AnalysisError))
+            {
+                diags.Add(new
+                {
+                    range = new { start = new { line = 0, character = 0 }, end = new { line = 0, character = 0 } },
+                    severity = 1,
+                    code = "MH9001",
+                    source = "maho",
+                    message = file.AnalysisError
+                });
+            }
+
+            await transport.WriteMessageAsync(new
+            {
+                jsonrpc = "2.0",
+                method = "textDocument/publishDiagnostics",
+                @params = new { uri, diagnostics = diags }
+            }, ct).ConfigureAwait(false);
+        }
+
+        var prevUris = publishedUrisByProject.GetOrAdd(projectKey, _ => new HashSet<string>(StringComparer.OrdinalIgnoreCase));
+        foreach (string staleUri in prevUris)
+        {
+            if (!currentUris.Contains(staleUri))
+            {
+                await transport.WriteMessageAsync(new
+                {
+                    jsonrpc = "2.0",
+                    method = "textDocument/publishDiagnostics",
+                    @params = new { uri = staleUri, diagnostics = Array.Empty<object>() }
+                }, ct).ConfigureAwait(false);
+            }
+        }
+        publishedUrisByProject[projectKey] = currentUris;
+    }
+
+    private sealed record JsonRpcResponse(
+        [property: JsonPropertyName("jsonrpc")] string Jsonrpc,
+        [property: JsonPropertyName("id")] JsonElement Id,
+        [property: JsonPropertyName("result"), JsonIgnore(Condition = JsonIgnoreCondition.Never)] object? Result);
+
+    private Task SendResponseAsync(JsonElement id, object? result, CancellationToken ct) =>
+        transport.WriteMessageAsync(new JsonRpcResponse("2.0", id, result), ct);
+
+    // --- LSP Mapping Helpers ---
+
+    private static string? ExtractTextDocumentPath(JsonElement @params)
+    {
+        if (@params.ValueKind == JsonValueKind.Object &&
+            @params.TryGetProperty("textDocument", out var td) &&
+            td.TryGetProperty("uri", out var uriProp))
+        {
+            return UriToPath(uriProp.GetString());
+        }
+        return null;
+    }
+
+    private static bool TryExtractPositionParams(JsonElement @params, out string? path, out int line1, out int col1)
+    {
+        path = ExtractTextDocumentPath(@params);
+        line1 = 1;
+        col1 = 1;
+        if (path is null || !@params.TryGetProperty("position", out var pos))
+            return false;
+
+        line1 = (pos.TryGetProperty("line", out var l) ? l.GetInt32() : 0) + 1;
+        col1 = (pos.TryGetProperty("character", out var c) ? c.GetInt32() : 0) + 1;
+        return true;
+    }
+
+    private static string? UriToPath(string? uri)
+    {
+        if (string.IsNullOrWhiteSpace(uri))
+            return null;
+
+        if (Uri.TryCreate(uri, UriKind.Absolute, out var parsed) && parsed.IsFile)
+            return Path.GetFullPath(parsed.LocalPath);
+
+        return Path.GetFullPath(uri);
+    }
+
+    private static string PathToUri(string filePath) =>
+        new Uri(Path.GetFullPath(filePath)).AbsoluteUri;
+
+    private static string ApplyContentChanges(string text, JsonElement changes)
+    {
+        foreach (var change in changes.EnumerateArray())
+        {
+            string newText = change.TryGetProperty("text", out var t) ? (t.GetString() ?? string.Empty) : string.Empty;
+            if (!change.TryGetProperty("range", out var range) || range.ValueKind != JsonValueKind.Object)
+            {
+                text = newText;
+                continue;
+            }
+
+            int startLine = range.GetProperty("start").GetProperty("line").GetInt32();
+            int startChar = range.GetProperty("start").GetProperty("character").GetInt32();
+            int endLine = range.GetProperty("end").GetProperty("line").GetInt32();
+            int endChar = range.GetProperty("end").GetProperty("character").GetInt32();
+
+            int startOffset = GetOffsetFromPosition(text, startLine, startChar);
+            int endOffset = GetOffsetFromPosition(text, endLine, endChar);
+            if (endOffset < startOffset)
+                endOffset = startOffset;
+
+            text = string.Concat(text.AsSpan(0, startOffset), newText, text.AsSpan(endOffset));
+        }
+        return text;
+    }
+
+    private static int GetOffsetFromPosition(string text, int line0, int char0)
+    {
+        int curLine = 0;
+        int i = 0;
+        while (i < text.Length && curLine < line0)
+        {
+            char ch = text[i++];
+            if (ch == '\r')
+            {
+                if (i < text.Length && text[i] == '\n')
+                    i++;
+                curLine++;
+            }
+            else if (ch == '\n')
+            {
+                curLine++;
+            }
+        }
+
+        int lineStart = i;
+        int target = lineStart + Math.Max(0, char0);
+        while (i < text.Length && i < target && text[i] is not '\r' and not '\n')
+            i++;
+
+        return i;
+    }
+
+    private static object ToLspRange(CompilerTextSpan span) => new
+    {
+        start = new { line = Math.Max(0, span.StartLocation.Line - 1), character = Math.Max(0, span.StartLocation.Column - 1) },
+        end = new { line = Math.Max(0, span.EndLocation.Line - 1), character = Math.Max(0, span.EndLocation.Column - 1) }
+    };
+
+    private static object ToLspRange(JsonElement span)
+    {
+        int sl = span.GetProperty("startLocation").GetProperty("line").GetInt32();
+        int sc = span.GetProperty("startLocation").GetProperty("column").GetInt32();
+        int el = span.GetProperty("endLocation").GetProperty("line").GetInt32();
+        int ec = span.GetProperty("endLocation").GetProperty("column").GetInt32();
+        return new
+        {
+            start = new { line = Math.Max(0, sl - 1), character = Math.Max(0, sc - 1) },
+            end = new { line = Math.Max(0, el - 1), character = Math.Max(0, ec - 1) }
+        };
+    }
+
+    private static object? ConvertHover(JsonElement? elem)
+    {
+        if (elem is not { ValueKind: JsonValueKind.Object } obj)
+            return null;
+
+        string display = obj.TryGetProperty("displayString", out var d) ? (d.GetString() ?? string.Empty) : string.Empty;
+        string? doc = obj.TryGetProperty("documentation", out var docProp) ? docProp.GetString() : null;
+
+        var sb = new StringBuilder();
+        sb.Append("```maho\n").Append(display).Append("\n```");
+        if (!string.IsNullOrWhiteSpace(doc))
+            sb.Append("\n\n").Append(doc);
+
+        object? range = obj.TryGetProperty("span", out var span) ? ToLspRange(span) : null;
+        return new
+        {
+            contents = new { kind = "markdown", value = sb.ToString() },
+            range
+        };
+    }
+
+    private static object? ConvertDefinition(JsonElement? elem)
+    {
+        if (elem is not { ValueKind: JsonValueKind.Object } obj ||
+            !obj.TryGetProperty("filePath", out var fp) ||
+            fp.GetString() is not { } path)
+            return null;
+
+        var spanProp = obj.TryGetProperty("selectionSpan", out var sel) ? sel : obj.GetProperty("span");
+        return new
+        {
+            uri = PathToUri(path),
+            range = ToLspRange(spanProp)
+        };
+    }
+
+    private static object[] ConvertReferences(JsonElement? elem)
+    {
+        if (elem is not { ValueKind: JsonValueKind.Array } arr)
+            return [];
+
+        var list = new List<object>(arr.GetArrayLength());
+        foreach (var item in arr.EnumerateArray())
+        {
+            if (item.TryGetProperty("filePath", out var fp) && fp.GetString() is { } path && item.TryGetProperty("span", out var span))
+                list.Add(new { uri = PathToUri(path), range = ToLspRange(span) });
+        }
+        return list.ToArray();
+    }
+
+    private static object[] ConvertDocumentSymbols(JsonElement? elem)
+    {
+        if (elem is not { ValueKind: JsonValueKind.Array } arr)
+            return [];
+
+        var list = new List<object>(arr.GetArrayLength());
+        foreach (var item in arr.EnumerateArray())
+            list.Add(ConvertOneDocumentSymbol(item));
+        return list.ToArray();
+    }
+
+    private static object ConvertOneDocumentSymbol(JsonElement item)
+    {
+        string name = item.TryGetProperty("name", out var n) ? (n.GetString() ?? string.Empty) : string.Empty;
+        string kindStr = item.TryGetProperty("kind", out var k) ? (k.GetString() ?? "variable") : "variable";
+        string? detail = item.TryGetProperty("detail", out var det) ? det.GetString() : null;
+        var range = ToLspRange(item.GetProperty("span"));
+        var selRange = item.TryGetProperty("selectionSpan", out var sel) ? ToLspRange(sel) : range;
+        object[]? children = item.TryGetProperty("children", out var ch) && ch.ValueKind == JsonValueKind.Array
+            ? ConvertDocumentSymbols(ch)
+            : null;
+
+        int lspKind = kindStr switch
+        {
+            "namespace" => 3,
+            "class" => 5,
+            "method" => 6,
+            "property" => 7,
+            "field" => 8,
+            "enum" => 10,
+            "interface" => 11,
+            "function" or "macro" => 12,
+            "variable" => 13,
+            "constant" => 14,
+            "enumMember" => 22,
+            "struct" or "union" => 23,
+            _ => 13
+        };
+
+        return new { name, detail, kind = lspKind, range, selectionRange = selRange, children };
+    }
+
+    private static object[] ConvertCompletions(JsonElement? elem)
+    {
+        if (elem is not { ValueKind: JsonValueKind.Array } arr)
+            return [];
+
+        var list = new List<object>(arr.GetArrayLength());
+        foreach (var item in arr.EnumerateArray())
+        {
+            string label = item.TryGetProperty("label", out var l) ? (l.GetString() ?? string.Empty) : string.Empty;
+            string kindStr = item.TryGetProperty("kind", out var k) ? (k.GetString() ?? "text") : "text";
+            string? detail = item.TryGetProperty("detail", out var det) ? det.GetString() : null;
+            string? insertText = item.TryGetProperty("insertText", out var ins) ? ins.GetString() : null;
+
+            int lspKind = kindStr switch
+            {
+                "method" => 2,
+                "function" => 3,
+                "field" => 5,
+                "variable" => 6,
+                "interface" => 8,
+                "property" => 10,
+                "enum" => 13,
+                "keyword" => 14,
+                "enumMember" => 20,
+                "struct" => 22,
+                _ => 6
+            };
+
+            list.Add(new { label, kind = lspKind, detail, insertText });
+        }
+        return list.ToArray();
+    }
+
+    private static object? ConvertSignatureHelp(JsonElement? elem)
+    {
+        if (elem is not { ValueKind: JsonValueKind.Object } obj)
+            return null;
+
+        var sigs = new List<object>();
+        if (obj.TryGetProperty("signatures", out var sigArr) && sigArr.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var sig in sigArr.EnumerateArray())
+            {
+                string label = sig.TryGetProperty("label", out var l) ? (l.GetString() ?? string.Empty) : string.Empty;
+                var paramList = new List<object>();
+                if (sig.TryGetProperty("parameters", out var pArr) && pArr.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var p in pArr.EnumerateArray())
+                    {
+                        paramList.Add(new { label = p.TryGetProperty("label", out var pl) ? (pl.GetString() ?? string.Empty) : string.Empty });
+                    }
+                }
+                sigs.Add(new { label, parameters = paramList });
+            }
+        }
+
+        int activeSignature = obj.TryGetProperty("activeSignature", out var aSig) ? aSig.GetInt32() : 0;
+        int activeParameter = obj.TryGetProperty("activeParameter", out var aPar) ? aPar.GetInt32() : 0;
+        return new { signatures = sigs, activeSignature, activeParameter };
+    }
+}
+

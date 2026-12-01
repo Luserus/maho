@@ -113,7 +113,7 @@ internal sealed partial class Parser
             _ => throw new InvalidOperationException("Unhandeled case")
         };
 
-        var name = ParseNamedSyntax(allowQualified: true, allowGenericQualifiedParts: false);
+        var name = ParseNamedSyntax(allowQualified: true, allowGenericQualifiedParts: false, validateDeclarationName: true);
         TypeSyntax? discriminantType = null;
         SeparatedSyntaxList<TypeSyntax>? unionConstituents = null;
 
@@ -137,18 +137,26 @@ internal sealed partial class Parser
         while (CurrentToken.MatchingKind is MatchingKeywordKind.Where)
             constraints.Add(ParseTypeConstraintClause());
 
+        bool previousInReceiver = inReceiverFunction;
+        inReceiverFunction = false;
         TypeBody body;
-
-        if (CurrentToken.Kind is TokenKind.LeftBrace or TokenKind.Semicolon ||
-            TrySkipMalformedHeaderBeforeBody("a type body", "after the type declaration"))
+        try
         {
-            body = CurrentToken.Kind is TokenKind.LeftBrace
-                ? (kind == TypeKind.Enum ? ParseEnumTypeBlockBody() : ParseTypeBlockBody())
-                : ParseTypeEmptyBody();
+            if (CurrentToken.Kind is TokenKind.LeftBrace or TokenKind.Semicolon ||
+                TrySkipMalformedHeaderBeforeBody("a type body", "after the type declaration"))
+            {
+                body = CurrentToken.Kind is TokenKind.LeftBrace
+                    ? (kind == TypeKind.Enum ? ParseEnumTypeBlockBody() : ParseTypeBlockBody())
+                    : ParseTypeEmptyBody();
+            }
+            else
+            {
+                body = new TypeEmptyBody(CreateMissingToken());
+            }
         }
-        else
+        finally
         {
-            body = new TypeEmptyBody(CreateMissingToken());
+            inReceiverFunction = previousInReceiver;
         }
 
         return new TypeDeclaration(attributes, modifiers, keyword, kind, name, baseClause, constraints, body, discriminantType, unionConstituents);
@@ -792,9 +800,9 @@ internal sealed partial class Parser
         {
             identifier = ParseTupleName();
         }
-        else if (CurrentToken.Kind is TokenKind.Identifier)
+        else if (CurrentToken.Kind is TokenKind.Identifier && CanBeDeclaredIdentifier(CurrentToken.MatchingKind))
         {
-            identifier = ParseNamedSyntax();
+            identifier = ParseNamedSyntax(validateDeclarationName: true);
         }
         else
         {
@@ -815,25 +823,36 @@ internal sealed partial class Parser
     }
 
 
-    private SeparatedSyntaxList<Parameter> ParseParameterList()
+    private SeparatedSyntaxList<Parameter> ParseParameterList() => ParseParameterList(out _);
+
+    private SeparatedSyntaxList<Parameter> ParseParameterList(out bool hasReceiver)
     {
         var nodesAndSeparators = new List<SyntaxNode>();
         int paramIndex = 0;
+        hasReceiver = false;
 
-        while (CurrentToken.Kind is not TokenKind.RightParen and not TokenKind.EndToken)
+        bool previousInReceiver = inReceiverFunction;
+        try
         {
-            var attributes = ParseAttributeLists();
-            var modifiers = ParseModifiers();
-
-            // Check for explicit receiver parameter 'this'
-            if (CurrentToken.MatchingKind is MatchingKeywordKind.This ||
-                (CurrentToken.Kind is TokenKind.Ampersand && Peek().MatchingKind is MatchingKeywordKind.This) ||
-                (CurrentToken.Kind is TokenKind.Asterisk && Peek().MatchingKind is MatchingKeywordKind.This))
+            while (CurrentToken.Kind is not TokenKind.RightParen and not TokenKind.EndToken)
             {
-                if (paramIndex > 0)
+                var attributes = ParseAttributeLists();
+                var modifiers = ParseModifiers();
+
+                // Check for explicit receiver parameter 'this'
+                if (CurrentToken.MatchingKind is MatchingKeywordKind.This ||
+                    (CurrentToken.Kind is TokenKind.Ampersand && Peek().MatchingKind is MatchingKeywordKind.This) ||
+                    (CurrentToken.Kind is TokenKind.Asterisk && Peek().MatchingKind is MatchingKeywordKind.This))
                 {
-                    diagnostics.ReportUnexpectedToken(CurrentToken.Span, GetTokenDisplay(CurrentToken), CurrentToken.Source);
-                }
+                    if (paramIndex > 0)
+                    {
+                        diagnostics.ReportUnexpectedToken(CurrentToken.Span, GetTokenDisplay(CurrentToken), CurrentToken.Source);
+                    }
+                    else
+                    {
+                        hasReceiver = true;
+                        inReceiverFunction = true;
+                    }
 
                 var paramModifiers = new List<Token>(modifiers);
                 bool hasMutModifier = false;
@@ -911,8 +930,8 @@ internal sealed partial class Parser
             var type = ParseTypeSyntax();
             NamedSyntax identifier;
 
-            if (CurrentToken.Kind is TokenKind.Identifier)
-                identifier = ParseNamedSyntax();
+            if (CurrentToken.Kind is TokenKind.Identifier && CanBeDeclaredIdentifier(CurrentToken.MatchingKind))
+                identifier = ParseNamedSyntax(validateDeclarationName: true);
             else
             {
                 diagnostics.ReportExpectedIdentifier(CurrentToken.Span, GetTokenDisplay(CurrentToken), "for the parameter name");
@@ -939,6 +958,11 @@ internal sealed partial class Parser
                 nodesAndSeparators.Add(Consume());
             else
                 break;
+            }
+        }
+        finally
+        {
+            inReceiverFunction = previousInReceiver;
         }
 
         return new SeparatedSyntaxList<Parameter>(nodesAndSeparators);
@@ -950,10 +974,10 @@ internal sealed partial class Parser
         var preModifiers = modifiers ?? ParseModifiers();
 
         Token funcKeyword = Consume();
-        var identifier = ParseNamedSyntax(allowQualified: true, allowGenericName: true);
+        var identifier = ParseNamedSyntax(allowQualified: true, allowGenericName: true, validateDeclarationName: true);
 
         var openParen = ExpectToken(TokenKind.LeftParen, "'('", "after the function name");
-        var parameters = ParseParameterList();
+        var parameters = ParseParameterList(out bool hasReceiver);
         var closeParen = ExpectToken(TokenKind.RightParen, "')'", "to close the parameter list");
 
         var postModifiers = ParseModifiers();
@@ -987,7 +1011,17 @@ internal sealed partial class Parser
 
         var signature = new FunctionSignature(preModifiers, funcKeyword, identifier, openParen, parameters, closeParen, postModifiers, arrowToken, returnType, constraints, baseClause);
 
-        var body = ParseFunctionBody();
+        bool previousInReceiver = inReceiverFunction;
+        inReceiverFunction = hasReceiver;
+        FunctionBody body;
+        try
+        {
+            body = ParseFunctionBody();
+        }
+        finally
+        {
+            inReceiverFunction = previousInReceiver;
+        }
 
         return new FunctionDeclaration(attributes, signature, body);
     }
@@ -1392,7 +1426,7 @@ internal sealed partial class Parser
 
         while (CurrentToken.Kind is not TokenKind.RightParen and not TokenKind.EndToken)
         {
-            var ident = ExpectIdentifierToken("for the tuple declarator name");
+            var ident = ExpectIdentifierToken("for the tuple declarator name", validateDeclarationName: true);
             nodesAndSeparators.Add(new SimpleName(ident));
 
             if (CurrentToken.Kind is TokenKind.Comma)
@@ -1555,7 +1589,7 @@ internal sealed partial class Parser
         return list;
     }
 
-    private NamedSyntax ParseNamedSyntax(bool allowQualified = false, bool allowGenericName = true, bool allowGenericQualifiedParts = true)
+    private NamedSyntax ParseNamedSyntax(bool allowQualified = false, bool allowGenericName = true, bool allowGenericQualifiedParts = true, bool validateDeclarationName = false)
     {
         if (CurrentToken.Kind is TokenKind.LeftParen)
             return ParseTupleName();
@@ -1568,16 +1602,16 @@ internal sealed partial class Parser
                 ? Consume()
                 : ExpectIdentifierToken("for the module qualifier");
             Token colonColon = ConsumeColonColon();
-            NamedSyntax memberName = ParseDotQualifiedNamedSyntax(allowQualified, allowGenericName, allowGenericQualifiedParts);
+            NamedSyntax memberName = ParseDotQualifiedNamedSyntax(allowQualified, allowGenericName, allowGenericQualifiedParts, validateDeclarationName);
             return new ScopeQualifiedName(qualifier, colonColon, memberName);
         }
 
-        return ParseDotQualifiedNamedSyntax(allowQualified, allowGenericName, allowGenericQualifiedParts);
+        return ParseDotQualifiedNamedSyntax(allowQualified, allowGenericName, allowGenericQualifiedParts, validateDeclarationName);
     }
 
-    private NamedSyntax ParseDotQualifiedNamedSyntax(bool allowQualified, bool allowGenericName, bool allowGenericQualifiedParts)
+    private NamedSyntax ParseDotQualifiedNamedSyntax(bool allowQualified, bool allowGenericName, bool allowGenericQualifiedParts, bool validateDeclarationName = false)
     {
-        NamedSyntax name = ParseNamedSyntaxPart();
+        NamedSyntax name = ParseNamedSyntaxPart(validateDeclarationName);
 
         if (!allowQualified || CurrentToken.Kind is not TokenKind.Dot)
         {
@@ -1591,7 +1625,7 @@ internal sealed partial class Parser
         while (CurrentToken.Kind is TokenKind.Dot)
         {
             nodesAndSeparators.Add(Consume());
-            NamedSyntax part = ParseNamedSyntaxPart();
+            NamedSyntax part = ParseNamedSyntaxPart(validateDeclarationName);
             nodesAndSeparators.Add(part);
             ReportInvalidGenericNameSegment(part, allowGenericName, isQualifiedPart: CurrentToken.Kind is TokenKind.Dot && !allowGenericQualifiedParts);
         }
@@ -1608,9 +1642,9 @@ internal sealed partial class Parser
     }
 
     /// <summary> Parses one simple or generic name segment. </summary>
-    private NamedSyntax ParseNamedSyntaxPart()
+    private NamedSyntax ParseNamedSyntaxPart(bool validateDeclarationName = false)
     {
-        Token name = ExpectIdentifierToken("for the name");
+        Token name = ExpectIdentifierToken("for the name", validateDeclarationName);
 
         if (CurrentToken.Kind is TokenKind.LessThanSign)
             return ParseGenericName(name);
@@ -1633,7 +1667,7 @@ internal sealed partial class Parser
 
         while (CurrentToken.Kind is not TokenKind.GreaterThanSign and not TokenKind.EndToken)
         {
-            if (CurrentToken.Kind is not TokenKind.Identifier)
+            if (CurrentToken.Kind is not TokenKind.Identifier || !CanBeDeclaredIdentifier(CurrentToken.MatchingKind))
             {
                 diagnostics.ReportExpectedIdentifier(CurrentToken.Span, GetTokenDisplay(CurrentToken), "for the generic parameter name");
                 break;

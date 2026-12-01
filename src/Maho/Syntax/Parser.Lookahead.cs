@@ -699,7 +699,7 @@ internal sealed partial class Parser
 
         while (LookaheadCurrentToken.Kind is not TokenKind.RightParen and not TokenKind.EndToken)
         {
-            if (LookaheadCurrentToken.Kind is not TokenKind.Identifier)
+            if (LookaheadCurrentToken.Kind is not TokenKind.Identifier || !CanBeDeclaredIdentifier(LookaheadCurrentToken.MatchingKind))
             {
                 lookaheadCurrent = saved;
                 return (false, LookaheadResultContext.FailedParseNamedSyntax);
@@ -1062,7 +1062,7 @@ internal sealed partial class Parser
 
         NamedSyntax ParsePart(out bool ok)
         {
-            if (LookaheadCurrentToken.Kind is not TokenKind.Identifier)
+            if (LookaheadCurrentToken.Kind is not TokenKind.Identifier || !CanBeDeclaredIdentifier(LookaheadCurrentToken.MatchingKind))
             {
                 ok = false;
                 return new SimpleName(LookaheadCurrentToken);
@@ -1106,7 +1106,7 @@ internal sealed partial class Parser
 
         while (LookaheadCurrentToken.Kind is not TokenKind.RightParen and not TokenKind.EndToken)
         {
-            if (LookaheadCurrentToken.Kind is not TokenKind.Identifier)
+            if (LookaheadCurrentToken.Kind is not TokenKind.Identifier || !CanBeDeclaredIdentifier(LookaheadCurrentToken.MatchingKind))
             {
                 lookaheadCurrent = saved;
                 return (new TupleName(openParen, new SeparatedSyntaxList<NamedSyntax>([]), new Token(text, new TextSpan(LookaheadCurrentToken.Span.Start, 0), TokenKind.MissingToken, [], [])), false);

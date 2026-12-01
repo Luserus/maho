@@ -26,11 +26,29 @@ public static class CompilerServerClient
         if (request.ProtocolVersion != CompilerProtocol.Version)
             throw new InvalidOperationException("The client used an unsupported compiler-server protocol version.");
 
+        return SendWithAutoStart<CompilerServerRequest, CompilerServerResponse>(version, request, mahoHome);
+    }
+
+    /// <summary>
+    /// Routes a tooling or LSP query request to the compiler daemon for the specified version,
+    /// starting the daemon automatically if not already running.
+    /// </summary>
+    public static CompilerToolingResponse QueryTooling(string version, CompilerToolingRequest request, string? mahoHome = null)
+    {
+        if (request.ProtocolVersion != CompilerProtocol.Version)
+            throw new InvalidOperationException("The client used an unsupported compiler-server protocol version.");
+
+        return SendWithAutoStart<CompilerToolingRequest, CompilerToolingResponse>(version, request, mahoHome);
+    }
+
+    private static TResponse SendWithAutoStart<TRequest, TResponse>(string version, TRequest request, string? mahoHome)
+        where TResponse : class
+    {
         string normVersion = CompilerServerEndpoint.NormalizeVersion(version);
         string pipeName = CompilerServerEndpoint.CreatePipeName(normVersion);
 
-        if (!TrySend(pipeName, request, 500, out var response))
-            response = StartOrFindServer(pipeName, normVersion, request, mahoHome);
+        if (!TrySend(pipeName, request, 500, out TResponse? response))
+            response = StartOrFindServer<TRequest, TResponse>(pipeName, normVersion, request, mahoHome);
 
         return response!;
     }
@@ -65,7 +83,8 @@ public static class CompilerServerClient
         return success;
     }
 
-    private static CompilerServerResponse StartOrFindServer(string pipeName, string version, CompilerServerRequest request, string? mahoHome)
+    private static TResponse StartOrFindServer<TRequest, TResponse>(string pipeName, string version, TRequest request, string? mahoHome)
+        where TResponse : class
     {
         using var launchGate = new Mutex(initiallyOwned: false, $"{pipeName}-launch", out bool createdNew);
 
@@ -79,12 +98,12 @@ public static class CompilerServerClient
 
         try
         {
-            if (TrySend(pipeName, request, 500, out var existing))
+            if (TrySend(pipeName, request, 500, out TResponse? existing))
                 return existing!;
 
             StartServer(pipeName, version, mahoHome);
 
-            if (!TrySend(pipeName, request, 5000, out var started))
+            if (!TrySend(pipeName, request, 5000, out TResponse? started))
                 throw new IOException($"Could not connect to the compiler server for version {version} after starting it.");
 
             return started!;
@@ -148,6 +167,11 @@ public static class CompilerServerClient
             (Directory.Exists(Path.Combine(parentDir, "server")) || Directory.Exists(Path.Combine(parentDir, "compiler")) || Directory.Exists(Path.Combine(parentDir, "runtime"))))
             return Path.GetFullPath(parentDir);
 
+        // Support layout where miryo lives in bin/miryo/ alongside bin/maho/tools/
+        string siblingMaho = Path.Combine(parentDir, "maho");
+        if (Directory.Exists(Path.Combine(siblingMaho, "tools")))
+            return Path.GetFullPath(siblingMaho);
+
         if (Directory.Exists(Path.Combine(baseDir, "tools")))
             return Path.GetFullPath(baseDir);
 
@@ -192,7 +216,8 @@ public static class CompilerServerClient
         throw new FileNotFoundException($"Compiler server executable '{exeName}' was not found for version {version} in '{toolDir}'.", toolPath);
     }
 
-    private static bool TrySend(string pipeName, CompilerServerRequest request, int timeoutMs, out CompilerServerResponse? response)
+    private static bool TrySend<TRequest, TResponse>(string pipeName, TRequest request, int timeoutMs, out TResponse? response)
+        where TResponse : class
     {
         response = null;
 
@@ -208,7 +233,7 @@ public static class CompilerServerClient
             if (string.IsNullOrWhiteSpace(line))
                 return false;
 
-            response = JsonSerializer.Deserialize<CompilerServerResponse>(line, JsonOptions);
+            response = JsonSerializer.Deserialize<TResponse>(line, JsonOptions);
 
             return response is not null;
         }

@@ -1,0 +1,91 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Maho",
+  "scopeName": "source.maho",
+  "patterns": [
+    { "include": "#comments" },
+    { "include": "#directives" },
+    { "include": "#strings" },
+    { "include": "#chars" },
+    { "include": "#numbers" },
+    { "include": "#macros" },
+    { "include": "#keywords" },
+    { "include": "#modifiers" },
+    { "include": "#constants" },
+    { "include": "#operators" }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        { "name": "comment.line.documentation.maho", "match": "///.*$" },
+        { "name": "comment.line.double-slash.maho", "match": "//.*$" },
+        { "name": "comment.block.documentation.maho", "begin": "/\\*\\*", "end": "\\*/" },
+        { "name": "comment.block.maho", "begin": "/\\*", "end": "\\*/" }
+      ]
+    },
+    "directives": {
+      "patterns": [
+        { "name": "meta.preprocessor.pragma.maho", "match": "#pragma\\b.*$" }
+      ]
+    },
+    "strings": {
+      "name": "string.quoted.double.maho",
+      "begin": "\"",
+      "end": "\"([A-Za-z_][A-Za-z0-9_]*)?",
+      "endCaptures": { "1": { "name": "entity.name.function.macro.maho" } },
+      "patterns": [
+        { "name": "constant.character.escape.maho", "match": "\\\\(?:u\\{[0-9A-Fa-f]+\\}|x[0-9A-Fa-f]{2}|[\\\\'\"ntr0])" }
+      ]
+    },
+    "chars": {
+      "name": "string.quoted.single.maho",
+      "begin": "'",
+      "end": "'([A-Za-z_][A-Za-z0-9_]*)?",
+      "endCaptures": { "1": { "name": "entity.name.function.macro.maho" } },
+      "patterns": [
+        { "name": "constant.character.escape.maho", "match": "\\\\(?:u\\{[0-9A-Fa-f]+\\}|x[0-9A-Fa-f]{2}|[\\\\'\"ntr0])" }
+      ]
+    },
+    "numbers": {
+      "patterns": [
+        { "name": "constant.numeric.hex.maho", "match": "\\b0[xX][0-9A-Fa-f_]+([A-Za-z_][A-Za-z0-9_]*)?\\b" },
+        { "name": "constant.numeric.binary.maho", "match": "\\b0[bB][01_]+([A-Za-z_][A-Za-z0-9_]*)?\\b" },
+        { "name": "constant.numeric.float.maho", "match": "\\b[0-9][0-9_]*\\.[0-9][0-9_]*([eE][+-]?[0-9_]+)?([A-Za-z_][A-Za-z0-9_]*)?\\b" },
+        { "name": "constant.numeric.integer.maho", "match": "\\b[0-9][0-9_]*([A-Za-z_][A-Za-z0-9_]*)?\\b" }
+      ]
+    },
+    "macros": {
+      "patterns": [
+        { "name": "entity.name.function.macro.maho", "match": "\\$[A-Za-z_][A-Za-z0-9_]*" },
+        { "name": "variable.parameter.macro.maho", "match": "@[A-Za-z_][A-Za-z0-9_]*" }
+      ]
+    },
+    "keywords": {
+      "patterns": [
+        {
+          "name": "keyword.control.maho",
+          "match": "\\b(if|else|while|for|in|match|return|yield|break|goto|throw|try|catch|finally|where|with|as|nameof|default|new)\\b"
+        },
+        {
+          "name": "keyword.declaration.maho",
+          "match": "\\b(func|struct|class|enum|union|interface|namespace|using|macro|literal|attribute|extension|ext|operator|prefix|postfix|var|get|set)\\b"
+        }
+      ]
+    },
+    "modifiers": {
+      "name": "storage.modifier.maho",
+      "match": "\\b(public|private|internal|protected|static|virtual|override|unsealed|partial|unsafe|intrinsic|extern|const|mut|dyn|untagged|global|derived)\\b"
+    },
+    "constants": {
+      "patterns": [
+        { "name": "constant.language.maho", "match": "\\b(true|false|null)\\b" },
+        { "name": "variable.language.this.maho", "match": "\\bthis\\b" }
+      ]
+    },
+    "operators": {
+      "name": "keyword.operator.maho",
+      "match": "->|=>|::|<<<|<<|>>|==|!=|<=|>=|&&|\\|\\||\\+\\+|--|\\+=|-=|\\*=|/=|%=|[+\\-*/%&|^~!<>?=]"
+    }
+  }
+}
+

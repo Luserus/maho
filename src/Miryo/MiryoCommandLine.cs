@@ -7,7 +7,9 @@ using System.Linq;
 using System.Reflection;
 using System.Text;
 using System.Text.Json;
+using System.Threading;
 using System.Threading.Tasks;
+using Maho.Server;
 using Miryo.Build;
 using Miryo.Toolchain;
 
@@ -1386,28 +1388,313 @@ public static class MiryoCommandLine
     {
         string? colorMode = invocation.ColorMode ?? ExtractColorMode(invocation.Arguments);
         bool useColors = ShouldUseColors(colorMode);
-        string? lsPath = toolchain.FindTool("maho-ls", invocation.TargetVersion);
+        string mahoHome = (toolchain as LocalToolchainManager)?.MahoHome ?? MahoPaths.GetMahoHome();
 
-        if (lsPath is null)
+        bool stdio = false;
+        bool jsonOutput = false;
+        bool showHelp = false;
+        var positional = new List<string>();
+
+        for (int i = 0; i < invocation.Arguments.Length; i++)
         {
-            stderr.WriteLine($"{FormatError("error", useColors)}: maho-ls (v{invocation.TargetVersion}) language server is not installed.");
+            string arg = invocation.Arguments[i];
+            switch (arg)
+            {
+                case "--stdio":
+                    stdio = true;
+                    break;
+                case "--json":
+                    jsonOutput = true;
+                    break;
+                case "-h" or "--help" or "help":
+                    showHelp = true;
+                    break;
+                case "--color" when i + 1 < invocation.Arguments.Length && !invocation.Arguments[i + 1].StartsWith('-'):
+                    i++;
+                    break;
+                case string c when c.StartsWith("--color=", StringComparison.OrdinalIgnoreCase):
+                    break;
+                case "--config" when i + 1 < invocation.Arguments.Length:
+                    i++;
+                    break;
+                default:
+                    if (arg.StartsWith('-'))
+                    {
+                        stderr.WriteLine($"{FormatError("error", useColors)}: unknown option '{arg}' for 'miryo ls'.");
+                        return 1;
+                    }
+                    positional.Add(arg);
+                    break;
+            }
+        }
+
+        if (showHelp)
+        {
+            PrintLsUsage(stdout);
+            return 0;
+        }
+
+        if (stdio || (positional.Count == 0 && Console.IsInputRedirected))
+            return RunLspStdioSession(invocation.TargetVersion, mahoHome);
+
+        if (positional.Count == 0)
+        {
+            PrintLsUsage(stdout);
+            return 0;
+        }
+
+        return ExecuteOneShotLsQuery(invocation.TargetVersion, mahoHome, positional, jsonOutput, useColors, stdout, stderr);
+    }
+
+    private static int RunLspStdioSession(string targetVersion, string mahoHome)
+    {
+        var watchedDirs = new Dictionary<string, FileSystemWatcher>(StringComparer.OrdinalIgnoreCase);
+        var watcherLock = new object();
+        LspStdioHost? host = null;
+
+        void EnsureDirectoryWatched(string dir)
+        {
+            if (string.IsNullOrWhiteSpace(dir) || !Directory.Exists(dir))
+                return;
+
+            string fullDir = Path.GetFullPath(dir);
+            lock (watcherLock)
+            {
+                if (watchedDirs.ContainsKey(fullDir))
+                    return;
+
+                try
+                {
+                    var watcher = new FileSystemWatcher(fullDir)
+                    {
+                        IncludeSubdirectories = true,
+                        NotifyFilter = NotifyFilters.FileName | NotifyFilters.LastWrite | NotifyFilters.DirectoryName,
+                        EnableRaisingEvents = true
+                    };
+
+                    void OnFsChanged(object sender, FileSystemEventArgs e)
+                    {
+                        string ext = Path.GetExtension(e.FullPath);
+                        if (!string.Equals(ext, ".mh", StringComparison.OrdinalIgnoreCase) &&
+                            !string.Equals(ext, ".mhpr", StringComparison.OrdinalIgnoreCase) &&
+                            !string.Equals(ext, ".mrws", StringComparison.OrdinalIgnoreCase))
+                            return;
+
+                        if (host is { } activeHost)
+                            _ = Task.Run(() => activeHost.NotifyProjectChangedAsync());
+                    }
+
+                    watcher.Changed += OnFsChanged;
+                    watcher.Created += OnFsChanged;
+                    watcher.Deleted += OnFsChanged;
+                    watcher.Renamed += (s, e) => OnFsChanged(s, e);
+                    watchedDirs[fullDir] = watcher;
+                }
+                catch { }
+            }
+        }
+
+        CompilerProjectContext? ResolveWithWatch(string filePath)
+        {
+            var ctx = ResolveProjectContextForFile(filePath, targetVersion);
+            if (ctx is not null)
+                EnsureDirectoryWatched(ctx.RootDirectory);
+            else if (Path.GetDirectoryName(filePath) is { } dir)
+                EnsureDirectoryWatched(dir);
+            return ctx;
+        }
+
+        host = new LspStdioHost(
+            targetVersion,
+            mahoHome,
+            ResolveWithWatch,
+            Console.OpenStandardInput(),
+            Console.OpenStandardOutput());
+
+        try
+        {
+            return host.RunAsync().GetAwaiter().GetResult();
+        }
+        finally
+        {
+            lock (watcherLock)
+            {
+                foreach (var w in watchedDirs.Values)
+                    w.Dispose();
+                watchedDirs.Clear();
+            }
+        }
+    }
+
+    private static int ExecuteOneShotLsQuery(
+        string targetVersion,
+        string mahoHome,
+        List<string> positional,
+        bool jsonOutput,
+        bool useColors,
+        TextWriter stdout,
+        TextWriter stderr)
+    {
+        string sub = positional[0].ToLowerInvariant();
+        string? lspMethod = sub switch
+        {
+            "semantic-tokens" or "tokens" => "textDocument/semanticTokens",
+            "hover" => "textDocument/hover",
+            "definition" or "def" => "textDocument/definition",
+            "references" or "refs" => "textDocument/references",
+            "symbols" or "document-symbols" => "textDocument/documentSymbol",
+            "completion" or "completions" => "textDocument/completion",
+            "signature" or "signature-help" => "textDocument/signatureHelp",
+            "diagnostics" or "check" => "tooling/analyze",
+            _ => null
+        };
+
+        if (lspMethod is null)
+        {
+            stderr.WriteLine($"{FormatError("error", useColors)}: unknown ls subcommand '{positional[0]}'.");
+            PrintLsUsage(stderr);
             return 1;
         }
 
-        var psi = MiryoConfiguration.CreateProcessStartInfo(lsPath, invocation.Arguments);
-        psi.RedirectStandardOutput = false;
-        psi.RedirectStandardError = false;
-
-        using var process = Process.Start(psi);
-
-        if (process is null)
+        if (positional.Count < 2)
         {
-            stderr.WriteLine($"{FormatError("error", useColors)}: failed to launch maho-ls.");
+            stderr.WriteLine($"{FormatError("error", useColors)}: '{positional[0]}' requires a <file> argument.");
             return 1;
         }
 
-        process.WaitForExit();
-        return process.ExitCode;
+        string filePath = Path.GetFullPath(positional[1]);
+        if (!File.Exists(filePath))
+        {
+            stderr.WriteLine($"{FormatError("error", useColors)}: source file not found: {filePath}");
+            return 1;
+        }
+
+        int line = 1;
+        int col = 1;
+        if (positional.Count >= 4)
+        {
+            if (!int.TryParse(positional[2], out line) || line < 1 ||
+                !int.TryParse(positional[3], out col) || col < 1)
+            {
+                stderr.WriteLine($"{FormatError("error", useColors)}: line and column must be positive 1-based integers.");
+                return 1;
+            }
+        }
+
+        var ctx = ResolveProjectContextForFile(filePath, targetVersion);
+        string rootDir = ctx?.RootDirectory ?? (Path.GetDirectoryName(filePath) ?? Directory.GetCurrentDirectory());
+        string projName = ctx?.ProjectName ?? Path.GetFileNameWithoutExtension(filePath);
+        string modName = ctx?.ModuleName ?? projName;
+        string[] sourcePaths = ctx?.SourcePaths ?? [filePath];
+        var compOpts = ctx?.Options ?? new CompilerOptions
+        {
+            EntryFile = filePath,
+            ImplicitTopLevel = true,
+            RootDirectory = rootDir
+        };
+
+        var request = new CompilerToolingRequest(
+            CompilerProtocol.Version,
+            lspMethod,
+            filePath,
+            line,
+            col,
+            projName,
+            modName,
+            rootDir,
+            sourcePaths,
+            compOpts,
+            CheckOnly: true);
+
+        CompilerToolingResponse response = CompilerServerClient.QueryTooling(ctx?.TargetVersion ?? targetVersion, request, mahoHome);
+
+        if (!response.Success)
+        {
+            stderr.WriteLine($"{FormatError("error", useColors)}: {response.Error ?? "tooling query failed."}");
+            return 1;
+        }
+
+        var serializeOptions = new JsonSerializerOptions(JsonSerializerDefaults.Web) { WriteIndented = true };
+        if (lspMethod == "tooling/analyze")
+        {
+            stdout.WriteLine(JsonSerializer.Serialize(response.Files ?? [], serializeOptions));
+            return 0;
+        }
+
+        if (jsonOutput || response.Result is not null)
+        {
+            stdout.WriteLine(response.Result is { } elem
+                ? JsonSerializer.Serialize(elem, serializeOptions)
+                : "null");
+            return 0;
+        }
+
+        stdout.WriteLine("null");
+        return 0;
+    }
+
+    public static CompilerProjectContext? ResolveProjectContextForFile(string filePath, string defaultVersion)
+    {
+        try
+        {
+            string fullPath = Path.GetFullPath(filePath);
+            string? dir = File.Exists(fullPath) ? Path.GetDirectoryName(fullPath) : fullPath;
+
+            while (!string.IsNullOrWhiteSpace(dir))
+            {
+                string? projFile = null;
+                try { projFile = MiryoBuildSystem.FindProjectFile(dir); }
+                catch { }
+
+                if (projFile is not null)
+                {
+                    var proj = MiryoBuildSystem.LoadProject(projFile);
+                    var options = new CompilerOptions
+                    {
+                        EntryFile = proj.EntryFile,
+                        ImplicitTopLevel = proj.ImplicitTopLevel,
+                        RootDirectory = proj.ProjectDirectory,
+                        ReferencedProjects = proj.ProjectsReferenced,
+                        GlobalAliases = proj.GlobalAliases,
+                        ProjectFilePath = proj.ProjectFilePath
+                    };
+
+                    return new CompilerProjectContext(
+                        defaultVersion,
+                        proj.ProjectName,
+                        proj.ModuleName,
+                        proj.ProjectDirectory,
+                        proj.SourceFiles.ToArray(),
+                        options);
+                }
+
+                dir = Path.GetDirectoryName(dir);
+            }
+        }
+        catch { }
+
+        return null;
+    }
+
+    private static void PrintLsUsage(TextWriter writer)
+    {
+        writer.WriteLine("Usage: miryo ls [--stdio | <query> <file> [line column]] [options]");
+        writer.WriteLine();
+        writer.WriteLine("Modes:");
+        writer.WriteLine("  --stdio                          Run LSP 3.17 JSON-RPC 2.0 server over stdin/stdout (routed through maho-server)");
+        writer.WriteLine("  semantic-tokens <file>           Emit semantic highlighting tokens for <file>");
+        writer.WriteLine("  hover <file> <line> <col>        Inspect symbol hover details at 1-based position");
+        writer.WriteLine("  definition <file> <line> <col>   Resolve go-to-definition location");
+        writer.WriteLine("  references <file> <line> <col>   Find all symbol references across the project");
+        writer.WriteLine("  symbols <file>                   List hierarchical document outline symbols");
+        writer.WriteLine("  completion <file> <line> <col>   List completions at position");
+        writer.WriteLine("  signature <file> <line> <col>    Inspect call signature help at position");
+        writer.WriteLine("  diagnostics <file>               Emit project diagnostics as JSON");
+        writer.WriteLine();
+        writer.WriteLine("Options:");
+        writer.WriteLine("  --json                           Force JSON formatted output");
+        writer.WriteLine("  --color <mode>                   Control ANSI colored output (auto, always, never)");
+        writer.WriteLine("  -h, --help                       Show this help text");
     }
 
     private static int ExecuteTool(MiryoInvocation invocation, IToolchainManager toolchain, TextWriter stdout, TextWriter stderr)
@@ -1723,7 +2010,7 @@ public static class MiryoCommandLine
         writer.WriteLine("  compile [flags]  Directly invoke the compiler (mahoc)");
         writer.WriteLine("  run [path]       Build and execute the program");
         writer.WriteLine("  test [path]      Run test suite for project or directory");
-        writer.WriteLine("  ls [options]     Send request to language server (maho-ls)");
+        writer.WriteLine("  ls [options]     Start LSP (--stdio) or query language server via maho-server");
         writer.WriteLine("  tool [sub]       Manage toolchain tools and shims (list, update-shims)");
         writer.WriteLine("  update [options] Self-update miryo toolchain manager");
         writer.WriteLine("  clean [path]     Remove build artifact directories (target/, bin/, obj/)");

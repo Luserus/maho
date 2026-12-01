@@ -248,7 +248,7 @@ public sealed class Compilation
             else
             {
                 var bindings = context.ExtractTreeBindings(tree);
-                model = new SemanticModel(this, tree, bindings.NodeSymbols, bindings.ExpressionTypes, bindings.LiteralInfos, bindings.ControlFlowGraphs);
+                model = new SemanticModel(this, tree, bindings.NodeSymbols, bindings.ExpressionTypes, bindings.LiteralInfos, bindings.ControlFlowGraphs, bindings.MacroInvocations);
             }
 
             semanticModels[tree] = model;
@@ -309,7 +309,7 @@ public sealed class Compilation
         syntaxSw.Stop();
 
         var semSw = Stopwatch.StartNew();
-        var syntaxTree = new SyntaxTree(unit, sourceText, diagnosticsManager, filePath);
+        var syntaxTree = new SyntaxTree(unit, sourceText, diagnosticsManager, filePath, tokens: lexer.Tokens, allowImplicitTopLevel: options.ImplicitTopLevel);
         var resolver = new Resolver();
         var refContexts = referencedCompilations?.Select(c => c.Context).OfType<ResolutionContext>().ToList();
         var context = resolver.Resolve(syntaxTree, referencedProjects: refContexts, diagnostics: diagnosticsManager, options: options);
@@ -343,11 +343,19 @@ public sealed class Compilation
         string? projectName = null,
         CompilationOptions? options = null,
         IReadOnlyList<Compilation>? referencedCompilations = null,
-        Compilation? cachedCompilation = null)
+        Compilation? cachedCompilation = null,
+        IReadOnlyDictionary<string, string>? sourceOverrides = null)
     {
         options ??= CompilationOptions.Default;
         referencedCompilations ??= [];
         var pathsList = filePaths.Select(Path.GetFullPath).ToList();
+        Dictionary<string, string>? normalizedOverrides = null;
+        if (sourceOverrides is { Count: > 0 })
+        {
+            normalizedOverrides = new Dictionary<string, string>(sourceOverrides.Count, StringComparer.OrdinalIgnoreCase);
+            foreach (var (k, v) in sourceOverrides)
+                normalizedOverrides[Path.GetFullPath(k)] = v;
+        }
 
         string resolvedProjectName = projectName
             ?? (!string.IsNullOrWhiteSpace(options.RootDirectory) ? Path.GetFileName(options.RootDirectory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)) : null)
@@ -369,7 +377,12 @@ public sealed class Compilation
             !cachedCompilation.Options.RequiresReanalysis(options) &&
             ReferencedCompilationsMatch(cachedCompilation.ReferencedCompilations, referencedCompilations) &&
             pathsList.Count == cachedCompilation.SyntaxTrees.Count &&
-            pathsList.All(p => cachedCompilation.GetSyntaxTree(p) is { } tree && tree.IsEquivalent(p)))
+            pathsList.All(p =>
+            {
+                string? overrideText = null;
+                normalizedOverrides?.TryGetValue(p, out overrideText);
+                return cachedCompilation.GetSyntaxTree(p) is { } tree && tree.IsEquivalent(p, overrideText);
+            }))
         {
             if (cachedCompilation.Options.WarningsAsErrors != options.WarningsAsErrors ||
                 cachedCompilation.Options.ColorMode != options.ColorMode ||
@@ -403,6 +416,7 @@ public sealed class Compilation
         var syntaxDms = new DiagnosticsManager?[pathsList.Count];
         var tokenLists = new List<Token>?[pathsList.Count];
         var allowImplicits = new bool[pathsList.Count];
+        var isOverrides = new bool[pathsList.Count];
         var cachedTrees = new SyntaxTree?[pathsList.Count];
 
         var changedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -417,12 +431,16 @@ public sealed class Compilation
         Parallel.For(0, pathsList.Count, i =>
         {
             string path = pathsList[i];
-            if (cachedTreeMap.TryGetValue(path, out var cachedTree) && cachedTree.IsEquivalent(path))
+            string? overrideText = null;
+            normalizedOverrides?.TryGetValue(path, out overrideText);
+
+            if (cachedTreeMap.TryGetValue(path, out var cachedTree) && cachedTree.IsEquivalent(path, overrideText))
             {
                 cachedTrees[i] = cachedTree;
                 sourceTexts[i] = cachedTree.SourceText;
                 syntaxDms[i] = cachedTree.SyntaxDiagnostics;
                 allowImplicits[i] = cachedTree.AllowImplicitTopLevel;
+                isOverrides[i] = cachedTree.IsInMemoryOverride;
 
                 // Re-parse unchanged files that underwent macro expansion or contain macro syntax so
                 // MacroExpansionPass always operates on an unexpanded AST without mutating cachedCompilation.
@@ -443,8 +461,11 @@ public sealed class Compilation
                 lock (changedPaths) { changedPaths.Add(path); }
                 try
                 {
-                    var text = new SourceText(new SourceFile(path));
+                    var text = overrideText is not null
+                        ? new SourceText(overrideText, path)
+                        : new SourceText(new SourceFile(path));
                     sourceTexts[i] = text;
+                    isOverrides[i] = overrideText is not null;
 
                     bool allowImplicit = ComputeAllowImplicitParse(path, pathsList.Count, options);
                     allowImplicits[i] = allowImplicit;
@@ -474,6 +495,7 @@ public sealed class Compilation
         var validSyntaxDms = new List<DiagnosticsManager>(pathsList.Count);
         var validTokenLists = new List<List<Token>?>(pathsList.Count);
         var validAllowImplicits = new List<bool>(pathsList.Count);
+        var validIsOverrides = new List<bool>(pathsList.Count);
         var validCachedTrees = new List<SyntaxTree?>(pathsList.Count);
 
         for (int i = 0; i < pathsList.Count; i++)
@@ -486,6 +508,7 @@ public sealed class Compilation
                 validSyntaxDms.Add(syntaxDms[i]!);
                 validTokenLists.Add(tokenLists[i]);
                 validAllowImplicits.Add(allowImplicits[i]);
+                validIsOverrides.Add(isOverrides[i]);
                 validCachedTrees.Add(cachedTrees[i]);
             }
         }
@@ -559,7 +582,8 @@ public sealed class Compilation
                     validSyntaxDms[i],
                     validPaths[i],
                     tokens: validTokenLists[i],
-                    allowImplicitTopLevel: validAllowImplicits[i]);
+                    allowImplicitTopLevel: validAllowImplicits[i],
+                    isInMemoryOverride: validIsOverrides[i]);
             }
         }
 
@@ -615,7 +639,8 @@ public sealed class Compilation
                     perFileResDiags[i],
                     validTokenLists[i],
                     validAllowImplicits[i],
-                    workingTrees[i].WasMacroExpanded);
+                    workingTrees[i].WasMacroExpanded,
+                    validIsOverrides[i]);
             }
         }
         semSw.Stop();

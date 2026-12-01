@@ -56,6 +56,7 @@ internal sealed class ResolvedTree
     public sealed record LambdaCaptureInfo(Symbol Symbol, bool IsMutable, bool IsMove = false);
     public sealed record LambdaAnalysisEntry(LambdaExpression Lambda, Scope Scope, SymbolHandle ContainingFunction);
     public sealed record BoundMethodClosureInfo(MethodSymbol Method, ReceiverKind ReceiverKind, TypeRef ReceiverType, SymbolHandle ClosureTypeHandle);
+    public sealed record MacroInvocationSite(Maho.Text.TextSpan Span, string MacroName, MacroDeclaration? MacroSyntax, LiteralMacroDeclaration? LiteralMacroSyntax, bool IsLiteralSuffix = false);
 
     private readonly Dictionary<LambdaExpression, List<LambdaCaptureInfo>> lambdaCaptures = new();
     private readonly Dictionary<LambdaExpression, TypeRef> lambdaClosureTypes = new();

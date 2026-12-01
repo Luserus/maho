@@ -132,8 +132,37 @@ internal sealed class ResolutionContext
     private readonly Dictionary<string, Dictionary<SyntaxNode, SymbolHandle>> treeNodeSymbols = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, Dictionary<Expression, TypeRef>> treeExpressionTypes = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, Dictionary<LiteralExpression, Text.ResolvedLiteralInfo>> treeLiteralInfos = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, List<ResolvedTree.MacroInvocationSite>> treeMacroInvocations = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<LiteralExpression, Text.ResolvedLiteralInfo> literalInfos = [];
     private readonly Dictionary<Expression, ConstantValue> constantValues = [];
+
+    /// <summary> Records an expanded macro or literal-macro invocation span against its originating syntax tree. </summary>
+    public void RecordMacroInvocationSite(SourceText sourceText, ResolvedTree.MacroInvocationSite site)
+    {
+        if (site.Span.Length <= 0)
+            return;
+
+        string? targetPath = null;
+        for (int i = 0; i < SyntaxTrees.Count; i++)
+        {
+            if (ReferenceEquals(SyntaxTrees[i].SourceText, sourceText))
+            {
+                targetPath = SyntaxTrees[i].FilePath;
+                break;
+            }
+        }
+
+        targetPath ??= CurrentTreeFilePath;
+        if (targetPath is null)
+            return;
+
+        if (!treeMacroInvocations.TryGetValue(targetPath, out var list))
+        {
+            list = [];
+            treeMacroInvocations[targetPath] = list;
+        }
+        list.Add(site);
+    }
 
     public void SetLiteralInfo(LiteralExpression literal, Text.ResolvedLiteralInfo info)
     {
@@ -2626,7 +2655,8 @@ internal sealed class ResolutionContext
     public (Dictionary<SyntaxNode, SymbolHandle> NodeSymbols,
             Dictionary<Expression, TypeRef> ExpressionTypes,
             Dictionary<LiteralExpression, Maho.Text.ResolvedLiteralInfo> LiteralInfos,
-            Dictionary<SymbolHandle, ControlFlow.ControlFlowGraph> ControlFlowGraphs) ExtractTreeBindings(SyntaxTree tree)
+            Dictionary<SymbolHandle, ControlFlow.ControlFlowGraph> ControlFlowGraphs,
+            List<ResolvedTree.MacroInvocationSite> MacroInvocations) ExtractTreeBindings(SyntaxTree tree)
     {
         var nodeSymbols = treeNodeSymbols.TryGetValue(tree.FilePath, out var nodes)
             ? new Dictionary<SyntaxNode, SymbolHandle>(nodes)
@@ -2636,6 +2666,9 @@ internal sealed class ResolutionContext
             : [];
         var literals = treeLiteralInfos.TryGetValue(tree.FilePath, out var lits)
             ? new Dictionary<LiteralExpression, Maho.Text.ResolvedLiteralInfo>(lits)
+            : [];
+        var macroInvocations = treeMacroInvocations.TryGetValue(tree.FilePath, out var macros)
+            ? new List<ResolvedTree.MacroInvocationSite>(macros)
             : [];
         var cfgs = new Dictionary<SymbolHandle, ControlFlow.ControlFlowGraph>();
 
@@ -2648,7 +2681,7 @@ internal sealed class ResolutionContext
             }
         }
 
-        return (nodeSymbols, exprTypes, literals, cfgs);
+        return (nodeSymbols, exprTypes, literals, cfgs, macroInvocations);
     }
 
     /// <summary>
@@ -2689,6 +2722,16 @@ internal sealed class ResolutionContext
         {
             literalInfos[lit] = info;
             lits[lit] = info;
+        }
+
+        if (model.MacroInvocations.Count > 0)
+        {
+            if (!treeMacroInvocations.TryGetValue(path, out var macros))
+            {
+                macros = [];
+                treeMacroInvocations[path] = macros;
+            }
+            macros.AddRange(model.MacroInvocations);
         }
 
         foreach (var (handle, cfg) in model.ControlFlowGraphs)
