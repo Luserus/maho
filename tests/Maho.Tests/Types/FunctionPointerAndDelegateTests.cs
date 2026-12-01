@@ -96,6 +96,18 @@ public sealed class FunctionPointerAndDelegateTests
             [IntrinsicFunction("Function.Invoke(TParams...)")]
             func CallableOnce.Invoke(this, TParams args) -> TReturn;
         }
+
+        [IntrinsicType("Delegate")]
+        public struct Delegate<TReturn, TParams...> : ValType, Callable<TReturn, TParams...>, CallableMut<TReturn, TParams...>, CallableOnce<TReturn, TParams...>
+        {
+            public nuint codeAddress;
+            [IntrinsicFunction("Delegate.Invoke(TParams...)")]
+            func Callable.Invoke(this&, TParams args) -> TReturn;
+            [IntrinsicFunction("Delegate.Invoke(TParams...)")]
+            func CallableMut.Invoke(this mut&, TParams args) -> TReturn;
+            [IntrinsicFunction("Delegate.Invoke(TParams...)")]
+            func CallableOnce.Invoke(this, TParams args) -> TReturn;
+        }
         """;
 
     [Fact]
@@ -159,6 +171,13 @@ public sealed class FunctionPointerAndDelegateTests
         var readSem = Assert.IsType<FunctionSemanticType>(readField.Type.SpecialType);
         Assert.Single(readSem.ParameterTypes);
         Assert.Equal(TypeRefKind.Reference, readSem.ParameterTypes[0].Kind);
+
+        var counterSym = Assert.Single(context.TypeSymbols, t => t.Name.ToString() == "Counter");
+        var counterMethods = context.MethodSymbols.Where(m => m.Parent == ResolutionContext.GetHandle(counterSym)).ToList();
+        var readMethod = counterMethods.First(m => m.Name.ToString() == "Read");
+        var createMethod = counterMethods.First(m => m.Name.ToString() == "Create");
+        Assert.True(Assert.IsType<FunctionSemanticType>(readMethod.Type.SpecialType).IsDelegate);
+        Assert.False(Assert.IsType<FunctionSemanticType>(createMethod.Type.SpecialType).IsDelegate);
     }
 
     [Fact]
@@ -480,5 +499,164 @@ public sealed class FunctionPointerAndDelegateTests
 
         Assert.True(compilation.HasErrors);
         Assert.Contains(compilation.Diagnostics, d => d.Code == "MH0611");
+    }
+
+    [Fact]
+    public void BoundInstanceMethod_HasDelegateType_AllowsDirectCall_AndConvertsBidirectionallyOnlyOnExactSignature()
+    {
+        var valid = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+            public struct Counter
+            {
+                public int32 val;
+                public func Add(this&, int32 delta) -> int32 { return delta; }
+            }
+
+            public func AcceptDelegate(Delegate<int32, Counter&, int32> d, int32 x) -> int32
+            {
+                return d(x);
+            }
+
+            public func AcceptFn(func(Counter&, int32) -> int32 f, Counter& c, int32 x) -> int32
+            {
+                return f(c, x);
+            }
+
+            public func Test() -> int32
+            {
+                Counter c = new Counter { val = 10 };
+                var bound = c.Add;
+                int32 direct = bound(5);
+
+                Delegate<int32, Counter&, int32> d1 = c.Add;
+                Function<int32, Counter&, int32> f1 = d1;
+                func(Counter&, int32) -> int32 f2 = d1;
+                Delegate<int32, Counter&, int32> d2 = Counter.Add;
+
+                int32 r1 = AcceptDelegate(d1, 1);
+                int32 r2 = AcceptDelegate(Counter.Add, 2);
+                int32 r3 = AcceptFn(d1, &c, 3);
+                int32 r4 = f1(&c, 4);
+                int32 r5 = f2(&c, 5);
+                return d2(6);
+            }
+            """);
+        Assert.False(valid.HasErrors, string.Join("\n", valid.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
+
+        var localBoundSym = valid.Context!.LocalVariableSymbols.First(l => l.Name.Text == "bound");
+        var fnSem = Assert.IsType<FunctionSemanticType>(localBoundSym.Type.SpecialType);
+        Assert.True(fnSem.IsDelegate);
+        Assert.Equal("Delegate<int32, Counter&, int32>", localBoundSym.Type.ToDisplayString(valid.Context));
+        Assert.DoesNotContain("__Closure", localBoundSym.Type.ToQualifiedString(valid.Context));
+
+        // Widening / dropping receiver from Delegate<int32, Counter&, int32> -> Function<int32, int32> must fail
+        var dropReceiver = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+            public struct Counter
+            {
+                public int32 val;
+                public func Add(this&, int32 delta) -> int32 { return delta; }
+            }
+
+            public func Bad() -> ()
+            {
+                Counter c = new Counter { val = 1 };
+                Function<int32, int32> f = c.Add;
+            }
+            """);
+        Assert.True(dropReceiver.HasErrors);
+
+        // Explicitly passing receiver when calling a Delegate must fail
+        var extraReceiverOnDelegateCall = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+            public struct Counter
+            {
+                public int32 val;
+                public func Add(this&, int32 delta) -> int32 { return delta; }
+            }
+
+            public func Bad() -> int32
+            {
+                Counter c = new Counter { val = 1 };
+                Delegate<int32, Counter&, int32> d = c.Add;
+                return d(&c, 5);
+            }
+            """);
+        Assert.True(extraReceiverOnDelegateCall.HasErrors);
+    }
+
+    [Fact]
+    public void ExplicitTypeExpression_ResolvesStaticAndExtensionMembersOnPostfixTypes()
+    {
+        var compilation = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+            [IntrinsicType("Optional")]
+            public enum Optional<T>
+            {
+                Some(T value),
+                None;
+            }
+
+            public extension<T> Box<T>?
+            {
+                public func EmptyBox() -> Box<T>?
+                {
+                    return <Box<T>?>.None;
+                }
+            }
+
+            public struct Pair
+            {
+                public int32 x;
+                public func ReadX(this&) -> int32 { return this->x; }
+            }
+
+            public func Test() -> int32
+            {
+                Box<int32>? none = <Box<int32>?>.EmptyBox();
+                int32? some = <int32?>.Some(42);
+                int32? noneInt = <int32?>.None;
+                Pair p = new Pair { x = 7 };
+                return <Pair>.ReadX(&p);
+            }
+            """);
+
+        Assert.False(compilation.HasErrors, string.Join("\n", compilation.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
+    }
+
+    [Fact]
+    public void FixedArrayCreation_MatchesArrayGenericType_AndConstructsViaArrayConstructors()
+    {
+        var valid = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+            public extension<T, N : int> Array<T, N>
+            {
+                public func Construct(this mut&) -> () { }
+            }
+
+            public func MakeGeneric<N : int>() -> int32[N]
+            {
+                return new int32[N]();
+            }
+
+            public func Test() -> int32
+            {
+                int32[3] a = new int32[3];
+                int32[3] b = new int32[3]();
+                Array<int32, 3> c = new int32[3]();
+                int32[3] d = new Array<int32, 3>();
+                int32[3] e = new int32[3] { 1, 2, 3 };
+                int32 last = 0;
+                for (var item in b)
+                {
+                    last = item;
+                }
+                return last;
+            }
+            """);
+        Assert.False(valid.HasErrors, string.Join("\n", valid.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
+
+        var unsizedRejected = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+            public func Bad() -> int32[]
+            {
+                return new int32[];
+            }
+            """);
+        Assert.True(unsizedRejected.HasErrors);
     }
 }

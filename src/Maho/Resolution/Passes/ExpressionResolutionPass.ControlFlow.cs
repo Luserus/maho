@@ -274,10 +274,12 @@ internal sealed partial class ExpressionResolutionPass
             TypeRef pType;
 
             var paramPart = ResolutionContext.GetSymbolName(pSyntax.Identifier).Last;
+            bool isAliasParam = false;
 
             if (pSyntax.Type is not null)
             {
-                pType = ResolveTypeSyntax(pSyntax.Type, scope);
+                var resolvedParamType = ResolveTypeSyntax(pSyntax.Type, scope, allowAlias: AliasAllowance.SafeOnly);
+                (pType, isAliasParam) = ParameterSymbol.NormalizeAliasParameterType(resolvedParamType);
             }
             else if (contextualParamTypes is not null && i < contextualParamTypes.Count)
             {
@@ -294,6 +296,7 @@ internal sealed partial class ExpressionResolutionPass
             var paramSymbol = lambdaScope[paramPart].OfType<ParameterSymbol>().FirstOrDefault()
                 ?? context.CreateParameterSymbol(lambdaScope, paramPart, containingFunction, null);
             paramSymbol.Type = pType;
+            paramSymbol.IsAlias = isAliasParam;
         }
 
         TypeRef? explicitReturnType = null;
@@ -559,13 +562,15 @@ internal sealed partial class ExpressionResolutionPass
                 match.GetSource());
         }
 
+        var matchTargetType = UnwrapMatchTargetType(governingType);
+
         ISumTypeSymbol? sumTypeSym = null;
         TypeSymbol? typeSym = null;
         UnionSemanticType? unionType = null;
 
-        if (governingType.SpecialType is UnionSemanticType u)
+        if (matchTargetType.SpecialType is UnionSemanticType u)
             unionType = u;
-        else if (governingType.Handle is { } gh)
+        else if (matchTargetType.Handle is { } gh)
         {
             typeSym = context.GetTypeSymbol(gh);
             sumTypeSym = typeSym as ISumTypeSymbol;
@@ -580,7 +585,7 @@ internal sealed partial class ExpressionResolutionPass
         foreach (var arm in match.Arms)
         {
             var armScope = context.GetSyntaxScope(arm, scope);
-            ValidatePattern(arm.Pattern, armScope, governingType, sumTypeSym, unionType, ref hasWildcard, matchedVariants, matchedTypes, arm.GetSource());
+            ValidatePattern(arm.Pattern, armScope, matchTargetType, typeSym, sumTypeSym, unionType, ref hasWildcard, matchedVariants, matchedTypes, arm.GetSource(), containingFunction);
             var armType = ResolveExpression(arm.Expression, armScope, containingFunction);
             if (armResultType.IsResolved && armResultType == voidType)
                 armResultType = armType;
@@ -649,28 +654,38 @@ internal sealed partial class ExpressionResolutionPass
     /// <param name="matchedVariants">Set of matched enum variant names.</param>
     /// <param name="matchedTypes">Set of matched constituent types.</param>
     /// <param name="source">The source file context.</param>
+    /// <param name="containingFunction">The enclosing function or method symbol handle.</param>
     private void ValidatePattern(
         PatternSyntax pattern,
         Scope armScope,
         TypeRef governingType,
+        TypeSymbol? governingTypeSym,
         ISumTypeSymbol? sumTypeSym,
         UnionSemanticType? unionType,
         ref bool hasWildcard,
         HashSet<string> matchedVariants,
         HashSet<TypeRef> matchedTypes,
-        SourceText? source)
+        SourceText? source,
+        SymbolHandle containingFunction)
     {
         switch (pattern)
         {
             case WildcardPattern:
-            case VariablePattern:
                 hasWildcard = true;
+                break;
+
+            case VariablePattern varPat:
+                hasWildcard = true;
+                BindPatternVariableType(varPat, armScope, governingType, containingFunction);
                 break;
 
             case EnumVariantPattern variantPat:
                 var variantName = context.GetScopedSymbolName(variantPat.Name).Last.Text;
                 if (sumTypeSym is not null && sumTypeSym.EnumVariants.Count > 0)
                 {
+                    var governingSubst = governingTypeSym is not null
+                        ? BuildReceiverTypeSubstitutions(governingType, governingTypeSym)
+                        : null;
                     bool found = false;
                     foreach (var vHandle in sumTypeSym.EnumVariants)
                     {
@@ -679,6 +694,19 @@ internal sealed partial class ExpressionResolutionPass
                             found = true;
                             matchedVariants.Add(variantName);
                             context.ResolvedTree.AddReference(variantPat, vHandle);
+                            if (variantPat.SubPatterns is { } subPatterns)
+                            {
+                                for (int i = 0; i < subPatterns.Count && i < v.Parameters.Count; i++)
+                                {
+                                    if (context.GetParameterSymbol(v.Parameters[i]) is { } pSym)
+                                    {
+                                        var payloadType = governingSubst is { Count: > 0 }
+                                            ? SubstituteTypeRef(pSym.Type, governingSubst)
+                                            : pSym.Type;
+                                        BindPatternVariableType(subPatterns[i], armScope, payloadType, containingFunction);
+                                    }
+                                }
+                            }
                             if (variantPat.FieldPatterns is { } fieldPatterns)
                             {
                                 foreach (var fp in fieldPatterns)
@@ -686,9 +714,13 @@ internal sealed partial class ExpressionResolutionPass
                                     var fieldName = context.GetScopedSymbolName(fp.FieldName).Last.Text;
                                     foreach (var fh in v.Fields)
                                     {
-                                        if (context.GetFieldSymbol(fh)?.Name.Text == fieldName)
+                                        if (context.GetFieldSymbol(fh) is { } fieldSym && fieldSym.Name.Text == fieldName)
                                         {
                                             context.ResolvedTree.AddReference(fp.FieldName, fh);
+                                            var fieldType = governingSubst is { Count: > 0 }
+                                                ? SubstituteTypeRef(fieldSym.Type, governingSubst)
+                                                : fieldSym.Type;
+                                            BindPatternVariableType(fp.Pattern, armScope, fieldType, containingFunction);
                                             break;
                                         }
                                     }
@@ -727,6 +759,13 @@ internal sealed partial class ExpressionResolutionPass
                             source);
                     }
                 }
+                else if (variantPat.Kind == EnumVariantKind.Unit &&
+                         variantPat.TypeQualifier is null &&
+                         variantPat.Name is SimpleName)
+                {
+                    hasWildcard = true;
+                    BindPatternVariableType(variantPat, armScope, governingType, containingFunction);
+                }
                 break;
 
             case TypePattern typePat:
@@ -754,6 +793,84 @@ internal sealed partial class ExpressionResolutionPass
         }
     }
 
+    private TypeRef UnwrapMatchTargetType(TypeRef type)
+    {
+        var current = type;
+        while (current.SpecialType is AliasSemanticType or DynSemanticType or ReferenceSemanticType)
+        {
+            current = current.SpecialType switch
+            {
+                AliasSemanticType a => a.TargetType,
+                DynSemanticType d => d.TargetType,
+                ReferenceSemanticType r => r.ElementType,
+                _ => current
+            };
+        }
+        return current;
+    }
+
+    private void BindPatternVariableType(PatternSyntax pattern, Scope armScope, TypeRef targetType, SymbolHandle containingFunction)
+    {
+        if (pattern is VariablePattern varPat)
+        {
+            var varName = context.GetScopedSymbolName(varPat.Name).Last;
+            if (armScope.GetLocalSymbols(varName).OfType<LocalVariableSymbol>().FirstOrDefault() is { } localSym)
+            {
+                localSym.Type = targetType;
+                localSym.DeclarationNode ??= varPat;
+                context.ResolvedTree.AddReference(varPat, ResolutionContext.GetHandle(localSym));
+            }
+            return;
+        }
+
+        if (pattern is EnumVariantPattern variantPat)
+        {
+            var unwrappedTarget = UnwrapMatchTargetType(targetType);
+            TypeSymbol? subTypeSym = null;
+            ISumTypeSymbol? subSum = null;
+            UnionSemanticType? subUnion = null;
+            if (unwrappedTarget.SpecialType is UnionSemanticType u)
+                subUnion = u;
+            else if (unwrappedTarget.Handle is { } gh)
+            {
+                subTypeSym = context.GetTypeSymbol(gh);
+                subSum = subTypeSym as ISumTypeSymbol;
+            }
+
+            var variantName = context.GetScopedSymbolName(variantPat.Name).Last.Text;
+            bool matchesTargetSumVariant =
+                variantPat.TypeQualifier is not null ||
+                variantPat.Kind != EnumVariantKind.Unit ||
+                (subSum is { EnumVariants.Count: > 0 } &&
+                 subSum.EnumVariants.Any(vh => context.GetEnumVariantSymbol(vh)?.Name.Text == variantName)) ||
+                (subUnion is not null &&
+                 subUnion.Variants.Any(c => c.ToDisplayString(context) == variantName || (c.Handle is { } ch && context.GetTypeSymbol(ch)?.Name.Text == variantName))) ||
+                (subSum is { UnionConstituents.Count: > 0 } &&
+                 subSum.UnionConstituents.Any(c => c.ToDisplayString(context) == variantName || (c.Handle is { } ch && context.GetTypeSymbol(ch)?.Name.Text == variantName)));
+
+            if (matchesTargetSumVariant && (subSum is not null || subUnion is not null))
+            {
+                bool subWildcard = false;
+                var subMatchedVariants = new HashSet<string>();
+                var subMatchedTypes = new HashSet<TypeRef>();
+                ValidatePattern(variantPat, armScope, unwrappedTarget, subTypeSym, subSum, subUnion, ref subWildcard, subMatchedVariants, subMatchedTypes, variantPat.GetSource(), containingFunction);
+                return;
+            }
+
+            if (variantPat.Kind == EnumVariantKind.Unit &&
+                variantPat.TypeQualifier is null &&
+                variantPat.Name is SimpleName)
+            {
+                var varName = context.GetScopedSymbolName(variantPat.Name).Last;
+                var localSym = armScope.GetLocalSymbols(varName).OfType<LocalVariableSymbol>().FirstOrDefault()
+                    ?? context.CreateLocalVariableSymbol(armScope, varName, containingFunction, null);
+                localSym.DeclarationNode = variantPat;
+                localSym.Type = targetType;
+                context.ResolvedTree.AddReference(variantPat, ResolutionContext.GetHandle(localSym));
+            }
+        }
+    }
+
     /// <summary>
     /// Resolves a constructor call expression (<c>new Type(args...)</c> or <c>new(alloc) Type(args...)</c>).
     /// Resolves optional custom <see cref="OperatorKind.New"/> allocation operators and binds constructor methods (<c>Construct</c>)
@@ -762,6 +879,11 @@ internal sealed partial class ExpressionResolutionPass
     private TypeRef ResolveConstructorCall(ConstructorCallExpression constructorCall, Scope scope, SymbolHandle containingFunction)
     {
         var targetType = ResolveTypeSyntax(constructorCall.Type, scope);
+        if (constructorCall.Type is ModifiedType { Modifier: ArrayTypeModifier arrMod })
+        {
+            foreach (var sz in arrMod.Sizes)
+                ResolveExpression(sz, scope, containingFunction);
+        }
 
         var ctorArgTypes = new List<TypeRef>(constructorCall.Arguments.Count);
         foreach (var arg in constructorCall.Arguments)
@@ -787,13 +909,14 @@ internal sealed partial class ExpressionResolutionPass
             out TypeRef ctorTargetType);
 
         // Phase 2: Constructor method resolution on ctorTargetType (direct members + matching extensions)
-        ResolveConstructorMethod(constructorCall, ctorTargetType, ctorArgTypes, scope, containingFunction);
+        ResolveConstructorMethod(constructorCall, constructorCall.Arguments, ctorTargetType, ctorArgTypes, scope, containingFunction);
 
         return allocResultType;
     }
 
     private void ResolveConstructorMethod(
-        ConstructorCallExpression constructorCall,
+        Expression creationNode,
+        SeparatedSyntaxList<Expression>? ctorArgsSyntax,
         TypeRef ctorTargetType,
         List<TypeRef> ctorArgTypes,
         Scope scope,
@@ -803,7 +926,7 @@ internal sealed partial class ExpressionResolutionPass
             return;
 
         Dictionary<SymbolHandle, TypeRef> targetSubs = BuildGenericSubstitutionMap(ctorTargetType);
-        if (TryBindConstructInScope(constructorCall, GetOwnedScope(targetSym), targetSubs, ctorArgTypes, scope, containingFunction))
+        if (TryBindConstructInScope(creationNode, ctorArgsSyntax, GetOwnedScope(targetSym), targetSubs, ctorArgTypes, scope, containingFunction))
             return;
 
         foreach (var ext in context.ExtensionSymbols)
@@ -815,13 +938,14 @@ internal sealed partial class ExpressionResolutionPass
             if (!TryUnifyExtensionTarget(ext.TargetTypeRef, ctorTargetType, ext.GenericParameters, extSubs))
                 continue;
 
-            if (TryBindConstructInScope(constructorCall, GetOwnedScope(ext), extSubs, ctorArgTypes, scope, containingFunction))
+            if (TryBindConstructInScope(creationNode, ctorArgsSyntax, GetOwnedScope(ext), extSubs, ctorArgTypes, scope, containingFunction))
                 return;
         }
     }
 
     private bool TryBindConstructInScope(
-        ConstructorCallExpression constructorCall,
+        Expression creationNode,
+        SeparatedSyntaxList<Expression>? ctorArgsSyntax,
         Scope memberScope,
         Dictionary<SymbolHandle, TypeRef> ctorSubs,
         List<TypeRef> ctorArgTypes,
@@ -864,14 +988,17 @@ internal sealed partial class ExpressionResolutionPass
             {
                 for (int i = 0; i < ctorArgTypes.Count; i++)
                 {
-                    if (ctorArgTypes[i].IsLiteral && context.GetParameterSymbol(m.Parameters[i + paramStart]) is { } param)
+                    if (ctorArgTypes[i].IsLiteral &&
+                        ctorArgsSyntax is { } argSyntaxList &&
+                        i < argSyntaxList.Count &&
+                        context.GetParameterSymbol(m.Parameters[i + paramStart]) is { } param)
                     {
                         var effParamType = ctorSubs.Count > 0 ? param.Type.Substitute(ctorSubs) : param.Type;
-                        CollapseExpression(constructorCall.Arguments[i], effParamType, callScope, containingFunction);
+                        CollapseExpression(argSyntaxList[i], effParamType, callScope, containingFunction);
                         ctorArgTypes[i] = effParamType;
                     }
                 }
-                context.ResolvedTree.AddReference(constructorCall, ResolutionContext.GetHandle(m));
+                context.ResolvedTree.AddReference(creationNode, ResolutionContext.GetHandle(m));
                 return true;
             }
         }
@@ -1528,7 +1655,7 @@ internal sealed partial class ExpressionResolutionPass
     /// <summary>
     /// Resolves a type syntax node to a semantic <see cref="TypeRef"/> by querying the lexical scope.
     /// </summary>
-    private TypeRef ResolveTypeSyntax(TypeSyntax syntax, Scope scope, bool reportDiagnostics = true, bool isTraitBoundContext = false, bool isDynTargetContext = false, bool allowAlias = false)
+    private TypeRef ResolveTypeSyntax(TypeSyntax syntax, Scope scope, bool reportDiagnostics = true, bool isTraitBoundContext = false, bool isDynTargetContext = false, AliasAllowance allowAlias = AliasAllowance.None)
     {
         if (syntax is GroupedType grouped)
         {
@@ -1685,10 +1812,10 @@ internal sealed partial class ExpressionResolutionPass
                 return TypeRef.Untagged(ResolveTypeSyntax(prefixModified.Type, scope, reportDiagnostics));
             if (prefixModified.Modifier is SafeAliasTypeModifier safeMod)
             {
-                if (!allowAlias)
+                if (allowAlias == AliasAllowance.None)
                 {
                     if (reportDiagnostics)
-                        context.Diagnostics.ReportAliasNotAllowedOutsideLocal(prefixModified.GetSpan() ?? default, "outside a local variable declaration", prefixModified.GetSource());
+                        context.Diagnostics.ReportAliasNotAllowedOutsideLocal(prefixModified.GetSpan() ?? default, "outside a local variable or parameter declaration", prefixModified.GetSource());
                     return TypeRef.Error;
                 }
                 if (CheckAndReportInvalidDynIndirection(prefixModified.Type, prefixModified, reportDiagnostics))
@@ -1698,7 +1825,7 @@ internal sealed partial class ExpressionResolutionPass
             }
             if (prefixModified.Modifier is UnsafeAliasTypeModifier unsafeMod)
             {
-                if (!allowAlias)
+                if (allowAlias != AliasAllowance.All)
                 {
                     if (reportDiagnostics)
                         context.Diagnostics.ReportAliasNotAllowedOutsideLocal(prefixModified.GetSpan() ?? default, "outside a local variable declaration", prefixModified.GetSource());
@@ -1896,16 +2023,20 @@ internal sealed partial class ExpressionResolutionPass
             return TypeRef.Slice(typeArgs[0], dim, sliceH);
         }
 
-        if (context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Array, out var arrH) && unwrapped == arrH && typeArgs.Count >= 2 && genericArgSyntax.Count >= 2 && genericArgSyntax[1] is LiteralGenericArgument litSize)
+        if (context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Array, out var arrH) && unwrapped == arrH && typeArgs.Count >= 2 && genericArgSyntax.Count >= 2 &&
+            DeclarationResolutionPass.TryExtractArraySizeExpression(genericArgSyntax[1], out var firstSizeExpr))
         {
-            var sizes = new List<Expression> { litSize.Expression };
+            var sizes = new List<Expression> { firstSizeExpr };
             for (int i = 2; i < genericArgSyntax.Count; i++)
             {
-                if (genericArgSyntax[i] is LiteralGenericArgument l)
-                    sizes.Add(l.Expression);
+                if (DeclarationResolutionPass.TryExtractArraySizeExpression(genericArgSyntax[i], out var extraSizeExpr))
+                    sizes.Add(extraSizeExpr);
             }
             return TypeRef.Array(typeArgs[0], sizes, arrH);
         }
+
+        if (context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Delegate, out var delH) && unwrapped == delH && typeArgs.Count >= 1)
+            return TypeRef.Delegate(typeArgs[0], typeArgs.Skip(1).ToList());
 
         return TypeRef.Generic(handle, leafName, typeArgs);
     }

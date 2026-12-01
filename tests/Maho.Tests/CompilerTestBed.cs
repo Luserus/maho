@@ -92,13 +92,25 @@ internal static class CompilerTestBed
         public struct bool;
 
         [IntrinsicType("Metadata")]
-        public struct Metadata<T> where T : Layout
+        public struct Metadata<T> : ValType where T : Layout
         {
             [IntrinsicFunction("Metadata.Size()")]
             public func Size(this&) -> nuint;
 
             [IntrinsicFunction("Metadata.Align()")]
             public func Align(this&) -> nuint;
+        }
+
+        public interface AddressOf<TReturn>
+        {
+            [OperatorFunction("AddressOf")]
+            func AddressOf(this&) -> TReturn;
+        }
+
+        public interface AddressOfMut<TReturn>
+        {
+            [OperatorFunction("AddressOfMut")]
+            func AddressOf(this mut&) -> TReturn;
         }
 
         public interface Deref<TReturn>
@@ -108,7 +120,7 @@ internal static class CompilerTestBed
         }
 
         [IntrinsicType("Reference")]
-        public struct Reference<T> : Arrow<T&>, Deref<T&>, ExplicitCast<ValType*> where T : Layout
+        public struct Reference<T> : ValType, Arrow<T&>, Deref<T&>, ExplicitCast<ValType*> where T : Layout
         {
             public nuint raw;
             public Metadata<T> metadata;
@@ -119,14 +131,12 @@ internal static class CompilerTestBed
             [IntrinsicFunction("Reference.Cast<ValType*>()")]
             func ExplicitCast.Cast(this&) -> ValType*;
 
-            func Arrow.Arrow(this&) -> T&
-            {
-                return &(*(*this));
-            }
+            [IntrinsicFunction("Reference.Arrow()")]
+            func Arrow.Arrow(this&) -> T&;
         }
 
         [IntrinsicType("MutableReference")]
-        public struct MutableReference<T> : Arrow<T mut&>, Deref<T mut&>, ExplicitCast<ValType*> where T : Layout
+        public struct MutableReference<T> : ValType, Arrow<T mut&>, Deref<T mut&>, ExplicitCast<ValType*> where T : Layout
         {
             public nuint raw;
             public Metadata<T> metadata;
@@ -137,10 +147,8 @@ internal static class CompilerTestBed
             [IntrinsicFunction("MutableReference.Cast<ValType*>()")]
             func ExplicitCast.Cast(this&) -> ValType*;
 
-            func Arrow.Arrow(this&) -> T mut&
-            {
-                return &(*(*this));
-            }
+            [IntrinsicFunction("MutableReference.Arrow()")]
+            func Arrow.Arrow(this&) -> T mut&;
         }
 
         public struct SliceIterator<T, D : int = 1> : Iterator<T>
@@ -155,7 +163,7 @@ internal static class CompilerTestBed
         }
 
         [IntrinsicType("Slice")]
-        public struct Slice<T, D : int = 1> : Iterable<T, SliceIterator<T, D>>
+        public struct Slice<T, D : int = 1> : ValType, Iterable<T, SliceIterator<T, D>>
         {
             [IntrinsicProperty("Slice.Length")]
             public nuint Length { get; }
@@ -167,7 +175,7 @@ internal static class CompilerTestBed
         }
 
         [IntrinsicType("Array")]
-        public struct Array<T, N : int, D : int = 1> : Iterable<T, SliceIterator<T, D>>
+        public struct Array<T, N : int, D : int = 1> : ValType, Iterable<T, SliceIterator<T, D>>
         {
             [IntrinsicFunction("Array.AsSlice()")]
             public func AsSlice(this&) -> T[]&;
@@ -190,7 +198,7 @@ internal static class CompilerTestBed
         }
 
         [IntrinsicType("Pointer")]
-        public struct Pointer<T> : Arrow<T&>, Deref<T&> where T : Layout
+        public struct Pointer<T> : ValType, Arrow<T&>, Deref<T&> where T : Layout
         {
             public nuint addr;
             public Metadata<T> metadata;
@@ -198,14 +206,12 @@ internal static class CompilerTestBed
             [IntrinsicFunction("Pointer.Deref()")]
             func Deref.Deref(this&) -> T&;
 
-            func Arrow.Arrow(this&) -> T&
-            {
-                return &(*(*this));
-            }
+            [IntrinsicFunction("Pointer.Arrow()")]
+            func Arrow.Arrow(this&) -> T&;
         }
 
         [IntrinsicType("MutablePointer")]
-        public struct MutablePointer<T> : Arrow<T mut&>, Deref<T mut&> where T : Layout
+        public struct MutablePointer<T> : ValType, Arrow<T mut&>, Deref<T mut&> where T : Layout
         {
             public nuint addr;
             public Metadata<T> metadata;
@@ -213,20 +219,37 @@ internal static class CompilerTestBed
             [IntrinsicFunction("MutablePointer.Deref()")]
             func Deref.Deref(this&) -> T mut&;
 
-            func Arrow.Arrow(this&) -> T mut&
-            {
-                return &(*(*this));
-            }
+            [IntrinsicFunction("MutablePointer.Arrow()")]
+            func Arrow.Arrow(this&) -> T mut&;
+
+            [IntrinsicFunction("MutablePointer.AllocUninit")]
+            public func AllocUninit<TVal>() -> TVal mut*;
+
+            [IntrinsicFunction("Ptr.WriteUninit")]
+            public func WriteUninit<TVal>(TVal mut* dst, TVal value) -> ();
+
+            [IntrinsicFunction("MutablePointer.AsMutRef")]
+            public func AsMutRef<TVal>(TVal mut* ptr) -> TVal mut&;
+
+            [IntrinsicFunction("MutablePointer.AllocSlice")]
+            public func AllocSlice<TVal>(nuint len) -> TVal[] mut&;
         }
 
         [IntrinsicType("ValueType")]
-        public struct ValType;
+        public unsealed struct ValType : AddressOf<(derived ValType)&>, AddressOfMut<(derived ValType) mut&>
+        {
+            [IntrinsicFunction("ValueType.AddressOf()")]
+            func AddressOf.AddressOf(this&) -> ValType&;
+
+            [IntrinsicFunction("ValueType.AddressOfMut()")]
+            func AddressOfMut.AddressOf(this mut&) -> ValType mut&;
+        }
 
         [IntrinsicType("Struct")]
-        public struct Struct : ValType;
+        public unsealed struct Struct : ValType;
 
         [IntrinsicType("Enum")]
-        public struct Enum : ValType;
+        public unsealed struct Enum : ValType;
 
         public interface Deconstruct<T...>
         {
@@ -241,7 +264,7 @@ internal static class CompilerTestBed
         }
 
         [IntrinsicType("Tuple")]
-        public struct Tuple<T...> : Deconstruct<T...>, DeconstructMut<T...>
+        public struct Tuple<T...> : ValType, Deconstruct<T...>, DeconstructMut<T...>
         {
             [IntrinsicFunction("Tuple.Deconstruct()")]
             func Deconstruct.Deconstruct(this&) -> (T...);
@@ -281,7 +304,7 @@ internal static class CompilerTestBed
         }
 
         [IntrinsicType("Function")]
-        public struct Function<TReturn, TParams...> : Callable<TReturn, TParams...>, CallableMut<TReturn, TParams...>, CallableOnce<TReturn, TParams...>
+        public struct Function<TReturn, TParams...> : ValType, Callable<TReturn, TParams...>, CallableMut<TReturn, TParams...>, CallableOnce<TReturn, TParams...>
         {
             public nuint codeAddress;
             [IntrinsicFunction("Function.Invoke(TParams...)")]
@@ -289,6 +312,18 @@ internal static class CompilerTestBed
             [IntrinsicFunction("Function.Invoke(TParams...)")]
             func CallableMut.Invoke(this mut&, TParams args) -> TReturn;
             [IntrinsicFunction("Function.Invoke(TParams...)")]
+            func CallableOnce.Invoke(this, TParams args) -> TReturn;
+        }
+
+        [IntrinsicType("Delegate")]
+        public struct Delegate<TReturn, TParams...> : ValType, Callable<TReturn, TParams...>, CallableMut<TReturn, TParams...>, CallableOnce<TReturn, TParams...>
+        {
+            public nuint codeAddress;
+            [IntrinsicFunction("Delegate.Invoke(TParams...)")]
+            func Callable.Invoke(this&, TParams args) -> TReturn;
+            [IntrinsicFunction("Delegate.Invoke(TParams...)")]
+            func CallableMut.Invoke(this mut&, TParams args) -> TReturn;
+            [IntrinsicFunction("Delegate.Invoke(TParams...)")]
             func CallableOnce.Invoke(this, TParams args) -> TReturn;
         }
 
@@ -319,22 +354,9 @@ internal static class CompilerTestBed
             func Arrow(this&) -> TReturn;
         }
 
-        [IntrinsicType("Box")]
         public struct Box<T> : Destructor, Arrow<T&>, Deref<T&>, OwningDeref<T mut&> where T : Layout
         {
             public T mut& pointer;
-
-            [IntrinsicFunction("Box.AllocUninit")]
-            public func AllocUninit<TVal>() -> TVal mut*;
-
-            [IntrinsicFunction("Ptr.WriteUninit")]
-            public func WriteUninit<TVal>(TVal mut* dst, TVal value) -> ();
-
-            [IntrinsicFunction("Box.FromMutPtr")]
-            public func FromMutPtr<TVal>(TVal mut* ptr) -> TVal mut&;
-
-            [IntrinsicFunction("Box.AllocSlice")]
-            public func AllocSlice<TVal>(nuint len) -> Box<TVal[]>;
 
             func Destructor.Drop(this mut&) -> ()
             {
@@ -361,9 +383,9 @@ internal static class CompilerTestBed
         {
             public func Construct(this mut&, T value) -> ()
             {
-                T mut* raw = Box::<T>.AllocUninit::<T>();
-                Box::<T>.WriteUninit::<T>(raw, value);
-                this->pointer = Box::<T>.FromMutPtr::<T>(raw);
+                T mut* raw = MutablePointer::<T>.AllocUninit::<T>();
+                MutablePointer::<T>.WriteUninit::<T>(raw, value);
+                this->pointer = MutablePointer::<T>.AsMutRef::<T>(raw);
             }
 
             public func Emplace<F>(F init) -> Box<T> where F : CallableOnce<T>
@@ -376,7 +398,7 @@ internal static class CompilerTestBed
         {
             public func Alloc(nuint len) -> Box<T[]>
             {
-                return Box::<T>.AllocSlice::<T>(len);
+                return new Box<T[]> { pointer = MutablePointer::<T>.AllocSlice::<T>(len) };
             }
         }
 

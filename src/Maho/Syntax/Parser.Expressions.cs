@@ -285,7 +285,7 @@ internal sealed partial class Parser
             TokenKind.LeftParen => ParseParenthesizedOrTupleExpression(),
             TokenKind.LeftBrace => ParseBlockExpression(),
             TokenKind.LeftBracket => ParseCollectionExpression(),
-            TokenKind.LessThanSign => ParseTypeAsExpression(),
+            TokenKind.LessThanSign => ParseTypeOrTypeAsExpression(),
             TokenKind.Identifier => CurrentToken.MatchingKind switch
             {
                 MatchingKeywordKind.New => ParseObjectCreationExpression(),
@@ -328,24 +328,20 @@ internal sealed partial class Parser
         return new DefaultExpression(keyword);
     }
 
-    private TypeAsExpression ParseTypeAsExpression()
+    private Expression ParseTypeOrTypeAsExpression()
     {
         var lessThan = Consume();
         var targetType = ParseTypeSyntax();
-        Token asKeyword;
         if (CurrentToken.MatchingKind is MatchingKeywordKind.As)
         {
-            asKeyword = Consume();
-        }
-        else
-        {
-            diagnostics.ReportExpectedToken(CurrentToken.Span, "'as'", GetTokenDisplay(CurrentToken), "in '<Type as Interface>' expression");
-            asKeyword = CreateMissingToken();
+            var asKeyword = Consume();
+            var interfaceType = ParseTypeSyntax();
+            var greaterThan = ExpectToken(TokenKind.GreaterThanSign, "'>'", "to close '<Type as Interface>' expression");
+            return new TypeAsExpression(lessThan, targetType, asKeyword, interfaceType, greaterThan);
         }
 
-        var interfaceType = ParseTypeSyntax();
-        var greaterThan = ExpectToken(TokenKind.GreaterThanSign, "'>'", "to close '<Type as Interface>' expression");
-        return new TypeAsExpression(lessThan, targetType, asKeyword, interfaceType, greaterThan);
+        var closeGreaterThan = ExpectToken(TokenKind.GreaterThanSign, "'>'", "to close '<Type>' expression");
+        return new TypeExpression(lessThan, targetType, closeGreaterThan);
     }
 
     /// <summary> Parses a literal expression. </summary>
@@ -739,7 +735,10 @@ internal sealed partial class Parser
                 if (CurrentToken.MatchingKind is MatchingKeywordKind.With && Peek().Kind is TokenKind.LeftBrace)
                     withClause = ParseObjectWithClause();
 
-                return new ArrayCreationExpression(keyword, kind, elementType, sliceModifier.LeftBracket, null, sliceModifier.RightBracket, initializer, withClause);
+                return new ArrayCreationExpression(
+                    keyword, kind, elementType, sliceModifier.LeftBracket, null, sliceModifier.RightBracket, initializer, withClause,
+                    allocationLessThan: allocLessThan, allocationTypeArguments: allocTypeArguments, allocationGreaterThan: allocGreaterThan,
+                    allocationOpenParen: allocOpenParen, allocationArguments: allocArguments, allocationCloseParen: allocCloseParen);
             }
             else if (modified.Modifier is ArrayTypeModifier arrayModifier)
             {
@@ -754,7 +753,11 @@ internal sealed partial class Parser
                 if (CurrentToken.MatchingKind is MatchingKeywordKind.With && Peek().Kind is TokenKind.LeftBrace)
                     withClause = ParseObjectWithClause();
 
-                return new ArrayCreationExpression(keyword, kind, elementType, arrayModifier.LeftBracket, arrayModifier.Size, arrayModifier.RightBracket, initializer, withClause);
+                return new ArrayCreationExpression(
+                    keyword, kind, elementType, arrayModifier.LeftBracket, arrayModifier.Size, arrayModifier.RightBracket, initializer, withClause,
+                    sizes: arrayModifier.Sizes,
+                    allocationLessThan: allocLessThan, allocationTypeArguments: allocTypeArguments, allocationGreaterThan: allocGreaterThan,
+                    allocationOpenParen: allocOpenParen, allocationArguments: allocArguments, allocationCloseParen: allocCloseParen);
             }
         }
         if (CurrentToken.Kind is TokenKind.LeftBrace)

@@ -149,8 +149,10 @@ public sealed class ScopedConformanceAndModuleResolutionTests
             new CompilationOptions { ModuleName = "MyMod" });
 
         Assert.False(compilation.HasErrors, string.Join("\n", compilation.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
+        var barSym = compilation.Context.TypeSymbols.Single(t => t.Name.Text == "Bar");
+        var barHandle = ResolutionContext.GetHandle(barSym);
         var fooConfs = compilation.Context.Conformances
-            .Where(c => c.TargetType.ToDisplayString(compilation.Context) == "Foo")
+            .Where(c => c.TargetType.ToDisplayString(compilation.Context) == "Foo" && c.InterfaceHandle == barHandle)
             .ToList();
         Assert.Equal(2, fooConfs.Count);
         Assert.NotSame(fooConfs[0], fooConfs[1]);
@@ -192,8 +194,10 @@ public sealed class ScopedConformanceAndModuleResolutionTests
             new CompilationOptions { ModuleName = "ModShadow" });
 
         Assert.False(shadowsOuter.HasErrors);
+        var barSym = shadowsOuter.Context.TypeSymbols.Single(t => t.Name.Text == "Bar");
+        var barHandle = ResolutionContext.GetHandle(barSym);
         var fooConfs = shadowsOuter.Context.Conformances
-            .Where(c => c.TargetType.ToDisplayString(shadowsOuter.Context) == "Foo")
+            .Where(c => c.TargetType.ToDisplayString(shadowsOuter.Context) == "Foo" && c.InterfaceHandle == barHandle)
             .ToList();
         Assert.Equal(2, fooConfs.Count);
         var publicConf = fooConfs.Single(c => c.Accessibility == Accessibility.Public);

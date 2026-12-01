@@ -76,6 +76,8 @@ internal enum OperatorKind
     // Pointer and reference operators
     /// <summary>Address-of operator (<c>&amp;x</c>).</summary>
     AddressOf,
+    /// <summary>Mutable address-of operator (<c>&amp;x</c> targeting a mutable borrow).</summary>
+    AddressOfMut,
     /// <summary>Pointer dereference operator (<c>*p</c>).</summary>
     Dereference,
     /// <summary>Indirect member access operator (<c>-&gt;</c>).</summary>

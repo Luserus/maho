@@ -343,6 +343,15 @@ internal sealed class VisibilityAnalysisPass : ResolutionPass
                     CheckTypeSyntaxAccessibility(defExpr.ExplicitType);
                 break;
 
+            case TypeExpression typeExpr:
+                CheckTypeSyntaxAccessibility(typeExpr.Type);
+                break;
+
+            case TypeAsExpression typeAs:
+                CheckTypeSyntaxAccessibility(typeAs.TargetType);
+                CheckTypeSyntaxAccessibility(typeAs.InterfaceType);
+                break;
+
             case NamedExpression named:
                 if (context.ResolvedTree.TryGetReference(named, out var namedH))
                 {

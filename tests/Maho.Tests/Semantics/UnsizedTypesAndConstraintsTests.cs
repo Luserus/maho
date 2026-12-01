@@ -177,10 +177,10 @@ public sealed class UnsizedTypesAndConstraintsTests
         Assert.IsType<ReferenceSemanticType>(groupedSlice.ElementType.SpecialType);
         Assert.True(pGrouped.IsSized(ctx));
 
-        // Verify alias elements in slices/fields/params are rejected with MH0592.
+        // Verify alias elements in slices and unsafe alias in params are rejected with MH0592.
         var badAliasLocations = Compilation.FromSource(Prelude + """
             public struct BadAliasSliceField { public (&int32)[] data; }
-            public func BadAliasParam(&int32[] a) -> () {}
+            public func BadAliasParam(*int32[] a) -> () {}
             """);
         Assert.Equal(2, badAliasLocations.Diagnostics.Count(d => d.Code == "MH0592"));
 
@@ -208,8 +208,25 @@ public sealed class UnsizedTypesAndConstraintsTests
             [IntrinsicType("Int32")] public struct int32;
             [IntrinsicType("NUInt")] public struct nuint;
 
-            [IntrinsicType("ValueType")] public struct ValType;
-            [IntrinsicType("Struct")] public struct Struct : ValType;
+            public interface AddressOf<TReturn>
+            {
+                [OperatorFunction("AddressOf")]
+                func AddressOf(this&) -> TReturn;
+            }
+
+            public interface AddressOfMut<TReturn>
+            {
+                [OperatorFunction("AddressOfMut")]
+                func AddressOf(this mut&) -> TReturn;
+            }
+
+            [IntrinsicType("ValueType")]
+            public unsealed struct ValType : AddressOf<(derived ValType)&>, AddressOfMut<(derived ValType) mut&>
+            {
+                [IntrinsicFunction("ValueType.AddressOf()")] func AddressOf.AddressOf(this&) -> ValType&;
+                [IntrinsicFunction("ValueType.AddressOfMut()")] func AddressOfMut.AddressOf(this mut&) -> ValType mut&;
+            }
+            [IntrinsicType("Struct")] public unsealed struct Struct : ValType;
 
             [IntrinsicType("Slice")] public struct Slice<T, D : int = 1>;
             [IntrinsicType("Str")] public struct Str { public uint8[] data; }
@@ -228,39 +245,39 @@ public sealed class UnsizedTypesAndConstraintsTests
             }
 
             [IntrinsicType("Reference")]
-            public struct Reference<T> : Arrow<T&>, Deref<T&> where T : Layout
+            public struct Reference<T> : ValType, Arrow<T&>, Deref<T&> where T : Layout
             {
                 public nuint raw;
                 public Metadata<T> metadata;
                 [IntrinsicFunction("Reference.Deref()")] func Deref.Deref(this&) -> T&;
-                func Arrow.Arrow(this&) -> T& { return &(*(*this)); }
+                [IntrinsicFunction("Reference.Arrow()")] func Arrow.Arrow(this&) -> T&;
             }
 
             [IntrinsicType("MutableReference")]
-            public struct MutableReference<T> : Arrow<T mut&>, Deref<T mut&> where T : Layout
+            public struct MutableReference<T> : ValType, Arrow<T mut&>, Deref<T mut&> where T : Layout
             {
                 public nuint raw;
                 public Metadata<T> metadata;
                 [IntrinsicFunction("MutableReference.Deref()")] func Deref.Deref(this&) -> T mut&;
-                func Arrow.Arrow(this&) -> T mut& { return &(*(*this)); }
+                [IntrinsicFunction("MutableReference.Arrow()")] func Arrow.Arrow(this&) -> T mut&;
             }
 
             [IntrinsicType("Pointer")]
-            public struct Pointer<T> : Arrow<T&>, Deref<T&> where T : Layout
+            public struct Pointer<T> : ValType, Arrow<T&>, Deref<T&> where T : Layout
             {
                 public nuint addr;
                 public Metadata<T> metadata;
                 [IntrinsicFunction("Pointer.Deref()")] func Deref.Deref(this&) -> T&;
-                func Arrow.Arrow(this&) -> T& { return &(*(*this)); }
+                [IntrinsicFunction("Pointer.Arrow()")] func Arrow.Arrow(this&) -> T&;
             }
 
             [IntrinsicType("MutablePointer")]
-            public struct MutablePointer<T> : Arrow<T mut&>, Deref<T mut&> where T : Layout
+            public struct MutablePointer<T> : ValType, Arrow<T mut&>, Deref<T mut&> where T : Layout
             {
                 public nuint addr;
                 public Metadata<T> metadata;
                 [IntrinsicFunction("MutablePointer.Deref()")] func Deref.Deref(this&) -> T mut&;
-                func Arrow.Arrow(this&) -> T mut& { return &(*(*this)); }
+                [IntrinsicFunction("MutablePointer.Arrow()")] func Arrow.Arrow(this&) -> T mut&;
             }
 
             public interface Allocator { func Allocate(this mut&, nuint size, nuint alignment) -> ValType*; }
@@ -270,7 +287,6 @@ public sealed class UnsizedTypesAndConstraintsTests
                 public func Allocate(nuint size, nuint alignment) -> ValType* { return default; }
             }
 
-            [IntrinsicType("Box")]
             public struct Box<T> : Arrow<T&>, Deref<T&> where T : Layout
             {
                 public T mut& pointer;
@@ -310,9 +326,8 @@ public sealed class UnsizedTypesAndConstraintsTests
             public func CrossConvert(IGreetable& r, IGreetable* p, IGreetable mut* mp) -> int32
             {
                 &IGreetable a = *r;
-                IGreetable& rFromA = &a;
+                IGreetable& rFromR = r;
                 &IGreetable aFromRImplicit = r;
-                int32 x = TakeRef(&a);
                 int32 y = TakeRef(r);
                 Box<IGreetable> boxed = default;
                 &IGreetable fromBox = *boxed;

@@ -14,6 +14,7 @@ internal abstract class TypeSymbol : Symbol
 
     public IReadOnlyList<SymbolHandle> GenericParameters { get; internal set; }
     public List<SymbolHandle> Attributes { get; internal set; }
+    public (TypeRef ReturnType, IReadOnlyList<TypeRef> ParameterTypes)? SynthesizedClosureSignature { get; internal set; }
 
     public TypeDeclaration? Syntax { get; }
 

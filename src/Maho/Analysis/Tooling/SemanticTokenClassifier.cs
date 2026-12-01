@@ -459,6 +459,10 @@ internal sealed class SemanticTokenClassifier
                 CollectAstDeclarationsAndKeywords(typeAs.InterfaceType);
                 return;
 
+            case TypeExpression typeExpr:
+                CollectAstDeclarationsAndKeywords(typeExpr.Type);
+                return;
+
             case ObjectInitializerExpression objInit:
                 AddToken(objInit.Keyword, "keyword", priority: 110);
                 if (objInit.AllocationTypeArguments is { } allocTArgs)

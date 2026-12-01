@@ -1360,7 +1360,10 @@ internal sealed partial class Parser
 
         var nodesAndSeparators = new List<SyntaxNode>();
 
+        Token? firstDerivedKeyword = IsDerivedGenericArgumentStart() ? Consume() : null;
         var firstType = ParseTypeSyntax();
+        if (firstDerivedKeyword is { } fdk)
+            firstType = new DerivedGenericArgumentSyntax(fdk, firstType);
 
         if (CurrentToken.Kind is TokenKind.VerticalBar)
         {

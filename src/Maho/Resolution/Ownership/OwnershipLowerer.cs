@@ -1460,6 +1460,8 @@ internal sealed class OwnershipLowerer
                 if (TryGetStorageSymbol(named, scope, out var storage))
                 {
                     place = new Place(storage);
+                    if (storage is ParameterSymbol { IsAlias: true })
+                        place = place.Dereference();
                     return true;
                 }
                 break;

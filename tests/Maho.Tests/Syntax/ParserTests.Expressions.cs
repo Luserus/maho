@@ -1366,4 +1366,32 @@ public sealed partial class ParserTests
         Assert.Equal(MatchingKeywordKind.Global, scopeExprH.Qualifier.MatchingKind);
         Assert.IsType<GenericNameExpression>(scopeExprH.Member);
     }
+
+    [Fact]
+    public void ExplicitTypeExpression_ParsesPostfixOptionalAndNestedGenericsUnambiguously()
+    {
+        var (_, diagnostics, _, root) = CompilerTestBed.Parse("""
+            func Main() -> ()
+            {
+                var a = <Box<Int32>?>.None;
+                var b = <Box<T>?>.StaticFunc();
+            }
+            """);
+
+        Assert.Empty(diagnostics.Diagnostics);
+        var fn = Assert.IsType<TopLevelFunctionDeclaration>(root.Members[0]);
+        var body = Assert.IsType<FunctionBlockBody>(fn.Function.Body);
+
+        var varA = Assert.IsType<LocalVariableDeclarationStatement>(body.Locals[0]);
+        var memberA = Assert.IsType<MemberAccessExpression>(varA.Declaration.Declarator.Initializer!.Initializer);
+        var typeExprA = Assert.IsType<TypeExpression>(memberA.Expression);
+        var modA = Assert.IsType<ModifiedType>(typeExprA.Type);
+        Assert.IsType<OptionalTypeModifier>(modA.Modifier);
+        Assert.IsType<GenericType>(modA.Type);
+
+        var varB = Assert.IsType<LocalVariableDeclarationStatement>(body.Locals[1]);
+        var callB = Assert.IsType<CallExpression>(varB.Declaration.Declarator.Initializer!.Initializer);
+        var memberB = Assert.IsType<MemberAccessExpression>(callB.Callee);
+        Assert.IsType<TypeExpression>(memberB.Expression);
+    }
 }

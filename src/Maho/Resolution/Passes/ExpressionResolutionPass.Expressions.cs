@@ -124,6 +124,10 @@ internal sealed partial class ExpressionResolutionPass
                 result = ResolveTypeAs(typeAs, scope);
                 break;
 
+            case TypeExpression typeExpr:
+                result = ResolveTypeSyntax(typeExpr.Type, scope);
+                break;
+
             case AsExpression asExpr:
                 result = ResolveAs(asExpr, scope, containingFunction);
                 break;
@@ -383,7 +387,7 @@ internal sealed partial class ExpressionResolutionPass
             var symHandle = ResolutionContext.GetHandle(sym);
             context.ResolvedTree.AddReference(named, symHandle);
 
-            var resType = GetTypeFromSymbol(sym);
+            var resType = GetExpressionTypeFromSymbol(sym);
             if (named is GenericNameExpression genericExpr)
             {
                 var resolvedArgs = new List<TypeRef>(genericExpr.GenericArguments.Count);
@@ -568,6 +572,22 @@ internal sealed partial class ExpressionResolutionPass
     /// </summary>
     /// <param name="sym">The symbol to inspect.</param>
     /// <returns>The resolved semantic type of the symbol.</returns>
+    private TypeRef GetExpressionTypeFromSymbol(Symbol sym)
+    {
+        if (sym is ParameterSymbol { IsAlias: true } aliasParam)
+        {
+            bool isDyn = aliasParam.Type.SpecialType is DynSemanticType;
+            bool isExplicitDyn = aliasParam.Type.SpecialType is DynSemanticType { IsExplicitDyn: true };
+            var unwrapped = TypeRef.UnwrapDyn(aliasParam.Type);
+            if (unwrapped.SpecialType is ReferenceSemanticType refSem)
+            {
+                var aliasType = TypeRef.Alias(refSem.ElementType, isMutable: refSem.IsMutable);
+                return isDyn ? TypeRef.Dyn(aliasType, isExplicitDyn: isExplicitDyn) : aliasType;
+            }
+        }
+        return GetTypeFromSymbol(sym);
+    }
+
     private TypeRef GetTypeFromSymbol(Symbol sym) => sym switch
     {
         LocalVariableSymbol local => local.Type,
@@ -576,7 +596,11 @@ internal sealed partial class ExpressionResolutionPass
         GlobalVariableSymbol global => global.Type,
         ConstantSymbol constant => constant.Type,
         TypeSymbol typeSymbol => TypeRef.Resolved(ResolutionContext.GetHandle(typeSymbol)),
-        MethodSymbol method => method.Type != default && method.Type.Kind != TypeRefKind.Unresolved ? method.Type : TypeRef.Function(method.ReturnType, Array.Empty<TypeRef>()),
+        MethodSymbol method => method.Type != default && method.Type.Kind != TypeRefKind.Unresolved
+            ? method.Type
+            : (!method.Flags.HasFlag(FunctionFlags.Static)
+                ? TypeRef.Delegate(method.ReturnType, Array.Empty<TypeRef>())
+                : TypeRef.Function(method.ReturnType, Array.Empty<TypeRef>())),
         FunctionSymbol fn => fn.Type != default && fn.Type.Kind != TypeRefKind.Unresolved ? fn.Type : TypeRef.Function(fn.ReturnType, Array.Empty<TypeRef>()),
         PropertySymbol prop => prop.Type,
         _ => TypeRef.Unresolved
@@ -601,13 +625,29 @@ internal sealed partial class ExpressionResolutionPass
                 arrayCreation.GetSource());
         }
 
-        if (arrayCreation.Size is not null)
-            ResolveExpression(arrayCreation.Size, scope, containingFunction);
+        foreach (var sz in arrayCreation.Sizes)
+            ResolveExpression(sz, scope, containingFunction);
+
+        var allocArgTypes = new List<TypeRef>();
+        if (arrayCreation.AllocationArguments is { } allocArgs)
+        {
+            foreach (var a in allocArgs)
+                allocArgTypes.Add(ResolveExpression(a, scope, containingFunction));
+        }
 
         if (arrayCreation.Initializer is { } init)
         {
             foreach (var item in init.Expressions)
-                ResolveExpression(item, scope, containingFunction);
+            {
+                if (!elemType.IsError && !elemType.IsUnresolved && !elemType.IsInferred)
+                    expectedExpressionTypes[item] = elemType;
+                var itemType = ResolveExpression(item, scope, containingFunction);
+                if (itemType.IsLiteral && !elemType.IsError && !elemType.IsUnresolved && !elemType.IsInferred)
+                {
+                    if (IsLiteralCompatibleWith(itemType, elemType))
+                        CollapseExpression(item, elemType, scope, containingFunction);
+                }
+            }
         }
 
         if (arrayCreation.WithClause?.Initializer is { } withInit)
@@ -617,10 +657,10 @@ internal sealed partial class ExpressionResolutionPass
         }
 
         TypeRef targetType;
-        if (arrayCreation.Size is not null)
+        if (arrayCreation.Sizes.Count > 0)
         {
             context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Array, out var arrH);
-            targetType = TypeRef.Array(elemType, arrayCreation.Size, arrH != default ? arrH : null);
+            targetType = TypeRef.Array(elemType, [.. arrayCreation.Sizes], arrH != default ? arrH : null);
         }
         else
         {
@@ -630,14 +670,17 @@ internal sealed partial class ExpressionResolutionPass
 
         ResolveAllocationAndTarget(
             targetType,
-            null,
-            null,
-            [],
+            arrayCreation.AllocationArguments,
+            arrayCreation.AllocationTypeArguments,
+            allocArgTypes,
             arrayCreation,
             scope,
             containingFunction,
             out TypeRef allocResultType,
-            out _);
+            out TypeRef ctorTargetType);
+
+        if (arrayCreation.Sizes.Count > 0 && arrayCreation.Initializer is null)
+            ResolveConstructorMethod(arrayCreation, null, ctorTargetType, [], scope, containingFunction);
 
         return allocResultType;
     }

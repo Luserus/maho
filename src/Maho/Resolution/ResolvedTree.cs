@@ -9,11 +9,15 @@ namespace Maho.Resolution;
 internal sealed class ResolvedTree
 {
     private readonly Dictionary<SyntaxNode, SymbolHandle> references = [];
+    private readonly Dictionary<MemberAccessExpression, SymbolHandle> arrowOperatorReferences = [];
     private readonly Dictionary<SyntaxNode, SymbolHandle> allocationOperatorReferences = [];
     private readonly Dictionary<SyntaxNode, InterfaceConformance> conformances = [];
 
     /// <summary> Gets all syntax-to-symbol bindings registered in this tree. </summary>
     public IReadOnlyDictionary<SyntaxNode, SymbolHandle> References => references;
+
+    /// <summary> Gets all <c>-&gt;</c> indirect member access operator bindings mapped to their resolved <c>Arrow</c> method. </summary>
+    public IReadOnlyDictionary<MemberAccessExpression, SymbolHandle> ArrowOperatorReferences => arrowOperatorReferences;
 
     /// <summary> Gets all allocation operator (<c>New</c>) bindings registered on object creation nodes. </summary>
     public IReadOnlyDictionary<SyntaxNode, SymbolHandle> AllocationOperatorReferences => allocationOperatorReferences;
@@ -33,6 +37,12 @@ internal sealed class ResolvedTree
     /// <summary> Associates an object creation node with its resolved <c>New</c> operator symbol. </summary>
     public void AddAllocationOperatorReference(SyntaxNode syntax, SymbolHandle symbol) => allocationOperatorReferences[syntax] = symbol;
 
+    /// <summary> Associates an indirect member access node (<c>-&gt;</c>) with its resolved <c>Arrow</c> method. </summary>
+    public void AddArrowOperatorReference(MemberAccessExpression access, SymbolHandle symbol) => arrowOperatorReferences[access] = symbol;
+
+    /// <summary> Attempts to retrieve the resolved <c>Arrow</c> method handle for a <c>-&gt;</c> member access. </summary>
+    public bool TryGetArrowOperatorReference(MemberAccessExpression access, out SymbolHandle symbol) => arrowOperatorReferences.TryGetValue(access, out symbol);
+
     /// <summary> Attempts to retrieve the resolved allocation operator handle for an object creation node. </summary>
     public bool TryGetAllocationOperatorReference(SyntaxNode syntax, out SymbolHandle symbol) => allocationOperatorReferences.TryGetValue(syntax, out symbol);
 
@@ -49,6 +59,8 @@ internal sealed class ResolvedTree
     public void RemoveReference(SyntaxNode syntax)
     {
         references.Remove(syntax);
+        if (syntax is MemberAccessExpression ma)
+            arrowOperatorReferences.Remove(ma);
         allocationOperatorReferences.Remove(syntax);
         conformances.Remove(syntax);
     }

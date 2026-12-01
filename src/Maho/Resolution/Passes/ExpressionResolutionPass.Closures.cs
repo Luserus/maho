@@ -91,8 +91,15 @@ internal sealed partial class ExpressionResolutionPass
         bool isTypeAccess,
         Scope scope)
     {
-        if (member is not MethodSymbol method || isTypeAccess || method.Flags.HasFlag(FunctionFlags.Static))
+        if (member is not MethodSymbol method || method.Flags.HasFlag(FunctionFlags.Static))
             return resolvedType;
+
+        if (isTypeAccess)
+        {
+            return resolvedType.SpecialType is FunctionSemanticType fn && fn.IsDelegate
+                ? TypeRef.Function(fn.ReturnType, fn.ParameterTypes)
+                : resolvedType;
+        }
 
         if (directCallMemberAccesses.Contains(access))
         {
@@ -100,56 +107,27 @@ internal sealed partial class ExpressionResolutionPass
             return resolvedType;
         }
 
-        return SynthesizeBoundMethodClosure(access, method, receiverType, resolvedType, scope);
+        return CreateBoundMethodDelegate(access, method, receiverType, resolvedType);
     }
 
-    private TypeRef SynthesizeBoundMethodClosure(
+    private TypeRef CreateBoundMethodDelegate(
         MemberAccessExpression access,
         MethodSymbol method,
         TypeRef receiverType,
-        TypeRef resolvedMethodType,
-        Scope scope)
+        TypeRef resolvedMethodType)
     {
         var recvParam = method.Parameters.Count > 0 ? context.GetParameterSymbol(method.Parameters[0]) : null;
         var recvKind = recvParam?.ReceiverKind ?? ReceiverKind.Reference;
-
         var concreteRecv = UnwrapAliasAndDyn(receiverType);
-        TypeRef captureFieldType = recvKind switch
-        {
-            ReceiverKind.Value => concreteRecv,
-            ReceiverKind.MutReference or ReceiverKind.MutAlias => TypeRef.Reference(concreteRecv, isMutable: true),
-            ReceiverKind.Pointer => TypeRef.Pointer(concreteRecv, isMutable: false),
-            ReceiverKind.MutPointer => TypeRef.Pointer(concreteRecv, isMutable: true),
-            _ => TypeRef.Reference(concreteRecv, isMutable: false)
-        };
 
-        var capability = recvKind switch
-        {
-            ReceiverKind.Value => CallableCapability.Once,
-            ReceiverKind.MutReference or ReceiverKind.MutAlias or ReceiverKind.MutPointer => CallableCapability.Mutable,
-            _ => CallableCapability.Shared
-        };
+        context.ResolvedTree.SetBoundMethodClosure(
+            access,
+            new ResolvedTree.BoundMethodClosureInfo(method, recvKind, concreteRecv, default));
 
         var fnType = resolvedMethodType.SpecialType as FunctionSemanticType;
         var returnType = fnType?.ReturnType ?? method.ReturnType;
-        var paramTypes = fnType is not null && fnType.ParameterTypes.Count > 0 && recvParam?.IsReceiver == true
-            ? fnType.ParameterTypes.Skip(1).ToList()
-            : (fnType?.ParameterTypes.ToList() ?? []);
-
-        bool needsDrop = recvKind == ReceiverKind.Value && RequiresDropForClosureField(concreteRecv);
-        var closureSym = SynthesizeClosureStructSymbol(
-            scope,
-            returnType,
-            paramTypes,
-            capability,
-            [("__self", captureFieldType, needsDrop)]);
-
-        var closureHandle = ResolutionContext.GetHandle(closureSym);
-        context.ResolvedTree.SetBoundMethodClosure(
-            access,
-            new ResolvedTree.BoundMethodClosureInfo(method, recvKind, concreteRecv, closureHandle));
-
-        return TypeRef.Resolved(closureHandle);
+        var paramTypes = fnType?.ParameterTypes ?? [];
+        return TypeRef.Delegate(returnType, paramTypes);
     }
 
     private TypeRef SynthesizeLambdaClosureType(
@@ -222,6 +200,7 @@ internal sealed partial class ExpressionResolutionPass
             syntax: null);
 
         closureSym.Flags = TypeFlags.Public | TypeFlags.Sealed;
+        closureSym.SynthesizedClosureSignature = (returnType, parameterTypes.ToList());
         var closureHandle = ResolutionContext.GetHandle(closureSym);
         var closureSelf = TypeRef.Resolved(closureHandle);
         var closureScope = context.CreateScope(parentScope);
@@ -236,7 +215,10 @@ internal sealed partial class ExpressionResolutionPass
             linearizedBases.Add(structH);
         }
         if (context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.ValueType, out var valTypeH))
+        {
             linearizedBases.Add(valTypeH);
+            RegisterSynthesizedBaseDerivedConformances(closureHandle, closureSelf, context.UnwrapAlias(valTypeH));
+        }
         if (context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Move, out var moveH))
         {
             baseTypes.Add(TypeRef.Resolved(moveH));
@@ -300,6 +282,31 @@ internal sealed partial class ExpressionResolutionPass
         closureSym.BaseTypes = baseTypes;
         closureSym.LinearizedBases = linearizedBases;
         return closureSym;
+    }
+
+    private void RegisterSynthesizedBaseDerivedConformances(SymbolHandle closureHandle, TypeRef closureSelf, SymbolHandle baseTypeHandle)
+    {
+        var baseConfs = new List<InterfaceConformance>();
+        context.CollectConformancesForTarget(baseTypeHandle, baseConfs);
+        foreach (var conf in baseConfs)
+        {
+            if (conf.DerivedInterfaceTemplate is not { } template)
+                continue;
+
+            var reboundIfaceType = template.SubstituteDerivedSelf(baseTypeHandle, closureSelf);
+            var synth = context.RegisterConformance(
+                closureSelf,
+                reboundIfaceType,
+                conf.InterfaceHandle,
+                conf.Accessibility,
+                closureHandle,
+                isExtension: false,
+                syntax: null,
+                derivedInterfaceTemplate: template,
+                inheritedFromTypeHandle: baseTypeHandle);
+            foreach (var (ifaceMemberH, implH) in conf.MethodMap)
+                synth.MethodMap[ifaceMemberH] = implH;
+        }
     }
 
     private void RegisterClosureCallable(

@@ -232,6 +232,25 @@ public sealed class LanguageServerTests
                 Assert.Contains("sq", hoverText, StringComparison.OrdinalIgnoreCase);
             }
 
+            // 5b. hover on non-capturing closure variable shows (local), func signature, and (type) Std.Function<...>
+            var (closureLine, closureCol) = FindZeroBasedPosition(mainText, "isPositive =");
+            await client.WriteMessageAsync(new
+            {
+                jsonrpc = "2.0",
+                id = 40,
+                method = "textDocument/hover",
+                @params = new { textDocument = new { uri = mainUri }, position = new { line = closureLine, character = closureCol } }
+            }, cts.Token);
+
+            using (var closureHoverResp = await ReadUntilMethodOrIdAsync(client, expectedId: 40, null, cts.Token))
+            {
+                var closureHoverText = closureHoverResp.RootElement.GetProperty("result").GetProperty("contents").GetProperty("value").GetString();
+                Assert.NotNull(closureHoverText);
+                Assert.Contains("(local)", closureHoverText, StringComparison.Ordinal);
+                Assert.Contains("(type) ", closureHoverText, StringComparison.Ordinal);
+                Assert.Contains("Function<", closureHoverText, StringComparison.Ordinal);
+            }
+
             await client.WriteMessageAsync(new
             {
                 jsonrpc = "2.0",

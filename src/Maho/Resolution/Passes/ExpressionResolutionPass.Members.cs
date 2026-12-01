@@ -104,13 +104,16 @@ internal sealed partial class ExpressionResolutionPass
             return TypeRef.Error;
         }
 
-        bool isArrowAccess = access.Dot.Kind == TokenKind.MinusGreaterThan;
+        bool isArrowAccess = access.Dot.Kind == TokenKind.MinusGreaterThan && access.Expression is not TypeAsExpression and not TypeExpression;
         TypeRef originalReceiverType = receiverType;
 
         if (isArrowAccess)
         {
-            if (TryResolveIndirectMemberAccessOperator(receiverType, out var opReturnType))
+            if (TryResolveIndirectMemberAccessOperator(receiverType, out var opReturnType, out var arrowMethodHandle))
             {
+                if (arrowMethodHandle != default)
+                    context.ResolvedTree.AddArrowOperatorReference(access, arrowMethodHandle);
+
                 if (access.Identifier.Kind is TokenKind.MinusGreaterThan)
                 {
                     return opReturnType;
@@ -156,7 +159,7 @@ internal sealed partial class ExpressionResolutionPass
         }
 
         // Check if access.Expression is a TypeSymbol (static access / enum variant)
-        bool isStaticAccessOnType = access.Expression is TypeAsExpression;
+        bool isStaticAccessOnType = access.Expression is TypeAsExpression or TypeExpression;
         if (!isStaticAccessOnType)
         {
             if (access.Expression is NamedExpression namedExpr && namedExpr.Identifier.MatchingKind is not MatchingKeywordKind.This)
@@ -356,22 +359,25 @@ internal sealed partial class ExpressionResolutionPass
         SymbolHandle? recvHandle = receiverType.Handle;
         if (recvHandle is null)
         {
-            if (receiverType.SpecialType is ReferenceSemanticType)
+            if (receiverType.SpecialType is ReferenceSemanticType refSemRecv)
             {
-                if (context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Reference, out var refH))
+                string req = refSemRecv.IsMutable ? KnownIntrinsics.MutableReference : KnownIntrinsics.Reference;
+                if (context.DiscoveredIntrinsics.TryGet(req, out var refH))
                     recvHandle = refH;
             }
-            else if (receiverType.SpecialType is PointerSemanticType)
+            else if (receiverType.SpecialType is PointerSemanticType ptrSemRecv)
             {
-                if (context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Pointer, out var ptrH))
+                string req = ptrSemRecv.IsMutable ? KnownIntrinsics.MutablePointer : KnownIntrinsics.Pointer;
+                if (context.DiscoveredIntrinsics.TryGet(req, out var ptrH))
                     recvHandle = ptrH;
             }
-            else if (receiverType.SpecialType is FunctionSemanticType)
+            else if (receiverType.SpecialType is FunctionSemanticType fnRecv)
             {
-                if (context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Function, out var fnH))
+                string reqFn = fnRecv.IsDelegate ? KnownIntrinsics.Delegate : KnownIntrinsics.Function;
+                if (context.DiscoveredIntrinsics.TryGet(reqFn, out var fnH))
                     recvHandle = fnH;
                 else if (context.DiscoveredIntrinsics.IntrinsicTypeAttribute is not null)
-                    context.Diagnostics.ReportMissingIntrinsicForSyntax(access.Identifier.Span, "function member access", KnownIntrinsics.Function, access.GetSource());
+                    context.Diagnostics.ReportMissingIntrinsicForSyntax(access.Identifier.Span, fnRecv.IsDelegate ? "delegate member access" : "function member access", reqFn, access.GetSource());
             }
         }
 
@@ -454,21 +460,43 @@ internal sealed partial class ExpressionResolutionPass
 
                 context.ResolvedTree.AddReference(access, ResolutionContext.GetHandle(member));
                 var memberResultType = GetTypeFromSymbol(member);
+                var recvTypeSym = context.GetSymbol(recvHandle.Value) as TypeSymbol;
+                var recvSubst = recvTypeSym is not null
+                    ? BuildReceiverTypeSubstitutions(receiverType, recvTypeSym)
+                    : null;
+
+                if (member is EnumVariantSymbol ev)
+                {
+                    if (!ValidateStaticAccess(isMemberStatic: true))
+                        return TypeRef.Error;
+
+                    if (recvTypeSym is null || recvTypeSym.GenericParameters.Count == 0 || (recvSubst is not null && recvSubst.Count == recvTypeSym.GenericParameters.Count))
+                    {
+                        if (ev.VariantKind == EnumVariantKind.Unit || ev.VariantKind == EnumVariantKind.Struct)
+                        {
+                            memberResultType = receiverType;
+                        }
+                        else if (ev.VariantKind == EnumVariantKind.Tuple)
+                        {
+                            var varParams = new List<TypeRef>(ev.Parameters.Count);
+                            foreach (var pH in ev.Parameters)
+                                varParams.Add(context.GetParameterSymbol(pH)?.Type ?? TypeRef.Unresolved);
+                            memberResultType = TypeRef.Function(receiverType, varParams);
+                        }
+                    }
+                }
+
                 var memberParentHandle = member switch
                 {
                     MethodSymbol ms when ms.Parent is { } mp => context.UnwrapAlias(mp),
                     FieldSymbol fs when fs.Parent is { } fp => context.UnwrapAlias(fp),
                     PropertySymbol ps when ps.Parent is { } pp => context.UnwrapAlias(pp),
+                    EnumVariantSymbol evSym => context.UnwrapAlias(evSym.ContainingType),
                     _ => default
                 };
-                if (receiverType.SpecialType is GenericSemanticType recvGst &&
-                    context.GetSymbol(recvHandle.Value) is TypeSymbol recvTs &&
-                    recvTs.GenericParameters.Count == recvGst.TypeArguments.Count)
+                if (recvSubst is { Count: > 0 })
                 {
-                    Dictionary<SymbolHandle, TypeRef> subst = [];
-                    for (int i = 0; i < recvTs.GenericParameters.Count; i++)
-                        subst[recvTs.GenericParameters[i]] = recvGst.TypeArguments[i];
-                    memberResultType = SubstituteTypeRef(memberResultType, subst);
+                    memberResultType = SubstituteTypeRef(memberResultType, recvSubst);
                 }
                 else if (context.GetGenericParameterSymbol(recvHandle.Value) is { } gpRecv)
                 {
@@ -590,6 +618,35 @@ internal sealed partial class ExpressionResolutionPass
             return extFallback.Value;
 
         return TypeRef.Unresolved;
+    }
+
+    private static Dictionary<SymbolHandle, TypeRef>? BuildReceiverTypeSubstitutions(TypeRef receiverType, TypeSymbol recvTs)
+    {
+        if (recvTs.GenericParameters.Count == 0)
+            return null;
+
+        if (receiverType.SpecialType is GenericSemanticType recvGst &&
+            recvTs.GenericParameters.Count == recvGst.TypeArguments.Count)
+        {
+            var subst = new Dictionary<SymbolHandle, TypeRef>(recvTs.GenericParameters.Count);
+            for (int i = 0; i < recvTs.GenericParameters.Count; i++)
+                subst[recvTs.GenericParameters[i]] = recvGst.TypeArguments[i];
+            return subst;
+        }
+
+        TypeRef? singleArg = receiverType.SpecialType switch
+        {
+            OptionalSemanticType opt => opt.ElementType,
+            ReferenceSemanticType rf => rf.ElementType,
+            PointerSemanticType ptr => ptr.ElementType,
+            SliceSemanticType slice => slice.ElementType,
+            ArraySemanticType arr => arr.ElementType,
+            _ => null
+        };
+        if (singleArg is { } arg)
+            return new Dictionary<SymbolHandle, TypeRef> { [recvTs.GenericParameters[0]] = arg };
+
+        return null;
     }
 
     private TypeRef? TryResolveExtensionMember(
@@ -752,6 +809,28 @@ internal sealed partial class ExpressionResolutionPass
             return ValidateExtensionTargetConstraints(genericParams, typeArgs);
         }
 
+        if (targetPattern.SpecialType is OptionalSemanticType targetOpt &&
+            actualType.SpecialType is OptionalSemanticType actualOpt)
+        {
+            return TryUnifyExtensionTarget(targetOpt.ElementType, actualOpt.ElementType, genericParams, typeArgs) &&
+                   ValidateExtensionTargetConstraints(genericParams, typeArgs);
+        }
+
+        if (targetPattern.SpecialType is FunctionSemanticType targetFn &&
+            actualType.SpecialType is FunctionSemanticType actualFn &&
+            targetFn.IsDelegate == actualFn.IsDelegate &&
+            targetFn.ParameterTypes.Count == actualFn.ParameterTypes.Count)
+        {
+            if (!TryUnifyExtensionTarget(targetFn.ReturnType, actualFn.ReturnType, genericParams, typeArgs))
+                return false;
+            for (int i = 0; i < targetFn.ParameterTypes.Count; i++)
+            {
+                if (!TryUnifyExtensionTarget(targetFn.ParameterTypes[i], actualFn.ParameterTypes[i], genericParams, typeArgs))
+                    return false;
+            }
+            return ValidateExtensionTargetConstraints(genericParams, typeArgs);
+        }
+
         if (targetPattern.Handle is { } targetH && actualType.Handle is { } actualH)
         {
             return targetH == actualH && ValidateExtensionTargetConstraints(genericParams, typeArgs);
@@ -809,9 +888,13 @@ internal sealed partial class ExpressionResolutionPass
         return true;
     }
 
-    private bool TryResolveIndirectMemberAccessOperator(TypeRef type, out TypeRef elemType)
+    private bool TryResolveIndirectMemberAccessOperator(TypeRef type, out TypeRef elemType) =>
+        TryResolveIndirectMemberAccessOperator(type, out elemType, out _);
+
+    private bool TryResolveIndirectMemberAccessOperator(TypeRef type, out TypeRef elemType, out SymbolHandle arrowMethodHandle)
     {
         elemType = TypeRef.Unresolved;
+        arrowMethodHandle = default;
         type = TypeRef.UnwrapDyn(type);
         var handle = type.Handle;
         if (handle is null)
@@ -915,6 +998,7 @@ internal sealed partial class ExpressionResolutionPass
 
                             var rawRet = method.ReturnType;
                             elemType = typeArgs is not null ? SubstituteTypeRef(rawRet, typeArgs) : rawRet;
+                            arrowMethodHandle = ResolutionContext.GetHandle(method);
                             return true;
                         }
                     }
@@ -946,6 +1030,13 @@ internal sealed partial class ExpressionResolutionPass
 
                         var rawRet = m.ReturnType;
                         elemType = candTypeArgs is not null ? SubstituteTypeRef(rawRet, candTypeArgs) : rawRet;
+                        var confs = new List<InterfaceConformance>();
+                        context.CollectConformancesForTarget(context.UnwrapAlias(handle.Value), confs);
+                        var matchedConf = confs.OrderBy(c => c.InheritedFromTypeHandle is not null)
+                            .FirstOrDefault(c => context.UnwrapAlias(c.InterfaceHandle) == context.UnwrapAlias(cand.InterfaceHandle));
+                        arrowMethodHandle = matchedConf is not null && matchedConf.MethodMap.TryGetValue(cand.MethodHandle, out var mappedMethodH)
+                            ? mappedMethodH
+                            : cand.MethodHandle;
                         return true;
                     }
                 }

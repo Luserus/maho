@@ -44,7 +44,7 @@ public sealed class ForLoopAndIteratorTests
         }
 
         [IntrinsicType("Reference")]
-        public struct Reference<T> : Arrow<T&>, Deref<T&> where T : Layout
+        public struct Reference<T> : ValType, Arrow<T&>, Deref<T&> where T : Layout
         {
             public nuint raw;
             public Metadata<T> metadata;
@@ -52,14 +52,12 @@ public sealed class ForLoopAndIteratorTests
             [IntrinsicFunction("Reference.Deref()")]
             func Deref.Deref(this&) -> T&;
 
-            func Arrow.Arrow(this&) -> T&
-            {
-                return &(*(*this));
-            }
+            [IntrinsicFunction("Reference.Arrow()")]
+            func Arrow.Arrow(this&) -> T&;
         }
 
         [IntrinsicType("MutableReference")]
-        public struct MutableReference<T> : Arrow<T mut&>, Deref<T mut&> where T : Layout
+        public struct MutableReference<T> : ValType, Arrow<T mut&>, Deref<T mut&> where T : Layout
         {
             public nuint raw;
             public Metadata<T> metadata;
@@ -67,10 +65,8 @@ public sealed class ForLoopAndIteratorTests
             [IntrinsicFunction("MutableReference.Deref()")]
             func Deref.Deref(this&) -> T mut&;
 
-            func Arrow.Arrow(this&) -> T mut&
-            {
-                return &(*(*this));
-            }
+            [IntrinsicFunction("MutableReference.Arrow()")]
+            func Arrow.Arrow(this&) -> T mut&;
         }
 
         public struct SliceIterator<T, D : int = 1> : Iterator<T>
@@ -103,17 +99,36 @@ public sealed class ForLoopAndIteratorTests
         }
 
         [IntrinsicType("Pointer")]
-        public struct Pointer<T> where T : Layout
+        public struct Pointer<T> : ValType where T : Layout
         {
             nuint addr;
             Metadata<T> metadata;
         }
 
+        public interface AddressOf<TReturn>
+        {
+            [OperatorFunction("AddressOf")]
+            func AddressOf(this&) -> TReturn;
+        }
+
+        public interface AddressOfMut<TReturn>
+        {
+            [OperatorFunction("AddressOfMut")]
+            func AddressOf(this mut&) -> TReturn;
+        }
+
         [IntrinsicType("ValueType")]
-        public struct ValType;
+        public unsealed struct ValType : AddressOf<(derived ValType)&>, AddressOfMut<(derived ValType) mut&>
+        {
+            [IntrinsicFunction("ValueType.AddressOf()")]
+            func AddressOf.AddressOf(this&) -> ValType&;
+
+            [IntrinsicFunction("ValueType.AddressOfMut()")]
+            func AddressOfMut.AddressOf(this mut&) -> ValType mut&;
+        }
 
         [IntrinsicType("Struct")]
-        public struct Struct : ValType;
+        public unsealed struct Struct : ValType;
 
         [IntrinsicType("Array")]
         public struct Array<T, N : int, D : int = 1> : ValType, Iterable<T, SliceIterator<T, D>>

@@ -378,6 +378,9 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
     public static TypeRef Function(TypeRef returnType, IReadOnlyList<TypeRef> parameterTypes) =>
         new TypeRef(TypeRefKind.Function, null, new FunctionSemanticType(returnType, parameterTypes));
 
+    public static TypeRef Delegate(TypeRef returnType, IReadOnlyList<TypeRef> parameterTypes) =>
+        new TypeRef(TypeRefKind.Function, null, new FunctionSemanticType(returnType, parameterTypes, isDelegate: true));
+
     public static TypeRef Generic(SymbolHandle targetHandle, string targetName, IReadOnlyList<TypeRef> typeArguments) =>
         new TypeRef(TypeRefKind.Resolved, targetHandle, new GenericSemanticType(targetHandle, targetName, typeArguments));
 
@@ -578,6 +581,9 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
 
         if (SpecialType is FunctionSemanticType targetFn && source.SpecialType is FunctionSemanticType srcFn2)
         {
+            if (targetFn.IsDelegate != srcFn2.IsDelegate)
+                return AreExactCallableSignaturesEqual(targetFn.ReturnType, targetFn.ParameterTypes, srcFn2.ReturnType, srcFn2.ParameterTypes);
+
             if (targetFn.ParameterTypes.Count == srcFn2.ParameterTypes.Count &&
                 targetFn.ReturnType.IsAssignableFrom(srcFn2.ReturnType, context))
             {
@@ -643,12 +649,13 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
                 if (context.HasAnyConformance(unwrappedSrcH2, unwrappedTargetH, SpecialType as GenericSemanticType)) return true;
             }
             else if (source.SpecialType is FunctionSemanticType srcFunc &&
-                     context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Function, out var fnIntrinsicH))
+                     context.DiscoveredIntrinsics.TryGet(srcFunc.IsDelegate ? KnownIntrinsics.Delegate : KnownIntrinsics.Function, out var fnIntrinsicH))
             {
+                string fnIntrinsicName = srcFunc.IsDelegate ? KnownIntrinsics.Delegate : KnownIntrinsics.Function;
                 if (IsSubtypeOf(fnIntrinsicH, unwrappedTargetH, context, superGen: SpecialType as GenericSemanticType))
                     return true;
 
-                var fnAsGeneric = Generic(fnIntrinsicH, KnownIntrinsics.Function, [srcFunc.ReturnType, .. srcFunc.ParameterTypes]);
+                var fnAsGeneric = Generic(fnIntrinsicH, fnIntrinsicName, [srcFunc.ReturnType, .. srcFunc.ParameterTypes]);
                 var lookup = context.ResolveInterfaceConformance(fnAsGeneric, this, null, null, default);
                 if (lookup.Status == ResolutionContext.ConformanceLookupStatus.Found)
                     return true;
@@ -657,9 +664,14 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
 
         if (SpecialType is GenericSemanticType genTarget)
         {
-            if (context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Function, out var fnH) && context.UnwrapAlias(genTarget.TargetHandle) == fnH &&
+            var genTargetH = context.UnwrapAlias(genTarget.TargetHandle);
+            if (context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Function, out var fnH) && genTargetH == fnH &&
                 source.SpecialType is FunctionSemanticType srcFn)
             {
+                if (srcFn.IsDelegate)
+                    return genTarget.TypeArguments.Count >= 1 &&
+                        AreExactCallableSignaturesEqual(genTarget.TypeArguments[0], genTarget.TypeArguments.Skip(1).ToList(), srcFn.ReturnType, srcFn.ParameterTypes);
+
                 if (genTarget.TypeArguments.Count == srcFn.ParameterTypes.Count + 1 &&
                     genTarget.TypeArguments[0].IsAssignableFrom(srcFn.ReturnType, context))
                 {
@@ -679,9 +691,14 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
 
         if (source.SpecialType is GenericSemanticType genSource)
         {
-            if (context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Function, out var fnH2) && context.UnwrapAlias(genSource.TargetHandle) == fnH2 &&
+            var genSourceH = context.UnwrapAlias(genSource.TargetHandle);
+            if (context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Function, out var fnH2) && genSourceH == fnH2 &&
                 SpecialType is FunctionSemanticType targetFn2)
             {
+                if (targetFn2.IsDelegate)
+                    return genSource.TypeArguments.Count >= 1 &&
+                        AreExactCallableSignaturesEqual(targetFn2.ReturnType, targetFn2.ParameterTypes, genSource.TypeArguments[0], genSource.TypeArguments.Skip(1).ToList());
+
                 if (genSource.TypeArguments.Count == targetFn2.ParameterTypes.Count + 1 &&
                     targetFn2.ReturnType.IsAssignableFrom(genSource.TypeArguments[0], context))
                 {
@@ -733,6 +750,24 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
         }
 
         return false;
+    }
+
+    private static bool AreExactCallableSignaturesEqual(
+        TypeRef returnA,
+        IReadOnlyList<TypeRef> paramsA,
+        TypeRef returnB,
+        IReadOnlyList<TypeRef> paramsB)
+    {
+        if (paramsA.Count != paramsB.Count || !returnA.Equals(returnB))
+            return false;
+
+        for (int i = 0; i < paramsA.Count; i++)
+        {
+            if (!paramsA[i].Equals(paramsB[i]))
+                return false;
+        }
+
+        return true;
     }
 
     private static bool IsIntegerTypeSymbol(SymbolHandle handle, ResolutionContext context)
@@ -1077,7 +1112,10 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
         }
 
         if (SpecialType is FunctionSemanticType fn)
-            return Function(fn.ReturnType.TransformTypeRef(mapLeaf, tupleFlattenArgs), [.. fn.ParameterTypes.Select(pt => pt.TransformTypeRef(mapLeaf, tupleFlattenArgs))]);
+            return new TypeRef(TypeRefKind.Function, null, new FunctionSemanticType(
+                fn.ReturnType.TransformTypeRef(mapLeaf, tupleFlattenArgs),
+                [.. fn.ParameterTypes.Select(pt => pt.TransformTypeRef(mapLeaf, tupleFlattenArgs))],
+                fn.IsDelegate));
 
         return this;
     }
@@ -1100,10 +1138,14 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
         if (Kind == TypeRefKind.Never)
             return "Never";
 
-        if (context is not null && Kind == TypeRefKind.Resolved && Handle is { } handle)
+        if (context is not null && Kind == TypeRefKind.Resolved && SpecialType is null && Handle is { } handle)
         {
             if (context.GetTypeSymbol(handle) is { } typeSym)
-                return typeSym.Name.Text;
+            {
+                return typeSym.SynthesizedClosureSignature is { } closureSig
+                    ? FormatClosureSignature(closureSig, t => t.ToDisplayString(context))
+                    : typeSym.Name.Text;
+            }
             if (context.GetGenericParameterSymbol(handle) is { } gpSym)
                 return gpSym.Name.Text;
             if (context.GetAliasSymbol(handle) is { } aliasSym)
@@ -1133,9 +1175,10 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
 
         if (SpecialType is FunctionSemanticType fn)
         {
-            string qualifiedFnName = (context != null && context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Function, out var fnH))
+            string intrinsicName = fn.IsDelegate ? KnownIntrinsics.Delegate : KnownIntrinsics.Function;
+            string qualifiedFnName = (context != null && context.DiscoveredIntrinsics.TryGet(intrinsicName, out var fnH))
                 ? ResolutionContext.GetQualifiedSymbolName(fnH, context)
-                : KnownIntrinsics.Function;
+                : intrinsicName;
 
             var retStr = fn.ReturnType.ToDisplayString(context);
             var paramStrs = fn.ParameterTypes.Count > 0 ? ", " + string.Join(", ", fn.ParameterTypes.Select(p => p.ToDisplayString(context))) : "";
@@ -1203,7 +1246,11 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
             return $"dyn {dynType.TargetType.ToQualifiedString(context)}";
 
         if (Handle is { } handle)
+        {
+            if (context?.GetTypeSymbol(handle)?.SynthesizedClosureSignature is { } closureSig)
+                return FormatClosureSignature(closureSig, t => t.ToQualifiedString(context));
             return ResolutionContext.GetQualifiedSymbolName(handle, context);
+        }
 
         if (SpecialType is not null)
             return SpecialType.ToDisplayString(context);
@@ -1226,7 +1273,19 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
             return SpecialType?.ToDisplayString(context) ?? "literal";
 
         if (SpecialType is FunctionSemanticType fn)
+        {
+            if (fn.IsDelegate)
+            {
+                string delLabel = (context != null && context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Delegate, out var delH))
+                    ? ResolutionContext.GetLabelSymbolName(delH, context, scope)
+                    : KnownIntrinsics.Delegate;
+                var retLabel = fn.ReturnType.ToLabelString(context, scope);
+                var paramLabels = fn.ParameterTypes.Count > 0 ? ", " + string.Join(", ", fn.ParameterTypes.Select(p => p.ToLabelString(context, scope))) : "";
+                return $"{delLabel}<{retLabel}{paramLabels}>";
+            }
+
             return $"func({string.Join(", ", fn.ParameterTypes.Select(p => p.ToLabelString(context, scope)))}) -> {fn.ReturnType.ToLabelString(context, scope)}";
+        }
 
         if (SpecialType is GenericSemanticType gen)
         {
@@ -1267,11 +1326,20 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
             return $"dyn {dynLabel.TargetType.ToLabelString(context, scope)}";
 
         if (Handle is { } handle)
+        {
+            if (context?.GetTypeSymbol(handle)?.SynthesizedClosureSignature is { } closureSig)
+                return FormatClosureSignature(closureSig, t => t.ToLabelString(context, scope));
             return ResolutionContext.GetLabelSymbolName(handle, context, scope);
+        }
 
         if (SpecialType is not null)
             return SpecialType.ToDisplayString(context);
 
         return ToString();
     }
+
+    private static string FormatClosureSignature(
+        (TypeRef ReturnType, IReadOnlyList<TypeRef> ParameterTypes) signature,
+        Func<TypeRef, string> formatType) =>
+        $"closure({string.Join(", ", signature.ParameterTypes.Select(formatType))}) -> {formatType(signature.ReturnType)}";
 }

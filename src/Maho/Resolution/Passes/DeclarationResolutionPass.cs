@@ -26,7 +26,7 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
     private ResolutionContext context = null!;
     private Symbol? currentTypeSymbol;
     private readonly HashSet<SyntaxNode> resolvedBodies = [];
-    private readonly Dictionary<(TypeSyntax, Scope, bool, bool, bool), TypeRef> resolvedTypes = [];
+    private readonly Dictionary<(TypeSyntax, Scope, bool, bool, AliasAllowance), TypeRef> resolvedTypes = [];
     private readonly HashSet<VariableDeclarator> resolvedDeclarators = [];
     private readonly HashSet<AliasSymbol> resolvingAliases = [];
     private readonly HashSet<ParameterSymbol> resolvedParameters = [];
@@ -608,13 +608,14 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
         bool isMetadata = context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Metadata, out var metaH) && handle == metaH;
         bool isEnum = context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Enum, out var enumH) && handle == enumH;
         bool isFunction = context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Function, out var fnH) && handle == fnH;
+        bool isDelegate = context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Delegate, out var delH) && handle == delH;
         bool isTuple = context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Tuple, out var tupleH) && handle == tupleH;
         bool isPointer = context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Pointer, out var ptrH) && handle == ptrH;
         bool isMutPointer = context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.MutablePointer, out var mutPtrH) && handle == mutPtrH;
         bool isReference = context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Reference, out var refH) && handle == refH;
         bool isMutReference = context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.MutableReference, out var mutRefH) && handle == mutRefH;
 
-        if (isValueType || isNever || isStruct || isSlice || isArray || isMetadata || isEnum || isFunction || isTuple || isPointer || isMutPointer || isReference || isMutReference)
+        if (isValueType || isNever || isStruct || isSlice || isArray || isMetadata || isEnum || isFunction || isDelegate || isTuple || isPointer || isMutPointer || isReference || isMutReference)
             return;
 
         // All other structs (user structs and intrinsics like integers, floats, etc.) derive from Struct
@@ -626,7 +627,7 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
             var structRef = TypeRef.Resolved(structH);
             if (!existingBases.Any(b => b.Handle == structH))
             {
-                var updated = new List<TypeRef>(existingBases) { structRef };
+                var updated = InsertImplicitStructOrEnumBase(existingBases, structRef);
                 setBaseTypes(updated);
             }
         }
@@ -635,6 +636,25 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
             var span = syntax?.Name.GetSpan() ?? default;
             context.Diagnostics.ReportMissingIntrinsicForSyntax(span, "struct declaration", KnownIntrinsics.Struct, syntax?.GetSource());
         }
+    }
+
+    private List<TypeRef> InsertImplicitStructOrEnumBase(IReadOnlyList<TypeRef> existingBases, TypeRef implicitBaseRef)
+    {
+        int lastNonInterfaceIndex = -1;
+        for (int i = 0; i < existingBases.Count; i++)
+        {
+            if (existingBases[i].Handle is { } baseH)
+            {
+                var baseSym = context.GetSymbol(context.UnwrapAlias(baseH));
+                if (baseSym is not null && !IsInterfaceSymbol(baseSym))
+                    lastNonInterfaceIndex = i;
+            }
+        }
+
+        var updated = new List<TypeRef>(existingBases.Count + 1);
+        updated.AddRange(existingBases);
+        updated.Insert(lastNonInterfaceIndex + 1, implicitBaseRef);
+        return updated;
     }
 
     /// <summary>
@@ -653,7 +673,7 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
             var enumRef = TypeRef.Resolved(enumH);
             if (!existingBases.Any(b => b.Handle == enumH))
             {
-                var updated = new List<TypeRef>(existingBases) { enumRef };
+                var updated = InsertImplicitStructOrEnumBase(existingBases, enumRef);
                 setBaseTypes(updated);
             }
         }
@@ -709,7 +729,8 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
     private void ValidateCallableImplementation(IReadOnlyList<TypeRef> baseTypes, SymbolHandle typeHandle, string typeName, TextSpan span, SourceText? source)
     {
         bool isFunction = context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Function, out var fnH) && typeHandle == fnH;
-        if (!isFunction)
+        bool isDelegate = context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Delegate, out var delH) && typeHandle == delH;
+        if (!isFunction && !isDelegate)
             return;
 
         bool implementsCallable = false;
@@ -724,7 +745,8 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
 
         if (!implementsCallable)
         {
-            context.Diagnostics.ReportIntrinsicAbiMismatch(span, typeName, KnownIntrinsics.Function, "must implement an operator interface marked with [OperatorFunction(\"Callable\")]", source);
+            string intrinsicKind = isDelegate ? KnownIntrinsics.Delegate : KnownIntrinsics.Function;
+            context.Diagnostics.ReportIntrinsicAbiMismatch(span, typeName, intrinsicKind, "must implement an operator interface marked with [OperatorFunction(\"Callable\")]", source);
         }
     }
 
@@ -1072,7 +1094,7 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
             ResolveTypeConstraints(ext.Syntax.Constraints, ext.GenericParameters, ext.Scope);
         }
 
-        var resolvedTarget = ResolveType(ext.Syntax.TargetType, ext.Scope, allowInference: false, allowAlias: true);
+        var resolvedTarget = ResolveType(ext.Syntax.TargetType, ext.Scope, allowInference: false, allowAlias: AliasAllowance.All);
         if (!resolvedTarget.IsError && TypeRef.UnwrapDyn(resolvedTarget).SpecialType is AliasSemanticType)
         {
             context.Diagnostics.ReportAliasNotAllowedAsExtensionTarget(

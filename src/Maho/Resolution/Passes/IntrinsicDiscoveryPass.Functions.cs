@@ -203,8 +203,9 @@ internal sealed partial class IntrinsicDiscoveryPass
                 }
                 break;
 
-            // AddressOf
+            // AddressOf & AddressOfMut
             case OperatorKind.AddressOf:
+            case OperatorKind.AddressOfMut:
                 if (isStatic)
                 {
                     context.Diagnostics.ReportInvalidOperatorFunctionSignature(sigSpan, fullName, "must be declared as an instance method", source);

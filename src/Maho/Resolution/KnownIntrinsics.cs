@@ -38,13 +38,13 @@ internal static class KnownIntrinsics
     public const string Str = "Str";
     public const string Never = "Never";
     public const string Throwable = "Throwable";
-    public const string Box = "Box";
 
     // Value types and Callables
     public const string ValueType = "ValueType";
     public const string Struct = "Struct";
     public const string Enum = "Enum";
     public const string Function = "Function";
+    public const string Delegate = "Delegate";
     public const string Tuple = "Tuple";
 
     // Pointer and Reference
@@ -101,6 +101,7 @@ internal static class KnownIntrinsics
     public const string OpPostfixDecrement = "PostfixDecrement";
 
     public const string OpAddressOf = "AddressOf";
+    public const string OpAddressOfMut = "AddressOfMut";
     public const string OpDereference = "Dereference";
     public const string OpIndirectMemberAccess = "IndirectMemberAccess";
     public const string OpIndexerGetter = "IndexerGetter";
@@ -149,6 +150,12 @@ internal static class KnownIntrinsics
     public const string FnPointerDeref = "Pointer.Deref()";
     public const string FnMutablePointerDeref = "MutablePointer.Deref()";
     public const string FnValueTypeAssign = "ValueType.Assign()";
+    public const string FnValueTypeAddressOf = "ValueType.AddressOf()";
+    public const string FnValueTypeAddressOfMut = "ValueType.AddressOfMut()";
+    public const string FnReferenceArrow = "Reference.Arrow()";
+    public const string FnMutableReferenceArrow = "MutableReference.Arrow()";
+    public const string FnPointerArrow = "Pointer.Arrow()";
+    public const string FnMutablePointerArrow = "MutablePointer.Arrow()";
     public const string FnStructAssign = "Struct.Assign()";
     public const string FnTupleDeconstruct = "Tuple.Deconstruct()";
     public const string FnTupleDeconstructMut = "Tuple.DeconstructMut()";
@@ -179,10 +186,10 @@ internal static class KnownIntrinsics
         Int8, Int16, Int32, Int64, Int128, NInt,
         UInt8, UInt16, UInt32, UInt64, UInt128, NUInt,
         Float16, Float32, Float64, Float128,
-        Bool, Char, Str, Box, Never,
+        Bool, Char, Str, Never,
         Layout, Sized, Unsized,
         Transfer, Move, Copy,
-        ValueType, Struct, Enum, Function, Tuple,
+        ValueType, Struct, Enum, Function, Delegate, Tuple,
         Pointer, MutablePointer, Reference, MutableReference, Metadata,
         Slice, Array, Optional, Throwable
     ];
@@ -220,7 +227,7 @@ internal static class KnownIntrinsics
         OpLogicalAnd, OpLogicalOr,
         OpUnaryNegation, OpUnaryPositive, OpLogicalNot, OpBitwiseNot,
         OpPrefixIncrement, OpPostfixIncrement, OpPrefixDecrement, OpPostfixDecrement,
-        OpAddressOf, OpDereference, OpIndirectMemberAccess,
+        OpAddressOf, OpAddressOfMut, OpDereference, OpIndirectMemberAccess,
         OpIndexerGetter, OpIndexerSetter,
         OpAssignment,
         OpAdditionAssignment, OpSubtractionAssignment, OpMultiplicationAssignment,
@@ -270,6 +277,7 @@ internal static class KnownIntrinsics
             case OpPrefixDecrement: kind = OperatorKind.PrefixDecrement; return true;
             case OpPostfixDecrement: kind = OperatorKind.PostfixDecrement; return true;
             case OpAddressOf: kind = OperatorKind.AddressOf; return true;
+            case OpAddressOfMut: kind = OperatorKind.AddressOfMut; return true;
             case OpDereference: kind = OperatorKind.Dereference; return true;
             case OpIndirectMemberAccess: kind = OperatorKind.IndirectMemberAccess; return true;
             case OpIndexerGetter: kind = OperatorKind.IndexerGetter; return true;
@@ -344,6 +352,7 @@ internal static class KnownIntrinsics
         OperatorKind.PrefixDecrement => OpPrefixDecrement,
         OperatorKind.PostfixDecrement => OpPostfixDecrement,
         OperatorKind.AddressOf => OpAddressOf,
+        OperatorKind.AddressOfMut => OpAddressOfMut,
         OperatorKind.Dereference => OpDereference,
         OperatorKind.IndirectMemberAccess => OpIndirectMemberAccess,
         OperatorKind.IndexerGetter => OpIndexerGetter,

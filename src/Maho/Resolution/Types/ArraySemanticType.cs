@@ -49,6 +49,9 @@ internal sealed class ArraySemanticType : SemanticType
             if (sA is LiteralExpression litA && sB is LiteralExpression litB && litA.Literal.Value == litB.Literal.Value)
                 continue;
 
+            if (sA is IdentifierNameExpression idA && sB is IdentifierNameExpression idB && idA.Identifier.Value == idB.Identifier.Value)
+                continue;
+
             return false;
         }
 

@@ -96,9 +96,9 @@ internal sealed partial class ExpressionResolutionPass
         List<TypeRef> effectiveParamTypes = [];
         List<TypeRef> argTypes;
 
-        if (calleeType.SpecialType is FunctionSemanticType fnType)
+        if (TryAsFunctionSemanticType(calleeType, out var fnType))
         {
-            int recvSkip = isBoundMethodCall && fnType.ParameterTypes.Count > 0 ? 1 : 0;
+            int recvSkip = (isBoundMethodCall || (fnType.IsDelegate && !isUnboundStaticTypeInstanceCall)) && fnType.ParameterTypes.Count > 0 ? 1 : 0;
             effectiveReturnType = fnType.ReturnType;
             effectiveParamTypes = fnType.ParameterTypes.Skip(recvSkip).ToList();
 
@@ -151,12 +151,16 @@ internal sealed partial class ExpressionResolutionPass
             return TypeRef.Error;
         }
 
-        // Function pointers, static functions, bound method calls, and unbound Type.Method(&self, ...) calls
-        if (calleeType.SpecialType is FunctionSemanticType)
+        // Function pointers, delegates, static functions, bound method calls, and unbound Type.Method(&self, ...) calls
+        if (TryAsFunctionSemanticType(calleeType, out var fnCallee))
         {
-            if (!context.DiscoveredIntrinsics.Contains(KnownIntrinsics.Function))
+            bool isDirectMethodInvocation = isBoundMethodCall || isUnboundStaticTypeInstanceCall;
+            string reqCallableIntrinsic = fnCallee.IsDelegate && !isDirectMethodInvocation
+                ? KnownIntrinsics.Delegate
+                : KnownIntrinsics.Function;
+            if (!context.DiscoveredIntrinsics.Contains(reqCallableIntrinsic))
             {
-                context.Diagnostics.ReportMissingIntrinsicForSyntax(call.Callee.GetSpan() ?? default, "function call", KnownIntrinsics.Function, call.GetSource());
+                context.Diagnostics.ReportMissingIntrinsicForSyntax(call.Callee.GetSpan() ?? default, fnCallee.IsDelegate && !isDirectMethodInvocation ? "delegate call" : "function call", reqCallableIntrinsic, call.GetSource());
                 return TypeRef.Error;
             }
 
@@ -770,6 +774,27 @@ internal sealed partial class ExpressionResolutionPass
         }
 
         return returnType;
+    }
+
+    private bool TryAsFunctionSemanticType(TypeRef calleeType, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out FunctionSemanticType? fnType)
+    {
+        if (calleeType.SpecialType is FunctionSemanticType direct)
+        {
+            fnType = direct;
+            return true;
+        }
+
+        if (calleeType.SpecialType is GenericSemanticType gen &&
+            gen.TypeArguments.Count >= 1 &&
+            context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Function, out var fnH) &&
+            context.UnwrapAlias(gen.TargetHandle) == fnH)
+        {
+            fnType = new FunctionSemanticType(gen.TypeArguments[0], gen.TypeArguments.Skip(1).ToList());
+            return true;
+        }
+
+        fnType = null;
+        return false;
     }
 
     private TypeRef TypeCheckFunctionTypeCall(CallExpression call, IReadOnlyList<TypeRef> expectedParamTypes, TypeRef returnType, List<TypeRef> argTypes, Scope scope, SymbolHandle containingFunction)

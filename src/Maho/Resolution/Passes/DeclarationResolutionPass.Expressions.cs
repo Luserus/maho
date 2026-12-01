@@ -43,6 +43,9 @@ internal sealed partial class DeclarationResolutionPass
                 context.TryPrebindConformanceInterface(typeAs.InterfaceType, scope);
                 ResolveType(typeAs.InterfaceType, scope, isTraitBoundContext: true);
                 break;
+            case TypeExpression typeExpr:
+                ResolveType(typeExpr.Type, scope);
+                break;
             case TupleExpression tuple:
                 foreach (var argument in tuple.Arguments)
                     ResolveExpression(argument, scope, containingSymbol);
@@ -171,8 +174,10 @@ internal sealed partial class DeclarationResolutionPass
                     ResolveType(defaultExpr.ExplicitType, scope);
                 break;
             case ArrayCreationExpression array:
+                if (array.AllocationArguments is { } arrAllocArgs)
+                    foreach (var argument in arrAllocArgs) ResolveExpression(argument, scope, containingSymbol);
                 ResolveType(array.Type, scope);
-                ResolveExpression(array.Size, scope, containingSymbol);
+                foreach (var sz in array.Sizes) ResolveExpression(sz, scope, containingSymbol);
                 ResolveInitializer(array.Initializer, scope, containingSymbol);
                 ResolveInitializer(array.WithClause?.Initializer, scope, containingSymbol);
                 break;
@@ -376,12 +381,12 @@ internal sealed partial class DeclarationResolutionPass
             var armScope = context.CreateScope(scope);
             context.RegisterSyntaxScope(arm, armScope);
 
-            DeclarePatternVariables(arm.Pattern, armScope);
+            DeclarePatternVariables(arm.Pattern, armScope, containingSymbol);
             ResolveExpression(arm.Expression, armScope, containingSymbol);
         }
     }
 
-    private void DeclarePatternVariables(PatternSyntax pattern, Scope armScope)
+    private void DeclarePatternVariables(PatternSyntax pattern, Scope armScope, SymbolHandle containingSymbol)
     {
         switch (pattern)
         {
@@ -389,26 +394,27 @@ internal sealed partial class DeclarationResolutionPass
                 var varSym = context.CreateLocalVariableSymbol(
                     armScope,
                     context.GetScopedSymbolName(varPat.Name).Last,
-                    default,
+                    containingSymbol,
                     null);
+                varSym.DeclarationNode = varPat;
                 context.ResolvedTree.AddReference(varPat, ResolutionContext.GetHandle(varSym));
                 break;
 
             case LiteralPattern lit:
-                ResolveExpression(lit.Literal, armScope, default);
+                ResolveExpression(lit.Literal, armScope, containingSymbol);
                 break;
 
             case EnumVariantPattern variantPat:
                 if (variantPat.SubPatterns is { } subPatterns)
                 {
                     foreach (var sub in subPatterns)
-                        DeclarePatternVariables(sub, armScope);
+                        DeclarePatternVariables(sub, armScope, containingSymbol);
                 }
 
                 if (variantPat.FieldPatterns is { } fieldPatterns)
                 {
                     foreach (var fp in fieldPatterns)
-                        DeclarePatternVariables(fp.Pattern, armScope);
+                        DeclarePatternVariables(fp.Pattern, armScope, containingSymbol);
                 }
                 break;
 
@@ -419,8 +425,9 @@ internal sealed partial class DeclarationResolutionPass
                     var varSym2 = context.CreateLocalVariableSymbol(
                         armScope,
                         context.GetScopedSymbolName(typePat.Variable).Last,
-                        default,
+                        containingSymbol,
                         null);
+                    varSym2.DeclarationNode = typePat.Variable;
                     varSym2.Type = resolvedType;
                     context.ResolvedTree.AddReference(typePat.Variable, ResolutionContext.GetHandle(varSym2));
                 }

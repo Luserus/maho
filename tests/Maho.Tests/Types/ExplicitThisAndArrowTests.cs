@@ -41,8 +41,20 @@ public sealed class ExplicitThisAndArrowTests
             func Deref(this&) -> TReturn;
         }
 
+        public interface AddressOf<TReturn>
+        {
+            [OperatorFunction("AddressOf")]
+            func AddressOf(this&) -> TReturn;
+        }
+
+        public interface AddressOfMut<TReturn>
+        {
+            [OperatorFunction("AddressOfMut")]
+            func AddressOf(this mut&) -> TReturn;
+        }
+
         [IntrinsicType("Reference")]
-        public struct Reference<T> : Arrow<T&>, Deref<T&> where T : Layout
+        public struct Reference<T> : ValType, Arrow<T&>, Deref<T&> where T : Layout
         {
             nuint raw;
             Metadata<T> metadata;
@@ -50,10 +62,8 @@ public sealed class ExplicitThisAndArrowTests
             [IntrinsicFunction("Reference.Deref()")]
             func Deref.Deref(this&) -> T&;
 
-            func Arrow.Arrow(this&) -> T&
-            {
-                return &(*(*this));
-            }
+            [IntrinsicFunction("Reference.Arrow()")]
+            func Arrow.Arrow(this&) -> T&;
 
             public func Address(this&) -> nuint
             {
@@ -62,7 +72,7 @@ public sealed class ExplicitThisAndArrowTests
         }
 
         [IntrinsicType("MutableReference")]
-        public struct MutableReference<T> : Arrow<T mut&>, Deref<T mut&> where T : Layout
+        public struct MutableReference<T> : ValType, Arrow<T mut&>, Deref<T mut&> where T : Layout
         {
             nuint raw;
             Metadata<T> metadata;
@@ -70,14 +80,12 @@ public sealed class ExplicitThisAndArrowTests
             [IntrinsicFunction("MutableReference.Deref()")]
             func Deref.Deref(this&) -> T mut&;
 
-            func Arrow.Arrow(this&) -> T mut&
-            {
-                return &(*(*this));
-            }
+            [IntrinsicFunction("MutableReference.Arrow()")]
+            func Arrow.Arrow(this&) -> T mut&;
         }
 
         [IntrinsicType("Pointer")]
-        public struct Pointer<T> : Arrow<T&>, Deref<T&> where T : Layout
+        public struct Pointer<T> : ValType, Arrow<T&>, Deref<T&> where T : Layout
         {
             nuint addr;
             Metadata<T> metadata;
@@ -85,10 +93,8 @@ public sealed class ExplicitThisAndArrowTests
             [IntrinsicFunction("Pointer.Deref()")]
             func Deref.Deref(this&) -> T&;
 
-            func Arrow.Arrow(this&) -> T&
-            {
-                return &(*(*this));
-            }
+            [IntrinsicFunction("Pointer.Arrow()")]
+            func Arrow.Arrow(this&) -> T&;
 
             public func Address(this&) -> nuint
             {
@@ -103,10 +109,17 @@ public sealed class ExplicitThisAndArrowTests
         }
 
         [IntrinsicType("ValueType")]
-        public struct ValType;
+        public unsealed struct ValType : AddressOf<(derived ValType)&>, AddressOfMut<(derived ValType) mut&>
+        {
+            [IntrinsicFunction("ValueType.AddressOf()")]
+            func AddressOf.AddressOf(this&) -> ValType&;
+
+            [IntrinsicFunction("ValueType.AddressOfMut()")]
+            func AddressOfMut.AddressOf(this mut&) -> ValType mut&;
+        }
 
         [IntrinsicType("Struct")]
-        public struct Struct : ValType;
+        public unsealed struct Struct : ValType;
 
         public interface Callable<TReturn, TParams...>
         {
@@ -291,7 +304,7 @@ public sealed class ExplicitThisAndArrowTests
     public void Arrow_Returning_Reference_SingleLevel_SingleArrowAccess_Succeeds()
     {
         var source = Prelude + """
-            public struct MyBox<T> : Arrow<T&>
+            public struct MyBox<T> : Arrow<T&> where T : ValType
             {
                 T value;
 

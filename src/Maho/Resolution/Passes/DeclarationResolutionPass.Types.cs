@@ -130,7 +130,7 @@ internal sealed partial class DeclarationResolutionPass
         return result;
     }
 
-    private TypeRef ResolveType(TypeSyntax syntax, Scope scope, bool reportDiagnostics = true, bool allowInference = false, bool isUntaggedContext = false, bool isTraitBoundContext = false, bool isDynTargetContext = false, TypeRef? implicitThisTarget = null, bool isConformanceOrConstraintContext = false, bool allowAlias = false)
+    private TypeRef ResolveType(TypeSyntax syntax, Scope scope, bool reportDiagnostics = true, bool allowInference = false, bool isUntaggedContext = false, bool isTraitBoundContext = false, bool isDynTargetContext = false, TypeRef? implicitThisTarget = null, bool isConformanceOrConstraintContext = false, AliasAllowance allowAlias = AliasAllowance.None)
     {
         bool canCache = implicitThisTarget is null && !isConformanceOrConstraintContext;
         if (canCache && resolvedTypes.TryGetValue((syntax, scope, allowInference, isTraitBoundContext || isDynTargetContext, allowAlias), out var cached))
@@ -144,7 +144,7 @@ internal sealed partial class DeclarationResolutionPass
         return result;
     }
 
-    private TypeRef ResolveTypeCore(TypeSyntax syntax, Scope scope, bool reportDiagnostics = true, bool allowInference = false, bool isUntaggedContext = false, bool isTraitBoundContext = false, bool isDynTargetContext = false, TypeRef? implicitThisTarget = null, bool isConformanceOrConstraintContext = false, bool allowAlias = false)
+    private TypeRef ResolveTypeCore(TypeSyntax syntax, Scope scope, bool reportDiagnostics = true, bool allowInference = false, bool isUntaggedContext = false, bool isTraitBoundContext = false, bool isDynTargetContext = false, TypeRef? implicitThisTarget = null, bool isConformanceOrConstraintContext = false, AliasAllowance allowAlias = AliasAllowance.None)
     {
         if (syntax is GroupedType grouped)
         {
@@ -307,10 +307,10 @@ internal sealed partial class DeclarationResolutionPass
         {
             if (prefixModified.Modifier is SafeAliasTypeModifier safeMod)
             {
-                if (!allowAlias)
+                if (allowAlias == AliasAllowance.None)
                 {
                     if (reportDiagnostics)
-                        context.Diagnostics.ReportAliasNotAllowedOutsideLocal(prefixModified.GetSpan() ?? default, "outside a local variable declaration", prefixModified.GetSource());
+                        context.Diagnostics.ReportAliasNotAllowedOutsideLocal(prefixModified.GetSpan() ?? default, "outside a local variable or parameter declaration", prefixModified.GetSource());
                     return TypeRef.Error;
                 }
                 if (ReportInvalidDynIndirectionIfWrapped(prefixModified.Type, prefixModified, reportDiagnostics))
@@ -321,7 +321,7 @@ internal sealed partial class DeclarationResolutionPass
 
             if (prefixModified.Modifier is UnsafeAliasTypeModifier unsafeMod)
             {
-                if (!allowAlias)
+                if (allowAlias != AliasAllowance.All)
                 {
                     if (reportDiagnostics)
                         context.Diagnostics.ReportAliasNotAllowedOutsideLocal(prefixModified.GetSpan() ?? default, "outside a local variable declaration", prefixModified.GetSource());
@@ -544,18 +544,38 @@ internal sealed partial class DeclarationResolutionPass
             return TypeRef.Slice(typeArgs[0], dim, sliceH);
         }
 
-        if (context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Array, out var arrH) && unwrapped == arrH && typeArgs.Count >= 2 && argSyntaxes.Count >= 2 && argSyntaxes[1] is LiteralGenericArgument litSize)
+        if (context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Array, out var arrH) && unwrapped == arrH && typeArgs.Count >= 2 && argSyntaxes.Count >= 2 &&
+            TryExtractArraySizeExpression(argSyntaxes[1], out var firstSizeExpr))
         {
-            var sizes = new List<Expression> { litSize.Expression };
+            var sizes = new List<Expression> { firstSizeExpr };
             for (int i = 2; i < argSyntaxes.Count; i++)
             {
-                if (argSyntaxes[i] is LiteralGenericArgument l)
-                    sizes.Add(l.Expression);
+                if (TryExtractArraySizeExpression(argSyntaxes[i], out var extraSizeExpr))
+                    sizes.Add(extraSizeExpr);
             }
             return TypeRef.Array(typeArgs[0], sizes, arrH);
         }
 
+        if (context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Delegate, out var delH) && unwrapped == delH && typeArgs.Count >= 1)
+            return TypeRef.Delegate(typeArgs[0], typeArgs.Skip(1).ToList());
+
         return TypeRef.Generic(targetH, targetName, typeArgs);
+    }
+
+    internal static bool TryExtractArraySizeExpression(TypeSyntax syntax, out Expression expr)
+    {
+        if (syntax is LiteralGenericArgument lit)
+        {
+            expr = lit.Expression;
+            return true;
+        }
+        if (syntax is NamedExpressionGenericArgument named)
+        {
+            expr = named.Expression;
+            return true;
+        }
+        expr = null!;
+        return false;
     }
 
     private bool ReportInvalidDynIndirectionIfWrapped(TypeSyntax innerSyntax, TypeSyntax outerSyntax, bool reportDiagnostics)

@@ -27,7 +27,7 @@ internal sealed partial class DeclarationResolutionPass
         _ => false
     };
 
-    private static TypeRef BuildDerivedInterfaceTemplate(TypeSyntax syntax, TypeRef baseRef, SymbolHandle originBaseHandle)
+    private TypeRef BuildDerivedInterfaceTemplate(TypeSyntax syntax, TypeRef baseRef, SymbolHandle originBaseHandle)
     {
         switch (syntax)
         {
@@ -514,7 +514,7 @@ internal sealed partial class DeclarationResolutionPass
 
         if (MatchesWithAncestorToDerivedReplacement(actualReturn, expectedReturn, ancestorType, targetSelfType))
         {
-            return addsInstanceFields
+            return addsInstanceFields && !ancestorMethod.Flags.HasFlag(FunctionFlags.Intrinsic)
                 ? DerivedMethodMatchResult.NeedsOverrideForSelfReturn
                 : DerivedMethodMatchResult.Compatible;
         }

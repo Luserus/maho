@@ -316,15 +316,32 @@ internal sealed partial class ExpressionResolutionPass
         // 1. Built-in language pointer/reference operations
         if (opKind == OperatorKind.AddressOf)
         {
-            if (TryResolveUnaryOverload(OperatorKind.AddressOf, operand, unary, out var addrResult))
-                return wasDyn ? TypeRef.Dyn(addrResult, isExplicitDyn: true) : addrResult;
+            if (operand.IsLiteral)
+            {
+                operand = CollapseLiteralToDefault(operand);
+                context.SetExpressionType(unary.Operand, operand);
+            }
 
             bool isMutableBorrow = !isOperandReadOnlyAlias &&
                 !IsImmutableBorrowOperand(unary.Operand, scope) &&
                 expectedExpressionTypes.TryGetValue(unary, out var expectedAddrType) &&
                 TypeRef.UnwrapDyn(expectedAddrType).SpecialType is ReferenceSemanticType { IsMutable: true };
-            var refType = TypeRef.Reference(operand, isMutable: isMutableBorrow);
-            return wasDyn ? TypeRef.Dyn(refType, isExplicitDyn: true) : refType;
+
+            if (isMutableBorrow && TryResolveAddressOfOperator(OperatorKind.AddressOfMut, operand, unary, out var mutAddrResult))
+                return wasDyn ? TypeRef.Dyn(mutAddrResult, isExplicitDyn: true) : mutAddrResult;
+
+            if (TryResolveAddressOfOperator(OperatorKind.AddressOf, operand, unary, out var addrResult))
+                return wasDyn ? TypeRef.Dyn(addrResult, isExplicitDyn: true) : addrResult;
+
+            context.Diagnostics.ReportUnaryTypeMismatch(
+                unary.OperatorToken.Span,
+                unary.OperatorToken.Value ?? "&",
+                unary.Operand.GetSpan() ?? default,
+                operand.ToQualifiedString(context),
+                operandLabel: operand.ToLabelString(context, scope),
+                opName: KnownIntrinsics.GetOperatorName(isMutableBorrow ? OperatorKind.AddressOfMut : OperatorKind.AddressOf),
+                source: unary.GetSource());
+            return TypeRef.Error;
         }
 
         if (opKind == OperatorKind.Dereference)
@@ -458,7 +475,20 @@ internal sealed partial class ExpressionResolutionPass
     /// <param name="syntax">The syntax node to bind in the resolution tree if matched.</param>
     /// <param name="result">The return type of the matching unary operator method.</param>
     /// <returns><see langword="true"/> if a matching unary operator was found; otherwise <see langword="false"/>.</returns>
-    private bool TryResolveUnaryOverload(OperatorKind kind, TypeRef operand, SyntaxNode syntax, out TypeRef result)
+    private bool TryResolveAddressOfOperator(OperatorKind addrKind, TypeRef operand, UnaryExpression unary, out TypeRef result)
+    {
+        if (TryResolveUnaryOverload(addrKind, operand, unary, out result, allowImplicitValueReceiver: true))
+            return true;
+
+        return TryResolveUnaryOperatorViaConformances(addrKind, operand, unary, out result, allowImplicitValueReceiver: true);
+    }
+
+    private bool TryResolveUnaryOverload(
+        OperatorKind kind,
+        TypeRef operand,
+        SyntaxNode syntax,
+        out TypeRef result,
+        bool allowImplicitValueReceiver = false)
     {
         result = TypeRef.Unresolved;
 
@@ -498,7 +528,7 @@ internal sealed partial class ExpressionResolutionPass
                         if (p.Syntax?.Declarator.IsReceiver == true)
                         {
                             bool requiresMut = p.Syntax.Declarator.ReceiverKind is ReceiverKind.MutAlias or ReceiverKind.MutReference or ReceiverKind.MutPointer or ReceiverKind.MutUnsafeAlias;
-                            if (requiresMut && !IsOperandMutableForReceiver(operand))
+                            if (requiresMut && !allowImplicitValueReceiver && !IsOperandMutableForReceiver(operand))
                                 continue;
 
                             context.ResolvedTree.AddReference(syntax, ResolutionContext.GetHandle(method));
@@ -797,56 +827,9 @@ internal sealed partial class ExpressionResolutionPass
     /// </summary>
     private IEnumerable<OperatorCandidateScope> GetOperatorCandidateScopes(TypeRef operand)
     {
-        operand = TypeRef.UnwrapDyn(operand);
-        while (operand.SpecialType is AliasSemanticType operandAlias)
+        var unwrappedHandle = TryResolveOperatorOperandHandle(operand, out var concreteOperand, out var typeArgs);
+        if (unwrappedHandle is { } oh && ((Symbol?)context.GetTypeSymbol(oh) ?? context.GetSymbol(oh)) is { } operandTypeSym)
         {
-            operand = operandAlias.TargetType;
-            operand = TypeRef.UnwrapDyn(operand);
-        }
-        var opHandle = operand.Handle is { } rawOpH ? context.UnwrapAlias(rawOpH) : (SymbolHandle?)null;
-        if (opHandle is null)
-        {
-            if (operand.SpecialType is ReferenceSemanticType refSem)
-            {
-                string req = refSem.IsMutable ? KnownIntrinsics.MutableReference : KnownIntrinsics.Reference;
-                if (context.DiscoveredIntrinsics.TryGet(req, out var refH))
-                    opHandle = refH;
-            }
-            else if (operand.SpecialType is PointerSemanticType ptrSem)
-            {
-                string req = ptrSem.IsMutable ? KnownIntrinsics.MutablePointer : KnownIntrinsics.Pointer;
-                if (context.DiscoveredIntrinsics.TryGet(req, out var ptrH))
-                    opHandle = ptrH;
-            }
-            else if (operand.Kind == TypeRefKind.Optional && context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Optional, out var hOpt))
-                opHandle = hOpt;
-            else if (operand.Kind == TypeRefKind.Array && context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Array, out var hArr))
-                opHandle = hArr;
-            else if (operand.Kind == TypeRefKind.Slice && context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Slice, out var hSlice))
-                opHandle = hSlice;
-            else if (operand.Kind == TypeRefKind.Tuple && context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Tuple, out var hTup))
-                opHandle = hTup;
-        }
-
-        if (opHandle is { } oh && ((Symbol?)context.GetTypeSymbol(oh) ?? context.GetSymbol(oh)) is { } operandTypeSym)
-        {
-            Dictionary<SymbolHandle, TypeRef>? typeArgs = null;
-            if (operand.SpecialType is GenericSemanticType gst && operandTypeSym is TypeSymbol tsGen && tsGen.GenericParameters.Count == gst.TypeArguments.Count)
-            {
-                typeArgs = new Dictionary<SymbolHandle, TypeRef>();
-                for (int i = 0; i < tsGen.GenericParameters.Count; i++)
-                    typeArgs[tsGen.GenericParameters[i]] = gst.TypeArguments[i];
-            }
-            else if (operandTypeSym is TypeSymbol ts && ts.GenericParameters.Count == 1)
-            {
-                if (operand.SpecialType is OptionalSemanticType optSem)
-                    typeArgs = new Dictionary<SymbolHandle, TypeRef> { [ts.GenericParameters[0]] = optSem.ElementType };
-                else if (operand.SpecialType is ReferenceSemanticType refSem2)
-                    typeArgs = new Dictionary<SymbolHandle, TypeRef> { [ts.GenericParameters[0]] = refSem2.ElementType };
-                else if (operand.SpecialType is PointerSemanticType ptrSem2)
-                    typeArgs = new Dictionary<SymbolHandle, TypeRef> { [ts.GenericParameters[0]] = ptrSem2.ElementType };
-            }
-
             IReadOnlyList<TypeRef> baseTypes = operandTypeSym switch
             {
                 TypeSymbol tSym => tSym.BaseTypes,
@@ -862,9 +845,78 @@ internal sealed partial class ExpressionResolutionPass
                 continue;
 
             var extSubs = new Dictionary<SymbolHandle, TypeRef>();
-            if (TryUnifyExtensionTarget(ext.TargetTypeRef, operand, ext.GenericParameters, extSubs))
+            if (TryUnifyExtensionTarget(ext.TargetTypeRef, concreteOperand, ext.GenericParameters, extSubs))
                 yield return new OperatorCandidateScope(ext, GetOwnedScope(ext), ext.BaseInterfaces, extSubs.Count > 0 ? extSubs : null);
         }
+    }
+
+    private SymbolHandle? TryResolveOperatorOperandHandle(
+        TypeRef operand,
+        out TypeRef concreteOperand,
+        out Dictionary<SymbolHandle, TypeRef>? specialTypeArgs)
+    {
+        concreteOperand = TypeRef.UnwrapDyn(operand);
+        while (concreteOperand.SpecialType is AliasSemanticType operandAlias)
+            concreteOperand = TypeRef.UnwrapDyn(operandAlias.TargetType);
+
+        var opHandle = concreteOperand.Handle is { } rawOpH ? context.UnwrapAlias(rawOpH) : (SymbolHandle?)null;
+        if (opHandle is null)
+        {
+            if (concreteOperand.SpecialType is ReferenceSemanticType refSem)
+            {
+                string req = refSem.IsMutable ? KnownIntrinsics.MutableReference : KnownIntrinsics.Reference;
+                if (context.DiscoveredIntrinsics.TryGet(req, out var refH))
+                    opHandle = context.UnwrapAlias(refH);
+            }
+            else if (concreteOperand.SpecialType is PointerSemanticType ptrSem)
+            {
+                string req = ptrSem.IsMutable ? KnownIntrinsics.MutablePointer : KnownIntrinsics.Pointer;
+                if (context.DiscoveredIntrinsics.TryGet(req, out var ptrH))
+                    opHandle = context.UnwrapAlias(ptrH);
+            }
+            else if (concreteOperand.Kind == TypeRefKind.Optional && context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Optional, out var hOpt))
+                opHandle = context.UnwrapAlias(hOpt);
+            else if (concreteOperand.Kind == TypeRefKind.Array && context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Array, out var hArr))
+                opHandle = context.UnwrapAlias(hArr);
+            else if (concreteOperand.Kind == TypeRefKind.Slice && context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Slice, out var hSlice))
+                opHandle = context.UnwrapAlias(hSlice);
+            else if (concreteOperand.Kind == TypeRefKind.Tuple && context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Tuple, out var hTup))
+                opHandle = context.UnwrapAlias(hTup);
+            else if (concreteOperand.Kind == TypeRefKind.Function)
+            {
+                string reqFn = concreteOperand.SpecialType is FunctionSemanticType { IsDelegate: true }
+                    ? KnownIntrinsics.Delegate
+                    : KnownIntrinsics.Function;
+                if (context.DiscoveredIntrinsics.TryGet(reqFn, out var hFn))
+                    opHandle = context.UnwrapAlias(hFn);
+            }
+        }
+
+        specialTypeArgs = null;
+        if (opHandle is { } oh && ((Symbol?)context.GetTypeSymbol(oh) ?? context.GetSymbol(oh)) is TypeSymbol ts)
+        {
+            if (concreteOperand.SpecialType is GenericSemanticType gst && ts.GenericParameters.Count == gst.TypeArguments.Count)
+            {
+                specialTypeArgs = new Dictionary<SymbolHandle, TypeRef>(ts.GenericParameters.Count);
+                for (int i = 0; i < ts.GenericParameters.Count; i++)
+                    specialTypeArgs[ts.GenericParameters[i]] = gst.TypeArguments[i];
+            }
+            else if (ts.GenericParameters.Count == 1)
+            {
+                if (concreteOperand.SpecialType is OptionalSemanticType optSem)
+                    specialTypeArgs = new Dictionary<SymbolHandle, TypeRef> { [ts.GenericParameters[0]] = optSem.ElementType };
+                else if (concreteOperand.SpecialType is ReferenceSemanticType refSem2)
+                    specialTypeArgs = new Dictionary<SymbolHandle, TypeRef> { [ts.GenericParameters[0]] = refSem2.ElementType };
+                else if (concreteOperand.SpecialType is PointerSemanticType ptrSem2)
+                    specialTypeArgs = new Dictionary<SymbolHandle, TypeRef> { [ts.GenericParameters[0]] = ptrSem2.ElementType };
+            }
+            else if (concreteOperand.SpecialType is FunctionSemanticType fnSem && ts.GenericParameters.Count >= 1)
+            {
+                specialTypeArgs = new Dictionary<SymbolHandle, TypeRef> { [ts.GenericParameters[0]] = fnSem.ReturnType };
+            }
+        }
+
+        return opHandle;
     }
 
     private bool IsOperatorCandidateMethod(

@@ -17,13 +17,13 @@ public struct ListNode<T> where T : Sized
 // A singly-linked list. Owns its nodes through Box<ListNode<T>>.
 public struct LinkedList<T> : Destructor where T : Sized
 {
-    public Optional<Box<ListNode<T>>> head;
+    public Box<ListNode<T>>? head;
     public Int32 count;
 
     // Drop the list by clearing the head — Box's Destructor handles cleanup.
     func Destructor.Drop(this mut&) -> ()
     {
-        this->head = Optional::<Box<ListNode<T>>>.None;
+        this->head = <Box<ListNode<T>>?>.None;
     }
 
     // Prepend a value to the front of the list.
@@ -34,7 +34,7 @@ public struct LinkedList<T> : Destructor where T : Sized
             value = value,
             next = this->head
         });
-        this->head = Optional::<Box<ListNode<T>>>.Some(node);
+        this->head = <Box<ListNode<T>>?>.Some(node);
         this->count = this->count + 1;
     }
 
@@ -72,7 +72,7 @@ public extension<T> LinkedList<T> where T : Sized
     public func Empty() -> LinkedList<T>
     {
         return new LinkedList<T> {
-            head = Optional::<Box<ListNode<T>>>.None,
+            head = <Box<ListNode<T>>?>.None,
             count = 0
         };
     }
@@ -85,4 +85,3 @@ public extension<T> LinkedList<T> where T : Sized
         return list;
     }
 }
-

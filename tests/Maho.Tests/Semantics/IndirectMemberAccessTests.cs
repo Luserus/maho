@@ -41,8 +41,20 @@ public sealed class IndirectMemberAccessTests
             func Arrow(this&) -> T&;
         }
 
+        public interface AddressOf<TReturn>
+        {
+            [OperatorFunction("AddressOf")]
+            func AddressOf(this&) -> TReturn;
+        }
+
+        public interface AddressOfMut<TReturn>
+        {
+            [OperatorFunction("AddressOfMut")]
+            func AddressOf(this mut&) -> TReturn;
+        }
+
         [IntrinsicType("Reference")]
-        public struct Reference<T> : Arrow<T>, Deref<T> where T : Layout
+        public struct Reference<T> : ValType, Arrow<T>, Deref<T> where T : Layout
         {
             nuint raw;
             Metadata<T> metadata;
@@ -50,14 +62,19 @@ public sealed class IndirectMemberAccessTests
             [IntrinsicFunction("Reference.Deref()")]
             func Deref.Deref(this&) -> T&;
 
-            func Arrow.Arrow(this&) -> T&
-            {
-                return &(*(*this));
-            }
+            [IntrinsicFunction("Reference.Arrow()")]
+            func Arrow.Arrow(this&) -> T&;
+        }
+
+        [IntrinsicType("MutableReference")]
+        public struct MutableReference<T> : ValType where T : Layout
+        {
+            nuint raw;
+            Metadata<T> metadata;
         }
 
         [IntrinsicType("Pointer")]
-        public struct Pointer<T> : Arrow<T>, Deref<T> where T : Layout
+        public struct Pointer<T> : ValType, Arrow<T>, Deref<T> where T : Layout
         {
             nuint addr;
             Metadata<T> metadata;
@@ -65,10 +82,8 @@ public sealed class IndirectMemberAccessTests
             [IntrinsicFunction("Pointer.Deref()")]
             func Deref.Deref(this&) -> T&;
 
-            func Arrow.Arrow(this&) -> T&
-            {
-                return &(*(*this));
-            }
+            [IntrinsicFunction("Pointer.Arrow()")]
+            func Arrow.Arrow(this&) -> T&;
         }
 
         [IntrinsicType("Str")]
@@ -78,10 +93,17 @@ public sealed class IndirectMemberAccessTests
         }
 
         [IntrinsicType("ValueType")]
-        public struct ValType;
+        public unsealed struct ValType : AddressOf<(derived ValType)&>, AddressOfMut<(derived ValType) mut&>
+        {
+            [IntrinsicFunction("ValueType.AddressOf()")]
+            func AddressOf.AddressOf(this&) -> ValType&;
+
+            [IntrinsicFunction("ValueType.AddressOfMut()")]
+            func AddressOfMut.AddressOf(this mut&) -> ValType mut&;
+        }
 
         [IntrinsicType("Struct")]
-        public struct Struct : ValType;
+        public unsealed struct Struct : ValType;
 
         public interface Callable<TReturn, TParams...>
         {

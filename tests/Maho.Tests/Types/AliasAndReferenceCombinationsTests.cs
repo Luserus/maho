@@ -43,12 +43,6 @@ public sealed class AliasAndReferenceCombinationsTests
             func Deref(this&) -> TReturn;
         }
 
-        public interface Addr<T>
-        {
-            [OperatorFunction("AddressOf")]
-            func AddressOf(this&) -> T*;
-        }
-
         [IntrinsicType("Slice")]
         public struct Slice<T, D : int = 1>;
 
@@ -62,7 +56,7 @@ public sealed class AliasAndReferenceCombinationsTests
         }
 
         [IntrinsicType("Reference")]
-        public struct Reference<T> : Arrow<T&>, Deref<T&> where T : Layout
+        public struct Reference<T> : ValType, Arrow<T&>, Deref<T&> where T : Layout
         {
             nuint raw;
             Metadata<T> metadata;
@@ -70,14 +64,12 @@ public sealed class AliasAndReferenceCombinationsTests
             [IntrinsicFunction("Reference.Deref()")]
             func Deref.Deref(this&) -> T&;
 
-            func Arrow.Arrow(this&) -> T&
-            {
-                return &(*(*this));
-            }
+            [IntrinsicFunction("Reference.Arrow()")]
+            func Arrow.Arrow(this&) -> T&;
         }
 
         [IntrinsicType("MutableReference")]
-        public struct MutableReference<T> : Arrow<T mut&>, Deref<T mut&> where T : Layout
+        public struct MutableReference<T> : ValType, Arrow<T mut&>, Deref<T mut&> where T : Layout
         {
             nuint raw;
             Metadata<T> metadata;
@@ -85,14 +77,12 @@ public sealed class AliasAndReferenceCombinationsTests
             [IntrinsicFunction("MutableReference.Deref()")]
             func Deref.Deref(this&) -> T mut&;
 
-            func Arrow.Arrow(this&) -> T mut&
-            {
-                return &(*(*this));
-            }
+            [IntrinsicFunction("MutableReference.Arrow()")]
+            func Arrow.Arrow(this&) -> T mut&;
         }
 
         [IntrinsicType("Pointer")]
-        public struct Pointer<T> : Arrow<T&>, Deref<T&> where T : Layout
+        public struct Pointer<T> : ValType, Arrow<T&>, Deref<T&> where T : Layout
         {
             nuint addr;
             Metadata<T> metadata;
@@ -100,14 +90,12 @@ public sealed class AliasAndReferenceCombinationsTests
             [IntrinsicFunction("Pointer.Deref()")]
             func Deref.Deref(this&) -> T&;
 
-            func Arrow.Arrow(this&) -> T&
-            {
-                return &(*(*this));
-            }
+            [IntrinsicFunction("Pointer.Arrow()")]
+            func Arrow.Arrow(this&) -> T&;
         }
 
         [IntrinsicType("MutablePointer")]
-        public struct MutablePointer<T> : Arrow<T mut&>, Deref<T mut&> where T : Layout
+        public struct MutablePointer<T> : ValType, Arrow<T mut&>, Deref<T mut&> where T : Layout
         {
             nuint addr;
             Metadata<T> metadata;
@@ -115,17 +103,34 @@ public sealed class AliasAndReferenceCombinationsTests
             [IntrinsicFunction("MutablePointer.Deref()")]
             func Deref.Deref(this&) -> T mut&;
 
-            func Arrow.Arrow(this&) -> T mut&
-            {
-                return &(*(*this));
-            }
+            [IntrinsicFunction("MutablePointer.Arrow()")]
+            func Arrow.Arrow(this&) -> T mut&;
+        }
+
+        public interface AddressOf<TReturn>
+        {
+            [OperatorFunction("AddressOf")]
+            func AddressOf(this&) -> TReturn;
+        }
+
+        public interface AddressOfMut<TReturn>
+        {
+            [OperatorFunction("AddressOfMut")]
+            func AddressOf(this mut&) -> TReturn;
         }
 
         [IntrinsicType("ValueType")]
-        public struct ValType;
+        public unsealed struct ValType : AddressOf<(derived ValType)&>, AddressOfMut<(derived ValType) mut&>
+        {
+            [IntrinsicFunction("ValueType.AddressOf()")]
+            func AddressOf.AddressOf(this&) -> ValType&;
+
+            [IntrinsicFunction("ValueType.AddressOfMut()")]
+            func AddressOfMut.AddressOf(this mut&) -> ValType mut&;
+        }
 
         [IntrinsicType("Struct")]
-        public struct Struct : ValType;
+        public unsealed struct Struct : ValType;
 
         public interface Callable<TReturn, TParams...>
         {
@@ -141,12 +146,12 @@ public sealed class AliasAndReferenceCombinationsTests
             func Callable.Invoke(this&, TParams args) -> TReturn;
         }
 
-        public struct Point : Addr<Point>
+        public struct Point : AddressOf<Point*>
         {
             public Int32 x;
             public Int32 y;
 
-            func Addr.AddressOf(this&) -> Point*
+            func AddressOf.AddressOf(this&) -> Point*
             {
                 Point* p = default;
                 return p;
@@ -663,7 +668,7 @@ public sealed class AliasAndReferenceCombinationsTests
                 public Int32 Prop { get; }
             }
 
-            public func BadParams(&Point p, Int32 val) -> &Point
+            public func BadParams(*Point p, Int32 val) -> &Point
             {
                 return val;
             }
@@ -754,5 +759,210 @@ public sealed class AliasAndReferenceCombinationsTests
 
         Assert.True(badMoveAliasOp.HasErrors);
         Assert.Equal(2, badMoveAliasOp.Diagnostics.Count(d => d.Code == "MH1005"));
+    }
+
+    [Fact]
+    public void ValType_DerivedAddressOf_InheritsConcreteRefTypes_AndRejectsNonValType_MH2002()
+    {
+        var source = CompilerTestBed.FullPrelude + """
+            public enum Color { Red, Blue; }
+
+            public struct Pair
+            {
+                public int32 first;
+                public int32 second;
+            }
+
+            public func GenericValType<T>(mut T value) -> T mut& where T : ValType
+            {
+                return &value;
+            }
+
+            public func GenericStruct<T>(T value) -> T& where T : Struct
+            {
+                return &value;
+            }
+
+            public func TestDerivedAddressOf(
+                mut int32 num,
+                Pair pair,
+                Color color,
+                func(int32) -> int32 cb,
+                int32[2] arr,
+                int32[]& sliceRef) -> ()
+            {
+                int32& rNum = &num;
+                int32 mut& mrNum = &num;
+                Pair& rPair = &pair;
+                Color& rColor = &color;
+                (int32, Pair) tup = (num, pair);
+                (int32, Pair)& rTup = &tup;
+                (func(int32) -> int32)& rCb = &cb;
+                int32[2]& rArr = &arr;
+                &int32[] sliceAlias = *sliceRef;
+                int32[]& rSliceAlias = &sliceAlias;
+                int32[]&& rSliceRef = &sliceRef;
+                Pair&& rPairRef = &rPair;
+                int32* pNum = &num as ValType* as int32*;
+                int32*& rpNum = &pNum;
+                int32 mut& gMut = GenericValType::<int32>(num);
+                Pair& gPair = GenericStruct::<Pair>(pair);
+                return ();
+            }
+            """;
+
+        var validComp = Compilation.FromSource(source);
+        Assert.False(validComp.HasErrors, string.Join("\n", validComp.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
+
+        var badNonValType = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+            public interface IPlain { func Ping(this&) -> (); }
+            public func BadAddrUnconstrained<T>(T x) -> T& { return &x; }
+            public func BadAddrInterface(IPlain& p) -> IPlain&
+            {
+                &IPlain alias = *p;
+                return &alias;
+            }
+            """);
+        Assert.Equal(2, badNonValType.Diagnostics.Count(d => d.Code == "MH2002"));
+
+        var badUnparenthesizedDerived = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+            public interface IWrap<T>;
+            public unsealed struct Node : IWrap<derived Node&>;
+            """);
+        Assert.Contains(badUnparenthesizedDerived.Diagnostics, d => d.Code == "MH0595");
+    }
+
+    [Fact]
+    public void AliasParameters_ShareReferenceAbiAndSyntax_AndActAsDereferencedAliasesInBody()
+    {
+        var validSource = CompilerTestBed.FullPrelude + """
+            public interface Addition<TResult, TLeft, TRight>
+            {
+                [OperatorFunction("Addition")]
+                func Add(TLeft lhs, TRight rhs) -> TResult;
+            }
+
+            public extension int32 : Addition<int32, int32, int32>
+            {
+                func Addition.Add(int32 lhs, int32 rhs) -> int32 { return lhs; }
+            }
+
+            public interface IAdder
+            {
+                func Combine(this&, int32& a, int32 mut& b) -> int32;
+            }
+
+            public unsealed struct BaseStep
+            {
+                public virtual func Step(this&, int32 mut& counter) -> int32
+                {
+                    *counter = *counter + 1;
+                    return *counter;
+                }
+            }
+
+            public struct Pair : IAdder, BaseStep
+            {
+                public int32 val;
+
+                func IAdder.Combine(this&, &int32 a, mut &int32 b) -> int32
+                {
+                    b = b + a;
+                    int32& ra = &a;
+                    int32 mut& rb = &b;
+                    return *ra + *rb;
+                }
+
+                public override func Step(this&, mut &int32 counter) -> int32
+                {
+                    counter = counter + 1;
+                    return counter;
+                }
+            }
+
+            public func DoubleAlias(&int32 x) -> int32
+            {
+                return x + x;
+            }
+
+            public func MutatePair(mut &Pair p, int32 delta) -> int32
+            {
+                p.val = p.val + delta;
+                return p.val + p.val;
+            }
+
+            public func TestAll() -> int32
+            {
+                mut int32 a = 3;
+                mut int32 b = 4;
+                mut Pair p = new Pair { val = 10 };
+
+                func(int32&) -> int32 fnSyntax = DoubleAlias;
+                Function<int32, int32&> fnStruct = DoubleAlias;
+                func(int32 mut&, int32&) -> int32 lambda = (mut &int32 dst, &int32 src) -> int32 =>
+                {
+                    dst = dst + src;
+                    return dst + src;
+                };
+                func(int32 mut&, int32&) -> int32 lambdaAbi = lambda;
+
+                int32 d = fnSyntax(&a) + fnStruct(&a);
+                int32 m = MutatePair(&p, d);
+                int32 l = lambdaAbi(&b, &a);
+                return m + l;
+            }
+            """;
+
+        var validComp = Compilation.FromSource(validSource);
+        Assert.False(validComp.HasErrors, string.Join("\n", validComp.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
+
+        var ctx = validComp.Context!;
+        var doubleFn = Assert.Single(ctx.FunctionSymbols, f => f.Name.Text == "DoubleAlias");
+        Assert.Equal("func(int32&) -> int32", doubleFn.Type.ToDisplayString(ctx));
+        var mutateFn = Assert.Single(ctx.FunctionSymbols, f => f.Name.Text == "MutatePair");
+        Assert.Equal("func(Pair mut&, int32) -> int32", mutateFn.Type.ToDisplayString(ctx));
+
+        var invalidSource = CompilerTestBed.FullPrelude + """
+            public interface Addition<TResult, TLeft, TRight>
+            {
+                [OperatorFunction("Addition")]
+                func Add(TLeft lhs, TRight rhs) -> TResult;
+            }
+
+            public extension int32 : Addition<int32, int32, int32>
+            {
+                func Addition.Add(int32 lhs, int32 rhs) -> int32 { return lhs; }
+            }
+
+            public struct NoCopy : Move
+            {
+                public int32 id;
+            }
+
+            public func TakeByAlias(&int32 x) -> int32 { return x + x; }
+            public func BadWrite(&int32 x) -> () { x = 5; }
+            public func BadMove(&NoCopy x) -> NoCopy { return x; }
+            public func BadUnsafe(*int32 x) -> int32 { return x; }
+            public func BadFuncType(func(&int32) -> int32 f) -> int32 { return 0; }
+
+            public struct DupOverload
+            {
+                public func Hit(int32& x) -> () {}
+                public func Hit(&int32 x) -> () {}
+            }
+
+            public func BadCall() -> int32
+            {
+                int32 v = 7;
+                return TakeByAlias(v);
+            }
+            """;
+
+        var invalidComp = Compilation.FromSource(invalidSource);
+        Assert.Contains(invalidComp.Diagnostics, d => d.Code == "MH2009");
+        Assert.Contains(invalidComp.Diagnostics, d => d.Code == "MH1005");
+        Assert.Contains(invalidComp.Diagnostics, d => d.Code == "MH0532");
+        Assert.Contains(invalidComp.Diagnostics, d => d.Code == "MH2004" || d.Code == "MH2005");
+        Assert.Equal(2, invalidComp.Diagnostics.Count(d => d.Code == "MH0592"));
     }
 }

@@ -169,10 +169,10 @@ public sealed class SourceTruthIterationAllocationAndTransferTests
 
         Assert.Single(missingValType.Diagnostics, d => d.Code == "MH0589");
 
-        var twoArityBoxRejected = Compilation.FromSource(
+        var twoArityReferenceRejected = Compilation.FromSource(
             CompilerTestBed.FullPrelude.Replace(
-                "public struct Box<T> : Destructor, Arrow<T&>, Deref<T&>, OwningDeref<T mut&> where T : Layout",
-                "public struct Box<T, A> : Destructor, Arrow<T&>, Deref<T&>, OwningDeref<T mut&> where T : Layout where A : Allocator") + """
+                "public struct Reference<T> : ValType, Arrow<T&>, Deref<T&>, ExplicitCast<ValType*> where T : Layout",
+                "public struct Reference<T, A> : ValType, Arrow<T&>, Deref<T&>, ExplicitCast<ValType*> where T : Layout") + """
             public struct Item : ValType
             {
                 public int32 v;
@@ -184,8 +184,8 @@ public sealed class SourceTruthIterationAllocationAndTransferTests
             }
             """);
 
-        Assert.Contains(twoArityBoxRejected.Diagnostics, d => d.Code == "MH0020");
-        Assert.DoesNotContain(twoArityBoxRejected.Diagnostics, d => d.Code == "MH0588");
+        Assert.Contains(twoArityReferenceRejected.Diagnostics, d => d.Code == "MH0020");
+        Assert.DoesNotContain(twoArityReferenceRejected.Diagnostics, d => d.Code == "MH0588");
     }
 
     [Fact]
@@ -411,10 +411,11 @@ public sealed class SourceTruthIterationAllocationAndTransferTests
             [IntrinsicType("Metadata")] public struct Metadata<T> where T : Layout;
             [IntrinsicType("MutableReference")] public struct MutableReference<T> where T : Layout;
 
-            [IntrinsicType("Box")]
-            public struct Box<T, A> where T : Layout
+            [IntrinsicType("Optional")]
+            public enum Optional<T, A>
             {
-                public T mut& pointer;
+                Some(T value),
+                None;
             }
             """);
 

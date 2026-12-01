@@ -163,7 +163,6 @@ func TestOptional() -> Int32
 {
     Int32? some = Optional::<Int32>.Some(42);
     Int32? none = Optional::<Int32>.None;
-
     Int32 fromSome = match (some)
     {
         Some(v) => v,

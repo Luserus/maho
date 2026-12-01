@@ -787,7 +787,10 @@ internal sealed partial class Parser
                 return (new TupleType(openParen, new SeparatedSyntaxList<TupleTypeElement>([]), new Token(text, new TextSpan(LookaheadCurrentToken.Span.Start, 0), TokenKind.MissingToken, [], [])), false);
             }
 
+            Token? elemDerivedKeyword = LookaheadIsDerivedGenericArgumentStart() ? LookaheadConsume() : null;
             var (elemType, success, _) = LookaheadParseTypeSyntax();
+            if (elemDerivedKeyword is { } edk && success)
+                elemType = new DerivedGenericArgumentSyntax(edk, elemType);
 
             if (!success)
             {

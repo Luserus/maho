@@ -237,35 +237,21 @@ public sealed partial class IntrinsicDiscoveryTests
     }
 
     [Fact]
-    public void BoxIntrinsic_ValidArity_RegistersSuccessfully()
+    public void Box_IsNoLongerIntrinsicType_AndWorksAsLibraryStruct()
     {
-        var compilation = Compilation.FromSource(IntrinsicBootstrapPrelude + """
+        var unknownIntrinsic = Compilation.FromSource(IntrinsicBootstrapPrelude + """
             [IntrinsicType("Box")]
             public struct Box<T>;
             """);
 
-        Assert.False(compilation.HasErrors);
-        Assert.True(compilation.Context.DiscoveredIntrinsics.TryGet("Box", out var boxHandle));
-    }
+        Assert.True(unknownIntrinsic.HasErrors);
+        Assert.Contains(unknownIntrinsic.Diagnostics, d => d.Code == "MH0542");
 
-    [Fact]
-    public void BoxIntrinsic_InvalidArity_ReportsAbiMismatch()
-    {
-        var twoArity = Compilation.FromSource(IntrinsicBootstrapPrelude + """
-            [IntrinsicType("Box")]
-            public struct Box<T, A>;
+        var libraryStruct = Compilation.FromSource(IntrinsicBootstrapPrelude + """
+            public struct Box<T>;
             """);
 
-        Assert.True(twoArity.HasErrors);
-        Assert.Contains(twoArity.Diagnostics, d => d.Code == "MH0020");
-
-        var threeArity = Compilation.FromSource(IntrinsicBootstrapPrelude + """
-            [IntrinsicType("Box")]
-            public struct Box<T, A, Extra>;
-            """);
-
-        Assert.True(threeArity.HasErrors);
-        Assert.Contains(threeArity.Diagnostics, d => d.Code == "MH0020");
+        Assert.False(libraryStruct.HasErrors, string.Join("\n", libraryStruct.Diagnostics));
     }
 
     [Fact]

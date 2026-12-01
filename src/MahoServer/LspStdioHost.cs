@@ -608,10 +608,19 @@ public sealed class LspStdioHost
             return null;
 
         string display = obj.TryGetProperty("displayString", out var d) ? (d.GetString() ?? string.Empty) : string.Empty;
+        string? qualifiedType = obj.TryGetProperty("qualifiedType", out var qt) ? qt.GetString() : null;
         string? doc = obj.TryGetProperty("documentation", out var docProp) ? docProp.GetString() : null;
 
         var sb = new StringBuilder();
-        sb.Append("```maho\n").Append(display).Append("\n```");
+        sb.Append("```maho\n").Append(display);
+        bool showFirstClassType = !string.IsNullOrWhiteSpace(qualifiedType) &&
+            !string.Equals(qualifiedType, display, StringComparison.Ordinal) &&
+            (display.StartsWith("func ", StringComparison.Ordinal) ||
+             display.Contains("func(", StringComparison.Ordinal) ||
+             (display.Contains("Delegate<", StringComparison.Ordinal) && !display.Contains(qualifiedType, StringComparison.Ordinal)));
+        if (showFirstClassType)
+            sb.Append("\n(type) ").Append(qualifiedType);
+        sb.Append("\n```");
         if (!string.IsNullOrWhiteSpace(doc))
             sb.Append("\n\n").Append(doc);
 

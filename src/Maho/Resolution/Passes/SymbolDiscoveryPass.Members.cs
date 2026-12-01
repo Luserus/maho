@@ -357,11 +357,14 @@ internal sealed partial class SymbolDiscoveryPass
         {
             DiscoverExpressionList(ctor.AllocationArguments, scope, containingSymbol, containingMethod);
             DiscoverExpressionList(ctor.Arguments, scope, containingSymbol, containingMethod);
+            if (ctor.Type is ModifiedType { Modifier: ArrayTypeModifier arrMod })
+                DiscoverExpressionList(arrMod.Sizes, scope, containingSymbol, containingMethod);
             DiscoverTypeInitializer(ctor.WithClause?.Initializer, scope, containingSymbol, containingMethod);
         }
         else if (expr is ArrayCreationExpression arr)
         {
-            DiscoverBlockExpressions(arr.Size, scope, containingSymbol, containingMethod);
+            DiscoverExpressionList(arr.AllocationArguments, scope, containingSymbol, containingMethod);
+            DiscoverExpressionList(arr.Sizes, scope, containingSymbol, containingMethod);
             DiscoverTypeInitializer(arr.Initializer, scope, containingSymbol, containingMethod);
             DiscoverTypeInitializer(arr.WithClause?.Initializer, scope, containingSymbol, containingMethod);
         }
@@ -393,7 +396,7 @@ internal sealed partial class SymbolDiscoveryPass
         {
             DiscoverBlockExpressions(asExpr.Expression, scope, containingSymbol, containingMethod);
         }
-        else if (expr is TypeAsExpression)
+        else if (expr is TypeAsExpression or TypeExpression)
         {
         }
         else if (expr is WhileExpression whileExpr)

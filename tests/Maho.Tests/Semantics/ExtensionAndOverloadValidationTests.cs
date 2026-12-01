@@ -311,7 +311,7 @@ public sealed class ExtensionAndOverloadValidationTests
             public struct Foo
             {
                 public func Bar(int32 x) -> () { }
-                public func Bar(&int32 x) -> () { }
+                public func Bar(*int32 x) -> () { }
             }
             """);
 

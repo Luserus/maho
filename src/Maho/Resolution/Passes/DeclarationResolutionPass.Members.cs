@@ -122,19 +122,18 @@ internal sealed partial class DeclarationResolutionPass
                 fnParamTypes.Add(parameter.Type);
         }
 
-        symbol.Type = TypeRef.Function(symbol.ReturnType, fnParamTypes);
-
         var parentSym = symbol.Parent is { } pH ? context.GetSymbol(pH) : null;
         if (parentSym is ExtensionSymbol)
         {
             bool hasReceiver = symbol.Parameters.Count > 0 &&
                 context.GetParameterSymbol(symbol.Parameters[0])?.IsReceiver == true;
             if (!hasReceiver)
-            {
                 symbol.Flags |= FunctionFlags.Static;
-                symbol.Type = TypeRef.Function(symbol.ReturnType, fnParamTypes);
-            }
         }
+
+        symbol.Type = !symbol.Flags.HasFlag(FunctionFlags.Static)
+            ? TypeRef.Delegate(symbol.ReturnType, fnParamTypes)
+            : TypeRef.Function(symbol.ReturnType, fnParamTypes);
         bool isParentInterface = (parentSym as TypeSymbol)?.TypeKind == TypeKind.Interface || (parentSym as NestedTypeSymbol)?.TypeKind == TypeKind.Interface;
         bool isParentIntrinsic = false;
         if (symbol.Parent is { } pHandle)
@@ -260,16 +259,18 @@ internal sealed partial class DeclarationResolutionPass
         }
 
         bool isUntagged = symbol.Syntax.Declarator.Modifiers.Any(m => m.MatchingKind == MatchingKeywordKind.Untagged);
+        bool hasMutModifier = symbol.Syntax.Declarator.Modifiers.Any(m => m.MatchingKind == MatchingKeywordKind.Mut);
 
-        var paramType = ResolveType(symbol.Syntax.Declarator.Type, symbol.EnclosingScope, isUntaggedContext: isUntagged);
+        var paramType = ResolveType(
+            symbol.Syntax.Declarator.Type,
+            symbol.EnclosingScope,
+            isUntaggedContext: isUntagged,
+            allowAlias: symbol.IsReceiver ? AliasAllowance.None : AliasAllowance.SafeOnly);
         if (isUntagged)
             paramType = TypeRef.Untagged(paramType);
-        if (paramType.SpecialType is AliasSemanticType aliasParam &&
-            symbol.Syntax.Declarator.Modifiers.Any(m => m.MatchingKind == MatchingKeywordKind.Mut))
-        {
-            paramType = TypeRef.Alias(aliasParam.TargetType, isMutable: true, isUnsafe: aliasParam.IsUnsafe);
-        }
-        symbol.Type = paramType;
+        var (normalizedParamType, isAlias) = ParameterSymbol.NormalizeAliasParameterType(paramType, hasMutModifier);
+        symbol.Type = normalizedParamType;
+        symbol.IsAlias = isAlias;
 
         ResolveExpression(symbol.Syntax.Initializer?.Initializer, symbol.EnclosingScope, symbol.ContainingSymbol ?? default);
     }
@@ -325,7 +326,9 @@ internal sealed partial class DeclarationResolutionPass
                 resolvedType = ResolveType(matchedElement.Type, symbol.EnclosingScope, allowInference: false, isUntaggedContext: isUntagged);
         }
 
-        bool allowLocalAlias = symbol is LocalVariableSymbol && !isTupleDestructuring;
+        var allowLocalAlias = symbol is LocalVariableSymbol && !isTupleDestructuring
+            ? AliasAllowance.All
+            : AliasAllowance.None;
         var actualType = resolvedType ?? ResolveType(syntax.Type, symbol.EnclosingScope, allowInference: allowInference, isUntaggedContext: isUntagged, allowAlias: allowLocalAlias);
         if (isUntagged)
             actualType = TypeRef.Untagged(actualType);
@@ -439,7 +442,7 @@ internal sealed partial class DeclarationResolutionPass
 
     private void ResolveDeclarationSyntax(VariableDeclaration syntax, Scope scope, SymbolHandle containingFunction)
     {
-        var resolvedType = ResolveType(syntax.Type, scope, allowInference: true, allowAlias: syntax.Declarator.Identifier is not TupleName);
+        var resolvedType = ResolveType(syntax.Type, scope, allowInference: true, allowAlias: syntax.Declarator.Identifier is not TupleName ? AliasAllowance.All : AliasAllowance.None);
         bool isInferred = resolvedType.IsInferred;
 
         if (!resolvedVariableAttributes.TryGetValue((syntax, scope), out _))

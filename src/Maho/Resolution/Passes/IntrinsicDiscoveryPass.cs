@@ -356,12 +356,12 @@ internal sealed partial class IntrinsicDiscoveryPass : ResolutionPass
         ValidatePointerLike(KnownIntrinsics.Reference, typesByIntrinsic);
         ValidatePointerLike(KnownIntrinsics.MutableReference, typesByIntrinsic);
 
-        // Group 4: Str (requires UInt8 and Slice) and Box
+        // Group 4: Str (requires UInt8 and Slice)
         ValidateStr(typesByIntrinsic);
-        ValidateBox(typesByIntrinsic);
 
-        // Group 5: Function (requires NUInt)
+        // Group 5: Function and Delegate (requires NUInt)
         ValidateFunction(typesByIntrinsic);
+        ValidateDelegate(typesByIntrinsic);
 
         // Group 6: Optional
         ValidateOptional(typesByIntrinsic);

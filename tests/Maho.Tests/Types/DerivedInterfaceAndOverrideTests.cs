@@ -39,10 +39,12 @@ public sealed class DerivedInterfaceAndOverrideTests
         var ctx = compilation.Context!;
         var childSym = Assert.Single(ctx.TypeSymbols, t => t.Name.Text == "Child");
         var childHandle = ResolutionContext.GetHandle(childSym);
+        var addSym = Assert.Single(ctx.TypeSymbols, t => t.Name.Text == "IAdd");
+        var addHandle = ResolutionContext.GetHandle(addSym);
 
         var childConfs = new List<InterfaceConformance>();
         ctx.CollectConformancesForTarget(childHandle, childConfs);
-        Assert.DoesNotContain(childConfs, c => c.InheritedFromTypeHandle is not null);
+        Assert.DoesNotContain(childConfs, c => c.InterfaceHandle == addHandle && c.InheritedFromTypeHandle is not null);
     }
 
     [Fact]

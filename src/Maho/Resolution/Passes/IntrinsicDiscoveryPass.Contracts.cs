@@ -353,9 +353,19 @@ internal sealed partial class IntrinsicDiscoveryPass
         context.DiscoveredIntrinsics.Register(KnownIntrinsics.Array, ResolutionContext.GetHandle(symbol), entry.Span, entry.Source);
     }
 
-    private void ValidateFunction(Dictionary<string, List<(Symbol Symbol, TextSpan Span, SourceText? Source)>> typesByIntrinsic)
+    private void ValidateFunction(Dictionary<string, List<(Symbol Symbol, TextSpan Span, SourceText? Source)>> typesByIntrinsic) =>
+        ValidateCallableIntrinsic(KnownIntrinsics.Function, minFields: 1, maxFields: 1, typesByIntrinsic);
+
+    private void ValidateDelegate(Dictionary<string, List<(Symbol Symbol, TextSpan Span, SourceText? Source)>> typesByIntrinsic) =>
+        ValidateCallableIntrinsic(KnownIntrinsics.Delegate, minFields: 1, maxFields: 2, typesByIntrinsic);
+
+    private void ValidateCallableIntrinsic(
+        string intrinsicName,
+        int minFields,
+        int maxFields,
+        Dictionary<string, List<(Symbol Symbol, TextSpan Span, SourceText? Source)>> typesByIntrinsic)
     {
-        if (!typesByIntrinsic.TryGetValue(KnownIntrinsics.Function, out var list) || list.Count != 1 || context.DiscoveredIntrinsics.Contains(KnownIntrinsics.Function))
+        if (!typesByIntrinsic.TryGetValue(intrinsicName, out var list) || list.Count != 1 || context.DiscoveredIntrinsics.Contains(intrinsicName))
             return;
 
         var entry = list[0];
@@ -365,22 +375,23 @@ internal sealed partial class IntrinsicDiscoveryPass
         if (!context.DiscoveredIntrinsics.Contains(KnownIntrinsics.NUInt))
         {
             var span = syntax?.Name.GetSpan() ?? default;
-            context.Diagnostics.ReportIntrinsicAbiMismatch(span, symbol.Name.Text, KnownIntrinsics.Function, $"requires intrinsic '{KnownIntrinsics.NUInt}' to be declared first", syntax?.GetSource());
+            context.Diagnostics.ReportIntrinsicAbiMismatch(span, symbol.Name.Text, intrinsicName, $"requires intrinsic '{KnownIntrinsics.NUInt}' to be declared first", syntax?.GetSource());
             return;
         }
 
         if (GetGenericParameterCount(symbol) < 1)
         {
             var span = syntax?.Name.GetSpan() ?? default;
-            context.Diagnostics.ReportIntrinsicAbiMismatch(span, symbol.Name.Text, KnownIntrinsics.Function, "must have at least 1 generic parameter", syntax?.GetSource());
+            context.Diagnostics.ReportIntrinsicAbiMismatch(span, symbol.Name.Text, intrinsicName, "must have at least 1 generic parameter", syntax?.GetSource());
             return;
         }
 
         var instanceFields = GetInstanceFields(symbol);
-        if (instanceFields.Count != 1)
+        if (instanceFields.Count < minFields || instanceFields.Count > maxFields)
         {
             var span = syntax?.Name.GetSpan() ?? default;
-            context.Diagnostics.ReportIntrinsicAbiMismatch(span, symbol.Name.Text, KnownIntrinsics.Function, "must have exactly 1 instance field", syntax?.GetSource());
+            string fieldReq = minFields == maxFields ? $"must have exactly {minFields} instance field" : $"must have {minFields} or {maxFields} instance fields";
+            context.Diagnostics.ReportIntrinsicAbiMismatch(span, symbol.Name.Text, intrinsicName, fieldReq, syntax?.GetSource());
             return;
         }
 
@@ -393,11 +404,11 @@ internal sealed partial class IntrinsicDiscoveryPass
         if (resolvedFieldHandle != nuintHandle)
         {
             var span = fieldSymbol.Syntax?.Type.GetSpan() ?? fieldSymbol.Syntax?.GetSpan() ?? default;
-            context.Diagnostics.ReportIntrinsicAbiMismatch(span, symbol.Name.Text, KnownIntrinsics.Function, $"instance field must be of type '{KnownIntrinsics.NUInt}'", fieldSymbol.Syntax?.GetSource());
+            context.Diagnostics.ReportIntrinsicAbiMismatch(span, symbol.Name.Text, intrinsicName, $"first instance field must be of type '{KnownIntrinsics.NUInt}'", fieldSymbol.Syntax?.GetSource());
             return;
         }
 
-        context.DiscoveredIntrinsics.Register(KnownIntrinsics.Function, ResolutionContext.GetHandle(symbol), entry.Span, entry.Source);
+        context.DiscoveredIntrinsics.Register(intrinsicName, ResolutionContext.GetHandle(symbol), entry.Span, entry.Source);
     }
 
     private void ValidateOptional(Dictionary<string, List<(Symbol Symbol, TextSpan Span, SourceText? Source)>> typesByIntrinsic)
@@ -917,25 +928,5 @@ internal sealed partial class IntrinsicDiscoveryPass
 
         if (targetHandle is { } h)
             alias.Target = TypeRef.Resolved(h);
-    }
-
-    private void ValidateBox(Dictionary<string, List<(Symbol Symbol, TextSpan Span, SourceText? Source)>> typesByIntrinsic)
-    {
-        if (!typesByIntrinsic.TryGetValue(KnownIntrinsics.Box, out var list) || list.Count != 1 || context.DiscoveredIntrinsics.Contains(KnownIntrinsics.Box))
-            return;
-
-        var entry = list[0];
-        var symbol = entry.Symbol;
-        var syntax = GetSyntax(symbol);
-
-        int gpCount = GetGenericParameterCount(symbol);
-        if (gpCount != 1)
-        {
-            var span = syntax?.Name.GetSpan() ?? default;
-            context.Diagnostics.ReportIntrinsicAbiMismatch(span, symbol.Name.Text, KnownIntrinsics.Box, "must have exactly 1 generic parameter (<T>)", syntax?.GetSource());
-            return;
-        }
-
-        context.DiscoveredIntrinsics.Register(KnownIntrinsics.Box, ResolutionContext.GetHandle(symbol), entry.Span, entry.Source);
     }
 }

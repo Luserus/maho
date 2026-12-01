@@ -740,13 +740,16 @@ internal sealed class ResolutionContext
         }
 
         var concreteTarget = UnwrapConcreteTarget(sourceType);
-        if (concreteTarget.SpecialType is FunctionSemanticType srcFuncType &&
-            DiscoveredIntrinsics.TryGet(KnownIntrinsics.Function, out var funcIntrinsicHandle))
+        if (concreteTarget.SpecialType is FunctionSemanticType srcFuncType)
         {
-            concreteTarget = TypeRef.Generic(
-                funcIntrinsicHandle,
-                KnownIntrinsics.Function,
-                [srcFuncType.ReturnType, .. srcFuncType.ParameterTypes]);
+            string fnIntrinsicName = srcFuncType.IsDelegate ? KnownIntrinsics.Delegate : KnownIntrinsics.Function;
+            if (DiscoveredIntrinsics.TryGet(fnIntrinsicName, out var funcIntrinsicHandle))
+            {
+                concreteTarget = TypeRef.Generic(
+                    funcIntrinsicHandle,
+                    fnIntrinsicName,
+                    [srcFuncType.ReturnType, .. srcFuncType.ParameterTypes]);
+            }
         }
 
         if (concreteTarget.Handle is not { } rawTargetH)
@@ -2525,7 +2528,12 @@ internal sealed class ResolutionContext
             return GetType(untagged.InnerType);
 
         if (typeRef.Kind == TypeRefKind.Function)
-            return DiscoveredIntrinsics.TryGet(KnownIntrinsics.Function, out var fnH) ? fnH : null;
+        {
+            string intrinsicName = typeRef.SpecialType is FunctionSemanticType { IsDelegate: true }
+                ? KnownIntrinsics.Delegate
+                : KnownIntrinsics.Function;
+            return DiscoveredIntrinsics.TryGet(intrinsicName, out var fnH) ? fnH : null;
+        }
 
         if (!typeRef.IsResolved || typeRef.Handle is not { } handle)
             return null;
@@ -2700,6 +2708,10 @@ internal sealed class ResolutionContext
         {
             ResolvedTree.AddReference(node, handle);
             nodes[node] = handle;
+        }
+        foreach (var (ma, arrowHandle) in model.ArrowOperatorReferences)
+        {
+            ResolvedTree.AddArrowOperatorReference(ma, arrowHandle);
         }
 
         if (!treeExpressionTypes.TryGetValue(path, out var exprs))
