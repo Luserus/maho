@@ -516,6 +516,65 @@ internal sealed class VisibilityAnalysisPass : ResolutionPass
         return true;
     }
 
+    /// <summary>
+    /// Returns whether <paramref name="targetSymbol"/> is visible from a reference located within
+    /// <paramref name="currentType"/> / <paramref name="currentExtension"/>.
+    /// </summary>
+    internal static bool IsSymbolAccessibleFrom(
+        ResolutionContext context,
+        Symbol targetSymbol,
+        SymbolHandle? currentType,
+        ExtensionSymbol? currentExtension)
+    {
+        if (targetSymbol is FieldSymbol field)
+            return IsFieldAccessibleFrom(context, field, currentType, currentExtension);
+
+        if (targetSymbol is PropertySymbol prop &&
+            !prop.Flags.HasFlag(FunctionFlags.InterfaceScoped) &&
+            prop.ExplicitInterfaceName is null &&
+            !(prop.Parent is { } ph && context.GetSymbol(ph) is TypeSymbol { TypeKind: TypeKind.Interface } or NestedTypeSymbol { TypeKind: TypeKind.Interface }))
+        {
+            var getterAcc = GetFunctionAccessibility(prop.GetterFlags, isTopLevel: false);
+            var setterAcc = GetFunctionAccessibility(prop.SetterFlags, isTopLevel: false);
+            return IsAccessibilitySatisfied(context, prop, getterAcc, currentType, currentExtension) ||
+                   IsAccessibilitySatisfied(context, prop, setterAcc, currentType, currentExtension);
+        }
+
+        var acc = GetAccessibility(targetSymbol, context);
+        return IsAccessibilitySatisfied(context, targetSymbol, acc, currentType, currentExtension);
+    }
+
+    private static bool IsAccessibilitySatisfied(
+        ResolutionContext context,
+        Symbol targetSymbol,
+        Accessibility acc,
+        SymbolHandle? currentType,
+        ExtensionSymbol? currentExtension)
+    {
+        if (acc == Accessibility.Public)
+            return true;
+
+        if (acc == Accessibility.Internal)
+            return context.IsDeclaredInCurrentProject(ResolutionContext.GetHandle(targetSymbol));
+
+        var declTypeHandle = GetDeclaringTypeHandle(targetSymbol);
+        if (declTypeHandle is null)
+            return true;
+
+        if (acc == Accessibility.Protected)
+            return currentType is not null && IsOrDerivesFrom(context, currentType.Value, declTypeHandle.Value);
+
+        if (acc == Accessibility.Private)
+        {
+            if (currentExtension is not null && ResolutionContext.GetHandle(currentExtension) == declTypeHandle.Value)
+                return true;
+
+            return currentType is not null && IsWithinTypeHierarchy(context, currentType.Value, declTypeHandle.Value);
+        }
+
+        return true;
+    }
+
     private void CheckAccessibility(Symbol targetSymbol, Accessibility acc, TextSpan span, string? memberNameOverride = null)
     {
         if (acc == Accessibility.Public)

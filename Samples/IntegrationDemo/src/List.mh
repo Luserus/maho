@@ -57,10 +57,10 @@ public struct ListIterator<T> : Iterator<T> where T : Sized, Copy<T>
     {
         // For semantic checking purposes, return a default value.
         // Real iteration would pattern match on current and advance.
-        return match (this->current)
+        return match (current)
         {
             Some(node) => node->value,
-            None => node->value
+            None => 1
         };
     }
 }
@@ -80,7 +80,7 @@ public extension<T> LinkedList<T> where T : Sized
     // Create a list with a single element.
     public func Of(T value) -> LinkedList<T>
     {
-        LinkedList<T> list = LinkedList::<T>.Empty();
+        mut LinkedList<T> list = LinkedList::<T>.Empty();
         list.Prepend(value);
         return list;
     }

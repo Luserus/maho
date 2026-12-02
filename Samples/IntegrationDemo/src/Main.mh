@@ -11,7 +11,7 @@ namespace Demo;
 
 func TestAllocator() -> Int32
 {
-    BumpAllocator alloc = new BumpAllocator { capacity = 1024, offset = 0, allocationCount = 0 };
+    mut BumpAllocator alloc = new BumpAllocator { capacity = 1024, offset = 0, allocationCount = 0 };
 
     // Simulate allocations.
     alloc.Allocate(64, 8);
@@ -22,7 +22,7 @@ func TestAllocator() -> Int32
     Int32 count = alloc.Count();
 
     // Test statistics tracker.
-    AllocStats stats = new AllocStats { totalAllocated = 0, peakUsage = 0 };
+    mut AllocStats stats = new AllocStats { totalAllocated = 0, peakUsage = 0 };
     stats.Record(64);
     stats.Record(128);
     Int32 peak = stats.Peak;
@@ -38,7 +38,7 @@ func TestAllocator() -> Int32
 
 func TestLinkedList() -> Int32
 {
-    LinkedList<Int32> list = LinkedList::<Int32>.Empty();
+    mut LinkedList<Int32> list = LinkedList::<Int32>.Empty();
     list.Prepend(10);
     list.Prepend(20);
     list.Prepend(30);
@@ -56,7 +56,7 @@ func TestLinkedList() -> Int32
 
 func TestAssocList() -> Int32
 {
-    AssocList<Int32, Int32> map = AssocList::<Int32, Int32>.Empty();
+    mut AssocList<Int32, Int32> map = AssocList::<Int32, Int32>.Empty();
     map.Insert(1, 100);
     map.Insert(2, 200);
     map.Insert(3, 300);
@@ -104,21 +104,21 @@ func TestFunctional() -> Int32
     func(Int32) -> Int32 dbl = Double;
     func(Int32) -> Int32 neg = Negate;
 
-    Int32 idResult = Apply::<func(Int32) -> Int32, Int32, Int32>(&id, 5);
-    Int32 dblResult = Apply::<func(Int32) -> Int32, Int32, Int32>(&dbl, 7);
+    Int32 idResult = Apply::<func(Int32) -> Int32, Int32, Int32>(id, 5);
+    Int32 dblResult = Apply::<func(Int32) -> Int32, Int32, Int32>(dbl, 7);
 
     // MapAndAdd: apply Double to 3 and 4, then add.
     Int32 mapped = MapAndAdd::<func(Int32) -> Int32>(&dbl, 3, 4);
 
     // Stateful accumulator via CallableMut.
-    Accumulator acc = new Accumulator { total = 0 };
+    mut Accumulator acc = new Accumulator { total = 0 };
     acc(10);
     acc(20);
     Int32 accTotal = acc.total;
 
     // Predicate-based counting: count positive values.
     func(Int32) -> Bool isPositive = IsPositive;
-    Int32 positiveCount = CountWhere::<func(Int32) -> Bool>(-1, 5, 3, &isPositive);
+    Int32 positiveCount = CountWhere::<func(Int32) -> Bool>(-1, 5, 3, isPositive);
 
     return idResult + dblResult + mapped + accTotal + positiveCount;
 }
@@ -198,13 +198,14 @@ func TestClosures() -> Int32
 
 func TestProperties() -> Int32
 {
-    LinkedList<Int32> list = LinkedList::<Int32>.Empty();
+    mut LinkedList<Int32> list = LinkedList::<Int32>.Empty();
     list.Prepend(1);
     list.Prepend(2);
     Int32 len = list.Length;
 
-    AssocList<Int32, Int32> map = AssocList::<Int32, Int32>.Empty();
+    mut AssocList<Int32, Int32> map = AssocList::<Int32, Int32>.Empty();
     map.Insert(10, 20);
+
     Int32 cnt = map.Count();
 
     return len + cnt;

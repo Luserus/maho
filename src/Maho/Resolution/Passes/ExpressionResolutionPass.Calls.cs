@@ -71,6 +71,21 @@ internal sealed partial class ExpressionResolutionPass
             ((call.Callee is MemberAccessExpression maCall && context.ResolvedTree.IsBoundMethodCall(maCall)) ||
              (call.Callee is NamedExpression && call.Callee is not MemberAccessExpression and not ScopeResolutionExpression));
 
+        if (isBoundMethodCall &&
+            call.Callee is not MemberAccessExpression &&
+            resolvedCalleeSym is MethodSymbol unqualifiedMethod &&
+            context.GetParameterSymbol(unqualifiedMethod.Parameters[0]) is { IsReceiver: true } unqualifiedRecv &&
+            IsMutableReceiverKind(unqualifiedRecv.ReceiverKind) &&
+            !IsCurrentInstanceThisMutable(containingFunction))
+        {
+            context.Diagnostics.ReportCannotMutateImmutable(
+                call.Callee.GetSpan() ?? default,
+                $"receiver of '{unqualifiedMethod.Name.Text}'",
+                $"method requires '{FormatReceiverKind(unqualifiedRecv.ReceiverKind)}'",
+                call.GetSource());
+            return TypeRef.Error;
+        }
+
         bool isUnboundStaticTypeInstanceCall = hasExplicitReceiverParam &&
             !isBoundMethodCall &&
             ((call.Callee is MemberAccessExpression maStatic && maStatic.Expression is not TypeAsExpression) ||
@@ -489,11 +504,16 @@ internal sealed partial class ExpressionResolutionPass
         if (typeSym is null)
             return false;
 
+        bool isCalleePlaceMutable = isMutRefAccess ||
+            (!isSharedRefAccess && EvaluatePlaceWritability(call.Callee, calleeType, scope, containingFunction, allowUninitLocal: false, isAssignmentTarget: false));
+
         OperatorKind[] allowedKinds = isSharedRefAccess
             ? [OperatorKind.Callable]
-            : isMutRefAccess
-                ? [OperatorKind.Callable, OperatorKind.CallableMut]
-                : [OperatorKind.Callable, OperatorKind.CallableMut, OperatorKind.CallableOnce];
+            : isCalleePlaceMutable
+                ? [OperatorKind.Callable, OperatorKind.CallableMut, OperatorKind.CallableOnce]
+                : IsOwnedTemporaryExpression(call.Callee)
+                    ? [OperatorKind.Callable, OperatorKind.CallableMut, OperatorKind.CallableOnce]
+                    : [OperatorKind.Callable, OperatorKind.CallableOnce];
 
         // 1. Generic parameter constrained by Callable / CallableMut / CallableOnce (e.g., where F : CallableOnce<T>)
         if (typeSym is GenericParameterSymbol gpSym)

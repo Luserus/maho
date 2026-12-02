@@ -144,6 +144,7 @@ internal sealed partial class SymbolDiscoveryPass
         foreach (var param in parameters)
         {
             var symbol = context.CreateParameterSymbol(scope, ResolutionContext.GetSymbolName(param.Declarator.Identifier).Last, containingSymbol, param);
+            symbol.Flags = ResolveVariableFlags(param.Declarator.Modifiers, Accessibility.Private);
             list.Add(ResolutionContext.GetHandle(symbol));
         }
 

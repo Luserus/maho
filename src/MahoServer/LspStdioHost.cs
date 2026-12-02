@@ -157,7 +157,7 @@ public sealed class LspStdioHost
                         definitionProvider = true,
                         referencesProvider = true,
                         documentSymbolProvider = true,
-                        completionProvider = new { triggerCharacters = new[] { ".", ":" } },
+                        completionProvider = new { triggerCharacters = new[] { ".", ":", ">" } },
                         signatureHelpProvider = new { triggerCharacters = new[] { "(", "," } }
                     },
                     serverInfo = new { name = "miryo-ls (via MahoServer)", version = defaultVersion }
@@ -602,6 +602,26 @@ public sealed class LspStdioHost
         };
     }
 
+    /// <summary>
+    /// Ensures a document symbol's selection span falls within its outer range so LSP clients do not reject it.
+    /// </summary>
+    private static bool IsSpanContainedIn(JsonElement inner, JsonElement outer)
+    {
+        var (isl, isc, iel, iec) = ReadSpanBounds(inner);
+        var (osl, osc, oel, oec) = ReadSpanBounds(outer);
+        bool startsAfter = isl > osl || (isl == osl && isc >= osc);
+        bool endsBefore = iel < oel || (iel == oel && iec <= oec);
+        return startsAfter && endsBefore;
+    }
+
+    private static (int sl, int sc, int el, int ec) ReadSpanBounds(JsonElement span) =>
+        (
+            span.GetProperty("startLocation").GetProperty("line").GetInt32(),
+            span.GetProperty("startLocation").GetProperty("column").GetInt32(),
+            span.GetProperty("endLocation").GetProperty("line").GetInt32(),
+            span.GetProperty("endLocation").GetProperty("column").GetInt32()
+        );
+
     private static object? ConvertHover(JsonElement? elem)
     {
         if (elem is not { ValueKind: JsonValueKind.Object } obj)
@@ -668,20 +688,32 @@ public sealed class LspStdioHost
 
         var list = new List<object>(arr.GetArrayLength());
         foreach (var item in arr.EnumerateArray())
-            list.Add(ConvertOneDocumentSymbol(item));
+        {
+            if (ConvertOneDocumentSymbol(item) is { } sym)
+                list.Add(sym);
+        }
         return list.ToArray();
     }
 
-    private static object ConvertOneDocumentSymbol(JsonElement item)
+    private static object? ConvertOneDocumentSymbol(JsonElement item)
     {
         string name = item.TryGetProperty("name", out var n) ? (n.GetString() ?? string.Empty) : string.Empty;
-        string kindStr = item.TryGetProperty("kind", out var k) ? (k.GetString() ?? "variable") : "variable";
-        string? detail = item.TryGetProperty("detail", out var det) ? det.GetString() : null;
-        var range = ToLspRange(item.GetProperty("span"));
-        var selRange = item.TryGetProperty("selectionSpan", out var sel) ? ToLspRange(sel) : range;
         object[]? children = item.TryGetProperty("children", out var ch) && ch.ValueKind == JsonValueKind.Array
             ? ConvertDocumentSymbols(ch)
             : null;
+        if (string.IsNullOrWhiteSpace(name))
+        {
+            if (children is not { Length: > 0 })
+                return null;
+            name = "<unnamed>";
+        }
+
+        string kindStr = item.TryGetProperty("kind", out var k) ? (k.GetString() ?? "variable") : "variable";
+        string? detail = item.TryGetProperty("detail", out var det) ? det.GetString() : null;
+        var spanElem = item.GetProperty("span");
+        var selElem = item.TryGetProperty("selectionSpan", out var sel) ? sel : spanElem;
+        var range = ToLspRange(spanElem);
+        var selRange = IsSpanContainedIn(selElem, spanElem) ? ToLspRange(selElem) : range;
 
         int lspKind = kindStr switch
         {
@@ -714,24 +746,30 @@ public sealed class LspStdioHost
             string label = item.TryGetProperty("label", out var l) ? (l.GetString() ?? string.Empty) : string.Empty;
             string kindStr = item.TryGetProperty("kind", out var k) ? (k.GetString() ?? "text") : "text";
             string? detail = item.TryGetProperty("detail", out var det) ? det.GetString() : null;
+            string? documentation = item.TryGetProperty("documentation", out var docProp) ? docProp.GetString() : null;
             string? insertText = item.TryGetProperty("insertText", out var ins) ? ins.GetString() : null;
 
             int lspKind = kindStr switch
             {
                 "method" => 2,
                 "function" => 3,
+                "constructor" => 4,
                 "field" => 5,
                 "variable" => 6,
+                "class" => 7,
                 "interface" => 8,
+                "namespace" or "module" => 9,
                 "property" => 10,
                 "enum" => 13,
                 "keyword" => 14,
                 "enumMember" => 20,
-                "struct" => 22,
+                "constant" => 21,
+                "struct" or "union" => 22,
+                "typeParameter" => 25,
                 _ => 6
             };
 
-            list.Add(new { label, kind = lspKind, detail, insertText });
+            list.Add(new { label, kind = lspKind, detail, documentation, insertText });
         }
         return list.ToArray();
     }

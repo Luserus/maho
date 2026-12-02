@@ -178,9 +178,9 @@ public sealed partial class MacroTests
             {{MacroPrelude}}
 
             public macro $declare_variables {
-                () => {
-                    int32 a = 10;
-                    int32 b = 20;
+                (@a: ident, @b: ident) => {
+                    int32 @a = 10;
+                    int32 @b = 20;
                 };
             }
 
@@ -188,7 +188,7 @@ public sealed partial class MacroTests
             {
                 public func Test() -> int32
                 {
-                    $declare_variables();
+                    $declare_variables(a, b);
                     return a + b;
                 }
             }

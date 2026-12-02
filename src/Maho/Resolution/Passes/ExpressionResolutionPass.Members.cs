@@ -235,7 +235,8 @@ internal sealed partial class ExpressionResolutionPass
                         receiverType,
                         GetTypeFromSymbol(declaredMethod),
                         isTypeAccess: false,
-                        scope);
+                        scope,
+                        containingFunction);
                 }
 
                 // MH0609: Calling variant-level method directly on sum type instance
@@ -348,7 +349,8 @@ internal sealed partial class ExpressionResolutionPass
                         receiverType,
                         retType,
                         isTypeAccess: isStaticAccessOnType && access.Expression is not TypeAsExpression,
-                        scope);
+                        scope,
+                        containingFunction);
                 }
             }
 
@@ -531,7 +533,8 @@ internal sealed partial class ExpressionResolutionPass
                     receiverType,
                     memberResultType,
                     isTypeAccess: isStaticAccessOnType && access.Expression is not TypeAsExpression,
-                    scope);
+                    scope,
+                    containingFunction);
             }
 
             if (!isStaticAccessOnType)
@@ -581,11 +584,12 @@ internal sealed partial class ExpressionResolutionPass
                             pointeeType,
                             pType,
                             isTypeAccess: false,
-                            scope);
+                            scope,
+                            containingFunction);
                     }
                 }
 
-                var extResult = TryResolveExtensionMember(access, receiverType, memberName, isStaticAccessOnType, scope);
+                var extResult = TryResolveExtensionMember(access, receiverType, memberName, isStaticAccessOnType, scope, containingFunction);
                 if (extResult is not null)
                     return extResult.Value;
 
@@ -599,7 +603,7 @@ internal sealed partial class ExpressionResolutionPass
             }
             else
             {
-                var extResult = TryResolveExtensionMember(access, receiverType, memberName, isStaticAccessOnType, scope);
+                var extResult = TryResolveExtensionMember(access, receiverType, memberName, isStaticAccessOnType, scope, containingFunction);
                 if (extResult is not null)
                     return extResult.Value;
 
@@ -613,7 +617,7 @@ internal sealed partial class ExpressionResolutionPass
             }
         }
 
-        var extFallback = TryResolveExtensionMember(access, receiverType, memberName, isStaticAccessOnType, scope);
+        var extFallback = TryResolveExtensionMember(access, receiverType, memberName, isStaticAccessOnType, scope, containingFunction);
         if (extFallback is not null)
             return extFallback.Value;
 
@@ -654,7 +658,8 @@ internal sealed partial class ExpressionResolutionPass
         TypeRef receiverType,
         string memberName,
         bool isStaticAccessOnType,
-        Scope scope)
+        Scope scope,
+        SymbolHandle containingFunction)
     {
         List<(ExtensionSymbol Extension, Symbol Member, Dictionary<SymbolHandle, TypeRef> TypeArgs)> matching = [];
 
@@ -740,13 +745,22 @@ internal sealed partial class ExpressionResolutionPass
                 receiverType,
                 memberType,
                 isTypeAccess: isStaticAccessOnType && access.Expression is not TypeAsExpression,
-                scope);
+                scope,
+                containingFunction);
         }
 
         return null;
     }
 
     private bool TryUnifyExtensionTarget(
+        TypeRef targetPattern,
+        TypeRef actualType,
+        IReadOnlyList<SymbolHandle> genericParams,
+        Dictionary<SymbolHandle, TypeRef> typeArgs) =>
+        TryUnifyExtensionTarget(context, targetPattern, actualType, genericParams, typeArgs);
+
+    internal static bool TryUnifyExtensionTarget(
+        ResolutionContext context,
         TypeRef targetPattern,
         TypeRef actualType,
         IReadOnlyList<SymbolHandle> genericParams,
@@ -764,32 +778,32 @@ internal sealed partial class ExpressionResolutionPass
             actualType.SpecialType is SliceSemanticType actualSlice)
         {
             return targetSlice.Dimension == actualSlice.Dimension &&
-                   TryUnifyExtensionTarget(targetSlice.ElementType, actualSlice.ElementType, genericParams, typeArgs) &&
-                   ValidateExtensionTargetConstraints(genericParams, typeArgs);
+                   TryUnifyExtensionTarget(context, targetSlice.ElementType, actualSlice.ElementType, genericParams, typeArgs) &&
+                   ValidateExtensionTargetConstraints(context, genericParams, typeArgs);
         }
 
         if (targetPattern.SpecialType is ArraySemanticType targetArr &&
             actualType.SpecialType is ArraySemanticType actualArr)
         {
             return targetArr.Dimension == actualArr.Dimension &&
-                   TryUnifyExtensionTarget(targetArr.ElementType, actualArr.ElementType, genericParams, typeArgs) &&
-                   ValidateExtensionTargetConstraints(genericParams, typeArgs);
+                   TryUnifyExtensionTarget(context, targetArr.ElementType, actualArr.ElementType, genericParams, typeArgs) &&
+                   ValidateExtensionTargetConstraints(context, genericParams, typeArgs);
         }
 
         if (targetPattern.SpecialType is PointerSemanticType targetPtr &&
             actualType.SpecialType is PointerSemanticType actualPtr)
         {
             return targetPtr.IsMutable == actualPtr.IsMutable &&
-                   TryUnifyExtensionTarget(targetPtr.ElementType, actualPtr.ElementType, genericParams, typeArgs) &&
-                   ValidateExtensionTargetConstraints(genericParams, typeArgs);
+                   TryUnifyExtensionTarget(context, targetPtr.ElementType, actualPtr.ElementType, genericParams, typeArgs) &&
+                   ValidateExtensionTargetConstraints(context, genericParams, typeArgs);
         }
 
         if (targetPattern.SpecialType is ReferenceSemanticType targetRef &&
             actualType.SpecialType is ReferenceSemanticType actualRef)
         {
             return targetRef.IsMutable == actualRef.IsMutable &&
-                   TryUnifyExtensionTarget(targetRef.ElementType, actualRef.ElementType, genericParams, typeArgs) &&
-                   ValidateExtensionTargetConstraints(genericParams, typeArgs);
+                   TryUnifyExtensionTarget(context, targetRef.ElementType, actualRef.ElementType, genericParams, typeArgs) &&
+                   ValidateExtensionTargetConstraints(context, genericParams, typeArgs);
         }
 
         if (targetPattern.SpecialType is GenericSemanticType targetGst &&
@@ -802,18 +816,18 @@ internal sealed partial class ExpressionResolutionPass
 
             for (int i = 0; i < targetGst.TypeArguments.Count; i++)
             {
-                if (!TryUnifyExtensionTarget(targetGst.TypeArguments[i], actualGst.TypeArguments[i], genericParams, typeArgs))
+                if (!TryUnifyExtensionTarget(context, targetGst.TypeArguments[i], actualGst.TypeArguments[i], genericParams, typeArgs))
                     return false;
             }
 
-            return ValidateExtensionTargetConstraints(genericParams, typeArgs);
+            return ValidateExtensionTargetConstraints(context, genericParams, typeArgs);
         }
 
         if (targetPattern.SpecialType is OptionalSemanticType targetOpt &&
             actualType.SpecialType is OptionalSemanticType actualOpt)
         {
-            return TryUnifyExtensionTarget(targetOpt.ElementType, actualOpt.ElementType, genericParams, typeArgs) &&
-                   ValidateExtensionTargetConstraints(genericParams, typeArgs);
+            return TryUnifyExtensionTarget(context, targetOpt.ElementType, actualOpt.ElementType, genericParams, typeArgs) &&
+                   ValidateExtensionTargetConstraints(context, genericParams, typeArgs);
         }
 
         if (targetPattern.SpecialType is FunctionSemanticType targetFn &&
@@ -821,25 +835,26 @@ internal sealed partial class ExpressionResolutionPass
             targetFn.IsDelegate == actualFn.IsDelegate &&
             targetFn.ParameterTypes.Count == actualFn.ParameterTypes.Count)
         {
-            if (!TryUnifyExtensionTarget(targetFn.ReturnType, actualFn.ReturnType, genericParams, typeArgs))
+            if (!TryUnifyExtensionTarget(context, targetFn.ReturnType, actualFn.ReturnType, genericParams, typeArgs))
                 return false;
             for (int i = 0; i < targetFn.ParameterTypes.Count; i++)
             {
-                if (!TryUnifyExtensionTarget(targetFn.ParameterTypes[i], actualFn.ParameterTypes[i], genericParams, typeArgs))
+                if (!TryUnifyExtensionTarget(context, targetFn.ParameterTypes[i], actualFn.ParameterTypes[i], genericParams, typeArgs))
                     return false;
             }
-            return ValidateExtensionTargetConstraints(genericParams, typeArgs);
+            return ValidateExtensionTargetConstraints(context, genericParams, typeArgs);
         }
 
         if (targetPattern.Handle is { } targetH && actualType.Handle is { } actualH)
         {
-            return targetH == actualH && ValidateExtensionTargetConstraints(genericParams, typeArgs);
+            return targetH == actualH && ValidateExtensionTargetConstraints(context, genericParams, typeArgs);
         }
 
-        return targetPattern.Equals(actualType) && ValidateExtensionTargetConstraints(genericParams, typeArgs);
+        return targetPattern.Equals(actualType) && ValidateExtensionTargetConstraints(context, genericParams, typeArgs);
     }
 
-    private bool ValidateExtensionTargetConstraints(
+    internal static bool ValidateExtensionTargetConstraints(
+        ResolutionContext context,
         IReadOnlyList<SymbolHandle> genericParams,
         Dictionary<SymbolHandle, TypeRef> typeArgs)
     {
@@ -889,9 +904,42 @@ internal sealed partial class ExpressionResolutionPass
     }
 
     private bool TryResolveIndirectMemberAccessOperator(TypeRef type, out TypeRef elemType) =>
-        TryResolveIndirectMemberAccessOperator(type, out elemType, out _);
+        TryResolveIndirectMemberAccessOperator(context, type, out elemType, out _);
 
-    private bool TryResolveIndirectMemberAccessOperator(TypeRef type, out TypeRef elemType, out SymbolHandle arrowMethodHandle)
+    private bool TryResolveIndirectMemberAccessOperator(TypeRef type, out TypeRef elemType, out SymbolHandle arrowMethodHandle) =>
+        TryResolveIndirectMemberAccessOperator(context, type, out elemType, out arrowMethodHandle);
+
+    /// <summary>
+    /// Resolves the dereferenced receiver target type for an indirect (<c>-&gt;</c>) member access.
+    /// </summary>
+    internal static bool TryResolveIndirectTargetType(ResolutionContext context, TypeRef receiverType, out TypeRef targetType)
+    {
+        targetType = TypeRef.Unresolved;
+        if (!TryResolveIndirectMemberAccessOperator(context, receiverType, out var opReturnType, out _))
+            return false;
+
+        bool unwrappedRef = false;
+        while (opReturnType.SpecialType is AliasSemanticType or DynSemanticType ||
+               (!unwrappedRef && opReturnType.SpecialType is ReferenceSemanticType))
+        {
+            if (opReturnType.SpecialType is ReferenceSemanticType rf)
+            {
+                opReturnType = rf.ElementType;
+                unwrappedRef = true;
+            }
+            else
+            {
+                opReturnType = opReturnType.SpecialType is AliasSemanticType al
+                    ? al.TargetType
+                    : ((DynSemanticType)opReturnType.SpecialType!).TargetType;
+            }
+        }
+
+        targetType = opReturnType;
+        return !targetType.IsError && !targetType.IsUnresolved;
+    }
+
+    internal static bool TryResolveIndirectMemberAccessOperator(ResolutionContext context, TypeRef type, out TypeRef elemType, out SymbolHandle arrowMethodHandle)
     {
         elemType = TypeRef.Unresolved;
         arrowMethodHandle = default;

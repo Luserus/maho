@@ -60,8 +60,18 @@ internal sealed class ArraySemanticType : SemanticType
 
     public override int GetHashCode() => HashCode.Combine(Kind, ElementType, Sizes.Count);
 
+    internal static string FormatSize(Expression size) => size switch
+    {
+        LiteralExpression lit => lit.Literal.Value,
+        NamedExpression named => named.Identifier.Value,
+        _ when size.GetSpan() is { } span && size.GetSource() is { } source => source.ToString(span),
+        _ => "..."
+    };
+
+    public string FormatSizes() => string.Join(", ", Sizes.Select(FormatSize));
+
     public override string ToString() => $"{ElementType}[{string.Join(", ", Sizes)}]";
 
     public override string ToDisplayString(ResolutionContext? context = null) =>
-        $"{ElementType.ToDisplayString(context)}[{string.Join(", ", Sizes.Select(s => s is LiteralExpression lit ? lit.Literal.Value : "..."))}]";
+        $"{ElementType.ToDisplayString(context)}[{FormatSizes()}]";
 }

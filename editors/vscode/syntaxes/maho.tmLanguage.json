@@ -103,11 +103,15 @@
       "patterns": [
         {
           "name": "keyword.control.maho",
-          "match": "\\b(if|else|while|for|in|match|return|yield|break|goto|throw|try|catch|finally|where|with|as|nameof|default|new)\\b"
+          "match": "\\b(if|else|while|for|in|match|return|yield|break|continue|goto|throw|try|catch|finally|where|with|as)\\b"
         },
         {
           "name": "keyword.declaration.maho",
           "match": "\\b(func|struct|class|enum|union|interface|namespace|using|macro|literal|attribute|extension|ext|operator|prefix|postfix|var|get|set|closure|alias|const)\\b"
+        },
+        {
+          "name": "keyword.other.maho",
+          "match": "\\b(nameof|default|new|derived|global)\\b"
         }
       ]
     },

@@ -207,7 +207,7 @@ public sealed class ForLoopAndIteratorTests
             public func Test() -> ()
             {
                 var arr = [1, 2, 3];
-                int32 x = 0;
+                mut int32 x = 0;
                 for (x in arr)
                 {
                     int32 val = x;

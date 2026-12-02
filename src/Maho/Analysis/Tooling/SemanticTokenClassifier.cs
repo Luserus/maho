@@ -14,6 +14,8 @@ namespace Maho.Tooling;
 /// </summary>
 internal sealed class SemanticTokenClassifier
 {
+    private static readonly string[] ControlKeywordModifiers = ["control"];
+
     private readonly SemanticModel model;
     private readonly Compilation compilation;
     private readonly ResolutionContext context;
@@ -430,7 +432,7 @@ internal sealed class SemanticTokenClassifier
                 return;
 
             case TypeConstraintClause tcc:
-                AddToken(tcc.Keyword, "keyword", priority: 110);
+                AddToken(tcc.Keyword, "keyword", ControlKeywordModifiers, priority: 110);
                 AddToken(tcc.GenericParameter.Name, "typeParameter", priority: 105);
                 foreach (var c in tcc.Constraints)
                     CollectAstDeclarationsAndKeywords(c);
@@ -443,19 +445,19 @@ internal sealed class SemanticTokenClassifier
 
             case ConformanceQualifiedType conf:
                 CollectAstDeclarationsAndKeywords(conf.TargetType);
-                AddToken(conf.AsKeyword, "keyword", priority: 110);
+                AddToken(conf.AsKeyword, "keyword", ControlKeywordModifiers, priority: 110);
                 CollectAstDeclarationsAndKeywords(conf.InterfaceType);
                 return;
 
             case AsExpression asExpr:
                 CollectAstDeclarationsAndKeywords(asExpr.Expression);
-                AddToken(asExpr.AsKeyword, "keyword", priority: 110);
+                AddToken(asExpr.AsKeyword, "keyword", ControlKeywordModifiers, priority: 110);
                 CollectAstDeclarationsAndKeywords(asExpr.Type);
                 return;
 
             case TypeAsExpression typeAs:
                 CollectAstDeclarationsAndKeywords(typeAs.TargetType);
-                AddToken(typeAs.AsKeyword, "keyword", priority: 110);
+                AddToken(typeAs.AsKeyword, "keyword", ControlKeywordModifiers, priority: 110);
                 CollectAstDeclarationsAndKeywords(typeAs.InterfaceType);
                 return;
 
@@ -502,7 +504,7 @@ internal sealed class SemanticTokenClassifier
                 return;
 
             case IfExpression ifExpr:
-                AddToken(ifExpr.Keyword, "keyword", priority: 110);
+                AddToken(ifExpr.Keyword, "keyword", ControlKeywordModifiers, priority: 110);
                 if (ifExpr.Declaration is not null)
                     CollectAstDeclarationsAndKeywords(ifExpr.Declaration);
                 CollectAstDeclarationsAndKeywords(ifExpr.Condition);
@@ -512,12 +514,12 @@ internal sealed class SemanticTokenClassifier
                 return;
 
             case ElseExpression elseExpr:
-                AddToken(elseExpr.Keyword, "keyword", priority: 110);
+                AddToken(elseExpr.Keyword, "keyword", ControlKeywordModifiers, priority: 110);
                 CollectAstDeclarationsAndKeywords(elseExpr.Expression);
                 return;
 
             case WhileExpression whileExpr:
-                AddToken(whileExpr.Keyword, "keyword", priority: 110);
+                AddToken(whileExpr.Keyword, "keyword", ControlKeywordModifiers, priority: 110);
                 if (whileExpr.Declaration is not null)
                     CollectAstDeclarationsAndKeywords(whileExpr.Declaration);
                 CollectAstDeclarationsAndKeywords(whileExpr.Condition);
@@ -525,18 +527,24 @@ internal sealed class SemanticTokenClassifier
                 return;
 
             case ForExpression forExpr:
-                AddToken(forExpr.Keyword, "keyword", priority: 110);
+                AddToken(forExpr.Keyword, "keyword", ControlKeywordModifiers, priority: 110);
                 if (forExpr.Declaration is not null)
                     CollectAstDeclarationsAndKeywords(forExpr.Declaration);
                 if (forExpr.VariableExpression is not null)
                     CollectAstDeclarationsAndKeywords(forExpr.VariableExpression);
-                AddToken(forExpr.InKeyword, "keyword", priority: 110);
+                AddToken(forExpr.InKeyword, "keyword", ControlKeywordModifiers, priority: 110);
                 CollectAstDeclarationsAndKeywords(forExpr.Collection);
                 CollectAstDeclarationsAndKeywords(forExpr.Body);
                 return;
 
+            case CollectionConstructorModifier colWith:
+                AddToken(colWith.WithKeyword, "keyword", ControlKeywordModifiers, priority: 110);
+                foreach (var arg in colWith.Arguments)
+                    CollectAstDeclarationsAndKeywords(arg);
+                return;
+
             case MatchExpression matchExpr:
-                AddToken(matchExpr.MatchKeyword, "keyword", priority: 110);
+                AddToken(matchExpr.MatchKeyword, "keyword", ControlKeywordModifiers, priority: 110);
                 CollectAstDeclarationsAndKeywords(matchExpr.Expression);
                 foreach (var arm in matchExpr.Arms)
                     CollectAstDeclarationsAndKeywords(arm);
@@ -549,7 +557,7 @@ internal sealed class SemanticTokenClassifier
                 return;
 
             case TryExpression tryExpr:
-                AddToken(tryExpr.TryKeyword, "keyword", priority: 110);
+                AddToken(tryExpr.TryKeyword, "keyword", ControlKeywordModifiers, priority: 110);
                 CollectAstDeclarationsAndKeywords(tryExpr.TryBlock);
                 foreach (var c in tryExpr.CatchClauses)
                     CollectAstDeclarationsAndKeywords(c);
@@ -558,7 +566,7 @@ internal sealed class SemanticTokenClassifier
                 return;
 
             case CatchClause catchClause:
-                AddToken(catchClause.CatchKeyword, "keyword", priority: 110);
+                AddToken(catchClause.CatchKeyword, "keyword", ControlKeywordModifiers, priority: 110);
                 if (catchClause.Type is not null)
                     CollectAstDeclarationsAndKeywords(catchClause.Type);
                 if (catchClause.VariableIdentifier is not null)
@@ -567,35 +575,35 @@ internal sealed class SemanticTokenClassifier
                 return;
 
             case FinallyClause finallyClause:
-                AddToken(finallyClause.FinallyKeyword, "keyword", priority: 110);
+                AddToken(finallyClause.FinallyKeyword, "keyword", ControlKeywordModifiers, priority: 110);
                 CollectAstDeclarationsAndKeywords(finallyClause.Block);
                 return;
 
             case ReturnStatement retStmt:
-                AddToken(retStmt.Keyword, "keyword", priority: 110);
+                AddToken(retStmt.Keyword, "keyword", ControlKeywordModifiers, priority: 110);
                 if (retStmt.Expression is not null)
                     CollectAstDeclarationsAndKeywords(retStmt.Expression);
                 return;
 
             case ThrowStatement throwStmt:
-                AddToken(throwStmt.Keyword, "keyword", priority: 110);
+                AddToken(throwStmt.Keyword, "keyword", ControlKeywordModifiers, priority: 110);
                 if (throwStmt.Expression is not null)
                     CollectAstDeclarationsAndKeywords(throwStmt.Expression);
                 return;
 
             case LocalYieldStatement yieldStmt:
-                AddToken(yieldStmt.Keyword, "keyword", priority: 110);
+                AddToken(yieldStmt.Keyword, "keyword", ControlKeywordModifiers, priority: 110);
                 if (yieldStmt.Expression is not null)
                     CollectAstDeclarationsAndKeywords(yieldStmt.Expression);
                 return;
 
             case TopLevelGotoStatement topGoto:
-                AddToken(topGoto.Keyword, "keyword", priority: 110);
+                AddToken(topGoto.Keyword, "keyword", ControlKeywordModifiers, priority: 110);
                 AddToken(topGoto.Identifier, "label", priority: 110);
                 return;
 
             case LocalGotoStatement localGoto:
-                AddToken(localGoto.Keyword, "keyword", priority: 110);
+                AddToken(localGoto.Keyword, "keyword", ControlKeywordModifiers, priority: 110);
                 AddToken(localGoto.Identifier, "label", priority: 110);
                 return;
 
@@ -1151,9 +1159,9 @@ internal sealed class SemanticTokenClassifier
 
                 case TokenKind.Identifier when token.MatchingKind is not MatchingKeywordKind.None:
                     {
-                        string? kwType = ClassifyFallbackKeyword(token.MatchingKind);
+                        var (kwType, kwMods) = ClassifyFallbackKeyword(token.MatchingKind);
                         if (kwType is not null)
-                            AddCandidate(token.Span, kwType, priority: 40);
+                            AddCandidate(token.Span, kwType, kwMods, priority: 40);
                         break;
                     }
 
@@ -1199,27 +1207,30 @@ internal sealed class SemanticTokenClassifier
         return null;
     }
 
-    private static string? ClassifyFallbackKeyword(MatchingKeywordKind kind) => kind switch
+    private static (string? TokenType, IReadOnlyList<string>? Modifiers) ClassifyFallbackKeyword(MatchingKeywordKind kind) => kind switch
     {
         MatchingKeywordKind.Public or MatchingKeywordKind.Private or MatchingKeywordKind.Internal or MatchingKeywordKind.Protected or
         MatchingKeywordKind.Unsealed or MatchingKeywordKind.Virtual or MatchingKeywordKind.Override or MatchingKeywordKind.Static or
         MatchingKeywordKind.Partial or MatchingKeywordKind.Unsafe or MatchingKeywordKind.Mut or MatchingKeywordKind.Dyn or
         MatchingKeywordKind.Untagged or MatchingKeywordKind.Extern or MatchingKeywordKind.Intrinsic or MatchingKeywordKind.Global or
-        MatchingKeywordKind.Const => "modifier",
+        MatchingKeywordKind.Const => ("modifier", null),
 
         MatchingKeywordKind.If or MatchingKeywordKind.Else or MatchingKeywordKind.While or MatchingKeywordKind.For or
-        MatchingKeywordKind.Return or MatchingKeywordKind.Goto or MatchingKeywordKind.Using or MatchingKeywordKind.Namespace or
-        MatchingKeywordKind.Attribute or MatchingKeywordKind.Struct or MatchingKeywordKind.Class or MatchingKeywordKind.Enum or
-        MatchingKeywordKind.Union or MatchingKeywordKind.Interface or MatchingKeywordKind.New or MatchingKeywordKind.Where or
-        MatchingKeywordKind.With or MatchingKeywordKind.Macro or MatchingKeywordKind.Nameof or MatchingKeywordKind.As or
-        MatchingKeywordKind.Operator or MatchingKeywordKind.Prefix or MatchingKeywordKind.Postfix or MatchingKeywordKind.Match or
-        MatchingKeywordKind.Literal or MatchingKeywordKind.True or MatchingKeywordKind.False or MatchingKeywordKind.Null or
-        MatchingKeywordKind.Default or MatchingKeywordKind.This or MatchingKeywordKind.Func or MatchingKeywordKind.In or
-        MatchingKeywordKind.Yield or MatchingKeywordKind.Break or MatchingKeywordKind.Throw or MatchingKeywordKind.Try or
-        MatchingKeywordKind.Catch or MatchingKeywordKind.Finally or MatchingKeywordKind.Ext or MatchingKeywordKind.Extension or
-        MatchingKeywordKind.Derived => "keyword",
+        MatchingKeywordKind.In or MatchingKeywordKind.Match or MatchingKeywordKind.Return or MatchingKeywordKind.Yield or
+        MatchingKeywordKind.Break or MatchingKeywordKind.Goto or MatchingKeywordKind.Throw or MatchingKeywordKind.Try or
+        MatchingKeywordKind.Catch or MatchingKeywordKind.Finally or MatchingKeywordKind.Where or MatchingKeywordKind.With or
+        MatchingKeywordKind.As => ("keyword", ControlKeywordModifiers),
 
-        _ => null
+        MatchingKeywordKind.Using or MatchingKeywordKind.Namespace or MatchingKeywordKind.Attribute or
+        MatchingKeywordKind.Struct or MatchingKeywordKind.Class or MatchingKeywordKind.Enum or MatchingKeywordKind.Union or
+        MatchingKeywordKind.Interface or MatchingKeywordKind.New or MatchingKeywordKind.Macro or MatchingKeywordKind.Nameof or
+        MatchingKeywordKind.Operator or MatchingKeywordKind.Prefix or MatchingKeywordKind.Postfix or MatchingKeywordKind.Literal or
+        MatchingKeywordKind.True or MatchingKeywordKind.False or MatchingKeywordKind.Null or MatchingKeywordKind.Default or
+        MatchingKeywordKind.This or MatchingKeywordKind.Func or MatchingKeywordKind.Var or MatchingKeywordKind.Get or
+        MatchingKeywordKind.Set or MatchingKeywordKind.Ext or MatchingKeywordKind.Extension or
+        MatchingKeywordKind.Derived => ("keyword", null),
+
+        _ => (null, null)
     };
 
     private static bool IsOperatorTokenKind(TokenKind kind) => kind is

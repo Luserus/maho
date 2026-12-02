@@ -323,7 +323,7 @@ internal sealed partial class ExpressionResolutionPass
             }
 
             bool isMutableBorrow = !isOperandReadOnlyAlias &&
-                !IsImmutableBorrowOperand(unary.Operand, scope) &&
+                !IsImmutableBorrowOperand(unary.Operand, scope, containingFunction) &&
                 expectedExpressionTypes.TryGetValue(unary, out var expectedAddrType) &&
                 TypeRef.UnwrapDyn(expectedAddrType).SpecialType is ReferenceSemanticType { IsMutable: true };
 
@@ -372,11 +372,10 @@ internal sealed partial class ExpressionResolutionPass
         // 2. Increment and decrement operators require an assignable L-value operand
         if (opKind is OperatorKind.PrefixIncrement or OperatorKind.PostfixIncrement or OperatorKind.PrefixDecrement or OperatorKind.PostfixDecrement)
         {
-            if (!IsExpressionLValue(unary.Operand, operand))
+            var writability = EvaluatePlaceWritabilityResult(unary.Operand, operand, scope, containingFunction, allowUninitLocal: false, isAssignmentTarget: true);
+            if (!writability.IsWritable)
             {
-                context.Diagnostics.ReportCannotAssignToNonLValue(
-                    unary.Operand.GetSpan() ?? default,
-                    unary.Operand.GetSource());
+                ReportInvalidAssignmentTarget(writability, unary.Operand.GetSpan() ?? default, unary.Operand.GetSource());
                 return TypeRef.Error;
             }
         }
@@ -571,7 +570,8 @@ internal sealed partial class ExpressionResolutionPass
         {
             if (!lhsAlias.IsMutable)
             {
-                context.Diagnostics.ReportCannotAssignToNonLValue(assignment.LhsExpression.GetSpan() ?? default, assignment.GetSource());
+                var aliasResult = EvaluatePlaceWritabilityResult(assignment.LhsExpression, lhs, scope, containingFunction, allowUninitLocal: false, isAssignmentTarget: true);
+                ReportInvalidAssignmentTarget(aliasResult, assignment.LhsExpression.GetSpan() ?? default, assignment.GetSource());
                 return TypeRef.Error;
             }
             targetType = lhs.SpecialType is DynSemanticType ? TypeRef.Dyn(lhsAlias.TargetType, isExplicitDyn: true) : lhsAlias.TargetType;
@@ -582,9 +582,11 @@ internal sealed partial class ExpressionResolutionPass
         var rhs = ResolveExpression(assignment.RhsExpression, scope, containingFunction);
 
         // 1. Verify that the LHS expression denotes a valid writable L-value
-        if (!IsExpressionLValue(assignment.LhsExpression, lhs))
+        bool allowUninitLocal = assignment.EqualsOperator.Kind == TokenKind.Equals;
+        var lhsWritability = EvaluatePlaceWritabilityResult(assignment.LhsExpression, lhs, scope, containingFunction, allowUninitLocal, isAssignmentTarget: true);
+        if (!lhsWritability.IsWritable)
         {
-            context.Diagnostics.ReportCannotAssignToNonLValue(assignment.LhsExpression.GetSpan() ?? default, assignment.GetSource());
+            ReportInvalidAssignmentTarget(lhsWritability, assignment.LhsExpression.GetSpan() ?? default, assignment.GetSource());
             return TypeRef.Error;
         }
 
@@ -740,81 +742,399 @@ internal sealed partial class ExpressionResolutionPass
         return lhs;
     }
 
+    private enum PlaceWritability
+    {
+        Writable,
+        Immutable,
+        NotAnLValue
+    }
+
+    private readonly record struct PlaceWritabilityResult(
+        PlaceWritability Status,
+        string? TargetDescription = null,
+        string? Reason = null)
+    {
+        public bool IsWritable => Status == PlaceWritability.Writable;
+        public static PlaceWritabilityResult Writable() => new(PlaceWritability.Writable);
+        public static PlaceWritabilityResult NotAnLValue() => new(PlaceWritability.NotAnLValue);
+        public static PlaceWritabilityResult Immutable(string target, string reason) => new(PlaceWritability.Immutable, target, reason);
+    }
+
+    private void ReportInvalidAssignmentTarget(PlaceWritabilityResult result, Maho.Text.TextSpan span, Maho.Text.SourceText? source)
+    {
+        if (result.Status == PlaceWritability.Immutable)
+        {
+            context.Diagnostics.ReportCannotAssignToImmutable(
+                span,
+                result.TargetDescription ?? "variable",
+                result.Reason ?? "target is immutable",
+                source);
+        }
+        else
+        {
+            context.Diagnostics.ReportCannotAssignToNonLValue(span, source);
+        }
+    }
+
     /// <summary>
-    /// Determines whether the given expression denotes a valid L-value (assignable and addressable storage location).
-    /// In Maho, any expression returning a mutable alias (<c>mut &amp;T</c> or <c>mut *T</c>) or reference is a valid L-value,
-    /// as well as variables, parameters, fields, index expressions, pointer dereferences, and member access on L-values.
+    /// Determines whether the given expression denotes a valid writable L-value (assignable storage location),
+    /// enforcing immutability-by-default on variables, parameters, <c>this&amp;</c>, and struct fields.
     /// </summary>
-    /// <param name="expr">The AST expression node to inspect.</param>
-    /// <param name="resolvedType">The resolved semantic type of the expression.</param>
-    /// <returns><see langword="true"/> if the expression is an L-value; otherwise <see langword="false"/>.</returns>
-    internal bool IsExpressionLValue(Expression expr, TypeRef resolvedType)
+    internal bool IsExpressionLValue(
+        Expression expr,
+        TypeRef resolvedType,
+        Scope? scope = null,
+        SymbolHandle containingFunction = default,
+        bool allowUninitLocal = true)
+    {
+        return EvaluatePlaceWritabilityResult(expr, resolvedType, scope, containingFunction, allowUninitLocal, isAssignmentTarget: true).IsWritable;
+    }
+
+    private bool EvaluatePlaceWritability(
+        Expression expr,
+        TypeRef resolvedType,
+        Scope? scope,
+        SymbolHandle containingFunction,
+        bool allowUninitLocal,
+        bool isAssignmentTarget)
+    {
+        return EvaluatePlaceWritabilityResult(expr, resolvedType, scope, containingFunction, allowUninitLocal, isAssignmentTarget).IsWritable;
+    }
+
+    private PlaceWritabilityResult EvaluatePlaceWritabilityResult(
+        Expression expr,
+        TypeRef resolvedType,
+        Scope? scope,
+        SymbolHandle containingFunction,
+        bool allowUninitLocal,
+        bool isAssignmentTarget)
     {
         while (expr is ParenthesizedExpression p)
             expr = p.Expression;
 
-        if (TypeRef.UnwrapDyn(resolvedType).SpecialType is AliasSemanticType { IsMutable: true } or ReferenceSemanticType)
-            return true;
+        var unwrappedResolved = TypeRef.UnwrapDyn(resolvedType).SpecialType;
+        if (unwrappedResolved is AliasSemanticType aliasSem)
+        {
+            if (aliasSem.IsMutable)
+                return PlaceWritabilityResult.Writable();
+            string aliasTarget = expr is NamedExpression ne ? $"variable '{ne.Identifier.Value}'" : "alias";
+            return PlaceWritabilityResult.Immutable(aliasTarget, "alias was not declared 'mut &'");
+        }
 
         if (expr is TupleExpression tupleExpr)
-            return tupleExpr.Arguments.All(arg => IsExpressionLValue(arg, context.GetExpressionType(arg) ?? TypeRef.Unresolved));
+        {
+            foreach (var arg in tupleExpr.Arguments)
+            {
+                var argResult = EvaluatePlaceWritabilityResult(arg, context.GetExpressionType(arg) ?? TypeRef.Unresolved, scope, containingFunction, allowUninitLocal, isAssignmentTarget);
+                if (!argResult.IsWritable)
+                    return argResult;
+            }
+            return PlaceWritabilityResult.Writable();
+        }
 
         if (expr is UnaryExpression u && u.OperatorToken.Kind == TokenKind.Asterisk)
-            return true;
+        {
+            if (unwrappedResolved is ReferenceSemanticType refDeref)
+                return refDeref.IsMutable ? PlaceWritabilityResult.Writable() : PlaceWritabilityResult.Immutable("reference target", "cannot assign through immutable '&'");
+            if (unwrappedResolved is PointerSemanticType ptrDeref)
+                return ptrDeref.IsMutable ? PlaceWritabilityResult.Writable() : PlaceWritabilityResult.Immutable("pointer target", "cannot assign through immutable '*'");
+            var opType = TypeRef.UnwrapDyn(context.GetExpressionType(u.Operand) ?? TypeRef.Unresolved).SpecialType;
+            if (opType is PointerSemanticType pSem)
+                return pSem.IsMutable ? PlaceWritabilityResult.Writable() : PlaceWritabilityResult.Immutable("pointer target", "cannot assign through immutable '*'");
+            if (opType is ReferenceSemanticType rSem)
+                return rSem.IsMutable ? PlaceWritabilityResult.Writable() : PlaceWritabilityResult.Immutable("reference target", "cannot assign through immutable '&'");
+            return PlaceWritabilityResult.Writable();
+        }
 
-        if (expr is IndexExpression)
-            return true;
+        if (expr is IndexExpression idxExpr)
+        {
+            if (unwrappedResolved is ReferenceSemanticType idxRef)
+                return idxRef.IsMutable ? PlaceWritabilityResult.Writable() : PlaceWritabilityResult.Immutable("indexer target", "cannot assign through immutable '&'");
+            if (unwrappedResolved is AliasSemanticType idxAlias)
+                return idxAlias.IsMutable ? PlaceWritabilityResult.Writable() : PlaceWritabilityResult.Immutable("indexer target", "alias was not declared 'mut &'");
+            var recvType = context.GetExpressionType(idxExpr.Expression) ?? TypeRef.Unresolved;
+            if (TypeRef.UnwrapDyn(recvType).SpecialType is ReferenceSemanticType rRecv)
+                return rRecv.IsMutable ? PlaceWritabilityResult.Writable() : PlaceWritabilityResult.Immutable("indexer target", "cannot assign through immutable '&'");
+            if (TypeRef.UnwrapDyn(recvType).SpecialType is PointerSemanticType pRecv)
+                return pRecv.IsMutable ? PlaceWritabilityResult.Writable() : PlaceWritabilityResult.Immutable("indexer target", "cannot assign through immutable '*'");
+            if (TypeRef.UnwrapDyn(recvType).SpecialType is AliasSemanticType aRecv)
+                return aRecv.IsMutable ? PlaceWritabilityResult.Writable() : PlaceWritabilityResult.Immutable("indexer target", "alias was not declared 'mut &'");
+            return EvaluatePlaceWritabilityResult(idxExpr.Expression, recvType, scope, containingFunction, allowUninitLocal, isAssignmentTarget: false);
+        }
 
         if (expr is MemberAccessExpression member)
         {
-            if (member.Dot.Kind == TokenKind.MinusGreaterThan)
-                return true;
             if (context.ResolvedTree.TryGetReference(member, out var mH))
             {
                 if (mH.Kind == SymbolKind.Constant)
-                    return false;
+                    return PlaceWritabilityResult.Immutable($"constant '{member.Identifier.Value}'", "constants cannot be reassigned");
 
-                if (context.GetFieldSymbol(mH) is { } staticField &&
-                    staticField.Flags.HasFlag(VariableFlags.Static))
+                if (context.GetFieldSymbol(mH) is { } fieldSym)
                 {
-                    return staticField.Flags.HasFlag(VariableFlags.Mut) && !staticField.Flags.HasFlag(VariableFlags.Const);
+                    if (fieldSym.Flags.HasFlag(VariableFlags.Const))
+                        return PlaceWritabilityResult.Immutable($"constant field '{fieldSym.Name.Text}'", "constants cannot be reassigned");
+                    if (fieldSym.Flags.HasFlag(VariableFlags.Static))
+                    {
+                        return fieldSym.Flags.HasFlag(VariableFlags.Mut)
+                            ? PlaceWritabilityResult.Writable()
+                            : PlaceWritabilityResult.Immutable($"static field '{fieldSym.Name.Text}'", $"'{fieldSym.Name.Text}' was not declared 'mut'");
+                    }
                 }
             }
+
+            if (member.Dot.Kind == TokenKind.MinusGreaterThan)
+            {
+                var recvArrowType = context.GetExpressionType(member.Expression) ?? TypeRef.Unresolved;
+                bool isMutArrow = TryResolveIndirectMemberAccessOperator(recvArrowType, out var arrowRet)
+                    ? IsTypeMutableIndirection(arrowRet)
+                    : IsTypeMutableIndirection(recvArrowType);
+                if (isMutArrow)
+                    return PlaceWritabilityResult.Writable();
+                string reason = member.Expression is NamedExpression { Identifier.MatchingKind: MatchingKeywordKind.This }
+                    ? "'this' is immutable 'this&'"
+                    : "receiver is an immutable reference";
+                return PlaceWritabilityResult.Immutable($"field '{member.Identifier.Value}'", reason);
+            }
+
             var recvType = context.GetExpressionType(member.Expression) ?? TypeRef.Unresolved;
-            return IsExpressionLValue(member.Expression, recvType);
+            var unwrappedRecv = TypeRef.UnwrapDyn(recvType).SpecialType;
+            if (unwrappedRecv is ReferenceSemanticType rRecv)
+            {
+                return rRecv.IsMutable
+                    ? PlaceWritabilityResult.Writable()
+                    : PlaceWritabilityResult.Immutable($"field '{member.Identifier.Value}'",
+                        member.Expression is NamedExpression { Identifier.MatchingKind: MatchingKeywordKind.This } ? "'this' is immutable 'this&'" : "receiver is an immutable '&'");
+            }
+            if (unwrappedRecv is PointerSemanticType pRecv)
+            {
+                return pRecv.IsMutable
+                    ? PlaceWritabilityResult.Writable()
+                    : PlaceWritabilityResult.Immutable($"field '{member.Identifier.Value}'",
+                        member.Expression is NamedExpression { Identifier.MatchingKind: MatchingKeywordKind.This } ? "'this' is immutable 'this*'" : "receiver is an immutable '*'");
+            }
+            if (unwrappedRecv is AliasSemanticType aRecv)
+            {
+                return aRecv.IsMutable
+                    ? PlaceWritabilityResult.Writable()
+                    : PlaceWritabilityResult.Immutable($"field '{member.Identifier.Value}'", "receiver alias was not declared 'mut &'");
+            }
+
+            var recvWritability = EvaluatePlaceWritabilityResult(member.Expression, recvType, scope, containingFunction, allowUninitLocal, isAssignmentTarget: false);
+            if (recvWritability.Status == PlaceWritability.Immutable)
+                return PlaceWritabilityResult.Immutable($"field '{member.Identifier.Value}'", recvWritability.Reason ?? "owner was not declared 'mut'");
+            return recvWritability;
         }
 
         if (expr is NamedExpression named)
         {
-            if (named.Identifier.MatchingKind is MatchingKeywordKind.True or MatchingKeywordKind.False)
-                return false;
+            if (named.Identifier.MatchingKind is MatchingKeywordKind.True or MatchingKeywordKind.False or MatchingKeywordKind.Null)
+                return PlaceWritabilityResult.NotAnLValue();
 
             if (named.Identifier.MatchingKind is MatchingKeywordKind.This)
-                return true;
+            {
+                if (isAssignmentTarget)
+                    return PlaceWritabilityResult.NotAnLValue();
+                bool isMutThis = context.ResolvedTree.TryGetReference(named, out var thisH) && context.GetParameterSymbol(thisH) is { } thisParam
+                    ? IsThisReceiverMutable(thisParam)
+                    : IsCurrentInstanceThisMutable(containingFunction);
+                return isMutThis
+                    ? PlaceWritabilityResult.Writable()
+                    : PlaceWritabilityResult.Immutable("receiver 'this'", "'this' is immutable 'this&'");
+            }
 
             if (context.ResolvedTree.TryGetReference(named, out var h))
             {
-                if (h.Kind == SymbolKind.Field &&
-                    context.GetFieldSymbol(h) is { } fieldSym &&
-                    fieldSym.Flags.HasFlag(VariableFlags.Static))
+                if (h.Kind == SymbolKind.Constant)
+                    return PlaceWritabilityResult.Immutable($"constant '{named.Identifier.Value}'", "constants cannot be reassigned");
+
+                if (context.GetFieldSymbol(h) is { } fieldSym)
                 {
-                    return fieldSym.Flags.HasFlag(VariableFlags.Mut) && !fieldSym.Flags.HasFlag(VariableFlags.Const);
+                    if (fieldSym.Flags.HasFlag(VariableFlags.Const))
+                        return PlaceWritabilityResult.Immutable($"constant field '{fieldSym.Name.Text}'", "constants cannot be reassigned");
+                    if (fieldSym.Flags.HasFlag(VariableFlags.Static))
+                    {
+                        return fieldSym.Flags.HasFlag(VariableFlags.Mut)
+                            ? PlaceWritabilityResult.Writable()
+                            : PlaceWritabilityResult.Immutable($"static field '{fieldSym.Name.Text}'", $"'{fieldSym.Name.Text}' was not declared 'mut'");
+                    }
+                    return IsCurrentInstanceThisMutable(containingFunction)
+                        ? PlaceWritabilityResult.Writable()
+                        : PlaceWritabilityResult.Immutable($"field '{fieldSym.Name.Text}'", "'this' is immutable 'this&'");
                 }
 
-                if (h.Kind is SymbolKind.Variable or SymbolKind.Parameter or SymbolKind.Field or SymbolKind.GlobalVariable)
-                    return true;
+                if (context.GetSymbol(h) is GlobalVariableSymbol globalSym)
+                {
+                    if (globalSym.Flags.HasFlag(VariableFlags.Const))
+                        return PlaceWritabilityResult.Immutable($"constant '{globalSym.Name.Text}'", "constants cannot be reassigned");
+                    return globalSym.Flags.HasFlag(VariableFlags.Mut)
+                        ? PlaceWritabilityResult.Writable()
+                        : PlaceWritabilityResult.Immutable($"global variable '{globalSym.Name.Text}'", $"'{globalSym.Name.Text}' was not declared 'mut'");
+                }
+
+                if (context.GetParameterSymbol(h) is { } paramSym)
+                {
+                    if (paramSym.IsReceiver)
+                    {
+                        if (isAssignmentTarget)
+                            return PlaceWritabilityResult.NotAnLValue();
+                        return IsThisReceiverMutable(paramSym)
+                            ? PlaceWritabilityResult.Writable()
+                            : PlaceWritabilityResult.Immutable("receiver 'this'", "'this' is immutable 'this&'");
+                    }
+                    if (paramSym.IsAlias)
+                    {
+                        return IsTypeMutableIndirection(paramSym.Type)
+                            ? PlaceWritabilityResult.Writable()
+                            : PlaceWritabilityResult.Immutable($"parameter '{paramSym.Name.Text}'", $"'{paramSym.Name.Text}' was not declared 'mut &'");
+                    }
+                    if (!isAssignmentTarget &&
+                        TypeRef.UnwrapDyn(paramSym.Type).SpecialType is ReferenceSemanticType or PointerSemanticType)
+                    {
+                        return IsTypeMutableIndirection(paramSym.Type)
+                            ? PlaceWritabilityResult.Writable()
+                            : PlaceWritabilityResult.Immutable($"parameter '{paramSym.Name.Text}'", $"'{paramSym.Name.Text}' is an immutable reference");
+                    }
+                    return paramSym.Flags.HasFlag(VariableFlags.Mut)
+                        ? PlaceWritabilityResult.Writable()
+                        : PlaceWritabilityResult.Immutable($"parameter '{paramSym.Name.Text}'", $"'{paramSym.Name.Text}' was not declared 'mut'");
+                }
+
+                if (h.Kind == SymbolKind.Variable && ResolveLocalSymbolByHandle(h, scope, containingFunction) is { } localSym)
+                {
+                    if (localSym.Flags.HasFlag(VariableFlags.Const))
+                        return PlaceWritabilityResult.Immutable($"constant '{localSym.Name.Text}'", "constants cannot be reassigned");
+                    if (TypeRef.UnwrapDyn(localSym.Type).SpecialType is AliasSemanticType localAlias)
+                    {
+                        return localAlias.IsMutable
+                            ? PlaceWritabilityResult.Writable()
+                            : PlaceWritabilityResult.Immutable($"variable '{localSym.Name.Text}'", $"'{localSym.Name.Text}' was not declared 'mut &'");
+                    }
+                    if (!isAssignmentTarget &&
+                        TypeRef.UnwrapDyn(localSym.Type).SpecialType is ReferenceSemanticType or PointerSemanticType)
+                    {
+                        return IsTypeMutableIndirection(localSym.Type)
+                            ? PlaceWritabilityResult.Writable()
+                            : PlaceWritabilityResult.Immutable($"variable '{localSym.Name.Text}'", $"'{localSym.Name.Text}' is an immutable reference");
+                    }
+                    if (localSym.Flags.HasFlag(VariableFlags.Mut))
+                        return PlaceWritabilityResult.Writable();
+
+                    bool isCapturedFromOuterLambda = scope is not null && IsCapturedOuterLocal(localSym, scope);
+                    if (!allowUninitLocal || isCapturedFromOuterLambda || loopDeclaredLocals.Contains(h))
+                        return PlaceWritabilityResult.Immutable($"variable '{localSym.Name.Text}'", $"'{localSym.Name.Text}' was not declared 'mut'");
+
+                    bool isUninitDecl = localSym.Syntax is not null &&
+                        localSym.Syntax.Declarator.Initializer is null;
+                    if (!isUninitDecl)
+                        return PlaceWritabilityResult.Immutable($"variable '{localSym.Name.Text}'", $"'{localSym.Name.Text}' was not declared 'mut'");
+
+                    // Top-level statements bypass LifetimeAnalysisPass, so track first-assignment locally
+                    if (context.GetSymbol(containingFunction) is FunctionSymbol { Syntax: null })
+                    {
+                        if (isAssignmentTarget && !assignedTopLevelLocals.Add(h))
+                            return PlaceWritabilityResult.Immutable($"variable '{localSym.Name.Text}'", $"'{localSym.Name.Text}' was not declared 'mut'");
+                        return PlaceWritabilityResult.Writable();
+                    }
+
+                    return PlaceWritabilityResult.Writable();
+                }
 
                 if (h.Kind == SymbolKind.Property && context.GetPropertySymbol(h) is { } prop && !prop.Flags.HasFlag(FunctionFlags.Static))
-                    return true;
+                {
+                    return IsCurrentInstanceThisMutable(containingFunction)
+                        ? PlaceWritabilityResult.Writable()
+                        : PlaceWritabilityResult.Immutable($"property '{prop.Name.Text}'", "'this' is immutable 'this&'");
+                }
 
-                return false;
+                return PlaceWritabilityResult.NotAnLValue();
             }
 
-            return true;
+            return PlaceWritabilityResult.Writable();
         }
 
+        // Owned r-value temporaries (calls, constructors, object initializers) can materialize for non-assignment receiver checks
+        if (!isAssignmentTarget && IsOwnedTemporaryExpression(expr))
+            return PlaceWritabilityResult.Writable();
+
+        return PlaceWritabilityResult.NotAnLValue();
+    }
+
+    private static bool IsTypeMutableIndirection(TypeRef type) =>
+        TypeRef.UnwrapDyn(type).SpecialType is ReferenceSemanticType { IsMutable: true }
+            or PointerSemanticType { IsMutable: true }
+            or AliasSemanticType { IsMutable: true };
+
+    internal static bool IsMutableReceiverKind(ReceiverKind kind) =>
+        kind is ReceiverKind.MutReference or ReceiverKind.MutPointer or ReceiverKind.MutAlias or ReceiverKind.MutUnsafeAlias;
+
+    private static bool IsThisReceiverMutable(ParameterSymbol thisParam) =>
+        thisParam.ReceiverKind switch
+        {
+            ReceiverKind.MutReference or ReceiverKind.MutPointer or ReceiverKind.MutAlias or ReceiverKind.MutUnsafeAlias => true,
+            ReceiverKind.Value => thisParam.Flags.HasFlag(VariableFlags.Mut),
+            _ => false
+        };
+
+    private bool IsCurrentInstanceThisMutable(SymbolHandle containingFunction)
+    {
+        var sym = context.GetSymbol(containingFunction);
+        if (sym is MethodSymbol m)
+        {
+            if (m.Parameters.Count > 0 && context.GetParameterSymbol(m.Parameters[0]) is { IsReceiver: true } rp)
+                return IsThisReceiverMutable(rp);
+            if (m.Name.Text == "Construct")
+                return true;
+        }
+        if (sym is PropertySymbol)
+            return currentAccessorKind == PropertyAccessorKind.Set;
         return false;
     }
+
+    private LocalVariableSymbol? ResolveLocalSymbolByHandle(SymbolHandle handle, Scope? scope, SymbolHandle containingFunction)
+    {
+        if (context.GetSymbol(handle) is LocalVariableSymbol directLocal)
+            return directLocal;
+
+        if (handle.ID >= 0)
+        {
+            IReadOnlyList<LocalVariableSymbol>? locals = context.GetSymbol(containingFunction) switch
+            {
+                FunctionSymbol f => f.LocalVariables,
+                MethodSymbol m => m.LocalVariables,
+                _ => null
+            };
+            if (locals is not null && handle.ID < locals.Count)
+                return locals[handle.ID];
+        }
+
+        for (Scope? cur = scope; cur is not null; cur = cur.Parent)
+        {
+            if (cur.Symbols.TryGetValue(handle, out var scopedSym) && scopedSym is LocalVariableSymbol scopedLocal)
+                return scopedLocal;
+        }
+
+        return null;
+    }
+
+    private bool IsCapturedOuterLocal(LocalVariableSymbol localSym, Scope currentScope)
+    {
+        if (activeLambdaScopes.Count == 0)
+            return false;
+
+        var lambdaScope = activeLambdaScopes.Peek();
+        for (Scope? s = currentScope; s is not null; s = s.Parent)
+        {
+            if (ReferenceEquals(s, localSym.EnclosingScope))
+                return false;
+            if (ReferenceEquals(s, lambdaScope))
+                return true;
+        }
+        return true;
+    }
+
+    private static bool IsOwnedTemporaryExpression(Expression expr) =>
+        expr is CallExpression or ConstructorCallExpression or ObjectInitializerExpression
+            or BinaryExpression or UnaryExpression or AsExpression or MatchExpression;
 
     private sealed record OperatorCandidateScope(
         Symbol Owner,
@@ -952,47 +1272,18 @@ internal sealed partial class ExpressionResolutionPass
     }
 
     /// <summary>
-    /// Returns whether taking the address of <paramref name="expr"/> traverses an immutable alias,
-    /// immutable reference, or immutable pointer projection and therefore cannot yield <c>T mut&amp;</c>.
+    /// Returns whether taking the address of <paramref name="expr"/> traverses an immutable binding, field, alias,
+    /// reference, or pointer projection and therefore cannot yield <c>T mut&amp;</c>.
     /// </summary>
-    private bool IsImmutableBorrowOperand(Expression expr, Scope scope)
+    private bool IsImmutableBorrowOperand(Expression expr, Scope scope, SymbolHandle containingFunction)
     {
         while (expr is ParenthesizedExpression paren)
             expr = paren.Expression;
 
-        if (context.GetExpressionType(expr) is { } exprType &&
-            TypeRef.UnwrapDyn(exprType).SpecialType is AliasSemanticType { IsMutable: false })
-        {
+        var exprType = context.GetExpressionType(expr) ?? TypeRef.Unresolved;
+        if (TypeRef.UnwrapDyn(exprType).SpecialType is AliasSemanticType { IsMutable: false })
             return true;
-        }
 
-        if (expr is MemberAccessExpression mae)
-        {
-            if (mae.Dot.Kind == TokenKind.MinusGreaterThan)
-            {
-                if (context.GetExpressionType(mae.Expression) is { } recvType &&
-                    TryResolveIndirectMemberAccessOperator(recvType, out var arrowRet) &&
-                    TypeRef.UnwrapDyn(arrowRet).SpecialType is ReferenceSemanticType { IsMutable: false }
-                        or PointerSemanticType { IsMutable: false }
-                        or AliasSemanticType { IsMutable: false })
-                {
-                    return true;
-                }
-            }
-            else if (IsImmutableBorrowOperand(mae.Expression, scope))
-            {
-                return true;
-            }
-        }
-        else if (expr is NamedExpression { Identifier.MatchingKind: MatchingKeywordKind.This } named &&
-                 context.ResolvedTree.TryGetReference(named, out var thisH) &&
-                 context.GetParameterSymbol(thisH) is { } thisParam &&
-                 TypeRef.UnwrapDyn(thisParam.Type).SpecialType is ReferenceSemanticType { IsMutable: false }
-                     or PointerSemanticType { IsMutable: false })
-        {
-            return true;
-        }
-
-        return false;
+        return !EvaluatePlaceWritability(expr, exprType, scope, containingFunction, allowUninitLocal: false, isAssignmentTarget: false);
     }
 }

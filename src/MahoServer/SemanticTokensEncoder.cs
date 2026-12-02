@@ -42,7 +42,8 @@ public static class SemanticTokensEncoder
         "readonly",
         "static",
         "defaultLibrary",
-        "documentation"
+        "documentation",
+        "control"
     ];
 
     private static readonly Dictionary<string, int> TypeIndexMap = BuildIndexMap(TokenTypes);

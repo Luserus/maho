@@ -45,7 +45,7 @@ public sealed class SourceTruthIterationAllocationAndTransferTests
         var sliceIterOk = Compilation.FromSource(CompilerTestBed.FullPrelude + """
             public func Run(int32[]& items) -> ()
             {
-                int32[3] arr = [1, 2, 3];
+                mut int32[3] arr = [1, 2, 3];
                 for (var x in arr)
                 {
                     int32 copy = x;
@@ -67,7 +67,7 @@ public sealed class SourceTruthIterationAllocationAndTransferTests
         var mutateDuringLoop = Compilation.FromSource(CompilerTestBed.FullPrelude + """
             public func BadLoop() -> ()
             {
-                int32[3] arr = [1, 2, 3];
+                mut int32[3] arr = [1, 2, 3];
                 for (var x in arr)
                 {
                     arr[0] = 99;
@@ -217,7 +217,7 @@ public sealed class SourceTruthIterationAllocationAndTransferTests
         Assert.True(invalidPtr.HasErrors);
 
         var downgradeValid = Compilation.FromSource(CompilerTestBed.FullPrelude + """
-            public func Downgrade(int32 x, int32 mut& mr, int32 mut* mp) -> ()
+            public func Downgrade(mut int32 x, int32 mut& mr, int32 mut* mp) -> ()
             {
                 mut &int32 ma = x;
                 &int32 a = ma;
@@ -249,9 +249,9 @@ public sealed class SourceTruthIterationAllocationAndTransferTests
 
             public func Test() -> ()
             {
-                CustomTarget t = new CustomTarget { value = 0 };
+                mut CustomTarget t = new CustomTarget { value = 0 };
                 t = 42;
-                int32 n = 1;
+                mut int32 n = 1;
                 n = 2;
             }
             """);
@@ -516,6 +516,6 @@ public sealed class SourceTruthIterationAllocationAndTransferTests
         Assert.True(invalid.HasErrors, allDiags);
         Assert.True(invalid.Diagnostics.Count(d => d.Code == "MH2020") == 2, allDiags);
         Assert.True(invalid.Diagnostics.Count(d => d.Code == "MH2019") == 1, allDiags);
-        Assert.True(invalid.Diagnostics.Count(d => d.Code == "MH2009") == 2, allDiags);
+        Assert.True(invalid.Diagnostics.Count(d => d.Code == "MH2038") == 2, allDiags);
     }
 }

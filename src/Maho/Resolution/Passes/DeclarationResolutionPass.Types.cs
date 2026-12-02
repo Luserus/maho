@@ -850,7 +850,10 @@ internal sealed partial class DeclarationResolutionPass
 
     private SymbolHandle? ResolveNamedArgumentAsType(IdentifierNameExpression expression, Scope scope)
     {
-        if (ResolveSingle(scope, new SymbolName(new SymbolPart(expression.Identifier))) is not { } symbol)
+        var partName = new SymbolName(new SymbolPart(expression.Identifier));
+        var typeSyms = scope.ResolveType(partName);
+        var symbol = typeSyms.Count > 0 ? typeSyms[0] : ResolveSingle(scope, partName);
+        if (symbol is null)
             return null;
 
         var handle = ResolutionContext.GetHandle(symbol);

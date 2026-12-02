@@ -330,7 +330,7 @@ struct Function<TReturn, TArgs...> : ValType, Callable<TReturn, TArgs...>, Calla
     [IntrinsicFunction("Function.Invoke(TParams...)")]
     func CallableOnce.Invoke(this, TArgs... args) -> TReturn;
 
-    func GetAddress() -> NUInt
+    func GetAddress(this&) -> NUInt
     {
         return address;
     }
@@ -350,7 +350,7 @@ struct Delegate<TReturn, TArgs...> : ValType, Callable<TReturn, TArgs...>, Calla
     [IntrinsicFunction("Delegate.Invoke(TParams...)")]
     func CallableOnce.Invoke(this, TArgs... args) -> TReturn;
 
-    func GetAddress() -> NUInt
+    func GetAddress(this&) -> NUInt
     {
         return address;
     }
@@ -556,9 +556,17 @@ struct Int32 : Addition<Int32, Int32, Int32>,
     func BitwiseNot.BitwiseNot(Int32 op) -> Int32;
 
 
-    func Abs(this&) -> Int32
+    public func Abs(this) -> Int32
     {
-        return 0;
+        if (this < 0)
+            return -this;
+        
+        return this;
+    }
+
+    public func Parse(Str& text) -> Int32
+    {
+        return -999999; // Don't have string functions right now so just a placeholder.
     }
 }
 

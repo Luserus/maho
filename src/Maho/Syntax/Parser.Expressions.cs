@@ -494,14 +494,14 @@ internal sealed partial class Parser
         var openParen = ExpectToken(TokenKind.LeftParen, "'('", "after 'if'");
         var (declaration, semicolon, condition) = ParseConditionalHeader("if");
         var closeParen = ExpectToken(TokenKind.RightParen, "')'", "to close the 'if' condition");
-        var thenExpression = ParseExpectedExpression("for the 'if' then-expression", MissingTokenAnchor.AfterPrevious);
+        var thenExpression = ParseEmbeddedStatementOrExpression("for the 'if' then-expression");
 
         ElseExpression? elseExpression = null;
 
         if (CurrentToken.MatchingKind is MatchingKeywordKind.Else)
         {
             var elseKeyword = Consume();
-            var elseExpr = ParseExpectedExpression("for the 'else' expression", MissingTokenAnchor.AfterPrevious);
+            var elseExpr = ParseEmbeddedStatementOrExpression("for the 'else' expression");
             elseExpression = new ElseExpression(elseKeyword, elseExpr);
         }
 
@@ -514,7 +514,7 @@ internal sealed partial class Parser
         var openParen = ExpectToken(TokenKind.LeftParen, "'('", "after 'while'");
         var (declaration, semicolon, condition) = ParseConditionalHeader("while");
         var closeParen = ExpectToken(TokenKind.RightParen, "')'", "to close the 'while' condition");
-        var body = ParseExpectedExpression("for the 'while' body", MissingTokenAnchor.AfterPrevious);
+        var body = ParseEmbeddedStatementOrExpression("for the 'while' body");
         return new WhileExpression(whileKeyword, openParen, declaration, semicolon, condition, closeParen, body);
     }
 
@@ -548,9 +548,29 @@ internal sealed partial class Parser
 
         var collection = ParseExpectedExpression("for loop collection", MissingTokenAnchor.AfterPrevious);
         var closeParen = ExpectToken(TokenKind.RightParen, "')'", "to close the 'for' loop header");
-        var body = ParseExpectedExpression("for the 'for' loop body", MissingTokenAnchor.AfterPrevious);
+        var body = ParseEmbeddedStatementOrExpression("for the 'for' loop body");
 
         return new ForExpression(forKeyword, openParen, declaration, variableExpr, inKeyword, collection, closeParen, body);
+    }
+
+    private Expression ParseEmbeddedStatementOrExpression(string expectedContext)
+    {
+        if (CurrentToken.Kind is TokenKind.Identifier &&
+            CurrentToken.MatchingKind is MatchingKeywordKind.Return or MatchingKeywordKind.Throw or MatchingKeywordKind.Yield or MatchingKeywordKind.Goto)
+        {
+            var statement = ParseLocalStatement(StatementParseMode.Normal);
+            var span = statement.GetSpan();
+            int start = span?.Start ?? CurrentToken.Span.Start;
+            int end = span?.End ?? start;
+            var source = statement.GetSource() ?? text;
+            return new BlockExpression(
+                CreateMissingTokenAt(start, source),
+                [statement],
+                finalExpression: null,
+                CreateMissingTokenAt(end, source));
+        }
+
+        return ParseExpectedExpression(expectedContext, MissingTokenAnchor.AfterPrevious);
     }
 
     private (Token OpenBrace, IReadOnlyList<Local> Locals, Expression? FinalExpression, Token CloseBrace) ParseBlock(bool allowFinalExpression)
@@ -870,7 +890,13 @@ internal sealed partial class Parser
             Token? commaToken = null;
 
             if (CurrentToken.Kind is TokenKind.Comma)
+            {
                 commaToken = Consume();
+            }
+            else if (CurrentToken.Kind is not TokenKind.RightBrace and not TokenKind.EndToken)
+            {
+                commaToken = ExpectToken(TokenKind.Comma, "','", "between match arms", MissingTokenAnchor.AfterPrevious);
+            }
 
             arms.Add(new MatchArm(pattern, arrowToken, armExpr, commaToken));
 

@@ -234,7 +234,7 @@ public sealed class ExplicitThisAndArrowTests
     public void Receiver_MutAlias_DirectDotAccessAndMutation_Succeeds()
     {
         var source = Prelude + """
-            public func Test(Point p) -> Int32
+            public func Test(mut Point p) -> Int32
             {
                 return p.SetX(42);
             }
@@ -248,7 +248,7 @@ public sealed class ExplicitThisAndArrowTests
     public void Parameter_Shadows_Member_And_This_Disambiguates_Succeeds()
     {
         var source = Prelude + """
-            public func Test(Point p) -> Int32
+            public func Test(mut Point p) -> Int32
             {
                 return p.SetXWithShadowing(100);
             }
@@ -420,5 +420,159 @@ public sealed class ExplicitThisAndArrowTests
         var compilation = Compilation.FromSource(source);
         Assert.True(compilation.HasErrors, "Expected errors but none were reported!");
         Assert.Contains(compilation.Diagnostics, d => d.Code == "MH2020");
+    }
+
+    [Fact]
+    public void ImmutabilityByDefault_EnforcesMutForVariablesFieldsThisAndMutCalls()
+    {
+        var valid = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+            public struct BoxedVal
+            {
+                public int32 val;
+
+                public func ReadArrow(this&) -> int32 { return this->val; }
+                public func ReadDirect(this&) -> int32 { return val; }
+
+                public func WriteArrow(this mut&, int32 next) -> () { this->val = next; }
+                public func WriteDirect(this mut&, int32 next) -> () { val = next; }
+                public func CallMutThroughMutThis(this mut&, int32 next) -> () { WriteArrow(next); }
+            }
+
+            public func MutParam(mut BoxedVal b) -> int32
+            {
+                b.val = 10;
+                b.WriteDirect(20);
+                return b.ReadDirect();
+            }
+
+            public func MutLocal() -> int32
+            {
+                mut int32 count = 0;
+                count = 5;
+                mut BoxedVal local = new BoxedVal { val = 1 };
+                local.val = count;
+                local.WriteArrow(99);
+                return local.ReadArrow();
+            }
+            """);
+        Assert.False(valid.HasErrors, string.Join("\n", valid.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
+
+        var badVarReassign = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+            public func Bad() -> ()
+            {
+                int32 x = 1;
+                x = 2;
+            }
+            """);
+        Assert.Contains(badVarReassign.Diagnostics, d => d.Code == "MH2038" && d.Message.Contains("cannot assign to immutable") && d.Message.Contains("after initialization"));
+
+        var badFieldWrite = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+            public struct Pair { public int32 a; }
+            public func Bad(Pair param) -> ()
+            {
+                param.a = 1;
+                Pair p = new Pair { a = 2 };
+                p.a = 3;
+            }
+            """);
+        Assert.True(badFieldWrite.Diagnostics.Count(d => d.Code == "MH2038" && d.Message.Contains("cannot assign to immutable")) >= 2);
+
+        var badThisRefMutations = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+            public struct Holder
+            {
+                public int32 val;
+                public func MutHelper(this mut&) -> () { this->val = 1; }
+                public func BadArrow(this&) -> () { this->val = 1; }
+                public func BadDirect(this&) -> () { val = 1; }
+                public func BadThisDot(this&) -> () { this.val = 1; }
+                public func BadMutCall(this&) -> () { MutHelper(); }
+            }
+            """);
+        var diagCodes = badThisRefMutations.Diagnostics.Select(d => d.Code).ToList();
+        Assert.True(badThisRefMutations.Diagnostics.Count(d => d.Code == "MH2038") >= 4, string.Join(", ", diagCodes));
+
+        var badMutCallAndBorrow = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+            public struct Counter
+            {
+                public int32 v;
+                public func Inc(this mut&) -> () { this->v = 1; }
+            }
+            public func Bad() -> ()
+            {
+                Counter c = new Counter { v = 0 };
+                c.Inc();
+                int32 x = 1;
+                int32 mut& r = &x;
+            }
+            """);
+        Assert.Contains(badMutCallAndBorrow.Diagnostics, d => d.Code == "MH2038");
+        Assert.Contains(badMutCallAndBorrow.Diagnostics, d => d.Code == "MH2003");
+    }
+
+    [Fact]
+    public void StaticMethods_CannotAccessUnqualifiedInstanceMembersWithoutReceiver()
+    {
+        var valid = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+            public struct FnHandle
+            {
+                public nuint address;
+
+                public func GetAddress(this&) -> nuint
+                {
+                    return address;
+                }
+
+                public func GetAddressViaThis(this&) -> nuint
+                {
+                    return this->address;
+                }
+            }
+
+            public extension FnHandle
+            {
+                public func ExtRead(this&) -> nuint
+                {
+                    return this->address;
+                }
+            }
+            """);
+        Assert.False(valid.HasErrors, string.Join("; ", valid.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
+
+        var invalid = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+            public struct FnHandle
+            {
+                public nuint address;
+                public int32 Tag { get { return 1; } }
+
+                public func Helper(this&) -> nuint { return this->address; }
+
+                public func GetAddressStatic() -> nuint
+                {
+                    return address;
+                }
+
+                public func CallInstanceFromStatic() -> nuint
+                {
+                    return Helper();
+                }
+
+                public func ReadPropFromStatic() -> int32
+                {
+                    return Tag;
+                }
+            }
+
+            public extension FnHandle
+            {
+                public func ExtStatic() -> nuint
+                {
+                    return address;
+                }
+            }
+            """);
+
+        Assert.True(invalid.Diagnostics.Count(d => d.Code == "MH2019") == 3,
+            string.Join("; ", invalid.Diagnostics.Select(d => $"{d.Code} L{d.Span.StartLocation.Line}: {d.Message}")));
+        Assert.Contains(invalid.Diagnostics, d => d.Code == "MH2017");
     }
 }

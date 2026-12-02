@@ -3,6 +3,8 @@ using System.Collections.Generic;
 using System.Linq;
 using Maho.Resolution;
 using Maho.Resolution.ControlFlow;
+using Maho.Resolution.Ownership;
+using Maho.Resolution.Passes;
 using Maho.Syntax;
 using Maho.Text;
 using Maho.Tooling;
@@ -361,19 +363,38 @@ public sealed class SemanticModel
             return new HoverInfo(spanInfo, display, qualType, doc);
         }
 
+        // Hovering over the 'return' keyword itself: show () only for bare `return;`, never for `return <expr>;`
+        ReturnStatement? returnStmt = node switch
+        {
+            ReturnStatement r => r,
+            LocalReturnStatement lr => lr.Statement,
+            TopLevelReturnStatement tr => tr.Statement,
+            Token tok when ancestors.Count > 0 && ancestors[^1] is ReturnStatement parentRet &&
+                tok.Span.Start == parentRet.Keyword.Span.Start && tok.Span.Length == parentRet.Keyword.Span.Length => parentRet,
+            _ => null
+        };
+        if (returnStmt is not null)
+        {
+            if (returnStmt.Expression is not null)
+                return null;
+
+            var kwSpan = TextSpanInfo.FromSpan(returnStmt.Keyword.Span, SyntaxTree.SourceText);
+            return new HoverInfo(kwSpan, "()", "()", null);
+        }
+
         // Fall back to expression type hover
         if (node is Expression expr && ExpressionTypes.TryGetValue(expr, out var exprType))
         {
-            string qualType = exprType.ToDisplayString(Compilation.Context);
-            return new HoverInfo(spanInfo, $"{exprType.ToDisplayString(Compilation.Context)}", qualType, null);
+            string qualType = exprType.ToQualifiedString(Compilation.Context, includeModule: true);
+            return new HoverInfo(spanInfo, qualType, qualType, null);
         }
 
         foreach (var ancestor in ancestors.AsEnumerable().Reverse())
         {
             if (ancestor is Expression aExpr && ExpressionTypes.TryGetValue(aExpr, out var aType))
             {
-                string qualType = aType.ToDisplayString(Compilation.Context);
-                return new HoverInfo(spanInfo, $"{aType.ToDisplayString(Compilation.Context)}", qualType, null);
+                string qualType = aType.ToQualifiedString(Compilation.Context, includeModule: true);
+                return new HoverInfo(spanInfo, qualType, qualType, null);
             }
         }
 
@@ -392,7 +413,8 @@ public sealed class SemanticModel
     }
 
     /// <summary>
-    /// LSP Completions: provides completion items at the given 1-based line and column.
+    /// LSP Completions: provides scoped, visibility-aware completion items at the given 1-based line and column.
+    /// Excludes explicit interface-scoped operator/interface members unless explicitly viewed as that interface.
     /// </summary>
     /// <param name="line">The 1-based line number.</param>
     /// <param name="column">The 1-based column number.</param>
@@ -401,62 +423,75 @@ public sealed class SemanticModel
     {
         var results = new List<CompletionItemInfo>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
+        var context = Compilation.Context;
+        var source = SyntaxTree.SourceText;
+        var lines = source.Lines;
 
-        // 1. Check if dot-completion (preceded by '.')
-        var lines = SyntaxTree.SourceText.Lines;
-        if (line >= 1 && line <= lines.Length)
+        int offset = line >= 1 && line <= lines.Length
+            ? Math.Clamp(lines[line - 1].Start + Math.Max(0, column - 1), 0, source.Length)
+            : 0;
+
+        var (cursorScope, currentType, currentExtension, inTypePosition, isStaticContext) = ResolveCursorContext(line, column, offset);
+
+        // 1. Check member-access / scope-resolution trigger preceding any partial identifier
+        int identStart = offset;
+        while (identStart > 0 && IsIdentifierChar(source[identStart - 1]))
+            identStart--;
+
+        int opEnd = identStart - 1;
+        while (opEnd >= 0 && (source[opEnd] == ' ' || source[opEnd] == '\t'))
+            opEnd--;
+
+        if (opEnd >= 1 && source[opEnd] == ':' && source[opEnd - 1] == ':')
         {
-            int offset = lines[line - 1].Start + Math.Max(0, column - 1);
-            int checkPos = offset - 1;
-            while (checkPos >= 0 && char.IsWhiteSpace(SyntaxTree.SourceText[checkPos]))
-                checkPos--;
+            AddScopeResolutionCompletions(opEnd - 1, currentType, currentExtension, results, seen);
+            return results;
+        }
 
-            if (checkPos >= 0 && SyntaxTree.SourceText[checkPos] == '.')
+        if (opEnd >= 1 && source[opEnd] == '>' && source[opEnd - 1] == '-')
+        {
+            if (!IsReturnArrowAtOffset(opEnd - 1))
             {
-                var hit = FindNodeAndAncestorsAt(line, column > 1 ? column - 1 : column);
-                if (hit != null)
+                if (TryResolveMemberReceiverBefore(opEnd - 1, cursorScope, currentType, currentExtension, out var arrowRecvType, out _, out _) &&
+                    ExpressionResolutionPass.TryResolveIndirectTargetType(context, arrowRecvType, out var targetType))
                 {
-                    var receiver = hit.Value.Ancestors.OfType<MemberAccessExpression>().FirstOrDefault()?.Expression
-                        ?? hit.Value.Node as Expression;
-                    if (receiver != null && ExpressionTypes.TryGetValue(receiver, out var receiverType))
-                    {
-                        AddTypeMemberCompletions(receiverType, results, seen);
-                        return results;
-                    }
+                    AddTypeMemberCompletions(targetType, isStaticAccess: false, isExplicitInterfaceAccess: false, currentType, currentExtension, results, seen);
                 }
+                return results;
             }
         }
-
-        // 2. Scope completions (keywords, symbols in compilation)
-        string[] keywords = [
-            "func", "struct", "class", "interface", "enum", "type",
-            "if", "else", "match", "return", "let", "mut", "var",
-            "while", "for", "in", "break", "continue", "import", "public", "private"
-        ];
-
-        foreach (var kw in keywords)
+        else if (opEnd >= 0 && source[opEnd] == '>' && identStart == offset)
         {
-            if (seen.Add(kw))
-                results.Add(new CompletionItemInfo(kw, "keyword", "keyword"));
+            // Triggered right after comparison '>' (not '->'): do not spam scope completions.
+            return results;
+        }
+        else if (opEnd >= 0 && source[opEnd] == '.' && (opEnd == 0 || source[opEnd - 1] != '.'))
+        {
+            if (TryResolveNamespaceBefore(opEnd, cursorScope, out var modNs, out var nsNode))
+            {
+                AddNamespaceCompletions(modNs ?? context, nsNode, currentType, currentExtension, inTypePosition, results, seen);
+                return results;
+            }
+
+            if (TryResolveMemberReceiverBefore(opEnd, cursorScope, currentType, currentExtension, out var recvType, out bool isStaticAccess, out bool isExplicitIface))
+            {
+                AddTypeMemberCompletions(recvType, isStaticAccess, isExplicitIface, currentType, currentExtension, results, seen);
+                return results;
+            }
+
+            return results;
         }
 
-        foreach (var f in Compilation.Context.FunctionSymbols)
+        // 2. Scope & identifier completions (variables, parameters, enclosing members, active namespaces, types, keywords)
+        if (!inTypePosition)
         {
-            if (seen.Add(f.Name.Text))
-                results.Add(new CompletionItemInfo(f.Name.Text, "function", f.ReturnType.ToDisplayString(Compilation.Context)));
+            AddLexicalScopeCompletions(cursorScope, offset, isStaticContext, currentType, currentExtension, results, seen);
+            if (currentType is not null || currentExtension is not null)
+                AddEnclosingTypeCompletions(currentType, currentExtension, isStaticContext, results, seen);
         }
 
-        foreach (var t in Compilation.Context.TypeSymbols)
-        {
-            if (seen.Add(t.Name.Text))
-                results.Add(new CompletionItemInfo(t.Name.Text, t.TypeKind == Resolution.TypeKind.Enum ? "enum" : "struct", t.Name.Text));
-        }
-
-        foreach (var g in Compilation.Context.GlobalVariableSymbols)
-        {
-            if (seen.Add(g.Name.Text))
-                results.Add(new CompletionItemInfo(g.Name.Text, "variable", g.Type.ToDisplayString(Compilation.Context)));
-        }
+        AddActiveNamespaceAndTypeCompletions(cursorScope, currentType, currentExtension, includeValues: !inTypePosition, results, seen);
+        AddCompletionKeywords(inTypePosition, results, seen);
 
         return results;
     }
@@ -565,6 +600,9 @@ public sealed class SemanticModel
         var declared = FindDeclaredSymbol(node);
         if (declared != null)
             return declared;
+
+        if (TryResolveSpeculativeTypeMemberSymbol(node, ancestors) is { } specSym)
+            return specSym;
 
         foreach (var ancestor in ancestors.AsEnumerable().Reverse())
         {
@@ -805,30 +843,110 @@ public sealed class SemanticModel
         return false;
     }
 
-    private string FormatSymbolHover(Symbol symbol) => symbol switch
+    private string FormatSymbolHover(Symbol symbol)
     {
-        FunctionSymbol f => $"func {f.Name.Text}({FormatParameterList(f.Parameters)}) -> {f.ReturnType.ToDisplayString(Compilation.Context)}",
-        MethodSymbol m => $"func {m.Name.Text}({FormatParameterList(m.Parameters)}) -> {m.ReturnType.ToDisplayString(Compilation.Context)}",
-        TypeSymbol t => t.SynthesizedClosureSignature is { } sig
-            ? $"(closure) closure({string.Join(", ", sig.ParameterTypes.Select(pt => pt.ToDisplayString(Compilation.Context)))}) -> {sig.ReturnType.ToDisplayString(Compilation.Context)}"
-            : $"{t.TypeKind.ToString().ToLowerInvariant()} {t.Name.Text}",
-        NestedTypeSymbol nt => $"{nt.TypeKind.ToString().ToLowerInvariant()} {nt.Name.Text}",
-        GlobalVariableSymbol g => $"(global) {FormatVariableDeclaration(g.Flags, g.Type, g.Name.Text)}",
-        LocalVariableSymbol lv => $"(local) {FormatVariableDeclaration(lv.Flags, lv.Type, lv.Name.Text)}",
-        ConstantSymbol c => $"(constant) {c.Type.ToDisplayString(Compilation.Context)} {c.Name.Text}",
-        FieldSymbol fld => $"(field) {FormatVariableDeclaration(fld.Flags, fld.Type, fld.Name.Text)}",
-        ParameterSymbol p => $"(parameter) {FormatParameterDeclaration(p)}",
-        PropertySymbol prop => $"(property) {prop.Type.ToDisplayString(Compilation.Context)} {prop.Name.Text}",
-        EnumVariantSymbol ev => $"(variant) {ev.Name.Text}",
-        MacroSymbol macro => $"(macro) ${macro.Name.Text}",
-        GenericParameterSymbol gp => $"(type parameter) {gp.Name.Text}",
-        AttributeSymbol attr => $"attribute {attr.Name.Text}",
-        NestedAttributeSymbol nattr => $"attribute {nattr.Name.Text}",
-        ExtensionSymbol ext => $"extension {ext.TargetTypeRef.ToDisplayString(Compilation.Context)}",
-        AliasSymbol a => $"alias {a.Name.Text} = {a.Target.ToDisplayString(Compilation.Context)}",
-        LabelSymbol lbl => $"(label) {lbl.Name.Text}",
-        _ => symbol.Name.Text
-    };
+        var ctx = Compilation.Context;
+        return symbol switch
+        {
+            FunctionSymbol f => $"func {ResolutionContext.GetQualifiedSymbolName(f, ctx, includeModule: true)}{FormatGenericParameterList(f.GenericParameters)}({FormatParameterList(f.Parameters)}) -> {FormatHoverType(f.ReturnType)}{FormatWhereClauses(f.GenericParameters)}",
+            MethodSymbol m => $"func {ResolutionContext.GetQualifiedSymbolName(m, ctx, includeModule: true)}{FormatGenericParameterList(m.GenericParameters)}({FormatParameterList(m.Parameters)}) -> {FormatHoverType(m.ReturnType)}{FormatWhereClauses(m.GenericParameters)}",
+            TypeSymbol t => t.SynthesizedClosureSignature is { } sig
+                ? $"(closure) closure({string.Join(", ", sig.ParameterTypes.Select(FormatHoverType))}) -> {FormatHoverType(sig.ReturnType)}"
+                : $"{t.TypeKind.ToString().ToLowerInvariant()} {ResolutionContext.GetQualifiedSymbolName(t, ctx, includeModule: true)}{FormatGenericParameterList(t.GenericParameters)}{FormatWhereClauses(t.GenericParameters)}",
+            NestedTypeSymbol nt => $"{nt.TypeKind.ToString().ToLowerInvariant()} {ResolutionContext.GetQualifiedSymbolName(nt, ctx, includeModule: true)}{FormatGenericParameterList(nt.GenericParameters)}{FormatWhereClauses(nt.GenericParameters)}",
+            GlobalVariableSymbol g => $"(global) {FormatVariableDeclaration(g.Flags, g.Type, ResolutionContext.GetQualifiedSymbolName(g, ctx, includeModule: true))}",
+            LocalVariableSymbol lv => $"(local) {FormatVariableDeclaration(lv.Flags, lv.Type, lv.Name.Text)}",
+            ConstantSymbol c => $"(constant) {FormatHoverType(c.Type)} {ResolutionContext.GetQualifiedSymbolName(c, ctx, includeModule: true)}",
+            FieldSymbol fld => $"(field) {FormatVariableDeclaration(fld.Flags, fld.Type, ResolutionContext.GetQualifiedSymbolName(fld, ctx, includeModule: true))}",
+            ParameterSymbol p => $"(parameter) {FormatParameterDeclaration(p, includeReceiverType: true)}",
+            PropertySymbol prop => $"(property) {FormatHoverType(prop.Type)} {ResolutionContext.GetQualifiedSymbolName(prop, ctx, includeModule: true)}",
+            EnumVariantSymbol ev => $"(variant) {ResolutionContext.GetQualifiedSymbolName(ev, ctx, includeModule: true)}",
+            MacroSymbol macro => $"(macro) ${macro.Name.Text}",
+            GenericParameterSymbol gp => FormatGenericParameterHover(gp),
+            AttributeSymbol attr => $"attribute {ResolutionContext.GetQualifiedSymbolName(attr, ctx, includeModule: true)}",
+            NestedAttributeSymbol nattr => $"attribute {ResolutionContext.GetQualifiedSymbolName(nattr, ctx, includeModule: true)}",
+            ExtensionSymbol ext => $"extension{FormatGenericParameterList(ext.GenericParameters)} {FormatHoverType(ext.TargetTypeRef)}{FormatWhereClauses(ext.GenericParameters)}",
+            AliasSymbol a => $"alias {ResolutionContext.GetAliasDeclarationQualifiedName(a, ctx, includeModule: true)}{FormatGenericParameterList(a.GenericParameters)}{FormatWhereClauses(a.GenericParameters)} = {FormatHoverType(a.Target)}",
+            LabelSymbol lbl => $"(label) {lbl.Name.Text}",
+            _ => symbol.Name.Text
+        };
+    }
+
+    private string FormatHoverType(TypeRef type)
+    {
+        if (type.SpecialType is FunctionSemanticType { IsDelegate: false } fn)
+            return $"func({string.Join(", ", fn.ParameterTypes.Select(FormatHoverType))}) -> {FormatHoverType(fn.ReturnType)}";
+
+        return type.ToQualifiedString(Compilation.Context, includeModule: true);
+    }
+
+    private string FormatGenericParameterList(IReadOnlyList<SymbolHandle> genericParameterHandles)
+    {
+        if (genericParameterHandles.Count == 0)
+            return string.Empty;
+
+        var parts = new List<string>(genericParameterHandles.Count);
+        foreach (var gpH in genericParameterHandles)
+        {
+            if (Compilation.Context.GetGenericParameterSymbol(gpH) is { } gp)
+                parts.Add(FormatGenericParameterSignature(gp));
+        }
+        return parts.Count > 0 ? $"<{string.Join(", ", parts)}>" : string.Empty;
+    }
+
+    private string FormatGenericParameterSignature(GenericParameterSymbol gp)
+    {
+        var sb = new System.Text.StringBuilder();
+        if (gp.ParameterKind == GenericParameterKind.This)
+            sb.Append("this ");
+        sb.Append(gp.Name.Text);
+        if (gp.ParameterKind == GenericParameterKind.Integer)
+            sb.Append(" : int");
+        if (gp.IsVariadic)
+            sb.Append("...");
+        if (gp.HasSelfDefault)
+            sb.Append(" = this");
+        else if (gp.DefaultType is { } dt && !dt.IsError && !dt.IsUnresolved)
+            sb.Append(" = ").Append(FormatHoverType(dt));
+        return sb.ToString();
+    }
+
+    private string FormatGenericParameterHover(GenericParameterSymbol gp)
+    {
+        string clause = FormatWhereClauseForParameter(gp);
+        string sig = FormatGenericParameterSignature(gp);
+        return string.IsNullOrEmpty(clause)
+            ? $"(type parameter) {sig}"
+            : $"(type parameter) {sig} {clause}";
+    }
+
+    private string FormatWhereClauses(IReadOnlyList<SymbolHandle> genericParameterHandles)
+    {
+        if (genericParameterHandles.Count == 0)
+            return string.Empty;
+
+        var clauses = new List<string>();
+        foreach (var gpH in genericParameterHandles)
+        {
+            if (Compilation.Context.GetGenericParameterSymbol(gpH) is not { } gp)
+                continue;
+            string single = FormatWhereClauseForParameter(gp);
+            if (!string.IsNullOrEmpty(single))
+                clauses.Add(single);
+        }
+        return clauses.Count > 0 ? " " + string.Join(" ", clauses) : string.Empty;
+    }
+
+    private string FormatWhereClauseForParameter(GenericParameterSymbol gp)
+    {
+        var constraints = gp.Constraints
+            .Where(c => !c.IsError && !c.IsUnresolved)
+            .Select(FormatHoverType)
+            .ToList();
+        return constraints.Count > 0
+            ? $"where {gp.Name.Text} : {string.Join(", ", constraints)}"
+            : string.Empty;
+    }
 
     private string FormatVariableDeclaration(VariableFlags flags, TypeRef type, string name)
     {
@@ -838,19 +956,22 @@ public sealed class SemanticModel
         if (flags.HasFlag(VariableFlags.Mut) && type.SpecialType is not AliasSemanticType { IsMutable: true })
             prefix.Add("mut");
         string modifiers = prefix.Count > 0 ? string.Join(" ", prefix) + " " : string.Empty;
-        return $"{modifiers}{type.ToDisplayString(Compilation.Context)} {name}";
+        return $"{modifiers}{FormatHoverType(type)} {name}";
     }
 
     private string FormatParameterList(IReadOnlyList<SymbolHandle> parameterHandles) =>
         string.Join(", ", parameterHandles
             .Select(Compilation.Context.GetParameterSymbol)
             .Where(p => p != null)
-            .Select(p => FormatParameterDeclaration(p!)));
+            .Select(p => FormatParameterDeclaration(p!, includeReceiverType: false)));
 
-    private string FormatParameterDeclaration(ParameterSymbol p)
+    private string FormatParameterDeclaration(ParameterSymbol p, bool includeReceiverType)
     {
         if (p.IsReceiver)
         {
+            if (includeReceiverType)
+                return $"{FormatHoverType(p.Type)} this";
+
             return p.ReceiverKind switch
             {
                 ReceiverKind.Value => "this",
@@ -866,20 +987,7 @@ public sealed class SemanticModel
             };
         }
 
-        if (p.IsAlias)
-        {
-            var unwrapped = TypeRef.UnwrapDyn(p.Type);
-            if (unwrapped.SpecialType is ReferenceSemanticType rf)
-            {
-                string prefix = rf.IsMutable ? "mut &" : "&";
-                string target = rf.ElementType.ToDisplayString(Compilation.Context);
-                return p.Type.SpecialType is DynSemanticType
-                    ? $"dyn {prefix}{target} {p.Name.Text}"
-                    : $"{prefix}{target} {p.Name.Text}";
-            }
-        }
-
-        return $"{p.Type.ToDisplayString(Compilation.Context)} {p.Name.Text}";
+        return $"{FormatHoverType(p.Type)} {p.Name.Text}";
     }
 
     private string? GetQualifiedSymbolType(Symbol symbol) => symbol switch
@@ -887,16 +995,18 @@ public sealed class SemanticModel
         FunctionSymbol f => FormatFunctionFirstClassType(f.ReturnType, f.Parameters, f.EnclosingScope, isDelegate: false),
         MethodSymbol m => FormatFunctionFirstClassType(m.ReturnType, m.Parameters, m.EnclosingScope, isDelegate: !m.Flags.HasFlag(FunctionFlags.Static)),
         TypeSymbol t => t.SynthesizedClosureSignature is { } sig
-            ? $"closure({string.Join(", ", sig.ParameterTypes.Select(pt => pt.ToQualifiedString(Compilation.Context)))}) -> {sig.ReturnType.ToQualifiedString(Compilation.Context)}"
-            : ResolutionContext.GetQualifiedSymbolName(t, Compilation.Context),
-        NestedTypeSymbol nt => ResolutionContext.GetQualifiedSymbolName(nt, Compilation.Context),
+            ? $"closure({string.Join(", ", sig.ParameterTypes.Select(pt => pt.ToQualifiedString(Compilation.Context, includeModule: true)))}) -> {sig.ReturnType.ToQualifiedString(Compilation.Context, includeModule: true)}"
+            : ResolutionContext.GetQualifiedSymbolName(t, Compilation.Context, includeModule: true),
+        NestedTypeSymbol nt => ResolutionContext.GetQualifiedSymbolName(nt, Compilation.Context, includeModule: true),
         GlobalVariableSymbol g => FormatValueSymbolQualifiedType(g.Type, g.EnclosingScope),
         LocalVariableSymbol lv => FormatValueSymbolQualifiedType(lv.Type, lv.EnclosingScope),
-        ConstantSymbol c => c.Type.ToDisplayString(Compilation.Context),
+        ConstantSymbol c => c.Type.ToQualifiedString(Compilation.Context, includeModule: true),
         FieldSymbol fld => FormatValueSymbolQualifiedType(fld.Type, fld.EnclosingScope),
         ParameterSymbol p => FormatValueSymbolQualifiedType(p.Type, p.EnclosingScope),
         PropertySymbol prop => FormatValueSymbolQualifiedType(prop.Type, prop.EnclosingScope),
-        EnumVariantSymbol ev => Compilation.Context.GetTypeSymbol(ev.ContainingType)?.Name.Text,
+        EnumVariantSymbol ev => ev.ContainingType != default
+            ? ResolutionContext.GetQualifiedSymbolName(ev.ContainingType, Compilation.Context, includeModule: true)
+            : null,
         _ => null
     };
 
@@ -905,7 +1015,7 @@ public sealed class SemanticModel
         if (type.SpecialType is FunctionSemanticType fn)
             return FormatFunctionFirstClassType(fn.ReturnType, fn.ParameterTypes, scope, fn.IsDelegate);
 
-        return type.ToDisplayString(Compilation.Context);
+        return type.ToQualifiedString(Compilation.Context, includeModule: true);
     }
 
     private string FormatFunctionFirstClassType(TypeRef returnType, IReadOnlyList<SymbolHandle> parameterHandles, Scope scope, bool isDelegate)
@@ -924,51 +1034,18 @@ public sealed class SemanticModel
     {
         var ctx = Compilation.Context;
         string intrinsicName = isDelegate ? KnownIntrinsics.Delegate : KnownIntrinsics.Function;
-        string fnTypeName = intrinsicName;
-        if (ctx.DiscoveredIntrinsics.TryGet(intrinsicName, out var fnH) &&
-            ctx.GetTypeSymbol(fnH) is { } fnSym)
-        {
-            if (fnSym.ContainingNamespace != null && fnSym.ContainingNamespace != ctx.GlobalNamespace)
-            {
-                string nsPath = ResolutionContext.GetNamespacePath(fnSym.ContainingNamespace, ctx.GlobalNamespace);
-                bool hasNs = IsNamespaceActiveInSyntaxTree(nsPath) || ResolutionContext.IsNamespaceImported(scope, fnSym.ContainingNamespace);
-                fnTypeName = hasNs ? fnSym.Name.Text : $"{nsPath}.{fnSym.Name.Text}";
-            }
-            else
-            {
-                fnTypeName = fnSym.Name.Text;
-            }
-        }
+        string fnTypeName = (ctx.DiscoveredIntrinsics.TryGet(intrinsicName, out var fnH))
+            ? ResolutionContext.GetQualifiedSymbolName(fnH, ctx, includeModule: true)
+            : intrinsicName;
 
         var args = new List<string>(1 + parameterTypes.Count)
         {
-            returnType.ToDisplayString(ctx)
+            returnType.ToQualifiedString(ctx, includeModule: true)
         };
         foreach (var paramType in parameterTypes)
-            args.Add(paramType.ToDisplayString(ctx));
+            args.Add(paramType.ToQualifiedString(ctx, includeModule: true));
 
         return $"{fnTypeName}<{string.Join(", ", args)}>";
-    }
-
-    private bool IsNamespaceActiveInSyntaxTree(string nsPath)
-    {
-        foreach (var member in SyntaxTree.Root.Members)
-        {
-            if (member is TopLevelUsingDirective u && Compilation.Context.GetScopedSymbolName(u.Directive.Namespace).ToString() == nsPath)
-                return true;
-
-            if (member is NamespaceDeclaration nsDecl)
-            {
-                if (Compilation.Context.GetScopedSymbolName(nsDecl.Name).ToString() == nsPath)
-                    return true;
-                if (nsDecl.Body is NamespaceBlockBody block &&
-                    block.Usings.Any(bu => Compilation.Context.GetScopedSymbolName(bu.Namespace).ToString() == nsPath))
-                {
-                    return true;
-                }
-            }
-        }
-        return false;
     }
 
     private static string? GetSymbolDocumentation(Symbol symbol)
@@ -1001,6 +1078,51 @@ public sealed class SemanticModel
         _ => name?.ToString() ?? string.Empty
     };
 
+    /// <summary>
+    /// Creates a document symbol only when it has a non-empty name (or falls back for containers with valid children)
+    /// and clamps selection spans inside the enclosing range for LSP compliance during incomplete edits.
+    /// </summary>
+    private DocumentSymbolInfo? TryCreateDocumentSymbol(
+        string? name,
+        string kind,
+        TextSpan span,
+        TextSpan selectionSpan,
+        string? detail = null,
+        List<DocumentSymbolInfo>? children = null)
+    {
+        bool hasChildren = children is { Count: > 0 };
+        if (string.IsNullOrWhiteSpace(name))
+        {
+            if (!hasChildren)
+                return null;
+            name = "<unnamed>";
+        }
+
+        if (selectionSpan.Start < span.Start || selectionSpan.End > span.End)
+            selectionSpan = span;
+
+        return new DocumentSymbolInfo(
+            name,
+            kind,
+            TextSpanInfo.FromSpan(span, SyntaxTree.SourceText),
+            TextSpanInfo.FromSpan(selectionSpan, SyntaxTree.SourceText),
+            detail,
+            hasChildren ? children : null);
+    }
+
+    private void AddDocumentSymbol(
+        List<DocumentSymbolInfo> results,
+        string? name,
+        string kind,
+        TextSpan span,
+        TextSpan selectionSpan,
+        string? detail = null,
+        List<DocumentSymbolInfo>? children = null)
+    {
+        if (TryCreateDocumentSymbol(name, kind, span, selectionSpan, detail, children) is { } sym)
+            results.Add(sym);
+    }
+
     private void ExtractDocumentSymbols(IEnumerable<TopLevel> members, List<DocumentSymbolInfo> results)
     {
         foreach (var member in members)
@@ -1017,18 +1139,13 @@ public sealed class SemanticModel
                         var children = new List<DocumentSymbolInfo>();
                         if (nsDecl.Body is NamespaceBlockBody nsBlock)
                             ExtractDocumentSymbols(nsBlock.Members, children);
-                        results.Add(new DocumentSymbolInfo(
-                            GetNameText(nsDecl.Name),
-                            "namespace",
-                            TextSpanInfo.FromSpan(span, SyntaxTree.SourceText),
-                            TextSpanInfo.FromSpan(nameSpan, SyntaxTree.SourceText),
-                            null,
-                            children.Count > 0 ? children : null));
+                        AddDocumentSymbol(results, GetNameText(nsDecl.Name), "namespace", span, nameSpan, null, children);
                         break;
                     }
                 case TopLevelTypeDeclaration topType:
                     {
-                        results.Add(BuildTypeDocumentSymbol(topType.Type));
+                        if (BuildTypeDocumentSymbol(topType.Type) is { } typeSym)
+                            results.Add(typeSym);
                         break;
                     }
                 case TopLevelFunctionDeclaration topFn:
@@ -1036,12 +1153,7 @@ public sealed class SemanticModel
                         var fn = topFn.Function;
                         var span = fn.GetSpan() ?? default;
                         var nameSpan = fn.Signature.Identifier.GetSpan() ?? span;
-                        results.Add(new DocumentSymbolInfo(
-                            GetNameText(fn.Signature.Identifier),
-                            "function",
-                            TextSpanInfo.FromSpan(span, SyntaxTree.SourceText),
-                            TextSpanInfo.FromSpan(nameSpan, SyntaxTree.SourceText),
-                            fn.Signature.ReturnType?.ToString()));
+                        AddDocumentSymbol(results, GetNameText(fn.Signature.Identifier), "function", span, nameSpan, fn.Signature.ReturnType?.ToString());
                         break;
                     }
                 case TopLevelVariableDeclaration topVar:
@@ -1049,12 +1161,7 @@ public sealed class SemanticModel
                         var varDecl = topVar.Declaration;
                         var span = varDecl.GetSpan() ?? default;
                         var nameSpan = varDecl.Declarator.Identifier.GetSpan() ?? span;
-                        results.Add(new DocumentSymbolInfo(
-                            GetNameText(varDecl.Declarator.Identifier),
-                            "variable",
-                            TextSpanInfo.FromSpan(span, SyntaxTree.SourceText),
-                            TextSpanInfo.FromSpan(nameSpan, SyntaxTree.SourceText),
-                            varDecl.Type.ToString()));
+                        AddDocumentSymbol(results, GetNameText(varDecl.Declarator.Identifier), "variable", span, nameSpan, varDecl.Type.ToString());
                         break;
                     }
                 case TopLevelConstantDeclaration topConst:
@@ -1062,12 +1169,7 @@ public sealed class SemanticModel
                         var cd = topConst.Declaration;
                         var span = cd.GetSpan() ?? default;
                         var nameSpan = cd.Identifier.GetSpan() ?? span;
-                        results.Add(new DocumentSymbolInfo(
-                            GetNameText(cd.Identifier),
-                            "constant",
-                            TextSpanInfo.FromSpan(span, SyntaxTree.SourceText),
-                            TextSpanInfo.FromSpan(nameSpan, SyntaxTree.SourceText),
-                            cd.Type?.ToString()));
+                        AddDocumentSymbol(results, GetNameText(cd.Identifier), "constant", span, nameSpan, cd.Type?.ToString());
                         break;
                     }
                 case TopLevelMacroDeclaration topMacro:
@@ -1075,11 +1177,8 @@ public sealed class SemanticModel
                         var md = topMacro.Macro;
                         var span = md.GetSpan() ?? default;
                         var nameSpan = md.Name.GetSpan() ?? span;
-                        results.Add(new DocumentSymbolInfo(
-                            "$" + md.Name.Value,
-                            "macro",
-                            TextSpanInfo.FromSpan(span, SyntaxTree.SourceText),
-                            TextSpanInfo.FromSpan(nameSpan, SyntaxTree.SourceText)));
+                        var macroName = string.IsNullOrWhiteSpace(md.Name.Value) ? string.Empty : "$" + md.Name.Value;
+                        AddDocumentSymbol(results, macroName, "macro", span, nameSpan);
                         break;
                     }
                 case TopLevelAliasDeclaration topAlias:
@@ -1087,12 +1186,7 @@ public sealed class SemanticModel
                         var ad = topAlias.Alias;
                         var span = ad.GetSpan() ?? default;
                         var nameSpan = ad.Name.GetSpan() ?? span;
-                        results.Add(new DocumentSymbolInfo(
-                            GetNameText(ad.Name),
-                            "type",
-                            TextSpanInfo.FromSpan(span, SyntaxTree.SourceText),
-                            TextSpanInfo.FromSpan(nameSpan, SyntaxTree.SourceText),
-                            ad.Target.ToString()));
+                        AddDocumentSymbol(results, GetNameText(ad.Name), "type", span, nameSpan, ad.Target.ToString());
                         break;
                     }
                 case TopLevelExtensionDeclaration topExt:
@@ -1102,33 +1196,29 @@ public sealed class SemanticModel
                         var nameSpan = ed.TargetType.GetSpan() ?? span;
                         var children = new List<DocumentSymbolInfo>();
                         ExtractTypeBodyMembers(ed.Body, children);
-                        results.Add(new DocumentSymbolInfo(
-                            $"extension {ed.TargetType}",
-                            "struct",
-                            TextSpanInfo.FromSpan(span, SyntaxTree.SourceText),
-                            TextSpanInfo.FromSpan(nameSpan, SyntaxTree.SourceText),
-                            null,
-                            children.Count > 0 ? children : null));
+                        var targetText = ed.TargetType.ToString();
+                        var extName = string.IsNullOrWhiteSpace(targetText) ? string.Empty : $"extension {targetText}";
+                        AddDocumentSymbol(results, extName, "struct", span, nameSpan, null, children);
                         break;
                     }
             }
         }
     }
 
-    private DocumentSymbolInfo BuildTypeDocumentSymbol(TypeDeclaration td)
+    private DocumentSymbolInfo? BuildTypeDocumentSymbol(TypeDeclaration td)
     {
         var span = td.GetSpan() ?? default;
         var nameSpan = td.Name.GetSpan() ?? span;
         var children = new List<DocumentSymbolInfo>();
         ExtractTypeBodyMembers(td.Body, children);
 
-        return new DocumentSymbolInfo(
+        return TryCreateDocumentSymbol(
             GetNameText(td.Name),
             td.Kind.ToString().ToLowerInvariant(),
-            TextSpanInfo.FromSpan(span, SyntaxTree.SourceText),
-            TextSpanInfo.FromSpan(nameSpan, SyntaxTree.SourceText),
+            span,
+            nameSpan,
             null,
-            children.Count > 0 ? children : null);
+            children);
     }
 
     private void ExtractTypeBodyMembers(TypeBody body, List<DocumentSymbolInfo> children)
@@ -1139,11 +1229,7 @@ public sealed class SemanticModel
             {
                 var vSpan = variant.GetSpan() ?? default;
                 var vNameSpan = variant.Name.GetSpan() ?? vSpan;
-                children.Add(new DocumentSymbolInfo(
-                    GetNameText(variant.Name),
-                    "enumMember",
-                    TextSpanInfo.FromSpan(vSpan, SyntaxTree.SourceText),
-                    TextSpanInfo.FromSpan(vNameSpan, SyntaxTree.SourceText)));
+                AddDocumentSymbol(children, GetNameText(variant.Name), "enumMember", vSpan, vNameSpan);
             }
             ExtractMemberListSymbols(enumBody.Members, children);
         }
@@ -1160,19 +1246,15 @@ public sealed class SemanticModel
             switch (m)
             {
                 case MemberTypeDeclaration memType:
-                    children.Add(BuildTypeDocumentSymbol(memType.Type));
+                    if (BuildTypeDocumentSymbol(memType.Type) is { } nestedSym)
+                        children.Add(nestedSym);
                     break;
                 case MemberFunctionDeclaration memFn:
                     {
                         var fn = memFn.Function;
                         var mSpan = fn.GetSpan() ?? default;
                         var mNameSpan = fn.Signature.Identifier.GetSpan() ?? mSpan;
-                        children.Add(new DocumentSymbolInfo(
-                            GetNameText(fn.Signature.Identifier),
-                            "method",
-                            TextSpanInfo.FromSpan(mSpan, SyntaxTree.SourceText),
-                            TextSpanInfo.FromSpan(mNameSpan, SyntaxTree.SourceText),
-                            fn.Signature.ReturnType?.ToString()));
+                        AddDocumentSymbol(children, GetNameText(fn.Signature.Identifier), "method", mSpan, mNameSpan, fn.Signature.ReturnType?.ToString());
                         break;
                     }
                 case MemberFieldDeclaration memFld:
@@ -1180,24 +1262,14 @@ public sealed class SemanticModel
                         var fld = memFld.Declaration;
                         var fSpan = fld.GetSpan() ?? default;
                         var fNameSpan = fld.Declarator.Identifier.GetSpan() ?? fSpan;
-                        children.Add(new DocumentSymbolInfo(
-                            GetNameText(fld.Declarator.Identifier),
-                            "field",
-                            TextSpanInfo.FromSpan(fSpan, SyntaxTree.SourceText),
-                            TextSpanInfo.FromSpan(fNameSpan, SyntaxTree.SourceText),
-                            fld.Type.ToString()));
+                        AddDocumentSymbol(children, GetNameText(fld.Declarator.Identifier), "field", fSpan, fNameSpan, fld.Type.ToString());
                         break;
                     }
                 case MemberPropertyDeclaration memProp:
                     {
                         var pSpan = memProp.GetSpan() ?? default;
                         var pNameSpan = memProp.Identifier.GetSpan() ?? pSpan;
-                        children.Add(new DocumentSymbolInfo(
-                            GetNameText(memProp.Identifier),
-                            "property",
-                            TextSpanInfo.FromSpan(pSpan, SyntaxTree.SourceText),
-                            TextSpanInfo.FromSpan(pNameSpan, SyntaxTree.SourceText),
-                            memProp.Type.ToString()));
+                        AddDocumentSymbol(children, GetNameText(memProp.Identifier), "property", pSpan, pNameSpan, memProp.Type.ToString());
                         break;
                     }
                 case MemberConstantDeclaration memConst:
@@ -1205,47 +1277,1525 @@ public sealed class SemanticModel
                         var cd = memConst.Declaration;
                         var cSpan = cd.GetSpan() ?? default;
                         var cNameSpan = cd.Identifier.GetSpan() ?? cSpan;
-                        children.Add(new DocumentSymbolInfo(
-                            GetNameText(cd.Identifier),
-                            "constant",
-                            TextSpanInfo.FromSpan(cSpan, SyntaxTree.SourceText),
-                            TextSpanInfo.FromSpan(cNameSpan, SyntaxTree.SourceText),
-                            cd.Type?.ToString()));
+                        AddDocumentSymbol(children, GetNameText(cd.Identifier), "constant", cSpan, cNameSpan, cd.Type?.ToString());
                         break;
                     }
             }
         }
     }
 
-    private void AddTypeMemberCompletions(TypeRef type, List<CompletionItemInfo> results, HashSet<string> seen)
+    private static bool IsIdentifierChar(char c) => char.IsLetterOrDigit(c) || c == '_';
+
+    private (int Line, int Column) GetLineCol(int offset)
     {
-        var handle = Compilation.Context.GetType(type);
+        var text = SyntaxTree.SourceText;
+        int clamped = Math.Clamp(offset, 0, text.Length);
+        int line = text.GetLineIndex(clamped) + 1;
+        int col = clamped - text.Lines[line - 1].Start + 1;
+        return (line, col);
+    }
+
+    private (Scope Scope, SymbolHandle? CurrentType, ExtensionSymbol? CurrentExtension, bool InTypePosition, bool IsStaticContext)
+        ResolveCursorContext(int line, int column, int offset)
+    {
+        var context = Compilation.Context;
+        var fileScope = context.GetSyntaxScope(SyntaxTree.Root, context.GlobalScope);
+        Scope scope = fileScope;
+        SymbolHandle enclosingSym = default;
+        bool inTypePos = false;
+        bool isStatic = true;
+
+        var hit = FindNodeAndAncestorsAt(line, column);
+        if (hit is not null)
+        {
+            var chain = new List<SyntaxNode>(hit.Value.Ancestors.Count + 1);
+            chain.AddRange(hit.Value.Ancestors);
+            chain.Add(hit.Value.Node);
+
+            for (int i = chain.Count - 1; i >= 0; i--)
+            {
+                var node = chain[i];
+                if (ReferenceEquals(scope, fileScope))
+                {
+                    scope = context.GetSyntaxScope(node, scope);
+                    if (ReferenceEquals(scope, fileScope) && node is FunctionDeclaration fd)
+                        scope = context.GetSyntaxScope(fd.Body, scope);
+                }
+
+                if (enclosingSym == default && FindDeclaredSymbol(node) is { } declSym)
+                {
+                    if (declSym is FunctionSymbol or MethodSymbol or PropertySymbol or TypeSymbol or NestedTypeSymbol or ExtensionSymbol)
+                    {
+                        enclosingSym = ResolutionContext.GetHandle(declSym);
+                        isStatic = declSym switch
+                        {
+                            MethodSymbol m => m.Flags.HasFlag(FunctionFlags.Static),
+                            PropertySymbol p => p.Flags.HasFlag(FunctionFlags.Static),
+                            _ => true
+                        };
+                    }
+                }
+
+                if (node is TypeSyntax or TypeConstraint && !IsSpeculativeStatementStartType(node, chain, i))
+                    inTypePos = true;
+            }
+        }
+
+        // Also check lexical tokens immediately preceding cursor for incomplete declarations/type positions (e.g. 'Int32 ' -> identifier, '-> ' or ': ' -> type)
+        if (!inTypePos && offset > 0)
+            inTypePos = LooksLikeTypeAnnotationPosition(offset);
+
+        VisibilityAnalysisPass.ResolveEnclosingContext(context, enclosingSym, out var curType, out var curExt);
+        return (scope, curType, curExt, inTypePos, isStatic);
+    }
+
+    private bool IsSpeculativeStatementStartType(SyntaxNode node, IReadOnlyList<SyntaxNode> chain, int nodeIndex)
+    {
+        if (node is not TypeSyntax)
+            return false;
+
+        for (int j = nodeIndex - 1; j >= 0; j--)
+        {
+            if (chain[j] is LocalVariableDeclarationStatement localDecl)
+                return IsSpeculativeUnclosedVarDecl(localDecl.Declaration, localDecl.Semicolon);
+
+            if (chain[j] is TopLevelVariableDeclaration topVar)
+                return IsSpeculativeUnclosedVarDecl(topVar.Declaration, topVar.Semicolon);
+
+            if (chain[j] is FunctionDeclaration or TypeDeclaration or Parameter)
+                return false;
+        }
+
+        return false;
+    }
+
+    private bool IsSpeculativeUnclosedVarDecl(VariableDeclaration vd, Token semicolon)
+    {
+        if (vd.Modifiers.Count > 0)
+            return false;
+        if (semicolon.Kind == TokenKind.MissingToken)
+            return true;
+        if (vd.Type.GetSpan() is { } tSpan && vd.Declarator.GetSpan() is { } dSpan)
+        {
+            var src = SyntaxTree.SourceText;
+            return src.GetLineIndex(Math.Clamp(tSpan.End, 0, src.Length)) < src.GetLineIndex(Math.Clamp(dSpan.Start, 0, src.Length));
+        }
+        return false;
+    }
+
+    private bool LooksLikeTypeAnnotationPosition(int offset)
+    {
+        var text = SyntaxTree.SourceText;
+        int pos = offset - 1;
+        while (pos >= 0 && IsIdentifierChar(text[pos]))
+            pos--;
+        while (pos >= 0 && (text[pos] == ' ' || text[pos] == '\t'))
+            pos--;
+        if (pos >= 1 && text[pos] == '>' && text[pos - 1] == '-')
+            return IsReturnArrowAtOffset(pos - 1);
+        return false;
+    }
+
+    private bool IsReturnArrowAtOffset(int arrowStartOffset)
+    {
+        var (ln, col) = GetLineCol(arrowStartOffset + 1);
+        var hit = FindNodeAndAncestorsAt(ln, col);
+        if (hit is null)
+            return false;
+
+        foreach (var node in hit.Value.Ancestors.Prepend(hit.Value.Node))
+        {
+            if (node is FunctionSignature sig && sig.ArrowToken is { } arr &&
+                arr.Span.Start <= arrowStartOffset && arrowStartOffset < arr.Span.End)
+                return true;
+            if (node is FunctionTypeSyntax fts && fts.ArrowToken is { } ftArr &&
+                ftArr.Span.Start <= arrowStartOffset && arrowStartOffset < ftArr.Span.End)
+                return true;
+        }
+        return false;
+    }
+
+    private void AddScopeResolutionCompletions(
+        int colonColonStart,
+        SymbolHandle? currentType,
+        ExtensionSymbol? currentExtension,
+        List<CompletionItemInfo> results,
+        HashSet<string> seen)
+    {
+        string? qualifier = ReadIdentifierBefore(colonColonStart);
+        if (string.IsNullOrEmpty(qualifier))
+            return;
+
+        var context = Compilation.Context;
+        if (string.Equals(qualifier, "global", StringComparison.Ordinal))
+        {
+            AddNamespaceCompletions(context, context.GlobalNamespace, currentType, currentExtension, typesOnly: false, results, seen);
+            return;
+        }
+
+        if (context.ExternAliasesByName.TryGetValue(qualifier, out var extMod))
+        {
+            var srcCtx = extMod.SourceContext;
+            AddNamespaceCompletions(srcCtx, srcCtx.GlobalNamespace, currentType, currentExtension, typesOnly: false, results, seen);
+            return;
+        }
+
+        if (context.ModulesByName.TryGetValue(qualifier, out var namedModules))
+        {
+            foreach (var mod in namedModules)
+            {
+                var srcCtx = mod.SourceContext;
+                AddNamespaceCompletions(srcCtx, srcCtx.GlobalNamespace, currentType, currentExtension, typesOnly: false, results, seen);
+            }
+        }
+    }
+
+    private string? ReadIdentifierBefore(int offset)
+    {
+        var text = SyntaxTree.SourceText;
+        int end = offset;
+        while (end > 0 && (text[end - 1] == ' ' || text[end - 1] == '\t'))
+            end--;
+        int start = end;
+        while (start > 0 && IsIdentifierChar(text[start - 1]))
+            start--;
+        return start < end ? text.ToString(new TextSpan(start, end - start)) : null;
+    }
+
+    private bool TryResolveNamespaceBefore(
+        int dotOffset,
+        Scope scope,
+        out ResolutionContext? targetModule,
+        out NamespaceTrieNode nsNode)
+    {
+        targetModule = null;
+        nsNode = null!;
+
+        var chain = ReadQualifiedIdentifierChainBefore(dotOffset, out string? modQualifier);
+        if (chain.Count == 0)
+            return false;
+
+        var context = Compilation.Context;
+        if (modQualifier is not null)
+        {
+            List<ResolutionContext> candidateMods = [];
+            if (modQualifier == "global")
+                candidateMods.Add(context);
+            else if (context.ExternAliasesByName.TryGetValue(modQualifier, out var extMod))
+                candidateMods.Add(extMod.SourceContext);
+            else if (context.ModulesByName.TryGetValue(modQualifier, out var namedMods))
+                candidateMods.AddRange(namedMods.Select(m => m.SourceContext));
+
+            foreach (var mod in candidateMods)
+            {
+                if (WalkNamespaceNode(mod.GlobalNamespace, chain) is { } found &&
+                    ResolutionContext.HasOwnedSymbolsInSubtree(found, mod.ProjectId))
+                {
+                    targetModule = mod;
+                    nsNode = found;
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        foreach (var mod in GetAllSearchModules(context))
+        {
+            if (WalkNamespaceNode(mod.GlobalNamespace, chain) is { } globalFound)
+            {
+                targetModule = mod;
+                nsNode = globalFound;
+                return true;
+            }
+        }
+
+        foreach (var dir in GetActiveSearchNamespaces().Skip(1))
+        {
+            if (WalkNamespaceNode(dir, chain) is { } subFound)
+            {
+                targetModule = context;
+                nsNode = subFound;
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static NamespaceTrieNode? WalkNamespaceNode(NamespaceTrieNode root, IReadOnlyList<string> parts)
+    {
+        var cur = root;
+        foreach (var part in parts)
+        {
+            if (!cur.Next.TryGetValue(new SymbolPart(part), out var next))
+                return null;
+            cur = next;
+        }
+        return cur;
+    }
+
+    private List<(string Name, bool FollowsArrow)> ReadMemberAccessChainBefore(int opOffset, out string? moduleQualifier)
+    {
+        moduleQualifier = null;
+        var text = SyntaxTree.SourceText;
+        var parts = new List<(string Name, bool FollowsArrow)>();
+        int pos = opOffset;
+
+        while (true)
+        {
+            while (pos > 0 && (text[pos - 1] == ' ' || text[pos - 1] == '\t'))
+                pos--;
+            if (pos > 0 && text[pos - 1] == '>')
+            {
+                int depth = 1;
+                pos--;
+                while (pos > 0 && depth > 0)
+                {
+                    pos--;
+                    if (text[pos] == '>') depth++;
+                    else if (text[pos] == '<') depth--;
+                }
+                while (pos > 0 && (text[pos - 1] == ' ' || text[pos - 1] == '\t'))
+                    pos--;
+            }
+            int end = pos;
+            while (pos > 0 && IsIdentifierChar(text[pos - 1]))
+                pos--;
+            if (pos == end)
+                break;
+
+            string ident = text.ToString(new TextSpan(pos, end - pos));
+            int sepEnd = pos;
+            while (sepEnd > 0 && (text[sepEnd - 1] == ' ' || text[sepEnd - 1] == '\t'))
+                sepEnd--;
+            if (sepEnd >= 2 && text[sepEnd - 1] == ':' && text[sepEnd - 2] == ':')
+            {
+                parts.Add((ident, false));
+                moduleQualifier = ReadIdentifierBefore(sepEnd - 2);
+                break;
+            }
+            if (sepEnd >= 2 && text[sepEnd - 1] == '>' && text[sepEnd - 2] == '-')
+            {
+                parts.Add((ident, true));
+                pos = sepEnd - 2;
+                continue;
+            }
+            if (sepEnd >= 1 && text[sepEnd - 1] == '.')
+            {
+                parts.Add((ident, false));
+                pos = sepEnd - 1;
+                continue;
+            }
+
+            parts.Add((ident, false));
+            break;
+        }
+
+        parts.Reverse();
+        return parts;
+    }
+
+    private List<string> ReadQualifiedIdentifierChainBefore(int dotOffset, out string? moduleQualifier)
+    {
+        var chain = ReadMemberAccessChainBefore(dotOffset, out moduleQualifier);
+        return chain.Select(c => c.Name).ToList();
+    }
+
+    private bool TryResolveMemberReceiverBefore(
+        int opOffset,
+        Scope cursorScope,
+        SymbolHandle? currentType,
+        ExtensionSymbol? currentExtension,
+        out TypeRef receiverType,
+        out bool isStaticAccess,
+        out bool isExplicitInterfaceAccess)
+    {
+        receiverType = TypeRef.Unresolved;
+        isStaticAccess = false;
+        isExplicitInterfaceAccess = false;
+
+        int probeOffset = opOffset - 1;
+        while (probeOffset >= 0 && (SyntaxTree.SourceText[probeOffset] == ' ' || SyntaxTree.SourceText[probeOffset] == '\t'))
+            probeOffset--;
+        if (probeOffset < 0)
+            return false;
+
+        var (ln, col) = GetLineCol(probeOffset + 1);
+        var hit = FindNodeAndAncestorsAt(ln, col);
+        if (hit is not null)
+        {
+            Expression? receiver = null;
+            var mae = hit.Value.Ancestors.Prepend(hit.Value.Node)
+                .OfType<MemberAccessExpression>()
+                .FirstOrDefault(m => m.Dot.Span.Start == opOffset);
+            if (mae is not null)
+                receiver = mae.Expression;
+            else
+                receiver = hit.Value.Ancestors.Prepend(hit.Value.Node).OfType<Expression>()
+                    .FirstOrDefault(e => e.GetSpan() is { } sp && sp.End <= opOffset);
+
+            if (receiver is TypeAsExpression typeAs &&
+                ExpressionTypes.TryGetValue(typeAs, out var ifaceType))
+            {
+                receiverType = ifaceType;
+                isStaticAccess = false;
+                isExplicitInterfaceAccess = true;
+                return true;
+            }
+
+            if (receiver is TypeExpression typeExpr &&
+                ExpressionTypes.TryGetValue(typeExpr, out var explicitType))
+            {
+                receiverType = explicitType;
+                isStaticAccess = true;
+                return true;
+            }
+
+            if (receiver is not null)
+            {
+                if (NodeSymbols.TryGetValue(receiver, out var symH) &&
+                    Compilation.Context.GetSymbol(symH) is TypeSymbol or NestedTypeSymbol or AliasSymbol)
+                {
+                    receiverType = ExpressionTypes.TryGetValue(receiver, out var staticTyped) && !staticTyped.IsUnresolved && !staticTyped.IsError
+                        ? staticTyped
+                        : TypeRef.Resolved(symH);
+                    isStaticAccess = true;
+                    return true;
+                }
+
+                if (ExpressionTypes.TryGetValue(receiver, out var exprType) &&
+                    !exprType.IsUnresolved && !exprType.IsError && !exprType.IsInferred)
+                {
+                    receiverType = exprType;
+                    isStaticAccess = receiver is NamedExpression ne && ne.Identifier.MatchingKind is not MatchingKeywordKind.This &&
+                        exprType.Handle is { } eh && Compilation.Context.GetTypeSymbol(eh)?.Name.Text == ne.Identifier.Value;
+                    return true;
+                }
+            }
+        }
+
+        // Lexical fallback when AST did not bind incomplete member access (e.g. 'Int32.', 'list.', or 'map.entries.')
+        var memberChain = ReadMemberAccessChainBefore(opOffset, out string? modQualifier);
+        if (memberChain.Count == 0)
+            return false;
+
+        if (!memberChain.Any(c => c.FollowsArrow) &&
+            TryResolveTypeByChain(memberChain.Select(c => c.Name).ToList(), modQualifier, cursorScope, currentType, currentExtension, out var resolvedStaticType))
+        {
+            // Prefer local value/variable binding if root is a local/parameter in single-hop or instance chain
+            if (modQualifier is not null || !TryResolveRootValueReceiver(memberChain[0].Name, cursorScope, currentType, currentExtension, out _, out _, out _))
+            {
+                receiverType = resolvedStaticType;
+                isStaticAccess = true;
+                return true;
+            }
+        }
+
+        if (modQualifier is null && TryResolveValueMemberChain(memberChain, cursorScope, currentType, currentExtension, out _, out receiverType, out isStaticAccess))
+            return true;
+
+        return false;
+    }
+
+    private Symbol? TryResolveSpeculativeTypeMemberSymbol(SyntaxNode node, IReadOnlyList<SyntaxNode> ancestors)
+    {
+        SimpleType? targetSimple = node as SimpleType;
+        if (targetSimple is null && node is Token && ancestors.Count > 0 && ancestors[^1] is SimpleType parentSimple)
+            targetSimple = parentSimple;
+        if (targetSimple is null)
+            return null;
+
+        int simpleIdx = ancestors.Count;
+        for (int k = ancestors.Count - 1; k >= 0; k--)
+        {
+            if (ReferenceEquals(ancestors[k], targetSimple))
+            {
+                simpleIdx = k;
+                break;
+            }
+        }
+
+        bool inUnresolvedVarDeclType = false;
+        var qualifiedChain = new List<(string Name, bool FollowsArrow)>();
+        TypeSyntax prevNode = targetSimple;
+
+        for (int i = simpleIdx - 1; i >= 0; i--)
+        {
+            var anc = ancestors[i];
+            if (anc is QualifiedType qt)
+            {
+                if (ReferenceEquals(qt.Right, prevNode))
+                {
+                    CollectQualifiedLeftParts(qt.Left, qualifiedChain);
+                    prevNode = qt;
+                    continue;
+                }
+                if (ReferenceEquals(qt.Left, prevNode))
+                {
+                    prevNode = qt;
+                    continue;
+                }
+            }
+
+            if (anc is VariableDeclaration vd && ReferenceEquals(vd.Type, prevNode))
+            {
+                if (i - 1 >= 0 && ancestors[i - 1] is LocalVariableDeclarationStatement or TopLevelVariableDeclaration)
+                {
+                    inUnresolvedVarDeclType = !NodeSymbols.ContainsKey(prevNode) &&
+                        !NodeSymbols.ContainsKey(targetSimple);
+                }
+            }
+            break;
+        }
+
+        if (!inUnresolvedVarDeclType)
+            return null;
+
+        qualifiedChain.Add((targetSimple.Name.Value, false));
+
+        var context = Compilation.Context;
+        Scope scope = context.GetSyntaxScope(SyntaxTree.Root, context.GlobalScope);
+        var rootScope = scope;
+        SymbolHandle enclosingSym = default;
+        for (int i = ancestors.Count - 1; i >= 0; i--)
+        {
+            var anc = ancestors[i];
+            if (ReferenceEquals(scope, rootScope))
+                scope = context.GetSyntaxScope(anc, scope);
+            if (enclosingSym == default && FindDeclaredSymbol(anc) is { } decl &&
+                decl is FunctionSymbol or MethodSymbol or PropertySymbol or TypeSymbol or NestedTypeSymbol or ExtensionSymbol)
+            {
+                enclosingSym = ResolutionContext.GetHandle(decl);
+            }
+        }
+
+        VisibilityAnalysisPass.ResolveEnclosingContext(context, enclosingSym, out var curType, out var curExt);
+        return TryResolveValueMemberChain(qualifiedChain, scope, curType, curExt, out var resolvedSym, out _, out _)
+            ? resolvedSym
+            : null;
+    }
+
+    private static void CollectQualifiedLeftParts(TypeSyntax left, List<(string Name, bool FollowsArrow)> parts)
+    {
+        if (left is QualifiedType qt)
+        {
+            CollectQualifiedLeftParts(qt.Left, parts);
+            CollectQualifiedLeftParts(qt.Right, parts);
+        }
+        else if (left is SimpleType st)
+        {
+            parts.Add((st.Name.Value, false));
+        }
+    }
+
+    private bool TryResolveValueMemberChain(
+        IReadOnlyList<(string Name, bool FollowsArrow)> memberChain,
+        Scope cursorScope,
+        SymbolHandle? currentType,
+        ExtensionSymbol? currentExtension,
+        out Symbol? lastSymbol,
+        out TypeRef receiverType,
+        out bool isStaticAccess)
+    {
+        lastSymbol = null;
+        receiverType = TypeRef.Unresolved;
+        isStaticAccess = false;
+
+        if (memberChain.Count == 0 ||
+            !TryResolveRootValueReceiver(memberChain[0].Name, cursorScope, currentType, currentExtension, out lastSymbol, out var curType, out bool curStatic))
+        {
+            return false;
+        }
+
+        for (int i = 1; i < memberChain.Count; i++)
+        {
+            var (segName, followsArrow) = memberChain[i];
+            if (followsArrow)
+            {
+                if (!ExpressionResolutionPass.TryResolveIndirectTargetType(Compilation.Context, curType, out curType))
+                    return false;
+                curStatic = false;
+            }
+
+            if (!TryResolveMemberTypeOn(curType, curStatic, segName, currentType, currentExtension, out lastSymbol, out var nextType, out bool nextStatic))
+                return false;
+
+            curType = nextType;
+            curStatic = nextStatic;
+        }
+
+        receiverType = curType;
+        isStaticAccess = curStatic;
+        return true;
+    }
+
+    private bool TryResolveRootValueReceiver(
+        string ident,
+        Scope cursorScope,
+        SymbolHandle? currentType,
+        ExtensionSymbol? currentExtension,
+        out Symbol? rootSymbol,
+        out TypeRef receiverType,
+        out bool isStaticAccess)
+    {
+        rootSymbol = null;
+        receiverType = TypeRef.Unresolved;
+        isStaticAccess = false;
+
+        if (ident == "this" && currentType is { } ct)
+        {
+            rootSymbol = Compilation.Context.GetSymbol(ct);
+            receiverType = TypeRef.Resolved(ct);
+            return true;
+        }
+
+        var part = new SymbolPart(ident);
+        for (Scope? s = cursorScope; s is not null; s = s.Parent)
+        {
+            foreach (var sym in s.GetLocalSymbols(part))
+            {
+                if (sym is TypeSymbol or NestedTypeSymbol or AliasSymbol)
+                    continue;
+                if (TryGetSymbolValueType(sym, out var valType))
+                {
+                    rootSymbol = sym;
+                    receiverType = valType;
+                    return true;
+                }
+            }
+        }
+
+        if (currentType is { } enclosingTypeH &&
+            Compilation.Context.GetSymbol(enclosingTypeH) is { } ownerSym)
+        {
+            var ownerScope = ownerSym.EnclosingScope.GetChildScope(enclosingTypeH) ?? ownerSym.EnclosingScope;
+            foreach (var memSym in ownerScope.GetLocalSymbols(part))
+            {
+                if (VisibilityAnalysisPass.IsSymbolAccessibleFrom(Compilation.Context, memSym, currentType, currentExtension) &&
+                    TryGetSymbolValueType(memSym, out var memType))
+                {
+                    rootSymbol = memSym;
+                    receiverType = memType;
+                    isStaticAccess = memSym is FieldSymbol fld ? fld.Flags.HasFlag(VariableFlags.Static)
+                        : memSym is PropertySymbol prop && prop.Flags.HasFlag(FunctionFlags.Static);
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private bool TryResolveMemberTypeOn(
+        TypeRef ownerType,
+        bool isStaticAccess,
+        string memberName,
+        SymbolHandle? currentType,
+        ExtensionSymbol? currentExtension,
+        out Symbol? memberSymbol,
+        out TypeRef memberType,
+        out bool memberIsStatic,
+        HashSet<SymbolHandle>? visitedTypes = null)
+    {
+        memberSymbol = null;
+        memberType = TypeRef.Unresolved;
+        memberIsStatic = false;
+        var context = Compilation.Context;
+
+        ownerType = UnwrapForMemberCompletion(ownerType);
+        if (ownerType.IsError || ownerType.IsUnresolved)
+            return false;
+
+        if (!isStaticAccess && ownerType.SpecialType is ReferenceSemanticType or PointerSemanticType)
+        {
+            string req = ownerType.SpecialType switch
+            {
+                ReferenceSemanticType r => r.IsMutable ? KnownIntrinsics.MutableReference : KnownIntrinsics.Reference,
+                PointerSemanticType p => p.IsMutable ? KnownIntrinsics.MutablePointer : KnownIntrinsics.Pointer,
+                _ => KnownIntrinsics.Reference
+            };
+            if (context.DiscoveredIntrinsics.TryGet(req, out var refH))
+                ownerType = TypeRef.Resolved(refH);
+        }
+
+        var handle = context.GetType(ownerType);
+        if (!handle.HasValue)
+            return false;
+
+        visitedTypes ??= [];
+        var unwrappedH = context.UnwrapAlias(handle.Value);
+        if (!visitedTypes.Add(unwrappedH))
+            return false;
+
+        var ownerSym = context.GetSymbol(unwrappedH);
+        if (ownerSym is null)
+            return false;
+
+        var typeArgs = BuildGenericSubstitutionsForType(ownerSym, ownerType);
+        var ownerScope = ownerSym.EnclosingScope.GetChildScope(unwrappedH) ?? ownerSym.EnclosingScope;
+
+        foreach (var sym in ownerScope.GetLocalSymbols(new SymbolPart(memberName)))
+        {
+            if (TryExtractMemberType(sym, isStaticAccess, currentType, currentExtension, typeArgs, out memberType, out memberIsStatic))
+            {
+                memberSymbol = sym;
+                return true;
+            }
+        }
+
+        IReadOnlyList<TypeRef> baseTypes = ownerSym switch
+        {
+            TypeSymbol ts => ts.BaseTypes,
+            NestedTypeSymbol nts => nts.BaseTypes,
+            GenericParameterSymbol gp => gp.Constraints,
+            _ => []
+        };
+        foreach (var baseType in baseTypes)
+        {
+            if (baseType.Handle is { } bh && TypeRef.IsInterfaceHandle(context.UnwrapAlias(bh), context))
+                continue;
+            var subBase = typeArgs.Count > 0 ? baseType.Substitute(typeArgs) : baseType;
+            if (TryResolveMemberTypeOn(subBase, isStaticAccess, memberName, currentType, currentExtension, out memberSymbol, out memberType, out memberIsStatic, visitedTypes))
+                return true;
+        }
+
+        foreach (var ext in context.ExtensionSymbols)
+        {
+            if (ext.Accessibility == Accessibility.Internal && !context.IsDeclaredInCurrentProject(ResolutionContext.GetHandle(ext)))
+                continue;
+            if (ext.TargetTypeRef.IsError || ext.TargetTypeRef.IsUnresolved)
+                continue;
+
+            var extArgs = new Dictionary<SymbolHandle, TypeRef>();
+            bool matched = ExpressionResolutionPass.TryUnifyExtensionTarget(context, ext.TargetTypeRef, ownerType, ext.GenericParameters, extArgs) ||
+                           (isStaticAccess && ext.TargetTypeHandle is { } eth && context.UnwrapAlias(eth) == unwrappedH);
+            if (!matched)
+                continue;
+
+            foreach (var sym in ext.Scope.GetLocalSymbols(new SymbolPart(memberName)))
+            {
+                if (TryExtractMemberType(sym, isStaticAccess, currentType, currentExtension, extArgs, out memberType, out memberIsStatic))
+                {
+                    memberSymbol = sym;
+                    return true;
+                }
+            }
+        }
+
+        if (!isStaticAccess && new Maho.Resolution.Ownership.OwnershipTypeClassifier(context).IsOwningIndirection(ownerType, out var pointeeType))
+        {
+            if (TryResolveMemberTypeOn(pointeeType, isStaticAccess: false, memberName, currentType, currentExtension, out memberSymbol, out memberType, out memberIsStatic, visitedTypes))
+                return true;
+        }
+
+        return false;
+    }
+
+    private bool TryExtractMemberType(
+        Symbol sym,
+        bool isStaticAccess,
+        SymbolHandle? currentType,
+        ExtensionSymbol? currentExtension,
+        Dictionary<SymbolHandle, TypeRef> typeArgs,
+        out TypeRef memberType,
+        out bool memberIsStatic)
+    {
+        memberType = TypeRef.Unresolved;
+        memberIsStatic = false;
+        var context = Compilation.Context;
+
+        if (sym is FieldSymbol f && f.Flags.HasFlag(VariableFlags.Static) == isStaticAccess &&
+            VisibilityAnalysisPass.IsSymbolAccessibleFrom(context, f, currentType, currentExtension))
+        {
+            memberType = typeArgs.Count > 0 ? f.Type.Substitute(typeArgs) : f.Type;
+            return !memberType.IsError && !memberType.IsUnresolved;
+        }
+
+        if (sym is PropertySymbol p &&
+            !p.Flags.HasFlag(FunctionFlags.InterfaceScoped) && p.ExplicitInterfaceName is null &&
+            p.Flags.HasFlag(FunctionFlags.Static) == isStaticAccess &&
+            VisibilityAnalysisPass.IsSymbolAccessibleFrom(context, p, currentType, currentExtension))
+        {
+            memberType = typeArgs.Count > 0 ? p.Type.Substitute(typeArgs) : p.Type;
+            return !memberType.IsError && !memberType.IsUnresolved;
+        }
+
+        if (isStaticAccess && sym is NestedTypeSymbol nt &&
+            VisibilityAnalysisPass.IsSymbolAccessibleFrom(context, nt, currentType, currentExtension))
+        {
+            memberType = TypeRef.Resolved(ResolutionContext.GetHandle(nt));
+            memberIsStatic = true;
+            return true;
+        }
+
+        return false;
+    }
+
+    private bool TryResolveTypeByChain(
+        IReadOnlyList<string> chain,
+        string? modQualifier,
+        Scope cursorScope,
+        SymbolHandle? currentType,
+        ExtensionSymbol? currentExtension,
+        out TypeRef typeRef)
+    {
+        typeRef = TypeRef.Unresolved;
+        var context = Compilation.Context;
+
+        if (modQualifier is not null)
+        {
+            List<ResolutionContext> mods = [];
+            if (modQualifier == "global")
+                mods.Add(context);
+            else if (context.ExternAliasesByName.TryGetValue(modQualifier, out var em))
+                mods.Add(em.SourceContext);
+            else if (context.ModulesByName.TryGetValue(modQualifier, out var mm))
+                mods.AddRange(mm.Select(m => m.SourceContext));
+
+            foreach (var mod in mods)
+            {
+                var parts = chain.Select(c => new SymbolPart(c)).ToArray();
+                var hits = mod.GlobalScope.ResolveType(new SymbolName(parts));
+                if (hits.Count == 0 && chain.Count > 1)
+                {
+                    var ns = WalkNamespaceNode(mod.GlobalNamespace, chain.Take(chain.Count - 1).ToList());
+                    if (ns is not null)
+                        hits = ns.GetSymbols(new SymbolPart(chain[^1])).Where(s => s.ProjectId == mod.ProjectId).ToList();
+                }
+                if (hits.Count > 0)
+                {
+                    var target = UnwrapAliasSymbol(hits[0]);
+                    typeRef = TypeRef.Resolved(ResolutionContext.GetHandle(target));
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        if (chain.Count == 1)
+        {
+            var part = new SymbolPart(chain[0]);
+            foreach (var sym in cursorScope.GetTypeSymbols(part))
+            {
+                if (sym is TypeSymbol or NestedTypeSymbol or AliasSymbol &&
+                    VisibilityAnalysisPass.IsSymbolAccessibleFrom(context, sym, currentType, currentExtension))
+                {
+                    typeRef = TypeRef.Resolved(ResolutionContext.GetHandle(UnwrapAliasSymbol(sym)));
+                    return true;
+                }
+            }
+
+            foreach (var ns in GetActiveSearchNamespaces())
+            {
+                foreach (var sym in ns.GetSymbols(part))
+                {
+                    if (sym is TypeSymbol or NestedTypeSymbol or AliasSymbol &&
+                        VisibilityAnalysisPass.IsSymbolAccessibleFrom(context, sym, currentType, currentExtension))
+                    {
+                        typeRef = TypeRef.Resolved(ResolutionContext.GetHandle(UnwrapAliasSymbol(sym)));
+                        return true;
+                    }
+                }
+            }
+
+            foreach (var mod in GetAllSearchModules(context))
+            {
+                foreach (var sym in mod.GlobalScope.GetLocalSymbols(part))
+                {
+                    if (sym is TypeSymbol or NestedTypeSymbol or AliasSymbol &&
+                        VisibilityAnalysisPass.IsSymbolAccessibleFrom(context, sym, currentType, currentExtension))
+                    {
+                        typeRef = TypeRef.Resolved(ResolutionContext.GetHandle(UnwrapAliasSymbol(sym)));
+                        return true;
+                    }
+                }
+            }
+        }
+        else
+        {
+            var prefixParts = chain.Take(chain.Count - 1).ToList();
+            var leafPart = new SymbolPart(chain[^1]);
+            foreach (var mod in GetAllSearchModules(context))
+            {
+                var ns = WalkNamespaceNode(mod.GlobalNamespace, prefixParts);
+                if (ns is not null)
+                {
+                    foreach (var sym in ns.GetSymbols(leafPart))
+                    {
+                        if (sym is TypeSymbol or NestedTypeSymbol or AliasSymbol &&
+                            VisibilityAnalysisPass.IsSymbolAccessibleFrom(context, sym, currentType, currentExtension))
+                        {
+                            typeRef = TypeRef.Resolved(ResolutionContext.GetHandle(UnwrapAliasSymbol(sym)));
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private Symbol UnwrapAliasSymbol(Symbol sym)
+    {
+        if (sym is AliasSymbol al && al.Target.Handle is { } th && Compilation.Context.GetSymbol(th) is { } target)
+            return UnwrapAliasSymbol(target);
+        return sym;
+    }
+
+    private static bool TryGetSymbolValueType(Symbol sym, out TypeRef type)
+    {
+        switch (sym)
+        {
+            case LocalVariableSymbol lv: type = lv.Type; return !type.IsUnresolved && !type.IsError;
+            case ParameterSymbol p: type = p.Type; return !type.IsUnresolved && !type.IsError;
+            case FieldSymbol f: type = f.Type; return !type.IsUnresolved && !type.IsError;
+            case PropertySymbol prop: type = prop.Type; return !type.IsUnresolved && !type.IsError;
+            case GlobalVariableSymbol g: type = g.Type; return !type.IsUnresolved && !type.IsError;
+            case ConstantSymbol c: type = c.Type; return !type.IsUnresolved && !type.IsError;
+            default: type = TypeRef.Unresolved; return false;
+        }
+    }
+
+    private void AddNamespaceCompletions(
+        ResolutionContext moduleContext,
+        NamespaceTrieNode nsNode,
+        SymbolHandle? currentType,
+        ExtensionSymbol? currentExtension,
+        bool typesOnly,
+        List<CompletionItemInfo> results,
+        HashSet<string> seen)
+    {
+        foreach (var (part, childNs) in nsNode.Next)
+        {
+            if (ResolutionContext.HasOwnedSymbolsInSubtree(childNs, moduleContext.ProjectId) && seen.Add(part.Text))
+                results.Add(new CompletionItemInfo(part.Text, "namespace", $"namespace {part.Text}"));
+        }
+
+        foreach (var sym in nsNode.Symbols)
+        {
+            if (sym.ProjectId != moduleContext.ProjectId)
+                continue;
+            if (typesOnly && sym is not (TypeSymbol or NestedTypeSymbol or AliasSymbol))
+                continue;
+            if (!VisibilityAnalysisPass.IsSymbolAccessibleFrom(Compilation.Context, sym, currentType, currentExtension))
+                continue;
+
+            AddSymbolCompletionItem(sym, null, results, seen);
+        }
+    }
+
+    private void AddTypeMemberCompletions(
+        TypeRef type,
+        bool isStaticAccess,
+        bool isExplicitInterfaceAccess,
+        SymbolHandle? currentType,
+        ExtensionSymbol? currentExtension,
+        List<CompletionItemInfo> results,
+        HashSet<string> seen,
+        HashSet<SymbolHandle>? visitedTypes = null)
+    {
+        var context = Compilation.Context;
+        type = UnwrapForMemberCompletion(type);
+        if (type.IsError || type.IsUnresolved)
+            return;
+
+        if (!isStaticAccess && !isExplicitInterfaceAccess &&
+            type.SpecialType is ReferenceSemanticType or PointerSemanticType)
+        {
+            string req = type.SpecialType switch
+            {
+                ReferenceSemanticType r => r.IsMutable ? KnownIntrinsics.MutableReference : KnownIntrinsics.Reference,
+                PointerSemanticType p => p.IsMutable ? KnownIntrinsics.MutablePointer : KnownIntrinsics.Pointer,
+                _ => KnownIntrinsics.Reference
+            };
+            if (context.DiscoveredIntrinsics.TryGet(req, out var refH))
+                type = TypeRef.Resolved(refH);
+        }
+
+        var handle = context.GetType(type);
         if (!handle.HasValue)
             return;
 
-        foreach (var m in Compilation.Context.MethodSymbols)
+        visitedTypes ??= [];
+        var unwrappedH = context.UnwrapAlias(handle.Value);
+        if (!visitedTypes.Add(unwrappedH))
+            return;
+
+        var ownerSym = context.GetSymbol(unwrappedH);
+        if (ownerSym is null)
+            return;
+
+        bool isInterfaceOwner = ownerSym is TypeSymbol { TypeKind: Resolution.TypeKind.Interface }
+            or NestedTypeSymbol { TypeKind: Resolution.TypeKind.Interface };
+        bool allowInterfaceMethods = isExplicitInterfaceAccess || isInterfaceOwner || unwrappedH.Kind == SymbolKind.GenericParameter;
+
+        var typeArgs = BuildGenericSubstitutionsForType(ownerSym, type);
+        var ownerScope = ownerSym.EnclosingScope.GetChildScope(unwrappedH) ?? ownerSym.EnclosingScope;
+
+        foreach (var sym in ownerScope.Symbols.Values)
+            AddMemberSymbolCompletion(sym, isStaticAccess, allowInterfaceMethods, currentType, currentExtension, typeArgs, results, seen);
+
+        // Include enum variants directly owned by enum / sum types on static type access
+        if (isStaticAccess)
         {
-            if (m.Parent == handle && seen.Add(m.Name.Text))
+            foreach (var ev in context.EnumVariantSymbols)
             {
-                results.Add(new CompletionItemInfo(
-                    m.Name.Text,
-                    "method",
-                    m.ReturnType.ToDisplayString(Compilation.Context),
-                    null,
-                    $"{m.Name.Text}()"));
+                if (context.UnwrapAlias(ev.ContainingType) == unwrappedH &&
+                    VisibilityAnalysisPass.IsSymbolAccessibleFrom(context, ev, currentType, currentExtension) &&
+                    seen.Add(ev.Name.Text))
+                {
+                    string detail;
+                    if (ev.Parameters.Count > 0)
+                    {
+                        var payload = ev.Parameters
+                            .Select(h => context.GetParameterSymbol(h))
+                            .Where(p => p is not null)
+                            .Select(p => SubstituteAndFormat(p!.Type, typeArgs));
+                        detail = $"{ownerSym.Name.Text}.{ev.Name.Text}({string.Join(", ", payload)})";
+                    }
+                    else if (ev.Fields.Count > 0)
+                    {
+                        var fields = ev.Fields
+                            .Select(h => context.GetFieldSymbol(h))
+                            .Where(f => f is not null)
+                            .Select(f => $"{SubstituteAndFormat(f!.Type, typeArgs)} {f.Name.Text}");
+                        detail = $"{ownerSym.Name.Text}.{ev.Name.Text} {{ {string.Join(", ", fields)} }}";
+                    }
+                    else
+                    {
+                        detail = $"{ownerSym.Name.Text}.{ev.Name.Text}";
+                    }
+                    results.Add(new CompletionItemInfo(ev.Name.Text, "enumMember", detail, GetSymbolDocumentation(ev)));
+                }
             }
         }
 
-        foreach (var fld in Compilation.Context.FieldSymbols)
+        // Base types (skip interface bases on concrete types unless viewing explicitly as interface)
+        IReadOnlyList<TypeRef> baseTypes = ownerSym switch
         {
-            if (fld.Parent == handle && seen.Add(fld.Name.Text))
+            TypeSymbol ts => ts.BaseTypes,
+            NestedTypeSymbol nts => nts.BaseTypes,
+            GenericParameterSymbol gp => gp.Constraints,
+            _ => []
+        };
+        foreach (var baseType in baseTypes)
+        {
+            if (baseType.Handle is { } bh &&
+                TypeRef.IsInterfaceHandle(context.UnwrapAlias(bh), context) &&
+                !isExplicitInterfaceAccess &&
+                !isInterfaceOwner &&
+                unwrappedH.Kind != SymbolKind.GenericParameter)
             {
-                results.Add(new CompletionItemInfo(
-                    fld.Name.Text,
-                    "field",
-                    fld.Type.ToDisplayString(Compilation.Context)));
+                continue;
+            }
+
+            var subBase = typeArgs.Count > 0 ? baseType.Substitute(typeArgs) : baseType;
+            AddTypeMemberCompletions(subBase, isStaticAccess, isExplicitInterfaceAccess, currentType, currentExtension, results, seen, visitedTypes);
+        }
+
+        // Matching extensions (filtered by extension visibility & explicit-interface hiding)
+        if (!isExplicitInterfaceAccess)
+        {
+            foreach (var ext in context.ExtensionSymbols)
+            {
+                if (ext.Accessibility == Accessibility.Internal && !context.IsDeclaredInCurrentProject(ResolutionContext.GetHandle(ext)))
+                    continue;
+                if (ext.TargetTypeRef.IsError || ext.TargetTypeRef.IsUnresolved)
+                    continue;
+
+                var extArgs = new Dictionary<SymbolHandle, TypeRef>();
+                bool matched = ExpressionResolutionPass.TryUnifyExtensionTarget(context, ext.TargetTypeRef, type, ext.GenericParameters, extArgs) ||
+                               (isStaticAccess && ext.TargetTypeHandle is { } eth && context.UnwrapAlias(eth) == unwrappedH);
+                if (!matched)
+                    continue;
+
+                var extScope = ext.Scope;
+                foreach (var sym in extScope.Symbols.Values)
+                    AddMemberSymbolCompletion(sym, isStaticAccess, allowInterfaceMethods: false, currentType, currentExtension, extArgs, results, seen);
             }
         }
+
+        // Owning indirection dereference forwarding (e.g. Box<T> exposing T's non-InterfaceScoped instance members)
+        if (!isStaticAccess && !isExplicitInterfaceAccess &&
+            new OwnershipTypeClassifier(context).IsOwningIndirection(type, out var pointeeType))
+        {
+            AddTypeMemberCompletions(pointeeType, isStaticAccess: false, isExplicitInterfaceAccess: false, currentType, currentExtension, results, seen, visitedTypes);
+        }
+    }
+
+    private static TypeRef UnwrapForMemberCompletion(TypeRef type)
+    {
+        while (type.SpecialType is AliasSemanticType or DynSemanticType or UntaggedSemanticType ||
+               type.Kind == TypeRefKind.Untagged)
+        {
+            if (type.SpecialType is AliasSemanticType al)
+                type = al.TargetType;
+            else if (type.SpecialType is DynSemanticType dyn)
+                type = dyn.TargetType;
+            else if (type.SpecialType is UntaggedSemanticType unt)
+                type = unt.InnerType;
+            else
+                break;
+        }
+        return type;
+    }
+
+    private static Dictionary<SymbolHandle, TypeRef> BuildGenericSubstitutionsForType(Symbol ownerSym, TypeRef type)
+    {
+        var subs = new Dictionary<SymbolHandle, TypeRef>();
+        IReadOnlyList<SymbolHandle> gpHandles = ownerSym switch
+        {
+            TypeSymbol ts => ts.GenericParameters,
+            NestedTypeSymbol nts => nts.GenericParameters,
+            _ => []
+        };
+        if (gpHandles.Count == 0)
+            return subs;
+
+        IReadOnlyList<TypeRef>? args = type.SpecialType switch
+        {
+            GenericSemanticType gst => gst.TypeArguments,
+            OptionalSemanticType opt => [opt.ElementType],
+            SliceSemanticType sl => [sl.ElementType],
+            ArraySemanticType arr => [arr.ElementType],
+            PointerSemanticType ptr => [ptr.ElementType],
+            ReferenceSemanticType r => [r.ElementType],
+            _ => null
+        };
+        if (args is null)
+            return subs;
+
+        for (int i = 0; i < gpHandles.Count && i < args.Count; i++)
+            subs[gpHandles[i]] = args[i];
+        return subs;
+    }
+
+    private void AddMemberSymbolCompletion(
+        Symbol sym,
+        bool isStaticAccess,
+        bool allowInterfaceMethods,
+        SymbolHandle? currentType,
+        ExtensionSymbol? currentExtension,
+        Dictionary<SymbolHandle, TypeRef> typeArgs,
+        List<CompletionItemInfo> results,
+        HashSet<string> seen)
+    {
+        var context = Compilation.Context;
+
+        if (sym is MethodSymbol m)
+        {
+            if (m.Name.Text == "Construct")
+                return;
+            if (!allowInterfaceMethods && (m.Flags.HasFlag(FunctionFlags.InterfaceScoped) || m.ExplicitInterfaceName is not null))
+                return;
+            if (m.Flags.HasFlag(FunctionFlags.Static) != isStaticAccess)
+                return;
+            if (!VisibilityAnalysisPass.IsSymbolAccessibleFrom(context, m, currentType, currentExtension))
+                return;
+
+            AddMethodCompletionItem(m, typeArgs, results, seen);
+            return;
+        }
+
+        if (sym is PropertySymbol p)
+        {
+            if (!allowInterfaceMethods && (p.Flags.HasFlag(FunctionFlags.InterfaceScoped) || p.ExplicitInterfaceName is not null))
+                return;
+            if (p.Flags.HasFlag(FunctionFlags.Static) != isStaticAccess)
+                return;
+            if (!VisibilityAnalysisPass.IsSymbolAccessibleFrom(context, p, currentType, currentExtension))
+                return;
+
+            if (seen.Add(p.Name.Text))
+                results.Add(new CompletionItemInfo(p.Name.Text, "property", SubstituteAndFormat(p.Type, typeArgs), GetSymbolDocumentation(p)));
+            return;
+        }
+
+        if (sym is FieldSymbol f)
+        {
+            if (f.Flags.HasFlag(VariableFlags.Static) != isStaticAccess)
+                return;
+            if (!VisibilityAnalysisPass.IsSymbolAccessibleFrom(context, f, currentType, currentExtension))
+                return;
+
+            if (seen.Add(f.Name.Text))
+                results.Add(new CompletionItemInfo(f.Name.Text, "field", SubstituteAndFormat(f.Type, typeArgs), GetSymbolDocumentation(f)));
+            return;
+        }
+
+        if (isStaticAccess && sym is ConstantSymbol or NestedTypeSymbol or EnumVariantSymbol)
+        {
+            if (!VisibilityAnalysisPass.IsSymbolAccessibleFrom(context, sym, currentType, currentExtension))
+                return;
+
+            AddSymbolCompletionItem(sym, typeArgs, results, seen);
+        }
+    }
+
+    private void AddMethodCompletionItem(
+        MethodSymbol m,
+        Dictionary<SymbolHandle, TypeRef> typeArgs,
+        List<CompletionItemInfo> results,
+        HashSet<string> seen)
+    {
+        var context = Compilation.Context;
+        if (!seen.Add(m.Name.Text))
+            return;
+
+        var paramParts = new List<string>(m.Parameters.Count);
+        foreach (var pH in m.Parameters)
+        {
+            if (context.GetParameterSymbol(pH) is not { } p)
+                continue;
+            if (p.IsReceiver)
+                continue;
+            paramParts.Add($"{SubstituteAndFormat(p.Type, typeArgs)} {p.Name.Text}");
+        }
+
+        string detail = $"func {m.Name.Text}({string.Join(", ", paramParts)}) -> {SubstituteAndFormat(m.ReturnType, typeArgs)}";
+        results.Add(new CompletionItemInfo(m.Name.Text, "method", detail, GetSymbolDocumentation(m)));
+    }
+
+    private void AddLexicalScopeCompletions(
+        Scope cursorScope,
+        int cursorOffset,
+        bool isStaticContext,
+        SymbolHandle? currentType,
+        ExtensionSymbol? currentExtension,
+        List<CompletionItemInfo> results,
+        HashSet<string> seen)
+    {
+        var context = Compilation.Context;
+        var fileScope = context.GetSyntaxScope(SyntaxTree.Root, context.GlobalScope);
+        if (ReferenceEquals(cursorScope, fileScope))
+        {
+            foreach (var fn in context.FunctionSymbols)
+            {
+                if (fn.Syntax is null && ReferenceEquals(fn.EnclosingScope, fileScope) &&
+                    fileScope.GetChildScope(ResolutionContext.GetHandle(fn)) is { } topMainScope)
+                {
+                    CollectScopeLocals(topMainScope, cursorOffset, results, seen);
+                }
+            }
+        }
+
+        for (Scope? s = cursorScope; s is not null && !ReferenceEquals(s, context.GlobalScope); s = s.Parent)
+            CollectScopeLocals(s, cursorOffset, results, seen);
+
+        if (!isStaticContext && (currentType is not null || currentExtension is not null) && seen.Add("this"))
+            results.Add(new CompletionItemInfo("this", "keyword", "this"));
+    }
+
+    private void CollectScopeLocals(Scope s, int cursorOffset, List<CompletionItemInfo> results, HashSet<string> seen)
+    {
+        foreach (var sym in s.Symbols.Values)
+        {
+            if (sym is LocalVariableSymbol lv)
+            {
+                if (lv.Name.Text == "_")
+                    continue;
+                var declSource = lv.DeclarationNode?.GetSource() ?? lv.Syntax?.GetSource();
+                var declSpan = lv.Syntax?.Declarator.GetSpan() ?? lv.DeclarationNode?.GetSpan() ?? lv.Syntax?.GetSpan();
+                if (declSpan.HasValue && ReferenceEquals(declSource, SyntaxTree.SourceText))
+                {
+                    if (declSpan.Value.Start > cursorOffset)
+                        continue;
+                    if (lv.Syntax?.Declarator.Initializer?.GetSpan() is { } initSpan &&
+                        initSpan.Start <= cursorOffset && cursorOffset <= initSpan.End)
+                    {
+                        continue;
+                    }
+                }
+                AddSymbolCompletionItem(lv, null, results, seen);
+            }
+            else if (sym is ParameterSymbol p)
+            {
+                if (p.IsReceiver)
+                    continue;
+                AddSymbolCompletionItem(p, null, results, seen);
+            }
+            else if (sym is ConstantSymbol c && c.Parent != default)
+            {
+                AddSymbolCompletionItem(c, null, results, seen);
+            }
+        }
+    }
+
+    private void AddEnclosingTypeCompletions(
+        SymbolHandle? currentType,
+        ExtensionSymbol? currentExtension,
+        bool isStaticContext,
+        List<CompletionItemInfo> results,
+        HashSet<string> seen)
+    {
+        var context = Compilation.Context;
+        if (currentExtension is not null)
+        {
+            foreach (var gpH in currentExtension.GenericParameters)
+            {
+                if (context.GetGenericParameterSymbol(gpH) is { } gp && seen.Add(gp.Name.Text))
+                    results.Add(new CompletionItemInfo(gp.Name.Text, "typeParameter", gp.Name.Text));
+            }
+        }
+
+        if (currentType is not { } th)
+            return;
+
+        if (context.GetSymbol(th) is TypeSymbol ts)
+        {
+            foreach (var gpH in ts.GenericParameters)
+            {
+                if (context.GetGenericParameterSymbol(gpH) is { } gp && seen.Add(gp.Name.Text))
+                    results.Add(new CompletionItemInfo(gp.Name.Text, "typeParameter", gp.Name.Text));
+            }
+        }
+        else if (context.GetSymbol(th) is NestedTypeSymbol nts)
+        {
+            foreach (var gpH in nts.GenericParameters)
+            {
+                if (context.GetGenericParameterSymbol(gpH) is { } gp && seen.Add(gp.Name.Text))
+                    results.Add(new CompletionItemInfo(gp.Name.Text, "typeParameter", gp.Name.Text));
+            }
+        }
+
+        var typeRef = TypeRef.Resolved(th);
+        if (!isStaticContext)
+            AddTypeMemberCompletions(typeRef, isStaticAccess: false, isExplicitInterfaceAccess: false, currentType, currentExtension, results, seen);
+        AddTypeMemberCompletions(typeRef, isStaticAccess: true, isExplicitInterfaceAccess: false, currentType, currentExtension, results, seen);
+    }
+
+    private void AddActiveNamespaceAndTypeCompletions(
+        Scope cursorScope,
+        SymbolHandle? currentType,
+        ExtensionSymbol? currentExtension,
+        bool includeValues,
+        List<CompletionItemInfo> results,
+        HashSet<string> seen)
+    {
+        var context = Compilation.Context;
+
+        foreach (var ns in GetActiveSearchNamespaces())
+        {
+            foreach (var sym in ns.Symbols)
+            {
+                if (!includeValues && sym is not (TypeSymbol or NestedTypeSymbol or AliasSymbol or GenericParameterSymbol))
+                    continue;
+                if (!VisibilityAnalysisPass.IsSymbolAccessibleFrom(context, sym, currentType, currentExtension))
+                    continue;
+                AddSymbolCompletionItem(sym, null, results, seen);
+            }
+        }
+
+        // Also include accessible top-level symbols & child namespaces from current and referenced modules
+        foreach (var mod in GetAllSearchModules(context))
+        {
+            foreach (var sym in mod.GlobalScope.Symbols.Values)
+            {
+                if (!includeValues && sym is not (TypeSymbol or NestedTypeSymbol or AliasSymbol))
+                    continue;
+                if (!VisibilityAnalysisPass.IsSymbolAccessibleFrom(context, sym, currentType, currentExtension))
+                    continue;
+                AddSymbolCompletionItem(sym, null, results, seen);
+            }
+
+            foreach (var (part, childNs) in mod.GlobalNamespace.Next)
+            {
+                if (ResolutionContext.HasOwnedSymbolsInSubtree(childNs, mod.ProjectId) && seen.Add(part.Text))
+                    results.Add(new CompletionItemInfo(part.Text, "namespace", $"namespace {part.Text}"));
+            }
+        }
+
+        foreach (var aliasName in context.ExternAliasesByName.Keys)
+        {
+            if (seen.Add(aliasName))
+                results.Add(new CompletionItemInfo(aliasName, "module", $"extern {aliasName}"));
+        }
+
+        foreach (var modName in context.ModulesByName.Keys)
+        {
+            if (seen.Add(modName))
+                results.Add(new CompletionItemInfo(modName, "module", $"module {modName}"));
+        }
+
+        // Local type / generic parameters in enclosing scopes (e.g. generic function type parameters <T>)
+        for (Scope? s = cursorScope; s is not null && !ReferenceEquals(s, context.GlobalScope); s = s.Parent)
+        {
+            foreach (var sym in s.Symbols.Values)
+            {
+                if (sym is GenericParameterSymbol or TypeSymbol or NestedTypeSymbol or AliasSymbol &&
+                    VisibilityAnalysisPass.IsSymbolAccessibleFrom(context, sym, currentType, currentExtension))
+                {
+                    AddSymbolCompletionItem(sym, null, results, seen);
+                }
+            }
+        }
+    }
+
+    private static IEnumerable<ResolutionContext> GetAllSearchModules(ResolutionContext root)
+    {
+        var visited = new HashSet<int>();
+        var queue = new Queue<ResolutionContext>();
+        if (visited.Add(root.ProjectId))
+            queue.Enqueue(root);
+
+        while (queue.Count > 0)
+        {
+            var cur = queue.Dequeue();
+            yield return cur;
+            foreach (var dep in cur.ReferencedProjects)
+            {
+                if (visited.Add(dep.ProjectId))
+                    queue.Enqueue(dep);
+            }
+        }
+    }
+
+    private IEnumerable<NamespaceTrieNode> GetActiveSearchNamespaces()
+    {
+        var context = Compilation.Context;
+        var searchMods = GetAllSearchModules(context).ToList();
+        var yieldSet = new HashSet<NamespaceTrieNode>();
+
+        foreach (var mod in searchMods)
+        {
+            if (yieldSet.Add(mod.GlobalNamespace))
+                yield return mod.GlobalNamespace;
+        }
+
+        if (SyntaxTree.Root is CompilationUnit unit)
+        {
+            foreach (var usingDir in unit.Usings)
+            {
+                var parts = ExtractNameParts(usingDir.Namespace);
+                foreach (var mod in searchMods)
+                {
+                    if (WalkNamespaceNode(mod.GlobalNamespace, parts) is { } usedNs && yieldSet.Add(usedNs))
+                        yield return usedNs;
+                }
+            }
+            foreach (var member in unit.Members)
+            {
+                if (member is NamespaceDeclaration nsDecl)
+                {
+                    var parts = ExtractNameParts(nsDecl.Name);
+                    foreach (var mod in searchMods)
+                    {
+                        if (WalkNamespaceNode(mod.GlobalNamespace, parts) is { } fileNs && yieldSet.Add(fileNs))
+                            yield return fileNs;
+                    }
+                }
+            }
+        }
+    }
+
+    private static List<string> ExtractNameParts(NamedSyntax name) => name switch
+    {
+        SimpleName sn => [sn.Name.Value],
+        GenericName gn => [gn.Name.Value],
+        QualifiedName qn => qn.Parts.SelectMany(ExtractNameParts).ToList(),
+        ScopeQualifiedName sqn => ExtractNameParts(sqn.MemberName),
+        _ => []
+    };
+
+    private static void AddCompletionKeywords(bool inTypePosition, List<CompletionItemInfo> results, HashSet<string> seen)
+    {
+        string[] keywords = inTypePosition
+            ? ["mut", "dyn", "derived", "func", "global"]
+            : [
+                "func", "struct", "class", "interface", "enum", "union", "extension", "alias", "const",
+                "if", "else", "match", "return", "yield", "let", "mut", "var",
+                "while", "for", "in", "break", "continue", "using", "namespace",
+                "new", "as", "where", "public", "private", "internal", "protected", "static",
+                "true", "false", "null"
+            ];
+
+        foreach (var kw in keywords)
+        {
+            if (seen.Add(kw))
+                results.Add(new CompletionItemInfo(kw, "keyword", "keyword"));
+        }
+    }
+
+    private void AddSymbolCompletionItem(
+        Symbol sym,
+        Dictionary<SymbolHandle, TypeRef>? typeArgs,
+        List<CompletionItemInfo> results,
+        HashSet<string> seen)
+    {
+        if (sym is MethodSymbol m)
+        {
+            AddMethodCompletionItem(m, typeArgs ?? [], results, seen);
+            return;
+        }
+
+        string label = sym.Name.Text;
+        if (string.IsNullOrEmpty(label) || !seen.Add(label))
+            return;
+
+        var context = Compilation.Context;
+        string? doc = GetSymbolDocumentation(sym);
+
+        switch (sym)
+        {
+            case FunctionSymbol f:
+                {
+                    var pStr = string.Join(", ", f.Parameters
+                        .Select(h => context.GetParameterSymbol(h))
+                        .Where(p => p is not null)
+                        .Select(p => $"{p!.Type.ToDisplayString(context)} {p.Name.Text}"));
+                    results.Add(new CompletionItemInfo(label, "function", $"func {label}({pStr}) -> {f.ReturnType.ToDisplayString(context)}", doc));
+                    break;
+                }
+            case TypeSymbol t:
+                results.Add(new CompletionItemInfo(label, TypeKindToCompletionKind(t.TypeKind), ResolutionContext.GetQualifiedSymbolName(t, context, includeModule: true), doc));
+                break;
+            case NestedTypeSymbol nt:
+                results.Add(new CompletionItemInfo(label, TypeKindToCompletionKind(nt.TypeKind), ResolutionContext.GetQualifiedSymbolName(nt, context, includeModule: true), doc));
+                break;
+            case AliasSymbol a:
+                results.Add(new CompletionItemInfo(label, "struct", a.Target.ToDisplayString(context), doc));
+                break;
+            case GenericParameterSymbol gp:
+                results.Add(new CompletionItemInfo(label, "typeParameter", label, doc));
+                break;
+            case LocalVariableSymbol lv:
+                results.Add(new CompletionItemInfo(label, "variable", lv.Type.ToDisplayString(context), doc));
+                break;
+            case ParameterSymbol p:
+                results.Add(new CompletionItemInfo(label, "variable", p.Type.ToDisplayString(context), doc));
+                break;
+            case GlobalVariableSymbol g:
+                results.Add(new CompletionItemInfo(label, "variable", g.Type.ToDisplayString(context), doc));
+                break;
+            case ConstantSymbol c:
+                results.Add(new CompletionItemInfo(label, "constant", c.Type.ToDisplayString(context), doc));
+                break;
+            case FieldSymbol fld:
+                results.Add(new CompletionItemInfo(label, "field", SubstituteAndFormat(fld.Type, typeArgs), doc));
+                break;
+            case PropertySymbol prop:
+                results.Add(new CompletionItemInfo(label, "property", SubstituteAndFormat(prop.Type, typeArgs), doc));
+                break;
+            case EnumVariantSymbol ev:
+                results.Add(new CompletionItemInfo(label, "enumMember", label, doc));
+                break;
+        }
+    }
+
+    private static string TypeKindToCompletionKind(Resolution.TypeKind kind) => kind switch
+    {
+        Resolution.TypeKind.Class => "class",
+        Resolution.TypeKind.Interface => "interface",
+        Resolution.TypeKind.Enum => "enum",
+        Resolution.TypeKind.Union => "union",
+        _ => "struct"
+    };
+
+    private string SubstituteAndFormat(TypeRef type, Dictionary<SymbolHandle, TypeRef>? typeArgs)
+    {
+        var effective = typeArgs is { Count: > 0 } ? type.Substitute(typeArgs) : type;
+        return effective.ToDisplayString(Compilation.Context);
     }
 
     private SignatureItemInfo CreateSignatureItem(Symbol symbol)

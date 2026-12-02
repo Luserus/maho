@@ -118,8 +118,9 @@ public sealed class MahoCompilerTests
                     "float32" : "Std.Float32"
                 };
                 """);
-            File.WriteAllText(programPath, """
+            File.WriteAllText(programPath, CompilerTestBed.FullPrelude + """
                 #pragma toplevel enable
+                func call() {}
                 call();
                 """);
 
@@ -214,7 +215,7 @@ public sealed class MahoCompilerTests
             string programPath = Path.Combine(tempDirectory, "Program.mh");
 
             File.WriteAllText(projectPath, string.Empty);
-            File.WriteAllText(programPath, "#pragma toplevel enable\nrun();");
+            File.WriteAllText(programPath, "#pragma toplevel enable\n" + CompilerTestBed.FullPrelude + "\nfunc run() {}\nrun();");
 
             Compilation result = AnalyzeProject(projectPath);
 
@@ -242,7 +243,7 @@ public sealed class MahoCompilerTests
                 EntryFile : "Program.mh";
                 ImplicitTopLevel : true;
                 """);
-            File.WriteAllText(programPath, "call();");
+            File.WriteAllText(programPath, CompilerTestBed.FullPrelude + "\nfunc call() {}\ncall();");
 
             Compilation result = AnalyzeProject(projectPath);
 

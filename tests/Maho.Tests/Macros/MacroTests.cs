@@ -178,8 +178,8 @@ public sealed partial class MacroTests
             {
                 public func Test() -> ()
                 {
-                    int32 x = 1;
-                    int32 y = 2;
+                    mut int32 x = 1;
+                    mut int32 y = 2;
                     $swap(x, y);
                 }
             }
@@ -223,8 +223,8 @@ public sealed partial class MacroTests
             {
                 public func Test() -> ()
                 {
-                    int32 x = 1;
-                    int32 y = 2;
+                    mut int32 x = 1;
+                    mut int32 y = 2;
                     int32 temp = 999;
                     $swap(x, y);
                 }
@@ -261,8 +261,8 @@ public sealed partial class MacroTests
             {
                 public func Test() -> ()
                 {
-                    int32 temp = 1;
-                    int32 other = 2;
+                    mut int32 temp = 1;
+                    mut int32 other = 2;
                     $swap(temp, other);
                 }
             }
@@ -297,10 +297,10 @@ public sealed partial class MacroTests
             {
                 public func Test() -> ()
                 {
-                    int32 x = 1;
-                    int32 y = 2;
-                    int32 a = 3;
-                    int32 b = 4;
+                    mut int32 x = 1;
+                    mut int32 y = 2;
+                    mut int32 a = 3;
+                    mut int32 b = 4;
                     $swap(x, y);
                     $swap(a, b);
                 }
@@ -393,6 +393,8 @@ public sealed partial class MacroTests
                     $(@fn(@item);)...
                 }
             }
+
+            public func print(int32 v) -> () { }
 
             public struct Host
             {

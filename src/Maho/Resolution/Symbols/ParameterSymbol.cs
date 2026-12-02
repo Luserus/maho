@@ -15,6 +15,7 @@ internal sealed class ParameterSymbol : Symbol
     public SymbolHandle? ContainingSymbol { get; }
     public List<SymbolHandle> Attributes { get; internal set; }
     public TypeRef Type { get; internal set; } = TypeRef.Unresolved;
+    public VariableFlags Flags { get; internal set; }
     public Parameter? Syntax { get; }
     public ReceiverKind SynthesizedReceiverKind { get; internal set; } = ReceiverKind.None;
     public ReceiverKind ReceiverKind => Syntax?.Declarator.ReceiverKind ?? SynthesizedReceiverKind;

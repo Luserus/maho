@@ -238,12 +238,14 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
     {
         var scope = context.GetSyntaxScope(root, context.GlobalScope);
         SymbolHandle? main = null;
+        Scope statementScope = scope;
 
         foreach (var function in context.FunctionSymbols)
         {
-            if (function.Syntax is null && ReferenceEquals(GetOwnedScope(function), scope))
+            if (function.Syntax is null && ReferenceEquals(function.EnclosingScope, scope))
             {
                 main = ResolutionContext.GetHandle(function);
+                statementScope = GetOwnedScope(function);
                 break;
             }
         }
@@ -252,7 +254,7 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
             return;
 
         foreach (var member in root.Members)
-            ResolveTopLevel(member, scope, main.Value);
+            ResolveTopLevel(member, statementScope, main.Value);
     }
 
     private void ResolveTopLevel(TopLevel node, Scope scope, SymbolHandle containingFunction)

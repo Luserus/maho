@@ -161,8 +161,8 @@ public sealed class DeconstructTests
 
             public func Test(Point pt) -> ()
             {
-                int32 px = 0;
-                int32 py = 0;
+                mut int32 px = 0;
+                mut int32 py = 0;
                 (px, py) = pt;
             }
             """);

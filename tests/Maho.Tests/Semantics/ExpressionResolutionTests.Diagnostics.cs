@@ -545,7 +545,7 @@ public sealed partial class ExpressionResolutionTests
 
                 public func Run() -> int32
                 {
-                    var x = 100;
+                    mut var x = 100;
                     x = Some();
                     return x;
                 }
@@ -577,7 +577,7 @@ public sealed partial class ExpressionResolutionTests
             {
                 public func Run() -> int32
                 {
-                    var x = 100;
+                    mut var x = 100;
                     x = 200;
                     return x;
                 }
@@ -597,7 +597,7 @@ public sealed partial class ExpressionResolutionTests
             {
                 public func Main() -> ()
                 {
-                    var x = 100;
+                    mut var x = 100;
                     x = true;
                 }
             }

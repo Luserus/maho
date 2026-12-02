@@ -44,6 +44,9 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
     /// <summary>Tracks intermediate module-rooted namespace chains (<c>ModA::Ns</c> or <c>ModA::Ns.Sub</c>) across member access steps.</summary>
     private readonly Dictionary<Expression, List<(ResolutionContext Module, NamespaceTrieNode Node)>> scopedNamespaceChains = [];
 
+    /// <summary>Tracks identifier expressions that already reported <c>MH2017</c> to avoid duplicate diagnostics on re-evaluation.</summary>
+    private readonly HashSet<SyntaxNode> reportedUnresolvedNames = [];
+
     /// <summary>
     /// Tracks local variables declared with unconstrained literals (<c>var x = 10;</c>) mapped to their initializer AST node,
     /// enabling retroactive type propagation when an assignment or operator subsequently collapses the variable.
@@ -65,6 +68,12 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
     /// <summary>Tracks the current property accessor kind being resolved (get/set), if any.</summary>
     private PropertyAccessorKind? currentAccessorKind;
 
+    /// <summary>Tracks uninitialized top-level locals already assigned once (top-level statements bypass Ownership passes).</summary>
+    private readonly HashSet<SymbolHandle> assignedTopLevelLocals = [];
+
+    /// <summary>Tracks loop-header-declared locals (initialized on loop entry without a syntactic initializer).</summary>
+    private readonly HashSet<SymbolHandle> loopDeclaredLocals = [];
+
     private int currentCatchDepth = 0;
     private bool inFinallyBlock = false;
 
@@ -78,6 +87,8 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
         this.context = context;
         currentCatchDepth = 0;
         inFinallyBlock = false;
+        assignedTopLevelLocals.Clear();
+        loopDeclaredLocals.Clear();
         CacheIntrinsicHandles();
 
         // 1. Resolve top-level statements / main scope locals
@@ -236,18 +247,20 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
                 context.CurrentTreeFilePath = tree.FilePath;
                 var scope = context.GetSyntaxScope(unit, context.GlobalScope);
                 SymbolHandle? main = null;
+                Scope statementScope = scope;
 
                 foreach (var function in context.FunctionSymbols)
                 {
-                    if (function.Syntax is null && ReferenceEquals(GetOwnedScope(function), scope))
+                    if (function.Syntax is null && ReferenceEquals(function.EnclosingScope, scope))
                     {
                         main = ResolutionContext.GetHandle(function);
+                        statementScope = GetOwnedScope(function);
                         break;
                     }
                 }
 
-                ResolveTopLevelMembers(unit.Members, scope, main ?? default);
-                CollapseRemainingLocals(scope, main ?? default);
+                ResolveTopLevelMembers(unit.Members, statementScope, main ?? default);
+                CollapseRemainingLocals(statementScope, main ?? default);
             }
         }
         context.CurrentTreeFilePath = null;
@@ -741,6 +754,16 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
                     }
                     else
                     {
+                        if (TypeRef.UnwrapDyn(st).SpecialType is AliasSemanticType { IsMutable: true } &&
+                            !EvaluatePlaceWritability(initExpr, initType, scope, containingFunction, allowUninitLocal: false, isAssignmentTarget: false))
+                        {
+                            context.Diagnostics.ReportCannotMutateImmutable(
+                                initExpr.GetSpan() ?? default,
+                                "alias target",
+                                "mutable alias requires a 'mut' target",
+                                declaration.GetSource());
+                        }
+
                         // Type check explicit variable initialization: check assignability or implicit conversion
                         if (!st.IsAssignableFrom(initType, context) &&
                             !TryResolveImplicitCast(initType, st, out _))

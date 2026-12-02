@@ -362,7 +362,7 @@ public sealed class LifetimeAnalysisTests
 
             public func Test() -> ()
             {
-                Pair p = default;
+                mut Pair p = default;
                 mut &int32 refA = p.a;
                 mut &int32 refB = p.b;
                 refA = 10;
@@ -444,7 +444,7 @@ public sealed class LifetimeAnalysisTests
 
             public func Test() -> ()
             {
-                Counter c = default;
+                mut Counter c = default;
                 c.Increment();
                 MakeCounter().Increment();
             }

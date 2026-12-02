@@ -220,10 +220,10 @@ public sealed class AliasAndReferenceCombinationsTests
     }
 
     [Fact]
-    public void ImmutableAlias_Reassignment_FailsWithMH2009()
+    public void ImmutableAlias_Reassignment_FailsWithMH2038()
     {
         var source = Prelude + """
-            public func Test(Point pt1, Point pt2)
+            public func Test(mut Point pt1, Point pt2)
             {
                 &Point p = pt1;
                 p = pt2;
@@ -232,14 +232,14 @@ public sealed class AliasAndReferenceCombinationsTests
 
         var compilation = Compilation.FromSource(source);
         Assert.True(compilation.HasErrors);
-        Assert.Contains(compilation.Diagnostics, d => d.Code == "MH2009");
+        Assert.Contains(compilation.Diagnostics, d => d.Code == "MH2038");
     }
 
     [Fact]
     public void MutableAlias_Reassignment_Succeeds()
     {
         var source = Prelude + """
-            public func Test(Point pt1, Point pt2)
+            public func Test(mut Point pt1, Point pt2)
             {
                 mut &Point p = pt1;
                 p = pt2;
@@ -394,7 +394,7 @@ public sealed class AliasAndReferenceCombinationsTests
 
             public func Test()
             {
-                Container c = default;
+                mut Container c = default;
                 Entity e = default;
                 *(c.GetMut()) = e;
             }
@@ -959,7 +959,7 @@ public sealed class AliasAndReferenceCombinationsTests
             """;
 
         var invalidComp = Compilation.FromSource(invalidSource);
-        Assert.Contains(invalidComp.Diagnostics, d => d.Code == "MH2009");
+        Assert.Contains(invalidComp.Diagnostics, d => d.Code == "MH2038");
         Assert.Contains(invalidComp.Diagnostics, d => d.Code == "MH1005");
         Assert.Contains(invalidComp.Diagnostics, d => d.Code == "MH0532");
         Assert.Contains(invalidComp.Diagnostics, d => d.Code == "MH2004" || d.Code == "MH2005");

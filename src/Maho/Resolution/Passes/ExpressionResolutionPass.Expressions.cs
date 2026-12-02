@@ -374,6 +374,17 @@ internal sealed partial class ExpressionResolutionPass
             s is PropertySymbol p ? !p.Flags.HasFlag(FunctionFlags.InterfaceScoped) : true);
         if (sym is not null)
         {
+            if (!HasAccessibleInstanceMemberTarget(sym, containingFunction, out var reqOwnerHandle))
+            {
+                var ownerSym = (Symbol?)context.GetTypeSymbol(reqOwnerHandle) ?? context.GetSymbol(reqOwnerHandle);
+                context.Diagnostics.ReportCannotAccessInstanceMemberOnType(
+                    named.Identifier.Span,
+                    sym.Name.Text,
+                    ownerSym?.Name.Text ?? "Type",
+                    named.GetSource());
+                return TypeRef.Error;
+            }
+
             if (lambdaCapturedSymbols.Count > 0 && activeLambdaScopes.Count > 0)
             {
                 var curLambdaScope = activeLambdaScopes.Peek();
@@ -412,7 +423,50 @@ internal sealed partial class ExpressionResolutionPass
         if (context.ResolvedTree.TryGetReference(named, out var handle))
             return GetTypeFromHandle(handle);
 
-        return TypeRef.Unresolved;
+        if (named.Identifier.Value == "_")
+            return TypeRef.Unresolved;
+
+        if (reportedUnresolvedNames.Add(named))
+            context.Diagnostics.ReportNameNotFound(named.Identifier.Span, named.Identifier.Value, named.GetSource());
+
+        return TypeRef.Error;
+    }
+
+    private bool HasAccessibleInstanceMemberTarget(Symbol memberSym, SymbolHandle containingFunction, out SymbolHandle requiredOwnerHandle)
+    {
+        SymbolHandle? memberParent = memberSym switch
+        {
+            FieldSymbol f when !f.Flags.HasFlag(VariableFlags.Static) && !f.Flags.HasFlag(VariableFlags.Const) => f.Parent,
+            PropertySymbol p when !p.Flags.HasFlag(FunctionFlags.Static) => p.Parent,
+            MethodSymbol m when !m.Flags.HasFlag(FunctionFlags.Static) => m.Parent,
+            _ => null
+        };
+        if (memberParent is not { } rawReqParent)
+        {
+            requiredOwnerHandle = default;
+            return true;
+        }
+
+        var unwrappedReq = context.UnwrapAlias(rawReqParent);
+        if (context.GetSymbol(unwrappedReq) is ExtensionSymbol reqExt && reqExt.TargetTypeHandle is { } reqExtTarget)
+            unwrappedReq = context.UnwrapAlias(reqExtTarget);
+        requiredOwnerHandle = unwrappedReq;
+
+        var containingSym = context.GetSymbol(containingFunction);
+        SymbolHandle? rawThisOwner = containingSym switch
+        {
+            MethodSymbol m when !m.Flags.HasFlag(FunctionFlags.Static) || m.Name.Text == "Construct" => m.Parent,
+            PropertySymbol p when !p.Flags.HasFlag(FunctionFlags.Static) => p.Parent,
+            _ => null
+        };
+        if (rawThisOwner is null)
+            return false;
+
+        var unwrappedThis = context.UnwrapAlias(rawThisOwner.Value);
+        if (context.GetSymbol(unwrappedThis) is ExtensionSymbol thisExt && thisExt.TargetTypeHandle is { } thisExtTarget)
+            unwrappedThis = context.UnwrapAlias(thisExtTarget);
+
+        return unwrappedReq == unwrappedThis || TypeRef.IsSubtypeOf(unwrappedThis, unwrappedReq, context);
     }
 
     private TypeRef ResolveScopeResolution(ScopeResolutionExpression scopeExpr, Scope scope, SymbolHandle containingFunction)

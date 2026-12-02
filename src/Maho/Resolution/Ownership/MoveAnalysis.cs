@@ -365,6 +365,23 @@ internal sealed class MoveAnalysis
             var mayBeMoved = new HashSet<Place>(incomingMoved.GetValueOrDefault(block) ?? []);
             foreach (var statement in block.Statements)
             {
+                if (statement.Kind == OwnershipStatementKind.Assign &&
+                    statement.Origin is not Maho.Syntax.VariableDeclaration &&
+                    statement.Place.Root is LocalVariableSymbol lvs &&
+                    !lvs.Flags.HasFlag(VariableFlags.Mut) &&
+                    !statement.Place.Projections.Any(p => p.Kind == PlaceProjectionKind.Dereference) &&
+                    lvs.Syntax is not null &&
+                    lvs.Syntax.Declarator.Initializer is null &&
+                    !IsPlaceAlwaysInitialized(statement.Place) &&
+                    GetEffectiveState(state, mayBeMoved, statement.Place, out _) != InitializationState.Uninitialized)
+                {
+                    context.Diagnostics.ReportCannotAssignToImmutable(
+                        statement.Span,
+                        $"variable '{GetPlaceName(statement.Place)}'",
+                        $"'{lvs.Name.Text}' was not declared 'mut'",
+                        statement.Source);
+                }
+
                 if (statement.Kind == OwnershipStatementKind.Assign && statement.Place.Projections.Count > 0)
                 {
                     for (int depth = 0; depth < statement.Place.Projections.Count; depth++)

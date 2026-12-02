@@ -217,7 +217,7 @@ public sealed class FunctionPointerAndDelegateTests
 
             public func Test() -> int32
             {
-                Counter c;
+                mut Counter c;
                 c.val = 0;
                 return Counter.Inc(&c, 5);
             }
@@ -641,7 +641,7 @@ public sealed class FunctionPointerAndDelegateTests
                 Array<int32, 3> c = new int32[3]();
                 int32[3] d = new Array<int32, 3>();
                 int32[3] e = new int32[3] { 1, 2, 3 };
-                int32 last = 0;
+                mut int32 last = 0;
                 for (var item in b)
                 {
                     last = item;

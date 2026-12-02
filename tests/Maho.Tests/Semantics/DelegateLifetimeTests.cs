@@ -8,7 +8,7 @@ public sealed class DelegateLifetimeTests
         var sharedConflict = Compilation.FromSource(CompilerTestBed.FullPrelude + """
             public func Test() -> ()
             {
-                int32 x = 1;
+                mut int32 x = 1;
                 int32 y = 2;
                 var f = () => { int32 a = x; return y; };
                 x = 10;
@@ -20,7 +20,7 @@ public sealed class DelegateLifetimeTests
         var mutableConflict = Compilation.FromSource(CompilerTestBed.FullPrelude + """
             public func Test() -> ()
             {
-                int32 x = 1;
+                mut int32 x = 1;
                 var f = () => { x = 2; return x; };
                 &int32 reader = x;
                 f();
@@ -32,8 +32,8 @@ public sealed class DelegateLifetimeTests
         var sequentialAfterLastUse = Compilation.FromSource(CompilerTestBed.FullPrelude + """
             public func Test() -> ()
             {
-                int32 x = 1;
-                int32 y = 2;
+                mut int32 x = 1;
+                mut int32 y = 2;
                 var f = () => { int32 a = x; return y; };
                 f();
                 x = 10;
@@ -59,7 +59,7 @@ public sealed class DelegateLifetimeTests
 
             public func Test() -> ()
             {
-                Counter c = new Counter { val = 0 };
+                mut Counter c = new Counter { val = 0 };
                 var d = c.Inc;
                 &Counter view = c;
                 d();
@@ -268,8 +268,8 @@ public sealed class DelegateLifetimeTests
         var repeatable = Compilation.FromSource(CompilerTestBed.FullPrelude + """
             public func Test() -> int32
             {
-                int32 count = 0;
-                var inc = () => { count = 1; return count; };
+                mut int32 count = 0;
+                mut var inc = () => { count = 1; return count; };
                 int32 a = inc();
                 return inc();
             }
@@ -279,8 +279,8 @@ public sealed class DelegateLifetimeTests
         var mutConflict = Compilation.FromSource(CompilerTestBed.FullPrelude + """
             public func Test() -> int32
             {
-                int32 count = 0;
-                var inc = () => { count = 1; return count; };
+                mut int32 count = 0;
+                mut var inc = () => { count = 1; return count; };
                 count = 10;
                 return inc();
             }

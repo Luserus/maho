@@ -78,8 +78,14 @@ internal sealed class DiagnosticsManager
         return false;
     }
 
-    /// <summary>
-    /// Reports an unsupported binary operator or type mismatch between left and right operands,
+    /// <summary> Reports that a referenced name does not exist in the current lexical scope. </summary>
+    public void ReportNameNotFound(TextSpan span, string name, SourceText? source = null) =>
+        BuildError("MH2017", $"the name '{name}' does not exist in the current context", span, source)
+            .WithPrimaryLabel(span, $"'{name}' is not declared in this scope", source)
+            .WithHelp("check for a missing declaration, typo, or import")
+            .Report();
+
+    /// <summary> Reports an unsupported binary operator or type mismatch between left and right operands,
     /// annotating the operator with a primary caret and the operands with secondary underlines.
     /// </summary>
     public void ReportTypeMismatch(
@@ -302,6 +308,20 @@ internal sealed class DiagnosticsManager
     public void ReportCannotAssignToNonLValue(TextSpan span, SourceText? source = null) =>
         BuildError("MH2009", "the left-hand side of an assignment must be a variable, field, property or indexer", span, source)
             .WithPrimaryLabel(span, "invalid assignment target", source)
+            .Report();
+
+    /// <summary> Reports mutation or mutable borrow/call on an immutable variable, parameter, field, or reference. </summary>
+    public void ReportCannotMutateImmutable(TextSpan span, string targetDescription, string reason, SourceText? source = null) =>
+        BuildError("MH2038", $"cannot mutate immutable {targetDescription}: {reason}", span, source)
+            .WithPrimaryLabel(span, reason, source)
+            .WithHelp("declare the binding with 'mut' or accept 'this mut&'")
+            .Report();
+
+    /// <summary> Reports an assignment to an immutable variable, field, or reference after initialization. </summary>
+    public void ReportCannotAssignToImmutable(TextSpan span, string targetDescription, string reason, SourceText? source = null) =>
+        BuildError("MH2038", $"cannot assign to immutable {targetDescription} after initialization", span, source)
+            .WithPrimaryLabel(span, reason, source)
+            .WithHelp("declare the binding with 'mut' or accept 'this mut&'")
             .Report();
 
     /// <summary> Reports a tuple destructuring mismatch. </summary>

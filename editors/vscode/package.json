@@ -49,6 +49,24 @@
         "path": "./syntaxes/mhpr.tmLanguage.json"
       }
     ],
+    "semanticTokenTypes": [
+      {
+        "id": "modifier",
+        "superType": "keyword",
+        "description": "A visibility or declaration modifier keyword."
+      },
+      {
+        "id": "escapeSequence",
+        "superType": "string",
+        "description": "An escape sequence inside a string or character literal."
+      }
+    ],
+    "semanticTokenModifiers": [
+      {
+        "id": "control",
+        "description": "A control-flow or contextual keyword."
+      }
+    ],
     "semanticTokenScopes": [
       {
         "language": "maho",
@@ -69,6 +87,12 @@
           ],
           "modifier": [
             "storage.modifier.maho"
+          ],
+          "keyword": [
+            "keyword.maho"
+          ],
+          "keyword.control": [
+            "keyword.control.maho"
           ],
           "comment.documentation": [
             "comment.block.documentation.maho"

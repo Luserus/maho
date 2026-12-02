@@ -62,7 +62,7 @@ public func Compose(func(Int32) -> Int32 f, func(Int32) -> Int32 g) -> func(Int3
 public func CountWhere<F>(Int32 a, Int32 b, Int32 c, F pred) -> Int32
     where F : Callable<Bool, Int32>
 {
-    Int32 count = 0;
+    mut Int32 count = 0;
     if (pred(a)) { count = count + 1; }
     if (pred(b)) { count = count + 1; }
     if (pred(c)) { count = count + 1; }

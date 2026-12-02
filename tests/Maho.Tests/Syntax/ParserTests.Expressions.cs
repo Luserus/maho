@@ -1394,4 +1394,36 @@ public sealed partial class ParserTests
         var memberB = Assert.IsType<MemberAccessExpression>(callB.Callee);
         Assert.IsType<TypeExpression>(memberB.Expression);
     }
+
+    [Fact]
+    public void MatchExpression_RequiresCommaBetweenArms_AllowsTrailingComma()
+    {
+        var (_, missingCommaDiags, _, _) = CompilerTestBed.Parse("""
+            func Main(Optional<int32> x) -> int32
+            {
+                return match (x)
+                {
+                    Some(v) => v
+                    None => 0
+                };
+            }
+            """);
+
+        var diag = Assert.Single(missingCommaDiags.Diagnostics);
+        Assert.Equal("MH0120", diag.DiagnosticCode);
+        Assert.Contains("','", diag.Message);
+
+        var (_, trailingCommaDiags, _, _) = CompilerTestBed.Parse("""
+            func Main(Optional<int32> x) -> int32
+            {
+                return match (x)
+                {
+                    Some(v) => v,
+                    None => 0,
+                };
+            }
+            """);
+
+        Assert.Empty(trailingCommaDiags.Diagnostics);
+    }
 }

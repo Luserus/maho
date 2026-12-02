@@ -89,7 +89,8 @@ internal sealed partial class ExpressionResolutionPass
         TypeRef receiverType,
         TypeRef resolvedType,
         bool isTypeAccess,
-        Scope scope)
+        Scope scope,
+        SymbolHandle containingFunction)
     {
         if (member is not MethodSymbol method || method.Flags.HasFlag(FunctionFlags.Static))
             return resolvedType;
@@ -101,6 +102,19 @@ internal sealed partial class ExpressionResolutionPass
                 : resolvedType;
         }
 
+        if (method.Parameters.Count > 0 &&
+            context.GetParameterSymbol(method.Parameters[0]) is { IsReceiver: true } recvParam &&
+            IsMutableReceiverKind(recvParam.ReceiverKind) &&
+            !IsMemberAccessReceiverMutableForMutMethod(access, scope, containingFunction))
+        {
+            context.Diagnostics.ReportCannotMutateImmutable(
+                access.Identifier.Span,
+                $"receiver of '{method.Name.Text}'",
+                $"method requires '{FormatReceiverKind(recvParam.ReceiverKind)}'",
+                access.GetSource());
+            return TypeRef.Error;
+        }
+
         if (directCallMemberAccesses.Contains(access))
         {
             context.ResolvedTree.MarkBoundMethodCall(access);
@@ -108,6 +122,37 @@ internal sealed partial class ExpressionResolutionPass
         }
 
         return CreateBoundMethodDelegate(access, method, receiverType, resolvedType);
+    }
+
+    private static string FormatReceiverKind(ReceiverKind kind) => kind switch
+    {
+        ReceiverKind.MutReference => "this mut&",
+        ReceiverKind.MutPointer => "this mut*",
+        ReceiverKind.MutAlias => "mut &this",
+        ReceiverKind.MutUnsafeAlias => "mut *this",
+        _ => "mut"
+    };
+
+    private bool IsMemberAccessReceiverMutableForMutMethod(
+        MemberAccessExpression access,
+        Scope scope,
+        SymbolHandle containingFunction)
+    {
+        var baseType = context.GetExpressionType(access.Expression) ?? TypeRef.Unresolved;
+        if (access.Dot.Kind == TokenKind.MinusGreaterThan)
+        {
+            if (TryResolveIndirectMemberAccessOperator(baseType, out var arrowRet))
+                return IsTypeMutableIndirection(arrowRet);
+            return IsTypeMutableIndirection(baseType);
+        }
+
+        return EvaluatePlaceWritability(
+            access.Expression,
+            baseType,
+            scope,
+            containingFunction,
+            allowUninitLocal: false,
+            isAssignmentTarget: false);
     }
 
     private TypeRef CreateBoundMethodDelegate(

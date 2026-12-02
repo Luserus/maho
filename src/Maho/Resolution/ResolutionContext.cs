@@ -2545,12 +2545,8 @@ internal sealed class ResolutionContext
         {
             switch (current.Kind)
             {
-                case SymbolKind.Type when current.ID.Value >= 0 && current.ID.Value < TypeSymbols.Count:
-                case SymbolKind.NestedType when current.ID.Value >= 0 && current.ID.Value < NestedTypeSymbols.Count:
-                    return current;
-
-                case SymbolKind.Type when current.ID.Value < 0 && sinkSymbolsByHandle.ContainsKey(current):
-                case SymbolKind.NestedType when current.ID.Value < 0 && sinkSymbolsByHandle.ContainsKey(current):
+                case SymbolKind.Type when GetTypeSymbol(current) is not null:
+                case SymbolKind.NestedType when GetNestedTypeSymbol(current) is not null:
                     return current;
 
                 case SymbolKind.Alias:
@@ -2776,7 +2772,42 @@ internal sealed class ResolutionContext
         return new SymbolName(parts);
     }
 
-    public static string GetQualifiedSymbolName(SymbolHandle handle, ResolutionContext? context)
+    private static string? GetModuleNameForSymbol(Symbol sym, ResolutionContext? context)
+    {
+        if (context is null)
+            return null;
+
+        if (sym.ProjectId != 0 && sym.ProjectId != context.ProjectId && context.TryGetReferencedContext(sym.ProjectId, out var owner))
+            return owner.ModuleName;
+
+        return context.ModuleName;
+    }
+
+    private static string FormatNamespaceQualifiedMember(
+        NamespaceTrieNode? containingNamespace,
+        string memberName,
+        Symbol sym,
+        ResolutionContext? context,
+        bool includeModule)
+    {
+        string qualified = memberName;
+        if (containingNamespace != null && containingNamespace != context?.GlobalNamespace)
+        {
+            var ns = GetNamespacePath(containingNamespace, context?.GlobalNamespace);
+            if (!string.IsNullOrEmpty(ns))
+                qualified = $"{ns}.{memberName}";
+        }
+
+        if (includeModule && GetModuleNameForSymbol(sym, context) is { Length: > 0 } modName)
+            return $"{modName}::{qualified}";
+
+        return qualified;
+    }
+
+    public static string GetAliasDeclarationQualifiedName(AliasSymbol alias, ResolutionContext? context, bool includeModule = true) =>
+        FormatNamespaceQualifiedMember(alias.ContainingNamespace, alias.Name.Text, alias, context, includeModule);
+
+    public static string GetQualifiedSymbolName(SymbolHandle handle, ResolutionContext? context, bool includeModule = false)
     {
         if (context is null)
             return handle.ToString() ?? string.Empty;
@@ -2790,16 +2821,16 @@ internal sealed class ResolutionContext
         if (sym is null)
             return handle.ToString() ?? string.Empty;
 
-        return GetQualifiedSymbolName(sym, context);
+        return GetQualifiedSymbolName(sym, context, includeModule);
     }
 
-    public static string GetQualifiedSymbolName(Symbol sym, ResolutionContext? context)
+    public static string GetQualifiedSymbolName(Symbol sym, ResolutionContext? context, bool includeModule = false)
     {
         if (sym is AliasSymbol alias)
         {
             if (alias.Target.IsResolved && alias.Target.Handle is { } targetH && context is not null)
-                return GetQualifiedSymbolName(targetH, context);
-            return alias.Name.Text;
+                return GetQualifiedSymbolName(targetH, context, includeModule);
+            return FormatNamespaceQualifiedMember(alias.ContainingNamespace, alias.Name.Text, alias, context, includeModule);
         }
 
         if (sym is GenericParameterSymbol gp)
@@ -2808,31 +2839,55 @@ internal sealed class ResolutionContext
         if (sym is NestedTypeSymbol nested)
         {
             if (nested.Parent is { } parentH && context is not null)
-                return $"{GetQualifiedSymbolName(parentH, context)}.{nested.Name.Text}";
-            return nested.Name.Text;
+                return $"{GetQualifiedSymbolName(parentH, context, includeModule)}.{nested.Name.Text}";
+            return FormatNamespaceQualifiedMember(null, nested.Name.Text, nested, context, includeModule);
         }
 
         if (sym is TypeSymbol typeSym)
-        {
-            if (typeSym.ContainingNamespace != null && typeSym.ContainingNamespace != context?.GlobalNamespace)
-            {
-                var ns = GetNamespacePath(typeSym.ContainingNamespace, context?.GlobalNamespace);
-                if (!string.IsNullOrEmpty(ns))
-                    return $"{ns}.{typeSym.Name.Text}";
-            }
-
-            return typeSym.Name.Text;
-        }
+            return FormatNamespaceQualifiedMember(typeSym.ContainingNamespace, typeSym.Name.Text, typeSym, context, includeModule);
 
         if (sym is FunctionSymbol fn)
+            return FormatNamespaceQualifiedMember(fn.ContainingNamespace, fn.Name.Text, fn, context, includeModule);
+
+        if (sym is ExtensionSymbol ext)
+            return ext.TargetTypeRef.ToQualifiedString(context, includeModule);
+
+        if (sym is MethodSymbol m)
         {
-            if (fn.ContainingNamespace != null && fn.ContainingNamespace != context?.GlobalNamespace)
-            {
-                var ns = GetNamespacePath(fn.ContainingNamespace, context?.GlobalNamespace);
-                if (!string.IsNullOrEmpty(ns))
-                    return $"{ns}.{fn.Name.Text}";
-            }
-            return fn.Name.Text;
+            if (m.Parent is { } parentH && context is not null)
+                return $"{GetQualifiedSymbolName(parentH, context, includeModule)}.{m.Name.Text}";
+            return FormatNamespaceQualifiedMember(null, m.Name.Text, m, context, includeModule);
+        }
+
+        if (sym is FieldSymbol fld)
+        {
+            if (fld.Parent is { } parentH && context is not null)
+                return $"{GetQualifiedSymbolName(parentH, context, includeModule)}.{fld.Name.Text}";
+            return FormatNamespaceQualifiedMember(null, fld.Name.Text, fld, context, includeModule);
+        }
+
+        if (sym is PropertySymbol prop)
+        {
+            if (prop.Parent is { } parentH && context is not null)
+                return $"{GetQualifiedSymbolName(parentH, context, includeModule)}.{prop.Name.Text}";
+            return FormatNamespaceQualifiedMember(null, prop.Name.Text, prop, context, includeModule);
+        }
+
+        if (sym is EnumVariantSymbol ev)
+        {
+            if (ev.ContainingType != default && context is not null)
+                return $"{GetQualifiedSymbolName(ev.ContainingType, context, includeModule)}.{ev.Name.Text}";
+            return ev.Name.Text;
+        }
+
+        if (sym is GlobalVariableSymbol g)
+            return FormatNamespaceQualifiedMember(g.ContainingNamespace, g.Name.Text, g, context, includeModule);
+
+        if (sym is ConstantSymbol c)
+        {
+            if (c.Parent is { } parentH && context is not null)
+                return $"{GetQualifiedSymbolName(parentH, context, includeModule)}.{c.Name.Text}";
+            return FormatNamespaceQualifiedMember(c.ContainingNamespace, c.Name.Text, c, context, includeModule);
         }
 
         return sym.Name.Text;

@@ -1158,12 +1158,15 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
         return ToString();
     }
 
-    public string ToQualifiedString(ResolutionContext? context = null)
+    private static string FormatQualifiedElement(TypeRef inner, ResolutionContext? context, bool includeModule) =>
+        includeModule ? inner.ToQualifiedString(context, includeModule: true) : inner.ToDisplayString(context);
+
+    public string ToQualifiedString(ResolutionContext? context = null, bool includeModule = false)
     {
         if (Kind == TypeRefKind.Never)
         {
             if (context is not null && context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Never, out var neverH))
-                return ResolutionContext.GetQualifiedSymbolName(neverH, context);
+                return ResolutionContext.GetQualifiedSymbolName(neverH, context, includeModule);
             return "Std.Never";
         }
 
@@ -1173,83 +1176,115 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
         if (Kind == TypeRefKind.Inferred)
             return "var";
 
+        if (Kind == TypeRefKind.Literal)
+            return SpecialType?.ToDisplayString(context) ?? "literal";
+
         if (SpecialType is FunctionSemanticType fn)
         {
             string intrinsicName = fn.IsDelegate ? KnownIntrinsics.Delegate : KnownIntrinsics.Function;
             string qualifiedFnName = (context != null && context.DiscoveredIntrinsics.TryGet(intrinsicName, out var fnH))
-                ? ResolutionContext.GetQualifiedSymbolName(fnH, context)
+                ? ResolutionContext.GetQualifiedSymbolName(fnH, context, includeModule)
                 : intrinsicName;
 
-            var retStr = fn.ReturnType.ToDisplayString(context);
-            var paramStrs = fn.ParameterTypes.Count > 0 ? ", " + string.Join(", ", fn.ParameterTypes.Select(p => p.ToDisplayString(context))) : "";
+            var retStr = FormatQualifiedElement(fn.ReturnType, context, includeModule);
+            var paramStrs = fn.ParameterTypes.Count > 0 ? ", " + string.Join(", ", fn.ParameterTypes.Select(p => FormatQualifiedElement(p, context, includeModule))) : "";
             return $"{qualifiedFnName}<{retStr}{paramStrs}>";
         }
 
         if (SpecialType is GenericSemanticType gen)
         {
-            var targetName = ResolutionContext.GetQualifiedSymbolName(gen.TargetHandle, context);
-            return $"{targetName}<{string.Join(", ", gen.TypeArguments.Select(a => a.ToDisplayString(context)))}>";
+            var targetName = ResolutionContext.GetQualifiedSymbolName(gen.TargetHandle, context, includeModule);
+            return $"{targetName}<{string.Join(", ", gen.TypeArguments.Select(a => FormatQualifiedElement(a, context, includeModule)))}>";
         }
 
         if (SpecialType is OptionalSemanticType opt)
         {
             string qualifiedOptName = (context != null && context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Optional, out var optH))
-                ? ResolutionContext.GetQualifiedSymbolName(optH, context)
+                ? ResolutionContext.GetQualifiedSymbolName(optH, context, includeModule)
                 : KnownIntrinsics.Optional;
-            return $"{qualifiedOptName}<{opt.ElementType.ToDisplayString(context)}>";
+            return $"{qualifiedOptName}<{FormatQualifiedElement(opt.ElementType, context, includeModule)}>";
         }
 
         if (SpecialType is ArraySemanticType arr)
         {
             string qualifiedArrName = (context != null && context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Array, out var arrH))
-                ? ResolutionContext.GetQualifiedSymbolName(arrH, context)
+                ? ResolutionContext.GetQualifiedSymbolName(arrH, context, includeModule)
                 : KnownIntrinsics.Array;
-            return $"{qualifiedArrName}<{arr.ElementType.ToDisplayString(context)}, {arr.Size}>";
+            return $"{qualifiedArrName}<{FormatQualifiedElement(arr.ElementType, context, includeModule)}, {arr.FormatSizes()}>";
         }
 
         if (SpecialType is SliceSemanticType slice)
         {
             string qualifiedSliceName = (context != null && context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Slice, out var sliceH))
-                ? ResolutionContext.GetQualifiedSymbolName(sliceH, context)
+                ? ResolutionContext.GetQualifiedSymbolName(sliceH, context, includeModule)
                 : KnownIntrinsics.Slice;
             return slice.Dimension > 1
-                ? $"{qualifiedSliceName}<{slice.ElementType.ToDisplayString(context)}, {slice.Dimension}>"
-                : $"{qualifiedSliceName}<{slice.ElementType.ToDisplayString(context)}>";
+                ? $"{qualifiedSliceName}<{FormatQualifiedElement(slice.ElementType, context, includeModule)}, {slice.Dimension}>"
+                : $"{qualifiedSliceName}<{FormatQualifiedElement(slice.ElementType, context, includeModule)}>";
         }
 
         if (SpecialType is PointerSemanticType ptr)
         {
-            string qualifiedPtrName = (context != null && context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Pointer, out var ptrH))
-                ? ResolutionContext.GetQualifiedSymbolName(ptrH, context)
-                : KnownIntrinsics.Pointer;
-            return $"{qualifiedPtrName}<{ptr.ElementType.ToDisplayString(context)}>";
+            string ptrIntrinsic = includeModule && ptr.IsMutable ? KnownIntrinsics.MutablePointer : KnownIntrinsics.Pointer;
+            string qualifiedPtrName = (context != null &&
+                (context.DiscoveredIntrinsics.TryGet(ptrIntrinsic, out var ptrH) ||
+                 (includeModule && ptr.IsMutable && context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Pointer, out ptrH))))
+                ? ResolutionContext.GetQualifiedSymbolName(ptrH, context, includeModule)
+                : ptrIntrinsic;
+            return $"{qualifiedPtrName}<{FormatQualifiedElement(ptr.ElementType, context, includeModule)}>";
         }
 
         if (SpecialType is ReferenceSemanticType refType)
         {
-            string qualifiedRefName = (context != null && context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Reference, out var refH))
-                ? ResolutionContext.GetQualifiedSymbolName(refH, context)
-                : KnownIntrinsics.Reference;
-            return $"{qualifiedRefName}<{refType.ElementType.ToDisplayString(context)}>";
+            string refIntrinsic = includeModule && refType.IsMutable ? KnownIntrinsics.MutableReference : KnownIntrinsics.Reference;
+            string qualifiedRefName = (context != null &&
+                (context.DiscoveredIntrinsics.TryGet(refIntrinsic, out var refH) ||
+                 (includeModule && refType.IsMutable && context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Reference, out refH))))
+                ? ResolutionContext.GetQualifiedSymbolName(refH, context, includeModule)
+                : refIntrinsic;
+            return $"{qualifiedRefName}<{FormatQualifiedElement(refType.ElementType, context, includeModule)}>";
+        }
+
+        if (SpecialType is AliasSemanticType al)
+        {
+            string prefix = al.IsUnsafe ? "*" : "&";
+            string mutPrefix = al.IsMutable ? "mut " : string.Empty;
+            return $"{mutPrefix}{prefix}{FormatQualifiedElement(al.TargetType, context, includeModule)}";
         }
 
         if (SpecialType is TupleSemanticType tup)
+        {
+            if (tup.Elements.Count == 0)
+                return "()";
+
+            if (includeModule && context != null && context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Tuple, out var tupH))
+            {
+                var qualTuple = ResolutionContext.GetQualifiedSymbolName(tupH, context, includeModule);
+                return $"{qualTuple}<{string.Join(", ", tup.Elements.Select(e => FormatQualifiedElement(e.Type, context, includeModule)))}>";
+            }
+
             return $"({string.Join(", ", tup.Elements.Select(e => e.ToDisplayString(context)))})";
+        }
 
         if (SpecialType is UnionSemanticType union)
-            return union.ToDisplayString(context);
+            return includeModule
+                ? $"({string.Join(" | ", union.Variants.Select(v => v.ToQualifiedString(context, includeModule: true)))})"
+                : union.ToDisplayString(context);
 
         if (SpecialType is UntaggedSemanticType untagged)
-            return $"untagged {untagged.InnerType.ToQualifiedString(context)}";
+            return $"untagged {untagged.InnerType.ToQualifiedString(context, includeModule)}";
 
         if (SpecialType is DynSemanticType dynType)
-            return $"dyn {dynType.TargetType.ToQualifiedString(context)}";
+            return $"dyn {dynType.TargetType.ToQualifiedString(context, includeModule)}";
+
+        if (SpecialType is ConformanceSemanticType conf)
+            return $"{conf.TargetType.ToQualifiedString(context, includeModule)} as {conf.Conformance.ModuleName}::{conf.InterfaceType.ToQualifiedString(context, includeModule)}";
 
         if (Handle is { } handle)
         {
             if (context?.GetTypeSymbol(handle)?.SynthesizedClosureSignature is { } closureSig)
-                return FormatClosureSignature(closureSig, t => t.ToQualifiedString(context));
-            return ResolutionContext.GetQualifiedSymbolName(handle, context);
+                return FormatClosureSignature(closureSig, t => t.ToQualifiedString(context, includeModule));
+            return ResolutionContext.GetQualifiedSymbolName(handle, context, includeModule);
         }
 
         if (SpecialType is not null)

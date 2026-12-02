@@ -113,11 +113,15 @@ internal sealed partial class ExpressionResolutionPass
                     {
                         var elemName = context.GetScopedSymbolName(tupleName.Elements[i]).Last;
                         var elemSym = ResolveLocalOrFieldSymbol(forScope, elemName);
-                        if (elemSym is not null && GetVariableSymbolType(elemSym)?.IsInferred == true)
+                        if (elemSym is not null)
                         {
-                            var elemType = CollapseLiteralToDefault(tupleSemantic.Elements[i].Type);
-                            if (elemType.IsResolved || elemType.IsSpecial)
-                                SetVariableSymbolType(elemSym, elemType);
+                            loopDeclaredLocals.Add(ResolutionContext.GetHandle(elemSym));
+                            if (GetVariableSymbolType(elemSym)?.IsInferred == true)
+                            {
+                                var elemType = CollapseLiteralToDefault(tupleSemantic.Elements[i].Type);
+                                if (elemType.IsResolved || elemType.IsSpecial)
+                                    SetVariableSymbolType(elemSym, elemType);
+                            }
                         }
                     }
                 }
@@ -133,6 +137,8 @@ internal sealed partial class ExpressionResolutionPass
             {
                 var name = context.GetScopedSymbolName(declarator.Identifier).Last;
                 var sym = ResolveLocalOrFieldSymbol(forScope, name);
+                if (sym is not null)
+                    loopDeclaredLocals.Add(ResolutionContext.GetHandle(sym));
                 var symType = sym is not null ? GetVariableSymbolType(sym) : null;
 
                 if (sym is not null && symType?.IsInferred == true)
@@ -157,9 +163,11 @@ internal sealed partial class ExpressionResolutionPass
         else if (forExpr.VariableExpression is not null)
         {
             var varType = ResolveExpression(forExpr.VariableExpression, scope, containingFunction);
-            if (!IsExpressionLValue(forExpr.VariableExpression, varType))
+            var forLhsWritability = EvaluatePlaceWritabilityResult(forExpr.VariableExpression, varType, scope, containingFunction, allowUninitLocal: false, isAssignmentTarget: true);
+            if (!forLhsWritability.IsWritable)
             {
-                context.Diagnostics.ReportCannotAssignToNonLValue(
+                ReportInvalidAssignmentTarget(
+                    forLhsWritability,
                     forExpr.VariableExpression.GetSpan() ?? default,
                     forExpr.GetSource());
             }
