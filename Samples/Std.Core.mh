@@ -1,13 +1,100 @@
 namespace Std;
 
-intrinsic attribute IntrinsicType(Str name);
+internal intrinsic attribute IntrinsicType(Str& name);
 
-intrinsic attribute IntrinsicFunction(Str name);
+internal intrinsic attribute IntrinsicFunction(Str& name);
 
-intrinsic attribute OperatorFunction(Str name);
+internal intrinsic attribute IntrinsicProperty(Str& name);
+
+internal intrinsic attribute OperatorFunction(Str& name);
+
+[IntrinsicType("Layout")]
+interface Layout;
+
+[IntrinsicType("Sized")]
+interface Sized : Layout;
+
+[IntrinsicType("Unsized")]
+interface Unsized : Layout;
+
+[IntrinsicType("Transfer")]
+interface Transfer;
+
+[IntrinsicType("Move")]
+unsealed interface Move<T : this = this> : Transfer
+{
+    [OperatorFunction("Move")]
+    func Move(this mut&, T mut& src) -> ()
+    {
+    }
+}
+
+[IntrinsicType("Copy")]
+unsealed interface Copy<T : this = this> : Transfer
+{
+    [OperatorFunction("Copy")]
+    func Copy(this mut&, T& src) -> ()
+    {
+    }
+}
+
+unsealed interface Destructor : Move
+{
+    [OperatorFunction("Destructor")]
+    func Drop(this mut&) -> ();
+}
+
+unsealed interface OwningDeref<TReturn>
+{
+    [OperatorFunction("OwningDeref")]
+    func OwningDeref(this mut&) -> TReturn;
+}
+
+unsealed interface ExplicitCast<TTarget>
+{
+    [OperatorFunction("ExplicitCast")]
+    func Cast(this&) -> TTarget;
+}
+
+unsealed interface IndexerGetter<TIndex, TReturn>
+{
+    [OperatorFunction("IndexerGetter")]
+    func Get(this&, TIndex index) -> TReturn;
+}
+
+unsealed interface Iterator<TItem>
+{
+    [OperatorFunction("Iterator")]
+    func Next(this mut&) -> TItem;
+}
+
+unsealed interface Iterable<TItem, TIterator>
+{
+    [OperatorFunction("Iterable")]
+    func Iterate(this&) -> TIterator;
+}
+
+unsealed interface AddressOf<TReturn>
+{
+    [OperatorFunction("AddressOf")]
+    func AddressOf(this&) -> TReturn;
+}
+
+unsealed interface AddressOfMut<TReturn>
+{
+    [OperatorFunction("AddressOfMut")]
+    func AddressOf(this mut&) -> TReturn;
+}
 
 [IntrinsicType("ValueType")]
-struct ValType;
+struct ValType : AddressOf<(derived ValType)&>, AddressOfMut<(derived ValType) mut&>
+{
+    [IntrinsicFunction("ValueType.AddressOf()")]
+    func AddressOf.AddressOf(this&) -> ValType&;
+
+    [IntrinsicFunction("ValueType.AddressOfMut()")]
+    func AddressOfMut.AddressOf(this mut&) -> ValType mut&;
+}
 
 [IntrinsicType("Struct")]
 struct Struct : ValType;
@@ -15,8 +102,6 @@ struct Struct : ValType;
 [IntrinsicType("Enum")]
 struct Enum : ValType;
 
-[IntrinsicType("Unit")]
-struct Unit : ValType;
 
 [IntrinsicType("Never")]
 struct Never;
@@ -25,195 +110,317 @@ struct Never;
 struct Bool;
 
 [IntrinsicType("Char")]
-struct Char;
+struct Char
+{
+    [IntrinsicFunction("Char.<char>")]
+    public literal c(char v);
+}
 
 [IntrinsicType("Int8")]
-struct Int8;
+struct Int8
+{
+    [IntrinsicFunction("Int8.<i8>")]
+    public literal i8(int v);
+}
 
 [IntrinsicType("Int16")]
-struct Int16;
+struct Int16
+{
+    [IntrinsicFunction("Int16.<i16>")]
+    public literal i16(int v);
+}
 
 [IntrinsicType("Int64")]
-struct Int64;
+struct Int64
+{
+    [IntrinsicFunction("Int64.<i64>")]
+    public literal i64(int v);
+}
 
 [IntrinsicType("Int128")]
-struct Int128;
+struct Int128
+{
+    [IntrinsicFunction("Int128.<i128>")]
+    public literal i128(int v);
+}
 
 [IntrinsicType("NInt")]
-struct NInt;
+struct NInt
+{
+    [IntrinsicFunction("NInt.<nint>")]
+    public literal nint(int v);
+}
 
 [IntrinsicType("UInt8")]
-struct UInt8;
+struct UInt8
+{
+    [IntrinsicFunction("UInt8.<u8>")]
+    public literal u8(int v);
+}
 
 [IntrinsicType("UInt16")]
-struct UInt16;
+struct UInt16
+{
+    [IntrinsicFunction("UInt16.<u16>")]
+    public literal u16(int v);
+}
 
 [IntrinsicType("UInt32")]
-struct UInt32;
+struct UInt32
+{
+    [IntrinsicFunction("UInt32.<u32>")]
+    public literal u32(int v);
+}
 
 [IntrinsicType("UInt64")]
-struct UInt64;
+struct UInt64
+{
+    [IntrinsicFunction("UInt64.<u64>")]
+    public literal u64(int v);
+}
 
 [IntrinsicType("UInt128")]
-struct UInt128;
+struct UInt128
+{
+    [IntrinsicFunction("UInt128.<u128>")]
+    public literal u128(int v);
+}
 
 [IntrinsicType("NUInt")]
-struct NUInt;
+struct NUInt
+{
+    [IntrinsicFunction("NUInt.<nuint>")]
+    public literal nuint(int v);
+}
 
 [IntrinsicType("Float16")]
-struct Float16;
+struct Float16
+{
+    [IntrinsicFunction("Float16.<f16>")]
+    public literal f16(float v);
+}
 
 [IntrinsicType("Float32")]
-struct Float32;
+struct Float32
+{
+    [IntrinsicFunction("Float32.<f32>")]
+    public literal f32(float v);
+}
 
 [IntrinsicType("Float64")]
-struct Float64;
+struct Float64
+{
+    [IntrinsicFunction("Float64.<f64>")]
+    public literal f64(float v);
+}
 
 [IntrinsicType("Float128")]
-struct Float128;
+struct Float128
+{
+    [IntrinsicFunction("Float128.<f128>")]
+    public literal f128(float v);
+}
 
 [IntrinsicType("Metadata")]
-struct Metadata<T> : ValType;
+struct Metadata<T> : ValType where T : Layout
+{
+    [IntrinsicFunction("Metadata.Size()")]
+    internal func Size(this&) -> NUInt;
 
-interface Deref<TReturn>
+    [IntrinsicFunction("Metadata.Align()")]
+    internal func Align(this&) -> NUInt;
+}
+
+unsealed interface Deref<TReturn>
 {
     [OperatorFunction("Dereference")]
-    func Deref(&this) -> TReturn;
+    func Deref(this&) -> TReturn;
 }
 
-interface MutDeref<TReturn>
-{
-    [OperatorFunction("Dereference")]
-    func Deref(mut &this) -> TReturn;
-}
-
-interface Arrow<TReturn>
+unsealed interface Arrow<TReturn>
 {
     [OperatorFunction("IndirectMemberAccess")]
-    func Arrow(&this) -> TReturn;
-}
-
-interface MutArrow<TReturn>
-{
-    [OperatorFunction("IndirectMemberAccess")]
-    func Arrow(mut &this) -> TReturn;
+    func Arrow(this&) -> TReturn;
 }
 
 [IntrinsicType("Reference")]
-struct Reference<T> : ValType, Arrow<&T>, Deref<&T>
+struct Reference<T> : ValType, Arrow<T&>, Deref<T&>, ExplicitCast<ValType*> where T : Layout
 {
-    NUInt address;
-    Metadata<T> metadata;
+    internal NUInt address;
+    internal Metadata<T> metadata;
 
     [IntrinsicFunction("Reference.Deref()")]
-    func Deref.Deref(&this) -> &T;
+    func Deref.Deref(this&) -> T&;
 
-    func Arrow.Arrow(&this) -> &T
-    {
-        return *this;
-    }
+    [IntrinsicFunction("Reference.Cast<ValType*>()")]
+    func ExplicitCast.Cast(this&) -> ValType*;
+
+    [IntrinsicFunction("Reference.Arrow()")]
+    func Arrow.Arrow(this&) -> T&;
 }
 
 [IntrinsicType("MutableReference")]
-struct MutableReference<T> : ValType, MutArrow<mut &T>, MutDeref<mut &T>
+struct MutableReference<T> : ValType, Arrow<T mut&>, Deref<T mut&>, ExplicitCast<ValType*> where T : Layout
 {
-    NUInt address;
-    Metadata<T> metadata;
+    internal NUInt address;
+    internal Metadata<T> metadata;
 
     [IntrinsicFunction("MutableReference.Deref()")]
-    func MutDeref.Deref(mut &this) -> mut &T;
+    func Deref.Deref(this&) -> T mut&;
 
-    func MutArrow.Arrow(mut &this) -> mut &T
-    {
-        return *this;
-    }
+    [IntrinsicFunction("MutableReference.Cast<ValType*>()")]
+    func ExplicitCast.Cast(this&) -> ValType*;
+
+    [IntrinsicFunction("MutableReference.Arrow()")]
+    func Arrow.Arrow(this&) -> T mut&;
 }
 
 [IntrinsicType("Pointer")]
-struct Pointer<T> : ValType, Arrow<&T>, Deref<&T>
+struct Pointer<T> : ValType, Arrow<T&>, Deref<T&> where T : Layout
 {
-    NUInt address;
-    Metadata<T> metadata;
+    internal NUInt address;
+    internal Metadata<T> metadata;
 
     [IntrinsicFunction("Pointer.Deref()")]
-    func Deref.Deref(&this) -> &T;
+    func Deref.Deref(this&) -> T&;
 
-    func Arrow.Arrow(&this) -> &T
-    {
-        return *this;
-    }
+    [IntrinsicFunction("Pointer.Arrow()")]
+    func Arrow.Arrow(this&) -> T&;
 }
 
 [IntrinsicType("MutablePointer")]
-struct MutablePointer<T> : ValType, MutArrow<mut &T>, MutDeref<mut &T>
+struct MutablePointer<T> : ValType, Arrow<T mut&>, Deref<T mut&> where T : Layout
 {
-    NUInt address;
-    Metadata<T> metadata;
+    internal NUInt address;
+    internal Metadata<T> metadata;
 
     [IntrinsicFunction("MutablePointer.Deref()")]
-    func MutDeref.Deref(mut &this) -> mut &T;
+    func Deref.Deref(this&) -> T mut&;
 
-    func MutArrow.Arrow(mut &this) -> mut &T
+    [IntrinsicFunction("MutablePointer.Arrow()")]
+    func Arrow.Arrow(this&) -> T mut&;
+
+    [IntrinsicFunction("MutablePointer.AllocUninit")]
+    public func AllocUninit<TVal>() -> TVal mut*;
+
+    [IntrinsicFunction("Ptr.WriteUninit")]
+    public func WriteUninit<TVal>(TVal mut* dst, TVal value) -> ();
+
+    [IntrinsicFunction("MutablePointer.AsMutRef")]
+    public func AsMutRef<TVal>(TVal mut* ptr) -> TVal mut&;
+
+    [IntrinsicFunction("MutablePointer.AllocSlice")]
+    public func AllocSlice<TVal>(NUInt len) -> TVal[] mut&;
+}
+
+struct SliceIterator<T, D : int = 1> : Iterator<T>
+{
+    internal T[]& data;
+    internal NUInt index;
+
+    func Iterator.Next(this mut&) -> T
     {
-        return *this;
+        return (*this->data)[this->index];
+    }
+}
+
+[IntrinsicType("Slice")]
+struct Slice<T, D : int = 1> : ValType, Iterable<T, SliceIterator<T, D>>
+{
+    [IntrinsicProperty("Slice.Length")]
+    internal NUInt Length { get; }
+
+    func Iterable.Iterate(this&) -> SliceIterator<T, D>
+    {
+        return new SliceIterator<T, D> { data = this, index = 0 };
+    }
+}
+
+[IntrinsicType("Array")]
+struct Array<T, N : int, D : int = 1> : ValType, Iterable<T, SliceIterator<T, D>>
+{
+    [IntrinsicFunction("Array.AsSlice()")]
+    internal func AsSlice(this&) -> T[]&;
+
+    func Iterable.Iterate(this&) -> SliceIterator<T, D>
+    {
+        return new SliceIterator<T, D> { data = this->AsSlice(), index = 0 };
     }
 }
 
 [IntrinsicType("Str")]
-struct Str
+struct Str : IndexerGetter<NUInt, UInt8>
 {
-    Int8& buffer;
-    NUInt length;
-}
+    internal UInt8[] data;
 
-[IntrinsicType("Array")]
-struct Array<T> : ValType
-{
-    T* data;
-    NUInt length;
-}
+    [IntrinsicFunction("Str.<str>")]
+    public literal str(str v) -> Str&;
 
-[IntrinsicType("Span")]
-struct Span<T>
-{
-    T& reference;
-    NUInt length;
+    func IndexerGetter.Get(this&, NUInt index) -> UInt8
+    {
+        return data[index];
+    }
 }
-
-[IntrinsicType("FixedArray")]
-struct FixedArray<T, N : int> : ValType;
 
 [IntrinsicType("Tuple")]
-struct Tuple : ValType;
+public struct Tuple<TElements...> : ValType;
 
-interface Callable<TReturn, TArgs...>
+unsealed interface Callable<TReturn, TArgs...>
 {
     [OperatorFunction("Callable")]
-    func Invoke(&this, TArgs... args) -> TReturn;
+    func Invoke(this&, TArgs... args) -> TReturn;
+}
+
+unsealed interface CallableMut<TReturn, TArgs...>
+{
+    [OperatorFunction("CallableMut")]
+    func Invoke(this mut&, TArgs... args) -> TReturn;
+}
+
+unsealed interface CallableOnce<TReturn, TArgs...>
+{
+    [OperatorFunction("CallableOnce")]
+    func Invoke(this, TArgs... args) -> TReturn;
 }
 
 [IntrinsicType("Function")]
-struct Function<TReturn, TArgs...> : ValType, Callable<TReturn, TArgs...>
+struct Function<TReturn, TArgs...> : ValType, Callable<TReturn, TArgs...>, CallableMut<TReturn, TArgs...>, CallableOnce<TReturn, TArgs...>
 {
     NUInt address;
 
     [IntrinsicFunction("Function.Invoke(TParams...)")]
-    func Callable.Invoke(&this, TArgs... args) -> TReturn;
+    func Callable.Invoke(this&, TArgs... args) -> TReturn;
 
-    func GetAddress() -> NUInt
+    [IntrinsicFunction("Function.Invoke(TParams...)")]
+    func CallableMut.Invoke(this mut&, TArgs... args) -> TReturn;
+
+    [IntrinsicFunction("Function.Invoke(TParams...)")]
+    func CallableOnce.Invoke(this, TArgs... args) -> TReturn;
+
+    func GetAddress(this&) -> NUInt
     {
         return address;
     }
 }
 
 [IntrinsicType("Delegate")]
-struct Delegate<TReturn, TArgs...> : ValType, Callable<TReturn, TArgs...>
+struct Delegate<TReturn, TArgs...> : ValType, Callable<TReturn, TArgs...>, CallableMut<TReturn, TArgs...>, CallableOnce<TReturn, TArgs...>
 {
     NUInt address;
-    ValType* context;
 
     [IntrinsicFunction("Delegate.Invoke(TParams...)")]
-    func Callable.Invoke(&this, TArgs... args) -> TReturn;
+    func Callable.Invoke(this&, TArgs... args) -> TReturn;
+
+    [IntrinsicFunction("Delegate.Invoke(TParams...)")]
+    func CallableMut.Invoke(this mut&, TArgs... args) -> TReturn;
+
+    [IntrinsicFunction("Delegate.Invoke(TParams...)")]
+    func CallableOnce.Invoke(this, TArgs... args) -> TReturn;
+
+    func GetAddress(this&) -> NUInt
+    {
+        return address;
+    }
 }
 
 [IntrinsicType("Optional")]
@@ -223,115 +430,115 @@ enum Optional<T>
     None;
 }
 
-interface Addition<TResult, TLeft, TRight>
+unsealed interface Addition<TResult, TLeft, TRight>
 {
     [OperatorFunction("Addition")]
     func Add(TLeft lhs, TRight rhs) -> TResult;
 }
 
-interface Subtraction<TResult, TLeft, TRight>
+unsealed interface Subtraction<TResult, TLeft, TRight>
 {
     [OperatorFunction("Subtraction")]
     func Subtract(TLeft lhs, TRight rhs) -> TResult;
 }
 
-interface Multiplication<TResult, TLeft, TRight>
+unsealed interface Multiplication<TResult, TLeft, TRight>
 {
     [OperatorFunction("Multiplication")]
     func Multiply(TLeft lhs, TRight rhs) -> TResult;
 }
 
-interface Division<TResult, TLeft, TRight>
+unsealed interface Division<TResult, TLeft, TRight>
 {
     [OperatorFunction("Division")]
     func Divide(TLeft lhs, TRight rhs) -> TResult;
 }
 
-interface Remainder<TResult, TLeft, TRight>
+unsealed interface Remainder<TResult, TLeft, TRight>
 {
     [OperatorFunction("Remainder")]
     func Remainder(TLeft lhs, TRight rhs) -> TResult;
 }
 
-interface BitwiseAnd<TResult, TLeft, TRight>
+unsealed interface BitwiseAnd<TResult, TLeft, TRight>
 {
     [OperatorFunction("BitwiseAnd")]
     func BitwiseAnd(TLeft lhs, TRight rhs) -> TResult;
 }
 
-interface BitwiseOr<TResult, TLeft, TRight>
+unsealed interface BitwiseOr<TResult, TLeft, TRight>
 {
     [OperatorFunction("BitwiseOr")]
     func BitwiseOr(TLeft lhs, TRight rhs) -> TResult;
 }
 
-interface BitwiseXor<TResult, TLeft, TRight>
+unsealed interface BitwiseXor<TResult, TLeft, TRight>
 {
     [OperatorFunction("BitwiseXor")]
     func BitwiseXor(TLeft lhs, TRight rhs) -> TResult;
 }
 
-interface LeftShift<TResult, TLeft, TRight>
+unsealed interface LeftShift<TResult, TLeft, TRight>
 {
     [OperatorFunction("LeftShift")]
     func LeftShift(TLeft lhs, TRight rhs) -> TResult;
 }
 
-interface RightShift<TResult, TLeft, TRight>
+unsealed interface RightShift<TResult, TLeft, TRight>
 {
     [OperatorFunction("RightShift")]
     func RightShift(TLeft lhs, TRight rhs) -> TResult;
 }
 
-interface Equality<TResult, TLeft, TRight>
+unsealed interface Equality<TResult, TLeft, TRight>
 {
     [OperatorFunction("Equality")]
     func Equality(TLeft lhs, TRight rhs) -> TResult;
 }
 
-interface Inequality<TResult, TLeft, TRight>
+unsealed interface Inequality<TResult, TLeft, TRight>
 {
     [OperatorFunction("Inequality")]
     func Inequality(TLeft lhs, TRight rhs) -> TResult;
 }
 
-interface LessThan<TResult, TLeft, TRight>
+unsealed interface LessThan<TResult, TLeft, TRight>
 {
     [OperatorFunction("LessThan")]
     func LessThan(TLeft lhs, TRight rhs) -> TResult;
 }
 
-interface LessThanOrEqual<TResult, TLeft, TRight>
+unsealed interface LessThanOrEqual<TResult, TLeft, TRight>
 {
     [OperatorFunction("LessThanOrEqual")]
     func LessThanOrEqual(TLeft lhs, TRight rhs) -> TResult;
 }
 
-interface GreaterThan<TResult, TLeft, TRight>
+unsealed interface GreaterThan<TResult, TLeft, TRight>
 {
     [OperatorFunction("GreaterThan")]
     func GreaterThan(TLeft lhs, TRight rhs) -> TResult;
 }
 
-interface GreaterThanOrEqual<TResult, TLeft, TRight>
+unsealed interface GreaterThanOrEqual<TResult, TLeft, TRight>
 {
     [OperatorFunction("GreaterThanOrEqual")]
     func GreaterThanOrEqual(TLeft lhs, TRight rhs) -> TResult;
 }
 
-interface UnaryNegation<TResult, TOperand>
+unsealed interface UnaryNegation<TResult, TOperand>
 {
     [OperatorFunction("UnaryNegation")]
     func Negate(TOperand op) -> TResult;
 }
 
-interface UnaryPositive<TResult, TOperand>
+unsealed interface UnaryPositive<TResult, TOperand>
 {
     [OperatorFunction("UnaryPositive")]
     func Positive(TOperand op) -> TResult;
 }
 
-interface BitwiseNot<TResult, TOperand>
+unsealed interface BitwiseNot<TResult, TOperand>
 {
     [OperatorFunction("BitwiseNot")]
     func BitwiseNot(TOperand op) -> TResult;
@@ -415,9 +622,98 @@ struct Int32 : Addition<Int32, Int32, Int32>,
     [IntrinsicFunction("Int32.BitwiseNot(Int32)")]
     func BitwiseNot.BitwiseNot(Int32 op) -> Int32;
 
+    [IntrinsicFunction("Int32.<i32>")]
+    public literal i32(int v);
 
-    func Abs(&this) -> Int32
+
+    public func Abs(this) -> Int32
     {
-        return 0;
+        if (this < 0)
+            return -this;
+        
+        return this;
     }
+
+    public func Parse(Str& text) -> Int32
+    {
+        return -999999; // Don't have string functions right now so just a placeholder.
+    }
+}
+
+[IntrinsicType("Throwable")]
+unsealed interface Throwable;
+
+unsealed interface Allocator
+{
+    func Allocate(this mut&, NUInt size, NUInt alignment) -> ValType*;
+    func Deallocate(this mut&, ValType* ptr, NUInt size, NUInt alignment) -> ();
+}
+
+struct GlobalAllocator
+{
+    internal static mut Allocator mut* instance;
+
+    internal func Allocate(NUInt size, NUInt alignment) -> ValType*
+    {
+        return (*GlobalAllocator.instance).Allocate(size, alignment);
+    }
+
+    internal func Free(ValType* ptr, NUInt size, NUInt alignment) -> ()
+    {
+        (*GlobalAllocator.instance).Deallocate(ptr, size, alignment);
+    }
+}
+
+struct Box<T> : Destructor, Arrow<T&>, Deref<T&>, OwningDeref<T mut&> where T : Layout
+{
+    T mut& pointer;
+
+    func Destructor.Drop(this mut&) -> ()
+    {
+        GlobalAllocator.Free(this->pointer as ValType*, this->pointer.metadata.Size(), this->pointer.metadata.Align());
+    }
+
+    func Arrow.Arrow(this&) -> T&
+    {
+        return this->pointer;
+    }
+
+    func Deref.Deref(this&) -> T&
+    {
+        return this->pointer;
+    }
+
+    func OwningDeref.OwningDeref(this mut&) -> T mut&
+    {
+        return this->pointer;
+    }
+}
+
+public extension<T> Box<T> where T : Sized
+{
+    public func Construct(this mut&, T value) -> ()
+    {
+        T mut* raw = MutablePointer::<T>.AllocUninit::<T>();
+        MutablePointer::<T>.WriteUninit::<T>(raw, value);
+        this->pointer = MutablePointer::<T>.AsMutRef::<T>(raw);
+    }
+
+    public func Emplace<F>(F init) -> Box<T> where F : CallableOnce<T>
+    {
+        return new Box<T>(init());
+    }
+}
+
+public extension<T> Box<T[]> where T : Sized
+{
+    public func Alloc(NUInt len) -> Box<T[]>
+    {
+        return new Box<T[]> { pointer = MutablePointer::<T>.AllocSlice::<T>(len) };
+    }
+}
+
+unsealed interface StaticConstructor
+{
+    [OperatorFunction("StaticConstructor")]
+    func Init() -> ();
 }

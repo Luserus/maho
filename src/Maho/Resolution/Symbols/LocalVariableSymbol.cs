@@ -14,6 +14,7 @@ internal sealed class LocalVariableSymbol : Symbol
     public TypeRef Type { get; internal set; } = TypeRef.Unresolved;
 
     public VariableDeclaration? Syntax { get; }
+    public SyntaxNode? DeclarationNode { get; internal set; }
 
     public LocalVariableSymbol(SymbolID id, Scope enclosingScope, SymbolPart name, SymbolHandle? parent,
                                 VariableDeclaration? syntax) : base(id, name, enclosingScope)
@@ -23,5 +24,6 @@ internal sealed class LocalVariableSymbol : Symbol
         GenericParameters = [];
         Attributes = [];
         Syntax = syntax;
+        DeclarationNode = syntax;
     }
 }

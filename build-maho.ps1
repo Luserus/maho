@@ -166,11 +166,34 @@ function Publish-Target([string]$rid, [string]$outDir) {
     dotnet publish "$CliProject" -c $config -o "$toolsDir" @toolsArgs --nologo -v q
     dotnet publish "$ServerHostProject" -c $config -o "$toolsDir" @toolsArgs --nologo -v q
 
+    # Create thin maho-ls wrapper delegating to miryo ls (routed through maho-server)
     if ($rid -like "win-*") {
-        Set-Content -Path (Join-Path $toolsDir "maho-ls.cmd") -Value "@echo maho-ls language server is not yet implemented.`r`n@exit /b 1"
+        $lsCmd = @"
+@if exist "%~dp0..\..\..\miryo\miryo.exe" (
+  @"%~dp0..\..\..\miryo\miryo.exe" ls %*
+) else if exist "%~dp0..\..\bin\miryo.exe" (
+  @"%~dp0..\..\bin\miryo.exe" ls %*
+) else if exist "%~dp0..\..\miryo\miryo.exe" (
+  @"%~dp0..\..\miryo\miryo.exe" ls %*
+) else (
+  @miryo ls %*
+)
+"@
+        Set-Content -Path (Join-Path $toolsDir "maho-ls.cmd") -Value $lsCmd
     }
     else {
-        Set-Content -Path (Join-Path $toolsDir "maho-ls") -Value "#!/usr/bin/env sh`necho `"maho-ls language server is not yet implemented.`" >&2`nexit 1"
+        $lsSh = @"
+#!/usr/bin/env sh
+RESOLVED="`$(readlink -f "`$0" 2>/dev/null || echo "`$0")"
+SCRIPT_DIR="`$(cd -- "`$(dirname -- "`$RESOLVED")" && pwd)"
+for CANDIDATE in "`$SCRIPT_DIR/../../../miryo/miryo" "`$SCRIPT_DIR/../../bin/miryo"; do
+    if [ -x "`$CANDIDATE" ]; then
+        exec "`$CANDIDATE" ls "`$@"
+    fi
+done
+exec miryo ls "`$@"
+"@
+        Set-Content -Path (Join-Path $toolsDir "maho-ls") -Value $lsSh
     }
 
     $toolManifest = @"
@@ -274,6 +297,10 @@ lib_source = "public struct Lib;\n"
 gitignore = "target/\nbin/\nobj/\n"
 "@
     Set-Content -Path (Join-Path $miryoDir "miryo.config") -Value $configContent
+
+    if (-not $Debug) {
+        Get-ChildItem -Path $outDir -Include *.deps.json, *.pdb -Recurse -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+    }
 }
 
 function Normalize-Rid([string]$inputRid) {

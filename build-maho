@@ -192,17 +192,30 @@ EOF
     "$DOTNET_BIN" publish "$CLI_PROJECT" -c "$config" -o "$tools_dir" "${tools_args[@]}" --nologo -v q
     "$DOTNET_BIN" publish "$SERVER_HOST_PROJECT" -c "$config" -o "$tools_dir" "${tools_args[@]}" --nologo -v q
 
-    # Create placeholder maho-ls
+    # Create thin maho-ls wrapper delegating to miryo ls (routed through maho-server)
     if [[ "$rid" == win-* ]]; then
         cat > "$tools_dir/maho-ls.cmd" <<'EOF'
-@echo maho-ls language server is not yet implemented.
-@exit /b 1
+@if exist "%~dp0..\..\..\miryo\miryo.exe" (
+  @"%~dp0..\..\..\miryo\miryo.exe" ls %*
+) else if exist "%~dp0..\..\bin\miryo.exe" (
+  @"%~dp0..\..\bin\miryo.exe" ls %*
+) else if exist "%~dp0..\..\miryo\miryo.exe" (
+  @"%~dp0..\..\miryo\miryo.exe" ls %*
+) else (
+  @miryo ls %*
+)
 EOF
     else
         cat > "$tools_dir/maho-ls" <<'EOF'
 #!/usr/bin/env sh
-echo "maho-ls language server is not yet implemented." >&2
-exit 1
+RESOLVED="$(readlink -f "$0" 2>/dev/null || echo "$0")"
+SCRIPT_DIR="$(cd -- "$(dirname -- "$RESOLVED")" && pwd)"
+for CANDIDATE in "$SCRIPT_DIR/../../../miryo/miryo" "$SCRIPT_DIR/../../bin/miryo"; do
+    if [ -x "$CANDIDATE" ]; then
+        exec "$CANDIDATE" ls "$@"
+    fi
+done
+exec miryo ls "$@"
 EOF
         chmod +x "$tools_dir/maho-ls"
     fi
@@ -301,6 +314,10 @@ lib_source_path = "src/Lib.mh"
 lib_source = "public struct Lib;\n"
 gitignore = "target/\nbin/\nobj/\n"
 EOF
+
+    if [ "$debug_mode" = false ]; then
+        find "$out_dir" -maxdepth 4 \( -name "*.deps.json" -o -name "*.pdb" \) -delete 2>/dev/null || true
+    fi
 }
 
 find_binary() {

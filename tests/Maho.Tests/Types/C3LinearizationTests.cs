@@ -1,7 +1,5 @@
-using System.Linq;
 using Maho.Resolution;
 using Maho.Resolution.Layout;
-using Xunit;
 
 namespace Maho.Tests;
 
@@ -11,18 +9,33 @@ public sealed class C3LinearizationTests
     public void DiamondInheritance_LinearizesAndDeduplicatesBaseTypes()
     {
         var compilation = Compilation.FromSource("""
-            intrinsic attribute IntrinsicType(Str name);
+            [IntrinsicType("Layout")]
+            public interface Layout;
+            [IntrinsicType("Sized")]
+            public interface Sized : Layout;
+            [IntrinsicType("Unsized")]
+            public interface Unsized : Layout;
 
+            intrinsic attribute IntrinsicType(Str& name);
+
+            [IntrinsicType("UInt8")]
+            public struct uint8;
             [IntrinsicType("Int8")]
             public struct int8;
             [IntrinsicType("NUInt")]
             public struct nuint;
 
+            [IntrinsicType("Slice")]
+            public struct Slice<T, D : int = 1>;
+
+            [IntrinsicType("Metadata")]
+            public struct Metadata<T> where T : Layout;
+
             [IntrinsicType("Reference")]
-            public struct Reference<T> { nuint raw; }
+            public struct Reference<T> where T : Layout { nuint raw; Metadata<T> metadata; }
 
             [IntrinsicType("Str")]
-            public struct Str { int8& buffer; nuint length; }
+            public struct Str { uint8[] data; }
 
             [IntrinsicType("ValueType")]
             public struct ValType;
@@ -33,17 +46,17 @@ public sealed class C3LinearizationTests
             [IntrinsicType("Int32")]
             public struct Int32;
 
-            public struct Base
+            public closed struct Base
             {
                 public Int32 id;
             }
 
-            public struct MiddleA : Base
+            public closed struct MiddleA : Base
             {
                 public Int32 a;
             }
 
-            public struct MiddleB : Base
+            public closed struct MiddleB : Base
             {
                 public Int32 b;
             }
@@ -100,10 +113,10 @@ public sealed class C3LinearizationTests
     public void InconsistentInheritanceOrder_ReportsMH0539()
     {
         var compilation = Compilation.FromSource("""
-            public struct A;
-            public struct B;
-            public struct X : A, B;
-            public struct Y : B, A;
+            public closed struct A;
+            public closed struct B;
+            public closed struct X : A, B;
+            public closed struct Y : B, A;
             public struct Z : X, Y;
             """);
 

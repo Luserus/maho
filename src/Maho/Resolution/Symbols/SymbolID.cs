@@ -2,9 +2,9 @@ using System;
 
 namespace Maho.Resolution;
 
-internal struct SymbolID : IEquatable<SymbolID>
+internal readonly struct SymbolID : IEquatable<SymbolID>
 {
-    public int Value;
+    public readonly int Value;
 
     public SymbolID(int value)
     {

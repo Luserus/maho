@@ -10,6 +10,11 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <AssemblyName>miryo</AssemblyName>
     <RootNamespace>Miryo</RootNamespace>
+    <JsonSerializerIsReflectionEnabledByDefault>true</JsonSerializerIsReflectionEnabledByDefault>
   </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../MahoServer/MahoServer.csproj" />
+  </ItemGroup>
 
 </Project>

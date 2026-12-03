@@ -16,6 +16,9 @@ internal sealed partial class DeclarationResolutionPass
             case NamedExpression named:
                 ResolveNamedExpression(named, scope);
                 break;
+            case ScopeResolutionExpression scopeExpr:
+                ResolveScopeResolutionExpression(scopeExpr, scope);
+                break;
             case BinaryExpression binary:
                 ResolveExpression(binary.LeftExpression, scope, containingSymbol);
                 ResolveExpression(binary.RightExpression, scope, containingSymbol);
@@ -31,12 +34,17 @@ internal sealed partial class DeclarationResolutionPass
                 ResolveExpression(parenthesized.Expression, scope, containingSymbol);
                 break;
             case AsExpression asExpr:
-                ResolveType(asExpr.Type, scope);
+                context.TryPrebindConformanceInterface(asExpr.Type, scope);
+                ResolveType(asExpr.Type, scope, isTraitBoundContext: IsNonIndirectionTypeSyntax(asExpr.Type));
                 ResolveExpression(asExpr.Expression, scope, containingSymbol);
                 break;
             case TypeAsExpression typeAs:
                 ResolveType(typeAs.TargetType, scope);
-                ResolveType(typeAs.InterfaceType, scope);
+                context.TryPrebindConformanceInterface(typeAs.InterfaceType, scope);
+                ResolveType(typeAs.InterfaceType, scope, isTraitBoundContext: true);
+                break;
+            case TypeExpression typeExpr:
+                ResolveType(typeExpr.Type, scope);
                 break;
             case TupleExpression tuple:
                 foreach (var argument in tuple.Arguments)
@@ -92,6 +100,26 @@ internal sealed partial class DeclarationResolutionPass
                 }
                 ResolveExpression(forExpr.Body, forScope, containingSymbol);
                 break;
+            case TryExpression tryExpr:
+                ResolveExpression(tryExpr.TryBlock, scope, containingSymbol);
+                foreach (var catchClause in tryExpr.CatchClauses)
+                {
+                    Scope catchScope = context.GetSyntaxScope(catchClause, scope);
+                    if (catchClause.Type is not null && catchClause.VariableIdentifier is { } varId && varId.Value != "_")
+                    {
+                        var varPart = new SymbolPart(varId.Value);
+                        if (catchScope.SymbolsByName.TryGetValue(varPart, out var symList) && symList.Count > 0 && symList[0] is LocalVariableSymbol local)
+                        {
+                            local.Type = ResolveType(catchClause.Type, catchScope);
+                        }
+                    }
+                    ResolveExpression(catchClause.Block, catchScope, containingSymbol);
+                }
+                if (tryExpr.FinallyClause is { } finallyClause)
+                {
+                    ResolveExpression(finallyClause.Block, scope, containingSymbol);
+                }
+                break;
             case ElseExpression @else:
                 ResolveExpression(@else.Expression, scope, containingSymbol);
                 break;
@@ -119,14 +147,37 @@ internal sealed partial class DeclarationResolutionPass
             case ConstructorCallExpression constructor:
                 ResolveType(constructor.Type, scope);
 
+                if (constructor.AllocationArguments is { } ctorAllocArgs)
+                    foreach (var argument in ctorAllocArgs) ResolveExpression(argument, scope, containingSymbol);
+
                 foreach (var argument in constructor.Arguments)
                     ResolveExpression(argument, scope, containingSymbol);
 
                 ResolveInitializer(constructor.WithClause?.Initializer, scope, containingSymbol);
                 break;
+            case ObjectInitializerExpression objInit:
+                ResolveType(objInit.Type, scope);
+
+                if (objInit.AllocationArguments is { } initAllocArgs)
+                    foreach (var argument in initAllocArgs) ResolveExpression(argument, scope, containingSymbol);
+
+                foreach (var item in objInit.Initializer.Expressions)
+                {
+                    if (item is AssignmentExpression assign)
+                        ResolveExpression(assign.RhsExpression, scope, containingSymbol);
+                    else
+                        ResolveExpression(item, scope, containingSymbol);
+                }
+                break;
+            case DefaultExpression defaultExpr:
+                if (defaultExpr.ExplicitType is not null)
+                    ResolveType(defaultExpr.ExplicitType, scope);
+                break;
             case ArrayCreationExpression array:
+                if (array.AllocationArguments is { } arrAllocArgs)
+                    foreach (var argument in arrAllocArgs) ResolveExpression(argument, scope, containingSymbol);
                 ResolveType(array.Type, scope);
-                ResolveExpression(array.Size, scope, containingSymbol);
+                foreach (var sz in array.Sizes) ResolveExpression(sz, scope, containingSymbol);
                 ResolveInitializer(array.Initializer, scope, containingSymbol);
                 ResolveInitializer(array.WithClause?.Initializer, scope, containingSymbol);
                 break;
@@ -162,6 +213,37 @@ internal sealed partial class DeclarationResolutionPass
                 ResolveType(argument, scope);
     }
 
+    private void ResolveScopeResolutionExpression(ScopeResolutionExpression scopeExpr, Scope scope)
+    {
+        var hygiene = context.GetHygiene(scopeExpr.Member);
+        var part = scopeExpr.Member is GenericNameExpression generic
+            ? new SymbolPart(generic.Identifier, generic.GenericArguments.Count, hygiene)
+            : new SymbolPart(scopeExpr.Member.Identifier, 0, hygiene);
+
+        var syms = context.ResolveScopedSymbols(
+            scopeExpr.Qualifier,
+            new SymbolName(part),
+            scope,
+            typesOnly: false,
+            scopeExpr.GetSpan() ?? default,
+            scopeExpr.GetSource(),
+            reportAmbiguity: false,
+            out _);
+
+        if (syms.Count == 1)
+        {
+            var handle = ResolutionContext.GetHandle(syms[0]);
+            context.ResolvedTree.AddReference(scopeExpr, handle);
+            context.ResolvedTree.AddReference(scopeExpr.Member, handle);
+        }
+
+        if (scopeExpr.Member is GenericNameExpression genericName)
+        {
+            foreach (var argument in genericName.GenericArguments)
+                ResolveType(argument, scope);
+        }
+    }
+
     private void ResolveNamed(NamedSyntax syntax, Scope scope, SyntaxNode reference)
     {
         if (ResolveSingle(scope, context.GetScopedSymbolName(syntax)) is { } symbol)
@@ -190,6 +272,14 @@ internal sealed partial class DeclarationResolutionPass
         return null;
     }
 
+    private static bool IsNonIndirectionTypeSyntax(TypeSyntax syntax)
+    {
+        while (syntax is GroupedType g)
+            syntax = g.InnerType;
+
+        return syntax is SimpleType or QualifiedType or GenericType or ScopeQualifiedType;
+    }
+
     private void ResolveMemberAccess(MemberAccessExpression access, Scope scope, SymbolHandle containingSymbol)
     {
         ResolveExpression(access.Expression, scope, containingSymbol);
@@ -213,7 +303,7 @@ internal sealed partial class DeclarationResolutionPass
                 if (targetScope is not null)
                 {
                     var memberName = new SymbolPart(access.Identifier);
-                    var candidates = targetScope[new SymbolName(memberName)];
+                    var candidates = targetScope.GetLocalSymbols(memberName);
 
                     MethodSymbol? chosen = null;
 
@@ -261,15 +351,15 @@ internal sealed partial class DeclarationResolutionPass
                 if (typeScope is not null)
                 {
                     var memberName = new SymbolPart(access.Identifier);
-                    var variantSyms = typeScope[new SymbolName(memberName)];
+                    var variantSyms = typeScope.GetLocalSymbols(memberName);
                     var accessible = variantSyms.Where(cand =>
                     {
                         if (cand is MethodSymbol m)
                             return !m.Flags.HasFlag(FunctionFlags.InterfaceScoped) && m.Flags.HasFlag(FunctionFlags.Static);
                         if (cand is PropertySymbol p)
                             return !p.Flags.HasFlag(FunctionFlags.InterfaceScoped) && p.Flags.HasFlag(FunctionFlags.Static);
-                        if (cand is FieldSymbol)
-                            return false;
+                        if (cand is FieldSymbol f)
+                            return f.Flags.HasFlag(VariableFlags.Static);
                         return true;
                     }).ToList();
                     if (accessible.Count > 0)
@@ -291,38 +381,40 @@ internal sealed partial class DeclarationResolutionPass
             var armScope = context.CreateScope(scope);
             context.RegisterSyntaxScope(arm, armScope);
 
-            DeclarePatternVariables(arm.Pattern, armScope);
+            DeclarePatternVariables(arm.Pattern, armScope, containingSymbol);
             ResolveExpression(arm.Expression, armScope, containingSymbol);
         }
     }
 
-    private void DeclarePatternVariables(PatternSyntax pattern, Scope armScope)
+    private void DeclarePatternVariables(PatternSyntax pattern, Scope armScope, SymbolHandle containingSymbol)
     {
         switch (pattern)
         {
             case VariablePattern varPat:
-                context.CreateLocalVariableSymbol(
+                var varSym = context.CreateLocalVariableSymbol(
                     armScope,
                     context.GetScopedSymbolName(varPat.Name).Last,
-                    default,
+                    containingSymbol,
                     null);
+                varSym.DeclarationNode = varPat;
+                context.ResolvedTree.AddReference(varPat, ResolutionContext.GetHandle(varSym));
                 break;
 
             case LiteralPattern lit:
-                ResolveExpression(lit.Literal, armScope, default);
+                ResolveExpression(lit.Literal, armScope, containingSymbol);
                 break;
 
             case EnumVariantPattern variantPat:
                 if (variantPat.SubPatterns is { } subPatterns)
                 {
                     foreach (var sub in subPatterns)
-                        DeclarePatternVariables(sub, armScope);
+                        DeclarePatternVariables(sub, armScope, containingSymbol);
                 }
 
                 if (variantPat.FieldPatterns is { } fieldPatterns)
                 {
                     foreach (var fp in fieldPatterns)
-                        DeclarePatternVariables(fp.Pattern, armScope);
+                        DeclarePatternVariables(fp.Pattern, armScope, containingSymbol);
                 }
                 break;
 
@@ -330,12 +422,14 @@ internal sealed partial class DeclarationResolutionPass
                 if (typePat.Variable is not null)
                 {
                     var resolvedType = ResolveType(typePat.Type, armScope, reportDiagnostics: false);
-                    var varSym = context.CreateLocalVariableSymbol(
+                    var varSym2 = context.CreateLocalVariableSymbol(
                         armScope,
                         context.GetScopedSymbolName(typePat.Variable).Last,
-                        default,
+                        containingSymbol,
                         null);
-                    varSym.Type = resolvedType;
+                    varSym2.DeclarationNode = typePat.Variable;
+                    varSym2.Type = resolvedType;
+                    context.ResolvedTree.AddReference(typePat.Variable, ResolutionContext.GetHandle(varSym2));
                 }
                 break;
         }

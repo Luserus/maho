@@ -76,6 +76,38 @@ public sealed record CompilerServerFileResult(string SourcePath,
 public sealed record CompilerServerResponse(string ProjectName, CompilerServerFileResult[] Files, string? EntryFile,
     long ElapsedTicks, bool HasErrors, bool LaterStagesNotImplemented, string CompilerVersion, string CompilerFingerprint);
 
+/// <summary>Generic project/compilation input supplied by a higher-level orchestrator (such as Miryo) to the server router.</summary>
+public sealed record CompilerProjectContext(
+    string TargetVersion,
+    string ProjectName,
+    string ModuleName,
+    string RootDirectory,
+    string[] SourcePaths,
+    CompilerOptions Options,
+    IReadOnlyList<string>? WatchedDirectories = null);
+
+/// <summary>Tooling or LSP query routed to a versioned compiler daemon, optionally carrying unsaved buffer overrides.</summary>
+public sealed record CompilerToolingRequest(
+    int ProtocolVersion,
+    string Method,
+    string FilePath,
+    int Line = 1,
+    int Column = 1,
+    string? ProjectName = null,
+    string? ModuleName = null,
+    string? RootDirectory = null,
+    string[]? SourcePaths = null,
+    CompilerOptions? Options = null,
+    bool CheckOnly = true,
+    IReadOnlyDictionary<string, string>? SourceOverrides = null);
+
+/// <summary>Response envelope for tooling queries, carrying optional updated file diagnostics.</summary>
+public sealed record CompilerToolingResponse(
+    bool Success,
+    JsonElement? Result = null,
+    CompilerServerFileResult[]? Files = null,
+    string? Error = null);
+
 /// <summary>Control message carried over a compiler daemon pipe.</summary>
 public sealed record CompilerServerControlRequest(int ProtocolVersion, string Method);
 public sealed record CompilerServerControlResponse(bool Success, string? Message = null);

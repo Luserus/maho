@@ -11,15 +11,25 @@ public sealed class SyntaxTree
     public string FilePath { get; }
     internal SourceText SourceText { get; }
     internal CompilationUnit Root { get; }
-    internal DiagnosticsManager DiagnosticsManager { get; }
+    /// <summary>Immutable diagnostics emitted during lexing and parsing of this file.</summary>
+    internal DiagnosticsManager SyntaxDiagnostics { get; }
+    /// <summary>Resolution and macro-expansion diagnostics scoped to this compilation snapshot.</summary>
+    internal IReadOnlyList<Diagnostic> ResolutionDiagnostics { get; }
+    internal List<Token>? Tokens { get; }
+    internal bool AllowImplicitTopLevel { get; }
+    internal bool WasMacroExpanded { get; set; }
+    internal bool IsInMemoryOverride { get; }
+    internal bool ContainsMacroSyntax => Root.ContainsMacroSyntax;
 
     /// <summary>Diagnostics associated with this source file only.</summary>
     public IReadOnlyList<DiagnosticInfo> Diagnostics
     {
         get
         {
-            var diagnostics = new List<DiagnosticInfo>(DiagnosticsManager.Diagnostics.Count);
-            foreach (var diagnostic in DiagnosticsManager.Diagnostics)
+            var diagnostics = new List<DiagnosticInfo>(SyntaxDiagnostics.Diagnostics.Count + ResolutionDiagnostics.Count);
+            foreach (var diagnostic in SyntaxDiagnostics.Diagnostics)
+                diagnostics.Add(DiagnosticInfo.FromDiagnostic(diagnostic, SourceText, FilePath));
+            foreach (var diagnostic in ResolutionDiagnostics)
                 diagnostics.Add(DiagnosticInfo.FromDiagnostic(diagnostic, SourceText, FilePath));
             return DiagnosticInfo.OrderDiagnostics(diagnostics);
         }
@@ -45,16 +55,21 @@ public sealed class SyntaxTree
     }
 
     /// <summary>
-    /// Checks whether this syntax tree matches the current file on disk.
+    /// Checks whether this syntax tree matches the current file on disk, or an explicit in-memory override buffer.
     /// Fast-checks file metadata (last modification time and file size) first without reading file content or hashing.
-    /// If metadata changed, hashes the disk file and compares with <see cref="ContentHash"/>; if hashes match,
-    /// updates the tree's recorded metadata and avoids re-analysis.
     /// </summary>
     /// <param name="currentDiskPath">The file path on disk to check against.</param>
-    /// <returns><see langword="true"/> if the content on disk is equivalent to this syntax tree; otherwise <see langword="false"/>.</returns>
-    public bool IsEquivalent(string currentDiskPath)
+    /// <param name="overrideText">Optional unsaved buffer contents overriding disk state.</param>
+    /// <returns><see langword="true"/> if the content matches this syntax tree; otherwise <see langword="false"/>.</returns>
+    public bool IsEquivalent(string currentDiskPath, string? overrideText = null)
     {
         if (!string.Equals(FilePath, currentDiskPath, System.StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        if (overrideText is not null)
+            return string.Equals(SourceText.ToString(), overrideText, System.StringComparison.Ordinal);
+
+        if (IsInMemoryOverride)
             return false;
 
         try
@@ -70,23 +85,6 @@ public sealed class SyntaxTree
                 return true;
             }
 
-            // // 2. Metadata changed: hash only if metadata changed to determine whether content actually changed.
-            // string diskHash;
-            // using (var stream = System.IO.File.OpenRead(currentDiskPath))
-            // {
-            //     var hashBytes = System.Security.Cryptography.SHA256.HashData(stream);
-            //     diskHash = System.Convert.ToHexString(hashBytes);
-            // }
-
-            // if (string.Equals(ContentHash, diskHash, System.StringComparison.OrdinalIgnoreCase))
-            // {
-            //     // Hashes match despite metadata difference: update cached metadata so subsequent checks hit fast path.
-            //     LastWriteTimeUtc = fi.LastWriteTimeUtc;
-            //     FileLength = fi.Length;
-            //     return true;
-            // }
-
-            // Hashes do not match: content changed, file must be analyzed.
             return false;
         }
         catch
@@ -103,12 +101,26 @@ public sealed class SyntaxTree
     public bool IsEquivalent(SyntaxTree other) =>
         other != null && string.Equals(ContentHash, other.ContentHash, System.StringComparison.OrdinalIgnoreCase);
 
-    internal SyntaxTree(CompilationUnit root, SourceText sourceText, DiagnosticsManager diagnostics, string filePath)
+    internal SyntaxTree(
+        CompilationUnit root,
+        SourceText sourceText,
+        DiagnosticsManager syntaxDiagnostics,
+        string filePath,
+        IReadOnlyList<Diagnostic>? resolutionDiagnostics = null,
+        List<Token>? tokens = null,
+        bool allowImplicitTopLevel = false,
+        bool wasMacroExpanded = false,
+        bool isInMemoryOverride = false)
     {
         Root = root;
         SourceText = sourceText;
-        DiagnosticsManager = diagnostics;
+        SyntaxDiagnostics = syntaxDiagnostics;
+        ResolutionDiagnostics = resolutionDiagnostics ?? [];
         FilePath = filePath;
+        Tokens = tokens;
+        AllowImplicitTopLevel = allowImplicitTopLevel;
+        WasMacroExpanded = wasMacroExpanded;
+        IsInMemoryOverride = isInMemoryOverride;
     }
 
     internal static SyntaxTree CreateSingleRoot(CompilationUnit root, string name = "<single-file>")

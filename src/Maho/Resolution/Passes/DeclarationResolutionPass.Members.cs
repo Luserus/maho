@@ -22,17 +22,26 @@ internal sealed partial class DeclarationResolutionPass
         var scope = GetOwnedScope(symbol);
         symbol.Attributes = ResolveAttributes(symbol.Syntax.Attributes, symbol.EnclosingScope);
 
-        if (symbol.Syntax.Signature.ArrowToken is null)
+        if (symbol.SpecialKind is SpecialFunctionKind.Literal)
         {
-            if (!context.DiscoveredIntrinsics.Contains(KnownIntrinsics.Unit))
+            symbol.Flags |= FunctionFlags.Static | FunctionFlags.Literal;
+            if (symbol.Syntax.Signature.ArrowToken is not null)
             {
-                var span = symbol.Syntax.Signature.Identifier.GetSpan() ?? default;
-                context.Diagnostics.ReportMissingIntrinsicForSyntax(span, "omitted return type", KnownIntrinsics.Unit, symbol.Syntax.GetSource());
-            }
-            if (context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Unit, out var unitHandle))
-                symbol.ReturnType = TypeRef.Resolved(unitHandle);
-            else
                 symbol.ReturnType = ResolveType(symbol.Syntax.Signature.ReturnType, scope, allowInference: false);
+            }
+            else
+            {
+                var span = symbol.Syntax.Signature.Identifier.GetSpan() ?? symbol.Syntax.GetSpan() ?? default;
+                context.Diagnostics.ReportInvalidLiteralFunction(
+                    span,
+                    $"standalone literal function '{symbol.Name.Text}' must specify an explicit return type with '->'",
+                    symbol.Syntax.GetSource());
+                symbol.ReturnType = TypeRef.Error;
+            }
+        }
+        else if (symbol.Syntax.Signature.ArrowToken is null)
+        {
+            symbol.ReturnType = TypeRef.EmptyTuple;
         }
         else
         {
@@ -40,7 +49,8 @@ internal sealed partial class DeclarationResolutionPass
         }
 
         ResolveTypeConstraints(symbol.Syntax.Signature.Constraints, symbol.GenericParameters, scope);
-        ResolveGenericParameterDeclarations(symbol.Syntax.Signature.Identifier, symbol.GenericParameters);
+        ResolveGenericParameterDeclarations(symbol.Syntax.Signature.Identifier, symbol.GenericParameters, scope);
+        RecordLiteralGenericParameterTypes(symbol.GenericParameters);
 
         foreach (var handle in symbol.Parameters)
         {
@@ -103,28 +113,31 @@ internal sealed partial class DeclarationResolutionPass
         if (symbol.SpecialKind is SpecialFunctionKind.Literal)
         {
             symbol.Flags |= FunctionFlags.Static | FunctionFlags.Literal;
-            symbol.ReturnType = symbol.Parent is { } parentHandle ? TypeRef.Resolved(parentHandle) : TypeRef.Error;
-        }
-        else
-            if (symbol.Syntax.Signature.ArrowToken is null)
-            {
-                if (!context.DiscoveredIntrinsics.Contains(KnownIntrinsics.Unit))
-                {
-                    var span = symbol.Syntax.Signature.Identifier.GetSpan() ?? default;
-                    context.Diagnostics.ReportMissingIntrinsicForSyntax(span, "omitted return type", KnownIntrinsics.Unit, symbol.Syntax.GetSource());
-                }
-                if (context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Unit, out var unitHandle))
-                    symbol.ReturnType = TypeRef.Resolved(unitHandle);
-                else
-                    symbol.ReturnType = ResolveType(symbol.Syntax.Signature.ReturnType, scope, allowInference: false);
-            }
-            else
+            if (symbol.Syntax.Signature.ArrowToken is not null)
             {
                 symbol.ReturnType = ResolveType(symbol.Syntax.Signature.ReturnType, scope, allowInference: false);
             }
+            else if (symbol.Parent is { } parentHandle)
+            {
+                symbol.ReturnType = ResolveLiteralDefaultParentType(parentHandle);
+            }
+            else
+            {
+                symbol.ReturnType = TypeRef.Error;
+            }
+        }
+        else if (symbol.Syntax.Signature.ArrowToken is null)
+        {
+            symbol.ReturnType = TypeRef.EmptyTuple;
+        }
+        else
+        {
+            symbol.ReturnType = ResolveType(symbol.Syntax.Signature.ReturnType, scope, allowInference: false);
+        }
 
         ResolveTypeConstraints(symbol.Syntax.Signature.Constraints, symbol.GenericParameters, scope);
-        ResolveGenericParameterDeclarations(symbol.Syntax.Signature.Identifier, symbol.GenericParameters);
+        ResolveGenericParameterDeclarations(symbol.Syntax.Signature.Identifier, symbol.GenericParameters, scope);
+        RecordLiteralGenericParameterTypes(symbol.GenericParameters);
 
         foreach (var handle in symbol.Parameters)
         {
@@ -136,19 +149,21 @@ internal sealed partial class DeclarationResolutionPass
         foreach (var handle in symbol.Parameters)
         {
             if (context.GetParameterSymbol(handle) is { } parameter)
-            {
-                if (symbol.Flags.HasFlag(FunctionFlags.Static) || parameter.Syntax?.Declarator.ReceiverKind == ReceiverKind.None)
-                    fnParamTypes.Add(parameter.Type);
-            }
+                fnParamTypes.Add(parameter.Type);
         }
 
-
-        if (symbol.Flags.HasFlag(FunctionFlags.Static))
-            symbol.Type = TypeRef.Function(symbol.ReturnType, fnParamTypes);
-        else
-            symbol.Type = TypeRef.Delegate(symbol.ReturnType, fnParamTypes);
-
         var parentSym = symbol.Parent is { } pH ? context.GetSymbol(pH) : null;
+        if (parentSym is ExtensionSymbol)
+        {
+            bool hasReceiver = symbol.Parameters.Count > 0 &&
+                context.GetParameterSymbol(symbol.Parameters[0])?.IsReceiver == true;
+            if (!hasReceiver)
+                symbol.Flags |= FunctionFlags.Static;
+        }
+
+        symbol.Type = !symbol.Flags.HasFlag(FunctionFlags.Static)
+            ? TypeRef.Delegate(symbol.ReturnType, fnParamTypes)
+            : TypeRef.Function(symbol.ReturnType, fnParamTypes);
         bool isParentInterface = (parentSym as TypeSymbol)?.TypeKind == TypeKind.Interface || (parentSym as NestedTypeSymbol)?.TypeKind == TypeKind.Interface;
         bool isParentIntrinsic = false;
         if (symbol.Parent is { } pHandle)
@@ -162,21 +177,10 @@ internal sealed partial class DeclarationResolutionPass
         if (!isParentInterface && !isParentIntrinsic && context.DiscoveredIntrinsics.IntrinsicTypeAttribute is not null)
         {
             bool isCallableDeclared = context.DiscoveredOperators.TryGetOperators(OperatorKind.Callable, out _);
-            if (symbol.Flags.HasFlag(FunctionFlags.Static))
+            if (!context.DiscoveredIntrinsics.Contains(KnownIntrinsics.Function))
             {
-                if (!context.DiscoveredIntrinsics.Contains(KnownIntrinsics.Function))
-                {
-                    var span = symbol.Syntax.Signature.Identifier.GetSpan() ?? default;
-                    context.Diagnostics.ReportMissingIntrinsicForSyntax(span, "function declaration", KnownIntrinsics.Function, symbol.Syntax.GetSource());
-                }
-            }
-            else
-            {
-                if (!context.DiscoveredIntrinsics.Contains(KnownIntrinsics.Delegate))
-                {
-                    var span = symbol.Syntax.Signature.Identifier.GetSpan() ?? default;
-                    context.Diagnostics.ReportMissingIntrinsicForSyntax(span, "method declaration", KnownIntrinsics.Delegate, symbol.Syntax.GetSource());
-                }
+                var span = symbol.Syntax.Signature.Identifier.GetSpan() ?? default;
+                context.Diagnostics.ReportMissingIntrinsicForSyntax(span, "method declaration", KnownIntrinsics.Function, symbol.Syntax.GetSource());
             }
 
             if (!isCallableDeclared)
@@ -218,17 +222,50 @@ internal sealed partial class DeclarationResolutionPass
 
             if (parentHandle is not null)
             {
-                var baseType = TypeRef.Resolved(parentHandle.Value);
+                TypeRef baseType;
                 var parentSym = context.GetSymbol(parentHandle.Value);
-                IReadOnlyList<SymbolHandle>? genParams = parentSym switch
+                if (parentSym is ExtensionSymbol extSym)
                 {
-                    TypeSymbol ts => ts.GenericParameters,
-                    NestedTypeSymbol nts => nts.GenericParameters,
-                    _ => null
-                };
-                if (genParams is not null && genParams.Count > 0)
+                    if (extSym.TargetTypeRef.Kind == TypeRefKind.Unresolved && extSym.Syntax is not null)
+                    {
+                        extSym.TargetTypeRef = ResolveType(extSym.Syntax.TargetType, extSym.Scope, allowInference: false);
+                        extSym.TargetTypeHandle = extSym.TargetTypeRef.Handle;
+                    }
+                    baseType = extSym.TargetTypeRef;
+                }
+                else
                 {
-                    baseType = TypeRef.Generic(parentHandle.Value, parentSym?.Name.Text ?? "", genParams.Select(TypeRef.Resolved).ToList());
+                    baseType = TypeRef.Resolved(parentHandle.Value);
+                    IReadOnlyList<SymbolHandle>? genParams = parentSym switch
+                    {
+                        TypeSymbol ts => ts.GenericParameters,
+                        NestedTypeSymbol nts => nts.GenericParameters,
+                        _ => null
+                    };
+                    bool isInterfaceWithThisGp = false;
+                    TypeKind parentKind = parentSym switch
+                    {
+                        TypeSymbol tsKind => tsKind.TypeKind,
+                        NestedTypeSymbol ntsKind => ntsKind.TypeKind,
+                        _ => TypeKind.Struct
+                    };
+                    if (parentKind == TypeKind.Interface && genParams is not null)
+                    {
+                        foreach (var gpH in genParams)
+                        {
+                            if (context.GetGenericParameterSymbol(gpH) is { ParameterKind: GenericParameterKind.This })
+                            {
+                                baseType = TypeRef.Resolved(gpH);
+                                isInterfaceWithThisGp = true;
+                                break;
+                            }
+                        }
+                    }
+
+                    if (!isInterfaceWithThisGp && genParams is not null && genParams.Count > 0)
+                    {
+                        baseType = TypeRef.Generic(parentHandle.Value, parentSym?.Name.Text ?? "", genParams.Select(TypeRef.Resolved).ToList());
+                    }
                 }
 
                 bool isUntaggedReceiver = symbol.Syntax.Declarator.Modifiers.Any(m => m.MatchingKind == MatchingKeywordKind.Untagged);
@@ -237,29 +274,76 @@ internal sealed partial class DeclarationResolutionPass
                     baseType = TypeRef.Untagged(baseType);
                 }
 
+                bool isAliasReceiver = false;
                 symbol.Type = symbol.Syntax.Declarator.ReceiverKind switch
                 {
                     ReceiverKind.Value => baseType,
-                    ReceiverKind.Alias => TypeRef.Alias(baseType, isMutable: false, isUnsafe: false),
-                    ReceiverKind.MutAlias => TypeRef.Alias(baseType, isMutable: true, isUnsafe: false),
-                    ReceiverKind.UnsafeAlias => TypeRef.Alias(baseType, isMutable: false, isUnsafe: true),
-                    ReceiverKind.MutUnsafeAlias => TypeRef.Alias(baseType, isMutable: true, isUnsafe: true),
+                    ReceiverKind.Alias => MarkAliasReceiver(TypeRef.Reference(baseType, isMutable: false), out isAliasReceiver),
+                    ReceiverKind.MutAlias => MarkAliasReceiver(TypeRef.Reference(baseType, isMutable: true), out isAliasReceiver),
+                    ReceiverKind.UnsafeAlias or ReceiverKind.MutUnsafeAlias => ReportInvalidAliasReceiver(symbol),
                     ReceiverKind.Reference => TypeRef.Reference(baseType, isMutable: false),
                     ReceiverKind.MutReference => TypeRef.Reference(baseType, isMutable: true),
                     ReceiverKind.Pointer => TypeRef.Pointer(baseType, isMutable: false),
                     ReceiverKind.MutPointer => TypeRef.Pointer(baseType, isMutable: true),
                     _ => baseType
                 };
+                symbol.IsAlias = isAliasReceiver;
                 return;
             }
         }
 
         bool isUntagged = symbol.Syntax.Declarator.Modifiers.Any(m => m.MatchingKind == MatchingKeywordKind.Untagged);
+        bool hasMutModifier = symbol.Syntax.Declarator.Modifiers.Any(m => m.MatchingKind == MatchingKeywordKind.Mut);
 
-        var paramType = ResolveType(symbol.Syntax.Declarator.Type, symbol.EnclosingScope, isUntaggedContext: isUntagged);
-        symbol.Type = isUntagged ? TypeRef.Untagged(paramType) : paramType;
+        var paramType = ResolveType(
+            symbol.Syntax.Declarator.Type,
+            symbol.EnclosingScope,
+            isUntaggedContext: isUntagged,
+            allowAlias: symbol.IsReceiver ? AliasAllowance.None : AliasAllowance.SafeOnly);
+        if (isUntagged)
+            paramType = TypeRef.Untagged(paramType);
+        var (normalizedParamType, isAlias) = ParameterSymbol.NormalizeAliasParameterType(paramType, hasMutModifier);
+        symbol.Type = normalizedParamType;
+        symbol.IsAlias = isAlias;
 
         ResolveExpression(symbol.Syntax.Initializer?.Initializer, symbol.EnclosingScope, symbol.ContainingSymbol ?? default);
+    }
+
+    private TypeRef ResolveLiteralDefaultParentType(SymbolHandle parentHandle)
+    {
+        var parentSym = context.GetSymbol(parentHandle);
+        if (parentSym is ExtensionSymbol extSym)
+        {
+            if (extSym.TargetTypeRef.Kind == TypeRefKind.Unresolved && extSym.Syntax is not null)
+            {
+                extSym.TargetTypeRef = ResolveType(extSym.Syntax.TargetType, extSym.Scope, allowInference: false);
+                extSym.TargetTypeHandle = extSym.TargetTypeRef.Handle;
+            }
+            return extSym.TargetTypeRef;
+        }
+
+        IReadOnlyList<SymbolHandle>? genParams = parentSym switch
+        {
+            TypeSymbol ts => ts.GenericParameters,
+            NestedTypeSymbol nts => nts.GenericParameters,
+            _ => null
+        };
+        if (genParams is not null && genParams.Count > 0)
+            return TypeRef.Generic(parentHandle, parentSym?.Name.Text ?? "", genParams.Select(TypeRef.Resolved).ToList());
+
+        return TypeRef.Resolved(parentHandle);
+    }
+
+    private void RecordLiteralGenericParameterTypes(IReadOnlyList<SymbolHandle> genericParameters)
+    {
+        foreach (var gpH in genericParameters)
+        {
+            if (context.GetGenericParameterSymbol(gpH) is { LiteralParameterSyntax.Declarator.Type: SimpleType simpleLitType } gp &&
+                SymbolDiscoveryPass.TryGetCompileTimeLiteralKind(simpleLitType.Name, out var literalKind))
+            {
+                context.ResolvedTree.AddResolvedType(simpleLitType, TypeRef.Literal(literalKind, simpleLitType.Name.Value));
+            }
+        }
     }
 
     private void ResolveVariable(GlobalVariableSymbol symbol, VariableDeclaration? syntax) =>
@@ -313,7 +397,10 @@ internal sealed partial class DeclarationResolutionPass
                 resolvedType = ResolveType(matchedElement.Type, symbol.EnclosingScope, allowInference: false, isUntaggedContext: isUntagged);
         }
 
-        var actualType = resolvedType ?? ResolveType(syntax.Type, symbol.EnclosingScope, allowInference: allowInference, isUntaggedContext: isUntagged);
+        var allowLocalAlias = symbol is LocalVariableSymbol && !isTupleDestructuring
+            ? AliasAllowance.All
+            : AliasAllowance.None;
+        var actualType = resolvedType ?? ResolveType(syntax.Type, symbol.EnclosingScope, allowInference: allowInference, isUntaggedContext: isUntagged, allowAlias: allowLocalAlias);
         if (isUntagged)
             actualType = TypeRef.Untagged(actualType);
         setType(actualType);
@@ -412,9 +499,27 @@ internal sealed partial class DeclarationResolutionPass
         }
     }
 
+    private static TypeRef MarkAliasReceiver(TypeRef referenceType, out bool isAliasReceiver)
+    {
+        isAliasReceiver = true;
+        return referenceType;
+    }
+
+    private TypeRef ReportInvalidAliasReceiver(ParameterSymbol symbol)
+    {
+        if (symbol.Syntax is not null)
+        {
+            context.Diagnostics.ReportAliasNotAllowedOutsideLocal(
+                symbol.Syntax.GetSpan() ?? default,
+                "as a receiver parameter; use '&this', 'mut &this', 'this&', 'this mut&', 'this*', or 'this mut*'",
+                symbol.Syntax.GetSource());
+        }
+        return TypeRef.Error;
+    }
+
     private void ResolveDeclarationSyntax(VariableDeclaration syntax, Scope scope, SymbolHandle containingFunction)
     {
-        var resolvedType = ResolveType(syntax.Type, scope, allowInference: true);
+        var resolvedType = ResolveType(syntax.Type, scope, allowInference: true, allowAlias: syntax.Declarator.Identifier is not TupleName ? AliasAllowance.All : AliasAllowance.None);
         bool isInferred = resolvedType.IsInferred;
 
         if (!resolvedVariableAttributes.TryGetValue((syntax, scope), out _))

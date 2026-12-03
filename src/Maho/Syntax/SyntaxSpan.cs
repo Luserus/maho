@@ -16,8 +16,8 @@ internal static class SyntaxSpan
         if (node is Token token)
             return token.Span;
 
-        TextSpan? first = null;
-        TextSpan? last = null;
+        int minStart = int.MaxValue;
+        int maxEnd = int.MinValue;
 
         foreach ((_, SyntaxNode child) in GetChildren(node))
         {
@@ -26,12 +26,14 @@ internal static class SyntaxSpan
             if (childSpan is not TextSpan concreteSpan)
                 continue;
 
-            first ??= concreteSpan;
-            last = concreteSpan;
+            if (concreteSpan.Start < minStart)
+                minStart = concreteSpan.Start;
+            if (concreteSpan.End > maxEnd)
+                maxEnd = concreteSpan.End;
         }
 
-        return first is TextSpan firstSpan && last is TextSpan lastSpan
-            ? TextSpan.FromBounds(firstSpan.Start, lastSpan.End)
+        return minStart <= maxEnd
+            ? TextSpan.FromBounds(minStart, maxEnd)
             : null;
     }
 
