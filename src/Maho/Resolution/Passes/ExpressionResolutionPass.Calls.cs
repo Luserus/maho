@@ -252,12 +252,12 @@ internal sealed partial class ExpressionResolutionPass
             if (i < effectiveParamTypes.Count)
             {
                 var curParam = SubstituteTypeRef(effectiveParamTypes[i], inferredSubs);
-                if (argResults[i].IsLiteral &&
+                if (ContainsUncollapsedLiteral(argResults[i]) &&
                     curParam.Handle is { Kind: SymbolKind.GenericParameter } gpLit &&
                     genericParamSet.Contains(gpLit))
                 {
                     argResults[i] = CollapseLiteralToDefault(argResults[i]);
-                    CollapseExpression(arg, argResults[i], scope, containingFunction);
+                    CollapseExpression(arg, argResults[i], scope, containingFunction, allowDefaultUnconstrained: true);
                 }
 
                 if (!argResults[i].IsError && !argResults[i].IsUnresolved)
@@ -689,11 +689,13 @@ internal sealed partial class ExpressionResolutionPass
 
         for (int i = 0; i < argTypes.Count; i++)
         {
-            if (argTypes[i].IsLiteral)
+            if (ContainsUncollapsedLiteral(argTypes[i]))
             {
                 var effParam = subs is not null ? SubstituteTypeRef(expectedParamTypes[i], subs) : expectedParamTypes[i];
-                CollapseExpression(call.Arguments[i], effParam, scope, containingFunction);
-                argTypes[i] = effParam;
+                var collapsed = CollapseExpression(call.Arguments[i], effParam, scope, containingFunction);
+                if (collapsed.IsError)
+                    return false;
+                argTypes[i] = collapsed;
             }
         }
 
@@ -757,10 +759,24 @@ internal sealed partial class ExpressionResolutionPass
         for (int i = 0; i < argTypes.Count && i < expectedParams.Count; i++)
         {
             var param = expectedParams[i];
-            if (argTypes[i].IsLiteral)
+            if (ContainsUncollapsedLiteral(argTypes[i]))
             {
-                CollapseExpression(call.Arguments[i], param.Type, scope, containingFunction);
-                argTypes[i] = param.Type;
+                var collapsed = CollapseExpression(call.Arguments[i], param.Type, scope, containingFunction);
+                if (collapsed.IsError || (!param.Type.IsAssignableFrom(collapsed, context) && !TryResolveImplicitCast(collapsed, param.Type, out _)))
+                {
+                    context.Diagnostics.ReportArgumentTypeMismatch(
+                        call.Arguments[i].GetSpan() ?? default,
+                        i + 1,
+                        argTypes[i].ToQualifiedString(context),
+                        param.Type.ToQualifiedString(context),
+                        argLabel: argTypes[i].ToLabelString(context, scope),
+                        paramLabel: param.Type.ToLabelString(context, scope),
+                        source: call.GetSource());
+                }
+                else
+                {
+                    argTypes[i] = collapsed;
+                }
             }
             else if (!param.Type.IsAssignableFrom(argTypes[i], context) &&
                 !TryResolveImplicitCast(argTypes[i], param.Type, out _) &&
@@ -798,6 +814,7 @@ internal sealed partial class ExpressionResolutionPass
 
     private bool TryAsFunctionSemanticType(TypeRef calleeType, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out FunctionSemanticType? fnType)
     {
+        calleeType = UnwrapAliasAndDyn(calleeType);
         if (calleeType.SpecialType is FunctionSemanticType direct)
         {
             fnType = direct;
@@ -831,10 +848,24 @@ internal sealed partial class ExpressionResolutionPass
         for (int i = 0; i < argTypes.Count && i < expectedParamTypes.Count; i++)
         {
             var expectedType = expectedParamTypes[i];
-            if (argTypes[i].IsLiteral)
+            if (ContainsUncollapsedLiteral(argTypes[i]))
             {
-                CollapseExpression(call.Arguments[i], expectedType, scope, containingFunction);
-                argTypes[i] = expectedType;
+                var collapsed = CollapseExpression(call.Arguments[i], expectedType, scope, containingFunction);
+                if (collapsed.IsError || (!expectedType.IsAssignableFrom(collapsed, context) && !TryResolveImplicitCast(collapsed, expectedType, out _)))
+                {
+                    context.Diagnostics.ReportArgumentTypeMismatch(
+                        call.Arguments[i].GetSpan() ?? default,
+                        i + 1,
+                        argTypes[i].ToQualifiedString(context),
+                        expectedType.ToQualifiedString(context),
+                        argLabel: argTypes[i].ToLabelString(context, scope),
+                        paramLabel: expectedType.ToLabelString(context, scope),
+                        source: call.GetSource());
+                }
+                else
+                {
+                    argTypes[i] = collapsed;
+                }
             }
             else if (!expectedType.IsAssignableFrom(argTypes[i], context) &&
                 !TryResolveImplicitCast(argTypes[i], expectedType, out _) &&

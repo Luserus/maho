@@ -209,8 +209,8 @@ public sealed class DeclarationDiagnosticsTests
     {
         var compilation = Compilation.FromSource($$"""
             {{CompilerTestBed.FullPrelude}}
-            public struct IntA : Struct;
-            public struct IntB : Struct;
+            public struct IntA;
+            public struct IntB;
 
             public partial func Compute(IntA a) -> ();
             public partial func Compute(IntA a) -> ()

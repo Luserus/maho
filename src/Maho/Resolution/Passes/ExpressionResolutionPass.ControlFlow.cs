@@ -59,10 +59,16 @@ internal sealed partial class ExpressionResolutionPass
         }
 
         if (thenType.IsLiteral && !elseType.IsLiteral && elseType.IsAssignableFrom(thenType, context))
+        {
+            CollapseExpression(conditional.ThenExpression, elseType, ifScope, containingFunction);
             return elseType;
+        }
 
         if (!thenType.IsLiteral && elseType.IsLiteral && thenType.IsAssignableFrom(elseType, context))
+        {
+            CollapseExpression(conditional.ElseExpression.Expression, thenType, ifScope, containingFunction);
             return thenType;
+        }
 
         // Branches mismatch! Do not widen to common base / Object!
         context.Diagnostics.ReportAmbiguousConditionalBranches(
@@ -580,6 +586,7 @@ internal sealed partial class ExpressionResolutionPass
         var matchedVariants = new HashSet<string>();
         var matchedTypes = new HashSet<TypeRef>();
         TypeRef armResultType = voidType;
+        var resolvedArms = new List<(MatchArm Arm, Scope ArmScope, TypeRef Type)>(match.Arms.Count);
 
         // 2. Validate patterns in each match arm and resolve arm body expressions
         foreach (var arm in match.Arms)
@@ -587,8 +594,22 @@ internal sealed partial class ExpressionResolutionPass
             var armScope = context.GetSyntaxScope(arm, scope);
             ValidatePattern(arm.Pattern, armScope, matchTargetType, typeSym, sumTypeSym, unionType, ref hasWildcard, matchedVariants, matchedTypes, arm.GetSource(), containingFunction);
             var armType = ResolveExpression(arm.Expression, armScope, containingFunction);
+            resolvedArms.Add((arm, armScope, armType));
+
             if (armResultType.IsResolved && armResultType == voidType)
                 armResultType = armType;
+            else if (armResultType.IsLiteral && !armType.IsLiteral && !armType.IsError && !armType.IsUnresolved &&
+                     armType.IsAssignableFrom(armResultType, context))
+                armResultType = armType;
+        }
+
+        if (!armResultType.IsLiteral && !armResultType.IsError && !armResultType.IsUnresolved && armResultType != voidType)
+        {
+            foreach (var (arm, armScope, armType) in resolvedArms)
+            {
+                if (armType.IsLiteral)
+                    CollapseExpression(arm.Expression, armResultType, armScope, containingFunction);
+            }
         }
 
         // 3. Exhaustiveness checking: verify that all variants or constituents are covered
@@ -1657,6 +1678,13 @@ internal sealed partial class ExpressionResolutionPass
     /// </summary>
     private TypeRef ResolveTypeSyntax(TypeSyntax syntax, Scope scope, bool reportDiagnostics = true, bool isTraitBoundContext = false, bool isDynTargetContext = false, AliasAllowance allowAlias = AliasAllowance.None)
     {
+        var result = ResolveTypeSyntaxCore(syntax, scope, reportDiagnostics, isTraitBoundContext, isDynTargetContext, allowAlias);
+        context.ResolvedTree.AddResolvedType(syntax, result, overwrite: reportDiagnostics);
+        return result;
+    }
+
+    private TypeRef ResolveTypeSyntaxCore(TypeSyntax syntax, Scope scope, bool reportDiagnostics = true, bool isTraitBoundContext = false, bool isDynTargetContext = false, AliasAllowance allowAlias = AliasAllowance.None)
+    {
         if (syntax is GroupedType grouped)
         {
             return ResolveTypeSyntax(grouped.InnerType, scope, reportDiagnostics, isTraitBoundContext, isDynTargetContext, allowAlias);
@@ -1746,7 +1774,10 @@ internal sealed partial class ExpressionResolutionPass
         if (syntax is TupleType tuple)
         {
             if (tuple.Elements.Count == 0)
-                return TypeRef.EmptyTuple;
+            {
+                context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Tuple, out var emptyTupleH);
+                return emptyTupleH != default ? TypeRef.Tuple([], emptyTupleH) : TypeRef.EmptyTuple;
+            }
 
             var elements = new List<TupleElement>(tuple.Elements.Count);
             foreach (var elem in tuple.Elements)
@@ -1881,6 +1912,16 @@ internal sealed partial class ExpressionResolutionPass
             return res;
         }
 
+        if (reportDiagnostics && name.Last.Text != "_")
+        {
+            context.Diagnostics.ReportUnresolvedTypeReference(
+                syntax.GetSpan() ?? default,
+                name.ToDisplayString(),
+                syntax.GetSource(),
+                syntax.ExpansionOrigin);
+            return TypeRef.Error;
+        }
+
         return TypeRef.Unresolved;
     }
 
@@ -1920,7 +1961,18 @@ internal sealed partial class ExpressionResolutionPass
         var name = ResolutionContext.GetSymbolName(syntax);
         var syms = scope.ResolveType(name);
         if (syms.Count == 0)
+        {
+            if (reportDiagnostics && name.Last.Text != "_")
+            {
+                context.Diagnostics.ReportUnresolvedTypeReference(
+                    syntax.GetSpan() ?? default,
+                    name.ToDisplayString(),
+                    syntax.GetSource(),
+                    syntax.ExpansionOrigin);
+                return TypeRef.Error;
+            }
             return TypeRef.Unresolved;
+        }
 
         var handle = ResolutionContext.GetHandle(syms[0]);
         context.ResolvedTree.AddReference(syntax, handle);
@@ -1949,11 +2001,21 @@ internal sealed partial class ExpressionResolutionPass
             typesOnly: true,
             scopeQualified.GetSpan() ?? default,
             scopeQualified.GetSource(),
-            reportAmbiguity: false,
-            out _);
+            reportAmbiguity: reportDiagnostics,
+            out bool isAmbiguousAcrossModules);
 
         if (syms.Count == 0)
-            return TypeRef.Unresolved;
+        {
+            if (reportDiagnostics && !isAmbiguousAcrossModules)
+            {
+                context.Diagnostics.ReportUnresolvedTypeReference(
+                    scopeQualified.GetSpan() ?? default,
+                    $"{scopeQualified.Qualifier.Value}::{memberPath.ToDisplayString()}",
+                    scopeQualified.GetSource(),
+                    scopeQualified.ExpansionOrigin);
+            }
+            return reportDiagnostics ? TypeRef.Error : TypeRef.Unresolved;
+        }
 
         var handle = ResolutionContext.GetHandle(syms[0]);
         context.ResolvedTree.AddReference(scopeQualified, handle);
@@ -2037,6 +2099,9 @@ internal sealed partial class ExpressionResolutionPass
 
         if (context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Delegate, out var delH) && unwrapped == delH && typeArgs.Count >= 1)
             return TypeRef.Delegate(typeArgs[0], typeArgs.Skip(1).ToList());
+
+        if (context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Tuple, out var tupleH) && unwrapped == tupleH)
+            return TypeRef.Tuple(typeArgs.Select(t => new TupleElement(t, null)).ToList(), tupleH);
 
         return TypeRef.Generic(handle, leafName, typeArgs);
     }

@@ -42,11 +42,12 @@ internal sealed partial class SymbolDiscoveryPass
             symbol.ExplicitInterfaceName = new SymbolName(ifaceParts);
         }
 
-        symbol.GenericParameters = ResolveGenericParameters(declaration.Signature.Identifier, functionScope, symbol);
+        var genParams = ResolveGenericParameters(declaration.Signature.Identifier, functionScope, symbol);
 
         var handle = ResolutionContext.GetHandle(symbol);
 
-        symbol.Parameters = DiscoverParameters(declaration.Signature, functionScope, handle);
+        symbol.Parameters = DiscoverFunctionParameters(declaration, functionScope, symbol, genParams);
+        symbol.GenericParameters = genParams;
         ResolveFunctionBody(declaration.Body, functionScope, handle, handle);
     }
 
@@ -64,11 +65,12 @@ internal sealed partial class SymbolDiscoveryPass
 
         symbol.Flags = ResolveFunctionFlags(declaration.Signature.Modifiers);
 
-        symbol.GenericParameters = ResolveGenericParameters(declaration.Signature.Identifier, functionScope, symbol);
+        var genParams = ResolveGenericParameters(declaration.Signature.Identifier, functionScope, symbol);
 
         var handle = ResolutionContext.GetHandle(symbol);
 
-        symbol.Parameters = DiscoverParameters(declaration.Signature, functionScope, handle);
+        symbol.Parameters = DiscoverFunctionParameters(declaration, functionScope, symbol, genParams);
+        symbol.GenericParameters = genParams;
         ResolveFunctionBody(declaration.Body, functionScope, handle, handle);
 
         return symbol;
@@ -137,6 +139,73 @@ internal sealed partial class SymbolDiscoveryPass
 
     private List<SymbolHandle> DiscoverParameters(FunctionSignature signature, Scope scope, SymbolHandle containingFunction) =>
         DiscoverParameters(signature.Parameters, scope, containingFunction);
+
+    internal List<SymbolHandle> DiscoverFunctionParameters(
+        FunctionDeclaration declaration,
+        Scope functionScope,
+        Symbol fnSymbol,
+        List<SymbolHandle> genericParameters)
+    {
+        var fnHandle = ResolutionContext.GetHandle(fnSymbol);
+        var paramsList = declaration.Signature.Parameters;
+
+        if (declaration.SpecialKind is SpecialFunctionKind.Literal && paramsList.Count == 1)
+        {
+            var param = paramsList[0];
+            bool hasMutOrUntagged = param.Declarator.Modifiers.Any(m =>
+                m.MatchingKind is MatchingKeywordKind.Mut or MatchingKeywordKind.Untagged);
+            if (!param.Declarator.IsReceiver &&
+                !hasMutOrUntagged &&
+                param.Declarator.Type is SimpleType simpleLiteralType &&
+                TryGetCompileTimeLiteralKind(simpleLiteralType.Name, out var literalKind))
+            {
+                var gpKind = ToGenericParameterKind(literalKind);
+                var gpSym = context.CreateGenericParameterSymbol(
+                    functionScope,
+                    new SymbolPart(ResolutionContext.GetSymbolName(param.Declarator.Identifier).Last.Text),
+                    fnSymbol,
+                    gpKind,
+                    isVariadic: false,
+                    syntax: null);
+                gpSym.LiteralParameterSyntax = param;
+                genericParameters.Add(ResolutionContext.GetHandle(gpSym));
+                return [];
+            }
+        }
+
+        return DiscoverParameters(paramsList, functionScope, fnHandle);
+    }
+
+    internal static bool TryGetCompileTimeLiteralKind(Token token, out CompileTimeLiteralKind kind)
+    {
+        switch (token.MatchingKind)
+        {
+            case MatchingKeywordKind.Int:
+                kind = CompileTimeLiteralKind.Int;
+                return true;
+            case MatchingKeywordKind.Float:
+                kind = CompileTimeLiteralKind.Float;
+                return true;
+            case MatchingKeywordKind.Str:
+                kind = CompileTimeLiteralKind.Str;
+                return true;
+            case MatchingKeywordKind.Char:
+                kind = CompileTimeLiteralKind.Char;
+                return true;
+            default:
+                kind = default;
+                return false;
+        }
+    }
+
+    internal static GenericParameterKind ToGenericParameterKind(CompileTimeLiteralKind kind) => kind switch
+    {
+        CompileTimeLiteralKind.Int => GenericParameterKind.Integer,
+        CompileTimeLiteralKind.Float => GenericParameterKind.Float,
+        CompileTimeLiteralKind.Str => GenericParameterKind.Str,
+        CompileTimeLiteralKind.Char => GenericParameterKind.Char,
+        _ => throw new ArgumentOutOfRangeException(nameof(kind))
+    };
 
     private List<SymbolHandle> DiscoverParameters(SeparatedSyntaxList<Parameter> parameters, Scope scope, SymbolHandle containingSymbol)
     {
@@ -654,15 +723,21 @@ internal sealed partial class SymbolDiscoveryPass
         };
     }
 
-    private static TypeFlags ResolveTypeFlags(IReadOnlyList<Token> modifiers)
+    private static TypeFlags ResolveTypeFlags(IReadOnlyList<Token> modifiers, TypeKind typeKind)
     {
-        var flags = TypeFlags.Sealed;
+        var flags = typeKind == TypeKind.Interface ? TypeFlags.Closed : TypeFlags.Sealed;
 
         foreach (var mod in modifiers)
         {
             if (mod.MatchingKind == MatchingKeywordKind.Unsealed)
             {
-                flags &= ~TypeFlags.Sealed;
+                flags &= ~(TypeFlags.Sealed | TypeFlags.Closed);
+                continue;
+            }
+
+            if (mod.MatchingKind == MatchingKeywordKind.Closed)
+            {
+                flags = (flags & ~TypeFlags.Sealed) | TypeFlags.Closed;
                 continue;
             }
 

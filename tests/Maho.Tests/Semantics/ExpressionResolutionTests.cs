@@ -22,13 +22,13 @@ public sealed partial class ExpressionResolutionTests
         public struct bool;
 
         [IntrinsicType("UInt8")]
-        public struct uint8;
+        public struct uint8 { [IntrinsicFunction("UInt8.<u8>")] public literal u8(int v); }
 
         [IntrinsicType("Int8")]
-        public struct int8;
+        public struct int8 { [IntrinsicFunction("Int8.<i8>")] public literal i8(int v); }
 
         [IntrinsicType("Int16")]
-        public struct int16;
+        public struct int16 { [IntrinsicFunction("Int16.<i16>")] public literal i16(int v); }
 
         [IntrinsicType("Int32")]
         public struct int32 : Add<int32, int32, int32>, Sub<int32>, Mul<int32>, Div<int32>, Rem<int32>,
@@ -53,7 +53,7 @@ public sealed partial class ExpressionResolutionTests
             [IntrinsicFunction("Int32.LessThanOrEqual(Int32, Int32)")] func Le.Le(int32 l, int32 r) -> bool;
             [IntrinsicFunction("Int32.GreaterThan(Int32, Int32)")] func Gt.Gt(int32 l, int32 r) -> bool;
             [IntrinsicFunction("Int32.GreaterThanOrEqual(Int32, Int32)")] func Ge.Ge(int32 l, int32 r) -> bool;
-            [IntrinsicFunction("Int32.<i32>")] public literal i32(int32 v);
+            [IntrinsicFunction("Int32.<i32>")] public literal i32(int v);
         }
 
         public interface Add<TLhs, TRhs, TReturn> { [OperatorFunction("Addition")] func Add(TLhs l, TRhs r) -> TReturn; }
@@ -75,22 +75,22 @@ public sealed partial class ExpressionResolutionTests
         public interface Ge<T> { [OperatorFunction("GreaterThanOrEqual")] func Ge(int32 l, int32 r) -> bool; }
 
         [IntrinsicType("Int64")]
-        public struct int64;
+        public struct int64 { [IntrinsicFunction("Int64.<i64>")] public literal i64(int v); }
 
         [IntrinsicType("UInt32")]
-        public struct uint32;
+        public struct uint32 { [IntrinsicFunction("UInt32.<u32>")] public literal u32(int v); }
 
         [IntrinsicType("Float32")]
-        public struct float32;
+        public struct float32 { [IntrinsicFunction("Float32.<f32>")] public literal f32(float v); }
 
         [IntrinsicType("Float64")]
-        public struct float64;
+        public struct float64 { [IntrinsicFunction("Float64.<f64>")] public literal f64(float v); }
 
         [IntrinsicType("Char")]
-        public struct char;
+        public struct char { [IntrinsicFunction("Char.<char>")] public literal c(char v); }
 
         [IntrinsicType("NUInt")]
-        public struct nuint;
+        public struct nuint { [IntrinsicFunction("NUInt.<nuint>")] public literal nuint(int v); }
 
         [IntrinsicType("Slice")]
         public struct Slice<T, D : int = 1>;
@@ -132,6 +132,8 @@ public sealed partial class ExpressionResolutionTests
         public struct Str
         {
             uint8[] data;
+            [IntrinsicFunction("Str.<str>")]
+            public literal str(str v) -> Str&;
         }
         intrinsic attribute IntrinsicFunction(Str& signature);
 
@@ -606,6 +608,162 @@ public sealed partial class ExpressionResolutionTests
 
         Assert.True(compilation.HasErrors);
         Assert.Contains(compilation.Diagnostics, d => d.Code == "MH0606");
+    }
+
+    [Fact]
+    public void EmptyTuple_AndGenericTupleZeroArgs_AreEquivalentAndCreatable()
+    {
+        var compilation = Compilation.FromSource($$"""
+            {{CompilerTestBed.FullPrelude}}
+
+            public struct Host
+            {
+                public func MakeEmpty() -> Tuple<>
+                {
+                    return ();
+                }
+
+                public func MakeViaNew() -> ()
+                {
+                    return new Tuple<>();
+                }
+
+                public func Run() -> ()
+                {
+                    mut Tuple<> t1;
+                    Tuple<> t2 = ();
+                    mut () t3 = t2;
+                    Tuple<> t4 = new Tuple<>();
+                    var t5 = new Tuple<>();
+                    t1 = t4;
+                    t3 = t5;
+                    var t6 = MakeEmpty();
+                    t1 = t6;
+                }
+            }
+            """);
+
+        Assert.False(compilation.HasErrors, string.Join("; ", compilation.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
+
+        var ctx = compilation.Context!;
+        foreach (var name in new[] { "t1", "t2", "t3", "t4", "t5", "t6" })
+        {
+            var local = Assert.Single(ctx.LocalVariableSymbols, v => v.Name.Text == name);
+            Assert.True(local.Type.IsEmptyTuple);
+            Assert.Equal("Tuple<>", local.Type.ToQualifiedString(ctx, includeModule: true));
+        }
+    }
+
+    [Fact]
+    public void AddressOfMutOperator_ExplicitAmpersandMut_InfersMutableRef_AndEnforcesWritability()
+    {
+        var validComp = Compilation.FromSource($$"""
+            {{CompilerTestBed.FullPrelude}}
+
+            public struct Boxed
+            {
+                public int32 val;
+            }
+
+            public func MutateViaAlias(mut &int32 a) -> int32 mut&
+            {
+                return &mut a;
+            }
+
+            public func Run() -> ()
+            {
+                mut int32 x = 10;
+                var mr = &mut x;
+                *mr = 20;
+
+                mut Boxed b = new Boxed { val = 5 };
+                var mf = &mut b.val;
+                *mf = 42;
+            }
+            """);
+
+        Assert.False(validComp.HasErrors, string.Join("; ", validComp.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
+
+        var ctx = validComp.Context!;
+        var mrSym = Assert.Single(ctx.LocalVariableSymbols, v => v.Name.Text == "mr");
+        var mrRef = Assert.IsType<ReferenceSemanticType>(mrSym.Type.SpecialType);
+        Assert.True(mrRef.IsMutable);
+        var mfSym = Assert.Single(ctx.LocalVariableSymbols, v => v.Name.Text == "mf");
+        var mfRef = Assert.IsType<ReferenceSemanticType>(mfSym.Type.SpecialType);
+        Assert.True(mfRef.IsMutable);
+
+        var badImmComp = Compilation.FromSource($$"""
+            {{CompilerTestBed.FullPrelude}}
+
+            public func BadImm(int32 imm, &int32 immAlias) -> ()
+            {
+                var r1 = &mut imm;
+                var r2 = &mut immAlias;
+            }
+            """);
+
+        Assert.True(badImmComp.HasErrors);
+        Assert.Equal(2, badImmComp.Diagnostics.Count(d => d.Code == "MH2038"));
+
+        var badNonLValueComp = Compilation.FromSource($$"""
+            {{CompilerTestBed.FullPrelude}}
+
+            public func BadRValue() -> ()
+            {
+                var r = &mut 5;
+            }
+            """);
+
+        Assert.True(badNonLValueComp.HasErrors);
+        Assert.Contains(badNonLValueComp.Diagnostics, d => d.Code == "MH2009");
+
+        var noAddrMutComp = Compilation.FromSource("""
+            [IntrinsicType("Layout")] public interface Layout;
+            [IntrinsicType("Sized")] public interface Sized : Layout;
+            [IntrinsicType("Unsized")] public interface Unsized : Layout;
+            intrinsic attribute IntrinsicType(Str& name);
+            intrinsic attribute IntrinsicFunction(Str& signature);
+            intrinsic attribute OperatorFunction(Str& name);
+
+            public interface AddressOf<TReturn>
+            {
+                [OperatorFunction("AddressOf")]
+                func AddressOf(this&) -> TReturn;
+            }
+
+            [IntrinsicType("ValueType")] public unsealed struct ValType;
+            [IntrinsicType("Struct")] public unsealed struct Struct : ValType;
+            [IntrinsicType("UInt8")] public struct uint8;
+            [IntrinsicType("NUInt")] public struct nuint;
+            [IntrinsicType("Slice")] public struct Slice<T, D : int = 1>;
+            [IntrinsicType("Metadata")] public struct Metadata<T> where T : Layout;
+            [IntrinsicType("Str")] public struct Str { uint8[] data; }
+            [IntrinsicType("Reference")]
+            public struct Reference<T> where T : Layout
+            {
+                nuint raw;
+                Metadata<T> metadata;
+            }
+            [IntrinsicType("MutableReference")]
+            public struct MutableReference<T> where T : Layout
+            {
+                nuint raw;
+                Metadata<T> metadata;
+            }
+
+            public struct OnlyImm : AddressOf<OnlyImm&>
+            {
+                func AddressOf.AddressOf(this&) -> OnlyImm& { return default; }
+            }
+
+            public func Test(mut OnlyImm o) -> ()
+            {
+                var r = &mut o;
+            }
+            """);
+
+        Assert.True(noAddrMutComp.HasErrors);
+        Assert.Contains(noAddrMutComp.Diagnostics, d => d.Code == "MH2002");
     }
 
 }

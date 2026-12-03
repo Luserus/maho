@@ -444,7 +444,7 @@ internal sealed partial class SymbolDiscoveryPass : ResolutionPass
         if (symbol.Name.Text == "_" || enclosingScope.IsSink)
             typeScope.IsSink = true;
 
-        symbol.Flags = ResolveTypeFlags(declaration.Modifiers);
+        symbol.Flags = ResolveTypeFlags(declaration.Modifiers, symbol.TypeKind);
         if (symbol is ISumTypeSymbol sumSymbol)
             sumSymbol.IsUntagged = symbol.Flags.HasFlag(TypeFlags.Untagged);
         ResolutionContext.BindChildScope(ownerScope, symbol, typeScope);
@@ -463,7 +463,7 @@ internal sealed partial class SymbolDiscoveryPass : ResolutionPass
         if (symbol.Name.Text == "_" || enclosingScope.IsSink)
             typeScope.IsSink = true;
 
-        symbol.Flags = ResolveTypeFlags(declaration.Modifiers);
+        symbol.Flags = ResolveTypeFlags(declaration.Modifiers, symbol.TypeKind);
         if (symbol is ISumTypeSymbol sumSymbol)
             sumSymbol.IsUntagged = symbol.Flags.HasFlag(TypeFlags.Untagged);
         ResolutionContext.BindChildScope(enclosingScope, symbol, typeScope);
@@ -481,7 +481,7 @@ internal sealed partial class SymbolDiscoveryPass : ResolutionPass
         if (symbol.Name.Text == "_" || enclosingScope.IsSink)
             typeScope.IsSink = true;
 
-        symbol.Flags = ResolveTypeFlags(declaration.Modifiers);
+        symbol.Flags = ResolveTypeFlags(declaration.Modifiers, symbol.TypeKind);
         if (symbol is ISumTypeSymbol sumSymbol)
             sumSymbol.IsUntagged = symbol.Flags.HasFlag(TypeFlags.Untagged);
         ResolutionContext.BindChildScope(enclosingScope, symbol, typeScope);
@@ -665,8 +665,9 @@ internal sealed partial class SymbolDiscoveryPass : ResolutionPass
 
         symbol.Flags = ResolveFunctionFlags(declaration.Signature.Modifiers);
 
-        symbol.GenericParameters = ResolveGenericParameters(declaration.Signature.Identifier, functionScope, symbol);
-        symbol.Parameters = DiscoverParameters(declaration.Signature, functionScope, ResolutionContext.GetHandle(symbol));
+        var genParams = ResolveGenericParameters(declaration.Signature.Identifier, functionScope, symbol);
+        symbol.Parameters = DiscoverFunctionParameters(declaration, functionScope, symbol, genParams);
+        symbol.GenericParameters = genParams;
         ResolveFunctionBody(declaration.Body, functionScope, ResolutionContext.GetHandle(symbol), containingMethod: null);
     }
 

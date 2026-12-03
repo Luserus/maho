@@ -119,6 +119,9 @@ internal sealed class Scope
                 }
                 else
                 {
+                    if (gpList[^1].IsVariadic && gpList.Count == 1)
+                        return list;
+
                     bool allThis = true;
                     for (int p = 0; p < gpList.Count; p++)
                     {

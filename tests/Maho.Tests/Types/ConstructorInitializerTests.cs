@@ -109,7 +109,7 @@ public sealed class ConstructorInitializerTests
     public void BaseInitializer_OnConstructor_Succeeds()
     {
         var source = Prelude + """
-            public struct Base
+            public closed struct Base
             {
                 public Int32 x;
                 public func Construct(Int32 val)
@@ -153,7 +153,7 @@ public sealed class ConstructorInitializerTests
     public void BaseInitializer_DuplicateBase_EmitsMH0554()
     {
         var source = Prelude + """
-            public struct Base;
+            public closed struct Base;
 
             public struct Derived : Base
             {
@@ -172,7 +172,7 @@ public sealed class ConstructorInitializerTests
     public void SharedBase_WithoutDefaultConstructor_RequiresExplicitInit_MH0551()
     {
         var source = Prelude + """
-            public struct Root
+            public closed struct Root
             {
                 public Int32 id;
                 public func Construct(Int32 i)
@@ -181,8 +181,8 @@ public sealed class ConstructorInitializerTests
                 }
             }
 
-            public struct MiddleA : Root;
-            public struct MiddleB : Root;
+            public closed struct MiddleA : Root;
+            public closed struct MiddleB : Root;
 
             public struct Derived : MiddleA, MiddleB
             {
@@ -201,7 +201,7 @@ public sealed class ConstructorInitializerTests
     public void Diamond_MostDerivedExplicitlyInitializesRoot_Succeeds()
     {
         var source = Prelude + """
-            public struct Root
+            public closed struct Root
             {
                 public Int32 id;
                 public func Construct(Int32 i)
@@ -210,8 +210,8 @@ public sealed class ConstructorInitializerTests
                 }
             }
 
-            public struct MiddleA : Root;
-            public struct MiddleB : Root;
+            public closed struct MiddleA : Root;
+            public closed struct MiddleB : Root;
 
             public struct Derived : MiddleA, MiddleB
             {

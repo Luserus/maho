@@ -17,13 +17,13 @@ public sealed class DynCoercionTests
         public interface Unsized : Layout;
 
         [IntrinsicType("UInt8")]
-        public struct uint8;
+        public struct uint8 { [IntrinsicFunction("UInt8.<u8>")] public literal u8(int v); }
         [IntrinsicType("Int8")]
-        public struct int8;
+        public struct int8 { [IntrinsicFunction("Int8.<i8>")] public literal i8(int v); }
         [IntrinsicType("Int32")]
-        public struct Int32;
+        public struct Int32 { [IntrinsicFunction("Int32.<i32>")] public literal i32(int v); }
         [IntrinsicType("NUInt")]
-        public struct nuint;
+        public struct nuint { [IntrinsicFunction("NUInt.<nuint>")] public literal nuint(int v); }
 
         public interface Arrow<TReturn>
         {
@@ -121,17 +121,17 @@ public sealed class DynCoercionTests
             func Callable.Invoke(this&, TParams args) -> TReturn;
         }
 
-        public struct Base
+        public closed struct Base
         {
             public Int32 id;
         }
 
-        public struct MiddleA : Base
+        public closed struct MiddleA : Base
         {
             public Int32 a;
         }
 
-        public struct MiddleB : Base
+        public closed struct MiddleB : Base
         {
             public Int32 b;
         }

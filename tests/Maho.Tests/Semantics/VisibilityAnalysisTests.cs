@@ -81,7 +81,7 @@ public sealed class VisibilityAnalysisTests
         var compilation = Compilation.FromSource($$"""
             {{VisibilityPrelude}}
 
-            public struct BaseBox
+            public closed struct BaseBox
             {
                 protected int32 sharedValue;
             }

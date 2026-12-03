@@ -165,7 +165,7 @@ internal sealed partial class Parser
 
     /// <summary> Indicates whether the current token is one of the ordinary declaration modifiers recognized by the grammar. </summary>
     private bool IsCurrentTokenRegularModifier => CurrentToken.MatchingKind is MatchingKeywordKind.Public or MatchingKeywordKind.Private or MatchingKeywordKind.Internal or MatchingKeywordKind.Extern or
-                                                   MatchingKeywordKind.Protected or MatchingKeywordKind.Unsealed or MatchingKeywordKind.Virtual or MatchingKeywordKind.Override or MatchingKeywordKind.Static or MatchingKeywordKind.Partial or
+                                                   MatchingKeywordKind.Protected or MatchingKeywordKind.Unsealed or MatchingKeywordKind.Closed or MatchingKeywordKind.Virtual or MatchingKeywordKind.Override or MatchingKeywordKind.Static or MatchingKeywordKind.Partial or
                                                    MatchingKeywordKind.Unsafe or MatchingKeywordKind.Mut or MatchingKeywordKind.Ext ||
                                                    (CurrentToken.MatchingKind is MatchingKeywordKind.Global && !LooksLikeColonColonAt(1)) ||
                                                    (CurrentToken.MatchingKind is MatchingKeywordKind.Untagged && IsUntaggedDeclarationModifierAt(current));
@@ -244,7 +244,7 @@ internal sealed partial class Parser
 
             // Other modifiers that might follow untagged in a modifier list
             if (kind is MatchingKeywordKind.Public or MatchingKeywordKind.Private or MatchingKeywordKind.Internal or MatchingKeywordKind.Extern or MatchingKeywordKind.Unsafe or
-                MatchingKeywordKind.Protected or MatchingKeywordKind.Unsealed or MatchingKeywordKind.Static or MatchingKeywordKind.Const or MatchingKeywordKind.Partial or MatchingKeywordKind.Mut)
+                MatchingKeywordKind.Protected or MatchingKeywordKind.Unsealed or MatchingKeywordKind.Closed or MatchingKeywordKind.Static or MatchingKeywordKind.Const or MatchingKeywordKind.Partial or MatchingKeywordKind.Mut)
             {
                 probe++;
                 continue;
@@ -272,7 +272,7 @@ internal sealed partial class Parser
                 return true;
 
             if (kind is MatchingKeywordKind.Intrinsic or MatchingKeywordKind.Public or MatchingKeywordKind.Private or MatchingKeywordKind.Internal or MatchingKeywordKind.Extern or MatchingKeywordKind.Unsafe or
-                MatchingKeywordKind.Protected or MatchingKeywordKind.Unsealed or MatchingKeywordKind.Static or MatchingKeywordKind.Const or MatchingKeywordKind.Partial)
+                MatchingKeywordKind.Protected or MatchingKeywordKind.Unsealed or MatchingKeywordKind.Closed or MatchingKeywordKind.Static or MatchingKeywordKind.Const or MatchingKeywordKind.Partial)
             {
                 probe++;
                 continue;

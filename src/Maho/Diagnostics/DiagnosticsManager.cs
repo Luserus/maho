@@ -1571,4 +1571,83 @@ internal sealed class DiagnosticsManager
 
         builder.Report();
     }
+
+    /// <summary> Reports an invalid <c>literal</c> conversion function signature (parameter kind or return type rule). </summary>
+    public void ReportInvalidLiteralFunction(
+        TextSpan span,
+        string message,
+        SourceText? source = null,
+        string? help = null)
+    {
+        var builder = BuildError("MH0596", message, span, source)
+            .WithPrimaryLabel(span, message, source);
+
+        if (help is not null)
+            builder.WithHelp(help);
+
+        builder.Report();
+    }
+
+    /// <summary> Reports a suffixed literal whose suffix does not resolve to any matching literal conversion function. </summary>
+    public void ReportUnresolvedLiteralSuffix(
+        TextSpan span,
+        string suffix,
+        Resolution.CompileTimeLiteralKind literalKind,
+        bool existsWithDifferentKind,
+        SourceText? source = null)
+    {
+        string kindText = literalKind switch
+        {
+            Resolution.CompileTimeLiteralKind.Int => "integer",
+            Resolution.CompileTimeLiteralKind.Float => "float",
+            Resolution.CompileTimeLiteralKind.Str => "string",
+            Resolution.CompileTimeLiteralKind.Char => "char",
+            _ => "literal"
+        };
+
+        string message = existsWithDifferentKind
+            ? $"literal suffix '{suffix}' does not accept a {kindText} literal"
+            : $"unknown literal suffix '{suffix}' for {kindText} literal";
+
+        BuildError("MH2039", message, span, source)
+            .WithPrimaryLabel(span, message, source)
+            .Report();
+    }
+
+    /// <summary> Reports an attempt to derive from or implement a sealed or cross-module closed type. </summary>
+    public void ReportCannotDeriveFromSealedOrClosedType(
+        TextSpan span,
+        string baseTypeName,
+        Resolution.TypeKind baseTypeKind,
+        bool isClosed,
+        SourceText? source = null,
+        TextSpan? baseDeclSpan = null,
+        SourceText? baseDeclSource = null)
+    {
+        string kindText = baseTypeKind switch
+        {
+            Resolution.TypeKind.Struct => "struct",
+            Resolution.TypeKind.Class => "class",
+            Resolution.TypeKind.Interface => "interface",
+            Resolution.TypeKind.Enum => "enum",
+            Resolution.TypeKind.Union => "union",
+            _ => "type"
+        };
+
+        string message = isClosed
+            ? $"cannot derive from or implement closed {kindText} '{baseTypeName}' from another module"
+            : $"cannot derive from sealed {kindText} '{baseTypeName}'";
+
+        var builder = BuildError("MH0597", message, span, source)
+            .WithPrimaryLabel(span, isClosed ? $"'{baseTypeName}' is closed to its declaring module" : $"'{baseTypeName}' is sealed", source);
+
+        if (baseDeclSpan is { } declSpan)
+            builder.WithSecondaryLabel(declSpan, $"'{baseTypeName}' declared here", baseDeclSource);
+
+        builder.WithHelp(isClosed
+            ? $"mark '{baseTypeName}' as 'unsealed' to allow cross-module derivation or implementation"
+            : $"mark '{baseTypeName}' as 'closed' (same module) or 'unsealed' (all modules) to allow deriving");
+
+        builder.Report();
+    }
 }

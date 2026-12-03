@@ -32,7 +32,8 @@ internal sealed partial class DeclarationResolutionPass
                 continue;
 
             var extSym = context.GetSymbol(conf.OwnerHandle) as ExtensionSymbol;
-            if (extSym is null || conf.TargetType.Handle is not { } targetH)
+            var targetH = conf.TargetType.Handle ?? context.ResolveTargetHandleForConformance(conf.TargetType);
+            if (extSym is null || targetH == default)
                 continue;
 
             var unwrappedTargetH = context.UnwrapAlias(targetH);
@@ -447,7 +448,7 @@ internal sealed partial class DeclarationResolutionPass
                 {
                     var ifaceReceiverKind = context.GetParameterSymbol(ifaceMethod.Parameters[0])?.Syntax?.Declarator.ReceiverKind;
                     var methodReceiverKind = context.GetParameterSymbol(method.Parameters[0])?.Syntax?.Declarator.ReceiverKind;
-                    if (ifaceReceiverKind != methodReceiverKind)
+                    if (NormalizeReceiverAbiKind(ifaceReceiverKind) != NormalizeReceiverAbiKind(methodReceiverKind))
                         continue;
                 }
 
@@ -722,4 +723,11 @@ internal sealed partial class DeclarationResolutionPass
         var unwrapB = context.UnwrapAlias(b);
         return unwrapA.Equals(unwrapB);
     }
+
+    private static ReceiverKind? NormalizeReceiverAbiKind(ReceiverKind? kind) => kind switch
+    {
+        ReceiverKind.Alias => ReceiverKind.Reference,
+        ReceiverKind.MutAlias => ReceiverKind.MutReference,
+        _ => kind
+    };
 }

@@ -572,13 +572,6 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
             }
         }
 
-        // A safe reference is an access path to its element. When the destination is an owned
-        // value (rather than another reference/pointer, handled above), assignment materializes
-        // that element under Copy semantics. Ownership lowering diagnoses a move-only element
-        // reached through this boundary instead of silently moving it.
-        if (source.SpecialType is ReferenceSemanticType sourceReference)
-            return IsAssignableFrom(sourceReference.ElementType, context);
-
         if (SpecialType is FunctionSemanticType targetFn && source.SpecialType is FunctionSemanticType srcFn2)
         {
             if (targetFn.IsDelegate != srcFn2.IsDelegate)
@@ -1254,14 +1247,14 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
 
         if (SpecialType is TupleSemanticType tup)
         {
-            if (tup.Elements.Count == 0)
-                return "()";
-
             if (includeModule && context != null && context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Tuple, out var tupH))
             {
                 var qualTuple = ResolutionContext.GetQualifiedSymbolName(tupH, context, includeModule);
                 return $"{qualTuple}<{string.Join(", ", tup.Elements.Select(e => FormatQualifiedElement(e.Type, context, includeModule)))}>";
             }
+
+            if (tup.Elements.Count == 0)
+                return "()";
 
             return $"({string.Join(", ", tup.Elements.Select(e => e.ToDisplayString(context)))})";
         }

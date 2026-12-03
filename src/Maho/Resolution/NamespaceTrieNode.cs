@@ -72,6 +72,9 @@ internal sealed class NamespaceTrieNode
                 {
                     if (sym is TypeSymbol ts && ts.Syntax?.Name is GenericName gn && gn.GenericParameters is { Count: > 0 } gp)
                     {
+                        if (gp[^1].IsVariadic && gp.Count == 1)
+                            return symbols;
+
                         bool allThis = true;
                         for (int p = 0; p < gp.Count; p++)
                         {

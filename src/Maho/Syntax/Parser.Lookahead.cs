@@ -1023,6 +1023,7 @@ internal sealed partial class Parser
                 case MatchingKeywordKind.Virtual:
                 case MatchingKeywordKind.Override:
                 case MatchingKeywordKind.Unsealed:
+                case MatchingKeywordKind.Closed:
                 case MatchingKeywordKind.Unsafe:
                 case MatchingKeywordKind.Mut:
                 case MatchingKeywordKind.Ext:

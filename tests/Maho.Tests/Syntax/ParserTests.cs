@@ -1079,7 +1079,18 @@ public sealed partial class ParserTests
             """, typeof(MemberFunctionDeclaration)));
         Assert.Equal(SpecialFunctionKind.Literal, distLit.Function.SpecialKind);
         Assert.Equal("km", Assert.IsType<SimpleName>(distLit.Function.Signature.Identifier).Name.Value);
+        Assert.Null(distLit.Function.Signature.ArrowToken);
         Assert.IsType<FunctionLambdaBody>(distLit.Function.Body);
+
+        var strLit = Assert.IsType<MemberFunctionDeclaration>(ParseSingleMember("""
+            [IntrinsicFunction("Str.<str>")]
+            public literal str(str v) -> Str&;
+            """, typeof(MemberFunctionDeclaration)));
+        Assert.Equal(SpecialFunctionKind.Literal, strLit.Function.SpecialKind);
+        Assert.Equal("str", Assert.IsType<SimpleName>(strLit.Function.Signature.Identifier).Name.Value);
+        Assert.NotNull(strLit.Function.Signature.ArrowToken);
+        var modifiedRet = Assert.IsType<ModifiedType>(strLit.Function.Signature.ReturnType);
+        Assert.IsType<ReferenceTypeModifier>(modifiedRet.Modifier);
     }
 
     [Fact]

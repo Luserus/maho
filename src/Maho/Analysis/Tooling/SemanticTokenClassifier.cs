@@ -22,6 +22,7 @@ internal sealed class SemanticTokenClassifier
     private readonly SyntaxTree tree;
     private readonly SourceText sourceText;
     private readonly List<CandidateSpan> candidates = [];
+    private bool inLiteralFunctionSignature;
 
     private readonly record struct CandidateSpan(
         int Start,
@@ -169,7 +170,10 @@ internal sealed class SemanticTokenClassifier
 
             case FunctionDeclaration fd:
                 ClassifyAttributeLists(fd.Attributes);
+                bool prevLiteralSig = inLiteralFunctionSignature;
+                inLiteralFunctionSignature = fd.SpecialKind is SpecialFunctionKind.Literal;
                 CollectAstDeclarationsAndKeywords(fd.Signature);
+                inLiteralFunctionSignature = prevLiteralSig;
                 CollectAstDeclarationsAndKeywords(fd.Body);
                 return;
 
@@ -208,7 +212,15 @@ internal sealed class SemanticTokenClassifier
                 }
                 else
                 {
-                    CollectAstDeclarationsAndKeywords(pvd.Type);
+                    if (inLiteralFunctionSignature &&
+                        pvd.Type is SimpleType { Name.MatchingKind: MatchingKeywordKind.Int or MatchingKeywordKind.Float or MatchingKeywordKind.Str or MatchingKeywordKind.Char } litKindType)
+                    {
+                        AddToken(litKindType.Name, "keyword", priority: 115);
+                    }
+                    else
+                    {
+                        CollectAstDeclarationsAndKeywords(pvd.Type);
+                    }
                     EmitDeclarationNamed(pvd.Identifier, "parameter", ["declaration"]);
                 }
                 return;
@@ -453,6 +465,13 @@ internal sealed class SemanticTokenClassifier
                 CollectAstDeclarationsAndKeywords(asExpr.Expression);
                 AddToken(asExpr.AsKeyword, "keyword", ControlKeywordModifiers, priority: 110);
                 CollectAstDeclarationsAndKeywords(asExpr.Type);
+                return;
+
+            case UnaryExpression unary:
+                AddToken(unary.OperatorToken, "operator", priority: 100);
+                if (unary.MutToken is not null)
+                    AddToken(unary.MutToken, "modifier", priority: 115);
+                CollectAstDeclarationsAndKeywords(unary.Operand);
                 return;
 
             case TypeAsExpression typeAs:
@@ -1210,7 +1229,7 @@ internal sealed class SemanticTokenClassifier
     private static (string? TokenType, IReadOnlyList<string>? Modifiers) ClassifyFallbackKeyword(MatchingKeywordKind kind) => kind switch
     {
         MatchingKeywordKind.Public or MatchingKeywordKind.Private or MatchingKeywordKind.Internal or MatchingKeywordKind.Protected or
-        MatchingKeywordKind.Unsealed or MatchingKeywordKind.Virtual or MatchingKeywordKind.Override or MatchingKeywordKind.Static or
+        MatchingKeywordKind.Unsealed or MatchingKeywordKind.Closed or MatchingKeywordKind.Virtual or MatchingKeywordKind.Override or MatchingKeywordKind.Static or
         MatchingKeywordKind.Partial or MatchingKeywordKind.Unsafe or MatchingKeywordKind.Mut or MatchingKeywordKind.Dyn or
         MatchingKeywordKind.Untagged or MatchingKeywordKind.Extern or MatchingKeywordKind.Intrinsic or MatchingKeywordKind.Global or
         MatchingKeywordKind.Const => ("modifier", null),

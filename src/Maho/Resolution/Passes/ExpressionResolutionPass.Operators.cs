@@ -322,6 +322,40 @@ internal sealed partial class ExpressionResolutionPass
                 context.SetExpressionType(unary.Operand, operand);
             }
 
+            if (unary.IsMutableAddressOf)
+            {
+                if (isOperandReadOnlyAlias || IsImmutableBorrowOperand(unary.Operand, scope, containingFunction))
+                {
+                    var writability = EvaluatePlaceWritabilityResult(unary.Operand, operand, scope, containingFunction, allowUninitLocal: false, isAssignmentTarget: false);
+                    if (!writability.IsWritable)
+                    {
+                        ReportInvalidAssignmentTarget(writability, unary.Operand.GetSpan() ?? default, unary.Operand.GetSource());
+                    }
+                    else
+                    {
+                        context.Diagnostics.ReportCannotAssignToImmutable(
+                            unary.Operand.GetSpan() ?? default,
+                            operand.ToDisplayString(context),
+                            "target is an immutable alias",
+                            unary.Operand.GetSource());
+                    }
+                    return TypeRef.Error;
+                }
+
+                if (TryResolveAddressOfOperator(OperatorKind.AddressOfMut, operand, unary, out var explicitMutAddr))
+                    return wasDyn ? TypeRef.Dyn(explicitMutAddr, isExplicitDyn: true) : explicitMutAddr;
+
+                context.Diagnostics.ReportUnaryTypeMismatch(
+                    unary.OperatorToken.Span,
+                    "&mut",
+                    unary.Operand.GetSpan() ?? default,
+                    operand.ToQualifiedString(context),
+                    operandLabel: operand.ToLabelString(context, scope),
+                    opName: KnownIntrinsics.GetOperatorName(OperatorKind.AddressOfMut),
+                    source: unary.GetSource());
+                return TypeRef.Error;
+            }
+
             bool isMutableBorrow = !isOperandReadOnlyAlias &&
                 !IsImmutableBorrowOperand(unary.Operand, scope, containingFunction) &&
                 expectedExpressionTypes.TryGetValue(unary, out var expectedAddrType) &&
@@ -620,7 +654,7 @@ internal sealed partial class ExpressionResolutionPass
         if (opToken == TokenKind.Equals)
         {
             // 2a. If LHS is an unconstrained literal (e.g. var x = 100; x = Some();), collapse LHS to RHS type if compatible
-            if (targetType.IsLiteral && !rhs.IsLiteral && !rhs.IsError && !rhs.IsUnresolved && !rhs.IsInferred)
+            if (ContainsUncollapsedLiteral(targetType) && !ContainsUncollapsedLiteral(rhs) && !rhs.IsError && !rhs.IsUnresolved && !rhs.IsInferred)
             {
                 if (IsLiteralCompatibleWith(targetType, rhs))
                 {
@@ -629,8 +663,8 @@ internal sealed partial class ExpressionResolutionPass
                 }
             }
 
-            // 2b. If RHS is an unconstrained literal, eagerly collapse it to the target LHS type
-            if (rhs.IsLiteral && !targetType.IsLiteral && !targetType.IsError && !targetType.IsUnresolved && !targetType.IsInferred)
+            // 2b. If RHS is an unconstrained literal (or literal collection), eagerly collapse it to the target LHS type
+            if (ContainsUncollapsedLiteral(rhs) && !ContainsUncollapsedLiteral(targetType) && !targetType.IsError && !targetType.IsUnresolved && !targetType.IsInferred)
             {
                 var collapsed = CollapseExpression(assignment.RhsExpression, targetType, scope, containingFunction);
                 return collapsed.IsError ? TypeRef.Error : targetType;
@@ -939,7 +973,7 @@ internal sealed partial class ExpressionResolutionPass
                     : IsCurrentInstanceThisMutable(containingFunction);
                 return isMutThis
                     ? PlaceWritabilityResult.Writable()
-                    : PlaceWritabilityResult.Immutable("receiver 'this'", "'this' is immutable 'this&'");
+                    : PlaceWritabilityResult.Immutable("receiver 'this'", GetImmutableReceiverReason(containingFunction));
             }
 
             if (context.ResolvedTree.TryGetReference(named, out var h))
@@ -959,7 +993,7 @@ internal sealed partial class ExpressionResolutionPass
                     }
                     return IsCurrentInstanceThisMutable(containingFunction)
                         ? PlaceWritabilityResult.Writable()
-                        : PlaceWritabilityResult.Immutable($"field '{fieldSym.Name.Text}'", "'this' is immutable 'this&'");
+                        : PlaceWritabilityResult.Immutable($"field '{fieldSym.Name.Text}'", GetImmutableReceiverReason(containingFunction));
                 }
 
                 if (context.GetSymbol(h) is GlobalVariableSymbol globalSym)
@@ -979,7 +1013,7 @@ internal sealed partial class ExpressionResolutionPass
                             return PlaceWritabilityResult.NotAnLValue();
                         return IsThisReceiverMutable(paramSym)
                             ? PlaceWritabilityResult.Writable()
-                            : PlaceWritabilityResult.Immutable("receiver 'this'", "'this' is immutable 'this&'");
+                            : PlaceWritabilityResult.Immutable("receiver 'this'", GetImmutableReceiverReason(containingFunction));
                     }
                     if (paramSym.IsAlias)
                     {
@@ -1074,6 +1108,17 @@ internal sealed partial class ExpressionResolutionPass
             ReceiverKind.Value => thisParam.Flags.HasFlag(VariableFlags.Mut),
             _ => false
         };
+
+    private string GetImmutableReceiverReason(SymbolHandle containingFunction)
+    {
+        if (context.GetSymbol(containingFunction) is MethodSymbol m &&
+            m.Parameters.Count > 0 &&
+            context.GetParameterSymbol(m.Parameters[0]) is { IsReceiver: true, ReceiverKind: ReceiverKind.Alias })
+        {
+            return "'this' is immutable '&this'";
+        }
+        return "'this' is immutable 'this&'";
+    }
 
     private bool IsCurrentInstanceThisMutable(SymbolHandle containingFunction)
     {

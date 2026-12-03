@@ -8,7 +8,7 @@ namespace Maho.Tests.Semantics;
 public sealed class ScopedConformanceAndModuleResolutionTests
 {
     private const string SharedIfaceModule = CompilerTestBed.FullPrelude + """
-        public interface Bar
+        public unsealed interface Bar
         {
             func Baz(this&) -> int32;
         }
@@ -490,5 +490,232 @@ public sealed class ScopedConformanceAndModuleResolutionTests
 
         Assert.Equal("MySymbolicModule", config.ModuleName);
         Assert.Equal("my-custom-binary", config.ArtifactName);
+    }
+
+    [Fact]
+    public void ClosedModifier_NonInterfaceInheritanceRules_EnforcedSameModuleAndCrossModule()
+    {
+        var libMod = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+            public struct SealedBase
+            {
+                public int32 a;
+            }
+
+            public closed struct ClosedBase
+            {
+                public int32 b;
+            }
+
+            public unsealed struct UnsealedBase
+            {
+                public int32 c;
+            }
+
+            public struct SameModDerivedFromClosed : ClosedBase
+            {
+                public int32 d;
+            }
+            """,
+            "LibMod.mh",
+            new CompilationOptions { ModuleName = "LibMod" });
+
+        Assert.False(libMod.HasErrors, string.Join("\n", libMod.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
+
+        var sameModSealedViolation = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+            public struct SealedBase
+            {
+                public int32 a;
+            }
+
+            public struct DerivedFromSealed : SealedBase
+            {
+                public int32 b;
+            }
+            """,
+            "SameModViolation.mh",
+            new CompilationOptions { ModuleName = "SameModViolation" });
+
+        Assert.True(sameModSealedViolation.HasErrors);
+        Assert.Contains(sameModSealedViolation.Diagnostics, d => d.Code == "MH0597" && d.Message.Contains("sealed struct 'SealedBase'"));
+
+        var crossModValid = Compilation.FromSource("""
+            public struct ExtFromUnsealed : UnsealedBase
+            {
+                public int32 x;
+            }
+            """,
+            "CrossModValid.mh",
+            new CompilationOptions { ModuleName = "CrossModValid" },
+            referencedCompilations: [libMod]);
+
+        Assert.False(crossModValid.HasErrors, string.Join("\n", crossModValid.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
+
+        var crossModViolations = Compilation.FromSource("""
+            public struct ExtFromSealed : SealedBase
+            {
+                public int32 x;
+            }
+
+            public struct ExtFromClosed : ClosedBase
+            {
+                public int32 y;
+            }
+            """,
+            "CrossModViolations.mh",
+            new CompilationOptions { ModuleName = "CrossModViolations" },
+            referencedCompilations: [libMod]);
+
+        Assert.True(crossModViolations.HasErrors);
+        Assert.Contains(crossModViolations.Diagnostics, d => d.Code == "MH0597" && d.Message.Contains("sealed struct 'SealedBase'"));
+        Assert.Contains(crossModViolations.Diagnostics, d => d.Code == "MH0597" && d.Message.Contains("closed struct 'ClosedBase' from another module"));
+    }
+
+    [Fact]
+    public void ClosedModifier_InterfaceDefaultsRedundantClosedAndCrossModule_BehaveAsSpecified()
+    {
+        var libMod = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+            public interface DefaultClosedIface
+            {
+                func Foo(this&) -> int32;
+            }
+
+            public closed interface RedundantClosedIface
+            {
+                func Bar(this&) -> int32;
+            }
+
+            public unsealed interface OpenIface
+            {
+                func Baz(this&) -> int32;
+            }
+
+            public struct SameModImpl : DefaultClosedIface, RedundantClosedIface
+            {
+                func DefaultClosedIface.Foo(this&) -> int32 { return 1; }
+                func RedundantClosedIface.Bar(this&) -> int32 { return 2; }
+            }
+
+            public struct ExtTarget
+            {
+                public int32 v;
+            }
+
+            public extension ExtTarget : DefaultClosedIface, RedundantClosedIface
+            {
+                func DefaultClosedIface.Foo(this&) -> int32 { return 3; }
+                func RedundantClosedIface.Bar(this&) -> int32 { return 4; }
+            }
+            """,
+            "LibIfaceMod.mh",
+            new CompilationOptions { ModuleName = "LibIfaceMod" });
+
+        // Redundant 'closed' on an interface must produce zero diagnostics (neither errors nor warnings).
+        Assert.False(libMod.HasErrors, string.Join("\n", libMod.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
+        Assert.Empty(libMod.Diagnostics);
+
+        var crossModOpenOk = Compilation.FromSource("""
+            public interface SubOpen : OpenIface
+            {
+                func Extra(this&) -> int32;
+            }
+
+            public struct CrossImpl : OpenIface
+            {
+                func OpenIface.Baz(this&) -> int32 { return 10; }
+            }
+
+            public struct CrossTarget
+            {
+                public int32 n;
+            }
+
+            public extension CrossTarget : OpenIface
+            {
+                func OpenIface.Baz(this&) -> int32 { return 11; }
+            }
+            """,
+            "CrossModOpen.mh",
+            new CompilationOptions { ModuleName = "CrossModOpen" },
+            referencedCompilations: [libMod]);
+
+        Assert.False(crossModOpenOk.HasErrors, string.Join("\n", crossModOpenOk.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
+
+        var crossModClosedFail = Compilation.FromSource("""
+            public struct BadStructImpl : DefaultClosedIface
+            {
+                func DefaultClosedIface.Foo(this&) -> int32 { return 1; }
+            }
+
+            public interface BadSubIface : RedundantClosedIface;
+
+            public extension CrossExtTarget : DefaultClosedIface
+            {
+                func DefaultClosedIface.Foo(this&) -> int32 { return 2; }
+            }
+
+            public struct CrossExtTarget
+            {
+                public int32 q;
+            }
+            """,
+            "CrossModClosedFail.mh",
+            new CompilationOptions { ModuleName = "CrossModClosedFail" },
+            referencedCompilations: [libMod]);
+
+        Assert.True(crossModClosedFail.HasErrors);
+        Assert.Equal(3, crossModClosedFail.Diagnostics.Count(d => d.Code == "MH0597"));
+    }
+
+    [Fact]
+    public void ClosedModifier_IntrinsicsExplicitDeriveRejected_ConflictMH0131_AndContextualKeyword()
+    {
+        var stdMod = Compilation.FromSource(CompilerTestBed.FullPrelude,
+            "StdMod.mh",
+            new CompilationOptions { ModuleName = "StdMod" });
+        Assert.False(stdMod.HasErrors);
+
+        var validConsumer = Compilation.FromSource("""
+            public enum Color
+            {
+                Red,
+                Green
+            }
+
+            public struct Point
+            {
+                public int32 x;
+            }
+
+            public func UseContextualClosed() -> int32
+            {
+                int32 closed = 42;
+                return closed;
+            }
+            """,
+            "ValidConsumer.mh",
+            new CompilationOptions { ModuleName = "ValidConsumer" },
+            referencedCompilations: [stdMod]);
+
+        Assert.False(validConsumer.HasErrors, string.Join("\n", validConsumer.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
+
+        var badExplicitIntrinsics = Compilation.FromSource("""
+            public struct BadVal : ValType;
+            public struct BadStruct : Struct;
+            public struct BadEnum : Enum;
+            public struct BadSized : Sized;
+            """,
+            "BadIntrinsics.mh",
+            new CompilationOptions { ModuleName = "BadIntrinsics" },
+            referencedCompilations: [stdMod]);
+
+        Assert.True(badExplicitIntrinsics.HasErrors);
+        Assert.Equal(4, badExplicitIntrinsics.Diagnostics.Count(d => d.Code == "MH0597"));
+
+        var conflictingMods = Compilation.FromSource("""
+            public closed unsealed struct BadCombo;
+            """);
+
+        Assert.True(conflictingMods.HasErrors);
+        Assert.Contains(conflictingMods.Diagnostics, d => d.Code == "MH0131");
     }
 }

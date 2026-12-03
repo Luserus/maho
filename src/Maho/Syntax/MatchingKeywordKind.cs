@@ -20,6 +20,7 @@ internal enum MatchingKeywordKind : byte
     Internal,
     Protected,
     Unsealed,
+    Closed,
     Virtual,
     Extern,
     Namespace,

@@ -30,25 +30,25 @@ public sealed class ConstantFoldingTests
         }
 
         [IntrinsicType("Int8")]
-        public struct int8;
+        public struct int8 { [IntrinsicFunction("Int8.<i8>")] public literal i8(int v); }
 
         [IntrinsicType("UInt8")]
-        public struct uint8;
+        public struct uint8 { [IntrinsicFunction("UInt8.<u8>")] public literal u8(int v); }
 
         [IntrinsicType("Int16")]
-        public struct int16;
+        public struct int16 { [IntrinsicFunction("Int16.<i16>")] public literal i16(int v); }
 
         [IntrinsicType("UInt16")]
-        public struct uint16;
+        public struct uint16 { [IntrinsicFunction("UInt16.<u16>")] public literal u16(int v); }
 
         [IntrinsicType("Int64")]
-        public struct int64;
+        public struct int64 { [IntrinsicFunction("Int64.<i64>")] public literal i64(int v); }
 
         [IntrinsicType("UInt64")]
-        public struct uint64;
+        public struct uint64 { [IntrinsicFunction("UInt64.<u64>")] public literal u64(int v); }
 
         [IntrinsicType("NUInt")]
-        public struct nuint;
+        public struct nuint { [IntrinsicFunction("NUInt.<nuint>")] public literal nuint(int v); }
 
         [IntrinsicType("Slice")]
         public struct Slice<T, D : int = 1>;
@@ -102,6 +102,7 @@ public sealed class ConstantFoldingTests
             public uint8[] data;
             [IntrinsicFunction("Str.Add(Str&, Str&)")] func Add.Add(Str& l, Str& r) -> Str&;
             [IntrinsicFunction("Str.Eq(Str&, Str&)")] func Eq.Eq(Str& l, Str& r) -> bool;
+            [IntrinsicFunction("Str.<str>")] public literal str(str v) -> Str&;
         }
 
         public interface Callable<TReturn, TParams...>
@@ -134,6 +135,7 @@ public sealed class ConstantFoldingTests
             [IntrinsicFunction("Int32.LessThanOrEqual(Int32, Int32)")] func Le.Le(int32 l, int32 r) -> bool;
             [IntrinsicFunction("Int32.GreaterThan(Int32, Int32)")] func Gt.Gt(int32 l, int32 r) -> bool;
             [IntrinsicFunction("Int32.GreaterThanOrEqual(Int32, Int32)")] func Ge.Ge(int32 l, int32 r) -> bool;
+            [IntrinsicFunction("Int32.<i32>")] public literal i32(int v);
         }
 
         [IntrinsicType("Never")]

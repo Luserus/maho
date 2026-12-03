@@ -18,13 +18,13 @@ public sealed class AliasAndReferenceCombinationsTests
         public interface Unsized : Layout;
 
         [IntrinsicType("UInt8")]
-        public struct uint8;
+        public struct uint8 { [IntrinsicFunction("UInt8.<u8>")] public literal u8(int v); }
         [IntrinsicType("Int8")]
-        public struct int8;
+        public struct int8 { [IntrinsicFunction("Int8.<i8>")] public literal i8(int v); }
         [IntrinsicType("Int32")]
-        public struct Int32;
+        public struct Int32 { [IntrinsicFunction("Int32.<i32>")] public literal i32(int v); }
         [IntrinsicType("NUInt")]
-        public struct nuint;
+        public struct nuint { [IntrinsicFunction("NUInt.<nuint>")] public literal nuint(int v); }
         [IntrinsicType("Never")]
         public struct Never;
 
@@ -53,6 +53,8 @@ public sealed class AliasAndReferenceCombinationsTests
         public struct Str
         {
             uint8[] data;
+            [IntrinsicFunction("Str.<str>")]
+            public literal str(str v) -> Str&;
         }
 
         [IntrinsicType("Reference")]
@@ -289,10 +291,16 @@ public sealed class AliasAndReferenceCombinationsTests
     }
 
     [Fact]
-    public void FiveReferenceReceiverKinds_AndFourAliasReceiverDiagnostics_MH0592()
+    public void SevenSafeReceiverKinds_AndTwoUnsafeAliasReceiverDiagnostics_MH0592()
     {
         var validSource = Prelude + """
-            public struct ReceiverMatrix
+            public interface IReader
+            {
+                func Read(this&) -> Int32;
+                func Write(this mut&, Int32 x) -> ();
+            }
+
+            public struct ReceiverMatrix : IReader
             {
                 public Int32 val;
 
@@ -301,6 +309,23 @@ public sealed class AliasAndReferenceCombinationsTests
                 public func F_MutRef(this mut&) -> Int32 { return this->val; }
                 public func F_Ptr(this*) -> Int32 { return this->val; }
                 public func F_MutPtr(this mut*) -> Int32 { return this->val; }
+                public func F_Alias(&this) -> Int32 { return this.val; }
+                public func F_MutAlias(mut &this, Int32 val) -> Int32
+                {
+                    this.val = val;
+                    return this.val;
+                }
+
+                func IReader.Read(&this) -> Int32 { return this.val; }
+                func IReader.Write(mut &this, Int32 val) -> () { this.val = val; }
+            }
+
+            public func UseMatrix(mut ReceiverMatrix m) -> Int32
+            {
+                m.F_MutAlias(7);
+                IReader& r = &m;
+                r->Read();
+                return m.F_Alias();
             }
             """;
 
@@ -312,15 +337,15 @@ public sealed class AliasAndReferenceCombinationsTests
             {
                 public Int32 val;
 
-                public func F_Alias(&this) -> Int32 { return this.val; }
-                public func F_MutAlias(mut &this) -> Int32 { return this.val; }
+                public func BadImmutableAliasMut(&this, Int32 val) -> () { this.val = val; }
                 public func F_UnsafeAlias(*this) -> Int32 { return this.val; }
                 public func F_MutUnsafeAlias(mut *this) -> Int32 { return this.val; }
             }
             """;
 
         var invalidCompilation = Compilation.FromSource(invalidSource);
-        Assert.Equal(4, invalidCompilation.Diagnostics.Count(d => d.Code == "MH0592"));
+        Assert.Contains(invalidCompilation.Diagnostics, d => d.Code == "MH2038");
+        Assert.Equal(2, invalidCompilation.Diagnostics.Count(d => d.Code == "MH0592"));
     }
 
     [Fact]
@@ -474,7 +499,7 @@ public sealed class AliasAndReferenceCombinationsTests
             {
                 public int8 val;
 
-                public literal u8(int8 b)
+                public literal u8(char b)
                 {
                     ByteChar bc = default;
                     return bc;

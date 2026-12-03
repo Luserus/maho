@@ -335,12 +335,13 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
                 // If expression statement evaluates to an uncollapsed literal:
                 // - If it is the final expression of a typed function, collapse to expectedReturnType.
                 // - Otherwise, because its result is discarded with no target lvalue, collapse to default intrinsic.
-                if (t.IsLiteral)
+                if (t.IsLiteral || ContainsUncollapsedLiteral(t))
                 {
-                    var targetType = exprStmt.IsFinalExpression && !expectedReturnType.IsInferred && !expectedReturnType.IsUnresolved && !expectedReturnType.IsError
+                    bool hasExplicitReturn = exprStmt.IsFinalExpression && !expectedReturnType.IsInferred && !expectedReturnType.IsUnresolved && !expectedReturnType.IsError;
+                    var targetType = hasExplicitReturn
                         ? expectedReturnType
                         : CollapseLiteralToDefault(t);
-                    t = CollapseExpression(exprStmt.Expression, targetType, scope, containingFunction);
+                    t = CollapseExpression(exprStmt.Expression, targetType, scope, containingFunction, allowDefaultUnconstrained: !hasExplicitReturn);
                 }
 
                 // Final expression acts as implicit return: verify type compatibility against expected return type
@@ -429,7 +430,7 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
 
             if (!expectedReturnType.IsInferred && !expectedReturnType.IsUnresolved && !expectedReturnType.IsError)
             {
-                if (returnedType.IsLiteral)
+                if (returnedType.IsLiteral || ContainsUncollapsedLiteral(returnedType))
                 {
                     // Retroactively collapse the returned literal into the expected return type
                     var collapsed = CollapseExpression(expr, expectedReturnType, scope, containingFunction);
@@ -625,6 +626,36 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
                 _ => TypeRef.Inferred
             };
         }
+
+        if (type.SpecialType is ArraySemanticType arr && ContainsUncollapsedLiteral(arr.ElementType))
+        {
+            var collapsedElem = CollapseLiteralToDefault(arr.ElementType);
+            context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Array, out var arrH);
+            return TypeRef.Array(collapsedElem, [.. arr.Sizes], arrH != default ? arrH : null);
+        }
+
+        if (type.SpecialType is SliceSemanticType sl && ContainsUncollapsedLiteral(sl.ElementType))
+        {
+            var collapsedElem = CollapseLiteralToDefault(sl.ElementType);
+            context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Slice, out var sliceH);
+            return TypeRef.Slice(collapsedElem, sl.Dimension, sliceH != default ? sliceH : null);
+        }
+
+        if (type.SpecialType is OptionalSemanticType opt && ContainsUncollapsedLiteral(opt.ElementType))
+        {
+            var collapsedElem = CollapseLiteralToDefault(opt.ElementType);
+            context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Optional, out var optH);
+            return TypeRef.Optional(collapsedElem, optH != default ? optH : null);
+        }
+
+        if (type.SpecialType is TupleSemanticType tup && tup.Elements.Any(e => ContainsUncollapsedLiteral(e.Type)))
+        {
+            var collapsedElems = tup.Elements
+                .Select(e => new TupleElement(CollapseLiteralToDefault(e.Type), e.Name))
+                .ToList();
+            return TypeRef.Tuple(collapsedElems);
+        }
+
         return type;
     }
 
@@ -698,8 +729,8 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
                 if (sym is not null && symType?.IsInferred == true)
                 {
                     // Inferred local variable:
-                    // If initialized from unconstrained literal, track in uncollapsedLocals for retroactive propagation
-                    if (initType.IsLiteral)
+                    // If initialized from unconstrained literal (or literal collection), track in uncollapsedLocals for retroactive propagation
+                    if (ContainsUncollapsedLiteral(initType))
                     {
                         SetVariableSymbolType(sym, initType);
                         if (sym is LocalVariableSymbol localSym)
@@ -737,11 +768,11 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
                     else if (!initType.IsInferred && !initType.IsUnresolved && !initType.IsError)
                     {
                         // Explicitly typed variable:
-                    // If initialized from unconstrained literal, immediately collapse literal to target type
-                    if (initType.IsLiteral)
+                    // If initialized from unconstrained literal (or literal collection), immediately collapse literal to target type
+                    if (ContainsUncollapsedLiteral(initType))
                     {
                         var collapsed = CollapseExpression(initExpr, st, scope, containingFunction);
-                        if (collapsed.IsError)
+                        if (collapsed.IsError || (!st.IsAssignableFrom(collapsed, context) && !TryResolveImplicitCast(collapsed, st, out _)))
                         {
                             context.Diagnostics.ReportAssignmentTypeMismatch(
                                 initExpr.GetSpan() ?? default,
@@ -926,9 +957,10 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
             return null;
         }
 
+        var (peeledSrc, peeledDest) = PeelDynIndirectionPair(srcType, destType);
         var lookup = context.ResolveInterfaceConformance(
-            srcType,
-            destType,
+            peeledSrc,
+            peeledDest,
             explicitModuleQualifier,
             scope,
             containingFunction);
@@ -968,6 +1000,58 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
             default:
                 return null;
         }
+    }
+
+    private (TypeRef Src, TypeRef Dest) PeelDynIndirectionPair(TypeRef srcType, TypeRef destType)
+    {
+        bool IsInterfaceOrDyn(TypeRef tr) =>
+            tr.SpecialType is DynSemanticType ||
+            (tr.Handle is { } h && IsInterfaceSymbol(context, context.UnwrapAlias(h)));
+
+        var s = srcType;
+        var d = destType;
+
+        while (true)
+        {
+            while (d.SpecialType is AliasSemanticType da && IsInterfaceOrDyn(da.TargetType))
+            {
+                d = da.TargetType;
+                if (s.SpecialType is AliasSemanticType sa)
+                    s = sa.TargetType;
+                else if (s.SpecialType is ReferenceSemanticType sr)
+                    s = sr.ElementType;
+            }
+
+            if (d.SpecialType is ReferenceSemanticType dr && IsInterfaceOrDyn(dr.ElementType))
+            {
+                if (s.SpecialType is ReferenceSemanticType sr)
+                {
+                    s = sr.ElementType;
+                    d = dr.ElementType;
+                    continue;
+                }
+                if (s.SpecialType is AliasSemanticType sa)
+                {
+                    s = sa.TargetType;
+                    d = dr.ElementType;
+                    continue;
+                }
+            }
+
+            if (d.SpecialType is PointerSemanticType dp && IsInterfaceOrDyn(dp.ElementType))
+            {
+                if (s.SpecialType is PointerSemanticType sp)
+                {
+                    s = sp.ElementType;
+                    d = dp.ElementType;
+                    continue;
+                }
+            }
+
+            break;
+        }
+
+        return (s, d);
     }
 
     private bool TryGetCallableEffectiveVisibility(SymbolHandle containingFunction, out Accessibility visibility)

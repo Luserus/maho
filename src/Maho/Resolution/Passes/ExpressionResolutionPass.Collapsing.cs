@@ -28,7 +28,7 @@ internal sealed partial class ExpressionResolutionPass
                 var defaultType = CollapseLiteralToDefault(local.Type);
                 uncollapsedLocals.Remove(local);
                 local.Type = defaultType;
-                CollapseExpression(initNode, defaultType, scope, containingFunction);
+                CollapseExpression(initNode, defaultType, scope, containingFunction, allowDefaultUnconstrained: true);
             }
         }
     }
@@ -54,13 +54,29 @@ internal sealed partial class ExpressionResolutionPass
     /// <param name="scope">The current lexical scope.</param>
     /// <param name="containingFunction">Handle to the enclosing function or method symbol.</param>
     /// <returns>The collapsed semantic <see cref="TypeRef"/>, or <see cref="TypeRef.Error"/> on failure.</returns>
+    internal static bool ContainsUncollapsedLiteral(TypeRef type)
+    {
+        if (type.IsLiteral)
+            return true;
+
+        return type.SpecialType switch
+        {
+            ArraySemanticType arr => ContainsUncollapsedLiteral(arr.ElementType),
+            SliceSemanticType sl => ContainsUncollapsedLiteral(sl.ElementType),
+            OptionalSemanticType opt => ContainsUncollapsedLiteral(opt.ElementType),
+            TupleSemanticType tup => tup.Elements.Any(e => ContainsUncollapsedLiteral(e.Type)),
+            _ => false
+        };
+    }
+
     private TypeRef CollapseExpression(
         SyntaxNode node,
         TypeRef targetType,
         Scope scope,
-        SymbolHandle containingFunction)
+        SymbolHandle containingFunction,
+        bool allowDefaultUnconstrained = false)
     {
-        if (targetType.IsLiteral || targetType.IsInferred || targetType.IsError || targetType.IsUnresolved)
+        if (ContainsUncollapsedLiteral(targetType) || targetType.IsInferred || targetType.IsError || targetType.IsUnresolved)
             return targetType;
 
         switch (node)
@@ -80,9 +96,15 @@ internal sealed partial class ExpressionResolutionPass
                 {
                     if (uncollapsedLocals.TryGetValue(local, out var initNode))
                     {
+                        var previousType = local.Type;
                         uncollapsedLocals.Remove(local);
                         local.Type = targetType;
-                        CollapseExpression(initNode, targetType, scope, containingFunction);
+                        var initCollapsed = CollapseExpression(initNode, targetType, scope, containingFunction, allowDefaultUnconstrained);
+                        if (initCollapsed.IsError)
+                        {
+                            local.Type = previousType;
+                            return TypeRef.Error;
+                        }
                     }
                     else
                     {
@@ -122,7 +144,7 @@ internal sealed partial class ExpressionResolutionPass
                     return targetType;
                 }
 
-                if (!IsLiteralCompatibleWith(lit, targetType))
+                if (!allowDefaultUnconstrained)
                 {
                     return TypeRef.Error;
                 }
@@ -135,8 +157,13 @@ internal sealed partial class ExpressionResolutionPass
                 var opKind = GetBinaryOperatorKind(binary.OperatorToken.Kind);
                 if (TryFindOperatorForTarget(opKind, targetType, out var opMethod, out var lhsType, out var rhsType) && opMethod != null)
                 {
-                    CollapseExpression(binary.LeftExpression, lhsType, scope, containingFunction);
-                    CollapseExpression(binary.RightExpression, rhsType, scope, containingFunction);
+                    var lRes = CollapseExpression(binary.LeftExpression, lhsType, scope, containingFunction, allowDefaultUnconstrained);
+                    var rRes = CollapseExpression(binary.RightExpression, rhsType, scope, containingFunction, allowDefaultUnconstrained);
+                    if (lRes.IsError || rRes.IsError)
+                    {
+                        context.SetExpressionType(binary, TypeRef.Error);
+                        return TypeRef.Error;
+                    }
                     context.ResolvedTree.AddReference(binary, ResolutionContext.GetHandle(opMethod));
                     context.SetExpressionType(binary, opMethod.ReturnType);
                     return opMethod.ReturnType;
@@ -164,7 +191,12 @@ internal sealed partial class ExpressionResolutionPass
                 var uOpKind = GetUnaryOperatorKind(unary.OperatorToken.Kind, unary.Position);
                 if (TryFindUnaryOperatorForTarget(uOpKind, targetType, out var uOpMethod, out var opParamType) && uOpMethod != null)
                 {
-                    CollapseExpression(unary.Operand, opParamType, scope, containingFunction);
+                    var uRes = CollapseExpression(unary.Operand, opParamType, scope, containingFunction, allowDefaultUnconstrained);
+                    if (uRes.IsError)
+                    {
+                        context.SetExpressionType(unary, TypeRef.Error);
+                        return TypeRef.Error;
+                    }
                     context.ResolvedTree.AddReference(unary, ResolutionContext.GetHandle(uOpMethod));
                     context.SetExpressionType(unary, uOpMethod.ReturnType);
                     CheckLiteralRangeOverflow(unary, targetType);
@@ -189,7 +221,12 @@ internal sealed partial class ExpressionResolutionPass
                 // Re-resolve member call (e.g. 10.Abs()) against the collapsed target type
                 if (call.Callee is MemberAccessExpression access)
                 {
-                    CollapseExpression(access.Expression, targetType, scope, containingFunction);
+                    var recvRes = CollapseExpression(access.Expression, targetType, scope, containingFunction, allowDefaultUnconstrained);
+                    if (recvRes.IsError)
+                    {
+                        context.SetExpressionType(call, TypeRef.Error);
+                        return TypeRef.Error;
+                    }
                     var memberSym = LookupMemberOnType(targetType, access.Identifier.Value);
                     if (memberSym is MethodSymbol m)
                     {
@@ -301,13 +338,108 @@ internal sealed partial class ExpressionResolutionPass
                 return TypeRef.Unresolved;
 
             case ParenthesizedExpression paren:
-                var res = CollapseExpression(paren.Expression, targetType, scope, containingFunction);
+                var res = CollapseExpression(paren.Expression, targetType, scope, containingFunction, allowDefaultUnconstrained);
                 context.SetExpressionType(paren, res);
                 return res;
+
+            case CollectionExpression colExpr:
+                return CollapseCollectionExpression(colExpr, targetType, scope, containingFunction, allowDefaultUnconstrained);
+
+            case MatchExpression matchExpr:
+                foreach (var arm in matchExpr.Arms)
+                {
+                    var armScope = context.GetSyntaxScope(arm, scope);
+                    var armRes = CollapseExpression(arm.Expression, targetType, armScope, containingFunction, allowDefaultUnconstrained);
+                    if (armRes.IsError)
+                        return TypeRef.Error;
+                }
+                context.SetExpressionType(matchExpr, targetType);
+                return targetType;
+
+            case IfExpression ifExpr:
+                {
+                    Scope ifScope = ifExpr.Declaration is not null ? context.GetSyntaxScope(ifExpr, scope) : scope;
+                    var thenRes = CollapseExpression(ifExpr.ThenExpression, targetType, ifScope, containingFunction, allowDefaultUnconstrained);
+                    if (thenRes.IsError)
+                        return TypeRef.Error;
+                    if (ifExpr.ElseExpression is not null)
+                    {
+                        var elseRes = CollapseExpression(ifExpr.ElseExpression.Expression, targetType, ifScope, containingFunction, allowDefaultUnconstrained);
+                        if (elseRes.IsError)
+                            return TypeRef.Error;
+                    }
+                    context.SetExpressionType(ifExpr, targetType);
+                    return targetType;
+                }
+
+            case BlockExpression blockExpr:
+                {
+                    var blockScope = context.GetSyntaxScope(blockExpr, scope);
+                    if (blockExpr.FinalExpression is { } finalExpr)
+                    {
+                        var finRes = CollapseExpression(finalExpr, targetType, blockScope, containingFunction, allowDefaultUnconstrained);
+                        if (finRes.IsError)
+                            return TypeRef.Error;
+                    }
+                    context.SetExpressionType(blockExpr, targetType);
+                    return targetType;
+                }
+
+            case TupleExpression tupExpr:
+                if (targetType.SpecialType is TupleSemanticType tupSem &&
+                    tupSem.Elements.Count == tupExpr.Arguments.Count)
+                {
+                    for (int i = 0; i < tupExpr.Arguments.Count; i++)
+                    {
+                        var elemRes = CollapseExpression(tupExpr.Arguments[i], tupSem.Elements[i].Type, scope, containingFunction, allowDefaultUnconstrained);
+                        if (elemRes.IsError)
+                            return TypeRef.Error;
+                    }
+                }
+                context.SetExpressionType(tupExpr, targetType);
+                return targetType;
 
             default:
                 return targetType;
         }
+    }
+
+    private TypeRef CollapseCollectionExpression(
+        CollectionExpression colExpr,
+        TypeRef targetType,
+        Scope scope,
+        SymbolHandle containingFunction,
+        bool allowDefaultUnconstrained)
+    {
+        TypeRef? elemTarget = null;
+        if (targetType.SpecialType is ArraySemanticType arrSem)
+        {
+            if (arrSem.Sizes.Count != 1 ||
+                (arrSem.Sizes[0] is LiteralExpression szLit &&
+                 long.TryParse(szLit.Literal.Value, out long arrLen) &&
+                 arrLen != colExpr.Expressions.Count))
+            {
+                return TypeRef.Error;
+            }
+            elemTarget = arrSem.ElementType;
+        }
+        else if (targetType.SpecialType is SliceSemanticType slSem)
+        {
+            elemTarget = slSem.ElementType;
+        }
+
+        if (elemTarget is not { } itemTarget)
+            return TypeRef.Error;
+
+        foreach (var item in colExpr.Expressions)
+        {
+            var collapsedItem = CollapseExpression(item, itemTarget, scope, containingFunction, allowDefaultUnconstrained);
+            if (collapsedItem.IsError)
+                return TypeRef.Error;
+        }
+
+        context.SetExpressionType(colExpr, targetType);
+        return targetType;
     }
 
     /// <summary>
@@ -613,59 +745,10 @@ internal sealed partial class ExpressionResolutionPass
         if (targetType.IsLiteral)
             return true;
 
-        if (lit.Literal.Kind is TokenKind.Integer)
-        {
-            if (IsNumeric(targetType)) return true;
-        }
-        else if (lit.Literal.Kind is TokenKind.Float)
-        {
-            if (IsNumeric(targetType)) return true;
-        }
-        else if (lit.Literal.Kind is TokenKind.String)
-        {
-            if (IsStringAliasOrRefTarget(targetType)) return true;
-        }
-        else if (lit.Literal.Kind is TokenKind.Char)
-        {
-            if (hChar is { } hc && targetType.Handle is { } hcRaw && context.UnwrapAlias(hcRaw) == hc) return true;
-        }
-
-        if (targetType.Handle is { } th)
-        {
-            var typeSym = (Symbol?)context.GetTypeSymbol(th) ?? context.GetSymbol(th);
-            if (typeSym is not null)
-            {
-                var scope = GetOwnedScope(typeSym);
-                foreach (var sym in scope.Symbols.Values)
-                {
-                    if (sym is MethodSymbol m && m.Flags.HasFlag(FunctionFlags.Literal))
-                        return true;
-                }
-            }
-        }
-
-        return false;
-    }
-
-    private bool IsStringAliasOrRefTarget(TypeRef targetType)
-    {
-        if (hStr is not { } hs)
-            return false;
-
-        if (targetType.Handle is { } dh && context.UnwrapAlias(dh) == hs)
-            return true;
-
-        if (targetType.SpecialType is AliasSemanticType { IsMutable: false } al &&
-            al.TargetType.Handle is { } ah &&
-            context.UnwrapAlias(ah) == hs)
-            return true;
-
-        if (targetType.SpecialType is ReferenceSemanticType { IsMutable: false } rf &&
-            rf.ElementType.Handle is { } rh &&
-            context.UnwrapAlias(rh) == hs)
-            return true;
-
-        return false;
+        var literalKind = lit.Literal.Kind is TokenKind.Float ? CompileTimeLiteralKind.Float :
+                          lit.Literal.Kind is TokenKind.String ? CompileTimeLiteralKind.Str :
+                          lit.Literal.Kind is TokenKind.Char ? CompileTimeLiteralKind.Char : CompileTimeLiteralKind.Int;
+        return GetMatchingLiteralMethods(targetType, literalKind).Count > 0;
     }
 
     /// <summary>
@@ -680,25 +763,26 @@ internal sealed partial class ExpressionResolutionPass
             return true;
 
         if (litType.SpecialType is CompileTimeLiteralType lit)
-        {
-            if (lit.LiteralKind is CompileTimeLiteralKind.Int && IsNumeric(targetType)) return true;
-            if (lit.LiteralKind is CompileTimeLiteralKind.Float && IsNumeric(targetType)) return true;
-            if (lit.LiteralKind is CompileTimeLiteralKind.Str && IsStringAliasOrRefTarget(targetType)) return true;
-            if (lit.LiteralKind is CompileTimeLiteralKind.Char && hChar is { } hc && targetType.Handle is { } hcRaw2 && context.UnwrapAlias(hcRaw2) == hc) return true;
-        }
+            return GetMatchingLiteralMethods(targetType, lit.LiteralKind).Count > 0;
 
-        if (targetType.Handle is { } th)
+        if (litType.SpecialType is ArraySemanticType litArr && targetType.SpecialType is ArraySemanticType targArr)
+            return litArr.Dimension == targArr.Dimension && IsLiteralCompatibleWith(litArr.ElementType, targArr.ElementType);
+
+        if (litType.SpecialType is SliceSemanticType litSl && targetType.SpecialType is SliceSemanticType targSl)
+            return litSl.Dimension == targSl.Dimension && IsLiteralCompatibleWith(litSl.ElementType, targSl.ElementType);
+
+        if (litType.SpecialType is OptionalSemanticType litOpt && targetType.SpecialType is OptionalSemanticType targOpt)
+            return IsLiteralCompatibleWith(litOpt.ElementType, targOpt.ElementType);
+
+        if (litType.SpecialType is TupleSemanticType litTup && targetType.SpecialType is TupleSemanticType targTup &&
+            litTup.Elements.Count == targTup.Elements.Count)
         {
-            var typeSym = (Symbol?)context.GetTypeSymbol(th) ?? context.GetSymbol(th);
-            if (typeSym is not null)
+            for (int i = 0; i < litTup.Elements.Count; i++)
             {
-                var scope = GetOwnedScope(typeSym);
-                foreach (var sym in scope.Symbols.Values)
-                {
-                    if (sym is MethodSymbol m && m.Flags.HasFlag(FunctionFlags.Literal))
-                        return true;
-                }
+                if (!IsLiteralCompatibleWith(litTup.Elements[i].Type, targTup.Elements[i].Type))
+                    return false;
             }
+            return true;
         }
 
         return false;

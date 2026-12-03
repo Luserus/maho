@@ -1,12 +1,12 @@
 namespace Std;
 
-intrinsic attribute IntrinsicType(Str& name);
+internal intrinsic attribute IntrinsicType(Str& name);
 
-intrinsic attribute IntrinsicFunction(Str& name);
+internal intrinsic attribute IntrinsicFunction(Str& name);
 
-intrinsic attribute IntrinsicProperty(Str& name);
+internal intrinsic attribute IntrinsicProperty(Str& name);
 
-intrinsic attribute OperatorFunction(Str& name);
+internal intrinsic attribute OperatorFunction(Str& name);
 
 [IntrinsicType("Layout")]
 interface Layout;
@@ -21,7 +21,7 @@ interface Unsized : Layout;
 interface Transfer;
 
 [IntrinsicType("Move")]
-interface Move<T : this = this> : Transfer
+unsealed interface Move<T : this = this> : Transfer
 {
     [OperatorFunction("Move")]
     func Move(this mut&, T mut& src) -> ()
@@ -30,7 +30,7 @@ interface Move<T : this = this> : Transfer
 }
 
 [IntrinsicType("Copy")]
-interface Copy<T : this = this> : Transfer
+unsealed interface Copy<T : this = this> : Transfer
 {
     [OperatorFunction("Copy")]
     func Copy(this mut&, T& src) -> ()
@@ -38,56 +38,56 @@ interface Copy<T : this = this> : Transfer
     }
 }
 
-interface Destructor : Move
+unsealed interface Destructor : Move
 {
     [OperatorFunction("Destructor")]
     func Drop(this mut&) -> ();
 }
 
-interface OwningDeref<TReturn>
+unsealed interface OwningDeref<TReturn>
 {
     [OperatorFunction("OwningDeref")]
     func OwningDeref(this mut&) -> TReturn;
 }
 
-interface ExplicitCast<TTarget>
+unsealed interface ExplicitCast<TTarget>
 {
     [OperatorFunction("ExplicitCast")]
     func Cast(this&) -> TTarget;
 }
 
-interface IndexerGetter<TIndex, TReturn>
+unsealed interface IndexerGetter<TIndex, TReturn>
 {
     [OperatorFunction("IndexerGetter")]
     func Get(this&, TIndex index) -> TReturn;
 }
 
-interface Iterator<TItem>
+unsealed interface Iterator<TItem>
 {
     [OperatorFunction("Iterator")]
     func Next(this mut&) -> TItem;
 }
 
-interface Iterable<TItem, TIterator>
+unsealed interface Iterable<TItem, TIterator>
 {
     [OperatorFunction("Iterable")]
     func Iterate(this&) -> TIterator;
 }
 
-interface AddressOf<TReturn>
+unsealed interface AddressOf<TReturn>
 {
     [OperatorFunction("AddressOf")]
     func AddressOf(this&) -> TReturn;
 }
 
-interface AddressOfMut<TReturn>
+unsealed interface AddressOfMut<TReturn>
 {
     [OperatorFunction("AddressOfMut")]
     func AddressOf(this mut&) -> TReturn;
 }
 
 [IntrinsicType("ValueType")]
-unsealed struct ValType : AddressOf<(derived ValType)&>, AddressOfMut<(derived ValType) mut&>
+struct ValType : AddressOf<(derived ValType)&>, AddressOfMut<(derived ValType) mut&>
 {
     [IntrinsicFunction("ValueType.AddressOf()")]
     func AddressOf.AddressOf(this&) -> ValType&;
@@ -97,10 +97,10 @@ unsealed struct ValType : AddressOf<(derived ValType)&>, AddressOfMut<(derived V
 }
 
 [IntrinsicType("Struct")]
-unsealed struct Struct : ValType;
+struct Struct : ValType;
 
 [IntrinsicType("Enum")]
-unsealed struct Enum : ValType;
+struct Enum : ValType;
 
 
 [IntrinsicType("Never")]
@@ -110,52 +110,116 @@ struct Never;
 struct Bool;
 
 [IntrinsicType("Char")]
-struct Char;
+struct Char
+{
+    [IntrinsicFunction("Char.<char>")]
+    public literal c(char v);
+}
 
 [IntrinsicType("Int8")]
-struct Int8;
+struct Int8
+{
+    [IntrinsicFunction("Int8.<i8>")]
+    public literal i8(int v);
+}
 
 [IntrinsicType("Int16")]
-struct Int16;
+struct Int16
+{
+    [IntrinsicFunction("Int16.<i16>")]
+    public literal i16(int v);
+}
 
 [IntrinsicType("Int64")]
-struct Int64;
+struct Int64
+{
+    [IntrinsicFunction("Int64.<i64>")]
+    public literal i64(int v);
+}
 
 [IntrinsicType("Int128")]
-struct Int128;
+struct Int128
+{
+    [IntrinsicFunction("Int128.<i128>")]
+    public literal i128(int v);
+}
 
 [IntrinsicType("NInt")]
-struct NInt;
+struct NInt
+{
+    [IntrinsicFunction("NInt.<nint>")]
+    public literal nint(int v);
+}
 
 [IntrinsicType("UInt8")]
-struct UInt8;
+struct UInt8
+{
+    [IntrinsicFunction("UInt8.<u8>")]
+    public literal u8(int v);
+}
 
 [IntrinsicType("UInt16")]
-struct UInt16;
+struct UInt16
+{
+    [IntrinsicFunction("UInt16.<u16>")]
+    public literal u16(int v);
+}
 
 [IntrinsicType("UInt32")]
-struct UInt32;
+struct UInt32
+{
+    [IntrinsicFunction("UInt32.<u32>")]
+    public literal u32(int v);
+}
 
 [IntrinsicType("UInt64")]
-struct UInt64;
+struct UInt64
+{
+    [IntrinsicFunction("UInt64.<u64>")]
+    public literal u64(int v);
+}
 
 [IntrinsicType("UInt128")]
-struct UInt128;
+struct UInt128
+{
+    [IntrinsicFunction("UInt128.<u128>")]
+    public literal u128(int v);
+}
 
 [IntrinsicType("NUInt")]
-struct NUInt;
+struct NUInt
+{
+    [IntrinsicFunction("NUInt.<nuint>")]
+    public literal nuint(int v);
+}
 
 [IntrinsicType("Float16")]
-struct Float16;
+struct Float16
+{
+    [IntrinsicFunction("Float16.<f16>")]
+    public literal f16(float v);
+}
 
 [IntrinsicType("Float32")]
-struct Float32;
+struct Float32
+{
+    [IntrinsicFunction("Float32.<f32>")]
+    public literal f32(float v);
+}
 
 [IntrinsicType("Float64")]
-struct Float64;
+struct Float64
+{
+    [IntrinsicFunction("Float64.<f64>")]
+    public literal f64(float v);
+}
 
 [IntrinsicType("Float128")]
-struct Float128;
+struct Float128
+{
+    [IntrinsicFunction("Float128.<f128>")]
+    public literal f128(float v);
+}
 
 [IntrinsicType("Metadata")]
 struct Metadata<T> : ValType where T : Layout
@@ -167,13 +231,13 @@ struct Metadata<T> : ValType where T : Layout
     internal func Align(this&) -> NUInt;
 }
 
-interface Deref<TReturn>
+unsealed interface Deref<TReturn>
 {
     [OperatorFunction("Dereference")]
     func Deref(this&) -> TReturn;
 }
 
-interface Arrow<TReturn>
+unsealed interface Arrow<TReturn>
 {
     [OperatorFunction("IndirectMemberAccess")]
     func Arrow(this&) -> TReturn;
@@ -289,6 +353,9 @@ struct Str : IndexerGetter<NUInt, UInt8>
 {
     internal UInt8[] data;
 
+    [IntrinsicFunction("Str.<str>")]
+    public literal str(str v) -> Str&;
+
     func IndexerGetter.Get(this&, NUInt index) -> UInt8
     {
         return data[index];
@@ -296,21 +363,21 @@ struct Str : IndexerGetter<NUInt, UInt8>
 }
 
 [IntrinsicType("Tuple")]
-struct Tuple : ValType;
+public struct Tuple<TElements...> : ValType;
 
-interface Callable<TReturn, TArgs...>
+unsealed interface Callable<TReturn, TArgs...>
 {
     [OperatorFunction("Callable")]
     func Invoke(this&, TArgs... args) -> TReturn;
 }
 
-interface CallableMut<TReturn, TArgs...>
+unsealed interface CallableMut<TReturn, TArgs...>
 {
     [OperatorFunction("CallableMut")]
     func Invoke(this mut&, TArgs... args) -> TReturn;
 }
 
-interface CallableOnce<TReturn, TArgs...>
+unsealed interface CallableOnce<TReturn, TArgs...>
 {
     [OperatorFunction("CallableOnce")]
     func Invoke(this, TArgs... args) -> TReturn;
@@ -363,115 +430,115 @@ enum Optional<T>
     None;
 }
 
-interface Addition<TResult, TLeft, TRight>
+unsealed interface Addition<TResult, TLeft, TRight>
 {
     [OperatorFunction("Addition")]
     func Add(TLeft lhs, TRight rhs) -> TResult;
 }
 
-interface Subtraction<TResult, TLeft, TRight>
+unsealed interface Subtraction<TResult, TLeft, TRight>
 {
     [OperatorFunction("Subtraction")]
     func Subtract(TLeft lhs, TRight rhs) -> TResult;
 }
 
-interface Multiplication<TResult, TLeft, TRight>
+unsealed interface Multiplication<TResult, TLeft, TRight>
 {
     [OperatorFunction("Multiplication")]
     func Multiply(TLeft lhs, TRight rhs) -> TResult;
 }
 
-interface Division<TResult, TLeft, TRight>
+unsealed interface Division<TResult, TLeft, TRight>
 {
     [OperatorFunction("Division")]
     func Divide(TLeft lhs, TRight rhs) -> TResult;
 }
 
-interface Remainder<TResult, TLeft, TRight>
+unsealed interface Remainder<TResult, TLeft, TRight>
 {
     [OperatorFunction("Remainder")]
     func Remainder(TLeft lhs, TRight rhs) -> TResult;
 }
 
-interface BitwiseAnd<TResult, TLeft, TRight>
+unsealed interface BitwiseAnd<TResult, TLeft, TRight>
 {
     [OperatorFunction("BitwiseAnd")]
     func BitwiseAnd(TLeft lhs, TRight rhs) -> TResult;
 }
 
-interface BitwiseOr<TResult, TLeft, TRight>
+unsealed interface BitwiseOr<TResult, TLeft, TRight>
 {
     [OperatorFunction("BitwiseOr")]
     func BitwiseOr(TLeft lhs, TRight rhs) -> TResult;
 }
 
-interface BitwiseXor<TResult, TLeft, TRight>
+unsealed interface BitwiseXor<TResult, TLeft, TRight>
 {
     [OperatorFunction("BitwiseXor")]
     func BitwiseXor(TLeft lhs, TRight rhs) -> TResult;
 }
 
-interface LeftShift<TResult, TLeft, TRight>
+unsealed interface LeftShift<TResult, TLeft, TRight>
 {
     [OperatorFunction("LeftShift")]
     func LeftShift(TLeft lhs, TRight rhs) -> TResult;
 }
 
-interface RightShift<TResult, TLeft, TRight>
+unsealed interface RightShift<TResult, TLeft, TRight>
 {
     [OperatorFunction("RightShift")]
     func RightShift(TLeft lhs, TRight rhs) -> TResult;
 }
 
-interface Equality<TResult, TLeft, TRight>
+unsealed interface Equality<TResult, TLeft, TRight>
 {
     [OperatorFunction("Equality")]
     func Equality(TLeft lhs, TRight rhs) -> TResult;
 }
 
-interface Inequality<TResult, TLeft, TRight>
+unsealed interface Inequality<TResult, TLeft, TRight>
 {
     [OperatorFunction("Inequality")]
     func Inequality(TLeft lhs, TRight rhs) -> TResult;
 }
 
-interface LessThan<TResult, TLeft, TRight>
+unsealed interface LessThan<TResult, TLeft, TRight>
 {
     [OperatorFunction("LessThan")]
     func LessThan(TLeft lhs, TRight rhs) -> TResult;
 }
 
-interface LessThanOrEqual<TResult, TLeft, TRight>
+unsealed interface LessThanOrEqual<TResult, TLeft, TRight>
 {
     [OperatorFunction("LessThanOrEqual")]
     func LessThanOrEqual(TLeft lhs, TRight rhs) -> TResult;
 }
 
-interface GreaterThan<TResult, TLeft, TRight>
+unsealed interface GreaterThan<TResult, TLeft, TRight>
 {
     [OperatorFunction("GreaterThan")]
     func GreaterThan(TLeft lhs, TRight rhs) -> TResult;
 }
 
-interface GreaterThanOrEqual<TResult, TLeft, TRight>
+unsealed interface GreaterThanOrEqual<TResult, TLeft, TRight>
 {
     [OperatorFunction("GreaterThanOrEqual")]
     func GreaterThanOrEqual(TLeft lhs, TRight rhs) -> TResult;
 }
 
-interface UnaryNegation<TResult, TOperand>
+unsealed interface UnaryNegation<TResult, TOperand>
 {
     [OperatorFunction("UnaryNegation")]
     func Negate(TOperand op) -> TResult;
 }
 
-interface UnaryPositive<TResult, TOperand>
+unsealed interface UnaryPositive<TResult, TOperand>
 {
     [OperatorFunction("UnaryPositive")]
     func Positive(TOperand op) -> TResult;
 }
 
-interface BitwiseNot<TResult, TOperand>
+unsealed interface BitwiseNot<TResult, TOperand>
 {
     [OperatorFunction("BitwiseNot")]
     func BitwiseNot(TOperand op) -> TResult;
@@ -555,6 +622,9 @@ struct Int32 : Addition<Int32, Int32, Int32>,
     [IntrinsicFunction("Int32.BitwiseNot(Int32)")]
     func BitwiseNot.BitwiseNot(Int32 op) -> Int32;
 
+    [IntrinsicFunction("Int32.<i32>")]
+    public literal i32(int v);
+
 
     public func Abs(this) -> Int32
     {
@@ -571,9 +641,9 @@ struct Int32 : Addition<Int32, Int32, Int32>,
 }
 
 [IntrinsicType("Throwable")]
-interface Throwable;
+unsealed interface Throwable;
 
-interface Allocator
+unsealed interface Allocator
 {
     func Allocate(this mut&, NUInt size, NUInt alignment) -> ValType*;
     func Deallocate(this mut&, ValType* ptr, NUInt size, NUInt alignment) -> ();
@@ -642,9 +712,8 @@ public extension<T> Box<T[]> where T : Sized
     }
 }
 
-interface StaticConstructor
+unsealed interface StaticConstructor
 {
     [OperatorFunction("StaticConstructor")]
     func Init() -> ();
 }
-

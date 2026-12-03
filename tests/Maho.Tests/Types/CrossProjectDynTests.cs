@@ -71,17 +71,17 @@ public sealed class CrossProjectDynTests
             func Callable.Invoke(this&, TParams args) -> TReturn;
         }
 
-        public struct Base
+        public closed struct Base
         {
             public Int32 id;
         }
 
-        public struct MiddleA : Base
+        public unsealed struct MiddleA : Base
         {
             public Int32 a;
         }
 
-        public struct MiddleB : Base
+        public unsealed struct MiddleB : Base
         {
             public Int32 b;
         }

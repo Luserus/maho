@@ -443,27 +443,48 @@ internal sealed class ResolutionContext
     internal static bool IsTypeSymbol(Symbol s) =>
         s is TypeSymbol or NestedTypeSymbol or GenericParameterSymbol or AliasSymbol;
 
+    internal IEnumerable<ResolutionContext> GetAllModules()
+    {
+        var visited = new HashSet<int>();
+        var queue = new Queue<ResolutionContext>();
+        if (visited.Add(ProjectId))
+            queue.Enqueue(this);
+
+        while (queue.Count > 0)
+        {
+            var cur = queue.Dequeue();
+            yield return cur;
+            foreach (var dep in cur.ReferencedProjects)
+            {
+                if (visited.Add(dep.ProjectId))
+                    queue.Enqueue(dep);
+            }
+        }
+    }
+
     internal IReadOnlyList<ResolutionContext> ResolveModuleTargets(Token qualifier, Scope scope, out bool isGlobalSelf)
     {
         if (qualifier.MatchingKind == MatchingKeywordKind.Global)
         {
             isGlobalSelf = true;
-            return [this];
+            return [.. GetAllModules()];
         }
 
         isGlobalSelf = false;
         if (scope.TryLookupExternAlias(qualifier.Value, out var aliasedModule))
             return [aliasedModule.SourceContext];
 
+        var list = new List<ResolutionContext>();
+        if (!string.IsNullOrEmpty(ModuleName) && string.Equals(qualifier.Value, ModuleName, StringComparison.Ordinal))
+            list.Add(this);
+
         if (ModulesByName.TryGetValue(qualifier.Value, out var matchingModules))
         {
-            var list = new List<ResolutionContext>(matchingModules.Count);
             foreach (var m in matchingModules)
                 list.Add(m.SourceContext);
-            return list;
         }
 
-        return [];
+        return list;
     }
 
     internal IReadOnlyList<Symbol> ResolveScopedSymbols(
@@ -548,7 +569,7 @@ internal sealed class ResolutionContext
         TypeRef? derivedInterfaceTemplate = null,
         SymbolHandle? inheritedFromTypeHandle = null)
     {
-        var unwrappedTargetH = targetType.Handle is { } th ? UnwrapAlias(th) : default;
+        var unwrappedTargetH = ResolveTargetHandleForConformance(targetType);
         var unwrappedIfaceH = UnwrapAlias(interfaceHandle);
         var conformance = new InterfaceConformance(
             nextConformanceSerial++,
@@ -740,22 +761,11 @@ internal sealed class ResolutionContext
         }
 
         var concreteTarget = UnwrapConcreteTarget(sourceType);
-        if (concreteTarget.SpecialType is FunctionSemanticType srcFuncType)
-        {
-            string fnIntrinsicName = srcFuncType.IsDelegate ? KnownIntrinsics.Delegate : KnownIntrinsics.Function;
-            if (DiscoveredIntrinsics.TryGet(fnIntrinsicName, out var funcIntrinsicHandle))
-            {
-                concreteTarget = TypeRef.Generic(
-                    funcIntrinsicHandle,
-                    fnIntrinsicName,
-                    [srcFuncType.ReturnType, .. srcFuncType.ParameterTypes]);
-            }
-        }
-
-        if (concreteTarget.Handle is not { } rawTargetH)
+        var normalizedTarget = NormalizeTargetTypeForConformance(concreteTarget);
+        var targetH = ResolveTargetHandleForConformance(normalizedTarget);
+        if (targetH == default)
             return new(ConformanceLookupStatus.NotApplicable, null);
 
-        var targetH = UnwrapAlias(rawTargetH);
         if (targetH == ifaceH)
             return new(ConformanceLookupStatus.NotApplicable, null);
 
@@ -771,31 +781,42 @@ internal sealed class ResolutionContext
         CollectConformancesForTypeHierarchy(targetH, rawCandidates);
 
         var expectedGen = ifaceUnwrapped.SpecialType as GenericSemanticType;
-        var actualTargetGen = UnwrapConcreteTarget(concreteTarget).SpecialType as GenericSemanticType;
+        var actualTargetGen = normalizedTarget.SpecialType as GenericSemanticType;
         foreach (var c in rawCandidates)
         {
             if (c.InterfaceHandle != ifaceH && !TypeRef.IsSubtypeOf(c.InterfaceHandle, ifaceH, this))
                 continue;
 
-            if (expectedGen is not null && c.InterfaceType.SpecialType is GenericSemanticType confGen)
+            var effectiveIfaceType = c.InterfaceType;
+            if (c.IsExtension && GetSymbol(c.OwnerHandle) is ExtensionSymbol ext)
             {
-                var effectiveConfGen = confGen;
-                if (actualTargetGen is not null &&
-                    c.TargetType.SpecialType is GenericSemanticType confTargetGen &&
-                    GetSymbol(UnwrapAlias(c.TargetType.Handle ?? default)) is { } confTargetSym)
-                {
-                    IReadOnlyList<SymbolHandle> tGps = confTargetSym switch
-                    {
-                        TypeSymbol ts => ts.GenericParameters,
-                        NestedTypeSymbol nts => nts.GenericParameters,
-                        _ => []
-                    };
-                    var subst = BuildGenericSubstitutionForVariadic(tGps, actualTargetGen.TypeArguments);
-                    if (subst is not null && c.InterfaceType.Substitute(subst).SpecialType is GenericSemanticType subGen)
-                        effectiveConfGen = subGen;
-                }
+                var normalizedExtTarget = NormalizeTargetTypeForConformance(c.TargetType);
+                var extSubs = new Dictionary<SymbolHandle, TypeRef>();
+                if (!ExpressionResolutionPass.TryUnifyExtensionTarget(this, normalizedExtTarget, normalizedTarget, ext.GenericParameters, extSubs))
+                    continue;
 
-                if (!AreGenericArgListsEqualForConformance(effectiveConfGen.TypeArguments, expectedGen.TypeArguments))
+                if (extSubs.Count > 0)
+                    effectiveIfaceType = effectiveIfaceType.Substitute(extSubs);
+            }
+            else if (expectedGen is not null &&
+                     actualTargetGen is not null &&
+                     c.TargetType.SpecialType is GenericSemanticType &&
+                     GetSymbol(UnwrapAlias(c.TargetType.Handle ?? default)) is { } confTargetSym)
+            {
+                IReadOnlyList<SymbolHandle> tGps = confTargetSym switch
+                {
+                    TypeSymbol ts => ts.GenericParameters,
+                    NestedTypeSymbol nts => nts.GenericParameters,
+                    _ => []
+                };
+                var subst = BuildGenericSubstitutionForVariadic(tGps, actualTargetGen.TypeArguments);
+                if (subst is not null)
+                    effectiveIfaceType = effectiveIfaceType.Substitute(subst);
+            }
+
+            if (expectedGen is not null && effectiveIfaceType.SpecialType is GenericSemanticType confGen)
+            {
+                if (!AreGenericArgListsEqualForConformance(confGen.TypeArguments, expectedGen.TypeArguments))
                     continue;
             }
 
@@ -1043,10 +1064,90 @@ internal sealed class ResolutionContext
         {
             if (t.SpecialType is ConformanceSemanticType c) { t = c.TargetType; continue; }
             if (t.SpecialType is AliasSemanticType a) { t = a.TargetType; continue; }
-            if (t.SpecialType is ReferenceSemanticType r) { t = r.ElementType; continue; }
-            if (t.SpecialType is PointerSemanticType p) { t = p.ElementType; continue; }
             return t;
         }
+    }
+
+    internal SymbolHandle ResolveTargetHandleForConformance(TypeRef target)
+    {
+        var unwrapped = UnwrapConcreteTarget(target);
+        if (unwrapped.Handle is { } rawH)
+            return UnwrapAlias(rawH);
+
+        return unwrapped.SpecialType switch
+        {
+            ReferenceSemanticType r when DiscoveredIntrinsics.TryGet(r.IsMutable ? KnownIntrinsics.MutableReference : KnownIntrinsics.Reference, out var refH) => UnwrapAlias(refH),
+            PointerSemanticType p when DiscoveredIntrinsics.TryGet(p.IsMutable ? KnownIntrinsics.MutablePointer : KnownIntrinsics.Pointer, out var ptrH) => UnwrapAlias(ptrH),
+            FunctionSemanticType f when DiscoveredIntrinsics.TryGet(f.IsDelegate ? KnownIntrinsics.Delegate : KnownIntrinsics.Function, out var fnH) => UnwrapAlias(fnH),
+            OptionalSemanticType when DiscoveredIntrinsics.TryGet(KnownIntrinsics.Optional, out var optH) => UnwrapAlias(optH),
+            ArraySemanticType when DiscoveredIntrinsics.TryGet(KnownIntrinsics.Array, out var arrH) => UnwrapAlias(arrH),
+            SliceSemanticType when DiscoveredIntrinsics.TryGet(KnownIntrinsics.Slice, out var sliceH) => UnwrapAlias(sliceH),
+            TupleSemanticType when DiscoveredIntrinsics.TryGet(KnownIntrinsics.Tuple, out var tupH) => UnwrapAlias(tupH),
+            _ => default
+        };
+    }
+
+    internal TypeRef NormalizeTargetTypeForConformance(TypeRef t)
+    {
+        t = UnwrapConcreteTarget(t);
+
+        if (t.SpecialType is ReferenceSemanticType r &&
+            DiscoveredIntrinsics.TryGet(r.IsMutable ? KnownIntrinsics.MutableReference : KnownIntrinsics.Reference, out var refH))
+        {
+            string name = r.IsMutable ? KnownIntrinsics.MutableReference : KnownIntrinsics.Reference;
+            return TypeRef.Generic(UnwrapAlias(refH), name, [NormalizeTargetTypeForConformance(r.ElementType)]);
+        }
+
+        if (t.SpecialType is PointerSemanticType p &&
+            DiscoveredIntrinsics.TryGet(p.IsMutable ? KnownIntrinsics.MutablePointer : KnownIntrinsics.Pointer, out var ptrH))
+        {
+            string name = p.IsMutable ? KnownIntrinsics.MutablePointer : KnownIntrinsics.Pointer;
+            return TypeRef.Generic(UnwrapAlias(ptrH), name, [NormalizeTargetTypeForConformance(p.ElementType)]);
+        }
+
+        if (t.SpecialType is FunctionSemanticType f &&
+            DiscoveredIntrinsics.TryGet(f.IsDelegate ? KnownIntrinsics.Delegate : KnownIntrinsics.Function, out var fnH))
+        {
+            string name = f.IsDelegate ? KnownIntrinsics.Delegate : KnownIntrinsics.Function;
+            var args = new List<TypeRef>(1 + f.ParameterTypes.Count)
+            {
+                NormalizeTargetTypeForConformance(f.ReturnType)
+            };
+            foreach (var pt in f.ParameterTypes)
+            {
+                if (pt.SpecialType is TupleSemanticType ptTup &&
+                    f.ParameterTypes.Count == 1 &&
+                    pt.Handle is null)
+                {
+                    // Keep ordinary tuple parameters intact unless variadic; add element directly.
+                }
+                args.Add(NormalizeTargetTypeForConformance(pt));
+            }
+            return TypeRef.Generic(UnwrapAlias(fnH), name, args);
+        }
+
+        if (t.SpecialType is OptionalSemanticType o &&
+            DiscoveredIntrinsics.TryGet(KnownIntrinsics.Optional, out var optH))
+        {
+            return TypeRef.Generic(UnwrapAlias(optH), KnownIntrinsics.Optional, [NormalizeTargetTypeForConformance(o.ElementType)]);
+        }
+
+        if (t.SpecialType is TupleSemanticType tup &&
+            DiscoveredIntrinsics.TryGet(KnownIntrinsics.Tuple, out var tupH))
+        {
+            var elems = tup.Elements.Select(e => NormalizeTargetTypeForConformance(e.Type)).ToList();
+            return TypeRef.Generic(UnwrapAlias(tupH), KnownIntrinsics.Tuple, elems);
+        }
+
+        if (t.SpecialType is GenericSemanticType gst)
+        {
+            var normArgs = new List<TypeRef>(gst.TypeArguments.Count);
+            foreach (var a in gst.TypeArguments)
+                normArgs.Add(NormalizeTargetTypeForConformance(a));
+            return TypeRef.Generic(UnwrapAlias(gst.TargetHandle), gst.TargetName, normArgs);
+        }
+
+        return t;
     }
 
     internal static Token? ExtractModuleQualifier(TypeSyntax syntax) => syntax switch
@@ -2780,7 +2881,7 @@ internal sealed class ResolutionContext
         if (sym.ProjectId != 0 && sym.ProjectId != context.ProjectId && context.TryGetReferencedContext(sym.ProjectId, out var owner))
             return owner.ModuleName;
 
-        return context.ModuleName;
+        return null;
     }
 
     private static string FormatNamespaceQualifiedMember(

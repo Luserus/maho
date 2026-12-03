@@ -20,9 +20,15 @@ internal sealed partial class Parser
         {
             // consume the prefix operator (combined)
             var opToken = ConsumeOperator();
+            Token? mutToken = null;
+            if (opToken.Kind is TokenKind.Ampersand &&
+                CurrentToken.MatchingKind is MatchingKeywordKind.Mut)
+            {
+                mutToken = Consume();
+            }
             int rbp = prefixEntry.PrefixBindingPower;
             var right = ParseExpectedExpression(anchor: MissingTokenAnchor.AfterPrevious, minBindingPower: rbp);
-            left = new UnaryExpression(opToken, right, UnaryPosition.Prefix);
+            left = new UnaryExpression(opToken, right, UnaryPosition.Prefix, mutToken);
         }
         else
             left = ParsePrimaryExpression();

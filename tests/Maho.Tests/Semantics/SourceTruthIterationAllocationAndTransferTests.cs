@@ -111,7 +111,7 @@ public sealed class SourceTruthIterationAllocationAndTransferTests
     public void NewAndPut_ValueTypeFallback_CustomAllocator_AndDiagnostics()
     {
         var valid = Compilation.FromSource(CompilerTestBed.FullPrelude + """
-            public struct Item : ValType
+            public struct Item
             {
                 public int32 v;
             }
@@ -133,7 +133,7 @@ public sealed class SourceTruthIterationAllocationAndTransferTests
         Assert.False(valid.HasErrors, string.Join("\n", valid.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
 
         var implicitAllocFallbackRejected = Compilation.FromSource(CompilerTestBed.FullPrelude + """
-            public struct Item : ValType
+            public struct Item
             {
                 public int32 v;
             }
@@ -173,7 +173,7 @@ public sealed class SourceTruthIterationAllocationAndTransferTests
             CompilerTestBed.FullPrelude.Replace(
                 "public struct Reference<T> : ValType, Arrow<T&>, Deref<T&>, ExplicitCast<ValType*> where T : Layout",
                 "public struct Reference<T, A> : ValType, Arrow<T&>, Deref<T&>, ExplicitCast<ValType*> where T : Layout") + """
-            public struct Item : ValType
+            public struct Item
             {
                 public int32 v;
             }
@@ -429,7 +429,7 @@ public sealed class SourceTruthIterationAllocationAndTransferTests
                 public func Allocate(this mut&, nuint size, nuint alignment) -> ValType* { return default; }
                 public func Deallocate(this mut&, ValType* ptr, nuint size, nuint alignment) -> () {}
             }
-            public struct Item : ValType { public int32 v; }
+            public struct Item { public int32 v; }
 
             public func BadExplicitAlloc() -> ()
             {

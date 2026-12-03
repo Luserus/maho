@@ -69,17 +69,17 @@ public sealed class AmbiguityResolutionTests
             func Callable.Invoke(this&, TParams args) -> TReturn;
         }
 
-        public struct Base
+        public closed struct Base
         {
             public Int32 id;
         }
 
-        public struct MiddleA : Base
+        public closed struct MiddleA : Base
         {
             public Int32 priority;
         }
 
-        public struct MiddleB : Base
+        public closed struct MiddleB : Base
         {
             public Int32 priority;
         }

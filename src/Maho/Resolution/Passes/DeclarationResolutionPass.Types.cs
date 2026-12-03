@@ -141,6 +141,7 @@ internal sealed partial class DeclarationResolutionPass
         if (canCache && (reportDiagnostics || result.IsResolved))
             resolvedTypes[(syntax, scope, allowInference, isTraitBoundContext || isDynTargetContext, allowAlias)] = result;
 
+        context.ResolvedTree.AddResolvedType(syntax, result, overwrite: reportDiagnostics);
         return result;
     }
 
@@ -239,7 +240,10 @@ internal sealed partial class DeclarationResolutionPass
         if (syntax is TupleType tuple)
         {
             if (tuple.Elements.Count == 0)
-                return TypeRef.EmptyTuple;
+            {
+                context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Tuple, out var emptyTupleH);
+                return emptyTupleH != default ? TypeRef.Tuple([], emptyTupleH) : TypeRef.EmptyTuple;
+            }
 
             var elements = new List<TupleElement>(tuple.Elements.Count);
             foreach (var elem in tuple.Elements)
@@ -558,6 +562,9 @@ internal sealed partial class DeclarationResolutionPass
 
         if (context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Delegate, out var delH) && unwrapped == delH && typeArgs.Count >= 1)
             return TypeRef.Delegate(typeArgs[0], typeArgs.Skip(1).ToList());
+
+        if (context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Tuple, out var tupleH) && unwrapped == tupleH)
+            return TypeRef.Tuple(typeArgs.Select(t => new TupleElement(t, null)).ToList(), tupleH);
 
         return TypeRef.Generic(targetH, targetName, typeArgs);
     }

@@ -404,6 +404,8 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
 
         var result = new List<TypeRef>(baseClause.BaseTypes.Count);
         var seenInterfacesInClause = new List<(SymbolHandle IfaceH, TypeRef InterfaceType)>();
+        var unwrappedOwnerH = context.UnwrapAlias(ownerHandle);
+        bool isOwnerIntrinsic = !isExtension && context.DiscoveredIntrinsics.TryGetIntrinsicName(unwrappedOwnerH, out _);
         bool isOwnerInterface = !isExtension && context.GetSymbol(ownerHandle) switch
         {
             TypeSymbol ots => ots.TypeKind == TypeKind.Interface,
@@ -433,12 +435,35 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
                 continue;
 
             var unwrappedBaseH = context.UnwrapAlias(rawBaseH);
-            bool isInterface = context.GetSymbol(unwrappedBaseH) switch
+            (bool isTypeSym, TypeKind baseKind, TypeFlags baseFlags, string baseDisplayName, TextSpan? baseDeclSpan, SourceText? baseDeclSource) = context.GetSymbol(unwrappedBaseH) switch
             {
-                TypeSymbol ts => ts.TypeKind == TypeKind.Interface,
-                NestedTypeSymbol nts => nts.TypeKind == TypeKind.Interface,
-                _ => false
+                TypeSymbol ts => (true, ts.TypeKind, ts.Flags, ts.Name.Text, ts.Syntax?.Name.GetSpan(), ts.Syntax?.GetSource()),
+                NestedTypeSymbol nts => (true, nts.TypeKind, nts.Flags, nts.Name.Text, nts.Syntax?.Name.GetSpan(), nts.Syntax?.GetSource()),
+                _ => (false, TypeKind.Struct, TypeFlags.None, "", (TextSpan?)null, (SourceText?)null)
             };
+
+            if (isTypeSym && !isOwnerIntrinsic)
+            {
+                bool isSealedViolation = baseFlags.HasFlag(TypeFlags.Sealed);
+                bool isClosedCrossModuleViolation = !isSealedViolation &&
+                    baseFlags.HasFlag(TypeFlags.Closed) &&
+                    !context.IsDeclaredInCurrentProject(unwrappedBaseH);
+
+                if (isSealedViolation || isClosedCrossModuleViolation)
+                {
+                    context.Diagnostics.ReportCannotDeriveFromSealedOrClosedType(
+                        item.Type.GetSpan() ?? default,
+                        baseDisplayName,
+                        baseKind,
+                        isClosed: isClosedCrossModuleViolation,
+                        item.GetSource(),
+                        baseDeclSpan,
+                        baseDeclSource);
+                    continue;
+                }
+            }
+
+            bool isInterface = isTypeSym && baseKind == TypeKind.Interface;
 
             if (!isInterface)
             {

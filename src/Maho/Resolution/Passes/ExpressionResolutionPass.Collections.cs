@@ -29,8 +29,17 @@ internal sealed partial class ExpressionResolutionPass
             }
 
             var itemType = ResolveExpression(item, scope, containingFunction);
-            if (elemType.IsUnresolved)
+            if (elemType.IsUnresolved || (elemType.IsLiteral && !itemType.IsLiteral && !itemType.IsError && !itemType.IsUnresolved))
                 elemType = itemType;
+        }
+
+        if (!elemType.IsUnresolved && !elemType.IsError && !elemType.IsLiteral)
+        {
+            foreach (var item in collection.Expressions)
+            {
+                if (context.GetExpressionType(item) is { IsLiteral: true })
+                    CollapseExpression(item, elemType, scope, containingFunction);
+            }
         }
 
         foreach (var modifier in collection.Modifiers)

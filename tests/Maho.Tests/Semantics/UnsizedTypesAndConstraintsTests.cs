@@ -62,7 +62,7 @@ public sealed class UnsizedTypesAndConstraintsTests
             [IntrinsicType("Unsized")] public interface Unsized : Layout;
             [IntrinsicType("UInt8")] public struct uint8;
             [IntrinsicType("Slice")] public struct Slice<T, D : int = 1>;
-            [IntrinsicType("Str")] public struct Str { public uint8[] data; }
+            [IntrinsicType("Str")] public struct Str { public uint8[] data; [IntrinsicFunction("Str.<str>")] public literal str(str v) -> Str&; }
             intrinsic attribute IntrinsicType(Str& name);
             intrinsic attribute OperatorFunction(Str name);
             """;
@@ -204,9 +204,9 @@ public sealed class UnsizedTypesAndConstraintsTests
             [IntrinsicType("Sized")] public interface Sized : Layout;
             [IntrinsicType("Unsized")] public interface Unsized : Layout;
 
-            [IntrinsicType("UInt8")] public struct uint8;
-            [IntrinsicType("Int32")] public struct int32;
-            [IntrinsicType("NUInt")] public struct nuint;
+            [IntrinsicType("UInt8")] public struct uint8 { [IntrinsicFunction("UInt8.<u8>")] public literal u8(int v); }
+            [IntrinsicType("Int32")] public struct int32 { [IntrinsicFunction("Int32.<i32>")] public literal i32(int v); }
+            [IntrinsicType("NUInt")] public struct nuint { [IntrinsicFunction("NUInt.<nuint>")] public literal nuint(int v); }
 
             public interface AddressOf<TReturn>
             {
@@ -229,7 +229,7 @@ public sealed class UnsizedTypesAndConstraintsTests
             [IntrinsicType("Struct")] public unsealed struct Struct : ValType;
 
             [IntrinsicType("Slice")] public struct Slice<T, D : int = 1>;
-            [IntrinsicType("Str")] public struct Str { public uint8[] data; }
+            [IntrinsicType("Str")] public struct Str { public uint8[] data; [IntrinsicFunction("Str.<str>")] public literal str(str v) -> Str&; }
             [IntrinsicType("Metadata")] public struct Metadata<T> where T : Layout;
 
             public interface Deref<TReturn>
@@ -399,7 +399,7 @@ public sealed class UnsizedTypesAndConstraintsTests
     public void TailUnsizedStruct_ValidAndInvalidPlacements_EnforcedByMH0580AndMH0582()
     {
         var validSource = Prelude + """
-            public struct Packet
+            public closed struct Packet
             {
                 public int32 length;
                 public uint8[] data;

@@ -809,8 +809,39 @@ internal sealed partial class ExpressionResolutionPass
         if (targetPattern.SpecialType is GenericSemanticType targetGst &&
             actualType.SpecialType is GenericSemanticType actualGst)
         {
-            if (targetPattern.Handle != actualType.Handle)
+            if (context.UnwrapAlias(targetPattern.Handle ?? targetGst.TargetHandle) !=
+                context.UnwrapAlias(actualType.Handle ?? actualGst.TargetHandle))
                 return false;
+
+            bool hasVariadicLast = targetGst.TypeArguments.Count > 0 &&
+                targetGst.TypeArguments[^1].Handle is { Kind: SymbolKind.GenericParameter } varGpH &&
+                genericParams.Contains(varGpH) &&
+                context.GetGenericParameterSymbol(varGpH) is { IsVariadic: true };
+
+            if (hasVariadicLast)
+            {
+                int fixedCount = targetGst.TypeArguments.Count - 1;
+                if (actualGst.TypeArguments.Count < fixedCount)
+                    return false;
+
+                for (int i = 0; i < fixedCount; i++)
+                {
+                    if (!TryUnifyExtensionTarget(context, targetGst.TypeArguments[i], actualGst.TypeArguments[i], genericParams, typeArgs))
+                        return false;
+                }
+
+                var tailElems = new List<TupleElement>(actualGst.TypeArguments.Count - fixedCount);
+                for (int i = fixedCount; i < actualGst.TypeArguments.Count; i++)
+                    tailElems.Add(new TupleElement(actualGst.TypeArguments[i], null));
+
+                context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Tuple, out var tupH);
+                var tailTuple = TypeRef.Tuple(tailElems, tupH != default ? tupH : null);
+                if (!TryUnifyExtensionTarget(context, targetGst.TypeArguments[^1], tailTuple, genericParams, typeArgs))
+                    return false;
+
+                return ValidateExtensionTargetConstraints(context, genericParams, typeArgs);
+            }
+
             if (targetGst.TypeArguments.Count != actualGst.TypeArguments.Count)
                 return false;
 
@@ -892,8 +923,18 @@ internal sealed partial class ExpressionResolutionPass
                     continue;
                 }
 
-                if (boundArg.Handle is not { } bH || !DeclarationResolutionPass.SatisfiesConstraint(context, bH, cH, []))
-                    return false;
+                var lookup = context.ResolveInterfaceConformance(boundArg, constraint, explicitModuleQualifier: null, scope: null, containingFunction: default);
+                if (lookup.Status == ResolutionContext.ConformanceLookupStatus.Found)
+                    continue;
+
+                if (lookup.Status == ResolutionContext.ConformanceLookupStatus.NotApplicable &&
+                    boundArg.Handle is { Kind: SymbolKind.GenericParameter } gpArgH &&
+                    DeclarationResolutionPass.SatisfiesConstraint(context, gpArgH, cH, []))
+                {
+                    continue;
+                }
+
+                return false;
             }
 
             if (!hasUnsizedOrLayout && gpSym.RequiresSized(context) && !boundArg.IsSized(context))

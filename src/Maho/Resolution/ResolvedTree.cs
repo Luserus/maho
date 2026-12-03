@@ -12,6 +12,7 @@ internal sealed class ResolvedTree
     private readonly Dictionary<MemberAccessExpression, SymbolHandle> arrowOperatorReferences = [];
     private readonly Dictionary<SyntaxNode, SymbolHandle> allocationOperatorReferences = [];
     private readonly Dictionary<SyntaxNode, InterfaceConformance> conformances = [];
+    private readonly Dictionary<TypeSyntax, TypeRef> resolvedTypes = [];
 
     /// <summary> Gets all syntax-to-symbol bindings registered in this tree. </summary>
     public IReadOnlyDictionary<SyntaxNode, SymbolHandle> References => references;
@@ -24,6 +25,9 @@ internal sealed class ResolvedTree
 
     /// <summary> Gets all syntax-to-conformance bindings registered in this tree. </summary>
     public IReadOnlyDictionary<SyntaxNode, InterfaceConformance> Conformances => conformances;
+
+    /// <summary> Gets all resolved type syntax annotations mapped to their semantic <see cref="TypeRef"/>. </summary>
+    public IReadOnlyDictionary<TypeSyntax, TypeRef> ResolvedTypes => resolvedTypes;
 
     internal System.Action<SyntaxNode, SymbolHandle>? OnReferenceAdded;
 
@@ -54,6 +58,19 @@ internal sealed class ResolvedTree
 
     /// <summary> Attempts to retrieve the selected interface conformance for a given AST node. </summary>
     public bool TryGetConformance(SyntaxNode syntax, out InterfaceConformance? conformance) => conformances.TryGetValue(syntax, out conformance);
+
+    /// <summary> Associates a resolved <see cref="TypeSyntax"/> node with its semantic <see cref="TypeRef"/>. </summary>
+    public void AddResolvedType(TypeSyntax syntax, TypeRef type, bool overwrite = true)
+    {
+        if (type.IsError || type.IsUnresolved || type.IsInferred)
+            return;
+
+        if (overwrite || !resolvedTypes.ContainsKey(syntax))
+            resolvedTypes[syntax] = type;
+    }
+
+    /// <summary> Attempts to retrieve the resolved semantic <see cref="TypeRef"/> for a <see cref="TypeSyntax"/> node. </summary>
+    public bool TryGetResolvedType(TypeSyntax syntax, out TypeRef type) => resolvedTypes.TryGetValue(syntax, out type);
 
     /// <summary> Removes the symbol reference associated with an AST node. </summary>
     public void RemoveReference(SyntaxNode syntax)
@@ -118,6 +135,7 @@ internal sealed class ResolvedTree
         references.Clear();
         allocationOperatorReferences.Clear();
         conformances.Clear();
+        resolvedTypes.Clear();
         lambdaCaptures.Clear();
         lambdaClosureTypes.Clear();
         boundMethodClosures.Clear();

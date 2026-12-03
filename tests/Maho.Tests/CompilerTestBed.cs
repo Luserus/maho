@@ -28,7 +28,7 @@ internal static class CompilerTestBed
         public interface Transfer;
 
         [IntrinsicType("Move")]
-        public interface Move<T : this = this> : Transfer
+        public unsealed interface Move<T : this = this> : Transfer
         {
             [OperatorFunction("Move")]
             func Move(this mut&, T mut& src) -> ()
@@ -37,7 +37,7 @@ internal static class CompilerTestBed
         }
 
         [IntrinsicType("Copy")]
-        public interface Copy<T : this = this> : Transfer
+        public unsealed interface Copy<T : this = this> : Transfer
         {
             [OperatorFunction("Copy")]
             func Copy(this mut&, T& src) -> ()
@@ -45,47 +45,71 @@ internal static class CompilerTestBed
             }
         }
 
-        public interface Destructor : Move
+        public unsealed interface Destructor : Move
         {
             [OperatorFunction("Destructor")]
             func Drop(this mut&) -> ();
         }
 
-        public interface OwningDeref<TReturn>
+        public unsealed interface OwningDeref<TReturn>
         {
             [OperatorFunction("OwningDeref")]
             func OwningDeref(this mut&) -> TReturn;
         }
 
-        public interface ExplicitCast<TTarget>
+        public unsealed interface ExplicitCast<TTarget>
         {
             [OperatorFunction("ExplicitCast")]
             func Cast(this&) -> TTarget;
         }
 
-        public interface IndexerGetter<TIndex, TReturn>
+        public unsealed interface IndexerGetter<TIndex, TReturn>
         {
             [OperatorFunction("IndexerGetter")]
             func Get(this&, TIndex index) -> TReturn;
         }
 
         [IntrinsicType("UInt8")]
-        public struct uint8;
+        public struct uint8
+        {
+            [IntrinsicFunction("UInt8.<u8>")]
+            public literal u8(int v);
+        }
 
         [IntrinsicType("Int8")]
-        public struct int8;
+        public struct int8
+        {
+            [IntrinsicFunction("Int8.<i8>")]
+            public literal i8(int v);
+        }
 
         [IntrinsicType("Int16")]
-        public struct int16;
+        public struct int16
+        {
+            [IntrinsicFunction("Int16.<i16>")]
+            public literal i16(int v);
+        }
 
         [IntrinsicType("Int32")]
-        public struct int32;
+        public struct int32
+        {
+            [IntrinsicFunction("Int32.<i32>")]
+            public literal i32(int v);
+        }
 
         [IntrinsicType("Int64")]
-        public struct int64;
+        public struct int64
+        {
+            [IntrinsicFunction("Int64.<i64>")]
+            public literal i64(int v);
+        }
 
         [IntrinsicType("NUInt")]
-        public struct nuint;
+        public struct nuint
+        {
+            [IntrinsicFunction("NUInt.<nuint>")]
+            public literal nuint(int v);
+        }
 
 
         [IntrinsicType("Bool")]
@@ -101,19 +125,19 @@ internal static class CompilerTestBed
             public func Align(this&) -> nuint;
         }
 
-        public interface AddressOf<TReturn>
+        public unsealed interface AddressOf<TReturn>
         {
             [OperatorFunction("AddressOf")]
             func AddressOf(this&) -> TReturn;
         }
 
-        public interface AddressOfMut<TReturn>
+        public unsealed interface AddressOfMut<TReturn>
         {
             [OperatorFunction("AddressOfMut")]
             func AddressOf(this mut&) -> TReturn;
         }
 
-        public interface Deref<TReturn>
+        public unsealed interface Deref<TReturn>
         {
             [OperatorFunction("Dereference")]
             func Deref(this&) -> TReturn;
@@ -191,6 +215,9 @@ internal static class CompilerTestBed
         {
             public uint8[] data;
 
+            [IntrinsicFunction("Str.<str>")]
+            public literal str(str v) -> Str&;
+
             func IndexerGetter.Get(this&, nuint index) -> uint8
             {
                 return this->data[index];
@@ -236,7 +263,7 @@ internal static class CompilerTestBed
         }
 
         [IntrinsicType("ValueType")]
-        public unsealed struct ValType : AddressOf<(derived ValType)&>, AddressOfMut<(derived ValType) mut&>
+        public struct ValType : AddressOf<(derived ValType)&>, AddressOfMut<(derived ValType) mut&>
         {
             [IntrinsicFunction("ValueType.AddressOf()")]
             func AddressOf.AddressOf(this&) -> ValType&;
@@ -246,18 +273,18 @@ internal static class CompilerTestBed
         }
 
         [IntrinsicType("Struct")]
-        public unsealed struct Struct : ValType;
+        public struct Struct : ValType;
 
         [IntrinsicType("Enum")]
-        public unsealed struct Enum : ValType;
+        public struct Enum : ValType;
 
-        public interface Deconstruct<T...>
+        public unsealed interface Deconstruct<T...>
         {
             [OperatorFunction("Deconstruct")]
             func Deconstruct(this&) -> (T...);
         }
 
-        public interface DeconstructMut<T...>
+        public unsealed interface DeconstructMut<T...>
         {
             [OperatorFunction("DeconstructMut")]
             func Deconstruct(this mut&) -> (T mut&...);
@@ -273,31 +300,31 @@ internal static class CompilerTestBed
             func DeconstructMut.Deconstruct(this mut&) -> (T mut&...);
         }
 
-        public interface Iterator<TItem>
+        public unsealed interface Iterator<TItem>
         {
             [OperatorFunction("Iterator")]
             func Next(this mut&) -> TItem;
         }
 
-        public interface Iterable<TItem, TIterator>
+        public unsealed interface Iterable<TItem, TIterator>
         {
             [OperatorFunction("Iterable")]
             func Iterate(this&) -> TIterator;
         }
 
-        public interface Callable<TReturn, TParams...>
+        public unsealed interface Callable<TReturn, TParams...>
         {
             [OperatorFunction("Callable")]
             func Invoke(this&, TParams args) -> TReturn;
         }
 
-        public interface CallableMut<TReturn, TParams...>
+        public unsealed interface CallableMut<TReturn, TParams...>
         {
             [OperatorFunction("CallableMut")]
             func Invoke(this mut&, TParams args) -> TReturn;
         }
 
-        public interface CallableOnce<TReturn, TParams...>
+        public unsealed interface CallableOnce<TReturn, TParams...>
         {
             [OperatorFunction("CallableOnce")]
             func Invoke(this, TParams args) -> TReturn;
@@ -327,7 +354,7 @@ internal static class CompilerTestBed
             func CallableOnce.Invoke(this, TParams args) -> TReturn;
         }
 
-        public interface Allocator
+        public unsealed interface Allocator
         {
             func Allocate(this mut&, nuint size, nuint alignment) -> ValType*;
             func Deallocate(this mut&, ValType* ptr, nuint size, nuint alignment) -> ();
@@ -348,7 +375,7 @@ internal static class CompilerTestBed
             }
         }
 
-        public interface Arrow<TReturn>
+        public unsealed interface Arrow<TReturn>
         {
             [OperatorFunction("IndirectMemberAccess")]
             func Arrow(this&) -> TReturn;
@@ -403,9 +430,9 @@ internal static class CompilerTestBed
         }
 
         [IntrinsicType("Throwable")]
-        public interface Throwable;
+        public unsealed interface Throwable;
 
-        public interface StaticConstructor
+        public unsealed interface StaticConstructor
         {
             [OperatorFunction("StaticConstructor")]
             func Init() -> ();

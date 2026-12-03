@@ -1736,12 +1736,22 @@ internal sealed partial class Parser
         var suffix = ExpectIdentifierToken("for the literal suffix");
         var identifier = new SimpleName(suffix);
 
-        // Synthesize a missing return type (literal functions return the enclosing type)
-        var missingReturnType = new SimpleType(CreateMissingToken());
-
         var openParen = ExpectToken(TokenKind.LeftParen, "'('", "after the literal suffix");
         var parameters = ParseParameterList();
         var closeParen = ExpectToken(TokenKind.RightParen, "')'", "to close the literal parameter list");
+
+        Token? arrowToken = null;
+        TypeSyntax returnType;
+        if (IsMinusGreaterThan())
+        {
+            arrowToken = ConsumeOperator();
+            returnType = ParseTypeSyntax();
+        }
+        else
+        {
+            // Synthesize a missing return type (sized member literal functions default to the enclosing type)
+            returnType = new SimpleType(CreateMissingToken());
+        }
 
         List<TypeConstraintClause> constraints = [];
         while (CurrentToken.MatchingKind is MatchingKeywordKind.Where)
@@ -1755,8 +1765,8 @@ internal sealed partial class Parser
             parameters,
             closeParen,
             Array.Empty<Token>(),
-            null,
-            missingReturnType,
+            arrowToken,
+            returnType,
             constraints);
 
         var body = ParseFunctionBody();

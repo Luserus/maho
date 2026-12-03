@@ -17,4 +17,5 @@ internal enum TypeFlags : ulong
     Untagged    = 1UL << 8,
     Private     = 1UL << 9,
     Protected   = 1UL << 10,
+    Closed      = 1UL << 11,
 }

@@ -15,15 +15,15 @@ public sealed class CallableResolutionTests
         intrinsic attribute OperatorFunction(Str& name);
 
         [IntrinsicType("UInt8")]
-        public struct uint8;
+        public struct uint8 { [IntrinsicFunction("UInt8.<u8>")] public literal u8(int v); }
         [IntrinsicType("Int8")]
-        public struct int8;
+        public struct int8 { [IntrinsicFunction("Int8.<i8>")] public literal i8(int v); }
         [IntrinsicType("Int32")]
-        public struct int32;
+        public struct int32 { [IntrinsicFunction("Int32.<i32>")] public literal i32(int v); }
         [IntrinsicType("Int64")]
-        public struct int64;
+        public struct int64 { [IntrinsicFunction("Int64.<i64>")] public literal i64(int v); }
         [IntrinsicType("NUInt")]
-        public struct nuint;
+        public struct nuint { [IntrinsicFunction("NUInt.<nuint>")] public literal nuint(int v); }
         [IntrinsicType("Bool")]
         public struct bool;
 
@@ -44,6 +44,8 @@ public sealed class CallableResolutionTests
         public struct Str
         {
             uint8[] data;
+            [IntrinsicFunction("Str.<str>")]
+            public literal str(str v) -> Str&;
         }
 
         [IntrinsicType("Pointer")]
@@ -95,7 +97,7 @@ public sealed class CallableResolutionTests
         var compilation = Compilation.FromSource(Prelude + """
             public struct CustomTarget : Callable<CustomTarget>
             {
-                public literal int(int32 val)
+                public literal int(int val)
                 {
                     CustomTarget res;
                     return res;
@@ -123,7 +125,7 @@ public sealed class CallableResolutionTests
         var compilation = Compilation.FromSource(Prelude + """
             public struct CustomTarget : Callable<CustomTarget>
             {
-                public literal int(int32 val)
+                public literal int(int val)
                 {
                     CustomTarget res;
                     return res;
@@ -151,13 +153,13 @@ public sealed class CallableResolutionTests
         var compilation = Compilation.FromSource(Prelude + """
             public struct CustomTarget : Callable<CustomTarget>
             {
-                public literal int(int32 val)
+                public literal int(int val)
                 {
                     CustomTarget res;
                     return res;
                 }
 
-                public literal int(int64 val)
+                public literal int2(int val)
                 {
                     CustomTarget res;
                     return res;
@@ -178,5 +180,137 @@ public sealed class CallableResolutionTests
 
         Assert.True(compilation.HasErrors);
         Assert.Contains(compilation.Diagnostics, d => d.Code == "MH2013");
+    }
+
+    [Fact]
+    public void CallableConstrainedGenericParameter_RejectsReferenceToFunction_UnlessExtensionImplementsCallable()
+    {
+        const string sharedDefs = CompilerTestBed.FullPrelude + """
+            public func Double(int32 x) -> int32 { return x; }
+
+            public func MapAndAdd<F>(F fn, int32 a, int32 b) -> int32
+                where F : Callable<int32, int32>
+            {
+                return fn(a);
+            }
+
+            public func MapAndAddRef<F>(F& fn, int32 a, int32 b) -> int32
+                where F : Callable<int32, int32>
+            {
+                return fn(a);
+            }
+            """;
+
+        // 1. Explicit non-reference F with &dbl fails argument conversion (Reference<Function> != Function),
+        //    and inferred F = Reference<Function> fails Callable constraint (MH0590).
+        var rejected = Compilation.FromSource(sharedDefs + """
+            public func BadCalls() -> ()
+            {
+                func(int32) -> int32 dbl = Double;
+                int32 m1 = MapAndAdd::<func(int32) -> int32>(&dbl, 3, 4);
+                int32 m2 = MapAndAdd(&dbl, 3, 4);
+            }
+            """);
+
+        Assert.True(rejected.HasErrors);
+        Assert.Contains(rejected.Diagnostics, d => d.Code == "MH2004");
+        Assert.Contains(rejected.Diagnostics, d => d.Code == "MH0590");
+
+        // 2. Passing dbl by value or taking F& fn (where F : Callable) succeeds cleanly.
+        var validDirectAndRefParam = Compilation.FromSource(sharedDefs + """
+            public func GoodCalls() -> int32
+            {
+                func(int32) -> int32 dbl = Double;
+                int32 r1 = MapAndAdd::<func(int32) -> int32>(dbl, 3, 4);
+                int32 r2 = MapAndAdd(dbl, 3, 4);
+                return MapAndAddRef(&dbl, 3, 4);
+            }
+            """);
+
+        Assert.False(validDirectAndRefParam.HasErrors, string.Join("\n", validDirectAndRefParam.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
+
+        // 3. Extension implementing Callable on concrete function-reference type allows MapAndAdd(&dbl).
+        var concreteRefExtension = Compilation.FromSource(sharedDefs + """
+            public extension (func(int32) -> int32)& : Callable<int32, int32>
+            {
+                func Callable.Invoke(this&, int32 x) -> int32
+                {
+                    return (**this)(x);
+                }
+            }
+
+            public func CallViaConcreteRefExt() -> int32
+            {
+                func(int32) -> int32 dbl = Double;
+                return MapAndAdd(&dbl, 3, 4);
+            }
+            """);
+
+        Assert.False(concreteRefExtension.HasErrors, string.Join("\n", concreteRefExtension.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
+
+        // 4. Variadic generic extension on Reference<Function<TRet, TArgs...>> : Callable<TRet, TArgs...> allows MapAndAdd(&dbl).
+        var genericRefExtension = Compilation.FromSource(sharedDefs + """
+            public extension<TRet, TArgs...> Reference<Function<TRet, TArgs...>> : Callable<TRet, TArgs...>
+            {
+                func Callable.Invoke(this&, TArgs... args) -> TRet
+                {
+                    return (**this)(args);
+                }
+            }
+
+            public func CallViaGenericRefExt() -> int32
+            {
+                func(int32) -> int32 dbl = Double;
+                return MapAndAdd(&dbl, 3, 4);
+            }
+            """);
+
+        Assert.False(genericRefExtension.HasErrors, string.Join("\n", genericRefExtension.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
+
+        // 5. Generic constrained extension on F& (where F : Callable<int32, int32>) allows MapAndAdd(&dbl).
+        var constrainedRefExtension = Compilation.FromSource(sharedDefs + """
+            public extension<F> F& : Callable<int32, int32> where F : Callable<int32, int32>
+            {
+                func Callable.Invoke(this&, int32 arg) -> int32
+                {
+                    return 0;
+                }
+            }
+
+            public func CallViaConstrainedRefExt() -> int32
+            {
+                func(int32) -> int32 dbl = Double;
+                return MapAndAdd(&dbl, 3, 4);
+            }
+            """);
+
+        Assert.False(constrainedRefExtension.HasErrors, string.Join("\n", constrainedRefExtension.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
+
+        // 6. Non-callable generic constraints also do not treat T& as T unless T& itself implements the interface.
+        var nonCallableConstraintRejected = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+            public unsealed interface Tag
+            {
+                func Id(this&) -> int32;
+            }
+
+            public struct Item : Tag
+            {
+                func Tag.Id(this&) -> int32 { return 1; }
+            }
+
+            public func ReadTag<T>(T v) -> int32 where T : Tag
+            {
+                return v.Id();
+            }
+
+            public func Bad() -> int32
+            {
+                Item item = new Item();
+                return ReadTag(&item);
+            }
+            """);
+
+        Assert.True(nonCallableConstraintRejected.HasErrors);
+        Assert.Contains(nonCallableConstraintRejected.Diagnostics, d => d.Code == "MH0590");
     }
 }

@@ -46,17 +46,17 @@ public sealed class C3LinearizationTests
             [IntrinsicType("Int32")]
             public struct Int32;
 
-            public struct Base
+            public closed struct Base
             {
                 public Int32 id;
             }
 
-            public struct MiddleA : Base
+            public closed struct MiddleA : Base
             {
                 public Int32 a;
             }
 
-            public struct MiddleB : Base
+            public closed struct MiddleB : Base
             {
                 public Int32 b;
             }
@@ -113,10 +113,10 @@ public sealed class C3LinearizationTests
     public void InconsistentInheritanceOrder_ReportsMH0539()
     {
         var compilation = Compilation.FromSource("""
-            public struct A;
-            public struct B;
-            public struct X : A, B;
-            public struct Y : B, A;
+            public closed struct A;
+            public closed struct B;
+            public closed struct X : A, B;
+            public closed struct Y : B, A;
             public struct Z : X, Y;
             """);
 

@@ -55,7 +55,7 @@ internal sealed partial class ExpressionResolutionPass
                     context.Diagnostics.ReportMissingIntrinsicForSyntax(tuple.GetSpan() ?? default, "tuple expression", KnownIntrinsics.Tuple, tuple.GetSource());
                 }
                 SymbolHandle? tupleIntrinsicHandle = null;
-                if (tuple.Arguments.Count > 0 && context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Tuple, out var tH))
+                if (context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Tuple, out var tH))
                     tupleIntrinsicHandle = tH;
                 result = TypeRef.Tuple(elements, tupleIntrinsicHandle);
                 break;
@@ -200,6 +200,8 @@ internal sealed partial class ExpressionResolutionPass
         if (lit.HasSuffix)
         {
             var suffix = lit.Literal.GetSuffixSpan().ToString();
+            var litKind = GetCompileTimeLiteralKind(lit.Literal.Kind);
+            bool sawMatchingSuffixName = false;
 
             // Check for literal methods declared on types
             foreach (var m in context.MethodSymbols)
@@ -217,8 +219,12 @@ internal sealed partial class ExpressionResolutionPass
 
                     if (matches)
                     {
-                        context.ResolvedTree.AddReference(lit, ResolutionContext.GetHandle(m));
-                        return m.ReturnType;
+                        sawMatchingSuffixName = true;
+                        if (LiteralMethodMatchesKind(context, m.GenericParameters, m.Parameters, litKind))
+                        {
+                            context.ResolvedTree.AddReference(lit, ResolutionContext.GetHandle(m));
+                            return m.ReturnType;
+                        }
                     }
                 }
             }
@@ -239,25 +245,36 @@ internal sealed partial class ExpressionResolutionPass
 
                     if (matches)
                     {
-                        context.ResolvedTree.AddReference(lit, ResolutionContext.GetHandle(fn));
-                        return fn.ReturnType;
+                        sawMatchingSuffixName = true;
+                        if (LiteralMethodMatchesKind(context, fn.GenericParameters, fn.Parameters, litKind))
+                        {
+                            context.ResolvedTree.AddReference(lit, ResolutionContext.GetHandle(fn));
+                            return fn.ReturnType;
+                        }
                     }
                 }
             }
 
-            return TypeRef.Unresolved;
+            context.Diagnostics.ReportUnresolvedLiteralSuffix(
+                lit.GetSpan() ?? default,
+                suffix,
+                litKind,
+                sawMatchingSuffixName,
+                lit.GetSource());
+            return TypeRef.Error;
         }
 
         // 4. Unsuffixed literals yield uncollapsed compile-time literal types
-        return lit.Literal.Kind switch
-        {
-            TokenKind.Integer => TypeRef.Literal(CompileTimeLiteralKind.Int, lit.Literal.Value),
-            TokenKind.Float => TypeRef.Literal(CompileTimeLiteralKind.Float, lit.Literal.Value),
-            TokenKind.String => TypeRef.Literal(CompileTimeLiteralKind.Str, lit.Literal.Value),
-            TokenKind.Char => TypeRef.Literal(CompileTimeLiteralKind.Char, lit.Literal.Value),
-            _ => TypeRef.Unresolved
-        };
+        return TypeRef.Literal(GetCompileTimeLiteralKind(lit.Literal.Kind), lit.Literal.Value);
     }
+
+    private static CompileTimeLiteralKind GetCompileTimeLiteralKind(TokenKind kind) => kind switch
+    {
+        TokenKind.Float or TokenKind.SuffixedFloat => CompileTimeLiteralKind.Float,
+        TokenKind.String or TokenKind.SuffixedString => CompileTimeLiteralKind.Str,
+        TokenKind.Char or TokenKind.SuffixedChar => CompileTimeLiteralKind.Char,
+        _ => CompileTimeLiteralKind.Int
+    };
 
     private void ValidateAndRecordQuotedLiteral(LiteralExpression lit)
     {
@@ -289,25 +306,124 @@ internal sealed partial class ExpressionResolutionPass
     /// <param name="targetType">The destination type to search.</param>
     /// <param name="kind">The kind of compile-time literal being converted.</param>
     /// <returns>A list of matching literal conversion method symbols.</returns>
-    private List<MethodSymbol> GetMatchingLiteralMethods(TypeRef targetType, CompileTimeLiteralKind kind)
+    private List<MethodSymbol> GetMatchingLiteralMethods(TypeRef targetType, CompileTimeLiteralKind kind) =>
+        GetMatchingLiteralMethods(context, targetType, kind);
+
+    internal static List<MethodSymbol> GetMatchingLiteralMethods(ResolutionContext context, TypeRef targetType, CompileTimeLiteralKind kind)
     {
         var result = new List<MethodSymbol>();
-        var rawHandle = targetType.Handle;
+
+        // When targetType is an indirection wrapper (e.g. Str& or &Str), look up literal methods on the
+        // underlying type whose explicit return type produces or converts to targetType (e.g. `-> Str&`).
+        TypeRef lookupType = targetType;
+        bool requireCompatibleReturn = false;
+        if (targetType.Handle is null)
+        {
+            if (targetType.SpecialType is ReferenceSemanticType rf)
+            {
+                lookupType = rf.ElementType;
+                requireCompatibleReturn = true;
+            }
+            else if (targetType.SpecialType is AliasSemanticType al)
+            {
+                lookupType = al.TargetType;
+                requireCompatibleReturn = true;
+            }
+        }
+
+        var rawHandle = lookupType.Handle;
         if (rawHandle is null)
             return result;
+
         var handle = context.UnwrapAlias(rawHandle.Value);
         if (context.GetTypeSymbol(handle) is not { } typeSym)
             return result;
 
-        var scope = GetOwnedScope(typeSym);
+        var scope = typeSym.EnclosingScope.GetChildScope(handle) ?? typeSym.EnclosingScope;
         foreach (var sym in scope.Symbols.Values)
         {
-            if (sym is MethodSymbol method && method.Flags.HasFlag(FunctionFlags.Literal))
+            if (sym is MethodSymbol method && method.Flags.HasFlag(FunctionFlags.Literal) &&
+                LiteralMethodMatchesKind(context, method.GenericParameters, method.Parameters, kind) &&
+                IsLiteralReturnCompatibleWithTarget(context, method.ReturnType, targetType, requireCompatibleReturn))
             {
                 result.Add(method);
             }
         }
+
+        foreach (var ext in context.ExtensionSymbols)
+        {
+            if (ext.TargetTypeRef.IsError || ext.TargetTypeRef.IsUnresolved)
+                continue;
+
+            var extArgs = new Dictionary<SymbolHandle, TypeRef>();
+            bool matched = TryUnifyExtensionTarget(context, ext.TargetTypeRef, lookupType, ext.GenericParameters, extArgs) ||
+                           (ext.TargetTypeHandle is { } eth && context.UnwrapAlias(eth) == handle);
+            if (!matched)
+                continue;
+
+            foreach (var sym in ext.Scope.Symbols.Values)
+            {
+                if (sym is MethodSymbol method && method.Flags.HasFlag(FunctionFlags.Literal) &&
+                    LiteralMethodMatchesKind(context, method.GenericParameters, method.Parameters, kind) &&
+                    IsLiteralReturnCompatibleWithTarget(context, method.ReturnType, targetType, requireCompatibleReturn))
+                {
+                    result.Add(method);
+                }
+            }
+        }
+
         return result;
+    }
+
+    private static bool IsLiteralReturnCompatibleWithTarget(
+        ResolutionContext context,
+        TypeRef returnType,
+        TypeRef targetType,
+        bool requireCompatibleReturn)
+    {
+        if (returnType.IsError || returnType.IsUnresolved)
+            return false;
+
+        if (returnType.Equals(targetType))
+            return true;
+
+        if (targetType.SpecialType is AliasSemanticType targetAlias &&
+            returnType.SpecialType is ReferenceSemanticType retRef &&
+            retRef.IsMutable == targetAlias.IsMutable &&
+            (retRef.ElementType.Equals(targetAlias.TargetType) ||
+             (retRef.ElementType.Handle is { } rElemH &&
+              targetAlias.TargetType.Handle is { } tElemH &&
+              context.UnwrapAlias(rElemH) == context.UnwrapAlias(tElemH))))
+        {
+            return true;
+        }
+
+        return !requireCompatibleReturn &&
+               targetType.Handle is { } tH &&
+               returnType.Handle is { } rH &&
+               context.UnwrapAlias(tH) == context.UnwrapAlias(rH);
+    }
+
+    private static bool LiteralMethodMatchesKind(
+        ResolutionContext context,
+        IReadOnlyList<SymbolHandle> genericParameters,
+        IReadOnlyList<SymbolHandle> parameters,
+        CompileTimeLiteralKind kind)
+    {
+        if (parameters.Count != 0)
+            return false;
+
+        if (genericParameters.Count == 0)
+            return true;
+
+        var expectedKind = SymbolDiscoveryPass.ToGenericParameterKind(kind);
+        foreach (var gpH in genericParameters)
+        {
+            if (context.GetGenericParameterSymbol(gpH) is { } gp && gp.ParameterKind == expectedKind)
+                return true;
+        }
+
+        return false;
     }
 
     /// <summary>
@@ -332,7 +448,7 @@ internal sealed partial class ExpressionResolutionPass
             if (thisSyms.Count > 0 && thisSyms[0] is ParameterSymbol thisParam)
             {
                 context.ResolvedTree.AddReference(named, ResolutionContext.GetHandle(thisParam));
-                return thisParam.Type;
+                return GetExpressionTypeFromSymbol(thisParam);
             }
 
             var containingSym = context.GetSymbol(containingFunction);
@@ -488,6 +604,16 @@ internal sealed partial class ExpressionResolutionPass
         }
 
         var path = new SymbolName(part);
+        var targets = context.ResolveModuleTargets(scopeExpr.Qualifier, scope, out _);
+        if (targets.Count == 0)
+        {
+            context.Diagnostics.ReportNameNotFound(
+                scopeExpr.Qualifier.Span,
+                scopeExpr.Qualifier.Value,
+                scopeExpr.GetSource());
+            return TypeRef.Error;
+        }
+
         var syms = context.ResolveScopedSymbols(
             scopeExpr.Qualifier,
             path,
@@ -523,7 +649,10 @@ internal sealed partial class ExpressionResolutionPass
             return resType;
         }
 
-        if (!isAmbiguousAcrossModules && scopeExpr.Member is IdentifierNameExpression)
+        if (isAmbiguousAcrossModules)
+            return TypeRef.Error;
+
+        if (scopeExpr.Member is IdentifierNameExpression)
         {
             var nsMatches = context.ResolveScopedNamespaces(
                 scopeExpr.Qualifier,
@@ -533,10 +662,18 @@ internal sealed partial class ExpressionResolutionPass
                 scopeExpr.GetSource(),
                 reportAmbiguity: false);
             if (nsMatches.Count > 0)
+            {
                 scopedNamespaceChains[scopeExpr] = nsMatches;
+                return TypeRef.Unresolved;
+            }
         }
 
-        return TypeRef.Unresolved;
+        context.Diagnostics.ReportMemberNotFound(
+            scopeExpr.Member.GetSpan() ?? scopeExpr.GetSpan() ?? default,
+            part.Text,
+            scopeExpr.Qualifier.Value,
+            source: scopeExpr.GetSource());
+        return TypeRef.Error;
     }
 
     /// <summary>
@@ -649,6 +786,15 @@ internal sealed partial class ExpressionResolutionPass
         ParameterSymbol param => param.Type,
         GlobalVariableSymbol global => global.Type,
         ConstantSymbol constant => constant.Type,
+        GenericParameterSymbol gp => gp.ParameterKind switch
+        {
+            GenericParameterKind.Integer => TypeRef.Literal(CompileTimeLiteralKind.Int, gp.Name.Text),
+            GenericParameterKind.Float => TypeRef.Literal(CompileTimeLiteralKind.Float, gp.Name.Text),
+            GenericParameterKind.Str => TypeRef.Literal(CompileTimeLiteralKind.Str, gp.Name.Text),
+            GenericParameterKind.Char => TypeRef.Literal(CompileTimeLiteralKind.Char, gp.Name.Text),
+            GenericParameterKind.Constant => TypeRef.Inferred,
+            _ => TypeRef.Unresolved
+        },
         TypeSymbol typeSymbol => TypeRef.Resolved(ResolutionContext.GetHandle(typeSymbol)),
         MethodSymbol method => method.Type != default && method.Type.Kind != TypeRefKind.Unresolved
             ? method.Type

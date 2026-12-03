@@ -15,13 +15,13 @@ public sealed class ExplicitThisAndArrowTests
         intrinsic attribute OperatorFunction(Str& name);
 
         [IntrinsicType("UInt8")]
-        public struct uint8;
+        public struct uint8 { [IntrinsicFunction("UInt8.<u8>")] public literal u8(int v); }
         [IntrinsicType("Int8")]
-        public struct int8;
+        public struct int8 { [IntrinsicFunction("Int8.<i8>")] public literal i8(int v); }
         [IntrinsicType("Int32")]
-        public struct Int32;
+        public struct Int32 { [IntrinsicFunction("Int32.<i32>")] public literal i32(int v); }
         [IntrinsicType("NUInt")]
-        public struct nuint;
+        public struct nuint { [IntrinsicFunction("NUInt.<nuint>")] public literal nuint(int v); }
 
         [IntrinsicType("Slice")]
         public struct Slice<T, D : int = 1>;

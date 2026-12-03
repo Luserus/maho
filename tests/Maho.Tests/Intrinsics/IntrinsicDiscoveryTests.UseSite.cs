@@ -61,6 +61,11 @@ public sealed partial class IntrinsicDiscoveryTests
     public void UseSite_SuffixedIntegerLiteral_DoesNotRequireInt32()
     {
         var compilation = Compilation.FromSource(UseSitePrelude + """
+            public struct Custom64
+            {
+                public literal i64(int v) { Custom64 res; return res; }
+            }
+
             public struct Host
             {
                 public func Test() -> ()

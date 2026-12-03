@@ -108,7 +108,7 @@ func TestFunctional() -> Int32
     Int32 dblResult = Apply::<func(Int32) -> Int32, Int32, Int32>(dbl, 7);
 
     // MapAndAdd: apply Double to 3 and 4, then add.
-    Int32 mapped = MapAndAdd::<func(Int32) -> Int32>(&dbl, 3, 4);
+    Int32 mapped = MapAndAdd::<func(Int32) -> Int32>(dbl, 3, 4);
 
     // Stateful accumulator via CallableMut.
     mut Accumulator acc = new Accumulator { total = 0 };

@@ -127,27 +127,27 @@ public sealed class MultipleSharedBaseTests
     public void TwoSharedRoots_DeduplicatedInC3AndLayout()
     {
         var source = Prelude + """
-            public struct RootA
+            public closed struct RootA
             {
                 public Int32 a;
             }
 
-            public struct RootB
+            public closed struct RootB
             {
                 public Int32 b;
             }
 
-            public struct M1 : RootA, RootB
+            public closed struct M1 : RootA, RootB
             {
                 public Int32 m1;
             }
 
-            public struct M2 : RootA
+            public closed struct M2 : RootA
             {
                 public Int32 m2;
             }
 
-            public struct M3 : RootB
+            public closed struct M3 : RootB
             {
                 public Int32 m3;
             }
@@ -185,20 +185,20 @@ public sealed class MultipleSharedBaseTests
     public void TwoSharedRoots_RequiresInitializingBothInConstructor()
     {
         var source = Prelude + """
-            public struct RootA
+            public closed struct RootA
             {
                 public Int32 a;
                 public func Construct(Int32 val) { a = val; }
             }
 
-            public struct RootB
+            public closed struct RootB
             {
                 public Int32 b;
                 public func Construct(Int32 val) { b = val; }
             }
 
-            public struct M1 : RootA, RootB;
-            public struct M2 : RootA;
+            public closed struct M1 : RootA, RootB;
+            public closed struct M2 : RootA;
 
             public struct Derived : M1, M2
             {

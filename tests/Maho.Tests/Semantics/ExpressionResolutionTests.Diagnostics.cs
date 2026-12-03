@@ -67,7 +67,7 @@ public sealed partial class ExpressionResolutionTests
             public struct Meters
             {
                 public int32 Value;
-                public literal m(int32 v)
+                public literal m(int v)
                 {
                     Meters res;
                     res.Value = v;
@@ -431,8 +431,8 @@ public sealed partial class ExpressionResolutionTests
 
             public struct Overloaded
             {
-                public literal lit1(int32 v) { Overloaded res; return res; }
-                public literal lit2(int32 v) { Overloaded res; return res; }
+                public literal lit1(int v) { Overloaded res; return res; }
+                public literal lit2(int v) { Overloaded res; return res; }
             }
 
             public struct Host
@@ -494,7 +494,7 @@ public sealed partial class ExpressionResolutionTests
                 func Add.Add(uint64 l, int32 r) -> uint64;
 
                 [IntrinsicFunction("UInt64.<u64>")]
-                public literal u64(int32 v);
+                public literal u64(int v);
             }
 
             public struct Host
@@ -612,11 +612,11 @@ public sealed partial class ExpressionResolutionTests
     {
         var compilation = Compilation.FromSource($$"""
             {{CompilerTestBed.FullPrelude}}
-            [IntrinsicType("Char")] public struct char;
+            [IntrinsicType("Char")] public struct char { [IntrinsicFunction("Char.<char>")] public literal c(char v); }
 
-            public struct Tag : ValType
+            public struct Tag
             {
-                public literal u8(int32 v) { Tag t; return t; }
+                public literal u8(char v) { Tag t; return t; }
             }
 
             public struct Host
@@ -650,11 +650,11 @@ public sealed partial class ExpressionResolutionTests
     {
         var compilation = Compilation.FromSource($$"""
             {{CompilerTestBed.FullPrelude}}
-            [IntrinsicType("Char")] public struct char;
+            [IntrinsicType("Char")] public struct char { [IntrinsicFunction("Char.<char>")] public literal c(char v); }
 
-            public struct Tag : ValType
+            public struct Tag
             {
-                public literal u8(int32 v) { Tag t; return t; }
+                public literal u8(char v) { Tag t; return t; }
             }
 
             public struct Host
@@ -684,11 +684,11 @@ public sealed partial class ExpressionResolutionTests
     {
         var compilation = Compilation.FromSource($$"""
             {{CompilerTestBed.FullPrelude}}
-            [IntrinsicType("Char")] public struct char;
+            [IntrinsicType("Char")] public struct char { [IntrinsicFunction("Char.<char>")] public literal c(char v); }
 
-            public struct Tag : ValType
+            public struct Tag
             {
-                public literal u8(int32 v) { Tag t; return t; }
+                public literal u8(char v) { Tag t; return t; }
             }
 
             public struct Host
@@ -702,5 +702,130 @@ public sealed partial class ExpressionResolutionTests
 
         Assert.True(compilation.HasErrors);
         Assert.Contains(compilation.Diagnostics, d => d.Code == expectedCode);
+    }
+
+    [Fact]
+    public void UnsuffixedLiteral_RequiresLiteralMethodOnTarget_WhileVarStillDefaultsToInt32()
+    {
+        var preludeWithoutInt32Literal = Prelude.Replace(
+            """[IntrinsicFunction("Int32.<i32>")] public literal i32(int v);""",
+            "");
+
+        var compilation = Compilation.FromSource($$"""
+            {{preludeWithoutInt32Literal}}
+
+            public func Test() -> ()
+            {
+                var inferred = 10;
+                int32 explicitTarget = 10;
+            }
+            """);
+
+        Assert.True(compilation.HasErrors);
+        var err = Assert.Single(compilation.Diagnostics);
+        Assert.Equal("MH2003", err.Code);
+    }
+
+    [Fact]
+    public void LiteralFunction_RuntimeParameterType_ReportsMH0596()
+    {
+        var compilation = Compilation.FromSource($$"""
+            {{Prelude}}
+
+            public struct Bad
+            {
+                public literal bad(int32 v)
+                {
+                    Bad res;
+                    return res;
+                }
+            }
+            """);
+
+        Assert.True(compilation.HasErrors);
+        Assert.Contains(compilation.Diagnostics, d => d.Code == "MH0596");
+    }
+
+    [Fact]
+    public void LiteralFunction_SuffixedAndTargetKindMismatch_AreRejected()
+    {
+        var mismatchTarget = Compilation.FromSource($$"""
+            {{Prelude}}
+
+            public func Test() -> ()
+            {
+                float64 f = 10;
+            }
+            """);
+
+        Assert.True(mismatchTarget.HasErrors);
+        Assert.Contains(mismatchTarget.Diagnostics, d => d.Code == "MH2003");
+
+        var mismatchSuffix = Compilation.FromSource($$"""
+            {{Prelude}}
+
+            public func Test() -> ()
+            {
+                int32 x = "hello"i32;
+            }
+            """);
+
+        Assert.True(mismatchSuffix.HasErrors);
+        Assert.Contains(mismatchSuffix.Diagnostics, d => d.Code == "MH2039");
+    }
+
+    [Fact]
+    public void UnsizedType_LiteralFunction_RequiresExplicitSizedIndirectionReturn()
+    {
+        var validUnsizedComp = Compilation.FromSource($$"""
+            {{Prelude}}
+
+            public struct CustomText
+            {
+                uint8[] bytes;
+                public literal ct(str v) -> CustomText&
+                {
+                    return default;
+                }
+            }
+
+            public func Use() -> CustomText&
+            {
+                CustomText& a = "hello";
+                return "world"ct;
+            }
+            """);
+
+        Assert.False(validUnsizedComp.HasErrors, string.Join("; ", validUnsizedComp.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
+
+        var missingReturnComp = Compilation.FromSource($$"""
+            {{Prelude}}
+
+            public struct BadUnsized
+            {
+                uint8[] bytes;
+                public literal bu(str v) { }
+            }
+            """);
+
+        Assert.True(missingReturnComp.HasErrors);
+        Assert.Contains(missingReturnComp.Diagnostics, d => d.Code == "MH0596");
+
+        var byValueUnsizedComp = Compilation.FromSource($$"""
+            {{Prelude}}
+
+            public struct BadUnsizedVal
+            {
+                uint8[] bytes;
+                public literal bu(str v) -> BadUnsizedVal
+                {
+                    BadUnsizedVal res = default;
+                    return res;
+                }
+            }
+            """);
+
+        Assert.True(byValueUnsizedComp.HasErrors);
+        Assert.Contains(byValueUnsizedComp.Diagnostics, d => d.Code == "MH0580");
     }
 }

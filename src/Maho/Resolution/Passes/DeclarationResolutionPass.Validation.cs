@@ -1181,12 +1181,33 @@ internal sealed partial class DeclarationResolutionPass
 
         foreach (var fn in context.FunctionSymbols)
         {
-            ValidateCallableSizedness(fn.Parameters, fn.ReturnType, fn.Syntax?.Signature.ReturnType, fn.Syntax?.GetSource());
+            if (fn.SpecialKind is SpecialFunctionKind.Literal)
+            {
+                ValidateLiteralParameters(fn.Name.Text, fn.Parameters, fn.GenericParameters, fn.Syntax?.GetSource());
+                if (fn.Syntax?.Signature.ArrowToken is not null)
+                    ValidateCallableSizedness(fn.Parameters, fn.ReturnType, fn.Syntax.Signature.ReturnType, fn.Syntax.GetSource());
+                else
+                    ValidateParameterListSizedness(fn.Parameters, "as a parameter", fn.Syntax?.GetSource());
+            }
+            else
+            {
+                ValidateCallableSizedness(fn.Parameters, fn.ReturnType, fn.Syntax?.Signature.ReturnType, fn.Syntax?.GetSource());
+            }
         }
 
         foreach (var method in context.MethodSymbols)
         {
-            ValidateCallableSizedness(method.Parameters, method.ReturnType, method.Syntax?.Signature.ReturnType, method.Syntax?.GetSource());
+            if (method.SpecialKind is SpecialFunctionKind.Literal)
+            {
+                if (ValidateLiteralMethodSignature(method))
+                    ValidateCallableSizedness(method.Parameters, method.ReturnType, method.Syntax?.Signature.ReturnType, method.Syntax?.GetSource());
+                else
+                    ValidateParameterListSizedness(method.Parameters, "as a parameter", method.Syntax?.GetSource());
+            }
+            else
+            {
+                ValidateCallableSizedness(method.Parameters, method.ReturnType, method.Syntax?.Signature.ReturnType, method.Syntax?.GetSource());
+            }
         }
 
         foreach (var prop in context.PropertySymbols)
@@ -1203,6 +1224,102 @@ internal sealed partial class DeclarationResolutionPass
 
         foreach (var nestedAttr in context.NestedAttributeSymbols)
             ValidateParameterListSizedness(nestedAttr.Parameters, "as an attribute parameter", nestedAttr.Syntax?.GetSource());
+    }
+
+    private bool ValidateLiteralMethodSignature(MethodSymbol method)
+    {
+        var source = method.Syntax?.GetSource();
+        ValidateLiteralParameters(method.Name.Text, method.Parameters, method.GenericParameters, source);
+
+        if (method.Parent is not { } parentHandle)
+            return true;
+
+        var parentSym = context.GetSymbol(parentHandle);
+        TypeRef enclosingType;
+        SymbolHandle? enclosingTypeHandle;
+        if (parentSym is ExtensionSymbol ext)
+        {
+            enclosingType = ext.TargetTypeRef;
+            enclosingTypeHandle = ext.TargetTypeHandle is { } eth ? context.UnwrapAlias(eth) : enclosingType.Handle is { } rh ? context.UnwrapAlias(rh) : null;
+        }
+        else
+        {
+            enclosingType = TypeRef.Resolved(parentHandle);
+            enclosingTypeHandle = context.UnwrapAlias(parentHandle);
+        }
+
+        if (method.Syntax?.Signature.ArrowToken is null)
+        {
+            if (!enclosingType.IsError && !enclosingType.IsUnresolved && !enclosingType.IsSized(context))
+            {
+                var span = method.Syntax?.Signature.Identifier.GetSpan() ?? method.Syntax?.GetSpan() ?? default;
+                var typeDisplay = enclosingType.ToDisplayString(context);
+                context.Diagnostics.ReportInvalidLiteralFunction(
+                    span,
+                    $"unsized type '{typeDisplay}' cannot implicitly return itself by value from literal function '{method.Name.Text}'",
+                    source,
+                    help: $"specify an explicit sized indirection return type such as '-> {typeDisplay}&'");
+                return false;
+            }
+            return true;
+        }
+
+        if (!method.ReturnType.IsError && !method.ReturnType.IsUnresolved && method.ReturnType.IsSized(context) &&
+            enclosingTypeHandle is { } targetH && !TypeRefContainsHandle(method.ReturnType, targetH))
+        {
+            var span = method.Syntax.Signature.ReturnType.GetSpan() ?? method.Syntax.Signature.Identifier.GetSpan() ?? default;
+            context.Diagnostics.ReportInvalidLiteralFunction(
+                span,
+                $"literal function '{method.Name.Text}' on '{enclosingType.ToDisplayString(context)}' must return '{enclosingType.ToDisplayString(context)}' or a sized indirection/wrapper over it, not '{method.ReturnType.ToDisplayString(context)}'",
+                source);
+        }
+
+        return true;
+    }
+
+    private void ValidateLiteralParameters(
+        string methodName,
+        IReadOnlyList<SymbolHandle> paramHandles,
+        IReadOnlyList<SymbolHandle> genericParamHandles,
+        SourceText? fallbackSource)
+    {
+        if (paramHandles.Count > 1)
+        {
+            var excessParam = context.GetParameterSymbol(paramHandles[1]);
+            var span = excessParam?.Syntax?.GetSpan() ?? default;
+            context.Diagnostics.ReportInvalidLiteralFunction(
+                span,
+                $"literal function '{methodName}' can accept at most one compile-time literal parameter",
+                excessParam?.Syntax?.GetSource() ?? fallbackSource);
+            return;
+        }
+
+        if (paramHandles.Count == 1 && context.GetParameterSymbol(paramHandles[0]) is { } param)
+        {
+            var span = param.Syntax?.Declarator.Type.GetSpan() ?? param.Syntax?.GetSpan() ?? default;
+            context.Diagnostics.ReportInvalidLiteralFunction(
+                span,
+                $"literal function parameter '{param.Name.Text}' must have a compile-time literal type ('int', 'float', 'str', or 'char'), not '{param.Type.ToDisplayString(context)}'",
+                param.Syntax?.GetSource() ?? fallbackSource,
+                help: "replace the parameter type with 'int', 'float', 'str', or 'char'");
+        }
+    }
+
+    private bool TypeRefContainsHandle(TypeRef type, SymbolHandle targetHandle)
+    {
+        if (type.Handle is { } h && context.UnwrapAlias(h) == targetHandle)
+            return true;
+
+        return type.SpecialType switch
+        {
+            ReferenceSemanticType r => TypeRefContainsHandle(r.ElementType, targetHandle),
+            PointerSemanticType p => TypeRefContainsHandle(p.ElementType, targetHandle),
+            AliasSemanticType a => TypeRefContainsHandle(a.TargetType, targetHandle),
+            OptionalSemanticType o => TypeRefContainsHandle(o.ElementType, targetHandle),
+            UntaggedSemanticType u => TypeRefContainsHandle(u.InnerType, targetHandle),
+            GenericSemanticType g => context.UnwrapAlias(g.TargetHandle) == targetHandle || g.TypeArguments.Any(a => TypeRefContainsHandle(a, targetHandle)),
+            _ => false
+        };
     }
 
     private void ValidateCallableSizedness(

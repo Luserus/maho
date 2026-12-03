@@ -18,15 +18,15 @@ public sealed class CollectionExpressionTests
         public interface Unsized : Layout;
 
         [IntrinsicType("UInt8")]
-        public struct uint8;
+        public struct uint8 { [IntrinsicFunction("UInt8.<u8>")] public literal u8(int v); }
         [IntrinsicType("Int8")]
-        public struct int8;
+        public struct int8 { [IntrinsicFunction("Int8.<i8>")] public literal i8(int v); }
         [IntrinsicType("Int32")]
-        public struct int32;
+        public struct int32 { [IntrinsicFunction("Int32.<i32>")] public literal i32(int v); }
         [IntrinsicType("Int64")]
-        public struct int64;
+        public struct int64 { [IntrinsicFunction("Int64.<i64>")] public literal i64(int v); }
         [IntrinsicType("NUInt")]
-        public struct nuint;
+        public struct nuint { [IntrinsicFunction("NUInt.<nuint>")] public literal nuint(int v); }
         [IntrinsicType("Bool")]
         public struct bool;
 
@@ -47,6 +47,8 @@ public sealed class CollectionExpressionTests
         public struct Str
         {
             uint8[] data;
+            [IntrinsicFunction("Str.<str>")]
+            public literal str(str v) -> Str&;
         }
 
         [IntrinsicType("Pointer")]

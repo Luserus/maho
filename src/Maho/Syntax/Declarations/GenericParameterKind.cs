@@ -6,6 +6,8 @@ internal enum GenericParameterKind : byte
     Type,
     Integer,
     Float,
+    Str,
+    Char,
     Constant,
     This
 }

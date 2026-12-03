@@ -468,6 +468,7 @@ internal sealed partial class Lexer
             6 when identifier.SequenceEqual("struct") => MatchingKeywordKind.Struct,
             6 when identifier.SequenceEqual("static") => MatchingKeywordKind.Static,
             6 when identifier.SequenceEqual("unsafe") => MatchingKeywordKind.Unsafe,
+            6 when identifier.SequenceEqual("closed") => MatchingKeywordKind.Closed,
             6 when identifier.SequenceEqual("prefix") => MatchingKeywordKind.Prefix,
             7 when identifier.SequenceEqual("partial") => MatchingKeywordKind.Partial,
             7 when identifier.SequenceEqual("default") => MatchingKeywordKind.Default,
