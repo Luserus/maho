@@ -4,76 +4,88 @@ using System.IO;
 namespace Miryo.Toolchain;
 
 /// <summary>
-/// Resolves standard toolchain locations within the ~/.maho hierarchy.
-/// Owned and managed by Miryo as the ultimate toolchain manager.
+/// Resolves standard layout paths within a toolchain root directory without hardcoding
+/// unfinalized ecosystem environment variables or home directory assumptions.
 /// </summary>
 public static class MahoPaths
 {
     /// <summary>
-    /// Resolves the root directory of the Maho toolchain installation (~/.maho).
-    /// Supports MAHO_HOME override and co-located development/bin directories.
+    /// Attempts to resolve a toolchain root directory from an explicit root, active <see cref="MiryoConfiguration"/>,
+    /// or sibling/colocated directory layout (e.g. <c>bin/miryo</c> alongside <c>bin/maho</c>).
+    /// Returns <see langword="null"/> if no toolchain root is configured or detected.
     /// </summary>
-    public static string GetMahoHome()
+    public static string? TryResolveToolchainRoot(MiryoConfiguration? config = null, string? explicitRoot = null)
     {
-        string? env = Environment.GetEnvironmentVariable("MAHO_HOME");
-        if (!string.IsNullOrWhiteSpace(env))
-            return Path.GetFullPath(env);
+        if (!string.IsNullOrWhiteSpace(explicitRoot))
+            return Path.GetFullPath(explicitRoot);
+
+        string? configured = config?.ResolveConfiguredToolchainRoot();
+        if (!string.IsNullOrWhiteSpace(configured))
+            return Path.GetFullPath(configured);
 
         string baseDir = AppContext.BaseDirectory;
         string parentDir = Path.GetDirectoryName(baseDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)) ?? baseDir;
 
-        // Check if running from bin/miryo with sibling bin/maho
+        // Check if running from <root>/miryo with sibling <root>/maho
         string siblingMaho = Path.Combine(parentDir, "maho");
-        if (Directory.Exists(siblingMaho) && Directory.Exists(Path.Combine(siblingMaho, "tools")))
+        if (Directory.Exists(siblingMaho) &&
+            (Directory.Exists(Path.Combine(siblingMaho, "tools")) ||
+             Directory.Exists(Path.Combine(siblingMaho, "compiler")) ||
+             Directory.Exists(Path.Combine(siblingMaho, "server"))))
             return Path.GetFullPath(siblingMaho);
 
         // Check if running inside maho layout directly
         if (Directory.Exists(Path.Combine(baseDir, "tools")) &&
             (Directory.Exists(Path.Combine(baseDir, "compiler")) ||
-             Directory.Exists(Path.Combine(baseDir, "runtime")) ||
              Directory.Exists(Path.Combine(baseDir, "server"))))
             return Path.GetFullPath(baseDir);
 
         if (Directory.Exists(Path.Combine(parentDir, "tools")) &&
             (Directory.Exists(Path.Combine(parentDir, "compiler")) ||
-             Directory.Exists(Path.Combine(parentDir, "runtime")) ||
              Directory.Exists(Path.Combine(parentDir, "server"))))
             return Path.GetFullPath(parentDir);
 
-        return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".maho");
+        return null;
     }
 
-    /// <summary> Bin directory: ~/.maho/bin </summary>
+    /// <summary>
+    /// Resolves the active toolchain root directory, falling back to <see cref="AppContext.BaseDirectory"/>
+    /// when no explicit or configured root is present.
+    /// </summary>
+    public static string GetMahoHome(MiryoConfiguration? config = null, string? explicitRoot = null) =>
+        TryResolveToolchainRoot(config, explicitRoot) ?? Path.GetFullPath(AppContext.BaseDirectory);
+
+    /// <summary> Bin directory: &lt;root&gt;/bin </summary>
     public static string GetBinDir(string? home = null) => Path.Combine(home ?? GetMahoHome(), "bin");
 
-    /// <summary> Tools root directory: ~/.maho/tools </summary>
+    /// <summary> Tools root directory: &lt;root&gt;/tools </summary>
     public static string GetToolsDir(string? home = null) => Path.Combine(home ?? GetMahoHome(), "tools");
 
-    /// <summary> Specific versioned tools directory: ~/.maho/tools/{version} </summary>
+    /// <summary> Specific versioned tools directory: &lt;root&gt;/tools/{version} </summary>
     public static string GetToolDir(string version, string? home = null) =>
         Path.Combine(GetToolsDir(home), NormalizeVersion(version));
 
-    /// <summary> Shims directory: ~/.maho/shims </summary>
+    /// <summary> Shims directory: &lt;root&gt;/shims </summary>
     public static string GetShimsDir(string? home = null) => Path.Combine(home ?? GetMahoHome(), "shims");
 
-    /// <summary> Compiler root directory: ~/.maho/compiler </summary>
+    /// <summary> Compiler root directory: &lt;root&gt;/compiler </summary>
     public static string GetCompilerDir(string? home = null) => Path.Combine(home ?? GetMahoHome(), "compiler");
 
-    /// <summary> Specific versioned compiler directory: ~/.maho/compiler/{version} </summary>
+    /// <summary> Specific versioned compiler directory: &lt;root&gt;/compiler/{version} </summary>
     public static string GetCompilerDir(string version, string? home = null) =>
         Path.Combine(GetCompilerDir(home), NormalizeVersion(version));
 
-    /// <summary> Specific versioned compiler directory (alias): ~/.maho/compiler/{version} </summary>
+    /// <summary> Specific versioned compiler directory (alias): &lt;root&gt;/compiler/{version} </summary>
     public static string GetCompilerSdkDir(string version, string? home = null) =>
         GetCompilerDir(version, home);
 
-    /// <summary> Shared runtime directory: ~/.maho/runtime </summary>
+    /// <summary> Optional runtime directory: &lt;root&gt;/runtime </summary>
     public static string GetRuntimeDir(string? home = null) => Path.Combine(home ?? GetMahoHome(), "runtime");
 
-    /// <summary> Server directory: ~/.maho/server </summary>
+    /// <summary> Server directory: &lt;root&gt;/server </summary>
     public static string GetServerDir(string? home = null) => Path.Combine(home ?? GetMahoHome(), "server");
 
-    /// <summary> Server manager executable path: ~/.maho/server/server-manager </summary>
+    /// <summary> Server manager executable path: &lt;root&gt;/server/server-manager </summary>
     public static string? FindServerManager(string? home = null)
     {
         string serverDir = GetServerDir(home);
@@ -91,36 +103,35 @@ public static class MahoPaths
         return null;
     }
 
-    /// <summary> Server manifest path: ~/.maho/server/manifest.json </summary>
+    /// <summary> Server manifest path: &lt;root&gt;/server/manifest.json </summary>
     public static string GetServerManifestPath(string? home = null) =>
         Path.Combine(GetServerDir(home), "manifest.json");
 
-    /// <summary> Root/server manifest path: ~/.maho/server/manifest.json (with fallback to ~/.maho/manifest.json) </summary>
+    /// <summary> Root/server manifest path: &lt;root&gt;/server/manifest.json (with fallback to &lt;root&gt;/manifest.json) </summary>
     public static string GetRootManifestPath(string? home = null)
     {
         string legacyManifest = Path.Combine(home ?? GetMahoHome(), "manifest.json");
 
         if (File.Exists(legacyManifest) && !File.Exists(GetServerManifestPath(home)))
             return legacyManifest;
-            
+
         return GetServerManifestPath(home);
     }
 
-    /// <summary> Bin manifest path: ~/.maho/bin/manifest.json </summary>
+    /// <summary> Bin manifest path: &lt;root&gt;/bin/manifest.json </summary>
     public static string GetBinManifestPath(string? home = null) =>
         Path.Combine(GetBinDir(home), "manifest.json");
 
-    /// <summary> Tool manifest path: ~/.maho/tools/{version}/manifest.json </summary>
+    /// <summary> Tool manifest path: &lt;root&gt;/tools/{version}/manifest.json </summary>
     public static string GetToolManifestPath(string version, string? home = null) =>
         Path.Combine(GetToolDir(version, home), "manifest.json");
 
-    /// <summary> Compiler manifest path: ~/.maho/compiler/{version}/manifest.json </summary>
+    /// <summary> Compiler manifest path: &lt;root&gt;/compiler/{version}/manifest.json </summary>
     public static string GetCompilerManifestPath(string version, string? home = null) =>
         Path.Combine(GetCompilerDir(version, home), "manifest.json");
 
     /// <summary>
     /// Normalizes a version string to major.minor format (e.g., "0.2.0" -> "0.2", "v0.2" -> "0.2", "1.0.0" -> "1.0").
-    /// Matches the toolchain directory structure where patches directly overwrite files within the major.minor layout.
     /// </summary>
     public static string NormalizeVersion(string version)
     {
@@ -132,9 +143,7 @@ public static class MahoPaths
             version = version[1..].Trim();
 
         if (Version.TryParse(version, out var parsed))
-        {
             return $"{parsed.Major}.{Math.Max(0, parsed.Minor)}";
-        }
 
         int firstDot = version.IndexOf('.');
         if (firstDot > 0)

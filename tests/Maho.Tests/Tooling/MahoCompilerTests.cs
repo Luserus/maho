@@ -137,15 +137,22 @@ public sealed class MahoCompilerTests
     }
 
     [Fact]
-    public void ProjectFileParser_RequiresSemicolonsBetweenProperties()
+    public void ProjectFileParser_AllowsSemicolonFreeProperties_AndRejectsMissingColon()
     {
+        var parsed = MahoProjectFileParser.Parse("""
+            EntryFile : "Program.mh"
+            GlobalUnsafeEnabled : false
+            """);
+
+        Assert.Equal("Program.mh", parsed.EntryFile);
+        Assert.Equal(false, parsed.GlobalUnsafeEnabled);
+
         MahoProjectParseException exception = Assert.Throws<MahoProjectParseException>(() =>
             MahoProjectFileParser.Parse("""
-                EntryFile : "Program.mh"
-                GlobalUnsafeEnabled : false;
+                EntryFile "Program.mh"
                 """));
 
-        Assert.Contains("Expected ';'", exception.Message);
+        Assert.Contains("Expected ':'", exception.Message);
     }
 
     [Fact]

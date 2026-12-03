@@ -4,7 +4,7 @@ using System.Text;
 
 namespace Miryo.Build;
 
-/// <summary> Parses the compiler's domain-specific, JSON-inspired <c>.mhpr</c> format. </summary>
+/// <summary> Parses the Miryo domain-specific <c>.mhpr</c> (project) and <c>.mrws</c> (workspace) formats. </summary>
 public sealed class MahoProjectFileParser
 {
     private readonly string text;
@@ -27,12 +27,17 @@ public sealed class MahoProjectFileParser
     private MiryoWorkspaceConfiguration ParseWorkspaceConfiguration()
     {
         string? name = null;
+        bool root = false;
+        string? version = null;
+        string? toolchainVersion = null;
         string[] members = [];
         string[] defaultProjects = [];
         string[] exclude = [];
         MiryoWorkspaceSharedConfiguration? shared = null;
         string? targetDirectory = null;
-        HashSet<string> seenProperties = [];
+        string? binDirectory = null;
+        Dictionary<string, MiryoWorkspaceSharedConfiguration> profiles = [];
+        HashSet<string> seenProperties = new(StringComparer.OrdinalIgnoreCase);
 
         SkipWhitespace();
 
@@ -52,6 +57,16 @@ public sealed class MahoProjectFileParser
                 case "Name":
                     name = ParseString("for Name");
                     break;
+                case "Root":
+                    root = ParseBoolean("for Root");
+                    break;
+                case "Version":
+                    version = ParseString("for Version");
+                    break;
+                case "ToolchainVersion":
+                case "MahoVersion":
+                    toolchainVersion = ParseString($"for {propName}");
+                    break;
                 case "Members":
                     members = ParseStringArray("for Members");
                     break;
@@ -69,24 +84,65 @@ public sealed class MahoProjectFileParser
                 case "TargetDir":
                     targetDirectory = ParseString($"for {propName}");
                     break;
+                case "BinDirectory":
+                case "BinDir":
+                    binDirectory = ParseString($"for {propName}");
+                    break;
+                case "Profiles":
+                    profiles = ParseProfilesMap("for Profiles");
+                    break;
                 default:
                     throw Error($"Unknown workspace property '{propName}'.");
             }
 
-            SkipWhitespace();
-            Expect(';', $"after workspace property '{propName}'");
-            SkipWhitespace();
+            ConsumeOptionalStatementTerminator();
         }
 
         return new MiryoWorkspaceConfiguration
         {
             Name = name,
+            Root = root,
+            Version = version,
+            ToolchainVersion = toolchainVersion,
             Members = members,
             Default = defaultProjects,
             Exclude = exclude,
             Shared = shared,
-            TargetDirectory = targetDirectory
+            TargetDirectory = targetDirectory,
+            BinDirectory = binDirectory,
+            Profiles = profiles
         };
+    }
+
+    private Dictionary<string, MiryoWorkspaceSharedConfiguration> ParseProfilesMap(string context)
+    {
+        SkipWhitespace();
+        Expect('{', context);
+        SkipWhitespace();
+
+        var profiles = new Dictionary<string, MiryoWorkspaceSharedConfiguration>(StringComparer.OrdinalIgnoreCase);
+
+        while (CurrentChar is not '}')
+        {
+            string profileName = CurrentChar is '"'
+                ? ParseString("for profile name")
+                : ParseIdentifier("for profile name");
+
+            if (profiles.ContainsKey(profileName))
+                throw Error($"Profile '{profileName}' cannot be specified more than once.");
+
+            SkipWhitespace();
+            Expect(':', $"after profile '{profileName}'");
+            SkipWhitespace();
+
+            profiles[profileName] = ParseSharedConfiguration($"for profile '{profileName}'");
+
+            if (!ConsumeOptionalCollectionSeparator('}'))
+                break;
+        }
+
+        Expect('}', context);
+        return profiles;
     }
 
     private MiryoWorkspaceSharedConfiguration ParseSharedConfiguration(string context)
@@ -95,9 +151,19 @@ public sealed class MahoProjectFileParser
         Expect('{', context);
         SkipWhitespace();
 
-        Dictionary<string, string> globalAliases = [];
+        string? version = null;
+        string? toolchainVersion = null;
+        MahoOutputType? outputType = null;
+        string? targetDirectory = null;
+        string? binDirectory = null;
+        bool? implicitTopLevel = null;
         bool? globalUnsafeEnabled = null;
-        HashSet<string> seenProperties = [];
+        bool? warningsAsErrors = null;
+        string? optimization = null;
+        string[] defines = [];
+        Dictionary<string, string> globalAliases = [];
+        string[] compilerArgs = [];
+        HashSet<string> seenProperties = new(StringComparer.OrdinalIgnoreCase);
 
         while (CurrentChar is not '}')
         {
@@ -114,67 +180,123 @@ public sealed class MahoProjectFileParser
 
             switch (key)
             {
-                case "GlobalAliases":
-                    globalAliases = ParseStringMap("for GlobalAliases in Shared");
+                case "Version":
+                    version = ParseString("for Version in Shared");
+                    break;
+                case "ToolchainVersion":
+                case "MahoVersion":
+                    toolchainVersion = ParseString($"for {key} in Shared");
+                    break;
+                case "OutputType":
+                    outputType = ParseOutputType("for OutputType in Shared");
+                    break;
+                case "TargetDirectory":
+                case "TargetDir":
+                    targetDirectory = ParseString($"for {key} in Shared");
+                    break;
+                case "BinDirectory":
+                case "BinDir":
+                    binDirectory = ParseString($"for {key} in Shared");
+                    break;
+                case "ImplicitTopLevel":
+                case "AllowImplicitTopLevel":
+                    implicitTopLevel = ParseBoolean($"for {key} in Shared");
                     break;
                 case "GlobalUnsafeEnabled":
                     globalUnsafeEnabled = ParseBoolean("for GlobalUnsafeEnabled in Shared");
+                    break;
+                case "WarningsAsErrors":
+                    warningsAsErrors = ParseBoolean("for WarningsAsErrors in Shared");
+                    break;
+                case "Optimization":
+                    optimization = ParseString("for Optimization in Shared");
+                    break;
+                case "Defines":
+                    defines = ParseStringArray("for Defines in Shared");
+                    break;
+                case "GlobalAliases":
+                    globalAliases = ParseStringMap("for GlobalAliases in Shared");
+                    break;
+                case "CompilerArgs":
+                    compilerArgs = ParseStringArray("for CompilerArgs in Shared");
                     break;
                 default:
                     throw Error($"Unknown property '{key}' in Shared.");
             }
 
-            SkipWhitespace();
-
-            if (CurrentChar is ',')
-            {
-                current++;
-                SkipWhitespace();
-                if (CurrentChar is '}')
-                    break;
-            }
-            else
-            {
+            if (!ConsumeOptionalCollectionSeparator('}'))
                 break;
-            }
         }
 
         Expect('}', context);
 
         return new MiryoWorkspaceSharedConfiguration
         {
+            Version = version,
+            ToolchainVersion = toolchainVersion,
+            OutputType = outputType,
+            TargetDirectory = targetDirectory,
+            BinDirectory = binDirectory,
+            ImplicitTopLevel = implicitTopLevel,
+            GlobalUnsafeEnabled = globalUnsafeEnabled,
+            WarningsAsErrors = warningsAsErrors,
+            Optimization = optimization,
+            Defines = defines,
             GlobalAliases = globalAliases,
-            GlobalUnsafeEnabled = globalUnsafeEnabled
+            CompilerArgs = compilerArgs
         };
     }
 
     private MahoProjectConfiguration ParseConfiguration()
     {
+        string? name = null;
+        string? version = null;
+        string? toolchainVersion = null;
+        MahoOutputType? outputType = null;
         string? moduleName = null;
         string? artifactName = null;
         string? entryFile = null;
-        bool globalUnsafeEnabled = false;
-        bool implicitTopLevel = false;
-        string[] projectsReferenced = [];
+        bool? globalUnsafeEnabled = null;
+        bool? implicitTopLevel = null;
+        bool? warningsAsErrors = null;
+        string? optimization = null;
+        string? targetDirectory = null;
+        string? binDirectory = null;
+        ProjectReferenceEntry[] references = [];
         Dictionary<string, string> globalAliases = [];
+        string[] defines = [];
+        string[] compilerArgs = [];
         MahoProjectSourcesConfiguration? sources = null;
-        HashSet<string> seenProperties = [];
+        HashSet<string> seenProperties = new(StringComparer.OrdinalIgnoreCase);
 
         SkipWhitespace();
 
         while (!IsAtEnd)
         {
-            string name = ParseIdentifier("for the project property name");
+            string propName = ParseIdentifier("for the project property name");
 
-            if (!seenProperties.Add(name))
-                throw Error($"Project property '{name}' cannot be specified more than once.");
+            if (!seenProperties.Add(propName))
+                throw Error($"Project property '{propName}' cannot be specified more than once.");
 
             SkipWhitespace();
-            Expect(':', $"after project property '{name}'");
+            Expect(':', $"after project property '{propName}'");
             SkipWhitespace();
 
-            switch (name)
+            switch (propName)
             {
+                case "Name":
+                    name = ParseString("for Name");
+                    break;
+                case "Version":
+                    version = ParseString("for Version");
+                    break;
+                case "ToolchainVersion":
+                case "MahoVersion":
+                    toolchainVersion = ParseString($"for {propName}");
+                    break;
+                case "OutputType":
+                    outputType = ParseOutputType("for OutputType");
+                    break;
                 case "ModuleName":
                     moduleName = ParseString("for ModuleName");
                     break;
@@ -189,37 +311,156 @@ public sealed class MahoProjectFileParser
                     break;
                 case "ImplicitTopLevel":
                 case "AllowImplicitTopLevel":
-                    implicitTopLevel = ParseBoolean($"for {name}");
+                    implicitTopLevel = ParseBoolean($"for {propName}");
                     break;
+                case "WarningsAsErrors":
+                    warningsAsErrors = ParseBoolean("for WarningsAsErrors");
+                    break;
+                case "Optimization":
+                    optimization = ParseString("for Optimization");
+                    break;
+                case "TargetDirectory":
+                case "TargetDir":
+                    targetDirectory = ParseString($"for {propName}");
+                    break;
+                case "BinDirectory":
+                case "BinDir":
+                    binDirectory = ParseString($"for {propName}");
+                    break;
+                case "References":
                 case "ProjectsReferenced":
-                    projectsReferenced = ParseStringArray("for ProjectsReferenced");
+                    if (references.Length > 0)
+                        throw Error("Project references cannot be specified more than once.");
+                    references = ParseReferencesArray($"for {propName}");
                     break;
                 case "GlobalAliases":
                     globalAliases = ParseStringMap("for GlobalAliases");
+                    break;
+                case "Defines":
+                    defines = ParseStringArray("for Defines");
+                    break;
+                case "CompilerArgs":
+                    compilerArgs = ParseStringArray("for CompilerArgs");
                     break;
                 case "Sources":
                     sources = ParseSourcesConfiguration("for Sources");
                     break;
                 default:
-                    throw Error($"Unknown project property '{name}'.");
+                    throw Error($"Unknown project property '{propName}'.");
             }
 
-            SkipWhitespace();
-            Expect(';', $"after project property '{name}'");
-            SkipWhitespace();
+            ConsumeOptionalStatementTerminator();
         }
 
         return new MahoProjectConfiguration
         {
+            Name = name,
+            Version = version,
+            ToolchainVersion = toolchainVersion,
+            OutputType = outputType,
             ModuleName = moduleName,
             ArtifactName = artifactName,
             EntryFile = entryFile,
             GlobalUnsafeEnabled = globalUnsafeEnabled,
             ImplicitTopLevel = implicitTopLevel,
-            ProjectsReferenced = projectsReferenced,
+            WarningsAsErrors = warningsAsErrors,
+            Optimization = optimization,
+            TargetDirectory = targetDirectory,
+            BinDirectory = binDirectory,
+            References = references,
             GlobalAliases = globalAliases,
+            Defines = defines,
+            CompilerArgs = compilerArgs,
             Sources = sources
         };
+    }
+
+    private ProjectReferenceEntry[] ParseReferencesArray(string context)
+    {
+        Expect('[', context);
+        SkipWhitespace();
+        List<ProjectReferenceEntry> entries = [];
+
+        while (CurrentChar is not ']')
+        {
+            if (CurrentChar is '{')
+            {
+                entries.Add(ParseReferenceObject(context));
+            }
+            else
+            {
+                string spec = ParseString(context);
+                entries.Add(ParseReferenceSpecString(spec));
+            }
+
+            if (!ConsumeOptionalCollectionSeparator(']'))
+                break;
+        }
+
+        Expect(']', context);
+        return [.. entries];
+    }
+
+    private ProjectReferenceEntry ParseReferenceObject(string context)
+    {
+        Expect('{', context);
+        SkipWhitespace();
+
+        string? path = null;
+        string? alias = null;
+        bool export = false;
+        HashSet<string> seen = new(StringComparer.OrdinalIgnoreCase);
+
+        while (CurrentChar is not '}')
+        {
+            string key = CurrentChar is '"'
+                ? ParseString("for reference property")
+                : ParseIdentifier("for reference property");
+
+            if (!seen.Add(key))
+                throw Error($"Property '{key}' cannot be specified more than once in reference object.");
+
+            SkipWhitespace();
+            Expect(':', $"after reference property '{key}'");
+            SkipWhitespace();
+
+            switch (key)
+            {
+                case "Path":
+                    path = ParseString("for Path in reference");
+                    break;
+                case "Alias":
+                    alias = ParseString("for Alias in reference");
+                    break;
+                case "Export":
+                    export = ParseBoolean("for Export in reference");
+                    break;
+                default:
+                    throw Error($"Unknown property '{key}' in reference object.");
+            }
+
+            if (!ConsumeOptionalCollectionSeparator('}'))
+                break;
+        }
+
+        Expect('}', context);
+
+        if (string.IsNullOrWhiteSpace(path))
+            throw Error("Reference object must specify a non-empty 'Path' property.");
+
+        return new ProjectReferenceEntry(path, string.IsNullOrWhiteSpace(alias) ? null : alias, export);
+    }
+
+    private static ProjectReferenceEntry ParseReferenceSpecString(string spec)
+    {
+        int eqIndex = spec.IndexOf('=');
+        if (eqIndex > 0)
+        {
+            string candidate = spec[..eqIndex].Trim();
+            if (candidate.Length > 0 && !candidate.Contains('/') && !candidate.Contains('\\'))
+                return new ProjectReferenceEntry(spec[(eqIndex + 1)..].Trim(), candidate);
+        }
+        return new ProjectReferenceEntry(spec);
     }
 
     private MahoProjectSourcesConfiguration ParseSourcesConfiguration(string context)
@@ -239,7 +480,9 @@ public sealed class MahoProjectFileParser
         string? directory = null;
         string[] sourceFiles = [];
         string? byName = null;
-        HashSet<string> seenProperties = [];
+        string[] include = [];
+        string[] exclude = [];
+        HashSet<string> seenProperties = new(StringComparer.OrdinalIgnoreCase);
 
         while (CurrentChar is not '}')
         {
@@ -265,23 +508,18 @@ public sealed class MahoProjectFileParser
                 case "ByName":
                     byName = ParseString("for ByName in Sources");
                     break;
+                case "Include":
+                    include = ParseStringArray("for Include in Sources");
+                    break;
+                case "Exclude":
+                    exclude = ParseStringArray("for Exclude in Sources");
+                    break;
                 default:
                     throw Error($"Unknown property '{key}' in Sources.");
             }
 
-            SkipWhitespace();
-
-            if (CurrentChar is ',')
-            {
-                current++;
-                SkipWhitespace();
-                if (CurrentChar is '}')
-                    break;
-            }
-            else
-            {
+            if (!ConsumeOptionalCollectionSeparator('}'))
                 break;
-            }
         }
 
         Expect('}', context);
@@ -290,7 +528,9 @@ public sealed class MahoProjectFileParser
         {
             Directory = directory,
             SourceFiles = sourceFiles,
-            ByName = byName
+            ByName = byName,
+            Include = include,
+            Exclude = exclude
         };
     }
 
@@ -303,19 +543,8 @@ public sealed class MahoProjectFileParser
         while (CurrentChar is not ']')
         {
             values.Add(ParseString(context));
-            SkipWhitespace();
-
-            if (CurrentChar is ',')
-            {
-                current++;
-                SkipWhitespace();
-                if (CurrentChar is ']')
-                    break;
-            }
-            else
-            {
+            if (!ConsumeOptionalCollectionSeparator(']'))
                 break;
-            }
         }
 
         Expect(']', context);
@@ -338,23 +567,24 @@ public sealed class MahoProjectFileParser
             if (!values.TryAdd(key, ParseString(context)))
                 throw Error($"Alias '{key}' cannot be specified more than once.");
 
-            SkipWhitespace();
-
-            if (CurrentChar is ',')
-            {
-                current++;
-                SkipWhitespace();
-                if (CurrentChar is '}')
-                    break;
-            }
-            else
-            {
+            if (!ConsumeOptionalCollectionSeparator('}'))
                 break;
-            }
         }
 
         Expect('}', context);
         return values;
+    }
+
+    private MahoOutputType ParseOutputType(string context)
+    {
+        string value = ParseIdentifier(context);
+
+        return value switch
+        {
+            "bin" => MahoOutputType.Bin,
+            "lib" => MahoOutputType.Lib,
+            _ => throw Error($"Expected 'bin' or 'lib' {context}.")
+        };
     }
 
     private bool ParseBoolean(string context)
@@ -418,6 +648,37 @@ public sealed class MahoProjectFileParser
         return text[start..current];
     }
 
+    private void ConsumeOptionalStatementTerminator()
+    {
+        SkipWhitespace();
+        if (CurrentChar is ';')
+        {
+            current++;
+            SkipWhitespace();
+        }
+    }
+
+    /// <summary>
+    /// Consumes an optional comma separator or relies on whitespace/newlines inside a collection.
+    /// Returns false only when the closing delimiter is reached or no more items can follow on the same line without a comma.
+    /// </summary>
+    private bool ConsumeOptionalCollectionSeparator(char closingDelimiter)
+    {
+        bool sawNewline = SkipWhitespaceTrackingNewline();
+
+        if (CurrentChar == closingDelimiter)
+            return false;
+
+        if (CurrentChar is ',')
+        {
+            current++;
+            SkipWhitespace();
+            return CurrentChar != closingDelimiter;
+        }
+
+        return sawNewline;
+    }
+
     private void Expect(char expected, string context)
     {
         if (CurrentChar != expected)
@@ -426,10 +687,63 @@ public sealed class MahoProjectFileParser
         current++;
     }
 
-    private void SkipWhitespace()
+    private void SkipWhitespace() => _ = SkipWhitespaceTrackingNewline();
+
+    private bool SkipWhitespaceTrackingNewline()
     {
-        while (!IsAtEnd && char.IsWhiteSpace(CurrentChar))
-            current++;
+        bool sawNewline = false;
+
+        while (!IsAtEnd)
+        {
+            char ch = CurrentChar;
+
+            if (char.IsWhiteSpace(ch))
+            {
+                if (ch == '\n')
+                    sawNewline = true;
+                current++;
+                continue;
+            }
+
+            if (ch == '#')
+            {
+                while (!IsAtEnd && CurrentChar != '\n')
+                    current++;
+                continue;
+            }
+
+            if (ch == '/' && current + 1 < text.Length)
+            {
+                char next = text[current + 1];
+                if (next == '/')
+                {
+                    current += 2;
+                    while (!IsAtEnd && CurrentChar != '\n')
+                        current++;
+                    continue;
+                }
+                if (next == '*')
+                {
+                    current += 2;
+                    while (!IsAtEnd)
+                    {
+                        if (CurrentChar == '\n')
+                            sawNewline = true;
+                        if (CurrentChar == '*' && current + 1 < text.Length && text[current + 1] == '/')
+                        {
+                            current += 2;
+                            break;
+                        }
+                        current++;
+                    }
+                    continue;
+                }
+            }
+
+            break;
+        }
+
+        return sawNewline;
     }
 
     private bool IsAtEnd => current >= text.Length;

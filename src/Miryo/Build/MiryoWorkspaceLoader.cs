@@ -6,31 +6,45 @@ using System.Linq;
 namespace Miryo.Build;
 
 /// <summary>
-/// Discovers, recursively resolves, and loads Miryo workspace hierarchies.
+/// Discovers, recursively resolves, validates, and loads Miryo workspace hierarchies with option inheritance.
 /// </summary>
 public static class MiryoWorkspaceLoader
 {
+    private sealed record WorkspaceInheritanceContext(
+        string? Version,
+        string? ToolchainVersion,
+        MahoOutputType? OutputType,
+        string? TargetDirectory,
+        string? BinDirectory,
+        bool? ImplicitTopLevel,
+        bool? GlobalUnsafeEnabled,
+        bool? WarningsAsErrors,
+        string? Optimization,
+        IReadOnlyList<string> Defines,
+        IReadOnlyDictionary<string, string> GlobalAliases,
+        IReadOnlyList<string> CompilerArgs);
+
     /// <summary>
     /// Loads a Miryo workspace from disk, resolving member projects and nested sub-workspaces.
     /// </summary>
-    /// <param name="workspaceFilePath">Path to the <c>.mrws</c> workspace file.</param>
-    /// <param name="customTargetDirectory">Optional override for the workspace target directory.</param>
-    /// <returns>A fully resolved <see cref="MiryoWorkspace"/> instance.</returns>
-    public static MiryoWorkspace Load(string workspaceFilePath, string? customTargetDirectory = null)
+    public static MiryoWorkspace Load(string workspaceFilePath, string? customTargetDirectory = null, string? profileName = null)
     {
         string fullPath = Path.GetFullPath(workspaceFilePath);
         if (!File.Exists(fullPath))
             throw new FileNotFoundException($"Workspace file not found: {fullPath}", fullPath);
 
         var callStack = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        return LoadInternal(fullPath, callStack, parentShared: null, customTargetDirectory: customTargetDirectory);
+        return LoadInternal(fullPath, callStack, parentContext: null, breadcrumb: null, depth: 0, customTargetDirectory: customTargetDirectory, profileName: profileName);
     }
 
     private static MiryoWorkspace LoadInternal(
         string workspaceFilePath,
         HashSet<string> callStack,
-        MiryoWorkspaceSharedConfiguration? parentShared,
-        string? customTargetDirectory)
+        WorkspaceInheritanceContext? parentContext,
+        string? breadcrumb,
+        int depth,
+        string? customTargetDirectory,
+        string? profileName)
     {
         string canonicalPath = Path.GetFullPath(workspaceFilePath);
         if (!callStack.Add(canonicalPath))
@@ -46,10 +60,20 @@ public static class MiryoWorkspaceLoader
         string workspaceName = config.Name
             ?? Path.GetFileNameWithoutExtension(canonicalPath);
 
-        // Effective shared config = parent shared merged with current workspace shared
-        var effectiveShared = MergeSharedConfigs(parentShared, config.Shared);
+        if (depth > 0 && config.Root)
+        {
+            throw new InvalidOperationException(
+                $"Nested workspace '{workspaceName}' ('{canonicalPath}') cannot declare 'Root: true'.");
+        }
+
+        string currentBreadcrumb = string.IsNullOrEmpty(breadcrumb)
+            ? workspaceName
+            : $"{breadcrumb} / {workspaceName}";
+
+        var effectiveContext = MergeWorkspaceContext(parentContext, config, workspaceDir, profileName);
 
         var childWorkspaces = new List<MiryoWorkspace>();
+        var directProjects = new List<MahoProject>();
         var projects = new Dictionary<string, MahoProject>(StringComparer.OrdinalIgnoreCase);
 
         var candidatePaths = ResolveMemberPaths(workspaceDir, config.Members, config.Exclude);
@@ -61,7 +85,7 @@ public static class MiryoWorkspaceLoader
                 string ext = Path.GetExtension(path);
                 if (string.Equals(ext, ".mrws", StringComparison.OrdinalIgnoreCase))
                 {
-                    var childWs = LoadInternal(path, callStack, effectiveShared, customTargetDirectory);
+                    var childWs = LoadInternal(path, callStack, effectiveContext, currentBreadcrumb, depth + 1, customTargetDirectory, profileName);
                     childWorkspaces.Add(childWs);
 
                     foreach (var childProj in childWs.Projects)
@@ -69,7 +93,8 @@ public static class MiryoWorkspaceLoader
                 }
                 else if (string.Equals(ext, ".mhpr", StringComparison.OrdinalIgnoreCase))
                 {
-                    var proj = LoadAndApplyShared(path, effectiveShared);
+                    var proj = LoadAndApplyInherited(path, effectiveContext, workspaceName, currentBreadcrumb);
+                    directProjects.Add(proj);
                     projects[Path.GetFullPath(proj.ProjectFilePath)] = proj;
                 }
             }
@@ -78,7 +103,7 @@ public static class MiryoWorkspaceLoader
                 string? wsFile = MiryoBuildSystem.FindWorkspaceFile(path);
                 if (wsFile != null)
                 {
-                    var childWs = LoadInternal(wsFile, callStack, effectiveShared, customTargetDirectory);
+                    var childWs = LoadInternal(wsFile, callStack, effectiveContext, currentBreadcrumb, depth + 1, customTargetDirectory, profileName);
                     childWorkspaces.Add(childWs);
 
                     foreach (var childProj in childWs.Projects)
@@ -89,7 +114,8 @@ public static class MiryoWorkspaceLoader
                     string? projFile = MiryoBuildSystem.FindProjectFile(path);
                     if (projFile != null)
                     {
-                        var proj = LoadAndApplyShared(projFile, effectiveShared);
+                        var proj = LoadAndApplyInherited(projFile, effectiveContext, workspaceName, currentBreadcrumb);
+                        directProjects.Add(proj);
                         projects[Path.GetFullPath(proj.ProjectFilePath)] = proj;
                     }
                     else
@@ -114,65 +140,155 @@ public static class MiryoWorkspaceLoader
             config,
             projectList,
             childWorkspaces,
-            customTargetDirectory);
+            customTargetDirectory,
+            directProjects,
+            effectiveContext.Version,
+            effectiveContext.ToolchainVersion,
+            effectiveContext.TargetDirectory,
+            effectiveContext.BinDirectory);
     }
 
-    private static MahoProject LoadAndApplyShared(string projectFilePath, MiryoWorkspaceSharedConfiguration? shared)
+    private static MahoProject LoadAndApplyInherited(
+        string projectFilePath,
+        WorkspaceInheritanceContext context,
+        string owningWorkspaceName,
+        string owningBreadcrumb)
     {
         var project = MiryoBuildSystem.LoadProject(projectFilePath);
+        var cfg = project.Configuration;
 
-        if (shared == null)
-            return project;
-
-        // Apply shared aliases (project-level aliases take precedence)
-        var mergedAliases = new Dictionary<string, string>(shared.GlobalAliases, StringComparer.Ordinal);
+        // Project-level explicit settings override workspace inherited settings
+        var mergedAliases = new Dictionary<string, string>(context.GlobalAliases, StringComparer.Ordinal);
         foreach (var (k, v) in project.GlobalAliases)
             mergedAliases[k] = v;
 
-        bool effectiveUnsafe = project.GlobalUnsafeEnabled || (shared.GlobalUnsafeEnabled == true);
+        var mergedDefines = MergeUnique(context.Defines, cfg.Defines);
+        var mergedCompilerArgs = MergeList(context.CompilerArgs, cfg.CompilerArgs);
+
+        bool effectiveImplicitTopLevel = cfg.ImplicitTopLevel ?? context.ImplicitTopLevel ?? false;
+        bool effectiveUnsafe = cfg.GlobalUnsafeEnabled ?? context.GlobalUnsafeEnabled ?? false;
+        bool effectiveWarningsAsErrors = cfg.WarningsAsErrors ?? context.WarningsAsErrors ?? false;
+        string? effectiveVersion = cfg.Version ?? context.Version;
+        string? effectiveToolchain = cfg.ToolchainVersion ?? context.ToolchainVersion;
+        MahoOutputType effectiveOutputType = cfg.OutputType ?? context.OutputType ?? project.OutputType;
+        string? effectiveOptimization = cfg.Optimization ?? context.Optimization;
+        string? effectiveTargetDir = project.TargetDirectory ?? context.TargetDirectory;
+        string? effectiveBinDir = project.BinDirectory ?? context.BinDirectory;
 
         return new MahoProject(
             project.ProjectName,
             project.ProjectDirectory,
             project.ProjectFilePath,
-            project.Configuration,
+            cfg,
             project.SourceFiles,
             project.EntryFile,
-            project.ImplicitTopLevel,
+            effectiveImplicitTopLevel,
             effectiveUnsafe,
             project.ProjectsReferenced,
-            mergedAliases);
+            mergedAliases,
+            moduleName: cfg.ModuleName,
+            artifactName: cfg.ArtifactName,
+            version: effectiveVersion,
+            toolchainVersion: effectiveToolchain,
+            outputType: effectiveOutputType,
+            warningsAsErrors: effectiveWarningsAsErrors,
+            optimization: effectiveOptimization,
+            targetDirectory: effectiveTargetDir,
+            binDirectory: effectiveBinDir,
+            defines: mergedDefines,
+            compilerArgs: mergedCompilerArgs,
+            references: project.References,
+            owningWorkspaceName: owningWorkspaceName,
+            owningWorkspaceBreadcrumb: owningBreadcrumb);
     }
 
-    private static MiryoWorkspaceSharedConfiguration? MergeSharedConfigs(
-        MiryoWorkspaceSharedConfiguration? parent,
-        MiryoWorkspaceSharedConfiguration? current)
+    private static WorkspaceInheritanceContext MergeWorkspaceContext(
+        WorkspaceInheritanceContext? parent,
+        MiryoWorkspaceConfiguration current,
+        string workspaceDir,
+        string? profileName)
     {
-        if (parent == null && current == null)
-            return null;
+        var shared = current.Shared;
+        MiryoWorkspaceSharedConfiguration? profile = null;
+        if (!string.IsNullOrWhiteSpace(profileName) && current.Profiles.TryGetValue(profileName, out var foundProfile))
+            profile = foundProfile;
+
+        string? ownTargetRaw = profile?.TargetDirectory ?? shared?.TargetDirectory ?? current.TargetDirectory;
+        string? resolvedTarget = ownTargetRaw is not null
+            ? ResolveDir(workspaceDir, ownTargetRaw)
+            : parent?.TargetDirectory;
+
+        string? ownBinRaw = profile?.BinDirectory ?? shared?.BinDirectory ?? current.BinDirectory;
+        string? resolvedBin = ownBinRaw is not null
+            ? ResolveDir(workspaceDir, ownBinRaw)
+            : parent?.BinDirectory;
 
         var aliases = new Dictionary<string, string>(StringComparer.Ordinal);
-        if (parent != null)
+        if (parent is not null)
         {
             foreach (var (k, v) in parent.GlobalAliases)
                 aliases[k] = v;
         }
-        if (current != null)
+        if (shared is not null)
         {
-            foreach (var (k, v) in current.GlobalAliases)
+            foreach (var (k, v) in shared.GlobalAliases)
+                aliases[k] = v;
+        }
+        if (profile is not null)
+        {
+            foreach (var (k, v) in profile.GlobalAliases)
                 aliases[k] = v;
         }
 
-        bool? unsafeEnabled = current?.GlobalUnsafeEnabled ?? parent?.GlobalUnsafeEnabled;
+        var defines = MergeUnique(parent?.Defines, shared?.Defines, profile?.Defines);
+        var compilerArgs = MergeList(parent?.CompilerArgs, shared?.CompilerArgs, profile?.CompilerArgs);
 
-        return new MiryoWorkspaceSharedConfiguration
-        {
-            GlobalAliases = aliases,
-            GlobalUnsafeEnabled = unsafeEnabled
-        };
+        return new WorkspaceInheritanceContext(
+            Version: profile?.Version ?? shared?.Version ?? current.Version ?? parent?.Version,
+            ToolchainVersion: profile?.ToolchainVersion ?? shared?.ToolchainVersion ?? current.ToolchainVersion ?? parent?.ToolchainVersion,
+            OutputType: profile?.OutputType ?? shared?.OutputType ?? parent?.OutputType,
+            TargetDirectory: resolvedTarget,
+            BinDirectory: resolvedBin,
+            ImplicitTopLevel: profile?.ImplicitTopLevel ?? shared?.ImplicitTopLevel ?? parent?.ImplicitTopLevel,
+            GlobalUnsafeEnabled: profile?.GlobalUnsafeEnabled ?? shared?.GlobalUnsafeEnabled ?? parent?.GlobalUnsafeEnabled,
+            WarningsAsErrors: profile?.WarningsAsErrors ?? shared?.WarningsAsErrors ?? parent?.WarningsAsErrors,
+            Optimization: profile?.Optimization ?? shared?.Optimization ?? parent?.Optimization,
+            Defines: defines,
+            GlobalAliases: aliases,
+            CompilerArgs: compilerArgs);
     }
 
-    private static List<string> ResolveMemberPaths(string baseDir, string[] memberPatterns, string[] excludePatterns)
+    private static string ResolveDir(string baseDir, string dir) =>
+        Path.IsPathRooted(dir) ? Path.GetFullPath(dir) : Path.GetFullPath(Path.Combine(baseDir, dir));
+
+    private static string[] MergeUnique(params IReadOnlyList<string>?[] lists)
+    {
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var result = new List<string>();
+        foreach (var list in lists)
+        {
+            if (list is null) continue;
+            foreach (string item in list)
+            {
+                if (seen.Add(item))
+                    result.Add(item);
+            }
+        }
+        return [.. result];
+    }
+
+    private static string[] MergeList(params IReadOnlyList<string>?[] lists)
+    {
+        var result = new List<string>();
+        foreach (var list in lists)
+        {
+            if (list is null) continue;
+            result.AddRange(list);
+        }
+        return [.. result];
+    }
+
+    internal static List<string> ResolveMemberPaths(string baseDir, string[] memberPatterns, string[] excludePatterns)
     {
         var results = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
@@ -182,7 +298,6 @@ public static class MiryoWorkspaceLoader
             if (string.IsNullOrEmpty(pattern))
                 continue;
 
-            // Handle globbing if pattern contains wildcards
             if (pattern.Contains('*') || pattern.Contains('?'))
             {
                 var matches = ExpandGlob(baseDir, pattern);
@@ -198,13 +313,12 @@ public static class MiryoWorkspaceLoader
             }
         }
 
-        // Apply exclusions
         if (excludePatterns.Length > 0)
         {
             var toRemove = new List<string>();
             foreach (string path in results)
             {
-                if (IsExcluded(path, baseDir, excludePatterns))
+                if (GlobMatcher.IsExcluded(path, baseDir, excludePatterns))
                     toRemove.Add(path);
             }
             foreach (string rem in toRemove)
@@ -251,17 +365,13 @@ public static class MiryoWorkspaceLoader
 
         var matches = new List<string>();
 
-        // Check matching directories
         foreach (string dir in Directory.GetDirectories(searchRoot, "*", searchOption))
         {
             string rel = Path.GetRelativePath(baseDir, dir).Replace('\\', '/');
-            if (WildcardMatch(rel, normalized) || WildcardMatch(Path.GetFileName(dir), fileSearchPattern))
-            {
+            if (GlobMatcher.WildcardMatch(rel, normalized) || GlobMatcher.WildcardMatch(Path.GetFileName(dir), fileSearchPattern))
                 matches.Add(dir);
-            }
         }
 
-        // Check matching files (.mrws and .mhpr)
         foreach (string file in Directory.GetFiles(searchRoot, "*", searchOption))
         {
             string ext = Path.GetExtension(file);
@@ -269,75 +379,11 @@ public static class MiryoWorkspaceLoader
                 string.Equals(ext, ".mrws", StringComparison.OrdinalIgnoreCase))
             {
                 string rel = Path.GetRelativePath(baseDir, file).Replace('\\', '/');
-                if (WildcardMatch(rel, normalized) || WildcardMatch(Path.GetFileName(file), fileSearchPattern))
-                {
+                if (GlobMatcher.WildcardMatch(rel, normalized) || GlobMatcher.WildcardMatch(Path.GetFileName(file), fileSearchPattern))
                     matches.Add(file);
-                }
             }
         }
 
         return matches;
     }
-
-    private static bool IsExcluded(string path, string baseDir, string[] excludePatterns)
-    {
-        string relPath = Path.GetRelativePath(baseDir, path).Replace('\\', '/');
-        string fileName = Path.GetFileName(path);
-
-        foreach (string rawEx in excludePatterns)
-        {
-            string ex = rawEx.Trim().Replace('\\', '/').TrimEnd('/');
-            if (WildcardMatch(relPath, ex) || WildcardMatch(fileName, ex) || relPath.StartsWith(ex + "/", StringComparison.OrdinalIgnoreCase))
-                return true;
-        }
-
-        return false;
-    }
-
-    private static bool WildcardMatch(string text, string pattern)
-    {
-        if (pattern == "*" || pattern == "**")
-            return true;
-
-        return SimpleWildcardMatch(text, pattern, 0, 0);
-    }
-
-    private static bool SimpleWildcardMatch(string text, string pattern, int tIdx, int pIdx)
-    {
-        while (pIdx < pattern.Length && tIdx < text.Length)
-        {
-            if (pattern[pIdx] == '*')
-            {
-                while (pIdx < pattern.Length && pattern[pIdx] == '*')
-                    pIdx++;
-
-                if (pIdx == pattern.Length)
-                    return true;
-
-                for (int i = tIdx; i < text.Length; i++)
-                {
-                    if (SimpleWildcardMatch(text, pattern, i, pIdx))
-                        return true;
-                }
-
-                return false;
-            }
-
-            if (pattern[pIdx] == '?' || char.ToLowerInvariant(pattern[pIdx]) == char.ToLowerInvariant(text[tIdx]))
-            {
-                pIdx++;
-                tIdx++;
-            }
-            else
-            {
-                return false;
-            }
-        }
-
-        while (pIdx < pattern.Length && pattern[pIdx] == '*')
-            pIdx++;
-
-        return pIdx == pattern.Length && tIdx == text.Length;
-    }
 }
-

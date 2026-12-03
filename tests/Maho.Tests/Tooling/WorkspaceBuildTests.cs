@@ -57,13 +57,22 @@ public sealed class WorkspaceBuildTests
         var ex1 = Assert.Throws<MahoProjectParseException>(() => MahoProjectFileParser.ParseWorkspace(invalidKeyDsl));
         Assert.Contains("Unknown workspace property 'UnknownProp'", ex1.Message);
 
-        string missingSemicolonDsl = """
-            Name : "BadWorkspace"
-            Members : [ "A" ];
+        string semicolonFreeDsl = """
+            Name : "GoodWorkspace"
+            Members : [ "A" ]
             """;
 
-        var ex2 = Assert.Throws<MahoProjectParseException>(() => MahoProjectFileParser.ParseWorkspace(missingSemicolonDsl));
-        Assert.Contains("Expected ';'", ex2.Message);
+        var parsed = MahoProjectFileParser.ParseWorkspace(semicolonFreeDsl);
+        Assert.Equal("GoodWorkspace", parsed.Name);
+        Assert.Single(parsed.Members);
+
+        string missingColonDsl = """
+            Name "BadWorkspace"
+            Members : [ "A" ]
+            """;
+
+        var ex2 = Assert.Throws<MahoProjectParseException>(() => MahoProjectFileParser.ParseWorkspace(missingColonDsl));
+        Assert.Contains("Expected ':'", ex2.Message);
     }
 
     [Fact]
@@ -653,6 +662,212 @@ public sealed class WorkspaceBuildTests
         }
         finally
         {
+            Directory.Delete(tempDir, true);
+        }
+    }
+
+    [Fact]
+    public void ProjectAndWorkspaceParser_SupportsSemicolonFreeKeywordsCommentsAndReferenceDicts()
+    {
+        string projDsl = """
+            // Comment line
+            # Hash comment
+            /* Block comment */
+            Name: "CliApp"
+            Version: "1.2.0"
+            ToolchainVersion: "0.2"
+            OutputType: bin
+            ModuleName: "CliApp"
+            ArtifactName: "cli-app"
+            EntryFile: "src/Main.mh"
+            ImplicitTopLevel: true
+            GlobalUnsafeEnabled: false
+            WarningsAsErrors: true
+            Optimization: "O2"
+            TargetDirectory: "target"
+            BinDirectory: "../../bin"
+            References: [
+                "../Log/Log.mhpr",
+                { Path: "../Core/Core.mhpr", Alias: "Core", Export: true }
+            ]
+            GlobalAliases: {
+                Int: "Std.Int32"
+            }
+            Defines: [ "CLI", "RELEASE" ]
+            CompilerArgs: [ "--diagnostic-paths", "project" ]
+            Sources: {
+                Directory: "src"
+                Include: [ "**/*.mh" ]
+                Exclude: [ "Scratch.mh" ]
+            }
+            """;
+
+        var cfg = MahoProjectFileParser.Parse(projDsl);
+        Assert.Equal("CliApp", cfg.Name);
+        Assert.Equal("1.2.0", cfg.Version);
+        Assert.Equal("0.2", cfg.ToolchainVersion);
+        Assert.Equal(MahoOutputType.Bin, cfg.OutputType);
+        Assert.Equal(false, cfg.GlobalUnsafeEnabled);
+        Assert.Equal(true, cfg.WarningsAsErrors);
+        Assert.Equal("O2", cfg.Optimization);
+        Assert.Equal("../../bin", cfg.BinDirectory);
+        Assert.Equal(2, cfg.References.Length);
+        Assert.Equal("../Log/Log.mhpr", cfg.References[0].Path);
+        Assert.Null(cfg.References[0].Alias);
+        Assert.Equal("../Core/Core.mhpr", cfg.References[1].Path);
+        Assert.Equal("Core", cfg.References[1].Alias);
+        Assert.True(cfg.References[1].Export);
+        Assert.Equal(["../Log/Log.mhpr", "Core=../Core/Core.mhpr"], cfg.ProjectsReferenced);
+        Assert.Equal(["CLI", "RELEASE"], cfg.Defines);
+        Assert.Equal(["--diagnostic-paths", "project"], cfg.CompilerArgs);
+        Assert.NotNull(cfg.Sources);
+        Assert.Equal(["**/*.mh"], cfg.Sources!.Include);
+        Assert.Equal(["Scratch.mh"], cfg.Sources.Exclude);
+    }
+
+    [Fact]
+    public void WorkspaceLoader_NestedInheritanceAndOverrides_RejectsNestedRoot()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "MiryoWs_Inherit_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+
+        try
+        {
+            string subDir = Path.Combine(tempDir, "sub");
+            string subProjDir = Path.Combine(subDir, "SubLib");
+            Directory.CreateDirectory(subProjDir);
+
+            // Inner project explicitly sets GlobalUnsafeEnabled: false overriding outer Shared: true, and inherits Version/ToolchainVersion/BinDirectory
+            File.WriteAllText(Path.Combine(subProjDir, "SubLib.mhpr"), """
+                OutputType: lib
+                GlobalUnsafeEnabled: false
+                EntryFile: "Lib.mh"
+                """);
+            File.WriteAllText(Path.Combine(subProjDir, "Lib.mh"), "public struct SubLibItem;");
+
+            string subWs = Path.Combine(subDir, "Sub.mrws");
+            File.WriteAllText(subWs, """
+                Name: "SubTools"
+                Members: [ "SubLib" ]
+                Shared: {
+                    GlobalAliases: { Inner: "Std.Inner" }
+                }
+                """);
+
+            string rootWs = Path.Combine(tempDir, "Root.mrws");
+            File.WriteAllText(rootWs, """
+                Name: "RootSuite"
+                Root: true
+                Version: "0.9.0"
+                ToolchainVersion: "0.2"
+                BinDirectory: "dist/bin"
+                Members: [ "sub/Sub.mrws" ]
+                Shared: {
+                    GlobalUnsafeEnabled: true
+                    WarningsAsErrors: true
+                    GlobalAliases: { Outer: "Std.Outer" }
+                }
+                """);
+
+            var ws = MiryoBuildSystem.LoadWorkspace(rootWs);
+            Assert.True(ws.IsRoot);
+            Assert.Equal("0.9.0", ws.Version);
+            Assert.Equal("0.2", ws.ToolchainVersion);
+            Assert.Equal(Path.Combine(tempDir, "dist", "bin"), ws.BinDirectory);
+
+            var subLib = ws.DependencyGraph.FindProject("SubLib");
+            Assert.NotNull(subLib);
+            Assert.Equal("0.9.0", subLib!.Version);
+            Assert.Equal("0.2", subLib.ToolchainVersion);
+            Assert.Equal(MahoOutputType.Lib, subLib.OutputType);
+            Assert.False(subLib.GlobalUnsafeEnabled); // explicit false overrode outer true
+            Assert.True(subLib.WarningsAsErrors);
+            Assert.Equal(Path.Combine(tempDir, "dist", "bin"), subLib.BinDirectory);
+            Assert.Equal("Std.Outer", subLib.GlobalAliases["Outer"]);
+            Assert.Equal("Std.Inner", subLib.GlobalAliases["Inner"]);
+            Assert.Equal("RootSuite / SubTools", subLib.OwningWorkspaceBreadcrumb);
+
+            // Nested workspace declaring Root: true must fail
+            File.WriteAllText(subWs, """
+                Name: "SubTools"
+                Root: true
+                Members: [ "SubLib" ]
+                """);
+            var ex = Assert.Throws<InvalidOperationException>(() => MiryoBuildSystem.LoadWorkspace(rootWs));
+            Assert.Contains("cannot declare 'Root: true'", ex.Message);
+        }
+        finally
+        {
+            Directory.Delete(tempDir, true);
+        }
+    }
+
+    [Fact]
+    public void MiryoCommandLine_NestedWorkspaceBuild_DisplaysWorkspaceHierarchyAndRollups()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "MiryoWs_NestedBuild_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        string originalCwd = Directory.GetCurrentDirectory();
+
+        try
+        {
+            Directory.SetCurrentDirectory(tempDir);
+
+            string subDir = Path.Combine(tempDir, "sub");
+            string subLibDir = Path.Combine(subDir, "SubLib");
+            Directory.CreateDirectory(subLibDir);
+            File.WriteAllText(Path.Combine(subLibDir, "SubLib.mhpr"), "OutputType: lib\nEntryFile: \"Lib.mh\"\nImplicitTopLevel: true\n");
+            File.WriteAllText(Path.Combine(subLibDir, "Lib.mh"), "public struct SubWidget;");
+            File.WriteAllText(Path.Combine(subDir, "Sub.mrws"), """
+                Name: "SubTools"
+                Version: "0.2.0"
+                Members: [ "SubLib" ]
+                """);
+
+            string appDir = Path.Combine(tempDir, "App");
+            Directory.CreateDirectory(appDir);
+            File.WriteAllText(Path.Combine(appDir, "App.mhpr"), """
+                OutputType: bin
+                EntryFile: "App.mh"
+                ImplicitTopLevel: true
+                References: [
+                    { Path: "../sub/SubLib/SubLib.mhpr", Alias: "SubLib" }
+                ]
+                """);
+            File.WriteAllText(Path.Combine(appDir, "App.mh"), "public struct AppMain;");
+
+            string rootWs = Path.Combine(tempDir, "Root.mrws");
+            File.WriteAllText(rootWs, """
+                Name: "RootSuite"
+                Root: true
+                Members: [ "App", "sub/Sub.mrws" ]
+                """);
+
+            string mahocDll = Path.Combine(AppContext.BaseDirectory, "mahoc.dll");
+            string configFile = Path.Combine(tempDir, "miryo.config");
+            File.WriteAllText(configFile, $"""
+                [tools]
+                mahoc = ["{mahocDll}"]
+                """);
+
+            using var swOut = new StringWriter();
+            using var swErr = new StringWriter();
+            int exitCode = MiryoCommandLine.Run(["build", "--color", "never", "--check", "--config", configFile, rootWs], swOut, swErr);
+
+            Assert.Equal(0, exitCode);
+            string output = swOut.ToString();
+            Assert.Contains("Building workspace 'RootSuite' [root] (1 nested workspaces, 2 projects)", output);
+            Assert.Contains("Workspace 'SubTools'", output);
+            Assert.Contains("== Workspace 'RootSuite / SubTools' ==", output);
+            Assert.Contains("[RootSuite / SubTools] Building 'SubLib'", output);
+            Assert.Contains("== Workspace 'RootSuite' ==", output);
+            Assert.Contains("[RootSuite] Building 'App'", output);
+            Assert.Contains("workspace summary:", output);
+            Assert.Contains("RootSuite / SubTools: succeeded: 1", output);
+        }
+        finally
+        {
+            Directory.SetCurrentDirectory(originalCwd);
             Directory.Delete(tempDir, true);
         }
     }

@@ -6,8 +6,8 @@ using System.Text.Json.Serialization;
 namespace Miryo.Toolchain;
 
 /// <summary>
-/// Server/root manifest (~/.maho/server/manifest.json) describing active versions and installed toolchains.
-/// Managed by Miryo as the toolchain manager.
+/// Server/root manifest (server/manifest.json) describing active versions and installed toolchains.
+/// Managed by Miryo as the standard toolchain manager.
 /// </summary>
 public sealed record ToolchainRootManifest(
     [property: JsonPropertyName("activeCompilerVersion")] string ActiveCompilerVersion,
@@ -38,7 +38,7 @@ public sealed record ToolchainRootManifest(
 }
 
 /// <summary>
-/// Binary manifest (~/.maho/bin/manifest.json) describing miryo and updater utilities.
+/// Binary manifest (miryo/manifest.json) describing miryo and updater utilities.
 /// </summary>
 public sealed record BinManifest(
     [property: JsonPropertyName("version")] string Version,
@@ -67,7 +67,7 @@ public sealed record BinManifest(
 }
 
 /// <summary>
-/// Tool manifest (~/.maho/tools/{version}/manifest.json) declaring tool metadata.
+/// Tool manifest (tools/{version}/manifest.json) declaring tool metadata.
 /// </summary>
 public sealed record ToolManifest(
     [property: JsonPropertyName("version")] string Version,
@@ -83,8 +83,7 @@ public sealed record ToolManifest(
             return new ToolManifest("0.2.0", "0.2", new Dictionary<string, string>
             {
                 ["mahoc"] = "mahoc",
-                ["maho-server"] = "maho-server",
-                ["maho-ls"] = "maho-ls"
+                ["maho-server"] = "maho-server"
             });
         }
         string json = File.ReadAllText(path);
@@ -102,7 +101,7 @@ public sealed record ToolManifest(
 }
 
 /// <summary>
-/// Compiler manifest (~/.maho/compiler/{version}/manifest.json).
+/// Compiler manifest (compiler/{version}/manifest.json).
 /// </summary>
 public sealed record CompilerManifest(
     [property: JsonPropertyName("version")] string Version,

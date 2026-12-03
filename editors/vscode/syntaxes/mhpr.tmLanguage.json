@@ -4,9 +4,11 @@
   "scopeName": "source.mhpr",
   "patterns": [
     { "name": "comment.line.double-slash.mhpr", "match": "//.*$" },
+    { "name": "comment.line.number-sign.mhpr", "match": "#.*$" },
+    { "name": "comment.block.mhpr", "begin": "/\\*", "end": "\\*/" },
     { "name": "string.quoted.double.mhpr", "begin": "\"", "end": "\"", "patterns": [ { "name": "constant.character.escape.mhpr", "match": "\\\\." } ] },
     { "name": "constant.language.boolean.mhpr", "match": "\\b(true|false)\\b" },
-    { "name": "support.type.property-name.mhpr", "match": "\\b(Name|ModuleName|ArtifactName|EntryFile|ImplicitTopLevel|GlobalUnsafeEnabled|ProjectsReferenced|GlobalAliases|Sources|Directory|SourceFiles|ByName|Members|Default|DefaultProjects|Exclude|TargetDirectory|TargetDir|Shared)\\b" }
+    { "name": "constant.language.output-type.mhpr", "match": "\\b(bin|lib)\\b" },
+    { "name": "support.type.property-name.mhpr", "match": "\\b(Name|Root|Version|ToolchainVersion|MahoVersion|OutputType|ModuleName|ArtifactName|EntryFile|ImplicitTopLevel|AllowImplicitTopLevel|GlobalUnsafeEnabled|WarningsAsErrors|Optimization|References|ProjectsReferenced|Path|Alias|Export|GlobalAliases|Defines|CompilerArgs|Sources|Directory|SourceFiles|ByName|Include|Exclude|Members|Default|DefaultProjects|TargetDirectory|TargetDir|BinDirectory|BinDir|Shared|Profiles)\\b" }
   ]
 }
-

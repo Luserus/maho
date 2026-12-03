@@ -19,4 +19,14 @@ public sealed class MahoProjectSourcesConfiguration
     /// Optional file search pattern (e.g. <c>"*.mh"</c>).
     /// </summary>
     public string? ByName { get; init; }
+
+    /// <summary>
+    /// Optional glob patterns to include relative to <see cref="Directory"/>.
+    /// </summary>
+    public string[] Include { get; init; } = [];
+
+    /// <summary>
+    /// Optional glob patterns to exclude relative to <see cref="Directory"/>.
+    /// </summary>
+    public string[] Exclude { get; init; } = [];
 }

@@ -15,14 +15,10 @@ public sealed class ProjectDependencyGraph
     private readonly Dictionary<MahoProject, HashSet<MahoProject>> directDependencies = [];
     private readonly Dictionary<MahoProject, HashSet<MahoProject>> directDependents = [];
 
-    /// <summary>
-    /// All projects participating in this dependency graph.
-    /// </summary>
+    /// <summary> All projects participating in this dependency graph. </summary>
     public IReadOnlyList<MahoProject> AllProjects { get; }
 
-    /// <summary>
-    /// Projects partitioned into topological execution tiers. Projects within the same tier have no inter-dependencies.
-    /// </summary>
+    /// <summary> Projects partitioned into topological execution tiers. </summary>
     public IReadOnlyList<IReadOnlyList<MahoProject>> Tiers { get; }
 
     public ProjectDependencyGraph(IEnumerable<MahoProject> projects)
@@ -38,7 +34,6 @@ public sealed class ProjectDependencyGraph
             directDependents[project] = [];
         }
 
-        // Build edges
         foreach (var project in AllProjects)
         {
             foreach (string refSpec in project.ProjectsReferenced)
@@ -48,7 +43,6 @@ public sealed class ProjectDependencyGraph
                     ? Path.GetFullPath(refPath)
                     : Path.GetFullPath(Path.Combine(project.ProjectDirectory, refPath));
 
-                // If resolved path is a directory, probe for project file inside it
                 if (Directory.Exists(resolvedPath))
                 {
                     string? innerFile = MiryoBuildSystem.FindProjectFile(resolvedPath);
@@ -69,12 +63,25 @@ public sealed class ProjectDependencyGraph
     }
 
     /// <summary>
-    /// Finds a workspace project by its logical name or project file path.
+    /// Finds a workspace project by its logical name, <c>Workspace/Project</c> qualifier, or project file path.
     /// </summary>
     public MahoProject? FindProject(string nameOrPath)
     {
         if (projectsByName.TryGetValue(nameOrPath, out var proj))
             return proj;
+
+        int slashIdx = nameOrPath.LastIndexOf('/');
+        if (slashIdx > 0 && slashIdx < nameOrPath.Length - 1)
+        {
+            string wsPart = nameOrPath[..slashIdx].Trim();
+            string projPart = nameOrPath[(slashIdx + 1)..].Trim();
+            var qualified = AllProjects.FirstOrDefault(p =>
+                string.Equals(p.ProjectName, projPart, StringComparison.OrdinalIgnoreCase) &&
+                (string.Equals(p.OwningWorkspaceName, wsPart, StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(p.OwningWorkspaceBreadcrumb?.Replace(" / ", "/", StringComparison.Ordinal), wsPart, StringComparison.OrdinalIgnoreCase)));
+            if (qualified is not null)
+                return qualified;
+        }
 
         string fullPath = Path.GetFullPath(nameOrPath);
         if (projectsByPath.TryGetValue(fullPath, out proj))
@@ -83,15 +90,28 @@ public sealed class ProjectDependencyGraph
         return null;
     }
 
-    /// <summary>
-    /// Returns direct workspace dependencies of the given project.
-    /// </summary>
+    /// <summary> Resolves a project name or workspace wildcard (e.g. <c>Tools/*</c>) to matching workspace projects. </summary>
+    public IReadOnlyList<MahoProject> ResolveTargets(string spec)
+    {
+        if (spec.EndsWith("/*", StringComparison.Ordinal))
+        {
+            string wsName = spec[..^2].Trim();
+            return AllProjects
+                .Where(p => string.Equals(p.OwningWorkspaceName, wsName, StringComparison.OrdinalIgnoreCase) ||
+                            (p.OwningWorkspaceBreadcrumb?.Split(" / ", StringSplitOptions.TrimEntries)
+                                .Contains(wsName, StringComparer.OrdinalIgnoreCase) == true))
+                .ToList();
+        }
+
+        var single = FindProject(spec);
+        return single is not null ? [single] : [];
+    }
+
+    /// <summary> Returns direct workspace dependencies of the given project. </summary>
     public IReadOnlySet<MahoProject> GetDirectDependencies(MahoProject project) =>
         directDependencies.TryGetValue(project, out var deps) ? deps : new HashSet<MahoProject>();
 
-    /// <summary>
-    /// Returns all transitive workspace dependencies of the given project in dependency order.
-    /// </summary>
+    /// <summary> Returns all transitive workspace dependencies of the given project. </summary>
     public IReadOnlySet<MahoProject> GetTransitiveDependencies(MahoProject project)
     {
         var visited = new HashSet<MahoProject>();
@@ -115,8 +135,6 @@ public sealed class ProjectDependencyGraph
     /// <summary>
     /// Computes a pruned topological execution plan containing only the targeted projects and their required transitive dependencies.
     /// </summary>
-    /// <param name="targetProjectNames">Names or paths of the target projects to build.</param>
-    /// <returns>A filtered list of topological execution tiers containing only necessary projects.</returns>
     public IReadOnlyList<IReadOnlyList<MahoProject>> GetExecutionPlan(IEnumerable<string> targetProjectNames)
     {
         var targets = new HashSet<MahoProject>();
@@ -124,11 +142,16 @@ public sealed class ProjectDependencyGraph
 
         foreach (string name in targetProjectNames)
         {
-            var p = FindProject(name);
-            if (p != null)
-                targets.Add(p);
+            var resolved = ResolveTargets(name);
+            if (resolved.Count > 0)
+            {
+                foreach (var p in resolved)
+                    targets.Add(p);
+            }
             else
+            {
                 missing.Add(name);
+            }
         }
 
         if (missing.Count > 0)
@@ -139,7 +162,6 @@ public sealed class ProjectDependencyGraph
                 $"Available projects: {available}");
         }
 
-        // Collect all targets and their transitive dependencies
         var requiredProjects = new HashSet<MahoProject>();
         foreach (var target in targets)
         {
@@ -231,7 +253,6 @@ public sealed class ProjectDependencyGraph
 
             if (currentTier.Count == 0)
             {
-                // Should not happen if DetectCycles succeeded, but guard against any edge cases
                 var remaining = subset.Where(p => !resolved.Contains(p)).Select(p => p.ProjectName);
                 throw new InvalidOperationException($"Unresolvable dependency cycle among projects: {string.Join(", ", remaining)}");
             }

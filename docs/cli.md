@@ -37,7 +37,7 @@ bin/
 │   ├── miryo.config           # Toolchain configuration (paths, defaults)
 │   └── runtime/               # Shared .NET host runtime
 └── maho/                      # Compiler toolchain
-    ├── tools/<version>/       # Toolchain binaries (mahoc, maho-server, maho-ls)
+    ├── tools/<version>/       # Toolchain binaries (mahoc, maho-server)
     ├── compiler/<version>/    # Compiler library (Maho.dll, manifest.json)
     ├── server/                # Persistent daemon manager (server-manager, MahoServer.dll)
     ├── shims/                 # Launch shims / symlinks for user PATH (mahoc, etc.)

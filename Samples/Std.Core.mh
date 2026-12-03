@@ -636,7 +636,7 @@ struct Int32 : Addition<Int32, Int32, Int32>,
 
     public func Parse(Str& text) -> Int32
     {
-        return -999999; // Don't have string functions right now so just a placeholder.
+        return -999999i32; // Don't have string functions right now so just a placeholder.
     }
 }
 

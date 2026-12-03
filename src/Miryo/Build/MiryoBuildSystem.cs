@@ -7,7 +7,7 @@ using System.Text;
 namespace Miryo.Build;
 
 /// <summary>
-/// Represents a loaded project with its configuration and discovered source files.
+/// Represents a loaded project with its effective configuration and discovered source files.
 /// </summary>
 public sealed class MahoProject
 {
@@ -23,8 +23,20 @@ public sealed class MahoProject
     public string? EntryFile { get; }
     public bool ImplicitTopLevel { get; }
     public bool GlobalUnsafeEnabled { get; }
+    public bool WarningsAsErrors { get; }
+    public string? Version { get; }
+    public string? ToolchainVersion { get; }
+    public MahoOutputType OutputType { get; }
+    public string? Optimization { get; }
+    public string? TargetDirectory { get; }
+    public string? BinDirectory { get; }
+    public IReadOnlyList<string> Defines { get; }
+    public IReadOnlyList<string> CompilerArgs { get; }
     public IReadOnlyList<string> ProjectsReferenced { get; }
+    public IReadOnlyList<ProjectReferenceEntry> References { get; }
     public IReadOnlyDictionary<string, string> GlobalAliases { get; }
+    public string? OwningWorkspaceName { get; }
+    public string? OwningWorkspaceBreadcrumb { get; }
 
     public MahoProject(
         string projectName,
@@ -38,13 +50,25 @@ public sealed class MahoProject
         IReadOnlyList<string> projectsReferenced,
         IReadOnlyDictionary<string, string> globalAliases,
         string? moduleName = null,
-        string? artifactName = null)
+        string? artifactName = null,
+        string? version = null,
+        string? toolchainVersion = null,
+        MahoOutputType? outputType = null,
+        bool warningsAsErrors = false,
+        string? optimization = null,
+        string? targetDirectory = null,
+        string? binDirectory = null,
+        IReadOnlyList<string>? defines = null,
+        IReadOnlyList<string>? compilerArgs = null,
+        IReadOnlyList<ProjectReferenceEntry>? references = null,
+        string? owningWorkspaceName = null,
+        string? owningWorkspaceBreadcrumb = null)
     {
-        ProjectName = projectName;
-        ModuleName = NormalizeModuleIdentifier(moduleName ?? configuration.ModuleName ?? projectName);
+        ProjectName = !string.IsNullOrWhiteSpace(configuration.Name) ? configuration.Name! : projectName;
+        ModuleName = NormalizeModuleIdentifier(moduleName ?? configuration.ModuleName ?? ProjectName);
         ArtifactName = !string.IsNullOrWhiteSpace(artifactName ?? configuration.ArtifactName)
             ? (artifactName ?? configuration.ArtifactName)!
-            : ToKebabCase(projectName);
+            : ToKebabCase(ProjectName);
         ProjectDirectory = projectDirectory;
         ProjectFilePath = projectFilePath;
         Configuration = configuration;
@@ -52,8 +76,20 @@ public sealed class MahoProject
         EntryFile = entryFile;
         ImplicitTopLevel = implicitTopLevel;
         GlobalUnsafeEnabled = globalUnsafeEnabled;
+        WarningsAsErrors = warningsAsErrors;
+        Version = version ?? configuration.Version;
+        ToolchainVersion = toolchainVersion ?? configuration.ToolchainVersion;
+        OutputType = outputType ?? configuration.OutputType ?? (!string.IsNullOrWhiteSpace(entryFile) || implicitTopLevel ? MahoOutputType.Bin : MahoOutputType.Lib);
+        Optimization = optimization ?? configuration.Optimization;
+        TargetDirectory = targetDirectory ?? configuration.TargetDirectory;
+        BinDirectory = binDirectory ?? configuration.BinDirectory;
+        Defines = defines ?? configuration.Defines;
+        CompilerArgs = compilerArgs ?? configuration.CompilerArgs;
         ProjectsReferenced = projectsReferenced;
+        References = references ?? configuration.References;
         GlobalAliases = globalAliases;
+        OwningWorkspaceName = owningWorkspaceName;
+        OwningWorkspaceBreadcrumb = owningWorkspaceBreadcrumb;
     }
 
     private static string NormalizeModuleIdentifier(string rawName)
@@ -114,6 +150,7 @@ public static class MiryoBuildSystem
         alias = null;
         path = spec;
     }
+
     /// <summary>
     /// Resolves source files for compilation from a file or directory path.
     /// Filters for <c>*.mh</c> files in directories unless instructed otherwise by <paramref name="config"/>.
@@ -171,11 +208,31 @@ public static class MiryoBuildSystem
             foreach (string match in matchingFiles)
                 files.Add(Path.GetFullPath(match));
         }
-        else if (config?.Sources?.SourceFiles is not { Length: > 0 })
+
+        if (config?.Sources?.Include is { Length: > 0 } includePatterns)
+        {
+            foreach (string candidate in Directory.GetFiles(baseDir, "*", SearchOption.AllDirectories))
+            {
+                string rel = Path.GetRelativePath(baseDir, candidate).Replace('\\', '/');
+                if (includePatterns.Any(p => GlobMatcher.MatchesRelativeOrName(rel, Path.GetFileName(candidate), p)))
+                    files.Add(Path.GetFullPath(candidate));
+            }
+        }
+        else if (config?.Sources?.ByName is null && config?.Sources?.SourceFiles is not { Length: > 0 })
         {
             string[] defaultFiles = Directory.GetFiles(baseDir, "*.mh", SearchOption.AllDirectories);
             foreach (string file in defaultFiles)
                 files.Add(Path.GetFullPath(file));
+        }
+
+        if (config?.Sources?.Exclude is { Length: > 0 } excludePatterns)
+        {
+            files.RemoveWhere(filePath =>
+            {
+                string rel = Path.GetRelativePath(baseDir, filePath).Replace('\\', '/');
+                return GlobMatcher.IsExcluded(filePath, baseDir, excludePatterns) ||
+                       excludePatterns.Any(p => GlobMatcher.MatchesRelativeOrName(rel, Path.GetFileName(filePath), p));
+            });
         }
 
         if (config?.EntryFile is { } configuredEntry && !string.IsNullOrWhiteSpace(configuredEntry))
@@ -201,8 +258,6 @@ public static class MiryoBuildSystem
 
     /// <summary>
     /// Searches a directory for a unique <c>.mhpr</c> project file.
-    /// Returns the project file path if exactly one is found, or null if none are found.
-    /// Throws <see cref="InvalidOperationException"/> if multiple project files are found.
     /// </summary>
     public static string? FindProjectFile(string directoryPath)
     {
@@ -225,8 +280,6 @@ public static class MiryoBuildSystem
 
     /// <summary>
     /// Searches a directory for a unique <c>.mrws</c> workspace file.
-    /// Returns the workspace file path if exactly one is found, or null if none are found.
-    /// Throws <see cref="InvalidOperationException"/> if multiple workspace files are found.
     /// </summary>
     public static string? FindWorkspaceFile(string directoryPath)
     {
@@ -251,9 +304,9 @@ public static class MiryoBuildSystem
     /// Loads a domain-specific <c>.mrws</c> workspace file, parsing configuration, loading members,
     /// and building the topological dependency graph.
     /// </summary>
-    public static MiryoWorkspace LoadWorkspace(string workspaceFilePath, string? customTargetDirectory = null)
+    public static MiryoWorkspace LoadWorkspace(string workspaceFilePath, string? customTargetDirectory = null, string? profileName = null)
     {
-        return MiryoWorkspaceLoader.Load(workspaceFilePath, customTargetDirectory);
+        return MiryoWorkspaceLoader.Load(workspaceFilePath, customTargetDirectory, profileName);
     }
 
     /// <summary>
@@ -292,15 +345,25 @@ public static class MiryoBuildSystem
     public static MahoProject LoadProject(string projectFilePath)
     {
         string fullProjectPath = Path.GetFullPath(projectFilePath);
-        string projectJson = File.ReadAllText(fullProjectPath);
-        var config = MahoProjectFileParser.Parse(projectJson);
+        string projectText = File.ReadAllText(fullProjectPath);
+        var config = MahoProjectFileParser.Parse(projectText);
 
         string projectDir = Path.GetDirectoryName(fullProjectPath)!;
         string[] sourceFiles = ResolveSourceFiles(projectDir, config);
-        string projectName = Path.GetFileNameWithoutExtension(fullProjectPath);
+        string projectName = !string.IsNullOrWhiteSpace(config.Name)
+            ? config.Name!
+            : Path.GetFileNameWithoutExtension(fullProjectPath);
 
         string? resolvedEntry = config.EntryFile is not null
             ? (Path.IsPathRooted(config.EntryFile) ? config.EntryFile : Path.GetFullPath(Path.Combine(projectDir, config.EntryFile)))
+            : null;
+
+        string? resolvedTarget = config.TargetDirectory is not null
+            ? (Path.IsPathRooted(config.TargetDirectory) ? Path.GetFullPath(config.TargetDirectory) : Path.GetFullPath(Path.Combine(projectDir, config.TargetDirectory)))
+            : null;
+
+        string? resolvedBin = config.BinDirectory is not null
+            ? (Path.IsPathRooted(config.BinDirectory) ? Path.GetFullPath(config.BinDirectory) : Path.GetFullPath(Path.Combine(projectDir, config.BinDirectory)))
             : null;
 
         return new MahoProject(
@@ -310,9 +373,93 @@ public static class MiryoBuildSystem
             config,
             sourceFiles,
             resolvedEntry,
-            config.ImplicitTopLevel,
-            config.GlobalUnsafeEnabled,
+            config.ImplicitTopLevel ?? false,
+            config.GlobalUnsafeEnabled ?? false,
             config.ProjectsReferenced,
-            config.GlobalAliases);
+            config.GlobalAliases,
+            version: config.Version,
+            toolchainVersion: config.ToolchainVersion,
+            outputType: config.OutputType,
+            warningsAsErrors: config.WarningsAsErrors ?? false,
+            optimization: config.Optimization,
+            targetDirectory: resolvedTarget,
+            binDirectory: resolvedBin,
+            defines: config.Defines,
+            compilerArgs: config.CompilerArgs,
+            references: config.References);
+    }
+}
+
+/// <summary> Shared glob matching helpers used for workspace member discovery and project source filtering. </summary>
+internal static class GlobMatcher
+{
+    public static bool IsExcluded(string path, string baseDir, string[] excludePatterns)
+    {
+        string relPath = Path.GetRelativePath(baseDir, path).Replace('\\', '/');
+        string fileName = Path.GetFileName(path);
+
+        foreach (string rawEx in excludePatterns)
+        {
+            string ex = rawEx.Trim().Replace('\\', '/').TrimEnd('/');
+            if (MatchesRelativeOrName(relPath, fileName, ex) || relPath.StartsWith(ex + "/", StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+
+        return false;
+    }
+
+    public static bool MatchesRelativeOrName(string relPath, string fileName, string pattern)
+    {
+        string normalized = pattern.Trim().Replace('\\', '/');
+        if (normalized.StartsWith("**/", StringComparison.Ordinal))
+            return WildcardMatch(relPath, normalized) || WildcardMatch(fileName, normalized[3..]);
+
+        return WildcardMatch(relPath, normalized) || (!normalized.Contains('/') && WildcardMatch(fileName, normalized));
+    }
+
+    public static bool WildcardMatch(string text, string pattern)
+    {
+        if (pattern == "*" || pattern == "**")
+            return true;
+
+        return SimpleWildcardMatch(text, pattern, 0, 0);
+    }
+
+    private static bool SimpleWildcardMatch(string text, string pattern, int tIdx, int pIdx)
+    {
+        while (pIdx < pattern.Length && tIdx < text.Length)
+        {
+            if (pattern[pIdx] == '*')
+            {
+                while (pIdx < pattern.Length && pattern[pIdx] == '*')
+                    pIdx++;
+
+                if (pIdx == pattern.Length)
+                    return true;
+
+                for (int i = tIdx; i < text.Length; i++)
+                {
+                    if (SimpleWildcardMatch(text, pattern, i, pIdx))
+                        return true;
+                }
+
+                return false;
+            }
+
+            if (pattern[pIdx] == '?' || char.ToLowerInvariant(pattern[pIdx]) == char.ToLowerInvariant(text[tIdx]))
+            {
+                pIdx++;
+                tIdx++;
+            }
+            else
+            {
+                return false;
+            }
+        }
+
+        while (pIdx < pattern.Length && pattern[pIdx] == '*')
+            pIdx++;
+
+        return pIdx == pattern.Length && tIdx == text.Length;
     }
 }

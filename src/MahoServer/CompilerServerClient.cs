@@ -130,9 +130,11 @@ public static class CompilerServerClient
 
         if (serverExe.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))
         {
-            string home = ResolveMahoHome(mahoHome);
-            string runtimeDotNet = Path.Combine(home, "runtime", OperatingSystem.IsWindows() ? "dotnet.exe" : "dotnet");
-            startInfo.FileName = File.Exists(runtimeDotNet) ? runtimeDotNet : "dotnet";
+            string? home = ResolveMahoHome(mahoHome);
+            string? runtimeDotNet = home is not null
+                ? Path.Combine(home, "runtime", OperatingSystem.IsWindows() ? "dotnet.exe" : "dotnet")
+                : null;
+            startInfo.FileName = runtimeDotNet is not null && File.Exists(runtimeDotNet) ? runtimeDotNet : "dotnet";
             startInfo.ArgumentList.Add(serverExe);
         }
         else
@@ -146,15 +148,10 @@ public static class CompilerServerClient
         using Process process = Process.Start(startInfo) ?? throw new IOException($"Failed to launch maho-server for version {version}.");
     }
 
-    private static string ResolveMahoHome(string? mahoHome)
+    private static string? ResolveMahoHome(string? mahoHome)
     {
         if (!string.IsNullOrWhiteSpace(mahoHome))
             return Path.GetFullPath(mahoHome);
-
-        string? env = Environment.GetEnvironmentVariable("MAHO_HOME");
-
-        if (!string.IsNullOrWhiteSpace(env))
-            return Path.GetFullPath(env);
 
         string baseDir = AppContext.BaseDirectory;
         string parentDir = Path.GetDirectoryName(baseDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)) ?? baseDir;
@@ -175,45 +172,56 @@ public static class CompilerServerClient
         if (Directory.Exists(Path.Combine(baseDir, "tools")))
             return Path.GetFullPath(baseDir);
 
-        return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".maho");
+        return null;
     }
 
     private static string FindServerExecutable(string version, string? mahoHome)
     {
         string normVersion = CompilerServerEndpoint.NormalizeVersion(version);
-        string home = ResolveMahoHome(mahoHome);
-        string toolDir = Path.Combine(home, "tools", normVersion);
+        string? home = ResolveMahoHome(mahoHome);
         string exeName = OperatingSystem.IsWindows() ? "maho-server.exe" : "maho-server";
+        string toolDir = home is not null ? Path.Combine(home, "tools", normVersion) : AppContext.BaseDirectory;
 
-        string toolPath = Path.Combine(toolDir, exeName);
+        if (home is not null)
+        {
+            string toolPath = Path.Combine(toolDir, exeName);
+            if (File.Exists(toolPath))
+                return toolPath;
 
-        if (File.Exists(toolPath))
-            return toolPath;
+            string dllPath = Path.Combine(toolDir, "maho-server.dll");
+            if (File.Exists(dllPath))
+                return dllPath;
+        }
 
-        string dllPath = Path.Combine(toolDir, "maho-server.dll");
+        // Check PATH for independently installed maho-server
+        string? pathEnv = Environment.GetEnvironmentVariable("PATH");
+        if (!string.IsNullOrEmpty(pathEnv))
+        {
+            char sep = OperatingSystem.IsWindows() ? ';' : ':';
+            foreach (string entry in pathEnv.Split(sep, StringSplitOptions.RemoveEmptyEntries))
+            {
+                string pathCandidate = Path.Combine(entry, exeName);
+                if (File.Exists(pathCandidate))
+                    return pathCandidate;
+            }
+        }
 
-        if (File.Exists(dllPath))
-            return dllPath;
-
-        // Fallback for development / co-located build output
+        // Fallback for development / co-located test output ONLY
         string baseDir = AppContext.BaseDirectory;
         string colocatedExe = Path.Combine(baseDir, exeName);
-
         if (File.Exists(colocatedExe))
             return colocatedExe;
 
         string colocatedDll = Path.Combine(baseDir, "maho-server.dll");
-
         if (File.Exists(colocatedDll))
             return colocatedDll;
 
         // Also check mahoc-server names during migration
         string oldExe = OperatingSystem.IsWindows() ? "mahoc-server.exe" : "mahoc-server";
-
         if (File.Exists(Path.Combine(baseDir, oldExe)))
             return Path.Combine(baseDir, oldExe);
 
-        throw new FileNotFoundException($"Compiler server executable '{exeName}' was not found for version {version} in '{toolDir}'.", toolPath);
+        throw new FileNotFoundException($"Compiler server executable '{exeName}' was not found for version {version} in '{toolDir}'.", Path.Combine(toolDir, exeName));
     }
 
     private static bool TrySend<TRequest, TResponse>(string pipeName, TRequest request, int timeoutMs, out TResponse? response)
