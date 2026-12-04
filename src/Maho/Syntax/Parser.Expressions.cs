@@ -300,6 +300,7 @@ internal sealed partial class Parser
                 MatchingKeywordKind.For => ParseForExpression(),
                 MatchingKeywordKind.Match => ParseMatchExpression(),
                 MatchingKeywordKind.Try => ParseTryExpression(),
+                MatchingKeywordKind.Unsafe when Peek().Kind is TokenKind.LeftBrace => ParseModifiedBlockExpression(),
                 MatchingKeywordKind.Nameof when Peek().Kind is TokenKind.LeftParen => ParseNameofExpression(),
                 MatchingKeywordKind.Default => ParseDefaultExpression(),
                 MatchingKeywordKind.True or MatchingKeywordKind.False or MatchingKeywordKind.Null => ParseLiteralExpression(),
@@ -627,6 +628,14 @@ internal sealed partial class Parser
         return new BlockExpression(openBrace, locals, finalExpression, closeBrace);
     }
 
+    private BlockExpression ParseModifiedBlockExpression()
+    {
+        var modifier = Consume();
+        var (openBrace, locals, finalExpression, closeBrace) = ParseBlock(allowFinalExpression: true);
+
+        return new BlockExpression([], [modifier], openBrace, locals, finalExpression, closeBrace);
+    }
+
     private CollectionExpression ParseCollectionExpression()
     {
         var leftBracket = Consume();
@@ -851,7 +860,7 @@ internal sealed partial class Parser
 
     private Expression ParseArgumentExpression()
     {
-        if (CurrentToken.Kind is TokenKind.Identifier && Peek().Kind is TokenKind.Colon)
+        if (CurrentToken.Kind is TokenKind.Identifier && Peek().Kind is TokenKind.Colon && Peek(2).Kind is not TokenKind.Colon)
         {
             var name = Consume();
             var colon = Consume();

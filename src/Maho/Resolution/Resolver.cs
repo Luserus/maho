@@ -34,7 +34,8 @@ internal sealed class Resolver
         new ConstantFoldingPass(),
         new ControlFlowAnalysisPass(),
         new LifetimeAnalysisPass(),
-        new VisibilityAnalysisPass()
+        new VisibilityAnalysisPass(),
+        new SafetyAnalysisPass()
     ];
 
     private readonly ResolvedTree resolvedTree = new ResolvedTree();

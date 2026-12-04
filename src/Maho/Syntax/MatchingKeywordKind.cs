@@ -38,6 +38,7 @@ internal enum MatchingKeywordKind : byte
     With,
     Partial,
     Unsafe,
+    UnsafeOnly,
     Intrinsic,
     Var,
     Dyn,

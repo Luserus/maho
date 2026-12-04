@@ -2177,7 +2177,7 @@ public static class MiryoCommandLine
         }
 
         var ctx = ResolveProjectContextForFile(filePath, targetVersion);
-        string rootDir = ctx?.RootDirectory ?? (Path.GetDirectoryName(filePath) ?? Directory.GetCurrentDirectory());
+        string rootDir = ctx?.RootDirectory ?? Path.GetDirectoryName(filePath) ?? Directory.GetCurrentDirectory();
         string projName = ctx?.ProjectName ?? Path.GetFileNameWithoutExtension(filePath);
         string modName = ctx?.ModuleName ?? projName;
         string[] sourcePaths = ctx?.SourcePaths ?? [filePath];

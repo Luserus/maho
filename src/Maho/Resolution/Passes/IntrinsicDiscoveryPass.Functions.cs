@@ -562,6 +562,39 @@ internal sealed partial class IntrinsicDiscoveryPass
                     if (!TryExtractIntrinsicSignature(app, KnownIntrinsics.IntrinsicFunctionAttribute, function.Syntax?.GetSource(), out var sig))
                         continue;
 
+                    if (KnownIntrinsics.IsSysIntrinsicSignature(sig))
+                    {
+                        if (!KnownIntrinsics.TryGetSysContract(sig, out _))
+                        {
+                            context.Diagnostics.ReportInvalidIntrinsicAttributeSignature(
+                                app.GetSpan() ?? default,
+                                $"unknown syscall intrinsic signature '{sig}'",
+                                function.Syntax?.GetSource(),
+                                KnownIntrinsics.IntrinsicFunctionAttribute);
+                            continue;
+                        }
+
+                        if (!function.Flags.HasFlag(FunctionFlags.UnsafeOnly))
+                        {
+                            context.Diagnostics.ReportIntrinsicAbiMismatch(
+                                function.Syntax?.Signature.Identifier.GetSpan() ?? default,
+                                function.Name.Text,
+                                sig,
+                                "syscall intrinsics must be marked 'unsafeonly'",
+                                function.Syntax?.GetSource());
+                        }
+
+                        if (function.GenericParameters.Count > 0)
+                        {
+                            context.Diagnostics.ReportIntrinsicAbiMismatch(
+                                function.Syntax?.Signature.Identifier.GetSpan() ?? default,
+                                function.Name.Text,
+                                sig,
+                                "syscall intrinsics cannot declare generic parameters",
+                                function.Syntax?.GetSource());
+                        }
+                    }
+
                     function.Flags |= FunctionFlags.Intrinsic;
                     function.IntrinsicSignature = sig;
                 }

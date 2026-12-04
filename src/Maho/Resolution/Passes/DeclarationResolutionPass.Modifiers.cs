@@ -25,14 +25,14 @@ internal sealed partial class DeclarationResolutionPass
         MatchingKeywordKind.Extern or MatchingKeywordKind.Intrinsic => ModifierCategory.Linkage,
         MatchingKeywordKind.Static => ModifierCategory.Storage,
         MatchingKeywordKind.Virtual or MatchingKeywordKind.Override or MatchingKeywordKind.Unsealed or MatchingKeywordKind.Closed => ModifierCategory.Polymorphism,
-        MatchingKeywordKind.Unsafe => ModifierCategory.Safety,
+        MatchingKeywordKind.Unsafe or MatchingKeywordKind.UnsafeOnly => ModifierCategory.Safety,
         MatchingKeywordKind.Partial => ModifierCategory.Partial,
         MatchingKeywordKind.Const or MatchingKeywordKind.Mut => ModifierCategory.Mutability,
         MatchingKeywordKind.Untagged => ModifierCategory.Layout,
         _ => ModifierCategory.None
     };
 
-    private const string CanonicalOrderString = "[visibility] [extern|intrinsic] [static] [virtual|override|unsealed|closed] [unsafe] [partial] [const|mut] [untagged]";
+    private const string CanonicalOrderString = "[visibility] [extern|intrinsic] [static] [virtual|override|unsealed|closed] [unsafe|unsafeonly] [partial] [const|mut] [untagged]";
 
     private void ValidateModifiers()
     {
@@ -95,7 +95,7 @@ internal sealed partial class DeclarationResolutionPass
             {
                 ValidateModifierList(
                     fn.Syntax.Signature.Modifiers,
-                    allowed: [MatchingKeywordKind.Public, MatchingKeywordKind.Internal, MatchingKeywordKind.Extern, MatchingKeywordKind.Unsafe, MatchingKeywordKind.Partial],
+                    allowed: [MatchingKeywordKind.Public, MatchingKeywordKind.Internal, MatchingKeywordKind.Extern, MatchingKeywordKind.Unsafe, MatchingKeywordKind.UnsafeOnly, MatchingKeywordKind.Partial],
                     itemKind: "function",
                     name: fn.Name.Text,
                     span: fn.Syntax.Signature.Identifier.GetSpan() ?? default,
@@ -114,7 +114,7 @@ internal sealed partial class DeclarationResolutionPass
                 {
                     ValidateModifierList(
                         method.Syntax.Signature.Modifiers,
-                        allowed: [MatchingKeywordKind.Unsafe],
+                        allowed: [MatchingKeywordKind.Unsafe, MatchingKeywordKind.UnsafeOnly],
                         itemKind: "interface method",
                         name: method.Name.Text,
                         span: method.Syntax.Signature.Identifier.GetSpan() ?? default,
@@ -126,8 +126,8 @@ internal sealed partial class DeclarationResolutionPass
                     ValidateModifierList(
                         method.Syntax.Signature.Modifiers,
                         allowed: isExplicitInterfaceImpl
-                            ? [MatchingKeywordKind.Extern, MatchingKeywordKind.Virtual, MatchingKeywordKind.Override, MatchingKeywordKind.Unsealed, MatchingKeywordKind.Unsafe, MatchingKeywordKind.Partial]
-                            : [MatchingKeywordKind.Public, MatchingKeywordKind.Internal, MatchingKeywordKind.Protected, MatchingKeywordKind.Private, MatchingKeywordKind.Extern, MatchingKeywordKind.Virtual, MatchingKeywordKind.Override, MatchingKeywordKind.Unsealed, MatchingKeywordKind.Unsafe, MatchingKeywordKind.Partial],
+                            ? [MatchingKeywordKind.Extern, MatchingKeywordKind.Virtual, MatchingKeywordKind.Override, MatchingKeywordKind.Unsealed, MatchingKeywordKind.Unsafe, MatchingKeywordKind.UnsafeOnly, MatchingKeywordKind.Partial]
+                            : [MatchingKeywordKind.Public, MatchingKeywordKind.Internal, MatchingKeywordKind.Protected, MatchingKeywordKind.Private, MatchingKeywordKind.Extern, MatchingKeywordKind.Virtual, MatchingKeywordKind.Override, MatchingKeywordKind.Unsealed, MatchingKeywordKind.Unsafe, MatchingKeywordKind.UnsafeOnly, MatchingKeywordKind.Partial],
                         itemKind: isExplicitInterfaceImpl ? "explicit interface method implementation" : "method",
                         name: method.Name.Text,
                         span: method.Syntax.Signature.Identifier.GetSpan() ?? default,
@@ -148,7 +148,7 @@ internal sealed partial class DeclarationResolutionPass
                 {
                     ValidateModifierList(
                         prop.Syntax.Modifiers,
-                        allowed: [MatchingKeywordKind.Unsafe, MatchingKeywordKind.Static],
+                        allowed: [MatchingKeywordKind.Unsafe, MatchingKeywordKind.UnsafeOnly, MatchingKeywordKind.Static],
                         itemKind: "interface property",
                         name: prop.Name.Text,
                         span: prop.Syntax.Identifier.GetSpan() ?? default,
@@ -159,8 +159,8 @@ internal sealed partial class DeclarationResolutionPass
                     ValidateModifierList(
                         prop.Syntax.Modifiers,
                         allowed: isExplicitInterfaceProp
-                            ? [MatchingKeywordKind.Virtual, MatchingKeywordKind.Unsafe]
-                            : [MatchingKeywordKind.Public, MatchingKeywordKind.Internal, MatchingKeywordKind.Protected, MatchingKeywordKind.Private, MatchingKeywordKind.Virtual, MatchingKeywordKind.Unsafe],
+                            ? [MatchingKeywordKind.Virtual, MatchingKeywordKind.Unsafe, MatchingKeywordKind.UnsafeOnly]
+                            : [MatchingKeywordKind.Public, MatchingKeywordKind.Internal, MatchingKeywordKind.Protected, MatchingKeywordKind.Private, MatchingKeywordKind.Virtual, MatchingKeywordKind.Unsafe, MatchingKeywordKind.UnsafeOnly],
                         itemKind: isExplicitInterfaceProp ? "explicit interface property implementation" : "property",
                         name: prop.Name.Text,
                         span: prop.Syntax.Identifier.GetSpan() ?? default,
@@ -172,7 +172,9 @@ internal sealed partial class DeclarationResolutionPass
                 {
                     ValidateModifierList(
                         acc.Modifiers,
-                        allowed: disallowVisibilityOnAccessors ? [] : [MatchingKeywordKind.Public, MatchingKeywordKind.Internal, MatchingKeywordKind.Protected, MatchingKeywordKind.Private],
+                        allowed: disallowVisibilityOnAccessors
+                            ? [MatchingKeywordKind.Unsafe, MatchingKeywordKind.UnsafeOnly]
+                            : [MatchingKeywordKind.Public, MatchingKeywordKind.Internal, MatchingKeywordKind.Protected, MatchingKeywordKind.Private, MatchingKeywordKind.Unsafe, MatchingKeywordKind.UnsafeOnly],
                         itemKind: isInterface ? "interface property accessor" : isExplicitInterfaceProp ? "explicit interface property accessor" : "property accessor",
                         name: acc.Kind == PropertyAccessorKind.Get ? "get" : "set",
                         span: acc.GetSpan() ?? default,

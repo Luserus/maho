@@ -19,5 +19,6 @@ internal enum FunctionFlags : ulong
     InterfaceScoped = 1UL << 11,
     Intrinsic   = 1UL << 12,
     Literal     = 1UL << 13,
-    Override    = 1UL << 14
+    Override    = 1UL << 14,
+    UnsafeOnly  = 1UL << 15
 }

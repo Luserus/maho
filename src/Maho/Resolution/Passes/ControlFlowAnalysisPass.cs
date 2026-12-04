@@ -228,6 +228,28 @@ internal sealed class ControlFlowAnalysisPass : ResolutionPass
                     {
                         block = ProcessTry(tryExpr, block, exit, newBlock);
                     }
+                    else if (exprStmt.Expression is BlockExpression blockExpr)
+                    {
+                        block = ProcessLocals(blockExpr.Locals, block, exit, newBlock);
+                        if (blockExpr.FinalExpression is not null)
+                        {
+                            block.Instructions.Add(blockExpr.FinalExpression);
+                            var finalType = context.GetExpressionType(blockExpr.FinalExpression);
+                            if (finalType is not null && finalType.Value.IsNever(context))
+                            {
+                                block.Terminator = BlockTerminator.Unreachable();
+                                block = newBlock();
+                                break;
+                            }
+
+                            if (exprStmt.IsFinalExpression)
+                            {
+                                block.Terminator = BlockTerminator.Return(blockExpr.FinalExpression);
+                                block.AddSuccessor(exit);
+                                block = newBlock();
+                            }
+                        }
+                    }
                     else
                     {
                         var exprType = context.GetExpressionType(exprStmt.Expression);

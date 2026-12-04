@@ -44,6 +44,7 @@ internal static class C3Linearizer
         }
 
         var directHandles = new List<SymbolHandle>();
+        var seenDirectHandles = new HashSet<SymbolHandle>();
         var baseLinearizations = new List<List<SymbolHandle>>();
 
         foreach (var b in directBases)
@@ -51,6 +52,9 @@ internal static class C3Linearizer
             if (b.Handle is { } bh)
             {
                 var unwrappedBh = context.UnwrapAlias(bh);
+                if (!seenDirectHandles.Add(unwrappedBh))
+                    continue;
+
                 if (!TryLinearize(unwrappedBh, context, out var bLin, activeCycleDetect))
                 {
                     activeCycleDetect.Remove(typeHandle);

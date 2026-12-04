@@ -378,8 +378,7 @@ internal sealed partial class DeclarationResolutionPass
 
         foreach (var arm in match.Arms)
         {
-            var armScope = context.CreateScope(scope);
-            context.RegisterSyntaxScope(arm, armScope);
+            var armScope = context.GetSyntaxScope(arm, scope);
 
             DeclarePatternVariables(arm.Pattern, armScope, containingSymbol);
             ResolveExpression(arm.Expression, armScope, containingSymbol);

@@ -1230,7 +1230,7 @@ internal sealed class SemanticTokenClassifier
     {
         MatchingKeywordKind.Public or MatchingKeywordKind.Private or MatchingKeywordKind.Internal or MatchingKeywordKind.Protected or
         MatchingKeywordKind.Unsealed or MatchingKeywordKind.Closed or MatchingKeywordKind.Virtual or MatchingKeywordKind.Override or MatchingKeywordKind.Static or
-        MatchingKeywordKind.Partial or MatchingKeywordKind.Unsafe or MatchingKeywordKind.Mut or MatchingKeywordKind.Dyn or
+        MatchingKeywordKind.Partial or MatchingKeywordKind.Unsafe or MatchingKeywordKind.UnsafeOnly or MatchingKeywordKind.Mut or MatchingKeywordKind.Dyn or
         MatchingKeywordKind.Untagged or MatchingKeywordKind.Extern or MatchingKeywordKind.Intrinsic or MatchingKeywordKind.Global or
         MatchingKeywordKind.Const => ("modifier", null),
 

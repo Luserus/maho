@@ -1650,4 +1650,24 @@ internal sealed class DiagnosticsManager
 
         builder.Report();
     }
+
+    /// <summary> Reports an attempt to invoke an <c>unsafeonly</c> operation outside of an <c>unsafe</c> context. </summary>
+    public void ReportUnsafeOnlyRequiresUnsafeContext(
+        TextSpan span,
+        string operationKind,
+        string targetName,
+        SourceText? source = null,
+        TextSpan? declSpan = null,
+        SourceText? declSource = null)
+    {
+        string message = $"{operationKind} '{targetName}' is 'unsafeonly' and requires an 'unsafe' context";
+        var builder = BuildError("MH2040", message, span, source)
+            .WithPrimaryLabel(span, "requires an 'unsafe' block or enclosing 'unsafe'/'unsafeonly' function", source);
+
+        if (declSpan is { } ds)
+            builder.WithSecondaryLabel(ds, $"'{targetName}' declared 'unsafeonly' here", declSource);
+
+        builder.WithHelp("wrap this operation in an 'unsafe { ... }' block or mark the enclosing function 'unsafe' or 'unsafeonly'");
+        builder.Report();
+    }
 }

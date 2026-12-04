@@ -496,7 +496,8 @@ internal sealed partial class DeclarationResolutionPass
 
             foreach (var sub in subGroups)
             {
-                if (SignaturesMatch(sub[0].GenericParameters, sub[0].Parameters, fn.GenericParameters, fn.Parameters))
+                if (SignaturesMatch(sub[0].GenericParameters, sub[0].Parameters, fn.GenericParameters, fn.Parameters) &&
+                    (!IsCastOperatorMethod(sub[0].Symbol) || !IsCastOperatorMethod(fn.Symbol) || sub[0].ReturnType.Equals(fn.ReturnType)))
                 {
                     sub.Add(fn);
                     added = true;
@@ -594,6 +595,45 @@ internal sealed partial class DeclarationResolutionPass
                 }
             }
         }
+    }
+
+    private bool IsCastOperatorMethod(Symbol symbol)
+    {
+        if (symbol is not MethodSymbol method)
+            return false;
+
+        if (method.ExplicitInterfaceName is { } ein)
+        {
+            return IsOperatorInterfaceName(OperatorKind.ExplicitCast, ein.Last.Text) ||
+                   IsOperatorInterfaceName(OperatorKind.ImplicitCast, ein.Last.Text);
+        }
+
+        return IsOperatorMethodName(OperatorKind.ExplicitCast, method.Name.Text) ||
+               IsOperatorMethodName(OperatorKind.ImplicitCast, method.Name.Text);
+    }
+
+    private bool IsOperatorInterfaceName(OperatorKind kind, string name)
+    {
+        if (!context.DiscoveredOperators.TryGetOperators(kind, out var ops))
+            return false;
+        foreach (var op in ops)
+        {
+            if (context.GetTypeSymbol(op.InterfaceHandle)?.Name.Text == name)
+                return true;
+        }
+        return false;
+    }
+
+    private bool IsOperatorMethodName(OperatorKind kind, string name)
+    {
+        if (!context.DiscoveredOperators.TryGetOperators(kind, out var ops))
+            return false;
+        foreach (var op in ops)
+        {
+            if (context.GetMethodSymbol(op.MethodHandle)?.Name.Text == name)
+                return true;
+        }
+        return false;
     }
 
     private bool SignaturesMatch(IReadOnlyList<SymbolHandle> genericParamsA, List<SymbolHandle> paramsA, IReadOnlyList<SymbolHandle> genericParamsB, List<SymbolHandle> paramsB)

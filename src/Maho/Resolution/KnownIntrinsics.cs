@@ -181,6 +181,77 @@ internal static class KnownIntrinsics
     public const string FnInt32UnaryPositive = "Int32.UnaryPositive(Int32)";
     public const string FnInt32BitwiseNot = "Int32.BitwiseNot(Int32)";
 
+    // Cross-platform OS syscall intrinsics (Std.Runtime.Sys)
+    public const string FnSysExit = "Sys.Exit";
+    public const string FnSysAbort = "Sys.Abort";
+    public const string FnSysStdHandle = "Sys.StdHandle";
+    public const string FnSysWrite = "Sys.Write";
+    public const string FnSysRead = "Sys.Read";
+    public const string FnSysPageSize = "Sys.PageSize";
+    public const string FnSysVirtualAlloc = "Sys.VirtualAlloc";
+    public const string FnSysVirtualFree = "Sys.VirtualFree";
+    public const string FnSysVirtualProtect = "Sys.VirtualProtect";
+    public const string FnSysOpen = "Sys.Open";
+    public const string FnSysClose = "Sys.Close";
+    public const string FnSysSeek = "Sys.Seek";
+    public const string FnSysFlush = "Sys.Flush";
+    public const string FnSysStatHandle = "Sys.StatHandle";
+    public const string FnSysMonotonicNanos = "Sys.MonotonicNanos";
+    public const string FnSysRealtimeEpochNanos = "Sys.RealtimeEpochNanos";
+    public const string FnSysRandomBytes = "Sys.RandomBytes";
+    public const string FnSysArgCount = "Sys.ArgCount";
+    public const string FnSysGetArg = "Sys.GetArg";
+
+    internal enum SysTypeShape : byte
+    {
+        Never,
+        Int32,
+        Int64,
+        UInt32,
+        NUInt,
+        UInt32Enum,
+        ValTypePtr,
+        ValTypeMutPtr,
+        UInt8Ptr,
+        NUIntMutPtr,
+        UInt32MutPtr,
+        UInt64MutPtr,
+        ValTypeMutPtrMutPtr,
+        UInt8PtrMutPtr,
+        SysFileInfoMutPtr
+    }
+
+    internal sealed record SysIntrinsicContract(string Signature, SysTypeShape[] Parameters, SysTypeShape ReturnType);
+
+    private static readonly Dictionary<string, SysIntrinsicContract> sysIntrinsicContracts = new()
+    {
+        [FnSysExit] = new(FnSysExit, [SysTypeShape.Int32], SysTypeShape.Never),
+        [FnSysAbort] = new(FnSysAbort, [], SysTypeShape.Never),
+        [FnSysStdHandle] = new(FnSysStdHandle, [SysTypeShape.UInt32Enum, SysTypeShape.NUIntMutPtr], SysTypeShape.UInt32Enum),
+        [FnSysWrite] = new(FnSysWrite, [SysTypeShape.NUInt, SysTypeShape.ValTypePtr, SysTypeShape.NUInt, SysTypeShape.NUIntMutPtr], SysTypeShape.UInt32Enum),
+        [FnSysRead] = new(FnSysRead, [SysTypeShape.NUInt, SysTypeShape.ValTypeMutPtr, SysTypeShape.NUInt, SysTypeShape.NUIntMutPtr], SysTypeShape.UInt32Enum),
+        [FnSysPageSize] = new(FnSysPageSize, [], SysTypeShape.NUInt),
+        [FnSysVirtualAlloc] = new(FnSysVirtualAlloc, [SysTypeShape.ValTypeMutPtr, SysTypeShape.NUInt, SysTypeShape.UInt32Enum, SysTypeShape.ValTypeMutPtrMutPtr], SysTypeShape.UInt32Enum),
+        [FnSysVirtualFree] = new(FnSysVirtualFree, [SysTypeShape.ValTypeMutPtr, SysTypeShape.NUInt], SysTypeShape.UInt32Enum),
+        [FnSysVirtualProtect] = new(FnSysVirtualProtect, [SysTypeShape.ValTypeMutPtr, SysTypeShape.NUInt, SysTypeShape.UInt32Enum], SysTypeShape.UInt32Enum),
+        [FnSysOpen] = new(FnSysOpen, [SysTypeShape.UInt8Ptr, SysTypeShape.NUInt, SysTypeShape.UInt32Enum, SysTypeShape.UInt32Enum, SysTypeShape.UInt32, SysTypeShape.NUIntMutPtr], SysTypeShape.UInt32Enum),
+        [FnSysClose] = new(FnSysClose, [SysTypeShape.NUInt], SysTypeShape.UInt32Enum),
+        [FnSysSeek] = new(FnSysSeek, [SysTypeShape.NUInt, SysTypeShape.Int64, SysTypeShape.UInt32Enum, SysTypeShape.UInt64MutPtr], SysTypeShape.UInt32Enum),
+        [FnSysFlush] = new(FnSysFlush, [SysTypeShape.NUInt], SysTypeShape.UInt32Enum),
+        [FnSysStatHandle] = new(FnSysStatHandle, [SysTypeShape.NUInt, SysTypeShape.SysFileInfoMutPtr], SysTypeShape.UInt32Enum),
+        [FnSysMonotonicNanos] = new(FnSysMonotonicNanos, [SysTypeShape.UInt64MutPtr], SysTypeShape.UInt32Enum),
+        [FnSysRealtimeEpochNanos] = new(FnSysRealtimeEpochNanos, [SysTypeShape.UInt64MutPtr, SysTypeShape.UInt32MutPtr], SysTypeShape.UInt32Enum),
+        [FnSysRandomBytes] = new(FnSysRandomBytes, [SysTypeShape.ValTypeMutPtr, SysTypeShape.NUInt], SysTypeShape.UInt32Enum),
+        [FnSysArgCount] = new(FnSysArgCount, [], SysTypeShape.NUInt),
+        [FnSysGetArg] = new(FnSysGetArg, [SysTypeShape.NUInt, SysTypeShape.UInt8PtrMutPtr, SysTypeShape.NUIntMutPtr], SysTypeShape.UInt32Enum),
+    };
+
+    internal static bool IsSysIntrinsicSignature(string signature) =>
+        signature.StartsWith("Sys.", System.StringComparison.Ordinal);
+
+    internal static bool TryGetSysContract(string signature, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out SysIntrinsicContract? contract) =>
+        sysIntrinsicContracts.TryGetValue(signature, out contract);
+
     public static readonly HashSet<string> AllKnownTypes =
     [
         Int8, Int16, Int32, Int64, Int128, NInt,

@@ -489,6 +489,7 @@ internal sealed partial class Lexer
             9 when identifier.SequenceEqual("namespace") => MatchingKeywordKind.Namespace,
             9 when identifier.SequenceEqual("interface") => MatchingKeywordKind.Interface,
             9 when identifier.SequenceEqual("extension") => MatchingKeywordKind.Extension,
+            10 when identifier.SequenceEqual("unsafeonly") => MatchingKeywordKind.UnsafeOnly,
             _ => MatchingKeywordKind.None,
         };
     }

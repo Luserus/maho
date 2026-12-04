@@ -1025,6 +1025,7 @@ internal sealed partial class Parser
                 case MatchingKeywordKind.Unsealed:
                 case MatchingKeywordKind.Closed:
                 case MatchingKeywordKind.Unsafe:
+                case MatchingKeywordKind.UnsafeOnly:
                 case MatchingKeywordKind.Mut:
                 case MatchingKeywordKind.Ext:
                     list.Add(LookaheadConsume());

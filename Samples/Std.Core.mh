@@ -187,8 +187,75 @@ struct UInt128
 }
 
 [IntrinsicType("NUInt")]
-struct NUInt
+struct NUInt : Addition<NUInt, NUInt, NUInt>,
+               Subtraction<NUInt, NUInt, NUInt>,
+               Multiplication<NUInt, NUInt, NUInt>,
+               Division<NUInt, NUInt, NUInt>,
+               Remainder<NUInt, NUInt, NUInt>,
+               BitwiseAnd<NUInt, NUInt, NUInt>,
+               BitwiseOr<NUInt, NUInt, NUInt>,
+               BitwiseXor<NUInt, NUInt, NUInt>,
+               LeftShift<NUInt, NUInt, NUInt>,
+               RightShift<NUInt, NUInt, NUInt>,
+               Equality<Bool, NUInt, NUInt>,
+               Inequality<Bool, NUInt, NUInt>,
+               LessThan<Bool, NUInt, NUInt>,
+               LessThanOrEqual<Bool, NUInt, NUInt>,
+               GreaterThan<Bool, NUInt, NUInt>,
+               GreaterThanOrEqual<Bool, NUInt, NUInt>,
+               BitwiseNot<NUInt, NUInt>
 {
+    [IntrinsicFunction("NUInt.Add(NUInt, NUInt)")]
+    func Addition.Add(NUInt lhs, NUInt rhs) -> NUInt;
+
+    [IntrinsicFunction("NUInt.Subtract(NUInt, NUInt)")]
+    func Subtraction.Subtract(NUInt lhs, NUInt rhs) -> NUInt;
+
+    [IntrinsicFunction("NUInt.Multiply(NUInt, NUInt)")]
+    func Multiplication.Multiply(NUInt lhs, NUInt rhs) -> NUInt;
+
+    [IntrinsicFunction("NUInt.Divide(NUInt, NUInt)")]
+    func Division.Divide(NUInt lhs, NUInt rhs) -> NUInt;
+
+    [IntrinsicFunction("NUInt.Remainder(NUInt, NUInt)")]
+    func Remainder.Remainder(NUInt lhs, NUInt rhs) -> NUInt;
+
+    [IntrinsicFunction("NUInt.BitwiseAnd(NUInt, NUInt)")]
+    func BitwiseAnd.BitwiseAnd(NUInt lhs, NUInt rhs) -> NUInt;
+
+    [IntrinsicFunction("NUInt.BitwiseOr(NUInt, NUInt)")]
+    func BitwiseOr.BitwiseOr(NUInt lhs, NUInt rhs) -> NUInt;
+
+    [IntrinsicFunction("NUInt.BitwiseXor(NUInt, NUInt)")]
+    func BitwiseXor.BitwiseXor(NUInt lhs, NUInt rhs) -> NUInt;
+
+    [IntrinsicFunction("NUInt.LeftShift(NUInt, NUInt)")]
+    func LeftShift.LeftShift(NUInt lhs, NUInt rhs) -> NUInt;
+
+    [IntrinsicFunction("NUInt.RightShift(NUInt, NUInt)")]
+    func RightShift.RightShift(NUInt lhs, NUInt rhs) -> NUInt;
+
+    [IntrinsicFunction("NUInt.Equality(NUInt, NUInt)")]
+    func Equality.Equality(NUInt lhs, NUInt rhs) -> Bool;
+
+    [IntrinsicFunction("NUInt.Inequality(NUInt, NUInt)")]
+    func Inequality.Inequality(NUInt lhs, NUInt rhs) -> Bool;
+
+    [IntrinsicFunction("NUInt.LessThan(NUInt, NUInt)")]
+    func LessThan.LessThan(NUInt lhs, NUInt rhs) -> Bool;
+
+    [IntrinsicFunction("NUInt.LessThanOrEqual(NUInt, NUInt)")]
+    func LessThanOrEqual.LessThanOrEqual(NUInt lhs, NUInt rhs) -> Bool;
+
+    [IntrinsicFunction("NUInt.GreaterThan(NUInt, NUInt)")]
+    func GreaterThan.GreaterThan(NUInt lhs, NUInt rhs) -> Bool;
+
+    [IntrinsicFunction("NUInt.GreaterThanOrEqual(NUInt, NUInt)")]
+    func GreaterThanOrEqual.GreaterThanOrEqual(NUInt lhs, NUInt rhs) -> Bool;
+
+    [IntrinsicFunction("NUInt.BitwiseNot(NUInt)")]
+    func BitwiseNot.BitwiseNot(NUInt op) -> NUInt;
+
     [IntrinsicFunction("NUInt.<nuint>")]
     public literal nuint(int v);
 }
@@ -244,7 +311,7 @@ unsealed interface Arrow<TReturn>
 }
 
 [IntrinsicType("Reference")]
-struct Reference<T> : ValType, Arrow<T&>, Deref<T&>, ExplicitCast<ValType*> where T : Layout
+struct Reference<T> : ValType, Arrow<T&>, Deref<T&>, ExplicitCast<ValType*>, ExplicitCast<T*> where T : Layout
 {
     internal NUInt address;
     internal Metadata<T> metadata;
@@ -255,12 +322,15 @@ struct Reference<T> : ValType, Arrow<T&>, Deref<T&>, ExplicitCast<ValType*> wher
     [IntrinsicFunction("Reference.Cast<ValType*>()")]
     func ExplicitCast.Cast(this&) -> ValType*;
 
+    [IntrinsicFunction("Reference.Cast<T*>()")]
+    func ExplicitCast.Cast(this&) -> T*;
+
     [IntrinsicFunction("Reference.Arrow()")]
     func Arrow.Arrow(this&) -> T&;
 }
 
 [IntrinsicType("MutableReference")]
-struct MutableReference<T> : ValType, Arrow<T mut&>, Deref<T mut&>, ExplicitCast<ValType*> where T : Layout
+struct MutableReference<T> : ValType, Arrow<T mut&>, Deref<T mut&>, ExplicitCast<ValType*>, ExplicitCast<ValType mut*>, ExplicitCast<T*>, ExplicitCast<T mut*> where T : Layout
 {
     internal NUInt address;
     internal Metadata<T> metadata;
@@ -271,47 +341,75 @@ struct MutableReference<T> : ValType, Arrow<T mut&>, Deref<T mut&>, ExplicitCast
     [IntrinsicFunction("MutableReference.Cast<ValType*>()")]
     func ExplicitCast.Cast(this&) -> ValType*;
 
+    [IntrinsicFunction("MutableReference.Cast<ValType mut*>()")]
+    func ExplicitCast.Cast(this&) -> ValType mut*;
+
+    [IntrinsicFunction("MutableReference.Cast<T*>()")]
+    func ExplicitCast.Cast(this&) -> T*;
+
+    [IntrinsicFunction("MutableReference.Cast<T mut*>()")]
+    func ExplicitCast.Cast(this&) -> T mut*;
+
     [IntrinsicFunction("MutableReference.Arrow()")]
     func Arrow.Arrow(this&) -> T mut&;
 }
 
 [IntrinsicType("Pointer")]
-struct Pointer<T> : ValType, Arrow<T&>, Deref<T&> where T : Layout
+struct Pointer<T> : ValType, Arrow<T&>, Deref<T&>, ExplicitCast<ValType*> where T : Layout
 {
     internal NUInt address;
     internal Metadata<T> metadata;
 
     [IntrinsicFunction("Pointer.Deref()")]
-    func Deref.Deref(this&) -> T&;
+    unsafeonly func Deref.Deref(this&) -> T&;
 
     [IntrinsicFunction("Pointer.Arrow()")]
-    func Arrow.Arrow(this&) -> T&;
+    unsafeonly func Arrow.Arrow(this&) -> T&;
+
+    [IntrinsicFunction("Pointer.Cast<ValType*>()")]
+    func ExplicitCast.Cast(this&) -> ValType*;
 }
 
 [IntrinsicType("MutablePointer")]
-struct MutablePointer<T> : ValType, Arrow<T mut&>, Deref<T mut&> where T : Layout
+struct MutablePointer<T> : ValType, Arrow<T mut&>, Deref<T mut&>, ExplicitCast<ValType*>, ExplicitCast<ValType mut*>, ExplicitCast<T mut&> where T : Layout
 {
     internal NUInt address;
     internal Metadata<T> metadata;
 
     [IntrinsicFunction("MutablePointer.Deref()")]
-    func Deref.Deref(this&) -> T mut&;
+    unsafeonly func Deref.Deref(this&) -> T mut&;
 
     [IntrinsicFunction("MutablePointer.Arrow()")]
-    func Arrow.Arrow(this&) -> T mut&;
+    unsafeonly func Arrow.Arrow(this&) -> T mut&;
 
-    [IntrinsicFunction("MutablePointer.AllocUninit")]
-    public func AllocUninit<TVal>() -> TVal mut*;
+    [IntrinsicFunction("MutablePointer.Cast<ValType*>()")]
+    func ExplicitCast.Cast(this&) -> ValType*;
 
-    [IntrinsicFunction("Ptr.WriteUninit")]
-    public func WriteUninit<TVal>(TVal mut* dst, TVal value) -> ();
+    [IntrinsicFunction("MutablePointer.Cast<ValType mut*>()")]
+    func ExplicitCast.Cast(this&) -> ValType mut*;
 
-    [IntrinsicFunction("MutablePointer.AsMutRef")]
-    public func AsMutRef<TVal>(TVal mut* ptr) -> TVal mut&;
-
-    [IntrinsicFunction("MutablePointer.AllocSlice")]
-    public func AllocSlice<TVal>(NUInt len) -> TVal[] mut&;
+    [IntrinsicFunction("MutablePointer.Cast<T mut&>()")]
+    unsafeonly func ExplicitCast.Cast(this&) -> T mut&;
 }
+
+// Bare-metal non-allocating pointer and memory primitives
+[IntrinsicFunction("Ptr.WriteUninit")]
+public unsafeonly func WriteUninit<TVal>(TVal mut* dst, TVal value) -> ();
+
+[IntrinsicFunction("Memory.DropInPlace")]
+public unsafeonly func DropInPlace<TVal>(TVal mut* dst) -> ();
+
+[IntrinsicFunction("Ptr.FromAddress")]
+public unsafeonly func PtrFromAddress<TVal>(NUInt address) -> TVal*;
+
+[IntrinsicFunction("Ptr.FromAddressMut")]
+public unsafeonly func PtrFromAddressMut<TVal>(NUInt address) -> TVal mut*;
+
+[IntrinsicFunction("Ptr.ByteOffset")]
+public unsafeonly func PtrByteOffset(ValType* ptr, NUInt bytes) -> ValType*;
+
+[IntrinsicFunction("Ptr.ByteOffsetMut")]
+public unsafeonly func PtrByteOffsetMut(ValType mut* ptr, NUInt bytes) -> ValType mut*;
 
 struct SliceIterator<T, D : int = 1> : Iterator<T>
 {
@@ -325,10 +423,16 @@ struct SliceIterator<T, D : int = 1> : Iterator<T>
 }
 
 [IntrinsicType("Slice")]
-struct Slice<T, D : int = 1> : ValType, Iterable<T, SliceIterator<T, D>>
+struct Slice<T, D : int = 1> : ValType, Iterable<T, SliceIterator<T, D>>, ExplicitCast<T*>, ExplicitCast<T mut*>
 {
     [IntrinsicProperty("Slice.Length")]
-    internal NUInt Length { get; }
+    public NUInt Length { get; }
+
+    [IntrinsicFunction("Slice.Cast<T*>()")]
+    unsafeonly func ExplicitCast.Cast(this&) -> T*;
+
+    [IntrinsicFunction("Slice.Cast<T mut*>()")]
+    unsafeonly func ExplicitCast.Cast(this&) -> T mut*;
 
     func Iterable.Iterate(this&) -> SliceIterator<T, D>
     {
@@ -337,24 +441,27 @@ struct Slice<T, D : int = 1> : ValType, Iterable<T, SliceIterator<T, D>>
 }
 
 [IntrinsicType("Array")]
-struct Array<T, N : int, D : int = 1> : ValType, Iterable<T, SliceIterator<T, D>>
+struct Array<T, N : int, D : int = 1> : ValType, Iterable<T, SliceIterator<T, D>>, ExplicitCast<T[]&>
 {
-    [IntrinsicFunction("Array.AsSlice()")]
-    internal func AsSlice(this&) -> T[]&;
+    [IntrinsicFunction("Array.Cast<T[]&>()")]
+    func ExplicitCast.Cast(this&) -> T[]&;
 
     func Iterable.Iterate(this&) -> SliceIterator<T, D>
     {
-        return new SliceIterator<T, D> { data = this->AsSlice(), index = 0 };
+        return new SliceIterator<T, D> { data = this as T[]&, index = 0 };
     }
 }
 
 [IntrinsicType("Str")]
-struct Str : IndexerGetter<NUInt, UInt8>
+struct Str : IndexerGetter<NUInt, UInt8>, ExplicitCast<UInt8[]&>
 {
     internal UInt8[] data;
 
     [IntrinsicFunction("Str.<str>")]
     public literal str(str v) -> Str&;
+
+    [IntrinsicFunction("Str.Cast<UInt8[]&>()")]
+    func ExplicitCast.Cast(this&) -> UInt8[]&;
 
     func IndexerGetter.Get(this&, NUInt index) -> UInt8
     {
@@ -645,22 +752,117 @@ unsealed interface Throwable;
 
 unsealed interface Allocator
 {
-    func Allocate(this mut&, NUInt size, NUInt alignment) -> ValType*;
+    func Allocate(this mut&, NUInt size, NUInt alignment) -> ValType mut*;
     func Deallocate(this mut&, ValType* ptr, NUInt size, NUInt alignment) -> ();
+}
+
+// Optional heap allocation layer (omitted in bare-metal builds)
+[IntrinsicFunction("Alloc.AllocUninit")]
+public unsafeonly func AllocUninit<TVal>() -> TVal mut*;
+
+[IntrinsicFunction("Alloc.AllocSlice")]
+public unsafeonly func AllocSlice<TVal>(NUInt len) -> TVal[] mut&;
+
+public struct PageHeapAllocator : Allocator
+{
+    internal NUInt pageSize;
+    internal ValType mut* currentSlab;
+    internal NUInt slabUsed;
+    internal NUInt slabCapacity;
+
+    func EnsurePageSize(this mut&) -> NUInt
+    {
+        if (this->pageSize == 0)
+        {
+            unsafe { this->pageSize = SysPageSize(); }
+            if (this->pageSize == 0)
+                this->pageSize = 4096;
+        }
+        return this->pageSize;
+    }
+
+    public func Allocate(this mut&, NUInt size, NUInt alignment) -> ValType mut*
+    {
+        mut NUInt align = alignment;
+        if (align == 0nuint)
+            align = 1nuint;
+
+        mut NUInt reqSize = size;
+        if (reqSize == 0nuint)
+            reqSize = 1nuint;
+
+        NUInt pg = this->EnsurePageSize();
+        NUInt alignedStart = ((this->slabUsed + align) - 1) & ~(align - 1);
+
+        if (this->currentSlab.address != 0nuint && (alignedStart + reqSize) <= this->slabCapacity)
+        {
+            unsafe
+            {
+                ValType mut* res = PtrByteOffsetMut(this->currentSlab, alignedStart);
+                this->slabUsed = alignedStart + reqSize;
+                return res;
+            }
+        }
+
+        NUInt mapSize = ((reqSize + pg) - 1nuint) & ~(pg - 1);
+        unsafe
+        {
+            mut ValType mut* mapped = PtrFromAddressMut::<ValType>(0nuint);
+            SysError err = SysVirtualAlloc(PtrFromAddressMut::<ValType>(0nuint), mapSize, MemProt.ReadWrite, (&mapped) as (ValType mut*) mut*);
+            return match (err)
+            {
+                Ok =>
+                {
+                    if (reqSize <= (mapSize / 2nuint))
+                    {
+                        this->currentSlab = mapped;
+                        this->slabUsed = reqSize;
+                        this->slabCapacity = mapSize;
+                    }
+                    mapped
+                },
+                _ => PtrFromAddressMut::<ValType>(0nuint)
+            };
+        }
+    }
+
+    public func Deallocate(this mut&, ValType* ptr, NUInt size, NUInt alignment) -> ()
+    {
+        if (ptr.address == 0nuint)
+            return;
+
+        NUInt pg = this->EnsurePageSize();
+        if (size > (pg / 2nuint))
+        {
+            NUInt mapSize = ((size + pg) - 1) & ~(pg - 1);
+            unsafe
+            {
+                SysVirtualFree(PtrFromAddressMut::<ValType>(ptr.address), mapSize);
+            }
+        }
+    }
 }
 
 struct GlobalAllocator
 {
-    internal static mut Allocator mut* instance;
-
-    internal func Allocate(NUInt size, NUInt alignment) -> ValType*
+    internal static mut PageHeapAllocator defaultAllocator = new PageHeapAllocator
     {
-        return (*GlobalAllocator.instance).Allocate(size, alignment);
+        pageSize = 0,
+        currentSlab = unsafe { PtrFromAddressMut::<ValType>(0) },
+        slabUsed = 0,
+        slabCapacity = 0
+    };
+
+    public static mut Allocator mut& Instance = &GlobalAllocator.defaultAllocator;
+
+    internal func Allocate(NUInt size, NUInt alignment) -> ValType mut*
+    {
+        return GlobalAllocator.Instance->Allocate(size, alignment);
     }
 
     internal func Free(ValType* ptr, NUInt size, NUInt alignment) -> ()
     {
-        (*GlobalAllocator.instance).Deallocate(ptr, size, alignment);
+        GlobalAllocator.Instance->Deallocate(ptr, size, alignment);
     }
 }
 
@@ -693,9 +895,12 @@ public extension<T> Box<T> where T : Sized
 {
     public func Construct(this mut&, T value) -> ()
     {
-        T mut* raw = MutablePointer::<T>.AllocUninit::<T>();
-        MutablePointer::<T>.WriteUninit::<T>(raw, value);
-        this->pointer = MutablePointer::<T>.AsMutRef::<T>(raw);
+        unsafe
+        {
+            T mut* raw = AllocUninit::<T>();
+            WriteUninit::<T>(raw, value);
+            this->pointer = raw as T mut&;
+        }
     }
 
     public func Emplace<F>(F init) -> Box<T> where F : CallableOnce<T>
@@ -708,7 +913,10 @@ public extension<T> Box<T[]> where T : Sized
 {
     public func Alloc(NUInt len) -> Box<T[]>
     {
-        return new Box<T[]> { pointer = MutablePointer::<T>.AllocSlice::<T>(len) };
+        unsafe
+        {
+            return new Box<T[]> { pointer = AllocSlice::<T>(len) };
+        }
     }
 }
 
@@ -716,4 +924,644 @@ unsealed interface StaticConstructor
 {
     [OperatorFunction("StaticConstructor")]
     func Init() -> ();
+}
+
+public enum SysError with UInt32
+{
+    Ok = 0,
+    Unknown = 1,
+    InvalidArgument = 2,
+    InvalidHandle = 3,
+    AccessDenied = 4,
+    NotFound = 5,
+    AlreadyExists = 6,
+    BrokenPipe = 7,
+    OutOfMemory = 8,
+    WouldBlock = 9,
+    Interrupted = 10,
+    IsDirectory = 11,
+    NotDirectory = 12,
+    NotSupported = 13,
+    IoError = 14,
+    NoSpace = 15,
+    NameTooLong = 16
+}
+
+public enum StreamKind with UInt32
+{
+    Stdin = 0,
+    Stdout = 1,
+    Stderr = 2
+}
+
+public enum MemProt with UInt32
+{
+    None = 0,
+    Read = 1,
+    Write = 2,
+    ReadWrite = 3,
+    Exec = 4,
+    ReadExec = 5,
+    ReadWriteExec = 7
+}
+
+public enum OpenAccess with UInt32
+{
+    Read = 1,
+    Write = 2,
+    ReadWrite = 3,
+    Append = 4,
+    WriteAppend = 6,
+    ReadWriteAppend = 7
+}
+
+public enum CreateDisposition with UInt32
+{
+    OpenExisting = 0,
+    CreateAlways = 1,
+    CreateNew = 2,
+    OpenOrCreate = 3,
+    TruncateExisting = 4
+}
+
+public enum SeekWhence with UInt32
+{
+    Start = 0,
+    Current = 1,
+    End = 2
+}
+
+public enum FileKind with UInt32
+{
+    Unknown = 0,
+    File = 1,
+    Directory = 2,
+    Symlink = 3,
+    PipeOrDevice = 4
+}
+
+public struct SysFileInfo
+{
+    public UInt64 size;
+    public UInt64 modifiedUnixNanos;
+    public FileKind kind;
+}
+
+// Tier 1: Execution, Standard Streams, and Virtual Memory
+[IntrinsicFunction("Sys.Exit")]
+public unsafeonly func SysExit(Int32 code) -> Never;
+
+[IntrinsicFunction("Sys.Abort")]
+public unsafeonly func SysAbort() -> Never;
+
+[IntrinsicFunction("Sys.StdHandle")]
+public unsafeonly func SysStdHandle(StreamKind kind, NUInt mut* outHandle) -> SysError;
+
+[IntrinsicFunction("Sys.Write")]
+public unsafeonly func SysWrite(NUInt handle, ValType* buf, NUInt len, NUInt mut* outWritten) -> SysError;
+
+[IntrinsicFunction("Sys.Read")]
+public unsafeonly func SysRead(NUInt handle, ValType mut* buf, NUInt len, NUInt mut* outRead) -> SysError;
+
+[IntrinsicFunction("Sys.PageSize")]
+public unsafeonly func SysPageSize() -> NUInt;
+
+[IntrinsicFunction("Sys.VirtualAlloc")]
+public unsafeonly func SysVirtualAlloc(ValType mut* hintAddr, NUInt size, MemProt prot, (ValType mut*) mut* outAddr) -> SysError;
+
+[IntrinsicFunction("Sys.VirtualFree")]
+public unsafeonly func SysVirtualFree(ValType mut* addr, NUInt size) -> SysError;
+
+[IntrinsicFunction("Sys.VirtualProtect")]
+public unsafeonly func SysVirtualProtect(ValType mut* addr, NUInt size, MemProt prot) -> SysError;
+
+// Tier 2: Filesystem Handle and Path I/O
+[IntrinsicFunction("Sys.Open")]
+public unsafeonly func SysOpen(
+    UInt8* pathUtf8,
+    NUInt pathLen,
+    OpenAccess access,
+    CreateDisposition disposition,
+    UInt32 unixMode,
+    NUInt mut* outHandle) -> SysError;
+
+[IntrinsicFunction("Sys.Close")]
+public unsafeonly func SysClose(NUInt handle) -> SysError;
+
+[IntrinsicFunction("Sys.Seek")]
+public unsafeonly func SysSeek(NUInt handle, Int64 offset, SeekWhence whence, UInt64 mut* outPosition) -> SysError;
+
+[IntrinsicFunction("Sys.Flush")]
+public unsafeonly func SysFlush(NUInt handle) -> SysError;
+
+[IntrinsicFunction("Sys.StatHandle")]
+public unsafeonly func SysStatHandle(NUInt handle, SysFileInfo mut* outInfo) -> SysError;
+
+// Tier 3: Time, Entropy, and Process Arguments
+[IntrinsicFunction("Sys.MonotonicNanos")]
+public unsafeonly func SysMonotonicNanos(UInt64 mut* outNanos) -> SysError;
+
+[IntrinsicFunction("Sys.RealtimeEpochNanos")]
+public unsafeonly func SysRealtimeEpochNanos(UInt64 mut* outSeconds, UInt32 mut* outNanos) -> SysError;
+
+[IntrinsicFunction("Sys.RandomBytes")]
+public unsafeonly func SysRandomBytes(ValType mut* buf, NUInt len) -> SysError;
+
+[IntrinsicFunction("Sys.ArgCount")]
+public unsafeonly func SysArgCount() -> NUInt;
+
+[IntrinsicFunction("Sys.GetArg")]
+public unsafeonly func SysGetArg(NUInt index, (UInt8*) mut* outPtr, NUInt mut* outLen) -> SysError;
+
+
+// Std.IO & Console layer
+public enum Result<T, E>
+{
+    Ok(T value),
+    Err(E error);
+}
+
+public struct IoError
+{
+    public SysError kind;
+}
+
+public unsealed interface Reader
+{
+    func Read(this mut&, UInt8[] mut& buf) -> Result<NUInt, IoError>;
+}
+
+public unsealed interface Writer
+{
+    func Write(this mut&, UInt8[]& data) -> Result<NUInt, IoError>;
+    func Flush(this mut&) -> Result<(), IoError>;
+}
+
+public unsealed interface Seeker
+{
+    func Seek(this mut&, Int64 offset, SeekWhence whence) -> Result<UInt64, IoError>;
+}
+
+public struct StreamReader : Reader, Seeker, Destructor
+{
+    internal NUInt handle;
+    internal StreamKind stdKind;
+    internal Bool isOpen;
+    internal Bool ownsHandle;
+
+    func Destructor.Drop(this mut&) -> ()
+    {
+        if (this->isOpen && this->ownsHandle)
+        {
+            unsafe { SysClose(this->handle); }
+        }
+        this->isOpen = false;
+    }
+
+    internal func EnsureHandle(this mut&) -> Result<NUInt, IoError>
+    {
+        if (this->isOpen)
+            return Result::<NUInt, IoError>.Ok(this->handle);
+
+        unsafe
+        {
+            mut NUInt h = 0nuint;
+            SysError err = SysStdHandle(this->stdKind, (&h) as NUInt mut*);
+            return match (err)
+            {
+                Ok =>
+                {
+                    this->handle = h;
+                    this->isOpen = true;
+                    Result::<NUInt, IoError>.Ok(h)
+                },
+                _ => Result::<NUInt, IoError>.Err(new IoError { kind = err })
+            };
+        }
+    }
+
+    public func Read(this mut&, UInt8[] mut& buf) -> Result<NUInt, IoError>
+    {
+        Result<NUInt, IoError> hRes = this->EnsureHandle();
+        return match (hRes)
+        {
+            Ok(h) =>
+            {
+                unsafe
+                {
+                    mut NUInt count = 0nuint;
+                    UInt8 mut* rawPtr = buf as UInt8 mut*;
+                    SysError err = SysRead(h, rawPtr as ValType mut*, buf->Length, (&count) as NUInt mut*);
+                    match (err)
+                    {
+                        Ok => Result::<NUInt, IoError>.Ok(count),
+                        _ => Result::<NUInt, IoError>.Err(new IoError { kind = err })
+                    }
+                }
+            },
+            Err(e) => Result::<NUInt, IoError>.Err(e)
+        };
+    }
+
+    public func Seek(this mut&, Int64 offset, SeekWhence whence) -> Result<UInt64, IoError>
+    {
+        Result<NUInt, IoError> hRes = this->EnsureHandle();
+        return match (hRes)
+        {
+            Ok(h) =>
+            {
+                unsafe
+                {
+                    mut UInt64 pos = 0u64;
+                    SysError err = SysSeek(h, offset, whence, (&pos) as UInt64 mut*);
+                    match (err)
+                    {
+                        Ok => Result::<UInt64, IoError>.Ok(pos),
+                        _ => Result::<UInt64, IoError>.Err(new IoError { kind = err })
+                    }
+                }
+            },
+            Err(e) => Result::<UInt64, IoError>.Err(e)
+        };
+    }
+
+    public func Stat(this&) -> Result<SysFileInfo, IoError>
+    {
+        if (!this->isOpen)
+            return Result::<SysFileInfo, IoError>.Err(new IoError { kind = SysError.InvalidHandle });
+
+        unsafe
+        {
+            mut SysFileInfo info = new SysFileInfo { size = 0u64, modifiedUnixNanos = 0u64, kind = FileKind.Unknown };
+            SysError err = SysStatHandle(this->handle, (&info) as SysFileInfo mut*);
+            return match (err)
+            {
+                Ok => Result::<SysFileInfo, IoError>.Ok(info),
+                _ => Result::<SysFileInfo, IoError>.Err(new IoError { kind = err })
+            };
+        }
+    }
+
+    public func Close(this mut&) -> Result<(), IoError>
+    {
+        if (!this->isOpen)
+            return Result::<(), IoError>.Ok(());
+
+        this->isOpen = false;
+        if (!this->ownsHandle)
+            return Result::<(), IoError>.Ok(());
+
+        unsafe
+        {
+            SysError err = SysClose(this->handle);
+            return match (err)
+            {
+                Ok => Result::<(), IoError>.Ok(()),
+                _ => Result::<(), IoError>.Err(new IoError { kind = err })
+            };
+        }
+    }
+}
+
+public struct StreamWriter : Writer, Seeker, Destructor
+{
+    internal NUInt handle;
+    internal StreamKind stdKind;
+    internal Bool isOpen;
+    internal Bool ownsHandle;
+
+    func Destructor.Drop(this mut&) -> ()
+    {
+        if (this->isOpen && this->ownsHandle)
+        {
+            unsafe { SysClose(this->handle); }
+        }
+        this->isOpen = false;
+    }
+
+    internal func EnsureHandle(this mut&) -> Result<NUInt, IoError>
+    {
+        if (this->isOpen)
+            return Result::<NUInt, IoError>.Ok(this->handle);
+
+        unsafe
+        {
+            mut NUInt h = 0nuint;
+            SysError err = SysStdHandle(this->stdKind, (&h) as NUInt mut*);
+            return match (err)
+            {
+                Ok =>
+                {
+                    this->handle = h;
+                    this->isOpen = true;
+                    Result::<NUInt, IoError>.Ok(h)
+                },
+                _ => Result::<NUInt, IoError>.Err(new IoError { kind = err })
+            };
+        }
+    }
+
+    public func Write(this mut&, UInt8[]& data) -> Result<NUInt, IoError>
+    {
+        Result<NUInt, IoError> hRes = this->EnsureHandle();
+        return match (hRes)
+        {
+            Ok(h) =>
+            {
+                unsafe
+                {
+                    mut NUInt count = 0nuint;
+                    UInt8* rawPtr = data as UInt8*;
+                    SysError err = SysWrite(h, rawPtr as ValType*, data->Length, (&count) as NUInt mut*);
+                    match (err)
+                    {
+                        Ok => Result::<NUInt, IoError>.Ok(count),
+                        _ => Result::<NUInt, IoError>.Err(new IoError { kind = err })
+                    }
+                }
+            },
+            Err(e) => Result::<NUInt, IoError>.Err(e)
+        };
+    }
+
+    public func WriteAll(this mut&, UInt8[]& data) -> Result<(), IoError>
+    {
+        Result<NUInt, IoError> hRes = this->EnsureHandle();
+        return match (hRes)
+        {
+            Ok(h) =>
+            {
+                mut NUInt total = 0nuint;
+                mut Bool done = false;
+                mut SysError writeErr = SysError.Ok;
+                unsafe
+                {
+                    ValType* basePtr = (data as UInt8*) as ValType*;
+                    while (total < data->Length && !done)
+                    {
+                        mut NUInt stepWritten = 0nuint;
+                        ValType* curPtr = PtrByteOffset(basePtr, total);
+                        NUInt remaining = data->Length - total;
+                        SysError err = SysWrite(h, curPtr, remaining, (&stepWritten) as NUInt mut*);
+                        match (err)
+                        {
+                            Ok =>
+                            {
+                                if (stepWritten == 0nuint)
+                                {
+                                    writeErr = SysError.IoError;
+                                    done = true;
+                                }
+                                else
+                                {
+                                    total = total + stepWritten;
+                                }
+                            },
+                            _ =>
+                            {
+                                writeErr = err;
+                                done = true;
+                            }
+                        };
+                    }
+                }
+                match (writeErr)
+                {
+                    Ok => Result::<(), IoError>.Ok(()),
+                    _ => Result::<(), IoError>.Err(new IoError { kind = writeErr })
+                }
+            },
+            Err(e) => Result::<(), IoError>.Err(e)
+        };
+    }
+
+    public func Flush(this mut&) -> Result<(), IoError>
+    {
+        Result<NUInt, IoError> hRes = this->EnsureHandle();
+        return match (hRes)
+        {
+            Ok(h) =>
+            {
+                unsafe
+                {
+                    SysError err = SysFlush(h);
+                    match (err)
+                    {
+                        Ok => Result::<(), IoError>.Ok(()),
+                        _ => Result::<(), IoError>.Err(new IoError { kind = err })
+                    }
+                }
+            },
+            Err(e) => Result::<(), IoError>.Err(e)
+        };
+    }
+
+    public func Seek(this mut&, Int64 offset, SeekWhence whence) -> Result<UInt64, IoError>
+    {
+        Result<NUInt, IoError> hRes = this->EnsureHandle();
+        return match (hRes)
+        {
+            Ok(h) =>
+            {
+                unsafe
+                {
+                    mut UInt64 pos = 0u64;
+                    SysError err = SysSeek(h, offset, whence, (&pos) as UInt64 mut*);
+                    match (err)
+                    {
+                        Ok => Result::<UInt64, IoError>.Ok(pos),
+                        _ => Result::<UInt64, IoError>.Err(new IoError { kind = err })
+                    }
+                }
+            },
+            Err(e) => Result::<UInt64, IoError>.Err(e)
+        };
+    }
+
+    public func Stat(this&) -> Result<SysFileInfo, IoError>
+    {
+        if (!this->isOpen)
+            return Result::<SysFileInfo, IoError>.Err(new IoError { kind = SysError.InvalidHandle });
+
+        unsafe
+        {
+            mut SysFileInfo info = new SysFileInfo { size = 0u64, modifiedUnixNanos = 0u64, kind = FileKind.Unknown };
+            SysError err = SysStatHandle(this->handle, (&info) as SysFileInfo mut*);
+            return match (err)
+            {
+                Ok => Result::<SysFileInfo, IoError>.Ok(info),
+                _ => Result::<SysFileInfo, IoError>.Err(new IoError { kind = err })
+            };
+        }
+    }
+
+    public func Close(this mut&) -> Result<(), IoError>
+    {
+        if (!this->isOpen)
+            return Result::<(), IoError>.Ok(());
+
+        this->isOpen = false;
+        if (!this->ownsHandle)
+            return Result::<(), IoError>.Ok(());
+
+        unsafe
+        {
+            SysError err = SysClose(this->handle);
+            return match (err)
+            {
+                Ok => Result::<(), IoError>.Ok(()),
+                _ => Result::<(), IoError>.Err(new IoError { kind = err })
+            };
+        }
+    }
+}
+
+public struct File
+{
+    public func OpenRead(Str& path) -> Result<StreamReader, IoError>
+    {
+        UInt8[]& pathBytes = path as UInt8[]&;
+        unsafe
+        {
+            mut NUInt h = 0nuint;
+            UInt8* pathPtr = pathBytes as UInt8*;
+            SysError err = SysOpen(pathPtr, pathBytes->Length, OpenAccess.Read, CreateDisposition.OpenExisting, 0u32, (&h) as NUInt mut*);
+            return match (err)
+            {
+                Ok => Result::<StreamReader, IoError>.Ok(new StreamReader
+                {
+                    handle = h,
+                    stdKind = StreamKind.Stdin,
+                    isOpen = true,
+                    ownsHandle = true
+                }),
+                _ => Result::<StreamReader, IoError>.Err(new IoError { kind = err })
+            };
+        }
+    }
+
+    public func OpenWrite(Str& path) -> Result<StreamWriter, IoError>
+    {
+        UInt8[]& pathBytes = path as UInt8[]&;
+        unsafe
+        {
+            mut NUInt h = 0nuint;
+            UInt8* pathPtr = pathBytes as UInt8*;
+            SysError err = SysOpen(pathPtr, pathBytes->Length, OpenAccess.Write, CreateDisposition.CreateAlways, 420u32, (&h) as NUInt mut*);
+            return match (err)
+            {
+                Ok => Result::<StreamWriter, IoError>.Ok(new StreamWriter
+                {
+                    handle = h,
+                    stdKind = StreamKind.Stdout,
+                    isOpen = true,
+                    ownsHandle = true
+                }),
+                _ => Result::<StreamWriter, IoError>.Err(new IoError { kind = err })
+            };
+        }
+    }
+
+    public func OpenAppend(Str& path) -> Result<StreamWriter, IoError>
+    {
+        UInt8[]& pathBytes = path as UInt8[]&;
+        unsafe
+        {
+            mut NUInt h = 0nuint;
+            UInt8* pathPtr = pathBytes as UInt8*;
+            SysError err = SysOpen(pathPtr, pathBytes->Length, OpenAccess.WriteAppend, CreateDisposition.OpenOrCreate, 420u32, (&h) as NUInt mut*);
+            return match (err)
+            {
+                Ok => Result::<StreamWriter, IoError>.Ok(new StreamWriter
+                {
+                    handle = h,
+                    stdKind = StreamKind.Stdout,
+                    isOpen = true,
+                    ownsHandle = true
+                }),
+                _ => Result::<StreamWriter, IoError>.Err(new IoError { kind = err })
+            };
+        }
+    }
+}
+
+public struct Console
+{
+    internal static mut StreamReader stdinBacking = new StreamReader
+    {
+        handle = 0,
+        stdKind = StreamKind.Stdin,
+        isOpen = false,
+        ownsHandle = false
+    };
+
+    internal static mut StreamWriter stdoutBacking = new StreamWriter
+    {
+        handle = 0,
+        stdKind = StreamKind.Stdout,
+        isOpen = false,
+        ownsHandle = false
+    };
+
+    internal static mut StreamWriter stderrBacking = new StreamWriter
+    {
+        handle = 0,
+        stdKind = StreamKind.Stderr,
+        isOpen = false,
+        ownsHandle = false
+    };
+
+    public static StreamReader mut& Stdin = &Console.stdinBacking;
+    public static StreamWriter mut& Stdout = &Console.stdoutBacking;
+    public static StreamWriter mut& Stderr = &Console.stderrBacking;
+
+    public static mut Reader mut& In = Console.Stdin;
+    public static mut Writer mut& Out = Console.Stdout;
+    public static mut Writer mut& Err = Console.Stderr;
+
+    internal func WriteSliceAll(Writer mut& writer, UInt8[]& bytes) -> Result<(), IoError>
+    {
+        NUInt totalLen = bytes->Length;
+        if (totalLen == 0nuint)
+            return Result::<(), IoError>.Ok(());
+
+        Result<NUInt, IoError> wRes = writer->Write(bytes);
+        return match (wRes)
+        {
+            Ok(n) => Result::<(), IoError>.Ok(()),
+            Err(e) => Result::<(), IoError>.Err(e)
+        };
+    }
+
+    public func TryWrite(Str& text) -> Result<(), IoError>
+    {
+        return Console.WriteSliceAll(Console.Out, text as UInt8[]&);
+    }
+
+    public func Write(Str& text) -> ()
+    {
+        Console.TryWrite(text);
+    }
+
+    public func WriteLine(Str& text) -> ()
+    {
+        Console.Write(text);
+        Console.Write("\n");
+    }
+
+    public func ErrorWrite(Str& text) -> ()
+    {
+        Console.WriteSliceAll(Console.Err, text as UInt8[]&);
+    }
+
+    public func ErrorWriteLine(Str& text) -> ()
+    {
+        Console.ErrorWrite(text);
+        Console.ErrorWrite("\n");
+    }
+
+    public func Read(UInt8[] mut& buf) -> Result<NUInt, IoError>
+    {
+        return Console.In->Read(buf);
+    }
 }

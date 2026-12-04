@@ -460,7 +460,11 @@ internal sealed partial class SymbolDiscoveryPass
         {
             DiscoverBlockExpressions(match.Expression, scope, containingSymbol, containingMethod);
             foreach (var arm in match.Arms)
-                DiscoverBlockExpressions(arm.Expression, scope, containingSymbol, containingMethod);
+            {
+                var armScope = context.CreateScope(scope);
+                context.RegisterSyntaxScope(arm, armScope);
+                DiscoverBlockExpressions(arm.Expression, armScope, containingSymbol, containingMethod);
+            }
         }
         else if (expr is AsExpression asExpr)
         {
@@ -835,6 +839,7 @@ internal sealed partial class SymbolDiscoveryPass
                 MatchingKeywordKind.Virtual => FunctionFlags.Virtual,
                 MatchingKeywordKind.Override => FunctionFlags.Override,
                 MatchingKeywordKind.Unsafe => FunctionFlags.Unsafe,
+                MatchingKeywordKind.UnsafeOnly => FunctionFlags.UnsafeOnly,
                 MatchingKeywordKind.Partial => FunctionFlags.Partial,
                 _ => FunctionFlags.None
             };

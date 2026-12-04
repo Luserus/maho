@@ -576,16 +576,50 @@ internal sealed partial class ExpressionResolutionPass
     /// </summary>
     private bool TryResolveCastOperator(OperatorKind kind, TypeRef from, TypeRef to, out MethodSymbol? castMethod)
     {
+        if (TryResolveCastOperatorCore(kind, from, to, includePointeeOperands: false, out castMethod))
+            return true;
+
+        var unwrapped = TypeRef.UnwrapDyn(from);
+        if (unwrapped.SpecialType is AliasSemanticType alias)
+            unwrapped = TypeRef.UnwrapDyn(alias.TargetType);
+
+        if (unwrapped.SpecialType is ReferenceSemanticType rf)
+        {
+            // Retry with pointee type candidates while keeping the reference `from` for `this&` cast methods
+            // (e.g., `Slice.ExplicitCast<T*>.Cast(this&)`, `Str.ExplicitCast<UInt8[]&>.Cast(this&)`).
+            if (TryResolveCastOperatorCore(kind, unwrapped, to, includePointeeOperands: true, out castMethod))
+                return true;
+
+            var derefAlias = TypeRef.Alias(rf.ElementType, isMutable: rf.IsMutable);
+            if (TryResolveCastOperatorCore(kind, derefAlias, to, includePointeeOperands: true, out castMethod))
+                return true;
+        }
+
+        return false;
+    }
+
+    private bool TryResolveCastOperatorCore(OperatorKind kind, TypeRef from, TypeRef to, bool includePointeeOperands, out MethodSymbol? castMethod)
+    {
         castMethod = null;
         if (!context.DiscoveredOperators.TryGetOperators(kind, out var candidates))
             return false;
 
         var operandHandles = new List<SymbolHandle>();
-        void TryAddOperand(TypeRef tr)
+        void TryAddOperand(TypeRef tr, bool unwrapRef)
         {
+            while (tr.SpecialType is AliasSemanticType al)
+                tr = al.TargetType;
+
+            if (unwrapRef && tr.SpecialType is ReferenceSemanticType refType)
+            {
+                TryAddOperand(refType.ElementType, unwrapRef: false);
+                return;
+            }
+
             if (tr.Handle is { } h)
             {
-                if (!operandHandles.Contains(h)) operandHandles.Add(h);
+                var unwrappedH = context.UnwrapAlias(h);
+                if (!operandHandles.Contains(unwrappedH)) operandHandles.Add(unwrappedH);
                 return;
             }
             SymbolHandle mapped = default;
@@ -605,8 +639,8 @@ internal sealed partial class ExpressionResolutionPass
                 operandHandles.Add(mapped);
         }
 
-        TryAddOperand(from);
-        TryAddOperand(to);
+        TryAddOperand(from, unwrapRef: includePointeeOperands);
+        TryAddOperand(to, unwrapRef: false);
 
         foreach (var candidate in candidates)
         {
@@ -620,7 +654,7 @@ internal sealed partial class ExpressionResolutionPass
                 if (operandTypeSym is null)
                     continue;
 
-                Dictionary<SymbolHandle, TypeRef>? typeArgs = BuildOperandGenericSubstitutions(from, to, operandTypeSym);
+                Dictionary<SymbolHandle, TypeRef>? typeArgs = BuildOperandGenericSubstitutions(from, to, operandTypeSym, opHandle, unwrapReferenceOperand: includePointeeOperands);
 
                 var candidateScopes = new List<Scope> { GetOwnedScope(operandTypeSym) };
                 foreach (var conf in context.Conformances)
@@ -670,7 +704,12 @@ internal sealed partial class ExpressionResolutionPass
         return false;
     }
 
-    private static Dictionary<SymbolHandle, TypeRef>? BuildOperandGenericSubstitutions(TypeRef from, TypeRef to, Symbol operandTypeSym)
+    private Dictionary<SymbolHandle, TypeRef>? BuildOperandGenericSubstitutions(
+        TypeRef from,
+        TypeRef to,
+        Symbol operandTypeSym,
+        SymbolHandle operandHandle,
+        bool unwrapReferenceOperand)
     {
         IReadOnlyList<SymbolHandle> gps = operandTypeSym switch
         {
@@ -681,8 +720,14 @@ internal sealed partial class ExpressionResolutionPass
         if (gps.Count == 0)
             return null;
 
-        void TryPopulateFromTypeRef(TypeRef tr, ref Dictionary<SymbolHandle, TypeRef>? subs)
+        void TryPopulateFromTypeRef(TypeRef tr, bool unwrapRef, ref Dictionary<SymbolHandle, TypeRef>? subs)
         {
+            while (tr.SpecialType is AliasSemanticType al)
+                tr = al.TargetType;
+
+            if (unwrapRef && tr.SpecialType is ReferenceSemanticType unwrappedRef)
+                tr = unwrappedRef.ElementType;
+
             if (tr.SpecialType is OptionalSemanticType opt && gps.Count == 1)
                 subs ??= new Dictionary<SymbolHandle, TypeRef> { [gps[0]] = opt.ElementType };
             else if (tr.SpecialType is ReferenceSemanticType r && gps.Count == 1)
@@ -693,7 +738,7 @@ internal sealed partial class ExpressionResolutionPass
                 subs ??= new Dictionary<SymbolHandle, TypeRef> { [gps[0]] = s.ElementType };
             else if (tr.SpecialType is ArraySemanticType a && gps.Count >= 1)
                 subs ??= new Dictionary<SymbolHandle, TypeRef> { [gps[0]] = a.ElementType };
-            else if (tr.SpecialType is GenericSemanticType gst && gst.TypeArguments.Count == gps.Count)
+            else if (tr.SpecialType is GenericSemanticType gst && context.UnwrapAlias(gst.TargetHandle) == context.UnwrapAlias(operandHandle) && gst.TypeArguments.Count == gps.Count)
             {
                 subs ??= new Dictionary<SymbolHandle, TypeRef>(gps.Count);
                 for (int i = 0; i < gps.Count; i++)
@@ -702,9 +747,9 @@ internal sealed partial class ExpressionResolutionPass
         }
 
         Dictionary<SymbolHandle, TypeRef>? result = null;
-        TryPopulateFromTypeRef(from, ref result);
+        TryPopulateFromTypeRef(from, unwrapReferenceOperand, ref result);
         if (result is null)
-            TryPopulateFromTypeRef(to, ref result);
+            TryPopulateFromTypeRef(to, false, ref result);
         return result;
     }
 
