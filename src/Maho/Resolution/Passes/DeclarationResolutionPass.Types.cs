@@ -18,6 +18,7 @@ internal sealed partial class DeclarationResolutionPass
                 gp.HasExplicitLayout = false;
                 gp.HasExplicitSized = false;
                 gp.HasExplicitUnsized = false;
+                gp.OutlivesLifetimes.Clear();
             }
         }
 
@@ -55,6 +56,12 @@ internal sealed partial class DeclarationResolutionPass
                             typeConstraint.GetSource());
                     }
                 }
+                else if (constraint is LifetimeConstraint ltConstraint)
+                {
+                    var lt = context.ResolveLifetimeToken(ltConstraint.Lifetime, scope, ltConstraint);
+                    if (!lt.IsNone)
+                        parameter.OutlivesLifetimes.Add(lt);
+                }
             }
         }
     }
@@ -85,10 +92,19 @@ internal sealed partial class DeclarationResolutionPass
             var handle = parameters[index];
             var paramSyntax = genericName.GenericParameters[index];
             context.ResolvedTree.AddReference(paramSyntax, handle);
+            if (paramSyntax.OutlivesLifetimes.Count > 0)
+            {
+                var gpSym = context.GenericParameterSymbols[handle.ID];
+                foreach (var boundTok in paramSyntax.OutlivesLifetimes)
+                {
+                    var lt = context.ResolveLifetimeToken(boundTok, scope, paramSyntax);
+                    if (!lt.IsNone)
+                        gpSym.OutlivesLifetimes.Add(lt);
+                }
+            }
             if (paramSyntax.DefaultType is { } defaultTypeSyntax)
             {
-                if (paramSyntax.Kind is GenericParameterKind.This &&
-                    defaultTypeSyntax is SimpleType { Name.MatchingKind: MatchingKeywordKind.This })
+                if (defaultTypeSyntax is SimpleType { Name.MatchingKind: MatchingKeywordKind.This })
                 {
                     context.GenericParameterSymbols[handle.ID].HasSelfDefault = true;
                 }
@@ -181,6 +197,9 @@ internal sealed partial class DeclarationResolutionPass
 
             return derivedCtx.OwnerSelf;
         }
+
+        if (syntax is LifetimeTypeSyntax ltArg)
+            return TypeRef.Lifetime(context.ResolveLifetimeToken(ltArg.Lifetime, scope, ltArg, reportDiagnostics));
 
         if (syntax is LiteralGenericArgument litArg)
         {
@@ -296,7 +315,8 @@ internal sealed partial class DeclarationResolutionPass
                 if (ReportInvalidDynIndirectionIfWrapped(modified.Type, modified, reportDiagnostics))
                     return TypeRef.Error;
                 var inner = ResolveType(modified.Type, scope, reportDiagnostics, isDynTargetContext: isDynTargetContext);
-                return ResolveReferenceModifier(modified, inner, refMod.IsMutable, reportDiagnostics);
+                var refLt = context.ResolveLifetimeToken(refMod.Lifetime, scope, refMod, reportDiagnostics);
+                return ResolveReferenceModifier(modified, inner, refMod.IsMutable, refLt, reportDiagnostics);
             }
 
             var innerType = ResolveType(modified.Type, scope, reportDiagnostics);
@@ -324,8 +344,9 @@ internal sealed partial class DeclarationResolutionPass
                 if (ReportInvalidDynIndirectionIfWrapped(prefixModified.Type, prefixModified, reportDiagnostics))
                     return TypeRef.Error;
                 var inner = ResolveType(prefixModified.Type, scope, reportDiagnostics, allowInference, isUntaggedContext, isDynTargetContext: isDynTargetContext);
+                var safeLt = context.ResolveLifetimeToken(safeMod.Lifetime, scope, safeMod, reportDiagnostics);
                 context.RecordIntrinsicTypeReference(safeMod, safeMod.IsMutable ? KnownIntrinsics.MutableReference : KnownIntrinsics.Reference);
-                return TypeRef.Alias(inner, isMutable: safeMod.IsMutable, isUnsafe: false);
+                return TypeRef.Alias(inner, isMutable: safeMod.IsMutable, isUnsafe: false, lifetime: safeLt);
             }
 
             if (prefixModified.Modifier is UnsafeAliasTypeModifier unsafeMod)
@@ -503,29 +524,32 @@ internal sealed partial class DeclarationResolutionPass
             if (gps.Count > 0)
             {
                 bool allThis = true;
-                bool allSelfDefaults = true;
+                bool hasAnySelfDefault = false;
+                bool allHaveSelfOrExplicitDefault = true;
                 foreach (var gpH in gps)
                 {
                     var gp = context.GetGenericParameterSymbol(gpH);
                     if (gp is not { ParameterKind: GenericParameterKind.This })
-                    {
                         allThis = false;
-                        break;
+                    if (gp?.HasSelfDefault == true)
+                        hasAnySelfDefault = true;
+                    else if (gp?.DefaultType is not { IsResolved: true })
+                        allHaveSelfOrExplicitDefault = false;
+                }
+
+                if (hasAnySelfDefault && allHaveSelfOrExplicitDefault && implicitThisTarget is { } selfTarget)
+                {
+                    var args = new List<TypeRef>(gps.Count);
+                    foreach (var gpH in gps)
+                    {
+                        var gp = context.GetGenericParameterSymbol(gpH)!;
+                        args.Add(gp.HasSelfDefault ? selfTarget : gp.DefaultType!.Value);
                     }
-                    if (!gp.HasSelfDefault)
-                        allSelfDefaults = false;
+                    return TypeRef.Generic(handle, context.GetSymbol(handle)?.Name.Text ?? result.ToDisplayString(context), args);
                 }
 
                 if (allThis)
                 {
-                    if (allSelfDefaults && implicitThisTarget is { } selfTarget)
-                    {
-                        var args = new List<TypeRef>(gps.Count);
-                        for (int i = 0; i < gps.Count; i++)
-                            args.Add(selfTarget);
-                        return TypeRef.Generic(handle, context.GetSymbol(handle)?.Name.Text ?? result.ToDisplayString(context), args);
-                    }
-
                     if (reportDiagnostics)
                     {
                         var firstGp = context.GetGenericParameterSymbol(gps[0])!;
@@ -946,7 +970,7 @@ internal sealed partial class DeclarationResolutionPass
         return TypeRef.Optional(innerType, optionalHandle);
     }
 
-    private TypeRef ResolveReferenceModifier(ModifiedType modified, TypeRef innerType, bool isMutable, bool reportDiagnostics)
+    private TypeRef ResolveReferenceModifier(ModifiedType modified, TypeRef innerType, bool isMutable, LifetimeRef lifetime, bool reportDiagnostics)
     {
         string requiredIntrinsic = isMutable ? KnownIntrinsics.MutableReference : KnownIntrinsics.Reference;
         bool isDeclared = context.DiscoveredIntrinsics.Contains(requiredIntrinsic) || IsInsideIntrinsicDeclaration(requiredIntrinsic);
@@ -957,7 +981,7 @@ internal sealed partial class DeclarationResolutionPass
         }
 
         context.RecordIntrinsicTypeReference(modified.Modifier, requiredIntrinsic);
-        return TypeRef.Reference(innerType, isMutable);
+        return TypeRef.Reference(innerType, isMutable, lifetime);
     }
 
     private TypeRef ResolveSliceModifier(ModifiedType modified, SliceTypeModifier sliceMod, TypeRef innerType, bool reportDiagnostics = true)

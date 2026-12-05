@@ -12,6 +12,7 @@ internal sealed class GenericParameterSyntax : SyntaxNode
     public GenericParameterKind Kind { get; }
     public Token? EqualsToken { get; }
     public TypeSyntax? DefaultType { get; }
+    public IReadOnlyList<Token> OutlivesLifetimes { get; }
     public bool IsVariadic => Ellipsis.Count != 0;
 
     public GenericParameterSyntax(
@@ -21,7 +22,8 @@ internal sealed class GenericParameterSyntax : SyntaxNode
         Token? valueKindToken,
         GenericParameterKind kind,
         Token? equalsToken = null,
-        TypeSyntax? defaultType = null)
+        TypeSyntax? defaultType = null,
+        IReadOnlyList<Token>? outlivesLifetimes = null)
     {
         Identifier = identifier;
         Ellipsis = ellipsis;
@@ -30,5 +32,6 @@ internal sealed class GenericParameterSyntax : SyntaxNode
         Kind = kind;
         EqualsToken = equalsToken;
         DefaultType = defaultType;
+        OutlivesLifetimes = outlivesLifetimes ?? [];
     }
 }

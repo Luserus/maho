@@ -18,7 +18,7 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
     public bool IsResolved => Kind switch
     {
         TypeRefKind.Resolved => SpecialType is null || SpecialType.IsResolved,
-        TypeRefKind.Literal or TypeRefKind.Never => true,
+        TypeRefKind.Literal or TypeRefKind.Never or TypeRefKind.Lifetime => true,
         TypeRefKind.Pointer or TypeRefKind.Reference or TypeRefKind.Slice or
         TypeRefKind.Array or TypeRefKind.Optional or TypeRefKind.Tuple or
         TypeRefKind.Union or TypeRefKind.Untagged or TypeRefKind.Dyn or TypeRefKind.Function or TypeRefKind.Alias => SpecialType is not null && SpecialType.IsResolved,
@@ -81,6 +81,7 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
                 case UnionSemanticType:
                 case FunctionSemanticType:
                 case CompileTimeLiteralType:
+                case LifetimeSemanticType:
                     return true;
 
                 case SliceSemanticType:
@@ -232,11 +233,14 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
     public static TypeRef Pointer(TypeRef element, bool isMutable = false) =>
         new TypeRef(TypeRefKind.Pointer, null, new PointerSemanticType(element, isMutable));
 
-    public static TypeRef Reference(TypeRef element, bool isMutable = false) =>
-        new TypeRef(TypeRefKind.Reference, null, new ReferenceSemanticType(element, isMutable));
+    public static TypeRef Reference(TypeRef element, bool isMutable = false, LifetimeRef lifetime = default) =>
+        new TypeRef(TypeRefKind.Reference, null, new ReferenceSemanticType(element, isMutable, lifetime));
 
-    public static TypeRef Alias(TypeRef element, bool isMutable = false, bool isUnsafe = false) =>
-        new TypeRef(TypeRefKind.Alias, null, new AliasSemanticType(element, isMutable, isUnsafe));
+    public static TypeRef Alias(TypeRef element, bool isMutable = false, bool isUnsafe = false, LifetimeRef lifetime = default) =>
+        new TypeRef(TypeRefKind.Alias, null, new AliasSemanticType(element, isMutable, isUnsafe, lifetime));
+
+    public static TypeRef Lifetime(LifetimeRef lifetime) =>
+        new TypeRef(TypeRefKind.Lifetime, null, new LifetimeSemanticType(lifetime));
 
     public static TypeRef Slice(TypeRef element, int dimension = 1, SymbolHandle? sliceHandle = null) =>
         new TypeRef(TypeRefKind.Slice, sliceHandle, new SliceSemanticType(element, dimension));
@@ -1049,18 +1053,23 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
         if (SpecialType is ReferenceSemanticType r)
         {
             var elem = r.ElementType.TransformTypeRef(mapLeaf, tupleFlattenArgs);
+            var lt = SubstituteLifetime(r.Lifetime, tupleFlattenArgs);
             return elem.SpecialType is DynSemanticType d
-                ? Dyn(Reference(d.TargetType, r.IsMutable), d.IsExplicitDyn)
-                : Reference(elem, r.IsMutable);
+                ? Dyn(Reference(d.TargetType, r.IsMutable, lt), d.IsExplicitDyn)
+                : Reference(elem, r.IsMutable, lt);
         }
 
         if (SpecialType is AliasSemanticType al)
         {
             var target = al.TargetType.TransformTypeRef(mapLeaf, tupleFlattenArgs);
+            var lt = SubstituteLifetime(al.Lifetime, tupleFlattenArgs);
             return target.SpecialType is DynSemanticType d
-                ? Dyn(Alias(d.TargetType, al.IsMutable, al.IsUnsafe), d.IsExplicitDyn)
-                : Alias(target, al.IsMutable, al.IsUnsafe);
+                ? Dyn(Alias(d.TargetType, al.IsMutable, al.IsUnsafe, lt), d.IsExplicitDyn)
+                : Alias(target, al.IsMutable, al.IsUnsafe, lt);
         }
+
+        if (SpecialType is LifetimeSemanticType ltSem)
+            return Lifetime(SubstituteLifetime(ltSem.Lifetime, tupleFlattenArgs));
 
         if (SpecialType is SliceSemanticType s)
             return Slice(s.ElementType.TransformTypeRef(mapLeaf, tupleFlattenArgs), s.Dimension, Handle);
@@ -1336,10 +1345,21 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
             return $"{ptr.ElementType.ToLabelString(context, scope)}*";
 
         if (SpecialType is ReferenceSemanticType refType)
-            return $"{refType.ElementType.ToLabelString(context, scope)}&";
+        {
+            string lt = refType.Lifetime.Kind is LifetimeKind.Static or LifetimeKind.Param ? refType.Lifetime.ToDisplayString(context) : string.Empty;
+            string mut = refType.IsMutable ? " mut&" : "&";
+            return $"{refType.ElementType.ToLabelString(context, scope)}{mut}{lt}";
+        }
 
         if (SpecialType is AliasSemanticType aliasLabel)
-            return aliasLabel.IsMutable ? $"mut ref {aliasLabel.TargetType.ToLabelString(context, scope)}" : $"ref {aliasLabel.TargetType.ToLabelString(context, scope)}";
+        {
+            string prefix = aliasLabel.IsUnsafe ? "*" : "&";
+            string lt = !aliasLabel.IsUnsafe && aliasLabel.Lifetime.Kind is LifetimeKind.Static or LifetimeKind.Param ? aliasLabel.Lifetime.ToDisplayString(context) + " " : string.Empty;
+            return aliasLabel.IsMutable ? $"mut {prefix}{lt}{aliasLabel.TargetType.ToLabelString(context, scope)}" : $"{prefix}{lt}{aliasLabel.TargetType.ToLabelString(context, scope)}";
+        }
+
+        if (SpecialType is LifetimeSemanticType ltLabel)
+            return ltLabel.Lifetime.ToDisplayString(context);
 
         if (SpecialType is TupleSemanticType tup)
             return $"({string.Join(", ", tup.Elements.Select(e => e.Type.ToLabelString(context, scope) + (e.Name is not null ? " " + e.Name : ""))!)})";
@@ -1364,6 +1384,19 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
             return SpecialType.ToDisplayString(context);
 
         return ToString();
+    }
+
+    private static LifetimeRef SubstituteLifetime(LifetimeRef lt, Dictionary<SymbolHandle, TypeRef>? subs)
+    {
+        if (subs is not null &&
+            lt.Kind == LifetimeKind.Param &&
+            lt.ParameterHandle != default &&
+            subs.TryGetValue(lt.ParameterHandle, out var mapped) &&
+            mapped.SpecialType is LifetimeSemanticType mappedLt)
+        {
+            return mappedLt.Lifetime;
+        }
+        return lt;
     }
 
     private static string FormatClosureSignature(

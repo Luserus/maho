@@ -1688,10 +1688,10 @@ public class ToolingQueryTests : IDisposable
     public void GetCodeLenses_And_FindReferences_IncludeOperatorsSyntaxTypesAndImplicitCasts()
     {
         string appSrc = """
-            public interface MyAdd<TLeft, TRight, TRet>
+            public interface MyAdd<TRight, TRet>
             {
                 [OperatorFunction("Addition")]
-                func Add(TLeft lhs, TRight rhs) -> TRet;
+                func Add(this, TRight rhs) -> TRet;
             }
 
             public interface MyImplicit<TFrom, TTo>
@@ -1711,19 +1711,19 @@ public class ToolingQueryTests : IDisposable
             public interface DefaultNeg<TVal>
             {
                 [OperatorFunction("UnaryNegation")]
-                func Negate(TVal v) -> TVal
+                func Negate(this) -> TVal
                 {
-                    return v;
+                    return default;
                 }
             }
 
-            public struct BoxedInt : MyAdd<BoxedInt, BoxedInt, BoxedInt>, MyImplicit<int32, BoxedInt>, HasDefault, DefaultNeg<BoxedInt>
+            public struct BoxedInt : MyAdd<BoxedInt, BoxedInt>, MyImplicit<int32, BoxedInt>, HasDefault, DefaultNeg<BoxedInt>
             {
                 public int32 Value;
 
-                func MyAdd.Add(BoxedInt lhs, BoxedInt rhs) -> BoxedInt
+                func MyAdd.Add(this, BoxedInt rhs) -> BoxedInt
                 {
-                    return new BoxedInt { Value = lhs.Value };
+                    return new BoxedInt { Value = this.Value };
                 }
 
                 func MyImplicit.Cast(int32 value) -> BoxedInt
@@ -1791,7 +1791,7 @@ public class ToolingQueryTests : IDisposable
         Assert.Contains(implAddLens.Locations, l => l.FilePath == appPath && l.Span.StartLocation.Line == LineOf(appSrc, "a + b;"));
         Assert.Contains(implAddLens.Locations, l => l.FilePath == appPath && l.Span.StartLocation.Line == LineOf(appSrc, "a += b;"));
 
-        var ifaceAddLens = Assert.Single(appLenses, l => l.Span.StartLocation.Line == LineOf(appSrc, "func Add(TLeft"));
+        var ifaceAddLens = Assert.Single(appLenses, l => l.Span.StartLocation.Line == LineOf(appSrc, "func Add(this"));
         Assert.Equal("0 references", ifaceAddLens.Title);
 
         // 1b. Default interface implementations ARE counted on the interface method when not overridden on BoxedInt
@@ -1799,7 +1799,7 @@ public class ToolingQueryTests : IDisposable
         Assert.Equal("1 reference", defaultPingLens.Title);
         Assert.Contains(defaultPingLens.Locations, l => l.FilePath == appPath && l.Span.StartLocation.Line == LineOf(appSrc, "(a as HasDefault).DefaultPing()"));
 
-        var defaultNegLens = Assert.Single(appLenses, l => l.Span.StartLocation.Line == LineOf(appSrc, "func Negate(TVal"));
+        var defaultNegLens = Assert.Single(appLenses, l => l.Span.StartLocation.Line == LineOf(appSrc, "func Negate(this)"));
         Assert.Equal("1 reference", defaultNegLens.Title);
         Assert.Contains(defaultNegLens.Locations, l => l.FilePath == appPath && l.Span.StartLocation.Line == LineOf(appSrc, "-a;"));
 

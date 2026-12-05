@@ -232,14 +232,19 @@ internal sealed partial class Parser
                 MatchingKeywordKind.Func or MatchingKeywordKind.Attribute or MatchingKeywordKind.Macro or MatchingKeywordKind.Literal)
                 return true;
 
-            // Receiver parameter starts: this, &this, *this, mut &this, mut *this
+            // Receiver parameter starts: this, &this, &'a this, *this, mut &this, mut &'a this, mut *this
             if (kind is MatchingKeywordKind.This)
                 return true;
-            if (tok.Kind is TokenKind.Ampersand or TokenKind.Asterisk && probe + 1 < tokens.Count && tokens[probe + 1].MatchingKind is MatchingKeywordKind.This)
+            if (tok.Kind is TokenKind.Ampersand && probe + 1 < tokens.Count &&
+                (tokens[probe + 1].MatchingKind is MatchingKeywordKind.This ||
+                 (tokens[probe + 1].Kind is TokenKind.Lifetime && probe + 2 < tokens.Count && tokens[probe + 2].MatchingKind is MatchingKeywordKind.This)))
+                return true;
+            if (tok.Kind is TokenKind.Asterisk && probe + 1 < tokens.Count && tokens[probe + 1].MatchingKind is MatchingKeywordKind.This)
                 return true;
             if (kind is MatchingKeywordKind.Mut && probe + 2 < tokens.Count &&
                 (tokens[probe + 1].Kind is TokenKind.Ampersand or TokenKind.Asterisk) &&
-                tokens[probe + 2].MatchingKind is MatchingKeywordKind.This)
+                (tokens[probe + 2].MatchingKind is MatchingKeywordKind.This ||
+                 (tokens[probe + 1].Kind is TokenKind.Ampersand && tokens[probe + 2].Kind is TokenKind.Lifetime && probe + 3 < tokens.Count && tokens[probe + 3].MatchingKind is MatchingKeywordKind.This)))
                 return true;
 
             // Other modifiers that might follow untagged in a modifier list
@@ -651,6 +656,9 @@ internal sealed partial class Parser
     {
         if (IsLiteralTokenKind(CurrentToken.Kind))
             return new LiteralGenericArgument(new LiteralExpression(Consume()));
+
+        if (CurrentToken.Kind is TokenKind.Lifetime)
+            return new LifetimeTypeSyntax(Consume());
 
         if (CurrentToken.Kind is TokenKind.Identifier && Peek().Kind is TokenKind.Comma or TokenKind.GreaterThanSign)
             return new NamedExpressionGenericArgument(new IdentifierNameExpression(Consume()));

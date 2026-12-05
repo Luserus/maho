@@ -266,7 +266,7 @@ public class IncrementalCompilationTests : IDisposable
         System.Threading.Thread.Sleep(50);
         File.WriteAllText(macrosPath, """
             public macro $Wrap {
-                (@x: expr) => Id(@x);
+                ($x: expr) => Id($x);
             }
             """);
 
@@ -316,8 +316,8 @@ public class IncrementalCompilationTests : IDisposable
 
         File.WriteAllText(macrosPath, """
             public macro $box_val {
-                (@x: expr) => {
-                    MissingType __tmp = @x;
+                ($x: expr) => {
+                    MissingType __tmp = $x;
                     __tmp
                 };
             }
@@ -332,8 +332,8 @@ public class IncrementalCompilationTests : IDisposable
         System.Threading.Thread.Sleep(50);
         File.WriteAllText(macrosPath, """
             public macro $box_val {
-                (@x: expr) => {
-                    int32 __tmp = @x;
+                ($x: expr) => {
+                    int32 __tmp = $x;
                     __tmp
                 };
             }

@@ -579,8 +579,8 @@ public sealed class CommandLineTests
             string sourceFile = Path.Combine(tempDir, "Program.mh");
             File.WriteAllText(sourceFile, """
                 public macro $DefineType {
-                    (@name: ident) => {
-                        public struct @name {
+                    ($name: ident) => {
+                        public struct $name {
                             public UnknownType val;
                         }
                     }

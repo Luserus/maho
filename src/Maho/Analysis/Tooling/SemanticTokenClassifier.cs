@@ -22,6 +22,7 @@ internal sealed class SemanticTokenClassifier
     private readonly SyntaxTree tree;
     private readonly SourceText sourceText;
     private readonly List<CandidateSpan> candidates = [];
+    private readonly HashSet<TextSpan> escapedIdentifierSpans = [];
     private bool inLiteralFunctionSignature;
 
     private readonly record struct CandidateSpan(
@@ -38,6 +39,20 @@ internal sealed class SemanticTokenClassifier
         context = compilation.Context;
         tree = model.SyntaxTree;
         sourceText = tree.SourceText;
+
+        if (tree.Tokens is not null)
+        {
+            foreach (var token in tree.Tokens)
+            {
+                if (token.IsEscapedIdentifier &&
+                    ReferenceEquals(token.Source, sourceText) &&
+                    token.Span.Start > 0 &&
+                    sourceText[token.Span.Start - 1] == '@')
+                {
+                    escapedIdentifierSpans.Add(token.Span);
+                }
+            }
+        }
     }
 
     public IReadOnlyList<SemanticTokenInfo> Classify()
@@ -55,6 +70,9 @@ internal sealed class SemanticTokenClassifier
     {
         if (span.Length <= 0)
             return;
+
+        if (escapedIdentifierSpans.Contains(span) && span.Start > 0 && sourceText[span.Start - 1] == '@')
+            span = new TextSpan(span.Start - 1, span.Length + 1);
 
         if ((uint)span.Start >= (uint)sourceText.Length || (uint)span.End > (uint)sourceText.Length)
             return;
@@ -338,11 +356,11 @@ internal sealed class SemanticTokenClassifier
                 if (arm.Pattern is not null)
                     CollectChildren(arm.Pattern);
                 AddToken(arm.ArrowToken, "operator", priority: 105);
-                // Template tokens are classified by the token-stream fallback pass cleanly.
+                ClassifyMacroTemplateParameters(arm);
                 return;
 
             case MacroPatternParameter mpp:
-                AddToken(mpp.AtToken, "parameter", ["declaration"], priority: 115);
+                AddToken(mpp.DollarToken, "parameter", ["declaration"], priority: 115);
                 if (mpp.LiteralExpression is not null)
                     CollectAstDeclarationsAndKeywords(mpp.LiteralExpression);
                 else
@@ -432,6 +450,20 @@ internal sealed class SemanticTokenClassifier
 
             case ReferenceTypeModifier refMod:
                 AddToken(refMod.MutToken, "modifier", priority: 110);
+                AddLifetimeToken(refMod.Lifetime, priority: 110);
+                return;
+
+            case SafeAliasTypeModifier safeMod:
+                AddToken(safeMod.MutToken, "modifier", priority: 110);
+                AddLifetimeToken(safeMod.Lifetime, priority: 110);
+                return;
+
+            case LifetimeTypeSyntax lts:
+                AddLifetimeToken(lts.Lifetime, priority: 105);
+                return;
+
+            case LifetimeConstraint lc:
+                AddLifetimeToken(lc.Lifetime, priority: 105);
                 return;
 
             case PointerTypeModifier ptrMod:
@@ -1159,22 +1191,20 @@ internal sealed class SemanticTokenClassifier
                 case TokenKind.Dollar when i + 1 < tree.Tokens.Count && tree.Tokens[i + 1].Kind is TokenKind.Identifier:
                     {
                         var next = tree.Tokens[i + 1];
-                        if (ReferenceEquals(next.Source, sourceText) && token.Span.End == next.Span.Start)
+                        if (ReferenceEquals(next.Source, sourceText) && IsAdjacentMacroIdentifier(token, next))
                         {
                             AddCandidate(TextSpan.FromBounds(token.Span.Start, next.Span.End), "macro", priority: 88);
                         }
                         break;
                     }
 
-                case TokenKind.AtSymbol when i + 1 < tree.Tokens.Count && tree.Tokens[i + 1].Kind is TokenKind.Identifier:
-                    {
-                        var next = tree.Tokens[i + 1];
-                        if (ReferenceEquals(next.Source, sourceText) && token.Span.End == next.Span.Start)
-                        {
-                            AddCandidate(TextSpan.FromBounds(token.Span.Start, next.Span.End), "parameter", priority: 88);
-                        }
-                        break;
-                    }
+                case TokenKind.Identifier when token.IsEscapedIdentifier:
+                    AddCandidate(token.Span, "variable", priority: 40);
+                    break;
+
+                case TokenKind.Lifetime:
+                    AddLifetimeToken(token, priority: 90);
+                    break;
 
                 case TokenKind.Identifier when token.MatchingKind is not MatchingKeywordKind.None:
                     {
@@ -1210,6 +1240,56 @@ internal sealed class SemanticTokenClassifier
                          (tr.Kind is SyntaxTriviaKind.MultiLineComment && text.StartsWith("/**"));
             AddCandidate(tr.Span, "comment", isDoc ? ["documentation"] : null, priority: 130);
         }
+    }
+
+    private static bool IsAdjacentMacroIdentifier(Token dollar, Token ident) =>
+        dollar.Span.End == ident.Span.Start ||
+        (ident.IsEscapedIdentifier && dollar.Span.End + 1 == ident.Span.Start);
+
+    private void ClassifyMacroTemplateParameters(MacroArmSyntax arm)
+    {
+        if (arm.Pattern is null || arm.Template.Tokens.Count == 0)
+            return;
+
+        HashSet<string> paramNames = new(StringComparer.Ordinal);
+        foreach (var param in arm.Pattern.Parameters)
+        {
+            if (param.DollarToken is null)
+                continue;
+
+            string name = param.Name.Value;
+            paramNames.Add(name);
+            if (param.IsVariadic && name.Length > 1 && name[^1] == 's')
+                paramNames.Add(name[..^1]);
+        }
+
+        if (paramNames.Count == 0)
+            return;
+
+        var templateTokens = arm.Template.Tokens;
+        for (int i = 0; i < templateTokens.Count - 1; i++)
+        {
+            var dollar = templateTokens[i];
+            var next = templateTokens[i + 1];
+            if (dollar.Kind is TokenKind.Dollar &&
+                next.Kind is TokenKind.Identifier &&
+                ReferenceEquals(dollar.Source, sourceText) &&
+                ReferenceEquals(next.Source, sourceText) &&
+                IsAdjacentMacroIdentifier(dollar, next) &&
+                paramNames.Contains(next.Value))
+            {
+                AddCandidate(TextSpan.FromBounds(dollar.Span.Start, next.Span.End), "parameter", priority: 105);
+            }
+        }
+    }
+
+    private void AddLifetimeToken(Token? lifetime, int priority = 100)
+    {
+        if (lifetime is null || lifetime.Kind is not TokenKind.Lifetime)
+            return;
+
+        IReadOnlyList<string>? mods = lifetime.Value == "'static" ? ["static"] : null;
+        AddToken(lifetime, "typeParameter", mods, priority);
     }
 
     private Token? FindTokenImmediatelyAfter(Token anchor)

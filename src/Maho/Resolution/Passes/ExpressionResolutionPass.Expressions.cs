@@ -863,11 +863,58 @@ internal sealed partial class ExpressionResolutionPass
             return symbolType;
 
         var subs = new Dictionary<SymbolHandle, TypeRef>(genericParams.Count);
-        int count = Math.Min(genericParams.Count, resolvedArgs.Count);
-        for (int i = 0; i < count; i++)
-            subs[genericParams[i]] = resolvedArgs[i];
+        if (argSyntaxes.Count > 0 &&
+            TryMapExplicitCallableGenericArguments(
+                genericParams,
+                Math.Min(argSyntaxes.Count, resolvedArgs.Count),
+                idx => argSyntaxes[idx] is LifetimeTypeSyntax,
+                out var paramIndices))
+        {
+            for (int i = 0; i < paramIndices.Length; i++)
+                subs[genericParams[paramIndices[i]]] = resolvedArgs[i];
+        }
+        else
+        {
+            int count = Math.Min(genericParams.Count, resolvedArgs.Count);
+            for (int i = 0; i < count; i++)
+                subs[genericParams[i]] = resolvedArgs[i];
+        }
 
         return symbolType.Substitute(subs);
+    }
+
+    private bool TryMapExplicitCallableGenericArguments(
+        IReadOnlyList<SymbolHandle> gpHandles,
+        int explicitCount,
+        Func<int, bool> isExplicitLifetimeArg,
+        out int[] paramIndices)
+    {
+        paramIndices = new int[explicitCount];
+        int gpIdx = 0;
+        bool hasVariadic = false;
+
+        for (int argIdx = 0; argIdx < explicitCount; argIdx++)
+        {
+            bool argIsLifetime = isExplicitLifetimeArg(argIdx);
+            while (gpIdx < gpHandles.Count &&
+                   !argIsLifetime &&
+                   context.GetGenericParameterSymbol(gpHandles[gpIdx]) is { ParameterKind: GenericParameterKind.Lifetime })
+            {
+                gpIdx++;
+            }
+
+            if (gpIdx >= gpHandles.Count)
+                return hasVariadic;
+
+            if (context.GetGenericParameterSymbol(gpHandles[gpIdx]) is { IsVariadic: true })
+                hasVariadic = true;
+
+            paramIndices[argIdx] = gpIdx;
+            if (!hasVariadic)
+                gpIdx++;
+        }
+
+        return true;
     }
 
     private static bool HasFlagLiteral(Symbol sym) => sym switch
@@ -910,7 +957,7 @@ internal sealed partial class ExpressionResolutionPass
             {
                 if (gp.IsVariadic)
                     hasVariadic = true;
-                else if (gp.Syntax?.DefaultType is null && gp.ParameterKind != GenericParameterKind.This)
+                else if (gp.Syntax?.DefaultType is null && gp.ParameterKind is not GenericParameterKind.This and not GenericParameterKind.Lifetime)
                     minRequired++;
             }
         }
@@ -926,30 +973,49 @@ internal sealed partial class ExpressionResolutionPass
                 errNode.GetSource() ?? fallbackSyntax?.GetSource());
         }
 
-        int limit = Math.Min(genericParams.Count, Math.Min(argSyntaxes.Count, resolvedArgs.Count));
-        for (int i = 0; i < limit; i++)
+        if (TryMapExplicitCallableGenericArguments(
+            genericParams,
+            Math.Min(argSyntaxes.Count, resolvedArgs.Count),
+            idx => argSyntaxes[idx] is LifetimeTypeSyntax,
+            out var mappedIndices))
         {
-            if (context.GetGenericParameterSymbol(genericParams[i]) is not { } gp)
-                continue;
-
-            if (GetExpectedLiteralKindName(gp.ParameterKind) is { } expectedKindText)
+            for (int i = 0; i < mappedIndices.Length; i++)
             {
-                var argType = resolvedArgs[i];
-                if (argType.IsLiteral && argType.AsLiteral is { } lit && MatchesLiteralParameterKind(gp.ParameterKind, lit.LiteralKind))
+                if (context.GetGenericParameterSymbol(genericParams[mappedIndices[i]]) is not { } gp)
                     continue;
 
-                if (!argType.IsError && !argType.IsUnresolved)
+                if (gp.ParameterKind == GenericParameterKind.Lifetime && resolvedArgs[i].Kind != TypeRefKind.Lifetime)
                 {
                     var argNode = argSyntaxes[i];
                     context.Diagnostics.ReportInvalidLiteralGenericArgument(
                         argNode.GetSpan() ?? default,
                         sym.Name.Text,
                         gp.Name.Text,
-                        expectedKindText,
-                        argType.IsLiteral && argType.AsLiteral is { } wrongLit
-                            ? wrongLit.RawText ?? argType.ToDisplayString(context)
-                            : argType.ToDisplayString(context),
+                        "lifetime",
+                        resolvedArgs[i].ToDisplayString(context),
                         argNode.GetSource());
+                    continue;
+                }
+
+                if (GetExpectedLiteralKindName(gp.ParameterKind) is { } expectedKindText)
+                {
+                    var argType = resolvedArgs[i];
+                    if (argType.IsLiteral && argType.AsLiteral is { } lit && MatchesLiteralParameterKind(gp.ParameterKind, lit.LiteralKind))
+                        continue;
+
+                    if (!argType.IsError && !argType.IsUnresolved)
+                    {
+                        var argNode = argSyntaxes[i];
+                        context.Diagnostics.ReportInvalidLiteralGenericArgument(
+                            argNode.GetSpan() ?? default,
+                            sym.Name.Text,
+                            gp.Name.Text,
+                            expectedKindText,
+                            argType.IsLiteral && argType.AsLiteral is { } wrongLit
+                                ? wrongLit.RawText ?? argType.ToDisplayString(context)
+                                : argType.ToDisplayString(context),
+                            argNode.GetSource());
+                    }
                 }
             }
         }

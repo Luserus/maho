@@ -58,6 +58,17 @@ internal sealed partial class DeclarationResolutionPass
                 ResolveParameter(parameter);
         }
 
+        var elidedFnRet = symbol.ReturnType;
+        bool hasExplicitFnLt = symbol.GenericParameters.Any(h => context.GetGenericParameterSymbol(h)?.ParameterKind == GenericParameterKind.Lifetime);
+        context.ApplySignatureLifetimeElision(
+            symbol.Parameters,
+            ref elidedFnRet,
+            symbol.Syntax.Signature.Identifier.GetSpan() ?? symbol.Syntax.GetSpan() ?? default,
+            symbol.Name.Text,
+            symbol.Syntax.GetSource(),
+            reportAmbiguousElision: (!symbol.Flags.HasFlag(FunctionFlags.Intrinsic) && symbol.Syntax.Body is not FunctionEmptyBody) || hasExplicitFnLt);
+        symbol.ReturnType = elidedFnRet;
+
         var fnParamTypes = new List<TypeRef>(symbol.Parameters.Count);
         foreach (var handle in symbol.Parameters)
         {
@@ -295,6 +306,17 @@ internal sealed partial class DeclarationResolutionPass
                 ResolveParameter(parameter);
         }
 
+        var elidedMethodRet = symbol.ReturnType;
+        bool hasExplicitMethodLt = symbol.GenericParameters.Any(h => context.GetGenericParameterSymbol(h)?.ParameterKind == GenericParameterKind.Lifetime);
+        context.ApplySignatureLifetimeElision(
+            symbol.Parameters,
+            ref elidedMethodRet,
+            symbol.Syntax.Signature.Identifier.GetSpan() ?? symbol.Syntax.GetSpan() ?? default,
+            symbol.Name.Text,
+            symbol.Syntax.GetSource(),
+            reportAmbiguousElision: (!symbol.Flags.HasFlag(FunctionFlags.Intrinsic) && symbol.Syntax.Body is not FunctionEmptyBody) || hasExplicitMethodLt);
+        symbol.ReturnType = elidedMethodRet;
+
         var fnParamTypes = new List<TypeRef>(symbol.Parameters.Count);
         foreach (var handle in symbol.Parameters)
         {
@@ -425,14 +447,15 @@ internal sealed partial class DeclarationResolutionPass
                 }
 
                 bool isAliasReceiver = false;
+                var recvLifetime = context.ResolveLifetimeToken(symbol.Syntax.Declarator.ReceiverLifetime, symbol.EnclosingScope, symbol.Syntax.Declarator);
                 symbol.Type = symbol.Syntax.Declarator.ReceiverKind switch
                 {
                     ReceiverKind.Value => baseType,
-                    ReceiverKind.Alias => MarkAliasReceiver(TypeRef.Reference(baseType, isMutable: false), out isAliasReceiver),
-                    ReceiverKind.MutAlias => MarkAliasReceiver(TypeRef.Reference(baseType, isMutable: true), out isAliasReceiver),
+                    ReceiverKind.Alias => MarkAliasReceiver(TypeRef.Reference(baseType, isMutable: false, lifetime: recvLifetime), out isAliasReceiver),
+                    ReceiverKind.MutAlias => MarkAliasReceiver(TypeRef.Reference(baseType, isMutable: true, lifetime: recvLifetime), out isAliasReceiver),
                     ReceiverKind.UnsafeAlias or ReceiverKind.MutUnsafeAlias => ReportInvalidAliasReceiver(symbol),
-                    ReceiverKind.Reference => TypeRef.Reference(baseType, isMutable: false),
-                    ReceiverKind.MutReference => TypeRef.Reference(baseType, isMutable: true),
+                    ReceiverKind.Reference => TypeRef.Reference(baseType, isMutable: false, lifetime: recvLifetime),
+                    ReceiverKind.MutReference => TypeRef.Reference(baseType, isMutable: true, lifetime: recvLifetime),
                     ReceiverKind.Pointer => TypeRef.Pointer(baseType, isMutable: false),
                     ReceiverKind.MutPointer => TypeRef.Pointer(baseType, isMutable: true),
                     _ => baseType

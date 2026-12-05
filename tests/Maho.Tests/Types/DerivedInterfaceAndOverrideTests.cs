@@ -11,19 +11,19 @@ public sealed class DerivedInterfaceAndOverrideTests
     public void UnsealedType_DefaultInheritance_DoesNotRebindInterfaceGenericArgs()
     {
         var compilation = Compilation.FromSource(Prelude + """
-            public interface IAdd<TResult, TLeft, TRight>
+            public interface IAdd<TResult, TRight>
             {
                 [OperatorFunction("Addition")]
-                func Add(TLeft lhs, TRight rhs) -> TResult;
+                func Add(this, TRight rhs) -> TResult;
             }
 
-            public unsealed struct Base : IAdd<Base, Base, Base>
+            public unsealed struct Base : IAdd<Base, Base>
             {
                 public int32 val;
 
-                func IAdd.Add(Base lhs, Base rhs) -> Base
+                func IAdd.Add(this, Base rhs) -> Base
                 {
-                    return new Base { val = lhs.val };
+                    return new Base { val = this.val };
                 }
             }
 
@@ -51,25 +51,25 @@ public sealed class DerivedInterfaceAndOverrideTests
     public void DerivedMarker_ZeroFieldSubclass_SynthesizesReboundConformanceAndInheritsBaseMethod()
     {
         var compilation = Compilation.FromSource(Prelude + """
-            public interface IAdd<TResult, TLeft, TRight>
+            public interface IAdd<TResult, TRight>
             {
                 [OperatorFunction("Addition")]
-                func Add(TLeft lhs, TRight rhs) -> TResult;
+                func Add(this, TRight rhs) -> TResult;
             }
 
-            public unsealed struct Base : IAdd<derived Base, derived Base, derived Base>
+            public unsealed struct Base : IAdd<derived Base, derived Base>
             {
                 public int32 val;
 
-                func IAdd.Add(Base lhs, Base rhs) -> Base
+                func IAdd.Add(this, Base rhs) -> Base
                 {
-                    return new Base { val = lhs.val };
+                    return new Base { val = this.val };
                 }
             }
 
             public struct EmptyChild : Base;
 
-            public func AddTwo<T>(T a, T b) -> T where T : IAdd<T, T, T>
+            public func AddTwo<T>(T a, T b) -> T where T : IAdd<T, T>
             {
                 return a + b;
             }

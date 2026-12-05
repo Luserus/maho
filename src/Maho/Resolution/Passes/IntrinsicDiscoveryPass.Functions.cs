@@ -92,21 +92,8 @@ internal sealed partial class IntrinsicDiscoveryPass
             case OperatorKind.GreaterThanOrEqual:
             case OperatorKind.LogicalAnd:
             case OperatorKind.LogicalOr:
-                if (!isStatic)
-                {
-                    context.Diagnostics.ReportInvalidOperatorFunctionSignature(sigSpan, fullName, "must be declared static", source);
+                if (!ValidateValueReceiverOperator(sigSpan, fullName, method, isStatic, hasReceiver, paramCount, expectedNonReceiverParams: 1, isVoidReturn))
                     return;
-                }
-                if (paramCount != 2)
-                {
-                    context.Diagnostics.ReportInvalidOperatorFunctionSignature(sigSpan, fullName, "must accept exactly 2 parameters", source);
-                    return;
-                }
-                if (isVoidReturn)
-                {
-                    context.Diagnostics.ReportInvalidOperatorFunctionSignature(sigSpan, fullName, "return type cannot be void", source);
-                    return;
-                }
                 break;
 
             // Unary non-mutating
@@ -114,21 +101,8 @@ internal sealed partial class IntrinsicDiscoveryPass
             case OperatorKind.UnaryPositive:
             case OperatorKind.LogicalNot:
             case OperatorKind.BitwiseNot:
-                if (!isStatic)
-                {
-                    context.Diagnostics.ReportInvalidOperatorFunctionSignature(sigSpan, fullName, "must be declared static", source);
+                if (!ValidateValueReceiverOperator(sigSpan, fullName, method, isStatic, hasReceiver, paramCount, expectedNonReceiverParams: 0, isVoidReturn))
                     return;
-                }
-                if (paramCount != 1)
-                {
-                    context.Diagnostics.ReportInvalidOperatorFunctionSignature(sigSpan, fullName, "must accept exactly 1 parameter", source);
-                    return;
-                }
-                if (isVoidReturn)
-                {
-                    context.Diagnostics.ReportInvalidOperatorFunctionSignature(sigSpan, fullName, "return type cannot be void", source);
-                    return;
-                }
                 break;
 
             // Cast operators
@@ -636,6 +610,43 @@ internal sealed partial class IntrinsicDiscoveryPass
                 }
             }
         }
+    }
+
+    private bool ValidateValueReceiverOperator(
+        TextSpan sigSpan,
+        string fullName,
+        MethodSymbol method,
+        bool isStatic,
+        bool hasReceiver,
+        int paramCount,
+        int expectedNonReceiverParams,
+        bool isVoidReturn)
+    {
+        var source = method.Syntax?.GetSource();
+        if (isStatic || !hasReceiver)
+        {
+            context.Diagnostics.ReportInvalidOperatorFunctionSignature(sigSpan, fullName, "must take a 'this' value receiver", source);
+            return false;
+        }
+        if (method.Syntax?.Signature.Parameters is not [{ Declarator: { IsReceiver: true, ReceiverKind: ReceiverKind.Value } }, ..])
+        {
+            context.Diagnostics.ReportInvalidOperatorFunctionSignature(sigSpan, fullName, "must take a raw 'this' value receiver", source);
+            return false;
+        }
+        if (paramCount != expectedNonReceiverParams)
+        {
+            string message = expectedNonReceiverParams == 0
+                ? "cannot accept parameters besides 'this'"
+                : $"must accept {expectedNonReceiverParams} parameter besides 'this'";
+            context.Diagnostics.ReportInvalidOperatorFunctionSignature(sigSpan, fullName, message, source);
+            return false;
+        }
+        if (isVoidReturn)
+        {
+            context.Diagnostics.ReportInvalidOperatorFunctionSignature(sigSpan, fullName, "return type cannot be void", source);
+            return false;
+        }
+        return true;
     }
 
     private bool IsVoidType(TypeSyntax type, Scope scope)

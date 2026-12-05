@@ -366,7 +366,7 @@ internal sealed class MacroExpander
             if (!MatchParameter(param, arg))
                 return null;
 
-            if (param.AtToken is not null)
+            if (param.DollarToken is not null)
                 bindings[new SymbolPart(param.Name)] = arg.Tokens;
         }
 
@@ -422,7 +422,7 @@ internal sealed class MacroExpander
 
         while (i < templateTokens.Count)
         {
-            // 1. Check for repetition unrolling: $( ... @pack ... )...
+            // 1. Check for repetition unrolling: $( ... $pack ... )...
             if (templateTokens[i].Kind is TokenKind.Dollar &&
                 i + 1 < templateTokens.Count &&
                 templateTokens[i + 1].Kind is TokenKind.LeftParen)
@@ -458,8 +458,8 @@ internal sealed class MacroExpander
                 }
             }
 
-            // 2. Check for in-place pack spread: @pack...
-            if (templateTokens[i].Kind is TokenKind.AtSymbol &&
+            // 2. Check for in-place pack spread: $pack...
+            if (templateTokens[i].Kind is TokenKind.Dollar &&
                 i + 1 < templateTokens.Count &&
                 templateTokens[i + 1].Kind is TokenKind.Identifier &&
                 IsEllipsisAt(templateTokens, i + 2, out int spreadEllipsisLen))
@@ -481,7 +481,7 @@ internal sealed class MacroExpander
                 }
             }
 
-            // 2.5 Check for nameof(@param) folding
+            // 2.5 Check for nameof($param) folding
             if ((templateTokens[i].MatchingKind is MatchingKeywordKind.Nameof || templateTokens[i].Value == "nameof") &&
                 i + 1 < templateTokens.Count &&
                 templateTokens[i + 1].Kind is TokenKind.LeftParen)
@@ -489,7 +489,7 @@ internal sealed class MacroExpander
                 int closeParenIdx = FindMatchingParen(templateTokens, i + 1);
 
                 if (closeParenIdx == i + 4 &&
-                    templateTokens[i + 2].Kind is TokenKind.AtSymbol &&
+                    templateTokens[i + 2].Kind is TokenKind.Dollar &&
                     templateTokens[i + 3].Kind is TokenKind.Identifier)
                 {
                     var paramPart = new SymbolPart(templateTokens[i + 3]);
@@ -513,8 +513,8 @@ internal sealed class MacroExpander
                 }
             }
 
-            // 3. Check for scalar parameter substitution: @param
-            if (templateTokens[i].Kind is TokenKind.AtSymbol && i + 1 < templateTokens.Count && templateTokens[i + 1].Kind is TokenKind.Identifier)
+            // 3. Check for scalar parameter substitution: $param
+            if (templateTokens[i].Kind is TokenKind.Dollar && i + 1 < templateTokens.Count && templateTokens[i + 1].Kind is TokenKind.Identifier)
             {
                 var paramPart = new SymbolPart(templateTokens[i + 1]);
 
@@ -805,7 +805,7 @@ internal sealed class MacroExpander
     {
         for (int i = 0; i < tokens.Count - 1; i++)
         {
-            if (tokens[i].Kind is TokenKind.AtSymbol && tokens[i + 1].Kind is TokenKind.Identifier)
+            if (tokens[i].Kind is TokenKind.Dollar && tokens[i + 1].Kind is TokenKind.Identifier)
             {
                 var part = new SymbolPart(tokens[i + 1]);
 
@@ -838,7 +838,7 @@ internal sealed class MacroExpander
 
         for (int i = 0; i < tokens.Count - 1; i++)
         {
-            if (tokens[i].Kind is TokenKind.AtSymbol && tokens[i + 1].Kind is TokenKind.Identifier)
+            if (tokens[i].Kind is TokenKind.Dollar && tokens[i + 1].Kind is TokenKind.Identifier)
             {
                 var part = new SymbolPart(tokens[i + 1]);
                 var span = part.AsSpan();

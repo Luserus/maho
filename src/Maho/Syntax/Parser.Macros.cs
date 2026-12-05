@@ -131,9 +131,9 @@ internal sealed partial class Parser
 
     private MacroPatternParameter ParseMacroPatternParameter()
     {
-        if (CurrentToken.Kind is TokenKind.AtSymbol)
+        if (CurrentToken.Kind is TokenKind.Dollar)
         {
-            Token atToken = Consume();
+            Token dollarToken = Consume();
             Token name = ExpectToken(TokenKind.Identifier, "an identifier", "as macro parameter name");
             Token? colon = null;
             MacroParameterKind kind = MacroParameterKind.Expression;
@@ -174,7 +174,7 @@ internal sealed partial class Parser
                 isVariadic = true;
             }
 
-            return new MacroPatternParameter(atToken, name, colon, kind, isVariadic);
+            return new MacroPatternParameter(dollarToken, name, colon, kind, isVariadic);
         }
         else
         {

@@ -13,16 +13,19 @@ internal sealed class ParameterVariableDeclarator : SyntaxNode
     public NamedSyntax Identifier { get; }
     /// <summary> Explicit receiver passing mode, or <see cref="ReceiverKind.None"/> if normal parameter. </summary>
     public ReceiverKind ReceiverKind { get; }
+    /// <summary> Optional explicit lifetime annotation on the receiver (<c>this&amp;'a</c> or <c>&amp;'a this</c>). </summary>
+    public Token? ReceiverLifetime { get; }
 
     /// <summary> Indicates whether this parameter is an explicit instance receiver (<c>this</c>). </summary>
     public bool IsReceiver => ReceiverKind != ReceiverKind.None;
 
     /// <summary> Creates one parameter variable declarator node. </summary>
-    public ParameterVariableDeclarator(IReadOnlyList<Token> modifiers, TypeSyntax type, NamedSyntax identifier, ReceiverKind receiverKind = ReceiverKind.None)
+    public ParameterVariableDeclarator(IReadOnlyList<Token> modifiers, TypeSyntax type, NamedSyntax identifier, ReceiverKind receiverKind = ReceiverKind.None, Token? receiverLifetime = null)
     {
         Modifiers = modifiers;
         Type = type;
         Identifier = identifier;
         ReceiverKind = receiverKind;
+        ReceiverLifetime = receiverLifetime;
     }
 }

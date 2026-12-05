@@ -767,7 +767,7 @@ public sealed partial class ParserTests
         var topLevel = ParseSingleTopLevel("""
             public macro $fact {
                 (0) => 1;
-                (@n: expr) => @n * $fact(@n - 1);
+                ($n: expr) => $n * $fact($n - 1);
             }
             """, typeof(TopLevelMacroDeclaration));
 
@@ -827,7 +827,7 @@ public sealed partial class ParserTests
     {
         var topLevel = ParseSingleTopLevel("""
             public macro $ListInit {
-                (@items: expr...) => [@items...];
+                ($items: expr...) => [$items...];
             }
             """, typeof(TopLevelMacroDeclaration));
 
@@ -864,12 +864,12 @@ public sealed partial class ParserTests
     }
 
     [Fact]
-    public void Parse_BacktickEscapedIdentifier_TreatedAsIdentifier()
+    public void Parse_AtEscapedIdentifier_TreatedAsIdentifier()
     {
         var (_, diagnostics, _, root) = CompilerTestBed.Parse("""
-            public struct `class`
+            public struct @class
             {
-                public int32 `macro`;
+                public int32 @macro;
             }
             """);
 

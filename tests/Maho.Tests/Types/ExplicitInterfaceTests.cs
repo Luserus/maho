@@ -233,19 +233,19 @@ public class ExplicitInterfaceTests
             public interface Add<T>
             {
                 [OperatorFunction("Addition")]
-                func Add(int32 left, int32 right) -> int32;
+                func Add(this, int32 right) -> int32;
             }
 
             public struct Int32 : Add<Int32>
             {
-                func Add.Add(int32 left, int32 right) -> int32 { return left; }
+                func Add.Add(this, int32 right) -> int32 { return right; }
             }
 
             public struct Host
             {
-                public func Test() -> ()
+                public func Test(Int32 a) -> ()
                 {
-                    <Int32 as Add<Int32>>.Add(1, 2);
+                    <Int32 as Add<Int32>>.Add(a, 2);
                 }
             }
             """);
@@ -274,12 +274,12 @@ public class ExplicitInterfaceTests
             public interface Add
             {
                 [OperatorFunction("Addition")]
-                func Add(int32 left, int32 right) -> int32;
+                func Add(this, int32 right) -> int32;
             }
 
             public struct Int32 : Add
             {
-                func Add.Add(int32 left, int32 right) -> int32 { return left; }
+                func Add.Add(this, int32 right) -> int32 { return right; }
             }
 
             public struct Host
@@ -315,19 +315,19 @@ public class ExplicitInterfaceTests
             public interface Add
             {
                 [OperatorFunction("Addition")]
-                func Add(int32 left, int32 right) -> int32;
+                func Add(this, int32 right) -> int32;
             }
 
             public struct Int32 : Add
             {
-                func Add.Add(int32 left, int32 right) -> int32 { return left; }
+                func Add.Add(this, int32 right) -> int32 { return right; }
             }
 
             public struct Host
             {
-                public func Test() -> ()
+                public func Test(Int32 a) -> ()
                 {
-                    <Int32 as Add>.Add(1, 2);
+                    <Int32 as Add>.Add(a, 2);
                 }
             }
             """);
@@ -358,23 +358,23 @@ public class ExplicitInterfaceTests
             public interface Add
             {
                 [OperatorFunction("Addition")]
-                func Add(int32 left, int32 right) -> int32;
+                func Add(this, int32 right) -> int32;
             }
 
             public struct Int32 : Add
             {
                 // Explicit interface implementation (priority 1)
-                func Add.Add(int32 left, int32 right) -> int32 { return left; }
+                func Add.Add(this, int32 right) -> int32 { return right; }
 
                 // Ordinary method with same name (priority 2)
-                public func Add(int32 left, int32 right) -> int32 { return right; }
+                public func Add(this, int32 right) -> int32 { return right; }
             }
 
             public struct Host
             {
-                public func Test() -> ()
+                public func Test(Int32 a) -> ()
                 {
-                    <Int32 as Add>.Add(1, 2);
+                    <Int32 as Add>.Add(a, 2);
                 }
             }
             """);
@@ -405,20 +405,20 @@ public class ExplicitInterfaceTests
             public interface Add
             {
                 [OperatorFunction("Addition")]
-                func Add(int32 left, int32 right) -> int32;
+                func Add(this, int32 right) -> int32;
             }
 
             public struct Int32 : Add
             {
                 // Ordinary method only (no explicit Add.Add)
-                public func Add(int32 left, int32 right) -> int32 { return left; }
+                public func Add(this, int32 right) -> int32 { return right; }
             }
 
             public struct Host
             {
-                public func Test() -> ()
+                public func Test(Int32 a) -> ()
                 {
-                    <Int32 as Add>.Add(1, 2);
+                    <Int32 as Add>.Add(a, 2);
                 }
             }
             """);
@@ -449,10 +449,10 @@ public class ExplicitInterfaceTests
             public interface Rot<T>
             {
                 [OperatorFunction("RotateLeft")]
-                func RotL(int32 val, int32 count) -> int32;
+                func RotL(this, int32 count) -> int32;
 
                 [OperatorFunction("RotateRight")]
-                func RotR(int32 val, int32 count) -> int32;
+                func RotR(this, int32 count) -> int32;
             }
 
             public interface Mut<T>
@@ -517,20 +517,20 @@ public class ExplicitInterfaceTests
                 public interface Add
                 {
                     [OperatorFunction("Addition")]
-                    func Add(int32 a, int32 b) -> int32;
+                    func Add(this, int32 b) -> int32;
                 }
             }
 
             public struct Int32 : Ops.Add
             {
-                func Ops.Add.Add(int32 a, int32 b) -> int32 { return a; }
+                func Ops.Add.Add(this, int32 b) -> int32 { return b; }
             }
 
             public struct Host
             {
-                public func Test() -> ()
+                public func Test(Int32 a) -> ()
                 {
-                    <Int32 as Ops.Add>.Add(1, 2);
+                    <Int32 as Ops.Add>.Add(a, 2);
                 }
             }
             """);

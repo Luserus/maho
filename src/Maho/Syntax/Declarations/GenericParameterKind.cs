@@ -9,5 +9,6 @@ internal enum GenericParameterKind : byte
     Str,
     Char,
     Constant,
-    This
+    This,
+    Lifetime
 }

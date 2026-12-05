@@ -31,48 +31,48 @@ public sealed partial class ExpressionResolutionTests
         public struct int16 { [IntrinsicFunction("Int16.<i16>")] public literal i16(int v); }
 
         [IntrinsicType("Int32")]
-        public struct int32 : Add<int32, int32, int32>, Sub<int32>, Mul<int32>, Div<int32>, Rem<int32>,
+        public struct int32 : Add<int32, int32>, Sub<int32>, Mul<int32>, Div<int32>, Rem<int32>,
                               BitwiseAnd<int32>, BitwiseOr<int32>, BitwiseXor<int32>, BitwiseNot<int32>,
                               LeftShift<int32>, RightShift<int32>,
                               Eq<int32>, Neq<int32>, Lt<int32>, Le<int32>, Gt<int32>, Ge<int32>
         {
-            [IntrinsicFunction("Int32.Add(Int32, Int32)")] func Add.Add(int32 l, int32 r) -> int32;
-            [IntrinsicFunction("Int32.Subtract(Int32, Int32)")] func Sub.Sub(int32 l, int32 r) -> int32;
-            [IntrinsicFunction("Int32.Multiply(Int32, Int32)")] func Mul.Mul(int32 l, int32 r) -> int32;
-            [IntrinsicFunction("Int32.Divide(Int32, Int32)")] func Div.Div(int32 l, int32 r) -> int32;
-            [IntrinsicFunction("Int32.Remainder(Int32, Int32)")] func Rem.Rem(int32 l, int32 r) -> int32;
-            [IntrinsicFunction("Int32.BitwiseAnd(Int32, Int32)")] func BitwiseAnd.BitwiseAnd(int32 l, int32 r) -> int32;
-            [IntrinsicFunction("Int32.BitwiseOr(Int32, Int32)")] func BitwiseOr.BitwiseOr(int32 l, int32 r) -> int32;
-            [IntrinsicFunction("Int32.BitwiseXor(Int32, Int32)")] func BitwiseXor.BitwiseXor(int32 l, int32 r) -> int32;
-            [IntrinsicFunction("Int32.BitwiseNot(Int32)")] func BitwiseNot.BitwiseNot(int32 o) -> int32;
-            [IntrinsicFunction("Int32.LeftShift(Int32, Int32)")] func LeftShift.LeftShift(int32 l, int32 r) -> int32;
-            [IntrinsicFunction("Int32.RightShift(Int32, Int32)")] func RightShift.RightShift(int32 l, int32 r) -> int32;
-            [IntrinsicFunction("Int32.Equals(Int32, Int32)")] func Eq.Eq(int32 l, int32 r) -> bool;
-            [IntrinsicFunction("Int32.NotEquals(Int32, Int32)")] func Neq.Neq(int32 l, int32 r) -> bool;
-            [IntrinsicFunction("Int32.LessThan(Int32, Int32)")] func Lt.Lt(int32 l, int32 r) -> bool;
-            [IntrinsicFunction("Int32.LessThanOrEqual(Int32, Int32)")] func Le.Le(int32 l, int32 r) -> bool;
-            [IntrinsicFunction("Int32.GreaterThan(Int32, Int32)")] func Gt.Gt(int32 l, int32 r) -> bool;
-            [IntrinsicFunction("Int32.GreaterThanOrEqual(Int32, Int32)")] func Ge.Ge(int32 l, int32 r) -> bool;
+            [IntrinsicFunction("Int32.Add(Int32, Int32)")] func Add.Add(this, int32 r) -> int32;
+            [IntrinsicFunction("Int32.Subtract(Int32, Int32)")] func Sub.Sub(this, int32 r) -> int32;
+            [IntrinsicFunction("Int32.Multiply(Int32, Int32)")] func Mul.Mul(this, int32 r) -> int32;
+            [IntrinsicFunction("Int32.Divide(Int32, Int32)")] func Div.Div(this, int32 r) -> int32;
+            [IntrinsicFunction("Int32.Remainder(Int32, Int32)")] func Rem.Rem(this, int32 r) -> int32;
+            [IntrinsicFunction("Int32.BitwiseAnd(Int32, Int32)")] func BitwiseAnd.BitwiseAnd(this, int32 r) -> int32;
+            [IntrinsicFunction("Int32.BitwiseOr(Int32, Int32)")] func BitwiseOr.BitwiseOr(this, int32 r) -> int32;
+            [IntrinsicFunction("Int32.BitwiseXor(Int32, Int32)")] func BitwiseXor.BitwiseXor(this, int32 r) -> int32;
+            [IntrinsicFunction("Int32.BitwiseNot(Int32)")] func BitwiseNot.BitwiseNot(this) -> int32;
+            [IntrinsicFunction("Int32.LeftShift(Int32, Int32)")] func LeftShift.LeftShift(this, int32 r) -> int32;
+            [IntrinsicFunction("Int32.RightShift(Int32, Int32)")] func RightShift.RightShift(this, int32 r) -> int32;
+            [IntrinsicFunction("Int32.Equals(Int32, Int32)")] func Eq.Eq(this, int32 r) -> bool;
+            [IntrinsicFunction("Int32.NotEquals(Int32, Int32)")] func Neq.Neq(this, int32 r) -> bool;
+            [IntrinsicFunction("Int32.LessThan(Int32, Int32)")] func Lt.Lt(this, int32 r) -> bool;
+            [IntrinsicFunction("Int32.LessThanOrEqual(Int32, Int32)")] func Le.Le(this, int32 r) -> bool;
+            [IntrinsicFunction("Int32.GreaterThan(Int32, Int32)")] func Gt.Gt(this, int32 r) -> bool;
+            [IntrinsicFunction("Int32.GreaterThanOrEqual(Int32, Int32)")] func Ge.Ge(this, int32 r) -> bool;
             [IntrinsicFunction("Int32.<i32>")] public literal i32(int v);
         }
 
-        public interface Add<TLhs, TRhs, TReturn> { [OperatorFunction("Addition")] func Add(TLhs l, TRhs r) -> TReturn; }
-        public interface Sub<T> { [OperatorFunction("Subtraction")] func Sub(int32 l, int32 r) -> int32; }
-        public interface Mul<T> { [OperatorFunction("Multiplication")] func Mul(int32 l, int32 r) -> int32; }
-        public interface Div<T> { [OperatorFunction("Division")] func Div(int32 l, int32 r) -> int32; }
-        public interface Rem<T> { [OperatorFunction("Remainder")] func Rem(int32 l, int32 r) -> int32; }
-        public interface BitwiseAnd<T> { [OperatorFunction("BitwiseAnd")] func BitwiseAnd(int32 l, int32 r) -> int32; }
-        public interface BitwiseOr<T> { [OperatorFunction("BitwiseOr")] func BitwiseOr(int32 l, int32 r) -> int32; }
-        public interface BitwiseXor<T> { [OperatorFunction("BitwiseXor")] func BitwiseXor(int32 l, int32 r) -> int32; }
-        public interface BitwiseNot<T> { [OperatorFunction("BitwiseNot")] func BitwiseNot(int32 o) -> int32; }
-        public interface LeftShift<T> { [OperatorFunction("LeftShift")] func LeftShift(int32 l, int32 r) -> int32; }
-        public interface RightShift<T> { [OperatorFunction("RightShift")] func RightShift(int32 l, int32 r) -> int32; }
-        public interface Eq<T> { [OperatorFunction("Equality")] func Eq(int32 l, int32 r) -> bool; }
-        public interface Neq<T> { [OperatorFunction("Inequality")] func Neq(int32 l, int32 r) -> bool; }
-        public interface Lt<T> { [OperatorFunction("LessThan")] func Lt(int32 l, int32 r) -> bool; }
-        public interface Le<T> { [OperatorFunction("LessThanOrEqual")] func Le(int32 l, int32 r) -> bool; }
-        public interface Gt<T> { [OperatorFunction("GreaterThan")] func Gt(int32 l, int32 r) -> bool; }
-        public interface Ge<T> { [OperatorFunction("GreaterThanOrEqual")] func Ge(int32 l, int32 r) -> bool; }
+        public interface Add<TRhs, TReturn> { [OperatorFunction("Addition")] func Add(this, TRhs r) -> TReturn; }
+        public interface Sub<T> { [OperatorFunction("Subtraction")] func Sub(this, int32 r) -> int32; }
+        public interface Mul<T> { [OperatorFunction("Multiplication")] func Mul(this, int32 r) -> int32; }
+        public interface Div<T> { [OperatorFunction("Division")] func Div(this, int32 r) -> int32; }
+        public interface Rem<T> { [OperatorFunction("Remainder")] func Rem(this, int32 r) -> int32; }
+        public interface BitwiseAnd<T> { [OperatorFunction("BitwiseAnd")] func BitwiseAnd(this, int32 r) -> int32; }
+        public interface BitwiseOr<T> { [OperatorFunction("BitwiseOr")] func BitwiseOr(this, int32 r) -> int32; }
+        public interface BitwiseXor<T> { [OperatorFunction("BitwiseXor")] func BitwiseXor(this, int32 r) -> int32; }
+        public interface BitwiseNot<T> { [OperatorFunction("BitwiseNot")] func BitwiseNot(this) -> int32; }
+        public interface LeftShift<T> { [OperatorFunction("LeftShift")] func LeftShift(this, int32 r) -> int32; }
+        public interface RightShift<T> { [OperatorFunction("RightShift")] func RightShift(this, int32 r) -> int32; }
+        public interface Eq<T> { [OperatorFunction("Equality")] func Eq(this, int32 r) -> bool; }
+        public interface Neq<T> { [OperatorFunction("Inequality")] func Neq(this, int32 r) -> bool; }
+        public interface Lt<T> { [OperatorFunction("LessThan")] func Lt(this, int32 r) -> bool; }
+        public interface Le<T> { [OperatorFunction("LessThanOrEqual")] func Le(this, int32 r) -> bool; }
+        public interface Gt<T> { [OperatorFunction("GreaterThan")] func Gt(this, int32 r) -> bool; }
+        public interface Ge<T> { [OperatorFunction("GreaterThanOrEqual")] func Ge(this, int32 r) -> bool; }
 
         [IntrinsicType("Int64")]
         public struct int64 { [IntrinsicFunction("Int64.<i64>")] public literal i64(int v); }
@@ -348,12 +348,12 @@ public sealed partial class ExpressionResolutionTests
         var compilation = Compilation.FromSource($$"""
             {{Prelude}}
 
-            public struct Vector : Add<Vector, Vector, Vector>
+            public struct Vector : Add<Vector, Vector>
             {
                 public int32 X;
                 public int32 Y;
 
-                func Add.Add(Vector left, Vector right) -> Vector
+                func Add.Add(this, Vector right) -> Vector
                 {
                     Vector result = default;
                     return result;
@@ -383,6 +383,33 @@ public sealed partial class ExpressionResolutionTests
         var boundMethod = Assert.IsAssignableFrom<MethodSymbol>(context.GetSymbol(boundHandle));
         Assert.True(boundMethod.Flags.HasFlag(FunctionFlags.InterfaceScoped));
         Assert.Equal("Add", boundMethod.ExplicitInterfaceName?.Last.Text);
+    }
+
+    [Fact]
+    public void OperatorOverload_HeterogeneousOperandsAndConstraint_ResolvesWithThisReceiver()
+    {
+        var compilation = Compilation.FromSource($$"""
+            {{Prelude}}
+
+            public extension float32 : Add<int32, float32>
+            {
+                func Add.Add(this, int32 rhs) -> float32 { return this; }
+            }
+
+            public func AddScalar<T, R>(T lhs, int32 rhs) -> R where T : Add<int32, R>
+            {
+                return lhs + rhs;
+            }
+
+            public func Test(float32 f, int32 i) -> float32
+            {
+                float32 direct = f + i;
+                float32 generic = AddScalar::<float32, float32>(direct, i);
+                return generic;
+            }
+            """);
+
+        Assert.False(compilation.HasErrors, string.Join("\n", compilation.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
     }
 
     [Fact]

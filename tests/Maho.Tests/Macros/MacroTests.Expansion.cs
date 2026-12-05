@@ -10,13 +10,13 @@ public sealed partial class MacroTests
         var compilation = Compilation.FromSource($$"""
             {{MacroPrelude}}
 
-            public macro $`macro` => 100;
+            public macro $@macro => 100;
 
             public struct Host
             {
                 public func Test() -> int32
                 {
-                    return $`macro`;
+                    return $@macro;
                 }
             }
             """);
@@ -40,7 +40,7 @@ public sealed partial class MacroTests
             namespace Sample
             {
                 public macro $sq {
-                    (@x: expr) => @x * @x;
+                    ($x: expr) => $x * $x;
                 }
 
                 public struct Calculator
@@ -117,7 +117,7 @@ public sealed partial class MacroTests
                 public func Test() -> int32
                 {
                     macro $local_add {
-                        (@a: expr, @b: expr) => @a + @b;
+                        ($a: expr, $b: expr) => $a + $b;
                     }
 
                     return $local_add(10, 20);
@@ -142,9 +142,9 @@ public sealed partial class MacroTests
             {{MacroPrelude}}
 
             public macro $compute {
-                (@a: expr, @b: expr) => {
-                    var x = @a * 2;
-                    var y = @b * 3;
+                ($a: expr, $b: expr) => {
+                    var x = $a * 2;
+                    var y = $b * 3;
                     x + y
                 };
             }
@@ -178,9 +178,9 @@ public sealed partial class MacroTests
             {{MacroPrelude}}
 
             public macro $declare_variables {
-                (@a: ident, @b: ident) => {
-                    int32 @a = 10;
-                    int32 @b = 20;
+                ($a: ident, $b: ident) => {
+                    int32 $a = 10;
+                    int32 $b = 20;
                 };
             }
 
@@ -215,8 +215,8 @@ public sealed partial class MacroTests
     {
         var compilation = Compilation.FromSource("""
             public macro $DefineType {
-                (@name: ident) => {
-                    public struct @name {
+                ($name: ident) => {
+                    public struct $name {
                         public UnknownType val;
                     }
                 }
@@ -239,9 +239,9 @@ public sealed partial class MacroTests
     {
         var compilation = Compilation.FromSource("""
             public macro $WrapStruct {
-                (@name: ident, @body: tokens) => {
-                    public struct @name {
-                        @body
+                ($name: ident, $body: tokens) => {
+                    public struct $name {
+                        $body
                     }
                 }
             }
@@ -263,8 +263,8 @@ public sealed partial class MacroTests
     {
         var compilation = Compilation.FromSource("""
             public macro $ApplyModifier {
-                (@mod: token, @name: ident) => {
-                    @mod struct @name;
+                ($mod: token, $name: ident) => {
+                    $mod struct $name;
                 }
             }
 
@@ -283,7 +283,7 @@ public sealed partial class MacroTests
     {
         var compilation = Compilation.FromSource("""
             public macro $TakesSingle {
-                (@tok: token) => {
+                ($tok: token) => {
                     public struct Ok;
                 }
             }
@@ -300,9 +300,9 @@ public sealed partial class MacroTests
     {
         var compilation = Compilation.FromSource("""
             public macro $Chain {
-                (@fields: tokens...) => {
+                ($fields: tokens...) => {
                     public struct Entity {
-                        $(public @fields;)...
+                        $(public $fields;)...
                     }
                 }
             }
@@ -327,8 +327,8 @@ public sealed partial class MacroTests
             {{MacroPrelude}}
 
             public macro $MakeMethod {
-                (@prefix: ident, @suffix: ident) => {
-                    public func @prefix##@suffix() -> () {}
+                ($prefix: ident, $suffix: ident) => {
+                    public func $prefix##$suffix() -> () {}
                 }
             }
 
@@ -350,8 +350,8 @@ public sealed partial class MacroTests
     {
         var compilation = Compilation.FromSource("""
             public macro $MakeType {
-                (@name: ident, @bits: token) => {
-                    public struct @name##_##@bits;
+                ($name: ident, $bits: token) => {
+                    public struct $name##_##$bits;
                 }
             }
 
@@ -368,8 +368,8 @@ public sealed partial class MacroTests
     {
         var compilation = Compilation.FromSource("""
             public macro $NaiveHashes {
-                (@name: ident) => {
-                    public void Foo # # @name() {}
+                ($name: ident) => {
+                    public void Foo # # $name() {}
                 }
             }
 
@@ -388,8 +388,8 @@ public sealed partial class MacroTests
     {
         var compilation = Compilation.FromSource("""
             public macro $BadPaste {
-                (@a: token, @b: token) => {
-                    public void @a##@b() {}
+                ($a: token, $b: token) => {
+                    public void $a##$b() {}
                 }
             }
 
@@ -410,8 +410,8 @@ public sealed partial class MacroTests
             {{MacroPrelude}}
 
             public macro $MakeSuffixed {
-                (@num: token, @suf: token) => {
-                    var x = @num##@suf;
+                ($num: token, $suf: token) => {
+                    var x = $num##$suf;
                 }
             }
 
@@ -432,9 +432,9 @@ public sealed partial class MacroTests
     {
         var compilation = Compilation.FromSource("""
             public macro $DefineIntrinsic {
-                (@name: ident) => {
-                    [IntrinsicType(nameof(@name))]
-                    public struct @name;
+                ($name: ident) => {
+                    [IntrinsicType(nameof($name))]
+                    public struct $name;
                 }
             }
 
@@ -485,8 +485,8 @@ public sealed partial class MacroTests
     {
         var compilation = Compilation.FromSource("""
             public macro $DeriveHelper {
-                (@target: tokens) => {
-                    @target
+                ($target: tokens) => {
+                    $target
                     public struct Helper;
                 }
             }
@@ -507,9 +507,9 @@ public sealed partial class MacroTests
     {
         var compilation = Compilation.FromSource("""
             public macro $AddSuffix {
-                (@suf: ident, @target: tokens) => {
-                    public struct Tag_##@suf;
-                    @target
+                ($suf: ident, $target: tokens) => {
+                    public struct Tag_##$suf;
+                    $target
                 }
             }
 
@@ -529,8 +529,8 @@ public sealed partial class MacroTests
     {
         var compilation = Compilation.FromSource("""
             public macro $DuplicateField {
-                (@target: tokens) => {
-                    @target
+                ($target: tokens) => {
+                    $target
                     public int32 Backup;
                 }
             }
@@ -571,6 +571,42 @@ public sealed partial class MacroTests
             """);
 
         Assert.False(compilation.HasErrors, string.Join("\n", compilation.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
+    }
+
+    [Fact]
+    public void UnifiedDollar_MacroParamAndNestedMacroInvocation_CoexistWithoutAmbiguity()
+    {
+        var compilation = Compilation.FromSource($$"""
+            {{MacroPrelude}}
+
+            public macro $sq {
+                ($x: expr) => $x * $x;
+            }
+
+            public macro $sum_sq {
+                ($a: expr, $b: expr) => $sq($a) + $sq($b);
+            }
+
+            public macro $dispatch {
+                ($m: ident, $v: expr) => $$m($v);
+            }
+
+            public struct Host
+            {
+                public func Test() -> int32
+                {
+                    return $sum_sq(3, 4) + $dispatch(sq, 5);
+                }
+            }
+            """);
+
+        Assert.False(compilation.HasErrors, string.Join("\n", compilation.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
+        var host = Assert.Single(compilation.SyntaxTrees[0].Root.Members.OfType<TopLevelTypeDeclaration>(), t => t.Type.Name.ToString() == "Host");
+        var body = Assert.IsType<TypeBlockBody>(host.Type.Body);
+        var method = Assert.Single(body.Members.OfType<MemberFunctionDeclaration>());
+        var funcBody = Assert.IsType<FunctionBlockBody>(method.Function.Body);
+        var ret = Assert.Single(funcBody.Locals.OfType<LocalReturnStatement>());
+        Assert.IsType<BinaryExpression>(ret.Statement.Expression);
     }
 }
 

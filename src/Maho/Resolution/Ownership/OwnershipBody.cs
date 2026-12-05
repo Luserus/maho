@@ -13,6 +13,7 @@ namespace Maho.Resolution.Ownership;
 internal sealed class OwnershipBody
 {
     public SymbolHandle ContainingSymbol { get; }
+    public SyntaxNode? RootSyntax { get; internal set; }
     public OwnershipBlock Entry { get; }
     public OwnershipBlock Exit { get; }
     public List<OwnershipBlock> Blocks { get; } = [];

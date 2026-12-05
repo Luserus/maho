@@ -313,10 +313,10 @@ public sealed partial class IntrinsicDiscoveryTests
         var compilation = Compilation.FromSource(IntrinsicBootstrapPrelude + """
             public attribute OperatorFunction(Str& fullName);
 
-            public interface Add<TLhs, TRhs, TResult>
+            public interface Add<TRhs, TResult>
             {
                 [OperatorFunction("Addition")]
-                func Add(TLhs left, TRhs right) -> TResult;
+                func Add(this, TRhs right) -> TResult;
             }
 
             public interface Ctor<TArgs...>
@@ -366,7 +366,24 @@ public sealed partial class IntrinsicDiscoveryTests
     }
 
     [Fact]
-    public void OperatorFunction_BinaryWithThreeParameters_ReportsMH0560()
+    public void OperatorFunction_BinaryWithTwoExtraParameters_ReportsMH0560()
+    {
+        var compilation = Compilation.FromSource(IntrinsicBootstrapPrelude + """
+            public attribute OperatorFunction(&Str fullName);
+
+            public interface BadAdd<TRhs, TResult>
+            {
+                [OperatorFunction("Addition")]
+                func Add(this, TRhs right, TRhs extra) -> TResult;
+            }
+            """);
+
+        Assert.True(compilation.HasErrors);
+        Assert.Contains(compilation.Diagnostics, d => d.Code == "MH0560" && d.Message.Contains("must accept 1 parameter besides 'this'"));
+    }
+
+    [Fact]
+    public void OperatorFunction_StaticBinary_ReportsMH0560()
     {
         var compilation = Compilation.FromSource(IntrinsicBootstrapPrelude + """
             public attribute OperatorFunction(&Str fullName);
@@ -374,12 +391,53 @@ public sealed partial class IntrinsicDiscoveryTests
             public interface BadAdd<TLhs, TRhs, TResult>
             {
                 [OperatorFunction("Addition")]
-                func Add(TLhs left, TRhs right, TRhs extra) -> TResult;
+                func Add(TLhs left, TRhs right) -> TResult;
             }
             """);
 
         Assert.True(compilation.HasErrors);
-        Assert.Contains(compilation.Diagnostics, d => d.Code == "MH0560" && d.Message.Contains("must accept exactly 2 parameters"));
+        Assert.Contains(compilation.Diagnostics, d => d.Code == "MH0560" && d.Message.Contains("must take a 'this' value receiver"));
+    }
+
+    [Fact]
+    public void OperatorFunction_BinaryWithRefThis_ReportsMH0560()
+    {
+        var compilation = Compilation.FromSource(IntrinsicBootstrapPrelude + """
+            public attribute OperatorFunction(&Str fullName);
+
+            public interface BadAdd<TRhs, TResult>
+            {
+                [OperatorFunction("Addition")]
+                func Add(this&, TRhs right) -> TResult;
+            }
+            """);
+
+        Assert.True(compilation.HasErrors);
+        Assert.Contains(compilation.Diagnostics, d => d.Code == "MH0560" && d.Message.Contains("must take a raw 'this' value receiver"));
+    }
+
+    [Fact]
+    public void OperatorFunction_UnaryNegationStaticOrRefThis_ReportsMH0560()
+    {
+        var compilation = Compilation.FromSource(IntrinsicBootstrapPrelude + """
+            public attribute OperatorFunction(&Str fullName);
+
+            public interface BadStaticNeg<T>
+            {
+                [OperatorFunction("UnaryNegation")]
+                func Negate(T operand) -> T;
+            }
+
+            public interface BadRefNeg<T>
+            {
+                [OperatorFunction("UnaryNegation")]
+                func Negate(this&) -> T;
+            }
+            """);
+
+        Assert.True(compilation.HasErrors);
+        Assert.Contains(compilation.Diagnostics, d => d.Code == "MH0560" && d.Message.Contains("must take a 'this' value receiver"));
+        Assert.Contains(compilation.Diagnostics, d => d.Code == "MH0560" && d.Message.Contains("must take a raw 'this' value receiver"));
     }
 
     [Fact]
@@ -442,7 +500,7 @@ public sealed partial class IntrinsicDiscoveryTests
             public struct MyStruct
             {
                 [OperatorFunction("Addition")]
-                public func Add(MyStruct a, MyStruct b) -> MyStruct => a;
+                public func Add(this, MyStruct b) -> MyStruct => this;
             }
             """);
 

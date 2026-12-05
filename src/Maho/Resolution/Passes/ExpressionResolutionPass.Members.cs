@@ -357,7 +357,7 @@ internal sealed partial class ExpressionResolutionPass
                     if (activeCallForCallee.TryGetValue(access, out var ifaceCallCtx) &&
                         ifaceAmbiguities.All(static s => s is MethodSymbol or FunctionSymbol))
                     {
-                        ifaceMembers = ResolveSiblingBaseCallCandidate(ifaceAmbiguities, ifaceCallCtx, isStaticAccessOnType && access.Expression is not TypeAsExpression, access, ifaceSymObj?.Name.Text ?? receiverType.ToDisplayString(context), scope, containingFunction) is { } resolvedBaseSym
+                        ifaceMembers = ResolveSiblingBaseCallCandidate(ifaceAmbiguities, ifaceCallCtx, isStaticAccessOnType, access, ifaceSymObj?.Name.Text ?? receiverType.ToDisplayString(context), scope, containingFunction) is { } resolvedBaseSym
                             ? [resolvedBaseSym]
                             : [];
                         if (ifaceMembers.Count == 0)
@@ -377,7 +377,7 @@ internal sealed partial class ExpressionResolutionPass
 
                 if (ifaceMembers.Count > 0)
                 {
-                    Symbol? ifaceMember = SelectDirectMemberCandidate(ifaceMembers, memberName, isStaticAccessOnType && access.Expression is not TypeAsExpression, access, scope, containingFunction);
+                    Symbol? ifaceMember = SelectDirectMemberCandidate(ifaceMembers, memberName, isStaticAccessOnType, access, scope, containingFunction);
                     if (ifaceMember is null)
                         return TypeRef.Error;
 
@@ -420,7 +420,7 @@ internal sealed partial class ExpressionResolutionPass
                         targetMember,
                         receiverType,
                         retType,
-                        isTypeAccess: isStaticAccessOnType && access.Expression is not TypeAsExpression,
+                        isTypeAccess: isStaticAccessOnType,
                         scope,
                         containingFunction);
                 }
@@ -622,7 +622,7 @@ internal sealed partial class ExpressionResolutionPass
                     member,
                     receiverType,
                     memberResultType,
-                    isTypeAccess: isStaticAccessOnType && access.Expression is not TypeAsExpression,
+                    isTypeAccess: isStaticAccessOnType,
                     scope,
                     containingFunction);
             }
@@ -852,7 +852,7 @@ internal sealed partial class ExpressionResolutionPass
                 if (!TrySelectCallableOverload(
                         entries,
                         callCtx,
-                        isTypeAccess: isStaticAccessOnType && access.Expression is not TypeAsExpression,
+                        isTypeAccess: isStaticAccessOnType,
                         access,
                         access.GenericArguments,
                         scope,
@@ -885,7 +885,7 @@ internal sealed partial class ExpressionResolutionPass
             matchedMember,
             receiverType,
             memberType,
-            isTypeAccess: isStaticAccessOnType && access.Expression is not TypeAsExpression,
+            isTypeAccess: isStaticAccessOnType,
             scope,
             containingFunction);
     }

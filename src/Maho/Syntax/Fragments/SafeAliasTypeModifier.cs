@@ -7,12 +7,14 @@ internal sealed class SafeAliasTypeModifier : PrefixTypeModifier
 {
     public Token AmpersandToken { get; }
     public Token? MutToken { get; }
+    public Token? Lifetime { get; }
     public bool IsMutable => MutToken is not null;
 
-    public SafeAliasTypeModifier(Token ampersandToken, Token? mutToken = null) : base(PrefixTypeModifierKind.SafeAlias)
+    public SafeAliasTypeModifier(Token ampersandToken, Token? mutToken = null, Token? lifetime = null) : base(PrefixTypeModifierKind.SafeAlias)
     {
         AmpersandToken = ampersandToken;
         MutToken = mutToken;
+        Lifetime = lifetime;
     }
 }
 

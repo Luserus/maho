@@ -92,7 +92,7 @@ internal sealed partial class ExpressionResolutionPass
 
         bool isUnboundStaticTypeInstanceCall = hasExplicitReceiverParam &&
             !isBoundMethodCall &&
-            ((call.Callee is MemberAccessExpression maStatic && maStatic.Expression is not TypeAsExpression) ||
+            (call.Callee is MemberAccessExpression ||
              call.Callee is ScopeResolutionExpression);
 
         if (isUnboundStaticTypeInstanceCall)
@@ -299,6 +299,14 @@ internal sealed partial class ExpressionResolutionPass
                 continue;
             }
 
+            if (context.GetGenericParameterSymbol(gpH) is { ParameterKind: GenericParameterKind.Lifetime })
+            {
+                var inferredLt = TypeRef.Lifetime(LifetimeRef.Inferred);
+                inferredSubs[gpH] = inferredLt;
+                inferredArgs.Add(inferredLt);
+                continue;
+            }
+
             inferredArgs.Add(TypeRef.Unresolved);
             if (!reportedMissingGeneric && context.GetGenericParameterSymbol(gpH) is { } missingGp &&
                 missingGp.ParameterKind != GenericParameterKind.This &&
@@ -457,7 +465,15 @@ internal sealed partial class ExpressionResolutionPass
 
         if (pattern.SpecialType is ReferenceSemanticType pr && unwrappedActual.SpecialType is ReferenceSemanticType ar)
         {
+            if (pr.Lifetime.Kind == LifetimeKind.Param && ar.Lifetime.Kind is LifetimeKind.Static or LifetimeKind.Param or LifetimeKind.Elided)
+                subs.TryAdd(pr.Lifetime.ParameterHandle, TypeRef.Lifetime(ar.Lifetime));
             UnifyTypeForCallInference(pr.ElementType, ar.ElementType, subs);
+        }
+        else if (pattern.SpecialType is AliasSemanticType pal && unwrappedActual.SpecialType is AliasSemanticType aal && !pal.IsUnsafe && !aal.IsUnsafe)
+        {
+            if (pal.Lifetime.Kind == LifetimeKind.Param && aal.Lifetime.Kind is LifetimeKind.Static or LifetimeKind.Param or LifetimeKind.Elided)
+                subs.TryAdd(pal.Lifetime.ParameterHandle, TypeRef.Lifetime(aal.Lifetime));
+            UnifyTypeForCallInference(pal.TargetType, aal.TargetType, subs);
         }
         else if (pattern.SpecialType is PointerSemanticType pp && unwrappedActual.SpecialType is PointerSemanticType ap)
         {

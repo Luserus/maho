@@ -22,36 +22,24 @@ internal sealed partial class ExpressionResolutionPass
         if (!context.DiscoveredOperators.TryGetOperators(opKind, out var candidates) || candidates.Count == 0)
             return false;
 
-        foreach (var operand in new[] { lhs, rhs })
-        {
-            var concreteOperand = operand;
-            while (concreteOperand.SpecialType is AliasSemanticType al)
-                concreteOperand = al.TargetType;
+        if (TryResolveOperatorOperandHandle(lhs, out var concreteLhs, out var specialTypeArgs) is not { } unwrappedH)
+            return false;
 
-            if (concreteOperand.Handle is not { } rawH)
-                continue;
+        if (context.GetGenericParameterSymbol(unwrappedH) is { } gpSym)
+            return TryMatchBinaryConstraints(candidates, gpSym.Constraints, concreteLhs, lhs, rhs, syntax, out resultType);
 
-            var unwrappedH = context.UnwrapAlias(rawH);
+        var confs = new List<InterfaceConformance>();
+        context.CollectConformancesForTarget(unwrappedH, confs);
+        if (confs.Count > 1)
+            confs = confs.OrderBy(c => c.InheritedFromTypeHandle is not null).ToList();
 
-            if (context.GetGenericParameterSymbol(unwrappedH) is { } gpSym)
-            {
-                if (TryMatchBinaryConstraints(candidates, gpSym.Constraints, lhs, rhs, syntax, out resultType))
-                    return true;
-                continue;
-            }
-
-            var confs = new List<InterfaceConformance>();
-            context.CollectConformancesForTarget(unwrappedH, confs);
-            if (TryMatchBinaryConformances(candidates, confs, concreteOperand, lhs, rhs, syntax, out resultType))
-                return true;
-        }
-
-        return false;
+        return TryMatchBinaryConformances(candidates, confs, concreteLhs, specialTypeArgs, lhs, rhs, syntax, out resultType);
     }
 
     private bool TryMatchBinaryConstraints(
         IReadOnlyList<DiscoveredOperatorMethod> candidates,
         IReadOnlyList<TypeRef> constraints,
+        TypeRef selfType,
         TypeRef lhs,
         TypeRef rhs,
         SyntaxNode syntax,
@@ -73,7 +61,7 @@ internal sealed partial class ExpressionResolutionPass
                     continue;
 
                 var typeArgs = BuildInterfaceSubstitutionMap(ifaceSym, constraint);
-                if (MatchesBinaryInterfaceSignature(ifaceMethod, typeArgs, lhs, rhs, out var resolvedRet, out var lhsCast, out var rhsCast))
+                if (MatchesBinaryInterfaceSignature(ifaceMethod, typeArgs, selfType, lhs, rhs, out var resolvedRet, out var lhsCast, out var rhsCast))
                 {
                     context.ResolvedTree.AddReference(syntax, candidate.MethodHandle);
                     RecordBinaryOperandCasts(syntax, lhsCast, rhsCast);
@@ -91,6 +79,7 @@ internal sealed partial class ExpressionResolutionPass
         IReadOnlyList<DiscoveredOperatorMethod> candidates,
         IReadOnlyList<InterfaceConformance> conformances,
         TypeRef operandType,
+        Dictionary<SymbolHandle, TypeRef>? specialTypeArgs,
         TypeRef lhs,
         TypeRef rhs,
         SyntaxNode syntax,
@@ -111,22 +100,9 @@ internal sealed partial class ExpressionResolutionPass
                 if (conf.InterfaceHandle != candidate.InterfaceHandle)
                     continue;
 
-                var instantiatedIfaceType = conf.InterfaceType;
-                if (operandType.SpecialType is GenericSemanticType opGen &&
-                    conf.TargetType.Handle is { } ctH)
-                {
-                    var ctGps = GetTypeGenericParameters(context.UnwrapAlias(ctH));
-                    if (ctGps.Count == opGen.TypeArguments.Count && ctGps.Count > 0)
-                    {
-                        var ownerSubst = new Dictionary<SymbolHandle, TypeRef>(ctGps.Count);
-                        for (int i = 0; i < ctGps.Count; i++)
-                            ownerSubst[ctGps[i]] = opGen.TypeArguments[i];
-                        instantiatedIfaceType = instantiatedIfaceType.Substitute(ownerSubst);
-                    }
-                }
-
+                var instantiatedIfaceType = InstantiateConformanceTypes(conf, operandType, specialTypeArgs, out var selfType);
                 var typeArgs = BuildInterfaceSubstitutionMap(ifaceSym, instantiatedIfaceType);
-                if (MatchesBinaryInterfaceSignature(ifaceMethod, typeArgs, lhs, rhs, out var resolvedRet, out var lhsCast, out var rhsCast))
+                if (MatchesBinaryInterfaceSignature(ifaceMethod, typeArgs, selfType, lhs, rhs, out var resolvedRet, out var lhsCast, out var rhsCast))
                 {
                     var targetMethodHandle = conf.MethodMap.TryGetValue(candidate.MethodHandle, out var mappedH)
                         ? mappedH
@@ -173,6 +149,7 @@ internal sealed partial class ExpressionResolutionPass
     private bool MatchesBinaryInterfaceSignature(
         MethodSymbol ifaceMethod,
         Dictionary<SymbolHandle, TypeRef> typeArgs,
+        TypeRef selfType,
         TypeRef lhs,
         TypeRef rhs,
         out TypeRef returnType,
@@ -183,11 +160,15 @@ internal sealed partial class ExpressionResolutionPass
         lhsCastMethod = null;
         rhsCastMethod = null;
 
-        var p0 = context.GetParameterSymbol(ifaceMethod.Parameters[0])?.Type ?? TypeRef.Unresolved;
+        var p0Sym = context.GetParameterSymbol(ifaceMethod.Parameters[0]);
+        var p0 = p0Sym?.IsReceiver == true
+            ? selfType
+            : p0Sym?.Type ?? TypeRef.Unresolved;
         var p1 = context.GetParameterSymbol(ifaceMethod.Parameters[1])?.Type ?? TypeRef.Unresolved;
         if (typeArgs.Count > 0)
         {
-            p0 = p0.Substitute(typeArgs);
+            if (p0Sym?.IsReceiver != true)
+                p0 = p0.Substitute(typeArgs);
             p1 = p1.Substitute(typeArgs);
         }
 
@@ -279,7 +260,7 @@ internal sealed partial class ExpressionResolutionPass
                 if (unwrappedCH == candidate.InterfaceHandle)
                 {
                     var typeArgs = BuildInterfaceSubstitutionMap(ifaceSym, constraint);
-                    if (MatchesUnaryInterfaceSignature(ifaceMethod, typeArgs, operand, out var resolvedRet, out var castMethod, allowImplicitValueReceiver))
+                    if (MatchesUnaryInterfaceSignature(ifaceMethod, typeArgs, operand, out var resolvedRet, out var castMethod, allowImplicitValueReceiver, selfType: strippedOperand))
                     {
                         context.ResolvedTree.AddReference(unary, candidate.MethodHandle);
                         if (castMethod is not null)
@@ -316,7 +297,7 @@ internal sealed partial class ExpressionResolutionPass
                         instantiatedIfaceType = ReplaceSelfTargetType(instantiatedIfaceType, conf.TargetType, strippedOperand);
 
                     var typeArgs = BuildInterfaceSubstitutionMap(ifaceSym, instantiatedIfaceType);
-                    if (MatchesUnaryInterfaceSignature(ifaceMethod, typeArgs, operand, out var resolvedRet, out var castMethod, allowImplicitValueReceiver))
+                    if (MatchesUnaryInterfaceSignature(ifaceMethod, typeArgs, operand, out var resolvedRet, out var castMethod, allowImplicitValueReceiver, selfType: strippedOperand))
                     {
                         var targetMethodHandle = conf.MethodMap.TryGetValue(candidate.MethodHandle, out var mappedH)
                             ? mappedH
@@ -360,29 +341,9 @@ internal sealed partial class ExpressionResolutionPass
                 if (conf.InterfaceHandle != candidate.InterfaceHandle)
                     continue;
 
-                var instantiatedIfaceType = conf.InterfaceType;
-                if (specialTypeArgs is { Count: > 0 })
-                {
-                    instantiatedIfaceType = instantiatedIfaceType.Substitute(specialTypeArgs);
-                }
-                else if (operandType.SpecialType is GenericSemanticType opGen &&
-                         conf.TargetType.Handle is { } ctH)
-                {
-                    var ctGps = GetTypeGenericParameters(context.UnwrapAlias(ctH));
-                    if (ctGps.Count == opGen.TypeArguments.Count && ctGps.Count > 0)
-                    {
-                        var ownerSubst = new Dictionary<SymbolHandle, TypeRef>(ctGps.Count);
-                        for (int i = 0; i < ctGps.Count; i++)
-                            ownerSubst[ctGps[i]] = opGen.TypeArguments[i];
-                        instantiatedIfaceType = instantiatedIfaceType.Substitute(ownerSubst);
-                    }
-                }
-
-                if (operandType.Handle is null)
-                    instantiatedIfaceType = ReplaceSelfTargetType(instantiatedIfaceType, conf.TargetType, operandType);
-
+                var instantiatedIfaceType = InstantiateConformanceTypes(conf, operandType, specialTypeArgs, out var selfType);
                 var typeArgs = BuildInterfaceSubstitutionMap(ifaceSym, instantiatedIfaceType);
-                if (MatchesUnaryInterfaceSignature(ifaceMethod, typeArgs, operand, out var resolvedRet, out var castMethod, allowImplicitValueReceiver))
+                if (MatchesUnaryInterfaceSignature(ifaceMethod, typeArgs, operand, out var resolvedRet, out var castMethod, allowImplicitValueReceiver, selfType))
                 {
                     var targetMethodHandle = conf.MethodMap.TryGetValue(candidate.MethodHandle, out var mappedH)
                         ? mappedH
@@ -398,6 +359,43 @@ internal sealed partial class ExpressionResolutionPass
 
         resultType = TypeRef.Unresolved;
         return false;
+    }
+
+    private TypeRef InstantiateConformanceTypes(
+        InterfaceConformance conf,
+        TypeRef operandType,
+        Dictionary<SymbolHandle, TypeRef>? specialTypeArgs,
+        out TypeRef selfType)
+    {
+        var instantiatedIfaceType = conf.InterfaceType;
+        selfType = conf.TargetType;
+
+        if (specialTypeArgs is { Count: > 0 })
+        {
+            instantiatedIfaceType = instantiatedIfaceType.Substitute(specialTypeArgs);
+            selfType = selfType.Substitute(specialTypeArgs);
+        }
+        else if (operandType.SpecialType is GenericSemanticType opGen &&
+                 conf.TargetType.Handle is { } ctH)
+        {
+            var ctGps = GetTypeGenericParameters(context.UnwrapAlias(ctH));
+            if (ctGps.Count == opGen.TypeArguments.Count && ctGps.Count > 0)
+            {
+                var ownerSubst = new Dictionary<SymbolHandle, TypeRef>(ctGps.Count);
+                for (int i = 0; i < ctGps.Count; i++)
+                    ownerSubst[ctGps[i]] = opGen.TypeArguments[i];
+                instantiatedIfaceType = instantiatedIfaceType.Substitute(ownerSubst);
+                selfType = selfType.Substitute(ownerSubst);
+            }
+        }
+
+        if (operandType.Handle is null)
+        {
+            instantiatedIfaceType = ReplaceSelfTargetType(instantiatedIfaceType, conf.TargetType, operandType);
+            selfType = ReplaceSelfTargetType(selfType, conf.TargetType, operandType);
+        }
+
+        return instantiatedIfaceType;
     }
 
     private TypeRef ReplaceSelfTargetType(TypeRef type, TypeRef targetType, TypeRef concreteType)
@@ -441,7 +439,8 @@ internal sealed partial class ExpressionResolutionPass
         TypeRef operand,
         out TypeRef returnType,
         out MethodSymbol? castMethod,
-        bool allowImplicitValueReceiver = false)
+        bool allowImplicitValueReceiver = false,
+        TypeRef? selfType = null)
     {
         returnType = TypeRef.Unresolved;
         castMethod = null;
@@ -451,6 +450,10 @@ internal sealed partial class ExpressionResolutionPass
         {
             bool requiresMut = p0Sym.ReceiverKind is ReceiverKind.MutAlias or ReceiverKind.MutReference or ReceiverKind.MutPointer or ReceiverKind.MutUnsafeAlias;
             if (requiresMut && !allowImplicitValueReceiver && !IsOperandMutableForReceiver(operand))
+                return false;
+
+            if (selfType is { } st && p0Sym.ReceiverKind == ReceiverKind.Value && !allowImplicitValueReceiver &&
+                !IsBinaryOperandCompatible(operand, st, out castMethod))
                 return false;
 
             returnType = typeArgs.Count > 0 ? ifaceMethod.ReturnType.Substitute(typeArgs) : ifaceMethod.ReturnType;

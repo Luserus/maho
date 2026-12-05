@@ -187,74 +187,74 @@ struct UInt128
 }
 
 [IntrinsicType("NUInt")]
-struct NUInt : Addition<NUInt, NUInt, NUInt>,
-               Subtraction<NUInt, NUInt, NUInt>,
-               Multiplication<NUInt, NUInt, NUInt>,
-               Division<NUInt, NUInt, NUInt>,
-               Remainder<NUInt, NUInt, NUInt>,
-               BitwiseAnd<NUInt, NUInt, NUInt>,
-               BitwiseOr<NUInt, NUInt, NUInt>,
-               BitwiseXor<NUInt, NUInt, NUInt>,
-               LeftShift<NUInt, NUInt, NUInt>,
-               RightShift<NUInt, NUInt, NUInt>,
-               Equality<Bool, NUInt, NUInt>,
-               Inequality<Bool, NUInt, NUInt>,
-               LessThan<Bool, NUInt, NUInt>,
-               LessThanOrEqual<Bool, NUInt, NUInt>,
-               GreaterThan<Bool, NUInt, NUInt>,
-               GreaterThanOrEqual<Bool, NUInt, NUInt>,
-               BitwiseNot<NUInt, NUInt>
+struct NUInt : Addition<NUInt, NUInt>,
+               Subtraction<NUInt, NUInt>,
+               Multiplication<NUInt, NUInt>,
+               Division<NUInt, NUInt>,
+               Remainder<NUInt, NUInt>,
+               BitwiseAnd<NUInt, NUInt>,
+               BitwiseOr<NUInt, NUInt>,
+               BitwiseXor<NUInt, NUInt>,
+               LeftShift<NUInt, NUInt>,
+               RightShift<NUInt, NUInt>,
+               Equality<Bool, NUInt>,
+               Inequality<Bool, NUInt>,
+               LessThan<Bool, NUInt>,
+               LessThanOrEqual<Bool, NUInt>,
+               GreaterThan<Bool, NUInt>,
+               GreaterThanOrEqual<Bool, NUInt>,
+               BitwiseNot<NUInt>
 {
     [IntrinsicFunction("NUInt.Add(NUInt, NUInt)")]
-    func Addition.Add(NUInt lhs, NUInt rhs) -> NUInt;
+    func Addition.Add(this, NUInt rhs) -> NUInt;
 
     [IntrinsicFunction("NUInt.Subtract(NUInt, NUInt)")]
-    func Subtraction.Subtract(NUInt lhs, NUInt rhs) -> NUInt;
+    func Subtraction.Subtract(this, NUInt rhs) -> NUInt;
 
     [IntrinsicFunction("NUInt.Multiply(NUInt, NUInt)")]
-    func Multiplication.Multiply(NUInt lhs, NUInt rhs) -> NUInt;
+    func Multiplication.Multiply(this, NUInt rhs) -> NUInt;
 
     [IntrinsicFunction("NUInt.Divide(NUInt, NUInt)")]
-    func Division.Divide(NUInt lhs, NUInt rhs) -> NUInt;
+    func Division.Divide(this, NUInt rhs) -> NUInt;
 
     [IntrinsicFunction("NUInt.Remainder(NUInt, NUInt)")]
-    func Remainder.Remainder(NUInt lhs, NUInt rhs) -> NUInt;
+    func Remainder.Remainder(this, NUInt rhs) -> NUInt;
 
     [IntrinsicFunction("NUInt.BitwiseAnd(NUInt, NUInt)")]
-    func BitwiseAnd.BitwiseAnd(NUInt lhs, NUInt rhs) -> NUInt;
+    func BitwiseAnd.BitwiseAnd(this, NUInt rhs) -> NUInt;
 
     [IntrinsicFunction("NUInt.BitwiseOr(NUInt, NUInt)")]
-    func BitwiseOr.BitwiseOr(NUInt lhs, NUInt rhs) -> NUInt;
+    func BitwiseOr.BitwiseOr(this, NUInt rhs) -> NUInt;
 
     [IntrinsicFunction("NUInt.BitwiseXor(NUInt, NUInt)")]
-    func BitwiseXor.BitwiseXor(NUInt lhs, NUInt rhs) -> NUInt;
+    func BitwiseXor.BitwiseXor(this, NUInt rhs) -> NUInt;
 
     [IntrinsicFunction("NUInt.LeftShift(NUInt, NUInt)")]
-    func LeftShift.LeftShift(NUInt lhs, NUInt rhs) -> NUInt;
+    func LeftShift.LeftShift(this, NUInt rhs) -> NUInt;
 
     [IntrinsicFunction("NUInt.RightShift(NUInt, NUInt)")]
-    func RightShift.RightShift(NUInt lhs, NUInt rhs) -> NUInt;
+    func RightShift.RightShift(this, NUInt rhs) -> NUInt;
 
     [IntrinsicFunction("NUInt.Equality(NUInt, NUInt)")]
-    func Equality.Equality(NUInt lhs, NUInt rhs) -> Bool;
+    func Equality.Equality(this, NUInt rhs) -> Bool;
 
     [IntrinsicFunction("NUInt.Inequality(NUInt, NUInt)")]
-    func Inequality.Inequality(NUInt lhs, NUInt rhs) -> Bool;
+    func Inequality.Inequality(this, NUInt rhs) -> Bool;
 
     [IntrinsicFunction("NUInt.LessThan(NUInt, NUInt)")]
-    func LessThan.LessThan(NUInt lhs, NUInt rhs) -> Bool;
+    func LessThan.LessThan(this, NUInt rhs) -> Bool;
 
     [IntrinsicFunction("NUInt.LessThanOrEqual(NUInt, NUInt)")]
-    func LessThanOrEqual.LessThanOrEqual(NUInt lhs, NUInt rhs) -> Bool;
+    func LessThanOrEqual.LessThanOrEqual(this, NUInt rhs) -> Bool;
 
     [IntrinsicFunction("NUInt.GreaterThan(NUInt, NUInt)")]
-    func GreaterThan.GreaterThan(NUInt lhs, NUInt rhs) -> Bool;
+    func GreaterThan.GreaterThan(this, NUInt rhs) -> Bool;
 
     [IntrinsicFunction("NUInt.GreaterThanOrEqual(NUInt, NUInt)")]
-    func GreaterThanOrEqual.GreaterThanOrEqual(NUInt lhs, NUInt rhs) -> Bool;
+    func GreaterThanOrEqual.GreaterThanOrEqual(this, NUInt rhs) -> Bool;
 
     [IntrinsicFunction("NUInt.BitwiseNot(NUInt)")]
-    func BitwiseNot.BitwiseNot(NUInt op) -> NUInt;
+    func BitwiseNot.BitwiseNot(this) -> NUInt;
 
     [IntrinsicFunction("NUInt.<nuint>")]
     public literal nuint(int v);
@@ -537,209 +537,209 @@ enum Optional<T>
     None;
 }
 
-unsealed interface Addition<TResult, TLeft, TRight>
+unsealed interface Addition<TResult, TRight>
 {
     [OperatorFunction("Addition")]
-    func Add(TLeft lhs, TRight rhs) -> TResult;
+    func Add(this, TRight rhs) -> TResult;
 }
 
-unsealed interface Subtraction<TResult, TLeft, TRight>
+unsealed interface Subtraction<TResult, TRight>
 {
     [OperatorFunction("Subtraction")]
-    func Subtract(TLeft lhs, TRight rhs) -> TResult;
+    func Subtract(this, TRight rhs) -> TResult;
 }
 
-unsealed interface Multiplication<TResult, TLeft, TRight>
+unsealed interface Multiplication<TResult, TRight>
 {
     [OperatorFunction("Multiplication")]
-    func Multiply(TLeft lhs, TRight rhs) -> TResult;
+    func Multiply(this, TRight rhs) -> TResult;
 }
 
-unsealed interface Division<TResult, TLeft, TRight>
+unsealed interface Division<TResult, TRight>
 {
     [OperatorFunction("Division")]
-    func Divide(TLeft lhs, TRight rhs) -> TResult;
+    func Divide(this, TRight rhs) -> TResult;
 }
 
-unsealed interface Remainder<TResult, TLeft, TRight>
+unsealed interface Remainder<TResult, TRight>
 {
     [OperatorFunction("Remainder")]
-    func Remainder(TLeft lhs, TRight rhs) -> TResult;
+    func Remainder(this, TRight rhs) -> TResult;
 }
 
-unsealed interface BitwiseAnd<TResult, TLeft, TRight>
+unsealed interface BitwiseAnd<TResult, TRight>
 {
     [OperatorFunction("BitwiseAnd")]
-    func BitwiseAnd(TLeft lhs, TRight rhs) -> TResult;
+    func BitwiseAnd(this, TRight rhs) -> TResult;
 }
 
-unsealed interface BitwiseOr<TResult, TLeft, TRight>
+unsealed interface BitwiseOr<TResult, TRight>
 {
     [OperatorFunction("BitwiseOr")]
-    func BitwiseOr(TLeft lhs, TRight rhs) -> TResult;
+    func BitwiseOr(this, TRight rhs) -> TResult;
 }
 
-unsealed interface BitwiseXor<TResult, TLeft, TRight>
+unsealed interface BitwiseXor<TResult, TRight>
 {
     [OperatorFunction("BitwiseXor")]
-    func BitwiseXor(TLeft lhs, TRight rhs) -> TResult;
+    func BitwiseXor(this, TRight rhs) -> TResult;
 }
 
-unsealed interface LeftShift<TResult, TLeft, TRight>
+unsealed interface LeftShift<TResult, TRight>
 {
     [OperatorFunction("LeftShift")]
-    func LeftShift(TLeft lhs, TRight rhs) -> TResult;
+    func LeftShift(this, TRight rhs) -> TResult;
 }
 
-unsealed interface RightShift<TResult, TLeft, TRight>
+unsealed interface RightShift<TResult, TRight>
 {
     [OperatorFunction("RightShift")]
-    func RightShift(TLeft lhs, TRight rhs) -> TResult;
+    func RightShift(this, TRight rhs) -> TResult;
 }
 
-unsealed interface Equality<TResult, TLeft, TRight>
+unsealed interface Equality<TResult = Bool, TRight>
 {
     [OperatorFunction("Equality")]
-    func Equality(TLeft lhs, TRight rhs) -> TResult;
+    func Equality(this, TRight rhs) -> TResult;
 }
 
-unsealed interface Inequality<TResult, TLeft, TRight>
+unsealed interface Inequality<TResult = Bool, TRight>
 {
     [OperatorFunction("Inequality")]
-    func Inequality(TLeft lhs, TRight rhs) -> TResult;
+    func Inequality(this, TRight rhs) -> TResult;
 }
 
-unsealed interface LessThan<TResult, TLeft, TRight>
+unsealed interface LessThan<TResult = Bool, TRight>
 {
     [OperatorFunction("LessThan")]
-    func LessThan(TLeft lhs, TRight rhs) -> TResult;
+    func LessThan(this, TRight rhs) -> TResult;
 }
 
-unsealed interface LessThanOrEqual<TResult, TLeft, TRight>
+unsealed interface LessThanOrEqual<TResult = Bool, TRight>
 {
     [OperatorFunction("LessThanOrEqual")]
-    func LessThanOrEqual(TLeft lhs, TRight rhs) -> TResult;
+    func LessThanOrEqual(this, TRight rhs) -> TResult;
 }
 
-unsealed interface GreaterThan<TResult, TLeft, TRight>
+unsealed interface GreaterThan<TResult = Bool, TRight>
 {
     [OperatorFunction("GreaterThan")]
-    func GreaterThan(TLeft lhs, TRight rhs) -> TResult;
+    func GreaterThan(this, TRight rhs) -> TResult;
 }
 
-unsealed interface GreaterThanOrEqual<TResult, TLeft, TRight>
+unsealed interface GreaterThanOrEqual<TResult = Bool, TRight>
 {
     [OperatorFunction("GreaterThanOrEqual")]
-    func GreaterThanOrEqual(TLeft lhs, TRight rhs) -> TResult;
+    func GreaterThanOrEqual(this, TRight rhs) -> TResult;
 }
 
-unsealed interface UnaryNegation<TResult, TOperand>
+unsealed interface UnaryNegation<TResult>
 {
     [OperatorFunction("UnaryNegation")]
-    func Negate(TOperand op) -> TResult;
+    func Negate(this) -> TResult;
 }
 
-unsealed interface UnaryPositive<TResult, TOperand>
+unsealed interface UnaryPositive<TResult>
 {
     [OperatorFunction("UnaryPositive")]
-    func Positive(TOperand op) -> TResult;
+    func Positive(this) -> TResult;
 }
 
-unsealed interface BitwiseNot<TResult, TOperand>
+unsealed interface BitwiseNot<TResult>
 {
     [OperatorFunction("BitwiseNot")]
-    func BitwiseNot(TOperand op) -> TResult;
+    func BitwiseNot(this) -> TResult;
 }
 
 unsealed interface Unwrap<T>
 {
     [OperatorFunction("Unwrap")]
-    func Unwrap(this&) -> T;
+    func Unwrap(this) -> T;
 }
 
 unsealed interface Try<TReturn, TFail>
 {
     [OperatorFunction("Try")]
-    func Try(this&) -> (TReturn | TFail);
+    func Try(this) -> (TReturn | TFail);
 }
 
 [IntrinsicType("Int32")]
-struct Int32 : Addition<Int32, Int32, Int32>,
-               Subtraction<Int32, Int32, Int32>,
-               Multiplication<Int32, Int32, Int32>,
-               Division<Int32, Int32, Int32>,
-               Remainder<Int32, Int32, Int32>,
-               BitwiseAnd<Int32, Int32, Int32>,
-               BitwiseOr<Int32, Int32, Int32>,
-               BitwiseXor<Int32, Int32, Int32>,
-               LeftShift<Int32, Int32, Int32>,
-               RightShift<Int32, Int32, Int32>,
-               Equality<Bool, Int32, Int32>,
-               Inequality<Bool, Int32, Int32>,
-               LessThan<Bool, Int32, Int32>,
-               LessThanOrEqual<Bool, Int32, Int32>,
-               GreaterThan<Bool, Int32, Int32>,
-               GreaterThanOrEqual<Bool, Int32, Int32>,
-               UnaryNegation<Int32, Int32>,
-               UnaryPositive<Int32, Int32>,
-               BitwiseNot<Int32, Int32>
+struct Int32 : Addition<Int32, Int32>,
+               Subtraction<Int32, Int32>,
+               Multiplication<Int32, Int32>,
+               Division<Int32, Int32>,
+               Remainder<Int32, Int32>,
+               BitwiseAnd<Int32, Int32>,
+               BitwiseOr<Int32, Int32>,
+               BitwiseXor<Int32, Int32>,
+               LeftShift<Int32, Int32>,
+               RightShift<Int32, Int32>,
+               Equality<Bool, Int32>,
+               Inequality<Bool, Int32>,
+               LessThan<Bool, Int32>,
+               LessThanOrEqual<Bool, Int32>,
+               GreaterThan<Bool, Int32>,
+               GreaterThanOrEqual<Bool, Int32>,
+               UnaryNegation<Int32>,
+               UnaryPositive<Int32>,
+               BitwiseNot<Int32>
 {
     [IntrinsicFunction("Int32.Add(Int32, Int32)")]
-    func Addition.Add(Int32 lhs, Int32 rhs) -> Int32;
+    func Addition.Add(this, Int32 rhs) -> Int32;
 
     [IntrinsicFunction("Int32.Subtract(Int32, Int32)")]
-    func Subtraction.Subtract(Int32 lhs, Int32 rhs) -> Int32;
+    func Subtraction.Subtract(this, Int32 rhs) -> Int32;
 
     [IntrinsicFunction("Int32.Multiply(Int32, Int32)")]
-    func Multiplication.Multiply(Int32 lhs, Int32 rhs) -> Int32;
+    func Multiplication.Multiply(this, Int32 rhs) -> Int32;
 
     [IntrinsicFunction("Int32.Divide(Int32, Int32)")]
-    func Division.Divide(Int32 lhs, Int32 rhs) -> Int32;
+    func Division.Divide(this, Int32 rhs) -> Int32;
 
     [IntrinsicFunction("Int32.Remainder(Int32, Int32)")]
-    func Remainder.Remainder(Int32 lhs, Int32 rhs) -> Int32;
+    func Remainder.Remainder(this, Int32 rhs) -> Int32;
 
     [IntrinsicFunction("Int32.BitwiseAnd(Int32, Int32)")]
-    func BitwiseAnd.BitwiseAnd(Int32 lhs, Int32 rhs) -> Int32;
+    func BitwiseAnd.BitwiseAnd(this, Int32 rhs) -> Int32;
 
     [IntrinsicFunction("Int32.BitwiseOr(Int32, Int32)")]
-    func BitwiseOr.BitwiseOr(Int32 lhs, Int32 rhs) -> Int32;
+    func BitwiseOr.BitwiseOr(this, Int32 rhs) -> Int32;
 
     [IntrinsicFunction("Int32.BitwiseXor(Int32, Int32)")]
-    func BitwiseXor.BitwiseXor(Int32 lhs, Int32 rhs) -> Int32;
+    func BitwiseXor.BitwiseXor(this, Int32 rhs) -> Int32;
 
     [IntrinsicFunction("Int32.LeftShift(Int32, Int32)")]
-    func LeftShift.LeftShift(Int32 lhs, Int32 rhs) -> Int32;
+    func LeftShift.LeftShift(this, Int32 rhs) -> Int32;
 
     [IntrinsicFunction("Int32.RightShift(Int32, Int32)")]
-    func RightShift.RightShift(Int32 lhs, Int32 rhs) -> Int32;
+    func RightShift.RightShift(this, Int32 rhs) -> Int32;
 
     [IntrinsicFunction("Int32.Equality(Int32, Int32)")]
-    func Equality.Equality(Int32 lhs, Int32 rhs) -> Bool;
+    func Equality.Equality(this, Int32 rhs) -> Bool;
 
     [IntrinsicFunction("Int32.Inequality(Int32, Int32)")]
-    func Inequality.Inequality(Int32 lhs, Int32 rhs) -> Bool;
+    func Inequality.Inequality(this, Int32 rhs) -> Bool;
 
     [IntrinsicFunction("Int32.LessThan(Int32, Int32)")]
-    func LessThan.LessThan(Int32 lhs, Int32 rhs) -> Bool;
+    func LessThan.LessThan(this, Int32 rhs) -> Bool;
 
     [IntrinsicFunction("Int32.LessThanOrEqual(Int32, Int32)")]
-    func LessThanOrEqual.LessThanOrEqual(Int32 lhs, Int32 rhs) -> Bool;
+    func LessThanOrEqual.LessThanOrEqual(this, Int32 rhs) -> Bool;
 
     [IntrinsicFunction("Int32.GreaterThan(Int32, Int32)")]
-    func GreaterThan.GreaterThan(Int32 lhs, Int32 rhs) -> Bool;
+    func GreaterThan.GreaterThan(this, Int32 rhs) -> Bool;
 
     [IntrinsicFunction("Int32.GreaterThanOrEqual(Int32, Int32)")]
-    func GreaterThanOrEqual.GreaterThanOrEqual(Int32 lhs, Int32 rhs) -> Bool;
+    func GreaterThanOrEqual.GreaterThanOrEqual(this, Int32 rhs) -> Bool;
 
     [IntrinsicFunction("Int32.UnaryNegation(Int32)")]
-    func UnaryNegation.Negate(Int32 op) -> Int32;
+    func UnaryNegation.Negate(this) -> Int32;
 
     [IntrinsicFunction("Int32.UnaryPositive(Int32)")]
-    func UnaryPositive.Positive(Int32 op) -> Int32;
+    func UnaryPositive.Positive(this) -> Int32;
 
     [IntrinsicFunction("Int32.BitwiseNot(Int32)")]
-    func BitwiseNot.BitwiseNot(Int32 op) -> Int32;
+    func BitwiseNot.BitwiseNot(this) -> Int32;
 
     [IntrinsicFunction("Int32.<i32>")]
     public literal i32(int v);
@@ -1091,18 +1091,18 @@ public enum Result<T, E> : Unwrap<T>, Try<T, Never>
     Ok(T value),
     Err(E error);
 
-    func Unwrap.Unwrap(this&) -> T
+    func Unwrap.Unwrap(this) -> T
     {
-        return match (*this)
+        return match (this)
         {
             Ok(value) => value,
             Err(_) => unsafe { SysAbort() }
         };
     }
 
-    func Try.Try(this&) -> (T | Never)
+    func Try.Try(this) -> (T | Never)
     {
-        return match (*this)
+        return match (this)
         {
             Ok(value) => value,
             Err(_) => unsafe { SysAbort() }

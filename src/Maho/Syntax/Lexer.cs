@@ -44,7 +44,7 @@ internal sealed partial class Lexer
                 return Tokens;
             }
 
-            bool isEscapedIdentifier = CurrentChar == '`' && UnicodeIdentifier.IsIdentifierStart(text, current + 1, out _);
+            bool isEscapedIdentifier = CurrentChar == '@' && UnicodeIdentifier.IsIdentifierStart(text, current + 1, out _);
             var (span, kind) = LexTokenData();
             var trailingTrivia = LexTrivia();
             var matching = MatchingKeywordKind.None;
@@ -52,7 +52,7 @@ internal sealed partial class Lexer
             if (kind is TokenKind.Identifier && !isEscapedIdentifier)
                 matching = MatchKeywordKind(span);
 
-            Tokens.Add(new Token(text, span, kind, leadingTrivia, trailingTrivia, matching));
+            Tokens.Add(new Token(text, span, kind, leadingTrivia, trailingTrivia, matching, isEscapedIdentifier: isEscapedIdentifier));
         }
 
         // Add an EndToken at the end of the list to tell the parser when the final token has been reached.
@@ -70,29 +70,16 @@ internal sealed partial class Lexer
     {
         var start = current;
 
-        if (CurrentChar == '`' && UnicodeIdentifier.IsIdentifierStart(text, current + 1, out _))
+        if (CurrentChar == '@' && UnicodeIdentifier.IsIdentifierStart(text, current + 1, out _))
         {
-            current++; // skip opening '`'
+            current++; // skip '@'
             var idStart = current;
 
             while (UnicodeIdentifier.IsIdentifierContinue(text, current, out int advance))
                 current += advance;
 
-            if (CurrentChar == '`')
-            {
-                var idSpan = new TextSpan(idStart, current - idStart);
-                current++; // skip closing '`'
-                kind = TokenKind.Identifier;
-
-                return (idSpan, kind);
-            }
-            else
-            {
-                ReportUnterminatedLiteral(start, TokenKind.Identifier);
-                kind = TokenKind.Identifier;
-
-                return (new TextSpan(idStart, current - idStart), kind);
-            }
+            kind = TokenKind.Identifier;
+            return (new TextSpan(idStart, current - idStart), kind);
         }
         else if (UnicodeIdentifier.IsIdentifierStart(text, current, out int startLen))
         {
@@ -164,7 +151,23 @@ internal sealed partial class Lexer
         else if (IsOperator(CurrentChar) is (true, var opKind))
         {
             if (opKind is TokenKind.SingleQuote)
+            {
+                if (UnicodeIdentifier.IsIdentifierStart(text, current + 1, out int idStartLen))
+                {
+                    int probe = current + 1 + idStartLen;
+                    while (UnicodeIdentifier.IsIdentifierContinue(text, probe, out int adv))
+                        probe += adv;
+
+                    if (probe >= text.Length || text[probe] is not ('\'' or '\\'))
+                    {
+                        current = probe;
+                        kind = TokenKind.Lifetime;
+                        return (new TextSpan(start, current - start), kind);
+                    }
+                }
+
                 return LexQuotedLiteral(start, '\'', TokenKind.Char);
+            }
             else if (opKind is TokenKind.DoubleQuote)
                 return LexQuotedLiteral(start, '"', TokenKind.String);
             else if (opKind is TokenKind.Dot && char.IsAsciiDigit(Peek()))

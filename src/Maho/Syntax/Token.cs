@@ -19,6 +19,8 @@ internal sealed class Token : SyntaxNode
     /// <summary> Trailing trivia of the Token. </summary>
     public SyntaxTrivia[] TrailingTrivia { get; set; }
     public MatchingKeywordKind MatchingKind { get; }
+    /// <summary> Whether this identifier token was written with a leading <c>@</c> escape prefix. </summary>
+    public bool IsEscapedIdentifier { get; }
 
     /// <summary> Whether this token is a suffixed literal. </summary>
     public bool HasSuffix => Kind is TokenKind.SuffixedInteger or TokenKind.SuffixedFloat or TokenKind.SuffixedChar or TokenKind.SuffixedString;
@@ -136,7 +138,7 @@ internal sealed class Token : SyntaxNode
     public Token(SourceText sourceText, TextSpan span, TokenKind kind, SyntaxTrivia[] leadingTrivia, SyntaxTrivia[] trailingTrivia)
         : this(sourceText, span, kind, leadingTrivia, trailingTrivia, MatchingKeywordKind.None) { }
 
-    public Token(SourceText sourceText, TextSpan span, TokenKind kind, SyntaxTrivia[] leadingTrivia, SyntaxTrivia[] trailingTrivia, MatchingKeywordKind matchingKind, string? customValue = null)
+    public Token(SourceText sourceText, TextSpan span, TokenKind kind, SyntaxTrivia[] leadingTrivia, SyntaxTrivia[] trailingTrivia, MatchingKeywordKind matchingKind, string? customValue = null, bool isEscapedIdentifier = false)
     {
         Source = sourceText;
         Span = span;
@@ -144,6 +146,7 @@ internal sealed class Token : SyntaxNode
         LeadingTrivia = leadingTrivia;
         TrailingTrivia = trailingTrivia;
         MatchingKind = matchingKind;
+        IsEscapedIdentifier = isEscapedIdentifier;
         this.customValue = customValue;
     }
 }

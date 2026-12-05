@@ -2,7 +2,7 @@ using System.Collections.Generic;
 
 namespace Maho.Syntax;
 
-/// <summary> Represents a pattern matching arm's parameter list: '(@a: expr, @b: type)'. </summary>
+/// <summary> Represents a pattern matching arm's parameter list: '($a: expr, $b: type)'. </summary>
 internal sealed class MacroPatternSyntax : SyntaxNode
 {
     /// <summary> The opening parenthesis token '('. </summary>

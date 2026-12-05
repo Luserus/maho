@@ -309,7 +309,36 @@ internal sealed class DiagnosticsManager
             .WithHelp("bind the value to a named local variable before taking its reference")
             .Report();
 
-    /// <summary> Reports assignment to a non-lvalue expression. </summary>
+    /// <summary>Reports a lifetime constraint or return-lifetime outlives mismatch.</summary>
+    public void ReportLifetimeMismatch(
+        TextSpan span,
+        string message,
+        string? help = null,
+        TextSpan? secondarySpan = null,
+        string? secondaryMessage = null,
+        SourceText? source = null,
+        SourceText? secondarySource = null)
+    {
+        var builder = BuildError("MH1009", message, span, source)
+            .WithPrimaryLabel(span, message, source);
+
+        if (secondarySpan is { } secSpan && secondaryMessage is not null)
+            builder.WithSecondaryLabel(secSpan, secondaryMessage, secondarySource ?? source);
+
+        if (help is not null)
+            builder.WithHelp(help);
+
+        builder.Report();
+    }
+
+    /// <summary>Reports an ambiguous return lifetime requiring an explicit annotation.</summary>
+    public void ReportMissingElidedLifetime(TextSpan span, string functionName, SourceText? source = null) =>
+        BuildError("MH1009", $"cannot infer return lifetime in function '{functionName}'", span, source)
+            .WithPrimaryLabel(span, "expected explicit lifetime annotation on return reference or alias", source)
+            .WithHelp("this function's signature contains multiple elided input borrow lifetimes; add an explicit lifetime parameter such as <'a>")
+            .Report();
+
+    /// <summary>Reports assignment to a non-lvalue expression.</summary>
     public void ReportCannotAssignToNonLValue(TextSpan span, SourceText? source = null) =>
         BuildError("MH2009", "the left-hand side of an assignment must be a variable, field, property or indexer", span, source)
             .WithPrimaryLabel(span, "invalid assignment target", source)
@@ -555,6 +584,13 @@ internal sealed class DiagnosticsManager
     /// </summary>
     public void ReportMissingToken(TextSpan span, string expected, SourceText? source = null) =>
         ReportExpectedToken(span, expected, DiagnosticText.MissingToken, source: source);
+
+    /// <summary>Reports an undeclared lifetime parameter name (e.g. <c>'missing</c>).</summary>
+    public void ReportUnresolvedLifetime(TextSpan span, string lifetimeName, SourceText? source = null) =>
+        BuildError("MH0500", $"use of undeclared lifetime name '{lifetimeName}'", span, source)
+            .WithPrimaryLabel(span, $"lifetime '{lifetimeName}' is not declared in this scope", source)
+            .WithHelp("declare the lifetime in the enclosing generic parameter list, or use 'static")
+            .Report();
 
     /// <summary>
     /// Reports a type reference that could not be matched to any visible declaration.

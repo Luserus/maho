@@ -683,7 +683,7 @@ internal sealed partial class DeclarationResolutionPass
                 {
                     var subArg = gen.TypeArguments[i].Substitute(parentTypeArgs);
                     if (rootSelfTarget is { } rst &&
-                        context.GetGenericParameterSymbol(genericParams[i]) is { ParameterKind: GenericParameterKind.This, HasSelfDefault: true } &&
+                        context.GetGenericParameterSymbol(genericParams[i]) is { HasSelfDefault: true } &&
                         subArg.Handle is { } argH &&
                         context.GetSymbol(context.UnwrapAlias(argH)) is TypeSymbol { TypeKind: TypeKind.Interface } or NestedTypeSymbol { TypeKind: TypeKind.Interface })
                     {

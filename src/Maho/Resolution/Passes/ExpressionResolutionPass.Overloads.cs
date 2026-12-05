@@ -263,13 +263,18 @@ internal sealed partial class ExpressionResolutionPass
             {
                 genericOk = false;
             }
-            else
+            else if (TryMapExplicitCallableGenericArguments(
+                gpHandles,
+                expGenList.Count,
+                idx => expGenList[idx] is LifetimeTypeSyntax,
+                out var paramIndices))
             {
                 genericSubst = new Dictionary<SymbolHandle, TypeRef>(gpHandles.Count);
-                for (int i = 0; i < gpHandles.Count && i < expGenList.Count; i++)
+                for (int i = 0; i < expGenList.Count; i++)
                 {
+                    int gpIdx = paramIndices[i];
                     var resolvedGen = ResolveTypeSyntax(expGenList[i], scope, reportDiagnostics: false);
-                    if (context.GetGenericParameterSymbol(gpHandles[i]) is { } gpSym &&
+                    if (context.GetGenericParameterSymbol(gpHandles[gpIdx]) is { } gpSym &&
                         GetExpectedLiteralKindName(gpSym.ParameterKind) is not null)
                     {
                         if (!resolvedGen.IsLiteral || resolvedGen.AsLiteral is not { } lit ||
@@ -278,8 +283,12 @@ internal sealed partial class ExpressionResolutionPass
                             genericOk = false;
                         }
                     }
-                    genericSubst[gpHandles[i]] = resolvedGen;
+                    genericSubst[gpHandles[gpIdx]] = resolvedGen;
                 }
+            }
+            else
+            {
+                genericOk = false;
             }
         }
         else if (gpHandles.Count > 0)
@@ -532,7 +541,7 @@ internal sealed partial class ExpressionResolutionPass
             if (context.GetGenericParameterSymbol(gpH) is { } gp)
             {
                 if (gp.IsVariadic) hasVariadic = true;
-                else if (gp.Syntax?.DefaultType is null && gp.ParameterKind != GenericParameterKind.This) minRequired++;
+                else if (gp.Syntax?.DefaultType is null && gp.ParameterKind is not GenericParameterKind.This and not GenericParameterKind.Lifetime) minRequired++;
             }
         }
         return explicitCount >= minRequired && (hasVariadic || explicitCount <= gpHandles.Count);

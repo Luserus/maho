@@ -83,14 +83,14 @@ public sealed class UnsizedTypesAndConstraintsTests
     public void PostfixBeforePrefix_And_GroupedType_Precedence_AndStatementDisambiguation()
     {
         var source = Prelude + """
-            public interface MulOp { [OperatorFunction("Multiplication")] func Mul(Num l, Num r) -> Num; }
-            public interface BitAndOp { [OperatorFunction("BitwiseAnd")] func BitAnd(Num l, Num r) -> Num; }
+            public interface MulOp { [OperatorFunction("Multiplication")] func Mul(this, Num r) -> Num; }
+            public interface BitAndOp { [OperatorFunction("BitwiseAnd")] func BitAnd(this, Num r) -> Num; }
 
             public struct Num : MulOp, BitAndOp
             {
                 public int32 val;
-                func MulOp.Mul(Num l, Num r) -> Num { return l; }
-                func BitAndOp.BitAnd(Num l, Num r) -> Num { return l; }
+                func MulOp.Mul(this, Num r) -> Num { return this; }
+                func BitAndOp.BitAnd(this, Num r) -> Num { return this; }
             }
 
             public interface IGreetable

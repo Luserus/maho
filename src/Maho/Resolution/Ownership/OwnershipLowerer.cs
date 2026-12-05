@@ -67,6 +67,7 @@ internal sealed class OwnershipLowerer
     public OwnershipBody Lower(FunctionBody syntax, Scope scope, SymbolHandle containingSymbol)
     {
         BeginBodyLowering(containingSymbol);
+        body.RootSyntax = syntax;
         BeginScope();
         RegisterParameters(containingSymbol);
         if (syntax is FunctionBlockBody block)
@@ -126,6 +127,7 @@ internal sealed class OwnershipLowerer
 
         if (lambda.Body is BlockExpression blockBody)
         {
+            body.RootSyntax = blockBody;
             var innerScope = context.GetSyntaxScope(blockBody, lambdaScope);
             PredeclareLabels(blockBody.Locals);
             LowerLocals(blockBody.Locals, innerScope);
@@ -135,6 +137,7 @@ internal sealed class OwnershipLowerer
         }
         else
         {
+            body.RootSyntax = lambda.Body;
             LowerValue(lambda.Body, lambdaScope);
             EmitBorrowOriginsForExpression(lambda.Body, lambdaScope, lambda.Body);
             EndScope();
@@ -1254,6 +1257,9 @@ internal sealed class OwnershipLowerer
             return referents.Count > initialCount;
         }
 
+        if (expr is CallExpression callExpr)
+            return TryCollectCallLinkedReferents(callExpr, scope, referents, visited);
+
         if (expr is MemberAccessExpression member &&
             context.ResolvedTree.TryGetBoundMethodClosure(member, out var boundInfo))
         {
@@ -1274,15 +1280,130 @@ internal sealed class OwnershipLowerer
             return false;
         }
 
-        if (TryGetPlace(expr, scope, out var place) &&
-            borrowReferents.TryGetValue(place.Root, out var tracked) &&
-            tracked.Count > 0)
+        if (TryGetPlace(expr, scope, out var place))
         {
-            referents.AddRange(tracked);
-            return true;
+            if (borrowReferents.TryGetValue(place.Root, out var tracked) && tracked.Count > 0)
+            {
+                referents.AddRange(tracked);
+                return true;
+            }
+
+            if (place.Root is ParameterSymbol paramRoot &&
+                IsSafeBorrow(paramRoot.Type) &&
+                IsSafeBorrow(context.GetRequiredExpressionType(expr)))
+            {
+                var paramKind = TypeRef.UnwrapDyn(paramRoot.Type).SpecialType switch
+                {
+                    ReferenceSemanticType rf => rf.IsMutable ? BorrowKind.Mutable : BorrowKind.Shared,
+                    AliasSemanticType { IsUnsafe: false } al => al.IsMutable ? BorrowKind.Mutable : BorrowKind.Shared,
+                    _ => BorrowKind.Shared
+                };
+                referents.Add((place, paramKind));
+                return true;
+            }
         }
 
         return referents.Count > initialCount;
+    }
+
+    private bool TryCollectCallLinkedReferents(
+        CallExpression callExpr,
+        Scope scope,
+        List<(Place Referent, BorrowKind Kind)> referents,
+        HashSet<SyntaxNode> visited)
+    {
+        if (!TryGetCallCalleeSymbol(callExpr, out var calleeSym))
+            return false;
+
+        TypeRef rawReturnType = calleeSym switch
+        {
+            FunctionSymbol fn => fn.ReturnType,
+            MethodSymbol m => m.ReturnType,
+            _ => TypeRef.Unresolved
+        };
+
+        var retLifetimes = new List<LifetimeRef>();
+        ResolutionContext.CollectBorrowLifetimes(rawReturnType, retLifetimes, includeNone: true, excludeStatic: true);
+        if (retLifetimes.Count == 0)
+            return false;
+
+        IReadOnlyList<ParameterSymbol> parameters = GetCallParameters(callExpr);
+        bool isBoundMethodCall = calleeSym is MethodSymbol &&
+            callExpr.Callee is MemberAccessExpression &&
+            !context.ResolvedTree.IsUnboundTypeMethodCall(callExpr) &&
+            parameters.Count > 0 &&
+            parameters[0].IsReceiver;
+
+        int initialCount = referents.Count;
+
+        if (isBoundMethodCall && callExpr.Callee is MemberAccessExpression memberAccess)
+        {
+            if (IsParameterLinkedToReturn(parameters[0].Type, retLifetimes))
+            {
+                Expression recvExpr = memberAccess.Expression;
+                while (recvExpr is ParenthesizedExpression rp)
+                    recvExpr = rp.Expression;
+                if (recvExpr is UnaryExpression { OperatorToken.Kind: TokenKind.Ampersand } addrRecv)
+                    recvExpr = addrRecv.Operand;
+
+                if (TryGetPlace(recvExpr, scope, out var recvPlace))
+                {
+                    bool mutRecv = parameters[0].ReceiverKind is ReceiverKind.MutReference or ReceiverKind.MutAlias;
+                    referents.Add((ResolveKnownReferent(recvPlace), mutRecv ? BorrowKind.Mutable : BorrowKind.Shared));
+                }
+                else
+                {
+                    TryCollectSafeBorrowElement(memberAccess.Expression, scope, referents, visited);
+                }
+            }
+        }
+
+        int paramOffset = isBoundMethodCall ? 1 : 0;
+        for (int i = 0; i < callExpr.Arguments.Count && i + paramOffset < parameters.Count; i++)
+        {
+            var param = parameters[i + paramOffset];
+            if (IsParameterLinkedToReturn(param.Type, retLifetimes))
+                TryCollectSafeBorrowElement(callExpr.Arguments[i], scope, referents, visited);
+        }
+
+        return referents.Count > initialCount;
+    }
+
+    private bool TryGetCallCalleeSymbol(CallExpression callExpr, out Symbol calleeSym)
+    {
+        calleeSym = null!;
+        if (context.ResolvedTree.TryGetReference(callExpr.Callee, out var directH) && context.GetSymbol(directH) is { } directSym)
+        {
+            calleeSym = directSym;
+            return true;
+        }
+
+        if (callExpr.Callee is ScopeResolutionExpression sr &&
+            context.ResolvedTree.TryGetReference(sr.Member, out var srH) &&
+            context.GetSymbol(srH) is { } srSym)
+        {
+            calleeSym = srSym;
+            return true;
+        }
+
+        return false;
+    }
+
+    private bool IsParameterLinkedToReturn(TypeRef paramType, List<LifetimeRef> retLifetimes)
+    {
+        var paramLifetimes = new List<LifetimeRef>();
+        ResolutionContext.CollectBorrowLifetimes(paramType, paramLifetimes, includeNone: true, excludeStatic: false);
+        foreach (var pLt in paramLifetimes)
+        {
+            foreach (var rLt in retLifetimes)
+            {
+                if (context.LifetimeOutlives(pLt, rLt))
+                    return true;
+                if (pLt.Kind is LifetimeKind.None or LifetimeKind.Inferred && rLt.Kind is LifetimeKind.None or LifetimeKind.Inferred)
+                    return true;
+            }
+        }
+        return false;
     }
 
     private void CollectInitializerBorrowReferents(
@@ -1311,8 +1432,9 @@ internal sealed class OwnershipLowerer
         {
             if (TryGetPlace(addr.Operand, scope, out var targetPlace))
                 referents.Add((targetPlace, rf.IsMutable ? BorrowKind.Mutable : BorrowKind.Shared));
-            else
-                TryCollectSafeBorrowReferents(addr.Operand, scope, referents, visited);
+            else if (!TryCollectSafeBorrowReferents(addr.Operand, scope, referents, visited) &&
+                     IsTemporaryExpression(addr.Operand))
+                referents.Add((CreateTemporaryPlace(addr.Operand, context.GetRequiredExpressionType(addr.Operand), scope), rf.IsMutable ? BorrowKind.Mutable : BorrowKind.Shared));
             return;
         }
 

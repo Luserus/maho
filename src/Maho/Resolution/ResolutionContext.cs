@@ -9,7 +9,7 @@ using Maho.Text;
 
 namespace Maho.Resolution;
 
-internal sealed class ResolutionContext
+internal sealed partial class ResolutionContext
 {
     public IReadOnlyList<SyntaxTree> SyntaxTrees { get; }
     public ResolvedTree ResolvedTree { get; }
@@ -1467,8 +1467,29 @@ internal sealed class ResolutionContext
                 }
             }
 
-            if (gp.Constraints.Count == 0)
+            if (gp.Constraints.Count == 0 && gp.OutlivesLifetimes.Count == 0)
                 continue;
+
+            foreach (var outlivesBound in gp.OutlivesLifetimes)
+            {
+                var effLt = outlivesBound;
+                if (effLt.Kind == LifetimeKind.Param &&
+                    effLt.ParameterHandle != default &&
+                    genericArgSubst.TryGetValue(effLt.ParameterHandle, out var mappedLt) &&
+                    mappedLt.SpecialType is LifetimeSemanticType mlt)
+                {
+                    effLt = mlt.Lifetime;
+                }
+
+                if (!TypeOutlives(argType, effLt) && reportDiagnostics)
+                {
+                    Diagnostics.ReportLifetimeMismatch(
+                        GetArgSpan(i),
+                        $"type '{argType.ToDisplayString(this)}' may not live long enough for required lifetime '{effLt.ToDisplayString(this)}'",
+                        $"the parameter '{gp.Name}' of '{targetName}' requires '{gp.Name} : {effLt.ToDisplayString(this)}'",
+                        source: GetArgSource(i));
+                }
+            }
 
             foreach (var constraint in gp.Constraints)
             {

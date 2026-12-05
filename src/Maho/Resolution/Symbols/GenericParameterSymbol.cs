@@ -19,6 +19,9 @@ internal sealed class GenericParameterSymbol : Symbol
 
     public List<TypeRef> Constraints { get; internal set; }
 
+    /// <summary>Lifetimes that this generic parameter must outlive (from inline <c>'a : 'b</c> or <c>where T : 'a</c>).</summary>
+    public List<LifetimeRef> OutlivesLifetimes { get; }
+
     internal bool RequiresSized(ResolutionContext context)
     {
         if (HasExplicitSized)
@@ -98,5 +101,6 @@ internal sealed class GenericParameterSymbol : Symbol
         IsVariadic = isVariadic;
         Syntax = syntax;
         Constraints = [];
+        OutlivesLifetimes = [];
     }
 }

@@ -252,7 +252,9 @@ internal sealed partial class Parser
     {
         var whereKeyword = Consume();
 
-        var typeToken = ExpectIdentifierToken("for constraint type");
+        var typeToken = CurrentToken.Kind is TokenKind.Lifetime
+            ? Consume()
+            : ExpectIdentifierToken("for constraint type");
         var type = new SimpleName(typeToken);
         var colon = ExpectToken(TokenKind.Colon, "':'", "after the type");
 
@@ -275,7 +277,10 @@ internal sealed partial class Parser
         return new TypeConstraintClause(whereKeyword, type, colon, typeConstraints);
     }
 
-    private TypeConstraint ParseTypeConstraint() => new TypeTypeConstraint(ParseTypeSyntax());
+    private TypeConstraint ParseTypeConstraint() =>
+        CurrentToken.Kind is TokenKind.Lifetime
+            ? new LifetimeConstraint(Consume())
+            : new TypeTypeConstraint(ParseTypeSyntax());
 
     private BaseInitializerClause ParseBaseInitializerClause()
     {
@@ -841,7 +846,7 @@ internal sealed partial class Parser
 
                 // Check for explicit receiver parameter 'this'
                 if (CurrentToken.MatchingKind is MatchingKeywordKind.This ||
-                    (CurrentToken.Kind is TokenKind.Ampersand && Peek().MatchingKind is MatchingKeywordKind.This) ||
+                    (CurrentToken.Kind is TokenKind.Ampersand && (Peek().MatchingKind is MatchingKeywordKind.This || (Peek().Kind is TokenKind.Lifetime && Peek(2).MatchingKind is MatchingKeywordKind.This))) ||
                     (CurrentToken.Kind is TokenKind.Asterisk && Peek().MatchingKind is MatchingKeywordKind.This))
                 {
                     if (paramIndex > 0)
@@ -867,10 +872,13 @@ internal sealed partial class Parser
 
                 ReceiverKind receiverKind;
                 Token thisToken;
+                Token? receiverLifetime = null;
 
                 if (CurrentToken.Kind is TokenKind.Ampersand)
                 {
                     var ampToken = Consume();
+                    if (CurrentToken.Kind is TokenKind.Lifetime)
+                        receiverLifetime = Consume();
                     thisToken = ExpectToken(TokenKind.Identifier, "'this'", "for receiver parameter");
                     receiverKind = hasMutModifier ? ReceiverKind.MutAlias : ReceiverKind.Alias;
                 }
@@ -887,6 +895,8 @@ internal sealed partial class Parser
                     {
                         var mutToken = Consume();
                         var ampToken = Consume();
+                        if (CurrentToken.Kind is TokenKind.Lifetime)
+                            receiverLifetime = Consume();
                         receiverKind = ReceiverKind.MutReference;
                     }
                     else if (CurrentToken.MatchingKind is MatchingKeywordKind.Mut && Peek().Kind is TokenKind.Asterisk)
@@ -898,6 +908,8 @@ internal sealed partial class Parser
                     else if (CurrentToken.Kind is TokenKind.Ampersand)
                     {
                         var ampToken = Consume();
+                        if (CurrentToken.Kind is TokenKind.Lifetime)
+                            receiverLifetime = Consume();
                         receiverKind = ReceiverKind.Reference;
                     }
                     else if (CurrentToken.Kind is TokenKind.Asterisk)
@@ -913,7 +925,7 @@ internal sealed partial class Parser
 
                 var syntheticType = new SimpleType(new Token(text, thisToken.Span, TokenKind.Identifier, [], [], MatchingKeywordKind.This, "this"));
                 var receiverIdentifier = new SimpleName(thisToken);
-                var receiverDeclarator = new ParameterVariableDeclarator(paramModifiers, syntheticType, receiverIdentifier, receiverKind);
+                var receiverDeclarator = new ParameterVariableDeclarator(paramModifiers, syntheticType, receiverIdentifier, receiverKind, receiverLifetime);
                 var receiverVariableDecl = new Parameter(attributes, receiverDeclarator, null);
 
                 nodesAndSeparators.Add(receiverVariableDecl);
@@ -1232,7 +1244,8 @@ internal sealed partial class Parser
             {
                 var mut = Consume();
                 var amp = Consume();
-                prefixModifiers.Add(new SafeAliasTypeModifier(amp, mut));
+                Token? lifetime = CurrentToken.Kind is TokenKind.Lifetime ? Consume() : null;
+                prefixModifiers.Add(new SafeAliasTypeModifier(amp, mut, lifetime));
             }
             else if (CurrentToken.MatchingKind is MatchingKeywordKind.Mut && Peek().Kind is TokenKind.Asterisk)
             {
@@ -1242,7 +1255,9 @@ internal sealed partial class Parser
             }
             else if (CurrentToken.Kind is TokenKind.Ampersand)
             {
-                prefixModifiers.Add(new SafeAliasTypeModifier(Consume()));
+                var amp = Consume();
+                Token? lifetime = CurrentToken.Kind is TokenKind.Lifetime ? Consume() : null;
+                prefixModifiers.Add(new SafeAliasTypeModifier(amp, lifetime: lifetime));
             }
             else if (CurrentToken.Kind is TokenKind.Asterisk)
             {
@@ -1570,14 +1585,16 @@ internal sealed partial class Parser
     private ReferenceTypeModifier ParseReferenceTypeModifier()
     {
         var ampersand = Consume();
-        return new ReferenceTypeModifier(ampersand);
+        Token? lifetime = CurrentToken.Kind is TokenKind.Lifetime ? Consume() : null;
+        return new ReferenceTypeModifier(ampersand, lifetime: lifetime);
     }
 
     private ReferenceTypeModifier ParseMutReferenceTypeModifier()
     {
         var mutToken = Consume();
         var ampersand = Consume();
-        return new ReferenceTypeModifier(ampersand, mutToken);
+        Token? lifetime = CurrentToken.Kind is TokenKind.Lifetime ? Consume() : null;
+        return new ReferenceTypeModifier(ampersand, mutToken, lifetime);
     }
 
     /// <summary> Parses a list of modifiers. </summary>
@@ -1670,6 +1687,41 @@ internal sealed partial class Parser
 
         while (CurrentToken.Kind is not TokenKind.GreaterThanSign and not TokenKind.EndToken)
         {
+            if (CurrentToken.Kind is TokenKind.Lifetime)
+            {
+                Token lifetimeToken = Consume();
+                Token? ltColon = null;
+                List<Token>? outlivesBounds = null;
+                if (CurrentToken.Kind is TokenKind.Colon)
+                {
+                    ltColon = Consume();
+                    outlivesBounds = [];
+                    while (CurrentToken.Kind is TokenKind.Lifetime)
+                    {
+                        outlivesBounds.Add(Consume());
+                        if (CurrentToken.Kind is TokenKind.Plus)
+                            Consume();
+                        else
+                            break;
+                    }
+                }
+
+                nodesAndSeparators.Add(new GenericParameterSyntax(
+                    lifetimeToken,
+                    [],
+                    ltColon,
+                    null,
+                    GenericParameterKind.Lifetime,
+                    outlivesLifetimes: outlivesBounds));
+
+                if (CurrentToken.Kind is TokenKind.Comma)
+                    nodesAndSeparators.Add(Consume());
+                else
+                    break;
+
+                continue;
+            }
+
             if (CurrentToken.Kind is not TokenKind.Identifier || !CanBeDeclaredIdentifier(CurrentToken.MatchingKind))
             {
                 diagnostics.ReportExpectedIdentifier(CurrentToken.Span, GetTokenDisplay(CurrentToken), "for the generic parameter name");
@@ -1711,7 +1763,7 @@ internal sealed partial class Parser
                 equals = Consume();
                 if (kind is not GenericParameterKind.Type && kind is not GenericParameterKind.This && IsLiteralTokenKind(CurrentToken.Kind))
                     defaultType = new LiteralGenericArgument(new LiteralExpression(Consume()));
-                else if (kind is GenericParameterKind.This && CurrentToken.MatchingKind is MatchingKeywordKind.This)
+                else if (kind is GenericParameterKind.This or GenericParameterKind.Type && CurrentToken.MatchingKind is MatchingKeywordKind.This)
                     defaultType = new SimpleType(Consume());
                 else
                     defaultType = ParseTypeSyntax();

@@ -1748,6 +1748,9 @@ internal sealed partial class ExpressionResolutionPass
             return ResolveTypeSyntax(derivedArg.TargetType, scope, reportDiagnostics, isTraitBoundContext, isDynTargetContext, allowAlias);
         }
 
+        if (syntax is LifetimeTypeSyntax ltArg)
+            return TypeRef.Lifetime(context.ResolveLifetimeToken(ltArg.Lifetime, scope, ltArg, reportDiagnostics));
+
         if (syntax is LiteralGenericArgument litArg)
         {
             var litKind = litArg.Expression.Literal.Kind switch
@@ -1818,8 +1821,9 @@ internal sealed partial class ExpressionResolutionPass
                 if (CheckAndReportInvalidDynIndirection(modified.Type, modified, reportDiagnostics))
                     return TypeRef.Error;
                 var innerRef = ResolveTypeSyntax(modified.Type, scope, reportDiagnostics, isDynTargetContext: isDynTargetContext);
+                var refLt = context.ResolveLifetimeToken(refMod.Lifetime, scope, refMod, reportDiagnostics);
                 context.RecordIntrinsicTypeReference(refMod, refMod.IsMutable ? KnownIntrinsics.MutableReference : KnownIntrinsics.Reference);
-                return TypeRef.Reference(innerRef, refMod.IsMutable);
+                return TypeRef.Reference(innerRef, refMod.IsMutable, refLt);
             }
 
             var inner = ResolveTypeSyntax(modified.Type, scope, reportDiagnostics);
@@ -1873,8 +1877,9 @@ internal sealed partial class ExpressionResolutionPass
                 if (CheckAndReportInvalidDynIndirection(prefixModified.Type, prefixModified, reportDiagnostics))
                     return TypeRef.Error;
                 var inner = ResolveTypeSyntax(prefixModified.Type, scope, reportDiagnostics, isDynTargetContext: isDynTargetContext);
+                var safeLt = context.ResolveLifetimeToken(safeMod.Lifetime, scope, safeMod, reportDiagnostics);
                 context.RecordIntrinsicTypeReference(safeMod, safeMod.IsMutable ? KnownIntrinsics.MutableReference : KnownIntrinsics.Reference);
-                return TypeRef.Alias(inner, isMutable: safeMod.IsMutable, isUnsafe: false);
+                return TypeRef.Alias(inner, isMutable: safeMod.IsMutable, isUnsafe: false, lifetime: safeLt);
             }
             if (prefixModified.Modifier is UnsafeAliasTypeModifier unsafeMod)
             {

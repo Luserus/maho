@@ -225,19 +225,7 @@ internal sealed partial class ExpressionResolutionPass
         if (!context.DiscoveredOperators.TryGetOperators(kind, out var candidates))
             return false;
 
-        var candidateScopes = new List<OperatorCandidateScope>();
-        var seenOwners = new HashSet<SymbolHandle>();
-        void CollectScopes(TypeRef operand)
-        {
-            foreach (var s in GetOperatorCandidateScopes(operand))
-            {
-                var ownerH = ResolutionContext.GetHandle(s.Owner);
-                if (seenOwners.Add(ownerH))
-                    candidateScopes.Add(s);
-            }
-        }
-        CollectScopes(lhs);
-        CollectScopes(rhs);
+        var candidateScopes = GetOperatorCandidateScopes(lhs).ToList();
 
         foreach (var candidate in candidates)
         {
@@ -563,6 +551,14 @@ internal sealed partial class ExpressionResolutionPass
                             bool requiresMut = p.Syntax.Declarator.ReceiverKind is ReceiverKind.MutAlias or ReceiverKind.MutReference or ReceiverKind.MutPointer or ReceiverKind.MutUnsafeAlias;
                             if (requiresMut && !allowImplicitValueReceiver && !IsOperandMutableForReceiver(operand))
                                 continue;
+
+                            if (p.Syntax.Declarator.ReceiverKind == ReceiverKind.Value &&
+                                !allowImplicitValueReceiver &&
+                                candidateScope.Owner is ExtensionSymbol &&
+                                !SubstituteIfNeeded(p.Type, candidateScope.TypeArgs).IsAssignableFrom(operand, context))
+                            {
+                                continue;
+                            }
 
                             context.ResolvedTree.AddReference(syntax, ResolutionContext.GetHandle(method));
                             result = SubstituteIfNeeded(method.ReturnType, candidateScope.TypeArgs);
