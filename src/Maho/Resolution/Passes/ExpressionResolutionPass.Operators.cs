@@ -116,7 +116,7 @@ internal sealed partial class ExpressionResolutionPass
     /// <returns><see langword="true"/> if an operator overload was found and bound; otherwise <see langword="false"/>.</returns>
     private bool TryResolveOneLiteralBinary(
         OperatorKind kind,
-        BinaryExpression binary,
+        SyntaxNode syntax,
         Expression literalExpr,
         TypeRef literalType,
         TypeRef concreteType,
@@ -159,7 +159,7 @@ internal sealed partial class ExpressionResolutionPass
                     if (concParam.IsAssignableFrom(concreteType, context) && IsLiteralCompatibleWith(literalType, litParam))
                     {
                         CollapseExpression(literalExpr, litParam, scope, containingFunction);
-                        context.ResolvedTree.AddReference(binary, ResolutionContext.GetHandle(method));
+                        context.ResolvedTree.AddReference(syntax, ResolutionContext.GetHandle(method));
                         result = SubstituteIfNeeded(method.ReturnType, candidateScope.TypeArgs);
                         return true;
                     }
@@ -380,7 +380,8 @@ internal sealed partial class ExpressionResolutionPass
 
         if (opKind == OperatorKind.Dereference)
         {
-            if (TryResolveUnaryOverload(OperatorKind.Dereference, operand, unary, out var derefResult))
+            if (TryResolveUnaryOverload(OperatorKind.Dereference, operand, unary, out var derefResult) ||
+                TryResolveUnaryOperatorViaConformances(OperatorKind.Dereference, operand, unary, out derefResult))
             {
                 if (TypeRef.UnwrapDyn(derefResult).SpecialType is ReferenceSemanticType derefRef)
                 {
@@ -436,8 +437,7 @@ internal sealed partial class ExpressionResolutionPass
                     var enclosingReturn = GetEnclosingFunctionReturnType(containingFunction);
                     if (enclosingReturn is { IsError: false, IsUnresolved: false } encRet)
                     {
-                        if (!encRet.IsAssignableFrom(failType, context) &&
-                            !TryResolveImplicitCast(failType, encRet, out _))
+                        if (!IsAssignableOrImplicitCast(encRet, failType, unary))
                         {
                             context.Diagnostics.ReportReturnTypeMismatch(
                                 unary.OperatorToken.Span,
@@ -704,8 +704,7 @@ internal sealed partial class ExpressionResolutionPass
                             {
                                 CollapseExpression(lhsElemExpr, rhsElemType, scope, containingFunction);
                             }
-                            else if (!lhsElemType.IsAssignableFrom(rhsElemType, context) &&
-                                     !TryResolveImplicitCast(rhsElemType, lhsElemType, out _))
+                            else if (!IsAssignableOrImplicitCast(lhsElemType, rhsElemType, lhsElemExpr))
                             {
                                 context.Diagnostics.ReportAssignmentTypeMismatch(
                                     lhsElemExpr.GetSpan() ?? default,
@@ -730,8 +729,7 @@ internal sealed partial class ExpressionResolutionPass
             }
 
             // 3. Verify type compatibility: assignability or registered implicit conversion operator
-            if (!targetType.IsAssignableFrom(rhs, context) &&
-                !TryResolveImplicitCast(rhs, targetType, out _) &&
+            if (!IsAssignableOrImplicitCast(targetType, rhs, assignment.RhsExpression) &&
                 !targetType.IsError && !targetType.IsUnresolved && !targetType.IsInferred &&
                 !rhs.IsError && !rhs.IsUnresolved && !rhs.IsInferred &&
                 assignment.RhsExpression is not CollectionExpression)
@@ -763,17 +761,42 @@ internal sealed partial class ExpressionResolutionPass
             return targetType;
         }
 
-        // Compound assignments (+=, -=, etc.) return LHS type
+        // Compound assignments (+=, -=, etc.) return LHS type and record underlying operator usage
         if (lhs.IsLiteral && !rhs.IsLiteral && !rhs.IsError && !rhs.IsUnresolved && !rhs.IsInferred)
         {
             if (IsLiteralCompatibleWith(lhs, rhs))
             {
                 var collapsed = CollapseExpression(assignment.LhsExpression, rhs, scope, containingFunction);
-                return collapsed.IsError ? TypeRef.Error : rhs;
+                if (collapsed.IsError)
+                    return TypeRef.Error;
+                targetType = rhs;
             }
         }
 
-        return lhs;
+        var compoundOp = opToken switch
+        {
+            TokenKind.PlusEquals => OperatorKind.Addition,
+            TokenKind.MinusEquals => OperatorKind.Subtraction,
+            TokenKind.AsteriskEquals => OperatorKind.Multiplication,
+            TokenKind.ForwardSlashEquals => OperatorKind.Division,
+            TokenKind.PercentageEquals => OperatorKind.Remainder,
+            _ => OperatorKind.None
+        };
+
+        if (compoundOp != OperatorKind.None && !targetType.IsError && !targetType.IsUnresolved && !rhs.IsError && !rhs.IsUnresolved)
+        {
+            if (rhs.IsLiteral && !targetType.IsLiteral)
+            {
+                TryResolveOneLiteralBinary(compoundOp, assignment, assignment.RhsExpression, rhs, targetType, isLhsLiteral: false, scope, containingFunction, out _);
+            }
+            else if (!targetType.IsLiteral && !rhs.IsLiteral)
+            {
+                if (!TryResolveOperatorOverload(compoundOp, targetType, rhs, assignment, out _))
+                    TryResolveBinaryOperatorViaConformances(compoundOp, targetType, rhs, assignment, out _);
+            }
+        }
+
+        return lhs.IsLiteral && !rhs.IsLiteral && !rhs.IsError && !rhs.IsUnresolved && !rhs.IsInferred ? targetType : lhs;
     }
 
     private enum PlaceWritability

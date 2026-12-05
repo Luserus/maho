@@ -5,6 +5,11 @@ using Maho.Text;
 
 namespace Maho.Diagnostics;
 
+internal readonly record struct AmbiguityCandidate(
+    string DisplayName,
+    TextSpan? Span = null,
+    SourceText? Source = null);
+
 /// <summary>
 /// Aggregates diagnostics produced during analysis and centralizes the message shapes used by
 /// lexer and parser code. This keeps stage logic focused on detecting problems rather than on
@@ -524,10 +529,21 @@ internal sealed class DiagnosticsManager
             .Report();
 
     /// <summary> Reports that an extension method call is ambiguous between multiple extensions. </summary>
-    public void ReportAmbiguousExtensionMethod(TextSpan span, string memberName, SourceText? source = null) =>
-        BuildError("MH0172", $"call to extension method '{memberName}' is ambiguous between multiple extensions", span, source)
-            .WithPrimaryLabel(span, "ambiguous extension method call", source)
-            .Report();
+    public void ReportAmbiguousExtensionMethod(
+        TextSpan span,
+        string memberName,
+        SourceText? source = null,
+        IReadOnlyList<AmbiguityCandidate>? candidates = null)
+    {
+        string betweenText = FormatBetweenClause(candidates);
+        string msg = betweenText.Length > 0
+            ? $"call to extension method '{memberName}' is ambiguous {betweenText}"
+            : $"call to extension method '{memberName}' is ambiguous between multiple extensions";
+        var builder = BuildError("MH0172", msg, span, source)
+            .WithPrimaryLabel(span, betweenText.Length > 0 ? $"ambiguous {betweenText}" : "ambiguous extension method call", source);
+        AddCandidateLabels(builder, candidates);
+        builder.Report();
+    }
 
     /// <summary> Reports a generic parser mismatch when no narrower expectation is available. </summary>
     public void ReportUnexpectedToken(TextSpan span, DiagnosticText found, SourceText? source = null) =>
@@ -562,12 +578,24 @@ internal sealed class DiagnosticsManager
     }
 
     /// <summary> Reports a type reference that matched more than one visible declaration. </summary>
-    public void ReportAmbiguousTypeReference(TextSpan span, string typeName, SourceText? source = null, ExpansionOrigin? origin = null) =>
-        BuildError("MH0501", $"type '{typeName}' is ambiguous in the current scope", span, source)
-            .WithPrimaryLabel(span, $"ambiguous reference to '{typeName}'", source)
-            .WithExpansionOrigin(origin)
-            .WithHelp($"qualify '{typeName}' with its namespace or use an alias")
+    public void ReportAmbiguousTypeReference(
+        TextSpan span,
+        string typeName,
+        SourceText? source = null,
+        ExpansionOrigin? origin = null,
+        IReadOnlyList<AmbiguityCandidate>? candidates = null)
+    {
+        string betweenText = FormatBetweenClause(candidates);
+        string msg = betweenText.Length > 0
+            ? $"type '{typeName}' is ambiguous in the current scope {betweenText}"
+            : $"type '{typeName}' is ambiguous in the current scope";
+        var builder = BuildError("MH0501", msg, span, source)
+            .WithPrimaryLabel(span, betweenText.Length > 0 ? $"ambiguous reference to '{typeName}' ({betweenText})" : $"ambiguous reference to '{typeName}'", source)
+            .WithExpansionOrigin(origin);
+        AddCandidateLabels(builder, candidates);
+        builder.WithHelp($"qualify '{typeName}' with its namespace or use an alias")
             .Report();
+    }
 
 
 
@@ -715,11 +743,23 @@ internal sealed class DiagnosticsManager
             .Report();
 
     /// <summary> Reports an ambiguous member access across sibling base types. </summary>
-    public void ReportAmbiguousMemberAccess(TextSpan span, string memberName, string typeName, SourceText? source = null) =>
-        BuildError("MH0556", $"ambiguous member '{memberName}' in type '{typeName}'; disambiguate by casting with 'as'", span, source)
-            .WithPrimaryLabel(span, $"'{memberName}' is declared in multiple base types", source)
-            .WithHelp($"disambiguate by casting the receiver: '(expr as Base).{memberName}'")
+    public void ReportAmbiguousMemberAccess(
+        TextSpan span,
+        string memberName,
+        string typeName,
+        SourceText? source = null,
+        IReadOnlyList<AmbiguityCandidate>? candidates = null)
+    {
+        string betweenText = FormatBetweenClause(candidates);
+        string msg = betweenText.Length > 0
+            ? $"ambiguous member '{memberName}' in type '{typeName}' {betweenText}; disambiguate by casting with 'as'"
+            : $"ambiguous member '{memberName}' in type '{typeName}'; disambiguate by casting with 'as'";
+        var builder = BuildError("MH0556", msg, span, source)
+            .WithPrimaryLabel(span, betweenText.Length > 0 ? $"'{memberName}' is ambiguous {betweenText}" : $"'{memberName}' is declared in multiple base types", source);
+        AddCandidateLabels(builder, candidates);
+        builder.WithHelp($"disambiguate by casting the receiver: '(expr as Base).{memberName}'")
             .Report();
+    }
 
     /// <summary> Reports that a concrete type does not implement a required abstract interface member. </summary>
     public void ReportUnimplementedInterfaceMember(
@@ -1319,11 +1359,19 @@ internal sealed class DiagnosticsManager
         TextSpan span,
         string moduleName,
         string memberName,
-        SourceText? source = null) =>
-        BuildError("MH0575", $"ambiguous reference '{moduleName}::{memberName}' matches multiple imported modules named '{moduleName}'; assign an alias to the compiler reference and import it with 'extern using <Alias>;'", span, source)
-            .WithPrimaryLabel(span, $"multiple imported '{moduleName}' modules export '{memberName}'", source)
-            .WithHelp($"pass an alias when referencing the project and add 'extern using <Alias>;' then use '<Alias>::{memberName}'")
+        SourceText? source = null,
+        IReadOnlyList<AmbiguityCandidate>? candidates = null)
+    {
+        string betweenText = FormatBetweenClause(candidates);
+        string msg = betweenText.Length > 0
+            ? $"ambiguous reference '{moduleName}::{memberName}' matches multiple imported modules named '{moduleName}' {betweenText}; assign an alias to the compiler reference and import it with 'extern using <Alias>;'"
+            : $"ambiguous reference '{moduleName}::{memberName}' matches multiple imported modules named '{moduleName}'; assign an alias to the compiler reference and import it with 'extern using <Alias>;'";
+        var builder = BuildError("MH0575", msg, span, source)
+            .WithPrimaryLabel(span, betweenText.Length > 0 ? $"ambiguous {betweenText}" : $"multiple imported '{moduleName}' modules export '{memberName}'", source);
+        AddCandidateLabels(builder, candidates);
+        builder.WithHelp($"pass an alias when referencing the project and add 'extern using <Alias>;' then use '<Alias>::{memberName}'")
             .Report();
+    }
 
     /// <summary> Reports an <c>extern using</c> directive referencing an undefined compiler module alias. </summary>
     public void ReportUndefinedExternModuleAlias(
@@ -1669,5 +1717,114 @@ internal sealed class DiagnosticsManager
 
         builder.WithHelp("wrap this operation in an 'unsafe { ... }' block or mark the enclosing function 'unsafe' or 'unsafeonly'");
         builder.Report();
+    }
+
+    /// <summary> Reports a missing or uninferred generic/literal argument on a direct invocation or reference. </summary>
+    public void ReportMissingGenericArguments(
+        TextSpan span,
+        string targetName,
+        string paramName,
+        bool isLiteralParam,
+        SourceText? source = null,
+        TextSpan? declSpan = null,
+        SourceText? declSource = null)
+    {
+        string msg = isLiteralParam
+            ? $"cannot infer literal generic argument '{paramName}' for '{targetName}'; pass it explicitly with '::<...>' or use a literal suffix"
+            : $"cannot infer type argument for generic parameter '{paramName}' of '{targetName}'; specify generic arguments explicitly";
+
+        var builder = BuildError("MH2041", msg, span, source)
+            .WithPrimaryLabel(span, isLiteralParam ? $"missing literal generic argument for '{paramName}'" : $"cannot infer generic argument '{paramName}'", source);
+
+        if (declSpan is { } ds)
+            builder.WithSecondaryLabel(ds, $"'{targetName}' declared here", declSource);
+
+        if (isLiteralParam)
+            builder.WithHelp($"use a suffixed literal (e.g. '42{targetName}') or pass a compile-time literal argument (e.g. '{targetName}::<42>()')");
+
+        builder.Report();
+    }
+
+    /// <summary> Reports an explicit generic argument whose kind or value does not satisfy a literal generic parameter. </summary>
+    public void ReportInvalidLiteralGenericArgument(
+        TextSpan span,
+        string targetName,
+        string paramName,
+        string expectedLiteralKind,
+        string foundName,
+        SourceText? source = null)
+    {
+        string msg = $"generic argument '{foundName}' for literal parameter '{paramName}' of '{targetName}' must be a {expectedLiteralKind} literal";
+        BuildError("MH2042", msg, span, source)
+            .WithPrimaryLabel(span, $"expected {expectedLiteralKind} literal for '{paramName}'", source)
+            .Report();
+    }
+
+    /// <summary> Reports an ambiguous symbol reference or overloaded call, identifying all conflicting candidates. </summary>
+    public void ReportAmbiguousSymbolReference(
+        TextSpan span,
+        string symbolName,
+        bool isCall,
+        IReadOnlyList<AmbiguityCandidate> candidates,
+        SourceText? source = null)
+    {
+        string betweenText = FormatBetweenClause(candidates);
+        string subject = isCall ? $"call to '{symbolName}'" : $"reference to '{symbolName}'";
+        string msg = betweenText.Length > 0
+            ? $"{subject} is ambiguous {betweenText}"
+            : $"{subject} is ambiguous between multiple declarations";
+
+        var builder = BuildError("MH2043", msg, span, source)
+            .WithPrimaryLabel(span, betweenText.Length > 0 ? $"ambiguous {betweenText}" : $"ambiguous {subject}", source);
+        AddCandidateLabels(builder, candidates);
+        builder.Report();
+    }
+
+    /// <summary> Reports a generic argument count mismatch when invoking or referencing a generic function/method. </summary>
+    public void ReportGenericArityMismatch(
+        TextSpan span,
+        string targetName,
+        int expectedCount,
+        int actualCount,
+        SourceText? source = null)
+    {
+        string msg = $"'{targetName}' expects {expectedCount} generic argument{(expectedCount == 1 ? "" : "s")}, but received {actualCount}";
+        BuildError("MH2044", msg, span, source)
+            .WithPrimaryLabel(span, $"expected {expectedCount} generic argument{(expectedCount == 1 ? "" : "s")}, got {actualCount}", source)
+            .Report();
+    }
+
+    private static string FormatBetweenClause(IReadOnlyList<AmbiguityCandidate>? candidates)
+    {
+        if (candidates is null || candidates.Count == 0)
+            return string.Empty;
+
+        var uniqueNames = new List<string>(candidates.Count);
+        foreach (var c in candidates)
+        {
+            if (!uniqueNames.Contains(c.DisplayName))
+                uniqueNames.Add(c.DisplayName);
+        }
+
+        if (uniqueNames.Count == 1)
+            return $"between multiple declarations of '{uniqueNames[0]}'";
+
+        if (uniqueNames.Count == 2)
+            return $"between '{uniqueNames[0]}' and '{uniqueNames[1]}'";
+
+        var allButLast = string.Join("', '", uniqueNames.GetRange(0, uniqueNames.Count - 1));
+        return $"between '{allButLast}', and '{uniqueNames[^1]}'";
+    }
+
+    private static void AddCandidateLabels(DiagnosticBuilder builder, IReadOnlyList<AmbiguityCandidate>? candidates)
+    {
+        if (candidates is null)
+            return;
+
+        foreach (var candidate in candidates)
+        {
+            if (candidate.Span is { } cSpan && cSpan.Length > 0)
+                builder.WithSecondaryLabel(cSpan, $"candidate '{candidate.DisplayName}' here", candidate.Source);
+        }
     }
 }

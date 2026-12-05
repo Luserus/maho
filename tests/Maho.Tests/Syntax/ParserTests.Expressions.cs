@@ -1029,6 +1029,121 @@ public sealed partial class ParserTests
     }
 
     [Fact]
+    public void Parse_ExpressionGenericsComparison_PreservesDereferenceBlockAndCollectionRightHandSides()
+    {
+        var (_, diagnostics, _, root) = CompilerTestBed.Parse("""
+            public func Test() -> ()
+            {
+                var r1 = A<B> * C;
+                var r2 = A<B> { 1 };
+                var r3 = A<B> [1];
+                var r4 = A<B>();
+                var r5 = A<B> + C;
+                var r6 = A<B> <T>;
+            }
+            """);
+
+        Assert.Empty(diagnostics.Diagnostics);
+        var func = Assert.IsType<TopLevelFunctionDeclaration>(Assert.Single(root.Members)).Function;
+        var body = Assert.IsType<FunctionBlockBody>(func.Body);
+
+        foreach (var local in body.Locals)
+        {
+            var stmt = Assert.IsType<LocalVariableDeclarationStatement>(local);
+            var bin = Assert.IsType<BinaryExpression>(stmt.Declaration.Declarator.Initializer!.Initializer);
+            Assert.Equal(TokenKind.GreaterThanSign, bin.OperatorToken.Kind);
+            var left = Assert.IsType<BinaryExpression>(bin.LeftExpression);
+            Assert.Equal(TokenKind.LessThanSign, left.OperatorToken.Kind);
+        }
+    }
+
+    [Fact]
+    public void Parse_ExpressionGenericsWithoutTurbofish_ParsesWhenFollowedByNonExpressionTokens()
+    {
+        var (_, diagnostics, _, root) = CompilerTestBed.Parse("""
+            public func Test() -> ()
+            {
+                var v1 = A<B>;
+                var v2 = A<B>.Ok(x);
+                var v3 = A<B>->Field;
+                var v4 = A<B> / c;
+                var v5 = A<B> == c;
+                var v6 = A<B> as IBar;
+                var v7 = A<B> << 1;
+                var v8 = A<B>?;
+                var v9 = A<B>++;
+                Call(A<B>, C);
+                Call(A<B>);
+            }
+            """);
+
+        Assert.Empty(diagnostics.Diagnostics);
+        var func = Assert.IsType<TopLevelFunctionDeclaration>(Assert.Single(root.Members)).Function;
+        var body = Assert.IsType<FunctionBlockBody>(func.Body);
+
+        // v1 = A<B>;
+        var s1 = Assert.IsType<LocalVariableDeclarationStatement>(body.Locals[0]);
+        var g1 = Assert.IsType<GenericNameExpression>(s1.Declaration.Declarator.Initializer!.Initializer);
+        Assert.Null(g1.ColonColonToken);
+
+        // v2 = A<B>.Ok(x);
+        var s2 = Assert.IsType<LocalVariableDeclarationStatement>(body.Locals[1]);
+        var c2 = Assert.IsType<CallExpression>(s2.Declaration.Declarator.Initializer!.Initializer);
+        var ma2 = Assert.IsType<MemberAccessExpression>(c2.Callee);
+        Assert.IsType<GenericNameExpression>(ma2.Expression);
+
+        // v3 = A<B>->Field;
+        var s3 = Assert.IsType<LocalVariableDeclarationStatement>(body.Locals[2]);
+        var ma3 = Assert.IsType<MemberAccessExpression>(s3.Declaration.Declarator.Initializer!.Initializer);
+        Assert.IsType<GenericNameExpression>(ma3.Expression);
+
+        // v4 = A<B> / c;
+        var s4 = Assert.IsType<LocalVariableDeclarationStatement>(body.Locals[3]);
+        var b4 = Assert.IsType<BinaryExpression>(s4.Declaration.Declarator.Initializer!.Initializer);
+        Assert.Equal(TokenKind.ForwardSlash, b4.OperatorToken.Kind);
+        Assert.IsType<GenericNameExpression>(b4.LeftExpression);
+
+        // v5 = A<B> == c;
+        var s5 = Assert.IsType<LocalVariableDeclarationStatement>(body.Locals[4]);
+        var b5 = Assert.IsType<BinaryExpression>(s5.Declaration.Declarator.Initializer!.Initializer);
+        Assert.Equal(TokenKind.EqualsEquals, b5.OperatorToken.Kind);
+        Assert.IsType<GenericNameExpression>(b5.LeftExpression);
+
+        // v6 = A<B> as IBar;
+        var s6 = Assert.IsType<LocalVariableDeclarationStatement>(body.Locals[5]);
+        var as6 = Assert.IsType<AsExpression>(s6.Declaration.Declarator.Initializer!.Initializer);
+        Assert.IsType<GenericNameExpression>(as6.Expression);
+
+        // v7 = A<B> << 1;
+        var s7 = Assert.IsType<LocalVariableDeclarationStatement>(body.Locals[6]);
+        var b7 = Assert.IsType<BinaryExpression>(s7.Declaration.Declarator.Initializer!.Initializer);
+        Assert.Equal(TokenKind.LessThanLessThanSigns, b7.OperatorToken.Kind);
+        Assert.IsType<GenericNameExpression>(b7.LeftExpression);
+
+        // v8 = A<B>?;
+        var s8 = Assert.IsType<LocalVariableDeclarationStatement>(body.Locals[7]);
+        var u8 = Assert.IsType<UnaryExpression>(s8.Declaration.Declarator.Initializer!.Initializer);
+        Assert.Equal(TokenKind.QuestionMark, u8.OperatorToken.Kind);
+        Assert.IsType<GenericNameExpression>(u8.Operand);
+
+        // v9 = A<B>++;
+        var s9 = Assert.IsType<LocalVariableDeclarationStatement>(body.Locals[8]);
+        var u9 = Assert.IsType<UnaryExpression>(s9.Declaration.Declarator.Initializer!.Initializer);
+        Assert.Equal(TokenKind.PlusPlus, u9.OperatorToken.Kind);
+        Assert.IsType<GenericNameExpression>(u9.Operand);
+
+        // Call(A<B>, C);
+        var s10 = Assert.IsType<LocalExpressionStatement>(body.Locals[9]);
+        var c10 = Assert.IsType<CallExpression>(s10.Expression);
+        Assert.IsType<GenericNameExpression>(c10.Arguments[0]);
+
+        // Call(A<B>);
+        var s11 = Assert.IsType<LocalExpressionStatement>(body.Locals[10]);
+        var c11 = Assert.IsType<CallExpression>(s11.Expression);
+        Assert.IsType<GenericNameExpression>(c11.Arguments[0]);
+    }
+
+    [Fact]
     public void Parse_ExpressionGenericsCall_ParsesAsCallExpression()
     {
         var (_, diagnostics, _, root) = CompilerTestBed.Parse("""

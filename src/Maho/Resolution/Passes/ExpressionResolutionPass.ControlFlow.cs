@@ -382,8 +382,7 @@ internal sealed partial class ExpressionResolutionPass
                     if (bodyType.IsLiteral)
                         bodyType = CollapseExpression(lambda.Body, expRet, lambdaScope, containingFunction);
 
-                    if (!expRet.IsAssignableFrom(bodyType, context) &&
-                        !TryResolveImplicitCast(bodyType, expRet, out _))
+                    if (!IsAssignableOrImplicitCast(expRet, bodyType, lambda.Body))
                     {
                         var span = lambda.Body.GetSpan() ?? lambda.EqualsGreaterThanToken.Span;
                         context.Diagnostics.ReportReturnTypeMismatch(
@@ -1209,6 +1208,7 @@ internal sealed partial class ExpressionResolutionPass
                 mergedSubs[method.GenericParameters[g]] = allocTypeArgs[g];
         }
 
+        List<(Expression Arg, MethodSymbol Cast)>? pendingAllocCasts = null;
         for (int i = 0; i < allocArgTypes.Count; i++)
         {
             if (context.GetParameterSymbol(method.Parameters[i + paramStart]) is { } p)
@@ -1220,12 +1220,26 @@ internal sealed partial class ExpressionResolutionPass
                         return false;
                     CollapseExpression(aArgsLit[i], expectedParamType, scope, containingFunction);
                 }
-                else if (!expectedParamType.IsAssignableFrom(allocArgTypes[i], context) &&
-                         !TryResolveImplicitCast(allocArgTypes[i], expectedParamType, out _))
+                else if (!expectedParamType.IsAssignableFrom(allocArgTypes[i], context))
                 {
-                    return false;
+                    if (TryResolveImplicitCast(allocArgTypes[i], expectedParamType, out var allocCast) &&
+                        allocCast is not null && allocArgsSyntax is { } aArgsCast)
+                    {
+                        pendingAllocCasts ??= [];
+                        pendingAllocCasts.Add((aArgsCast[i], allocCast));
+                    }
+                    else
+                    {
+                        return false;
+                    }
                 }
             }
+        }
+
+        if (pendingAllocCasts is not null)
+        {
+            foreach (var (argNode, allocCast) in pendingAllocCasts)
+                context.ResolvedTree.AddSecondaryReference(argNode, ResolutionContext.GetHandle(allocCast));
         }
 
         if (allocTypeArgsSyntax is { Count: > 0 } taSyn && method.GenericParameters.Count > 0)
@@ -1461,8 +1475,7 @@ internal sealed partial class ExpressionResolutionPass
             }
             else if (!rhsType.IsError && !rhsType.IsUnresolved && !rhsType.IsInferred &&
                      !fieldType.IsError && !fieldType.IsUnresolved && !fieldType.IsInferred &&
-                     !fieldType.IsAssignableFrom(rhsType, context) &&
-                     !TryResolveImplicitCast(rhsType, fieldType, out _))
+                     !IsAssignableOrImplicitCast(fieldType, rhsType, assign.RhsExpression))
             {
                 context.Diagnostics.ReportAssignmentTypeMismatch(
                     assign.RhsExpression.GetSpan() ?? default,
@@ -1755,6 +1768,7 @@ internal sealed partial class ExpressionResolutionPass
             var paramTypes = new List<TypeRef>(fnSyntax.ParameterTypes.Count);
             foreach (var p in fnSyntax.ParameterTypes)
                 paramTypes.Add(ResolveTypeSyntax(p, scope, reportDiagnostics));
+            context.RecordIntrinsicTypeReference(fnSyntax, KnownIntrinsics.Function);
             return TypeRef.Function(ret, paramTypes);
         }
 
@@ -1776,6 +1790,7 @@ internal sealed partial class ExpressionResolutionPass
             if (tuple.Elements.Count == 0)
             {
                 context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Tuple, out var emptyTupleH);
+                context.RecordIntrinsicTypeReference(tuple, KnownIntrinsics.Tuple);
                 return emptyTupleH != default ? TypeRef.Tuple([], emptyTupleH) : TypeRef.EmptyTuple;
             }
 
@@ -1783,6 +1798,7 @@ internal sealed partial class ExpressionResolutionPass
             foreach (var elem in tuple.Elements)
                 elements.Add(new TupleElement(ResolveTypeSyntax(elem.Type, scope, reportDiagnostics), elem.Name?.Value));
             context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Tuple, out var tupleHandle);
+            context.RecordIntrinsicTypeReference(tuple, KnownIntrinsics.Tuple);
             return TypeRef.Tuple(elements, tupleHandle != default ? tupleHandle : null);
         }
 
@@ -1793,6 +1809,7 @@ internal sealed partial class ExpressionResolutionPass
                 if (CheckAndReportInvalidDynIndirection(modified.Type, modified, reportDiagnostics))
                     return TypeRef.Error;
                 var innerPtr = ResolveTypeSyntax(modified.Type, scope, reportDiagnostics, isDynTargetContext: isDynTargetContext);
+                context.RecordIntrinsicTypeReference(ptrMod, ptrMod.IsMutable ? KnownIntrinsics.MutablePointer : KnownIntrinsics.Pointer);
                 return TypeRef.Pointer(innerPtr, ptrMod.IsMutable);
             }
 
@@ -1801,15 +1818,17 @@ internal sealed partial class ExpressionResolutionPass
                 if (CheckAndReportInvalidDynIndirection(modified.Type, modified, reportDiagnostics))
                     return TypeRef.Error;
                 var innerRef = ResolveTypeSyntax(modified.Type, scope, reportDiagnostics, isDynTargetContext: isDynTargetContext);
+                context.RecordIntrinsicTypeReference(refMod, refMod.IsMutable ? KnownIntrinsics.MutableReference : KnownIntrinsics.Reference);
                 return TypeRef.Reference(innerRef, refMod.IsMutable);
             }
 
             var inner = ResolveTypeSyntax(modified.Type, scope, reportDiagnostics);
-            if (modified.Modifier is OptionalTypeModifier)
+            if (modified.Modifier is OptionalTypeModifier optMod)
             {
                 if (reportDiagnostics && !inner.IsError && !inner.IsSized(context))
                     context.Diagnostics.ReportGenericConstraintNotSized(modified.Type.GetSpan() ?? default, inner.ToDisplayString(context), "T", KnownIntrinsics.Optional, "Sized", modified.GetSource());
                 context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Optional, out var optH);
+                context.RecordIntrinsicTypeReference(optMod, KnownIntrinsics.Optional);
                 return TypeRef.Optional(inner, optH != default ? optH : null);
             }
 
@@ -1818,6 +1837,7 @@ internal sealed partial class ExpressionResolutionPass
                 if (reportDiagnostics && !inner.IsError && !inner.IsSized(context))
                     context.Diagnostics.ReportGenericConstraintNotSized(modified.Type.GetSpan() ?? default, inner.ToDisplayString(context), "T", KnownIntrinsics.Slice, "Sized", modified.GetSource());
                 context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Slice, out var sliceH);
+                context.RecordIntrinsicTypeReference(sliceMod, KnownIntrinsics.Slice);
                 return TypeRef.Slice(inner, sliceMod.Dimension, sliceH != default ? sliceH : null);
             }
 
@@ -1826,6 +1846,7 @@ internal sealed partial class ExpressionResolutionPass
                 if (reportDiagnostics && !inner.IsError && !inner.IsSized(context))
                     context.Diagnostics.ReportGenericConstraintNotSized(modified.Type.GetSpan() ?? default, inner.ToDisplayString(context), "T", KnownIntrinsics.Array, "Sized", modified.GetSource());
                 context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Array, out var arrH);
+                context.RecordIntrinsicTypeReference(arrMod, KnownIntrinsics.Array);
                 return TypeRef.Array(inner, arrMod.Sizes.ToList(), arrH != default ? arrH : null);
             }
 
@@ -1852,6 +1873,7 @@ internal sealed partial class ExpressionResolutionPass
                 if (CheckAndReportInvalidDynIndirection(prefixModified.Type, prefixModified, reportDiagnostics))
                     return TypeRef.Error;
                 var inner = ResolveTypeSyntax(prefixModified.Type, scope, reportDiagnostics, isDynTargetContext: isDynTargetContext);
+                context.RecordIntrinsicTypeReference(safeMod, safeMod.IsMutable ? KnownIntrinsics.MutableReference : KnownIntrinsics.Reference);
                 return TypeRef.Alias(inner, isMutable: safeMod.IsMutable, isUnsafe: false);
             }
             if (prefixModified.Modifier is UnsafeAliasTypeModifier unsafeMod)
@@ -1865,6 +1887,7 @@ internal sealed partial class ExpressionResolutionPass
                 if (CheckAndReportInvalidDynIndirection(prefixModified.Type, prefixModified, reportDiagnostics))
                     return TypeRef.Error;
                 var inner = ResolveTypeSyntax(prefixModified.Type, scope, reportDiagnostics, isDynTargetContext: isDynTargetContext);
+                context.RecordIntrinsicTypeReference(unsafeMod, unsafeMod.IsMutable ? KnownIntrinsics.MutablePointer : KnownIntrinsics.Pointer);
                 return TypeRef.Alias(inner, isMutable: unsafeMod.IsMutable, isUnsafe: true);
             }
             return TypeRef.Error;
@@ -1960,6 +1983,22 @@ internal sealed partial class ExpressionResolutionPass
     {
         var name = ResolutionContext.GetSymbolName(syntax);
         var syms = scope.ResolveType(name);
+        if (syms.Count > 1 && !ResolutionContext.AreSamePartialType(syms))
+        {
+            if (reportDiagnostics)
+            {
+                var candidates = ResolutionContext.BuildAmbiguityCandidates(context, syms);
+                context.Diagnostics.ReportAmbiguousTypeReference(
+                    syntax.GetSpan() ?? default,
+                    name.ToDisplayString(),
+                    syntax.GetSource(),
+                    syntax.ExpansionOrigin,
+                    candidates);
+                return TypeRef.Error;
+            }
+            return TypeRef.Unresolved;
+        }
+
         if (syms.Count == 0)
         {
             if (reportDiagnostics && name.Last.Text != "_")

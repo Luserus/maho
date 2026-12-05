@@ -90,7 +90,8 @@ public static class CommandLine
         string? ProjectDirectory = null,
         bool SourcePathsStdin = false,
         string? ServerPath = null,
-        string? CompilerPackagePath = null);
+        string? CompilerPackagePath = null,
+        IReadOnlyList<string>? WatchPaths = null);
 
     // Terminal views contain protocol data only, so mahoc does not load a
     // particular compiler assembly merely to render its response.
@@ -319,7 +320,27 @@ public static class CommandLine
         string moduleName = !string.IsNullOrWhiteSpace(cliOptions.ModuleName)
             ? NormalizeModuleIdentifier(cliOptions.ModuleName)
             : NormalizeModuleIdentifier(projectName);
-        var request = new CompilerServerRequest(CompilerProtocol.Version, projectName, moduleName, projectDirectory, [.. files], compOptions, cliOptions.CheckOnly);
+        var requestWatchPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (cliOptions.WatchPaths is { Count: > 0 })
+        {
+            foreach (string w in cliOptions.WatchPaths)
+            {
+                if (!string.IsNullOrWhiteSpace(w))
+                    requestWatchPaths.Add(Path.GetFullPath(w));
+            }
+        }
+        if (!string.IsNullOrWhiteSpace(cliOptions.ProjectDirectory))
+            requestWatchPaths.Add(Path.GetFullPath(cliOptions.ProjectDirectory));
+
+        var request = new CompilerServerRequest(
+            CompilerProtocol.Version,
+            projectName,
+            moduleName,
+            projectDirectory,
+            [.. files],
+            compOptions,
+            cliOptions.CheckOnly,
+            requestWatchPaths.Count > 0 ? [.. requestWatchPaths] : null);
         CompilerServerResponse response = CompilerServerClient.Compile(ToolchainVersion, request);
 
         var batch = response.Files.Select(file => new CompilerBatchFileResult(
@@ -632,6 +653,7 @@ public static class CommandLine
         bool sourcePathsStdin = false;
         string? serverPath = null;
         string? compilerPackagePath = null;
+        var watchPaths = new List<string>();
 
         for (int index = 0; index < args.Length; index++)
         {
@@ -845,6 +867,29 @@ public static class CommandLine
                     }
                     break;
 
+                case "--watch":
+                case "--watch-path":
+                    if (!TryReadValue(args, ref index, argument, out string? watchPath, out errorMessage))
+                    {
+                        options = default;
+                        return false;
+                    }
+                    if (!string.IsNullOrWhiteSpace(watchPath))
+                        watchPaths.Add(watchPath);
+                    break;
+
+                case string arg when arg.StartsWith("--watch=", StringComparison.OrdinalIgnoreCase) ||
+                                     arg.StartsWith("--watch-path=", StringComparison.OrdinalIgnoreCase):
+                    string watchVal = arg[(arg.IndexOf('=') + 1)..];
+                    if (string.IsNullOrWhiteSpace(watchVal))
+                    {
+                        options = default;
+                        errorMessage = "The --watch option requires a non-empty file or directory path.";
+                        return false;
+                    }
+                    watchPaths.Add(watchVal);
+                    break;
+
                 case string arg when arg.StartsWith("--implicit-toplevel=", StringComparison.OrdinalIgnoreCase):
                     string boolStr = arg[(arg.IndexOf('=') + 1)..];
                     if (bool.TryParse(boolStr, out bool parsedBool))
@@ -931,7 +976,8 @@ public static class CommandLine
             projectDirectory,
             sourcePathsStdin,
             serverPath,
-            compilerPackagePath);
+            compilerPackagePath,
+            watchPaths.Count > 0 ? watchPaths : null);
 
         errorMessage = null;
         return true;
@@ -1075,6 +1121,7 @@ public static class CommandLine
         writer.WriteLine("  --project-name <PascalCase>                                 Project identity supplied by the build system.");
         writer.WriteLine("  --module-name <PascalCase>                                  Symbolic module identity supplied by the build system.");
         writer.WriteLine("  --project-directory <path>                                  Directory watched by the compiler server.");
+        writer.WriteLine("  --watch <path>                                              Arbitrary file or directory watched for cache invalidation (repeatable).");
         writer.WriteLine("  --server-path <path>                                        Compiler server executable; defaults beside mahoc.");
         writer.WriteLine("  --compiler-package <path>                                   Compiler package directory or compiler.json manifest.");
         writer.WriteLine("  --shutdown-servers                                          Stop all compiler daemons owned by this user.");

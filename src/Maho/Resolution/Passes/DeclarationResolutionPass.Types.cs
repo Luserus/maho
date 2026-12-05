@@ -211,6 +211,7 @@ internal sealed partial class DeclarationResolutionPass
                     context.Diagnostics.ReportMissingIntrinsicForSyntax(fnSyntax.FuncKeyword.Span, "function pointer type syntax", KnownIntrinsics.Function, fnSyntax.GetSource());
             }
 
+            context.RecordIntrinsicTypeReference(fnSyntax, KnownIntrinsics.Function);
             return TypeRef.Function(ret, paramTypes);
         }
 
@@ -242,6 +243,7 @@ internal sealed partial class DeclarationResolutionPass
             if (tuple.Elements.Count == 0)
             {
                 context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Tuple, out var emptyTupleH);
+                context.RecordIntrinsicTypeReference(tuple, KnownIntrinsics.Tuple);
                 return emptyTupleH != default ? TypeRef.Tuple([], emptyTupleH) : TypeRef.EmptyTuple;
             }
 
@@ -257,6 +259,7 @@ internal sealed partial class DeclarationResolutionPass
                     context.Diagnostics.ReportMissingIntrinsicForSyntax(tuple.GetSpan() ?? default, "tuple type syntax", KnownIntrinsics.Tuple, tuple.GetSource());
             }
             context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Tuple, out var tupleHandle);
+            context.RecordIntrinsicTypeReference(tuple, KnownIntrinsics.Tuple);
             return TypeRef.Tuple(elements, tupleHandle != default ? tupleHandle : null);
         }
 
@@ -274,6 +277,7 @@ internal sealed partial class DeclarationResolutionPass
                     context.Diagnostics.ReportMissingIntrinsicForSyntax(uniform.GetSpan() ?? default, "tuple type syntax", KnownIntrinsics.Tuple, uniform.GetSource());
             }
             context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Tuple, out var tupleHandle);
+            context.RecordIntrinsicTypeReference(uniform, KnownIntrinsics.Tuple);
             return TypeRef.Tuple(elements, tupleHandle != default ? tupleHandle : null);
         }
 
@@ -320,6 +324,7 @@ internal sealed partial class DeclarationResolutionPass
                 if (ReportInvalidDynIndirectionIfWrapped(prefixModified.Type, prefixModified, reportDiagnostics))
                     return TypeRef.Error;
                 var inner = ResolveType(prefixModified.Type, scope, reportDiagnostics, allowInference, isUntaggedContext, isDynTargetContext: isDynTargetContext);
+                context.RecordIntrinsicTypeReference(safeMod, safeMod.IsMutable ? KnownIntrinsics.MutableReference : KnownIntrinsics.Reference);
                 return TypeRef.Alias(inner, isMutable: safeMod.IsMutable, isUnsafe: false);
             }
 
@@ -334,6 +339,7 @@ internal sealed partial class DeclarationResolutionPass
                 if (ReportInvalidDynIndirectionIfWrapped(prefixModified.Type, prefixModified, reportDiagnostics))
                     return TypeRef.Error;
                 var inner = ResolveType(prefixModified.Type, scope, reportDiagnostics, allowInference, isUntaggedContext, isDynTargetContext: isDynTargetContext);
+                context.RecordIntrinsicTypeReference(unsafeMod, unsafeMod.IsMutable ? KnownIntrinsics.MutablePointer : KnownIntrinsics.Pointer);
                 return TypeRef.Alias(inner, isMutable: unsafeMod.IsMutable, isUnsafe: true);
             }
 
@@ -714,13 +720,14 @@ internal sealed partial class DeclarationResolutionPass
     {
         var name = ResolutionContext.GetSymbolName(syntax);
         var symbols = scope.ResolveType(name);
-        if (symbols.Count > 1 && !AreSamePartialType(symbols))
+        if (symbols.Count > 1 && !ResolutionContext.AreSamePartialType(symbols))
         {
             if (reportDiagnostics)
             {
                 var span = syntax.GetSpan() ?? default;
                 var source = syntax.GetSource();
-                context.Diagnostics.ReportAmbiguousTypeReference(span, name.ToDisplayString(), source, syntax.ExpansionOrigin);
+                var candidates = ResolutionContext.BuildAmbiguityCandidates(context, symbols);
+                context.Diagnostics.ReportAmbiguousTypeReference(span, name.ToDisplayString(), source, syntax.ExpansionOrigin, candidates);
             }
 
             return TypeRef.Error;
@@ -916,6 +923,7 @@ internal sealed partial class DeclarationResolutionPass
             context.Diagnostics.ReportMissingIntrinsicForSyntax(span, isMutable ? "mutable pointer type syntax" : "pointer type syntax", requiredIntrinsic, modified.GetSource());
         }
 
+        context.RecordIntrinsicTypeReference(modified.Modifier, requiredIntrinsic);
         return TypeRef.Pointer(innerType, isMutable);
     }
 
@@ -934,6 +942,7 @@ internal sealed partial class DeclarationResolutionPass
         else if (currentTypeSymbol is not null && IsInsideIntrinsicDeclaration(KnownIntrinsics.Optional))
             optionalHandle = ResolutionContext.GetHandle(currentTypeSymbol);
 
+        context.RecordIntrinsicTypeReference(modified.Modifier, KnownIntrinsics.Optional);
         return TypeRef.Optional(innerType, optionalHandle);
     }
 
@@ -947,6 +956,7 @@ internal sealed partial class DeclarationResolutionPass
             context.Diagnostics.ReportMissingIntrinsicForSyntax(span, isMutable ? "mutable reference type syntax" : "reference type syntax", requiredIntrinsic, modified.GetSource());
         }
 
+        context.RecordIntrinsicTypeReference(modified.Modifier, requiredIntrinsic);
         return TypeRef.Reference(innerType, isMutable);
     }
 
@@ -965,6 +975,7 @@ internal sealed partial class DeclarationResolutionPass
         }
 
         context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Slice, out var sliceHandle);
+        context.RecordIntrinsicTypeReference(sliceMod, KnownIntrinsics.Slice);
         return TypeRef.Slice(innerType, sliceMod.Dimension, sliceHandle != default ? sliceHandle : null);
     }
 
@@ -986,6 +997,7 @@ internal sealed partial class DeclarationResolutionPass
             ResolveExpression(s, scope, default);
 
         context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Array, out var arrayHandle);
+        context.RecordIntrinsicTypeReference(arrayMod, KnownIntrinsics.Array);
         return TypeRef.Array(innerType, arrayMod.Sizes.ToList(), arrayHandle != default ? arrayHandle : null);
     }
 

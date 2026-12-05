@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.IO.Pipes;
@@ -6,8 +7,129 @@ using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
 using System.Threading;
+using System.Threading.Tasks;
 
 namespace Maho.Server;
+
+/// <summary>
+/// Active watch subscription stream connected to a versioned <c>maho-server</c> daemon.
+/// </summary>
+public sealed class CompilerWatchSubscription : IAsyncDisposable, IDisposable
+{
+    private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
+    private readonly NamedPipeClientStream pipe;
+    private readonly StreamWriter writer;
+    private readonly StreamReader reader;
+    private readonly SemaphoreSlim sendLock = new(1, 1);
+    private readonly HashSet<string> registeredPaths = new(StringComparer.OrdinalIgnoreCase);
+    private readonly CancellationTokenSource cts = new();
+    private readonly Task readLoopTask;
+    private readonly Action<string> onChanged;
+    private int disposed;
+
+    internal CompilerWatchSubscription(
+        NamedPipeClientStream pipe,
+        StreamWriter writer,
+        StreamReader reader,
+        IEnumerable<string> initialPaths,
+        Action<string> onChanged)
+    {
+        this.pipe = pipe;
+        this.writer = writer;
+        this.reader = reader;
+        this.onChanged = onChanged;
+        foreach (string p in initialPaths)
+            registeredPaths.Add(p);
+
+        readLoopTask = Task.Run(ReadLoopAsync);
+    }
+
+    public async Task AddWatchPathsAsync(IEnumerable<string> watchPaths, CancellationToken cancellationToken = default)
+    {
+        if (Volatile.Read(ref disposed) != 0)
+            return;
+
+        List<string>? toAdd = null;
+        await sendLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            foreach (string raw in watchPaths)
+            {
+                if (string.IsNullOrWhiteSpace(raw))
+                    continue;
+                string full = Path.GetFullPath(raw);
+                if (registeredPaths.Add(full))
+                {
+                    toAdd ??= [];
+                    toAdd.Add(full);
+                }
+            }
+
+            if (toAdd is not { Count: > 0 })
+                return;
+
+            var req = new CompilerWatchRequest(CompilerProtocol.Version, "watch/update", [.. toAdd]);
+            await writer.WriteLineAsync(JsonSerializer.Serialize(req, JsonOptions)).ConfigureAwait(false);
+        }
+        catch (IOException) { }
+        catch (ObjectDisposedException) { }
+        finally
+        {
+            sendLock.Release();
+        }
+    }
+
+    private async Task ReadLoopAsync()
+    {
+        try
+        {
+            while (!cts.Token.IsCancellationRequested)
+            {
+                string? line = await reader.ReadLineAsync(cts.Token).ConfigureAwait(false);
+                if (line is null)
+                    break;
+
+                if (string.IsNullOrWhiteSpace(line))
+                    continue;
+
+                try
+                {
+                    using JsonDocument doc = JsonDocument.Parse(line);
+                    if (doc.RootElement.TryGetProperty("method", out var mProp) &&
+                        string.Equals(mProp.GetString(), "watch/changed", StringComparison.Ordinal) &&
+                        doc.RootElement.TryGetProperty("changedPath", out var pProp) &&
+                        pProp.GetString() is { } changedPath)
+                    {
+                        onChanged(changedPath);
+                    }
+                }
+                catch (JsonException) { }
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch (IOException) { }
+        catch (ObjectDisposedException) { }
+    }
+
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref disposed, 1) != 0)
+            return;
+
+        cts.Cancel();
+        try { writer.Dispose(); } catch { }
+        try { reader.Dispose(); } catch { }
+        try { pipe.Dispose(); } catch { }
+        sendLock.Dispose();
+        cts.Dispose();
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        Dispose();
+        try { await readLoopTask.ConfigureAwait(false); } catch { }
+    }
+}
 
 /// <summary>
 /// Client interface for interacting with versioned compiler server daemons.
@@ -39,6 +161,93 @@ public static class CompilerServerClient
             throw new InvalidOperationException("The client used an unsupported compiler-server protocol version.");
 
         return SendWithAutoStart<CompilerToolingRequest, CompilerToolingResponse>(version, request, mahoHome);
+    }
+
+    /// <summary>
+    /// Opens a persistent <c>watch/subscribe</c> stream to the versioned <c>maho-server</c> daemon
+    /// (auto-starting it if needed) so all editors and tools share a single watcher per daemon.
+    /// </summary>
+    public static async Task<CompilerWatchSubscription> SubscribeWatchAsync(
+        string version,
+        IReadOnlyList<string>? initialWatchPaths,
+        Action<string> onChanged,
+        string? mahoHome = null,
+        CancellationToken cancellationToken = default)
+    {
+        string normVersion = CompilerServerEndpoint.NormalizeVersion(version);
+        string pipeName = CompilerServerEndpoint.CreatePipeName(normVersion);
+        string[] normalized = NormalizeWatchPaths(initialWatchPaths);
+
+        NamedPipeClientStream? pipe = TryConnectPipe(pipeName, 500);
+        if (pipe is null)
+        {
+            using var launchGate = new Mutex(initiallyOwned: false, $"{pipeName}-launch", out _);
+            try { launchGate.WaitOne(); } catch (AbandonedMutexException) { }
+            try
+            {
+                pipe = TryConnectPipe(pipeName, 500);
+                if (pipe is null)
+                {
+                    StartServer(pipeName, normVersion, mahoHome);
+                    pipe = TryConnectPipe(pipeName, 5000)
+                        ?? throw new IOException($"Could not connect to the compiler server for version {normVersion} after starting it.");
+                }
+            }
+            finally
+            {
+                try { launchGate.ReleaseMutex(); } catch (ApplicationException) { }
+            }
+        }
+
+        var writer = new StreamWriter(pipe, new UTF8Encoding(false), leaveOpen: true) { AutoFlush = true };
+        var reader = new StreamReader(pipe, Encoding.UTF8, leaveOpen: true);
+
+        try
+        {
+            var req = new CompilerWatchRequest(CompilerProtocol.Version, "watch/subscribe", normalized);
+            await writer.WriteLineAsync(JsonSerializer.Serialize(req, JsonOptions)).ConfigureAwait(false);
+            string? ackLine = await reader.ReadLineAsync(cancellationToken).ConfigureAwait(false);
+            if (string.IsNullOrWhiteSpace(ackLine))
+                throw new IOException("Compiler server closed the watch subscription before acknowledging.");
+
+            return new CompilerWatchSubscription(pipe, writer, reader, normalized, onChanged);
+        }
+        catch
+        {
+            writer.Dispose();
+            reader.Dispose();
+            pipe.Dispose();
+            throw;
+        }
+    }
+
+    private static string[] NormalizeWatchPaths(IReadOnlyList<string>? paths)
+    {
+        if (paths is not { Count: > 0 })
+            return [];
+
+        var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (string raw in paths)
+        {
+            if (string.IsNullOrWhiteSpace(raw))
+                continue;
+            try { set.Add(Path.GetFullPath(raw)); } catch { }
+        }
+        return [.. set];
+    }
+
+    private static NamedPipeClientStream? TryConnectPipe(string pipeName, int timeoutMs)
+    {
+        var pipe = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut, PipeOptions.Asynchronous);
+        try
+        {
+            pipe.Connect(timeoutMs);
+            return pipe;
+        }
+        catch (IOException) { pipe.Dispose(); return null; }
+        catch (SocketException) { pipe.Dispose(); return null; }
+        catch (UnauthorizedAccessException) { pipe.Dispose(); return null; }
+        catch (TimeoutException) { pipe.Dispose(); return null; }
     }
 
     private static TResponse SendWithAutoStart<TRequest, TResponse>(string version, TRequest request, string? mahoHome)

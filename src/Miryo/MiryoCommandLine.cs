@@ -1103,6 +1103,11 @@ public static class MiryoCommandLine
             mahocArgs.Add(project.ModuleName);
             mahocArgs.Add("--project-directory");
             mahocArgs.Add(project.ProjectDirectory);
+            foreach (string watchPath in CollectProjectWatchPaths(project))
+            {
+                mahocArgs.Add("--watch");
+                mahocArgs.Add(watchPath);
+            }
             mahocArgs.Add("--source-paths-stdin");
             explicitSourcePaths = [.. project.SourceFiles];
         }
@@ -1734,6 +1739,11 @@ public static class MiryoCommandLine
         mahocArgs.Add(project.ModuleName);
         mahocArgs.Add("--project-directory");
         mahocArgs.Add(project.ProjectDirectory);
+        foreach (string watchPath in CollectProjectWatchPaths(project))
+        {
+            mahocArgs.Add("--watch");
+            mahocArgs.Add(watchPath);
+        }
         mahocArgs.Add("--source-paths-stdin");
 
         if (serverPath is not null)
@@ -2043,82 +2053,16 @@ public static class MiryoCommandLine
 
     private static int RunLspStdioSession(string targetVersion, string mahoHome)
     {
-        var watchedDirs = new Dictionary<string, FileSystemWatcher>(StringComparer.OrdinalIgnoreCase);
-        var watcherLock = new object();
-        LspStdioHost? host = null;
-
-        void EnsureDirectoryWatched(string dir)
-        {
-            if (string.IsNullOrWhiteSpace(dir) || !Directory.Exists(dir))
-                return;
-
-            string fullDir = Path.GetFullPath(dir);
-            lock (watcherLock)
-            {
-                if (watchedDirs.ContainsKey(fullDir))
-                    return;
-
-                try
-                {
-                    var watcher = new FileSystemWatcher(fullDir)
-                    {
-                        IncludeSubdirectories = true,
-                        NotifyFilter = NotifyFilters.FileName | NotifyFilters.LastWrite | NotifyFilters.DirectoryName,
-                        EnableRaisingEvents = true
-                    };
-
-                    void OnFsChanged(object sender, FileSystemEventArgs e)
-                    {
-                        string ext = Path.GetExtension(e.FullPath);
-                        if (!string.Equals(ext, ".mh", StringComparison.OrdinalIgnoreCase) &&
-                            !string.Equals(ext, ".mhpr", StringComparison.OrdinalIgnoreCase) &&
-                            !string.Equals(ext, ".mrws", StringComparison.OrdinalIgnoreCase))
-                            return;
-
-                        if (host is { } activeHost)
-                            _ = Task.Run(() => activeHost.NotifyProjectChangedAsync());
-                    }
-
-                    watcher.Changed += OnFsChanged;
-                    watcher.Created += OnFsChanged;
-                    watcher.Deleted += OnFsChanged;
-                    watcher.Renamed += (s, e) => OnFsChanged(s, e);
-                    watchedDirs[fullDir] = watcher;
-                }
-                catch { }
-            }
-        }
-
-        CompilerProjectContext? ResolveWithWatch(string filePath)
-        {
-            var ctx = ResolveProjectContextForFile(filePath, targetVersion);
-            if (ctx is not null)
-                EnsureDirectoryWatched(ctx.RootDirectory);
-            else if (Path.GetDirectoryName(filePath) is { } dir)
-                EnsureDirectoryWatched(dir);
-            return ctx;
-        }
-
-        host = new LspStdioHost(
+        // Watching is centralized inside the shared maho-server daemon (via LspStdioHost's
+        // watch/subscribe connection) rather than spawning duplicate watchers per editor instance.
+        var host = new LspStdioHost(
             targetVersion,
             mahoHome,
-            ResolveWithWatch,
+            filePath => ResolveProjectContextForFile(filePath, targetVersion),
             Console.OpenStandardInput(),
             Console.OpenStandardOutput());
 
-        try
-        {
-            return host.RunAsync().GetAwaiter().GetResult();
-        }
-        finally
-        {
-            lock (watcherLock)
-            {
-                foreach (var w in watchedDirs.Values)
-                    w.Dispose();
-                watchedDirs.Clear();
-            }
-        }
+        return host.RunAsync().GetAwaiter().GetResult();
     }
 
     private static int ExecuteOneShotLsQuery(
@@ -2199,7 +2143,8 @@ public static class MiryoCommandLine
             rootDir,
             sourcePaths,
             compOpts,
-            CheckOnly: true);
+            CheckOnly: true,
+            WatchPaths: ctx?.WatchPaths?.ToArray() ?? [filePath, rootDir]);
 
         CompilerToolingResponse response = CompilerServerClient.QueryTooling(ctx?.TargetVersion ?? targetVersion, request, mahoHome);
 
@@ -2260,7 +2205,8 @@ public static class MiryoCommandLine
                         proj.ModuleName,
                         proj.ProjectDirectory,
                         proj.SourceFiles.ToArray(),
-                        options);
+                        options,
+                        WatchPaths: CollectProjectWatchPaths(proj));
                 }
 
                 dir = Path.GetDirectoryName(dir);
@@ -2269,6 +2215,27 @@ public static class MiryoCommandLine
         catch { }
 
         return null;
+    }
+
+    private static string[] CollectProjectWatchPaths(MahoProject project)
+    {
+        var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (!string.IsNullOrWhiteSpace(project.ProjectFilePath))
+            paths.Add(Path.GetFullPath(project.ProjectFilePath));
+        if (!string.IsNullOrWhiteSpace(project.ProjectDirectory))
+            paths.Add(Path.GetFullPath(project.ProjectDirectory));
+
+        foreach (string refPath in project.ProjectsReferenced)
+        {
+            if (string.IsNullOrWhiteSpace(refPath))
+                continue;
+            string fullRef = Path.IsPathRooted(refPath)
+                ? Path.GetFullPath(refPath)
+                : Path.GetFullPath(Path.Combine(project.ProjectDirectory, refPath));
+            paths.Add(fullRef);
+        }
+
+        return [.. paths];
     }
 
     private static void PrintLsUsage(TextWriter writer)

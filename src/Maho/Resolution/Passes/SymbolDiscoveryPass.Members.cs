@@ -848,6 +848,24 @@ internal sealed partial class SymbolDiscoveryPass
         return flags;
     }
 
-    private static SymbolPart GetSpecialFunctionSymbolName(FunctionDeclaration declaration) =>
-        ResolutionContext.GetSymbolName(declaration.Signature.Identifier).Last;
+    private static SymbolPart GetSpecialFunctionSymbolName(FunctionDeclaration declaration)
+    {
+        var basePart = ResolutionContext.GetSymbolName(declaration.Signature.Identifier).Last;
+        if (declaration.SpecialKind is SpecialFunctionKind.Literal &&
+            declaration.Signature.Parameters.Count == 1)
+        {
+            var param = declaration.Signature.Parameters[0];
+            bool hasMutOrUntagged = param.Declarator.Modifiers.Any(m =>
+                m.MatchingKind is MatchingKeywordKind.Mut or MatchingKeywordKind.Untagged);
+            if (!param.Declarator.IsReceiver &&
+                !hasMutOrUntagged &&
+                param.Declarator.Type is SimpleType simpleLiteralType &&
+                TryGetCompileTimeLiteralKind(simpleLiteralType.Name, out _))
+            {
+                return new SymbolPart(basePart.Text, basePart.Arity + 1, basePart.Hygiene);
+            }
+        }
+
+        return basePart;
+    }
 }

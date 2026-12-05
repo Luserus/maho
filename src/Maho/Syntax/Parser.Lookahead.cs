@@ -187,6 +187,12 @@ internal sealed partial class Parser
 
         LookaheadConsume(); // '>'
 
+        if (argumentCount == 0)
+        {
+            lookaheadCurrent = saved;
+            return (false, true);
+        }
+
         // If it has multiple arguments: A<B, C> is unambiguous generics
         if (argumentCount >= 2)
         {
@@ -194,7 +200,7 @@ internal sealed partial class Parser
             return (true, true);
         }
 
-        // If single argument A<B>: only parse as generics if followed by '(' with named argument (p: x)
+        // If single argument A<B>: parse as generics if followed by '(' with named argument (p: x)
         if (LookaheadCurrentToken.Kind is TokenKind.LeftParen &&
             LookaheadPeek(1).Kind is TokenKind.Identifier &&
             LookaheadPeek(2).Kind is TokenKind.Colon)
@@ -203,8 +209,73 @@ internal sealed partial class Parser
             return (true, true);
         }
 
+        // If what follows '>' cannot start a valid RHS expression for binary '>' comparison,
+        // turbofish '::' is unnecessary (e.g. A<B>.Foo, A<B>->Bar, A<B>;, A<B> / C, A<B> as T).
+        if (!LookaheadCanStartComparisonRhs())
+        {
+            lookaheadCurrent = saved;
+            return (true, true);
+        }
+
         lookaheadCurrent = saved;
         return (false, true);
+    }
+
+    /// <summary>
+    /// Checks whether the token(s) immediately following a candidate closing <c>&gt;</c> can begin
+    /// a valid right-hand-side expression for a <c>&gt;</c> binary comparison.
+    /// Excludes <c>(</c>, <c>{</c>, and <c>[</c> from omitting turbofish because they can start tuple,
+    /// block, or collection expressions on the right-hand side of <c>&gt;</c>.
+    /// </summary>
+    private bool LookaheadCanStartComparisonRhs()
+    {
+        int saved = lookaheadCurrent;
+        try
+        {
+            for (int depth = 0; depth < 8; depth++)
+            {
+                if (LookaheadCurrentToken.Kind is TokenKind.Dollar or TokenKind.LeftParen or TokenKind.LeftBrace or TokenKind.LeftBracket)
+                    return true;
+
+                if (IsLiteralTokenKind(LookaheadCurrentToken.Kind))
+                    return true;
+
+                if (LookaheadCurrentToken.Kind is TokenKind.Identifier)
+                {
+                    if (LookaheadCurrentToken.MatchingKind is MatchingKeywordKind.As or MatchingKeywordKind.Catch or MatchingKeywordKind.Finally or MatchingKeywordKind.Else)
+                        return false;
+
+                    if (LookaheadCurrentToken.MatchingKind is MatchingKeywordKind.With &&
+                        LookaheadPeek().Kind is TokenKind.LeftBrace)
+                        return false;
+
+                    return true;
+                }
+
+                var (opKind, opLength) = LookaheadGetCombinedOperatorData();
+                if (opKind is TokenKind.LessThanSign)
+                    return true;
+
+                if (opLength > 0 && operatorTable.TryGetValue(opKind, out var opEntry) && opEntry.IsPrefix)
+                {
+                    for (int i = 0; i < opLength; i++)
+                        LookaheadConsume();
+
+                    if (opKind is TokenKind.Ampersand && LookaheadCurrentToken.MatchingKind is MatchingKeywordKind.Mut)
+                        LookaheadConsume();
+
+                    continue;
+                }
+
+                return false;
+            }
+
+            return false;
+        }
+        finally
+        {
+            lookaheadCurrent = saved;
+        }
     }
 
     /// <summary> Checks whether the upcoming tokens form a plausible generic type-parameter clause. </summary>

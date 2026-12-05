@@ -250,4 +250,34 @@ public sealed class SysIntrinsicTests
         Assert.DoesNotContain("WriteUninit", mutPtrMethods);
         Assert.DoesNotContain("AsMutRef", mutPtrMethods);
     }
+
+    [Fact]
+    public void Console_WriteLine_Overloads_And_SampleTestMh_ResolveCleanly()
+    {
+        string stdCorePath = FindRepoFile("Samples", "Std.Core.mh");
+        string testMhPath = FindRepoFile("Samples", "Test.mh");
+
+        var sampleCompilation = MahoCompiler.AnalyzeFiles([stdCorePath, testMhPath], Path.GetDirectoryName(stdCorePath));
+        Assert.False(
+            sampleCompilation.HasErrors,
+            string.Join("\n", sampleCompilation.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
+
+        string stdCore = File.ReadAllText(stdCorePath);
+        var overloadsAndLiterals = Compilation.FromSource($$"""
+            {{stdCore}}
+
+            public func Check() -> ()
+            {
+                Console.WriteLine();
+                Console.WriteLine("with arg");
+                Console.ErrorWriteLine();
+                Console.ErrorWriteLine("err arg");
+                Int32 v = Int32.i32::<7>();
+            }
+            """);
+
+        Assert.False(
+            overloadsAndLiterals.HasErrors,
+            string.Join("\n", overloadsAndLiterals.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
+    }
 }

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using Maho.Syntax;
+using Maho.Text;
 
 namespace Maho.Resolution;
 
@@ -485,9 +486,61 @@ internal sealed partial class ExpressionResolutionPass
         var syms = scope[new SymbolName(part)];
         if (syms.Count == 0 && named is not GenericNameExpression)
             syms = scope.GetCallableSymbolsAnyArity(named.Identifier.Value, hygiene);
-        var sym = syms.FirstOrDefault(static s =>
+        var accessibleSyms = syms.Where(static s =>
             s is MethodSymbol m ? !m.Flags.HasFlag(FunctionFlags.InterfaceScoped) :
-            s is PropertySymbol p ? !p.Flags.HasFlag(FunctionFlags.InterfaceScoped) : true);
+            s is PropertySymbol p ? !p.Flags.HasFlag(FunctionFlags.InterfaceScoped) : true).ToList();
+
+        Symbol? sym = null;
+        if (accessibleSyms.Count == 1)
+        {
+            sym = accessibleSyms[0];
+        }
+        else if (accessibleSyms.Count > 1)
+        {
+            if (activeCallForCallee.TryGetValue(named, out var callCtx))
+            {
+                var callableEntries = accessibleSyms
+                    .Where(static s => s is FunctionSymbol or MethodSymbol)
+                    .Select(static s => new CallableOverloadEntry(s))
+                    .ToList();
+                if (callableEntries.Count > 0)
+                {
+                    if (!TrySelectCallableOverload(
+                            callableEntries,
+                            callCtx,
+                            isTypeAccess: false,
+                            memberAccess: null,
+                            explicitGenericArgs: named is GenericNameExpression gNamed ? (SeparatedSyntaxList<TypeSyntax>?)gNamed.GenericArguments : null,
+                            scope,
+                            containingFunction,
+                            out var chosen))
+                    {
+                        return TypeRef.Error;
+                    }
+                    sym = chosen.Symbol;
+                }
+            }
+
+            if (sym is null)
+            {
+                var uniqueSyms = accessibleSyms
+                    .GroupBy(static s => ResolutionContext.GetHandle(s))
+                    .Select(static g => g.First())
+                    .ToList();
+                if (uniqueSyms.Count > 1)
+                {
+                    bool allCallables = uniqueSyms.All(static s => s is FunctionSymbol or MethodSymbol);
+                    context.Diagnostics.ReportAmbiguousSymbolReference(
+                        named.Identifier.Span,
+                        named.Identifier.Value,
+                        isCall: false,
+                        BuildAmbiguityCandidates(uniqueSyms, includeParamSignature: allCallables),
+                        named.GetSource());
+                    return TypeRef.Error;
+                }
+                sym = uniqueSyms[0];
+            }
+        }
         if (sym is not null)
         {
             if (!HasAccessibleInstanceMemberTarget(sym, containingFunction, out var reqOwnerHandle))
@@ -528,6 +581,15 @@ internal sealed partial class ExpressionResolutionPass
                     resType,
                     scope,
                     containingFunction);
+            }
+
+            if (sym is FunctionSymbol or MethodSymbol &&
+                HasFlagLiteral(sym) &&
+                named is not GenericNameExpression &&
+                !directCallCallees.Contains(named))
+            {
+                ReportMissingLiteralGenericArgument(named.Identifier.Span, sym, named.GetSource());
+                return TypeRef.Error;
             }
 
             if (sym is ConstantSymbol c && c.Value.Kind != ConstantValueKind.None)
@@ -626,7 +688,55 @@ internal sealed partial class ExpressionResolutionPass
 
         if (syms.Count > 0)
         {
-            var sym = syms[0];
+            Symbol? sym = null;
+            if (syms.Count == 1)
+            {
+                sym = syms[0];
+            }
+            else if (activeCallForCallee.TryGetValue(scopeExpr, out var callCtx))
+            {
+                var callableEntries = syms
+                    .Where(static s => s is FunctionSymbol or MethodSymbol)
+                    .Select(static s => new CallableOverloadEntry(s))
+                    .ToList();
+                if (callableEntries.Count > 0)
+                {
+                    if (!TrySelectCallableOverload(
+                            callableEntries,
+                            callCtx,
+                            isTypeAccess: true,
+                            memberAccess: null,
+                            explicitGenericArgs: scopeExpr.Member is GenericNameExpression gSr ? (SeparatedSyntaxList<TypeSyntax>?)gSr.GenericArguments : null,
+                            scope,
+                            containingFunction,
+                            out var chosen))
+                    {
+                        return TypeRef.Error;
+                    }
+                    sym = chosen.Symbol;
+                }
+            }
+
+            if (sym is null)
+            {
+                var uniqueSyms = syms
+                    .GroupBy(static s => ResolutionContext.GetHandle(s))
+                    .Select(static g => g.First())
+                    .ToList();
+                if (uniqueSyms.Count > 1)
+                {
+                    bool allCallables = uniqueSyms.All(static s => s is FunctionSymbol or MethodSymbol);
+                    context.Diagnostics.ReportAmbiguousSymbolReference(
+                        scopeExpr.Member.GetSpan() ?? scopeExpr.GetSpan() ?? default,
+                        scopeExpr.Member.Identifier.Value,
+                        isCall: false,
+                        BuildAmbiguityCandidates(uniqueSyms, includeParamSignature: allCallables),
+                        scopeExpr.GetSource());
+                    return TypeRef.Error;
+                }
+                sym = uniqueSyms[0];
+            }
+
             var h = ResolutionContext.GetHandle(sym);
             context.ResolvedTree.AddReference(scopeExpr, h);
             context.ResolvedTree.AddReference(scopeExpr.Member, h);
@@ -642,6 +752,15 @@ internal sealed partial class ExpressionResolutionPass
                     resType,
                     scope,
                     containingFunction);
+            }
+
+            if (sym is FunctionSymbol or MethodSymbol &&
+                HasFlagLiteral(sym) &&
+                scopeExpr.Member is not GenericNameExpression &&
+                !directCallCallees.Contains(scopeExpr))
+            {
+                ReportMissingLiteralGenericArgument(scopeExpr.Member.GetSpan() ?? scopeExpr.GetSpan() ?? default, sym, scopeExpr.GetSource());
+                return TypeRef.Error;
             }
 
             if (sym is ConstantSymbol c && c.Value.Kind != ConstantValueKind.None)
@@ -713,6 +832,11 @@ internal sealed partial class ExpressionResolutionPass
             MethodSymbol ms => ms.GenericParameters,
             _ => []
         };
+
+        if (argSyntaxes.Count > 0 && genericParams.Count > 0)
+        {
+            ValidateExplicitCallableGenericArguments(sym, genericParams, argSyntaxes, resolvedArgs, fallbackSyntax);
+        }
         if (sym is MethodSymbol methodSym && methodSym.Parent is { } parentH)
         {
             TypeRef expectedSelf = context.GetSymbol(parentH) is ExtensionSymbol ext ? ext.TargetTypeRef : TypeRef.Resolved(parentH);
@@ -744,6 +868,120 @@ internal sealed partial class ExpressionResolutionPass
             subs[genericParams[i]] = resolvedArgs[i];
 
         return symbolType.Substitute(subs);
+    }
+
+    private static bool HasFlagLiteral(Symbol sym) => sym switch
+    {
+        FunctionSymbol fn => fn.Flags.HasFlag(FunctionFlags.Literal),
+        MethodSymbol m => m.Flags.HasFlag(FunctionFlags.Literal),
+        _ => false
+    };
+
+    private static string? GetExpectedLiteralKindName(GenericParameterKind kind) => kind switch
+    {
+        GenericParameterKind.Integer => "integer",
+        GenericParameterKind.Float => "float",
+        GenericParameterKind.Str => "string",
+        GenericParameterKind.Char => "char",
+        _ => null
+    };
+
+    private static bool MatchesLiteralParameterKind(GenericParameterKind gpKind, CompileTimeLiteralKind litKind) => gpKind switch
+    {
+        GenericParameterKind.Integer => litKind == CompileTimeLiteralKind.Int,
+        GenericParameterKind.Float => litKind == CompileTimeLiteralKind.Float,
+        GenericParameterKind.Str => litKind == CompileTimeLiteralKind.Str,
+        GenericParameterKind.Char => litKind == CompileTimeLiteralKind.Char,
+        _ => false
+    };
+
+    private void ValidateExplicitCallableGenericArguments(
+        Symbol sym,
+        IReadOnlyList<SymbolHandle> genericParams,
+        IReadOnlyList<TypeSyntax> argSyntaxes,
+        IReadOnlyList<TypeRef> resolvedArgs,
+        SyntaxNode? fallbackSyntax)
+    {
+        bool hasVariadic = false;
+        int minRequired = 0;
+        for (int i = 0; i < genericParams.Count; i++)
+        {
+            if (context.GetGenericParameterSymbol(genericParams[i]) is { } gp)
+            {
+                if (gp.IsVariadic)
+                    hasVariadic = true;
+                else if (gp.Syntax?.DefaultType is null && gp.ParameterKind != GenericParameterKind.This)
+                    minRequired++;
+            }
+        }
+
+        if ((!hasVariadic && argSyntaxes.Count > genericParams.Count) || argSyntaxes.Count < minRequired)
+        {
+            var errNode = argSyntaxes[0];
+            context.Diagnostics.ReportGenericArityMismatch(
+                errNode.GetSpan() ?? fallbackSyntax?.GetSpan() ?? default,
+                sym.Name.Text,
+                genericParams.Count,
+                argSyntaxes.Count,
+                errNode.GetSource() ?? fallbackSyntax?.GetSource());
+        }
+
+        int limit = Math.Min(genericParams.Count, Math.Min(argSyntaxes.Count, resolvedArgs.Count));
+        for (int i = 0; i < limit; i++)
+        {
+            if (context.GetGenericParameterSymbol(genericParams[i]) is not { } gp)
+                continue;
+
+            if (GetExpectedLiteralKindName(gp.ParameterKind) is { } expectedKindText)
+            {
+                var argType = resolvedArgs[i];
+                if (argType.IsLiteral && argType.AsLiteral is { } lit && MatchesLiteralParameterKind(gp.ParameterKind, lit.LiteralKind))
+                    continue;
+
+                if (!argType.IsError && !argType.IsUnresolved)
+                {
+                    var argNode = argSyntaxes[i];
+                    context.Diagnostics.ReportInvalidLiteralGenericArgument(
+                        argNode.GetSpan() ?? default,
+                        sym.Name.Text,
+                        gp.Name.Text,
+                        expectedKindText,
+                        argType.IsLiteral && argType.AsLiteral is { } wrongLit
+                            ? wrongLit.RawText ?? argType.ToDisplayString(context)
+                            : argType.ToDisplayString(context),
+                        argNode.GetSource());
+                }
+            }
+        }
+    }
+
+    private void ReportMissingLiteralGenericArgument(TextSpan siteSpan, Symbol callableSym, Text.SourceText? siteSource)
+    {
+        IReadOnlyList<SymbolHandle> gps = callableSym switch
+        {
+            FunctionSymbol fn => fn.GenericParameters,
+            MethodSymbol ms => ms.GenericParameters,
+            _ => []
+        };
+        string paramName = "v";
+        foreach (var gpH in gps)
+        {
+            if (context.GetGenericParameterSymbol(gpH) is { } gp && GetExpectedLiteralKindName(gp.ParameterKind) is not null)
+            {
+                paramName = gp.Name.Text;
+                break;
+            }
+        }
+
+        (TextSpan? declSpan, SourceText? declSource) = ResolutionContext.GetSymbolDeclarationLocation(callableSym);
+        context.Diagnostics.ReportMissingGenericArguments(
+            siteSpan,
+            callableSym.Name.Text,
+            paramName,
+            isLiteralParam: true,
+            siteSource,
+            declSpan,
+            declSource);
     }
 
     /// <summary>

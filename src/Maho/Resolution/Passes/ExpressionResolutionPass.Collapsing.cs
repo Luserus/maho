@@ -249,8 +249,11 @@ internal sealed partial class ExpressionResolutionPass
                                 }
                             }
                         }
+                        bool hasReceiverParam = m.Parameters.Count > 0 &&
+                            context.GetParameterSymbol(m.Parameters[0])?.Syntax?.Declarator.IsReceiver == true;
                         context.ResolvedTree.AddReference(access, ResolutionContext.GetHandle(m));
                         context.ResolvedTree.AddReference(call, ResolutionContext.GetHandle(m));
+                        RecordCallableIntrinsicInvokeReference(call, hasReceiverParam ? KnownIntrinsics.Delegate : KnownIntrinsics.Function);
                         context.SetExpressionType(call, m.ReturnType);
                         return m.ReturnType;
                     }
@@ -569,6 +572,21 @@ internal sealed partial class ExpressionResolutionPass
     /// <returns><see langword="true"/> if a matching implicit conversion was found; otherwise <see langword="false"/>.</returns>
     private bool TryResolveImplicitCast(TypeRef from, TypeRef to, out MethodSymbol? castMethod) =>
         TryResolveCastOperator(OperatorKind.ImplicitCast, from, to, out castMethod);
+
+    private bool IsAssignableOrImplicitCast(TypeRef target, TypeRef source, SyntaxNode? useSiteSyntax)
+    {
+        if (target.IsAssignableFrom(source, context))
+            return true;
+
+        if (TryResolveImplicitCast(source, target, out var castMethod))
+        {
+            if (useSiteSyntax is not null && castMethod is not null)
+                context.ResolvedTree.AddSecondaryReference(useSiteSyntax, ResolutionContext.GetHandle(castMethod));
+            return true;
+        }
+
+        return false;
+    }
 
     /// <summary>
     /// Searches for a user-defined conversion operator (<see cref="OperatorKind.ImplicitCast"/> or

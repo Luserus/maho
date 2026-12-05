@@ -438,6 +438,7 @@ internal sealed partial class DeclarationResolutionPass
                     _ => baseType
                 };
                 symbol.IsAlias = isAliasReceiver;
+                context.RecordReceiverIntrinsicReference(symbol.Syntax.Declarator, symbol.Syntax.Declarator.ReceiverKind);
                 return;
             }
         }

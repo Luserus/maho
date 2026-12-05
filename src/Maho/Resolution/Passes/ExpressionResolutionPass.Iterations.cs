@@ -147,8 +147,7 @@ internal sealed partial class ExpressionResolutionPass
                     if (collapsed.IsResolved || collapsed.IsSpecial)
                         SetVariableSymbolType(sym, collapsed);
                 }
-                else if (symType is not null && !symType.Value.IsAssignableFrom(itemType, context) &&
-                         !TryResolveImplicitCast(itemType, symType.Value, out _))
+                else if (symType is not null && !IsAssignableOrImplicitCast(symType.Value, itemType, declarator))
                 {
                     context.Diagnostics.ReportAssignmentTypeMismatch(
                         declarator.Identifier.GetSpan() ?? default,
@@ -194,8 +193,7 @@ internal sealed partial class ExpressionResolutionPass
                             var lhsElemType = context.GetExpressionType(lhsElemExpr) ?? TypeRef.Unresolved;
                             var rhsElemType = tupleSemantic.Elements[i].Type;
 
-                            if (!lhsElemType.IsAssignableFrom(rhsElemType, context) &&
-                                !TryResolveImplicitCast(rhsElemType, lhsElemType, out _))
+                            if (!IsAssignableOrImplicitCast(lhsElemType, rhsElemType, lhsElemExpr))
                             {
                                 context.Diagnostics.ReportAssignmentTypeMismatch(
                                     lhsElemExpr.GetSpan() ?? default,
@@ -218,8 +216,7 @@ internal sealed partial class ExpressionResolutionPass
             }
             else
             {
-                if (!varType.IsAssignableFrom(itemType, context) &&
-                    !TryResolveImplicitCast(itemType, varType, out _))
+                if (!IsAssignableOrImplicitCast(varType, itemType, forExpr.VariableExpression))
                 {
                     context.Diagnostics.ReportAssignmentTypeMismatch(
                         forExpr.VariableExpression.GetSpan() ?? default,
@@ -313,8 +310,7 @@ internal sealed partial class ExpressionResolutionPass
             {
                 CollapseExpression(yieldStmt.Expression, expectedItemType, scope, containingFunction);
             }
-            else if (!expectedItemType.IsAssignableFrom(yieldedType, context) &&
-                     !TryResolveImplicitCast(yieldedType, expectedItemType, out _))
+            else if (!IsAssignableOrImplicitCast(expectedItemType, yieldedType, yieldStmt.Expression))
             {
                 context.Diagnostics.ReportYieldTypeMismatch(
                     yieldStmt.Expression.GetSpan() ?? yieldStmt.Keyword.Span,

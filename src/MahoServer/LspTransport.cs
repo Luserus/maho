@@ -78,13 +78,17 @@ public sealed class LspTransport
     {
         byte[] jsonBytes = JsonSerializer.SerializeToUtf8Bytes(payload, JsonOptions);
         byte[] headerBytes = Encoding.ASCII.GetBytes($"Content-Length: {jsonBytes.Length}\r\n\r\n");
+        byte[] frame = new byte[headerBytes.Length + jsonBytes.Length];
+        Buffer.BlockCopy(headerBytes, 0, frame, 0, headerBytes.Length);
+        Buffer.BlockCopy(jsonBytes, 0, frame, headerBytes.Length, jsonBytes.Length);
 
         await writeLock.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            await output.WriteAsync(headerBytes, cancellationToken).ConfigureAwait(false);
-            await output.WriteAsync(jsonBytes, cancellationToken).ConfigureAwait(false);
-            await output.FlushAsync(cancellationToken).ConfigureAwait(false);
+            // Never pass a caller cancellation token into the stream write itself so a canceled debounce
+            // cannot abort after emitting Content-Length and corrupt subsequent LSP framing.
+            await output.WriteAsync(frame, CancellationToken.None).ConfigureAwait(false);
+            await output.FlushAsync(CancellationToken.None).ConfigureAwait(false);
         }
         finally
         {

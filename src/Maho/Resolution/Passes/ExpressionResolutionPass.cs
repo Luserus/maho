@@ -445,8 +445,7 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
                             source: returnStmt.GetSource());
                     }
                 }
-                else if (!expectedReturnType.IsAssignableFrom(returnedType, context) &&
-                         !TryResolveImplicitCast(returnedType, expectedReturnType, out _))
+                else if (!IsAssignableOrImplicitCast(expectedReturnType, returnedType, expr))
                 {
                     if (TypeRef.IsNonContiguousSplitBase(expectedReturnType, returnedType, context, out var splitBaseName))
                     {
@@ -772,7 +771,7 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
                     if (ContainsUncollapsedLiteral(initType))
                     {
                         var collapsed = CollapseExpression(initExpr, st, scope, containingFunction);
-                        if (collapsed.IsError || (!st.IsAssignableFrom(collapsed, context) && !TryResolveImplicitCast(collapsed, st, out _)))
+                        if (collapsed.IsError || !IsAssignableOrImplicitCast(st, collapsed, initExpr))
                         {
                             context.Diagnostics.ReportAssignmentTypeMismatch(
                                 initExpr.GetSpan() ?? default,
@@ -796,8 +795,7 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
                         }
 
                         // Type check explicit variable initialization: check assignability or implicit conversion
-                        if (!st.IsAssignableFrom(initType, context) &&
-                            !TryResolveImplicitCast(initType, st, out _))
+                        if (!IsAssignableOrImplicitCast(st, initType, initExpr))
                         {
                             if (TypeRef.IsNonContiguousSplitBase(st, initType, context, out var splitBaseName))
                             {

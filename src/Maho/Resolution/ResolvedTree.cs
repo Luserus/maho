@@ -9,6 +9,7 @@ namespace Maho.Resolution;
 internal sealed class ResolvedTree
 {
     private readonly Dictionary<SyntaxNode, SymbolHandle> references = [];
+    private readonly Dictionary<SyntaxNode, List<SymbolHandle>> secondaryReferences = [];
     private readonly Dictionary<MemberAccessExpression, SymbolHandle> arrowOperatorReferences = [];
     private readonly Dictionary<SyntaxNode, SymbolHandle> allocationOperatorReferences = [];
     private readonly Dictionary<SyntaxNode, InterfaceConformance> conformances = [];
@@ -16,6 +17,9 @@ internal sealed class ResolvedTree
 
     /// <summary> Gets all syntax-to-symbol bindings registered in this tree. </summary>
     public IReadOnlyDictionary<SyntaxNode, SymbolHandle> References => references;
+
+    /// <summary> Gets supplemental operator/cast/syntax-type symbol bindings per AST node. </summary>
+    public IReadOnlyDictionary<SyntaxNode, List<SymbolHandle>> SecondaryReferences => secondaryReferences;
 
     /// <summary> Gets all <c>-&gt;</c> indirect member access operator bindings mapped to their resolved <c>Arrow</c> method. </summary>
     public IReadOnlyDictionary<MemberAccessExpression, SymbolHandle> ArrowOperatorReferences => arrowOperatorReferences;
@@ -36,6 +40,22 @@ internal sealed class ResolvedTree
     {
         references[syntax] = symbol;
         OnReferenceAdded?.Invoke(syntax, symbol);
+    }
+
+    /// <summary> Associates a supplemental symbol reference (e.g., implicit cast or syntax type intrinsic) with an AST node without overwriting its primary binding. </summary>
+    public void AddSecondaryReference(SyntaxNode syntax, SymbolHandle symbol)
+    {
+        if (symbol == default)
+            return;
+
+        if (!secondaryReferences.TryGetValue(syntax, out var list))
+        {
+            list = [];
+            secondaryReferences[syntax] = list;
+        }
+
+        if (!list.Contains(symbol))
+            list.Add(symbol);
     }
 
     /// <summary> Associates an object creation node with its resolved <c>New</c> operator symbol. </summary>
@@ -76,6 +96,7 @@ internal sealed class ResolvedTree
     public void RemoveReference(SyntaxNode syntax)
     {
         references.Remove(syntax);
+        secondaryReferences.Remove(syntax);
         if (syntax is MemberAccessExpression ma)
             arrowOperatorReferences.Remove(ma);
         allocationOperatorReferences.Remove(syntax);
@@ -133,6 +154,7 @@ internal sealed class ResolvedTree
     public void Clear()
     {
         references.Clear();
+        secondaryReferences.Clear();
         allocationOperatorReferences.Clear();
         conformances.Clear();
         resolvedTypes.Clear();

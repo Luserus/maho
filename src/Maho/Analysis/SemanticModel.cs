@@ -23,6 +23,7 @@ public sealed class SemanticModel
     public SyntaxTree SyntaxTree { get; }
 
     internal Dictionary<SyntaxNode, SymbolHandle> NodeSymbols { get; }
+    internal Dictionary<SyntaxNode, List<SymbolHandle>> SecondaryReferences { get; }
     internal Dictionary<MemberAccessExpression, SymbolHandle> ArrowOperatorReferences { get; }
     internal Dictionary<Expression, TypeRef> ExpressionTypes { get; }
     internal Dictionary<LiteralExpression, ResolvedLiteralInfo> LiteralInfos { get; }
@@ -40,7 +41,8 @@ public sealed class SemanticModel
         Dictionary<LiteralExpression, ResolvedLiteralInfo> literalInfos,
         Dictionary<SymbolHandle, ControlFlowGraph> controlFlowGraphs,
         List<ResolvedTree.MacroInvocationSite>? macroInvocations = null,
-        Dictionary<MemberAccessExpression, SymbolHandle>? arrowOperatorReferences = null)
+        Dictionary<MemberAccessExpression, SymbolHandle>? arrowOperatorReferences = null,
+        Dictionary<SyntaxNode, List<SymbolHandle>>? secondaryReferences = null)
     {
         Compilation = compilation;
         SyntaxTree = syntaxTree;
@@ -61,6 +63,20 @@ public sealed class SemanticModel
                 var src = ma.GetSource();
                 if (src is null || ReferenceEquals(src, syntaxTree.SourceText))
                     ArrowOperatorReferences[ma] = symH;
+            }
+        }
+        if (secondaryReferences is not null)
+        {
+            SecondaryReferences = secondaryReferences;
+        }
+        else
+        {
+            SecondaryReferences = [];
+            foreach (var (secNode, symList) in compilation.Context.ResolvedTree.SecondaryReferences)
+            {
+                var src = secNode.GetSource();
+                if (src is null || ReferenceEquals(src, syntaxTree.SourceText))
+                    SecondaryReferences[secNode] = [.. symList];
             }
         }
     }
@@ -184,7 +200,9 @@ public sealed class SemanticModel
         int offset = GetOffset(line, column);
         Symbol? symbol = TryResolveArrowAtPosition(node, ancestors, offset, out _, out var arrowSym)
             ? arrowSym
-            : ResolveSymbolAtNode(node, ancestors);
+            : TryResolveCallParenAtPosition(node, ancestors, offset, out _, out var parenSym)
+                ? parenSym
+                : ResolveSymbolAtNode(node, ancestors);
         if (symbol is null)
             return null;
 
@@ -224,7 +242,9 @@ public sealed class SemanticModel
         int offset = GetOffset(line, column);
         Symbol? symbol = TryResolveArrowAtPosition(node, ancestors, offset, out _, out var arrowSym)
             ? arrowSym
-            : ResolveSymbolAtNode(node, ancestors);
+            : TryResolveCallParenAtPosition(node, ancestors, offset, out _, out var parenSym)
+                ? parenSym
+                : ResolveSymbolAtNode(node, ancestors);
         if (symbol is null)
             return [];
 
@@ -270,9 +290,6 @@ public sealed class SemanticModel
                 if (boundHandle == targetHandle)
                 {
                     var refSource = refNode.GetSource();
-                    if (refSource is not null && !ReferenceEquals(refSource, tree.SourceText))
-                        continue;
-
                     if (localParentSpan is { } pSpan)
                     {
                         if ((localParentSource is not null && !ReferenceEquals(refSource ?? tree.SourceText, localParentSource)) ||
@@ -281,32 +298,165 @@ public sealed class SemanticModel
                             continue;
                     }
 
-                    var span = GetReferenceHighlightSpan(refNode) ?? refNode.GetSpan() ?? default;
-                    var spanInfo = TextSpanInfo.FromSpan(span, tree.SourceText);
-                    string? contextLine = GetContextLine(tree.SourceText, span);
-                    if (seenRefs.Add((tree.FilePath, spanInfo.Start, spanInfo.Length)))
-                        results.Add(new ReferenceLocation(tree.FilePath, spanInfo, false, contextLine));
+                    TryAddNodeReference(tree, refNode, results, seenRefs);
+                }
+            }
+
+            foreach (var (secNode, secHandles) in model.SecondaryReferences)
+            {
+                foreach (var secHandle in secHandles)
+                {
+                    if (secHandle == targetHandle)
+                    {
+                        TryAddNodeReference(tree, secNode, results, seenRefs);
+                        break;
+                    }
                 }
             }
 
             foreach (var (arrowAccess, arrowBoundHandle) in model.ArrowOperatorReferences)
             {
-                if (!MatchesArrowTarget(symbol, targetHandle, arrowBoundHandle))
-                    continue;
-
-                var refSource = arrowAccess.GetSource();
-                if (refSource is not null && !ReferenceEquals(refSource, tree.SourceText))
-                    continue;
-
-                var dotSpan = arrowAccess.Dot.Span;
-                var spanInfo = TextSpanInfo.FromSpan(dotSpan, tree.SourceText);
-                string? contextLine = GetContextLine(tree.SourceText, dotSpan);
-                if (seenRefs.Add((tree.FilePath, spanInfo.Start, spanInfo.Length)))
-                    results.Add(new ReferenceLocation(tree.FilePath, spanInfo, false, contextLine));
+                if (arrowBoundHandle == targetHandle)
+                    TryAddArrowReference(tree, arrowAccess, results, seenRefs);
             }
         }
 
         return results;
+    }
+
+    /// <summary>
+    /// LSP CodeLens: collects visible reference counts and usage locations for declarations in this file.
+    /// Counts exclude each symbol's own declaration site, matching standard IDE CodeLens behavior.
+    /// </summary>
+    /// <returns>Ordered list of CodeLens summaries for declarations in this syntax tree.</returns>
+    public IReadOnlyList<CodeLensInfo> GetCodeLenses()
+    {
+        var context = Compilation.Context;
+        var entries = new List<(Symbol Symbol, SymbolHandle Handle, TextSpanInfo NameSpanInfo, List<ReferenceLocation> Locations, HashSet<(string FilePath, int Start, int Length)> SeenRefs)>();
+        var indexByHandle = new Dictionary<SymbolHandle, int>();
+
+        void AddCandidate(Symbol symbol)
+        {
+            var declSyntax = GetSymbolDeclarationSyntax(symbol);
+            if (declSyntax is null || !ReferenceEquals(declSyntax.GetSource(), SyntaxTree.SourceText))
+                return;
+
+            if (GetSymbolNameSpan(symbol) is not { } nameSpan ||
+                nameSpan.Length <= 0 ||
+                nameSpan.Start < 0 ||
+                nameSpan.End > SyntaxTree.SourceText.Length)
+                return;
+
+            var handle = ResolutionContext.GetHandle(symbol);
+            if (indexByHandle.ContainsKey(handle))
+                return;
+
+            var nameSpanInfo = TextSpanInfo.FromSpan(nameSpan, SyntaxTree.SourceText);
+            var seen = new HashSet<(string FilePath, int Start, int Length)>
+            {
+                (SyntaxTree.FilePath, nameSpanInfo.Start, nameSpanInfo.Length)
+            };
+
+            indexByHandle[handle] = entries.Count;
+            entries.Add((symbol, handle, nameSpanInfo, new List<ReferenceLocation>(), seen));
+        }
+
+        foreach (var sym in context.TypeSymbols) AddCandidate(sym);
+        foreach (var sym in context.NestedTypeSymbols) AddCandidate(sym);
+        foreach (var sym in context.FunctionSymbols) AddCandidate(sym);
+        foreach (var sym in context.MethodSymbols) AddCandidate(sym);
+        foreach (var sym in context.PropertySymbols) AddCandidate(sym);
+        foreach (var sym in context.MacroSymbols) AddCandidate(sym);
+        foreach (var sym in context.AliasSymbols) AddCandidate(sym);
+        foreach (var sym in context.AttributeSymbols) AddCandidate(sym);
+        foreach (var sym in context.NestedAttributeSymbols) AddCandidate(sym);
+
+        if (entries.Count == 0)
+            return [];
+
+        foreach (var tree in Compilation.SyntaxTrees)
+        {
+            var model = Compilation.GetSemanticModel(tree);
+            if (model is null)
+                continue;
+
+            void RecordNodeMatch(SyntaxNode refNode, SymbolHandle boundHandle)
+            {
+                if (indexByHandle.TryGetValue(boundHandle, out int directIdx))
+                {
+                    var entry = entries[directIdx];
+                    TryAddNodeReference(tree, refNode, entry.Locations, entry.SeenRefs);
+                }
+            }
+
+            foreach (var (refNode, boundHandle) in model.NodeSymbols)
+                RecordNodeMatch(refNode, boundHandle);
+
+            foreach (var (secNode, secHandles) in model.SecondaryReferences)
+            {
+                foreach (var secHandle in secHandles)
+                    RecordNodeMatch(secNode, secHandle);
+            }
+
+            foreach (var (arrowAccess, arrowBoundHandle) in model.ArrowOperatorReferences)
+            {
+                if (indexByHandle.TryGetValue(arrowBoundHandle, out int directIdx))
+                {
+                    var entry = entries[directIdx];
+                    TryAddArrowReference(tree, arrowAccess, entry.Locations, entry.SeenRefs);
+                }
+            }
+        }
+
+        var lenses = new List<CodeLensInfo>(entries.Count);
+        foreach (var entry in entries)
+        {
+            int count = entry.Locations.Count;
+            string title = count == 1 ? "1 reference" : $"{count} references";
+            lenses.Add(new CodeLensInfo(entry.NameSpanInfo, entry.NameSpanInfo, title, entry.Locations));
+        }
+
+        lenses.Sort(static (a, b) =>
+        {
+            int lineCmp = a.Span.StartLocation.Line.CompareTo(b.Span.StartLocation.Line);
+            return lineCmp != 0 ? lineCmp : a.Span.StartLocation.Column.CompareTo(b.Span.StartLocation.Column);
+        });
+
+        return lenses;
+    }
+
+    private static void TryAddNodeReference(
+        SyntaxTree tree,
+        SyntaxNode refNode,
+        List<ReferenceLocation> results,
+        HashSet<(string FilePath, int Start, int Length)> seenRefs)
+    {
+        var refSource = refNode.GetSource();
+        if (refSource is not null && !ReferenceEquals(refSource, tree.SourceText))
+            return;
+
+        var span = GetReferenceHighlightSpan(refNode) ?? refNode.GetSpan() ?? default;
+        var spanInfo = TextSpanInfo.FromSpan(span, tree.SourceText);
+        string? contextLine = GetContextLine(tree.SourceText, span);
+        if (seenRefs.Add((tree.FilePath, spanInfo.Start, spanInfo.Length)))
+            results.Add(new ReferenceLocation(tree.FilePath, spanInfo, false, contextLine));
+    }
+
+    private static void TryAddArrowReference(
+        SyntaxTree tree,
+        MemberAccessExpression arrowAccess,
+        List<ReferenceLocation> results,
+        HashSet<(string FilePath, int Start, int Length)> seenRefs)
+    {
+        var refSource = arrowAccess.GetSource();
+        if (refSource is not null && !ReferenceEquals(refSource, tree.SourceText))
+            return;
+
+        var dotSpan = arrowAccess.Dot.Span;
+        var spanInfo = TextSpanInfo.FromSpan(dotSpan, tree.SourceText);
+        string? contextLine = GetContextLine(tree.SourceText, dotSpan);
+        if (seenRefs.Add((tree.FilePath, spanInfo.Start, spanInfo.Length)))
+            results.Add(new ReferenceLocation(tree.FilePath, spanInfo, false, contextLine));
     }
 
     /// <summary>
@@ -349,6 +499,12 @@ public sealed class SemanticModel
         {
             var arrowSpanInfo = TextSpanInfo.FromSpan(arrowAccess!.Dot.Span, SyntaxTree.SourceText);
             return new HoverInfo(arrowSpanInfo, FormatSymbolHover(arrowSym), GetQualifiedSymbolType(arrowSym), GetSymbolDocumentation(arrowSym));
+        }
+
+        if (TryResolveCallParenAtPosition(node, ancestors, offset, out var callParenSpan, out var callParenSym) && callParenSym is not null)
+        {
+            var parenSpanInfo = TextSpanInfo.FromSpan(callParenSpan, SyntaxTree.SourceText);
+            return new HoverInfo(parenSpanInfo, FormatSymbolHover(callParenSym), GetQualifiedSymbolType(callParenSym), GetSymbolDocumentation(callParenSym));
         }
 
         var nodeSpan = node.GetSpan() ?? default;
@@ -598,6 +754,14 @@ public sealed class SemanticModel
         AttributeApplication attr => attr.Name.GetSpan(),
         EnumVariantPattern evp => evp.Name.GetSpan(),
         VariablePattern vp => vp.Name.GetSpan(),
+        BinaryExpression bin => bin.OperatorToken.Span,
+        AssignmentExpression assign => assign.EqualsOperator.Span,
+        UnaryExpression unary => unary.OperatorToken.Span,
+        AsExpression asExpr => asExpr.AsKeyword.Span,
+        IndexExpression idx => idx.OpenBracketToken.Span,
+        FunctionTypeSyntax fn => fn.FuncKeyword.Span,
+        TupleType tup => tup.OpenParen.Span,
+        UniformTupleType utup => utup.OpenParen.Span,
         _ => null
     };
 
@@ -905,26 +1069,80 @@ public sealed class SemanticModel
         return false;
     }
 
-    private bool MatchesArrowTarget(Symbol targetSym, SymbolHandle targetHandle, SymbolHandle arrowBoundHandle)
+    private bool TryResolveCallParenAtPosition(
+        SyntaxNode node,
+        List<SyntaxNode> ancestors,
+        int offset,
+        out TextSpan parenSpan,
+        out Symbol? callableSymbol)
     {
-        if (arrowBoundHandle == targetHandle)
-            return true;
-
-        if (targetSym is MethodSymbol ifaceMethod &&
-            ifaceMethod.Parent is { } ifaceH &&
-            Compilation.Context.GetTypeSymbol(ifaceH) is { TypeKind: Resolution.TypeKind.Interface } ifaceSym &&
-            Compilation.Context.GetMethodSymbol(arrowBoundHandle) is { } implMethod)
+        Token? MatchParen(CallExpression c)
         {
-            if (implMethod.Flags.HasFlag(FunctionFlags.InterfaceScoped) &&
-                implMethod.ExplicitInterfaceName is { } ein &&
-                string.Equals(ein.Last.Text, ifaceSym.Name.Text, StringComparison.Ordinal))
+            var src = c.GetSource();
+            if (src is not null && !ReferenceEquals(src, SyntaxTree.SourceText))
+                return null;
+            if (offset >= c.OpenParen.Span.Start && offset < c.OpenParen.Span.End)
+                return c.OpenParen;
+            if (offset >= c.CloseParen.Span.Start && offset < c.CloseParen.Span.End)
+                return c.CloseParen;
+            return null;
+        }
+
+        CallExpression? matchedCall = null;
+        Token? matchedToken = null;
+        if (node is CallExpression directCall && MatchParen(directCall) is { } directTok)
+        {
+            matchedCall = directCall;
+            matchedToken = directTok;
+        }
+        else
+        {
+            for (int i = ancestors.Count - 1; i >= 0; i--)
             {
+                if (ancestors[i] is CallExpression ancestorCall && MatchParen(ancestorCall) is { } ancTok)
+                {
+                    matchedCall = ancestorCall;
+                    matchedToken = ancTok;
+                    break;
+                }
+            }
+        }
+
+        if (matchedCall is not null && matchedToken is not null)
+        {
+            if (SecondaryReferences.TryGetValue(matchedCall, out var secHandles))
+            {
+                foreach (var secH in secHandles)
+                {
+                    if (Compilation.Context.GetSymbol(secH) is MethodSymbol secMethod &&
+                        IsCallableInvokeMethod(secMethod))
+                    {
+                        parenSpan = matchedToken.Span;
+                        callableSymbol = secMethod;
+                        return true;
+                    }
+                }
+            }
+
+            if (NodeSymbols.TryGetValue(matchedCall, out var callH) &&
+                Compilation.Context.GetSymbol(callH) is MethodSymbol directMethod &&
+                IsCallableInvokeMethod(directMethod))
+            {
+                parenSpan = matchedToken.Span;
+                callableSymbol = directMethod;
                 return true;
             }
         }
 
+        parenSpan = default;
+        callableSymbol = null;
         return false;
     }
+
+    private static bool IsCallableInvokeMethod(MethodSymbol method) =>
+        method.Flags.HasFlag(FunctionFlags.InterfaceScoped)
+            ? method.ExplicitInterfaceName?.Last.Text is "Callable" or "CallableMut" or "CallableOnce"
+            : method.Name.Text is "Invoke" or "Call";
 
     private string FormatSymbolHover(Symbol symbol)
     {

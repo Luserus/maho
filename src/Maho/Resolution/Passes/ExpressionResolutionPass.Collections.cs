@@ -187,8 +187,7 @@ internal sealed partial class ExpressionResolutionPass
                     {
                         CollapseExpression(termExpr, expectedType, scope, containingFunction);
                     }
-                    else if (!expectedType.IsAssignableFrom(termType, context) &&
-                             !TryResolveImplicitCast(termType, expectedType, out _))
+                    else if (!IsAssignableOrImplicitCast(expectedType, termType, termExpr))
                     {
                         context.Diagnostics.ReportAssignmentTypeMismatch(
                             termExpr.GetSpan() ?? default,

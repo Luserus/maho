@@ -65,11 +65,51 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   );
 
   await client.start();
-  context.subscriptions.push({
-    dispose: () => {
-      void client?.stop();
-    },
-  });
+  context.subscriptions.push(
+    vscode.commands.registerCommand(
+      "maho.showReferences",
+      async (
+        uriStr: string,
+        position: { line: number; character: number },
+        locations: Array<{
+          uri: string;
+          range: {
+            start: { line: number; character: number };
+            end: { line: number; character: number };
+          };
+        }>
+      ) => {
+        if (!uriStr || !position) {
+          return;
+        }
+        const targetUri = vscode.Uri.parse(uriStr);
+        const targetPos = new vscode.Position(position.line, position.character);
+        const vscodeLocations = (locations ?? []).map(
+          (loc) =>
+            new vscode.Location(
+              vscode.Uri.parse(loc.uri),
+              new vscode.Range(
+                loc.range.start.line,
+                loc.range.start.character,
+                loc.range.end.line,
+                loc.range.end.character
+              )
+            )
+        );
+        await vscode.commands.executeCommand(
+          "editor.action.showReferences",
+          targetUri,
+          targetPos,
+          vscodeLocations
+        );
+      }
+    ),
+    {
+      dispose: () => {
+        void client?.stop();
+      },
+    }
+  );
 }
 
 export async function deactivate(): Promise<void> {

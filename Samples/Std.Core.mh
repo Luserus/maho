@@ -651,6 +651,18 @@ unsealed interface BitwiseNot<TResult, TOperand>
     func BitwiseNot(TOperand op) -> TResult;
 }
 
+unsealed interface Unwrap<T>
+{
+    [OperatorFunction("Unwrap")]
+    func Unwrap(this&) -> T;
+}
+
+unsealed interface Try<TReturn, TFail>
+{
+    [OperatorFunction("Try")]
+    func Try(this&) -> (TReturn | TFail);
+}
+
 [IntrinsicType("Int32")]
 struct Int32 : Addition<Int32, Int32, Int32>,
                Subtraction<Int32, Int32, Int32>,
@@ -784,17 +796,17 @@ public struct PageHeapAllocator : Allocator
     public func Allocate(this mut&, NUInt size, NUInt alignment) -> ValType mut*
     {
         mut NUInt align = alignment;
-        if (align == 0nuint)
-            align = 1nuint;
+        if (align == 0)
+            align = 1;
 
         mut NUInt reqSize = size;
-        if (reqSize == 0nuint)
-            reqSize = 1nuint;
+        if (reqSize == 0)
+            reqSize = 1;
 
         NUInt pg = this->EnsurePageSize();
         NUInt alignedStart = ((this->slabUsed + align) - 1) & ~(align - 1);
 
-        if (this->currentSlab.address != 0nuint && (alignedStart + reqSize) <= this->slabCapacity)
+        if (this->currentSlab.address != 0 && (alignedStart + reqSize) <= this->slabCapacity)
         {
             unsafe
             {
@@ -804,16 +816,16 @@ public struct PageHeapAllocator : Allocator
             }
         }
 
-        NUInt mapSize = ((reqSize + pg) - 1nuint) & ~(pg - 1);
+        NUInt mapSize = ((reqSize + pg) - 1) & ~(pg - 1);
         unsafe
         {
-            mut ValType mut* mapped = PtrFromAddressMut::<ValType>(0nuint);
-            SysError err = SysVirtualAlloc(PtrFromAddressMut::<ValType>(0nuint), mapSize, MemProt.ReadWrite, (&mapped) as (ValType mut*) mut*);
+            mut ValType mut* mapped = PtrFromAddressMut::<ValType>(0); // TODO: Use null pointer.
+            SysError err = SysVirtualAlloc(PtrFromAddressMut::<ValType>(0), mapSize, MemProt.ReadWrite, (&mapped) as (ValType mut*) mut*);
             return match (err)
             {
                 Ok =>
                 {
-                    if (reqSize <= (mapSize / 2nuint))
+                    if (reqSize <= (mapSize / 2))
                     {
                         this->currentSlab = mapped;
                         this->slabUsed = reqSize;
@@ -821,18 +833,18 @@ public struct PageHeapAllocator : Allocator
                     }
                     mapped
                 },
-                _ => PtrFromAddressMut::<ValType>(0nuint)
+                _ => PtrFromAddressMut::<ValType>(0)
             };
         }
     }
 
     public func Deallocate(this mut&, ValType* ptr, NUInt size, NUInt alignment) -> ()
     {
-        if (ptr.address == 0nuint)
+        if (ptr.address == 0)
             return;
 
         NUInt pg = this->EnsurePageSize();
-        if (size > (pg / 2nuint))
+        if (size > (pg / 2))
         {
             NUInt mapSize = ((size + pg) - 1) & ~(pg - 1);
             unsafe
@@ -1074,11 +1086,28 @@ public unsafeonly func SysArgCount() -> NUInt;
 public unsafeonly func SysGetArg(NUInt index, (UInt8*) mut* outPtr, NUInt mut* outLen) -> SysError;
 
 
-// Std.IO & Console layer
-public enum Result<T, E>
+public enum Result<T, E> : Unwrap<T>, Try<T, Never>
 {
     Ok(T value),
     Err(E error);
+
+    func Unwrap.Unwrap(this&) -> T
+    {
+        return match (*this)
+        {
+            Ok(value) => value,
+            Err(_) => unsafe { SysAbort() }
+        };
+    }
+
+    func Try.Try(this&) -> (T | Never)
+    {
+        return match (*this)
+        {
+            Ok(value) => value,
+            Err(_) => unsafe { SysAbort() }
+        };
+    }
 }
 
 public struct IoError
@@ -1121,11 +1150,11 @@ public struct StreamReader : Reader, Seeker, Destructor
     internal func EnsureHandle(this mut&) -> Result<NUInt, IoError>
     {
         if (this->isOpen)
-            return Result::<NUInt, IoError>.Ok(this->handle);
+            return Result<NUInt, IoError>.Ok(this->handle);
 
         unsafe
         {
-            mut NUInt h = 0nuint;
+            mut NUInt h = 0;
             SysError err = SysStdHandle(this->stdKind, (&h) as NUInt mut*);
             return match (err)
             {
@@ -1133,9 +1162,9 @@ public struct StreamReader : Reader, Seeker, Destructor
                 {
                     this->handle = h;
                     this->isOpen = true;
-                    Result::<NUInt, IoError>.Ok(h)
+                    Result<NUInt, IoError>.Ok(h)
                 },
-                _ => Result::<NUInt, IoError>.Err(new IoError { kind = err })
+                _ => Result<NUInt, IoError>.Err(new IoError { kind = err })
             };
         }
     }
@@ -1149,17 +1178,17 @@ public struct StreamReader : Reader, Seeker, Destructor
             {
                 unsafe
                 {
-                    mut NUInt count = 0nuint;
+                    mut NUInt count = 0;
                     UInt8 mut* rawPtr = buf as UInt8 mut*;
                     SysError err = SysRead(h, rawPtr as ValType mut*, buf->Length, (&count) as NUInt mut*);
                     match (err)
                     {
-                        Ok => Result::<NUInt, IoError>.Ok(count),
-                        _ => Result::<NUInt, IoError>.Err(new IoError { kind = err })
+                        Ok => Result<NUInt, IoError>.Ok(count),
+                        _ => Result<NUInt, IoError>.Err(new IoError { kind = err })
                     }
                 }
             },
-            Err(e) => Result::<NUInt, IoError>.Err(e)
+            Err(e) => Result<NUInt, IoError>.Err(e)
         };
     }
 
@@ -1172,12 +1201,12 @@ public struct StreamReader : Reader, Seeker, Destructor
             {
                 unsafe
                 {
-                    mut UInt64 pos = 0u64;
+                    mut UInt64 pos = 0;
                     SysError err = SysSeek(h, offset, whence, (&pos) as UInt64 mut*);
                     match (err)
                     {
-                        Ok => Result::<UInt64, IoError>.Ok(pos),
-                        _ => Result::<UInt64, IoError>.Err(new IoError { kind = err })
+                        Ok => Result<UInt64, IoError>.Ok(pos),
+                        _ => Result<UInt64, IoError>.Err(new IoError { kind = err })
                     }
                 }
             },
@@ -1188,16 +1217,16 @@ public struct StreamReader : Reader, Seeker, Destructor
     public func Stat(this&) -> Result<SysFileInfo, IoError>
     {
         if (!this->isOpen)
-            return Result::<SysFileInfo, IoError>.Err(new IoError { kind = SysError.InvalidHandle });
+            return Result<SysFileInfo, IoError>.Err(new IoError { kind = SysError.InvalidHandle });
 
         unsafe
         {
-            mut SysFileInfo info = new SysFileInfo { size = 0u64, modifiedUnixNanos = 0u64, kind = FileKind.Unknown };
+            mut SysFileInfo info = new SysFileInfo { size = 0, modifiedUnixNanos = 0, kind = FileKind.Unknown };
             SysError err = SysStatHandle(this->handle, (&info) as SysFileInfo mut*);
             return match (err)
             {
-                Ok => Result::<SysFileInfo, IoError>.Ok(info),
-                _ => Result::<SysFileInfo, IoError>.Err(new IoError { kind = err })
+                Ok => Result<SysFileInfo, IoError>.Ok(info),
+                _ => Result<SysFileInfo, IoError>.Err(new IoError { kind = err })
             };
         }
     }
@@ -1205,19 +1234,19 @@ public struct StreamReader : Reader, Seeker, Destructor
     public func Close(this mut&) -> Result<(), IoError>
     {
         if (!this->isOpen)
-            return Result::<(), IoError>.Ok(());
+            return Result<(), IoError>.Ok(());
 
         this->isOpen = false;
         if (!this->ownsHandle)
-            return Result::<(), IoError>.Ok(());
+            return Result<(), IoError>.Ok(());
 
         unsafe
         {
             SysError err = SysClose(this->handle);
             return match (err)
             {
-                Ok => Result::<(), IoError>.Ok(()),
-                _ => Result::<(), IoError>.Err(new IoError { kind = err })
+                Ok => Result<(), IoError>.Ok(()),
+                _ => Result<(), IoError>.Err(new IoError { kind = err })
             };
         }
     }
@@ -1246,7 +1275,7 @@ public struct StreamWriter : Writer, Seeker, Destructor
 
         unsafe
         {
-            mut NUInt h = 0nuint;
+            mut NUInt h = 0;
             SysError err = SysStdHandle(this->stdKind, (&h) as NUInt mut*);
             return match (err)
             {
@@ -1254,9 +1283,9 @@ public struct StreamWriter : Writer, Seeker, Destructor
                 {
                     this->handle = h;
                     this->isOpen = true;
-                    Result::<NUInt, IoError>.Ok(h)
+                    Result<NUInt, IoError>.Ok(h)
                 },
-                _ => Result::<NUInt, IoError>.Err(new IoError { kind = err })
+                _ => Result<NUInt, IoError>.Err(new IoError { kind = err })
             };
         }
     }
@@ -1270,17 +1299,17 @@ public struct StreamWriter : Writer, Seeker, Destructor
             {
                 unsafe
                 {
-                    mut NUInt count = 0nuint;
+                    mut NUInt count = 0;
                     UInt8* rawPtr = data as UInt8*;
                     SysError err = SysWrite(h, rawPtr as ValType*, data->Length, (&count) as NUInt mut*);
                     match (err)
                     {
-                        Ok => Result::<NUInt, IoError>.Ok(count),
-                        _ => Result::<NUInt, IoError>.Err(new IoError { kind = err })
+                        Ok => Result<NUInt, IoError>.Ok(count),
+                        _ => Result<NUInt, IoError>.Err(new IoError { kind = err })
                     }
                 }
             },
-            Err(e) => Result::<NUInt, IoError>.Err(e)
+            Err(e) => Result<NUInt, IoError>.Err(e)
         };
     }
 
@@ -1291,7 +1320,7 @@ public struct StreamWriter : Writer, Seeker, Destructor
         {
             Ok(h) =>
             {
-                mut NUInt total = 0nuint;
+                mut NUInt total = 0;
                 mut Bool done = false;
                 mut SysError writeErr = SysError.Ok;
                 unsafe
@@ -1299,7 +1328,7 @@ public struct StreamWriter : Writer, Seeker, Destructor
                     ValType* basePtr = (data as UInt8*) as ValType*;
                     while (total < data->Length && !done)
                     {
-                        mut NUInt stepWritten = 0nuint;
+                        mut NUInt stepWritten = 0;
                         ValType* curPtr = PtrByteOffset(basePtr, total);
                         NUInt remaining = data->Length - total;
                         SysError err = SysWrite(h, curPtr, remaining, (&stepWritten) as NUInt mut*);
@@ -1307,7 +1336,7 @@ public struct StreamWriter : Writer, Seeker, Destructor
                         {
                             Ok =>
                             {
-                                if (stepWritten == 0nuint)
+                                if (stepWritten == 0)
                                 {
                                     writeErr = SysError.IoError;
                                     done = true;
@@ -1327,8 +1356,8 @@ public struct StreamWriter : Writer, Seeker, Destructor
                 }
                 match (writeErr)
                 {
-                    Ok => Result::<(), IoError>.Ok(()),
-                    _ => Result::<(), IoError>.Err(new IoError { kind = writeErr })
+                    Ok => Result<(), IoError>.Ok(()),
+                    _ => Result<(), IoError>.Err(new IoError { kind = writeErr })
                 }
             },
             Err(e) => Result::<(), IoError>.Err(e)
@@ -1347,8 +1376,8 @@ public struct StreamWriter : Writer, Seeker, Destructor
                     SysError err = SysFlush(h);
                     match (err)
                     {
-                        Ok => Result::<(), IoError>.Ok(()),
-                        _ => Result::<(), IoError>.Err(new IoError { kind = err })
+                        Ok => Result<(), IoError>.Ok(()),
+                        _ => Result<(), IoError>.Err(new IoError { kind = err })
                     }
                 }
             },
@@ -1365,32 +1394,32 @@ public struct StreamWriter : Writer, Seeker, Destructor
             {
                 unsafe
                 {
-                    mut UInt64 pos = 0u64;
+                    mut UInt64 pos = 0;
                     SysError err = SysSeek(h, offset, whence, (&pos) as UInt64 mut*);
                     match (err)
                     {
-                        Ok => Result::<UInt64, IoError>.Ok(pos),
-                        _ => Result::<UInt64, IoError>.Err(new IoError { kind = err })
+                        Ok => Result<UInt64, IoError>.Ok(pos),
+                        _ => Result<UInt64, IoError>.Err(new IoError { kind = err })
                     }
                 }
             },
-            Err(e) => Result::<UInt64, IoError>.Err(e)
+            Err(e) => Result<UInt64, IoError>.Err(e)
         };
     }
 
     public func Stat(this&) -> Result<SysFileInfo, IoError>
     {
         if (!this->isOpen)
-            return Result::<SysFileInfo, IoError>.Err(new IoError { kind = SysError.InvalidHandle });
+            return Result<SysFileInfo, IoError>.Err(new IoError { kind = SysError.InvalidHandle });
 
         unsafe
         {
-            mut SysFileInfo info = new SysFileInfo { size = 0u64, modifiedUnixNanos = 0u64, kind = FileKind.Unknown };
+            mut SysFileInfo info = new SysFileInfo { size = 0, modifiedUnixNanos = 0, kind = FileKind.Unknown };
             SysError err = SysStatHandle(this->handle, (&info) as SysFileInfo mut*);
             return match (err)
             {
-                Ok => Result::<SysFileInfo, IoError>.Ok(info),
-                _ => Result::<SysFileInfo, IoError>.Err(new IoError { kind = err })
+                Ok => Result<SysFileInfo, IoError>.Ok(info),
+                _ => Result<SysFileInfo, IoError>.Err(new IoError { kind = err })
             };
         }
     }
@@ -1398,19 +1427,19 @@ public struct StreamWriter : Writer, Seeker, Destructor
     public func Close(this mut&) -> Result<(), IoError>
     {
         if (!this->isOpen)
-            return Result::<(), IoError>.Ok(());
+            return Result<(), IoError>.Ok(());
 
         this->isOpen = false;
         if (!this->ownsHandle)
-            return Result::<(), IoError>.Ok(());
+            return Result<(), IoError>.Ok(());
 
         unsafe
         {
             SysError err = SysClose(this->handle);
             return match (err)
             {
-                Ok => Result::<(), IoError>.Ok(()),
-                _ => Result::<(), IoError>.Err(new IoError { kind = err })
+                Ok => Result<(), IoError>.Ok(()),
+                _ => Result<(), IoError>.Err(new IoError { kind = err })
             };
         }
     }
@@ -1423,19 +1452,19 @@ public struct File
         UInt8[]& pathBytes = path as UInt8[]&;
         unsafe
         {
-            mut NUInt h = 0nuint;
+            mut NUInt h = 0;
             UInt8* pathPtr = pathBytes as UInt8*;
             SysError err = SysOpen(pathPtr, pathBytes->Length, OpenAccess.Read, CreateDisposition.OpenExisting, 0u32, (&h) as NUInt mut*);
             return match (err)
             {
-                Ok => Result::<StreamReader, IoError>.Ok(new StreamReader
+                Ok => Result<StreamReader, IoError>.Ok(new StreamReader
                 {
                     handle = h,
                     stdKind = StreamKind.Stdin,
                     isOpen = true,
                     ownsHandle = true
                 }),
-                _ => Result::<StreamReader, IoError>.Err(new IoError { kind = err })
+                _ => Result<StreamReader, IoError>.Err(new IoError { kind = err })
             };
         }
     }
@@ -1445,19 +1474,19 @@ public struct File
         UInt8[]& pathBytes = path as UInt8[]&;
         unsafe
         {
-            mut NUInt h = 0nuint;
+            mut NUInt h = 0;
             UInt8* pathPtr = pathBytes as UInt8*;
-            SysError err = SysOpen(pathPtr, pathBytes->Length, OpenAccess.Write, CreateDisposition.CreateAlways, 420u32, (&h) as NUInt mut*);
+            SysError err = SysOpen(pathPtr, pathBytes->Length, OpenAccess.Write, CreateDisposition.CreateAlways, 420, (&h) as NUInt mut*);
             return match (err)
             {
-                Ok => Result::<StreamWriter, IoError>.Ok(new StreamWriter
+                Ok => Result<StreamWriter, IoError>.Ok(new StreamWriter
                 {
                     handle = h,
                     stdKind = StreamKind.Stdout,
                     isOpen = true,
                     ownsHandle = true
                 }),
-                _ => Result::<StreamWriter, IoError>.Err(new IoError { kind = err })
+                _ => Result<StreamWriter, IoError>.Err(new IoError { kind = err })
             };
         }
     }
@@ -1467,19 +1496,19 @@ public struct File
         UInt8[]& pathBytes = path as UInt8[]&;
         unsafe
         {
-            mut NUInt h = 0nuint;
+            mut NUInt h = 0;
             UInt8* pathPtr = pathBytes as UInt8*;
-            SysError err = SysOpen(pathPtr, pathBytes->Length, OpenAccess.WriteAppend, CreateDisposition.OpenOrCreate, 420u32, (&h) as NUInt mut*);
+            SysError err = SysOpen(pathPtr, pathBytes->Length, OpenAccess.WriteAppend, CreateDisposition.OpenOrCreate, 420, (&h) as NUInt mut*);
             return match (err)
             {
-                Ok => Result::<StreamWriter, IoError>.Ok(new StreamWriter
+                Ok => Result<StreamWriter, IoError>.Ok(new StreamWriter
                 {
                     handle = h,
                     stdKind = StreamKind.Stdout,
                     isOpen = true,
                     ownsHandle = true
                 }),
-                _ => Result::<StreamWriter, IoError>.Err(new IoError { kind = err })
+                _ => Result<StreamWriter, IoError>.Err(new IoError { kind = err })
             };
         }
     }
@@ -1522,14 +1551,14 @@ public struct Console
     internal func WriteSliceAll(Writer mut& writer, UInt8[]& bytes) -> Result<(), IoError>
     {
         NUInt totalLen = bytes->Length;
-        if (totalLen == 0nuint)
-            return Result::<(), IoError>.Ok(());
+        if (totalLen == 0)
+            return Result<(), IoError>.Ok(());
 
         Result<NUInt, IoError> wRes = writer->Write(bytes);
         return match (wRes)
         {
-            Ok(n) => Result::<(), IoError>.Ok(()),
-            Err(e) => Result::<(), IoError>.Err(e)
+            Ok(n) => Result<(), IoError>.Ok(()),
+            Err(e) => Result<(), IoError>.Err(e)
         };
     }
 
@@ -1549,6 +1578,11 @@ public struct Console
         Console.Write("\n");
     }
 
+    public func WriteLine()
+    {
+        Console.Write("\n");
+    }
+
     public func ErrorWrite(Str& text) -> ()
     {
         Console.WriteSliceAll(Console.Err, text as UInt8[]&);
@@ -1557,6 +1591,11 @@ public struct Console
     public func ErrorWriteLine(Str& text) -> ()
     {
         Console.ErrorWrite(text);
+        Console.ErrorWrite("\n");
+    }
+
+    public func ErrorWriteLine()
+    {
         Console.ErrorWrite("\n");
     }
 

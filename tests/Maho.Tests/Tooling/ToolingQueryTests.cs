@@ -1623,4 +1623,337 @@ public class ToolingQueryTests : IDisposable
         Assert.Equal("literal Distance.km<v : int>() -> Distance", sfxHover!.DisplayString);
         Assert.Equal("Std::Function<Distance>", sfxHover.QualifiedType);
     }
+
+    [Fact]
+    public void GetCodeLenses_ComputesAccurateReferenceCountsAndUsageLocationsExcludingDeclarations()
+    {
+        string defsSrc = """
+            public struct Widget
+            {
+                public int32 Value;
+
+                public func Ping(this&) -> int32
+                {
+                    return this->Value;
+                }
+            }
+
+            public func Unused() -> ()
+            {
+            }
+            """;
+
+        string useSrc = """
+            public func Run(Widget mut& w) -> int32
+            {
+                Widget localCopy = new Widget { Value = 1 };
+                return localCopy.Ping();
+            }
+            """;
+
+        string defsPath = Path.Combine(testDir, "Defs.mh");
+        string usePath = Path.Combine(testDir, "Use.mh");
+        File.WriteAllText(defsPath, defsSrc);
+        File.WriteAllText(usePath, useSrc);
+
+        var comp = MahoCompiler.AnalyzeFiles([preludePath, defsPath, usePath], testDir);
+        Assert.False(comp.HasErrors, string.Join("\n", comp.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
+
+        var lenses = comp.GetCodeLenses(defsPath);
+        Assert.Equal(3, lenses.Count); // Widget, Ping, Unused (field Value excluded)
+
+        // Line 1: struct Widget (referenced 2 times in Use.mh: param type 'Widget' and 'new Widget' / local 'Widget' type)
+        var widgetLens = Assert.Single(lenses, l => l.Span.StartLocation.Line == 1);
+        Assert.True(widgetLens.Locations.Count >= 2);
+        Assert.Equal($"{widgetLens.Locations.Count} references", widgetLens.Title);
+        Assert.All(widgetLens.Locations, loc =>
+        {
+            Assert.False(loc.IsDeclaration);
+            Assert.Equal(usePath, loc.FilePath);
+        });
+
+        // Line 5: func Ping (called once in Use.mh)
+        var pingLens = Assert.Single(lenses, l => l.Span.StartLocation.Line == 5);
+        Assert.Equal("1 reference", pingLens.Title);
+        Assert.Single(pingLens.Locations);
+        Assert.Equal(usePath, pingLens.Locations[0].FilePath);
+
+        // Line 11: func Unused (0 references)
+        var unusedLens = Assert.Single(lenses, l => l.Span.StartLocation.Line == 11);
+        Assert.Equal("0 references", unusedLens.Title);
+        Assert.Empty(unusedLens.Locations);
+    }
+
+    [Fact]
+    public void GetCodeLenses_And_FindReferences_IncludeOperatorsSyntaxTypesAndImplicitCasts()
+    {
+        string appSrc = """
+            public interface MyAdd<TLeft, TRight, TRet>
+            {
+                [OperatorFunction("Addition")]
+                func Add(TLeft lhs, TRight rhs) -> TRet;
+            }
+
+            public interface MyImplicit<TFrom, TTo>
+            {
+                [OperatorFunction("ImplicitCast")]
+                func Cast(TFrom value) -> TTo;
+            }
+
+            public interface HasDefault
+            {
+                func DefaultPing(this&) -> int32
+                {
+                    return 7;
+                }
+            }
+
+            public interface DefaultNeg<TVal>
+            {
+                [OperatorFunction("UnaryNegation")]
+                func Negate(TVal v) -> TVal
+                {
+                    return v;
+                }
+            }
+
+            public struct BoxedInt : MyAdd<BoxedInt, BoxedInt, BoxedInt>, MyImplicit<int32, BoxedInt>, HasDefault, DefaultNeg<BoxedInt>
+            {
+                public int32 Value;
+
+                func MyAdd.Add(BoxedInt lhs, BoxedInt rhs) -> BoxedInt
+                {
+                    return new BoxedInt { Value = lhs.Value };
+                }
+
+                func MyImplicit.Cast(int32 value) -> BoxedInt
+                {
+                    return new BoxedInt { Value = value };
+                }
+
+                public func Peek(this&) -> int32
+                {
+                    return this->Value;
+                }
+
+                public func CallSelf(this&) -> int32
+                {
+                    int32 x = this->Peek();
+                    return Peek();
+                }
+            }
+
+            public func AcceptRef(BoxedInt& r) -> ()
+            {
+            }
+
+            public func AcceptBoxed(BoxedInt b) -> ()
+            {
+            }
+
+            public func UseAll(int32 n) -> ()
+            {
+                mut BoxedInt a = n;
+                BoxedInt b = n;
+                &BoxedInt alias = a;
+                AcceptRef(&a);
+                AcceptBoxed(n);
+                BoxedInt sum = a + b;
+                a += b;
+                int32 p = (a as HasDefault).DefaultPing();
+                BoxedInt neg = -a;
+                var d = a.Peek;
+                int32 pv = d();
+                int32 cs = a.CallSelf();
+            }
+            """;
+
+        string appPath = Path.Combine(testDir, "App.mh");
+        File.WriteAllText(appPath, appSrc);
+
+        var comp = MahoCompiler.AnalyzeFiles([preludePath, appPath], testDir);
+        Assert.False(comp.HasErrors, string.Join("\n", comp.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
+
+        var preludeLenses = comp.GetCodeLenses(preludePath);
+        var appLenses = comp.GetCodeLenses(appPath);
+
+        static int LineOf(string src, string marker)
+        {
+            int idx = src.IndexOf(marker, StringComparison.Ordinal);
+            Assert.True(idx >= 0, $"Marker not found: {marker}");
+            return src[..idx].Count(c => c == '\n') + 1;
+        }
+
+        // 1. Operator usage ('+' and '+=') increments BoxedInt.MyAdd.Add (including inside CallSelf: 'Peek() + x'),
+        //    NOT explicitly-implemented interface MyAdd.Add
+        var implAddLens = Assert.Single(appLenses, l => l.Span.StartLocation.Line == LineOf(appSrc, "func MyAdd.Add"));
+        Assert.Equal("2 references", implAddLens.Title);
+        Assert.Contains(implAddLens.Locations, l => l.FilePath == appPath && l.Span.StartLocation.Line == LineOf(appSrc, "a + b;"));
+        Assert.Contains(implAddLens.Locations, l => l.FilePath == appPath && l.Span.StartLocation.Line == LineOf(appSrc, "a += b;"));
+
+        var ifaceAddLens = Assert.Single(appLenses, l => l.Span.StartLocation.Line == LineOf(appSrc, "func Add(TLeft"));
+        Assert.Equal("0 references", ifaceAddLens.Title);
+
+        // 1b. Default interface implementations ARE counted on the interface method when not overridden on BoxedInt
+        var defaultPingLens = Assert.Single(appLenses, l => l.Span.StartLocation.Line == LineOf(appSrc, "func DefaultPing(this&)"));
+        Assert.Equal("1 reference", defaultPingLens.Title);
+        Assert.Contains(defaultPingLens.Locations, l => l.FilePath == appPath && l.Span.StartLocation.Line == LineOf(appSrc, "(a as HasDefault).DefaultPing()"));
+
+        var defaultNegLens = Assert.Single(appLenses, l => l.Span.StartLocation.Line == LineOf(appSrc, "func Negate(TVal"));
+        Assert.Equal("1 reference", defaultNegLens.Title);
+        Assert.Contains(defaultNegLens.Locations, l => l.FilePath == appPath && l.Span.StartLocation.Line == LineOf(appSrc, "-a;"));
+
+        // 2. Implicit cast usage increments BoxedInt.MyImplicit.Cast, NOT explicitly-implemented interface MyImplicit.Cast
+        var implCastLens = Assert.Single(appLenses, l => l.Span.StartLocation.Line == LineOf(appSrc, "func MyImplicit.Cast"));
+        Assert.Equal("3 references", implCastLens.Title);
+        Assert.Contains(implCastLens.Locations, l => l.FilePath == appPath && l.Span.StartLocation.Line == LineOf(appSrc, "mut BoxedInt a = n;"));
+        Assert.Contains(implCastLens.Locations, l => l.FilePath == appPath && l.Span.StartLocation.Line == LineOf(appSrc, "BoxedInt b = n;"));
+        Assert.Contains(implCastLens.Locations, l => l.FilePath == appPath && l.Span.StartLocation.Line == LineOf(appSrc, "AcceptBoxed(n);"));
+
+        var ifaceCastLens = Assert.Single(appLenses, l => l.Span.StartLocation.Line == LineOf(appSrc, "func Cast(TFrom"));
+        Assert.Equal("0 references", ifaceCastLens.Title);
+
+        // FindReferences on variable 'n' still works cleanly and was not overwritten by implicit casts
+        var (nDeclLine, nDeclCol) = PosAfter(appSrc, "public func UseAll(int32 ");
+        var nRefs = comp.FindReferences(appPath, nDeclLine, nDeclCol, includeDeclaration: false);
+        Assert.Equal(3, nRefs.Count);
+
+        // 3. Syntax types (BoxedInt& on AcceptRef, &BoxedInt alias, this& on Peek) increment Reference<T>
+        int refDeclLine = CompilerTestBed.FullPrelude
+            .Split('\n')
+            .Select((text, idx) => (text, idx: idx + 1))
+            .First(x => x.text.Contains("public struct Reference<T>", StringComparison.Ordinal))
+            .idx;
+        var referenceStructLens = Assert.Single(preludeLenses, l => l.Span.StartLocation.Line == refDeclLine);
+        Assert.Contains(referenceStructLens.Locations, l => l.FilePath == appPath && l.Span.StartLocation.Line == LineOf(appSrc, "AcceptRef(BoxedInt&"));
+        Assert.Contains(referenceStructLens.Locations, l => l.FilePath == appPath && l.Span.StartLocation.Line == LineOf(appSrc, "&BoxedInt alias"));
+        Assert.Contains(referenceStructLens.Locations, l => l.FilePath == appPath && l.Span.StartLocation.Line == LineOf(appSrc, "func Peek(this&)"));
+
+        // 4. Free function calls increment Function.Callable.Invoke, while this->Method(), Method(),
+        //    interface default bound calls, and delegates increment Delegate.Callable.Invoke
+        int fnInvokeLine = LineOf(CompilerTestBed.FullPrelude, "[IntrinsicFunction(\"Function.Invoke(TParams...)\")]") + 1;
+        int delInvokeLine = LineOf(CompilerTestBed.FullPrelude, "[IntrinsicFunction(\"Delegate.Invoke(TParams...)\")]") + 1;
+
+        var fnInvokeLens = Assert.Single(preludeLenses, l => l.Span.StartLocation.Line == fnInvokeLine);
+        Assert.Contains(fnInvokeLens.Locations, l => l.FilePath == appPath && l.Span.StartLocation.Line == LineOf(appSrc, "AcceptRef(&a)"));
+        Assert.Contains(fnInvokeLens.Locations, l => l.FilePath == appPath && l.Span.StartLocation.Line == LineOf(appSrc, "AcceptBoxed(n)"));
+        Assert.DoesNotContain(fnInvokeLens.Locations, l => l.FilePath == appPath && l.Span.StartLocation.Line == LineOf(appSrc, "this->Peek()"));
+        Assert.DoesNotContain(fnInvokeLens.Locations, l => l.FilePath == appPath && l.Span.StartLocation.Line == LineOf(appSrc, "return Peek()"));
+        Assert.DoesNotContain(fnInvokeLens.Locations, l => l.FilePath == appPath && l.Span.StartLocation.Line == LineOf(appSrc, "a.CallSelf()"));
+
+        var delInvokeLens = Assert.Single(preludeLenses, l => l.Span.StartLocation.Line == delInvokeLine);
+        Assert.Contains(delInvokeLens.Locations, l => l.FilePath == appPath && l.Span.StartLocation.Line == LineOf(appSrc, "this->Peek()"));
+        Assert.Contains(delInvokeLens.Locations, l => l.FilePath == appPath && l.Span.StartLocation.Line == LineOf(appSrc, "return Peek()"));
+        Assert.Contains(delInvokeLens.Locations, l => l.FilePath == appPath && l.Span.StartLocation.Line == LineOf(appSrc, "(a as HasDefault).DefaultPing()"));
+        Assert.Contains(delInvokeLens.Locations, l => l.FilePath == appPath && l.Span.StartLocation.Line == LineOf(appSrc, "d()"));
+        Assert.Contains(delInvokeLens.Locations, l => l.FilePath == appPath && l.Span.StartLocation.Line == LineOf(appSrc, "a.CallSelf()"));
+    }
+
+    [Fact]
+    public void CallParentheses_HoverDefinitionAndReferences_ResolveCallableInvoke()
+    {
+        string code = """
+            public struct Adder : Callable<int32, int32>
+            {
+                public int32 Base;
+
+                func Callable.Invoke(this&, int32 x) -> int32
+                {
+                    return x;
+                }
+
+                public func Bump(this&, int32 x) -> int32
+                {
+                    return this->InvokeOne(x) + InvokeOne(x);
+                }
+
+                public func InvokeOne(this&, int32 x) -> int32
+                {
+                    return x;
+                }
+            }
+
+            public func FreeAdd(int32 x) -> int32
+            {
+                return x;
+            }
+
+            public func Run() -> int32
+            {
+                Adder add = new Adder { Base = 1 };
+                int32 a = FreeAdd(5);
+                int32 b = add.Bump(5);
+                int32 c = add(5);
+                return a + b + c;
+            }
+            """;
+
+        // Provide FullPrelude with Addition for int32 in Run if needed, or avoid + on int32
+        code = code.Replace("return this->InvokeOne(x) + InvokeOne(x);", "int32 first = this->InvokeOne(x);\n        return InvokeOne(first);", StringComparison.Ordinal);
+        code = code.Replace("return a + b + c;", "return c;", StringComparison.Ordinal);
+
+        string srcPath = Path.Combine(testDir, "CallParens.mh");
+        File.WriteAllText(srcPath, code);
+
+        var comp = MahoCompiler.AnalyzeFiles([preludePath, srcPath], testDir);
+        Assert.False(comp.HasErrors, string.Join("\n", comp.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
+
+        var model = comp.GetSemanticModel(srcPath)!;
+
+        // 1. Free function call FreeAdd(5): hovering & Ctrl+Click on '(' and ')' resolve Function.Callable.Invoke
+        var (freeOpenL, freeOpenC) = PosAfter(code, "int32 a = FreeAdd");
+        var (freeCloseL, freeCloseC) = PosAfter(code, "int32 a = FreeAdd(5");
+        var freeOpenHover = model.GetHover(freeOpenL, freeOpenC);
+        var freeCloseHover = model.GetHover(freeCloseL, freeCloseC);
+        Assert.NotNull(freeOpenHover);
+        Assert.NotNull(freeCloseHover);
+        Assert.Contains("Function", freeOpenHover!.DisplayString);
+        Assert.Contains("Invoke", freeOpenHover.DisplayString);
+        Assert.Equal(freeOpenHover.DisplayString, freeCloseHover!.DisplayString);
+
+        var freeOpenDef = model.FindDefinition(freeOpenL, freeOpenC);
+        var freeCloseDef = model.FindDefinition(freeCloseL, freeCloseC);
+        Assert.NotNull(freeOpenDef);
+        Assert.NotNull(freeCloseDef);
+        Assert.Equal(preludePath, freeOpenDef!.FilePath);
+        Assert.Equal("Function", freeOpenDef.ContainerName);
+        Assert.Equal(freeOpenDef.Span, freeCloseDef!.Span);
+
+        // Hovering argument '5' inside parens still resolves the literal, NOT Callable.Invoke
+        var (argL, argC) = PosAfter(code, "int32 a = FreeAdd(");
+        var argHover = model.GetHover(argL, argC);
+        Assert.NotNull(argHover);
+        Assert.Equal("int32", argHover!.DisplayString);
+
+        // 2. Method calls this->InvokeOne(x), InvokeOne(first), add.Bump(5): '(' and ')' resolve Delegate.Callable.Invoke
+        foreach (string marker in new[] { "this->InvokeOne", "return InvokeOne", "add.Bump" })
+        {
+            var (mOpenL, mOpenC) = PosAfter(code, marker);
+            var mHover = model.GetHover(mOpenL, mOpenC);
+            Assert.NotNull(mHover);
+            Assert.Contains("Delegate", mHover!.DisplayString);
+            Assert.Contains("Invoke", mHover.DisplayString);
+
+            var mDef = model.FindDefinition(mOpenL, mOpenC);
+            Assert.NotNull(mDef);
+            Assert.Equal("Delegate", mDef!.ContainerName);
+        }
+
+        // 3. Callable object call add(5): '(' and ')' resolve Adder.Callable.Invoke
+        var (objOpenL, objOpenC) = PosAfter(code, "int32 c = add");
+        var (objCloseL, objCloseC) = PosAfter(code, "int32 c = add(5");
+        var objHover = model.GetHover(objOpenL, objOpenC);
+        Assert.NotNull(objHover);
+        Assert.Contains("Adder", objHover!.DisplayString);
+        Assert.Contains("Invoke", objHover.DisplayString);
+
+        var objDef = model.FindDefinition(objCloseL, objCloseC);
+        Assert.NotNull(objDef);
+        Assert.Equal(srcPath, objDef!.FilePath);
+        Assert.Equal("Adder", objDef.ContainerName);
+        Assert.Equal(5, objDef.SelectionSpan.StartLocation.Line);
+
+        var objRefs = model.FindReferences(objOpenL, objOpenC, includeDeclaration: false);
+        Assert.Contains(objRefs, r => r.FilePath == srcPath && r.Span.StartLocation.Line == objOpenL);
+    }
 }

@@ -18,6 +18,7 @@ internal sealed partial class ExpressionResolutionPass
 
     private int nextClosureId;
     private readonly HashSet<MemberAccessExpression> directCallMemberAccesses = [];
+    private readonly HashSet<Expression> directCallCallees = [];
 
     private static TypeRef UnwrapAliasAndDyn(TypeRef type)
     {
@@ -92,7 +93,18 @@ internal sealed partial class ExpressionResolutionPass
         Scope scope,
         SymbolHandle containingFunction)
     {
-        if (member is not MethodSymbol method || method.Flags.HasFlag(FunctionFlags.Static))
+        if (member is not MethodSymbol method)
+            return resolvedType;
+
+        if (HasFlagLiteral(method) &&
+            access.GenericArguments is not { Count: > 0 } &&
+            !directCallCallees.Contains(access))
+        {
+            ReportMissingLiteralGenericArgument(access.Identifier.Span, method, access.GetSource());
+            return TypeRef.Error;
+        }
+
+        if (method.Flags.HasFlag(FunctionFlags.Static))
             return resolvedType;
 
         if (isTypeAccess)

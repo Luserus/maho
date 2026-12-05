@@ -27,9 +27,12 @@ public sealed class LspStdioHost
     private readonly ConcurrentDictionary<string, string> openDocuments = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, HashSet<string>> publishedUrisByProject = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, CancellationTokenSource> pendingDebounce = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, CompilerWatchSubscription> watchSubscriptions = new(StringComparer.OrdinalIgnoreCase);
     private readonly SemaphoreSlim analyzeGate = new(1, 1);
+    private readonly SemaphoreSlim watchGate = new(1, 1);
 
     private bool supportsSemanticTokensRefresh;
+    private bool supportsCodeLensRefresh;
     private bool shutdownRequested;
     private int serverRequestCounter;
 
@@ -92,8 +95,21 @@ public sealed class LspStdioHost
             try { await Console.Error.WriteLineAsync($"[maho-ls] fatal error: {ex.Message}").ConfigureAwait(false); } catch { }
             return 1;
         }
+        finally
+        {
+            await DisposeWatchSubscriptionsAsync().ConfigureAwait(false);
+        }
 
         return shutdownRequested ? 0 : 1;
+    }
+
+    private async Task DisposeWatchSubscriptionsAsync()
+    {
+        foreach (var kvp in watchSubscriptions)
+        {
+            try { await kvp.Value.DisposeAsync().ConfigureAwait(false); } catch { }
+        }
+        watchSubscriptions.Clear();
     }
 
     /// <summary>
@@ -115,6 +131,22 @@ public sealed class LspStdioHost
                 method = "workspace/semanticTokens/refresh"
             }, cancellationToken).ConfigureAwait(false);
         }
+
+        await RequestCodeLensRefreshAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    private Task RequestCodeLensRefreshAsync(CancellationToken cancellationToken)
+    {
+        if (!supportsCodeLensRefresh)
+            return Task.CompletedTask;
+
+        int reqId = Interlocked.Increment(ref serverRequestCounter);
+        return transport.WriteMessageAsync(new
+        {
+            jsonrpc = "2.0",
+            id = reqId,
+            method = "workspace/codeLens/refresh"
+        }, cancellationToken);
     }
 
     private async Task<object?> HandleRequestAsync(string method, JsonElement @params, CancellationToken ct)
@@ -124,13 +156,33 @@ public sealed class LspStdioHost
             case "initialize":
                 if (@params.ValueKind == JsonValueKind.Object &&
                     @params.TryGetProperty("capabilities", out var caps) &&
-                    caps.TryGetProperty("workspace", out var wsCaps) &&
-                    wsCaps.TryGetProperty("semanticTokens", out var stCaps) &&
-                    stCaps.TryGetProperty("refreshSupport", out var rsProp) &&
-                    rsProp.ValueKind == JsonValueKind.True)
+                    caps.TryGetProperty("workspace", out var wsCaps))
                 {
-                    supportsSemanticTokensRefresh = true;
+                    if (wsCaps.TryGetProperty("semanticTokens", out var stCaps) &&
+                        stCaps.TryGetProperty("refreshSupport", out var rsProp) &&
+                        rsProp.ValueKind == JsonValueKind.True)
+                    {
+                        supportsSemanticTokensRefresh = true;
+                    }
+
+                    if (wsCaps.TryGetProperty("codeLens", out var clCaps) &&
+                        clCaps.TryGetProperty("refreshSupport", out var clRsProp) &&
+                        clRsProp.ValueKind == JsonValueKind.True)
+                    {
+                        supportsCodeLensRefresh = true;
+                    }
                 }
+
+                // Warm up the shared versioned maho-server watch stream (best-effort; also added lazily on document open)
+                string[] initWatch = [];
+                if (@params.ValueKind == JsonValueKind.Object &&
+                    @params.TryGetProperty("rootUri", out var rootUriProp) &&
+                    rootUriProp.GetString() is { } rootUri &&
+                    UriToPath(rootUri) is { } initRootPath)
+                {
+                    initWatch = [initRootPath];
+                }
+                _ = EnsureWatchRegisteredAsync(defaultVersion, initWatch, ct);
 
                 return new
                 {
@@ -157,6 +209,7 @@ public sealed class LspStdioHost
                         definitionProvider = true,
                         referencesProvider = true,
                         documentSymbolProvider = true,
+                        codeLensProvider = new { resolveProvider = false },
                         completionProvider = new { triggerCharacters = new[] { ".", ":", ">" } },
                         signatureHelpProvider = new { triggerCharacters = new[] { "(", "," } }
                     },
@@ -227,6 +280,14 @@ public sealed class LspStdioHost
                     if (path is null) return Array.Empty<object>();
                     var resp = await ExecuteToolingAsync("textDocument/documentSymbol", path, 1, 1, ct).ConfigureAwait(false);
                     return ConvertDocumentSymbols(resp?.Result);
+                }
+
+            case "textDocument/codeLens":
+                {
+                    string? path = ExtractTextDocumentPath(@params);
+                    if (path is null) return Array.Empty<object>();
+                    var resp = await ExecuteToolingAsync("textDocument/codeLens", path, 1, 1, ct).ConfigureAwait(false);
+                    return ConvertCodeLenses(path, resp?.Result);
                 }
 
             case "textDocument/completion":
@@ -311,10 +372,9 @@ public sealed class LspStdioHost
     private void ScheduleDebouncedPublish(string filePath)
     {
         var cts = new CancellationTokenSource();
-        var prev = pendingDebounce.AddOrUpdate(filePath, cts, (_, existing) =>
+        pendingDebounce.AddOrUpdate(filePath, cts, (_, existing) =>
         {
-            existing.Cancel();
-            existing.Dispose();
+            try { existing.Cancel(); } catch { }
             return cts;
         });
 
@@ -323,12 +383,24 @@ public sealed class LspStdioHost
             try
             {
                 await Task.Delay(50, cts.Token).ConfigureAwait(false);
-                await AnalyzeAndPublishAsync(filePath, cts.Token).ConfigureAwait(false);
+                if (cts.IsCancellationRequested)
+                    return;
+
+                var resp = await ExecuteToolingAsync("tooling/analyze", filePath, 1, 1, cts.Token).ConfigureAwait(false);
+                if (cts.IsCancellationRequested)
+                    return;
+
+                if (resp?.Files is { Length: > 0 } files)
+                    await PublishDiagnosticsAsync(filePath, files, CancellationToken.None).ConfigureAwait(false);
             }
             catch (OperationCanceledException) { }
             catch (Exception ex)
             {
                 try { await Console.Error.WriteLineAsync($"[maho-ls] background publish error: {ex.Message}").ConfigureAwait(false); } catch { }
+            }
+            finally
+            {
+                cts.Dispose();
             }
         });
     }
@@ -347,6 +419,8 @@ public sealed class LspStdioHost
         {
             var project = ResolveProject(filePath);
             var overrides = BuildProjectOverrides(project.SourcePaths, filePath);
+            string[] watchPaths = CollectWatchPaths(project, filePath);
+            _ = EnsureWatchRegisteredAsync(project.TargetVersion, watchPaths, ct);
 
             var request = new CompilerToolingRequest(
                 CompilerProtocol.Version,
@@ -360,7 +434,8 @@ public sealed class LspStdioHost
                 project.SourcePaths,
                 project.Options,
                 CheckOnly: true,
-                SourceOverrides: overrides);
+                SourceOverrides: overrides,
+                WatchPaths: watchPaths);
 
             var response = CompilerServerClient.QueryTooling(project.TargetVersion, request, mahoHome);
             return response;
@@ -392,7 +467,54 @@ public sealed class LspStdioHost
                 EntryFile = fullPath,
                 ImplicitTopLevel = true,
                 RootDirectory = dir
-            });
+            },
+            WatchPaths: [fullPath, dir]);
+    }
+
+    private static string[] CollectWatchPaths(CompilerProjectContext project, string focusFilePath)
+    {
+        var paths = new List<string>();
+        if (project.WatchPaths is { Count: > 0 })
+            paths.AddRange(project.WatchPaths);
+        if (project.WatchedDirectories is { Count: > 0 })
+            paths.AddRange(project.WatchedDirectories);
+        if (!string.IsNullOrWhiteSpace(project.Options.ProjectFilePath))
+            paths.Add(project.Options.ProjectFilePath);
+        if (!string.IsNullOrWhiteSpace(project.RootDirectory))
+            paths.Add(project.RootDirectory);
+        if (!string.IsNullOrWhiteSpace(focusFilePath))
+            paths.Add(focusFilePath);
+        return [.. paths];
+    }
+
+    private async Task EnsureWatchRegisteredAsync(string targetVersion, string[] watchPaths, CancellationToken ct)
+    {
+        string normVersion = CompilerServerEndpoint.NormalizeVersion(targetVersion);
+        await watchGate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            if (watchSubscriptions.TryGetValue(normVersion, out var existing))
+            {
+                if (watchPaths.Length > 0)
+                    await existing.AddWatchPathsAsync(watchPaths, ct).ConfigureAwait(false);
+                return;
+            }
+
+            var sub = await CompilerServerClient.SubscribeWatchAsync(
+                normVersion,
+                watchPaths,
+                changedPath => { _ = Task.Run(() => NotifyProjectChangedAsync()); },
+                mahoHome,
+                ct).ConfigureAwait(false);
+            watchSubscriptions[normVersion] = sub;
+        }
+        catch (FileNotFoundException) { }
+        catch (IOException) { }
+        catch (OperationCanceledException) { }
+        finally
+        {
+            watchGate.Release();
+        }
     }
 
     private Dictionary<string, string>? BuildProjectOverrides(string[] sourcePaths, string focusPath)
@@ -480,6 +602,7 @@ public sealed class LspStdioHost
             }
         }
         publishedUrisByProject[projectKey] = currentUris;
+        await RequestCodeLensRefreshAsync(ct).ConfigureAwait(false);
     }
 
     private sealed record JsonRpcResponse(
@@ -678,6 +801,53 @@ public sealed class LspStdioHost
             if (item.TryGetProperty("filePath", out var fp) && fp.GetString() is { } path && item.TryGetProperty("span", out var span))
                 list.Add(new { uri = PathToUri(path), range = ToLspRange(span) });
         }
+        return list.ToArray();
+    }
+
+    private static object[] ConvertCodeLenses(string documentPath, JsonElement? elem)
+    {
+        if (elem is not { ValueKind: JsonValueKind.Array } arr)
+            return [];
+
+        string docUri = PathToUri(documentPath);
+        var list = new List<object>(arr.GetArrayLength());
+
+        foreach (var item in arr.EnumerateArray())
+        {
+            if (!item.TryGetProperty("span", out var span) ||
+                !item.TryGetProperty("title", out var titleProp) ||
+                titleProp.GetString() is not { } title)
+                continue;
+
+            var targetSpan = item.TryGetProperty("targetSpan", out var ts) ? ts : span;
+            var targetStart = targetSpan.GetProperty("startLocation");
+            var targetPos = new
+            {
+                line = Math.Max(0, targetStart.GetProperty("line").GetInt32() - 1),
+                character = Math.Max(0, targetStart.GetProperty("column").GetInt32() - 1)
+            };
+
+            object[] locations = item.TryGetProperty("locations", out var locs)
+                ? ConvertReferences(locs)
+                : [];
+
+            list.Add(new
+            {
+                range = ToLspRange(span),
+                command = new
+                {
+                    title,
+                    command = "maho.showReferences",
+                    arguments = new object[]
+                    {
+                        docUri,
+                        targetPos,
+                        locations
+                    }
+                }
+            });
+        }
+
         return list.ToArray();
     }
 

@@ -672,4 +672,38 @@ public sealed class MiryoTests
             Directory.Delete(tempDir, true);
         }
     }
+
+    [Fact]
+    public void MiryoCommandLine_ResolveProjectContextForFile_PopulatesWatchPathsWithProjectAndReferences()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "Miryo_WatchCtx_" + Guid.NewGuid().ToString("N"));
+        string libDir = Path.Combine(tempDir, "Lib");
+        string appDir = Path.Combine(tempDir, "App");
+        Directory.CreateDirectory(libDir);
+        Directory.CreateDirectory(appDir);
+
+        try
+        {
+            string libMhpr = Path.Combine(libDir, "Lib.mhpr");
+            File.WriteAllText(libMhpr, "EntryFile : \"Lib.mh\";\nImplicitTopLevel : true;\n");
+            File.WriteAllText(Path.Combine(libDir, "Lib.mh"), "public struct LibItem;");
+
+            string appMhpr = Path.Combine(appDir, "App.mhpr");
+            File.WriteAllText(appMhpr, "EntryFile : \"Program.mh\";\nImplicitTopLevel : true;\nProjectsReferenced : [ \"../Lib/Lib.mhpr\" ];\n");
+            string programPath = Path.Combine(appDir, "Program.mh");
+            File.WriteAllText(programPath, "public struct AppEntry;");
+
+            var ctx = MiryoCommandLine.ResolveProjectContextForFile(programPath, "0.2");
+            Assert.NotNull(ctx);
+            Assert.NotNull(ctx.WatchPaths);
+
+            Assert.Contains(Path.GetFullPath(appMhpr), ctx.WatchPaths);
+            Assert.Contains(Path.GetFullPath(appDir), ctx.WatchPaths);
+            Assert.Contains(Path.GetFullPath(libMhpr), ctx.WatchPaths);
+        }
+        finally
+        {
+            Directory.Delete(tempDir, true);
+        }
+    }
 }

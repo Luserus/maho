@@ -68,7 +68,8 @@ public sealed record CompilerServerRequest(
     string RootDirectory,
     string[] SourcePaths,
     CompilerOptions Options,
-    bool CheckOnly);
+    bool CheckOnly,
+    string[]? WatchPaths = null);
 
 public sealed record CompilerServerFileResult(string SourcePath,
     IReadOnlyList<CompilerDiagnostic> Diagnostics, string? AnalysisError, bool IsInternalError);
@@ -84,7 +85,8 @@ public sealed record CompilerProjectContext(
     string RootDirectory,
     string[] SourcePaths,
     CompilerOptions Options,
-    IReadOnlyList<string>? WatchedDirectories = null);
+    IReadOnlyList<string>? WatchedDirectories = null,
+    IReadOnlyList<string>? WatchPaths = null);
 
 /// <summary>Tooling or LSP query routed to a versioned compiler daemon, optionally carrying unsaved buffer overrides.</summary>
 public sealed record CompilerToolingRequest(
@@ -99,7 +101,8 @@ public sealed record CompilerToolingRequest(
     string[]? SourcePaths = null,
     CompilerOptions? Options = null,
     bool CheckOnly = true,
-    IReadOnlyDictionary<string, string>? SourceOverrides = null);
+    IReadOnlyDictionary<string, string>? SourceOverrides = null,
+    string[]? WatchPaths = null);
 
 /// <summary>Response envelope for tooling queries, carrying optional updated file diagnostics.</summary>
 public sealed record CompilerToolingResponse(
@@ -111,6 +114,18 @@ public sealed record CompilerToolingResponse(
 /// <summary>Control message carried over a compiler daemon pipe.</summary>
 public sealed record CompilerServerControlRequest(int ProtocolVersion, string Method);
 public sealed record CompilerServerControlResponse(bool Success, string? Message = null);
+
+/// <summary>Watch subscription or update message sent by a client to register arbitrary watched files/directories on the daemon.</summary>
+public sealed record CompilerWatchRequest(
+    int ProtocolVersion,
+    string Method,
+    string[]? WatchPaths = null);
+
+/// <summary>Server-pushed change notification emitted over a <c>watch/subscribe</c> daemon stream.</summary>
+public sealed record CompilerWatchEvent(
+    string Method,
+    string ChangedPath,
+    long Generation);
 
 /// <summary>
 /// Tracks live daemon endpoints for the current user.

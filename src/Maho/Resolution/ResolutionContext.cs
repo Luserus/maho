@@ -131,9 +131,9 @@ internal sealed class ResolutionContext
     private readonly Dictionary<SymbolHandle, OwnershipFacts> ownershipFacts = [];
     private readonly Dictionary<string, Dictionary<SyntaxNode, SymbolHandle>> treeNodeSymbols = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, Dictionary<Expression, TypeRef>> treeExpressionTypes = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<string, Dictionary<LiteralExpression, Text.ResolvedLiteralInfo>> treeLiteralInfos = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, Dictionary<LiteralExpression, ResolvedLiteralInfo>> treeLiteralInfos = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, List<ResolvedTree.MacroInvocationSite>> treeMacroInvocations = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<LiteralExpression, Text.ResolvedLiteralInfo> literalInfos = [];
+    private readonly Dictionary<LiteralExpression, ResolvedLiteralInfo> literalInfos = [];
     private readonly Dictionary<Expression, ConstantValue> constantValues = [];
 
     /// <summary> Records an expanded macro or literal-macro invocation span against its originating syntax tree. </summary>
@@ -164,7 +164,7 @@ internal sealed class ResolutionContext
         list.Add(site);
     }
 
-    public void SetLiteralInfo(LiteralExpression literal, Text.ResolvedLiteralInfo info)
+    public void SetLiteralInfo(LiteralExpression literal, ResolvedLiteralInfo info)
     {
         literalInfos[literal] = info;
         if (CurrentTreeFilePath != null)
@@ -178,7 +178,7 @@ internal sealed class ResolutionContext
         }
     }
 
-    public bool TryGetLiteralInfo(LiteralExpression literal, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out Maho.Text.ResolvedLiteralInfo? info) =>
+    public bool TryGetLiteralInfo(LiteralExpression literal, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out ResolvedLiteralInfo? info) =>
         literalInfos.TryGetValue(literal, out info);
 
     public void SetConstantValue(Expression expr, ConstantValue value) => constantValues[expr] = value;
@@ -492,8 +492,8 @@ internal sealed class ResolutionContext
         SymbolName memberPath,
         Scope scope,
         bool typesOnly,
-        Maho.Text.TextSpan diagnosticSpan,
-        Maho.Text.SourceText? diagnosticSource,
+        TextSpan diagnosticSpan,
+        SourceText? diagnosticSource,
         bool reportAmbiguity,
         out bool isAmbiguousAcrossModules)
     {
@@ -514,7 +514,10 @@ internal sealed class ResolutionContext
         {
             isAmbiguousAcrossModules = true;
             if (reportAmbiguity)
-                Diagnostics.ReportAmbiguousModuleMember(diagnosticSpan, qualifier.Value, memberPath.ToDisplayString(), diagnosticSource);
+            {
+                var candidates = BuildAmbiguityCandidates(this, matchingGroups.Select(static g => g[0]), includeParamSignature: false);
+                Diagnostics.ReportAmbiguousModuleMember(diagnosticSpan, qualifier.Value, memberPath.ToDisplayString(), diagnosticSource, candidates);
+            }
             return [];
         }
 
@@ -525,8 +528,8 @@ internal sealed class ResolutionContext
         Token qualifier,
         SymbolName nsPath,
         Scope scope,
-        Maho.Text.TextSpan diagnosticSpan,
-        Maho.Text.SourceText? diagnosticSource,
+        TextSpan diagnosticSpan,
+        SourceText? diagnosticSource,
         bool reportAmbiguity)
     {
         var targets = ResolveModuleTargets(qualifier, scope, out _);
@@ -553,7 +556,12 @@ internal sealed class ResolutionContext
         }
 
         if (reportAmbiguity && result.Count > 1)
-            Diagnostics.ReportAmbiguousModuleMember(diagnosticSpan, qualifier.Value, nsPath.ToDisplayString(), diagnosticSource);
+        {
+            var candidates = result
+                .Select(r => new AmbiguityCandidate($"{r.Item1.ModuleName}::{nsPath.ToDisplayString()}"))
+                .ToList();
+            Diagnostics.ReportAmbiguousModuleMember(diagnosticSpan, qualifier.Value, nsPath.ToDisplayString(), diagnosticSource, candidates);
+        }
 
         return result;
     }
@@ -1341,7 +1349,7 @@ internal sealed class ResolutionContext
 
         SyntaxNode? GetArgSite(int index) => index < argSyntaxes.Count ? argSyntaxes[index] : fallbackSyntax;
         TextSpan GetArgSpan(int index) => GetArgSite(index)?.GetSpan() ?? default;
-        Text.SourceText? GetArgSource(int index) => GetArgSite(index)?.GetSource();
+        SourceText? GetArgSource(int index) => GetArgSite(index)?.GetSource();
 
         for (int i = 0; i < count; i++)
         {
@@ -2759,7 +2767,7 @@ internal sealed class ResolutionContext
     /// <returns>A tuple containing node symbols, expression types, literal escape info, and control flow graphs for the syntax tree.</returns>
     public (Dictionary<SyntaxNode, SymbolHandle> NodeSymbols,
             Dictionary<Expression, TypeRef> ExpressionTypes,
-            Dictionary<LiteralExpression, Maho.Text.ResolvedLiteralInfo> LiteralInfos,
+            Dictionary<LiteralExpression, ResolvedLiteralInfo> LiteralInfos,
             Dictionary<SymbolHandle, ControlFlow.ControlFlowGraph> ControlFlowGraphs,
             List<ResolvedTree.MacroInvocationSite> MacroInvocations) ExtractTreeBindings(SyntaxTree tree)
     {
@@ -2770,7 +2778,7 @@ internal sealed class ResolutionContext
             ? new Dictionary<Expression, TypeRef>(exprs)
             : [];
         var literals = treeLiteralInfos.TryGetValue(tree.FilePath, out var lits)
-            ? new Dictionary<LiteralExpression, Maho.Text.ResolvedLiteralInfo>(lits)
+            ? new Dictionary<LiteralExpression, ResolvedLiteralInfo>(lits)
             : [];
         var macroInvocations = treeMacroInvocations.TryGetValue(tree.FilePath, out var macros)
             ? new List<ResolvedTree.MacroInvocationSite>(macros)
@@ -2809,6 +2817,11 @@ internal sealed class ResolutionContext
         foreach (var (ma, arrowHandle) in model.ArrowOperatorReferences)
         {
             ResolvedTree.AddArrowOperatorReference(ma, arrowHandle);
+        }
+        foreach (var (secNode, secHandles) in model.SecondaryReferences)
+        {
+            foreach (var secHandle in secHandles)
+                ResolvedTree.AddSecondaryReference(secNode, secHandle);
         }
 
         if (!treeExpressionTypes.TryGetValue(path, out var exprs))
@@ -2923,6 +2936,87 @@ internal sealed class ResolutionContext
             return handle.ToString() ?? string.Empty;
 
         return GetQualifiedSymbolName(sym, context, includeModule);
+    }
+
+    internal static (TextSpan? Span, SourceText? Source) GetSymbolDeclarationLocation(Symbol sym) => sym switch
+    {
+        FunctionSymbol fn => (fn.Syntax?.Signature.Identifier.GetSpan() ?? fn.Syntax?.GetSpan(), fn.Syntax?.GetSource()),
+        MethodSymbol m => (m.Syntax?.Signature.Identifier.GetSpan() ?? m.Syntax?.GetSpan(), m.Syntax?.GetSource()),
+        PropertySymbol p => (p.Syntax?.Identifier.GetSpan() ?? p.Syntax?.GetSpan(), p.Syntax?.GetSource()),
+        FieldSymbol f => (f.Syntax?.GetSpan(), f.Syntax?.GetSource()),
+        GlobalVariableSymbol g => (g.Syntax?.GetSpan(), g.Syntax?.GetSource()),
+        ConstantSymbol c => (c.Syntax?.GetSpan(), c.Syntax?.GetSource()),
+        TypeSymbol t => (t.Syntax?.Name.GetSpan() ?? t.Syntax?.GetSpan(), t.Syntax?.GetSource()),
+        NestedTypeSymbol nt => (nt.Syntax?.Name.GetSpan() ?? nt.Syntax?.GetSpan(), nt.Syntax?.GetSource()),
+        AliasSymbol al => (al.Syntax?.Name.GetSpan() ?? al.Syntax?.GetSpan(), al.Syntax?.GetSource()),
+        _ => (null, null)
+    };
+
+    internal static List<AmbiguityCandidate> BuildAmbiguityCandidates(
+        ResolutionContext? context,
+        IEnumerable<Symbol> symbols,
+        bool includeParamSignature = false)
+    {
+        var list = new List<AmbiguityCandidate>();
+        foreach (var sym in symbols)
+        {
+            string baseName = GetQualifiedSymbolName(sym, context, includeModule: true);
+            if (includeParamSignature && context is not null)
+            {
+                IReadOnlyList<SymbolHandle>? paramHandles = sym switch
+                {
+                    FunctionSymbol fn => fn.Parameters,
+                    MethodSymbol m => m.Parameters,
+                    _ => null
+                };
+                if (paramHandles is not null)
+                {
+                    var paramTypes = new List<string>(paramHandles.Count);
+                    foreach (var pH in paramHandles)
+                    {
+                        if (context.GetParameterSymbol(pH) is { } p)
+                            paramTypes.Add(p.Type.ToDisplayString(context));
+                    }
+                    baseName = $"{baseName}({string.Join(", ", paramTypes)})";
+                }
+            }
+            var (span, source) = GetSymbolDeclarationLocation(sym);
+            list.Add(new AmbiguityCandidate(baseName, span, source));
+        }
+        return list;
+    }
+
+    internal static bool AreSamePartialType(IReadOnlyList<Symbol> symbols)
+    {
+        if (symbols.Count <= 1)
+            return false;
+
+        var first = symbols[0];
+        if (first is TypeSymbol firstType)
+        {
+            if (!firstType.Flags.HasFlag(TypeFlags.Partial))
+                return false;
+
+            for (int i = 1; i < symbols.Count; i++)
+                if (symbols[i] is not TypeSymbol other || other.Name != firstType.Name || other.ContainingNamespace != firstType.ContainingNamespace || !other.Flags.HasFlag(TypeFlags.Partial))
+                    return false;
+
+            return true;
+        }
+
+        if (first is NestedTypeSymbol firstNested)
+        {
+            if (!firstNested.Flags.HasFlag(TypeFlags.Partial))
+                return false;
+
+            for (int i = 1; i < symbols.Count; i++)
+                if (symbols[i] is not NestedTypeSymbol other || other.Name != firstNested.Name || other.Parent != firstNested.Parent || !other.Flags.HasFlag(TypeFlags.Partial))
+                    return false;
+
+            return true;
+        }
+
+        return false;
     }
 
     public static string GetQualifiedSymbolName(Symbol sym, ResolutionContext? context, bool includeModule = false)
@@ -3184,5 +3278,29 @@ internal sealed class ResolutionContext
             default:
                 throw new ArgumentOutOfRangeException(nameof(type), $"Unhandled type syntax: {type.GetType().FullName}");
         }
+    }
+
+    internal void RecordIntrinsicTypeReference(SyntaxNode? node, string intrinsicName)
+    {
+        if (node is null || !DiscoveredIntrinsics.TryGet(intrinsicName, out var handle))
+            return;
+
+        var unwrapped = UnwrapAlias(handle);
+        if (unwrapped != default)
+            ResolvedTree.AddSecondaryReference(node, unwrapped);
+    }
+
+    internal void RecordReceiverIntrinsicReference(SyntaxNode? declarator, ReceiverKind receiverKind)
+    {
+        string? intrinsicName = receiverKind switch
+        {
+            ReceiverKind.Reference or ReceiverKind.Alias => KnownIntrinsics.Reference,
+            ReceiverKind.MutReference or ReceiverKind.MutAlias => KnownIntrinsics.MutableReference,
+            ReceiverKind.Pointer => KnownIntrinsics.Pointer,
+            ReceiverKind.MutPointer => KnownIntrinsics.MutablePointer,
+            _ => null
+        };
+        if (intrinsicName is not null)
+            RecordIntrinsicTypeReference(declarator, intrinsicName);
     }
 }

@@ -144,6 +144,14 @@ public sealed class Compilation
         GetSemanticModel(filePath)?.GetDocumentSymbols() ?? [];
 
     /// <summary>
+    /// LSP CodeLens: computes declaration reference lenses across the compilation for the given file.
+    /// </summary>
+    /// <param name="filePath">The source file path.</param>
+    /// <returns>A list of CodeLens entries ordered by declaration position.</returns>
+    public IReadOnlyList<CodeLensInfo> GetCodeLenses(string filePath) =>
+        GetSemanticModel(filePath)?.GetCodeLenses() ?? [];
+
+    /// <summary>
     /// LSP Completions: provides completion items at the given file and position.
     /// </summary>
     /// <param name="filePath">The source file path.</param>

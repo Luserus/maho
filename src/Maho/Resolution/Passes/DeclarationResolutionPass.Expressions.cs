@@ -305,7 +305,7 @@ internal sealed partial class DeclarationResolutionPass
                     var memberName = new SymbolPart(access.Identifier);
                     var candidates = targetScope.GetLocalSymbols(memberName);
 
-                    MethodSymbol? chosen = null;
+                    var ifaceMatches = new List<MethodSymbol>();
 
                     // Priority 1: interface-scoped method matching interface name
                     foreach (var cand in candidates)
@@ -313,29 +313,23 @@ internal sealed partial class DeclarationResolutionPass
                         if (cand is MethodSymbol m && m.Flags.HasFlag(FunctionFlags.InterfaceScoped))
                         {
                             if (m.ExplicitInterfaceName is { } ein && ein.Last.Equals(asInterfaceType.Name))
-                            {
-                                chosen = m;
-                                break;
-                            }
+                                ifaceMatches.Add(m);
                         }
                     }
 
                     // Priority 2: ordinary method
-                    if (chosen is null)
+                    if (ifaceMatches.Count == 0)
                     {
                         foreach (var cand in candidates)
                         {
                             if (cand is MethodSymbol m && !m.Flags.HasFlag(FunctionFlags.InterfaceScoped))
-                            {
-                                chosen = m;
-                                break;
-                            }
+                                ifaceMatches.Add(m);
                         }
                     }
 
-                    if (chosen is not null)
+                    if (ifaceMatches.Count == 1)
                     {
-                        context.ResolvedTree.AddReference(access, ResolutionContext.GetHandle(chosen));
+                        context.ResolvedTree.AddReference(access, ResolutionContext.GetHandle(ifaceMatches[0]));
                         return;
                     }
                 }
@@ -362,7 +356,8 @@ internal sealed partial class DeclarationResolutionPass
                             return f.Flags.HasFlag(VariableFlags.Static);
                         return true;
                     }).ToList();
-                    if (accessible.Count > 0)
+                    if (accessible.Count == 1 && variantSyms.Count == 1 &&
+                        !(accessible[0] is MethodSymbol mSym && mSym.Flags.HasFlag(FunctionFlags.Literal)))
                     {
                         context.ResolvedTree.AddReference(access, ResolutionContext.GetHandle(accessible[0]));
                         return;

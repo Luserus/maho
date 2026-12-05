@@ -60,11 +60,22 @@ internal sealed partial class ExpressionResolutionPass
 
             if (matchedModules.Count > 1)
             {
+                var candidates = matchedModules
+                    .Select(m =>
+                    {
+                        var (mSpan, mSource) = ResolutionContext.GetSymbolDeclarationLocation(m.Sym);
+                        return new Diagnostics.AmbiguityCandidate(
+                            ResolutionContext.GetQualifiedSymbolName(m.Sym, m.Mod, includeModule: true),
+                            mSpan,
+                            mSource);
+                    })
+                    .ToList();
                 context.Diagnostics.ReportAmbiguousModuleMember(
                     access.Identifier.Span,
                     access.Expression is ScopeResolutionExpression sr ? sr.Qualifier.Value : memberName,
                     memberName,
-                    access.GetSource());
+                    access.GetSource(),
+                    candidates);
                 return TypeRef.Error;
             }
 
@@ -193,16 +204,49 @@ internal sealed partial class ExpressionResolutionPass
 
             if (sumType is not null || unionSemantic is not null)
             {
-                MethodSymbol? declaredMethod = null;
+                var declaredMethods = new List<MethodSymbol>();
                 if (sumType is not null)
                 {
                     foreach (var methodHandle in sumType.Methods)
                     {
                         if (context.GetMethodSymbol(methodHandle) is { } m && m.Name.Text == memberName)
+                            declaredMethods.Add(m);
+                    }
+                }
+
+                MethodSymbol? declaredMethod = null;
+                if (declaredMethods.Count == 1)
+                {
+                    declaredMethod = declaredMethods[0];
+                }
+                else if (declaredMethods.Count > 1)
+                {
+                    if (activeCallForCallee.TryGetValue(access, out var sumCallCtx))
+                    {
+                        var entries = declaredMethods.Select(m => new CallableOverloadEntry(m)).ToList();
+                        if (!TrySelectCallableOverload(
+                                entries,
+                                sumCallCtx,
+                                isTypeAccess: false,
+                                access,
+                                access.GenericArguments,
+                                scope,
+                                containingFunction,
+                                out var chosen))
                         {
-                            declaredMethod = m;
-                            break;
+                            return TypeRef.Error;
                         }
+                        declaredMethod = (MethodSymbol)chosen.Symbol;
+                    }
+                    else
+                    {
+                        context.Diagnostics.ReportAmbiguousSymbolReference(
+                            access.Identifier.Span,
+                            memberName,
+                            isCall: false,
+                            BuildAmbiguityCandidates(declaredMethods, includeParamSignature: true),
+                            access.GetSource());
+                        return TypeRef.Error;
                     }
                 }
 
@@ -306,9 +350,37 @@ internal sealed partial class ExpressionResolutionPass
             int memberGenericArity = access.GenericArguments?.Count ?? 0;
             if (explicitConf.InterfaceType.Handle is { } confIfaceH)
             {
-                var (ifaceMember, ifaceAmbiguous, _) = FindMemberInTypeHierarchy(confIfaceH, memberName, isExplicitInterfaceAccess: true, genericArity: memberGenericArity);
-                if (!ifaceAmbiguous && ifaceMember is not null)
+                var (ifaceMembers, ifaceAmbiguous, ifaceAmbiguities) = FindMembersInTypeHierarchy(confIfaceH, memberName, isExplicitInterfaceAccess: true, genericArity: memberGenericArity);
+                if (ifaceAmbiguous && ifaceAmbiguities is not null)
                 {
+                    var ifaceSymObj = (Symbol?)context.GetTypeSymbol(confIfaceH) ?? context.GetSymbol(confIfaceH);
+                    if (activeCallForCallee.TryGetValue(access, out var ifaceCallCtx) &&
+                        ifaceAmbiguities.All(static s => s is MethodSymbol or FunctionSymbol))
+                    {
+                        ifaceMembers = ResolveSiblingBaseCallCandidate(ifaceAmbiguities, ifaceCallCtx, isStaticAccessOnType && access.Expression is not TypeAsExpression, access, ifaceSymObj?.Name.Text ?? receiverType.ToDisplayString(context), scope, containingFunction) is { } resolvedBaseSym
+                            ? [resolvedBaseSym]
+                            : [];
+                        if (ifaceMembers.Count == 0)
+                            return TypeRef.Error;
+                    }
+                    else
+                    {
+                        context.Diagnostics.ReportAmbiguousMemberAccess(
+                            access.Identifier.Span,
+                            memberName,
+                            ifaceSymObj?.Name.Text ?? receiverType.ToDisplayString(context),
+                            access.GetSource(),
+                            BuildAmbiguityCandidates(ifaceAmbiguities, includeParamSignature: ifaceAmbiguities.All(static s => s is MethodSymbol or FunctionSymbol)));
+                        return TypeRef.Error;
+                    }
+                }
+
+                if (ifaceMembers.Count > 0)
+                {
+                    Symbol? ifaceMember = SelectDirectMemberCandidate(ifaceMembers, memberName, isStaticAccessOnType && access.Expression is not TypeAsExpression, access, scope, containingFunction);
+                    if (ifaceMember is null)
+                        return TypeRef.Error;
+
                     var ifaceMemberHandle = ResolutionContext.GetHandle(ifaceMember);
                     Symbol targetMember = ifaceMember;
                     if (explicitConf.MethodMap.TryGetValue(ifaceMemberHandle, out var mappedImplH) &&
@@ -387,17 +459,35 @@ internal sealed partial class ExpressionResolutionPass
         {
             bool isExplicitInterfaceAccess = access.Expression is TypeAsExpression;
             int genericArity = access.GenericArguments?.Count ?? 0;
-            var (member, isAmbiguous, _) = FindMemberInTypeHierarchy(recvHandle.Value, memberName, isExplicitInterfaceAccess, genericArity);
+            var (members, isAmbiguous, ambiguities) = FindMembersInTypeHierarchy(recvHandle.Value, memberName, isExplicitInterfaceAccess, genericArity);
 
-            if (isAmbiguous)
+            Symbol? member = null;
+            if (isAmbiguous && ambiguities is not null)
             {
                 var typeSymObj = (Symbol?)context.GetTypeSymbol(recvHandle.Value) ?? context.GetSymbol(recvHandle.Value);
-                context.Diagnostics.ReportAmbiguousMemberAccess(
-                    access.Identifier.Span,
-                    memberName,
-                    typeSymObj?.Name.Text ?? receiverType.ToString(),
-                    access.GetSource());
-                return TypeRef.Error;
+                if (activeCallForCallee.TryGetValue(access, out var callCtx) &&
+                    ambiguities.All(static s => s is MethodSymbol or FunctionSymbol))
+                {
+                    member = ResolveSiblingBaseCallCandidate(ambiguities, callCtx, isStaticAccessOnType && !isExplicitInterfaceAccess, access, typeSymObj?.Name.Text ?? receiverType.ToString(), scope, containingFunction);
+                    if (member is null)
+                        return TypeRef.Error;
+                }
+                else
+                {
+                    context.Diagnostics.ReportAmbiguousMemberAccess(
+                        access.Identifier.Span,
+                        memberName,
+                        typeSymObj?.Name.Text ?? receiverType.ToString(),
+                        access.GetSource(),
+                        BuildAmbiguityCandidates(ambiguities, includeParamSignature: ambiguities.All(static s => s is MethodSymbol or FunctionSymbol)));
+                    return TypeRef.Error;
+                }
+            }
+            else if (members.Count > 0)
+            {
+                member = SelectDirectMemberCandidate(members, memberName, isStaticAccessOnType && !isExplicitInterfaceAccess, access, scope, containingFunction);
+                if (member is null)
+                    return TypeRef.Error;
             }
 
             if (member is not null)
@@ -542,16 +632,35 @@ internal sealed partial class ExpressionResolutionPass
                 var ownership = new Maho.Resolution.Ownership.OwnershipTypeClassifier(context);
                 if (ownership.IsOwningIndirection(receiverType, out var pointeeType) && pointeeType.Handle is { } pointeeH)
                 {
-                    var (pointeeMember, pointeeAmbiguous, _) = FindMemberInTypeHierarchy(pointeeH, memberName, isExplicitInterfaceAccess: false);
-                    if (pointeeAmbiguous)
+                    int pointeeGenArity = access.GenericArguments?.Count ?? 0;
+                    var (pointeeMembers, pointeeAmbiguous, pointeeAmbiguities) = FindMembersInTypeHierarchy(pointeeH, memberName, isExplicitInterfaceAccess: false, genericArity: pointeeGenArity);
+                    Symbol? pointeeMember = null;
+                    if (pointeeAmbiguous && pointeeAmbiguities is not null)
                     {
                         var typeSymObj = (Symbol?)context.GetTypeSymbol(pointeeH) ?? context.GetSymbol(pointeeH);
-                        context.Diagnostics.ReportAmbiguousMemberAccess(
-                            access.Identifier.Span,
-                            memberName,
-                            typeSymObj?.Name.Text ?? pointeeType.ToString(),
-                            access.GetSource());
-                        return TypeRef.Error;
+                        if (activeCallForCallee.TryGetValue(access, out var pCallCtx) &&
+                            pointeeAmbiguities.All(static s => s is MethodSymbol or FunctionSymbol))
+                        {
+                            pointeeMember = ResolveSiblingBaseCallCandidate(pointeeAmbiguities, pCallCtx, isTypeAccess: false, access, typeSymObj?.Name.Text ?? pointeeType.ToString(), scope, containingFunction);
+                            if (pointeeMember is null)
+                                return TypeRef.Error;
+                        }
+                        else
+                        {
+                            context.Diagnostics.ReportAmbiguousMemberAccess(
+                                access.Identifier.Span,
+                                memberName,
+                                typeSymObj?.Name.Text ?? pointeeType.ToString(),
+                                access.GetSource(),
+                                BuildAmbiguityCandidates(pointeeAmbiguities, includeParamSignature: pointeeAmbiguities.All(static s => s is MethodSymbol or FunctionSymbol)));
+                            return TypeRef.Error;
+                        }
+                    }
+                    else if (pointeeMembers.Count > 0)
+                    {
+                        pointeeMember = SelectDirectMemberCandidate(pointeeMembers, memberName, isTypeAccess: false, access, scope, containingFunction);
+                        if (pointeeMember is null)
+                            return TypeRef.Error;
                     }
 
                     if (pointeeMember is not null)
@@ -672,7 +781,8 @@ internal sealed partial class ExpressionResolutionPass
             if (!TryUnifyExtensionTarget(ext.TargetTypeRef, receiverType, ext.GenericParameters, typeArgs))
                 continue;
 
-            Symbol? candidate = null;
+            bool foundMethod = false;
+            Symbol? fallbackInstanceCandidate = null;
             foreach (var mH in ext.Methods)
             {
                 if (context.GetMethodSymbol(mH) is { } m && m.Name.Text == memberName)
@@ -688,20 +798,26 @@ internal sealed partial class ExpressionResolutionPass
                     {
                         if (!hasReceiver)
                         {
-                            candidate = m;
-                            break;
+                            matching.Add((ext, m, typeArgs));
+                            foundMethod = true;
                         }
-                        candidate ??= m;
+                        else
+                        {
+                            fallbackInstanceCandidate ??= m;
+                        }
                     }
                     else if (hasReceiver)
                     {
-                        candidate = m;
-                        break;
+                        matching.Add((ext, m, typeArgs));
+                        foundMethod = true;
                     }
                 }
             }
 
-            if (candidate is null)
+            if (!foundMethod && fallbackInstanceCandidate is not null)
+                matching.Add((ext, fallbackInstanceCandidate, typeArgs));
+
+            if (!foundMethod && fallbackInstanceCandidate is null)
             {
                 foreach (var pH in ext.Properties)
                 {
@@ -713,43 +829,65 @@ internal sealed partial class ExpressionResolutionPass
                         bool isPropStatic = p.Flags.HasFlag(FunctionFlags.Static);
                         if (isStaticAccessOnType == isPropStatic)
                         {
-                            candidate = p;
+                            matching.Add((ext, p, typeArgs));
                             break;
                         }
                     }
                 }
             }
+        }
 
-            if (candidate is not null)
+        if (matching.Count == 0)
+            return null;
+
+        var chosenEntry = matching[0];
+        if (matching.Count > 1)
+        {
+            if (activeCallForCallee.TryGetValue(access, out var callCtx) &&
+                matching.All(static m => m.Member is MethodSymbol or FunctionSymbol))
             {
-                matching.Add((ext, candidate, typeArgs));
+                var entries = matching
+                    .Select(static m => new CallableOverloadEntry(m.Member, m.TypeArgs, m.Extension))
+                    .ToList();
+                if (!TrySelectCallableOverload(
+                        entries,
+                        callCtx,
+                        isTypeAccess: isStaticAccessOnType && access.Expression is not TypeAsExpression,
+                        access,
+                        access.GenericArguments,
+                        scope,
+                        containingFunction,
+                        out var selectedEntry,
+                        isExtensionSet: true))
+                {
+                    return TypeRef.Error;
+                }
+                chosenEntry = matching.First(m => m.Member == selectedEntry.Symbol);
+            }
+            else
+            {
+                context.Diagnostics.ReportAmbiguousExtensionMethod(
+                    access.Identifier.Span,
+                    memberName,
+                    access.GetSource(),
+                    BuildAmbiguityCandidates(matching.Select(m => m.Member), includeParamSignature: matching.All(static m => m.Member is MethodSymbol or FunctionSymbol)));
+                return TypeRef.Error;
             }
         }
 
-        if (matching.Count > 1)
-        {
-            context.Diagnostics.ReportAmbiguousExtensionMethod(access.Identifier.Span, memberName, access.GetSource());
-            return TypeRef.Error;
-        }
-
-        if (matching.Count == 1)
-        {
-            var (matchedExt, matchedMember, matchedArgs) = matching[0];
-            context.ResolvedTree.AddReference(access, ResolutionContext.GetHandle(matchedMember));
-            var memberType = GetTypeFromSymbol(matchedMember);
-            if (matchedArgs.Count > 0)
-                memberType = SubstituteTypeRef(memberType, matchedArgs);
-            return FinalizeMethodMemberAccess(
-                access,
-                matchedMember,
-                receiverType,
-                memberType,
-                isTypeAccess: isStaticAccessOnType && access.Expression is not TypeAsExpression,
-                scope,
-                containingFunction);
-        }
-
-        return null;
+        var (matchedExt, matchedMember, matchedArgs) = chosenEntry;
+        context.ResolvedTree.AddReference(access, ResolutionContext.GetHandle(matchedMember));
+        var memberType = GetTypeFromSymbol(matchedMember);
+        if (matchedArgs.Count > 0)
+            memberType = SubstituteTypeRef(memberType, matchedArgs);
+        return FinalizeMethodMemberAccess(
+            access,
+            matchedMember,
+            receiverType,
+            memberType,
+            isTypeAccess: isStaticAccessOnType && access.Expression is not TypeAsExpression,
+            scope,
+            containingFunction);
     }
 
     private bool TryUnifyExtensionTarget(
@@ -1182,7 +1320,95 @@ internal sealed partial class ExpressionResolutionPass
         return result;
     }
 
+    private Symbol? SelectDirectMemberCandidate(
+        IReadOnlyList<Symbol> members,
+        string memberName,
+        bool isTypeAccess,
+        MemberAccessExpression access,
+        Scope scope,
+        SymbolHandle containingFunction)
+    {
+        if (members.Count == 1)
+            return members[0];
+
+        if (activeCallForCallee.TryGetValue(access, out var callCtx))
+        {
+            var callableEntries = members
+                .Where(static s => s is MethodSymbol or FunctionSymbol)
+                .Select(static s => new CallableOverloadEntry(s))
+                .ToList();
+            if (callableEntries.Count > 0)
+            {
+                if (!TrySelectCallableOverload(
+                        callableEntries,
+                        callCtx,
+                        isTypeAccess,
+                        access,
+                        access.GenericArguments,
+                        scope,
+                        containingFunction,
+                        out var chosen))
+                {
+                    return null;
+                }
+                return chosen.Symbol;
+            }
+        }
+
+        var unique = members
+            .GroupBy(static s => ResolutionContext.GetHandle(s))
+            .Select(static g => g.First())
+            .ToList();
+        if (unique.Count > 1)
+        {
+            context.Diagnostics.ReportAmbiguousSymbolReference(
+                access.Identifier.Span,
+                memberName,
+                isCall: false,
+                BuildAmbiguityCandidates(unique, includeParamSignature: unique.All(static s => s is MethodSymbol or FunctionSymbol)),
+                access.GetSource());
+            return null;
+        }
+
+        return unique[0];
+    }
+
+    private Symbol? ResolveSiblingBaseCallCandidate(
+        IReadOnlyList<Symbol> ambiguities,
+        CallExpression callCtx,
+        bool isTypeAccess,
+        MemberAccessExpression access,
+        string receiverTypeName,
+        Scope scope,
+        SymbolHandle containingFunction)
+    {
+        var entries = ambiguities.Select(static s => new CallableOverloadEntry(s)).ToList();
+        return TrySelectCallableOverload(
+            entries,
+            callCtx,
+            isTypeAccess,
+            access,
+            access.GenericArguments,
+            scope,
+            containingFunction,
+            out var chosen,
+            isSiblingBaseSet: true,
+            siblingTypeName: receiverTypeName)
+            ? chosen.Symbol
+            : null;
+    }
+
     private (Symbol? Member, bool IsAmbiguous, List<Symbol>? Ambiguities) FindMemberInTypeHierarchy(
+        SymbolHandle typeHandle,
+        string memberName,
+        bool isExplicitInterfaceAccess,
+        int genericArity = 0)
+    {
+        var (members, isAmbiguous, ambiguities) = FindMembersInTypeHierarchy(typeHandle, memberName, isExplicitInterfaceAccess, genericArity);
+        return (members.Count > 0 ? members[0] : null, isAmbiguous, ambiguities);
+    }
+
+    private (IReadOnlyList<Symbol> Members, bool IsAmbiguous, List<Symbol>? Ambiguities) FindMembersInTypeHierarchy(
         SymbolHandle typeHandle,
         string memberName,
         bool isExplicitInterfaceAccess,
@@ -1191,7 +1417,7 @@ internal sealed partial class ExpressionResolutionPass
         typeHandle = context.UnwrapAlias(typeHandle);
         var typeSymObj = (Symbol?)context.GetTypeSymbol(typeHandle) ?? context.GetSymbol(typeHandle);
         if (typeSymObj is null)
-            return (null, false, null);
+            return ([], false, null);
 
         var recvScope = GetOwnedScope(typeSymObj);
         var directSyms = recvScope.GetLocalSymbols(new SymbolPart(memberName, genericArity));
@@ -1199,25 +1425,10 @@ internal sealed partial class ExpressionResolutionPass
             directSyms = recvScope.GetLocalSymbols(new SymbolPart(memberName));
         else if (directSyms.Count == 0 && genericArity == 0)
             directSyms = recvScope.GetLocalCallableSymbolsAnyArity(memberName);
-        var directAccessible = directSyms.Where(cand =>
-        {
-            if (cand is MethodSymbol m)
-            {
-                if (isExplicitInterfaceAccess)
-                    return true;
-                return !m.Flags.HasFlag(FunctionFlags.InterfaceScoped);
-            }
-            if (cand is PropertySymbol p)
-            {
-                if (isExplicitInterfaceAccess)
-                    return true;
-                return !p.Flags.HasFlag(FunctionFlags.InterfaceScoped);
-            }
-            return !isExplicitInterfaceAccess;
-        }).ToList();
+        var directAccessible = FilterAccessibleMembers(directSyms, isExplicitInterfaceAccess);
 
         if (directAccessible.Count > 0)
-            return (directAccessible[0], false, null);
+            return (directAccessible, false, null);
 
         IReadOnlyList<SymbolHandle> bases = typeSymObj switch
         {
@@ -1283,14 +1494,14 @@ internal sealed partial class ExpressionResolutionPass
         }
 
         if (bases.Count <= 1)
-            return (null, false, null);
+            return ([], false, null);
 
         bool allowInterfaceBaseLookup = isExplicitInterfaceAccess ||
             typeSymObj is GenericParameterSymbol ||
             typeSymObj is TypeSymbol { TypeKind: TypeKind.Interface } ||
             typeSymObj is NestedTypeSymbol { TypeKind: TypeKind.Interface };
 
-        var candidateBases = new List<(SymbolHandle BaseHandle, Symbol Member)>();
+        var candidateBases = new List<(SymbolHandle BaseHandle, IReadOnlyList<Symbol> Members)>();
         foreach (var bh in bases.Skip(1))
         {
             var unwrappedBh = context.UnwrapAlias(bh);
@@ -1309,50 +1520,39 @@ internal sealed partial class ExpressionResolutionPass
                 bSyms = bScope.GetLocalSymbols(new SymbolPart(memberName));
             else if (bSyms.Count == 0 && genericArity == 0)
                 bSyms = bScope.GetLocalCallableSymbolsAnyArity(memberName);
-            var bAccessible = bSyms.Where(cand =>
-            {
-                if (cand is MethodSymbol m)
-                {
-                    if (isExplicitInterfaceAccess)
-                        return true;
-                    return !m.Flags.HasFlag(FunctionFlags.InterfaceScoped);
-                }
-                if (cand is PropertySymbol p)
-                {
-                    if (isExplicitInterfaceAccess)
-                        return true;
-                    return !p.Flags.HasFlag(FunctionFlags.InterfaceScoped);
-                }
-                return !isExplicitInterfaceAccess;
-            }).ToList();
+            var bAccessible = FilterAccessibleMembers(bSyms, isExplicitInterfaceAccess);
 
             if (bAccessible.Count > 0)
             {
-                candidateBases.Add((unwrappedBh, bAccessible[0]));
+                candidateBases.Add((unwrappedBh, bAccessible));
             }
         }
 
         if (candidateBases.Count == 0)
-            return (null, false, null);
+            return ([], false, null);
 
         if (candidateBases.Count == 1)
-            return (candidateBases[0].Member, false, null);
+            return (candidateBases[0].Members, false, null);
 
         // Filter out candidates where BaseHandle is a supertype of another candidate's base handle
         var nonShadowed = candidateBases.Where(c1 =>
             !candidateBases.Any(c2 => c1.BaseHandle != c2.BaseHandle && TypeRef.IsSubtypeOf(c2.BaseHandle, c1.BaseHandle, context))
         ).ToList();
 
+        if (nonShadowed.Count == 1)
+            return (nonShadowed[0].Members, false, null);
+
         // Deduplicate identical member handles (e.g. from shared root base)
-        var uniqueMembers = nonShadowed
-            .GroupBy(c => ResolutionContext.GetHandle(c.Member))
+        var allMembers = nonShadowed
+            .SelectMany(c => c.Members)
+            .GroupBy(m => ResolutionContext.GetHandle(m))
             .Select(g => g.First())
             .ToList();
 
-        if (uniqueMembers.Count == 1)
-            return (uniqueMembers[0].Member, false, null);
+        if (allMembers.Count == 1)
+            return (allMembers, false, null);
 
-        return (null, true, uniqueMembers.Select(c => c.Member).ToList());
+        return ([], true, allMembers);
     }
 
     private Dictionary<SymbolHandle, TypeRef> BuildConstraintMemberSubstitutions(GenericParameterSymbol gp)
