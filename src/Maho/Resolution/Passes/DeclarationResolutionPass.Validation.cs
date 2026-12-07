@@ -1137,51 +1137,43 @@ internal sealed partial class DeclarationResolutionPass
                 if (constraint.Handle is { } ch && context.IsBuiltInLayoutInterface(ch))
                     continue;
 
-                if (constraint.Handle is { } trCh &&
-                    DeclarationResolutionPass.TrySatisfiesTransferHierarchyConstraint(context, def, trCh, out bool trSatisfied))
+                var check = context.CheckGenericConstraint(def, constraint, gp.EnclosingScope, default);
+                switch (check.Status)
                 {
-                    if (!trSatisfied)
-                    {
+                    case ResolutionContext.GenericConstraintCheckStatus.Inaccessible:
+                        context.Diagnostics.ReportInaccessibleInterfaceConformance(
+                            span,
+                            def.ToDisplayString(context),
+                            check.Conformance!.InterfaceType.ToDisplayString(context),
+                            check.Conformance.Accessibility.ToString().ToLowerInvariant(),
+                            gp.Syntax?.GetSource());
+                        break;
+
+                    case ResolutionContext.GenericConstraintCheckStatus.Ambiguous:
+                        context.Diagnostics.ReportAmbiguousInterfaceConformance(
+                            span,
+                            def.ToDisplayString(context),
+                            constraint.ToDisplayString(context),
+                            check.AmbiguousCandidates!.Select(c => c.ModuleName).Distinct().ToList(),
+                            gp.Syntax?.GetSource());
+                        break;
+
+                    case ResolutionContext.GenericConstraintCheckStatus.AmbiguousModule:
+                        context.Diagnostics.ReportAmbiguousModuleMember(
+                            span,
+                            check.AmbiguousModuleName!,
+                            constraint.ToDisplayString(context),
+                            gp.Syntax?.GetSource());
+                        break;
+
+                    case ResolutionContext.GenericConstraintCheckStatus.Unsatisfied:
                         context.Diagnostics.ReportDefaultGenericConstraintViolation(
                             span,
                             gp.Name.ToString(),
                             def.ToDisplayString(context),
                             constraint.ToDisplayString(context),
                             gp.Syntax?.GetSource());
-                    }
-                    continue;
-                }
-
-                if (!constraint.IsAssignableFrom(def, context))
-                {
-                    context.Diagnostics.ReportDefaultGenericConstraintViolation(
-                        span,
-                        gp.Name.ToString(),
-                        def.ToDisplayString(context),
-                        constraint.ToDisplayString(context),
-                        gp.Syntax?.GetSource());
-                }
-                else
-                {
-                    var lookup = context.ResolveInterfaceConformance(def, constraint, null, gp.EnclosingScope, default);
-                    if (lookup.Status == ResolutionContext.ConformanceLookupStatus.Inaccessible)
-                    {
-                        context.Diagnostics.ReportInaccessibleInterfaceConformance(
-                            span,
-                            def.ToDisplayString(context),
-                            lookup.Conformance!.InterfaceType.ToDisplayString(context),
-                            lookup.Conformance.Accessibility.ToString().ToLowerInvariant(),
-                            gp.Syntax?.GetSource());
-                    }
-                    else if (lookup.Status == ResolutionContext.ConformanceLookupStatus.Ambiguous)
-                    {
-                        context.Diagnostics.ReportAmbiguousInterfaceConformance(
-                            span,
-                            def.ToDisplayString(context),
-                            constraint.ToDisplayString(context),
-                            lookup.AmbiguousCandidates!.Select(c => c.ModuleName).Distinct().ToList(),
-                            gp.Syntax?.GetSource());
-                    }
+                        break;
                 }
             }
         }

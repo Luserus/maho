@@ -242,6 +242,20 @@ internal sealed partial class DeclarationResolutionPass
                     continue;
                 }
 
+                // Compiler-synthesized fieldwise defaults for Copy<Self> and Move<Self>
+                bool isTransferIntrinsic =
+                    (context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Copy, out var copyIntrH) && context.UnwrapAlias(ifaceHandle) == copyIntrH) ||
+                    (context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Move, out var moveIntrH) && context.UnwrapAlias(ifaceHandle) == moveIntrH);
+                if (isTransferIntrinsic && extensionScope is null)
+                {
+                    if (conformance is not null)
+                    {
+                        conformance.MethodMap[ifaceMethodHandle] = ifaceMethodHandle;
+                        conformance.IsCompilerSynthesized = true;
+                    }
+                    continue;
+                }
+
                 var ifaceMemberSpan = ifaceMethod.Syntax?.Signature.Identifier.GetSpan() ??
                                       ifaceMethod.Syntax?.GetSpan() ?? default;
                 var ifaceMemberSource = ifaceMethod.Syntax?.GetSource();
@@ -341,11 +355,14 @@ internal sealed partial class DeclarationResolutionPass
             _ => []
         };
 
-        foreach (var bh in bases.Skip(1))
+        if (!context.IsNonInheritInterface(ifaceHandle))
         {
-            var baseSym = context.GetTypeSymbol(bh);
-            if (baseSym is not null && baseSym.TypeKind != TypeKind.Interface)
-                candidateScopes.Add(GetOwnedScope(baseSym));
+            foreach (var bh in bases.Skip(1))
+            {
+                var baseSym = context.GetTypeSymbol(bh);
+                if (baseSym is not null && baseSym.TypeKind != TypeKind.Interface)
+                    candidateScopes.Add(GetOwnedScope(baseSym));
+            }
         }
 
         return candidateScopes;
@@ -647,7 +664,8 @@ internal sealed partial class DeclarationResolutionPass
         Dictionary<SymbolHandle, TypeRef> parentTypeArgs,
         HashSet<SymbolHandle> visited,
         List<(SymbolHandle IfaceHandle, Dictionary<SymbolHandle, TypeRef> TypeArgs)> result,
-        TypeRef? rootSelfTarget = null)
+        TypeRef? rootSelfTarget = null,
+        bool inheritedFromNonInterface = false)
     {
         if (typeRef.Handle is not { } h)
             return;
@@ -663,6 +681,9 @@ internal sealed partial class DeclarationResolutionPass
             NestedTypeSymbol nts => nts.TypeKind,
             _ => null
         };
+
+        if (ifaceKind == TypeKind.Interface && inheritedFromNonInterface && context.IsNonInheritInterface(unwrappedH))
+            return;
 
         IReadOnlyList<SymbolHandle> genericParams = sym switch
         {
@@ -713,8 +734,9 @@ internal sealed partial class DeclarationResolutionPass
             _ => []
         };
 
+        bool nextInherited = inheritedFromNonInterface || (ifaceKind != TypeKind.Interface);
         foreach (var bt in baseTypes)
-            CollectInterfaceChain(bt, currentTypeArgs, visited, result, rootSelfTarget);
+            CollectInterfaceChain(bt, currentTypeArgs, visited, result, rootSelfTarget, nextInherited);
     }
 
     private bool IsTypeEquivalent(TypeRef a, TypeRef b)

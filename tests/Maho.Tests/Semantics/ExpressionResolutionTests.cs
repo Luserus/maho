@@ -413,6 +413,86 @@ public sealed partial class ExpressionResolutionTests
     }
 
     [Fact]
+    public void AsCast_UnrelatedTypesAndMissingInterfaceConformance_ReportsMH2045()
+    {
+        var invalidComp = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+            public interface IUnused
+            {
+                func Ping(this&) -> int32;
+            }
+
+            public struct Plain
+            {
+                public int32 v;
+            }
+
+            public func BadStrToBox(Str& s) -> Box<Str>
+            {
+                return s as Box<Str>;
+            }
+
+            public func BadPrimitive(int32 n) -> bool
+            {
+                return n as bool;
+            }
+
+            public func BadBareInterface(Plain p) -> IUnused
+            {
+                return p as IUnused;
+            }
+
+            public func BadRefInterface(Plain& p) -> IUnused&
+            {
+                return p as IUnused&;
+            }
+
+            public func BadConstPtrToMutPtr(int32* p) -> int32 mut*
+            {
+                return p as int32 mut*;
+            }
+            """);
+
+        Assert.True(invalidComp.HasErrors);
+        Assert.Equal(5, invalidComp.Diagnostics.Count(d => d.Code == "MH2045"));
+    }
+
+    [Fact]
+    public void AsCast_ValidExplicitCast_MutBorrowToMutPtr_And_StringLiteral_Succeed()
+    {
+        var validComp = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+            public interface ExplicitCastToSlice : ExplicitCast<uint8[]&>;
+
+            public extension Str : ExplicitCast<uint8[]&>
+            {
+                func ExplicitCast.Cast(this&) -> uint8[]&
+                {
+                    return &this->data;
+                }
+            }
+
+            public extension MutableReference<nuint> : ExplicitCast<nuint mut*>
+            {
+                func ExplicitCast.Cast(this&) -> nuint mut*
+                {
+                    return default;
+                }
+            }
+
+            public func TakeMutPtr(nuint mut* ptr) -> () {}
+            public func TakeSlice(uint8[]& bytes) -> () {}
+
+            public func ValidCasts() -> ()
+            {
+                mut nuint h = 0;
+                TakeMutPtr((&h) as nuint mut*);
+                TakeSlice("abc" as uint8[]&);
+            }
+            """);
+
+        Assert.False(validComp.HasErrors, string.Join("\n", validComp.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
+    }
+
+    [Fact]
     public void Diagnostic_BinaryTypeMismatch_ReportsMH2001()
     {
         var compilation = Compilation.FromSource($$"""

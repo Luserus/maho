@@ -755,6 +755,7 @@ internal sealed partial class SymbolDiscoveryPass
                 MatchingKeywordKind.Static => TypeFlags.Static,
                 MatchingKeywordKind.Partial => TypeFlags.Partial,
                 MatchingKeywordKind.Untagged => TypeFlags.Untagged,
+                MatchingKeywordKind.NonInherit => TypeFlags.NonInherit,
                 _ => TypeFlags.None
             };
         }

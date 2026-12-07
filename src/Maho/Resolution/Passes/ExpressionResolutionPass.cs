@@ -947,11 +947,22 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
         SyntaxNode syntaxNode,
         Scope scope,
         SymbolHandle containingFunction,
-        Token? explicitModuleQualifier = null)
+        Token? explicitModuleQualifier = null) =>
+        ValidateConformanceConversion(srcType, destType, syntaxNode, scope, containingFunction, explicitModuleQualifier, out _);
+
+    internal InterfaceConformance? ValidateConformanceConversion(
+        TypeRef srcType,
+        TypeRef destType,
+        SyntaxNode syntaxNode,
+        Scope scope,
+        SymbolHandle containingFunction,
+        Token? explicitModuleQualifier,
+        out ResolutionContext.ConformanceLookupStatus lookupStatus)
     {
         if (srcType.IsError || destType.IsError || srcType.IsUnresolved || destType.IsUnresolved ||
             srcType.IsInferred || destType.IsInferred)
         {
+            lookupStatus = ResolutionContext.ConformanceLookupStatus.NotApplicable;
             return null;
         }
 
@@ -962,6 +973,7 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
             explicitModuleQualifier,
             scope,
             containingFunction);
+        lookupStatus = lookup.Status;
 
         switch (lookup.Status)
         {

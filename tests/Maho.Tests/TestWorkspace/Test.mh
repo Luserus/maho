@@ -1,0 +1,7 @@
+using Std;
+
+func Main()
+{
+    Console.WriteLine("Hello world!");
+
+}

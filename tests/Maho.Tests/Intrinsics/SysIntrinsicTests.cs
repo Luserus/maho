@@ -7,23 +7,13 @@ namespace Maho.Tests;
 
 public sealed class SysIntrinsicTests
 {
-    private static string FindRepoFile(params string[] relativeParts)
-    {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir is not null)
-        {
-            string candidate = Path.Combine([dir.FullName, .. relativeParts]);
-            if (File.Exists(candidate))
-                return candidate;
-            dir = dir.Parent;
-        }
-        throw new FileNotFoundException("Could not locate repo file.", Path.Combine(relativeParts));
-    }
+    private static string GetTestFile(params string[] relativeParts) =>
+        TestWorkspaceHelper.GetFile(relativeParts);
 
     [Fact]
     public void StdCore_WithSyscallIntrinsics_ResolvesCleanly()
     {
-        string stdCorePath = FindRepoFile("Samples", "Std.Core.mh");
+        string stdCorePath = GetTestFile("Std.Core.mh");
         var compilation = MahoCompiler.AnalyzeFiles([stdCorePath], Path.GetDirectoryName(stdCorePath));
 
         Assert.False(
@@ -38,7 +28,7 @@ public sealed class SysIntrinsicTests
     [Fact]
     public void SysIntrinsic_CallRequiresUnsafeContext()
     {
-        string stdCore = File.ReadAllText(FindRepoFile("Samples", "Std.Core.mh"));
+        string stdCore = File.ReadAllText(GetTestFile("Std.Core.mh"));
 
         var bad = Compilation.FromSource($$"""
             {{stdCore}}
@@ -98,7 +88,7 @@ public sealed class SysIntrinsicTests
     [Fact]
     public void Console_HelloWorld_And_FileStreamAPIs_CompileCleanlyInSafeCode()
     {
-        string stdCore = File.ReadAllText(FindRepoFile("Samples", "Std.Core.mh"));
+        string stdCore = File.ReadAllText(GetTestFile("Std.Core.mh"));
 
         var compilation = Compilation.FromSource($$"""
             {{stdCore}}
@@ -144,7 +134,7 @@ public sealed class SysIntrinsicTests
     [Fact]
     public void Console_StdoutImmutable_While_OutIsMutableRebindable()
     {
-        string stdCore = File.ReadAllText(FindRepoFile("Samples", "Std.Core.mh"));
+        string stdCore = File.ReadAllText(GetTestFile("Std.Core.mh"));
 
         var validRebind = Compilation.FromSource($$"""
             {{stdCore}}
@@ -190,7 +180,7 @@ public sealed class SysIntrinsicTests
     [Fact]
     public void Pointer_AllocatorSeparation_And_UnsafeOnlySliceCasts()
     {
-        string stdCore = File.ReadAllText(FindRepoFile("Samples", "Std.Core.mh"));
+        string stdCore = File.ReadAllText(GetTestFile("Std.Core.mh"));
 
         var safeCastsAndBox = Compilation.FromSource($$"""
             {{stdCore}}
@@ -254,8 +244,8 @@ public sealed class SysIntrinsicTests
     [Fact]
     public void Console_WriteLine_Overloads_And_SampleTestMh_ResolveCleanly()
     {
-        string stdCorePath = FindRepoFile("Samples", "Std.Core.mh");
-        string testMhPath = FindRepoFile("Samples", "Test.mh");
+        string stdCorePath = GetTestFile("Std.Core.mh");
+        string testMhPath = GetTestFile("Test.mh");
 
         var sampleCompilation = MahoCompiler.AnalyzeFiles([stdCorePath, testMhPath], Path.GetDirectoryName(stdCorePath));
         Assert.False(

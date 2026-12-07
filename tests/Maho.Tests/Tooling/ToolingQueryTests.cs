@@ -1178,7 +1178,7 @@ public class ToolingQueryTests : IDisposable
 
             public func Compare<T>(T value) -> int32 where T : Printable
             {
-                return value.Format();
+                return (value as Printable).Format();
             }
             """;
 

@@ -139,7 +139,8 @@ internal sealed partial class DeclarationResolutionPass
                 if (conf.IsExtension ||
                     conf.InheritedFromTypeHandle is not null ||
                     conf.DerivedInterfaceTemplate is not { } template ||
-                    context.UnwrapAlias(conf.OwnerHandle) != baseH)
+                    context.UnwrapAlias(conf.OwnerHandle) != baseH ||
+                    context.IsNonInheritInterface(conf.InterfaceHandle))
                 {
                     continue;
                 }
@@ -225,7 +226,27 @@ internal sealed partial class DeclarationResolutionPass
     {
         foreach (var method in context.MethodSymbols)
         {
-            if (!method.Flags.HasFlag(FunctionFlags.Override) || method.Syntax is null)
+            if (method.Syntax is null)
+                continue;
+
+            bool isVirtual = method.Flags.HasFlag(FunctionFlags.Virtual);
+            bool isOverride = method.Flags.HasFlag(FunctionFlags.Override);
+            if (!isVirtual && !isOverride)
+                continue;
+
+            if (method.Parameters.Count > 0 &&
+                context.GetParameterSymbol(method.Parameters[0]) is { IsReceiver: true, ReceiverKind: ReceiverKind.Value })
+            {
+                var receiverSpan = method.Syntax.Signature.Identifier.GetSpan() ?? method.Syntax.GetSpan() ?? default;
+                string kindKw = isOverride ? "'override'" : "'virtual'";
+                context.Diagnostics.ReportInheritanceOrOverrideError(
+                    receiverSpan,
+                    $"cannot mark method '{method.Name.Text}' with value 'this' receiver as {kindKw}",
+                    method.Syntax.GetSource(),
+                    help: "use a reference receiver ('this&' or 'this mut&') for 'virtual' or 'override' methods");
+            }
+
+            if (!isOverride)
                 continue;
 
             if (method.Parent is not { } rawParentH)

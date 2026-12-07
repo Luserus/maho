@@ -654,9 +654,8 @@ public sealed partial class DeclarationResolutionTests
 
         Assert.True(specAlias.HasCompatibleConstraints);
         Assert.True(specViaAlias.HasCompatibleConstraints);
-        // Currently, candidate does not satisfy an alias constraint if candidate references the underlying type directly (required is not unwrapped)
-        Assert.False(specDirect.HasCompatibleConstraints);
-        Assert.False(specDerivedDirect.HasCompatibleConstraints);
+        Assert.True(specDirect.HasCompatibleConstraints);
+        Assert.True(specDerivedDirect.HasCompatibleConstraints);
     }
 
 }

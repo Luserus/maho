@@ -1134,6 +1134,7 @@ internal sealed partial class Parser
                 case MatchingKeywordKind.Override:
                 case MatchingKeywordKind.Unsealed:
                 case MatchingKeywordKind.Closed:
+                case MatchingKeywordKind.NonInherit:
                 case MatchingKeywordKind.Unsafe:
                 case MatchingKeywordKind.UnsafeOnly:
                 case MatchingKeywordKind.Mut:

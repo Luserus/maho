@@ -122,7 +122,7 @@ internal sealed partial class ExpressionResolutionPass
                 break;
 
             case TypeAsExpression typeAs:
-                result = ResolveTypeAs(typeAs, scope);
+                result = ResolveTypeAs(typeAs, scope, containingFunction);
                 break;
 
             case TypeExpression typeExpr:

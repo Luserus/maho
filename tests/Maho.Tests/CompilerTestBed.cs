@@ -28,24 +28,20 @@ internal static class CompilerTestBed
         public interface Transfer;
 
         [IntrinsicType("Move")]
-        public unsealed interface Move<T : this = this> : Transfer
+        public unsealed noninherit interface Move<T : this = this> : Transfer
         {
             [OperatorFunction("Move")]
-            func Move(this mut&, T mut& src) -> ()
-            {
-            }
+            func Move(this mut&, T mut& src) -> ();
         }
 
         [IntrinsicType("Copy")]
-        public unsealed interface Copy<T : this = this> : Transfer
+        public unsealed noninherit interface Copy<T : this = this> : Transfer
         {
             [OperatorFunction("Copy")]
-            func Copy(this mut&, T& src) -> ()
-            {
-            }
+            func Copy(this mut&, T& src) -> ();
         }
 
-        public unsealed interface Destructor : Move
+        public unsealed noninherit interface Destructor : Move
         {
             [OperatorFunction("Destructor")]
             func Drop(this mut&) -> ();

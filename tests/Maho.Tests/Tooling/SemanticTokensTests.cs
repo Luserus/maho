@@ -7,14 +7,8 @@ namespace Maho.Tests;
 
 public sealed class SemanticTokensTests
 {
-    private static string GetIntegrationDemoProjectPath()
-    {
-        string dir = AppContext.BaseDirectory;
-        while (!Directory.Exists(Path.Combine(dir, "Samples")) && Directory.GetParent(dir) is { } parent)
-            dir = parent.FullName;
-
-        return Path.Combine(dir, "Samples", "IntegrationDemo", "IntegrationDemo.mhpr");
-    }
+    private static string GetIntegrationDemoProjectPath() =>
+        TestWorkspaceHelper.GetFile("IntegrationDemo", "IntegrationDemo.mhpr");
 
     private static Compilation CompileIntegrationDemo()
     {

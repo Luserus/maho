@@ -449,7 +449,10 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
     /// </summary>
     public TypeRef UnwrapAlias(ResolutionContext context) => context.UnwrapAlias(this);
 
-    public bool IsAssignableFrom(TypeRef source, ResolutionContext context)
+    public bool IsAssignableFrom(TypeRef source, ResolutionContext context) =>
+        IsAssignableFromCore(source, context, allowConcreteSubtypeUpcast: false);
+
+    private bool IsAssignableFromCore(TypeRef source, ResolutionContext context, bool allowConcreteSubtypeUpcast)
     {
         if (Equals(source))
             return true;
@@ -478,7 +481,7 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
 
         if (source.SpecialType is ConformanceSemanticType srcConformance)
         {
-            return IsAssignableFrom(srcConformance.TargetType, context);
+            return IsAssignableFromCore(srcConformance.TargetType, context, allowConcreteSubtypeUpcast);
         }
 
         if (SpecialType is DynSemanticType targetDyn)
@@ -500,9 +503,9 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
             }
 
             if (source.SpecialType is DynSemanticType sourceDynPlain)
-                return targetDyn.TargetType.IsAssignableFrom(sourceDynPlain.TargetType, context);
+                return targetDyn.TargetType.IsAssignableFromCore(sourceDynPlain.TargetType, context, allowConcreteSubtypeUpcast);
 
-            return targetDyn.TargetType.IsAssignableFrom(source, context);
+            return targetDyn.TargetType.IsAssignableFromCore(source, context, allowConcreteSubtypeUpcast);
         }
 
         if (SpecialType is AliasSemanticType targetAlias)
@@ -516,11 +519,14 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
 
                 if (source.SpecialType is DynSemanticType srcDyn &&
                     TryUnwrapIndirection(srcDyn.TargetType, out var srcDynInner, out bool srcIsPtr) && !srcIsPtr)
-                    return targetInnerDyn.TargetType.IsAssignableFrom(srcDynInner, context);
+                    return targetInnerDyn.TargetType.IsAssignableFromCore(srcDynInner, context, allowConcreteSubtypeUpcast: true);
 
                 if (TryUnwrapIndirection(source, out var srcIndirInner, out bool srcIndirPtr) && !srcIndirPtr)
-                    return targetInnerDyn.TargetType.IsAssignableFrom(srcIndirInner, context);
+                    return targetInnerDyn.TargetType.IsAssignableFromCore(srcIndirInner, context, allowConcreteSubtypeUpcast: true);
             }
+
+            if (IsNonContiguousSplitBase(this, source, context, out _))
+                return false;
 
             if (source.SpecialType is AliasSemanticType sourceAlias)
             {
@@ -540,7 +546,7 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
         }
 
         if (source.SpecialType is AliasSemanticType srcAlias)
-            return IsAssignableFrom(srcAlias.TargetType, context);
+            return IsAssignableFromCore(srcAlias.TargetType, context, allowConcreteSubtypeUpcast);
 
         if (SpecialType is ReferenceSemanticType targetRef)
         {
@@ -550,7 +556,7 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
                     return false;
 
                 if (targetRef.ElementType.SpecialType is DynSemanticType targetDynElem)
-                    return targetDynElem.TargetType.IsAssignableFrom(sourceRef.ElementType, context);
+                    return targetDynElem.TargetType.IsAssignableFromCore(sourceRef.ElementType, context, allowConcreteSubtypeUpcast: true);
 
                 if (IsNonContiguousSplitBase(this, source, context, out _))
                     return false;
@@ -567,7 +573,7 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
                     return false;
 
                 if (targetPtr.ElementType.SpecialType is DynSemanticType targetDynElem)
-                    return targetDynElem.TargetType.IsAssignableFrom(sourcePtr.ElementType, context);
+                    return targetDynElem.TargetType.IsAssignableFromCore(sourcePtr.ElementType, context, allowConcreteSubtypeUpcast: true);
 
                 if (IsNonContiguousSplitBase(this, source, context, out _))
                     return false;
@@ -641,9 +647,43 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
                     return true;
                 }
 
-                if (IsSubtypeOf(unwrappedSrcH2, unwrappedTargetH, context, superGen: SpecialType as GenericSemanticType)) return true;
+                bool targetIsInterface = context.GetSymbol(unwrappedTargetH) is TypeSymbol { TypeKind: TypeKind.Interface }
+                    or NestedTypeSymbol { TypeKind: TypeKind.Interface };
+                if ((allowConcreteSubtypeUpcast || targetIsInterface) &&
+                    IsSubtypeOf(unwrappedSrcH2, unwrappedTargetH, context, superGen: SpecialType as GenericSemanticType))
+                {
+                    return true;
+                }
 
                 if (context.HasAnyConformance(unwrappedSrcH2, unwrappedTargetH, SpecialType as GenericSemanticType)) return true;
+
+                if (context.TryGetOrSynthesizeTransferConformance(source, unwrappedTargetH) is { } synthTransferConf)
+                {
+                    if (SpecialType is not GenericSemanticType tg ||
+                        synthTransferConf.InterfaceType.SpecialType is not GenericSemanticType sg ||
+                        tg.TypeArguments.Count != sg.TypeArguments.Count ||
+                        (tg.TypeArguments.Count > 0 && tg.TypeArguments[0].Equals(sg.TypeArguments[0])))
+                    {
+                        return true;
+                    }
+                }
+
+                if (context.GetGenericParameterSymbol(unwrappedSrcH2) is { } srcGp)
+                {
+                    bool targetIsNonInherit = context.IsNonInheritInterface(unwrappedTargetH);
+                    foreach (var constraint in srcGp.Constraints)
+                    {
+                        if (targetIsNonInherit &&
+                            constraint.Handle is { } ch &&
+                            context.GetSymbol(context.UnwrapAlias(ch)) is TypeSymbol { TypeKind: not TypeKind.Interface } or NestedTypeSymbol { TypeKind: not TypeKind.Interface } &&
+                            !context.IsSealedConcreteType(ch))
+                        {
+                            continue;
+                        }
+                        if (IsAssignableFromCore(constraint, context, allowConcreteSubtypeUpcast))
+                            return true;
+                    }
+                }
             }
             else if (source.SpecialType is FunctionSemanticType srcFunc &&
                      context.DiscoveredIntrinsics.TryGet(srcFunc.IsDelegate ? KnownIntrinsics.Delegate : KnownIntrinsics.Function, out var fnIntrinsicH))
@@ -791,10 +831,13 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
         return context.DiscoveredIntrinsics.TryGetIntrinsicName(handle, out var intrinsicName) && intrinsicName == KnownIntrinsics.Char;
     }
 
-    internal static bool IsSubtypeOf(SymbolHandle subHandle, SymbolHandle superHandle, ResolutionContext context, HashSet<SymbolHandle>? visited = null, GenericSemanticType? superGen = null)
+    internal static bool IsSubtypeOf(SymbolHandle subHandle, SymbolHandle superHandle, ResolutionContext context, HashSet<SymbolHandle>? visited = null, GenericSemanticType? superGen = null, bool isInheritedBase = false)
     {
         subHandle = context.UnwrapAlias(subHandle);
         superHandle = context.UnwrapAlias(superHandle);
+        if (isInheritedBase && context.IsNonInheritInterface(superHandle))
+            return false;
+
         if (subHandle == superHandle)
             return true;
 
@@ -817,8 +860,15 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
                 if (b.Handle is { } bHandle)
                 {
                     var unwrappedBHandle = context.UnwrapAlias(bHandle);
+                    bool bIsInterface = context.GetSymbol(unwrappedBHandle) is TypeSymbol { TypeKind: TypeKind.Interface }
+                        or NestedTypeSymbol { TypeKind: TypeKind.Interface };
+                    bool nextInherited = isInheritedBase || !bIsInterface;
+
                     if (unwrappedBHandle == superHandle)
                     {
+                        if (isInheritedBase && context.IsNonInheritInterface(superHandle))
+                            continue;
+
                         if (superGen is not null && b.SpecialType is GenericSemanticType baseGen)
                         {
                             if (superGen.TypeArguments.Count == baseGen.TypeArguments.Count)
@@ -839,7 +889,7 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
                         return true;
                     }
 
-                    if (IsSubtypeOf(bHandle, superHandle, context, visited, superGen))
+                    if (IsSubtypeOf(bHandle, superHandle, context, visited, superGen, nextInherited))
                         return true;
                 }
             }
@@ -899,7 +949,7 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
 
     private static bool IsElementAssignableWithUnsizing(TypeRef targetElem, TypeRef sourceElem, ResolutionContext context)
     {
-        if (targetElem.IsAssignableFrom(sourceElem, context))
+        if (targetElem.IsAssignableFromCore(sourceElem, context, allowConcreteSubtypeUpcast: true))
             return true;
 
         return IsUnsizingCompatible(targetElem, sourceElem, context);
@@ -987,6 +1037,16 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
         {
             targetElem = targetPtr.ElementType;
             sourceElem = sourcePtr.ElementType;
+        }
+        else if (target.SpecialType is AliasSemanticType targetAlias)
+        {
+            targetElem = targetAlias.TargetType;
+            sourceElem = source.SpecialType switch
+            {
+                AliasSemanticType srcAlias => srcAlias.TargetType,
+                ReferenceSemanticType srcAliasRef => srcAliasRef.ElementType,
+                _ => source
+            };
         }
         else
             return false;

@@ -219,6 +219,8 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
         CheckDuplicateTypeDeclarations();
         CheckCyclicTypeHierarchies();
         LinearizeAndDeduplicateAllBases();
+        ValidateAllLifecycleOperatorCombinations();
+        SynthesizeImplicitTransferConformances();
         ValidateConstructorBaseInitializers();
         ValidateTypeLayoutsAndSizedness();
         CheckDuplicateAndPartialFunctions();
@@ -328,7 +330,6 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
         symbol.Attributes = ResolveAttributes(syntax.Attributes, symbol.EnclosingScope);
         symbol.BaseTypes = ResolveBaseTypes(syntax.Base, scope, ownerHandle, symbol.Name.Text, isExtension: false, ownerSelfType);
         ApplyImplicitBases(symbol, syntax);
-        ValidateLifecycleOperatorCombinations(symbol.BaseTypes, ResolutionContext.GetHandle(symbol), symbol.Name.Text, syntax.Name.GetSpan() ?? default, syntax.GetSource());
         ValidateCallableImplementation(symbol.BaseTypes, ResolutionContext.GetHandle(symbol), symbol.Name.Text, syntax.Name.GetSpan() ?? default, syntax.GetSource());
 
         ResolveTypeConstraints(syntax.Constraints, symbol.GenericParameters, scope);
@@ -712,42 +713,223 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
     }
 
     /// <summary>
-    /// Validates lifecycle operator exclusivity rules: Destructor NAND Copy (MH0243) and Copy NAND Move (MH0244).
+    /// Validates lifecycle operator exclusivity rules (Destructor NAND Copy MH0561 and Copy NAND Move MH0562)
+    /// across direct interface declarations, linearized ancestor bases, fields, and extensions.
     /// </summary>
-    private void ValidateLifecycleOperatorCombinations(IReadOnlyList<TypeRef> baseTypes, SymbolHandle typeHandle, string typeName, TextSpan span, SourceText? source)
+    private void ValidateAllLifecycleOperatorCombinations()
     {
-        bool hasDestructor = false;
-        bool hasCopy = false;
-        bool hasMove = false;
+        foreach (var type in context.TypeSymbols)
+        {
+            if (type.Syntax is { } syn && type.TypeKind != TypeKind.Interface)
+            {
+                ValidateTypeLifecycleCombinations(
+                    type.BaseTypes,
+                    type.LinearizedBases,
+                    ResolutionContext.GetHandle(type),
+                    type.Name.Text,
+                    syn.Name.GetSpan() ?? default,
+                    syn.GetSource());
+            }
+        }
 
+        foreach (var type in context.NestedTypeSymbols)
+        {
+            if (type.Syntax is { } syn && type.TypeKind != TypeKind.Interface)
+            {
+                ValidateTypeLifecycleCombinations(
+                    type.BaseTypes,
+                    type.LinearizedBases,
+                    ResolutionContext.GetHandle(type),
+                    type.Name.Text,
+                    syn.Name.GetSpan() ?? default,
+                    syn.GetSource());
+            }
+        }
+    }
+
+    private void ValidateTypeLifecycleCombinations(
+        IReadOnlyList<TypeRef> directBases,
+        IReadOnlyList<SymbolHandle> linearizedBases,
+        SymbolHandle typeHandle,
+        string typeName,
+        TextSpan span,
+        SourceText? source)
+    {
         context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Copy, out var copyIntrinsicH);
         context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Move, out var moveIntrinsicH);
 
-        foreach (var baseType in baseTypes)
-        {
-            if (!baseType.IsResolved || baseType.Handle is not { } ifaceHandle)
-                continue;
+        bool declaresDestructor = false;
+        bool declaresCopy = false;
+        bool declaresMove = false;
 
-            var unwrappedBaseH = context.UnwrapAlias(ifaceHandle);
-            if (HasOperatorOnInterface(ifaceHandle, OperatorKind.Destructor))
-                hasDestructor = true;
-            if (HasOperatorOnInterface(ifaceHandle, OperatorKind.Copy) || (copyIntrinsicH != default && unwrappedBaseH == copyIntrinsicH))
-                hasCopy = true;
-            if (HasOperatorOnInterface(ifaceHandle, OperatorKind.Move) || (moveIntrinsicH != default && unwrappedBaseH == moveIntrinsicH))
-                hasMove = true;
+        var directInterfaces = new List<SymbolHandle>();
+        var seenIface = new HashSet<SymbolHandle>();
+        void CollectDirectInterfaces(TypeRef bt)
+        {
+            if (!bt.IsResolved || bt.Handle is not { } bh)
+                return;
+            var ubh = context.UnwrapAlias(bh);
+            if (context.GetSymbol(ubh) is not (TypeSymbol { TypeKind: TypeKind.Interface } or NestedTypeSymbol { TypeKind: TypeKind.Interface }))
+                return;
+            if (!seenIface.Add(ubh))
+                return;
+            directInterfaces.Add(ubh);
+            IReadOnlyList<TypeRef> next = context.GetSymbol(ubh) switch
+            {
+                TypeSymbol ts => ts.BaseTypes,
+                NestedTypeSymbol nts => nts.BaseTypes,
+                _ => []
+            };
+            foreach (var nb in next)
+                CollectDirectInterfaces(nb);
+        }
+
+        foreach (var baseType in directBases)
+            CollectDirectInterfaces(baseType);
+
+        // Also check direct conformances (e.g., extensions implementing Copy on this type)
+        var unwrappedTypeH = context.UnwrapAlias(typeHandle);
+        foreach (var conf in context.Conformances)
+        {
+            if (conf.InheritedFromTypeHandle is not null)
+                continue;
+            if (conf.TargetType.Handle is { } cth && context.UnwrapAlias(cth) == unwrappedTypeH)
+            {
+                var cih = context.UnwrapAlias(conf.InterfaceHandle);
+                if (HasOperatorOnInterface(cih, OperatorKind.Destructor))
+                    declaresDestructor = true;
+                else if (HasOperatorOnInterface(cih, OperatorKind.Move) || (moveIntrinsicH != default && cih == moveIntrinsicH))
+                    declaresMove = true;
+                if (HasOperatorOnInterface(cih, OperatorKind.Copy) || (copyIntrinsicH != default && cih == copyIntrinsicH))
+                    declaresCopy = true;
+            }
+        }
+
+        foreach (var ifaceH in directInterfaces)
+        {
+            if (HasOperatorOnInterface(ifaceH, OperatorKind.Destructor))
+                declaresDestructor = true;
+            else if (HasOperatorOnInterface(ifaceH, OperatorKind.Move) || (moveIntrinsicH != default && ifaceH == moveIntrinsicH))
+                declaresMove = true;
+            if (HasOperatorOnInterface(ifaceH, OperatorKind.Copy) || (copyIntrinsicH != default && ifaceH == copyIntrinsicH))
+                declaresCopy = true;
         }
 
         if (HasOperatorOnType(typeHandle, OperatorKind.Destructor))
-            hasDestructor = true;
+            declaresDestructor = true;
         if (HasOperatorOnType(typeHandle, OperatorKind.Copy))
-            hasCopy = true;
+            declaresCopy = true;
         if (HasOperatorOnType(typeHandle, OperatorKind.Move))
-            hasMove = true;
+            declaresMove = true;
 
-        if (hasDestructor && hasCopy)
+        if (declaresDestructor && declaresCopy)
+        {
             context.Diagnostics.ReportDestructorNandCopy(span, typeName, source);
-        else if (hasCopy && hasMove)
+            return;
+        }
+
+        if (!declaresCopy)
+            return;
+
+        if (declaresMove)
+        {
             context.Diagnostics.ReportCopyNandMove(span, typeName, source);
+            return;
+        }
+
+        // One-way Move lock: any Move/Destructor ancestor or Move field forbids : Copy on derived/composite type.
+        var classifier = new Ownership.OwnershipTypeClassifier(context);
+        foreach (var bh in linearizedBases.Skip(1))
+        {
+            var ubh = context.UnwrapAlias(bh);
+            var bSym = context.GetSymbol(ubh);
+            if (bSym is TypeSymbol { TypeKind: TypeKind.Interface } or NestedTypeSymbol { TypeKind: TypeKind.Interface })
+                continue;
+            if (context.DiscoveredIntrinsics.TryGetIntrinsicName(ubh, out var intrName) &&
+                intrName is KnownIntrinsics.ValueType or KnownIntrinsics.Struct or KnownIntrinsics.Enum)
+                continue;
+
+            if (classifier.Classify(TypeRef.Resolved(ubh)) == Ownership.OwnershipKind.Move)
+            {
+                context.Diagnostics.ReportCopyNandMove(span, typeName, source);
+                return;
+            }
+        }
+
+        foreach (var fh in Ownership.OwnershipTypeClassifier.GetAllStructFields(context, typeHandle))
+        {
+            if (context.GetFieldSymbol(fh) is { } field &&
+                !field.Flags.HasFlag(VariableFlags.Static) &&
+                classifier.Classify(field.Type) == Ownership.OwnershipKind.Move)
+            {
+                context.Diagnostics.ReportCopyNandMove(span, typeName, source);
+                return;
+            }
+        }
+    }
+
+    private void SynthesizeImplicitTransferConformances()
+    {
+        context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Copy, out var copyH);
+        context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Move, out var moveH);
+        if (copyH == default && moveH == default)
+            return;
+
+        var classifier = new Ownership.OwnershipTypeClassifier(context);
+
+        void TrySynthesizeForType(Symbol sym, SymbolHandle typeHandle, TypeKind kind, IReadOnlyList<SymbolHandle> gps)
+        {
+            if (kind == TypeKind.Interface || sym.Name.Text == "_")
+                return;
+
+            var unwrapped = context.UnwrapAlias(typeHandle);
+            if (context.DiscoveredIntrinsics.TryGetIntrinsicName(unwrapped, out var intrName) &&
+                intrName is KnownIntrinsics.Never or KnownIntrinsics.ValueType or KnownIntrinsics.Struct or KnownIntrinsics.Enum)
+                return;
+
+            var selfRef = BuildSelfTypeRef(unwrapped, sym.Name.Text, gps);
+            var ownConfs = new List<InterfaceConformance>();
+            context.CollectConformancesForTarget(unwrapped, ownConfs);
+            bool hasExplicitCopy = ownConfs.Any(c => !c.IsExtension && context.UnwrapAlias(c.InterfaceHandle) == copyH);
+            bool hasExplicitMove = ownConfs.Any(c => !c.IsExtension && context.UnwrapAlias(c.InterfaceHandle) == moveH);
+
+            bool hasUnconditionalMove = classifier.HasExplicitLifecycle(selfRef);
+            if (gps.Count > 0 && !hasUnconditionalMove)
+            {
+                // Ownership of generic aggregates without Destructor/Move depends on instantiation;
+                // ResolutionContext.TryGetOrSynthesizeTransferConformance handles instantiated uses.
+                return;
+            }
+
+            var kindClass = classifier.Classify(selfRef);
+            SymbolHandle targetIfaceH = kindClass == Ownership.OwnershipKind.Copy ? copyH : moveH;
+            if (targetIfaceH == default)
+                return;
+            if ((targetIfaceH == copyH && hasExplicitCopy) || (targetIfaceH == moveH && hasExplicitMove))
+                return;
+
+            var ifaceSym = context.GetTypeSymbol(targetIfaceH);
+            string ifaceName = ifaceSym?.Name.Text ?? (targetIfaceH == copyH ? "Copy" : "Move");
+            TypeRef ifaceTypeRef = ifaceSym is { GenericParameters.Count: > 0 }
+                ? TypeRef.Generic(targetIfaceH, ifaceName, [selfRef])
+                : TypeRef.Resolved(targetIfaceH);
+
+            var synth = context.RegisterConformance(
+                selfRef,
+                ifaceTypeRef,
+                targetIfaceH,
+                Accessibility.Public,
+                unwrapped,
+                isExtension: false,
+                syntax: null);
+            synth.IsCompilerSynthesized = true;
+        }
+
+        foreach (var t in context.TypeSymbols)
+            TrySynthesizeForType(t, ResolutionContext.GetHandle(t), t.TypeKind, t.GenericParameters);
+
+        foreach (var nt in context.NestedTypeSymbols)
+            TrySynthesizeForType(nt, ResolutionContext.GetHandle(nt), nt.TypeKind, nt.GenericParameters);
     }
 
     /// <summary>
@@ -812,7 +994,6 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
         symbol.Attributes = ResolveAttributes(syntax.Attributes, symbol.EnclosingScope);
         symbol.BaseTypes = ResolveBaseTypes(syntax.Base, scope, ownerHandle, symbol.Name.Text, isExtension: false, ownerSelfType);
         ApplyImplicitBases(symbol, syntax);
-        ValidateLifecycleOperatorCombinations(symbol.BaseTypes, ResolutionContext.GetHandle(symbol), symbol.Name.Text, syntax.Name.GetSpan() ?? default, syntax.GetSource());
         ValidateCallableImplementation(symbol.BaseTypes, ResolutionContext.GetHandle(symbol), symbol.Name.Text, syntax.Name.GetSpan() ?? default, syntax.GetSource());
 
         ResolveTypeConstraints(syntax.Constraints, symbol.GenericParameters, scope);
@@ -889,6 +1070,16 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
         if (targetArguments.Count != targetParameters.Count)
             return false;
 
+        var genericArgSubst = new Dictionary<SymbolHandle, TypeRef>(targetParameters.Count);
+        var resolvedArgs = new List<TypeRef>(targetParameters.Count);
+        for (int index = 0; index < targetParameters.Count; index++)
+        {
+            var argType = ResolveType(targetArguments[index], scope, reportDiagnostics: false);
+            resolvedArgs.Add(argType);
+            if (!argType.IsError && !argType.IsUnresolved)
+                genericArgSubst[targetParameters[index]] = argType;
+        }
+
         for (int index = 0; index < targetParameters.Count; index++)
         {
             if (targetParameters[index].Kind is not SymbolKind.GenericParameter ||
@@ -898,21 +1089,20 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
             if (parameter.ParameterKind is not (GenericParameterKind.Type or GenericParameterKind.This) || targetArguments[index] is LiteralGenericArgument)
                 continue;
 
-            SymbolHandle? argument = ResolveGenericArgumentAsType(targetArguments[index], scope);
-
-            if (argument is null || !SatisfiesAllConstraints(argument.Value, parameter.Constraints))
+            var argType = resolvedArgs[index];
+            if (argType.IsError || argType.IsUnresolved)
                 return false;
 
-            var argType = ResolveType(targetArguments[index], scope, reportDiagnostics: false);
+            if (parameter.RequiresSized(context) && !argType.IsSized(context))
+                return false;
+            if (parameter.RequiresUnsized(context) && !argType.IsKnownUnsized(context))
+                return false;
+
             foreach (var constraint in parameter.Constraints)
             {
-                var lookup = context.ResolveInterfaceConformance(argType, constraint, explicitModuleQualifier: null, scope, containingFunction: default);
-                if (lookup.Status is ResolutionContext.ConformanceLookupStatus.Inaccessible or
-                    ResolutionContext.ConformanceLookupStatus.Ambiguous or
-                    ResolutionContext.ConformanceLookupStatus.AmbiguousModule)
-                {
+                var effectiveConstraint = genericArgSubst.Count > 0 ? constraint.Substitute(genericArgSubst) : constraint;
+                if (context.CheckGenericConstraint(argType, effectiveConstraint, scope, containingFunction: default).Status != ResolutionContext.GenericConstraintCheckStatus.Satisfied)
                     return false;
-                }
             }
         }
 
@@ -951,27 +1141,16 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
         }
     }
 
-    private bool SatisfiesAllConstraints(SymbolHandle candidate, IReadOnlyList<TypeRef> required)
-    {
-        foreach (var constraint in required)
-        {
-            if (constraint.IsError)
-                continue;
-
-            if (constraint.IsResolved && constraint.Handle is { } constraintHandle && !SatisfiesConstraint(context, candidate, constraintHandle, []))
-                return false;
-        }
-
-        return true;
-    }
-
-    internal static bool SatisfiesConstraint(ResolutionContext context, SymbolHandle candidate, SymbolHandle required, HashSet<SymbolHandle> visited)
+    internal static bool SatisfiesConstraint(ResolutionContext context, SymbolHandle candidate, SymbolHandle required, HashSet<SymbolHandle> visited, bool isInheritedTypeAncestor = false)
     {
         if (candidate == required)
             return true;
 
         var unwrappedCandidate = candidate.Kind == SymbolKind.GenericParameter ? candidate : context.UnwrapAlias(candidate);
         var unwrappedRequired = required.Kind == SymbolKind.GenericParameter ? required : context.UnwrapAlias(required);
+        if (isInheritedTypeAncestor && context.IsNonInheritInterface(unwrappedRequired))
+            return false;
+
         if (context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Layout, out var layoutH) && unwrappedRequired == layoutH)
             return true;
 
@@ -1015,7 +1194,11 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
         if (context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Copy, out var copyH) && unwrappedRequired == copyH)
         {
             if (!candidateIsInterface && unwrappedCandidate.Kind != SymbolKind.GenericParameter)
-                return new Ownership.OwnershipTypeClassifier(context).Classify(TypeRef.Resolved(unwrappedCandidate)) == Ownership.OwnershipKind.Copy;
+            {
+                if (!isInheritedTypeAncestor || context.IsSealedConcreteType(unwrappedCandidate))
+                    return new Ownership.OwnershipTypeClassifier(context).Classify(TypeRef.Resolved(unwrappedCandidate)) == Ownership.OwnershipKind.Copy;
+                return false;
+            }
         }
 
         if (context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Move, out var moveH) && unwrappedRequired == moveH)
@@ -1027,7 +1210,9 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
             }
             else if (!candidateIsInterface)
             {
-                return new Ownership.OwnershipTypeClassifier(context).Classify(TypeRef.Resolved(unwrappedCandidate)) == Ownership.OwnershipKind.Move;
+                if (!isInheritedTypeAncestor || context.IsSealedConcreteType(unwrappedCandidate))
+                    return new Ownership.OwnershipTypeClassifier(context).Classify(TypeRef.Resolved(unwrappedCandidate)) == Ownership.OwnershipKind.Move;
+                return false;
             }
         }
 
@@ -1040,36 +1225,59 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
                         gp.GenericSymbol is TypeSymbol { TypeKind: TypeKind.Interface } or NestedTypeSymbol { TypeKind: TypeKind.Interface })
                     {
                         var ownerIfaceH = ResolutionContext.GetHandle(gp.GenericSymbol);
-                        if (SatisfiesConstraint(context, ownerIfaceH, required, visited))
+                        if (SatisfiesConstraint(context, ownerIfaceH, required, visited, isInheritedTypeAncestor))
                             return true;
                     }
                     foreach (var constraint in gp.Constraints)
-                        if (constraint.IsResolved && constraint.Handle is { } constraintHandle && SatisfiesConstraint(context, constraintHandle, required, visited))
-                            return true;
+                    {
+                        if (constraint.IsResolved && constraint.Handle is { } constraintHandle)
+                        {
+                            var uc = context.UnwrapAlias(constraintHandle);
+                            bool constraintIsNonInterfaceType = uc.Kind != SymbolKind.GenericParameter &&
+                                context.GetSymbol(uc) is TypeSymbol { TypeKind: not TypeKind.Interface } or NestedTypeSymbol { TypeKind: not TypeKind.Interface };
+                            bool nextInherited = isInheritedTypeAncestor || (constraintIsNonInterfaceType && !context.IsSealedConcreteType(uc));
+                            if (SatisfiesConstraint(context, constraintHandle, required, visited, nextInherited))
+                                return true;
+                        }
+                    }
                 }
                 break;
                 case SymbolKind.Type:
                     if (context.GetTypeSymbol(candidate) is { } typeSym)
                     {
                         foreach (var baseType in typeSym.BaseTypes)
-                            if (baseType.IsResolved && baseType.Handle is { } baseHandle && SatisfiesConstraint(context, baseHandle, required, visited))
-                                return true;
+                        {
+                            if (baseType.IsResolved && baseType.Handle is { } baseHandle)
+                            {
+                                var ub = context.UnwrapAlias(baseHandle);
+                                bool baseIsNonInterface = context.GetSymbol(ub) is TypeSymbol { TypeKind: not TypeKind.Interface } or NestedTypeSymbol { TypeKind: not TypeKind.Interface };
+                                if (SatisfiesConstraint(context, baseHandle, required, visited, isInheritedTypeAncestor || baseIsNonInterface))
+                                    return true;
+                            }
+                        }
                     }
-                    if (context.HasAnyConformance(candidate, required))
+                    if (!isInheritedTypeAncestor && context.HasAnyConformance(candidate, required))
                         return true;
                     break;
                 case SymbolKind.NestedType:
                     if (context.GetNestedTypeSymbol(candidate) is { } nestedTypeSym)
                     {
                         foreach (var baseType in nestedTypeSym.BaseTypes)
-                            if (baseType.IsResolved && baseType.Handle is { } baseHandle && SatisfiesConstraint(context, baseHandle, required, visited))
-                                return true;
+                        {
+                            if (baseType.IsResolved && baseType.Handle is { } baseHandle)
+                            {
+                                var ub = context.UnwrapAlias(baseHandle);
+                                bool baseIsNonInterface = context.GetSymbol(ub) is TypeSymbol { TypeKind: not TypeKind.Interface } or NestedTypeSymbol { TypeKind: not TypeKind.Interface };
+                                if (SatisfiesConstraint(context, baseHandle, required, visited, isInheritedTypeAncestor || baseIsNonInterface))
+                                    return true;
+                            }
+                        }
                     }
-                    if (context.HasAnyConformance(candidate, required))
+                    if (!isInheritedTypeAncestor && context.HasAnyConformance(candidate, required))
                         return true;
                     break;
             case SymbolKind.Alias when context.GetAliasSymbol(candidate)?.Target is { IsResolved: true, Handle: { } target }:
-                return SatisfiesConstraint(context, target, required, visited);
+                return SatisfiesConstraint(context, target, required, visited, isInheritedTypeAncestor);
         }
 
         return false;

@@ -41,19 +41,7 @@ internal sealed class GenericParameterSymbol : Symbol
         if (!context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Copy, out var copyHandle))
             return false;
 
-        var visited = new HashSet<SymbolHandle> { ResolutionContext.GetHandle(this) };
-        if (ParameterKind == GenericParameterKind.This &&
-            DeclarationResolutionPass.SatisfiesConstraint(context, ResolutionContext.GetHandle(GenericSymbol), copyHandle, visited))
-        {
-            return true;
-        }
-
-        foreach (var c in Constraints)
-        {
-            if (c.IsResolved && c.Handle is { } ch && DeclarationResolutionPass.SatisfiesConstraint(context, ch, copyHandle, visited))
-                return true;
-        }
-        return false;
+        return DeclarationResolutionPass.SatisfiesConstraint(context, ResolutionContext.GetHandle(this), copyHandle, []);
     }
 
     internal bool RequiresMoveOnly(ResolutionContext context)
@@ -64,19 +52,7 @@ internal sealed class GenericParameterSymbol : Symbol
         if (!context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Move, out var moveHandle))
             return false;
 
-        var visited = new HashSet<SymbolHandle> { ResolutionContext.GetHandle(this) };
-        if (ParameterKind == GenericParameterKind.This &&
-            DeclarationResolutionPass.SatisfiesConstraint(context, ResolutionContext.GetHandle(GenericSymbol), moveHandle, visited))
-        {
-            return true;
-        }
-
-        foreach (var c in Constraints)
-        {
-            if (c.IsResolved && c.Handle is { } ch && DeclarationResolutionPass.SatisfiesConstraint(context, ch, moveHandle, visited))
-                return true;
-        }
-        return false;
+        return DeclarationResolutionPass.SatisfiesConstraint(context, ResolutionContext.GetHandle(this), moveHandle, []);
     }
 
     private bool ConstraintsRequireSized(ResolutionContext context)

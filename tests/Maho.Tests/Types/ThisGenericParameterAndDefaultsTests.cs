@@ -93,7 +93,7 @@ public sealed class ThisGenericParameterAndDefaultsTests
 
             public func Check<U>(U a, U& b) -> bool where U : Eq
             {
-                return a.Same(b);
+                return (a as Eq).Same(b);
             }
 
             public func Run() -> bool
@@ -214,7 +214,7 @@ public sealed class ThisGenericParameterAndDefaultsTests
 
             public func CallConstrained<T>(T& item) -> int32 where T : Logger
             {
-                return item->Tag();
+                return (item as Logger)->Tag();
             }
 
             public func Run() -> int32

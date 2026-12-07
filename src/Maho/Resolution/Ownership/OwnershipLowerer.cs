@@ -703,6 +703,10 @@ internal sealed class OwnershipLowerer
                 LowerAssignment(assignment, scope);
                 break;
 
+            case AsExpression asExpr:
+                LowerValue(asExpr.Expression, scope);
+                break;
+
             case UnaryExpression unary when unary.OperatorToken.Kind == TokenKind.Ampersand:
                 bool mutable = TypeRef.UnwrapDyn(context.GetRequiredExpressionType(unary)).SpecialType is ReferenceSemanticType reference && reference.IsMutable;
                 EmitEphemeralBorrow(unary.Operand, unary, mutable, scope);
@@ -889,7 +893,7 @@ internal sealed class OwnershipLowerer
             else
             {
                 TypeRef classificationType = !sourceType.IsError && !sourceType.IsUnresolved && !sourceType.IsInferred && !sourceType.IsLiteral &&
-                    destination.Handle is { Kind: SymbolKind.GenericParameter }
+                    (destination.Handle is { Kind: SymbolKind.GenericParameter } || ownership.Classify(sourceType) == OwnershipKind.Move)
                     ? sourceType
                     : destination;
                 useKind = ownership.Classify(classificationType) == OwnershipKind.Copy
@@ -988,7 +992,38 @@ internal sealed class OwnershipLowerer
         else if (call.Callee is MemberAccessExpression member)
         {
             if (!context.ResolvedTree.IsUnboundTypeMethodCall(call))
-                LowerPlaceEvaluation(member.Expression, scope);
+            {
+                var exprType = context.GetExpressionType(member.Expression) ?? TypeRef.Unresolved;
+                bool isRawPtrDeref = TypeRef.UnwrapDyn(exprType).SpecialType is PointerSemanticType;
+                if (!isRawPtrDeref &&
+                    context.ResolvedTree.TryGetReference(member, out var mHandle) &&
+                    context.GetSymbol(mHandle) is MethodSymbol calledMethod &&
+                    !calledMethod.Flags.HasFlag(FunctionFlags.Static) &&
+                    calledMethod.Parameters.Count > 0 &&
+                    context.GetParameterSymbol(calledMethod.Parameters[0]) is { IsReceiver: true } recvParam)
+                {
+                    if (recvParam.ReceiverKind == ReceiverKind.Value)
+                    {
+                        var concreteRecvType = (!exprType.IsError && !exprType.IsUnresolved && !exprType.IsInferred)
+                            ? TypeRef.UnwrapDyn(exprType)
+                            : recvParam.Type;
+                        LowerValueForDestination(member.Expression, concreteRecvType, scope);
+                    }
+                    else if (recvParam.ReceiverKind is ReceiverKind.Reference or ReceiverKind.MutReference or ReceiverKind.Alias or ReceiverKind.MutAlias)
+                    {
+                        bool isMut = recvParam.ReceiverKind is ReceiverKind.MutReference or ReceiverKind.MutAlias;
+                        EmitEphemeralBorrow(member.Expression, member, isMut, scope);
+                    }
+                    else
+                    {
+                        LowerPlaceEvaluation(member.Expression, scope);
+                    }
+                }
+                else
+                {
+                    LowerPlaceEvaluation(member.Expression, scope);
+                }
+            }
         }
         else if (call.Callee is NamedExpression namedCallee)
         {
@@ -1577,6 +1612,10 @@ internal sealed class OwnershipLowerer
         {
             case ParenthesizedExpression parenthesized:
                 return TryGetPlace(parenthesized.Expression, scope, out place);
+
+            case AsExpression asExpr when
+                TypeRef.UnwrapDyn(context.GetExpressionType(asExpr) ?? TypeRef.Unresolved).SpecialType is ReferenceSemanticType or PointerSemanticType or AliasSemanticType or ConformanceSemanticType:
+                return TryGetPlace(asExpr.Expression, scope, out place);
 
             case NamedExpression named:
                 if (TryGetStorageSymbol(named, scope, out var storage))

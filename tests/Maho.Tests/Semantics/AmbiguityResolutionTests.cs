@@ -29,11 +29,20 @@ public sealed class AmbiguityResolutionTests
         [IntrinsicType("Metadata")]
         public struct Metadata<T> where T : Layout;
 
+        public unsealed interface Arrow<TReturn>
+        {
+            [OperatorFunction("IndirectMemberAccess")]
+            func Arrow(this&) -> TReturn;
+        }
+
         [IntrinsicType("Reference")]
-        public struct Reference<T> where T : Layout
+        public struct Reference<T> : Arrow<T&> where T : Layout
         {
             nuint raw;
             Metadata<T> metadata;
+
+            [IntrinsicFunction("Reference.Arrow()")]
+            func Arrow.Arrow(this&) -> T&;
         }
 
         [IntrinsicType("Str")]
@@ -113,14 +122,14 @@ public sealed class AmbiguityResolutionTests
     public void SiblingMemberCollision_DisambiguateViaAs_Succeeds()
     {
         var source = Prelude + """
-            public func TestA(Derived d) -> Int32
+            public func TestA(Derived& d) -> Int32
             {
-                return (d as MiddleA).priority;
+                return (d as MiddleA&)->priority;
             }
 
-            public func TestB(Derived d) -> Int32
+            public func TestB(Derived& d) -> Int32
             {
-                return (d as MiddleB).priority;
+                return (d as dyn MiddleB&)->priority;
             }
             """;
 

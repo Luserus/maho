@@ -35,13 +35,13 @@ internal sealed partial class DeclarationResolutionPass
                 break;
             case AsExpression asExpr:
                 context.TryPrebindConformanceInterface(asExpr.Type, scope);
-                ResolveType(asExpr.Type, scope, isTraitBoundContext: IsNonIndirectionTypeSyntax(asExpr.Type));
+                ResolveType(asExpr.Type, scope, reportDiagnostics: !IsNonIndirectionTypeSyntax(asExpr.Type), isTraitBoundContext: IsNonIndirectionTypeSyntax(asExpr.Type));
                 ResolveExpression(asExpr.Expression, scope, containingSymbol);
                 break;
             case TypeAsExpression typeAs:
-                ResolveType(typeAs.TargetType, scope);
+                var resolvedTypeAsTarget = ResolveType(typeAs.TargetType, scope);
                 context.TryPrebindConformanceInterface(typeAs.InterfaceType, scope);
-                ResolveType(typeAs.InterfaceType, scope, isTraitBoundContext: true);
+                ResolveType(typeAs.InterfaceType, scope, isTraitBoundContext: true, implicitThisTarget: resolvedTypeAsTarget);
                 break;
             case TypeExpression typeExpr:
                 ResolveType(typeExpr.Type, scope);

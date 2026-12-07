@@ -347,7 +347,7 @@ internal sealed partial class ExpressionResolutionPass
             bool isMutableBorrow = !isOperandReadOnlyAlias &&
                 !IsImmutableBorrowOperand(unary.Operand, scope, containingFunction) &&
                 expectedExpressionTypes.TryGetValue(unary, out var expectedAddrType) &&
-                TypeRef.UnwrapDyn(expectedAddrType).SpecialType is ReferenceSemanticType { IsMutable: true };
+                TypeRef.UnwrapDyn(expectedAddrType).SpecialType is ReferenceSemanticType { IsMutable: true } or PointerSemanticType { IsMutable: true };
 
             if (isMutableBorrow && TryResolveAddressOfOperator(OperatorKind.AddressOfMut, operand, unary, out var mutAddrResult))
                 return wasDyn ? TypeRef.Dyn(mutAddrResult, isExplicitDyn: true) : mutAddrResult;

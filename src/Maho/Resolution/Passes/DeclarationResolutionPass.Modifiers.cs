@@ -13,10 +13,11 @@ internal sealed partial class DeclarationResolutionPass
         Linkage = 2,
         Storage = 3,
         Polymorphism = 4,
-        Safety = 5,
-        Partial = 6,
-        Mutability = 7,
-        Layout = 8
+        Inheritance = 5,
+        Safety = 6,
+        Partial = 7,
+        Mutability = 8,
+        Layout = 9
     }
 
     private static ModifierCategory GetModifierCategory(MatchingKeywordKind kind) => kind switch
@@ -25,6 +26,7 @@ internal sealed partial class DeclarationResolutionPass
         MatchingKeywordKind.Extern or MatchingKeywordKind.Intrinsic => ModifierCategory.Linkage,
         MatchingKeywordKind.Static => ModifierCategory.Storage,
         MatchingKeywordKind.Virtual or MatchingKeywordKind.Override or MatchingKeywordKind.Unsealed or MatchingKeywordKind.Closed => ModifierCategory.Polymorphism,
+        MatchingKeywordKind.NonInherit => ModifierCategory.Inheritance,
         MatchingKeywordKind.Unsafe or MatchingKeywordKind.UnsafeOnly => ModifierCategory.Safety,
         MatchingKeywordKind.Partial => ModifierCategory.Partial,
         MatchingKeywordKind.Const or MatchingKeywordKind.Mut => ModifierCategory.Mutability,
@@ -32,7 +34,7 @@ internal sealed partial class DeclarationResolutionPass
         _ => ModifierCategory.None
     };
 
-    private const string CanonicalOrderString = "[visibility] [extern|intrinsic] [static] [virtual|override|unsealed|closed] [unsafe|unsafeonly] [partial] [const|mut] [untagged]";
+    private const string CanonicalOrderString = "[visibility] [extern|intrinsic] [static] [virtual|override|unsealed|closed] [noninherit] [unsafe|unsafeonly] [partial] [const|mut] [untagged]";
 
     private void ValidateModifiers()
     {
@@ -49,6 +51,8 @@ internal sealed partial class DeclarationResolutionPass
                 };
                 if (isSumType)
                     allowed.Add(MatchingKeywordKind.Untagged);
+                if (type.TypeKind == TypeKind.Interface)
+                    allowed.Add(MatchingKeywordKind.NonInherit);
 
                 string itemKind = isSumType ? (type.TypeKind == TypeKind.Enum ? "enum" : "union") : (type.TypeKind == TypeKind.Struct ? "struct" : type.TypeKind == TypeKind.Class ? "class" : "interface");
 
@@ -75,6 +79,8 @@ internal sealed partial class DeclarationResolutionPass
                 };
                 if (isSumType)
                     allowed.Add(MatchingKeywordKind.Untagged);
+                if (type.TypeKind == TypeKind.Interface)
+                    allowed.Add(MatchingKeywordKind.NonInherit);
 
                 string itemKind = isSumType ? (type.TypeKind == TypeKind.Enum ? "nested enum" : "nested union") : (type.TypeKind == TypeKind.Struct ? "nested struct" : type.TypeKind == TypeKind.Class ? "nested class" : "nested interface");
 

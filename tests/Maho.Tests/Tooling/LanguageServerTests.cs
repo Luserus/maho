@@ -9,14 +9,8 @@ namespace Maho.Tests;
 
 public sealed class LanguageServerTests
 {
-    private static string GetIntegrationDemoMainPath()
-    {
-        string dir = AppContext.BaseDirectory;
-        while (!Directory.Exists(Path.Combine(dir, "Samples")) && Directory.GetParent(dir) is { } parent)
-            dir = parent.FullName;
-
-        return Path.Combine(dir, "Samples", "IntegrationDemo", "src", "Main.mh");
-    }
+    private static string GetIntegrationDemoMainPath() =>
+        TestWorkspaceHelper.GetFile("IntegrationDemo", "src", "Main.mh");
 
     private static (int Line, int Column) FindZeroBasedPosition(string text, string marker)
     {

@@ -21,24 +21,20 @@ interface Unsized : Layout;
 interface Transfer;
 
 [IntrinsicType("Move")]
-unsealed interface Move<T : this = this> : Transfer
+unsealed noninherit interface Move<T : this = this> : Transfer
 {
     [OperatorFunction("Move")]
-    func Move(this mut&, T mut& src) -> ()
-    {
-    }
+    func Move(this mut&, T mut& src) -> ();
 }
 
 [IntrinsicType("Copy")]
-unsealed interface Copy<T : this = this> : Transfer
+unsealed noninherit interface Copy<T : this = this> : Transfer
 {
     [OperatorFunction("Copy")]
-    func Copy(this mut&, T& src) -> ()
-    {
-    }
+    func Copy(this mut&, T& src) -> ();
 }
 
-unsealed interface Destructor : Move
+unsealed noninherit interface Destructor : Move
 {
     [OperatorFunction("Destructor")]
     func Drop(this mut&) -> ();
@@ -932,7 +928,7 @@ public extension<T> Box<T[]> where T : Sized
     }
 }
 
-unsealed interface StaticConstructor
+unsealed noninherit interface StaticConstructor
 {
     [OperatorFunction("StaticConstructor")]
     func Init() -> ();

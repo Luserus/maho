@@ -78,6 +78,77 @@ internal sealed class OwnershipTypeClassifier
     }
 
     /// <summary>
+    /// Checks whether a type directly declares its own Destructor contract (without inheritance from bases).
+    /// </summary>
+    public bool HasOwnDestructor(TypeRef type)
+    {
+        if (type.Handle is not { } handle)
+            return false;
+
+        handle = context.UnwrapAlias(handle);
+        return HasOwnLifecycleOperator(handle, OperatorKind.Destructor, null);
+    }
+
+    private bool HasOwnLifecycleOperator(SymbolHandle typeHandle, OperatorKind opKind, string? intrinsicName)
+    {
+        var interfaces = context.DiscoveredOperators.GetOperators(opKind)
+            .Select(op => context.UnwrapAlias(op.InterfaceHandle))
+            .ToHashSet();
+        if (intrinsicName is not null && context.DiscoveredIntrinsics.TryGet(intrinsicName, out var intrH))
+            interfaces.Add(context.UnwrapAlias(intrH));
+
+        if (interfaces.Count == 0)
+            return false;
+
+        var type = context.GetSymbol(typeHandle);
+        IReadOnlyList<TypeRef> bases = type switch
+        {
+            TypeSymbol symbol => symbol.BaseTypes,
+            NestedTypeSymbol symbol => symbol.BaseTypes,
+            _ => []
+        };
+
+        var visited = new HashSet<SymbolHandle>();
+        bool CheckDirectInterfaceChain(TypeRef bt)
+        {
+            if (bt.Handle is not { } bh)
+                return false;
+            var ubh = context.UnwrapAlias(bh);
+            if (interfaces.Contains(ubh))
+                return true;
+            var sym = context.GetSymbol(ubh);
+            if (sym is not (TypeSymbol { TypeKind: TypeKind.Interface } or NestedTypeSymbol { TypeKind: TypeKind.Interface }))
+                return false;
+            if (!visited.Add(ubh))
+                return false;
+            IReadOnlyList<TypeRef> next = sym switch
+            {
+                TypeSymbol ts => ts.BaseTypes,
+                NestedTypeSymbol nts => nts.BaseTypes,
+                _ => []
+            };
+            return next.Any(CheckDirectInterfaceChain);
+        }
+
+        if (bases.Any(CheckDirectInterfaceChain))
+            return true;
+
+        foreach (var conf in context.Conformances)
+        {
+            if (conf.InheritedFromTypeHandle is not null)
+                continue;
+            if (conf.TargetType.Handle is { } cth && context.UnwrapAlias(cth) == typeHandle)
+            {
+                var cih = context.UnwrapAlias(conf.InterfaceHandle);
+                if (interfaces.Contains(cih))
+                    return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
     /// Checks whether a type implements an explicit Destructor contract.
     /// </summary>
     public bool HasExplicitDestructor(TypeRef type)
@@ -590,16 +661,14 @@ internal sealed class OwnershipTypeClassifier
         if (HasLifecycleOperator(handle, OperatorKind.Destructor))
             return true;
 
-        IEnumerable<SymbolHandle> fields = context.GetSymbol(handle) switch
+        foreach (var field in GetAllStructFields(type))
         {
-            ProductTypeSymbol product => product.Fields,
-            MemberProductTypeSymbol nestedProduct => nestedProduct.Fields,
-            _ => []
-        };
-        return fields.Any(field =>
-            context.GetFieldSymbol(field) is { } symbol &&
-            !symbol.Flags.HasFlag(VariableFlags.Static) &&
-            RequiresDrop(symbol.Type));
+            if (context.GetFieldSymbol(field) is { } symbol &&
+                !symbol.Flags.HasFlag(VariableFlags.Static) &&
+                RequiresDrop(symbol.Type))
+                return true;
+        }
+        return false;
     }
 
     /// <summary>
@@ -657,20 +726,27 @@ internal sealed class OwnershipTypeClassifier
             HasIntrinsicLifecycleInterface(handle, KnownIntrinsics.Move))
             return OwnershipKind.Move;
 
-        // An explicit Copy implementation documents the answer even if the physical layout is
-        // opaque to this compilation (for example, a referenced project type).
-        if (HasLifecycleOperator(handle, OperatorKind.Copy) ||
-            HasIntrinsicLifecycleInterface(handle, KnownIntrinsics.Copy))
-            return OwnershipKind.Copy;
-
-        IEnumerable<SymbolHandle> fields = context.GetSymbol(handle) switch
+        // Check linearized non-interface ancestors (e.g. Move base structs, even without visible fields).
+        IReadOnlyList<SymbolHandle> linearizedBases = context.GetSymbol(handle) switch
         {
-            ProductTypeSymbol product => product.Fields,
-            MemberProductTypeSymbol nestedProduct => nestedProduct.Fields,
+            TypeSymbol ts => ts.LinearizedBases,
+            NestedTypeSymbol nts => nts.LinearizedBases,
             _ => []
         };
+        foreach (var bh in linearizedBases.Skip(1))
+        {
+            var ubh = context.UnwrapAlias(bh);
+            var bSym = context.GetSymbol(ubh);
+            if (bSym is TypeSymbol { TypeKind: TypeKind.Interface } or NestedTypeSymbol { TypeKind: TypeKind.Interface })
+                continue;
+            if (context.DiscoveredIntrinsics.TryGetIntrinsicName(ubh, out var intrName) &&
+                intrName is KnownIntrinsics.ValueType or KnownIntrinsics.Struct or KnownIntrinsics.Enum)
+                continue;
+            if (Classify(TypeRef.Resolved(ubh)) == OwnershipKind.Move)
+                return OwnershipKind.Move;
+        }
 
-        foreach (var fieldHandle in fields)
+        foreach (var fieldHandle in GetAllStructFields(type))
         {
             if (context.GetFieldSymbol(fieldHandle) is { } field &&
                 !field.Flags.HasFlag(VariableFlags.Static) &&

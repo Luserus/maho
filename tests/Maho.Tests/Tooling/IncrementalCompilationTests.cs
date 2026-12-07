@@ -186,15 +186,12 @@ public class IncrementalCompilationTests : IDisposable
     }
 
     [Fact]
-    public void Samples_IncrementalCompilation_ReusesCachedCompilation()
+    public void TestWorkspace_IncrementalCompilation_ReusesCachedCompilation()
     {
-        string dir = AppContext.BaseDirectory;
-        while (!Directory.Exists(Path.Combine(dir, "Samples")) && Directory.GetParent(dir) != null)
-            dir = Directory.GetParent(dir)!.FullName;
-        string samplesDir = Path.Combine(dir, "Samples");
-        var files = Directory.GetFiles(samplesDir, "*.mh").OrderBy(x => x).ToList();
-        var comp1 = MahoCompiler.AnalyzeFiles(files, samplesDir);
-        var comp2 = MahoCompiler.AnalyzeFiles(files, samplesDir, cachedCompilation: comp1);
+        string workspaceDir = TestWorkspaceHelper.GetWorkspaceRoot();
+        var files = Directory.GetFiles(workspaceDir, "*.mh").OrderBy(x => x).ToList();
+        var comp1 = MahoCompiler.AnalyzeFiles(files, workspaceDir);
+        var comp2 = MahoCompiler.AnalyzeFiles(files, workspaceDir, cachedCompilation: comp1);
         Assert.Same(comp1, comp2);
     }
 

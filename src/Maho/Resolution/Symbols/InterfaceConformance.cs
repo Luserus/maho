@@ -23,6 +23,8 @@ internal sealed class InterfaceConformance
     public TypeRef? DerivedInterfaceTemplate { get; }
     /// <summary> Non-null when this conformance was implicitly synthesized by inheriting a <c>derived</c> conformance from a base type. </summary>
     public SymbolHandle? InheritedFromTypeHandle { get; }
+    /// <summary> True when the compiler synthesized a default Copy/Move conformance without a user method body. </summary>
+    public bool IsCompilerSynthesized { get; internal set; }
 
     /// <summary>
     /// Maps each interface member handle (method or property) to the concrete implementing

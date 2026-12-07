@@ -640,20 +640,7 @@ internal sealed partial class ExpressionResolutionPass
                 if (!operandHandles.Contains(unwrappedH)) operandHandles.Add(unwrappedH);
                 return;
             }
-            SymbolHandle mapped = default;
-            if (tr.SpecialType is OptionalSemanticType)
-                context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Optional, out mapped);
-            else if (tr.SpecialType is ReferenceSemanticType r)
-                context.DiscoveredIntrinsics.TryGet(r.IsMutable ? KnownIntrinsics.MutableReference : KnownIntrinsics.Reference, out mapped);
-            else if (tr.SpecialType is PointerSemanticType p)
-                context.DiscoveredIntrinsics.TryGet(p.IsMutable ? KnownIntrinsics.MutablePointer : KnownIntrinsics.Pointer, out mapped);
-            else if (tr.SpecialType is ArraySemanticType)
-                context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Array, out mapped);
-            else if (tr.SpecialType is SliceSemanticType)
-                context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Slice, out mapped);
-            else if (tr.SpecialType is TupleSemanticType)
-                context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Tuple, out mapped);
-            if (mapped != default && !operandHandles.Contains(mapped))
+            if (TryGetIntrinsicHandleForSemanticType(tr, out var mapped) && !operandHandles.Contains(mapped))
                 operandHandles.Add(mapped);
         }
 
@@ -699,14 +686,12 @@ internal sealed partial class ExpressionResolutionPass
                         if (!isInterfaceMatch)
                             continue;
 
-                        var paramType = context.GetParameterSymbol(method.Parameters[0])?.Type ?? TypeRef.Unresolved;
+                        var paramSym = context.GetParameterSymbol(method.Parameters[0]);
+                        var paramType = paramSym?.Type ?? TypeRef.Unresolved;
                         var effectiveParam = typeArgs is not null ? SubstituteTypeRef(paramType, typeArgs) : paramType;
                         var effectiveReturn = typeArgs is not null ? SubstituteTypeRef(method.ReturnType, typeArgs) : method.ReturnType;
 
-                        bool paramMatches = effectiveParam.Equals(from) ||
-                            effectiveParam.IsAssignableFrom(from, context) ||
-                            (effectiveParam.SpecialType is AliasSemanticType { IsMutable: false } paramAlias &&
-                             paramAlias.TargetType.IsAssignableFrom(from, context));
+                        bool paramMatches = MatchesCastParameter(effectiveParam, from, paramSym, includePointeeOperands);
                         bool returnMatches = to.Equals(effectiveReturn) || to.IsAssignableFrom(effectiveReturn, context);
 
                         if (paramMatches && returnMatches)
@@ -719,6 +704,90 @@ internal sealed partial class ExpressionResolutionPass
             }
         }
 
+        return false;
+    }
+
+    private bool MatchesCastParameter(TypeRef effectiveParam, TypeRef from, ParameterSymbol? paramSym, bool includePointeeOperands)
+    {
+        var expectedSource = effectiveParam;
+        if (paramSym?.IsReceiver == true)
+        {
+            if (expectedSource.SpecialType is ReferenceSemanticType recvRef)
+            {
+                if (recvRef.IsMutable && !IsOperandMutableForReceiver(from))
+                    return false;
+                expectedSource = recvRef.ElementType;
+            }
+            else if (expectedSource.SpecialType is AliasSemanticType recvAlias)
+            {
+                if (recvAlias.IsMutable && !IsOperandMutableForReceiver(from))
+                    return false;
+                expectedSource = recvAlias.TargetType;
+            }
+        }
+
+        var actualSource = from;
+        if (includePointeeOperands && actualSource.SpecialType is ReferenceSemanticType fromRef)
+        {
+            if (effectiveParam.SpecialType is ReferenceSemanticType expectedRef && expectedRef.IsMutable && !fromRef.IsMutable)
+                return false;
+            actualSource = fromRef.ElementType;
+        }
+
+        if (expectedSource.Equals(actualSource) ||
+            expectedSource.IsAssignableFrom(actualSource, context) ||
+            (expectedSource.SpecialType is AliasSemanticType { IsMutable: false } paramAlias &&
+             paramAlias.TargetType.IsAssignableFrom(actualSource, context)))
+        {
+            return true;
+        }
+
+        return MatchesIntrinsicWrapperType(expectedSource, actualSource);
+    }
+
+    private bool MatchesIntrinsicWrapperType(TypeRef expectedSource, TypeRef actualSource)
+    {
+        while (actualSource.SpecialType is AliasSemanticType al)
+            actualSource = al.TargetType;
+
+        if (expectedSource.Handle is not { } expH ||
+            !TryGetIntrinsicHandleForSemanticType(actualSource, out var actualIntrinsicH) ||
+            context.UnwrapAlias(expH) != context.UnwrapAlias(actualIntrinsicH))
+        {
+            return false;
+        }
+
+        if (expectedSource.SpecialType is GenericSemanticType expGen && expGen.TypeArguments.Count >= 1)
+        {
+            return actualSource.SpecialType switch
+            {
+                ReferenceSemanticType r => expGen.TypeArguments[0].IsAssignableFrom(r.ElementType, context),
+                PointerSemanticType p => expGen.TypeArguments[0].IsAssignableFrom(p.ElementType, context),
+                SliceSemanticType s => expGen.TypeArguments[0].IsAssignableFrom(s.ElementType, context),
+                ArraySemanticType a => expGen.TypeArguments[0].IsAssignableFrom(a.ElementType, context),
+                OptionalSemanticType o => expGen.TypeArguments[0].IsAssignableFrom(o.ElementType, context),
+                _ => true
+            };
+        }
+
+        return true;
+    }
+
+    private bool TryGetIntrinsicHandleForSemanticType(TypeRef tr, out SymbolHandle handle)
+    {
+        handle = default;
+        if (tr.SpecialType is OptionalSemanticType)
+            return context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Optional, out handle);
+        if (tr.SpecialType is ReferenceSemanticType r)
+            return context.DiscoveredIntrinsics.TryGet(r.IsMutable ? KnownIntrinsics.MutableReference : KnownIntrinsics.Reference, out handle);
+        if (tr.SpecialType is PointerSemanticType p)
+            return context.DiscoveredIntrinsics.TryGet(p.IsMutable ? KnownIntrinsics.MutablePointer : KnownIntrinsics.Pointer, out handle);
+        if (tr.SpecialType is ArraySemanticType)
+            return context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Array, out handle);
+        if (tr.SpecialType is SliceSemanticType)
+            return context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Slice, out handle);
+        if (tr.SpecialType is TupleSemanticType)
+            return context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Tuple, out handle);
         return false;
     }
 

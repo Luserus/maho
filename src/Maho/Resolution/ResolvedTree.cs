@@ -106,11 +106,13 @@ internal sealed class ResolvedTree
     public sealed record LambdaCaptureInfo(Symbol Symbol, bool IsMutable, bool IsMove = false);
     public sealed record LambdaAnalysisEntry(LambdaExpression Lambda, Scope Scope, SymbolHandle ContainingFunction);
     public sealed record BoundMethodClosureInfo(MethodSymbol Method, ReceiverKind ReceiverKind, TypeRef ReceiverType, SymbolHandle ClosureTypeHandle);
+    public sealed record InheritedMethodSpecialization(MethodSymbol Method, TypeRef EffectiveSelfType);
     public sealed record MacroInvocationSite(Maho.Text.TextSpan Span, string MacroName, MacroDeclaration? MacroSyntax, LiteralMacroDeclaration? LiteralMacroSyntax, bool IsLiteralSuffix = false);
 
     private readonly Dictionary<LambdaExpression, List<LambdaCaptureInfo>> lambdaCaptures = new();
     private readonly Dictionary<LambdaExpression, TypeRef> lambdaClosureTypes = new();
     private readonly Dictionary<MemberAccessExpression, BoundMethodClosureInfo> boundMethodClosures = new();
+    private readonly Dictionary<MemberAccessExpression, InheritedMethodSpecialization> inheritedMethodSpecializations = new();
     private readonly HashSet<MemberAccessExpression> boundMethodCalls = [];
     private readonly HashSet<CallExpression> unboundTypeMethodCalls = [];
     private readonly List<LambdaAnalysisEntry> resolvedLambdas = [];
@@ -142,6 +144,11 @@ internal sealed class ResolvedTree
     public bool TryGetBoundMethodClosure(MemberAccessExpression access, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out BoundMethodClosureInfo? info) =>
         boundMethodClosures.TryGetValue(access, out info);
 
+    public void SetInheritedMethodSpecialization(MemberAccessExpression access, InheritedMethodSpecialization spec) => inheritedMethodSpecializations[access] = spec;
+
+    public bool TryGetInheritedMethodSpecialization(MemberAccessExpression access, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out InheritedMethodSpecialization? spec) =>
+        inheritedMethodSpecializations.TryGetValue(access, out spec);
+
     public void MarkBoundMethodCall(MemberAccessExpression access) => boundMethodCalls.Add(access);
 
     public bool IsBoundMethodCall(MemberAccessExpression access) => boundMethodCalls.Contains(access);
@@ -161,6 +168,7 @@ internal sealed class ResolvedTree
         lambdaCaptures.Clear();
         lambdaClosureTypes.Clear();
         boundMethodClosures.Clear();
+        inheritedMethodSpecializations.Clear();
         boundMethodCalls.Clear();
         unboundTypeMethodCalls.Clear();
         resolvedLambdas.Clear();

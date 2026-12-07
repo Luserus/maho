@@ -120,13 +120,7 @@ internal sealed class BorrowEscapeAnalysis
                 var uH = context.UnwrapAlias(handle);
                 if (!visited.Add(uH))
                     return false;
-                IEnumerable<SymbolHandle> fields = context.GetSymbol(uH) switch
-                {
-                    ProductTypeSymbol p => p.Fields,
-                    MemberProductTypeSymbol mp => mp.Fields,
-                    _ => []
-                };
-                foreach (var fh in fields)
+                foreach (var fh in OwnershipTypeClassifier.GetAllStructFields(context, uH))
                 {
                     if (context.GetFieldSymbol(fh) is { } fs && ContainsSafeBorrowType(fs.Type, visited))
                         return true;

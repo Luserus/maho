@@ -1830,6 +1830,22 @@ internal sealed class DiagnosticsManager
             .Report();
     }
 
+    public void ReportInvalidCast(
+        TextSpan span,
+        string sourceTypeName,
+        string targetTypeName,
+        string? sourceLabel = null,
+        string? targetLabel = null,
+        SourceText? source = null)
+    {
+        string srcDisp = sourceLabel ?? sourceTypeName;
+        string dstDisp = targetLabel ?? targetTypeName;
+        BuildError("MH2045", $"cannot cast expression of type '{sourceTypeName}' to '{targetTypeName}'", span, source)
+            .WithPrimaryLabel(span, $"no conversion from '{srcDisp}' to '{dstDisp}'", source)
+            .WithHelp("implement 'ExplicitCast<TTarget>' or ensure the types are compatible")
+            .Report();
+    }
+
     private static string FormatBetweenClause(IReadOnlyList<AmbiguityCandidate>? candidates)
     {
         if (candidates is null || candidates.Count == 0)

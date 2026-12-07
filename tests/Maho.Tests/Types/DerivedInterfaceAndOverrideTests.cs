@@ -160,7 +160,7 @@ public sealed class DerivedInterfaceAndOverrideTests
 
             public func AreEqual<T>(T& a, T& b) -> bool where T : IEq<T>
             {
-                return a->Eq(b);
+                return (a as IEq<T>)->Eq(b);
             }
 
             public func Test(FieldChild& a, FieldChild& b) -> bool
@@ -238,16 +238,16 @@ public sealed class DerivedInterfaceAndOverrideTests
         var compilation = Compilation.FromSource(Prelude + """
             public interface ICloneable<TSelf>
             {
-                func Clone(this&) -> TSelf;
+                unsafe func Clone(this&) -> TSelf*;
             }
 
             public unsealed struct Base : ICloneable<derived Base>
             {
                 public int32 id;
 
-                public virtual func Clone(this&) -> Base
+                public virtual unsafe func Clone(this&) -> Base*
                 {
-                    return new Base { id = this->id };
+                    return default;
                 }
             }
 
@@ -255,9 +255,9 @@ public sealed class DerivedInterfaceAndOverrideTests
             {
                 public int32 extra;
 
-                public override func Clone(this&) -> FieldChild
+                public override unsafe func Clone(this&) -> FieldChild*
                 {
-                    return new FieldChild { id = this->id, extra = this->extra };
+                    return default;
                 }
             }
             """);
