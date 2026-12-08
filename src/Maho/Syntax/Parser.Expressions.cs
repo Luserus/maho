@@ -300,6 +300,7 @@ internal sealed partial class Parser
                 MatchingKeywordKind.For => ParseForExpression(),
                 MatchingKeywordKind.Match => ParseMatchExpression(),
                 MatchingKeywordKind.Try => ParseTryExpression(),
+                MatchingKeywordKind.Const when Peek().Kind is TokenKind.LeftBrace => ParseConstExpression(),
                 MatchingKeywordKind.Unsafe when Peek().Kind is TokenKind.LeftBrace => ParseModifiedBlockExpression(),
                 MatchingKeywordKind.Nameof when Peek().Kind is TokenKind.LeftParen => ParseNameofExpression(),
                 MatchingKeywordKind.Default => ParseDefaultExpression(),
@@ -634,6 +635,14 @@ internal sealed partial class Parser
         var (openBrace, locals, finalExpression, closeBrace) = ParseBlock(allowFinalExpression: true);
 
         return new BlockExpression([], [modifier], openBrace, locals, finalExpression, closeBrace);
+    }
+
+    private ConstExpression ParseConstExpression()
+    {
+        var constKeyword = Consume();
+        var body = ParseBlockExpression();
+
+        return new ConstExpression(constKeyword, body);
     }
 
     private CollectionExpression ParseCollectionExpression()

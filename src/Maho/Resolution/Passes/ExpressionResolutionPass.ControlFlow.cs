@@ -143,8 +143,9 @@ internal sealed partial class ExpressionResolutionPass
 
             if (catchClause.VariableIdentifier is { } varId && varId.Value != "_")
             {
-                var varPart = new SymbolPart(varId.Value);
-                if (catchScope.SymbolsByName.TryGetValue(varPart, out var symList) && symList.Count > 0 && symList[0] is LocalVariableSymbol local)
+                var varPart = context.GetScopedSymbolPart(varId);
+                var symList = catchScope.GetLocalSymbols(varPart);
+                if (symList.Count > 0 && symList[0] is LocalVariableSymbol local)
                 {
                     local.Type = boundType ?? (context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Throwable, out var th) ? TypeRef.Resolved(th) : TypeRef.Unresolved);
                 }
@@ -530,6 +531,7 @@ internal sealed partial class ExpressionResolutionPass
         {
             FunctionSymbol fn => fn.ReturnType,
             MethodSymbol m => m.ReturnType,
+            ProcMacroSymbol pm => pm.ReturnType,
             PropertySymbol p => currentAccessorKind is PropertyAccessorKind.Set ? voidType : p.Type,
             _ => voidType
         };
@@ -1835,6 +1837,11 @@ internal sealed partial class ExpressionResolutionPass
         if (syntax is GroupedType grouped)
         {
             return ResolveTypeSyntax(grouped.InnerType, scope, reportDiagnostics, isTraitBoundContext, isDynTargetContext, allowAlias);
+        }
+
+        if (syntax is ConstGenericArgument constGenArg)
+        {
+            return ResolveExpression(constGenArg.Expression, scope, default);
         }
 
         if (syntax is NamedExpressionGenericArgument namedGenArg)

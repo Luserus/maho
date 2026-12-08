@@ -87,10 +87,15 @@ internal sealed partial class DeclarationResolutionPass
         if (genericName is null)
             return;
 
-        for (int index = 0; index < genericName.GenericParameters.Count && index < parameters.Count; index++)
+        ResolveGenericParameterDeclarations(genericName.GenericParameters, parameters, scope);
+    }
+
+    private void ResolveGenericParameterDeclarations(SeparatedSyntaxList<GenericParameterSyntax> genericParams, IReadOnlyList<SymbolHandle> parameters, Scope scope)
+    {
+        for (int index = 0; index < genericParams.Count && index < parameters.Count; index++)
         {
             var handle = parameters[index];
-            var paramSyntax = genericName.GenericParameters[index];
+            var paramSyntax = genericParams[index];
             context.ResolvedTree.AddReference(paramSyntax, handle);
             if (paramSyntax.OutlivesLifetimes.Count > 0)
             {
@@ -101,6 +106,10 @@ internal sealed partial class DeclarationResolutionPass
                     if (!lt.IsNone)
                         gpSym.OutlivesLifetimes.Add(lt);
                 }
+            }
+            if (paramSyntax.ConstantType is { } constantTypeSyntax)
+            {
+                context.GenericParameterSymbols[handle.ID].ConstantType = ResolveType(constantTypeSyntax, scope);
             }
             if (paramSyntax.DefaultType is { } defaultTypeSyntax)
             {
@@ -124,6 +133,11 @@ internal sealed partial class DeclarationResolutionPass
         foreach (var list in attributes)
             foreach (var attribute in list.Attributes)
             {
+                if (attribute.Name is SimpleName attrSimple &&
+                    (attrSimple.Name.Value == KnownIntrinsics.DeriveHelperAttribute ||
+                     context.DeriveHelperAttributes.Contains(attrSimple.Name.Value)))
+                    continue;
+
                 ResolveNamed(attribute.Name, scope, attribute);
 
                 if (ResolveSingle(scope, context.GetScopedSymbolName(attribute.Name)) is { } symbol)
@@ -200,6 +214,21 @@ internal sealed partial class DeclarationResolutionPass
 
         if (syntax is LifetimeTypeSyntax ltArg)
             return TypeRef.Lifetime(context.ResolveLifetimeToken(ltArg.Lifetime, scope, ltArg, reportDiagnostics));
+
+        if (syntax is ConstGenericArgument)
+            return TypeRef.Inferred;
+
+        if (syntax is ConstLiteralType constLit)
+        {
+            var litKind = constLit.LiteralKeyword.MatchingKind switch
+            {
+                MatchingKeywordKind.Float => CompileTimeLiteralKind.Float,
+                MatchingKeywordKind.Str => CompileTimeLiteralKind.Str,
+                MatchingKeywordKind.Char => CompileTimeLiteralKind.Char,
+                _ => CompileTimeLiteralKind.Int
+            };
+            return TypeRef.Literal(litKind, "");
+        }
 
         if (syntax is LiteralGenericArgument litArg)
         {
@@ -647,7 +676,7 @@ internal sealed partial class DeclarationResolutionPass
         TypeRef? implicitThisTarget = null,
         bool isConformanceOrConstraintContext = false)
     {
-        var memberPath = ResolutionContext.GetSymbolName(scopeQualified.MemberType);
+        var memberPath = context.GetScopedSymbolName(scopeQualified.MemberType);
         GenericType? leafGeneric = FindLeafGenericType(scopeQualified.MemberType);
         SymbolHandle handle;
         if (context.ResolvedTree.TryGetReference(scopeQualified, out var preboundH))
@@ -742,7 +771,7 @@ internal sealed partial class DeclarationResolutionPass
 
     private TypeRef ResolveTypeName(TypeSyntax syntax, Scope scope, bool reportDiagnostics = true)
     {
-        var name = ResolutionContext.GetSymbolName(syntax);
+        var name = context.GetScopedSymbolName(syntax);
         var symbols = scope.ResolveType(name);
         if (symbols.Count > 1 && !ResolutionContext.AreSamePartialType(symbols))
         {
@@ -864,6 +893,9 @@ internal sealed partial class DeclarationResolutionPass
             {
                 case LiteralGenericArgument:
                     break;
+                case ConstGenericArgument constArg:
+                    ResolveExpression(constArg.Expression, scope, default);
+                    break;
                 case DerivedGenericArgumentSyntax derivedArg:
                     ResolveType(derivedArg.TargetType, scope, reportDiagnostics: false);
                     break;
@@ -888,7 +920,7 @@ internal sealed partial class DeclarationResolutionPass
 
     private SymbolHandle? ResolveNamedArgumentAsType(IdentifierNameExpression expression, Scope scope)
     {
-        var partName = new SymbolName(new SymbolPart(expression.Identifier));
+        var partName = new SymbolName(context.GetScopedSymbolPart(expression.Identifier));
         var typeSyms = scope.ResolveType(partName);
         var symbol = typeSyms.Count > 0 ? typeSyms[0] : ResolveSingle(scope, partName);
         if (symbol is null)

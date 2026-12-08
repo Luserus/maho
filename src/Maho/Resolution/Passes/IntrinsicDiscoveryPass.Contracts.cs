@@ -749,7 +749,9 @@ internal sealed partial class IntrinsicDiscoveryPass
         _ => null
     };
 
-    private List<(Symbol Symbol, string IntrinsicLiteral, TextSpan ArgumentSpan, TextSpan Span, SourceText? Source)> CollectIntrinsicApplications(AttributeSymbol? candidateAttr)
+    private List<(Symbol Symbol, string IntrinsicLiteral, TextSpan ArgumentSpan, TextSpan Span, SourceText? Source)> CollectIntrinsicApplications(
+        AttributeSymbol? candidateAttr,
+        string expectedAttributeName = KnownIntrinsics.IntrinsicTypeAttribute)
     {
         var result = new List<(Symbol Symbol, string IntrinsicLiteral, TextSpan ArgumentSpan, TextSpan Span, SourceText? Source)>();
         var allTypes = context.TypeSymbols.Cast<Symbol>().Concat(context.NestedTypeSymbols);
@@ -765,7 +767,7 @@ internal sealed partial class IntrinsicDiscoveryPass
             {
                 foreach (var app in list.Attributes)
                 {
-                    if (!MatchesIntrinsicTypeAttribute(app, candidateAttr, symbol.EnclosingScope))
+                    if (!MatchesAttributeName(app, expectedAttributeName, candidateAttr))
                         continue;
 
                     if (app.Arguments.Count != 1)
@@ -809,7 +811,7 @@ internal sealed partial class IntrinsicDiscoveryPass
             {
                 foreach (var app in list.Attributes)
                 {
-                    if (!MatchesIntrinsicTypeAttribute(app, candidateAttr, symbol.EnclosingScope))
+                    if (!MatchesAttributeName(app, KnownIntrinsics.IntrinsicTypeAttribute, candidateAttr))
                         continue;
 
                     if (app.Arguments.Count == 1 && ExtractLiteralString(app.Arguments[0]) == literal)
@@ -819,24 +821,6 @@ internal sealed partial class IntrinsicDiscoveryPass
         }
 
         return result;
-    }
-
-    private static bool MatchesIntrinsicTypeAttribute(AttributeApplication app, AttributeSymbol? candidateAttr, Scope scope)
-    {
-        ReadOnlySpan<char> nameSpan = app.Name switch
-        {
-            SimpleName simple => simple.Name.Source.AsSpan(simple.Name.Span),
-            QualifiedName qual when qual.Parts.Count > 0 && qual.Parts[^1] is SimpleName lastSimple => lastSimple.Name.Source.AsSpan(lastSimple.Name.Span),
-            _ => default
-        };
-
-        if (nameSpan.SequenceEqual(KnownIntrinsics.IntrinsicTypeAttribute.AsSpan()))
-            return true;
-
-        if (candidateAttr is not null && nameSpan.SequenceEqual(candidateAttr.Name.AsSpan()))
-            return true;
-
-        return false;
     }
 
     private static string? ExtractLiteralString(Expression expression)

@@ -385,7 +385,7 @@ internal sealed class SemanticTokenClassifier
 
             case MacroInvocationExpression macroInv:
                 AddToken(macroInv.DollarToken, "macro", priority: 118);
-                AddToken(macroInv.Name, "macro", priority: 118);
+                ClassifyMacroInvocationName(macroInv.Name);
                 return;
 
             case TopLevelBlockDeclaration topBlock:
@@ -398,6 +398,11 @@ internal sealed class SemanticTokenClassifier
                 ClassifyModifierTokens(memBlock.Modifiers);
                 foreach (var m in memBlock.Members)
                     CollectAstDeclarationsAndKeywords(m);
+                return;
+
+            case ConstExpression constExpr:
+                AddToken(constExpr.ConstKeyword, "keyword", priority: 110);
+                CollectAstDeclarationsAndKeywords(constExpr.Body);
                 return;
 
             case BlockExpression blockExpr:
@@ -998,7 +1003,7 @@ internal sealed class SemanticTokenClassifier
             SymbolKind.Parameter => "parameter",
             SymbolKind.Field or SymbolKind.Property => "property",
             SymbolKind.EnumVariant => "enumMember",
-            SymbolKind.Macro => "macro",
+            SymbolKind.Macro or SymbolKind.ProcMacro => "macro",
             SymbolKind.Attribute or SymbolKind.NestedAttribute => "decorator",
             SymbolKind.Label => "label",
             _ => "variable"
@@ -1312,7 +1317,7 @@ internal sealed class SemanticTokenClassifier
         MatchingKeywordKind.Unsealed or MatchingKeywordKind.Closed or MatchingKeywordKind.Virtual or MatchingKeywordKind.Override or MatchingKeywordKind.NonInherit or MatchingKeywordKind.Static or
         MatchingKeywordKind.Partial or MatchingKeywordKind.Unsafe or MatchingKeywordKind.UnsafeOnly or MatchingKeywordKind.Mut or MatchingKeywordKind.Dyn or
         MatchingKeywordKind.Untagged or MatchingKeywordKind.Extern or MatchingKeywordKind.Intrinsic or MatchingKeywordKind.Global or
-        MatchingKeywordKind.Const => ("modifier", null),
+        MatchingKeywordKind.Const or MatchingKeywordKind.ConstOnly => ("modifier", null),
 
         MatchingKeywordKind.If or MatchingKeywordKind.Else or MatchingKeywordKind.While or MatchingKeywordKind.For or
         MatchingKeywordKind.In or MatchingKeywordKind.Match or MatchingKeywordKind.Return or MatchingKeywordKind.Yield or
@@ -1322,7 +1327,7 @@ internal sealed class SemanticTokenClassifier
 
         MatchingKeywordKind.Using or MatchingKeywordKind.Namespace or MatchingKeywordKind.Attribute or
         MatchingKeywordKind.Struct or MatchingKeywordKind.Class or MatchingKeywordKind.Enum or MatchingKeywordKind.Union or
-        MatchingKeywordKind.Interface or MatchingKeywordKind.New or MatchingKeywordKind.Macro or MatchingKeywordKind.Nameof or
+        MatchingKeywordKind.Interface or MatchingKeywordKind.New or MatchingKeywordKind.Macro or MatchingKeywordKind.ProcMacro or MatchingKeywordKind.Nameof or
         MatchingKeywordKind.Operator or MatchingKeywordKind.Prefix or MatchingKeywordKind.Postfix or MatchingKeywordKind.Literal or
         MatchingKeywordKind.True or MatchingKeywordKind.False or MatchingKeywordKind.Null or MatchingKeywordKind.Default or
         MatchingKeywordKind.This or MatchingKeywordKind.Func or MatchingKeywordKind.Var or MatchingKeywordKind.Get or
@@ -1415,6 +1420,44 @@ internal sealed class SemanticTokenClassifier
 
             int col = segStart - line.Start + 1;
             output.Add(new SemanticTokenInfo(lineIdx + 1, col, segEnd - segStart, item.TokenType, item.Modifiers));
+        }
+    }
+
+    private void ClassifyMacroInvocationName(NamedSyntax name)
+    {
+        switch (name)
+        {
+            case SimpleName s:
+                AddToken(s.Name, "macro", priority: 118);
+                break;
+            case ScopeQualifiedName sqn:
+                AddToken(sqn.Qualifier, sqn.Qualifier.MatchingKind is MatchingKeywordKind.Global ? "keyword" : "namespace", priority: 115);
+                ClassifyMacroInvocationName(sqn.MemberName);
+                break;
+            case QualifiedName qn:
+                for (int i = 0; i < qn.Parts.Count - 1; i++)
+                    ClassifyNamespacePartTokens(qn.Parts[i]);
+                if (qn.Parts.Count > 0)
+                    ClassifyMacroInvocationName(qn.Parts[^1]);
+                break;
+            default:
+                foreach (var tok in SyntaxTokenCollector.CollectTokens(name))
+                    AddToken(tok, "macro", priority: 118);
+                break;
+        }
+    }
+
+    private void ClassifyNamespacePartTokens(NamedSyntax part)
+    {
+        switch (part)
+        {
+            case SimpleName s:
+                AddToken(s.Name, "namespace", priority: 112);
+                break;
+            default:
+                foreach (var tok in SyntaxTokenCollector.CollectTokens(part))
+                    AddToken(tok, "namespace", priority: 112);
+                break;
         }
     }
 }

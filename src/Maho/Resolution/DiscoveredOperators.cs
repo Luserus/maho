@@ -39,6 +39,30 @@ internal sealed class DiscoveredOperators
     /// <summary>The symbol handle of the <c>[IntrinsicProperty]</c> attribute.</summary>
     public AttributeSymbol? IntrinsicPropertyAttribute { get; internal set; }
 
+    /// <summary>The symbol handle of the <c>[IntrinsicMacro]</c> attribute.</summary>
+    public AttributeSymbol? IntrinsicMacroAttribute { get; internal set; }
+
+    /// <summary>The symbol handle of the <c>[IntrinsicConstFunc]</c> attribute.</summary>
+    public AttributeSymbol? IntrinsicConstFuncAttribute { get; internal set; }
+
+    private readonly Dictionary<SymbolHandle, string> constFunctions = [];
+    private readonly Dictionary<SymbolHandle, Const.ConstIntrinsicContract> boundConstContracts = [];
+
+    public void RegisterConstFunc(SymbolHandle handle, string signature) =>
+        constFunctions[handle] = signature;
+
+    public void BindConstFunc(SymbolHandle handle, string signature, Const.ConstIntrinsicContract contract)
+    {
+        constFunctions[handle] = signature;
+        boundConstContracts[handle] = contract;
+    }
+
+    public bool TryGetConstFuncSignature(SymbolHandle handle, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out string? signature) =>
+        constFunctions.TryGetValue(handle, out signature);
+
+    public bool TryGetBoundConstContract(SymbolHandle handle, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out Const.ConstIntrinsicContract? contract) =>
+        boundConstContracts.TryGetValue(handle, out contract);
+
     private readonly Dictionary<OperatorKind, List<DiscoveredOperatorMethod>> operatorsByKind = [];
 
     /// <summary>
@@ -114,11 +138,16 @@ internal sealed class DiscoveredOperators
         {
             OperatorFunctionAttribute = OperatorFunctionAttribute,
             IntrinsicFunctionAttribute = IntrinsicFunctionAttribute,
-            IntrinsicPropertyAttribute = IntrinsicPropertyAttribute
+            IntrinsicPropertyAttribute = IntrinsicPropertyAttribute,
+            IntrinsicMacroAttribute = IntrinsicMacroAttribute,
+            IntrinsicConstFuncAttribute = IntrinsicConstFuncAttribute
         };
 
         foreach (var (key, value) in operatorsByKind)
             clone.operatorsByKind[key] = [.. value];
+
+        foreach (var (key, value) in constFunctions)
+            clone.constFunctions[key] = value;
 
         return clone;
     }

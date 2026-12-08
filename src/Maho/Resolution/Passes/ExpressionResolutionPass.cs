@@ -34,6 +34,10 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
 
     private TypeRef voidType = TypeRef.EmptyTuple;
     private TypeRef boolType = TypeRef.Unresolved;
+    private int constValueDepth;
+
+    private bool IsConstTypeOwner(SymbolHandle? typeHandle) =>
+        typeHandle is { } h && context.GetTypeSymbol(h)?.Flags.HasFlag(TypeFlags.ConstOnly) == true;
 
     /// <summary>Tracks visited function bodies to avoid redundant evaluation across multiple traversal passes.</summary>
     private readonly HashSet<FunctionBody> visitedBodies = [];
@@ -124,7 +128,22 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
             if (function.Syntax is { } syntax && visitedBodies.Add(syntax.Body))
             {
                 var scope = context.GetSyntaxScope(syntax.Body, GetOwnedScope(function));
-                ResolveFunctionBody(syntax.Body, scope, ResolutionContext.GetHandle(function), function.ReturnType);
+                if (function.Flags.HasFlag(FunctionFlags.Const)) constValueDepth++;
+                try { ResolveFunctionBody(syntax.Body, scope, ResolutionContext.GetHandle(function), function.ReturnType); }
+                finally { if (function.Flags.HasFlag(FunctionFlags.Const)) constValueDepth--; }
+            }
+        }
+
+        // 4b. Resolve procedural macro bodies
+        foreach (var procMacro in context.ProcMacroSymbols.ToArray())
+        {
+            context.CurrentTreeFilePath = context.GetSymbolTreeFilePath(ResolutionContext.GetHandle(procMacro));
+            if (procMacro.Syntax.Body is { } body && visitedBodies.Add(body))
+            {
+                var scope = context.GetSyntaxScope(body, GetOwnedScope(procMacro));
+                constValueDepth++;
+                try { ResolveFunctionBody(body, scope, ResolutionContext.GetHandle(procMacro), procMacro.ReturnType); }
+                finally { constValueDepth--; }
             }
         }
 
@@ -135,15 +154,24 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
             if (method.Syntax is { } syntax && visitedBodies.Add(syntax.Body))
             {
                 var scope = context.GetSyntaxScope(syntax.Body, GetOwnedScope(method));
-                if (syntax.Signature.BaseClause is { } baseClause)
+                bool isConstMethod = method.Flags.HasFlag(FunctionFlags.Const) || IsConstTypeOwner(method.Parent);
+                if (isConstMethod) constValueDepth++;
+                try
                 {
-                    foreach (var init in baseClause.Initializers)
+                    if (syntax.Signature.BaseClause is { } baseClause)
                     {
-                        foreach (var arg in init.Arguments)
-                            ResolveExpression(arg, scope, ResolutionContext.GetHandle(method));
+                        foreach (var init in baseClause.Initializers)
+                        {
+                            foreach (var arg in init.Arguments)
+                                ResolveExpression(arg, scope, ResolutionContext.GetHandle(method));
+                        }
                     }
+                    ResolveFunctionBody(syntax.Body, scope, ResolutionContext.GetHandle(method), method.ReturnType);
                 }
-                ResolveFunctionBody(syntax.Body, scope, ResolutionContext.GetHandle(method), method.ReturnType);
+                finally
+                {
+                    if (isConstMethod) constValueDepth--;
+                }
             }
         }
 
@@ -153,6 +181,7 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
             context.CurrentTreeFilePath = context.GetSymbolTreeFilePath(ResolutionContext.GetHandle(property));
             if (property.Syntax is { } syntax)
             {
+                bool isConstOwner = property.Flags.HasFlag(FunctionFlags.Const) || IsConstTypeOwner(property.Parent);
                 foreach (var accessor in syntax.Body.Accessors)
                 {
                     if (visitedBodies.Add(accessor.Body))
@@ -160,7 +189,11 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
                         var scope = context.GetSyntaxScope(accessor.Body, property.EnclosingScope);
                         var expectedReturn = accessor.Kind is PropertyAccessorKind.Get ? property.Type : voidType;
                         currentAccessorKind = accessor.Kind;
-                        ResolveFunctionBody(accessor.Body, scope, ResolutionContext.GetHandle(property), expectedReturn);
+                        var accFlags = accessor.Modifiers.Count > 0 ? property.Flags : (accessor.Kind == PropertyAccessorKind.Get ? property.GetterFlags : property.SetterFlags);
+                        bool isConstAccessor = isConstOwner || accFlags.HasFlag(FunctionFlags.Const);
+                        if (isConstAccessor) constValueDepth++;
+                        try { ResolveFunctionBody(accessor.Body, scope, ResolutionContext.GetHandle(property), expectedReturn); }
+                        finally { if (isConstAccessor) constValueDepth--; }
                         currentAccessorKind = null;
                     }
                 }
@@ -335,7 +368,8 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
                 // If expression statement evaluates to an uncollapsed literal:
                 // - If it is the final expression of a typed function, collapse to expectedReturnType.
                 // - Otherwise, because its result is discarded with no target lvalue, collapse to default intrinsic.
-                if (t.IsLiteral || ContainsUncollapsedLiteral(t))
+                if ((t.IsLiteral || ContainsUncollapsedLiteral(t)) &&
+                    (constValueDepth == 0 || (exprStmt.IsFinalExpression && !expectedReturnType.IsInferred && !expectedReturnType.IsUnresolved && !expectedReturnType.IsError && !expectedReturnType.IsLiteral)))
                 {
                     bool hasExplicitReturn = exprStmt.IsFinalExpression && !expectedReturnType.IsInferred && !expectedReturnType.IsUnresolved && !expectedReturnType.IsError;
                     var targetType = hasExplicitReturn

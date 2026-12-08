@@ -7,4 +7,5 @@ internal enum AttributeFlags : ulong
     Public      = 1UL << 0,
     Internal    = 1UL << 1,
     Intrinsic   = 1UL << 2,
+    Const       = 1UL << 3,
 }

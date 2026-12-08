@@ -4,7 +4,7 @@ namespace Maho.Syntax;
 internal sealed class FinallyClause : SyntaxNode
 {
     public Token FinallyKeyword { get; }
-    public BlockExpression Block { get; }
+    public BlockExpression Block { get; internal set; }
 
     public FinallyClause(Token finallyKeyword, BlockExpression block)
     {

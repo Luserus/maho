@@ -92,13 +92,15 @@ internal sealed class ControlFlowAnalysisPass : ResolutionPass
         // 2. Collapse unconstrained global and field literal variables to their default intrinsic types
         foreach (var global in context.GlobalVariableSymbols)
         {
-            if (global.Type.IsLiteral)
+            if (global.Type.IsLiteral && !global.Flags.HasFlag(VariableFlags.Const))
                 global.Type = CollapseToDefault(global.Type);
         }
 
         foreach (var field in context.FieldSymbols)
         {
-            if (field.Type.IsLiteral)
+            bool isConstField = field.Flags.HasFlag(VariableFlags.Const) ||
+                                (field.Parent is { } pH && context.GetTypeSymbol(pH)?.Flags.HasFlag(TypeFlags.ConstOnly) == true);
+            if (field.Type.IsLiteral && !isConstField)
                 field.Type = CollapseToDefault(field.Type);
         }
     }
@@ -228,8 +230,11 @@ internal sealed class ControlFlowAnalysisPass : ResolutionPass
                     {
                         block = ProcessTry(tryExpr, block, exit, newBlock);
                     }
-                    else if (exprStmt.Expression is BlockExpression blockExpr)
+                    else if (exprStmt.Expression is BlockExpression or ConstExpression)
                     {
+                        var blockExpr = exprStmt.Expression is ConstExpression constExpr
+                            ? constExpr.Body
+                            : (BlockExpression)exprStmt.Expression;
                         block = ProcessLocals(blockExpr.Locals, block, exit, newBlock);
                         if (blockExpr.FinalExpression is not null)
                         {

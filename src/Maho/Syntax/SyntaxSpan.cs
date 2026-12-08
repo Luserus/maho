@@ -84,6 +84,19 @@ internal static class SyntaxSpan
                 continue;
             }
 
+            if (value is ISeparatedSyntaxList separated)
+            {
+                int index = 0;
+
+                foreach (SyntaxNode item in separated.NodesAndSeparators)
+                {
+                    children.Add(($"{property.Name}[{index}]", item));
+                    index++;
+                }
+
+                continue;
+            }
+
             if (value is IEnumerable sequence)
             {
                 int index = 0;

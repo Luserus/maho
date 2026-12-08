@@ -42,15 +42,12 @@ public sealed class ScopeDirectiveTests
     }
 
     [Fact]
-    public void Type_ConstBlock_ContainsDeclarations()
+    public void Type_ConstMethod_SetsConstFlag()
     {
         var compilation = Compilation.FromSource(CompilerTestBed.FullPrelude + """
             public struct Container
             {
-                const
-                {
-                    public func Compute() -> () { }
-                }
+                public const func Compute() -> () { }
             }
             """);
 
@@ -58,6 +55,7 @@ public sealed class ScopeDirectiveTests
         var context = compilation.Context!;
         var method = Assert.Single(context.MethodSymbols, m => m.Name.ToString() == "Compute");
         Assert.NotNull(method);
+        Assert.True(method.Flags.HasFlag(FunctionFlags.Const));
     }
 
     [Fact]

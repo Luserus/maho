@@ -6,7 +6,7 @@ namespace Maho.Syntax;
 internal sealed class TypeDeclaration : SyntaxNode
 {
     /// <summary> Attributes attached to the type declaration. </summary>
-    public IReadOnlyList<AttributeListSyntax> Attributes { get; }
+    public IReadOnlyList<AttributeListSyntax> Attributes { get; internal set; }
     /// <summary> Declaration modifiers, such as visibility or storage modifiers. </summary>
     public IReadOnlyList<Token> Modifiers { get; }
     /// <summary> The keyword introducing the type declaration. </summary>

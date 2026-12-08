@@ -284,8 +284,14 @@ internal sealed class VisibilityAnalysisPass : ResolutionPass
                     CheckExpression(finallyClause.Block, isAssignmentLhs: false);
                 break;
 
+            case ConstExpression constExpr:
+                CheckExpression(constExpr.Body, isAssignmentLhs: false);
+                break;
+
             case BlockExpression blockExpr:
                 CheckLocals(blockExpr.Locals);
+                if (blockExpr.FinalExpression is not null)
+                    CheckExpression(blockExpr.FinalExpression, isAssignmentLhs: false);
                 break;
 
             case AsExpression asExpr:

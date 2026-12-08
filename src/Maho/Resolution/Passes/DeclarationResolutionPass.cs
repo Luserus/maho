@@ -87,6 +87,12 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
             ResolveFunction(function);
         }
 
+        foreach (var procMacro in context.ProcMacroSymbols)
+        {
+            context.CurrentTreeFilePath = context.GetSymbolTreeFilePath(ResolutionContext.GetHandle(procMacro));
+            ResolveProcMacro(procMacro);
+        }
+
         foreach (var extension in context.ExtensionSymbols)
         {
             context.CurrentTreeFilePath = context.GetSymbolTreeFilePath(ResolutionContext.GetHandle(extension));
@@ -164,6 +170,12 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
         {
             context.CurrentTreeFilePath = context.GetSymbolTreeFilePath(ResolutionContext.GetHandle(function));
             ResolveFunction(function);
+        }
+
+        foreach (var procMacro in context.SinkSymbols.ProcMacroSymbols)
+        {
+            context.CurrentTreeFilePath = context.GetSymbolTreeFilePath(ResolutionContext.GetHandle(procMacro));
+            ResolveProcMacro(procMacro);
         }
 
         foreach (var method in context.SinkSymbols.MethodSymbols)
@@ -284,7 +296,7 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
                 ResolveExpression(statement.Statement.Expression, scope, containingFunction);
                 break;
             case TopLevelGotoStatement statement:
-                ResolveLabelReference(statement, new SymbolPart(statement.Identifier), containingFunction);
+                ResolveLabelReference(statement, context.GetScopedSymbolPart(statement.Identifier), containingFunction);
                 break;
         }
     }

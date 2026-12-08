@@ -1,3 +1,5 @@
+// Test standard library file: every compiler intrinsic lives under the same `Std` namespace.
+// A final structured workspace will be created once the compiler frontend is stable for lowering.
 namespace Std;
 
 internal intrinsic attribute IntrinsicType(Str& name);
@@ -7,6 +9,12 @@ internal intrinsic attribute IntrinsicFunction(Str& name);
 internal intrinsic attribute IntrinsicProperty(Str& name);
 
 internal intrinsic attribute OperatorFunction(Str& name);
+
+internal intrinsic const attribute IntrinsicConstType(Str& name);
+
+internal intrinsic const attribute IntrinsicConstFunc(Str& name);
+
+internal intrinsic attribute IntrinsicMacro(Str& name);
 
 [IntrinsicType("Layout")]
 interface Layout;
@@ -1600,3 +1608,104 @@ public struct Console
         return Console.In->Read(buf);
     }
 }
+
+[IntrinsicConstType("DiagnosticBuilder")]
+public constonly struct DiagnosticBuilder
+{
+    [IntrinsicConstFunc("DiagnosticBuilder.Emit()")]
+    public constonly func Emit(this&) -> ();
+}
+
+[IntrinsicConstType("MacroDelimiter")]
+public constonly struct MacroDelimiter;
+
+[IntrinsicConstType("MacroSpan")]
+public constonly struct MacroSpan
+{
+    [IntrinsicConstFunc("MacroSpan.CallSite()")]
+    public constonly func CallSite() -> MacroSpan;
+
+    [IntrinsicConstFunc("MacroSpan.DefSite()")]
+    public constonly func DefSite() -> MacroSpan;
+
+    [IntrinsicConstFunc("MacroSpan.MixedSite()")]
+    public constonly func MixedSite() -> MacroSpan;
+
+    [IntrinsicConstFunc("MacroSpan.Error(Str&)")]
+    public constonly func Error(this&, Str& message) -> DiagnosticBuilder;
+
+    [IntrinsicConstFunc("MacroSpan.Warning(Str&)")]
+    public constonly func Warning(this&, Str& message) -> DiagnosticBuilder;
+}
+
+[IntrinsicConstType("MacroIdent")]
+public constonly struct MacroIdent
+{
+    [IntrinsicConstFunc("MacroIdent.New(Str&, MacroSpan)")]
+    public constonly func New(Str& name, MacroSpan span) -> MacroIdent;
+
+    [IntrinsicConstFunc("MacroIdent.ToString()")]
+    public constonly func ToString(this&) -> Str&;
+}
+
+[IntrinsicConstType("TokenTree")]
+public constonly struct TokenTree
+{
+    [IntrinsicConstFunc("TokenTree.IsIdent()")]
+    public constonly func IsIdent(this&) -> Bool;
+
+    [IntrinsicConstFunc("TokenTree.IsLiteral()")]
+    public constonly func IsLiteral(this&) -> Bool;
+
+    [IntrinsicConstFunc("TokenTree.ToString()")]
+    public constonly func ToString(this&) -> Str&;
+}
+
+[IntrinsicConstType("TokenStream")]
+public constonly struct TokenStream
+{
+    [IntrinsicConstFunc("TokenStream.Empty()")]
+    public constonly func Empty() -> TokenStream;
+
+    [IntrinsicConstFunc("TokenStream.Len()")]
+    public constonly func Len(this&) -> Int32;
+
+    [IntrinsicConstFunc("TokenStream.Trees()")]
+    public constonly func Trees(this&) -> TokenTree[]&;
+
+    [IntrinsicConstFunc("TokenStream.Push(TokenTree)")]
+    public constonly func Push(this mut&, TokenTree tree) -> ();
+
+    [IntrinsicConstFunc("TokenStream.PushStream(TokenStream)")]
+    public constonly func PushStream(this mut&, TokenStream stream) -> ();
+
+    [IntrinsicConstFunc("TokenStream.ToString()")]
+    public constonly func ToString(this&) -> Str&;
+}
+
+[IntrinsicMacro("Quote")]
+public macro $Quote;
+
+[IntrinsicMacro("QuoteSpanned")]
+public macro $QuoteSpanned;
+
+[IntrinsicMacro("Concat")]
+public macro $Concat;
+
+[IntrinsicMacro("Stringify")]
+public macro $Stringify;
+
+[IntrinsicMacro("File")]
+public macro $File;
+
+[IntrinsicMacro("Line")]
+public macro $Line;
+
+[IntrinsicMacro("Column")]
+public macro $Column;
+
+[IntrinsicMacro("CompileError")]
+public macro $CompileError;
+
+[IntrinsicMacro("CompileWarning")]
+public macro $CompileWarning;

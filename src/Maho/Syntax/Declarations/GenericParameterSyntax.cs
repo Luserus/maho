@@ -10,6 +10,7 @@ internal sealed class GenericParameterSyntax : SyntaxNode
     public Token? Colon { get; }
     public Token? ValueKindToken { get; }
     public GenericParameterKind Kind { get; }
+    public TypeSyntax? ConstantType { get; }
     public Token? EqualsToken { get; }
     public TypeSyntax? DefaultType { get; }
     public IReadOnlyList<Token> OutlivesLifetimes { get; }
@@ -23,13 +24,15 @@ internal sealed class GenericParameterSyntax : SyntaxNode
         GenericParameterKind kind,
         Token? equalsToken = null,
         TypeSyntax? defaultType = null,
-        IReadOnlyList<Token>? outlivesLifetimes = null)
+        IReadOnlyList<Token>? outlivesLifetimes = null,
+        TypeSyntax? constantType = null)
     {
         Identifier = identifier;
         Ellipsis = ellipsis;
         Colon = colon;
         ValueKindToken = valueKindToken;
         Kind = kind;
+        ConstantType = constantType;
         EqualsToken = equalsToken;
         DefaultType = defaultType;
         OutlivesLifetimes = outlivesLifetimes ?? [];

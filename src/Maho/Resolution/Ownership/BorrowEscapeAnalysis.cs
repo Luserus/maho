@@ -568,6 +568,12 @@ internal sealed class BorrowEscapeAnalysis
             return;
         }
 
+        if (expr is ConstExpression constExpr && constExpr.Body.FinalExpression is { } constFinal)
+        {
+            CollectExpressionSourceLifetimes(constFinal, result, visited);
+            return;
+        }
+
         if (expr is BlockExpression blockExpr && blockExpr.FinalExpression is { } finalExpr)
         {
             CollectExpressionSourceLifetimes(finalExpr, result, visited);

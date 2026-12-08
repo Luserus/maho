@@ -424,12 +424,12 @@ public sealed partial class ParserTests
                     ;
                     while (int testLoop = local; testLoop) local = 1;
                     { int scoped = 0; scoped = local; }
+                    let constExprVal = const { 42 };
                     return local;
                 }
 
-                const
                 {
-                    func UnsafeFunc() -> () { }
+                    const func UnsafeFunc() -> () { }
                 }
             }
 
@@ -498,6 +498,7 @@ public sealed partial class ParserTests
             typeof(MemberFunctionDeclaration),
             typeof(MemberTypeDeclaration),
             typeof(MemberBlockDeclaration),
+            typeof(ConstExpression),
             typeof(LocalTypeDeclaration),
             typeof(LocalFunctionDeclaration),
             typeof(LocalVariableDeclarationStatement),
@@ -859,7 +860,7 @@ public sealed partial class ParserTests
         Assert.Equal(2, body.Members.Count);
         Assert.IsType<MemberMacroDeclaration>(body.Members[0]);
         var inv = Assert.IsType<MemberMacroInvocationDeclaration>(body.Members[1]);
-        Assert.Equal("Point2D", inv.Invocation.Name.Value);
+        Assert.Equal("Point2D", inv.Invocation.Name.ToString());
         Assert.Empty(inv.Invocation.Arguments);
     }
 

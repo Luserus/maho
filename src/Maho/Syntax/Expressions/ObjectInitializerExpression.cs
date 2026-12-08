@@ -13,7 +13,7 @@ internal sealed class ObjectInitializerExpression : ObjectCreationExpression
     /// <summary> Opening parenthesis for allocation arguments, if any. </summary>
     public Token? AllocationOpenParen { get; }
     /// <summary> Allocation arguments, if any. </summary>
-    public SeparatedSyntaxList<Expression>? AllocationArguments { get; }
+    public SeparatedSyntaxList<Expression>? AllocationArguments { get; internal set; }
     /// <summary> Closing parenthesis for allocation arguments, if any. </summary>
     public Token? AllocationCloseParen { get; }
 

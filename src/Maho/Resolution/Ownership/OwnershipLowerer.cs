@@ -638,6 +638,9 @@ internal sealed class OwnershipLowerer
     /// </summary>
     private void LowerBranchExpression(Expression expression, Scope scope)
     {
+        if (expression is ConstExpression constExpr)
+            expression = constExpr.Body;
+
         if (expression is BlockExpression block)
         {
             var blockScope = context.GetSyntaxScope(block, scope);
@@ -795,6 +798,10 @@ internal sealed class OwnershipLowerer
                     LowerInitializerEntries(withClause.Initializer, scope);
                 break;
 
+            case ConstExpression constExpr:
+                LowerBranchExpression(constExpr.Body, scope);
+                break;
+
             case BlockExpression block:
                 LowerBranchExpression(block, scope);
                 break;
@@ -844,6 +851,12 @@ internal sealed class OwnershipLowerer
             CollectReturnLeafExpressions(ifExpr.ThenExpression);
             if (ifExpr.ElseExpression is { } elseBranch)
                 CollectReturnLeafExpressions(elseBranch.Expression);
+            return;
+        }
+
+        if (expr is ConstExpression constExpr && constExpr.Body.FinalExpression is { } constFinal)
+        {
+            CollectReturnLeafExpressions(constFinal);
             return;
         }
 
@@ -1286,6 +1299,12 @@ internal sealed class OwnershipLowerer
             return referents.Count > initialCount;
         }
 
+        if (expr is ConstExpression constExpr && constExpr.Body.FinalExpression is { } constFinal)
+        {
+            TryCollectSafeBorrowReferents(constFinal, scope, referents, visited);
+            return referents.Count > initialCount;
+        }
+
         if (expr is BlockExpression blockExpr && blockExpr.FinalExpression is { } finalExpr)
         {
             TryCollectSafeBorrowReferents(finalExpr, scope, referents, visited);
@@ -1687,7 +1706,7 @@ internal sealed class OwnershipLowerer
 
         // Local handles are function-relative, so ResolveContext deliberately cannot look them up
         // globally.  Resolve again through the lexical scope to retain the actual symbol identity.
-        var part = new SymbolPart(named.Identifier, named is GenericNameExpression generic ? generic.GenericArguments.Count : 0, context.GetHygiene(named));
+        var part = new SymbolPart(named.Identifier, named is GenericNameExpression generic ? generic.GenericArguments.Count : 0, context.GetSyntaxContext(named));
         storage = scope[new SymbolName(part)].FirstOrDefault(IsStorageSymbol)!;
         return storage is not null;
     }

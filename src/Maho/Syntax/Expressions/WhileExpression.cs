@@ -12,11 +12,11 @@ internal sealed class WhileExpression : Expression
     /// <summary> Optional semicolon token separating the declaration from the condition. </summary>
     public Token? Semicolon { get; }
     /// <summary> Loop condition expression. </summary>
-    public Expression Condition { get; }
+    public Expression Condition { get; internal set; }
     /// <summary> Closing parenthesis token. </summary>
     public Token CloseParen { get; }
     /// <summary> Loop body expression. </summary>
-    public Expression Body { get; }
+    public Expression Body { get; internal set; }
 
     /// <summary> Creates one while expression node with an optional declaration. </summary>
     public WhileExpression(Token keyword, Token openParen, VariableDeclaration? declaration, Token? semicolon, Expression condition, Token closeParen, Expression body)

@@ -5,7 +5,7 @@ internal sealed class MatchArm : SyntaxNode
 {
     public PatternSyntax Pattern { get; }
     public Token ArrowToken { get; }
-    public Expression Expression { get; }
+    public Expression Expression { get; internal set; }
     public Token? CommaToken { get; }
 
     public MatchArm(PatternSyntax pattern, Token arrowToken, Expression expression, Token? commaToken = null)

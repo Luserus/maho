@@ -15,24 +15,27 @@ internal readonly struct SymbolPart : IEquatable<SymbolPart>
 
     public int Arity { get; }
 
-    public HygieneId Hygiene { get; }
+    public SyntaxContextId SyntaxContext { get; }
 
-    private SymbolPart(SourceText? source, TextSpan span, string? literal, int arity, HygieneId hygiene)
+    private SymbolPart(SourceText? source, TextSpan span, string? literal, int arity, SyntaxContextId syntaxContext)
     {
         this.source = source;
         this.span = span;
         this.literal = literal;
         Arity = arity;
-        Hygiene = hygiene;
+        SyntaxContext = syntaxContext;
     }
 
-    public SymbolPart(Token token, int arity = 0, HygieneId hygiene = default) : this(token.Source, token.Span, null, arity, hygiene) { }
+    public SymbolPart(Token token, int arity = 0, SyntaxContextId syntaxContext = default) : this(token.Source, token.Span, null, arity, syntaxContext) { }
 
-    public SymbolPart(string literal, int arity = 0, HygieneId hygiene = default) : this(null, default, literal, arity, hygiene) { }
+    public SymbolPart(string literal, int arity = 0, SyntaxContextId syntaxContext = default) : this(null, default, literal, arity, syntaxContext) { }
+
+    public SymbolPart WithoutSyntaxContext() =>
+        SyntaxContext.IsRoot ? this : new SymbolPart(source, span, literal, Arity, SyntaxContextId.Root);
 
     public ReadOnlySpan<char> AsSpan() => literal is not null ? literal.AsSpan() : source!.AsSpan(span);
 
-    public bool Equals(SymbolPart other) => Arity == other.Arity && Hygiene == other.Hygiene && AsSpan().SequenceEqual(other.AsSpan());
+    public bool Equals(SymbolPart other) => Arity == other.Arity && SyntaxContext == other.SyntaxContext && AsSpan().SequenceEqual(other.AsSpan());
 
     public override bool Equals(object? obj) => obj is SymbolPart other && Equals(other);
 
@@ -42,7 +45,7 @@ internal readonly struct SymbolPart : IEquatable<SymbolPart>
         var value = AsSpan();
 
         hash.Add(Arity);
-        hash.Add(Hygiene);
+        hash.Add(SyntaxContext);
 
         foreach (char ch in value)
             hash.Add(ch);

@@ -4,7 +4,7 @@ namespace Maho.Tests;
 
 public sealed class ConstantFoldingTests
 {
-    private const string ConstantFoldingPrelude = """
+    internal const string ConstantFoldingPrelude = """
         [IntrinsicType("Layout")] public interface Layout;
         [IntrinsicType("Sized")] public interface Sized : Layout;
         [IntrinsicType("Unsized")] public interface Unsized : Layout;

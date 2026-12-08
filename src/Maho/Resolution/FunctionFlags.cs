@@ -20,5 +20,7 @@ internal enum FunctionFlags : ulong
     Intrinsic   = 1UL << 12,
     Literal     = 1UL << 13,
     Override    = 1UL << 14,
-    UnsafeOnly  = 1UL << 15
+    UnsafeOnly  = 1UL << 15,
+    Const       = 1UL << 16,
+    ConstOnly   = 1UL << 17,
 }

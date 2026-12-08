@@ -22,6 +22,7 @@ internal sealed class SymbolSink
     public List<LabelSymbol> LabelSymbols { get; } = [];
     public List<AliasSymbol> AliasSymbols { get; } = [];
     public List<MacroSymbol> MacroSymbols { get; } = [];
+    public List<ProcMacroSymbol> ProcMacroSymbols { get; } = [];
     public List<EnumVariantSymbol> EnumVariantSymbols { get; } = [];
 }
 

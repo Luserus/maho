@@ -123,6 +123,9 @@ internal sealed partial class DeclarationResolutionPass
             case ElseExpression @else:
                 ResolveExpression(@else.Expression, scope, containingSymbol);
                 break;
+            case ConstExpression constExpr:
+                ResolveExpression(constExpr.Body, scope, containingSymbol);
+                break;
             case BlockExpression block:
                 Scope blockScope = context.GetSyntaxScope(block, scope);
 
@@ -200,10 +203,10 @@ internal sealed partial class DeclarationResolutionPass
 
     private void ResolveNamedExpression(NamedExpression syntax, Scope scope)
     {
-        var hygiene = context.GetHygiene(syntax);
+        var syntaxContext = context.GetSyntaxContext(syntax);
         var name = syntax is GenericNameExpression generic
-            ? new SymbolPart(generic.Identifier, generic.GenericArguments.Count, hygiene)
-            : new SymbolPart(syntax.Identifier, 0, hygiene);
+            ? new SymbolPart(generic.Identifier, generic.GenericArguments.Count, syntaxContext)
+            : new SymbolPart(syntax.Identifier, 0, syntaxContext);
 
         if (ResolveSingle(scope, new SymbolName(name)) is { } symbol)
             context.ResolvedTree.AddReference(syntax, ResolutionContext.GetHandle(symbol));
@@ -215,10 +218,10 @@ internal sealed partial class DeclarationResolutionPass
 
     private void ResolveScopeResolutionExpression(ScopeResolutionExpression scopeExpr, Scope scope)
     {
-        var hygiene = context.GetHygiene(scopeExpr.Member);
+        var syntaxContext = context.GetSyntaxContext(scopeExpr.Member);
         var part = scopeExpr.Member is GenericNameExpression generic
-            ? new SymbolPart(generic.Identifier, generic.GenericArguments.Count, hygiene)
-            : new SymbolPart(scopeExpr.Member.Identifier, 0, hygiene);
+            ? new SymbolPart(generic.Identifier, generic.GenericArguments.Count, syntaxContext)
+            : new SymbolPart(scopeExpr.Member.Identifier, 0, syntaxContext);
 
         var syms = context.ResolveScopedSymbols(
             scopeExpr.Qualifier,

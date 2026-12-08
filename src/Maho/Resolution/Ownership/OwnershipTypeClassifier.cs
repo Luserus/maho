@@ -446,6 +446,11 @@ internal sealed class OwnershipTypeClassifier
                 case UnaryExpression unary when unary.OperatorToken.Kind == TokenKind.Ampersand:
                     expr = unary.Operand;
                     continue;
+                case ConstExpression constExpr:
+                    foreach (var local in constExpr.Body.Locals)
+                        CollectReturnedFieldHandles(local, containerHandle, fields);
+                    expr = constExpr.Body.FinalExpression;
+                    continue;
                 case BlockExpression block:
                     foreach (var local in block.Locals)
                         CollectReturnedFieldHandles(local, containerHandle, fields);

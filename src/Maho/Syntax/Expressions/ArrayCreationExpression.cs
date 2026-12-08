@@ -12,7 +12,7 @@ internal sealed class ArrayCreationExpression : ObjectCreationExpression
     /// <summary> Opening parenthesis for allocation arguments, if any. </summary>
     public Token? AllocationOpenParen { get; }
     /// <summary> Allocation arguments, if any (e.g. new(pool) or new&lt;Arena&gt;(pool)). </summary>
-    public SeparatedSyntaxList<Expression>? AllocationArguments { get; }
+    public SeparatedSyntaxList<Expression>? AllocationArguments { get; internal set; }
     /// <summary> Closing parenthesis for allocation arguments, if any. </summary>
     public Token? AllocationCloseParen { get; }
 
@@ -21,7 +21,7 @@ internal sealed class ArrayCreationExpression : ObjectCreationExpression
     /// <summary> Opening bracket token. </summary>
     public Token LeftBracket { get; }
     /// <summary> Optional size expressions for fixed-size arrays. </summary>
-    public SeparatedSyntaxList<Expression> Sizes { get; }
+    public SeparatedSyntaxList<Expression> Sizes { get; internal set; }
     /// <summary> Primary size expression (first dimension), if fixed-size. </summary>
     public Expression? Size => Sizes.Count > 0 ? Sizes[0] : null;
     /// <summary> Closing bracket token. </summary>

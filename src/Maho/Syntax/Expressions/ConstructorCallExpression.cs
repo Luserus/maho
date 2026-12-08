@@ -13,7 +13,7 @@ internal sealed class ConstructorCallExpression : ObjectCreationExpression
     /// <summary> Opening parenthesis for allocation arguments, if any. </summary>
     public Token? AllocationOpenParen { get; }
     /// <summary> Allocation arguments, if any (e.g. new(pool) or new&lt;Arena&gt;(pool)). </summary>
-    public SeparatedSyntaxList<Expression>? AllocationArguments { get; }
+    public SeparatedSyntaxList<Expression>? AllocationArguments { get; internal set; }
     /// <summary> Closing parenthesis for allocation arguments, if any. </summary>
     public Token? AllocationCloseParen { get; }
 
@@ -22,7 +22,7 @@ internal sealed class ConstructorCallExpression : ObjectCreationExpression
     /// <summary> Opening parenthesis token. </summary>
     public Token OpenParen { get; }
     /// <summary> Constructor arguments. </summary>
-    public SeparatedSyntaxList<Expression> Arguments { get; }
+    public SeparatedSyntaxList<Expression> Arguments { get; internal set; }
     /// <summary> Closing parenthesis token. </summary>
     public Token CloseParen { get; }
     /// <summary> Optional object initializer clause. </summary>

@@ -425,6 +425,15 @@ public sealed partial class SemanticModel
                         AddDocumentSymbol(results, macroName, "macro", span, nameSpan);
                         break;
                     }
+                case TopLevelProcMacroDeclaration topProcMacro:
+                    {
+                        var pm = topProcMacro.ProcMacro;
+                        var span = pm.GetSpan() ?? default;
+                        var nameSpan = pm.Name.GetSpan() ?? span;
+                        var pmName = pm.DollarToken is not null && !string.IsNullOrWhiteSpace(pm.Name.Value) ? "$" + pm.Name.Value : pm.Name.Value;
+                        AddDocumentSymbol(results, pmName, "macro", span, nameSpan);
+                        break;
+                    }
                 case TopLevelAliasDeclaration topAlias:
                     {
                         var ad = topAlias.Alias;

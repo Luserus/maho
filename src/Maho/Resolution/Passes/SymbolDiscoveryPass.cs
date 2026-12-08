@@ -167,10 +167,14 @@ internal sealed partial class SymbolDiscoveryPass : ResolutionPass
             case TopLevelExtensionDeclaration declaration:
                 ResolveTopLevelExtensionDeclaration(declaration.Extension, scope, containingNamespace);
                 return containingNamespace;
-            case TopLevelLiteralMacroDeclaration:
+            case TopLevelLiteralMacroDeclaration litDecl:
+                context.RegisterSyntaxScope(litDecl.LiteralMacro, scope);
                 return containingNamespace;
             case TopLevelMacroDeclaration declaration:
                 ResolveTopLevelMacroDeclaration(declaration.Macro, scope, containingNamespace);
+                return containingNamespace;
+            case TopLevelProcMacroDeclaration declaration:
+                ResolveTopLevelProcMacroDeclaration(declaration.ProcMacro, scope, containingNamespace);
                 return containingNamespace;
             case TopLevelAliasDeclaration declaration:
                 ResolveTopLevelAliasDeclaration(declaration.Alias, scope, containingNamespace);
@@ -258,7 +262,7 @@ internal sealed partial class SymbolDiscoveryPass : ResolutionPass
         switch (statement)
         {
             case TopLevelLabelStatement label:
-                context.CreateLabelSymbol(scope, new SymbolPart(label.Identifier), containingFunction, label);
+                context.CreateLabelSymbol(scope, context.GetScopedSymbolPart(label.Identifier), containingFunction, label);
                 break;
         }
     }
@@ -305,13 +309,13 @@ internal sealed partial class SymbolDiscoveryPass : ResolutionPass
             {
                 foreach (var elem in tupleName.Elements)
                 {
-                    var symbol = context.CreateGlobalVariableSymbol(ownerScope, ResolutionContext.GetSymbolName(elem).Last, containingNamespace, declaration);
+                    var symbol = context.CreateGlobalVariableSymbol(ownerScope, context.GetScopedSymbolName(elem).Last, containingNamespace, declaration);
                     symbol.Flags = flags;
                 }
             }
             else
             {
-                var symbol = context.CreateGlobalVariableSymbol(ownerScope, ResolutionContext.GetSymbolName(declarator.Identifier).Last, containingNamespace, declaration);
+                var symbol = context.CreateGlobalVariableSymbol(ownerScope, context.GetScopedSymbolName(declarator.Identifier).Last, containingNamespace, declaration);
                 symbol.Flags = flags;
             }
 
@@ -340,7 +344,7 @@ internal sealed partial class SymbolDiscoveryPass : ResolutionPass
     {
         Scope ownerScope = containingNamespace == context.GlobalNamespace ? context.GlobalScope : enclosingScope;
         var aliasScope = context.CreateScope(enclosingScope);
-        var symbol = context.CreateAliasSymbol(ownerScope, ResolutionContext.GetSymbolName(declaration.Name).Last, containingNamespace, declaration);
+        var symbol = context.CreateAliasSymbol(ownerScope, context.GetScopedSymbolName(declaration.Name).Last, containingNamespace, declaration);
         ResolutionContext.BindChildScope(ownerScope, symbol, aliasScope);
         context.RegisterSyntaxScope(declaration, aliasScope);
         symbol.GenericParameters = ResolveGenericParameters(declaration.Name, aliasScope, symbol);
@@ -351,7 +355,7 @@ internal sealed partial class SymbolDiscoveryPass : ResolutionPass
     private void ResolveMemberAliasDeclaration(AliasDeclaration declaration, Scope enclosingScope, SymbolHandle? containingType)
     {
         var aliasScope = context.CreateScope(enclosingScope);
-        var symbol = context.CreateAliasSymbol(enclosingScope, ResolutionContext.GetSymbolName(declaration.Name).Last, containingType, declaration);
+        var symbol = context.CreateAliasSymbol(enclosingScope, context.GetScopedSymbolName(declaration.Name).Last, containingType, declaration);
         ResolutionContext.BindChildScope(enclosingScope, symbol, aliasScope);
         context.RegisterSyntaxScope(declaration, aliasScope);
         symbol.GenericParameters = ResolveGenericParameters(declaration.Name, aliasScope, symbol);
@@ -360,7 +364,7 @@ internal sealed partial class SymbolDiscoveryPass : ResolutionPass
     private void ResolveLocalAliasDeclaration(AliasDeclaration declaration, Scope enclosingScope, SymbolHandle? containingSymbol)
     {
         var aliasScope = context.CreateScope(enclosingScope);
-        var symbol = context.CreateAliasSymbol(enclosingScope, ResolutionContext.GetSymbolName(declaration.Name).Last, containingSymbol, declaration);
+        var symbol = context.CreateAliasSymbol(enclosingScope, context.GetScopedSymbolName(declaration.Name).Last, containingSymbol, declaration);
         ResolutionContext.BindChildScope(enclosingScope, symbol, aliasScope);
         context.RegisterSyntaxScope(declaration, aliasScope);
         symbol.GenericParameters = ResolveGenericParameters(declaration.Name, aliasScope, symbol);
@@ -385,12 +389,73 @@ internal sealed partial class SymbolDiscoveryPass : ResolutionPass
         context.RegisterSyntaxScope(declaration, enclosingScope);
     }
 
+    private void ResolveTopLevelProcMacroDeclaration(ProcMacroDeclaration declaration, Scope enclosingScope, NamespaceTrieNode containingNamespace)
+    {
+        Scope ownerScope = containingNamespace == context.GlobalNamespace ? context.GlobalScope : enclosingScope;
+        var symbol = context.CreateProcMacroSymbol(ownerScope, new SymbolPart(declaration.Name), containingNamespace, declaration);
+        InitializeProcMacroSymbol(symbol, declaration, enclosingScope);
+    }
+
+    private void ResolveMemberProcMacroDeclaration(ProcMacroDeclaration declaration, Scope enclosingScope, SymbolHandle? containingType)
+    {
+        var symbol = context.CreateProcMacroSymbol(enclosingScope, new SymbolPart(declaration.Name), containingType, declaration);
+        InitializeProcMacroSymbol(symbol, declaration, enclosingScope);
+    }
+
+    private void ResolveLocalProcMacroDeclaration(ProcMacroDeclaration declaration, Scope enclosingScope, SymbolHandle? containingMethod)
+    {
+        var symbol = context.CreateProcMacroSymbol(enclosingScope, new SymbolPart(declaration.Name), containingMethod, declaration);
+        InitializeProcMacroSymbol(symbol, declaration, enclosingScope);
+    }
+
+    private void InitializeProcMacroSymbol(ProcMacroSymbol symbol, ProcMacroDeclaration declaration, Scope enclosingScope)
+    {
+        var bodyScope = context.CreateScope(enclosingScope);
+        if (symbol.Name.Text == "_" || enclosingScope.IsSink)
+            bodyScope.IsSink = true;
+
+        symbol.BodyScope = bodyScope;
+        symbol.Flags = ResolveFunctionFlags(declaration.Modifiers) | FunctionFlags.Const;
+        ResolutionContext.BindChildScope(symbol.EnclosingScope, symbol, bodyScope);
+        context.RegisterSyntaxScope(declaration, enclosingScope);
+        context.RegisterSyntaxScope(declaration.Body, bodyScope);
+
+        var handle = ResolutionContext.GetHandle(symbol);
+        if (declaration.GenericParameters is { } genList)
+            symbol.GenericParameters = ResolveGenericParametersFromList(genList, bodyScope, symbol);
+
+        symbol.Parameters = DiscoverParameters(declaration.Parameters, bodyScope, handle);
+        CollectDeriveHelperAttributes(symbol, declaration.Attributes);
+        ResolveFunctionBody(declaration.Body, bodyScope, handle, handle);
+    }
+
+    private void CollectDeriveHelperAttributes(ProcMacroSymbol symbol, IReadOnlyList<AttributeListSyntax> attributes)
+    {
+        foreach (var list in attributes)
+        {
+            foreach (var app in list.Attributes)
+            {
+                if (app.Name is SimpleName sn && sn.Name.Value == KnownIntrinsics.DeriveHelperAttribute)
+                {
+                    foreach (var arg in app.Arguments)
+                    {
+                        if (arg is NamedExpression ne)
+                        {
+                            symbol.DeriveHelpers.Add(ne.Identifier.Value);
+                            context.DeriveHelperAttributes.Add(ne.Identifier.Value);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     private void ResolveTopLevelAttributeDeclaration(AttributeSignature declaration, Scope enclosingScope, NamespaceTrieNode containingNamespace)
     {
         Scope ownerScope = containingNamespace == context.GlobalNamespace ? context.GlobalScope : enclosingScope;
         var attributeScope = context.CreateScope(enclosingScope);
         var declaredNamespace = GetDeclaredTypeNamespace(declaration.Name, containingNamespace);
-        var symbol = context.CreateAttributeSymbol(ownerScope, ResolutionContext.GetSymbolName(declaration.Name).Last, declaredNamespace, declaration);
+        var symbol = context.CreateAttributeSymbol(ownerScope, context.GetScopedSymbolName(declaration.Name).Last, declaredNamespace, declaration);
 
         symbol.Flags = ResolveAttributeFlags(declaration.Modifiers);
 
@@ -405,7 +470,7 @@ internal sealed partial class SymbolDiscoveryPass : ResolutionPass
     private void ResolveMemberAttributeDeclaration(AttributeSignature declaration, Scope enclosingScope, SymbolHandle? containingType)
     {
         var attributeScope = context.CreateScope(enclosingScope);
-        var symbol = context.CreateMemberAttributeSymbol(enclosingScope, ResolutionContext.GetSymbolName(declaration.Name).Last, containingType, declaration);
+        var symbol = context.CreateMemberAttributeSymbol(enclosingScope, context.GetScopedSymbolName(declaration.Name).Last, containingType, declaration);
 
         symbol.Flags = ResolveAttributeFlags(declaration.Modifiers);
 
@@ -420,7 +485,7 @@ internal sealed partial class SymbolDiscoveryPass : ResolutionPass
     private LocalAttributeSymbol ResolveLocalAttributeDeclaration(AttributeSignature declaration, Scope enclosingScope, SymbolHandle? containingFunction)
     {
         var attributeScope = context.CreateScope(enclosingScope);
-        var symbol = context.CreateLocalAttributeSymbol(enclosingScope, ResolutionContext.GetSymbolName(declaration.Name).Last, containingFunction, declaration);
+        var symbol = context.CreateLocalAttributeSymbol(enclosingScope, context.GetScopedSymbolName(declaration.Name).Last, containingFunction, declaration);
 
         symbol.Flags = ResolveAttributeFlags(declaration.Modifiers);
 
@@ -439,7 +504,7 @@ internal sealed partial class SymbolDiscoveryPass : ResolutionPass
         Scope ownerScope = containingNamespace == context.GlobalNamespace ? context.GlobalScope : enclosingScope;
         var typeScope = context.CreateScope(enclosingScope);
         var declaredNamespace = GetDeclaredTypeNamespace(declaration.Name, containingNamespace);
-        var symbol = context.CreateTypeSymbol(ownerScope, ResolutionContext.GetSymbolName(declaration.Name).Last, ToResolutionTypeKind(declaration.Kind),
+        var symbol = context.CreateTypeSymbol(ownerScope, context.GetScopedSymbolName(declaration.Name).Last, ToResolutionTypeKind(declaration.Kind),
                                                       declaredNamespace, declaration);
         if (symbol.Name.Text == "_" || enclosingScope.IsSink)
             typeScope.IsSink = true;
@@ -458,7 +523,7 @@ internal sealed partial class SymbolDiscoveryPass : ResolutionPass
     private void ResolveMemberTypeDeclaration(TypeDeclaration declaration, Scope enclosingScope, SymbolHandle containingType)
     {
         var typeScope = context.CreateScope(enclosingScope);
-        var symbol = context.CreateMemberTypeSymbol(enclosingScope, ResolutionContext.GetSymbolName(declaration.Name).Last, ToResolutionTypeKind(declaration.Kind),
+        var symbol = context.CreateMemberTypeSymbol(enclosingScope, context.GetScopedSymbolName(declaration.Name).Last, ToResolutionTypeKind(declaration.Kind),
                                                                                containingType, declaration);
         if (symbol.Name.Text == "_" || enclosingScope.IsSink)
             typeScope.IsSink = true;
@@ -476,7 +541,7 @@ internal sealed partial class SymbolDiscoveryPass : ResolutionPass
     private LocalTypeSymbol ResolveLocalTypeDeclaration(TypeDeclaration declaration, Scope enclosingScope, SymbolHandle? containingMethod)
     {
         var typeScope = context.CreateScope(enclosingScope);
-        var symbol = context.CreateLocalTypeSymbol(enclosingScope, ResolutionContext.GetSymbolName(declaration.Name).Last, ToResolutionTypeKind(declaration.Kind),
+        var symbol = context.CreateLocalTypeSymbol(enclosingScope, context.GetScopedSymbolName(declaration.Name).Last, ToResolutionTypeKind(declaration.Kind),
                                                                 containingMethod, declaration);
         if (symbol.Name.Text == "_" || enclosingScope.IsSink)
             typeScope.IsSink = true;
@@ -602,10 +667,14 @@ internal sealed partial class SymbolDiscoveryPass : ResolutionPass
             case MemberAliasDeclaration declaration:
                 ResolveMemberAliasDeclaration(declaration.Alias, scope, containingType);
                 break;
-            case MemberLiteralMacroDeclaration:
+            case MemberLiteralMacroDeclaration litDecl:
+                context.RegisterSyntaxScope(litDecl.LiteralMacro, scope);
                 break;
             case MemberMacroDeclaration declaration:
                 ResolveMemberMacroDeclaration(declaration.Macro, scope, containingType);
+                break;
+            case MemberProcMacroDeclaration declaration:
+                ResolveMemberProcMacroDeclaration(declaration.ProcMacro, scope, containingType);
                 break;
             case MemberExternUsingDirective externDirective:
                 ResolveExternUsingDirective(externDirective.Directive, scope);
@@ -640,6 +709,7 @@ internal sealed partial class SymbolDiscoveryPass : ResolutionPass
         var namePart = context.GetScopedSymbolName(declaration.Identifier).Last;
         var symbol = context.CreateConstantSymbol(ownerScope, namePart, containingNamespace, declaration);
         symbol.Flags = ResolveVariableFlags(declaration.Modifiers) | VariableFlags.Const;
+        DiscoverBlockExpressions(declaration.Value, ownerScope, ResolutionContext.GetHandle(symbol), containingMethod: null);
     }
 
     private void ResolveMemberConstantDeclaration(ConstantDeclaration declaration, Scope scope, SymbolHandle containingType)
@@ -647,7 +717,8 @@ internal sealed partial class SymbolDiscoveryPass : ResolutionPass
         var namePart = context.GetScopedSymbolName(declaration.Identifier).Last;
         var symbol = context.CreateConstantSymbol(scope, namePart, containingNamespace: null, declaration);
         symbol.Parent = containingType;
-        symbol.Flags = ResolveVariableFlags(declaration.Modifiers) | VariableFlags.Const;
+        symbol.Flags = ResolveVariableFlags(declaration.Modifiers) | VariableFlags.Const | VariableFlags.Static;
+        DiscoverBlockExpressions(declaration.Value, scope, containingType, containingMethod: null);
     }
 
     private void ResolveTopLevelFunctionDeclaration(FunctionDeclaration declaration, Scope enclosingScope, NamespaceTrieNode containingNamespace)

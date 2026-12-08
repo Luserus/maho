@@ -9,6 +9,18 @@ internal static class KnownIntrinsics
     public const string IntrinsicFunctionAttribute = "IntrinsicFunction";
     public const string IntrinsicPropertyAttribute = "IntrinsicProperty";
     public const string OperatorFunctionAttribute = "OperatorFunction";
+    public const string IntrinsicMacroAttribute = "IntrinsicMacro";
+    public const string IntrinsicConstTypeAttribute = "IntrinsicConstType";
+    public const string IntrinsicConstFuncAttribute = "IntrinsicConstFunc";
+    public const string DeriveHelperAttribute = "DeriveHelper";
+
+    // Compile-time intrinsic types ([IntrinsicConstType("...")])
+    public const string ConstTokenStream = "TokenStream";
+    public const string ConstTokenTree = "TokenTree";
+    public const string ConstMacroSpan = "MacroSpan";
+    public const string ConstMacroIdent = "MacroIdent";
+    public const string ConstMacroDelimiter = "MacroDelimiter";
+    public const string ConstDiagnosticBuilder = "DiagnosticBuilder";
 
     // Signed Integers
     public const string Int8 = "Int8";
@@ -263,6 +275,12 @@ internal static class KnownIntrinsics
         ValueType, Struct, Enum, Function, Delegate, Tuple,
         Pointer, MutablePointer, Reference, MutableReference, Metadata,
         Slice, Array, Optional, Throwable
+    ];
+
+    public static readonly HashSet<string> AllKnownConstTypes =
+    [
+        ConstTokenStream, ConstTokenTree, ConstMacroSpan,
+        ConstMacroIdent, ConstMacroDelimiter, ConstDiagnosticBuilder
     ];
 
     public static readonly HashSet<string> IntegerTypes =

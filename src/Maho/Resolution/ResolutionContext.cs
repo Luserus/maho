@@ -34,12 +34,17 @@ internal sealed partial class ResolutionContext
     public SymbolHandle? EntryPoint { get; internal set; }
     public List<ParameterSymbol> ParameterSymbols { get; } = [];
     public IEnumerable<LocalVariableSymbol> LocalVariableSymbols =>
-        FunctionSymbols.SelectMany(f => f.LocalVariables).Concat(MethodSymbols.SelectMany(m => m.LocalVariables));
+        FunctionSymbols.SelectMany(f => f.LocalVariables)
+            .Concat(MethodSymbols.SelectMany(m => m.LocalVariables))
+            .Concat(ProcMacroSymbols.SelectMany(p => p.LocalVariables));
     public List<PropertySymbol> PropertySymbols { get; } = [];
     public List<GenericParameterSymbol> GenericParameterSymbols { get; } = [];
     public List<LabelSymbol> LabelSymbols { get; } = [];
     public List<AliasSymbol> AliasSymbols { get; } = [];
     public List<MacroSymbol> MacroSymbols { get; } = [];
+    public List<ProcMacroSymbol> ProcMacroSymbols { get; } = [];
+    internal Macros.IProcMacroEvaluator? ProcMacroEvaluator { get; set; }
+    public HashSet<string> DeriveHelperAttributes { get; } = new(StringComparer.Ordinal);
     public List<EnumVariantSymbol> EnumVariantSymbols { get; } = [];
 
     public SymbolSink SinkSymbols { get; } = new();
@@ -125,7 +130,8 @@ internal sealed partial class ResolutionContext
     public List<Scope> Scopes { get; }
     public Scope GlobalScope => Scopes[0];
     private Dictionary<SyntaxNode, Scope> SyntaxScopes { get; } = [];
-    private readonly Dictionary<SyntaxNode, HygieneId> nodeHygiene = [];
+    public SyntaxContextTable SyntaxContexts { get; } = new();
+    private readonly Dictionary<SyntaxNode, SyntaxContextId> nodeSyntaxContexts = [];
     private readonly Dictionary<Expression, TypeRef> expressionTypes = [];
     private readonly Dictionary<SymbolHandle, ControlFlow.ControlFlowGraph> controlFlowGraphs = [];
     private readonly Dictionary<SymbolHandle, OwnershipFacts> ownershipFacts = [];
@@ -221,24 +227,36 @@ internal sealed partial class ResolutionContext
     public bool TryGetOwnershipFacts(SymbolHandle handle, out OwnershipFacts? facts) =>
         ownershipFacts.TryGetValue(handle, out facts);
 
-    public void RegisterHygiene(SyntaxNode node, HygieneId hygiene) => nodeHygiene[node] = hygiene;
+    public void RegisterSyntaxContext(SyntaxNode node, SyntaxContextId syntaxContext) => nodeSyntaxContexts[node] = syntaxContext;
 
-    public HygieneId GetHygiene(SyntaxNode? node)
+    public SyntaxContextId GetSyntaxContext(SyntaxNode? node)
     {
         if (node is null)
-            return HygieneId.Root;
+            return SyntaxContextId.Root;
 
-        if (nodeHygiene.TryGetValue(node, out var hygiene))
-            return hygiene;
+        if (nodeSyntaxContexts.TryGetValue(node, out var syntaxContext))
+            return syntaxContext;
 
-        if (node is NamedExpression named && nodeHygiene.TryGetValue(named.Identifier, out var idHygiene))
-            return idHygiene;
+        if (node is NamedExpression named && nodeSyntaxContexts.TryGetValue(named.Identifier, out var idContext))
+            return idContext;
 
-        if (node is SimpleName simple && nodeHygiene.TryGetValue(simple.Name, out var nameHygiene))
-            return nameHygiene;
+        if (node is SimpleName simple && nodeSyntaxContexts.TryGetValue(simple.Name, out var nameContext))
+            return nameContext;
 
-        return HygieneId.Root;
+        if (node is GenericName generic && nodeSyntaxContexts.TryGetValue(generic.Name, out var genContext))
+            return genContext;
+
+        if (node is SimpleType simpleType && nodeSyntaxContexts.TryGetValue(simpleType.Name, out var simpleTypeCtx))
+            return simpleTypeCtx;
+
+        if (node is GenericType genericType && nodeSyntaxContexts.TryGetValue(genericType.Name, out var genTypeCtx))
+            return genTypeCtx;
+
+        return SyntaxContextId.Root;
     }
+
+    public SymbolPart GetScopedSymbolPart(Token token, int arity = 0) =>
+        new(token, arity, GetSyntaxContext(token));
 
     /// <summary> Other projects or modules referenced by this compilation unit. </summary>
     public IReadOnlyList<ResolutionContext> ReferencedProjects { get; }
@@ -311,6 +329,7 @@ internal sealed partial class ResolutionContext
     private int labelID;
     private int aliasID;
     private int macroID;
+    private int procMacroID;
 
     public ResolutionContext(
         IReadOnlyList<SyntaxTree> syntaxTrees,
@@ -334,6 +353,9 @@ internal sealed partial class ResolutionContext
         GlobalNamespace = globalNamespace ?? baseContext?.GlobalNamespace ?? new NamespaceTrieNode();
         Scopes = scopes ?? baseContext?.Scopes ?? [new Scope(null)];
         GlobalScope.GlobalNamespace = GlobalNamespace;
+        GlobalScope.OwnerContext = this;
+        if (baseContext is not null)
+            SyntaxContexts = baseContext.SyntaxContexts;
 
         if (baseContext is not null)
         {
@@ -352,6 +374,7 @@ internal sealed partial class ResolutionContext
             LabelSymbols.AddRange(baseContext.LabelSymbols);
             AliasSymbols.AddRange(baseContext.AliasSymbols);
             MacroSymbols.AddRange(baseContext.MacroSymbols);
+            ProcMacroSymbols.AddRange(baseContext.ProcMacroSymbols);
             EnumVariantSymbols.AddRange(baseContext.EnumVariantSymbols);
             ExtensionSymbols.AddRange(baseContext.ExtensionSymbols);
         }
@@ -386,6 +409,7 @@ internal sealed partial class ResolutionContext
         labelID = LabelSymbols.Count;
         aliasID = AliasSymbols.Count;
         macroID = MacroSymbols.Count;
+        procMacroID = ProcMacroSymbols.Count;
         enumVariantID = EnumVariantSymbols.Count;
         extensionID = ExtensionSymbols.Count;
 
@@ -437,6 +461,9 @@ internal sealed partial class ResolutionContext
 
             if (!string.IsNullOrWhiteSpace(alias))
                 ExternAliasesByName[alias] = moduleSym;
+
+            foreach (var dh in project.DeriveHelperAttributes)
+                DeriveHelperAttributes.Add(dh);
         }
     }
 
@@ -1239,35 +1266,108 @@ internal sealed partial class ResolutionContext
 
 
 
-    public SymbolName GetScopedSymbolName(NamedSyntax name) =>
-        GetSymbolName(name, GetHygiene(name));
-
-    public static SymbolName GetSymbolName(NamedSyntax name, HygieneId hygiene = default) => name switch
+    public SymbolName GetScopedSymbolName(NamedSyntax name) => name switch
     {
-        SimpleName simpleName => new SymbolName(new SymbolPart(simpleName.Name, 0, hygiene)),
-        GenericName genericName => new SymbolName(new SymbolPart(genericName.Name, genericName.GenericParameters.Count, hygiene)),
-        QualifiedName qualifiedName => GetQualifiedName(qualifiedName, hygiene),
-        ScopeQualifiedName scopeQualifiedName => GetSymbolName(scopeQualifiedName.MemberName, hygiene),
-        TupleName => new SymbolName(new SymbolPart(string.Empty, 0, hygiene)),
+        SimpleName simpleName => new SymbolName(new SymbolPart(simpleName.Name, 0, GetSyntaxContext(simpleName))),
+        GenericName genericName => new SymbolName(new SymbolPart(genericName.Name, genericName.GenericParameters.Count, GetSyntaxContext(genericName))),
+        QualifiedName qualifiedName => GetScopedQualifiedName(qualifiedName),
+        ScopeQualifiedName scopeQualifiedName => GetScopedSymbolName(scopeQualifiedName.MemberName),
+        TupleName tupleName => new SymbolName(new SymbolPart(string.Empty, 0, GetSyntaxContext(tupleName))),
         _ => throw new ArgumentOutOfRangeException(nameof(name))
     };
 
-    private static SymbolPart GetSymbolPart(NamedSyntax name, HygieneId hygiene = default) => name switch
+    private SymbolName GetScopedQualifiedName(QualifiedName qualifiedName)
     {
-        SimpleName simpleName => new SymbolPart(simpleName.Name, 0, hygiene),
-        GenericName genericName => new SymbolPart(genericName.Name, genericName.GenericParameters.Count, hygiene),
-        TupleName => new SymbolPart(string.Empty, 0, hygiene),
+        var parts = new SymbolPart[qualifiedName.Parts.Count];
+        for (int i = 0; i < parts.Length; i++)
+            parts[i] = GetSymbolPart(qualifiedName.Parts[i], GetSyntaxContext(qualifiedName.Parts[i]));
+        return new SymbolName(parts);
+    }
+
+    public static SymbolName GetSymbolName(NamedSyntax name, SyntaxContextId syntaxContext = default) => name switch
+    {
+        SimpleName simpleName => new SymbolName(new SymbolPart(simpleName.Name, 0, syntaxContext)),
+        GenericName genericName => new SymbolName(new SymbolPart(genericName.Name, genericName.GenericParameters.Count, syntaxContext)),
+        QualifiedName qualifiedName => GetQualifiedName(qualifiedName, syntaxContext),
+        ScopeQualifiedName scopeQualifiedName => GetSymbolName(scopeQualifiedName.MemberName, syntaxContext),
+        TupleName => new SymbolName(new SymbolPart(string.Empty, 0, syntaxContext)),
         _ => throw new ArgumentOutOfRangeException(nameof(name))
     };
 
-    private static SymbolName GetQualifiedName(QualifiedName qualifiedName, HygieneId hygiene = default)
+    private static SymbolPart GetSymbolPart(NamedSyntax name, SyntaxContextId syntaxContext = default) => name switch
+    {
+        SimpleName simpleName => new SymbolPart(simpleName.Name, 0, syntaxContext),
+        GenericName genericName => new SymbolPart(genericName.Name, genericName.GenericParameters.Count, syntaxContext),
+        TupleName => new SymbolPart(string.Empty, 0, syntaxContext),
+        _ => throw new ArgumentOutOfRangeException(nameof(name))
+    };
+
+    private static SymbolName GetQualifiedName(QualifiedName qualifiedName, SyntaxContextId syntaxContext = default)
     {
         var parts = new SymbolPart[qualifiedName.Parts.Count];
 
         for (int i = 0; i < parts.Length; i++)
-            parts[i] = GetSymbolPart(qualifiedName.Parts[i], hygiene);
+            parts[i] = GetSymbolPart(qualifiedName.Parts[i], syntaxContext);
 
         return new SymbolName(parts);
+    }
+
+    public SymbolName GetScopedSymbolName(TypeSyntax typeSyntax)
+    {
+        var parts = new List<SymbolPart>();
+        AddScopedTypeNameParts(typeSyntax, parts);
+        return new SymbolName([.. parts]);
+    }
+
+    private void AddScopedTypeNameParts(TypeSyntax type, List<SymbolPart> parts)
+    {
+        switch (type)
+        {
+            case SimpleType simple:
+                parts.Add(new SymbolPart(simple.Name, 0, GetSyntaxContext(simple)));
+                break;
+
+            case GenericType generic:
+                parts.Add(new SymbolPart(generic.Name, generic.GenericArguments.Count, GetSyntaxContext(generic)));
+                break;
+
+            case QualifiedType qualified:
+                AddScopedTypeNameParts(qualified.Left, parts);
+                AddScopedTypeNameParts(qualified.Right, parts);
+                break;
+
+            case ScopeQualifiedType scopeQualified:
+                AddScopedTypeNameParts(scopeQualified.MemberType, parts);
+                break;
+
+            case ConformanceQualifiedType confQualified:
+                AddScopedTypeNameParts(confQualified.TargetType, parts);
+                break;
+
+            case ModifiedType modified:
+                AddScopedTypeNameParts(modified.Type, parts);
+                break;
+
+            case PrefixModifiedType prefixModified:
+                AddScopedTypeNameParts(prefixModified.Type, parts);
+                break;
+
+            case GroupedType grouped:
+                AddScopedTypeNameParts(grouped.InnerType, parts);
+                break;
+
+            case DerivedGenericArgumentSyntax derivedArg:
+                AddScopedTypeNameParts(derivedArg.TargetType, parts);
+                break;
+
+            case NamedExpressionGenericArgument named:
+                parts.Add(GetScopedSymbolPart(named.Expression.Identifier));
+                break;
+
+            default:
+                AddTypeNameParts(type, parts);
+                break;
+        }
     }
 
     private static void AddTypeNameParts(TypeSyntax type, List<SymbolPart> parts)
@@ -1323,6 +1423,10 @@ internal sealed partial class ResolutionContext
                 AddTypeNameParts(derivedArg.TargetType, parts);
                 break;
 
+            case ConstLiteralType constLit:
+                parts.Add(new SymbolPart(constLit.LiteralKeyword));
+                break;
+
             default:
                 throw new ArgumentOutOfRangeException(nameof(type), $"Unhandled type syntax: {type.GetType().FullName}");
         }
@@ -1350,5 +1454,87 @@ internal sealed partial class ResolutionContext
         };
         if (intrinsicName is not null)
             RecordIntrinsicTypeReference(declarator, intrinsicName);
+    }
+
+    /// <summary>
+    /// Returns <c>true</c> for symbols that exist exclusively at compile time and must be
+    /// omitted from runtime metadata, RTTI tables, and machine code emission.
+    /// </summary>
+    public bool IsCompileTimeOnlySymbol(Symbol? symbol)
+    {
+        switch (symbol)
+        {
+            case null:
+                return false;
+            case MacroSymbol:
+            case ProcMacroSymbol:
+                return true;
+            case TypeSymbol ts:
+                return ts.Flags.HasFlag(TypeFlags.ConstOnly);
+            case NestedTypeSymbol nts:
+                return nts.Flags.HasFlag(TypeFlags.ConstOnly);
+            case AttributeSymbol attr:
+                return attr.Flags.HasFlag(AttributeFlags.Const);
+            case NestedAttributeSymbol nattr:
+                return nattr.Flags.HasFlag(AttributeFlags.Const);
+            case FieldSymbol fs:
+                return fs.Flags.HasFlag(VariableFlags.Const);
+            case FunctionSymbol fn:
+                return fn.Flags.HasFlag(FunctionFlags.ConstOnly) ||
+                       fn.IntrinsicConstSignature is not null ||
+                       SignatureUsesConstType(fn.Parameters, fn.ReturnType);
+            case MethodSymbol method:
+                return method.Flags.HasFlag(FunctionFlags.ConstOnly) ||
+                       method.IntrinsicConstSignature is not null ||
+                       (!method.Flags.HasFlag(FunctionFlags.Static) && method.Parent is { } ph && GetSymbol(ph) is TypeSymbol pts && pts.Flags.HasFlag(TypeFlags.ConstOnly)) ||
+                       SignatureUsesConstType(method.Parameters, method.ReturnType);
+            default:
+                return false;
+        }
+    }
+
+    public IEnumerable<TypeSymbol> GetRuntimeTypes() =>
+        TypeSymbols.Where(t => !IsCompileTimeOnlySymbol(t));
+
+    public IEnumerable<FunctionSymbol> GetRuntimeFunctions() =>
+        FunctionSymbols.Where(f => !IsCompileTimeOnlySymbol(f));
+
+    private bool SignatureUsesConstType(IReadOnlyList<SymbolHandle> parameters, TypeRef returnType)
+    {
+        if (TypeUsesConstType(returnType))
+            return true;
+        foreach (var ph in parameters)
+        {
+            if (GetParameterSymbol(ph) is { } ps && TypeUsesConstType(ps.Type))
+                return true;
+        }
+        return false;
+    }
+
+    private bool TypeUsesConstType(TypeRef type)
+    {
+        if (type.IsError || type.IsUnresolved || type.IsLiteral)
+            return false;
+
+        if (type.Handle is { } h)
+        {
+            var sym = GetSymbol(UnwrapAlias(h));
+            if ((sym is TypeSymbol ts && ts.Flags.HasFlag(TypeFlags.ConstOnly)) ||
+                (sym is NestedTypeSymbol nts && nts.Flags.HasFlag(TypeFlags.ConstOnly)))
+                return true;
+        }
+
+        return type.SpecialType switch
+        {
+            PointerSemanticType p => TypeUsesConstType(p.ElementType),
+            ReferenceSemanticType r => TypeUsesConstType(r.ElementType),
+            SliceSemanticType s => TypeUsesConstType(s.ElementType),
+            ArraySemanticType a => TypeUsesConstType(a.ElementType),
+            OptionalSemanticType o => TypeUsesConstType(o.ElementType),
+            GenericSemanticType g => (GetSymbol(UnwrapAlias(g.TargetHandle)) is TypeSymbol gts && gts.Flags.HasFlag(TypeFlags.ConstOnly)) ||
+                                     g.TypeArguments.Any(TypeUsesConstType),
+            TupleSemanticType tup => tup.Elements.Any(e => TypeUsesConstType(e.Type)),
+            _ => false
+        };
     }
 }

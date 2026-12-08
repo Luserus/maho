@@ -26,6 +26,8 @@ internal sealed class FunctionSymbol : Symbol
     /// such as <c>"Int32.Add(Int32, Int32)"</c> or <c>"Int32.&lt;i32&gt;"</c>.
     /// </summary>
     public string? IntrinsicSignature { get; internal set; }
+    /// <summary> Gets or sets the compile-time intrinsic signature specified via <c>[IntrinsicConstFunc("...")]</c>. </summary>
+    public string? IntrinsicConstSignature { get; internal set; }
 
     public FunctionDeclaration? Syntax { get; }
 

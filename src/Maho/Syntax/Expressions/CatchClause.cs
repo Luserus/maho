@@ -8,7 +8,7 @@ internal sealed class CatchClause : SyntaxNode
     public TypeSyntax? Type { get; }
     public Token? VariableIdentifier { get; }
     public Token? CloseParen { get; }
-    public BlockExpression Block { get; }
+    public BlockExpression Block { get; internal set; }
 
     public CatchClause(
         Token catchKeyword,

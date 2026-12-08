@@ -150,7 +150,7 @@ public sealed class LanguageServerTests
             using (var diagMsg = await ReadUntilMethodOrIdAsync(client, null, "textDocument/publishDiagnostics", cts.Token, mainUri))
             {
                 var diags = diagMsg.RootElement.GetProperty("params").GetProperty("diagnostics");
-                Assert.Equal(0, diags.GetArrayLength());
+                Assert.True(diags.GetArrayLength() == 0, diags.ToString());
             }
 
             // 3. semanticTokens/full -> verify delta-encoded 5-int tuple stream
@@ -338,7 +338,7 @@ public sealed class LanguageServerTests
             using (var cleanDiag = await ReadUntilMethodOrIdAsync(client, null, "textDocument/publishDiagnostics", cts.Token, mainUri))
             {
                 var diags = cleanDiag.RootElement.GetProperty("params").GetProperty("diagnostics");
-                Assert.Equal(0, diags.GetArrayLength());
+                Assert.True(diags.GetArrayLength() == 0, diags.ToString());
             }
 
             // 7. shutdown + exit

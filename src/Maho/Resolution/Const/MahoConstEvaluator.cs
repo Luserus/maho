@@ -1,0 +1,1666 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using System.Numerics;
+using Maho.Diagnostics;
+using Maho.Resolution.Macros;
+using Maho.Resolution.Passes;
+using Maho.Syntax;
+using Maho.Text;
+
+namespace Maho.Resolution.Const;
+
+internal sealed class ConstCell
+{
+    public ConstVal Value;
+    public ConstCell(ConstVal value) => Value = value;
+}
+
+internal enum ConstValKind : byte
+{
+    None,
+    Unit,
+    Bool,
+    Int,
+    Float,
+    Char,
+    Str,
+    Struct,
+    Array,
+    Tuple,
+    TokenStream,
+    TokenTree,
+    MacroSpan,
+    MacroIdent,
+    MacroDelimiter,
+    DiagnosticBuilder,
+    CellRef
+}
+
+internal readonly record struct ConstSpanValue(TextSpan Span, SourceText? Source, SyntaxContextId Context);
+
+internal sealed record ConstTokenTreeValue(
+    Token? SingleToken,
+    TokenKind GroupDelimiter = TokenKind.NullToken,
+    List<Token>? GroupTokens = null)
+{
+    public bool IsGroup => GroupTokens is not null;
+
+    public List<Token> FlattenTokens(SourceText fallbackSource)
+    {
+        if (SingleToken is not null)
+            return [SingleToken];
+
+        var list = new List<Token>();
+        if (GroupDelimiter == TokenKind.LeftParen)
+            list.Add(new Token(fallbackSource, default, TokenKind.LeftParen, [], []));
+        else if (GroupDelimiter == TokenKind.LeftBracket)
+            list.Add(new Token(fallbackSource, default, TokenKind.LeftBracket, [], []));
+        else if (GroupDelimiter == TokenKind.LeftBrace)
+            list.Add(new Token(fallbackSource, default, TokenKind.LeftBrace, [], []));
+
+        if (GroupTokens is not null)
+            list.AddRange(GroupTokens);
+
+        if (GroupDelimiter == TokenKind.LeftParen)
+            list.Add(new Token(fallbackSource, default, TokenKind.RightParen, [], []));
+        else if (GroupDelimiter == TokenKind.LeftBracket)
+            list.Add(new Token(fallbackSource, default, TokenKind.RightBracket, [], []));
+        else if (GroupDelimiter == TokenKind.LeftBrace)
+            list.Add(new Token(fallbackSource, default, TokenKind.RightBrace, [], []));
+
+        return list;
+    }
+}
+
+internal sealed class ConstDiagBuilderValue
+{
+    public string Message { get; }
+    public bool IsWarning { get; }
+    public ConstSpanValue Span { get; }
+
+    public ConstDiagBuilderValue(string message, bool isWarning, ConstSpanValue span)
+    {
+        Message = message;
+        IsWarning = isWarning;
+        Span = span;
+    }
+}
+
+internal sealed class ConstVal
+{
+    public static readonly ConstVal NoneVal = new(ConstValKind.None);
+    public static readonly ConstVal UnitVal = new(ConstValKind.Unit);
+
+    public ConstValKind Kind { get; }
+    public bool BoolVal { get; }
+    public BigInteger IntVal { get; }
+    public double FloatVal { get; }
+    public uint CharVal { get; }
+    public string StrVal { get; } = string.Empty;
+    public Dictionary<string, ConstCell>? StructFields { get; }
+    public string? TypeName { get; }
+    public List<ConstCell>? Elements { get; }
+    public List<Token>? Tokens { get; }
+    public ConstTokenTreeValue? Tree { get; }
+    public ConstSpanValue? SpanVal { get; }
+    public Token? IdentToken { get; }
+    public TokenKind DelimiterVal { get; }
+    public ConstDiagBuilderValue? DiagVal { get; }
+    public ConstCell? CellRef { get; }
+
+    private ConstVal(ConstValKind kind) => Kind = kind;
+
+    private ConstVal(ConstValKind kind, bool b = false, BigInteger? i = null, double f = 0.0, uint c = 0, string? s = null,
+        Dictionary<string, ConstCell>? fields = null, string? typeName = null, List<ConstCell>? elements = null,
+        List<Token>? tokens = null, ConstTokenTreeValue? tree = null, ConstSpanValue? span = null,
+        Token? identToken = null, TokenKind delim = TokenKind.NullToken, ConstDiagBuilderValue? diag = null, ConstCell? cellRef = null)
+    {
+        Kind = kind;
+        BoolVal = b;
+        IntVal = i ?? BigInteger.Zero;
+        FloatVal = f;
+        CharVal = c;
+        StrVal = s ?? string.Empty;
+        StructFields = fields;
+        TypeName = typeName;
+        Elements = elements;
+        Tokens = tokens;
+        Tree = tree;
+        SpanVal = span;
+        IdentToken = identToken;
+        DelimiterVal = delim;
+        DiagVal = diag;
+        CellRef = cellRef;
+    }
+
+    public static ConstVal Bool(bool v) => new(ConstValKind.Bool, b: v);
+    public static ConstVal Int(BigInteger v) => new(ConstValKind.Int, i: v);
+    public static ConstVal Float(double v) => new(ConstValKind.Float, f: v);
+    public static ConstVal Char(uint v) => new(ConstValKind.Char, c: v);
+    public static ConstVal Str(string v) => new(ConstValKind.Str, s: v);
+    public static ConstVal Struct(string? typeName, Dictionary<string, ConstCell> fields) =>
+        new(ConstValKind.Struct, fields: fields, typeName: typeName);
+    public static ConstVal Array(List<ConstCell> elements, string? typeName = null) =>
+        new(ConstValKind.Array, elements: elements, typeName: typeName);
+    public static ConstVal Tuple(List<ConstCell> elements) =>
+        new(ConstValKind.Tuple, elements: elements);
+    public static ConstVal TokenStream(List<Token> tokens) =>
+        new(ConstValKind.TokenStream, tokens: tokens);
+    public static ConstVal TokenTree(ConstTokenTreeValue tree) =>
+        new(ConstValKind.TokenTree, tree: tree);
+    public static ConstVal MacroSpan(ConstSpanValue span) =>
+        new(ConstValKind.MacroSpan, span: span);
+    public static ConstVal MacroIdent(Token token) =>
+        new(ConstValKind.MacroIdent, identToken: token);
+    public static ConstVal MacroDelimiter(TokenKind kind) =>
+        new(ConstValKind.MacroDelimiter, delim: kind);
+    public static ConstVal DiagnosticBuilder(ConstDiagBuilderValue diag) =>
+        new(ConstValKind.DiagnosticBuilder, diag: diag);
+    public static ConstVal Ref(ConstCell cell) =>
+        new(ConstValKind.CellRef, cellRef: cell);
+
+    public ConstVal Deref() => Kind == ConstValKind.CellRef && CellRef is not null ? CellRef.Value : this;
+
+    public ConstantValue ToConstantValue()
+    {
+        var v = Deref();
+        switch (v.Kind)
+        {
+            case ConstValKind.Unit: return ConstantValue.Unit;
+            case ConstValKind.Bool: return ConstantValue.FromBool(v.BoolVal);
+            case ConstValKind.Int: return ConstantValue.FromInt(v.IntVal);
+            case ConstValKind.Float: return ConstantValue.FromFloat(v.FloatVal);
+            case ConstValKind.Char: return ConstantValue.FromChar(v.CharVal);
+            case ConstValKind.Str: return ConstantValue.FromStr(v.StrVal);
+            case ConstValKind.Struct when v.StructFields is not null:
+            {
+                var dict = new Dictionary<string, ConstantValue>(StringComparer.Ordinal);
+                foreach (var (k, cell) in v.StructFields)
+                {
+                    var cv = cell.Value.ToConstantValue();
+                    if (cv.Kind == ConstantValueKind.None)
+                        return ConstantValue.None;
+                    dict[k] = cv;
+                }
+                return ConstantValue.FromStruct(v.TypeName, dict);
+            }
+            case ConstValKind.Array or ConstValKind.Tuple when v.Elements is not null:
+            {
+                var elems = new List<ConstantValue>(v.Elements.Count);
+                foreach (var cell in v.Elements)
+                {
+                    var cv = cell.Value.ToConstantValue();
+                    if (cv.Kind == ConstantValueKind.None)
+                        return ConstantValue.None;
+                    elems.Add(cv);
+                }
+                return ConstantValue.FromSequence(v.Kind == ConstValKind.Tuple ? "Tuple" : "Array", elems);
+            }
+            default:
+                return ConstantValue.None;
+        }
+    }
+
+    public static ConstVal FromConstantValue(ConstantValue cv) => cv.Kind switch
+    {
+        ConstantValueKind.Unit => UnitVal,
+        ConstantValueKind.Bool => Bool(cv.AsBool),
+        ConstantValueKind.Int => Int(cv.AsInt),
+        ConstantValueKind.Float => Float(cv.AsFloat),
+        ConstantValueKind.Char => Char(cv.AsChar),
+        ConstantValueKind.Str => Str(cv.AsStr),
+        ConstantValueKind.Aggregate when cv.AsAggregate.Fields is { } fields =>
+            Struct(cv.AsAggregate.TypeName, fields.ToDictionary(kv => kv.Key, kv => new ConstCell(FromConstantValue(kv.Value)), StringComparer.Ordinal)),
+        ConstantValueKind.Aggregate when cv.AsAggregate.Elements is { } elems =>
+            elems.Select(e => new ConstCell(FromConstantValue(e))).ToList() is var list
+                ? (cv.AsAggregate.TypeName == "Tuple" ? Tuple(list) : Array(list))
+                : NoneVal,
+        _ => NoneVal
+    };
+}
+
+/// <summary>
+/// Unified, step- and recursion-budgeted compile-time evaluator powering <c>procmacro</c>s,
+/// <c>const func</c> CTFE, <c>ConstExpression</c> (<c>const { ... }</c>), constant initializers,
+/// and namespace-agnostic <c>[IntrinsicConstType]</c>/<c>[IntrinsicConstFunc]</c> host dispatch.
+/// </summary>
+internal sealed partial class MahoConstEvaluator : IProcMacroEvaluator
+{
+    private readonly ResolutionContext context;
+    private DiagnosticsManager diagnostics;
+    private MacroExpander? activeExpander;
+    private readonly int maxSteps;
+    private readonly int maxCallDepth;
+    private bool reportErrors;
+
+    private int remainingSteps;
+    private int callDepth;
+    private bool aborted;
+    private SourceText? currentSource;
+    private ExpansionOrigin? activeOrigin;
+
+    internal void SetActiveExpander(MacroExpander expander) => activeExpander = expander;
+
+    private enum FlowControl : byte { None, Return, Break, Continue }
+
+    private sealed class EvalEnv
+    {
+        public Dictionary<string, ConstCell> Locals { get; } = new(StringComparer.Ordinal);
+        public Dictionary<SymbolHandle, ConstCell> Symbols { get; } = [];
+        public EvalEnv? Parent { get; }
+        public ConstCell? ThisCell { get; }
+
+        public EvalEnv(EvalEnv? parent = null, ConstCell? thisCell = null)
+        {
+            Parent = parent;
+            ThisCell = thisCell;
+        }
+
+        public bool TryGetCell(SymbolHandle handle, string? name, out ConstCell cell)
+        {
+            for (var env = this; env is not null; env = env.Parent)
+            {
+                if (handle != default && env.Symbols.TryGetValue(handle, out cell!))
+                    return true;
+                if (!string.IsNullOrEmpty(name) && env.Locals.TryGetValue(name, out cell!))
+                    return true;
+            }
+            cell = null!;
+            return false;
+        }
+
+        public ConstCell? FindThisCell()
+        {
+            for (var env = this; env is not null; env = env.Parent)
+            {
+                if (env.ThisCell is not null)
+                    return env.ThisCell;
+            }
+            return null;
+        }
+
+        public void SetBinding(SymbolHandle handle, string name, ConstCell cell)
+        {
+            if (handle != default)
+                Symbols[handle] = cell;
+            if (!string.IsNullOrEmpty(name))
+                Locals[name] = cell;
+        }
+    }
+
+    public MahoConstEvaluator(
+        ResolutionContext context,
+        DiagnosticsManager? diagnostics = null,
+        MacroExpander? activeExpander = null,
+        int maxSteps = 100_000,
+        int maxCallDepth = 256,
+        bool reportErrors = true)
+    {
+        this.context = context;
+        this.diagnostics = diagnostics ?? context.Diagnostics;
+        this.activeExpander = activeExpander;
+        this.maxSteps = maxSteps;
+        this.maxCallDepth = maxCallDepth;
+        this.reportErrors = reportErrors;
+    }
+
+    public ConstantValue EvaluateExpression(Expression expr)
+    {
+        ResetBudget();
+        var env = new EvalEnv();
+        var val = EvalExpr(expr, env, out _);
+        return aborted ? ConstantValue.None : val.ToConstantValue();
+    }
+
+    public List<Token>? EvaluateProcMacro(
+        ProcMacroDeclaration procMacro,
+        IReadOnlyList<IReadOnlyList<Token>> arguments,
+        ExpansionOrigin origin,
+        SourceText callSource,
+        DiagnosticsManager diagSink)
+    {
+        var prevDiagnostics = diagnostics;
+        diagnostics = diagSink;
+        try
+        {
+            ResetBudget();
+            activeOrigin = origin;
+            currentSource = procMacro.GetSource() ?? callSource;
+
+            var resolvedSymbol = FindProcMacroSymbol(procMacro);
+            var effectiveDecl = resolvedSymbol?.Syntax ?? procMacro;
+            currentSource = effectiveDecl.GetSource() ?? callSource;
+            var env = new EvalEnv();
+
+            if (effectiveDecl.MacroKind == ProcMacroKind.Attribute && effectiveDecl.Parameters.Count == 1 && arguments.Count == 2)
+            {
+                BindProcParam(env, effectiveDecl, resolvedSymbol, 0, arguments[1]);
+            }
+            else
+            {
+                for (int i = 0; i < effectiveDecl.Parameters.Count; i++)
+                {
+                    var argTokens = i < arguments.Count ? arguments[i] : [];
+                    BindProcParam(env, effectiveDecl, resolvedSymbol, i, argTokens);
+                }
+            }
+
+            ConstVal result = EvaluateBody(effectiveDecl.Body, env);
+            if (aborted)
+                return null;
+
+            var unwrapped = result.Deref();
+            return unwrapped.Kind == ConstValKind.TokenStream ? unwrapped.Tokens : null;
+        }
+        finally
+        {
+            diagnostics = prevDiagnostics;
+        }
+    }
+
+    private ProcMacroSymbol? FindProcMacroSymbol(ProcMacroDeclaration decl)
+    {
+        foreach (var sym in context.ProcMacroSymbols)
+        {
+            if (ReferenceEquals(sym.Syntax, decl))
+                return sym;
+        }
+        foreach (var proj in context.ReferencedProjects)
+        {
+            foreach (var sym in proj.ProcMacroSymbols)
+            {
+                if (ReferenceEquals(sym.Syntax, decl))
+                    return sym;
+            }
+        }
+        // Phase-1 re-parsed syntax trees allocate fresh ProcMacroDeclaration instances with identical kind/name/span.
+        foreach (var sym in context.ProcMacroSymbols)
+        {
+            if (sym.MacroKind == decl.MacroKind &&
+                sym.Name.Text == decl.Name.Value &&
+                sym.Syntax.Name.Span.Start == decl.Name.Span.Start &&
+                sym.Syntax.Name.Span.Length == decl.Name.Span.Length)
+                return sym;
+        }
+        return null;
+    }
+
+    private static void BindProcParam(EvalEnv env, ProcMacroDeclaration decl, ProcMacroSymbol? sym, int idx, IReadOnlyList<Token> argTokens)
+    {
+        string paramName = decl.Parameters[idx].Declarator.Identifier.ToString() ?? $"arg{idx}";
+        SymbolHandle handle = sym is not null && idx < sym.Parameters.Count ? sym.Parameters[idx] : default;
+        env.SetBinding(handle, paramName, new ConstCell(ConstVal.TokenStream([.. argTokens])));
+    }
+
+    private void ResetBudget()
+    {
+        remainingSteps = maxSteps;
+        callDepth = 0;
+        aborted = false;
+    }
+
+    private bool Step(SyntaxNode? node = null)
+    {
+        if (aborted)
+            return false;
+
+        if (--remainingSteps <= 0)
+        {
+            aborted = true;
+            diagnostics.ReportInvalidConstExpression(
+                node?.GetSpan() ?? default,
+                $"compile-time evaluation exceeded step limit ({maxSteps})",
+                node?.GetSource() ?? currentSource);
+            return false;
+        }
+
+        return true;
+    }
+
+    private ConstVal EvaluateBody(FunctionBody body, EvalEnv env)
+    {
+        FlowControl flow = FlowControl.None;
+        ConstVal val = body switch
+        {
+            FunctionBlockBody block => EvalBlockLocals(block.Locals, null, env, out flow),
+            FunctionLambdaBody lambda => EvalLocal(lambda.Statement, env, out flow),
+            _ => ConstVal.NoneVal
+        };
+        return flow == FlowControl.Return ? val : (val.Kind == ConstValKind.None ? ConstVal.UnitVal : val);
+    }
+
+    private ConstVal EvalBlockLocals(IReadOnlyList<Local> locals, Expression? finalExpr, EvalEnv env, out FlowControl flow)
+    {
+        flow = FlowControl.None;
+        ConstVal last = ConstVal.UnitVal;
+
+        foreach (var local in locals)
+        {
+            if (!Step(local))
+                return ConstVal.NoneVal;
+
+            last = EvalLocal(local, env, out flow);
+            if (aborted || flow != FlowControl.None)
+                return last;
+        }
+
+        if (finalExpr is not null)
+        {
+            var f = EvalExpr(finalExpr, env, out flow);
+            return f;
+        }
+
+        return last;
+    }
+
+    private ConstVal EvalLocal(Local local, EvalEnv env, out FlowControl flow)
+    {
+        flow = FlowControl.None;
+        switch (local)
+        {
+            case LocalVariableDeclarationStatement varDecl:
+            {
+                ConstVal initVal = varDecl.Declaration.Declarator.Initializer is { } init
+                    ? EvalExpr(init.Initializer, env, out flow).Deref()
+                    : ConstVal.UnitVal;
+                if (aborted || flow != FlowControl.None)
+                    return initVal;
+
+                var symHandle = context.ResolvedTree.TryGetReference(varDecl.Declaration, out var h) ? h : default;
+                string name = varDecl.Declaration.Declarator.Identifier.ToString() ?? "";
+                env.SetBinding(symHandle, name, new ConstCell(initVal));
+                return ConstVal.UnitVal;
+            }
+
+            case LocalConstantDeclaration constDecl:
+            {
+                var initVal = EvalExpr(constDecl.Declaration.Value, env, out flow).Deref();
+                if (aborted || flow != FlowControl.None)
+                    return initVal;
+
+                var symHandle = context.ResolvedTree.TryGetReference(constDecl.Declaration, out var h) ? h : default;
+                string name = constDecl.Declaration.Identifier.ToString() ?? "";
+                env.SetBinding(symHandle, name, new ConstCell(initVal));
+                return ConstVal.UnitVal;
+            }
+
+            case LocalReturnStatement retStmt:
+            {
+                ConstVal retVal = retStmt.Statement.Expression is { } re
+                    ? EvalExpr(re, env, out _).Deref()
+                    : ConstVal.UnitVal;
+                flow = FlowControl.Return;
+                return retVal;
+            }
+
+            case LocalExpressionStatement exprStmt:
+            {
+                if (exprStmt.Expression is NamedExpression { Identifier.MatchingKind: MatchingKeywordKind.Break })
+                {
+                    flow = FlowControl.Break;
+                    return ConstVal.UnitVal;
+                }
+                var v = EvalExpr(exprStmt.Expression, env, out flow);
+                if (exprStmt.IsFinalExpression && !aborted)
+                    return v.Deref();
+                return v;
+            }
+        }
+
+        return ConstVal.UnitVal;
+    }
+
+    private ConstVal EvalExpr(Expression expr, EvalEnv env, out FlowControl flow)
+    {
+        flow = FlowControl.None;
+        if (!Step(expr))
+            return ConstVal.NoneVal;
+
+        switch (expr)
+        {
+            case LiteralExpression lit:
+                return ConstVal.FromConstantValue(EvaluateLiteralScalar(lit));
+
+            case ParenthesizedExpression paren:
+                return EvalExpr(paren.Expression, env, out flow);
+
+            case ConstExpression constExpr:
+            {
+                bool prevReport = reportErrors;
+                reportErrors = true;
+                try { return EvalBlockLocals(constExpr.Body.Locals, constExpr.Body.FinalExpression, new EvalEnv(env), out flow).Deref(); }
+                finally { reportErrors = prevReport; }
+            }
+
+            case BlockExpression blockExpr:
+                return EvalBlockLocals(blockExpr.Locals, blockExpr.FinalExpression, new EvalEnv(env), out flow);
+
+            case NamedExpression named:
+                return EvalNamed(named, env);
+
+            case UnaryExpression unary:
+                return EvalUnary(unary, env, out flow);
+
+            case BinaryExpression bin:
+                return EvalBinary(bin, env, out flow);
+
+            case AssignmentExpression assign:
+                return EvalAssignment(assign, env, out flow);
+
+            case IfExpression ifExpr:
+                return EvalIf(ifExpr, env, out flow);
+
+            case WhileExpression whileExpr:
+                return EvalWhile(whileExpr, env, out flow);
+
+            case ForExpression forExpr:
+                return EvalFor(forExpr, env, out flow);
+
+            case MatchExpression matchExpr:
+                return EvalMatch(matchExpr, env, out flow);
+
+            case TupleExpression tuple:
+            {
+                var items = new List<ConstCell>(tuple.Arguments.Count);
+                foreach (var a in tuple.Arguments)
+                {
+                    items.Add(new ConstCell(EvalExpr(a, env, out flow).Deref()));
+                    if (aborted || flow != FlowControl.None) return ConstVal.NoneVal;
+                }
+                return ConstVal.Tuple(items);
+            }
+
+            case ArrayCreationExpression arrCreate:
+                return EvalArrayCreation(arrCreate, env, out flow);
+
+            case CollectionExpression col:
+            {
+                var items = new List<ConstCell>(col.Expressions.Count);
+                foreach (var e in col.Expressions)
+                {
+                    items.Add(new ConstCell(EvalExpr(e, env, out flow).Deref()));
+                    if (aborted || flow != FlowControl.None) return ConstVal.NoneVal;
+                }
+                return ConstVal.Array(items);
+            }
+
+            case ObjectInitializerExpression objInit:
+                return EvalStructInitializer(objInit, objInit.Type.ToString() ?? string.Empty, objInit.Initializer, env, out flow);
+
+            case VariantCreationExpression variantCreate:
+                return EvalStructInitializer(variantCreate, variantCreate.Target.ToString() ?? string.Empty, variantCreate.Initializer, env, out flow);
+
+            case ConstructorCallExpression ctorCall:
+                return EvalConstructorCall(ctorCall, env, out flow);
+
+            case MemberAccessExpression access:
+                return EvalMemberAccess(access, env, out flow);
+
+            case IndexExpression indexExpr:
+                return EvalIndex(indexExpr, env, out flow);
+
+            case CallExpression call:
+                return EvalCall(call, env, out flow);
+
+            case MacroInvocationExpression macroInv:
+                return EvalMacroInvocation(macroInv, env, out flow);
+
+            case DefaultExpression defExpr:
+                return EvalDefault(defExpr);
+
+            default:
+                return ConstVal.NoneVal;
+        }
+    }
+
+    private ConstVal EvalNamed(NamedExpression named, EvalEnv env)
+    {
+        if (named.Identifier.MatchingKind is MatchingKeywordKind.True) return ConstVal.Bool(true);
+        if (named.Identifier.MatchingKind is MatchingKeywordKind.False) return ConstVal.Bool(false);
+        if (named.Identifier.MatchingKind is MatchingKeywordKind.This)
+            return env.FindThisCell() is { } tc ? tc.Value : ConstVal.NoneVal;
+
+        string varName = named.Identifier.Value;
+        context.ResolvedTree.TryGetReference(named, out var handle);
+
+        if (env.TryGetCell(handle, varName, out var cell))
+            return cell.Value;
+
+        if (handle != default)
+        {
+            var sym = context.GetSymbol(handle);
+            switch (sym)
+            {
+                case ConstantSymbol constSym:
+                    if (constSym.Value.Kind != ConstantValueKind.None)
+                        return ConstVal.FromConstantValue(constSym.Value);
+                    if (constSym.Syntax?.Value is { } valExpr)
+                    {
+                        var computed = EvalExpr(valExpr, new EvalEnv(), out _).Deref();
+                        var cv = computed.ToConstantValue();
+                        if (cv.Kind != ConstantValueKind.None)
+                            constSym.Value = cv;
+                        return computed;
+                    }
+                    break;
+
+                case FieldSymbol fldSym when fldSym.Flags.HasFlag(VariableFlags.Const) && fldSym.Syntax?.Declarator.Initializer?.Initializer is { } fi:
+                    return EvalExpr(fi, new EvalEnv(), out _).Deref();
+
+                case GlobalVariableSymbol globSym when globSym.Flags.HasFlag(VariableFlags.Const) && globSym.Syntax?.Declarator.Initializer?.Initializer is { } gi:
+                    return EvalExpr(gi, new EvalEnv(), out _).Deref();
+
+                case GenericParameterSymbol gpSym when gpSym.Syntax?.DefaultType is ConstGenericArgument cga:
+                    return EvalExpr(cga.Expression, new EvalEnv(), out _).Deref();
+
+                case GenericParameterSymbol gpSym when gpSym.Syntax?.DefaultType is LiteralGenericArgument lga:
+                    return ConstVal.FromConstantValue(EvaluateLiteralScalar(lga.Expression));
+            }
+        }
+
+        return ConstVal.NoneVal;
+    }
+
+    private ConstCell? EvalLValueCell(Expression lhs, EvalEnv env)
+    {
+        switch (lhs)
+        {
+            case NamedExpression named:
+            {
+                if (named.Identifier.MatchingKind is MatchingKeywordKind.This)
+                    return env.FindThisCell();
+
+                context.ResolvedTree.TryGetReference(named, out var handle);
+                return env.TryGetCell(handle, named.Identifier.Value, out var cell) ? cell : null;
+            }
+
+            case ParenthesizedExpression paren:
+                return EvalLValueCell(paren.Expression, env);
+
+            case MemberAccessExpression access:
+            {
+                var target = EvalLValueCell(access.Expression, env)?.Value ?? EvalExpr(access.Expression, env, out _);
+                target = target.Deref();
+                if (target.Kind == ConstValKind.Struct && target.StructFields is { } fields)
+                {
+                    string fieldName = access.Identifier.Value;
+                    if (!fields.TryGetValue(fieldName, out var fc))
+                    {
+                        fc = new ConstCell(ConstVal.UnitVal);
+                        fields[fieldName] = fc;
+                    }
+                    return fc;
+                }
+                if (target.Kind is ConstValKind.Tuple or ConstValKind.Array && target.Elements is { } elems &&
+                    int.TryParse(access.Identifier.Value, out int tupIdx) && tupIdx >= 0 && tupIdx < elems.Count)
+                {
+                    return elems[tupIdx];
+                }
+                return null;
+            }
+
+            case IndexExpression indexExpr when indexExpr.Arguments.Count == 1:
+            {
+                var target = (EvalLValueCell(indexExpr.Expression, env)?.Value ?? EvalExpr(indexExpr.Expression, env, out _)).Deref();
+                var idxVal = EvalExpr(indexExpr.Arguments[0], env, out _).Deref();
+                if (target.Kind is ConstValKind.Array or ConstValKind.Tuple && target.Elements is { } elems && idxVal.Kind == ConstValKind.Int)
+                {
+                    if (idxVal.IntVal >= 0 && idxVal.IntVal < elems.Count)
+                        return elems[(int)idxVal.IntVal];
+
+                    aborted = true;
+                    diagnostics.ReportInvalidConstExpression(
+                        indexExpr.GetSpan() ?? default,
+                        $"index {idxVal.IntVal} is out of bounds for length {elems.Count}",
+                        indexExpr.GetSource() ?? currentSource);
+                }
+                return null;
+            }
+        }
+
+        return null;
+    }
+
+    private ConstVal EvalAssignment(AssignmentExpression assign, EvalEnv env, out FlowControl flow)
+    {
+        flow = FlowControl.None;
+        var rhs = EvalExpr(assign.RhsExpression, env, out flow).Deref();
+        if (aborted || flow != FlowControl.None || rhs.Kind == ConstValKind.None)
+            return ConstVal.NoneVal;
+
+        var cell = EvalLValueCell(assign.LhsExpression, env);
+        if (cell is null)
+            return ConstVal.NoneVal;
+
+        TokenKind op = assign.EqualsOperator.Kind;
+        if (op == TokenKind.Equals)
+        {
+            cell.Value = rhs;
+            return ConstVal.UnitVal;
+        }
+
+        TokenKind? binOp = op switch
+        {
+            TokenKind.PlusEquals => TokenKind.Plus,
+            TokenKind.MinusEquals => TokenKind.Minus,
+            TokenKind.AsteriskEquals => TokenKind.Asterisk,
+            TokenKind.ForwardSlashEquals => TokenKind.ForwardSlash,
+            TokenKind.PercentageEquals => TokenKind.Percentage,
+            _ => null
+        };
+
+        if (binOp is null)
+            return ConstVal.NoneVal;
+
+        var updated = ApplyBinaryOp(binOp.Value, cell.Value.Deref(), rhs, assign, context.GetExpressionType(assign.LhsExpression));
+        if (aborted || updated.Kind == ConstValKind.None)
+            return ConstVal.NoneVal;
+
+        cell.Value = updated;
+        return ConstVal.UnitVal;
+    }
+
+    private ConstVal EvalUnary(UnaryExpression unary, EvalEnv env, out FlowControl flow)
+    {
+        flow = FlowControl.None;
+        var op = unary.OperatorToken.Kind;
+
+        if (op == TokenKind.Ampersand)
+        {
+            var cell = EvalLValueCell(unary.Operand, env);
+            if (cell is not null)
+                return ConstVal.Ref(cell);
+            var tmp = EvalExpr(unary.Operand, env, out flow).Deref();
+            return ConstVal.Ref(new ConstCell(tmp));
+        }
+
+        if (op == TokenKind.Asterisk)
+        {
+            return EvalExpr(unary.Operand, env, out flow).Deref();
+        }
+
+        if (op is TokenKind.PlusPlus or TokenKind.MinusMinus)
+        {
+            var cell = EvalLValueCell(unary.Operand, env);
+            if (cell is null) return ConstVal.NoneVal;
+            var cur = cell.Value.Deref();
+            if (cur.Kind != ConstValKind.Int) return ConstVal.NoneVal;
+            BigInteger delta = op == TokenKind.PlusPlus ? 1 : -1;
+            var next = cur.IntVal + delta;
+            if (!CheckFixedWidthIntRange(next, context.GetExpressionType(unary), unary.OperatorToken.Span, unary.GetSource()))
+                return ConstVal.NoneVal;
+            cell.Value = ConstVal.Int(next);
+            return unary.Position == UnaryPosition.Prefix ? cell.Value : cur;
+        }
+
+        var operand = EvalExpr(unary.Operand, env, out flow).Deref();
+        if (operand.Kind == ConstValKind.None) return ConstVal.NoneVal;
+
+        switch (op)
+        {
+            case TokenKind.Minus when operand.Kind == ConstValKind.Int:
+            {
+                var neg = -operand.IntVal;
+                if (!CheckFixedWidthIntRange(neg, context.GetExpressionType(unary), unary.OperatorToken.Span, unary.GetSource()))
+                    return ConstVal.NoneVal;
+                return ConstVal.Int(neg);
+            }
+            case TokenKind.Minus when operand.Kind == ConstValKind.Float:
+                return ConstVal.Float(-operand.FloatVal);
+            case TokenKind.Plus when operand.Kind is ConstValKind.Int or ConstValKind.Float:
+                return operand;
+            case TokenKind.ExclamationMark when operand.Kind == ConstValKind.Bool:
+                return ConstVal.Bool(!operand.BoolVal);
+            case TokenKind.Tilde when operand.Kind == ConstValKind.Int:
+                return ConstVal.Int(~operand.IntVal);
+        }
+
+        return ConstVal.NoneVal;
+    }
+
+    private ConstVal EvalBinary(BinaryExpression bin, EvalEnv env, out FlowControl flow)
+    {
+        flow = FlowControl.None;
+        var op = bin.OperatorToken.Kind;
+
+        if (op == TokenKind.AmpersandAmpersand)
+        {
+            var l = EvalExpr(bin.LeftExpression, env, out flow).Deref();
+            if (l.Kind == ConstValKind.Bool && !l.BoolVal) return ConstVal.Bool(false);
+            if (l.Kind == ConstValKind.Bool && l.BoolVal) return EvalExpr(bin.RightExpression, env, out flow).Deref();
+            return ConstVal.NoneVal;
+        }
+
+        if (op == TokenKind.VerticalBarVerticalBar)
+        {
+            var l = EvalExpr(bin.LeftExpression, env, out flow).Deref();
+            if (l.Kind == ConstValKind.Bool && l.BoolVal) return ConstVal.Bool(true);
+            if (l.Kind == ConstValKind.Bool && !l.BoolVal) return EvalExpr(bin.RightExpression, env, out flow).Deref();
+            return ConstVal.NoneVal;
+        }
+
+        var left = EvalExpr(bin.LeftExpression, env, out flow).Deref();
+        if (aborted || flow != FlowControl.None || left.Kind == ConstValKind.None)
+            return ConstVal.NoneVal;
+
+        var right = EvalExpr(bin.RightExpression, env, out flow).Deref();
+        if (aborted || flow != FlowControl.None || right.Kind == ConstValKind.None)
+            return ConstVal.NoneVal;
+
+        return ApplyBinaryOp(op, left, right, bin, context.GetExpressionType(bin));
+    }
+
+    private ConstVal ApplyBinaryOp(TokenKind op, ConstVal left, ConstVal right, SyntaxNode site, TypeRef? resultType)
+    {
+        if (left.Kind == ConstValKind.Int && right.Kind == ConstValKind.Int)
+        {
+            var li = left.IntVal;
+            var ri = right.IntVal;
+            if ((op is TokenKind.ForwardSlash or TokenKind.Percentage) && ri == 0)
+            {
+                aborted = true;
+                diagnostics.ReportConstDivisionByZero(site.GetSpan() ?? default, site.GetSource() ?? currentSource);
+                return ConstVal.NoneVal;
+            }
+
+            switch (op)
+            {
+                case TokenKind.EqualsEquals: return ConstVal.Bool(li == ri);
+                case TokenKind.ExclamationEquals: return ConstVal.Bool(li != ri);
+                case TokenKind.LessThanSign: return ConstVal.Bool(li < ri);
+                case TokenKind.LessThanEquals: return ConstVal.Bool(li <= ri);
+                case TokenKind.GreaterThanSign: return ConstVal.Bool(li > ri);
+                case TokenKind.GreaterThanEquals: return ConstVal.Bool(li >= ri);
+            }
+
+            BigInteger? arith = op switch
+            {
+                TokenKind.Plus => li + ri,
+                TokenKind.Minus => li - ri,
+                TokenKind.Asterisk => li * ri,
+                TokenKind.ForwardSlash => li / ri,
+                TokenKind.Percentage => li % ri,
+                TokenKind.Ampersand => li & ri,
+                TokenKind.VerticalBar => li | ri,
+                TokenKind.Caret => li ^ ri,
+                TokenKind.LessThanLessThanSigns => li << (int)ri,
+                TokenKind.GreaterThanGreaterThanSigns => li >> (int)ri,
+                _ => null
+            };
+            if (arith is { } res)
+            {
+                if (!CheckFixedWidthIntRange(res, resultType, site.GetSpan() ?? default, site.GetSource()))
+                    return ConstVal.NoneVal;
+                return ConstVal.Int(res);
+            }
+        }
+
+        if (left.Kind == ConstValKind.Float && right.Kind == ConstValKind.Float)
+        {
+            var lf = left.FloatVal;
+            var rf = right.FloatVal;
+            if ((op is TokenKind.ForwardSlash or TokenKind.Percentage) && rf == 0.0)
+            {
+                aborted = true;
+                diagnostics.ReportConstDivisionByZero(site.GetSpan() ?? default, site.GetSource() ?? currentSource);
+                return ConstVal.NoneVal;
+            }
+            return op switch
+            {
+                TokenKind.Plus => ConstVal.Float(lf + rf),
+                TokenKind.Minus => ConstVal.Float(lf - rf),
+                TokenKind.Asterisk => ConstVal.Float(lf * rf),
+                TokenKind.ForwardSlash => ConstVal.Float(lf / rf),
+                TokenKind.Percentage => ConstVal.Float(lf % rf),
+                TokenKind.EqualsEquals => ConstVal.Bool(lf == rf),
+                TokenKind.ExclamationEquals => ConstVal.Bool(lf != rf),
+                TokenKind.LessThanSign => ConstVal.Bool(lf < rf),
+                TokenKind.LessThanEquals => ConstVal.Bool(lf <= rf),
+                TokenKind.GreaterThanSign => ConstVal.Bool(lf > rf),
+                TokenKind.GreaterThanEquals => ConstVal.Bool(lf >= rf),
+                _ => ConstVal.NoneVal
+            };
+        }
+
+        if (left.Kind == ConstValKind.Bool && right.Kind == ConstValKind.Bool)
+        {
+            return op switch
+            {
+                TokenKind.EqualsEquals => ConstVal.Bool(left.BoolVal == right.BoolVal),
+                TokenKind.ExclamationEquals => ConstVal.Bool(left.BoolVal != right.BoolVal),
+                TokenKind.Ampersand => ConstVal.Bool(left.BoolVal & right.BoolVal),
+                TokenKind.VerticalBar => ConstVal.Bool(left.BoolVal | right.BoolVal),
+                TokenKind.Caret => ConstVal.Bool(left.BoolVal ^ right.BoolVal),
+                _ => ConstVal.NoneVal
+            };
+        }
+
+        if (left.Kind == ConstValKind.Char && right.Kind == ConstValKind.Char)
+        {
+            return op switch
+            {
+                TokenKind.EqualsEquals => ConstVal.Bool(left.CharVal == right.CharVal),
+                TokenKind.ExclamationEquals => ConstVal.Bool(left.CharVal != right.CharVal),
+                TokenKind.LessThanSign => ConstVal.Bool(left.CharVal < right.CharVal),
+                TokenKind.LessThanEquals => ConstVal.Bool(left.CharVal <= right.CharVal),
+                TokenKind.GreaterThanSign => ConstVal.Bool(left.CharVal > right.CharVal),
+                TokenKind.GreaterThanEquals => ConstVal.Bool(left.CharVal >= right.CharVal),
+                _ => ConstVal.NoneVal
+            };
+        }
+
+        if (left.Kind == ConstValKind.Str && right.Kind == ConstValKind.Str)
+        {
+            return op switch
+            {
+                TokenKind.Plus => ConstVal.Str(left.StrVal + right.StrVal),
+                TokenKind.EqualsEquals => ConstVal.Bool(string.Equals(left.StrVal, right.StrVal, StringComparison.Ordinal)),
+                TokenKind.ExclamationEquals => ConstVal.Bool(!string.Equals(left.StrVal, right.StrVal, StringComparison.Ordinal)),
+                _ => ConstVal.NoneVal
+            };
+        }
+
+        if (left.Kind == ConstValKind.TokenStream && right.Kind == ConstValKind.TokenStream && op == TokenKind.Plus)
+        {
+            var merged = new List<Token>((left.Tokens?.Count ?? 0) + (right.Tokens?.Count ?? 0));
+            if (left.Tokens is not null) merged.AddRange(left.Tokens);
+            if (right.Tokens is not null) merged.AddRange(right.Tokens);
+            return ConstVal.TokenStream(merged);
+        }
+
+        return ConstVal.NoneVal;
+    }
+
+    private bool CheckFixedWidthIntRange(BigInteger value, TypeRef? targetType, TextSpan span, SourceText? source)
+    {
+        if (targetType is not { IsResolved: true } tr || tr.IsLiteral || tr.Handle is not { } handle)
+            return true;
+
+        var unwrapped = context.UnwrapAlias(handle);
+        if (!context.DiscoveredIntrinsics.TryGetIntrinsicName(unwrapped, out var intrinsicName))
+            return true;
+
+        bool ok = intrinsicName switch
+        {
+            KnownIntrinsics.Int8 => value >= sbyte.MinValue && value <= sbyte.MaxValue,
+            KnownIntrinsics.UInt8 => value >= 0 && value <= byte.MaxValue,
+            KnownIntrinsics.Int16 => value >= short.MinValue && value <= short.MaxValue,
+            KnownIntrinsics.UInt16 => value >= 0 && value <= ushort.MaxValue,
+            KnownIntrinsics.Int32 => value >= int.MinValue && value <= int.MaxValue,
+            KnownIntrinsics.UInt32 => value >= 0 && value <= uint.MaxValue,
+            KnownIntrinsics.Int64 or KnownIntrinsics.NInt => value >= long.MinValue && value <= long.MaxValue,
+            KnownIntrinsics.UInt64 or KnownIntrinsics.NUInt => value >= 0 && value <= ulong.MaxValue,
+            KnownIntrinsics.Int128 => value >= (BigInteger)Int128.MinValue && value <= (BigInteger)Int128.MaxValue,
+            KnownIntrinsics.UInt128 => value >= 0 && value <= (BigInteger)UInt128.MaxValue,
+            _ => true
+        };
+
+        if (!ok)
+        {
+            aborted = true;
+            if (reportErrors)
+            {
+                diagnostics.ReportInvalidConstExpression(
+                    span,
+                    $"integer overflow in 'const' evaluation: value {value} does not fit in '{intrinsicName}'",
+                    source ?? currentSource);
+            }
+        }
+
+        return ok;
+    }
+
+    private ConstVal EvalIf(IfExpression ifExpr, EvalEnv env, out FlowControl flow)
+    {
+        var ifScope = new EvalEnv(env);
+        if (ifExpr.Declaration is { } decl && decl.Declarator.Initializer is { } init)
+        {
+            var iv = EvalExpr(init.Initializer, ifScope, out flow).Deref();
+            if (aborted || flow != FlowControl.None) return iv;
+            var h = context.ResolvedTree.TryGetReference(decl, out var symH) ? symH : default;
+            ifScope.SetBinding(h, decl.Declarator.Identifier.ToString() ?? "", new ConstCell(iv));
+        }
+
+        var cond = EvalExpr(ifExpr.Condition, ifScope, out flow).Deref();
+        if (aborted || flow != FlowControl.None || cond.Kind != ConstValKind.Bool)
+            return ConstVal.NoneVal;
+
+        if (cond.BoolVal)
+            return EvalExpr(ifExpr.ThenExpression, ifScope, out flow);
+
+        return ifExpr.ElseExpression is { } elseExpr
+            ? EvalExpr(elseExpr.Expression, ifScope, out flow)
+            : ConstVal.UnitVal;
+    }
+
+    private ConstVal EvalWhile(WhileExpression whileExpr, EvalEnv env, out FlowControl flow)
+    {
+        flow = FlowControl.None;
+        var loopScope = new EvalEnv(env);
+        if (whileExpr.Declaration is { } decl && decl.Declarator.Initializer is { } init)
+        {
+            var iv = EvalExpr(init.Initializer, loopScope, out flow).Deref();
+            if (aborted || flow != FlowControl.None) return iv;
+            var h = context.ResolvedTree.TryGetReference(decl, out var symH) ? symH : default;
+            loopScope.SetBinding(h, decl.Declarator.Identifier.ToString() ?? "", new ConstCell(iv));
+        }
+
+        while (Step(whileExpr))
+        {
+            var cond = EvalExpr(whileExpr.Condition, loopScope, out flow).Deref();
+            if (aborted || flow != FlowControl.None || cond.Kind != ConstValKind.Bool)
+                return ConstVal.NoneVal;
+            if (!cond.BoolVal)
+                break;
+
+            var bodyVal = EvalExpr(whileExpr.Body, loopScope, out var bodyFlow);
+            if (aborted) return ConstVal.NoneVal;
+            if (bodyFlow == FlowControl.Return) { flow = FlowControl.Return; return bodyVal; }
+            if (bodyFlow == FlowControl.Break) break;
+        }
+
+        return ConstVal.UnitVal;
+    }
+
+    private ConstVal EvalFor(ForExpression forExpr, EvalEnv env, out FlowControl flow)
+    {
+        flow = FlowControl.None;
+        var col = EvalExpr(forExpr.Collection, env, out flow).Deref();
+        if (aborted || flow != FlowControl.None) return ConstVal.NoneVal;
+
+        IReadOnlyList<ConstCell>? items = col.Kind switch
+        {
+            ConstValKind.Array or ConstValKind.Tuple => col.Elements,
+            ConstValKind.TokenStream when col.Tokens is not null =>
+                BuildTokenTrees(col.Tokens).Select(t => new ConstCell(ConstVal.TokenTree(t))).ToList(),
+            _ => null
+        };
+        if (items is null) return ConstVal.NoneVal;
+
+        string loopVarName = forExpr.Declaration?.Declarator.Identifier.ToString()
+            ?? (forExpr.VariableExpression is NamedExpression vn ? vn.Identifier.Value : "");
+        SymbolHandle loopVarHandle = default;
+        if (forExpr.Declaration is not null && context.ResolvedTree.TryGetReference(forExpr.Declaration, out var dh))
+            loopVarHandle = dh;
+        else if (forExpr.VariableExpression is not null && context.ResolvedTree.TryGetReference(forExpr.VariableExpression, out var vh))
+            loopVarHandle = vh;
+
+        foreach (var itemCell in items)
+        {
+            if (!Step(forExpr)) return ConstVal.NoneVal;
+            var iterScope = new EvalEnv(env);
+            iterScope.SetBinding(loopVarHandle, loopVarName, itemCell);
+            var bodyVal = EvalExpr(forExpr.Body, iterScope, out var bodyFlow);
+            if (aborted) return ConstVal.NoneVal;
+            if (bodyFlow == FlowControl.Return) { flow = FlowControl.Return; return bodyVal; }
+            if (bodyFlow == FlowControl.Break) break;
+        }
+
+        return ConstVal.UnitVal;
+    }
+
+    private ConstVal EvalMatch(MatchExpression matchExpr, EvalEnv env, out FlowControl flow)
+    {
+        flow = FlowControl.None;
+        var scrutinee = EvalExpr(matchExpr.Expression, env, out flow).Deref();
+        if (aborted || flow != FlowControl.None || scrutinee.Kind == ConstValKind.None)
+            return ConstVal.NoneVal;
+
+        foreach (var arm in matchExpr.Arms)
+        {
+            var armScope = new EvalEnv(env);
+            if (TryBindPattern(arm.Pattern, scrutinee, armScope))
+                return EvalExpr(arm.Expression, armScope, out flow);
+        }
+
+        return ConstVal.NoneVal;
+    }
+
+    private bool TryBindPattern(PatternSyntax pattern, ConstVal value, EvalEnv env)
+    {
+        switch (pattern)
+        {
+            case WildcardPattern:
+                return true;
+
+            case VariablePattern vp:
+            {
+                var h = context.ResolvedTree.TryGetReference(vp, out var vh) ? vh : default;
+                env.SetBinding(h, vp.Name.ToString() ?? "", new ConstCell(value));
+                return true;
+            }
+
+            case LiteralPattern lp:
+            {
+                var pv = EvalExpr(lp.Literal, env, out _).Deref();
+                return pv.ToConstantValue().Equals(value.ToConstantValue()) && pv.Kind != ConstValKind.None;
+            }
+
+            default:
+                return false;
+        }
+    }
+
+    private ConstVal EvalArrayCreation(ArrayCreationExpression arrCreate, EvalEnv env, out FlowControl flow)
+    {
+        flow = FlowControl.None;
+        if (arrCreate.Initializer is { } init)
+        {
+            var items = new List<ConstCell>(init.Expressions.Count);
+            foreach (var expr in init.Expressions)
+            {
+                items.Add(new ConstCell(EvalExpr(expr, env, out flow).Deref()));
+                if (aborted || flow != FlowControl.None) return ConstVal.NoneVal;
+            }
+            return ConstVal.Array(items);
+        }
+
+        if (arrCreate.Sizes.Count == 1)
+        {
+            var sizeVal = EvalExpr(arrCreate.Sizes[0], env, out flow).Deref();
+            if (sizeVal.Kind == ConstValKind.Int && sizeVal.IntVal >= 0 && sizeVal.IntVal <= 65536)
+            {
+                int count = (int)sizeVal.IntVal;
+                var elemDefault = DefaultValueForType(context.GetExpressionType(arrCreate) is { SpecialType: ArraySemanticType arr } ? arr.ElementType : TypeRef.EmptyTuple);
+                var items = new List<ConstCell>(count);
+                for (int i = 0; i < count; i++)
+                    items.Add(new ConstCell(elemDefault));
+                return ConstVal.Array(items);
+            }
+        }
+
+        return ConstVal.NoneVal;
+    }
+
+    private ConstVal EvalStructInitializer(Expression site, string fallbackTypeName, TypeInitializer initializer, EvalEnv env, out FlowControl flow)
+    {
+        flow = FlowControl.None;
+        var fields = new Dictionary<string, ConstCell>(StringComparer.Ordinal);
+        var typeName = fallbackTypeName;
+
+        var exprType = context.GetExpressionType(site);
+        if (exprType?.Handle is { } tHandle && context.GetSymbol(context.UnwrapAlias(tHandle)) is { } ownerSym &&
+            TryGetStructFields(ownerSym, out var ownerName, out var ownerFields))
+        {
+            typeName = ownerName;
+            foreach (var fh in ownerFields)
+            {
+                if (context.GetFieldSymbol(fh) is { } fs && !fs.Flags.HasFlag(VariableFlags.Static))
+                {
+                    var def = fs.Syntax?.Declarator.Initializer?.Initializer is { } fi
+                        ? EvalExpr(fi, new EvalEnv(), out _).Deref()
+                        : DefaultValueForType(fs.Type);
+                    fields[fs.Name.Text] = new ConstCell(def);
+                }
+            }
+        }
+
+        foreach (var entry in initializer.Expressions)
+        {
+            if (entry is AssignmentExpression assign && assign.LhsExpression is NamedExpression lhsNamed)
+            {
+                var val = EvalExpr(assign.RhsExpression, env, out flow).Deref();
+                if (aborted || flow != FlowControl.None) return ConstVal.NoneVal;
+                fields[lhsNamed.Identifier.Value] = new ConstCell(val);
+            }
+        }
+
+        return ConstVal.Struct(typeName, fields);
+    }
+
+    private ConstVal EvalConstructorCall(ConstructorCallExpression ctorCall, EvalEnv env, out FlowControl flow)
+    {
+        flow = FlowControl.None;
+        if (context.ResolvedTree.TryGetReference(ctorCall, out var ctorHandle) && context.GetSymbol(ctorHandle) is MethodSymbol ctorMethod)
+        {
+            var args = new List<ConstVal>(ctorCall.Arguments.Count);
+            foreach (var a in ctorCall.Arguments)
+            {
+                args.Add(EvalExpr(a, env, out flow).Deref());
+                if (aborted || flow != FlowControl.None) return ConstVal.NoneVal;
+            }
+
+            var instance = DefaultValueForType(context.GetExpressionType(ctorCall) ?? TypeRef.EmptyTuple);
+            if (instance.Kind != ConstValKind.Struct)
+                instance = ConstVal.Struct(ctorCall.Type.ToString(), new Dictionary<string, ConstCell>(StringComparer.Ordinal));
+
+            var thisCell = new ConstCell(instance);
+            _ = InvokeResolvedCallable(ctorMethod, thisCell, args, ctorCall, out flow);
+            return thisCell.Value;
+        }
+        return ConstVal.NoneVal;
+    }
+
+    private ConstVal EvalMemberAccess(MemberAccessExpression access, EvalEnv env, out FlowControl flow)
+    {
+        flow = FlowControl.None;
+        if (context.ResolvedTree.TryGetReference(access, out var memHandle))
+        {
+            var memSym = context.GetSymbol(memHandle);
+            if (memSym is FieldSymbol fs && fs.Flags.HasFlag(VariableFlags.Const) && fs.Syntax?.Declarator.Initializer?.Initializer is { } fi)
+                return EvalExpr(fi, new EvalEnv(), out flow).Deref();
+            if (memSym is PropertySymbol ps && (ps.IntrinsicSignature is not null || ps.Syntax is not null))
+            {
+                var recvCell = EvalLValueCell(access.Expression, env) ?? new ConstCell(EvalExpr(access.Expression, env, out flow).Deref());
+                if (aborted || flow != FlowControl.None) return ConstVal.NoneVal;
+                return EvalPropertyGet(ps, recvCell, access);
+            }
+        }
+
+        var recv = EvalExpr(access.Expression, env, out flow).Deref();
+        if (aborted || flow != FlowControl.None) return ConstVal.NoneVal;
+
+        if (recv.Kind == ConstValKind.Struct && recv.StructFields is { } fields &&
+            fields.TryGetValue(access.Identifier.Value, out var cell))
+        {
+            return cell.Value;
+        }
+
+        if (recv.Kind is ConstValKind.Tuple or ConstValKind.Array && recv.Elements is { } elems &&
+            int.TryParse(access.Identifier.Value, out int idx) && idx >= 0 && idx < elems.Count)
+        {
+            return elems[idx].Value;
+        }
+
+        return ConstVal.NoneVal;
+    }
+
+    private ConstVal EvalIndex(IndexExpression indexExpr, EvalEnv env, out FlowControl flow)
+    {
+        flow = FlowControl.None;
+        var recv = EvalExpr(indexExpr.Expression, env, out flow).Deref();
+        if (aborted || flow != FlowControl.None || indexExpr.Arguments.Count != 1)
+            return ConstVal.NoneVal;
+
+        var idxVal = EvalExpr(indexExpr.Arguments[0], env, out flow).Deref();
+        if (aborted || flow != FlowControl.None || idxVal.Kind != ConstValKind.Int)
+            return ConstVal.NoneVal;
+
+        if (recv.Kind is ConstValKind.Array or ConstValKind.Tuple && recv.Elements is { } elems)
+        {
+            if (idxVal.IntVal >= 0 && idxVal.IntVal < elems.Count)
+                return elems[(int)idxVal.IntVal].Value;
+
+            aborted = true;
+            diagnostics.ReportInvalidConstExpression(
+                indexExpr.GetSpan() ?? default,
+                $"index {idxVal.IntVal} out of bounds for length {elems.Count}",
+                indexExpr.GetSource() ?? currentSource);
+            return ConstVal.NoneVal;
+        }
+
+        return ConstVal.NoneVal;
+    }
+
+    private ConstVal EvalCall(CallExpression call, EvalEnv env, out FlowControl flow)
+    {
+        flow = FlowControl.None;
+        ConstCell? receiverCell = null;
+        Symbol? calleeSym = null;
+
+        if (context.ResolvedTree.TryGetReference(call, out var callHandle))
+            calleeSym = context.GetSymbol(callHandle);
+        else if (call.Callee is MemberAccessExpression ma && context.ResolvedTree.TryGetReference(ma, out var maHandle))
+            calleeSym = context.GetSymbol(maHandle);
+        else if (call.Callee is NamedExpression && context.ResolvedTree.TryGetReference(call.Callee, out var neHandle))
+            calleeSym = context.GetSymbol(neHandle);
+
+        if (call.Callee is MemberAccessExpression memAccess && calleeSym is MethodSymbol methodSym && !methodSym.Flags.HasFlag(FunctionFlags.Static))
+        {
+            receiverCell = EvalLValueCell(memAccess.Expression, env)
+                ?? new ConstCell(EvalExpr(memAccess.Expression, env, out flow).Deref());
+            if (aborted || flow != FlowControl.None) return ConstVal.NoneVal;
+        }
+
+        var args = new List<ConstVal>(call.Arguments.Count);
+        foreach (var a in call.Arguments)
+        {
+            args.Add(EvalExpr(a, env, out flow).Deref());
+            if (aborted || flow != FlowControl.None) return ConstVal.NoneVal;
+        }
+
+        return InvokeResolvedCallable(calleeSym, receiverCell, args, call, out flow);
+    }
+
+    private ConstVal InvokeResolvedCallable(
+        Symbol? calleeSym,
+        ConstCell? receiverCell,
+        List<ConstVal> args,
+        SyntaxNode callSite,
+        out FlowControl flow)
+    {
+        flow = FlowControl.None;
+        if (calleeSym is null)
+            return ConstVal.NoneVal;
+
+        var symHandle = ResolutionContext.GetHandle(calleeSym);
+        if (symHandle != default &&
+            context.DiscoveredOperators.TryGetBoundConstContract(symHandle, out var boundContract))
+        {
+            return boundContract.Handler(this, receiverCell, args, callSite);
+        }
+
+        if (calleeSym is FunctionSymbol fnSym)
+        {
+            if (fnSym.IntrinsicConstSignature is { } constSig &&
+                BuiltinConstIntrinsics.TryGetConstHook(constSig, out var fallbackContract) && fallbackContract is not null)
+                return fallbackContract.Handler(this, receiverCell, args, callSite);
+
+            if (fnSym.IntrinsicSignature is { } runtimeSig && fnSym.Flags.HasFlag(FunctionFlags.Const) &&
+                TryInvokeRuntimeConstFunc(runtimeSig, receiverCell, args, callSite, out var hostResult))
+                return hostResult;
+
+            if (!fnSym.Flags.HasFlag(FunctionFlags.Const) || fnSym.Syntax?.Body is not { } fnBody)
+                return ConstVal.NoneVal;
+
+            return InvokeFunctionBody(fnSym.Parameters, fnSym.GenericParameters, fnBody, null, args, callSite);
+        }
+
+        if (calleeSym is MethodSymbol methodSym)
+        {
+            if (methodSym.IntrinsicConstSignature is { } constSig &&
+                BuiltinConstIntrinsics.TryGetConstHook(constSig, out var fallbackContract) && fallbackContract is not null)
+                return fallbackContract.Handler(this, receiverCell, args, callSite);
+
+            if (methodSym.IntrinsicSignature is { } runtimeSig &&
+                TryInvokeRuntimeConstFunc(runtimeSig, receiverCell, args, callSite, out var hostResult))
+                return hostResult;
+
+            if (methodSym.Syntax?.Body is not { } mBody)
+                return ConstVal.NoneVal;
+
+            if (!methodSym.Flags.HasFlag(FunctionFlags.Const))
+                return ConstVal.NoneVal;
+
+            return InvokeFunctionBody(methodSym.Parameters, methodSym.GenericParameters, mBody, receiverCell, args, callSite);
+        }
+
+        if (calleeSym is ProcMacroSymbol pmSym && pmSym.Syntax.Body is { } pmBody)
+            return InvokeFunctionBody(pmSym.Parameters, pmSym.GenericParameters, pmBody, null, args, callSite);
+
+        return ConstVal.NoneVal;
+    }
+
+    private ConstVal InvokeFunctionBody(
+        IReadOnlyList<SymbolHandle> paramHandles,
+        IReadOnlyList<SymbolHandle> genericHandles,
+        FunctionBody body,
+        ConstCell? thisCell,
+        List<ConstVal> args,
+        SyntaxNode callSite)
+    {
+        if (callDepth >= maxCallDepth)
+        {
+            aborted = true;
+            diagnostics.ReportInvalidConstExpression(
+                callSite.GetSpan() ?? default,
+                $"recursion limit ({maxCallDepth}) exceeded in 'const' evaluation",
+                callSite.GetSource() ?? currentSource);
+            return ConstVal.NoneVal;
+        }
+
+        callDepth++;
+        try
+        {
+            var fnEnv = new EvalEnv(null, thisCell);
+            for (int g = 0; g < genericHandles.Count; g++)
+            {
+                if (context.GetGenericParameterSymbol(genericHandles[g]) is { } gp)
+                {
+                    if (gp.Syntax?.DefaultType is ConstGenericArgument cga)
+                        fnEnv.SetBinding(genericHandles[g], gp.Name.Text, new ConstCell(EvalExpr(cga.Expression, new EvalEnv(), out _).Deref()));
+                    else if (gp.Syntax?.DefaultType is LiteralGenericArgument lga)
+                        fnEnv.SetBinding(genericHandles[g], gp.Name.Text, new ConstCell(ConstVal.FromConstantValue(EvaluateLiteralScalar(lga.Expression))));
+                }
+            }
+
+            int argIdx = 0;
+            for (int i = 0; i < paramHandles.Count; i++)
+            {
+                var pSym = context.GetParameterSymbol(paramHandles[i]);
+                if (pSym is null) continue;
+                if (pSym.Syntax?.Declarator.IsReceiver == true)
+                    continue;
+                var val = argIdx < args.Count ? args[argIdx++] : ConstVal.UnitVal;
+                fnEnv.SetBinding(paramHandles[i], pSym.Name.Text, new ConstCell(val));
+            }
+
+            return EvaluateBody(body, fnEnv).Deref();
+        }
+        finally
+        {
+            callDepth--;
+        }
+    }
+
+    private ConstVal EvalMacroInvocation(MacroInvocationExpression macroInv, EvalEnv env, out FlowControl flow)
+    {
+        flow = FlowControl.None;
+        string macroName = macroInv.Name switch
+        {
+            SimpleName s => s.Name.Value,
+            QualifiedName q when q.Parts.Count > 0 => q.Parts[^1].ToString() ?? "",
+            _ => macroInv.Name.ToString() ?? ""
+        };
+
+        var macroDecl = context.MacroSymbols.FirstOrDefault(m => m.Name.Text == macroName)?.Syntax
+            ?? context.ReferencedProjects.SelectMany(p => p.MacroSymbols).FirstOrDefault(m => m.Name.Text == macroName)?.Syntax;
+        var intrinsicAttrSet = new HashSet<string>(StringComparer.Ordinal)
+        {
+            context.DiscoveredOperators.IntrinsicMacroAttribute?.Name.Text ?? KnownIntrinsics.IntrinsicMacroAttribute
+        };
+
+        if (macroDecl is null || !MacroExpander.TryGetIntrinsicMacroKind(macroDecl, intrinsicAttrSet, out var kind))
+            return ConstVal.NoneVal;
+
+        if (kind is "Quote" or "QuoteSpanned")
+        {
+            IReadOnlyList<Token> rawTokens = macroInv.BodyTokens;
+            if (kind == "QuoteSpanned" && rawTokens.Count > 0)
+            {
+                int braceIdx = -1;
+                for (int i = 0; i < rawTokens.Count; i++)
+                    if (rawTokens[i].Kind is TokenKind.LeftBrace) { braceIdx = i; break; }
+                if (braceIdx >= 0 && rawTokens[^1].Kind is TokenKind.RightBrace && rawTokens.Count - 1 > braceIdx)
+                {
+                    var inner = new List<Token>(rawTokens.Count - braceIdx - 2);
+                    for (int k = braceIdx + 1; k < rawTokens.Count - 1; k++) inner.Add(rawTokens[k]);
+                    rawTokens = inner;
+                }
+            }
+
+            int expansionId = context.SyntaxContexts.AllocateExpansionId();
+            var templateCtx = expansionId != 0
+                ? context.SyntaxContexts.PushExpansion(SyntaxContextId.Root, expansionId, (SyntaxNode?)null, isOpaque: true)
+                : SyntaxContextId.Root;
+            var templateTokensSet = new HashSet<Token>(ReferenceEqualityComparer.Instance);
+            var outTokens = new List<Token>(rawTokens.Count);
+
+            for (int i = 0; i < rawTokens.Count; i++)
+            {
+                var tok = rawTokens[i];
+                if (tok.Kind is TokenKind.Dollar && i + 1 < rawTokens.Count && rawTokens[i + 1].Kind is TokenKind.Identifier)
+                {
+                    string varName = rawTokens[i + 1].Value;
+                    if (env.TryGetCell(default, varName, out var cell))
+                    {
+                        var val = cell.Value.Deref();
+                        AppendInterpolatedConstVal(outTokens, val, tok.Source ?? currentSource ?? new SourceText(""));
+                        i++;
+                        continue;
+                    }
+                }
+
+                if (activeExpander is not null)
+                    outTokens.Add(activeExpander.CloneTemplateTokenForQuote(tok, expansionId, templateCtx, templateTokensSet));
+                else
+                    outTokens.Add(CloneTokenSimple(tok, expansionId, templateCtx, templateTokensSet));
+            }
+
+            if (activeExpander is not null)
+                outTokens = activeExpander.ExpandIntrinsicTokenMacrosForQuote(outTokens, templateTokensSet, templateCtx, currentSource ?? new SourceText(""));
+
+            return ConstVal.TokenStream(outTokens);
+        }
+
+        return ConstVal.NoneVal;
+    }
+
+    private void AppendInterpolatedConstVal(List<Token> output, ConstVal val, SourceText fallbackSrc)
+    {
+        switch (val.Kind)
+        {
+            case ConstValKind.TokenStream when val.Tokens is not null:
+                output.AddRange(val.Tokens);
+                break;
+            case ConstValKind.TokenTree when val.Tree is not null:
+                output.AddRange(val.Tree.FlattenTokens(fallbackSrc));
+                break;
+            case ConstValKind.MacroIdent when val.IdentToken is not null:
+                output.Add(val.IdentToken);
+                break;
+            case ConstValKind.Int:
+            {
+                string s = val.IntVal.ToString();
+                output.Add(new Token(new SourceText(s), new TextSpan(0, s.Length), TokenKind.Integer, [], []));
+                break;
+            }
+            case ConstValKind.Bool:
+            {
+                string s = val.BoolVal ? "true" : "false";
+                output.Add(new Token(new SourceText(s), new TextSpan(0, s.Length), TokenKind.Identifier, [], [], val.BoolVal ? MatchingKeywordKind.True : MatchingKeywordKind.False));
+                break;
+            }
+            case ConstValKind.Str:
+            {
+                string quoted = $"\"{val.StrVal.Replace("\\", "\\\\").Replace("\"", "\\\"")}\"";
+                output.Add(new Token(new SourceText(quoted), new TextSpan(0, quoted.Length), TokenKind.String, [], []));
+                break;
+            }
+        }
+    }
+
+    private Token CloneTokenSimple(Token token, int expansionId, SyntaxContextId templateContext, HashSet<Token> set)
+    {
+        var cloned = new Token(token.Source, token.Span, token.Kind, token.LeadingTrivia, token.TrailingTrivia, token.MatchingKind, token.CustomValue, token.IsEscapedIdentifier);
+        if (expansionId != 0)
+        {
+            var baseCtx = context.GetSyntaxContext(token);
+            context.RegisterSyntaxContext(cloned, baseCtx.IsRoot ? templateContext : context.SyntaxContexts.PushExpansion(baseCtx, expansionId, (SyntaxNode?)null, isOpaque: true));
+        }
+        set.Add(cloned);
+        return cloned;
+    }
+
+    private ConstVal DefaultValueForType(TypeRef type)
+    {
+        if (type.IsEmptyTuple) return ConstVal.UnitVal;
+        if (type.IsResolved && type.Handle is { } h)
+        {
+            var unwrapped = context.UnwrapAlias(h);
+            if (context.DiscoveredIntrinsics.TryGetIntrinsicName(unwrapped, out var intrinsic))
+            {
+                if (KnownIntrinsics.IsIntegerType(intrinsic)) return ConstVal.Int(BigInteger.Zero);
+                if (KnownIntrinsics.IsFloatType(intrinsic)) return ConstVal.Float(0.0);
+                if (intrinsic == KnownIntrinsics.Bool) return ConstVal.Bool(false);
+                if (intrinsic == KnownIntrinsics.Char) return ConstVal.Char(0);
+                if (intrinsic == KnownIntrinsics.Str) return ConstVal.Str(string.Empty);
+            }
+
+            if (context.GetSymbol(unwrapped) is { } ownerSym && TryGetStructFields(ownerSym, out var ownerName, out var ownerFields))
+            {
+                var fields = new Dictionary<string, ConstCell>(StringComparer.Ordinal);
+                foreach (var fh in ownerFields)
+                {
+                    if (context.GetFieldSymbol(fh) is { } fs && !fs.Flags.HasFlag(VariableFlags.Static))
+                        fields[fs.Name.Text] = new ConstCell(DefaultValueForType(fs.Type));
+                }
+                return ConstVal.Struct(ownerName, fields);
+            }
+        }
+        return ConstVal.UnitVal;
+    }
+
+    private static bool TryGetStructFields(Symbol sym, out string name, out IReadOnlyList<SymbolHandle> fields)
+    {
+        switch (sym)
+        {
+            case ProductTypeSymbol pts:
+                name = pts.Name.Text;
+                fields = pts.Fields;
+                return true;
+            case MemberProductTypeSymbol mpts:
+                name = mpts.Name.Text;
+                fields = mpts.Fields;
+                return true;
+            case LocalProductTypeSymbol lpts:
+                name = lpts.Name.Text;
+                fields = lpts.Fields;
+                return true;
+            default:
+                name = sym.Name.Text;
+                fields = [];
+                return false;
+        }
+    }
+
+    private ConstVal EvalDefault(DefaultExpression defExpr)
+    {
+        var type = context.GetExpressionType(defExpr) ?? TypeRef.EmptyTuple;
+        return DefaultValueForType(type);
+    }
+
+    internal static ConstantValue EvaluateLiteralScalar(LiteralExpression lit)
+    {
+        var token = lit.Literal;
+        if (token.MatchingKind is MatchingKeywordKind.True) return ConstantValue.FromBool(true);
+        if (token.MatchingKind is MatchingKeywordKind.False) return ConstantValue.FromBool(false);
+        var text = token.ValueWithoutSuffix;
+
+        if (token.Kind is TokenKind.Integer or TokenKind.SuffixedInteger)
+        {
+            if (TryParseBigInt(text, out var bi))
+                return ConstantValue.FromInt(bi);
+        }
+        else if (token.Kind is TokenKind.Float or TokenKind.SuffixedFloat)
+        {
+            if (double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var d))
+                return ConstantValue.FromFloat(d);
+        }
+        else if (token.Kind is TokenKind.String or TokenKind.SuffixedString)
+        {
+            return ConstantValue.FromStr(LiteralEscapeParser.Parse(token).DecodedValue);
+        }
+        else if (token.Kind is TokenKind.Char or TokenKind.SuffixedChar)
+        {
+            var parsed = LiteralEscapeParser.Parse(token);
+            if (!parsed.HasErrors && parsed.ScalarCount == 1 &&
+                System.Text.Rune.DecodeFromUtf16(parsed.DecodedValue, out var rune, out _) == System.Buffers.OperationStatus.Done)
+                return ConstantValue.FromChar((uint)rune.Value);
+        }
+        return ConstantValue.None;
+    }
+
+    private static bool TryParseBigInt(string text, out BigInteger val)
+    {
+        val = BigInteger.Zero;
+        if (string.IsNullOrEmpty(text)) return false;
+        text = text.Replace("_", "");
+        if (text.StartsWith("0x", StringComparison.OrdinalIgnoreCase))
+            return BigInteger.TryParse("0" + text[2..], NumberStyles.HexNumber, CultureInfo.InvariantCulture, out val);
+        if (text.StartsWith("0b", StringComparison.OrdinalIgnoreCase))
+        {
+            BigInteger b = 0;
+            foreach (var ch in text[2..])
+            {
+                if (ch != '0' && ch != '1') return false;
+                b = (b << 1) | (ch == '1' ? 1 : 0);
+            }
+            val = b;
+            return true;
+        }
+        return BigInteger.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out val);
+    }
+}

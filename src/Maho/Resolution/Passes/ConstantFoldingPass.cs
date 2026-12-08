@@ -302,10 +302,27 @@ internal sealed class ConstantFoldingPass : ResolutionPass
 
             case BlockExpression blockExpr:
                 EvaluateLocals(blockExpr.Locals, context);
-                ConstantValue last = ConstantValue.None;
+                if (blockExpr.FinalExpression is not null)
+                    return Evaluate(blockExpr.FinalExpression, context);
                 if (blockExpr.Locals.Count > 0 && blockExpr.Locals[^1] is LocalExpressionStatement lastEs)
-                    last = Evaluate(lastEs.Expression, context);
-                return last;
+                    return Evaluate(lastEs.Expression, context);
+                return ConstantValue.None;
+
+            case ConstExpression constExpr:
+                constContextDepth++;
+                try
+                {
+                    return new Maho.Resolution.Const.MahoConstEvaluator(context, reportErrors: true).EvaluateExpression(constExpr);
+                }
+                finally
+                {
+                    constContextDepth--;
+                }
+
+            case CallExpression or ConstructorCallExpression or ObjectInitializerExpression or VariantCreationExpression or ArrayCreationExpression or CollectionExpression or TupleExpression or MemberAccessExpression or IndexExpression or MatchExpression or ForExpression:
+                if (constContextDepth > 0 || expr is CallExpression or ObjectInitializerExpression or VariantCreationExpression or ConstructorCallExpression)
+                    return new Maho.Resolution.Const.MahoConstEvaluator(context, reportErrors: constContextDepth > 0).EvaluateExpression(expr);
+                return ConstantValue.None;
 
             default:
                 return ConstantValue.None;

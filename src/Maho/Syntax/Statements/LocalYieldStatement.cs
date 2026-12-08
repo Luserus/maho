@@ -8,7 +8,7 @@ internal sealed class LocalYieldStatement : LocalStatement
     /// <summary> Indicates whether this statement is a generator break (<c>yield break;</c>). </summary>
     public bool IsBreak { get; }
     /// <summary> Optional expression yielded to the caller. </summary>
-    public Expression? Expression { get; }
+    public Expression? Expression { get; internal set; }
     /// <summary> Semicolon token terminating the statement. </summary>
     public Token Semicolon { get; }
 

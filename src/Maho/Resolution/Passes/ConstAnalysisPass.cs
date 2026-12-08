@@ -1,0 +1,1096 @@
+using System.Collections.Generic;
+using System.Linq;
+using Maho.Resolution.Ownership;
+using Maho.Syntax;
+using Maho.Text;
+
+namespace Maho.Resolution.Passes;
+
+/// <summary>
+/// Validates compile-time <c>const</c> boundaries according to the approved Const System rules:
+/// <list type="bullet">
+/// <item><description><c>const</c> types (<c>TypeFlags.Const</c>) are strictly compile-time only and cannot appear in runtime variables, non-<c>const</c> instance fields, runtime callable signatures, runtime expressions, or runtime <c>Function&lt;&gt;</c> references.</description></item>
+/// <item><description><c>const</c> fields on types are automatically static/type-bound and require an initializer.</description></item>
+/// <item><description><c>const func</c> accepts ordinary runtime parameters alongside optional <c>&lt;N : int&gt;</c>/<c>&lt;V : const T&gt;</c> generics; runtime-typed <c>const func</c>s can be called from runtime code, while inside <c>const func</c> / <c>const { ... }</c> non-<c>const</c> calls, <c>extern</c>, <c>unsafe</c>, mutable globals, and non-<c>const</c> destructors are disallowed.</description></item>
+/// <item><description>Inside <c>const { ... }</c>, capturing runtime locals, normal parameters, or <c>this</c> is forbidden; only <c>const</c>/generic compile-time values and block-local variables are allowed.</description></item>
+/// </list>
+/// </summary>
+internal sealed class ConstAnalysisPass : ResolutionPass
+{
+    private ResolutionContext context = null!;
+    private OwnershipTypeClassifier ownership = null!;
+    private SourceText? currentSource;
+    private FunctionSymbol? currentFunction;
+    private MethodSymbol? currentMethod;
+    private int constContextDepth;
+    private int constOnlyDepth;
+    private readonly List<Scope> activeConstBlockScopes = [];
+    private readonly HashSet<(int Start, int Length)> reportedSpans = [];
+
+    public override void Resolve(ResolutionContext context)
+    {
+        this.context = context;
+        ownership = new OwnershipTypeClassifier(context);
+        constContextDepth = 0;
+        constOnlyDepth = 0;
+        activeConstBlockScopes.Clear();
+        reportedSpans.Clear();
+
+        ValidateTypeFieldSignatures();
+        ValidateGlobalSignatures();
+        ValidateCallableSignatures();
+        ValidateAttributeSignatures();
+
+        foreach (var tree in context.SyntaxTrees)
+        {
+            if (tree.Root is CompilationUnit unit && unit.EnablesTopLevelStatements)
+            {
+                currentSource = tree.SourceText;
+                constContextDepth = 0;
+                CheckTopLevelStatements(unit.Members);
+            }
+        }
+
+        foreach (var constant in context.ConstantSymbols)
+        {
+            if (constant.Syntax is { } syntax)
+            {
+                currentSource = syntax.GetSource();
+                ValidateReusableConstType(constant.Type, constant.Name.Text, syntax.Value.GetSpan() ?? syntax.Identifier.GetSpan() ?? default, currentSource);
+                constContextDepth = 1;
+                constOnlyDepth = 1;
+                CheckExpression(syntax.Value);
+                constOnlyDepth = 0;
+                constContextDepth = 0;
+            }
+        }
+
+        foreach (var global in context.GlobalVariableSymbols)
+        {
+            if (global.Syntax is { } syntax)
+            {
+                currentSource = syntax.GetSource();
+                bool isConst = global.Flags.HasFlag(VariableFlags.Const);
+                if (isConst)
+                    ValidateReusableConstType(global.Type, global.Name.Text, syntax.Declarator.Identifier.GetSpan() ?? default, currentSource);
+                constContextDepth = isConst ? 1 : 0;
+                constOnlyDepth = isConst ? 1 : 0;
+                if (syntax.Declarator.Initializer?.Initializer is { } initExpr)
+                    CheckExpression(initExpr);
+                constOnlyDepth = 0;
+                constContextDepth = 0;
+            }
+        }
+
+        foreach (var field in context.FieldSymbols)
+        {
+            if (field.Syntax is { } syntax)
+            {
+                currentSource = syntax.GetSource();
+                bool isConstField = field.Flags.HasFlag(VariableFlags.Const);
+                if (isConstField)
+                    ValidateReusableConstType(field.Type, field.Name.Text, syntax.Declarator.Identifier.GetSpan() ?? default, currentSource);
+                bool isConstContext = IsConstType(field.Parent) || isConstField;
+                constContextDepth = isConstContext ? 1 : 0;
+                constOnlyDepth = isConstContext ? 1 : 0;
+                if (syntax.Declarator.Initializer?.Initializer is { } initExpr)
+                    CheckExpression(initExpr);
+                constOnlyDepth = 0;
+                constContextDepth = 0;
+            }
+        }
+
+        foreach (var fn in context.FunctionSymbols)
+        {
+            if (fn.Syntax is { Body: { } body } syntax && body is not FunctionEmptyBody)
+            {
+                currentSource = syntax.GetSource();
+                currentFunction = fn;
+                currentMethod = null;
+                constContextDepth = fn.Flags.HasFlag(FunctionFlags.Const) ? 1 : 0;
+                constOnlyDepth = fn.Flags.HasFlag(FunctionFlags.ConstOnly) ? 1 : 0;
+                CheckFunctionBody(body);
+                constOnlyDepth = 0;
+                constContextDepth = 0;
+                currentFunction = null;
+            }
+        }
+
+        foreach (var procMacro in context.ProcMacroSymbols)
+        {
+            if (procMacro.Syntax.Body is { } body && body is not FunctionEmptyBody)
+            {
+                currentSource = procMacro.Syntax.GetSource();
+                currentFunction = null;
+                currentMethod = null;
+                constContextDepth = 1;
+                constOnlyDepth = 1;
+                CheckFunctionBody(body);
+                constOnlyDepth = 0;
+                constContextDepth = 0;
+            }
+        }
+
+        foreach (var method in context.MethodSymbols)
+        {
+            if (method.Syntax is { Body: { } body } syntax && body is not FunctionEmptyBody)
+            {
+                currentSource = syntax.GetSource();
+                currentFunction = null;
+                currentMethod = method;
+                constContextDepth = method.Flags.HasFlag(FunctionFlags.Const) ? 1 : 0;
+                constOnlyDepth = method.Flags.HasFlag(FunctionFlags.ConstOnly) ? 1 : 0;
+                CheckFunctionBody(body);
+                constOnlyDepth = 0;
+                constContextDepth = 0;
+                currentMethod = null;
+            }
+        }
+
+        foreach (var prop in context.PropertySymbols)
+        {
+            if (prop.Syntax is { } syntax)
+            {
+                currentSource = syntax.GetSource();
+                currentFunction = null;
+                currentMethod = null;
+                bool isConstOwner = prop.Flags.HasFlag(FunctionFlags.Const) || IsConstType(prop.Parent);
+                foreach (var acc in syntax.Body.Accessors)
+                {
+                    if (acc.Body is { } body && body is not FunctionEmptyBody)
+                    {
+                        var accFlags = acc.Modifiers.Count > 0 ? prop.Flags : (acc.Kind == PropertyAccessorKind.Get ? prop.GetterFlags : prop.SetterFlags);
+                        constContextDepth = (isConstOwner || accFlags.HasFlag(FunctionFlags.Const)) ? 1 : 0;
+                        constOnlyDepth = (IsConstType(prop.Parent) || accFlags.HasFlag(FunctionFlags.ConstOnly)) ? 1 : 0;
+                        CheckFunctionBody(body);
+                        constOnlyDepth = 0;
+                        constContextDepth = 0;
+                    }
+                }
+            }
+        }
+    }
+
+    private void ValidateTypeFieldSignatures()
+    {
+        foreach (var field in context.FieldSymbols)
+        {
+            if (field.Flags.HasFlag(VariableFlags.Const) && field.Syntax?.Declarator.Initializer is null)
+            {
+                ReportConstError(
+                    field.Syntax?.Declarator.Identifier.GetSpan() ?? default,
+                    $"const field '{field.Name.Text}' must have a compile-time constant initializer",
+                    field.Syntax?.GetSource());
+            }
+
+            if (IsConstType(field.Parent))
+                continue;
+
+            if (!field.Flags.HasFlag(VariableFlags.Static) && field.Type.IsLiteral)
+            {
+                ReportConstError(
+                    field.Syntax?.Type.GetSpan() ?? field.Syntax?.Declarator.Identifier.GetSpan() ?? default,
+                    $"compile-time literal type cannot be used in non-const struct field '{field.Name.Text}'; omit the type ('const {field.Name.Text} = ...;') or declare inside a 'const' type",
+                    field.Syntax?.GetSource());
+                continue;
+            }
+
+            if (field.Flags.HasFlag(VariableFlags.Const))
+                continue;
+
+            if (TryFindConstType(field.Type, out var constName))
+            {
+                ReportConstError(
+                    field.Syntax?.Type.GetSpan() ?? field.Syntax?.Declarator.Identifier.GetSpan() ?? default,
+                    $"compile-time 'const' type '{constName}' cannot be used in non-const instance field '{field.Name.Text}'; mark the field 'const' to make it type-bound",
+                    field.Syntax?.GetSource());
+            }
+        }
+    }
+
+    private void ValidateGlobalSignatures()
+    {
+        foreach (var global in context.GlobalVariableSymbols)
+        {
+            if (global.Flags.HasFlag(VariableFlags.Const))
+                continue;
+
+            if (TryFindConstType(global.Type, out var constName))
+            {
+                ReportConstError(
+                    global.Syntax?.Type.GetSpan() ?? global.Syntax?.Declarator.Identifier.GetSpan() ?? default,
+                    $"compile-time 'const' type '{constName}' cannot be used for non-const global '{global.Name.Text}'",
+                    global.Syntax?.GetSource());
+            }
+        }
+    }
+
+    private void ValidateCallableSignatures()
+    {
+        foreach (var fn in context.FunctionSymbols)
+        {
+            ValidateCallableSignatureTypes(
+                fn.Parameters,
+                fn.ReturnType,
+                isConstCallable: fn.Flags.HasFlag(FunctionFlags.Const),
+                callableKind: "function",
+                callableName: fn.Name.Text,
+                signature: fn.Syntax?.Signature);
+        }
+
+        foreach (var method in context.MethodSymbols)
+        {
+            if (IsConstType(method.Parent) && !method.Flags.HasFlag(FunctionFlags.ConstOnly))
+            {
+                ReportConstError(
+                    method.Syntax?.Signature.Identifier.GetSpan() ?? default,
+                    $"method '{method.Name.Text}' declared in a compile-time 'const' type must be marked 'constonly'",
+                    method.Syntax?.GetSource());
+            }
+
+            bool isConst = method.Flags.HasFlag(FunctionFlags.Const) || IsConstType(method.Parent);
+            ValidateCallableSignatureTypes(
+                method.Parameters,
+                method.ReturnType,
+                isConstCallable: isConst,
+                callableKind: "method",
+                callableName: method.Name.Text,
+                signature: method.Syntax?.Signature);
+        }
+
+        foreach (var procMacro in context.ProcMacroSymbols)
+        {
+            ValidateCallableSignatureTypes(
+                procMacro.Parameters,
+                procMacro.ReturnType,
+                isConstCallable: true,
+                callableKind: "procedural macro",
+                callableName: procMacro.Name.Text,
+                signature: null,
+                fallbackSpan: procMacro.Syntax.Name.Span,
+                fallbackSource: procMacro.Syntax.GetSource());
+        }
+
+        foreach (var property in context.PropertySymbols)
+        {
+            bool isConst = property.Flags.HasFlag(FunctionFlags.Const) || IsConstType(property.Parent);
+            if (!isConst && TryFindConstType(property.Type, out var constName))
+            {
+                ReportConstError(
+                    property.Syntax?.Type.GetSpan() ?? property.Syntax?.Identifier.GetSpan() ?? default,
+                    $"compile-time 'const' type '{constName}' cannot be used for non-const property '{property.Name.Text}'",
+                    property.Syntax?.GetSource());
+            }
+        }
+    }
+
+    private void ValidateCallableSignatureTypes(
+        IReadOnlyList<SymbolHandle> parameters,
+        TypeRef returnType,
+        bool isConstCallable,
+        string callableKind,
+        string callableName,
+        FunctionSignature? signature,
+        TextSpan fallbackSpan = default,
+        SourceText? fallbackSource = null)
+    {
+        for (int i = 0; i < parameters.Count; i++)
+        {
+            if (context.GetParameterSymbol(parameters[i]) is { } p)
+            {
+                bool hasConstModifier = p.Syntax?.Declarator.Modifiers.Any(m => m.MatchingKind is MatchingKeywordKind.Const or MatchingKeywordKind.ConstOnly) == true;
+                if (hasConstModifier || p.Type.IsLiteral)
+                {
+                    ReportConstError(
+                        p.Syntax?.Declarator.Type?.GetSpan() ?? p.Syntax?.Declarator.Identifier.GetSpan() ?? signature?.Identifier.GetSpan() ?? fallbackSpan,
+                        $"'const' is not permitted on parameter '{p.Name.Text}' of {callableKind} '{callableName}'; use generic constant parameters such as '<N : int>' or '<V : const T>' instead",
+                        signature?.GetSource() ?? fallbackSource);
+                    continue;
+                }
+
+                if (!isConstCallable && TryFindConstType(p.Type, out var pConst))
+                {
+                    ReportConstError(
+                        p.Syntax?.Declarator.Type?.GetSpan() ?? p.Syntax?.Declarator.Identifier.GetSpan() ?? signature?.Identifier.GetSpan() ?? fallbackSpan,
+                        $"compile-time 'const' type '{pConst}' cannot be used as parameter '{p.Name.Text}' in non-const {callableKind} '{callableName}'",
+                        signature?.GetSource() ?? fallbackSource);
+                }
+            }
+        }
+
+        if (isConstCallable)
+            return;
+
+        if (returnType.IsLiteral)
+        {
+            ReportConstError(
+                signature?.ReturnType?.GetSpan() ?? signature?.Identifier.GetSpan() ?? fallbackSpan,
+                $"compile-time literal return type requires 'const func' on {callableKind} '{callableName}'",
+                signature?.GetSource() ?? fallbackSource);
+            return;
+        }
+
+        if (TryFindConstType(returnType, out var retConst))
+        {
+            ReportConstError(
+                signature?.ReturnType?.GetSpan() ?? signature?.Identifier.GetSpan() ?? fallbackSpan,
+                $"compile-time 'const' type '{retConst}' cannot be used as return type of non-const {callableKind} '{callableName}'",
+                signature?.GetSource() ?? fallbackSource);
+        }
+    }
+
+    private void ValidateAttributeSignatures()
+    {
+        foreach (var attr in context.AttributeSymbols)
+        {
+            if (attr.Flags.HasFlag(AttributeFlags.Const))
+                continue;
+
+            foreach (var pH in attr.Parameters)
+            {
+                if (context.GetParameterSymbol(pH) is { } p && TryFindConstType(p.Type, out var constName))
+                {
+                    ReportConstError(
+                        p.Syntax?.Declarator.Type?.GetSpan() ?? attr.Syntax?.Name.GetSpan() ?? default,
+                        $"compile-time 'const' type '{constName}' requires 'const attribute'",
+                        attr.Syntax?.GetSource());
+                }
+            }
+        }
+    }
+
+    private void CheckTopLevelStatements(IReadOnlyList<TopLevel> members)
+    {
+        foreach (var m in members)
+        {
+            switch (m)
+            {
+                case TopLevelBlockDeclaration block:
+                    CheckTopLevelStatements(block.Members);
+                    break;
+                case NamespaceDeclaration ns when ns.Body is NamespaceBlockBody nsBody:
+                    CheckTopLevelStatements(nsBody.Members);
+                    break;
+                case TopLevelExpressionStatement es:
+                    CheckExpression(es.Expression);
+                    break;
+                case TopLevelReturnStatement rs when rs.Statement.Expression is not null:
+                    CheckExpression(rs.Statement.Expression);
+                    break;
+                case TopLevelThrowStatement ts when ts.Statement.Expression is not null:
+                    CheckExpression(ts.Statement.Expression);
+                    break;
+            }
+        }
+    }
+
+    private void CheckFunctionBody(FunctionBody body)
+    {
+        switch (body)
+        {
+            case FunctionBlockBody block:
+                CheckLocals(block.Locals);
+                break;
+            case FunctionLambdaBody lambda:
+                CheckLocal(lambda.Statement);
+                break;
+        }
+    }
+
+    private void CheckLocals(IReadOnlyList<Local> locals)
+    {
+        foreach (var local in locals)
+            CheckLocal(local);
+    }
+
+    private void CheckLocal(Local local)
+    {
+        switch (local)
+        {
+            case LocalVariableDeclarationStatement vs:
+            {
+                bool isConstVar = vs.Declaration.Modifiers.Any(m => m.MatchingKind is MatchingKeywordKind.Const);
+                bool hasExplicitVarType = context.ResolvedTree.TryGetResolvedType(vs.Declaration.Type, out var varType);
+                if (constContextDepth == 0 && !isConstVar && hasExplicitVarType && TryFindConstType(varType, out var constName))
+                {
+                    ReportConstError(
+                        vs.Declaration.Type.GetSpan() ?? vs.Declaration.Declarator.Identifier.GetSpan() ?? default,
+                        $"compile-time 'const' type '{constName}' cannot be stored in runtime variable '{vs.Declaration.Declarator.Identifier}'",
+                        vs.GetSource() ?? currentSource);
+                }
+                else if (constContextDepth == 0 && !isConstVar &&
+                         vs.Declaration.Declarator.Initializer?.Initializer is { } initForType &&
+                         context.GetExpressionType(initForType) is { } initType &&
+                         TryFindConstType(initType, out var initConstName))
+                {
+                    ReportConstError(
+                        vs.Declaration.Declarator.Identifier.GetSpan() ?? initForType.GetSpan() ?? default,
+                        $"compile-time 'const' type '{initConstName}' cannot be stored in runtime variable '{vs.Declaration.Declarator.Identifier}'",
+                        vs.GetSource() ?? currentSource);
+                }
+
+                if (constContextDepth > 0 && hasExplicitVarType && HasNonConstDestructor(varType, out var dtorTypeName))
+                {
+                    ReportConstError(
+                        vs.Declaration.Type.GetSpan() ?? vs.Declaration.Declarator.Identifier.GetSpan() ?? default,
+                        $"type '{dtorTypeName}' has a non-const Destructor and cannot be used inside a 'const' context",
+                        vs.GetSource() ?? currentSource);
+                }
+
+                if (vs.Declaration.Declarator.Initializer?.Initializer is { } init)
+                {
+                    if (isConstVar) { constContextDepth++; constOnlyDepth++; }
+                    try { CheckExpression(init); }
+                    finally { if (isConstVar) { constOnlyDepth--; constContextDepth--; } }
+                }
+                break;
+            }
+            case LocalConstantDeclaration cs:
+            {
+                if (context.GetExpressionType(cs.Declaration.Value) is { } constValType)
+                    ValidateReusableConstType(constValType, cs.Declaration.Identifier.ToString() ?? "", cs.Declaration.Identifier.GetSpan() ?? default, cs.GetSource() ?? currentSource);
+
+                constContextDepth++;
+                constOnlyDepth++;
+                try { CheckExpression(cs.Declaration.Value); }
+                finally { constOnlyDepth--; constContextDepth--; }
+                break;
+            }
+            case LocalExpressionStatement es:
+                CheckExpression(es.Expression);
+                break;
+            case LocalReturnStatement rs when rs.Statement.Expression is not null:
+                CheckExpression(rs.Statement.Expression);
+                break;
+            case LocalYieldStatement ys when ys.Expression is not null:
+                CheckExpression(ys.Expression);
+                break;
+            case LocalThrowStatement ts when ts.Statement.Expression is not null:
+                CheckExpression(ts.Statement.Expression);
+                break;
+        }
+    }
+
+    private void CheckExpression(Expression? expr, bool isCalleePosition = false)
+    {
+        if (expr is null)
+            return;
+
+        if (constContextDepth == 0 &&
+            expr is NamedExpression or CallExpression or ConstructorCallExpression or ObjectInitializerExpression or VariantCreationExpression or DefaultExpression &&
+            context.GetExpressionType(expr) is { } exprType &&
+            TryFindConstType(exprType, out var exprConstName))
+        {
+            ReportConstError(
+                expr.GetSpan() ?? default,
+                $"compile-time 'const' type '{exprConstName}' can only be constructed or used inside a 'const' context",
+                expr.GetSource() ?? currentSource);
+        }
+
+        if (constContextDepth > 0 && expr is not ConstExpression &&
+            expr is ConstructorCallExpression or ObjectInitializerExpression or VariantCreationExpression or ObjectCreationExpression or DefaultExpression &&
+            context.GetExpressionType(expr) is { } constructedType &&
+            HasNonConstDestructor(constructedType, out var nonConstDtorName))
+        {
+            ReportConstError(
+                expr.GetSpan() ?? default,
+                $"type '{nonConstDtorName}' has a non-const Destructor and cannot be constructed inside a 'const' context",
+                expr.GetSource() ?? currentSource);
+        }
+
+        switch (expr)
+        {
+            case ConstExpression constExpr:
+            {
+                if (context.GetExpressionType(constExpr) is { } ceType &&
+                    HasNonConstDestructor(ceType, out var ceDtorName))
+                {
+                    ReportConstError(
+                        constExpr.GetSpan() ?? default,
+                        $"type '{ceDtorName}' has a non-const Destructor and cannot be returned from a 'const' block",
+                        constExpr.GetSource() ?? currentSource);
+                }
+
+                constContextDepth++;
+                constOnlyDepth++;
+                Scope? blockScope = null;
+                if (context.ResolveSyntaxScope(constExpr.Body) is { } registeredScope)
+                {
+                    blockScope = registeredScope;
+                    activeConstBlockScopes.Add(blockScope);
+                }
+                try
+                {
+                    CheckLocals(constExpr.Body.Locals);
+                    if (constExpr.Body.FinalExpression is not null)
+                        CheckExpression(constExpr.Body.FinalExpression);
+                }
+                finally
+                {
+                    if (blockScope is not null)
+                        activeConstBlockScopes.RemoveAt(activeConstBlockScopes.Count - 1);
+                    constOnlyDepth--;
+                    constContextDepth--;
+                }
+                break;
+            }
+
+            case BlockExpression block:
+                if (constContextDepth > 0 && block.Modifiers.Any(m => m.MatchingKind is MatchingKeywordKind.Unsafe))
+                {
+                    ReportConstError(
+                        block.Modifiers.First(m => m.MatchingKind is MatchingKeywordKind.Unsafe).Span,
+                        "'unsafe' blocks are not allowed inside a 'const' context",
+                        block.GetSource() ?? currentSource);
+                }
+                CheckLocals(block.Locals);
+                if (block.FinalExpression is not null)
+                    CheckExpression(block.FinalExpression);
+                break;
+
+            case NamedExpression named:
+                ValidateNamedReference(named, isCalleePosition);
+                break;
+
+            case ParenthesizedExpression paren:
+                CheckExpression(paren.Expression, isCalleePosition);
+                break;
+
+            case UnaryExpression unary:
+                if (context.ResolvedTree.TryGetReference(unary, out var unaryOp))
+                    CheckCallableConstness(unaryOp, unary.OperatorToken.Span, unary.GetSource() ?? currentSource, isOperator: true);
+                CheckExpression(unary.Operand);
+                break;
+
+            case BinaryExpression bin:
+                if (context.ResolvedTree.TryGetReference(bin, out var binOp))
+                    CheckCallableConstness(binOp, bin.OperatorToken.Span, bin.GetSource() ?? currentSource, isOperator: true);
+                CheckExpression(bin.LeftExpression);
+                CheckExpression(bin.RightExpression);
+                break;
+
+            case AssignmentExpression assign:
+                CheckExpression(assign.LhsExpression);
+                CheckExpression(assign.RhsExpression);
+                break;
+
+            case MemberAccessExpression access:
+                if (context.ResolvedTree.TryGetReference(access, out var memSym))
+                {
+                    CheckCallableConstness(memSym, access.Identifier.Span, access.GetSource() ?? currentSource);
+                    if (constContextDepth == 0 && !isCalleePosition)
+                        CheckCompileTimeOnlyCallableValueRef(memSym, access.Identifier.Span, access.GetSource() ?? currentSource);
+                }
+                CheckExpression(access.Expression);
+                break;
+
+            case IndexExpression index:
+                if (context.ResolvedTree.TryGetReference(index, out var idxSym))
+                    CheckCallableConstness(idxSym, index.GetSpan() ?? default, index.GetSource() ?? currentSource);
+                CheckExpression(index.Expression);
+                foreach (var arg in index.Arguments)
+                    CheckExpression(arg);
+                break;
+
+            case CallExpression call:
+                if (context.ResolvedTree.TryGetReference(call, out var callSym))
+                    CheckCallableConstness(callSym, call.Callee.GetSpan() ?? call.GetSpan() ?? default, call.GetSource() ?? currentSource);
+                else if (call.Callee is NamedExpression && context.ResolvedTree.TryGetReference(call.Callee, out var calleeSym))
+                    CheckCallableConstness(calleeSym, call.Callee.GetSpan() ?? call.GetSpan() ?? default, call.GetSource() ?? currentSource);
+                CheckExpression(call.Callee, isCalleePosition: true);
+                foreach (var arg in call.Arguments)
+                    CheckExpression(arg);
+                break;
+
+            case ConstructorCallExpression ctorCall:
+                if (context.ResolvedTree.TryGetReference(ctorCall, out var ctorSym))
+                    CheckCallableConstness(ctorSym, ctorCall.GetSpan() ?? default, ctorCall.GetSource() ?? currentSource);
+                if (ctorCall.AllocationArguments is not null)
+                    foreach (var a in ctorCall.AllocationArguments) CheckExpression(a);
+                foreach (var a in ctorCall.Arguments) CheckExpression(a);
+                if (ctorCall.WithClause is not null)
+                    foreach (var a in ctorCall.WithClause.Initializer.Expressions) CheckExpression(a);
+                break;
+
+            case ObjectInitializerExpression objInit:
+                if (objInit.AllocationArguments is not null)
+                    foreach (var a in objInit.AllocationArguments) CheckExpression(a);
+                foreach (var a in objInit.Initializer.Expressions) CheckExpression(a);
+                break;
+
+            case VariantCreationExpression variantCreate:
+                foreach (var a in variantCreate.Initializer.Expressions) CheckExpression(a);
+                break;
+
+            case ArrayCreationExpression arrCreate:
+                if (arrCreate.AllocationArguments is not null)
+                    foreach (var a in arrCreate.AllocationArguments) CheckExpression(a);
+                foreach (var s in arrCreate.Sizes) CheckExpression(s);
+                if (arrCreate.Initializer is not null)
+                    foreach (var e in arrCreate.Initializer.Expressions) CheckExpression(e);
+                if (arrCreate.WithClause is not null)
+                    foreach (var e in arrCreate.WithClause.Initializer.Expressions) CheckExpression(e);
+                break;
+
+            case CollectionExpression collection:
+                foreach (var item in collection.Expressions) CheckExpression(item);
+                break;
+
+            case TupleExpression tuple:
+                foreach (var item in tuple.Arguments) CheckExpression(item);
+                break;
+
+            case IfExpression ifExpr:
+                if (ifExpr.Declaration?.Declarator.Initializer?.Initializer is { } ifInit)
+                    CheckExpression(ifInit);
+                CheckExpression(ifExpr.Condition);
+                CheckExpression(ifExpr.ThenExpression);
+                if (ifExpr.ElseExpression is not null)
+                    CheckExpression(ifExpr.ElseExpression.Expression);
+                break;
+
+            case WhileExpression whileExpr:
+                if (whileExpr.Declaration?.Declarator.Initializer?.Initializer is { } wInit)
+                    CheckExpression(wInit);
+                CheckExpression(whileExpr.Condition);
+                CheckExpression(whileExpr.Body);
+                break;
+
+            case ForExpression forExpr:
+                CheckExpression(forExpr.Collection);
+                CheckExpression(forExpr.Body);
+                break;
+
+            case MatchExpression matchExpr:
+                CheckExpression(matchExpr.Expression);
+                foreach (var arm in matchExpr.Arms)
+                    CheckExpression(arm.Expression);
+                break;
+
+            case TryExpression tryExpr:
+                CheckExpression(tryExpr.TryBlock);
+                foreach (var c in tryExpr.CatchClauses)
+                    CheckExpression(c.Block);
+                if (tryExpr.FinallyClause is not null)
+                    CheckExpression(tryExpr.FinallyClause.Block);
+                break;
+
+            case AsExpression asExpr:
+                CheckExpression(asExpr.Expression);
+                break;
+
+            case LambdaExpression lambda:
+                CheckExpression(lambda.Body);
+                break;
+        }
+    }
+
+    private void ValidateNamedReference(NamedExpression named, bool isCalleePosition)
+    {
+        if (context.ResolvedTree.TryGetReference(named, out var refHandle))
+        {
+            if (constOnlyDepth == 0 && !isCalleePosition)
+                CheckCompileTimeOnlyCallableValueRef(refHandle, named.GetSpan() ?? default, named.GetSource() ?? currentSource);
+        }
+
+        if (!context.ResolvedTree.TryGetReference(named, out var handle))
+        {
+            if (activeConstBlockScopes.Count > 0 && named.Identifier.MatchingKind is MatchingKeywordKind.This)
+            {
+                ReportConstError(named.GetSpan() ?? default, "cannot capture runtime 'this' inside a 'const' block", named.GetSource() ?? currentSource);
+            }
+            return;
+        }
+
+        var sym = ResolveSymbol(handle);
+
+        // Accessing non-const globals is forbidden anywhere in const context (const func or const { ... }).
+        if (constContextDepth > 0 && sym is GlobalVariableSymbol globalSym && !globalSym.Flags.HasFlag(VariableFlags.Const))
+        {
+            ReportConstError(
+                named.GetSpan() ?? default,
+                $"cannot access non-const global '{globalSym.Name.Text}' inside a 'const' context",
+                named.GetSource() ?? currentSource);
+            return;
+        }
+
+        if (activeConstBlockScopes.Count == 0)
+            return;
+
+        if (named.Identifier.MatchingKind is MatchingKeywordKind.This)
+        {
+            ReportConstError(
+                named.GetSpan() ?? default,
+                "cannot capture runtime 'this' inside a 'const' block",
+                named.GetSource() ?? currentSource);
+            return;
+        }
+
+        if (sym is LocalVariableSymbol localVar)
+        {
+            if (!localVar.Flags.HasFlag(VariableFlags.Const) && !IsDeclaredInsideActiveConstBlock(localVar.EnclosingScope))
+            {
+                ReportConstError(
+                    named.GetSpan() ?? default,
+                    $"cannot capture runtime local variable '{localVar.Name.Text}' inside a 'const' block",
+                    named.GetSource() ?? currentSource);
+            }
+        }
+        else if (sym is ParameterSymbol paramSym)
+        {
+            if (!IsDeclaredInsideActiveConstBlock(paramSym.EnclosingScope))
+            {
+                ReportConstError(
+                    named.GetSpan() ?? default,
+                    $"cannot capture runtime parameter '{paramSym.Name.Text}' inside a 'const' block",
+                    named.GetSource() ?? currentSource);
+            }
+        }
+    }
+
+    private void CheckCompileTimeOnlyCallableValueRef(SymbolHandle handle, TextSpan span, SourceText? source)
+    {
+        var sym = context.GetSymbol(handle);
+        bool isConstOnly = sym switch
+        {
+            MethodSymbol m => m.Flags.HasFlag(FunctionFlags.ConstOnly) || m.IntrinsicConstSignature is not null,
+            FunctionSymbol fn => fn.Flags.HasFlag(FunctionFlags.ConstOnly) || fn.IntrinsicConstSignature is not null,
+            ProcMacroSymbol => true,
+            _ => false
+        };
+        bool isCompileTimeOnly = isConstOnly || sym switch
+        {
+            MethodSymbol m => IsCompileTimeOnlyCallable(m.Parameters, m.ReturnType, m.Parent, m.Flags, m.IntrinsicConstSignature, m.Flags.HasFlag(FunctionFlags.Static)),
+            FunctionSymbol fn => IsCompileTimeOnlyCallable(fn.Parameters, fn.ReturnType, null, fn.Flags, fn.IntrinsicConstSignature, isStatic: true),
+            PropertySymbol p => TryFindConstType(p.Type, out _) || IsConstType(p.Parent),
+            ProcMacroSymbol => true,
+            _ => false
+        };
+
+        if (!isCompileTimeOnly)
+            return;
+
+        if (constContextDepth == 0 || isConstOnly)
+        {
+            ReportConstError(
+                span,
+                $"compile-time-only callable '{sym!.Name.Text}' cannot be referenced as a runtime value or 'Function<>'",
+                source);
+        }
+    }
+
+    private bool IsCompileTimeOnlyCallable(
+        IReadOnlyList<SymbolHandle> parameters,
+        TypeRef returnType,
+        SymbolHandle? parent,
+        FunctionFlags flags,
+        string? intrinsicConstSig,
+        bool isStatic)
+    {
+        if (flags.HasFlag(FunctionFlags.ConstOnly) || intrinsicConstSig is not null)
+            return true;
+
+        if ((!isStatic && IsConstType(parent)) || TryFindConstType(returnType, out _))
+            return true;
+
+        for (int i = 0; i < parameters.Count; i++)
+        {
+            if (context.GetParameterSymbol(parameters[i]) is { } p && TryFindConstType(p.Type, out _))
+                return true;
+        }
+
+        return false;
+    }
+
+    private Symbol? ResolveSymbol(SymbolHandle handle)
+    {
+        if (handle.Kind == SymbolKind.Variable)
+        {
+            if (currentFunction is not null && handle.ID.Value >= 0 && handle.ID.Value < currentFunction.LocalVariables.Count)
+                return currentFunction.LocalVariables[handle.ID.Value];
+            if (currentMethod is not null && handle.ID.Value >= 0 && handle.ID.Value < currentMethod.LocalVariables.Count)
+                return currentMethod.LocalVariables[handle.ID.Value];
+        }
+
+        return context.GetSymbol(handle);
+    }
+
+    private void CheckCallableConstness(SymbolHandle handle, TextSpan span, SourceText? source, bool isOperator = false)
+    {
+        var sym = context.GetSymbol(handle);
+        if (sym is null)
+            return;
+
+        bool isConstCallable;
+        bool isIntrinsic;
+        bool isCompileTimeOnly = false;
+        bool isConstOnlyCallable = false;
+        string kind;
+        string name = sym.Name.Text;
+
+        switch (sym)
+        {
+            case PropertySymbol prop:
+                isConstCallable = prop.Flags.HasFlag(FunctionFlags.Const) || IsConstType(prop.Parent);
+                isIntrinsic = prop.Flags.HasFlag(FunctionFlags.Intrinsic);
+                isCompileTimeOnly = TryFindConstType(prop.Type, out _) || IsConstType(prop.Parent);
+                isConstOnlyCallable = prop.Flags.HasFlag(FunctionFlags.ConstOnly);
+                kind = "property";
+                break;
+            case MethodSymbol method:
+                isConstCallable = method.Flags.HasFlag(FunctionFlags.Const) || method.IntrinsicConstSignature is not null;
+                isIntrinsic = method.Flags.HasFlag(FunctionFlags.Intrinsic);
+                isCompileTimeOnly = IsCompileTimeOnlyCallable(method.Parameters, method.ReturnType, method.Parent, method.Flags, method.IntrinsicConstSignature, method.Flags.HasFlag(FunctionFlags.Static));
+                isConstOnlyCallable = method.Flags.HasFlag(FunctionFlags.ConstOnly) || method.IntrinsicConstSignature is not null;
+                kind = "method";
+                break;
+            case FunctionSymbol fn:
+                isConstCallable = fn.Flags.HasFlag(FunctionFlags.Const) || fn.IntrinsicConstSignature is not null;
+                isIntrinsic = fn.Flags.HasFlag(FunctionFlags.Intrinsic);
+                isCompileTimeOnly = IsCompileTimeOnlyCallable(fn.Parameters, fn.ReturnType, null, fn.Flags, fn.IntrinsicConstSignature, isStatic: true);
+                isConstOnlyCallable = fn.Flags.HasFlag(FunctionFlags.ConstOnly) || fn.IntrinsicConstSignature is not null;
+                kind = "function";
+                break;
+            case ProcMacroSymbol:
+                isConstCallable = true;
+                isIntrinsic = false;
+                isCompileTimeOnly = true;
+                isConstOnlyCallable = true;
+                kind = "procedural macro";
+                break;
+            default:
+                return;
+        }
+
+        if (constContextDepth == 0)
+        {
+            if (isConstOnlyCallable)
+                ReportConstError(span, $"'constonly' {kind} '{name}' cannot be called in runtime code", source);
+            else if (isCompileTimeOnly)
+                ReportConstError(span, $"compile-time-only {kind} '{name}' using a 'const' type cannot be called in runtime code", source);
+            return;
+        }
+
+        if (!isConstCallable && !isIntrinsic)
+        {
+            if (isOperator && sym is MethodSymbol opMethod && (IsIntrinsicType(opMethod.Parent) || opMethod.Flags.HasFlag(FunctionFlags.InterfaceScoped)))
+                return;
+
+            ReportConstError(span, $"cannot call non-const {kind} '{name}' inside a 'const' context", source);
+            return;
+        }
+
+        if (isConstOnlyCallable && constOnlyDepth == 0)
+        {
+            ReportConstError(
+                span,
+                $"cannot call 'constonly' {kind} '{name}' from a dual-mode 'const' function; wrap in 'const {{ ... }}' or mark enclosing callable 'constonly'",
+                source);
+        }
+    }
+
+    private void ValidateReusableConstType(TypeRef type, string bindingName, TextSpan span, SourceText? source)
+    {
+        if (type.IsError || type.IsUnresolved || type.IsLiteral)
+            return;
+
+        if (ownership.RequiresDrop(type) && ownership.Classify(type) != OwnershipKind.Copy)
+        {
+            ReportConstError(
+                span,
+                $"reusable 'const' binding '{bindingName}' cannot store move type '{type.ToDisplayString(context)}' with a Destructor; use an inline 'const {{ ... }}' expression instead",
+                source);
+        }
+    }
+
+    private bool HasNonConstDestructor(TypeRef type, out string offendingTypeName)
+    {
+        var visited = new HashSet<SymbolHandle>();
+        return HasNonConstDestructorCore(type, visited, out offendingTypeName);
+    }
+
+    private bool HasNonConstDestructorCore(TypeRef type, HashSet<SymbolHandle> visited, out string offendingTypeName)
+    {
+        offendingTypeName = "";
+        if (type.IsError || type.IsUnresolved || type.IsLiteral || !ownership.RequiresDrop(type))
+            return false;
+
+        if (type.Handle is { } handle)
+        {
+            var unwrapped = context.UnwrapAlias(handle);
+            if (!visited.Add(unwrapped))
+                return false;
+
+            if (HasDirectNonConstDrop(unwrapped))
+            {
+                offendingTypeName = context.GetSymbol(unwrapped)?.Name.Text ?? type.ToDisplayString(context);
+                return true;
+            }
+
+            // Recurse non-static instance fields transitively.
+            foreach (var mH in ownership.GetAllStructFields(type))
+            {
+                if (context.GetFieldSymbol(mH) is { } field && !field.Flags.HasFlag(VariableFlags.Static))
+                {
+                    if (HasNonConstDestructorCore(field.Type, visited, out offendingTypeName))
+                        return true;
+                }
+            }
+        }
+
+        if (type.SpecialType is not null)
+        {
+            switch (type.SpecialType)
+            {
+                case ArraySemanticType arr:
+                    return HasNonConstDestructorCore(arr.ElementType, visited, out offendingTypeName);
+                case OptionalSemanticType opt:
+                    return HasNonConstDestructorCore(opt.ElementType, visited, out offendingTypeName);
+                case TupleSemanticType tup:
+                    foreach (var e in tup.Elements)
+                        if (HasNonConstDestructorCore(e.Type, visited, out offendingTypeName))
+                            return true;
+                    break;
+                case UnionSemanticType un:
+                    foreach (var v in un.Variants)
+                        if (HasNonConstDestructorCore(v, visited, out offendingTypeName))
+                            return true;
+                    break;
+            }
+        }
+
+        return false;
+    }
+
+    private bool HasDirectNonConstDrop(SymbolHandle typeHandle)
+    {
+        var dtorOps = context.DiscoveredOperators.GetOperators(OperatorKind.Destructor).ToList();
+        if (dtorOps.Count == 0)
+            return false;
+
+        var dtorIfaceHandles = dtorOps.Select(static op => op.InterfaceHandle).ToHashSet();
+        var dtorMethodHandles = dtorOps.Select(static op => op.MethodHandle).ToHashSet();
+
+        foreach (var conf in context.Conformances)
+        {
+            if (conf.TargetType.Handle is { } th && context.UnwrapAlias(th) == typeHandle &&
+                dtorIfaceHandles.Contains(context.UnwrapAlias(conf.InterfaceType.Handle ?? default)))
+            {
+                foreach (var kv in conf.MethodMap)
+                {
+                    if (dtorMethodHandles.Contains(kv.Key) &&
+                        context.GetMethodSymbol(kv.Value) is { } implMethod &&
+                        !implMethod.Flags.HasFlag(FunctionFlags.Const))
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private bool IsDeclaredInsideActiveConstBlock(Scope? declScope)
+    {
+        while (declScope is not null)
+        {
+            for (int i = activeConstBlockScopes.Count - 1; i >= 0; i--)
+            {
+                if (ReferenceEquals(declScope, activeConstBlockScopes[i]))
+                    return true;
+            }
+            declScope = declScope.Parent;
+        }
+        return false;
+    }
+
+    private bool IsConstType(SymbolHandle? typeHandle)
+    {
+        if (typeHandle is null)
+            return false;
+
+        return context.GetSymbol(typeHandle.Value) switch
+        {
+            TypeSymbol ts => ts.Flags.HasFlag(TypeFlags.ConstOnly),
+            NestedTypeSymbol nts => nts.Flags.HasFlag(TypeFlags.ConstOnly),
+            _ => false
+        };
+    }
+
+    private bool IsIntrinsicType(SymbolHandle? typeHandle)
+    {
+        if (typeHandle is null)
+            return false;
+
+        return context.GetSymbol(typeHandle.Value) switch
+        {
+            TypeSymbol ts => ts.Flags.HasFlag(TypeFlags.Intrinsic),
+            _ => false
+        };
+    }
+
+    private bool TryFindConstType(TypeRef type, out string constTypeName)
+    {
+        if (type.IsError || type.IsUnresolved)
+        {
+            constTypeName = "";
+            return false;
+        }
+
+        if (type.Handle is { } handle && IsConstType(handle))
+        {
+            var sym = context.GetSymbol(handle);
+            constTypeName = sym?.Name.Text ?? type.ToDisplayString(context);
+            return true;
+        }
+
+        if (type.SpecialType is not null)
+        {
+            switch (type.SpecialType)
+            {
+                case GenericSemanticType gst:
+                    if (IsConstType(gst.TargetHandle))
+                    {
+                        constTypeName = gst.TargetName;
+                        return true;
+                    }
+                    foreach (var arg in gst.TypeArguments)
+                        if (TryFindConstType(arg, out constTypeName))
+                            return true;
+                    break;
+                case PointerSemanticType ptr:
+                    return TryFindConstType(ptr.ElementType, out constTypeName);
+                case ReferenceSemanticType r:
+                    return TryFindConstType(r.ElementType, out constTypeName);
+                case SliceSemanticType s:
+                    return TryFindConstType(s.ElementType, out constTypeName);
+                case ArraySemanticType a:
+                    return TryFindConstType(a.ElementType, out constTypeName);
+                case OptionalSemanticType opt:
+                    return TryFindConstType(opt.ElementType, out constTypeName);
+                case UnionSemanticType u:
+                    foreach (var el in u.Variants)
+                        if (TryFindConstType(el, out constTypeName))
+                            return true;
+                    break;
+                case TupleSemanticType tup:
+                    foreach (var el in tup.Elements)
+                        if (TryFindConstType(el.Type, out constTypeName))
+                            return true;
+                    break;
+            }
+        }
+
+        constTypeName = "";
+        return false;
+    }
+
+    private void ReportConstError(TextSpan span, string message, SourceText? source)
+    {
+        if (!reportedSpans.Add((span.Start, span.Length)))
+            return;
+
+        context.Diagnostics.ReportInvalidConstExpression(span, message, source ?? currentSource);
+    }
+}

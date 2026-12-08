@@ -12,11 +12,11 @@ internal sealed class IfExpression : Expression
     /// <summary> Optional semicolon token separating the declaration from the condition. </summary>
     public Token? Semicolon { get; }
     /// <summary> Condition expression. </summary>
-    public Expression Condition { get; }
+    public Expression Condition { get; internal set; }
     /// <summary> Closing parenthesis token. </summary>
     public Token CloseParen { get; }
     /// <summary> Then-branch expression. </summary>
-    public Expression ThenExpression { get; }
+    public Expression ThenExpression { get; internal set; }
     /// <summary> Optional else branch expression. </summary>
     public ElseExpression? ElseExpression { get; }
 

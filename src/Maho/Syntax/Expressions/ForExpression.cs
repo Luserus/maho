@@ -14,11 +14,11 @@ internal sealed class ForExpression : Expression
     /// <summary> The 'in' keyword token. </summary>
     public Token InKeyword { get; }
     /// <summary> The collection expression being iterated. </summary>
-    public Expression Collection { get; }
+    public Expression Collection { get; internal set; }
     /// <summary> Closing parenthesis token. </summary>
     public Token CloseParen { get; }
     /// <summary> Loop body expression. </summary>
-    public Expression Body { get; }
+    public Expression Body { get; internal set; }
 
     public ForExpression(
         Token keyword,

@@ -188,7 +188,7 @@ internal sealed partial class Parser
 
     private static bool EndsWithBlock(Expression expr)
     {
-        if (expr is BlockExpression)
+        if (expr is BlockExpression or ConstExpression)
             return true;
         if (expr is IfExpression ifExpr)
         {

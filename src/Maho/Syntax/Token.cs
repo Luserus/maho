@@ -7,6 +7,7 @@ namespace Maho.Syntax;
 internal sealed class Token : SyntaxNode
 {
     private readonly string? customValue;
+    internal string? CustomValue => customValue;
     internal SourceText Source { get; }
     /// <summary> Token data of the Token. </summary>
     public string Value => customValue ?? Source.ToString(Span);

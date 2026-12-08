@@ -7,7 +7,7 @@ internal sealed class LocalExpressionStatement : LocalStatement
     public Expression Expression { get; internal set; }
     /// <summary> The semicolon to mark the end of the statement. </summary>
     public Token Semicolon { get; }
-    public bool IsFinalExpression { get; }
+    public bool IsFinalExpression { get; internal set; }
 
     /// <param name="expression"> The expression. </param>
     /// <param name="semicolon"> The semicolon to mark the end of the statement. </param>

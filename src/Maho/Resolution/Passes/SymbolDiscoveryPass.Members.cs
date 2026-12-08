@@ -63,7 +63,7 @@ internal sealed partial class SymbolDiscoveryPass
         ResolutionContext.BindChildScope(enclosingScope, symbol, functionScope);
         context.RegisterSyntaxScope(declaration.Body, functionScope);
 
-        symbol.Flags = ResolveFunctionFlags(declaration.Signature.Modifiers);
+        symbol.Flags = ResolveFunctionFlags(declaration.Signature.Modifiers) | FunctionFlags.Static;
 
         var genParams = ResolveGenericParameters(declaration.Signature.Identifier, functionScope, symbol);
 
@@ -88,7 +88,7 @@ internal sealed partial class SymbolDiscoveryPass
             }
         }
 
-        var symbol = context.CreatePropertySymbol(enclosingScope, ResolutionContext.GetSymbolName(declaration.Identifier).Last, containingType, hasBacking, declaration);
+        var symbol = context.CreatePropertySymbol(enclosingScope, context.GetScopedSymbolName(declaration.Identifier).Last, containingType, hasBacking, declaration);
         symbol.Flags = ResolveFunctionFlags(declaration.Modifiers);
         symbol.GetterFlags = symbol.Flags;
         symbol.SetterFlags = symbol.Flags;
@@ -127,7 +127,7 @@ internal sealed partial class SymbolDiscoveryPass
 
             foreach (var param in signature.Parameters.Parameters)
             {
-                var symbol = context.CreateParameterSymbol(scope, ResolutionContext.GetSymbolName(param.Declarator.Identifier).Last, containingAttribute, param);
+                var symbol = context.CreateParameterSymbol(scope, context.GetScopedSymbolName(param.Declarator.Identifier).Last, containingAttribute, param);
                 list.Add(ResolutionContext.GetHandle(symbol));
             }
 
@@ -160,9 +160,10 @@ internal sealed partial class SymbolDiscoveryPass
                 TryGetCompileTimeLiteralKind(simpleLiteralType.Name, out var literalKind))
             {
                 var gpKind = ToGenericParameterKind(literalKind);
+                var gpPart = context.GetScopedSymbolName(param.Declarator.Identifier).Last;
                 var gpSym = context.CreateGenericParameterSymbol(
                     functionScope,
-                    new SymbolPart(ResolutionContext.GetSymbolName(param.Declarator.Identifier).Last.Text),
+                    new SymbolPart(gpPart.Text, 0, gpPart.SyntaxContext),
                     fnSymbol,
                     gpKind,
                     isVariadic: false,
@@ -212,7 +213,7 @@ internal sealed partial class SymbolDiscoveryPass
         var list = new List<SymbolHandle>(parameters.Count);
         foreach (var param in parameters)
         {
-            var symbol = context.CreateParameterSymbol(scope, ResolutionContext.GetSymbolName(param.Declarator.Identifier).Last, containingSymbol, param);
+            var symbol = context.CreateParameterSymbol(scope, context.GetScopedSymbolName(param.Declarator.Identifier).Last, containingSymbol, param);
             symbol.Flags = ResolveVariableFlags(param.Declarator.Modifiers, Accessibility.Private);
             list.Add(ResolutionContext.GetHandle(symbol));
         }
@@ -234,11 +235,13 @@ internal sealed partial class SymbolDiscoveryPass
     {
         var (dirAcc, extAcc) = ResolveFieldAccessibility(declaration.Modifiers);
         var declarator = declaration.Declarator;
+        if (declarator.Initializer?.Initializer is { } initExpr)
+            DiscoverBlockExpressions(initExpr, scope, containingType, containingMethod: null);
         if (declarator.Identifier is TupleName tupleName)
         {
             foreach (var elem in tupleName.Elements)
             {
-                var symbol = context.CreateFieldSymbol(scope, ResolutionContext.GetSymbolName(elem).Last, containingType, declaration);
+                var symbol = context.CreateFieldSymbol(scope, context.GetScopedSymbolName(elem).Last, containingType, declaration);
                 symbol.DirectAccessibility = dirAcc;
                 symbol.ExtensionAccessibility = extAcc;
                 symbol.Flags = ResolveVariableFlags(declaration.Modifiers, dirAcc);
@@ -246,7 +249,7 @@ internal sealed partial class SymbolDiscoveryPass
         }
         else
         {
-            var symbol = context.CreateFieldSymbol(scope, ResolutionContext.GetSymbolName(declarator.Identifier).Last, containingType, declaration);
+            var symbol = context.CreateFieldSymbol(scope, context.GetScopedSymbolName(declarator.Identifier).Last, containingType, declaration);
             symbol.DirectAccessibility = dirAcc;
             symbol.ExtensionAccessibility = extAcc;
             symbol.Flags = ResolveVariableFlags(declaration.Modifiers, dirAcc);
@@ -264,6 +267,7 @@ internal sealed partial class SymbolDiscoveryPass
                 var symbol = context.CreateLocalVariableSymbol(scope, context.GetScopedSymbolName(elem).Last, containingSymbol, declaration);
                 symbol.Flags = ResolveVariableFlags(declaration.Modifiers);
                 symbols.Add(symbol);
+                context.ResolvedTree.AddReference(declaration, ResolutionContext.GetHandle(symbol));
             }
         }
         else
@@ -271,17 +275,20 @@ internal sealed partial class SymbolDiscoveryPass
             var symbol = context.CreateLocalVariableSymbol(scope, context.GetScopedSymbolName(declarator.Identifier).Last, containingSymbol, declaration);
             symbol.Flags = ResolveVariableFlags(declaration.Modifiers);
             symbols.Add(symbol);
+            context.ResolvedTree.AddReference(declaration, ResolutionContext.GetHandle(symbol));
         }
 
         return symbols;
     }
 
-    private void ResolveLocalConstantDeclaration(ConstantDeclaration declaration, Scope scope, SymbolHandle containingSymbol)
+    private void ResolveLocalConstantDeclaration(ConstantDeclaration declaration, Scope scope, SymbolHandle containingSymbol, SymbolHandle? containingMethod)
     {
         var namePart = context.GetScopedSymbolName(declaration.Identifier).Last;
         var symbol = context.CreateConstantSymbol(scope, namePart, containingNamespace: null, declaration);
         symbol.Parent = containingSymbol;
         symbol.Flags = ResolveVariableFlags(declaration.Modifiers) | VariableFlags.Const;
+        context.ResolvedTree.AddReference(declaration, ResolutionContext.GetHandle(symbol));
+        DiscoverBlockExpressions(declaration.Value, scope, containingSymbol, containingMethod);
     }
 
     private void ResolveLocal(Local local, Scope scope, SymbolHandle containingSymbol, SymbolHandle? containingMethod)
@@ -289,7 +296,7 @@ internal sealed partial class SymbolDiscoveryPass
         switch (local)
         {
             case LocalLabelStatement label:
-                context.CreateLabelSymbol(scope, new SymbolPart(label.Identifier), containingSymbol, label);
+                context.CreateLabelSymbol(scope, context.GetScopedSymbolPart(label.Identifier), containingSymbol, label);
                 break;
             case LocalAliasDeclaration declaration:
                 ResolveLocalAliasDeclaration(declaration.Alias, scope, containingSymbol);
@@ -310,12 +317,16 @@ internal sealed partial class SymbolDiscoveryPass
                 RegisterLocalFunction(containingSymbol, ResolveLocalFunctionDeclaration(declaration.Function, scope, containingMethod));
                 break;
             case LocalConstantDeclaration declaration:
-                ResolveLocalConstantDeclaration(declaration.Declaration, scope, containingSymbol);
+                ResolveLocalConstantDeclaration(declaration.Declaration, scope, containingSymbol, containingMethod);
                 break;
-            case LocalLiteralMacroDeclaration:
+            case LocalLiteralMacroDeclaration litDecl:
+                context.RegisterSyntaxScope(litDecl.LiteralMacro, scope);
                 break;
             case LocalMacroDeclaration declaration:
                 ResolveLocalMacroDeclaration(declaration.Macro, scope, containingMethod);
+                break;
+            case LocalProcMacroDeclaration declaration:
+                ResolveLocalProcMacroDeclaration(declaration.ProcMacro, scope, containingMethod);
                 break;
             case LocalVariableDeclarationStatement declaration:
                 if (declaration.Declaration.Declarator.Initializer?.Initializer is { } initExpr)
@@ -344,6 +355,12 @@ internal sealed partial class SymbolDiscoveryPass
     {
         if (expr is null)
             return;
+
+        if (expr is ConstExpression constExpr)
+        {
+            DiscoverBlockExpressions(constExpr.Body, scope, containingSymbol, containingMethod);
+            return;
+        }
 
         if (expr is BlockExpression block)
         {
@@ -511,7 +528,7 @@ internal sealed partial class SymbolDiscoveryPass
                 context.RegisterSyntaxScope(catchClause, catchScope);
                 if (catchClause.VariableIdentifier is { } varId && varId.Value != "_")
                 {
-                    var varPart = new SymbolPart(varId.Value);
+                    var varPart = context.GetScopedSymbolPart(varId);
                     context.CreateLocalVariableSymbol(catchScope, varPart, containingSymbol, null);
                 }
                 DiscoverBlockExpressions(catchClause.Block, catchScope, containingSymbol, containingMethod);
@@ -528,7 +545,7 @@ internal sealed partial class SymbolDiscoveryPass
 
             foreach (var p in lambda.Parameters)
             {
-                var paramPart = ResolutionContext.GetSymbolName(p.Identifier).Last;
+                var paramPart = context.GetScopedSymbolName(p.Identifier).Last;
                 context.CreateParameterSymbol(lambdaScope, paramPart, containingSymbol, null);
             }
 
@@ -606,7 +623,7 @@ internal sealed partial class SymbolDiscoveryPass
 
         foreach (var genericParameter in list)
         {
-            var symbol = context.CreateGenericParameterSymbol(scope, new SymbolPart(genericParameter.Identifier), genericSymbol, genericParameter.Kind, genericParameter.IsVariadic, genericParameter);
+            var symbol = context.CreateGenericParameterSymbol(scope, context.GetScopedSymbolPart(genericParameter.Identifier), genericSymbol, genericParameter.Kind, genericParameter.IsVariadic, genericParameter);
             genericParameters.Add(ResolutionContext.GetHandle(symbol));
         }
 
@@ -756,6 +773,8 @@ internal sealed partial class SymbolDiscoveryPass
                 MatchingKeywordKind.Partial => TypeFlags.Partial,
                 MatchingKeywordKind.Untagged => TypeFlags.Untagged,
                 MatchingKeywordKind.NonInherit => TypeFlags.NonInherit,
+                MatchingKeywordKind.Const => TypeFlags.Const,
+                MatchingKeywordKind.ConstOnly => TypeFlags.Const | TypeFlags.ConstOnly,
                 _ => TypeFlags.None
             };
         }
@@ -774,6 +793,7 @@ internal sealed partial class SymbolDiscoveryPass
                 MatchingKeywordKind.Public => AttributeFlags.Public,
                 MatchingKeywordKind.Internal => AttributeFlags.Internal,
                 MatchingKeywordKind.Intrinsic => AttributeFlags.Intrinsic,
+                MatchingKeywordKind.Const or MatchingKeywordKind.ConstOnly => AttributeFlags.Const,
                 _ => AttributeFlags.None
             };
         }
@@ -790,7 +810,7 @@ internal sealed partial class SymbolDiscoveryPass
             flags |= mod.MatchingKind switch
             {
                 MatchingKeywordKind.Static => VariableFlags.Static,
-                MatchingKeywordKind.Const => VariableFlags.Const,
+                MatchingKeywordKind.Const => VariableFlags.Const | VariableFlags.Static,
                 MatchingKeywordKind.Mut => VariableFlags.Mut,
                 _ => VariableFlags.None
             };
@@ -842,6 +862,8 @@ internal sealed partial class SymbolDiscoveryPass
                 MatchingKeywordKind.Unsafe => FunctionFlags.Unsafe,
                 MatchingKeywordKind.UnsafeOnly => FunctionFlags.UnsafeOnly,
                 MatchingKeywordKind.Partial => FunctionFlags.Partial,
+                MatchingKeywordKind.Const => FunctionFlags.Const,
+                MatchingKeywordKind.ConstOnly => FunctionFlags.Const | FunctionFlags.ConstOnly,
                 _ => FunctionFlags.None
             };
         }
@@ -849,9 +871,9 @@ internal sealed partial class SymbolDiscoveryPass
         return flags;
     }
 
-    private static SymbolPart GetSpecialFunctionSymbolName(FunctionDeclaration declaration)
+    private SymbolPart GetSpecialFunctionSymbolName(FunctionDeclaration declaration)
     {
-        var basePart = ResolutionContext.GetSymbolName(declaration.Signature.Identifier).Last;
+        var basePart = context.GetScopedSymbolName(declaration.Signature.Identifier).Last;
         if (declaration.SpecialKind is SpecialFunctionKind.Literal &&
             declaration.Signature.Parameters.Count == 1)
         {
@@ -863,7 +885,7 @@ internal sealed partial class SymbolDiscoveryPass
                 param.Declarator.Type is SimpleType simpleLiteralType &&
                 TryGetCompileTimeLiteralKind(simpleLiteralType.Name, out _))
             {
-                return new SymbolPart(basePart.Text, basePart.Arity + 1, basePart.Hygiene);
+                return new SymbolPart(basePart.Text, basePart.Arity + 1, basePart.SyntaxContext);
             }
         }
 

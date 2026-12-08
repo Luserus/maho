@@ -198,15 +198,15 @@ public sealed partial class MacroTests
         // Original 2 variable declarations + 3 expanded statements from $swap
         Assert.Equal(5, funcBody.Locals.Count);
 
-        // Third statement is 'var temp = x;' with uncollidable HygieneId (no name mangling)
+        // Third statement is 'var temp = x;' with uncollidable SyntaxContextId (no name mangling)
         var varDecl = Assert.IsType<LocalVariableDeclarationStatement>(funcBody.Locals[2]);
         var declarator = varDecl.Declaration.Declarator;
         Assert.Equal("temp", declarator.Identifier.ToString());
-        Assert.True(compilation.Context.GetHygiene(declarator.Identifier).IsMacroGenerated);
+        Assert.True(compilation.Context.GetSyntaxContext(declarator.Identifier).IsMacroGenerated);
 
         var tempSymbol = Assert.Single(compilation.Context.LocalVariableSymbols, s => s.Name.ToString() == "temp");
         Assert.True(tempSymbol.IsMacroGenerated);
-        Assert.True(tempSymbol.Hygiene.IsMacroGenerated);
+        Assert.True(tempSymbol.SyntaxContext.IsMacroGenerated);
     }
 
     [Fact]
@@ -242,9 +242,9 @@ public sealed partial class MacroTests
         var userTemp = Assert.Single(tempSymbols, s => !s.IsMacroGenerated);
         var macroTemp = Assert.Single(tempSymbols, s => s.IsMacroGenerated);
 
-        Assert.True(userTemp.Hygiene.IsRoot);
-        Assert.True(macroTemp.Hygiene.IsMacroGenerated);
-        Assert.NotEqual(userTemp.Hygiene, macroTemp.Hygiene);
+        Assert.True(userTemp.SyntaxContext.IsRoot);
+        Assert.True(macroTemp.SyntaxContext.IsMacroGenerated);
+        Assert.NotEqual(userTemp.SyntaxContext, macroTemp.SyntaxContext);
     }
 
     [Fact]
@@ -279,8 +279,8 @@ public sealed partial class MacroTests
         var callerTemp = Assert.Single(tempSymbols, s => !s.IsMacroGenerated);
         var macroTemp = Assert.Single(tempSymbols, s => s.IsMacroGenerated);
 
-        Assert.True(callerTemp.Hygiene.IsRoot);
-        Assert.True(macroTemp.Hygiene.IsMacroGenerated);
+        Assert.True(callerTemp.SyntaxContext.IsRoot);
+        Assert.True(macroTemp.SyntaxContext.IsMacroGenerated);
     }
 
     [Fact]
@@ -315,7 +315,7 @@ public sealed partial class MacroTests
         var macroTemps = compilation.Context.LocalVariableSymbols.Where(s => s.Name.ToString() == "temp").ToList();
         Assert.Equal(2, macroTemps.Count);
         Assert.All(macroTemps, s => Assert.True(s.IsMacroGenerated));
-        Assert.NotEqual(macroTemps[0].Hygiene, macroTemps[1].Hygiene);
+        Assert.NotEqual(macroTemps[0].SyntaxContext, macroTemps[1].SyntaxContext);
     }
 
     [Fact]

@@ -4,7 +4,7 @@ namespace Maho.Syntax;
 internal sealed class AsExpression : Expression
 {
     /// <summary> Expression being cast. </summary>
-    public Expression Expression { get; }
+    public Expression Expression { get; internal set; }
     /// <summary> The 'as' contextual keyword token. </summary>
     public Token AsKeyword { get; }
     /// <summary> Target type syntax. </summary>

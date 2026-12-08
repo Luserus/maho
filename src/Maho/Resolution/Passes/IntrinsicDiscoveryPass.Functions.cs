@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using Maho.Syntax;
 using Maho.Text;
@@ -575,6 +576,131 @@ internal sealed partial class IntrinsicDiscoveryPass
             }
         }
     }
+
+    private void DiscoverAndValidateIntrinsicConstFunctions()
+    {
+        var constFuncAttr = context.DiscoveredOperators.IntrinsicConstFuncAttribute;
+        if (constFuncAttr is null)
+            return;
+
+        foreach (var method in context.MethodSymbols)
+        {
+            if (method.Syntax?.Attributes is not { Count: > 0 } attrLists)
+                continue;
+
+            bool hasReceiver = !method.Flags.HasFlag(FunctionFlags.Static);
+            if (ValidateAndBindConstIntrinsic(
+                attrLists, constFuncAttr, ResolutionContext.GetHandle(method), method.Name.Text,
+                method.Flags, method.Parameters, hasReceiver,
+                method.Syntax?.Signature.Identifier.GetSpan(), method.Syntax?.GetSource(),
+                out var sig))
+            {
+                method.Flags |= FunctionFlags.Const | FunctionFlags.ConstOnly | FunctionFlags.Intrinsic;
+                method.IntrinsicConstSignature = sig;
+            }
+        }
+
+        foreach (var function in context.FunctionSymbols)
+        {
+            if (function.Syntax?.Attributes is not { Count: > 0 } attrLists)
+                continue;
+
+            if (ValidateAndBindConstIntrinsic(
+                attrLists, constFuncAttr, ResolutionContext.GetHandle(function), function.Name.Text,
+                function.Flags, function.Parameters, hasReceiver: false,
+                function.Syntax?.Signature.Identifier.GetSpan(), function.Syntax?.GetSource(),
+                out var sig))
+            {
+                function.Flags |= FunctionFlags.Const | FunctionFlags.ConstOnly | FunctionFlags.Intrinsic;
+                function.IntrinsicConstSignature = sig;
+            }
+        }
+    }
+
+    private bool ValidateAndBindConstIntrinsic(
+        IReadOnlyList<AttributeListSyntax> attrLists,
+        AttributeSymbol constFuncAttr,
+        SymbolHandle handle,
+        string symbolName,
+        FunctionFlags flags,
+        IReadOnlyList<SymbolHandle> parameters,
+        bool hasReceiver,
+        TextSpan? identSpan,
+        SourceText? source,
+        out string signature)
+    {
+        signature = string.Empty;
+        foreach (var list in attrLists)
+        {
+            foreach (var app in list.Attributes)
+            {
+                if (!MatchesAttributeName(app, KnownIntrinsics.IntrinsicConstFuncAttribute, constFuncAttr))
+                    continue;
+
+                if (!TryExtractIntrinsicSignature(app, KnownIntrinsics.IntrinsicConstFuncAttribute, source, out var sig))
+                    continue;
+
+                var attrSpan = app.GetSpan() ?? default;
+                if (!Const.BuiltinConstIntrinsics.TryGetConstHook(sig, out var contract) || contract is null)
+                {
+                    context.Diagnostics.ReportInvalidIntrinsicAttributeSignature(
+                        attrSpan,
+                        $"unknown intrinsic const signature '{sig}'",
+                        source,
+                        KnownIntrinsics.IntrinsicConstFuncAttribute);
+                    return false;
+                }
+
+                if (!flags.HasFlag(FunctionFlags.ConstOnly))
+                {
+                    context.Diagnostics.ReportInvalidIntrinsicAttributeSignature(
+                        identSpan ?? attrSpan,
+                        $"intrinsic const hook '{symbolName}' marked with [{KnownIntrinsics.IntrinsicConstFuncAttribute}] must be marked 'constonly'",
+                        source,
+                        KnownIntrinsics.IntrinsicConstFuncAttribute);
+                    return false;
+                }
+
+                if (hasReceiver != contract.ExpectsReceiver)
+                {
+                    context.Diagnostics.ReportInvalidIntrinsicAttributeSignature(
+                        identSpan ?? attrSpan,
+                        $"'{symbolName}' with intrinsic const signature '{sig}' {(contract.ExpectsReceiver ? "requires an instance receiver ('this'/'this&'/'this mut&')" : "must be static / non-receiver")}",
+                        source,
+                        KnownIntrinsics.IntrinsicConstFuncAttribute);
+                    return false;
+                }
+
+                int valueParamCount = parameters.Count - (hasReceiver ? 1 : 0);
+                if (valueParamCount < contract.MinArgs || valueParamCount > contract.MaxArgs)
+                {
+                    string expectedRange = contract.MinArgs == contract.MaxArgs
+                        ? contract.MinArgs.ToString()
+                        : $"{contract.MinArgs}..{contract.MaxArgs}";
+                    context.Diagnostics.ReportInvalidIntrinsicAttributeSignature(
+                        identSpan ?? attrSpan,
+                        $"'{symbolName}' with intrinsic const signature '{sig}' expects {expectedRange} parameter(s), found {valueParamCount}",
+                        source,
+                        KnownIntrinsics.IntrinsicConstFuncAttribute);
+                    return false;
+                }
+
+                context.DiscoveredOperators.BindConstFunc(handle, sig, contract);
+                signature = sig;
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private bool IsConstTypeSymbol(SymbolHandle handle) =>
+        context.GetSymbol(handle) switch
+        {
+            TypeSymbol ts => ts.Flags.HasFlag(TypeFlags.ConstOnly),
+            NestedTypeSymbol nts => nts.Flags.HasFlag(TypeFlags.ConstOnly),
+            _ => false
+        };
 
     private void DiscoverAndValidateIntrinsicProperties()
     {

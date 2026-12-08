@@ -16,17 +16,31 @@ internal sealed class MacroExpander
     private readonly DiagnosticsManager diagnostics;
     private readonly ulong recursionLimit;
     private readonly Dictionary<SymbolPart, MacroDeclaration> macroTable;
+    private readonly HashSet<string> intrinsicMacroAttributeNames;
     private readonly ResolutionContext? context;
+    private readonly MacroScopeIndex? scopeIndex;
+    private IProcMacroEvaluator procEvaluator;
     internal ResolutionContext? Context => context;
-    private int hygieneCounter;
 
-    public MacroExpander(DiagnosticsManager diagnostics, ulong recursionLimit, Dictionary<SymbolPart, MacroDeclaration> macroTable, ResolutionContext? context = null)
+    public MacroExpander(
+        DiagnosticsManager diagnostics,
+        ulong recursionLimit,
+        Dictionary<SymbolPart, MacroDeclaration> macroTable,
+        ResolutionContext? context = null,
+        HashSet<string>? intrinsicMacroAttributeNames = null,
+        MacroScopeIndex? scopeIndex = null,
+        IProcMacroEvaluator? procEvaluator = null)
     {
         this.diagnostics = diagnostics;
         this.recursionLimit = recursionLimit;
         this.macroTable = macroTable;
         this.context = context;
+        this.intrinsicMacroAttributeNames = intrinsicMacroAttributeNames ?? new HashSet<string>(StringComparer.Ordinal) { KnownIntrinsics.IntrinsicMacroAttribute };
+        this.scopeIndex = scopeIndex;
+        this.procEvaluator = procEvaluator ?? new BaselineProcMacroEvaluator(this);
     }
+
+    internal void SetProcMacroEvaluator(IProcMacroEvaluator evaluator) => procEvaluator = evaluator;
 
     public void RegisterMacro(MacroDeclaration macro) => macroTable[new SymbolPart(macro.Name)] = macro;
 
@@ -34,26 +48,125 @@ internal sealed class MacroExpander
 
     private readonly HashSet<MacroInvocationExpression> failedInvocations = [];
 
-    private static TextSpan GetMacroSpan(MacroInvocationExpression invocation) =>
-        TextSpan.FromBounds(invocation.DollarToken.Span.Start, invocation.Name.Span.End);
+    private static TextSpan GetMacroSpan(MacroInvocationExpression invocation)
+    {
+        int end = invocation.Name.GetSpan()?.End ?? invocation.DollarToken.Span.End;
+        return TextSpan.FromBounds(invocation.DollarToken.Span.Start, end);
+    }
 
-    private static TextSpan GetInvocationSpan(MacroInvocationExpression invocation) =>
-        TextSpan.FromBounds(invocation.DollarToken.Span.Start, (invocation.RightParen ?? invocation.Name).Span.End);
+    private static TextSpan GetInvocationSpan(MacroInvocationExpression invocation)
+    {
+        int end = invocation.CloseDelimiter?.Span.End ?? invocation.Name.GetSpan()?.End ?? invocation.DollarToken.Span.End;
+        return TextSpan.FromBounds(invocation.DollarToken.Span.Start, end);
+    }
+
+    private static Token GetTrailingNameToken(NamedSyntax name) => name switch
+    {
+        SimpleName s => s.Name,
+        GenericName g => g.Name,
+        ScopeQualifiedName sq => GetTrailingNameToken(sq.MemberName),
+        QualifiedName q when q.Parts.Count > 0 => GetTrailingNameToken(q.Parts[^1]),
+        _ => new Token(name.GetSource() ?? new SourceText(string.Empty), name.GetSpan() ?? default, TokenKind.Identifier, [], [], MatchingKeywordKind.None, name.ToString() ?? "")
+    };
 
     private ExpansionOrigin CreateOrigin(MacroDeclaration macro, MacroInvocationExpression invocation, SourceText sourceText, ExpansionOrigin? parentOrigin)
     {
         var invSpan = GetInvocationSpan(invocation);
         var invSource = invocation.DollarToken.Source ?? sourceText;
-        var nameSource = invocation.Name.Source ?? invSource;
-        if (context is not null && ReferenceEquals(nameSource, invSource) && invocation.Name.Span.Length > 0)
+        var nameSpan = invocation.Name.GetSpan() ?? default;
+        var nameSource = invocation.Name.GetSource() ?? invSource;
+        if (context is not null && ReferenceEquals(nameSource, invSource) && nameSpan.Length > 0)
         {
-            int start = invocation.DollarToken.Span.Length > 0 ? invocation.DollarToken.Span.Start : invocation.Name.Span.Start;
-            var macroCallSpan = TextSpan.FromBounds(start, invocation.Name.Span.End);
+            int start = invocation.DollarToken.Span.Length > 0 ? invocation.DollarToken.Span.Start : nameSpan.Start;
+            var macroCallSpan = TextSpan.FromBounds(start, nameSpan.End);
             context.RecordMacroInvocationSite(nameSource, new ResolvedTree.MacroInvocationSite(macroCallSpan, macro.Name.Value, macro, null));
         }
         var defSpan = TextSpan.FromBounds(macro.MacroKeyword.Span.Start, macro.Name.Span.End);
         var defSource = macro.Name.Source ?? macro.GetSource();
         return new ExpansionOrigin(invocation.Name, invSpan, invSource, defSpan, defSource, parentOrigin);
+    }
+
+    private MacroDeclaration? ResolveMacro(
+        MacroInvocationExpression invocation,
+        ulong currentDepth,
+        SourceText sourceText,
+        MacroLookupScope? lookupScope,
+        bool reportIfNotFound = true)
+    {
+        MacroDeclaration? macro = null;
+        if (scopeIndex is not null)
+        {
+            var (status, entry, _) = scopeIndex.Lookup(invocation.Name, lookupScope);
+            if (status == MacroLookupStatus.Found && entry is not null)
+            {
+                macro = entry.Declaration;
+            }
+            else if (status == MacroLookupStatus.Inaccessible)
+            {
+                failedInvocations.Add(invocation);
+                diagnostics.ReportInaccessibleMacro(GetMacroSpan(invocation), invocation.Name.ToString() ?? "", invocation.DollarToken.Source ?? sourceText);
+                return null;
+            }
+        }
+
+        if (macro is null && invocation.Name is SimpleName simple)
+            macroTable.TryGetValue(new SymbolPart(simple.Name), out macro);
+
+        if (macro is null)
+        {
+            if (reportIfNotFound)
+            {
+                failedInvocations.Add(invocation);
+                diagnostics.ReportUnresolvedMacro(GetMacroSpan(invocation), invocation.Name.ToString() ?? "", invocation.DollarToken.Source ?? sourceText);
+            }
+            return null;
+        }
+
+        if (recursionLimit > 0 && currentDepth >= recursionLimit)
+        {
+            failedInvocations.Add(invocation);
+            diagnostics.ReportMacroRecursionLimitExceeded(GetInvocationSpan(invocation), macro.Name.Value, recursionLimit, invocation.DollarToken.Source ?? sourceText);
+            return null;
+        }
+
+        return macro;
+    }
+
+    private ProcMacroDeclaration? ResolveProcMacro(
+        NamedSyntax name,
+        ProcMacroKind kind,
+        MacroLookupScope? lookupScope,
+        TextSpan siteSpan,
+        SourceText siteSource,
+        out bool wasInaccessible)
+    {
+        wasInaccessible = false;
+        if (scopeIndex is null)
+            return null;
+
+        var (status, entry, _) = scopeIndex.LookupProcMacro(name, kind, lookupScope);
+        if (status == MacroLookupStatus.Found && entry is not null)
+            return entry.Declaration;
+
+        if (status == MacroLookupStatus.Inaccessible)
+        {
+            wasInaccessible = true;
+            diagnostics.ReportInaccessibleMacro(siteSpan, name.ToString() ?? "", siteSource);
+        }
+
+        return null;
+    }
+
+    private ExpansionOrigin CreateProcMacroOrigin(
+        ProcMacroDeclaration procMacro,
+        NamedSyntax callName,
+        TextSpan callSpan,
+        SourceText callSource,
+        ExpansionOrigin? parentOrigin)
+    {
+        var defSpan = TextSpan.FromBounds(procMacro.ProcMacroKeyword.Span.Start, procMacro.Name.Span.End);
+        var defSource = procMacro.Name.Source ?? procMacro.GetSource();
+        return new ExpansionOrigin(callName, callSpan, callSource, defSpan, defSource, parentOrigin);
     }
 
     private static void AttachOrigin(SyntaxNode? node, ExpansionOrigin origin)
@@ -86,37 +199,75 @@ internal sealed class MacroExpander
     /// <summary>
     /// Expands a macro invocation in an expression context.
     /// </summary>
-    public Expression ExpandExpression(MacroInvocationExpression invocation, ulong currentDepth, ExpansionOrigin? parentOrigin, SourceText sourceText)
+    public Expression ExpandExpression(MacroInvocationExpression invocation, ulong currentDepth, ExpansionOrigin? parentOrigin, SourceText sourceText, MacroLookupScope? lookupScope = null)
     {
         if (failedInvocations.Contains(invocation))
             return invocation;
 
-        var name = new SymbolPart(invocation.Name);
-
-        if (!macroTable.TryGetValue(name, out var macro))
+        var macro = ResolveMacro(invocation, currentDepth, sourceText, lookupScope, reportIfNotFound: false);
+        if (macro is null)
         {
-            failedInvocations.Add(invocation);
-            diagnostics.ReportUnresolvedMacro(GetMacroSpan(invocation), name.ToString(), invocation.DollarToken.Source ?? sourceText);
-            return invocation;
+            if (failedInvocations.Contains(invocation))
+                return invocation;
+
+            var invSource = invocation.DollarToken.Source ?? sourceText;
+            var procMacro = ResolveProcMacro(invocation.Name, ProcMacroKind.Function, lookupScope, GetMacroSpan(invocation), invSource, out bool procInacc);
+            if (procMacro is null)
+            {
+                failedInvocations.Add(invocation);
+                if (!procInacc)
+                    diagnostics.ReportUnresolvedMacro(GetMacroSpan(invocation), invocation.Name.ToString() ?? "", invSource);
+                return invocation;
+            }
+
+            if (recursionLimit > 0 && currentDepth >= recursionLimit)
+            {
+                failedInvocations.Add(invocation);
+                diagnostics.ReportMacroRecursionLimitExceeded(GetInvocationSpan(invocation), procMacro.Name.Value, recursionLimit, invSource);
+                return invocation;
+            }
+
+            var procOrigin = CreateProcMacroOrigin(procMacro, invocation.Name, GetInvocationSpan(invocation), invSource, parentOrigin);
+            var procTokens = procEvaluator.EvaluateProcMacro(procMacro, [invocation.BodyTokens], procOrigin, invSource, diagnostics);
+            if (procTokens is null)
+            {
+                failedInvocations.Add(invocation);
+                return invocation;
+            }
+
+            Expression procExpr = LooksLikeStatementBlockTokens(procTokens)
+                ? ParseSnippetWithOrigin(sourceText, procOrigin, p => p.ParseBlockExpressionSnippet(procTokens))
+                : ParseSnippetWithOrigin(sourceText, procOrigin, p => p.ParseExpressionSnippet(procTokens));
+            AttachOrigin(procExpr, procOrigin);
+            return procExpr;
         }
 
-        if (recursionLimit > 0 && currentDepth >= recursionLimit)
-        {
-            failedInvocations.Add(invocation);
-            diagnostics.ReportMacroRecursionLimitExceeded(GetInvocationSpan(invocation), name.ToString(), recursionLimit, invocation.DollarToken.Source ?? sourceText);
+        var origin = CreateOrigin(macro, invocation, sourceText, parentOrigin);
 
-            return invocation;
+        if (TryGetIntrinsicMacroKind(macro, out var intrinsicKind))
+        {
+            if (intrinsicKind is "Quote" or "QuoteSpanned")
+                return invocation;
+
+            var intrinsicTokens = TryExpandIntrinsicExpressionTokens(intrinsicKind, invocation, sourceText);
+            if (intrinsicTokens is null)
+            {
+                failedInvocations.Add(invocation);
+                return invocation;
+            }
+
+            var intrinsicExpr = ParseSnippetWithOrigin(sourceText, origin, p => p.ParseExpressionSnippet(intrinsicTokens));
+            AttachOrigin(intrinsicExpr, origin);
+            return intrinsicExpr;
         }
 
-        var (arm, substitutedTokens, localNames, hygieneId, templateTokensSet) = MatchAndSubstitute(macro, invocation, sourceText);
+        var (arm, substitutedTokens) = MatchAndSubstitute(macro, invocation, sourceText);
 
         if (arm is null || substitutedTokens is null)
         {
             failedInvocations.Add(invocation);
             return invocation;
         }
-
-        var origin = CreateOrigin(macro, invocation, sourceText, parentOrigin);
 
         if (!arm.Template.IsExpression)
         {
@@ -126,57 +277,120 @@ internal sealed class MacroExpander
             {
                 // Block macro with statements cannot be used in expression context
                 failedInvocations.Add(invocation);
-                diagnostics.ReportInvalidMacroContext(GetInvocationSpan(invocation), name.ToString(), "an expression", "statements", invocation.DollarToken.Source ?? sourceText);
+                diagnostics.ReportInvalidMacroContext(GetInvocationSpan(invocation), macro.Name.Value, "an expression", "statements", invocation.DollarToken.Source ?? sourceText);
 
                 return invocation;
             }
 
             AttachOrigin(blockExpr, origin);
-
-            var effectiveHygiene = ResolveMacroHygiene([blockExpr], localNames!, hygieneId, templateTokensSet!);
-            if (effectiveHygiene.IsMacroGenerated)
-                TagHygiene(blockExpr, localNames!, effectiveHygiene, templateTokensSet!);
-
             return blockExpr;
         }
 
         var expandedExpr = ParseSnippetWithOrigin(sourceText, origin, p => p.ParseExpressionSnippet(substitutedTokens));
         AttachOrigin(expandedExpr, origin);
-
-        var exprHygiene = ResolveMacroHygiene([expandedExpr], localNames!, hygieneId, templateTokensSet!);
-        if (exprHygiene.IsMacroGenerated)
-            TagHygiene(expandedExpr, localNames!, exprHygiene, templateTokensSet!);
-
         return expandedExpr;
+    }
+
+    /// <summary>
+    /// Expands a literal suffix macro cleanly with fresh template tokens, mark-set hygiene, and expansion origin.
+    /// </summary>
+    public Expression ExpandLiteralMacro(LiteralExpression literal, Token unsuffixedToken, LiteralMacroDeclaration literalMacro, SourceText sourceText)
+    {
+        var origin = new ExpansionOrigin(
+            literalMacro.Suffix,
+            literal.GetSpan() ?? default,
+            literal.Literal.Source ?? sourceText,
+            literalMacro.GetSpan(),
+            literalMacro.GetSource(),
+            literal.ExpansionOrigin);
+
+        var bodyTokens = SyntaxTokenCollector.CollectTokens(literalMacro.Body);
+        string paramName = literalMacro.ParameterIdentifier.Value;
+
+        int expansionId = context?.SyntaxContexts.AllocateExpansionId() ?? 0;
+        var templateContext = context is not null && expansionId != 0
+            ? context.SyntaxContexts.PushExpansion(context.GetSyntaxContext(literalMacro), expansionId, literalMacro, isOpaque: true)
+            : SyntaxContextId.Root;
+
+        var templateTokensSet = new HashSet<Token>(ReferenceEqualityComparer.Instance);
+        var substituted = new List<Token>(bodyTokens.Count);
+        foreach (var token in bodyTokens)
+        {
+            if (token.Kind is TokenKind.Identifier && token.Value == paramName)
+                substituted.Add(unsuffixedToken);
+            else
+                substituted.Add(CloneTemplateToken(token, expansionId, templateContext, templateTokensSet));
+        }
+
+        substituted = ExpandIntrinsicTokenMacros(substituted, templateTokensSet, templateContext, sourceText);
+        var expanded = ParseSnippetWithOrigin(sourceText, origin, p => p.ParseExpressionSnippet(substituted));
+        AttachOrigin(expanded, origin);
+        return expanded;
     }
 
     /// <summary>
     /// Expands a macro invocation in a statement context, returning one or more statements.
     /// </summary>
-    public List<Local> ExpandStatement(MacroInvocationExpression invocation, ulong currentDepth, ExpansionOrigin? parentOrigin, SourceText sourceText)
+    public List<Local> ExpandStatement(MacroInvocationExpression invocation, ulong currentDepth, ExpansionOrigin? parentOrigin, SourceText sourceText, MacroLookupScope? lookupScope = null)
     {
         if (failedInvocations.Contains(invocation))
             return [new LocalMacroInvocationDeclaration(invocation, null)];
 
-        var name = new SymbolPart(invocation.Name);
-
-        if (!macroTable.TryGetValue(name, out var macro))
+        var macro = ResolveMacro(invocation, currentDepth, sourceText, lookupScope, reportIfNotFound: false);
+        if (macro is null)
         {
-            failedInvocations.Add(invocation);
-            diagnostics.ReportUnresolvedMacro(GetMacroSpan(invocation), name.ToString(), invocation.DollarToken.Source ?? sourceText);
+            if (failedInvocations.Contains(invocation))
+                return [new LocalMacroInvocationDeclaration(invocation, null)];
 
-            return [new LocalMacroInvocationDeclaration(invocation, null)];
+            var invSource = invocation.DollarToken.Source ?? sourceText;
+            var procMacro = ResolveProcMacro(invocation.Name, ProcMacroKind.Function, lookupScope, GetMacroSpan(invocation), invSource, out bool procInacc);
+            if (procMacro is null)
+            {
+                failedInvocations.Add(invocation);
+                if (!procInacc)
+                    diagnostics.ReportUnresolvedMacro(GetMacroSpan(invocation), invocation.Name.ToString() ?? "", invSource);
+                return [new LocalMacroInvocationDeclaration(invocation, null)];
+            }
+
+            var procOrigin = CreateProcMacroOrigin(procMacro, invocation.Name, GetInvocationSpan(invocation), invSource, parentOrigin);
+            var procTokens = procEvaluator.EvaluateProcMacro(procMacro, [invocation.BodyTokens], procOrigin, invSource, diagnostics);
+            if (procTokens is null)
+            {
+                failedInvocations.Add(invocation);
+                return [new LocalMacroInvocationDeclaration(invocation, null)];
+            }
+
+            var procStmts = ParseSnippetWithOrigin(sourceText, procOrigin, p => p.ParseStatementsSnippet(procTokens));
+            foreach (var stmt in procStmts)
+            {
+                if (stmt is LocalExpressionStatement exprStmt)
+                    exprStmt.IsFinalExpression = false;
+                AttachOrigin(stmt, procOrigin);
+            }
+            return procStmts;
         }
 
-        if (recursionLimit > 0 && currentDepth >= recursionLimit)
-        {
-            failedInvocations.Add(invocation);
-            diagnostics.ReportMacroRecursionLimitExceeded(GetInvocationSpan(invocation), name.ToString(), recursionLimit, invocation.DollarToken.Source ?? sourceText);
+        var origin = CreateOrigin(macro, invocation, sourceText, parentOrigin);
 
-            return [new LocalMacroInvocationDeclaration(invocation, null)];
+        if (TryGetIntrinsicMacroKind(macro, out var intrinsicKind))
+        {
+            if (intrinsicKind is "Quote" or "QuoteSpanned")
+                return [new LocalMacroInvocationDeclaration(invocation, null)];
+
+            var intrinsicTokens = TryExpandIntrinsicExpressionTokens(intrinsicKind, invocation, sourceText);
+            if (intrinsicTokens is null)
+            {
+                failedInvocations.Add(invocation);
+                return [new LocalMacroInvocationDeclaration(invocation, null)];
+            }
+
+            var expr = ParseSnippetWithOrigin(sourceText, origin, p => p.ParseExpressionSnippet(intrinsicTokens));
+            AttachOrigin(expr, origin);
+            var stmt = new LocalExpressionStatement(expr, new Token(sourceText, default, TokenKind.Semicolon, [], [])) { ExpansionOrigin = origin };
+            return [stmt];
         }
 
-        var (arm, substitutedTokens, localNames, hygieneId, templateTokensSet) = MatchAndSubstitute(macro, invocation, sourceText);
+        var (arm, substitutedTokens) = MatchAndSubstitute(macro, invocation, sourceText);
 
         if (arm is null || substitutedTokens is null)
         {
@@ -184,7 +398,6 @@ internal sealed class MacroExpander
             return [new LocalMacroInvocationDeclaration(invocation, null)];
         }
 
-        var origin = CreateOrigin(macro, invocation, sourceText, parentOrigin);
         List<Local> statements;
 
         if (arm.Template.IsExpression)
@@ -196,10 +409,6 @@ internal sealed class MacroExpander
                 ExpansionOrigin = origin
             };
 
-            var stmtHygiene = ResolveMacroHygiene([stmt], localNames!, hygieneId, templateTokensSet!);
-            if (stmtHygiene.IsMacroGenerated)
-                TagHygiene(stmt, localNames!, stmtHygiene, templateTokensSet!);
-
             statements = [stmt];
         }
         else
@@ -207,13 +416,10 @@ internal sealed class MacroExpander
             statements = ParseSnippetWithOrigin(sourceText, origin, p => p.ParseStatementsSnippet(substitutedTokens));
 
             foreach (var stmt in statements)
-                AttachOrigin(stmt, origin);
-
-            var blockHygiene = ResolveMacroHygiene(statements, localNames!, hygieneId, templateTokensSet!);
-            if (blockHygiene.IsMacroGenerated)
             {
-                foreach (var stmt in statements)
-                    TagHygiene(stmt, localNames!, blockHygiene, templateTokensSet!);
+                if (stmt is LocalExpressionStatement exprStmt)
+                    exprStmt.IsFinalExpression = false;
+                AttachOrigin(stmt, origin);
             }
         }
 
@@ -223,29 +429,51 @@ internal sealed class MacroExpander
     /// <summary>
     /// Expands a macro invocation in a member context, returning one or more members.
     /// </summary>
-    public List<Member> ExpandMember(MacroInvocationExpression invocation, ulong currentDepth, ExpansionOrigin? parentOrigin, SourceText sourceText)
+    public List<Member> ExpandMember(MacroInvocationExpression invocation, ulong currentDepth, ExpansionOrigin? parentOrigin, SourceText sourceText, MacroLookupScope? lookupScope = null)
     {
         if (failedInvocations.Contains(invocation))
             return [new MemberMacroInvocationDeclaration(invocation, null)];
 
-        var name = new SymbolPart(invocation.Name);
-
-        if (!macroTable.TryGetValue(name, out var macro))
+        var macro = ResolveMacro(invocation, currentDepth, sourceText, lookupScope, reportIfNotFound: false);
+        if (macro is null)
         {
-            failedInvocations.Add(invocation);
-            diagnostics.ReportUnresolvedMacro(GetMacroSpan(invocation), name.ToString(), invocation.DollarToken.Source ?? sourceText);
-            return [new MemberMacroInvocationDeclaration(invocation, null)];
+            if (failedInvocations.Contains(invocation))
+                return [new MemberMacroInvocationDeclaration(invocation, null)];
+
+            var invSource = invocation.DollarToken.Source ?? sourceText;
+            var procMacro = ResolveProcMacro(invocation.Name, ProcMacroKind.Function, lookupScope, GetMacroSpan(invocation), invSource, out bool procInacc);
+            if (procMacro is null)
+            {
+                failedInvocations.Add(invocation);
+                if (!procInacc)
+                    diagnostics.ReportUnresolvedMacro(GetMacroSpan(invocation), invocation.Name.ToString() ?? "", invSource);
+                return [new MemberMacroInvocationDeclaration(invocation, null)];
+            }
+
+            var procOrigin = CreateProcMacroOrigin(procMacro, invocation.Name, GetInvocationSpan(invocation), invSource, parentOrigin);
+            var procTokens = procEvaluator.EvaluateProcMacro(procMacro, [invocation.BodyTokens], procOrigin, invSource, diagnostics);
+            if (procTokens is null)
+            {
+                failedInvocations.Add(invocation);
+                return [new MemberMacroInvocationDeclaration(invocation, null)];
+            }
+
+            var procMembers = ParseSnippetWithOrigin(sourceText, procOrigin, p => p.ParseMembersSnippet(procTokens));
+            foreach (var pm in procMembers)
+            {
+                AttachOrigin(pm, procOrigin);
+                ExposePublicMemberDeclarationNames(pm);
+            }
+            return procMembers;
         }
 
-        if (recursionLimit > 0 && currentDepth >= recursionLimit)
+        if (TryGetIntrinsicMacroKind(macro, out var intrinsicKind) && intrinsicKind is "CompileError" or "CompileWarning")
         {
-            failedInvocations.Add(invocation);
-            diagnostics.ReportMacroRecursionLimitExceeded(GetInvocationSpan(invocation), name.ToString(), recursionLimit, invocation.DollarToken.Source ?? sourceText);
-
-            return [new MemberMacroInvocationDeclaration(invocation, null)];
+            _ = TryExpandIntrinsicExpressionTokens(intrinsicKind, invocation, sourceText);
+            return [];
         }
 
-        var (arm, substitutedTokens, _, _, _) = MatchAndSubstitute(macro, invocation, sourceText);
+        var (arm, substitutedTokens) = MatchAndSubstitute(macro, invocation, sourceText);
 
         if (arm is null || substitutedTokens is null)
         {
@@ -257,7 +485,10 @@ internal sealed class MacroExpander
         var members = ParseSnippetWithOrigin(sourceText, origin, p => p.ParseMembersSnippet(substitutedTokens));
 
         foreach (var member in members)
+        {
             AttachOrigin(member, origin);
+            ExposePublicMemberDeclarationNames(member);
+        }
 
         return members;
     }
@@ -265,30 +496,51 @@ internal sealed class MacroExpander
     /// <summary>
     /// Expands a macro invocation in a top-level context, returning one or more top-level declarations.
     /// </summary>
-    public List<TopLevel> ExpandTopLevel(MacroInvocationExpression invocation, ulong currentDepth, ExpansionOrigin? parentOrigin, SourceText sourceText)
+    public List<TopLevel> ExpandTopLevel(MacroInvocationExpression invocation, ulong currentDepth, ExpansionOrigin? parentOrigin, SourceText sourceText, MacroLookupScope? lookupScope = null)
     {
         if (failedInvocations.Contains(invocation))
             return [new TopLevelMacroInvocationDeclaration(invocation, null)];
 
-        var name = new SymbolPart(invocation.Name);
-
-        if (!macroTable.TryGetValue(name, out var macro))
+        var macro = ResolveMacro(invocation, currentDepth, sourceText, lookupScope, reportIfNotFound: false);
+        if (macro is null)
         {
-            failedInvocations.Add(invocation);
-            diagnostics.ReportUnresolvedMacro(GetMacroSpan(invocation), name.ToString(), invocation.DollarToken.Source ?? sourceText);
+            if (failedInvocations.Contains(invocation))
+                return [new TopLevelMacroInvocationDeclaration(invocation, null)];
 
-            return [new TopLevelMacroInvocationDeclaration(invocation, null)];
+            var invSource = invocation.DollarToken.Source ?? sourceText;
+            var procMacro = ResolveProcMacro(invocation.Name, ProcMacroKind.Function, lookupScope, GetMacroSpan(invocation), invSource, out bool procInacc);
+            if (procMacro is null)
+            {
+                failedInvocations.Add(invocation);
+                if (!procInacc)
+                    diagnostics.ReportUnresolvedMacro(GetMacroSpan(invocation), invocation.Name.ToString() ?? "", invSource);
+                return [new TopLevelMacroInvocationDeclaration(invocation, null)];
+            }
+
+            var procOrigin = CreateProcMacroOrigin(procMacro, invocation.Name, GetInvocationSpan(invocation), invSource, parentOrigin);
+            var procTokens = procEvaluator.EvaluateProcMacro(procMacro, [invocation.BodyTokens], procOrigin, invSource, diagnostics);
+            if (procTokens is null)
+            {
+                failedInvocations.Add(invocation);
+                return [new TopLevelMacroInvocationDeclaration(invocation, null)];
+            }
+
+            var procTopLevels = ParseSnippetWithOrigin(sourceText, procOrigin, p => p.ParseTopLevelsSnippet(procTokens));
+            foreach (var tl in procTopLevels)
+            {
+                AttachOrigin(tl, procOrigin);
+                ExposePublicTopLevelDeclarationNames(tl);
+            }
+            return procTopLevels;
         }
 
-        if (recursionLimit > 0 && currentDepth >= recursionLimit)
+        if (TryGetIntrinsicMacroKind(macro, out var intrinsicKind) && intrinsicKind is "CompileError" or "CompileWarning")
         {
-            failedInvocations.Add(invocation);
-            diagnostics.ReportMacroRecursionLimitExceeded(GetInvocationSpan(invocation), name.ToString(), recursionLimit, invocation.DollarToken.Source ?? sourceText);
-
-            return [new TopLevelMacroInvocationDeclaration(invocation, null)];
+            _ = TryExpandIntrinsicExpressionTokens(intrinsicKind, invocation, sourceText);
+            return [];
         }
 
-        var (arm, substitutedTokens, _, _, _) = MatchAndSubstitute(macro, invocation, sourceText);
+        var (arm, substitutedTokens) = MatchAndSubstitute(macro, invocation, sourceText);
 
         if (arm is null || substitutedTokens is null)
         {
@@ -300,28 +552,38 @@ internal sealed class MacroExpander
         var topLevels = ParseSnippetWithOrigin(sourceText, origin, p => p.ParseTopLevelsSnippet(substitutedTokens));
 
         foreach (var topLevel in topLevels)
+        {
             AttachOrigin(topLevel, origin);
+            ExposePublicTopLevelDeclarationNames(topLevel);
+        }
 
         return topLevels;
     }
 
-    private (MacroArmSyntax? Arm, List<Token>? SubstitutedTokens, HashSet<SymbolPart>? LocalNames, HygieneId HygieneId, HashSet<Token>? TemplateTokensSet) MatchAndSubstitute(
+    private (MacroArmSyntax? Arm, List<Token>? SubstitutedTokens) MatchAndSubstitute(
         MacroDeclaration macro,
         MacroInvocationExpression invocation,
         SourceText sourceText)
     {
         foreach (var arm in macro.Arms)
         {
-            var match = TryMatchArm(arm, invocation);
+            var match = MacroPatternMatcher.TryMatchArm(arm, invocation, sourceText);
 
             if (match is not null)
             {
-                var templateTokensSet = new HashSet<Token>(arm.Template.Tokens, ReferenceEqualityComparer.Instance);
-                var localNames = FindMacroLocalNames(arm.Template.Tokens, match.Value.Bindings, match.Value.PackBindings);
-                var hygieneId = localNames.Count > 0 ? new HygieneId(++hygieneCounter) : HygieneId.Root;
+                int expansionId = context?.SyntaxContexts.AllocateExpansionId() ?? 0;
+                var templateContext = context is not null && expansionId != 0
+                    ? context.SyntaxContexts.PushExpansion(context.GetSyntaxContext(macro), expansionId, macro, isOpaque: true)
+                    : SyntaxContextId.Root;
 
-                var substituted = SubstituteTokens(arm.Template.Tokens, match.Value.Bindings, match.Value.PackBindings, sourceText);
-                return (arm, substituted, localNames, hygieneId, templateTokensSet);
+                var substituted = SubstituteTokens(
+                    arm.Template.Tokens,
+                    match,
+                    macro,
+                    expansionId,
+                    templateContext,
+                    sourceText);
+                return (arm, substituted);
             }
         }
 
@@ -330,130 +592,102 @@ internal sealed class MacroExpander
             macro.Name.Value,
             invocation.DollarToken.Source ?? sourceText);
 
-        return (null, null, null, HygieneId.Root, null);
+        return (null, null);
     }
 
-    private readonly record struct MatchResult(
-        Dictionary<SymbolPart, IReadOnlyList<Token>> Bindings,
-        Dictionary<SymbolPart, List<IReadOnlyList<Token>>> PackBindings);
-
-    private static MatchResult? TryMatchArm(MacroArmSyntax arm, MacroInvocationExpression invocation)
+    private List<Token> SubstituteTokens(
+        IReadOnlyList<Token> templateTokens,
+        MacroMatchBindings bindings,
+        MacroDeclaration? definingMacro,
+        int expansionId,
+        SyntaxContextId templateContext,
+        SourceText sourceText)
     {
-        if (arm.Pattern is null)
-            // Parameterless arm
-            return invocation.Arguments.Count == 0
-                ? new MatchResult(new Dictionary<SymbolPart, IReadOnlyList<Token>>(), new Dictionary<SymbolPart, List<IReadOnlyList<Token>>>())
-                : null;
+        var templateTokensSet = new HashSet<Token>(ReferenceEqualityComparer.Instance);
+        var result = SubstituteTokensCore(
+            templateTokens,
+            bindings,
+            expansionId,
+            templateContext,
+            templateTokensSet,
+            sourceText);
 
-        var parameters = arm.Pattern.Parameters;
-        bool hasVariadic = parameters.Count > 0 && parameters[^1].IsVariadic;
-        int fixedCount = hasVariadic ? parameters.Count - 1 : parameters.Count;
-
-        if (!hasVariadic && invocation.Arguments.Count != fixedCount)
-            return null;
-
-        if (hasVariadic && invocation.Arguments.Count < fixedCount)
-            return null;
-
-        var bindings = new Dictionary<SymbolPart, IReadOnlyList<Token>>();
-        var packBindings = new Dictionary<SymbolPart, List<IReadOnlyList<Token>>>();
-
-        for (int i = 0; i < fixedCount; i++)
-        {
-            var param = parameters[i];
-            var arg = invocation.Arguments[i];
-
-            if (!MatchParameter(param, arg))
-                return null;
-
-            if (param.DollarToken is not null)
-                bindings[new SymbolPart(param.Name)] = arg.Tokens;
-        }
-
-        if (hasVariadic)
-        {
-            var variadicParam = parameters[^1];
-            var pack = new List<IReadOnlyList<Token>>();
-
-            for (int i = fixedCount; i < invocation.Arguments.Count; i++)
-            {
-                var arg = invocation.Arguments[i];
-
-                if (!MatchParameter(variadicParam, arg))
-                    return null;
-
-                pack.Add(arg.Tokens);
-            }
-
-            packBindings[new SymbolPart(variadicParam.Name)] = pack;
-        }
-
-        return new MatchResult(bindings, packBindings);
+        return ExpandIntrinsicTokenMacros(result, templateTokensSet, templateContext, sourceText);
     }
 
-    private static bool MatchParameter(MacroPatternParameter param, MacroArgumentSyntax arg)
+    private List<Token> SubstituteTokensCore(
+        IReadOnlyList<Token> templateTokens,
+        MacroMatchBindings bindings,
+        int expansionId,
+        SyntaxContextId templateContext,
+        HashSet<Token> templateTokensSet,
+        SourceText sourceText)
     {
-        if (param.Kind is MacroParameterKind.Literal)
-        {
-            if (param.LiteralExpression is LiteralExpression lit && arg.Tokens.Count == 1)
-                return lit.Literal.Span.Length == arg.Tokens[0].Span.Length &&
-                       lit.Literal.Source.AsSpan(lit.Literal.Span).SequenceEqual(arg.Tokens[0].Source.AsSpan(arg.Tokens[0].Span));
-
-            return false;
-        }
-
-        if (param.Kind is MacroParameterKind.Identifier)
-            return arg.Tokens.Count == 1 && arg.Tokens[0].Kind is TokenKind.Identifier;
-
-        if (param.Kind is MacroParameterKind.SingleToken)
-            return arg.Tokens.Count == 1;
-
-        if (param.Kind is MacroParameterKind.TokenStream)
-            return arg.Tokens.Count > 0;
-
-        return arg.Tokens.Count > 0;
-    }
-
-    private List<Token> SubstituteTokens(IReadOnlyList<Token> templateTokens, Dictionary<SymbolPart, IReadOnlyList<Token>> bindings,
-        Dictionary<SymbolPart, List<IReadOnlyList<Token>>> packBindings, SourceText sourceText)
-    {
-        var result = new List<Token>();
+        var result = new List<Token>(templateTokens.Count);
         int i = 0;
 
         while (i < templateTokens.Count)
         {
-            // 1. Check for repetition unrolling: $( ... $pack ... )...
+            // 1. Repetition unrolling: $( ... )..., $( ... )*, $( ... ),*, $( ... )+, $( ... )?
             if (templateTokens[i].Kind is TokenKind.Dollar &&
                 i + 1 < templateTokens.Count &&
                 templateTokens[i + 1].Kind is TokenKind.LeftParen)
             {
                 int closeParenIdx = FindMatchingParen(templateTokens, i + 1);
-
-                if (closeParenIdx > 0 && IsEllipsisAt(templateTokens, closeParenIdx + 1, out int ellipsisLength))
+                if (closeParenIdx > 0 && TryReadTemplateRepetitionSuffix(templateTokens, closeParenIdx + 1, out Token? sepToken, out int suffixLen))
                 {
                     var repetitionBody = SliceTokens(templateTokens, i + 2, closeParenIdx - (i + 2));
-                    var referencedPack = FindReferencedPack(repetitionBody, packBindings);
 
-                    if (referencedPack.HasValue && packBindings.TryGetValue(referencedPack.Value, out var pack))
+                    // a) Prefer hierarchical RepeatGroups from `$(...) * / + / ?` patterns (supports multi-var & nesting).
+                    var referencedRepeatGroup = FindReferencedRepeatGroup(repetitionBody, bindings.RepeatGroups);
+                    if (referencedRepeatGroup is not null)
+                    {
+                        for (int elemIdx = 0; elemIdx < referencedRepeatGroup.Count; elemIdx++)
+                        {
+                            if (elemIdx > 0 && sepToken is not null)
+                                result.Add(CloneTemplateToken(sepToken, expansionId, templateContext, templateTokensSet));
+
+                            var unrolled = SubstituteTokensCore(
+                                repetitionBody,
+                                referencedRepeatGroup[elemIdx],
+                                expansionId,
+                                templateContext,
+                                templateTokensSet,
+                                sourceText);
+                            result.AddRange(unrolled);
+                        }
+
+                        i = closeParenIdx + 1 + suffixLen;
+                        continue;
+                    }
+
+                    // b) Legacy `...` variadic pack unrolling
+                    var referencedPack = FindReferencedPack(repetitionBody, bindings.VariadicPacks);
+                    if (referencedPack.HasValue && bindings.VariadicPacks.TryGetValue(referencedPack.Value, out var pack))
                     {
                         for (int elemIdx = 0; elemIdx < pack.Count; elemIdx++)
                         {
-                            var elementBindings = new Dictionary<SymbolPart, IReadOnlyList<Token>>(bindings)
-                            {
-                                [referencedPack.Value] = pack[elemIdx]
-                            };
+                            if (elemIdx > 0 && sepToken is not null)
+                                result.Add(CloneTemplateToken(sepToken, expansionId, templateContext, templateTokensSet));
+
+                            var elementBindings = bindings.Clone();
+                            elementBindings.Scalars[referencedPack.Value] = new CapturedFragment(pack[elemIdx], MacroParameterKind.TokenStream);
 
                             foreach (var tokenPart in FindAllPackReferences(repetitionBody, referencedPack.Value))
-                            {
-                                elementBindings[tokenPart] = pack[elemIdx];
-                            }
+                                elementBindings.Scalars[tokenPart] = new CapturedFragment(pack[elemIdx], MacroParameterKind.TokenStream);
 
-                            var unrolled = SubstituteTokens(repetitionBody, elementBindings, packBindings, sourceText);
+                            var unrolled = SubstituteTokensCore(
+                                repetitionBody,
+                                elementBindings,
+                                expansionId,
+                                templateContext,
+                                templateTokensSet,
+                                sourceText);
                             result.AddRange(unrolled);
                         }
                     }
 
-                    i = closeParenIdx + 1 + ellipsisLength;
+                    i = closeParenIdx + 1 + suffixLen;
                     continue;
                 }
             }
@@ -466,12 +700,12 @@ internal sealed class MacroExpander
             {
                 var paramPart = new SymbolPart(templateTokens[i + 1]);
 
-                if (packBindings.TryGetValue(paramPart, out var pack))
+                if (bindings.VariadicPacks.TryGetValue(paramPart, out var pack))
                 {
                     for (int elemIdx = 0; elemIdx < pack.Count; elemIdx++)
                     {
                         if (elemIdx > 0)
-                            result.Add(new Token(sourceText, default, TokenKind.Comma, [], []));
+                            result.Add(CloneTemplateToken(new Token(sourceText, default, TokenKind.Comma, [], []), expansionId, templateContext, templateTokensSet));
 
                         result.AddRange(pack[elemIdx]);
                     }
@@ -493,143 +727,576 @@ internal sealed class MacroExpander
                     templateTokens[i + 3].Kind is TokenKind.Identifier)
                 {
                     var paramPart = new SymbolPart(templateTokens[i + 3]);
-                    if (bindings.TryGetValue(paramPart, out var argTokens) && argTokens.Count > 0)
+                    if (bindings.Scalars.TryGetValue(paramPart, out var captured) && captured.Tokens.Count > 0)
                     {
-                        var targetToken = argTokens[^1];
+                        var targetToken = captured.Tokens[^1];
                         string targetName = targetToken.Value;
                         string quoted = $"\"{targetName}\"";
-                        var stringToken = new Token(
-                            new SourceText(quoted),
-                            new TextSpan(0, quoted.Length),
-                            TokenKind.String,
-                            templateTokens[i].LeadingTrivia,
-                            templateTokens[closeParenIdx].TrailingTrivia);
+                        var stringToken = CloneTemplateToken(
+                            new Token(
+                                new SourceText(quoted),
+                                new TextSpan(0, quoted.Length),
+                                TokenKind.String,
+                                templateTokens[i].LeadingTrivia,
+                                templateTokens[closeParenIdx].TrailingTrivia),
+                            expansionId,
+                            templateContext,
+                            templateTokensSet);
 
                         result.Add(stringToken);
                         i = closeParenIdx + 1;
-
                         continue;
                     }
                 }
             }
 
-            // 3. Check for scalar parameter substitution: $param
+            // 3. Scalar parameter substitution: $param (with precedence-preserving grouping for expr/type)
             if (templateTokens[i].Kind is TokenKind.Dollar && i + 1 < templateTokens.Count && templateTokens[i + 1].Kind is TokenKind.Identifier)
             {
                 var paramPart = new SymbolPart(templateTokens[i + 1]);
 
-                if (bindings.TryGetValue(paramPart, out var argTokens))
+                if (bindings.Scalars.TryGetValue(paramPart, out var captured))
                 {
-                    result.AddRange(argTokens);
+                    EmitCapturedFragment(result, captured, sourceText, templateTokens[i].Source);
                     i += 2;
-
                     continue;
                 }
             }
 
-            // Normal token
-            result.Add(templateTokens[i]);
+            // Normal template token: clone and stamp with macro hygiene context
+            result.Add(CloneTemplateToken(templateTokens[i], expansionId, templateContext, templateTokensSet));
             i++;
         }
-
-        // Apply ## token concatenation
-        result = ProcessTokenConcatenation(result, sourceText);
 
         return result;
     }
 
-    private List<Token> ProcessTokenConcatenation(List<Token> tokens, SourceText sourceText)
+    private static bool TryReadTemplateRepetitionSuffix(
+        IReadOnlyList<Token> tokens,
+        int index,
+        out Token? separatorToken,
+        out int length)
     {
-        bool hasConcat = false;
-        for (int k = 0; k < tokens.Count - 1; k++)
+        if (IsEllipsisAt(tokens, index, out int ellipsisLen))
         {
-            if (IsConcatenationOperator(tokens, k))
+            separatorToken = null;
+            length = ellipsisLen;
+            return true;
+        }
+
+        if (index + 1 < tokens.Count &&
+            tokens[index].Kind is not (TokenKind.EndToken or TokenKind.Dollar or TokenKind.LeftParen or TokenKind.RightParen or TokenKind.LeftBracket or TokenKind.RightBracket or TokenKind.LeftBrace or TokenKind.RightBrace) &&
+            tokens[index + 1].Kind is TokenKind.Asterisk or TokenKind.Plus or TokenKind.QuestionMark)
+        {
+            separatorToken = tokens[index];
+            length = 2;
+            return true;
+        }
+
+        if (index < tokens.Count && tokens[index].Kind is TokenKind.Asterisk or TokenKind.Plus or TokenKind.QuestionMark)
+        {
+            separatorToken = null;
+            length = 1;
+            return true;
+        }
+
+        separatorToken = null;
+        length = 0;
+        return false;
+    }
+
+    private static List<MacroMatchBindings>? FindReferencedRepeatGroup(
+        List<Token> tokens,
+        Dictionary<SymbolPart, List<MacroMatchBindings>> repeatGroups)
+    {
+        for (int i = 0; i < tokens.Count - 1; i++)
+        {
+            if (tokens[i].Kind is TokenKind.Dollar && tokens[i + 1].Kind is TokenKind.Identifier)
             {
-                hasConcat = true;
-                break;
+                var part = new SymbolPart(tokens[i + 1]);
+                if (repeatGroups.TryGetValue(part, out var group))
+                    return group;
+            }
+        }
+        return null;
+    }
+
+    private static void EmitCapturedFragment(List<Token> output, CapturedFragment fragment, SourceText sourceText, SourceText? templateSource)
+    {
+        if (!NeedsPrecedenceGrouping(fragment))
+        {
+            output.AddRange(fragment.Tokens);
+            return;
+        }
+
+        var spanSrc = fragment.Tokens[0].Source ?? templateSource ?? sourceText;
+        output.Add(new Token(spanSrc, new TextSpan(fragment.Tokens[0].Span.Start, 0), TokenKind.LeftParen, [], []));
+        output.AddRange(fragment.Tokens);
+        output.Add(new Token(spanSrc, new TextSpan(fragment.Tokens[^1].Span.End, 0), TokenKind.RightParen, [], []));
+    }
+
+    private static bool NeedsPrecedenceGrouping(CapturedFragment fragment)
+    {
+        if (fragment.Tokens.Count <= 1)
+            return false;
+
+        if (fragment.Kind is not (MacroParameterKind.Expression or MacroParameterKind.Type))
+            return false;
+
+        // Already balanced `(...)`
+        if (fragment.Tokens[0].Kind is TokenKind.LeftParen &&
+            fragment.Tokens[^1].Kind is TokenKind.RightParen &&
+            FindMatchingParen(fragment.Tokens, 0) == fragment.Tokens.Count - 1)
+            return false;
+
+        int paren = 0, bracket = 0, brace = 0, angle = 0;
+        for (int i = 0; i < fragment.Tokens.Count; i++)
+        {
+            var tok = fragment.Tokens[i];
+            if (tok.Kind is TokenKind.LeftParen) { paren++; continue; }
+            if (tok.Kind is TokenKind.RightParen && paren > 0) { paren--; continue; }
+            if (tok.Kind is TokenKind.LeftBracket) { bracket++; continue; }
+            if (tok.Kind is TokenKind.RightBracket && bracket > 0) { bracket--; continue; }
+            if (tok.Kind is TokenKind.LeftBrace) { brace++; continue; }
+            if (tok.Kind is TokenKind.RightBrace && brace > 0) { brace--; continue; }
+
+            if (fragment.Kind == MacroParameterKind.Type)
+            {
+                if (tok.Kind is TokenKind.LessThanSign) { angle++; continue; }
+                if (tok.Kind is TokenKind.GreaterThanSign && angle > 0) { angle--; continue; }
+            }
+
+            if (paren == 0 && bracket == 0 && brace == 0 && angle == 0)
+            {
+                if (fragment.Kind == MacroParameterKind.Type)
+                {
+                    if (tok.Kind is not (TokenKind.Identifier or TokenKind.Dot or TokenKind.Colon))
+                        return true;
+                }
+                else
+                {
+                    // Identifiers, member dots, and scope colons form tight postfix/primary chains that work as lvalues and callees.
+                    if (tok.Kind is not (TokenKind.Identifier or TokenKind.Dot or TokenKind.Colon or TokenKind.Integer or TokenKind.Float or TokenKind.String or TokenKind.Char))
+                        return true;
+                }
             }
         }
 
-        if (!hasConcat)
-            return tokens;
+        return false;
+    }
 
+    private Token CloneTemplateToken(Token token, int expansionId, SyntaxContextId templateContext, HashSet<Token> templateTokensSet)
+    {
+        var cloned = new Token(
+            token.Source,
+            token.Span,
+            token.Kind,
+            token.LeadingTrivia,
+            token.TrailingTrivia,
+            token.MatchingKind,
+            token.CustomValue,
+            token.IsEscapedIdentifier);
+
+        if (context is not null && expansionId != 0)
+        {
+            var baseCtx = context.GetSyntaxContext(token);
+            var stamped = baseCtx.IsRoot
+                ? templateContext
+                : context.SyntaxContexts.PushExpansion(baseCtx, expansionId, context.SyntaxContexts.GetDefinitionNode(templateContext), isOpaque: true);
+            context.RegisterSyntaxContext(cloned, stamped);
+        }
+
+        templateTokensSet.Add(cloned);
+        return cloned;
+    }
+
+    internal Token CloneTemplateTokenForQuote(Token token, int expansionId, SyntaxContextId templateContext, HashSet<Token> templateTokensSet) =>
+        CloneTemplateToken(token, expansionId, templateContext, templateTokensSet);
+
+    internal List<Token> ExpandIntrinsicTokenMacrosForQuote(
+        List<Token> tokens,
+        HashSet<Token> templateTokensSet,
+        SyntaxContextId templateContext,
+        SourceText sourceText) =>
+        ExpandIntrinsicTokenMacros(tokens, templateTokensSet, templateContext, sourceText);
+
+    internal bool TryResolveIntrinsicMacroKind(NamedSyntax name, out string kind)
+    {
+        if (scopeIndex is not null)
+        {
+            var (status, entry, _) = scopeIndex.Lookup(name, null);
+            if (status == MacroLookupStatus.Found && entry is not null)
+                return TryGetIntrinsicMacroKind(entry.Declaration, out kind);
+        }
+
+        if (macroTable.TryGetValue(new SymbolPart(MacroScopeIndex.GetLastSegmentName(name)), out var macro))
+            return TryGetIntrinsicMacroKind(macro, out kind);
+
+        kind = string.Empty;
+        return false;
+    }
+
+    internal bool TryExpandAttributeTopLevel(
+        TopLevel originalNode,
+        ExtractedAttributeMacroInvocation extracted,
+        SourceText sourceText,
+        MacroLookupScope? lookupScope,
+        out List<TopLevel> resultNodes) =>
+        TryExpandAttributeCore(
+            originalNode,
+            extracted,
+            sourceText,
+            lookupScope,
+            static (p, toks) => p.ParseTopLevelsSnippet(toks),
+            ExposePublicTopLevelDeclarationNames,
+            out resultNodes);
+
+    internal bool TryExpandAttributeMember(
+        Member originalNode,
+        ExtractedAttributeMacroInvocation extracted,
+        SourceText sourceText,
+        MacroLookupScope? lookupScope,
+        out List<Member> resultNodes) =>
+        TryExpandAttributeCore(
+            originalNode,
+            extracted,
+            sourceText,
+            lookupScope,
+            static (p, toks) => p.ParseMembersSnippet(toks),
+            ExposePublicMemberDeclarationNames,
+            out resultNodes);
+
+    internal bool TryExpandAttributeLocal(
+        Local originalNode,
+        ExtractedAttributeMacroInvocation extracted,
+        SourceText sourceText,
+        MacroLookupScope? lookupScope,
+        out List<Local> resultNodes) =>
+        TryExpandAttributeCore(
+            originalNode,
+            extracted,
+            sourceText,
+            lookupScope,
+            static (p, toks) => p.ParseStatementsSnippet(toks),
+            null,
+            out resultNodes);
+
+    private bool TryExpandAttributeCore<TNode>(
+        TNode originalNode,
+        ExtractedAttributeMacroInvocation extracted,
+        SourceText sourceText,
+        MacroLookupScope? lookupScope,
+        Func<Parser, List<Token>, List<TNode>> parseSnippet,
+        Action<TNode>? onGeneratedNode,
+        out List<TNode> resultNodes) where TNode : SyntaxNode
+    {
+        resultNodes = [];
+        var siteSource = extracted.SiteSource ?? sourceText;
+        var procMacro = ResolveProcMacro(extracted.MacroName, extracted.Kind, lookupScope, extracted.SiteSpan, siteSource, out bool procInacc);
+        if (procMacro is null)
+        {
+            if (procInacc)
+                return false;
+
+            if (extracted.Kind == ProcMacroKind.Attribute)
+            {
+                bool hasDeclarative = (scopeIndex?.Lookup(extracted.MacroName, lookupScope).Status == MacroLookupStatus.Found) ||
+                                      (extracted.MacroName is SimpleName s && macroTable.ContainsKey(new SymbolPart(s.Name)));
+                if (hasDeclarative)
+                {
+                    diagnostics.ReportAttributeMacroRequiresProcMacro(extracted.SiteSpan, MacroScopeIndex.GetLastSegmentName(extracted.MacroName), siteSource);
+                    return false;
+                }
+            }
+
+            diagnostics.ReportUnresolvedMacro(extracted.SiteSpan, extracted.MacroName.ToString() ?? "", siteSource);
+            return false;
+        }
+
+        var origin = CreateProcMacroOrigin(procMacro, extracted.MacroName, extracted.SiteSpan, siteSource, originalNode.ExpansionOrigin);
+        var generatedTokens = procEvaluator.EvaluateProcMacro(procMacro, extracted.ProcArguments, origin, siteSource, diagnostics);
+        if (generatedTokens is null)
+            return false;
+
+        var parsed = ParseSnippetWithOrigin(siteSource, origin, p => parseSnippet(p, generatedTokens));
+        foreach (var node in parsed)
+        {
+            AttachOrigin(node, origin);
+            onGeneratedNode?.Invoke(node);
+        }
+
+        if (extracted.Kind == ProcMacroKind.Derive)
+        {
+            LosslessAttributeExtractor.ApplyUpdatedAttributes(originalNode, extracted.UpdatedAttributes);
+            resultNodes.Add(originalNode);
+            resultNodes.AddRange(parsed);
+        }
+        else
+        {
+            resultNodes.AddRange(parsed);
+        }
+
+        return true;
+    }
+
+    private List<Token>? TryExpandIntrinsicExpressionTokens(string intrinsicKind, MacroInvocationExpression invocation, SourceText sourceText)
+    {
+        var invSource = invocation.DollarToken.Source ?? sourceText;
+        var span = GetInvocationSpan(invocation);
+
+        switch (intrinsicKind)
+        {
+            case "Concat":
+                return ExpandDirectConcatInvocation(invocation, sourceText);
+
+            case "Stringify":
+            {
+                string rendered = RenderTokensText(invocation.BodyTokens);
+                string quoted = $"\"{EscapeStringLiteral(rendered)}\"";
+                return [new Token(new SourceText(quoted), new TextSpan(0, quoted.Length), TokenKind.String, [], [])];
+            }
+
+            case "File":
+            {
+                string path = invSource.FilePath ?? sourceText.FilePath ?? "<single-file>";
+                string quoted = $"\"{EscapeStringLiteral(path)}\"";
+                return [new Token(new SourceText(quoted), new TextSpan(0, quoted.Length), TokenKind.String, [], [])];
+            }
+
+            case "Line":
+            {
+                var info = TextSpanInfo.FromSpan(span, invSource);
+                string textNum = info.StartLocation.Line.ToString();
+                return [new Token(new SourceText(textNum), new TextSpan(0, textNum.Length), TokenKind.Integer, [], [])];
+            }
+
+            case "Column":
+            {
+                var info = TextSpanInfo.FromSpan(span, invSource);
+                string textNum = info.StartLocation.Column.ToString();
+                return [new Token(new SourceText(textNum), new TextSpan(0, textNum.Length), TokenKind.Integer, [], [])];
+            }
+
+            case "CompileError":
+            {
+                string msg = ExtractMacroMessage(invocation);
+                diagnostics.ReportMacroCompileError(span, msg, invSource);
+                return [];
+            }
+
+            case "CompileWarning":
+            {
+                string msg = ExtractMacroMessage(invocation);
+                diagnostics.ReportMacroCompileWarning(span, msg, invSource);
+                return
+                [
+                    new Token(invSource, new TextSpan(span.Start, 0), TokenKind.LeftParen, [], []),
+                    new Token(invSource, new TextSpan(span.End, 0), TokenKind.RightParen, [], [])
+                ];
+            }
+
+            default:
+                return null;
+        }
+    }
+
+    private static string RenderTokensText(IReadOnlyList<Token> tokens)
+    {
+        if (tokens.Count == 0)
+            return string.Empty;
+
+        var sb = new System.Text.StringBuilder();
+        for (int i = 0; i < tokens.Count; i++)
+        {
+            if (i > 0 && (tokens[i - 1].TrailingTrivia.Length > 0 || tokens[i].LeadingTrivia.Length > 0))
+                sb.Append(' ');
+            sb.Append(tokens[i].Value);
+        }
+        return sb.ToString();
+    }
+
+    private static string EscapeStringLiteral(string value) =>
+        value.Replace("\\", "\\\\").Replace("\"", "\\\"").Replace("\r", "\\r").Replace("\n", "\\n").Replace("\t", "\\t");
+
+    private static string ExtractMacroMessage(MacroInvocationExpression invocation)
+    {
+        if (invocation.Arguments.Count > 0 && invocation.Arguments[0].Tokens.Count > 0)
+        {
+            var firstTok = invocation.Arguments[0].Tokens[0];
+            if (firstTok.Kind is TokenKind.String or TokenKind.SuffixedString)
+                return UnquoteStringLiteral(firstTok.Value);
+            return RenderTokensText(invocation.Arguments[0].Tokens);
+        }
+        return invocation.BodyTokens.Count > 0 ? RenderTokensText(invocation.BodyTokens) : "compile error";
+    }
+
+    private static bool LooksLikeStatementBlockTokens(List<Token> tokens)
+    {
+        int brace = 0, paren = 0, bracket = 0;
+        for (int i = 0; i < tokens.Count; i++)
+        {
+            var k = tokens[i].Kind;
+            if (k is TokenKind.LeftBrace) brace++;
+            else if (k is TokenKind.RightBrace && brace > 0) brace--;
+            else if (k is TokenKind.LeftParen) paren++;
+            else if (k is TokenKind.RightParen && paren > 0) paren--;
+            else if (k is TokenKind.LeftBracket) bracket++;
+            else if (k is TokenKind.RightBracket && bracket > 0) bracket--;
+            else if (k is TokenKind.Semicolon && brace == 0 && paren == 0 && bracket == 0)
+                return true;
+        }
+        return false;
+    }
+
+    internal bool TryGetIntrinsicMacroKind(MacroDeclaration macro, out string kind) =>
+        TryGetIntrinsicMacroKind(macro, intrinsicMacroAttributeNames, out kind);
+
+    public static bool TryGetIntrinsicMacroKind(MacroDeclaration macro, IReadOnlySet<string> attrNames, out string kind)
+    {
+        foreach (var list in macro.Attributes)
+        {
+            foreach (var app in list.Attributes)
+            {
+                if (app.IsMacroAttribute)
+                    continue;
+
+                var attrName = app.Name switch
+                {
+                    QualifiedName qual => qual.Parts[^1].ToString(),
+                    ScopeQualifiedName scopeQual => scopeQual.MemberName.ToString(),
+                    _ => app.Name.ToString()
+                };
+
+                if (attrName is null || !attrNames.Contains(attrName))
+                    continue;
+
+                if (app.Arguments.Count == 1 &&
+                    app.Arguments[0] is LiteralExpression lit &&
+                    lit.Literal.Kind is TokenKind.String)
+                {
+                    kind = UnquoteStringLiteral(lit.Literal.Value);
+                    return true;
+                }
+            }
+        }
+
+        kind = string.Empty;
+        return false;
+    }
+
+    private List<Token> ExpandIntrinsicTokenMacros(
+        List<Token> tokens,
+        HashSet<Token> templateTokensSet,
+        SyntaxContextId templateContext,
+        SourceText sourceText)
+    {
         var result = new List<Token>(tokens.Count);
         int i = 0;
 
         while (i < tokens.Count)
         {
-            if (IsConcatenationOperator(tokens, i))
+            if (tokens[i].Kind is TokenKind.Dollar &&
+                i + 2 < tokens.Count &&
+                tokens[i + 1].Kind is TokenKind.Identifier &&
+                tokens[i + 2].Kind is TokenKind.LeftParen)
             {
-                var hash1 = tokens[i];
-                var hash2 = tokens[i + 1];
-
-                if (result.Count == 0)
+                var macroPart = new SymbolPart(tokens[i + 1]);
+                if (macroTable.TryGetValue(macroPart, out var macro) &&
+                    TryGetIntrinsicMacroKind(macro, out var intrinsicKind) &&
+                    intrinsicKind == "Concat")
                 {
-                    diagnostics.ReportInvalidTokenConcatenation(hash1.Span, "'##' cannot appear at the start of a macro template", hash1.Source ?? sourceText);
-                    i += 2;
-
-                    continue;
-                }
-
-                if (i + 2 >= tokens.Count)
-                {
-                    diagnostics.ReportInvalidTokenConcatenation(hash2.Span, "'##' cannot appear at the end of a macro template", hash2.Source ?? sourceText);
-                    i += 2;
-
-                    continue;
-                }
-
-                var left = result[^1];
-                var right = tokens[i + 2];
-
-                if (TryConcatenateTokens(left, right, out var mergedToken))
-                {
-                    result[^1] = mergedToken!;
-                    i += 3;
-                }
-                else
-                {
-                    bool sameSource = ReferenceEquals(left.Source, right.Source);
-                    var errorSource = (sameSource ? left.Source : hash1.Source) ?? sourceText;
-                    var errorSpan = sameSource
-                        ? new TextSpan(left.Span.Start, Math.Max(0, right.Span.End - left.Span.Start))
-                        : hash1.Span;
-                    diagnostics.ReportInvalidTokenConcatenation(
-                        errorSpan,
-                        $"pasting '{left.Value}' and '{right.Value}' does not result in a valid token",
-                        errorSource);
-
-                    i += 3;
+                    int closeParenIdx = FindMatchingParen(tokens, i + 2);
+                    if (closeParenIdx > i + 2)
+                    {
+                        var innerTokens = SliceTokens(tokens, i + 3, closeParenIdx - (i + 3));
+                        var expandedInner = ExpandIntrinsicTokenMacros(innerTokens, templateTokensSet, templateContext, sourceText);
+                        if (TryEvaluateConcatTokens(expandedInner, tokens[i], tokens[closeParenIdx], templateTokensSet, templateContext, sourceText, out var mergedToken))
+                        {
+                            result.Add(mergedToken!);
+                        }
+                        i = closeParenIdx + 1;
+                        continue;
+                    }
                 }
             }
-            else
-            {
-                result.Add(tokens[i]);
-                i++;
-            }
+
+            result.Add(tokens[i]);
+            i++;
         }
 
         return result;
     }
 
-    private static bool IsConcatenationOperator(IReadOnlyList<Token> tokens, int index)
+    private List<Token>? ExpandDirectConcatInvocation(MacroInvocationExpression invocation, SourceText sourceText)
     {
-        if (index + 1 >= tokens.Count)
-            return false;
+        var combined = new List<Token>();
+        for (int i = 0; i < invocation.Arguments.Count; i++)
+        {
+            if (i > 0)
+                combined.Add(new Token(sourceText, default, TokenKind.Comma, [], []));
+            combined.AddRange(invocation.Arguments[i].Tokens);
+        }
 
-        var t1 = tokens[index];
-        var t2 = tokens[index + 1];
+        var dummySet = new HashSet<Token>(ReferenceEqualityComparer.Instance);
+        var expandedInner = ExpandIntrinsicTokenMacros(combined, dummySet, SyntaxContextId.Root, sourceText);
+        if (!TryEvaluateConcatTokens(
+                expandedInner,
+                invocation.DollarToken,
+                invocation.CloseDelimiter ?? GetTrailingNameToken(invocation.Name),
+                dummySet,
+                SyntaxContextId.Root,
+                sourceText,
+                out var merged))
+        {
+            return null;
+        }
 
-        return t1.Kind is TokenKind.Octothorpe &&
-               t2.Kind is TokenKind.Octothorpe &&
-               t1.Span.End == t2.Span.Start &&
-               t1.TrailingTrivia.Length == 0 &&
-               t2.LeadingTrivia.Length == 0;
+        return [merged!];
     }
 
-    private static bool TryConcatenateTokens(Token a, Token b, out Token? mergedToken)
+    private bool TryEvaluateConcatTokens(
+        List<Token> argumentTokens,
+        Token startToken,
+        Token endToken,
+        HashSet<Token> templateTokensSet,
+        SyntaxContextId templateContext,
+        SourceText sourceText,
+        out Token? mergedToken)
     {
-        string combined = a.Value + b.Value;
+        var sb = new System.Text.StringBuilder();
+        bool allFromTemplate = templateTokensSet.Count > 0 && templateContext.IsMacroGenerated;
+        SyntaxContextId? callerOrParamContext = null;
+        var argSourceTokens = new List<Token>();
+
+        int depth = 0;
+        for (int i = 0; i < argumentTokens.Count; i++)
+        {
+            var tok = argumentTokens[i];
+            if (tok.Kind is TokenKind.LeftParen or TokenKind.LeftBracket or TokenKind.LeftBrace)
+            {
+                depth++;
+            }
+            else if (tok.Kind is TokenKind.RightParen or TokenKind.RightBracket or TokenKind.RightBrace)
+            {
+                if (depth > 0)
+                    depth--;
+            }
+            else if (depth == 0 && tok.Kind is TokenKind.Comma)
+            {
+                continue;
+            }
+
+            argSourceTokens.Add(tok);
+            if (!templateTokensSet.Contains(tok))
+            {
+                allFromTemplate = false;
+                callerOrParamContext ??= context?.GetSyntaxContext(tok) ?? SyntaxContextId.Root;
+            }
+
+            sb.Append(tok.Kind is TokenKind.String ? UnquoteStringLiteral(tok.Value) : tok.Value);
+        }
+
+        string combined = sb.ToString();
         var dummyDiagnostics = new DiagnosticsManager();
         var lexer = new Lexer(new SourceText(combined), dummyDiagnostics);
         var lexedTokens = lexer.Lex();
@@ -643,106 +1310,143 @@ internal sealed class MacroExpander
                 lexedTokens[0].Source,
                 lexedTokens[0].Span,
                 lexedTokens[0].Kind,
-                a.LeadingTrivia,
-                b.TrailingTrivia,
-                lexedTokens[0].MatchingKind);
+                startToken.LeadingTrivia,
+                endToken.TrailingTrivia,
+                lexedTokens[0].MatchingKind,
+                lexedTokens[0].CustomValue,
+                lexedTokens[0].IsEscapedIdentifier);
+
+            if (context is not null)
+            {
+                var targetCtx = allFromTemplate ? templateContext : (callerOrParamContext ?? SyntaxContextId.Root);
+                if (targetCtx.IsMacroGenerated)
+                    context.RegisterSyntaxContext(mergedToken, targetCtx);
+            }
+
+            if (allFromTemplate)
+                templateTokensSet.Add(mergedToken);
 
             return true;
         }
+
+        Token? first = argSourceTokens.Count > 0 ? argSourceTokens[0] : startToken;
+        Token? last = argSourceTokens.Count > 0 ? argSourceTokens[^1] : endToken;
+        bool sameSource = ReferenceEquals(first.Source, last.Source);
+        var errorSource = (sameSource ? first.Source : startToken.Source) ?? sourceText;
+        var errorSpan = sameSource
+            ? new TextSpan(first.Span.Start, Math.Max(0, last.Span.End - first.Span.Start))
+            : TextSpan.FromBounds(startToken.Span.Start, endToken.Span.End);
+
+        diagnostics.ReportInvalidTokenConcatenation(
+            errorSpan,
+            $"concatenating '{combined}' does not result in a valid token",
+            errorSource);
 
         mergedToken = null;
         return false;
     }
 
-    private static HashSet<SymbolPart> FindMacroLocalNames(
-        IReadOnlyList<Token> templateTokens,
-        Dictionary<SymbolPart, IReadOnlyList<Token>> bindings,
-        Dictionary<SymbolPart, List<IReadOnlyList<Token>>> packBindings)
+    private static string UnquoteStringLiteral(string raw)
     {
-        var localNames = new HashSet<SymbolPart>();
-
-        for (int i = 0; i < templateTokens.Count - 1; i++)
-        {
-            if (templateTokens[i].MatchingKind is MatchingKeywordKind.Var && templateTokens[i + 1].Kind is TokenKind.Identifier)
-            {
-                var varPart = new SymbolPart(templateTokens[i + 1]);
-
-                if (!bindings.ContainsKey(varPart) && !packBindings.ContainsKey(varPart))
-                    localNames.Add(varPart);
-            }
-        }
-
-        return localNames;
+        if (raw.Length >= 2 && raw[0] == '"' && raw[^1] == '"')
+            return raw[1..^1];
+        return raw;
     }
 
-    private HygieneId ResolveMacroHygiene(
-        IEnumerable<SyntaxNode> nodes,
-        HashSet<SymbolPart> localNames,
-        HygieneId initialHygieneId,
-        HashSet<Token> templateTokensSet)
+    private void ExposePublicTopLevelDeclarationNames(TopLevel node)
     {
-        foreach (var node in nodes)
-            CollectTemplateVariableLocals(node, localNames, templateTokensSet);
-
-        if (initialHygieneId.IsMacroGenerated)
-            return initialHygieneId;
-
-        return localNames.Count > 0 ? new HygieneId(++hygieneCounter) : HygieneId.Root;
-    }
-
-    private static void CollectTemplateVariableLocals(
-        SyntaxNode? node,
-        HashSet<SymbolPart> localNames,
-        HashSet<Token> templateTokensSet)
-    {
-        if (node is null)
-            return;
-
-        if (node is VariableDeclarator declarator &&
-            declarator.Identifier is SimpleName simple &&
-            templateTokensSet.Contains(simple.Name))
-        {
-            localNames.Add(new SymbolPart(simple.Name));
-        }
-
-        foreach ((_, SyntaxNode child) in SyntaxSpan.GetChildren(node))
-            CollectTemplateVariableLocals(child, localNames, templateTokensSet);
-    }
-
-    private void TagHygiene(
-        SyntaxNode? node,
-        HashSet<SymbolPart> localNames,
-        HygieneId hygieneId,
-        HashSet<Token> templateTokensSet)
-    {
-        if (node is null || context is null)
-            return;
-
         switch (node)
         {
-            case VariableDeclarator declarator:
-                if (declarator.Identifier is SimpleName simple &&
-                    templateTokensSet.Contains(simple.Name) &&
-                    localNames.Contains(new SymbolPart(simple.Name)))
-                {
-                    context.RegisterHygiene(declarator.Identifier, hygieneId);
-                    context.RegisterHygiene(declarator, hygieneId);
-                    context.RegisterHygiene(simple.Name, hygieneId);
-                }
+            case TopLevelTypeDeclaration t when !HasPrivateModifier(t.Type.Modifiers):
+                ExposeNamedSyntaxToken(t.Type.Name);
                 break;
-
-            case IdentifierNameExpression identExpr:
-                if (templateTokensSet.Contains(identExpr.Identifier) &&
-                    localNames.Contains(new SymbolPart(identExpr.Identifier)))
-                {
-                    context.RegisterHygiene(identExpr, hygieneId);
-                    context.RegisterHygiene(identExpr.Identifier, hygieneId);
-                }
+            case TopLevelFunctionDeclaration f when !HasPrivateModifier(f.Function.Signature.Modifiers):
+                ExposeNamedSyntaxToken(f.Function.Signature.Identifier);
+                break;
+            case TopLevelVariableDeclaration v when !HasPrivateModifier(v.Declaration.Modifiers):
+                ExposeNamedSyntaxToken(v.Declaration.Declarator.Identifier);
+                break;
+            case TopLevelConstantDeclaration c when !HasPrivateModifier(c.Declaration.Modifiers):
+                ExposeNamedSyntaxToken(c.Declaration.Identifier);
+                break;
+            case TopLevelAliasDeclaration a:
+                ExposeNamedSyntaxToken(a.Alias.Name);
+                break;
+            case TopLevelAttributeDeclaration attr when !HasPrivateModifier(attr.Attribute.Modifiers):
+                ExposeNamedSyntaxToken(attr.Attribute.Name);
                 break;
         }
+    }
 
-        foreach ((_, SyntaxNode child) in SyntaxSpan.GetChildren(node))
-            TagHygiene(child, localNames, hygieneId, templateTokensSet);
+    private void ExposePublicMemberDeclarationNames(Member node)
+    {
+        switch (node)
+        {
+            case MemberTypeDeclaration t when !HasPrivateModifier(t.Type.Modifiers):
+                ExposeNamedSyntaxToken(t.Type.Name);
+                break;
+            case MemberFunctionDeclaration f when !HasPrivateModifier(f.Function.Signature.Modifiers):
+                ExposeNamedSyntaxToken(f.Function.Signature.Identifier);
+                break;
+            case MemberFieldDeclaration v when !HasPrivateModifier(v.Declaration.Modifiers):
+                ExposeNamedSyntaxToken(v.Declaration.Declarator.Identifier);
+                break;
+            case MemberPropertyDeclaration p when !HasPrivateModifier(p.Modifiers):
+                ExposeNamedSyntaxToken(p.Identifier);
+                break;
+            case MemberConstantDeclaration c when !HasPrivateModifier(c.Declaration.Modifiers):
+                ExposeNamedSyntaxToken(c.Declaration.Identifier);
+                break;
+            case MemberAliasDeclaration a:
+                ExposeNamedSyntaxToken(a.Alias.Name);
+                break;
+            case MemberAttributeDeclaration attr when !HasPrivateModifier(attr.Attribute.Modifiers):
+                ExposeNamedSyntaxToken(attr.Attribute.Name);
+                break;
+        }
+    }
+
+    private static bool HasPrivateModifier(IReadOnlyList<Token> modifiers)
+    {
+        for (int i = 0; i < modifiers.Count; i++)
+        {
+            if (modifiers[i].MatchingKind is MatchingKeywordKind.Private)
+                return true;
+        }
+        return false;
+    }
+
+    private void ExposeNamedSyntaxToken(NamedSyntax? named)
+    {
+        switch (named)
+        {
+            case SimpleName s:
+                ExposeTokenToCallSite(s.Name);
+                break;
+            case GenericName g:
+                ExposeTokenToCallSite(g.Name);
+                break;
+            case QualifiedName q when q.Parts.Count > 0:
+                ExposeNamedSyntaxToken(q.Parts[^1]);
+                break;
+            case ScopeQualifiedName sq:
+                ExposeNamedSyntaxToken(sq.MemberName);
+                break;
+            case TupleName tuple:
+                foreach (var elem in tuple.Elements)
+                    ExposeNamedSyntaxToken(elem);
+                break;
+        }
+    }
+
+    private void ExposeTokenToCallSite(Token token)
+    {
+        if (context is null)
+            return;
+
+        var current = context.GetSyntaxContext(token);
+        if (current.IsMacroGenerated)
+            context.RegisterSyntaxContext(token, context.SyntaxContexts.ExposeToCallSite(current));
     }
 
     private static int FindMatchingParen(IReadOnlyList<Token> tokens, int openParenIdx)

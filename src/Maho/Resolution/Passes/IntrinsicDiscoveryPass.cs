@@ -35,14 +35,16 @@ internal sealed partial class IntrinsicDiscoveryPass : ResolutionPass
         // 2. Discover & retroactively verify IntrinsicType attribute
         var candidateAttr = DiscoverAndValidateIntrinsicAttribute();
 
-        // 3. Discover all types applying IntrinsicType
+        // 3. Discover all types applying IntrinsicType and IntrinsicConstType
         DiscoverAndValidateIntrinsicTypes(candidateAttr);
+        DiscoverAndValidateIntrinsicConstTypes();
 
         // 4. Discover and validate operator functions on interfaces
         DiscoverAndValidateOperatorFunctions();
 
-        // 5. Discover and validate intrinsic functions and properties
+        // 5. Discover and validate intrinsic functions, const functions, and properties
         DiscoverAndValidateIntrinsicFunctions();
+        DiscoverAndValidateIntrinsicConstFunctions();
         DiscoverAndValidateIntrinsicProperties();
     }
 
@@ -55,6 +57,9 @@ internal sealed partial class IntrinsicDiscoveryPass : ResolutionPass
         {
             if (context.DiscoveredIntrinsics.IntrinsicTypeAttribute is null && project.DiscoveredIntrinsics.IntrinsicTypeAttribute is not null)
                 context.DiscoveredIntrinsics.IntrinsicTypeAttribute = project.DiscoveredIntrinsics.IntrinsicTypeAttribute;
+
+            if (context.DiscoveredIntrinsics.IntrinsicConstTypeAttribute is null && project.DiscoveredIntrinsics.IntrinsicConstTypeAttribute is not null)
+                context.DiscoveredIntrinsics.IntrinsicConstTypeAttribute = project.DiscoveredIntrinsics.IntrinsicConstTypeAttribute;
 
             foreach (var (name, handle) in project.DiscoveredIntrinsics.All)
             {
@@ -73,6 +78,23 @@ internal sealed partial class IntrinsicDiscoveryPass : ResolutionPass
                 context.DiscoveredIntrinsics.Register(name, handle, span, source);
             }
 
+            foreach (var (name, handle) in project.DiscoveredIntrinsics.AllConst)
+            {
+                project.DiscoveredIntrinsics.TryGetConstDeclarationInfo(name, out var span, out var source);
+
+                if (context.DiscoveredIntrinsics.TryGetConst(name, out var existingHandle))
+                {
+                    if (existingHandle != handle)
+                    {
+                        context.DiscoveredIntrinsics.TryGetConstDeclarationInfo(name, out var existingSpan, out var existingSource);
+                        context.Diagnostics.ReportDuplicateIntrinsicType(name, span, existingSpan, source, existingSource);
+                    }
+                    continue;
+                }
+
+                context.DiscoveredIntrinsics.RegisterConst(name, handle, span, source);
+            }
+
             if (context.DiscoveredOperators.OperatorFunctionAttribute is null && project.DiscoveredOperators.OperatorFunctionAttribute is not null)
                 context.DiscoveredOperators.OperatorFunctionAttribute = project.DiscoveredOperators.OperatorFunctionAttribute;
 
@@ -81,6 +103,35 @@ internal sealed partial class IntrinsicDiscoveryPass : ResolutionPass
 
             if (context.DiscoveredOperators.IntrinsicPropertyAttribute is null && project.DiscoveredOperators.IntrinsicPropertyAttribute is not null)
                 context.DiscoveredOperators.IntrinsicPropertyAttribute = project.DiscoveredOperators.IntrinsicPropertyAttribute;
+
+            if (context.DiscoveredOperators.IntrinsicMacroAttribute is null && project.DiscoveredOperators.IntrinsicMacroAttribute is not null)
+                context.DiscoveredOperators.IntrinsicMacroAttribute = project.DiscoveredOperators.IntrinsicMacroAttribute;
+
+            if (context.DiscoveredOperators.IntrinsicConstFuncAttribute is null && project.DiscoveredOperators.IntrinsicConstFuncAttribute is not null)
+                context.DiscoveredOperators.IntrinsicConstFuncAttribute = project.DiscoveredOperators.IntrinsicConstFuncAttribute;
+
+            foreach (var fn in project.FunctionSymbols)
+            {
+                if (fn.IntrinsicConstSignature is { } sig)
+                {
+                    var handle = ResolutionContext.GetHandle(fn);
+                    if (project.DiscoveredOperators.TryGetBoundConstContract(handle, out var contract))
+                        context.DiscoveredOperators.BindConstFunc(handle, sig, contract);
+                    else
+                        context.DiscoveredOperators.RegisterConstFunc(handle, sig);
+                }
+            }
+            foreach (var m in project.MethodSymbols)
+            {
+                if (m.IntrinsicConstSignature is { } sig)
+                {
+                    var handle = ResolutionContext.GetHandle(m);
+                    if (project.DiscoveredOperators.TryGetBoundConstContract(handle, out var contract))
+                        context.DiscoveredOperators.BindConstFunc(handle, sig, contract);
+                    else
+                        context.DiscoveredOperators.RegisterConstFunc(handle, sig);
+                }
+            }
 
             foreach (var (opKind, list) in project.DiscoveredOperators.AllByKind)
             {
@@ -108,7 +159,10 @@ internal sealed partial class IntrinsicDiscoveryPass : ResolutionPass
                 attr.Name.Text != KnownIntrinsics.IntrinsicTypeAttribute &&
                 attr.Name.Text != KnownIntrinsics.OperatorFunctionAttribute &&
                 attr.Name.Text != KnownIntrinsics.IntrinsicFunctionAttribute &&
-                attr.Name.Text != KnownIntrinsics.IntrinsicPropertyAttribute)
+                attr.Name.Text != KnownIntrinsics.IntrinsicPropertyAttribute &&
+                attr.Name.Text != KnownIntrinsics.IntrinsicMacroAttribute &&
+                attr.Name.Text != KnownIntrinsics.IntrinsicConstTypeAttribute &&
+                attr.Name.Text != KnownIntrinsics.IntrinsicConstFuncAttribute)
             {
                 var span = attr.Syntax?.Name.GetSpan() ?? default;
                 context.Diagnostics.ReportUnknownIntrinsicAttribute(span, attr.Name.Text, attr.Syntax?.GetSource());
@@ -129,6 +183,21 @@ internal sealed partial class IntrinsicDiscoveryPass : ResolutionPass
             {
                 if (HasSingleAttributeParameter(attr, KnownIntrinsics.IntrinsicPropertyAttribute, isMarkedIntrinsic))
                     context.DiscoveredOperators.IntrinsicPropertyAttribute = attr;
+            }
+            else if (attr.Name.Text == KnownIntrinsics.IntrinsicMacroAttribute)
+            {
+                if (HasSingleAttributeParameter(attr, KnownIntrinsics.IntrinsicMacroAttribute, isMarkedIntrinsic))
+                    context.DiscoveredOperators.IntrinsicMacroAttribute = attr;
+            }
+            else if (attr.Name.Text == KnownIntrinsics.IntrinsicConstTypeAttribute)
+            {
+                if (HasSingleAttributeParameter(attr, KnownIntrinsics.IntrinsicConstTypeAttribute, isMarkedIntrinsic))
+                    context.DiscoveredIntrinsics.IntrinsicConstTypeAttribute = attr;
+            }
+            else if (attr.Name.Text == KnownIntrinsics.IntrinsicConstFuncAttribute)
+            {
+                if (HasSingleAttributeParameter(attr, KnownIntrinsics.IntrinsicConstFuncAttribute, isMarkedIntrinsic))
+                    context.DiscoveredOperators.IntrinsicConstFuncAttribute = attr;
             }
             else if (attr.Name.Text == KnownIntrinsics.IntrinsicTypeAttribute)
             {
@@ -224,6 +293,9 @@ internal sealed partial class IntrinsicDiscoveryPass : ResolutionPass
         ValidateStrIntrinsicAttribute(context.DiscoveredOperators.OperatorFunctionAttribute, KnownIntrinsics.OperatorFunctionAttribute, candidateStrHandle);
         ValidateStrIntrinsicAttribute(context.DiscoveredOperators.IntrinsicFunctionAttribute, KnownIntrinsics.IntrinsicFunctionAttribute, candidateStrHandle);
         ValidateStrIntrinsicAttribute(context.DiscoveredOperators.IntrinsicPropertyAttribute, KnownIntrinsics.IntrinsicPropertyAttribute, candidateStrHandle);
+        ValidateStrIntrinsicAttribute(context.DiscoveredOperators.IntrinsicMacroAttribute, KnownIntrinsics.IntrinsicMacroAttribute, candidateStrHandle);
+        ValidateStrIntrinsicAttribute(context.DiscoveredIntrinsics.IntrinsicConstTypeAttribute, KnownIntrinsics.IntrinsicConstTypeAttribute, candidateStrHandle);
+        ValidateStrIntrinsicAttribute(context.DiscoveredOperators.IntrinsicConstFuncAttribute, KnownIntrinsics.IntrinsicConstFuncAttribute, candidateStrHandle);
 
         context.DiscoveredIntrinsics.IntrinsicTypeAttribute = candidateAttr;
         return candidateAttr;
@@ -365,5 +437,49 @@ internal sealed partial class IntrinsicDiscoveryPass : ResolutionPass
 
         // Group 6: Optional
         ValidateOptional(typesByIntrinsic);
+    }
+
+    private void DiscoverAndValidateIntrinsicConstTypes()
+    {
+        var constTypeAttr = context.DiscoveredIntrinsics.IntrinsicConstTypeAttribute;
+        if (constTypeAttr is null)
+            return;
+
+        var applications = CollectIntrinsicApplications(constTypeAttr, KnownIntrinsics.IntrinsicConstTypeAttribute);
+        foreach (var app in applications)
+        {
+            if (!KnownIntrinsics.AllKnownConstTypes.Contains(app.IntrinsicLiteral))
+            {
+                context.Diagnostics.ReportUnknownIntrinsicType(app.ArgumentSpan, app.IntrinsicLiteral, app.Source);
+                continue;
+            }
+
+            bool isConstType = app.Symbol switch
+            {
+                TypeSymbol ts => ts.Flags.HasFlag(TypeFlags.ConstOnly),
+                NestedTypeSymbol nts => nts.Flags.HasFlag(TypeFlags.ConstOnly),
+                _ => false
+            };
+
+            if (!isConstType)
+            {
+                context.Diagnostics.ReportInvalidIntrinsicAttributeSignature(
+                    app.Span,
+                    $"type '{app.Symbol.Name.Text}' marked with [{KnownIntrinsics.IntrinsicConstTypeAttribute}] must be declared 'constonly'",
+                    app.Source,
+                    KnownIntrinsics.IntrinsicConstTypeAttribute);
+                continue;
+            }
+
+            var handle = ResolutionContext.GetHandle(app.Symbol);
+            if (context.DiscoveredIntrinsics.TryGetConst(app.IntrinsicLiteral, out var existingHandle) && existingHandle != handle)
+            {
+                context.DiscoveredIntrinsics.TryGetConstDeclarationInfo(app.IntrinsicLiteral, out var existingSpan, out var existingSource);
+                context.Diagnostics.ReportDuplicateIntrinsicType(app.IntrinsicLiteral, app.Span, existingSpan, app.Source, existingSource);
+                continue;
+            }
+
+            context.DiscoveredIntrinsics.RegisterConst(app.IntrinsicLiteral, handle, app.Span, app.Source);
+        }
     }
 }

@@ -19,4 +19,6 @@ internal enum TypeFlags : ulong
     Protected   = 1UL << 10,
     Closed      = 1UL << 11,
     NonInherit  = 1UL << 12,
+    Const       = 1UL << 13,
+    ConstOnly   = 1UL << 14,
 }

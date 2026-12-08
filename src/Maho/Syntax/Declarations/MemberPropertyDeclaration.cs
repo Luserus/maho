@@ -6,7 +6,7 @@ namespace Maho.Syntax;
 internal sealed class MemberPropertyDeclaration : Member
 {
     /// <summary> Attributes attached to the property declaration. </summary>
-    public IReadOnlyList<AttributeListSyntax> Attributes { get; }
+    public IReadOnlyList<AttributeListSyntax> Attributes { get; internal set; }
     /// <summary> Modifiers attached to the property declaration. </summary>
     public IReadOnlyList<Token> Modifiers { get; }
     /// <summary> Declared property type. </summary>

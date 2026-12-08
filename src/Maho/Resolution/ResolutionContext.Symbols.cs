@@ -293,6 +293,11 @@ internal sealed partial class ResolutionContext
                     var method = GetMethodSymbol(parent.Value);
                     method?.LocalVariables.Add(sinkSym);
                 }
+                else if (parent is { Kind: SymbolKind.ProcMacro })
+                {
+                    var pm = GetProcMacroSymbol(parent.Value);
+                    pm?.LocalVariables.Add(sinkSym);
+                }
             }
 
             Register(enclosingScope, sinkSym);
@@ -315,6 +320,15 @@ internal sealed partial class ResolutionContext
             id = new SymbolID(method.LocalVariables.Count);
             var symbol = TrackSymbol(new LocalVariableSymbol(id, enclosingScope, name, parent, syntax));
             method.LocalVariables.Add(symbol);
+            Register(enclosingScope, symbol);
+            return symbol;
+        }
+        else if (parent is { Kind: SymbolKind.ProcMacro, ID: var procMacroId } && (int)procMacroId >= 0 && (int)procMacroId < ProcMacroSymbols.Count)
+        {
+            var pm = ProcMacroSymbols[procMacroId];
+            id = new SymbolID(pm.LocalVariables.Count);
+            var symbol = TrackSymbol(new LocalVariableSymbol(id, enclosingScope, name, parent, syntax));
+            pm.LocalVariables.Add(symbol);
             Register(enclosingScope, symbol);
             return symbol;
         }
@@ -450,6 +464,53 @@ internal sealed partial class ResolutionContext
 
         Register(enclosingScope, symbol, containingNamespace);
         return symbol;
+    }
+
+    public ProcMacroSymbol CreateProcMacroSymbol(Scope enclosingScope, SymbolPart name, SymbolHandle? containingSymbol, ProcMacroDeclaration syntax)
+    {
+        bool isSink = name.Text == "_" || enclosingScope.IsSink;
+        SymbolID id = isSink ? new SymbolID(sinkID--) : procMacroID++;
+        var symbol = TrackSymbol(new ProcMacroSymbol(id, enclosingScope, name, containingSymbol, syntax));
+
+        if (isSink)
+        {
+            SinkSymbols.ProcMacroSymbols.Add(symbol);
+            sinkSymbolsByHandle[GetHandle(symbol)] = symbol;
+        }
+        else
+            ProcMacroSymbols.Add(symbol);
+
+        Register(enclosingScope, symbol);
+        return symbol;
+    }
+
+    public ProcMacroSymbol CreateProcMacroSymbol(Scope enclosingScope, SymbolPart name, NamespaceTrieNode? containingNamespace, ProcMacroDeclaration syntax)
+    {
+        bool isSink = name.Text == "_" || enclosingScope.IsSink;
+        SymbolID id = isSink ? new SymbolID(sinkID--) : procMacroID++;
+        var symbol = TrackSymbol(new ProcMacroSymbol(id, enclosingScope, name, containingNamespace, syntax));
+
+        if (isSink)
+        {
+            SinkSymbols.ProcMacroSymbols.Add(symbol);
+            sinkSymbolsByHandle[GetHandle(symbol)] = symbol;
+        }
+        else
+            ProcMacroSymbols.Add(symbol);
+
+        Register(enclosingScope, symbol, containingNamespace);
+        return symbol;
+    }
+
+    public ProcMacroSymbol? GetProcMacroSymbol(SymbolHandle handle)
+    {
+        if (handle.Kind != SymbolKind.ProcMacro)
+            return null;
+
+        if (handle.ID.Value < 0)
+            return sinkSymbolsByHandle.TryGetValue(handle, out var sink) ? sink as ProcMacroSymbol : null;
+
+        return handle.ID.Value < ProcMacroSymbols.Count ? ProcMacroSymbols[handle.ID.Value] : null;
     }
 
     public EnumVariantSymbol CreateEnumVariantSymbol(
@@ -935,6 +996,7 @@ internal sealed partial class ResolutionContext
             SymbolKind.NestedAttribute => GetNestedAttributeSymbol(handle),
             SymbolKind.EnumVariant => GetEnumVariantSymbol(handle),
             SymbolKind.Extension => GetExtensionSymbol(handle),
+            SymbolKind.ProcMacro => GetProcMacroSymbol(handle),
             _ => sinkSymbolsByHandle.TryGetValue(handle, out var s) ? s : null
         };
 
@@ -962,6 +1024,8 @@ internal sealed partial class ResolutionContext
     public static void BindChildScope(Scope parent, Symbol owner, Scope child) => parent.ChildScopes[GetHandle(owner)] = child;
 
     public void RegisterSyntaxScope(SyntaxNode syntax, Scope scope) => SyntaxScopes[syntax] = scope;
+
+    public Scope? ResolveSyntaxScope(SyntaxNode syntax) => SyntaxScopes.TryGetValue(syntax, out var scope) ? scope : null;
 
     public Scope GetSyntaxScope(SyntaxNode syntax, Scope fallback) => SyntaxScopes.TryGetValue(syntax, out var scope) ? scope : fallback;
 
@@ -1071,14 +1135,16 @@ internal sealed partial class ResolutionContext
 
             if (symbol is AliasSymbol)
             {
-                ref var symbols = ref CollectionsMarshal.GetValueRefOrAddDefault(scope.SymbolsByName, symbol.Name, out _);
+                var key = symbol.Name.WithoutSyntaxContext();
+                ref var symbols = ref CollectionsMarshal.GetValueRefOrAddDefault(scope.SymbolsByName, key, out _);
                 symbols ??= [];
                 symbols.Add(symbol);
             }
         }
         else
         {
-            ref var symbols = ref CollectionsMarshal.GetValueRefOrAddDefault(scope.SymbolsByName, symbol.Name, out _);
+            var key = symbol.Name.WithoutSyntaxContext();
+            ref var symbols = ref CollectionsMarshal.GetValueRefOrAddDefault(scope.SymbolsByName, key, out _);
             symbols ??= [];
             symbols.Add(symbol);
         }

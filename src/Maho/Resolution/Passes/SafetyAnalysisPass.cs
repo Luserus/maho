@@ -251,6 +251,10 @@ internal sealed class SafetyAnalysisPass : ResolutionPass
 
         switch (expr)
         {
+            case ConstExpression constExpr:
+                CheckExpression(constExpr.Body, isAssignmentLhs: false);
+                break;
+
             case BlockExpression block:
             {
                 bool entersUnsafe = HasUnsafeModifier(block.Modifiers);

@@ -45,6 +45,15 @@ internal sealed class Scope
     /// <summary> Indicates whether this scope is a sink scope for throwaway symbols. </summary>
     public bool IsSink { get; set; }
 
+    /// <summary> Owning resolution context providing mark-set hygiene and definition-site scope lookup. </summary>
+    internal ResolutionContext? OwnerContext { get; set; }
+
+    internal SyntaxContextTable? GetSyntaxContexts() =>
+        OwnerContext?.SyntaxContexts ?? Parent?.GetSyntaxContexts();
+
+    internal ResolutionContext? GetOwnerContext() =>
+        OwnerContext ?? Parent?.GetOwnerContext();
+
     public Scope(Scope? parent)
     {
         Parent = parent;
@@ -73,14 +82,24 @@ internal sealed class Scope
         return null;
     }
 
-    public IReadOnlyList<Symbol> GetLocalSymbols(SymbolPart name)
+    public IReadOnlyList<Symbol> GetLocalSymbols(SymbolPart name) =>
+        GetLocalSymbols(name, name.SyntaxContext, sameMacroOnly: false, excludeCallSiteLocals: false);
+
+    private IReadOnlyList<Symbol> GetLocalSymbols(
+        SymbolPart name,
+        SyntaxContextId referenceContext,
+        bool sameMacroOnly,
+        bool excludeCallSiteLocals)
     {
-        if (SymbolsByName.TryGetValue(name, out var symbols))
-            return symbols;
+        var syntaxContexts = GetSyntaxContexts();
+        var keyPart = name.WithoutSyntaxContext();
+
+        if (SymbolsByName.TryGetValue(keyPart, out var symbols))
+            return FilterLocalCandidates(symbols, referenceContext, syntaxContexts, sameMacroOnly, excludeCallSiteLocals);
 
         foreach (var (key, list) in SymbolsByName)
         {
-            if (key.Text != name.Text)
+            if (key.Text != keyPart.Text)
                 continue;
 
             foreach (var sym in list)
@@ -94,18 +113,18 @@ internal sealed class Scope
                 if (gp is not { Count: > 0 } gpList)
                     continue;
 
-                if (name.Arity > 0)
+                if (keyPart.Arity > 0)
                 {
-                    if (key.Arity == name.Arity)
+                    if (key.Arity == keyPart.Arity)
                         continue;
 
-                    if (gpList[^1].IsVariadic && name.Arity >= gpList.Count - 1)
-                        return list;
+                    if (gpList[^1].IsVariadic && keyPart.Arity >= gpList.Count - 1)
+                        return FilterLocalCandidates(list, referenceContext, syntaxContexts, sameMacroOnly, excludeCallSiteLocals);
 
-                    if (key.Arity > name.Arity)
+                    if (key.Arity > keyPart.Arity)
                     {
                         bool allDefaults = true;
-                        for (int p = name.Arity; p < gpList.Count; p++)
+                        for (int p = keyPart.Arity; p < gpList.Count; p++)
                         {
                             if (gpList[p].DefaultType is null)
                             {
@@ -114,13 +133,13 @@ internal sealed class Scope
                             }
                         }
                         if (allDefaults)
-                            return list;
+                            return FilterLocalCandidates(list, referenceContext, syntaxContexts, sameMacroOnly, excludeCallSiteLocals);
                     }
                 }
                 else
                 {
                     if (gpList[^1].IsVariadic && gpList.Count == 1)
-                        return list;
+                        return FilterLocalCandidates(list, referenceContext, syntaxContexts, sameMacroOnly, excludeCallSiteLocals);
 
                     bool allThis = true;
                     for (int p = 0; p < gpList.Count; p++)
@@ -132,7 +151,7 @@ internal sealed class Scope
                         }
                     }
                     if (allThis)
-                        return list;
+                        return FilterLocalCandidates(list, referenceContext, syntaxContexts, sameMacroOnly, excludeCallSiteLocals);
                 }
             }
         }
@@ -140,17 +159,117 @@ internal sealed class Scope
         return [];
     }
 
-    public IReadOnlyList<Symbol> GetLocalCallableSymbolsAnyArity(string name, HygieneId hygiene = default)
+    private static bool IsCallSiteLocalSymbol(Symbol sym) =>
+        sym is LocalVariableSymbol or ParameterSymbol or LabelSymbol ||
+        (sym is ConstantSymbol c && c.Parent != default);
+
+    private static IReadOnlyList<Symbol> FilterLocalCandidates(
+        IReadOnlyList<Symbol> candidates,
+        SyntaxContextId referenceContext,
+        SyntaxContextTable? syntaxContexts,
+        bool sameMacroOnly,
+        bool excludeCallSiteLocals)
     {
+        if (candidates.Count == 0)
+            return candidates;
+
+        if (syntaxContexts is null)
+        {
+            if (sameMacroOnly)
+                return [];
+
+            List<Symbol>? exact = null;
+            for (int i = 0; i < candidates.Count; i++)
+            {
+                var sym = candidates[i];
+                if (excludeCallSiteLocals && IsCallSiteLocalSymbol(sym))
+                    continue;
+                if (sym.SyntaxContext == referenceContext || sym.SyntaxContext.IsRoot)
+                {
+                    exact ??= [];
+                    exact.Add(sym);
+                }
+            }
+            return exact ?? (IReadOnlyList<Symbol>)[];
+        }
+
+        int bestRank = -1;
+        List<Symbol>? filtered = null;
+        for (int i = 0; i < candidates.Count; i++)
+        {
+            var sym = candidates[i];
+            if (excludeCallSiteLocals && IsCallSiteLocalSymbol(sym))
+                continue;
+
+            int rank;
+            bool matched = sameMacroOnly
+                ? syntaxContexts.IsSameMacroExpansionMatch(sym.SyntaxContext, referenceContext, out rank)
+                : syntaxContexts.TryMatchBinder(sym.SyntaxContext, referenceContext, out rank);
+            if (!matched)
+                continue;
+
+            if (rank > bestRank)
+            {
+                bestRank = rank;
+                filtered = [sym];
+            }
+            else if (rank == bestRank)
+            {
+                filtered ??= [];
+                filtered.Add(sym);
+            }
+        }
+
+        return filtered ?? (IReadOnlyList<Symbol>)[];
+    }
+
+    public IReadOnlyList<Symbol> GetLocalCallableSymbolsAnyArity(string name, SyntaxContextId syntaxContext = default) =>
+        GetLocalCallableSymbolsAnyArity(name, syntaxContext, sameMacroOnly: false, excludeCallSiteLocals: false);
+
+    private IReadOnlyList<Symbol> GetLocalCallableSymbolsAnyArity(
+        string name,
+        SyntaxContextId referenceContext,
+        bool sameMacroOnly,
+        bool excludeCallSiteLocals)
+    {
+        var syntaxContexts = GetSyntaxContexts();
+        int bestRank = -1;
         List<Symbol>? matches = null;
         foreach (var (key, list) in SymbolsByName)
         {
-            if (key.Text != name || key.Hygiene != hygiene)
+            if (key.Text != name)
                 continue;
 
             foreach (var sym in list)
             {
-                if (sym is FunctionSymbol or MethodSymbol)
+                if (sym is not (FunctionSymbol or MethodSymbol))
+                    continue;
+                if (excludeCallSiteLocals && IsCallSiteLocalSymbol(sym))
+                    continue;
+
+                if (syntaxContexts is null)
+                {
+                    if (sameMacroOnly || (sym.SyntaxContext != referenceContext && !sym.SyntaxContext.IsRoot))
+                        continue;
+
+                    matches ??= [];
+                    matches.Add(sym);
+                    continue;
+                }
+
+                int rank;
+                bool matched = sameMacroOnly
+                    ? syntaxContexts.IsSameMacroExpansionMatch(sym.SyntaxContext, referenceContext, out rank)
+                    : syntaxContexts.TryMatchBinder(sym.SyntaxContext, referenceContext, out rank);
+                if (!matched)
+                    continue;
+
+                if (rank > bestRank)
+                {
+                    bestRank = rank;
+                    matches = [sym];
+                }
+                else if (rank == bestRank)
                 {
                     matches ??= [];
                     matches.Add(sym);
@@ -160,69 +279,68 @@ internal sealed class Scope
         return matches ?? (IReadOnlyList<Symbol>)[];
     }
 
-    private static bool IsTypeSymbol(Symbol s) =>
-        s is TypeSymbol or NestedTypeSymbol or GenericParameterSymbol or AliasSymbol;
-
-    public IReadOnlyList<Symbol> GetTypeSymbols(SymbolPart name)
+    private Scope? TryResolveDefinitionScope(SyntaxContextId syntaxContext)
     {
-        // 1. Lexical declarations: check locals in this scope and all enclosing scopes
-        for (var current = this; current != null; current = current.Parent)
-        {
-            var locals = current.GetLocalSymbols(name);
-            var typeLocals = locals.Where(IsTypeSymbol).ToList();
+        var syntaxContexts = GetSyntaxContexts();
+        if (syntaxContexts?.GetDefinitionNode(syntaxContext) is not { } defNode)
+            return null;
 
-            if (typeLocals.Count != 0)
-                return typeLocals;
+        return GetOwnerContext()?.ResolveSyntaxScope(defNode);
+    }
+
+    private IReadOnlyList<Symbol> LookupNonMacroInScopeChain(Scope startScope, SymbolPart name, bool typesOnly, bool excludeCallSiteLocals)
+    {
+        var syntaxContexts = GetSyntaxContexts();
+
+        // 1. Lexical enclosing scopes
+        for (var current = startScope; current != null; current = current.Parent)
+        {
+            var locals = current.GetLocalSymbols(name, name.SyntaxContext, sameMacroOnly: false, excludeCallSiteLocals);
+            var filtered = FilterTypesOnly(locals, typesOnly);
+            if (filtered.Count != 0)
+                return filtered;
         }
 
-        // 2. Using namespaces: check imported namespaces from closest enclosing scope outward
-        for (var current = this; current != null; current = current.Parent)
+        // 2. Using namespaces
+        for (var current = startScope; current != null; current = current.Parent)
         {
             if (current.UsingNamespaces.Count != 0)
             {
                 List<Symbol>? found = null;
-
                 for (int i = 0; i < current.UsingNamespaces.Count; i++)
                 {
-                    var matches = current.UsingNamespaces[i].GetSymbols(name);
-
-                    for (int j = 0; j < matches.Count; j++)
+                    var matches = FilterTypesOnly(current.UsingNamespaces[i].GetSymbols(name, syntaxContexts), typesOnly);
+                    if (matches.Count != 0)
                     {
-                        if (IsTypeSymbol(matches[j]))
-                        {
-                            found ??= [];
+                        found ??= [];
+                        for (int j = 0; j < matches.Count; j++)
                             found.Add(matches[j]);
-                        }
                     }
                 }
-
                 if (found != null)
                     return found;
             }
         }
 
-        // 3. External module / project imports
-        for (var current = this; current != null; current = current.Parent)
+        // 3. External imports
+        for (var current = startScope; current != null; current = current.Parent)
         {
             if (current.ImportedScopes.Count != 0)
             {
                 List<Symbol>? imported = null;
-
                 for (int i = 0; i < current.ImportedScopes.Count; i++)
                 {
-                    var matches = current.ImportedScopes[i].GetSymbols(name);
-
-                    for (int j = 0; j < matches.Count; j++)
+                    var matches = FilterTypesOnly(current.ImportedScopes[i].GetSymbols(name), typesOnly);
+                    if (matches.Count != 0)
                     {
-                        if (IsTypeSymbol(matches[j]))
+                        imported ??= [];
+                        for (int j = 0; j < matches.Count; j++)
                         {
-                            imported ??= [];
                             if (!imported.Contains(matches[j]))
                                 imported.Add(matches[j]);
                         }
                     }
                 }
-
                 if (imported != null)
                     return imported;
             }
@@ -230,6 +348,29 @@ internal sealed class Scope
 
         return [];
     }
+
+    private static IReadOnlyList<Symbol> FilterTypesOnly(IReadOnlyList<Symbol> symbols, bool typesOnly)
+    {
+        if (!typesOnly || symbols.Count == 0)
+            return symbols;
+
+        List<Symbol>? types = null;
+        for (int i = 0; i < symbols.Count; i++)
+        {
+            if (IsTypeSymbol(symbols[i]))
+            {
+                types ??= [];
+                types.Add(symbols[i]);
+            }
+        }
+        return types ?? (IReadOnlyList<Symbol>)[];
+    }
+
+    private static bool IsTypeSymbol(Symbol s) =>
+        s is TypeSymbol or NestedTypeSymbol or GenericParameterSymbol or AliasSymbol;
+
+    public IReadOnlyList<Symbol> GetTypeSymbols(SymbolPart name) =>
+        ResolveSymbolsByHygiene(name, typesOnly: true);
 
     public static IReadOnlyList<Symbol> ResolveType(Scope scope, SymbolName name)
     {
@@ -272,90 +413,81 @@ internal sealed class Scope
 
     public IReadOnlyList<Symbol> ResolveType(SymbolName name) => ResolveType(this, name);
 
-    public IReadOnlyList<Symbol> GetSymbols(SymbolPart name)
+    public IReadOnlyList<Symbol> GetSymbols(SymbolPart name) =>
+        ResolveSymbolsByHygiene(name, typesOnly: false);
+
+    private IReadOnlyList<Symbol> ResolveSymbolsByHygiene(SymbolPart name, bool typesOnly)
     {
-        // 1. Lexical declarations: check locals in this scope and all enclosing scopes
-        for (var current = this; current != null; current = current.Parent)
+        var defScope = TryResolveDefinitionScope(name.SyntaxContext);
+        if (defScope is not null)
         {
-            var locals = current.GetLocalSymbols(name);
-
-            if (locals.Count != 0)
-                return locals;
-        }
-
-        // 2. Using namespaces: check imported namespaces from closest enclosing scope outward
-        for (var current = this; current != null; current = current.Parent)
-        {
-            if (current.UsingNamespaces.Count != 0)
+            // 1. Same-macro/nested-macro binders in call-site enclosing chain (locals, private helpers, same-expansion public decls)
+            for (var current = this; current != null; current = current.Parent)
             {
-                List<Symbol>? found = null;
-
-                for (int i = 0; i < current.UsingNamespaces.Count; i++)
-                {
-                    var matches = current.UsingNamespaces[i].GetSymbols(name);
-
-                    if (matches.Count != 0)
-                    {
-                        found ??= [];
-
-                        for (int j = 0; j < matches.Count; j++)
-                            found.Add(matches[j]);
-                    }
-                }
-
-                if (found != null)
-                    return found;
+                var macroLocals = FilterTypesOnly(
+                    current.GetLocalSymbols(name, name.SyntaxContext, sameMacroOnly: true, excludeCallSiteLocals: false),
+                    typesOnly);
+                if (macroLocals.Count != 0)
+                    return macroLocals;
             }
+
+            // 2. Macro definition-site lexical + using + imported resolution
+            var defMatches = LookupNonMacroInScopeChain(defScope, name, typesOnly, excludeCallSiteLocals: false);
+            if (defMatches.Count != 0)
+                return defMatches;
+
+            // 3. Semi-transparent call-site fallback excluding caller locals/params/labels
+            return LookupNonMacroInScopeChain(this, name, typesOnly, excludeCallSiteLocals: true);
         }
 
-        // 3. External module / project imports
-        for (var current = this; current != null; current = current.Parent)
-        {
-            if (current.ImportedScopes.Count != 0)
-            {
-                List<Symbol>? imported = null;
-
-                for (int i = 0; i < current.ImportedScopes.Count; i++)
-                {
-                    var matches = current.ImportedScopes[i].GetSymbols(name);
-
-                    if (matches.Count != 0)
-                    {
-                        imported ??= [];
-
-                        for (int j = 0; j < matches.Count; j++)
-                        {
-                            if (!imported.Contains(matches[j]))
-                                imported.Add(matches[j]);
-                        }
-                    }
-                }
-
-                if (imported != null)
-                    return imported;
-            }
-        }
-
-        return [];
+        return LookupNonMacroInScopeChain(this, name, typesOnly, excludeCallSiteLocals: false);
     }
 
-    public IReadOnlyList<Symbol> GetCallableSymbolsAnyArity(string name, HygieneId hygiene = default)
+    public IReadOnlyList<Symbol> GetCallableSymbolsAnyArity(string name, SyntaxContextId syntaxContext = default)
     {
-        for (var current = this; current != null; current = current.Parent)
+        var syntaxContexts = GetSyntaxContexts();
+        var defScope = TryResolveDefinitionScope(syntaxContext);
+        if (defScope is not null)
         {
-            var locals = current.GetLocalCallableSymbolsAnyArity(name, hygiene);
+            for (var current = this; current != null; current = current.Parent)
+            {
+                var macroLocals = current.GetLocalCallableSymbolsAnyArity(name, syntaxContext, sameMacroOnly: true, excludeCallSiteLocals: false);
+                if (macroLocals.Count != 0)
+                    return macroLocals;
+            }
+
+            var defMatches = LookupCallableAnyArityInScopeChain(defScope, name, syntaxContext, syntaxContexts, excludeCallSiteLocals: false);
+            if (defMatches.Count != 0)
+                return defMatches;
+
+            return LookupCallableAnyArityInScopeChain(this, name, syntaxContext, syntaxContexts, excludeCallSiteLocals: true);
+        }
+
+        return LookupCallableAnyArityInScopeChain(this, name, syntaxContext, syntaxContexts, excludeCallSiteLocals: false);
+    }
+
+    private static IReadOnlyList<Symbol> LookupCallableAnyArityInScopeChain(
+        Scope startScope,
+        string name,
+        SyntaxContextId syntaxContext,
+        SyntaxContextTable? syntaxContexts,
+        bool excludeCallSiteLocals)
+    {
+        for (var current = startScope; current != null; current = current.Parent)
+        {
+            var locals = current.GetLocalCallableSymbolsAnyArity(name, syntaxContext, sameMacroOnly: false, excludeCallSiteLocals);
             if (locals.Count != 0)
                 return locals;
         }
 
-        for (var current = this; current != null; current = current.Parent)
+        for (var current = startScope; current != null; current = current.Parent)
         {
             if (current.UsingNamespaces.Count != 0)
             {
                 List<Symbol>? found = null;
                 for (int i = 0; i < current.UsingNamespaces.Count; i++)
                 {
-                    var matches = current.UsingNamespaces[i].GetCallableSymbolsAnyArity(name);
+                    var matches = current.UsingNamespaces[i].GetCallableSymbolsAnyArity(name, syntaxContext, syntaxContexts);
                     if (matches.Count != 0)
                     {
                         found ??= [];
@@ -367,14 +499,14 @@ internal sealed class Scope
             }
         }
 
-        for (var current = this; current != null; current = current.Parent)
+        for (var current = startScope; current != null; current = current.Parent)
         {
             if (current.ImportedScopes.Count != 0)
             {
                 List<Symbol>? imported = null;
                 for (int i = 0; i < current.ImportedScopes.Count; i++)
                 {
-                    var matches = current.ImportedScopes[i].GetCallableSymbolsAnyArity(name, hygiene);
+                    var matches = current.ImportedScopes[i].GetCallableSymbolsAnyArity(name, syntaxContext);
                     for (int j = 0; j < matches.Count; j++)
                     {
                         imported ??= [];
@@ -465,14 +597,28 @@ internal sealed class Scope
 
     private static NamespaceTrieNode? ResolveNamespace(Scope scope, SymbolPart name)
     {
+        var key = name.WithoutSyntaxContext();
+        var defScope = scope.TryResolveDefinitionScope(name.SyntaxContext);
+        if (defScope is not null)
+        {
+            var defNs = ResolveNamespaceInChain(defScope, key);
+            if (defNs is not null)
+                return defNs;
+        }
+
+        return ResolveNamespaceInChain(scope, key);
+    }
+
+    private static NamespaceTrieNode? ResolveNamespaceInChain(Scope scope, SymbolPart key)
+    {
         // 1. Check namespaces imported via using directives in this scope or parent scopes
         for (var current = scope; current != null; current = current.Parent)
             for (int i = 0; i < current.UsingNamespaces.Count; i++)
-                if (current.UsingNamespaces[i].Next.TryGetValue(name, out var childNs))
+                if (current.UsingNamespaces[i].Next.TryGetValue(key, out var childNs))
                     return childNs;
 
         // 2. Check root namespace
-        if (scope.GlobalNamespace != null && scope.GlobalNamespace.Next.TryGetValue(name, out var rootNs))
+        if (scope.GlobalNamespace != null && scope.GlobalNamespace.Next.TryGetValue(key, out var rootNs))
             return rootNs;
 
         return null;
@@ -480,12 +626,14 @@ internal sealed class Scope
 
     private static IReadOnlyList<Symbol> ResolveInNamespace(Scope scope, NamespaceTrieNode nsNode, SymbolName name, int index)
     {
+        var syntaxContexts = scope.GetSyntaxContexts();
         while (index < name.Count)
         {
             var currentPart = name[index];
+            var keyPart = currentPart.WithoutSyntaxContext();
 
             // If not the last component and matches a child namespace, traverse deeper
-            if (index < name.Count - 1 && nsNode.Next.TryGetValue(currentPart, out var nextNs))
+            if (index < name.Count - 1 && nsNode.Next.TryGetValue(keyPart, out var nextNs))
             {
                 nsNode = nextNs;
                 index++;
@@ -493,7 +641,7 @@ internal sealed class Scope
             }
 
             // Otherwise, look up symbol in the namespace
-            var symbols = nsNode.GetSymbols(currentPart);
+            var symbols = nsNode.GetSymbols(currentPart, syntaxContexts);
             if (symbols.Count == 0)
                 return [];
 

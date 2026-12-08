@@ -4,11 +4,11 @@ namespace Maho.Syntax;
 internal sealed class IndexExpression : Expression
 {
     /// <summary> Expression being indexed. </summary>
-    public Expression Expression { get; }
+    public Expression Expression { get; internal set; }
     /// <summary> Opening bracket token. </summary>
     public Token OpenBracketToken { get; }
     /// <summary> Index argument expressions. </summary>
-    public SeparatedSyntaxList<Expression> Arguments { get; }
+    public SeparatedSyntaxList<Expression> Arguments { get; internal set; }
     /// <summary> Closing bracket token. </summary>
     public Token CloseBracketToken { get; }
 

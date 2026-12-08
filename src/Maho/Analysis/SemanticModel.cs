@@ -916,6 +916,7 @@ public sealed partial class SemanticModel
             TopLevelConstantDeclaration topConst => FindDeclaredSymbol(topConst.Declaration),
             TopLevelAliasDeclaration topAlias => FindDeclaredSymbol(topAlias.Alias),
             TopLevelMacroDeclaration topMacro => FindDeclaredSymbol(topMacro.Macro),
+            TopLevelProcMacroDeclaration topProcMacro => FindDeclaredSymbol(topProcMacro.ProcMacro),
             TopLevelAttributeDeclaration topAttr => FindDeclaredSymbol(topAttr.Attribute),
             TopLevelExtensionDeclaration topExt => FindDeclaredSymbol(topExt.Extension),
             MemberTypeDeclaration memType => FindDeclaredSymbol(memType.Type),
@@ -924,6 +925,7 @@ public sealed partial class SemanticModel
             MemberConstantDeclaration memConst => FindDeclaredSymbol(memConst.Declaration),
             MemberAliasDeclaration memAlias => FindDeclaredSymbol(memAlias.Alias),
             MemberMacroDeclaration memMacro => FindDeclaredSymbol(memMacro.Macro),
+            MemberProcMacroDeclaration memProcMacro => FindDeclaredSymbol(memProcMacro.ProcMacro),
             MemberAttributeDeclaration memAttr => FindDeclaredSymbol(memAttr.Attribute),
             LocalTypeDeclaration localType => FindDeclaredSymbol(localType.Type),
             LocalFunctionDeclaration localFn => FindDeclaredSymbol(localFn.Function),
@@ -931,6 +933,7 @@ public sealed partial class SemanticModel
             LocalConstantDeclaration localConst => FindDeclaredSymbol(localConst.Declaration),
             LocalAliasDeclaration localAlias => FindDeclaredSymbol(localAlias.Alias),
             LocalMacroDeclaration localMacro => FindDeclaredSymbol(localMacro.Macro),
+            LocalProcMacroDeclaration localProcMacro => FindDeclaredSymbol(localProcMacro.ProcMacro),
             LocalAttributeDeclaration localAttr => FindDeclaredSymbol(localAttr.Attribute),
             TypeDeclaration td => context.TypeSymbols.FirstOrDefault(t => t.Syntax == td)
                 ?? (Symbol?)context.NestedTypeSymbols.FirstOrDefault(nt => nt.Syntax == td),
@@ -943,6 +946,7 @@ public sealed partial class SemanticModel
             MemberPropertyDeclaration pd => context.PropertySymbols.FirstOrDefault(p => p.Syntax == pd),
             EnumVariant ev => context.EnumVariantSymbols.FirstOrDefault(v => v.Syntax == ev),
             MacroDeclaration md => context.MacroSymbols.FirstOrDefault(m => m.Syntax == md),
+            ProcMacroDeclaration pmd => context.ProcMacroSymbols.FirstOrDefault(m => m.Syntax == pmd),
             AliasDeclaration ad => context.AliasSymbols.FirstOrDefault(a => a.Syntax == ad),
             AttributeSignature attrSig => context.AttributeSymbols.FirstOrDefault(a => a.Syntax == attrSig)
                 ?? (Symbol?)context.NestedAttributeSymbols.FirstOrDefault(na => na.Syntax == attrSig),

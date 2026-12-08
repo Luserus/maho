@@ -101,6 +101,12 @@ internal sealed partial class ExpressionResolutionPass
                 result = ResolveTry(tryExpr, scope, containingFunction);
                 break;
 
+            case ConstExpression constExpr:
+                constValueDepth++;
+                try { result = ResolveExpression(constExpr.Body, scope, containingFunction); }
+                finally { constValueDepth--; }
+                break;
+
             case BlockExpression block:
                 result = ResolveBlock(block, scope, containingFunction);
                 break;
@@ -159,6 +165,10 @@ internal sealed partial class ExpressionResolutionPass
             case NameofExpression nameofExpr:
                 ResolveExpression(nameofExpr.Argument, scope, containingFunction);
                 result = hStr is { } hs ? TypeRef.Reference(TypeRef.Resolved(hs)) : TypeRef.Unresolved;
+                break;
+
+            case MacroInvocationExpression macroInv:
+                result = ResolveIntrinsicMacroExpression(macroInv, scope);
                 break;
 
             case LambdaExpression lambda:
@@ -445,7 +455,7 @@ internal sealed partial class ExpressionResolutionPass
         // 2. 'this' receiver expression inside non-static member functions
         if (named.Identifier.MatchingKind is MatchingKeywordKind.This)
         {
-            var thisSyms = scope[new SymbolName(new SymbolPart(named.Identifier, 0, context.GetHygiene(named)))];
+            var thisSyms = scope[new SymbolName(new SymbolPart(named.Identifier, 0, context.GetSyntaxContext(named)))];
             if (thisSyms.Count > 0 && thisSyms[0] is ParameterSymbol thisParam)
             {
                 context.ResolvedTree.AddReference(named, ResolutionContext.GetHandle(thisParam));
@@ -478,17 +488,18 @@ internal sealed partial class ExpressionResolutionPass
         }
 
         // 3. Lexical scope lookup with hygiene tracking
-        var hygiene = context.GetHygiene(named);
+        var syntaxContext = context.GetSyntaxContext(named);
         var part = named is GenericNameExpression generic
-            ? new SymbolPart(generic.Identifier, generic.GenericArguments.Count, hygiene)
-            : new SymbolPart(named.Identifier, 0, hygiene);
+            ? new SymbolPart(generic.Identifier, generic.GenericArguments.Count, syntaxContext)
+            : new SymbolPart(named.Identifier, 0, syntaxContext);
 
         var syms = scope[new SymbolName(part)];
         if (syms.Count == 0 && named is not GenericNameExpression)
-            syms = scope.GetCallableSymbolsAnyArity(named.Identifier.Value, hygiene);
+            syms = scope.GetCallableSymbolsAnyArity(named.Identifier.Value, syntaxContext);
         var accessibleSyms = syms.Where(static s =>
-            s is MethodSymbol m ? !m.Flags.HasFlag(FunctionFlags.InterfaceScoped) :
-            s is PropertySymbol p ? !p.Flags.HasFlag(FunctionFlags.InterfaceScoped) : true).ToList();
+            s is not MacroSymbol &&
+            (s is MethodSymbol m ? !m.Flags.HasFlag(FunctionFlags.InterfaceScoped) :
+             s is PropertySymbol p ? !p.Flags.HasFlag(FunctionFlags.InterfaceScoped) : true)).ToList();
 
         Symbol? sym = null;
         if (accessibleSyms.Count == 1)
@@ -652,10 +663,10 @@ internal sealed partial class ExpressionResolutionPass
         if (context.ResolvedTree.TryGetReference(scopeExpr, out var existingH))
             return GetTypeFromHandle(existingH);
 
-        var hygiene = context.GetHygiene(scopeExpr.Member);
+        var syntaxContext = context.GetSyntaxContext(scopeExpr.Member);
         var part = scopeExpr.Member is GenericNameExpression generic
-            ? new SymbolPart(generic.Identifier, generic.GenericArguments.Count, hygiene)
-            : new SymbolPart(scopeExpr.Member.Identifier, 0, hygiene);
+            ? new SymbolPart(generic.Identifier, generic.GenericArguments.Count, syntaxContext)
+            : new SymbolPart(scopeExpr.Member.Identifier, 0, syntaxContext);
 
         List<TypeRef>? resolvedGenericArgs = null;
         if (scopeExpr.Member is GenericNameExpression genericExpr)
@@ -685,6 +696,9 @@ internal sealed partial class ExpressionResolutionPass
             scopeExpr.GetSource(),
             reportAmbiguity: true,
             out bool isAmbiguousAcrossModules);
+
+        if (syms.Count > 0)
+            syms = syms.Where(static s => s is not MacroSymbol).ToList();
 
         if (syms.Count > 0)
         {
@@ -1096,7 +1110,7 @@ internal sealed partial class ExpressionResolutionPass
             GenericParameterKind.Float => TypeRef.Literal(CompileTimeLiteralKind.Float, gp.Name.Text),
             GenericParameterKind.Str => TypeRef.Literal(CompileTimeLiteralKind.Str, gp.Name.Text),
             GenericParameterKind.Char => TypeRef.Literal(CompileTimeLiteralKind.Char, gp.Name.Text),
-            GenericParameterKind.Constant => TypeRef.Inferred,
+            GenericParameterKind.Constant => gp.ConstantType.Kind != TypeRefKind.Unresolved ? gp.ConstantType : TypeRef.Inferred,
             _ => TypeRef.Unresolved
         },
         TypeSymbol typeSymbol => TypeRef.Resolved(ResolutionContext.GetHandle(typeSymbol)),
@@ -1106,6 +1120,7 @@ internal sealed partial class ExpressionResolutionPass
                 ? TypeRef.Delegate(method.ReturnType, Array.Empty<TypeRef>())
                 : TypeRef.Function(method.ReturnType, Array.Empty<TypeRef>())),
         FunctionSymbol fn => fn.Type != default && fn.Type.Kind != TypeRefKind.Unresolved ? fn.Type : TypeRef.Function(fn.ReturnType, Array.Empty<TypeRef>()),
+        ProcMacroSymbol pm => pm.Type != default && pm.Type.Kind != TypeRefKind.Unresolved ? pm.Type : TypeRef.Function(pm.ReturnType, Array.Empty<TypeRef>()),
         PropertySymbol prop => prop.Type,
         _ => TypeRef.Unresolved
     };
@@ -1187,6 +1202,54 @@ internal sealed partial class ExpressionResolutionPass
             ResolveConstructorMethod(arrayCreation, null, ctorTargetType, [], scope, containingFunction);
 
         return allocResultType;
+    }
+
+    private TypeRef ResolveIntrinsicMacroExpression(MacroInvocationExpression macroInv, Scope scope)
+    {
+        var macroName = macroInv.Name switch
+        {
+            SimpleName s => s.Name.Value,
+            QualifiedName q when q.Parts.Count > 0 => q.Parts[^1] is SimpleName sn ? sn.Name.Value : q.Parts[^1].ToString(),
+            ScopeQualifiedName sq => sq.MemberName is SimpleName sn2 ? sn2.Name.Value : sq.MemberName.ToString(),
+            _ => macroInv.Name.ToString() ?? string.Empty
+        };
+
+        MacroDeclaration? macroDecl = null;
+        if (!string.IsNullOrEmpty(macroName))
+        {
+            macroDecl = context.MacroSymbols.FirstOrDefault(m => m.Name.Text == macroName)?.Syntax
+                ?? context.ReferencedProjects.SelectMany(p => p.MacroSymbols).FirstOrDefault(m => m.Name.Text == macroName)?.Syntax;
+        }
+
+        var intrinsicAttrSet = new HashSet<string>(StringComparer.Ordinal)
+        {
+            context.DiscoveredOperators.IntrinsicMacroAttribute?.Name.Text ?? KnownIntrinsics.IntrinsicMacroAttribute
+        };
+        if (macroDecl is not null && Macros.MacroExpander.TryGetIntrinsicMacroKind(macroDecl, intrinsicAttrSet, out var kind))
+        {
+            switch (kind)
+            {
+                case "Quote":
+                case "QuoteSpanned":
+                    if (context.DiscoveredIntrinsics.TryGetConst(KnownIntrinsics.ConstTokenStream, out var tsHandle))
+                        return TypeRef.Resolved(tsHandle);
+                    return TypeRef.Error;
+
+                case "Stringify":
+                case "File":
+                    return hStr is { } hs ? TypeRef.Reference(TypeRef.Resolved(hs)) : TypeRef.Literal(CompileTimeLiteralKind.Str, "");
+
+                case "Line":
+                case "Column":
+                    return TypeRef.Literal(CompileTimeLiteralKind.Int, "0");
+
+                case "CompileError":
+                case "CompileWarning":
+                    return TypeRef.EmptyTuple;
+            }
+        }
+
+        return TypeRef.Unresolved;
     }
 
     private TypeRef GetTypeFromHandle(SymbolHandle handle)

@@ -17,7 +17,7 @@ internal sealed partial class ExpressionResolutionPass
     /// <param name="containingFunction">Handle to the enclosing function or method symbol.</param>
     private void CollapseRemainingLocals(Scope scope, SymbolHandle containingFunction)
     {
-        if (uncollapsedLocals.Count == 0)
+        if (constValueDepth > 0 || uncollapsedLocals.Count == 0)
             return;
 
         var snapshot = uncollapsedLocals.ToList();
@@ -84,7 +84,7 @@ internal sealed partial class ExpressionResolutionPass
             case NamedExpression named:
                 // Named expression: collapse referencing local variable symbol and its initializer tree
                 LocalVariableSymbol? local = null;
-                var namedPart = new SymbolPart(named.Identifier, 0, context.GetHygiene(named));
+                var namedPart = new SymbolPart(named.Identifier, 0, context.GetSyntaxContext(named));
                 var namedSyms = scope[new SymbolName(namedPart)];
                 if (namedSyms.Count > 0 && namedSyms[0] is LocalVariableSymbol ls)
                     local = ls;
@@ -338,6 +338,12 @@ internal sealed partial class ExpressionResolutionPass
                     context.SetExpressionType(call, TypeRef.Error);
                     return TypeRef.Error;
                 }
+
+                if (context.GetExpressionType(call) is { IsLiteral: true } litCallType && !targetType.IsLiteral)
+                {
+                    return CollapseLiteralValueAtBoundary(call, litCallType, targetType, scope, allowDefaultUnconstrained);
+                }
+
                 return TypeRef.Unresolved;
 
             case ParenthesizedExpression paren:
@@ -373,6 +379,30 @@ internal sealed partial class ExpressionResolutionPass
                     }
                     context.SetExpressionType(ifExpr, targetType);
                     return targetType;
+                }
+
+            case ConstExpression constExpr:
+                {
+                    var innerType = context.GetExpressionType(constExpr.Body) ?? TypeRef.Unresolved;
+                    if (innerType.IsError)
+                        return TypeRef.Error;
+
+                    if (innerType.IsLiteral && !targetType.IsLiteral)
+                    {
+                        var collapsed = CollapseLiteralValueAtBoundary(constExpr, innerType, targetType, scope, allowDefaultUnconstrained, recordLiteralMethod: true);
+                        if (!collapsed.IsError && !collapsed.IsUnresolved)
+                            return collapsed;
+                    }
+
+                    if (targetType.IsAssignableFrom(innerType, context))
+                    {
+                        context.SetExpressionType(constExpr, targetType);
+                        return targetType;
+                    }
+
+                    return CollapseExpression(constExpr.Body, targetType, scope, containingFunction, allowDefaultUnconstrained) is { IsError: false }
+                        ? RecordAndReturnCollapsed(constExpr, targetType)
+                        : TypeRef.Error;
                 }
 
             case BlockExpression blockExpr:
@@ -1016,5 +1046,53 @@ internal sealed partial class ExpressionResolutionPass
                 min = ""; max = "";
                 return true;
         }
+    }
+
+    private TypeRef RecordAndReturnCollapsed(Expression expr, TypeRef targetType)
+    {
+        context.SetExpressionType(expr, targetType);
+        return targetType;
+    }
+
+    private TypeRef CollapseLiteralValueAtBoundary(
+        Expression expr,
+        TypeRef litType,
+        TypeRef targetType,
+        Scope scope,
+        bool allowDefaultUnconstrained,
+        bool recordLiteralMethod = false)
+    {
+        if (litType.SpecialType is not CompileTimeLiteralType lit)
+            return TypeRef.Unresolved;
+
+        var literalOverloads = GetMatchingLiteralMethods(targetType, lit.LiteralKind);
+        if (literalOverloads.Count > 1)
+        {
+            var overloadNames = string.Join(", ", literalOverloads.Select(m => m.Name.Text));
+            context.Diagnostics.ReportAmbiguousLiteralConversion(
+                expr.GetSpan() ?? default,
+                targetType.ToQualifiedString(context),
+                overloadNames,
+                labelTypeName: targetType.ToLabelString(context, scope),
+                source: expr.GetSource());
+            context.SetExpressionType(expr, TypeRef.Error);
+            return TypeRef.Error;
+        }
+
+        if (literalOverloads.Count == 1)
+        {
+            if (recordLiteralMethod)
+                context.ResolvedTree.AddReference(expr, ResolutionContext.GetHandle(literalOverloads[0]));
+            context.SetExpressionType(expr, targetType);
+            return targetType;
+        }
+
+        if (allowDefaultUnconstrained)
+        {
+            context.SetExpressionType(expr, targetType);
+            return targetType;
+        }
+
+        return TypeRef.Unresolved;
     }
 }

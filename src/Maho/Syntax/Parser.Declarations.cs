@@ -15,6 +15,8 @@ internal sealed partial class Parser
             return new TopLevelFunctionDeclaration(ParseLiteralFunctionDeclaration(attributes, modifiers));
         else if (CurrentToken.MatchingKind is MatchingKeywordKind.Macro)
             return new TopLevelMacroDeclaration(ParseMacroDeclaration(attributes, modifiers));
+        else if (CurrentToken.MatchingKind is MatchingKeywordKind.ProcMacro)
+            return new TopLevelProcMacroDeclaration(ParseProcMacroDeclaration(attributes, modifiers));
         else if (CurrentToken.Kind is TokenKind.Dollar)
             return ParseTopLevelMacroInvocationDeclaration();
         else if (CurrentToken.Kind is TokenKind.LeftBrace)
@@ -138,7 +140,9 @@ internal sealed partial class Parser
             constraints.Add(ParseTypeConstraintClause());
 
         bool previousInReceiver = inReceiverFunction;
+        bool previousInConstType = inConstType;
         inReceiverFunction = false;
+        inConstType = HasConstModifier(modifiers);
         TypeBody body;
         try
         {
@@ -157,6 +161,7 @@ internal sealed partial class Parser
         finally
         {
             inReceiverFunction = previousInReceiver;
+            inConstType = previousInConstType;
         }
 
         return new TypeDeclaration(attributes, modifiers, keyword, kind, name, baseClause, constraints, body, discriminantType, unionConstituents);
@@ -425,7 +430,7 @@ internal sealed partial class Parser
 
         if (CurrentToken.MatchingKind is MatchingKeywordKind.Func or MatchingKeywordKind.Var or
             MatchingKeywordKind.Const or MatchingKeywordKind.Struct or MatchingKeywordKind.Enum or MatchingKeywordKind.Interface or
-            MatchingKeywordKind.Type or MatchingKeywordKind.Using or MatchingKeywordKind.Macro or MatchingKeywordKind.Literal or
+            MatchingKeywordKind.Type or MatchingKeywordKind.Using or MatchingKeywordKind.Macro or MatchingKeywordKind.ProcMacro or MatchingKeywordKind.Literal or
             MatchingKeywordKind.Attribute)
             return true;
 
@@ -723,6 +728,8 @@ internal sealed partial class Parser
             return new LocalFunctionDeclaration(ParseLiteralFunctionDeclaration(attributes, modifiers));
         else if (CurrentToken.MatchingKind is MatchingKeywordKind.Macro)
             return ParseLocalMacroDeclaration(attributes, modifiers);
+        else if (CurrentToken.MatchingKind is MatchingKeywordKind.ProcMacro)
+            return ParseLocalProcMacroDeclaration(attributes, modifiers);
         else if (IsCurrentTokenTypeDeclarationStart)
             return ParseLocalTypeDeclaration(attributes, modifiers);
         else if (CurrentToken.MatchingKind is MatchingKeywordKind.Func && Peek().Kind is not TokenKind.LeftParen)
@@ -939,6 +946,78 @@ internal sealed partial class Parser
                 continue;
             }
 
+            if (CurrentToken.MatchingKind is MatchingKeywordKind.Const && !IsLiteralTypeKeyword(Peek().MatchingKind))
+            {
+                var constMod = Consume();
+                var modifiedModifiers = new List<Token>(modifiers) { constMod };
+                var paramTypeBad = ParseTypeSyntax();
+                NamedSyntax paramIdentBad = CurrentToken.Kind is TokenKind.Identifier && CanBeDeclaredIdentifier(CurrentToken.MatchingKind)
+                    ? ParseNamedSyntax(validateDeclarationName: true)
+                    : new SimpleName(RecoverWithMissingToken());
+                AssignmentClause? badInit = null;
+                if (CurrentToken.Kind is TokenKind.Equals)
+                {
+                    var op = Consume();
+                    badInit = new AssignmentClause(op, ParseExpectedExpression("for the default parameter value", MissingTokenAnchor.AfterPrevious));
+                }
+                nodesAndSeparators.Add(new Parameter(attributes, new ParameterVariableDeclarator(modifiedModifiers, paramTypeBad, paramIdentBad), badInit));
+                paramIndex++;
+                if (CurrentToken.Kind is TokenKind.Comma)
+                {
+                    nodesAndSeparators.Add(Consume());
+                    continue;
+                }
+                break;
+            }
+
+            else if (CurrentToken.MatchingKind is MatchingKeywordKind.Const && !IsLiteralTypeKeyword(Peek().MatchingKind))
+            {
+                var constMod = Consume();
+                var modifiedModifiers = new List<Token>(modifiers) { constMod };
+                var paramTypeBad = ParseTypeSyntax();
+                NamedSyntax paramIdentBad = CurrentToken.Kind is TokenKind.Identifier && CanBeDeclaredIdentifier(CurrentToken.MatchingKind)
+                    ? ParseNamedSyntax(validateDeclarationName: true)
+                    : new SimpleName(RecoverWithMissingToken());
+                AssignmentClause? badInit = null;
+                if (CurrentToken.Kind is TokenKind.Equals)
+                {
+                    var op = Consume();
+                    badInit = new AssignmentClause(op, ParseExpectedExpression("for the default parameter value", MissingTokenAnchor.AfterPrevious));
+                }
+                nodesAndSeparators.Add(new Parameter(attributes, new ParameterVariableDeclarator(modifiedModifiers, paramTypeBad, paramIdentBad), badInit));
+                paramIndex++;
+                if (CurrentToken.Kind is TokenKind.Comma)
+                {
+                    nodesAndSeparators.Add(Consume());
+                    continue;
+                }
+                break;
+            }
+
+            if (CurrentToken.MatchingKind is MatchingKeywordKind.Const && !IsLiteralTypeKeyword(Peek().MatchingKind))
+            {
+                var constMod = Consume();
+                var modifiedModifiers = new List<Token>(modifiers) { constMod };
+                var paramTypeBad = ParseTypeSyntax();
+                NamedSyntax paramIdentBad = CurrentToken.Kind is TokenKind.Identifier && CanBeDeclaredIdentifier(CurrentToken.MatchingKind)
+                    ? ParseNamedSyntax(validateDeclarationName: true)
+                    : new SimpleName(RecoverWithMissingToken());
+                AssignmentClause? badInit = null;
+                if (CurrentToken.Kind is TokenKind.Equals)
+                {
+                    var op = Consume();
+                    badInit = new AssignmentClause(op, ParseExpectedExpression("for the default parameter value", MissingTokenAnchor.AfterPrevious));
+                }
+                nodesAndSeparators.Add(new Parameter(attributes, new ParameterVariableDeclarator(modifiedModifiers, paramTypeBad, paramIdentBad), badInit));
+                paramIndex++;
+                if (CurrentToken.Kind is TokenKind.Comma)
+                {
+                    nodesAndSeparators.Add(Consume());
+                    continue;
+                }
+                break;
+            }
+
             var type = ParseTypeSyntax();
             NamedSyntax identifier;
 
@@ -1000,6 +1079,11 @@ internal sealed partial class Parser
         if (IsMinusGreaterThan())
         {
             arrowToken = ConsumeOperator();
+            if (CurrentToken.MatchingKind is MatchingKeywordKind.Const && !IsLiteralTypeKeyword(Peek().MatchingKind))
+            {
+                diagnostics.ReportUnexpectedToken(CurrentToken.Span, GetTokenDisplay(CurrentToken), CurrentToken.Source);
+                Consume();
+            }
             returnType = ParseTypeSyntax();
         }
         else
@@ -1134,7 +1218,7 @@ internal sealed partial class Parser
                     MatchingKeywordKind.Union or MatchingKeywordKind.Interface or
                     MatchingKeywordKind.Extension or MatchingKeywordKind.Ext or
                     MatchingKeywordKind.Namespace or MatchingKeywordKind.Using or
-                    MatchingKeywordKind.Func or MatchingKeywordKind.Macro or MatchingKeywordKind.Operator)
+                    MatchingKeywordKind.Func or MatchingKeywordKind.Macro or MatchingKeywordKind.ProcMacro or MatchingKeywordKind.Operator)
                 return false;
         }
 
@@ -1205,6 +1289,11 @@ internal sealed partial class Parser
         if (IsMinusGreaterThan())
         {
             arrowToken = ConsumeOperator();
+            if (CurrentToken.MatchingKind is MatchingKeywordKind.Const && !IsLiteralTypeKeyword(Peek().MatchingKind))
+            {
+                diagnostics.ReportUnexpectedToken(CurrentToken.Span, GetTokenDisplay(CurrentToken), CurrentToken.Source);
+                Consume();
+            }
             returnType = ParseTypeSyntax();
         }
         else
@@ -1294,6 +1383,13 @@ internal sealed partial class Parser
 
     private TypeSyntax ParseUnmodifiedType()
     {
+        if (CurrentToken.MatchingKind is MatchingKeywordKind.Const && IsLiteralTypeKeyword(Peek().MatchingKind))
+        {
+            var constKw = Consume();
+            var litKw = Consume();
+            return new ConstLiteralType(constKw, litKw);
+        }
+
         if (CurrentToken.Kind is TokenKind.LeftParen)
             return ParseParenthesizedType();
 
@@ -1740,6 +1836,7 @@ internal sealed partial class Parser
 
             Token? colon = null;
             Token? valueKindToken = null;
+            TypeSyntax? constantType = null;
             GenericParameterKind kind = GenericParameterKind.Type;
 
             if (CurrentToken.Kind is TokenKind.Colon)
@@ -1750,10 +1847,18 @@ internal sealed partial class Parser
                 {
                     MatchingKeywordKind.Int => GenericParameterKind.Integer,
                     MatchingKeywordKind.Float => GenericParameterKind.Float,
+                    MatchingKeywordKind.Str => GenericParameterKind.Str,
+                    MatchingKeywordKind.Char => GenericParameterKind.Char,
                     MatchingKeywordKind.Const => GenericParameterKind.Constant,
                     MatchingKeywordKind.This => GenericParameterKind.This,
                     _ => GenericParameterKind.Type
                 };
+
+                if (kind is GenericParameterKind.Constant &&
+                    CurrentToken.Kind is not (TokenKind.Comma or TokenKind.GreaterThanSign or TokenKind.Equals or TokenKind.EndToken))
+                {
+                    constantType = ParseTypeSyntax();
+                }
             }
 
             Token? equals = null;
@@ -1763,13 +1868,15 @@ internal sealed partial class Parser
                 equals = Consume();
                 if (kind is not GenericParameterKind.Type && kind is not GenericParameterKind.This && IsLiteralTokenKind(CurrentToken.Kind))
                     defaultType = new LiteralGenericArgument(new LiteralExpression(Consume()));
+                else if (kind is not GenericParameterKind.Type && kind is not GenericParameterKind.This && CurrentToken.MatchingKind is MatchingKeywordKind.Const && Peek().Kind is TokenKind.LeftBrace)
+                    defaultType = new ConstGenericArgument(ParseConstExpression());
                 else if (kind is GenericParameterKind.This or GenericParameterKind.Type && CurrentToken.MatchingKind is MatchingKeywordKind.This)
                     defaultType = new SimpleType(Consume());
                 else
                     defaultType = ParseTypeSyntax();
             }
 
-            nodesAndSeparators.Add(new GenericParameterSyntax(identifier, ellipsis, colon, valueKindToken, kind, equals, defaultType));
+            nodesAndSeparators.Add(new GenericParameterSyntax(identifier, ellipsis, colon, valueKindToken, kind, equals, defaultType, constantType: constantType));
 
             if (CurrentToken.Kind is TokenKind.Comma)
                 nodesAndSeparators.Add(Consume());
@@ -1797,6 +1904,11 @@ internal sealed partial class Parser
         if (IsMinusGreaterThan())
         {
             arrowToken = ConsumeOperator();
+            if (CurrentToken.MatchingKind is MatchingKeywordKind.Const && !IsLiteralTypeKeyword(Peek().MatchingKind))
+            {
+                diagnostics.ReportUnexpectedToken(CurrentToken.Span, GetTokenDisplay(CurrentToken), CurrentToken.Source);
+                Consume();
+            }
             returnType = ParseTypeSyntax();
         }
         else

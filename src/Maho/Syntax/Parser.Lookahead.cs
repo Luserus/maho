@@ -497,7 +497,7 @@ internal sealed partial class Parser
                                           token.LeadingTrivia.Length > 0))
                 break; // trivia or source boundary between operator characters
 
-            if ((uint)token.Span.Start >= (uint)tokenSource.Length || !node.Next.TryGetValue(tokenSource[token.Span.Start], out node))
+            if (!TryStepOperatorTrie(token, text, node, out node))
                 break; // no further match
 
             length = i + 1;
@@ -541,6 +541,20 @@ internal sealed partial class Parser
         {
             if (IsLiteralTokenKind(LookaheadCurrentToken.Kind))
                 nodesAndSeparators.Add(new LiteralGenericArgument(new LiteralExpression(LookaheadConsume())));
+            else if (LookaheadCurrentToken.MatchingKind is MatchingKeywordKind.Const && LookaheadPeek().Kind is TokenKind.LeftBrace)
+            {
+                var constKw = LookaheadConsume();
+                var openBrace = LookaheadConsume();
+                int depth = 1;
+                while (depth > 0 && LookaheadCurrentToken.Kind is not TokenKind.EndToken)
+                {
+                    var tok = LookaheadConsume();
+                    if (tok.Kind is TokenKind.LeftBrace) depth++;
+                    else if (tok.Kind is TokenKind.RightBrace) depth--;
+                }
+                var emptyBlock = new BlockExpression(openBrace, [], null, new Token(openBrace.Source, default, TokenKind.RightBrace, [], []));
+                nodesAndSeparators.Add(new ConstGenericArgument(new ConstExpression(constKw, emptyBlock)));
+            }
             else if (LookaheadCurrentToken.Kind is TokenKind.Lifetime)
                 nodesAndSeparators.Add(new LifetimeTypeSyntax(LookaheadConsume()));
             else if (LookaheadCurrentToken.Kind is TokenKind.Identifier && LookaheadPeek().Kind is TokenKind.Comma or TokenKind.GreaterThanSign)
@@ -737,6 +751,13 @@ internal sealed partial class Parser
 
     private (TypeSyntax Type, bool Success) LookaheadParseUnmodifiedType()
     {
+        if (LookaheadCurrentToken.MatchingKind is MatchingKeywordKind.Const && IsLiteralTypeKeyword(LookaheadPeek().MatchingKind))
+        {
+            var constKw = LookaheadConsume();
+            var litKw = LookaheadConsume();
+            return (new ConstLiteralType(constKw, litKw), true);
+        }
+
         if (LookaheadCurrentToken.Kind is TokenKind.LeftParen)
             return LookaheadParseTupleType();
 
@@ -1137,6 +1158,7 @@ internal sealed partial class Parser
                 case MatchingKeywordKind.NonInherit:
                 case MatchingKeywordKind.Unsafe:
                 case MatchingKeywordKind.UnsafeOnly:
+                case MatchingKeywordKind.ConstOnly:
                 case MatchingKeywordKind.Mut:
                 case MatchingKeywordKind.Ext:
                     list.Add(LookaheadConsume());
@@ -1329,6 +1351,7 @@ internal sealed partial class Parser
             Token? colon = null;
             Token? valueKindToken = null;
             GenericParameterKind kind = GenericParameterKind.Type;
+            TypeSyntax? constantType = null;
 
             if (LookaheadCurrentToken.Kind is TokenKind.Colon)
             {
@@ -1340,10 +1363,21 @@ internal sealed partial class Parser
                 {
                     MatchingKeywordKind.Int => GenericParameterKind.Integer,
                     MatchingKeywordKind.Float => GenericParameterKind.Float,
+                    MatchingKeywordKind.Str => GenericParameterKind.Str,
+                    MatchingKeywordKind.Char => GenericParameterKind.Char,
                     MatchingKeywordKind.Const => GenericParameterKind.Constant,
                     MatchingKeywordKind.This => GenericParameterKind.This,
                     _ => GenericParameterKind.Type
                 };
+
+                if (kind == GenericParameterKind.Constant &&
+                    LookaheadCurrentToken.Kind is not (TokenKind.Equals or TokenKind.Comma or TokenKind.GreaterThanSign or TokenKind.EndToken))
+                {
+                    var (ct, ctOk, _) = LookaheadParseTypeSyntax();
+                    if (!ctOk)
+                        return (new SeparatedSyntaxList<GenericParameterSyntax>(nodesAndSeparators), false);
+                    constantType = ct;
+                }
             }
 
             Token? equals = null;
@@ -1351,7 +1385,22 @@ internal sealed partial class Parser
             if (LookaheadCurrentToken.Kind is TokenKind.Equals)
             {
                 equals = LookaheadConsume();
-                if (kind is not GenericParameterKind.Type && kind is not GenericParameterKind.This && IsLiteralTokenKind(LookaheadCurrentToken.Kind))
+                if (kind is not GenericParameterKind.Type && kind is not GenericParameterKind.This &&
+                    LookaheadCurrentToken.MatchingKind is MatchingKeywordKind.Const && LookaheadPeek().Kind is TokenKind.LeftBrace)
+                {
+                    var constKw = LookaheadConsume();
+                    var openBrace = LookaheadConsume();
+                    int depth = 1;
+                    while (depth > 0 && LookaheadCurrentToken.Kind is not TokenKind.EndToken)
+                    {
+                        var tok = LookaheadConsume();
+                        if (tok.Kind is TokenKind.LeftBrace) depth++;
+                        else if (tok.Kind is TokenKind.RightBrace) depth--;
+                    }
+                    var emptyBlock = new BlockExpression(openBrace, [], null, new Token(openBrace.Source, default, TokenKind.RightBrace, [], []));
+                    defaultType = new ConstGenericArgument(new ConstExpression(constKw, emptyBlock));
+                }
+                else if (kind is not GenericParameterKind.Type && kind is not GenericParameterKind.This && IsLiteralTokenKind(LookaheadCurrentToken.Kind))
                 {
                     defaultType = new LiteralGenericArgument(new LiteralExpression(LookaheadConsume()));
                 }
@@ -1368,7 +1417,7 @@ internal sealed partial class Parser
                 }
             }
 
-            nodesAndSeparators.Add(new GenericParameterSyntax(identifier, ellipsis, colon, valueKindToken, kind, equals, defaultType));
+            nodesAndSeparators.Add(new GenericParameterSyntax(identifier, ellipsis, colon, valueKindToken, kind, equals, defaultType, constantType: constantType));
 
             if (LookaheadCurrentToken.Kind is TokenKind.Comma)
             {

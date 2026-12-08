@@ -6,7 +6,7 @@ internal sealed class TypeInitializer : SyntaxNode
     /// <summary> Opening brace token. </summary>
     public Token LeftBrace { get; }
     /// <summary> Initializer expressions in source order. </summary>
-    public SeparatedSyntaxList<Expression> Expressions { get; }
+    public SeparatedSyntaxList<Expression> Expressions { get; internal set; }
     /// <summary> Closing brace token. </summary>
     public Token RightBrace { get; }
 

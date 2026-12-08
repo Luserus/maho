@@ -6,7 +6,7 @@ namespace Maho.Syntax;
 internal sealed class VariableDeclaration : SyntaxNode
 {
     /// <summary> Attributes attached to the variable declaration. </summary>
-    public IReadOnlyList<AttributeListSyntax> Attributes { get; }
+    public IReadOnlyList<AttributeListSyntax> Attributes { get; internal set; }
     /// <summary> Modifiers attached to the declaration. </summary>
     public IReadOnlyList<Token> Modifiers { get; }
     /// <summary> The type of the variable. </summary>

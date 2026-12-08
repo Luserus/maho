@@ -900,6 +900,13 @@ internal sealed partial class DiagnosticsManager
             .WithHelp("check for a missing import or macro declaration")
             .Report();
 
+    /// <summary> Reports a macro invocation targeting a macro that is inaccessible due to visibility rules. </summary>
+    public void ReportInaccessibleMacro(TextSpan span, string macroName, SourceText? source = null) =>
+        BuildError("MH0605", $"macro '${macroName}' is inaccessible due to its protection level", span, source)
+            .WithPrimaryLabel(span, $"macro '${macroName}' is not accessible here", source)
+            .WithHelp("mark the macro 'public' or invoke it from a scope with access")
+            .Report();
+
     /// <summary> Reports a macro invocation used in an incompatible context (e.g. statement macro in expression). </summary>
     public void ReportInvalidMacroContext(TextSpan span, string macroName, string expectedContext, string actualContent, SourceText? source = null) =>
         BuildError("MH0603", $"macro '${macroName}' produces {actualContent} and cannot be used in {expectedContext} context", span, source)
@@ -910,6 +917,24 @@ internal sealed partial class DiagnosticsManager
     public void ReportMacroDependencyCycle(TextSpan span, string macroName, SourceText? source = null) =>
         BuildError("MH0604", $"macro '${macroName}' participates in a circular dependency or expansion deadlock", span, source)
             .WithPrimaryLabel(span, $"circular macro expansion involves '${macroName}' here", source)
+            .Report();
+
+    /// <summary> Reports an explicit compile-time error emitted by <c>$CompileError</c>. </summary>
+    public void ReportMacroCompileError(TextSpan span, string message, SourceText? source = null) =>
+        BuildError("MH0606", message, span, source)
+            .WithPrimaryLabel(span, message, source)
+            .Report();
+
+    /// <summary> Reports an explicit compile-time warning emitted by <c>$CompileWarning</c>. </summary>
+    public void ReportMacroCompileWarning(TextSpan span, string message, SourceText? source = null) =>
+        BuildWarning("MH0607", message, span, source)
+            .WithPrimaryLabel(span, message, source)
+            .Report();
+
+    /// <summary> Reports an attribute macro application targeting a declarative <c>macro</c> instead of <c>procmacro attr</c>. </summary>
+    public void ReportAttributeMacroRequiresProcMacro(TextSpan span, string macroName, SourceText? source = null) =>
+        BuildError("MH0608", $"attribute macro '[${macroName}]' must be declared as 'procmacro attr ${macroName}(...)' rather than declarative 'macro'", span, source)
+            .WithPrimaryLabel(span, $"expected 'procmacro attr ${macroName}'", source)
             .Report();
 
     /// <summary> Reports an unknown intrinsic attribute name declared with the intrinsic modifier. </summary>

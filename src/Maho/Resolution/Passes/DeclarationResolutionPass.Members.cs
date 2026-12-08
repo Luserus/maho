@@ -12,6 +12,36 @@ internal sealed partial class DeclarationResolutionPass
     /// Resolves the signature, explicit return type, parameter types, generic constraints, and body of a top-level function.
     /// Emits MH0240 if intrinsic <c>Function</c> or <c>Callable</c> is missing, and reports MH0124 if a non-partial/non-intrinsic function lacks a body.
     /// </summary>
+    private void ResolveProcMacro(ProcMacroSymbol symbol)
+    {
+        currentTypeSymbol = symbol.ContainingSymbol is { } ph ? context.GetSymbol(ph) : null;
+        var scope = symbol.BodyScope ?? GetOwnedScope(symbol);
+        symbol.Attributes = ResolveAttributes(symbol.Syntax.Attributes, symbol.EnclosingScope);
+
+        symbol.ReturnType = symbol.Syntax.ArrowToken is null
+            ? TypeRef.EmptyTuple
+            : ResolveType(symbol.Syntax.ReturnType, scope, allowInference: false);
+
+        if (symbol.Syntax.GenericParameters is { } genList)
+        {
+            ResolveGenericParameterDeclarations(genList, symbol.GenericParameters, scope);
+            RecordLiteralGenericParameterTypes(symbol.GenericParameters);
+        }
+
+        var paramTypes = new List<TypeRef>(symbol.Parameters.Count);
+        foreach (var handle in symbol.Parameters)
+        {
+            if (context.GetParameterSymbol(handle) is { } parameter)
+            {
+                ResolveParameter(parameter);
+                paramTypes.Add(parameter.Type);
+            }
+        }
+
+        symbol.Type = TypeRef.Function(symbol.ReturnType, paramTypes);
+        currentTypeSymbol = null;
+    }
+
     private void ResolveFunction(FunctionSymbol symbol)
     {
         if (symbol.Syntax is null)
@@ -665,7 +695,7 @@ internal sealed partial class DeclarationResolutionPass
                     ResolveExpression(statement.Expression, scope, containingFunction);
                 break;
             case LocalGotoStatement statement:
-                ResolveLabelReference(statement, new SymbolPart(statement.Identifier), containingFunction);
+                ResolveLabelReference(statement, context.GetScopedSymbolPart(statement.Identifier), containingFunction);
                 break;
             case LocalVariableDeclarationStatement statement:
                 ResolveDeclarationSyntax(statement.Declaration, scope, containingFunction);
@@ -723,18 +753,31 @@ internal sealed partial class DeclarationResolutionPass
     private void ResolveLabelReference(SyntaxNode syntax, SymbolPart name, SymbolHandle containingFunction)
     {
         LabelSymbol? found = null;
+        int bestRank = -1;
+        bool ambiguous = false;
 
         foreach (var label in context.LabelSymbols)
         {
-            if (label.ContainingFunction != containingFunction || label.Name != name)
+            if (label.ContainingFunction != containingFunction ||
+                label.Name.Text != name.Text ||
+                !context.SyntaxContexts.TryMatchBinder(label.SyntaxContext, name.SyntaxContext, out int rank))
+            {
                 continue;
-            if (found is not null)
-                return;
+            }
 
-            found = label;
+            if (rank > bestRank)
+            {
+                bestRank = rank;
+                found = label;
+                ambiguous = false;
+            }
+            else if (rank == bestRank)
+            {
+                ambiguous = true;
+            }
         }
 
-        if (found is not null)
+        if (found is not null && !ambiguous)
             context.ResolvedTree.AddReference(syntax, ResolutionContext.GetHandle(found));
     }
 

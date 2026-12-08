@@ -18,7 +18,7 @@ internal sealed class LambdaExpression : Expression
     public Token? ArrowToken { get; }
     public TypeSyntax? ReturnType { get; }
     public Token EqualsGreaterThanToken { get; }
-    public Expression Body { get; }
+    public Expression Body { get; internal set; }
 
     public LambdaExpression(
         IReadOnlyList<LambdaParameterSyntax> parameters,
