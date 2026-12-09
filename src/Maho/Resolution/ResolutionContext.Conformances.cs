@@ -10,6 +10,20 @@ namespace Maho.Resolution;
 
 internal sealed partial class ResolutionContext
 {
+    /// <summary>
+    /// Creates and registers an <see cref="InterfaceConformance"/> entry in <see cref="Conformances"/>
+    /// and indexes it by unwrapped target handle for fast lookup.
+    /// </summary>
+    /// <param name="targetType">The conforming target type.</param>
+    /// <param name="interfaceType">The implemented interface type (potentially generic).</param>
+    /// <param name="interfaceHandle">The raw handle of the implemented interface symbol.</param>
+    /// <param name="accessibility">The declared accessibility of the conformance.</param>
+    /// <param name="ownerHandle">The handle of the declaration (type or extension) owning the conformance.</param>
+    /// <param name="isExtension">Whether the conformance was declared in an extension block.</param>
+    /// <param name="syntax">Optional syntax node of the base type item.</param>
+    /// <param name="derivedInterfaceTemplate">Optional template for conformances synthesized via interface inheritance.</param>
+    /// <param name="inheritedFromTypeHandle">Optional handle of the ancestor type from which the conformance was inherited.</param>
+    /// <returns>The newly created and registered <see cref="InterfaceConformance"/>.</returns>
     internal InterfaceConformance RegisterConformance(
         TypeRef targetType,
         TypeRef interfaceType,
@@ -51,6 +65,10 @@ internal sealed partial class ResolutionContext
         return conformance;
     }
 
+    /// <summary>
+    /// Collects all conformances targeting <paramref name="targetTypeHandle"/> from the current project
+    /// and its transitive <see cref="ReferencedProjects"/> into <paramref name="destination"/>.
+    /// </summary>
     internal void CollectConformancesForTarget(
         SymbolHandle targetTypeHandle,
         List<InterfaceConformance> destination)
@@ -71,6 +89,10 @@ internal sealed partial class ResolutionContext
         }
     }
 
+    /// <summary>
+    /// Returns whether <paramref name="handle"/> (after unwrapping aliases) refers to an interface
+    /// marked with <see cref="TypeFlags.NonInherit"/>.
+    /// </summary>
     internal bool IsNonInheritInterface(SymbolHandle handle)
     {
         var unwrapped = UnwrapAlias(handle);
@@ -82,6 +104,10 @@ internal sealed partial class ResolutionContext
         };
     }
 
+    /// <summary>
+    /// Returns whether <paramref name="handle"/> (after unwrapping aliases) refers to a sealed
+    /// non-interface type, excluding intrinsic base marker types (<c>ValueType</c>, <c>Struct</c>, <c>Enum</c>).
+    /// </summary>
     internal bool IsSealedConcreteType(SymbolHandle handle)
     {
         var unwrapped = UnwrapAlias(handle);
@@ -116,6 +142,14 @@ internal sealed partial class ResolutionContext
 
     private readonly Dictionary<(TypeRef Target, SymbolHandle Iface), InterfaceConformance?> synthesizedTransferConformances = [];
 
+    /// <summary>
+    /// Returns or lazily synthesizes a compiler-generated <see cref="InterfaceConformance"/> for
+    /// <c>Copy</c> or <c>Move</c> when <paramref name="ifaceHandle"/> is the corresponding intrinsic interface
+    /// and <paramref name="targetType"/> classifies to that ownership kind.
+    /// </summary>
+    /// <param name="targetType">The concrete target type being checked for transfer conformance.</param>
+    /// <param name="ifaceHandle">The interface handle to match against <c>Copy</c> or <c>Move</c>.</param>
+    /// <returns>The cached or synthesized conformance, or <c>null</c> if not applicable.</returns>
     internal InterfaceConformance? TryGetOrSynthesizeTransferConformance(TypeRef targetType, SymbolHandle ifaceHandle)
     {
         var unwrappedIfaceH = UnwrapAlias(ifaceHandle);
@@ -188,6 +222,9 @@ internal sealed partial class ResolutionContext
         return conf;
     }
 
+    /// <summary>
+    /// Returns whether <paramref name="type"/> contains any unresolved generic parameter handle.
+    /// </summary>
     private bool TypeContainsOpenGenericParameter(TypeRef type)
     {
         if (type.Handle is { Kind: SymbolKind.GenericParameter })
@@ -222,6 +259,11 @@ internal sealed partial class ResolutionContext
         }
     }
 
+    /// <summary>
+    /// Returns whether <paramref name="sourceHandle"/> or any of its declared base types/interfaces
+    /// has a conformance to <paramref name="interfaceHandle"/> (respecting <see cref="TypeFlags.NonInherit"/>),
+    /// optionally matching <paramref name="superGen"/> for generic interfaces.
+    /// </summary>
     internal bool HasAnyConformance(SymbolHandle sourceHandle, SymbolHandle interfaceHandle, GenericSemanticType? superGen = null)
     {
         var unwrappedIfaceH = UnwrapAlias(interfaceHandle);
@@ -291,6 +333,10 @@ internal sealed partial class ResolutionContext
         IReadOnlyList<InterfaceConformance>? AmbiguousCandidates = null,
         string? AmbiguousModuleName = null);
 
+    /// <summary>
+    /// Resolves the enclosing owner symbol handle (type, nested type, or extension) for
+    /// <paramref name="containingFunction"/> or by walking up <paramref name="scope"/>.
+    /// </summary>
     internal SymbolHandle? GetEnclosingOwnerHandle(SymbolHandle containingFunction, Scope? scope)
     {
         if (containingFunction != default && GetSymbol(containingFunction) is { } fnSym)
@@ -332,6 +378,18 @@ internal sealed partial class ResolutionContext
         return null;
     }
 
+    /// <summary>
+    /// Resolves the <see cref="InterfaceConformance"/> of <paramref name="sourceType"/> to
+    /// <paramref name="expectedInterfaceType"/> from the context of <paramref name="scope"/> and
+    /// <paramref name="containingFunction"/>, applying visibility tiers, module qualifiers,
+    /// extension unification, inheritance, and synthesized transfer conformances.
+    /// </summary>
+    /// <param name="sourceType">The target type whose conformance is being resolved.</param>
+    /// <param name="expectedInterfaceType">The interface type required at the call or conversion site.</param>
+    /// <param name="explicitModuleQualifier">Optional module qualifier token restricting candidate modules.</param>
+    /// <param name="scope">The lookup scope at the usage site.</param>
+    /// <param name="containingFunction">The enclosing function or method handle, if any.</param>
+    /// <returns>A <see cref="ConformanceLookupResult"/> describing the match, ambiguity, or inaccessibility.</returns>
     internal ConformanceLookupResult ResolveInterfaceConformance(
         TypeRef sourceType,
         TypeRef expectedInterfaceType,
@@ -543,6 +601,10 @@ internal sealed partial class ResolutionContext
         return new(ConformanceLookupStatus.Inaccessible, inaccessibleFallback);
     }
 
+    /// <summary>
+    /// Collects conformances declared directly on <paramref name="targetH"/> as well as inheritable
+    /// conformances from non-interface ancestors in its linearized base list.
+    /// </summary>
     private void CollectConformancesForTypeHierarchy(SymbolHandle targetH, List<InterfaceConformance> results)
     {
         CollectConformancesForTarget(targetH, results);
@@ -568,6 +630,10 @@ internal sealed partial class ResolutionContext
         }
     }
 
+    /// <summary>
+    /// Builds a generic parameter substitution map from <paramref name="genericParams"/> to
+    /// <paramref name="typeArguments"/>, bundling trailing arguments into a tuple when the last parameter is variadic.
+    /// </summary>
     private Dictionary<SymbolHandle, TypeRef>? BuildGenericSubstitutionForVariadic(
         IReadOnlyList<SymbolHandle> genericParams,
         IReadOnlyList<TypeRef> typeArguments)
@@ -601,6 +667,9 @@ internal sealed partial class ResolutionContext
         return null;
     }
 
+    /// <summary>
+    /// Compares two conformance generic argument lists for equality after flattening any trailing variadic tuple.
+    /// </summary>
     private static bool AreGenericArgListsEqualForConformance(
         IReadOnlyList<TypeRef> actualArgs,
         IReadOnlyList<TypeRef> expectedArgs)
@@ -631,6 +700,10 @@ internal sealed partial class ResolutionContext
         }
     }
 
+    /// <summary>
+    /// Returns whether conformance <paramref name="c"/> is visible from <paramref name="enclosingOwner"/>
+    /// according to its declared <see cref="Accessibility"/>.
+    /// </summary>
     private bool IsConformanceAccessible(InterfaceConformance c, SymbolHandle? enclosingOwner)
     {
         return c.Accessibility switch
@@ -643,6 +716,10 @@ internal sealed partial class ResolutionContext
         };
     }
 
+    /// <summary>
+    /// Returns whether <paramref name="enclosingOwner"/> matches the owner of <paramref name="c"/>
+    /// directly or via an enclosing nested type parent chain (for non-extension conformances).
+    /// </summary>
     private bool IsOwnerMatch(SymbolHandle? enclosingOwner, InterfaceConformance c)
     {
         if (enclosingOwner is null)
@@ -671,6 +748,10 @@ internal sealed partial class ResolutionContext
         return false;
     }
 
+    /// <summary>
+    /// Returns whether <paramref name="enclosingOwner"/> matches <paramref name="c"/>'s owner or its
+    /// target type is equal to or derived from <paramref name="c"/>'s target type (for <see cref="Accessibility.Protected"/>).
+    /// </summary>
     private bool IsOwnerWithinOrDerivedFrom(SymbolHandle? enclosingOwner, InterfaceConformance c)
     {
         if (IsOwnerMatch(enclosingOwner, c))
@@ -685,6 +766,10 @@ internal sealed partial class ResolutionContext
         return unwrappedSrc == unwrappedTarget || TypeRef.IsSubtypeOf(unwrappedSrc, unwrappedTarget, this);
     }
 
+    /// <summary>
+    /// Unwraps <c>dyn</c>, alias, reference, pointer, and conformance wrappers from <paramref name="t"/>
+    /// to obtain the underlying interface <see cref="TypeRef"/>.
+    /// </summary>
     private static TypeRef UnwrapInterfaceRef(TypeRef t)
     {
         while (true)
@@ -698,6 +783,9 @@ internal sealed partial class ResolutionContext
         }
     }
 
+    /// <summary>
+    /// Unwraps conformance and alias wrappers from <paramref name="t"/> to obtain the concrete target <see cref="TypeRef"/>.
+    /// </summary>
     private static TypeRef UnwrapConcreteTarget(TypeRef t)
     {
         while (true)
@@ -708,6 +796,10 @@ internal sealed partial class ResolutionContext
         }
     }
 
+    /// <summary>
+    /// Resolves the canonical <see cref="SymbolHandle"/> for <paramref name="target"/>, mapping structural
+    /// types (references, pointers, functions, optionals, arrays, slices, tuples) to their intrinsic handles.
+    /// </summary>
     internal SymbolHandle ResolveTargetHandleForConformance(TypeRef target)
     {
         var unwrapped = UnwrapConcreteTarget(target);
@@ -727,6 +819,10 @@ internal sealed partial class ResolutionContext
         };
     }
 
+    /// <summary>
+    /// Normalizes structural <see cref="TypeRef"/> forms (references, pointers, functions, optionals, tuples,
+    /// and generic types) into generic intrinsic <see cref="TypeRef"/> forms for uniform conformance matching.
+    /// </summary>
     internal TypeRef NormalizeTargetTypeForConformance(TypeRef t)
     {
         t = UnwrapConcreteTarget(t);
@@ -790,6 +886,9 @@ internal sealed partial class ResolutionContext
         return t;
     }
 
+    /// <summary>
+    /// Extracts any leading module qualifier token from <paramref name="syntax"/>, unwrapping grouping and modifiers.
+    /// </summary>
     internal static Token? ExtractModuleQualifier(TypeSyntax syntax) => syntax switch
     {
         ScopeQualifiedType sq => sq.Qualifier,
@@ -799,6 +898,10 @@ internal sealed partial class ResolutionContext
         _ => null
     };
 
+    /// <summary>
+    /// Pre-binds a module-qualified conformance interface <see cref="TypeSyntax"/> in <see cref="ResolvedTree"/>
+    /// when strict scoped resolution fails but a single unambiguous type exists in the qualifier's global scope.
+    /// </summary>
     internal void TryPrebindConformanceInterface(TypeSyntax typeSyntax, Scope scope)
     {
         var inner = typeSyntax;
@@ -868,6 +971,17 @@ internal sealed partial class ResolutionContext
         }
     }
 
+    /// <summary>
+    /// Resolves a conformance-qualified type expression (<c>T as Iface</c>), recording the resolved conformance
+    /// (including virtual generic-parameter conformances) in <see cref="ResolvedTree"/> and optionally reporting diagnostics.
+    /// </summary>
+    /// <param name="confQualified">The conformance-qualified type syntax node.</param>
+    /// <param name="scope">The scope in which the type appears.</param>
+    /// <param name="containingFunction">The enclosing function or method handle, if any.</param>
+    /// <param name="resolveInterfaceType">Callback to resolve the interface type syntax.</param>
+    /// <param name="resolveTargetType">Callback to resolve the target type syntax.</param>
+    /// <param name="reportDiagnostics">Whether to emit diagnostics for inaccessible or ambiguous conformances.</param>
+    /// <returns>A conformance-wrapped <see cref="TypeRef"/> on success, or the resolved target type otherwise.</returns>
     internal TypeRef ResolveConformanceQualifiedType(
         ConformanceQualifiedType confQualified,
         Scope scope,
@@ -954,6 +1068,16 @@ internal sealed partial class ResolutionContext
         IReadOnlyList<InterfaceConformance>? AmbiguousCandidates = null,
         string? AmbiguousModuleName = null);
 
+    /// <summary>
+    /// Checks whether <paramref name="argType"/> satisfies <paramref name="effectiveConstraint"/>,
+    /// evaluating layout intrinsics, transfer constraints, interface conformances, generic parameter bounds,
+    /// base-type subtyping, and assignability.
+    /// </summary>
+    /// <param name="argType">The concrete or generic-parameter type argument being checked.</param>
+    /// <param name="effectiveConstraint">The instantiated constraint type to satisfy.</param>
+    /// <param name="scope">The lookup scope at the instantiation site.</param>
+    /// <param name="containingFunction">The enclosing function or method handle, if any.</param>
+    /// <returns>A <see cref="GenericConstraintCheckResult"/> indicating satisfaction or the reason for failure.</returns>
     internal GenericConstraintCheckResult CheckGenericConstraint(
         TypeRef argType,
         TypeRef effectiveConstraint,
@@ -1042,6 +1166,11 @@ internal sealed partial class ResolutionContext
         return new(GenericConstraintCheckStatus.Unsatisfied);
     }
 
+    /// <summary>
+    /// Creates a virtual public <see cref="InterfaceConformance"/> when <paramref name="sourceType"/>
+    /// unwraps to a generic parameter that satisfies <paramref name="interfaceType"/>, filling any
+    /// <c>Self</c> or default generic arguments on the interface.
+    /// </summary>
     internal InterfaceConformance? CreateVirtualGenericParameterConformance(
         TypeRef sourceType,
         TypeRef interfaceType,

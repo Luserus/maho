@@ -23,6 +23,7 @@ internal sealed class MoveAnalysis
     private readonly Dictionary<OwnershipBlock, HashSet<Place>> incomingMoved = [];
     private readonly Dictionary<OwnershipBlock, HashSet<Place>> outgoingMoved = [];
 
+    /// <summary>Initializes move and definite-initialization analysis for a lowered ownership body.</summary>
     public MoveAnalysis(ResolutionContext context, OwnershipBody body)
     {
         this.context = context;
@@ -73,6 +74,7 @@ internal sealed class MoveAnalysis
         return new OwnershipFacts(body, CloneMap(incoming), CloneMap(outgoing));
     }
 
+    /// <summary>Discovers all root places and trackable field/dereference projections in the body.</summary>
     private List<Place> DiscoverTrackedPlaces()
     {
         var result = new List<Place>();
@@ -88,6 +90,7 @@ internal sealed class MoveAnalysis
         return result;
     }
 
+    /// <summary>Recursively collects dereference and field projection places beneath <paramref name="parent"/> for by-value composites.</summary>
     private void CollectFieldPlaces(Place parent, TypeRef type, List<Place> result, HashSet<SymbolHandle> visited)
     {
         if (type.Handle is not { } h)
@@ -126,6 +129,7 @@ internal sealed class MoveAnalysis
         visited.Remove(unwrap);
     }
 
+    /// <summary>Builds a generic-parameter-to-type-argument substitution map for a constructed generic <paramref name="targetType"/>.</summary>
     private Dictionary<SymbolHandle, TypeRef> BuildGenericSubstitutionMap(TypeRef targetType)
     {
         var subs = new Dictionary<SymbolHandle, TypeRef>();
@@ -144,12 +148,15 @@ internal sealed class MoveAnalysis
         return subs;
     }
 
+    /// <summary>Returns all struct field handles for <paramref name="type"/> in declaration order.</summary>
     private IReadOnlyList<SymbolHandle> GetTypeFields(TypeRef type) =>
         ownership.GetAllStructFields(type);
 
+    /// <summary>Determines whether <paramref name="place"/> is a zero-sized empty struct that is always considered initialized.</summary>
     private bool IsPlaceAlwaysInitialized(Place place) =>
         placeTypes.TryGetValue(place, out var type) && ownership.IsZeroSizedEmptyStruct(type);
 
+    /// <summary>Looks up the initialization and moved state of <paramref name="place"/>, falling back to its nearest tracked ancestor prefix.</summary>
     private static InitializationState GetEffectiveState(
         IReadOnlyDictionary<Place, InitializationState> state,
         IReadOnlySet<Place> mayBeMoved,
@@ -179,6 +186,7 @@ internal sealed class MoveAnalysis
         return InitializationState.Uninitialized;
     }
 
+    /// <summary>Computes the set of blocks reachable from <see cref="OwnershipBody.Entry"/>.</summary>
     private HashSet<OwnershipBlock> ComputeReachableBlocks()
     {
         var reachable = new HashSet<OwnershipBlock>();
@@ -197,6 +205,7 @@ internal sealed class MoveAnalysis
         return reachable;
     }
 
+    /// <summary>Joins initialization states and may-be-moved sets across all reachable predecessors of <paramref name="block"/>.</summary>
     private (Dictionary<Place, InitializationState> Init, HashSet<Place> MayBeMoved) JoinPredecessors(OwnershipBlock block, HashSet<OwnershipBlock> reachable)
     {
         if (ReferenceEquals(block, body.Entry) || block.Predecessors.Count == 0)
@@ -230,6 +239,7 @@ internal sealed class MoveAnalysis
         return (result, movedResult);
     }
 
+    /// <summary>Applies all statements in a block sequentially to produce its outgoing initialization and moved sets.</summary>
     private (Dictionary<Place, InitializationState> Init, HashSet<Place> MayBeMoved) Transfer(
         IReadOnlyDictionary<Place, InitializationState> input,
         IReadOnlyCollection<Place> inMoved,
@@ -242,6 +252,7 @@ internal sealed class MoveAnalysis
         return (result, moved);
     }
 
+    /// <summary>Updates initialization and may-be-moved state for a single ownership statement.</summary>
     private void Apply(Dictionary<Place, InitializationState> state, HashSet<Place> mayBeMoved, OwnershipStatement statement)
     {
         var targetPlace = statement.Place;
@@ -267,6 +278,7 @@ internal sealed class MoveAnalysis
         }
     }
 
+    /// <summary>Resets <paramref name="target"/> and all strict descendants on storage birth, treating zero-sized empty structs as initialized.</summary>
     private void SetPlaceAndDescendantsForStorageLive(
         Dictionary<Place, InitializationState> state,
         HashSet<Place> mayBeMoved,
@@ -284,6 +296,7 @@ internal sealed class MoveAnalysis
         }
     }
 
+    /// <summary>Sets the initialization state and moved flag on <paramref name="target"/> and all strict descendant places.</summary>
     private void SetPlaceAndDescendants(
         Dictionary<Place, InitializationState> state,
         HashSet<Place> mayBeMoved,
@@ -306,6 +319,7 @@ internal sealed class MoveAnalysis
         }
     }
 
+    /// <summary>Determines whether <paramref name="candidate"/> has the same root as <paramref name="ancestor"/> with strictly more projections.</summary>
     private static bool IsStrictDescendant(Place candidate, Place ancestor)
     {
         if (!ReferenceEquals(candidate.Root, ancestor.Root))
@@ -321,6 +335,7 @@ internal sealed class MoveAnalysis
         return true;
     }
 
+    /// <summary>Promotes ancestor composite places to <see cref="InitializationState.Initialized"/> once all of their fields are initialized.</summary>
     private void UpdateAncestorStates(Dictionary<Place, InitializationState> state, HashSet<Place> mayBeMoved, Place target)
     {
         for (int depth = target.Projections.Count - 1; depth >= 0; depth--)
@@ -354,6 +369,7 @@ internal sealed class MoveAnalysis
         }
     }
 
+    /// <summary>Replays converged data-flow states across reachable blocks to report invalid assignments, partial moves, and uninitialized or post-move uses.</summary>
     private void ReportInvalidUses(HashSet<OwnershipBlock> reachable)
     {
         foreach (var block in body.Blocks)
@@ -502,6 +518,7 @@ internal sealed class MoveAnalysis
         }
     }
 
+    /// <summary>Allows returning a matching, unmoved target place from an allocation operator method even when not marked initialized at the whole-place level.</summary>
     private bool TryHandleAllocationOperatorReturnUse(
         Dictionary<Place, InitializationState> state,
         HashSet<Place> mayBeMoved,
@@ -522,6 +539,7 @@ internal sealed class MoveAnalysis
         return MatchesAllocationTargetType(placeType, allocTargetType);
     }
 
+    /// <summary>Determines whether any strict descendant of <paramref name="ancestor"/> is currently moved or may be moved.</summary>
     private bool HasMovedDescendant(
         Dictionary<Place, InitializationState> state,
         HashSet<Place> mayBeMoved,
@@ -537,6 +555,7 @@ internal sealed class MoveAnalysis
         return false;
     }
 
+    /// <summary>Checks whether <paramref name="actual"/> matches <paramref name="target"/> directly or after unwrapping type aliases.</summary>
     private bool MatchesAllocationTargetType(TypeRef actual, TypeRef target)
     {
         if (actual.Equals(target))
@@ -546,6 +565,7 @@ internal sealed class MoveAnalysis
         return false;
     }
 
+    /// <summary>Formats a place and its field, index, and dereference projections for diagnostic messages.</summary>
     private string GetPlaceName(Place place)
     {
         if (place.Projections.Count == 0)
@@ -567,6 +587,7 @@ internal sealed class MoveAnalysis
         return sb.ToString();
     }
 
+    /// <summary>Creates a fresh state map initializing zero-sized empty structs to initialized and all other tracked places to uninitialized.</summary>
     private Dictionary<Place, InitializationState> NewDefaultState()
     {
         var dict = new Dictionary<Place, InitializationState>(allTrackedPlaces.Count);
@@ -579,16 +600,20 @@ internal sealed class MoveAnalysis
         return dict;
     }
 
+    /// <summary>Creates a shallow copy of an initialization-state dictionary.</summary>
     private static Dictionary<Place, InitializationState> CopyState(IReadOnlyDictionary<Place, InitializationState> state) =>
         new(state);
 
+    /// <summary>Returns the recorded state dictionary for <paramref name="block"/>, or a fresh default state if absent.</summary>
     private IReadOnlyDictionary<Place, InitializationState> GetOrEmpty(
         IReadOnlyDictionary<OwnershipBlock, Dictionary<Place, InitializationState>> map,
         OwnershipBlock block) => map.TryGetValue(block, out var state) ? state : NewDefaultState();
 
+    /// <summary>Determines whether two place-state dictionaries contain identical mappings.</summary>
     private static bool StatesEqual(IReadOnlyDictionary<Place, InitializationState> left, IReadOnlyDictionary<Place, InitializationState> right) =>
         left.Count == right.Count && left.All(pair => right.TryGetValue(pair.Key, out var value) && value == pair.Value);
 
+    /// <summary>Joins two initialization states across control-flow merge points.</summary>
     private static InitializationState Join(InitializationState left, InitializationState right)
     {
         if (left == right)
@@ -598,6 +623,7 @@ internal sealed class MoveAnalysis
         return InitializationState.MaybeInitialized;
     }
 
+    /// <summary>Deep-clones a per-block state map into an immutable-value snapshot dictionary.</summary>
     private static Dictionary<OwnershipBlock, IReadOnlyDictionary<Place, InitializationState>> CloneMap(
         IReadOnlyDictionary<OwnershipBlock, Dictionary<Place, InitializationState>> map) =>
         map.ToDictionary(static pair => pair.Key, static pair => (IReadOnlyDictionary<Place, InitializationState>)new Dictionary<Place, InitializationState>(pair.Value));
@@ -610,6 +636,7 @@ internal sealed class OwnershipFacts
     public IReadOnlyDictionary<OwnershipBlock, IReadOnlyDictionary<Place, InitializationState>> Incoming { get; }
     public IReadOnlyDictionary<OwnershipBlock, IReadOnlyDictionary<Place, InitializationState>> Outgoing { get; }
 
+    /// <summary>Initializes converged ownership facts for a body with its incoming and outgoing block states.</summary>
     internal OwnershipFacts(
         OwnershipBody body,
         IReadOnlyDictionary<OwnershipBlock, IReadOnlyDictionary<Place, InitializationState>> incoming,

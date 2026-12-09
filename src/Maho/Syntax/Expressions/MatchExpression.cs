@@ -13,6 +13,7 @@ internal sealed class MatchExpression : Expression
     public IReadOnlyList<MatchArm> Arms { get; }
     public Token CloseBrace { get; }
 
+    /// <summary> Creates one pattern-matching expression node. </summary>
     public MatchExpression(
         Token matchKeyword,
         Token openParen,

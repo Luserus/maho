@@ -20,6 +20,7 @@ internal sealed class ProcMacroSymbol : Symbol
     public List<SymbolHandle> Attributes { get; internal set; } = [];
     public List<string> DeriveHelpers { get; } = [];
 
+    /// <summary> Initializes a new procedural macro symbol contained within another symbol. </summary>
     public ProcMacroSymbol(SymbolID id, Scope enclosingScope, SymbolPart name, SymbolHandle? containingSymbol, ProcMacroDeclaration syntax)
         : base(id, name, enclosingScope)
     {
@@ -28,6 +29,7 @@ internal sealed class ProcMacroSymbol : Symbol
         Syntax = syntax;
     }
 
+    /// <summary> Initializes a new procedural macro symbol declared directly in a namespace. </summary>
     public ProcMacroSymbol(SymbolID id, Scope enclosingScope, SymbolPart name, NamespaceTrieNode? containingNamespace, ProcMacroDeclaration syntax)
         : base(id, name, enclosingScope)
     {

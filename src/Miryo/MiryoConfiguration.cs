@@ -30,6 +30,13 @@ public sealed class MiryoConfiguration
     /// <summary> Informative warning message if a configuration file was not found and defaults are being used. </summary>
     public string? LoadWarning { get; private set; }
 
+    /// <summary>
+    /// Initializes a new <see cref="MiryoConfiguration"/> with metadata describing where it was loaded from.
+    /// </summary>
+    /// <param name="configDirectory">Directory of the highest-priority configuration file or base directory.</param>
+    /// <param name="configFilePath">Explicit path of the highest-priority loaded config file, if any.</param>
+    /// <param name="isLoadedFromDisk">Whether at least one configuration file was loaded from disk.</param>
+    /// <param name="loadWarning">Optional warning produced while loading configuration.</param>
     public MiryoConfiguration(
         string configDirectory,
         string? configFilePath = null,
@@ -158,6 +165,7 @@ public sealed class MiryoConfiguration
         return config;
     }
 
+    /// <summary> Reads an INI-style configuration file from disk and merges its entries into this instance. </summary>
     private void MergeFile(string filePath)
     {
         string fullPath = Path.GetFullPath(filePath);
@@ -170,6 +178,13 @@ public sealed class MiryoConfiguration
         IsLoadedFromDisk = true;
     }
 
+    /// <summary>
+    /// Stores a raw <see cref="ConfigValue"/> in the specified section and key, recording its source directory.
+    /// </summary>
+    /// <param name="section">Configuration section name (case-insensitive).</param>
+    /// <param name="key">Configuration key name (case-insensitive).</param>
+    /// <param name="value">Parsed configuration value.</param>
+    /// <param name="sourceDirectory">Optional directory used as the base for relative paths in this entry.</param>
     public void SetRaw(string section, string key, ConfigValue value, string? sourceDirectory = null)
     {
         if (!sections.TryGetValue(section, out var dict))
@@ -180,6 +195,7 @@ public sealed class MiryoConfiguration
         dict[key] = new ConfigEntry(value, sourceDirectory ?? ConfigDirectory);
     }
 
+    /// <summary> Returns the raw <see cref="ConfigValue"/> for <paramref name="section"/> and <paramref name="key"/>, or <c>null</c> if absent. </summary>
     public ConfigValue? GetRaw(string section, string key)
     {
         if (sections.TryGetValue(section, out var dict) && dict.TryGetValue(key, out var entry))
@@ -187,6 +203,7 @@ public sealed class MiryoConfiguration
         return null;
     }
 
+    /// <summary> Returns the internal entry (value and source directory) for <paramref name="section"/> and <paramref name="key"/>, or <c>null</c>. </summary>
     private ConfigEntry? GetEntry(string section, string key)
     {
         if (sections.TryGetValue(section, out var dict) && dict.TryGetValue(key, out var entry))
@@ -194,6 +211,7 @@ public sealed class MiryoConfiguration
         return null;
     }
 
+    /// <summary> Returns a case-insensitive copy of all key-value entries in <paramref name="section"/>. </summary>
     public IReadOnlyDictionary<string, ConfigValue> GetSection(string section)
     {
         if (!sections.TryGetValue(section, out var dict))
@@ -205,12 +223,17 @@ public sealed class MiryoConfiguration
         return result;
     }
 
+    /// <summary> Evaluates the entry in <paramref name="section"/> and <paramref name="key"/> as an interpolated string, or <c>null</c> if absent. </summary>
     public string? GetString(string section, string key, IReadOnlyDictionary<string, string>? variables = null)
     {
         var raw = GetRaw(section, key);
         return raw?.EvaluateString(variables ?? new Dictionary<string, string>());
     }
 
+    /// <summary>
+    /// Evaluates the entry in <paramref name="section"/> and <paramref name="key"/> as a boolean,
+    /// supporting <c>true</c>/<c>false</c>, <c>1</c>/<c>0</c>, <c>yes</c>/<c>no</c>, and <c>on</c>/<c>off</c>.
+    /// </summary>
     public bool GetBool(string section, string key, bool defaultValue = false)
     {
         string? raw = GetString(section, key);
@@ -338,6 +361,7 @@ public sealed class MiryoConfiguration
         return results;
     }
 
+    /// <summary> Resolves a repository value, keeping HTTP(S)/file URLs intact and normalizing local paths against <paramref name="baseDir"/>. </summary>
     private static string ResolveRepositoryValue(string raw, string baseDir)
     {
         if (raw.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
@@ -481,6 +505,7 @@ public sealed class MiryoConfiguration
         return dict;
     }
 
+    /// <summary> Builds the default template/tool interpolation variable dictionary merged with optional overrides. </summary>
     private IReadOnlyDictionary<string, string> BuildDefaultVariables(IReadOnlyDictionary<string, string>? overrides, string configDir)
     {
         var vars = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
@@ -505,6 +530,7 @@ public sealed class MiryoConfiguration
         return vars;
     }
 
+    /// <summary> Returns the .NET-style runtime identifier (RID) for the current host OS and architecture. </summary>
     public static string GetHostRid()
     {
         string os = OperatingSystem.IsWindows() ? "win" : OperatingSystem.IsMacOS() ? "osx" : "linux";
@@ -512,6 +538,7 @@ public sealed class MiryoConfiguration
         return $"{os}-{arch}";
     }
 
+    /// <summary> Attempts to resolve an executable candidate as a relative path, rooted path, or command on <c>PATH</c>. </summary>
     private static bool TryResolveExecutable(string candidate, string baseDir, out string? resolvedPath)
     {
         bool isWindows = OperatingSystem.IsWindows();
@@ -593,6 +620,7 @@ public sealed class MiryoConfiguration
         return psi;
     }
 
+    /// <summary> Checks whether <paramref name="path"/> exists directly or with an <c>.exe</c> (on Windows) or <c>.dll</c> suffix. </summary>
     private static bool FileExistsWithExt(string path, bool isWindows, out string? resolved)
     {
         if (File.Exists(path))
@@ -627,32 +655,41 @@ public sealed class MiryoConfiguration
 
     public abstract record ConfigValue
     {
+        /// <summary> Evaluates this value as a single interpolated string using <paramref name="variables"/>. </summary>
         public abstract string EvaluateString(IReadOnlyDictionary<string, string> variables);
+
+        /// <summary> Evaluates this value as an ordered list of interpolated strings using <paramref name="variables"/>. </summary>
         public abstract IReadOnlyList<string> EvaluateList(IReadOnlyDictionary<string, string> variables);
 
+        /// <summary> Expands <c>${var}</c> and <c>{var}</c> placeholders in <paramref name="template"/>. </summary>
         public static string EvaluateStringTemplate(string template, IReadOnlyDictionary<string, string> variables) =>
             EvaluateInterpolation(template, variables);
 
         public sealed record StringLiteral(string Value) : ConfigValue
         {
+            /// <inheritdoc />
             public override string EvaluateString(IReadOnlyDictionary<string, string> variables) =>
                 EvaluateInterpolation(Value, variables);
 
+            /// <inheritdoc />
             public override IReadOnlyList<string> EvaluateList(IReadOnlyDictionary<string, string> variables) =>
                 [EvaluateString(variables)];
         }
 
         public sealed record VariableReference(string Name) : ConfigValue
         {
+            /// <inheritdoc />
             public override string EvaluateString(IReadOnlyDictionary<string, string> variables) =>
                 variables.TryGetValue(Name, out string? val) ? val : $"${{{Name}}}";
 
+            /// <inheritdoc />
             public override IReadOnlyList<string> EvaluateList(IReadOnlyDictionary<string, string> variables) =>
                 [EvaluateString(variables)];
         }
 
         public sealed record Concatenation(IReadOnlyList<ConfigValue> Parts) : ConfigValue
         {
+            /// <inheritdoc />
             public override string EvaluateString(IReadOnlyDictionary<string, string> variables)
             {
                 var sb = new StringBuilder();
@@ -663,33 +700,40 @@ public sealed class MiryoConfiguration
                 return sb.ToString();
             }
 
+            /// <inheritdoc />
             public override IReadOnlyList<string> EvaluateList(IReadOnlyDictionary<string, string> variables) =>
                 [EvaluateString(variables)];
         }
 
         public sealed record ArrayValue(IReadOnlyList<ConfigValue> Items) : ConfigValue
         {
+            /// <summary> Initializes an array configuration value from raw string literals. </summary>
             public ArrayValue(IEnumerable<string> literals)
                 : this(literals.Select(l => (ConfigValue)new StringLiteral(l)).ToList())
             {
             }
 
+            /// <inheritdoc />
             public override string EvaluateString(IReadOnlyDictionary<string, string> variables) =>
                 Items.Count > 0 ? Items[0].EvaluateString(variables) : string.Empty;
 
+            /// <inheritdoc />
             public override IReadOnlyList<string> EvaluateList(IReadOnlyDictionary<string, string> variables) =>
                 Items.Select(item => item.EvaluateString(variables)).ToList();
         }
 
         public sealed record MapValue(IReadOnlyDictionary<string, ConfigValue> Items) : ConfigValue
         {
+            /// <inheritdoc />
             public override string EvaluateString(IReadOnlyDictionary<string, string> variables) =>
                 Items.Count > 0 ? Items.Values.First().EvaluateString(variables) : string.Empty;
 
+            /// <inheritdoc />
             public override IReadOnlyList<string> EvaluateList(IReadOnlyDictionary<string, string> variables) =>
                 Items.Values.Select(v => v.EvaluateString(variables)).ToList();
         }
 
+        /// <summary> Substitutes <c>${name}</c> and <c>{name}</c> placeholders in <paramref name="template"/> from <paramref name="variables"/>. </summary>
         protected static string EvaluateInterpolation(string template, IReadOnlyDictionary<string, string> variables)
         {
             if (string.IsNullOrEmpty(template))
@@ -741,8 +785,10 @@ public sealed class MiryoConfiguration
         private readonly string text;
         private int current;
 
+        /// <summary> Initializes a new parser over the given configuration text. </summary>
         public ConfigParser(string text) => this.text = text;
 
+        /// <summary> Parses sections and key-value assignments into <paramref name="config"/> using <paramref name="sourceDirectory"/>. </summary>
         public void ParseInto(MiryoConfiguration config, string sourceDirectory)
         {
             string currentSection = "general";
@@ -775,6 +821,7 @@ public sealed class MiryoConfiguration
             }
         }
 
+        /// <summary> Parses a bracketed <c>[section]</c> header and returns its section name. </summary>
         private string ParseSectionHeader()
         {
             Advance(); // skip '['
@@ -788,6 +835,7 @@ public sealed class MiryoConfiguration
             return name;
         }
 
+        /// <summary> Reads a section identifier composed of letters, digits, <c>_</c>, <c>-</c>, or <c>.</c>. </summary>
         private string ParseSectionName()
         {
             int start = current;
@@ -800,6 +848,7 @@ public sealed class MiryoConfiguration
             return text.Substring(start, current - start);
         }
 
+        /// <summary> Parses a configuration value expression (array, map, primary, or <c>+</c>-concatenation). </summary>
         private ConfigValue ParseExpression()
         {
             SkipWhitespaceOnly();
@@ -829,6 +878,7 @@ public sealed class MiryoConfiguration
             return parts.Count == 1 ? parts[0] : new ConfigValue.Concatenation(parts);
         }
 
+        /// <summary> Parses a bracketed comma-separated array of configuration expressions. </summary>
         private ConfigValue ParseArray()
         {
             var items = new List<ConfigValue>();
@@ -856,6 +906,7 @@ public sealed class MiryoConfiguration
             return new ConfigValue.ArrayValue(items);
         }
 
+        /// <summary> Parses a brace-delimited map of key-value configuration expressions. </summary>
         private ConfigValue ParseMap()
         {
             var items = new Dictionary<string, ConfigValue>(StringComparer.OrdinalIgnoreCase);
@@ -889,6 +940,7 @@ public sealed class MiryoConfiguration
             return new ConfigValue.MapValue(items);
         }
 
+        /// <summary> Parses a primary value: single/multiline string literal, boolean literal, or variable reference. </summary>
         private ConfigValue ParsePrimary()
         {
             char ch = Peek();
@@ -914,6 +966,7 @@ public sealed class MiryoConfiguration
             throw new FormatException($"Unexpected character '{ch}' at position {current} while parsing config value.");
         }
 
+        /// <summary> Parses a triple-quoted multiline string literal. </summary>
         private string ParseMultilineStringLiteral()
         {
             current += 3; // skip opening """
@@ -932,6 +985,7 @@ public sealed class MiryoConfiguration
             return body;
         }
 
+        /// <summary> Parses a single- or double-quoted string literal with backslash escape sequences. </summary>
         private string ParseStringLiteral()
         {
             char quote = Advance();
@@ -966,6 +1020,7 @@ public sealed class MiryoConfiguration
             throw new FormatException("Unterminated string literal in configuration.");
         }
 
+        /// <summary> Parses an identifier token composed of letters, digits, <c>_</c>, <c>-</c>, or <c>.</c>. </summary>
         private string ParseIdentifier()
         {
             int start = current;
@@ -978,6 +1033,7 @@ public sealed class MiryoConfiguration
             return text.Substring(start, current - start);
         }
 
+        /// <summary> Advances past whitespace and <c>#</c> or <c>;</c> line comments. </summary>
         private void SkipWhitespaceAndComments()
         {
             while (!IsAtEnd)
@@ -999,6 +1055,7 @@ public sealed class MiryoConfiguration
             }
         }
 
+        /// <summary> Advances past horizontal spaces and tabs without crossing line boundaries. </summary>
         private void SkipWhitespaceOnly()
         {
             while (!IsAtEnd && (Peek() == ' ' || Peek() == '\t'))
@@ -1006,8 +1063,11 @@ public sealed class MiryoConfiguration
         }
 
         private bool IsAtEnd => current >= text.Length;
+        /// <summary> Returns the current character without advancing, or <c>\0</c> at end of input. </summary>
         private char Peek() => IsAtEnd ? '\0' : text[current];
+        /// <summary> Returns the current character and advances the cursor by one. </summary>
         private char Advance() => text[current++];
+        /// <summary> Consumes <paramref name="expected"/> if it matches the current character. </summary>
         private bool Match(char expected)
         {
             if (Peek() == expected)

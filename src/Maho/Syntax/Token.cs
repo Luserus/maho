@@ -139,6 +139,17 @@ internal sealed class Token : SyntaxNode
     public Token(SourceText sourceText, TextSpan span, TokenKind kind, SyntaxTrivia[] leadingTrivia, SyntaxTrivia[] trailingTrivia)
         : this(sourceText, span, kind, leadingTrivia, trailingTrivia, MatchingKeywordKind.None) { }
 
+    /// <summary>
+    /// Initializes a <see cref="Token"/> with full matching-keyword, custom-text, and escaped-identifier metadata.
+    /// </summary>
+    /// <param name="sourceText">Source text containing the token.</param>
+    /// <param name="span">Text span of the token within <paramref name="sourceText"/>.</param>
+    /// <param name="kind">Lexical kind of the token.</param>
+    /// <param name="leadingTrivia">Trivia preceding the token.</param>
+    /// <param name="trailingTrivia">Trivia following the token.</param>
+    /// <param name="matchingKind">Contextual keyword classification if the token can act as a keyword.</param>
+    /// <param name="customValue">Optional synthetic text overriding the slice of <paramref name="sourceText"/>.</param>
+    /// <param name="isEscapedIdentifier">Whether the identifier was written with a leading <c>@</c> escape prefix.</param>
     public Token(SourceText sourceText, TextSpan span, TokenKind kind, SyntaxTrivia[] leadingTrivia, SyntaxTrivia[] trailingTrivia, MatchingKeywordKind matchingKind, string? customValue = null, bool isEscapedIdentifier = false)
     {
         Source = sourceText;

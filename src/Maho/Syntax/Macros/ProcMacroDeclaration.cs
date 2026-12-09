@@ -39,6 +39,24 @@ internal sealed class ProcMacroDeclaration : SyntaxNode
         _ => ProcMacroKind.Function
     };
 
+    /// <summary>
+    /// Initializes a <see cref="ProcMacroDeclaration"/> with its signature, attributes, modifiers, and body.
+    /// </summary>
+    /// <param name="attributes">Attributes applied to the procedural macro.</param>
+    /// <param name="modifiers">Declaration modifiers such as visibility.</param>
+    /// <param name="procMacroKeyword">The <c>procmacro</c> keyword token.</param>
+    /// <param name="kindKeyword">Optional <c>attr</c> or <c>derive</c> kind keyword.</param>
+    /// <param name="dollarToken">Optional leading <c>$</c> token before the macro name.</param>
+    /// <param name="name">The procedural macro identifier token.</param>
+    /// <param name="lessThanToken">Opening <c>&lt;</c> token for generic parameters, if present.</param>
+    /// <param name="genericParameters">Optional generic parameter list.</param>
+    /// <param name="greaterThanToken">Closing <c>&gt;</c> token for generic parameters, if present.</param>
+    /// <param name="openParen">Opening <c>(</c> token of the parameter list.</param>
+    /// <param name="parameters">The procedural macro parameters.</param>
+    /// <param name="closeParen">Closing <c>)</c> token of the parameter list.</param>
+    /// <param name="arrowToken">Optional <c>-&gt;</c> token preceding the return type.</param>
+    /// <param name="returnType">The declared return type syntax.</param>
+    /// <param name="body">The procedural macro body.</param>
     public ProcMacroDeclaration(
         IReadOnlyList<AttributeListSyntax> attributes,
         IReadOnlyList<Token> modifiers,
@@ -78,6 +96,7 @@ internal sealed class ProcMacroDeclaration : SyntaxNode
 internal sealed class TopLevelProcMacroDeclaration : TopLevelDeclaration
 {
     public ProcMacroDeclaration ProcMacro { get; }
+    /// <summary> Initializes a <see cref="TopLevelProcMacroDeclaration"/> wrapping the given procedural macro. </summary>
     public TopLevelProcMacroDeclaration(ProcMacroDeclaration procMacro) => ProcMacro = procMacro;
 }
 
@@ -85,6 +104,7 @@ internal sealed class TopLevelProcMacroDeclaration : TopLevelDeclaration
 internal sealed class MemberProcMacroDeclaration : Member
 {
     public ProcMacroDeclaration ProcMacro { get; }
+    /// <summary> Initializes a <see cref="MemberProcMacroDeclaration"/> wrapping the given procedural macro. </summary>
     public MemberProcMacroDeclaration(ProcMacroDeclaration procMacro) => ProcMacro = procMacro;
 }
 
@@ -92,5 +112,6 @@ internal sealed class MemberProcMacroDeclaration : Member
 internal sealed class LocalProcMacroDeclaration : LocalDeclaration
 {
     public ProcMacroDeclaration ProcMacro { get; }
+    /// <summary> Initializes a <see cref="LocalProcMacroDeclaration"/> wrapping the given procedural macro. </summary>
     public LocalProcMacroDeclaration(ProcMacroDeclaration procMacro) => ProcMacro = procMacro;
 }

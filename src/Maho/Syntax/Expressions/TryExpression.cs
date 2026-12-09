@@ -10,6 +10,7 @@ internal sealed class TryExpression : Expression
     public IReadOnlyList<CatchClause> CatchClauses { get; }
     public FinallyClause? FinallyClause { get; }
 
+    /// <summary> Creates one try-catch-finally expression node. </summary>
     public TryExpression(
         Token tryKeyword,
         BlockExpression tryBlock,

@@ -20,6 +20,7 @@ internal sealed partial class DeclarationResolutionPass
         Layout = 9
     }
 
+    /// <summary>Maps a modifier keyword kind to its canonical ordering category.</summary>
     private static ModifierCategory GetModifierCategory(MatchingKeywordKind kind) => kind switch
     {
         MatchingKeywordKind.Public or MatchingKeywordKind.Internal or MatchingKeywordKind.Protected or MatchingKeywordKind.Private => ModifierCategory.Visibility,
@@ -36,6 +37,10 @@ internal sealed partial class DeclarationResolutionPass
 
     private const string CanonicalOrderString = "[visibility] [extern|intrinsic] [static] [virtual|override|unsealed|closed] [noninherit] [unsafe|unsafeonly] [partial] [const|constonly|mut] [untagged]";
 
+    /// <summary>
+    /// Validates modifier lists across all declared types, functions, methods, properties,
+    /// accessors, globals, fields, extensions, constants, attributes, and parameters.
+    /// </summary>
     private void ValidateModifiers()
     {
         // 1. Top-level types
@@ -296,6 +301,10 @@ internal sealed partial class DeclarationResolutionPass
         }
     }
 
+    /// <summary>
+    /// Validates a declaration's modifier token list against allowed modifiers, duplicate/conflict rules,
+    /// required <c>static</c> linkage, field <c>ext</c> visibility placement, and canonical ordering.
+    /// </summary>
     private void ValidateModifierList(
         IReadOnlyList<Token> modifiers,
         HashSet<MatchingKeywordKind> allowed,

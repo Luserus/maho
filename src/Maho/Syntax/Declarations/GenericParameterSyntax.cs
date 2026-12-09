@@ -16,6 +16,7 @@ internal sealed class GenericParameterSyntax : SyntaxNode
     public IReadOnlyList<Token> OutlivesLifetimes { get; }
     public bool IsVariadic => Ellipsis.Count != 0;
 
+    /// <summary> Initializes a new <see cref="GenericParameterSyntax"/> node, defaulting <see cref="OutlivesLifetimes"/> to an empty list when omitted. </summary>
     public GenericParameterSyntax(
         Token identifier,
         IReadOnlyList<Token> ellipsis,

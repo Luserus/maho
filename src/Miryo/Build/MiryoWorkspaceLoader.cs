@@ -37,6 +37,10 @@ public static class MiryoWorkspaceLoader
         return LoadInternal(fullPath, callStack, parentContext: null, breadcrumb: null, depth: 0, customTargetDirectory: customTargetDirectory, profileName: profileName);
     }
 
+    /// <summary>
+    /// Recursively loads a workspace and its nested child workspaces while tracking <paramref name="callStack"/>
+    /// for cycle detection, enforcing root constraints, and propagating inherited configuration.
+    /// </summary>
     private static MiryoWorkspace LoadInternal(
         string workspaceFilePath,
         HashSet<string> callStack,
@@ -148,6 +152,10 @@ public static class MiryoWorkspaceLoader
             effectiveContext.BinDirectory);
     }
 
+    /// <summary>
+    /// Loads a member project from <paramref name="projectFilePath"/> and applies workspace-inherited
+    /// defaults where project-level settings are unspecified.
+    /// </summary>
     private static MahoProject LoadAndApplyInherited(
         string projectFilePath,
         WorkspaceInheritanceContext context,
@@ -202,6 +210,10 @@ public static class MiryoWorkspaceLoader
             owningWorkspaceBreadcrumb: owningBreadcrumb);
     }
 
+    /// <summary>
+    /// Merges parent workspace inheritance settings with the current workspace configuration,
+    /// its <c>Shared</c> block, and any active named profile.
+    /// </summary>
     private static WorkspaceInheritanceContext MergeWorkspaceContext(
         WorkspaceInheritanceContext? parent,
         MiryoWorkspaceConfiguration current,
@@ -258,9 +270,11 @@ public static class MiryoWorkspaceLoader
             CompilerArgs: compilerArgs);
     }
 
+    /// <summary> Resolves <paramref name="dir"/> relative to <paramref name="baseDir"/> if not already rooted. </summary>
     private static string ResolveDir(string baseDir, string dir) =>
         Path.IsPathRooted(dir) ? Path.GetFullPath(dir) : Path.GetFullPath(Path.Combine(baseDir, dir));
 
+    /// <summary> Concatenates string lists while preserving order and deduplicating entries. </summary>
     private static string[] MergeUnique(params IReadOnlyList<string>?[] lists)
     {
         var seen = new HashSet<string>(StringComparer.Ordinal);
@@ -277,6 +291,7 @@ public static class MiryoWorkspaceLoader
         return [.. result];
     }
 
+    /// <summary> Concatenates non-null string lists in order while preserving all entries. </summary>
     private static string[] MergeList(params IReadOnlyList<string>?[] lists)
     {
         var result = new List<string>();
@@ -288,6 +303,10 @@ public static class MiryoWorkspaceLoader
         return [.. result];
     }
 
+    /// <summary>
+    /// Expands workspace member patterns and applies <paramref name="excludePatterns"/> relative to
+    /// <paramref name="baseDir"/>, returning sorted canonical member paths.
+    /// </summary>
     internal static List<string> ResolveMemberPaths(string baseDir, string[] memberPatterns, string[] excludePatterns)
     {
         var results = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -328,6 +347,7 @@ public static class MiryoWorkspaceLoader
         return results.OrderBy(p => p, StringComparer.OrdinalIgnoreCase).ToList();
     }
 
+    /// <summary> Expands a single member glob pattern into matching directories and <c>.mhpr</c>/<c>.mrws</c> files. </summary>
     private static List<string> ExpandGlob(string baseDir, string pattern)
     {
         string normalized = pattern.Replace('\\', '/');

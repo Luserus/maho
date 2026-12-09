@@ -17,6 +17,14 @@ public sealed class MiryoInvocation
     public string TargetVersion { get; }
     public string? ColorMode { get; }
 
+    /// <summary>
+    /// Initializes a new <see cref="MiryoInvocation"/> with parsed command metadata and arguments.
+    /// </summary>
+    /// <param name="command">The normalized primary command name.</param>
+    /// <param name="properties">Parsed bracketed property key-value pairs.</param>
+    /// <param name="arguments">Remaining positional and flag arguments.</param>
+    /// <param name="targetVersion">Resolved toolchain version for the invocation.</param>
+    /// <param name="colorMode">Optional color output mode specified via flag or property.</param>
     public MiryoInvocation(string command, IReadOnlyDictionary<string, string> properties, string[] arguments, string targetVersion, string? colorMode = null)
     {
         Command = command;
@@ -128,6 +136,7 @@ public sealed class MiryoInvocation
         return new MiryoInvocation(command.ToLowerInvariant(), properties, remaining.ToArray(), version, colorMode);
     }
 
+    /// <summary> Parses comma- or semicolon-delimited <c>key: value</c> or <c>key=value</c> pairs into <paramref name="properties"/>. </summary>
     private static void ParseProperties(string raw, Dictionary<string, string> properties)
     {
         // Format: "k: v, k2: v2" or "k=v"

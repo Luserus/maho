@@ -8,6 +8,7 @@ internal sealed class ConstGenericArgument : TypeSyntax
 {
     public ConstExpression Expression { get; }
 
+    /// <summary>Initializes a compile-time constant generic argument syntax node.</summary>
     public ConstGenericArgument(ConstExpression expression)
     {
         Expression = expression;

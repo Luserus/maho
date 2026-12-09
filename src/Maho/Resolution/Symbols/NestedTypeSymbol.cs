@@ -18,6 +18,7 @@ internal abstract class NestedTypeSymbol : Symbol
 
     public TypeDeclaration? Syntax { get; }
 
+    /// <summary> Initializes a new nested type symbol with <see cref="SymbolKind.NestedType"/>. </summary>
     protected NestedTypeSymbol(SymbolID id, Scope enclosingScope, SymbolPart name, TypeKind typeKind, SymbolHandle? parent, TypeDeclaration? syntax) : base(id, name, enclosingScope)
     {
         Kind = SymbolKind.NestedType;

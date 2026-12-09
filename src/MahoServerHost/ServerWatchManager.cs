@@ -49,6 +49,7 @@ public sealed class ServerWatchManager : IDisposable
         public HashSet<string> DirectoryTargets { get; } = new(StringComparer.OrdinalIgnoreCase);
         public Dictionary<string, DateTime> RecentEvents { get; } = new(StringComparer.OrdinalIgnoreCase);
 
+        /// <summary> Initializes a new watch subscriber with its output stream and JSON serializer options. </summary>
         public WatchSubscriber(long id, StreamWriter writer, JsonSerializerOptions jsonOptions)
         {
             Id = id;
@@ -171,6 +172,7 @@ public sealed class ServerWatchManager : IDisposable
         }
     }
 
+    /// <summary> Parses a watch subscription or update message and registers the requested paths for <paramref name="subscriber"/>. </summary>
     private bool ApplyWatchMessage(WatchSubscriber subscriber, string rawJson, JsonSerializerOptions jsonOptions)
     {
         var req = JsonSerializer.Deserialize<CompilerWatchRequest>(rawJson, jsonOptions);
@@ -211,6 +213,7 @@ public sealed class ServerWatchManager : IDisposable
         return true;
     }
 
+    /// <summary> Sends an acknowledgment response to the watch subscriber over its stream. </summary>
     private static async Task SendAckAsync(WatchSubscriber subscriber, CancellationToken ct)
     {
         await subscriber.WriteLock.WaitAsync(ct).ConfigureAwait(false);
@@ -225,6 +228,10 @@ public sealed class ServerWatchManager : IDisposable
         }
     }
 
+    /// <summary>
+    /// Ensures a single <see cref="FileSystemWatcher"/> exists for <paramref name="dirPath"/> and associates
+    /// <paramref name="cacheKey"/> or <paramref name="subscriberId"/> with it. Must be called while holding <see cref="gate"/>.
+    /// </summary>
     private void EnsureDirectoryWatchedLocked(string dirPath, string? cacheKey, long? subscriberId)
     {
         if (!directoryWatchers.TryGetValue(dirPath, out var entry))
@@ -258,6 +265,10 @@ public sealed class ServerWatchManager : IDisposable
             entry.SubscriberIds.Add(id);
     }
 
+    /// <summary>
+    /// Handles a file system change notification, advancing affected cache generations and
+    /// dispatching debounced change events to matching subscribers.
+    /// </summary>
     private void OnFileSystemEvent(string rawChangedPath)
     {
         if (string.IsNullOrWhiteSpace(rawChangedPath))
@@ -313,6 +324,7 @@ public sealed class ServerWatchManager : IDisposable
         }
     }
 
+    /// <summary> Asynchronously writes a serialized watch event line to a subscriber stream. </summary>
     private static async Task PushEventAsync(WatchSubscriber target, string payload)
     {
         try
@@ -330,6 +342,7 @@ public sealed class ServerWatchManager : IDisposable
         catch { }
     }
 
+    /// <summary> Removes a disconnected subscriber from directory watchers and disposes watchers with no remaining consumers. </summary>
     private void RemoveSubscriberWatches(long subscriberId)
     {
         lock (gate)
@@ -347,6 +360,7 @@ public sealed class ServerWatchManager : IDisposable
         }
     }
 
+    /// <summary> Returns whether <paramref name="filePath"/> equals or resides inside any directory in <paramref name="directories"/>. </summary>
     private static bool MatchesAnyDirectory(string filePath, HashSet<string> directories)
     {
         foreach (string dir in directories)
@@ -361,6 +375,7 @@ public sealed class ServerWatchManager : IDisposable
         return false;
     }
 
+    /// <summary> Returns the UTC last-write timestamp of <paramref name="path"/>, or <c>null</c> if missing or inaccessible. </summary>
     private static DateTime? TryGetFileStamp(string path)
     {
         try
@@ -373,6 +388,7 @@ public sealed class ServerWatchManager : IDisposable
         }
     }
 
+    /// <summary> Normalizes a file or directory path to its full path without trailing directory separators. </summary>
     private static string NormalizePath(string path)
     {
         try
@@ -385,6 +401,7 @@ public sealed class ServerWatchManager : IDisposable
         }
     }
 
+    /// <summary> Disposes all active directory watchers and clears tracked watch state. </summary>
     public void Dispose()
     {
         lock (gate)

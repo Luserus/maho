@@ -5,6 +5,7 @@ internal sealed class LocalExternUsingDirective : Local
 {
     public ExternUsingDirective Directive { get; }
 
+    /// <summary> Initializes a new <see cref="LocalExternUsingDirective"/> node wrapping an <c>extern using</c> directive. </summary>
     public LocalExternUsingDirective(ExternUsingDirective directive) => Directive = directive;
 }
 

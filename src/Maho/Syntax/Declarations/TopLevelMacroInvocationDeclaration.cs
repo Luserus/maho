@@ -9,6 +9,7 @@ internal sealed class TopLevelMacroInvocationDeclaration : TopLevelDeclaration
     /// <summary> The optional terminating semicolon token. </summary>
     public Token? Semicolon { get; }
 
+    /// <summary> Creates one top-level macro invocation declaration node. </summary>
     public TopLevelMacroInvocationDeclaration(MacroInvocationExpression invocation, Token? semicolon)
     {
         Invocation = invocation;

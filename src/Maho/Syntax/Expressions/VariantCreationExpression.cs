@@ -6,6 +6,7 @@ internal sealed class VariantCreationExpression : Expression
     public Expression Target { get; internal set; }
     public TypeInitializer Initializer { get; }
 
+    /// <summary> Initializes a new variant creation expression node. </summary>
     public VariantCreationExpression(Expression target, TypeInitializer initializer)
     {
         Target = target;

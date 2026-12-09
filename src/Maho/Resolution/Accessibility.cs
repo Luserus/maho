@@ -10,6 +10,7 @@ public enum Accessibility : byte
 
 internal static class AccessibilityExtensions
 {
+    /// <summary> Extracts <see cref="Accessibility"/> from type modifier flags, defaulting to internal at top level or private when nested. </summary>
     public static Accessibility FromTypeFlags(TypeFlags flags, bool isTopLevel)
     {
         if (flags.HasFlag(TypeFlags.Public))
@@ -23,6 +24,7 @@ internal static class AccessibilityExtensions
         return isTopLevel ? Accessibility.Internal : Accessibility.Private;
     }
 
+    /// <summary> Extracts <see cref="Accessibility"/> from function modifier flags, defaulting to internal at top level or private when nested. </summary>
     public static Accessibility FromFunctionFlags(FunctionFlags flags, bool isTopLevel)
     {
         if (flags.HasFlag(FunctionFlags.Public))
@@ -36,6 +38,7 @@ internal static class AccessibilityExtensions
         return isTopLevel ? Accessibility.Internal : Accessibility.Private;
     }
 
+    /// <summary> Extracts <see cref="Accessibility"/> from variable modifier flags, defaulting to internal at top level or private when nested. </summary>
     public static Accessibility FromVariableFlags(VariableFlags flags, bool isTopLevel = false)
     {
         if (flags.HasFlag(VariableFlags.Public))

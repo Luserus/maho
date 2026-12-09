@@ -42,6 +42,7 @@ internal sealed class BlockTerminator
     public static BlockTerminator Unreachable() =>
         new(BlockTerminatorKind.Unreachable);
 
+    /// <summary>Initializes a <see cref="BlockTerminator"/> with the specified control-flow kind and targets.</summary>
     private BlockTerminator(
         BlockTerminatorKind kind,
         BasicBlock? target = null,

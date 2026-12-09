@@ -22,6 +22,16 @@ internal sealed class MacroExpander
     private IProcMacroEvaluator procEvaluator;
     internal ResolutionContext? Context => context;
 
+    /// <summary>
+    /// Initializes a new <see cref="MacroExpander"/> with macro definitions, hygiene context, and procedural macro evaluator.
+    /// </summary>
+    /// <param name="diagnostics">Diagnostics manager for reporting expansion and syntax errors.</param>
+    /// <param name="recursionLimit">Maximum nested macro expansion depth (0 disables the limit).</param>
+    /// <param name="macroTable">Registry of declarative macros keyed by unqualified name.</param>
+    /// <param name="context">Optional resolution context used for syntax-context hygiene and invocation site tracking.</param>
+    /// <param name="intrinsicMacroAttributeNames">Attribute names recognizing built-in intrinsic macros.</param>
+    /// <param name="scopeIndex">Optional scope index for qualified and visibility-checked macro lookup.</param>
+    /// <param name="procEvaluator">Optional procedural macro evaluator; defaults to <see cref="BaselineProcMacroEvaluator"/>.</param>
     public MacroExpander(
         DiagnosticsManager diagnostics,
         ulong recursionLimit,
@@ -40,26 +50,32 @@ internal sealed class MacroExpander
         this.procEvaluator = procEvaluator ?? new BaselineProcMacroEvaluator(this);
     }
 
+    /// <summary>Replaces the procedural macro evaluator used during function-like, attribute, and derive macro expansion.</summary>
     internal void SetProcMacroEvaluator(IProcMacroEvaluator evaluator) => procEvaluator = evaluator;
 
+    /// <summary>Registers a declarative macro in the unqualified macro table.</summary>
     public void RegisterMacro(MacroDeclaration macro) => macroTable[new SymbolPart(macro.Name)] = macro;
 
+    /// <summary>Determines whether an unqualified declarative macro with the specified name is registered.</summary>
     public bool HasMacro(SymbolPart name) => macroTable.ContainsKey(name);
 
     private readonly HashSet<MacroInvocationExpression> failedInvocations = [];
 
+    /// <summary>Computes the source span covering the <c>$</c> token through the macro name.</summary>
     private static TextSpan GetMacroSpan(MacroInvocationExpression invocation)
     {
         int end = invocation.Name.GetSpan()?.End ?? invocation.DollarToken.Span.End;
         return TextSpan.FromBounds(invocation.DollarToken.Span.Start, end);
     }
 
+    /// <summary>Computes the full source span of a macro invocation from <c>$</c> through its closing delimiter.</summary>
     private static TextSpan GetInvocationSpan(MacroInvocationExpression invocation)
     {
         int end = invocation.CloseDelimiter?.Span.End ?? invocation.Name.GetSpan()?.End ?? invocation.DollarToken.Span.End;
         return TextSpan.FromBounds(invocation.DollarToken.Span.Start, end);
     }
 
+    /// <summary>Extracts the trailing identifier token of a <see cref="NamedSyntax"/>, synthesizing a fallback token if needed.</summary>
     private static Token GetTrailingNameToken(NamedSyntax name) => name switch
     {
         SimpleName s => s.Name,
@@ -69,6 +85,7 @@ internal sealed class MacroExpander
         _ => new Token(name.GetSource() ?? new SourceText(string.Empty), name.GetSpan() ?? default, TokenKind.Identifier, [], [], MatchingKeywordKind.None, name.ToString() ?? "")
     };
 
+    /// <summary>Constructs an <see cref="ExpansionOrigin"/> for a declarative macro invocation and records the call site in the context.</summary>
     private ExpansionOrigin CreateOrigin(MacroDeclaration macro, MacroInvocationExpression invocation, SourceText sourceText, ExpansionOrigin? parentOrigin)
     {
         var invSpan = GetInvocationSpan(invocation);
@@ -86,6 +103,7 @@ internal sealed class MacroExpander
         return new ExpansionOrigin(invocation.Name, invSpan, invSource, defSpan, defSource, parentOrigin);
     }
 
+    /// <summary>Resolves a declarative macro invocation via scope index or unqualified table, enforcing accessibility and recursion limits.</summary>
     private MacroDeclaration? ResolveMacro(
         MacroInvocationExpression invocation,
         ulong currentDepth,
@@ -132,6 +150,7 @@ internal sealed class MacroExpander
         return macro;
     }
 
+    /// <summary>Resolves a procedural macro declaration via <see cref="MacroScopeIndex"/>, reporting inaccessibility if denied.</summary>
     private ProcMacroDeclaration? ResolveProcMacro(
         NamedSyntax name,
         ProcMacroKind kind,
@@ -157,6 +176,7 @@ internal sealed class MacroExpander
         return null;
     }
 
+    /// <summary>Constructs an <see cref="ExpansionOrigin"/> pointing to a procedural macro invocation and its definition site.</summary>
     private ExpansionOrigin CreateProcMacroOrigin(
         ProcMacroDeclaration procMacro,
         NamedSyntax callName,
@@ -169,6 +189,7 @@ internal sealed class MacroExpander
         return new ExpansionOrigin(callName, callSpan, callSource, defSpan, defSource, parentOrigin);
     }
 
+    /// <summary>Recursively stamps <paramref name="origin"/> onto <paramref name="node"/> and all of its child syntax nodes.</summary>
     private static void AttachOrigin(SyntaxNode? node, ExpansionOrigin origin)
     {
         if (node is null)
@@ -181,9 +202,11 @@ internal sealed class MacroExpander
         }
     }
 
+    /// <summary>Looks up a declarative macro in the unqualified macro table by name.</summary>
     public MacroDeclaration? LookupMacro(SymbolPart name) =>
         macroTable.TryGetValue(name, out var macro) ? macro : null;
 
+    /// <summary>Parses a macro-generated token snippet and forwards any diagnostics tagged with <paramref name="origin"/>.</summary>
     private T ParseSnippetWithOrigin<T>(SourceText sourceText, ExpansionOrigin origin, Func<Parser, T> parse)
     {
         var snippetDiagnostics = new DiagnosticsManager(sourceText);
@@ -560,6 +583,7 @@ internal sealed class MacroExpander
         return topLevels;
     }
 
+    /// <summary>Matches the invocation against the declarative macro's arms and substitutes the first matching arm's template tokens.</summary>
     private (MacroArmSyntax? Arm, List<Token>? SubstitutedTokens) MatchAndSubstitute(
         MacroDeclaration macro,
         MacroInvocationExpression invocation,
@@ -595,6 +619,7 @@ internal sealed class MacroExpander
         return (null, null);
     }
 
+    /// <summary>Substitutes matched pattern bindings into <paramref name="templateTokens"/> and expands any nested intrinsic token macros.</summary>
     private List<Token> SubstituteTokens(
         IReadOnlyList<Token> templateTokens,
         MacroMatchBindings bindings,
@@ -615,6 +640,7 @@ internal sealed class MacroExpander
         return ExpandIntrinsicTokenMacros(result, templateTokensSet, templateContext, sourceText);
     }
 
+    /// <summary>Performs recursive template token substitution for repetitions, variadic spreads, <c>nameof</c> folding, and scalar bindings.</summary>
     private List<Token> SubstituteTokensCore(
         IReadOnlyList<Token> templateTokens,
         MacroMatchBindings bindings,
@@ -771,6 +797,7 @@ internal sealed class MacroExpander
         return result;
     }
 
+    /// <summary>Attempts to parse a template repetition suffix (<c>...</c>, or optional separator followed by <c>*</c>, <c>+</c>, or <c>?</c>).</summary>
     private static bool TryReadTemplateRepetitionSuffix(
         IReadOnlyList<Token> tokens,
         int index,
@@ -805,6 +832,7 @@ internal sealed class MacroExpander
         return false;
     }
 
+    /// <summary>Finds the first repeat-group binding referenced by <c>$name</c> inside a repetition template body.</summary>
     private static List<MacroMatchBindings>? FindReferencedRepeatGroup(
         List<Token> tokens,
         Dictionary<SymbolPart, List<MacroMatchBindings>> repeatGroups)
@@ -821,6 +849,7 @@ internal sealed class MacroExpander
         return null;
     }
 
+    /// <summary>Appends a captured fragment's tokens to <paramref name="output"/>, wrapping in synthetic parentheses when needed to preserve precedence.</summary>
     private static void EmitCapturedFragment(List<Token> output, CapturedFragment fragment, SourceText sourceText, SourceText? templateSource)
     {
         if (!NeedsPrecedenceGrouping(fragment))
@@ -835,6 +864,7 @@ internal sealed class MacroExpander
         output.Add(new Token(spanSrc, new TextSpan(fragment.Tokens[^1].Span.End, 0), TokenKind.RightParen, [], []));
     }
 
+    /// <summary>Determines whether an expression or type fragment requires synthetic grouping parentheses to preserve operator precedence.</summary>
     private static bool NeedsPrecedenceGrouping(CapturedFragment fragment)
     {
         if (fragment.Tokens.Count <= 1)
@@ -885,6 +915,7 @@ internal sealed class MacroExpander
         return false;
     }
 
+    /// <summary>Clones a template token, stamps it with hygienic macro-expansion syntax context, and records it in <paramref name="templateTokensSet"/>.</summary>
     private Token CloneTemplateToken(Token token, int expansionId, SyntaxContextId templateContext, HashSet<Token> templateTokensSet)
     {
         var cloned = new Token(
@@ -910,9 +941,11 @@ internal sealed class MacroExpander
         return cloned;
     }
 
+    /// <summary>Clones a template token with macro hygiene context on behalf of a procedural <c>$Quote</c> evaluator.</summary>
     internal Token CloneTemplateTokenForQuote(Token token, int expansionId, SyntaxContextId templateContext, HashSet<Token> templateTokensSet) =>
         CloneTemplateToken(token, expansionId, templateContext, templateTokensSet);
 
+    /// <summary>Expands intrinsic token-level macros (such as <c>$Concat</c>) inside tokens produced by a procedural <c>$Quote</c> evaluator.</summary>
     internal List<Token> ExpandIntrinsicTokenMacrosForQuote(
         List<Token> tokens,
         HashSet<Token> templateTokensSet,
@@ -920,6 +953,7 @@ internal sealed class MacroExpander
         SourceText sourceText) =>
         ExpandIntrinsicTokenMacros(tokens, templateTokensSet, templateContext, sourceText);
 
+    /// <summary>Resolves a macro name and checks whether it refers to an intrinsic macro, outputting its intrinsic kind string.</summary>
     internal bool TryResolveIntrinsicMacroKind(NamedSyntax name, out string kind)
     {
         if (scopeIndex is not null)
@@ -936,6 +970,7 @@ internal sealed class MacroExpander
         return false;
     }
 
+    /// <summary>Expands an attribute or derive procedural macro attached to a top-level declaration.</summary>
     internal bool TryExpandAttributeTopLevel(
         TopLevel originalNode,
         ExtractedAttributeMacroInvocation extracted,
@@ -951,6 +986,7 @@ internal sealed class MacroExpander
             ExposePublicTopLevelDeclarationNames,
             out resultNodes);
 
+    /// <summary>Expands an attribute or derive procedural macro attached to a member declaration.</summary>
     internal bool TryExpandAttributeMember(
         Member originalNode,
         ExtractedAttributeMacroInvocation extracted,
@@ -966,6 +1002,7 @@ internal sealed class MacroExpander
             ExposePublicMemberDeclarationNames,
             out resultNodes);
 
+    /// <summary>Expands an attribute or derive procedural macro attached to a local declaration or statement.</summary>
     internal bool TryExpandAttributeLocal(
         Local originalNode,
         ExtractedAttributeMacroInvocation extracted,
@@ -981,6 +1018,7 @@ internal sealed class MacroExpander
             null,
             out resultNodes);
 
+    /// <summary>Shared implementation for resolving, evaluating, and parsing attribute and <c>derive</c> procedural macro invocations.</summary>
     private bool TryExpandAttributeCore<TNode>(
         TNode originalNode,
         ExtractedAttributeMacroInvocation extracted,
@@ -1039,6 +1077,7 @@ internal sealed class MacroExpander
         return true;
     }
 
+    /// <summary>Expands built-in intrinsic expression macros (<c>Concat</c>, <c>Stringify</c>, <c>File</c>, <c>Line</c>, <c>Column</c>, <c>CompileError</c>, <c>CompileWarning</c>).</summary>
     private List<Token>? TryExpandIntrinsicExpressionTokens(string intrinsicKind, MacroInvocationExpression invocation, SourceText sourceText)
     {
         var invSource = invocation.DollarToken.Source ?? sourceText;
@@ -1100,6 +1139,7 @@ internal sealed class MacroExpander
         }
     }
 
+    /// <summary>Renders a token sequence into a string preserving spacing where trivia existed between adjacent tokens.</summary>
     private static string RenderTokensText(IReadOnlyList<Token> tokens)
     {
         if (tokens.Count == 0)
@@ -1115,9 +1155,11 @@ internal sealed class MacroExpander
         return sb.ToString();
     }
 
+    /// <summary>Escapes backslashes, double quotes, and control characters for embedding text in a string literal token.</summary>
     private static string EscapeStringLiteral(string value) =>
         value.Replace("\\", "\\\\").Replace("\"", "\\\"").Replace("\r", "\\r").Replace("\n", "\\n").Replace("\t", "\\t");
 
+    /// <summary>Extracts the diagnostic message text from a <c>CompileError</c> or <c>CompileWarning</c> macro invocation.</summary>
     private static string ExtractMacroMessage(MacroInvocationExpression invocation)
     {
         if (invocation.Arguments.Count > 0 && invocation.Arguments[0].Tokens.Count > 0)
@@ -1130,6 +1172,7 @@ internal sealed class MacroExpander
         return invocation.BodyTokens.Count > 0 ? RenderTokensText(invocation.BodyTokens) : "compile error";
     }
 
+    /// <summary>Determines whether a token stream contains a top-level semicolon, indicating a statement block rather than a single expression.</summary>
     private static bool LooksLikeStatementBlockTokens(List<Token> tokens)
     {
         int brace = 0, paren = 0, bracket = 0;
@@ -1148,9 +1191,17 @@ internal sealed class MacroExpander
         return false;
     }
 
+    /// <summary>Checks whether <paramref name="macro"/> carries a recognized intrinsic macro attribute and extracts its kind string.</summary>
     internal bool TryGetIntrinsicMacroKind(MacroDeclaration macro, out string kind) =>
         TryGetIntrinsicMacroKind(macro, intrinsicMacroAttributeNames, out kind);
 
+    /// <summary>
+    /// Inspects <paramref name="macro"/>'s attributes for any name in <paramref name="attrNames"/> and extracts its string kind argument.
+    /// </summary>
+    /// <param name="macro">The macro declaration to inspect.</param>
+    /// <param name="attrNames">The set of attribute names identifying intrinsic macros.</param>
+    /// <param name="kind">Receives the unquoted intrinsic kind string if found.</param>
+    /// <returns><c>true</c> if an intrinsic macro attribute with a string argument was found; otherwise <c>false</c>.</returns>
     public static bool TryGetIntrinsicMacroKind(MacroDeclaration macro, IReadOnlySet<string> attrNames, out string kind)
     {
         foreach (var list in macro.Attributes)
@@ -1184,6 +1235,7 @@ internal sealed class MacroExpander
         return false;
     }
 
+    /// <summary>Scans substituted tokens for nested <c>$Concat(...)</c> invocations and folds them into single lexed tokens.</summary>
     private List<Token> ExpandIntrinsicTokenMacros(
         List<Token> tokens,
         HashSet<Token> templateTokensSet,
@@ -1227,6 +1279,7 @@ internal sealed class MacroExpander
         return result;
     }
 
+    /// <summary>Evaluates a top-level <c>$Concat(...)</c> macro invocation into a single concatenated token.</summary>
     private List<Token>? ExpandDirectConcatInvocation(MacroInvocationExpression invocation, SourceText sourceText)
     {
         var combined = new List<Token>();
@@ -1254,6 +1307,7 @@ internal sealed class MacroExpander
         return [merged!];
     }
 
+    /// <summary>Concatenates argument tokens into text, re-lexes the result as a single token, and preserves hygiene context.</summary>
     private bool TryEvaluateConcatTokens(
         List<Token> argumentTokens,
         Token startToken,
@@ -1346,6 +1400,7 @@ internal sealed class MacroExpander
         return false;
     }
 
+    /// <summary>Strips surrounding double-quote characters from a raw string literal token value.</summary>
     private static string UnquoteStringLiteral(string raw)
     {
         if (raw.Length >= 2 && raw[0] == '"' && raw[^1] == '"')
@@ -1353,6 +1408,7 @@ internal sealed class MacroExpander
         return raw;
     }
 
+    /// <summary>Exposes the declaration identifier of non-private macro-generated top-level items to the call-site syntax context.</summary>
     private void ExposePublicTopLevelDeclarationNames(TopLevel node)
     {
         switch (node)
@@ -1378,6 +1434,7 @@ internal sealed class MacroExpander
         }
     }
 
+    /// <summary>Exposes the declaration identifier of non-private macro-generated member items to the call-site syntax context.</summary>
     private void ExposePublicMemberDeclarationNames(Member node)
     {
         switch (node)
@@ -1406,6 +1463,7 @@ internal sealed class MacroExpander
         }
     }
 
+    /// <summary>Determines whether a declaration modifier token list contains the <c>private</c> keyword.</summary>
     private static bool HasPrivateModifier(IReadOnlyList<Token> modifiers)
     {
         for (int i = 0; i < modifiers.Count; i++)
@@ -1416,6 +1474,7 @@ internal sealed class MacroExpander
         return false;
     }
 
+    /// <summary>Exposes the identifier tokens of a <see cref="NamedSyntax"/> to the macro call-site syntax context.</summary>
     private void ExposeNamedSyntaxToken(NamedSyntax? named)
     {
         switch (named)
@@ -1439,6 +1498,7 @@ internal sealed class MacroExpander
         }
     }
 
+    /// <summary>Updates a macro-generated token's registered syntax context so it is visible at the macro call site.</summary>
     private void ExposeTokenToCallSite(Token token)
     {
         if (context is null)
@@ -1449,6 +1509,7 @@ internal sealed class MacroExpander
             context.RegisterSyntaxContext(token, context.SyntaxContexts.ExposeToCallSite(current));
     }
 
+    /// <summary>Finds the index of the matching closing parenthesis for the opening parenthesis at <paramref name="openParenIdx"/>, or <c>-1</c>.</summary>
     private static int FindMatchingParen(IReadOnlyList<Token> tokens, int openParenIdx)
     {
         int depth = 0;
@@ -1468,6 +1529,7 @@ internal sealed class MacroExpander
         return -1;
     }
 
+    /// <summary>Checks whether an ellipsis (<c>...</c> token or three adjacent dot tokens without intervening trivia) starts at <paramref name="index"/>.</summary>
     private static bool IsEllipsisAt(IReadOnlyList<Token> tokens, int index, out int length)
     {
         if (index < tokens.Count && tokens[index].Kind is TokenKind.DotDotDot)
@@ -1495,6 +1557,7 @@ internal sealed class MacroExpander
         return false;
     }
 
+    /// <summary>Returns a new list containing up to <paramref name="count"/> tokens starting at <paramref name="start"/>.</summary>
     private static List<Token> SliceTokens(IReadOnlyList<Token> tokens, int start, int count)
     {
         var slice = new List<Token>(count);
@@ -1505,6 +1568,7 @@ internal sealed class MacroExpander
         return slice;
     }
 
+    /// <summary>Finds the variadic pack name referenced inside a repetition body, allowing singular/plural <c>-s</c> convention matching.</summary>
     private static SymbolPart? FindReferencedPack(List<Token> tokens, Dictionary<SymbolPart, List<IReadOnlyList<Token>>> packBindings)
     {
         for (int i = 0; i < tokens.Count - 1; i++)
@@ -1535,6 +1599,7 @@ internal sealed class MacroExpander
         return null;
     }
 
+    /// <summary>Finds all <c>$name</c> references inside <paramref name="tokens"/> that alias <paramref name="packName"/> (including singular/plural <c>-s</c> variants).</summary>
     private static List<SymbolPart> FindAllPackReferences(List<Token> tokens, SymbolPart packName)
     {
         var list = new List<SymbolPart>();

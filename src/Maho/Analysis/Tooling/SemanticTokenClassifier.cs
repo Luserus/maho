@@ -32,6 +32,9 @@ internal sealed class SemanticTokenClassifier
         IReadOnlyList<string>? Modifiers,
         int Priority);
 
+    /// <summary>
+    /// Initializes a new <see cref="SemanticTokenClassifier"/> for <paramref name="model"/> and indexes escaped <c>@</c> identifiers.
+    /// </summary>
     public SemanticTokenClassifier(SemanticModel model)
     {
         this.model = model;
@@ -55,6 +58,9 @@ internal sealed class SemanticTokenClassifier
         }
     }
 
+    /// <summary>
+    /// Runs all classification stages and returns ordered, single-line, non-overlapping semantic tokens.
+    /// </summary>
     public IReadOnlyList<SemanticTokenInfo> Classify()
     {
         CollectAstDeclarationsAndKeywords(tree.Root);
@@ -66,6 +72,7 @@ internal sealed class SemanticTokenClassifier
         return BuildOrderedNonOverlappingTokens();
     }
 
+    /// <summary> Records a candidate semantic token span, expanding escaped <c>@</c> prefixes and validating bounds. </summary>
     private void AddCandidate(TextSpan span, string tokenType, IReadOnlyList<string>? modifiers = null, int priority = 100)
     {
         if (span.Length <= 0)
@@ -80,6 +87,7 @@ internal sealed class SemanticTokenClassifier
         candidates.Add(new CandidateSpan(span.Start, span.Length, tokenType, modifiers, priority));
     }
 
+    /// <summary> Adds a candidate span for <paramref name="token"/> if it belongs to the current source text and is concrete. </summary>
     private void AddToken(Token? token, string tokenType, IReadOnlyList<string>? modifiers = null, int priority = 100)
     {
         if (token is null || !ReferenceEquals(token.Source, sourceText) || token.Kind is TokenKind.MissingToken or TokenKind.EndToken or TokenKind.NullToken)
@@ -88,6 +96,7 @@ internal sealed class SemanticTokenClassifier
         AddCandidate(token.Span, tokenType, modifiers, priority);
     }
 
+    /// <summary> Returns whether <paramref name="node"/> originates from this classifier's source text rather than macro expansion. </summary>
     private bool BelongsToCurrentTree(SyntaxNode node)
     {
         var nodeSource = node.GetSource();
@@ -96,6 +105,7 @@ internal sealed class SemanticTokenClassifier
 
     // --- Stage 1: AST Walk for Declarations, Contextual Keywords, Modifiers, and Structural Tokens ---
 
+    /// <summary> Stage 1: walks the AST to classify declarations, modifiers, contextual keywords, and structural tokens. </summary>
     private void CollectAstDeclarationsAndKeywords(SyntaxNode node)
     {
         if (!BelongsToCurrentTree(node))
@@ -714,18 +724,21 @@ internal sealed class SemanticTokenClassifier
         }
     }
 
+    /// <summary> Recursively classifies all child syntax nodes of <paramref name="node"/>. </summary>
     private void CollectChildren(SyntaxNode node)
     {
         foreach (var (_, child) in SyntaxSpan.GetChildren(node))
             CollectAstDeclarationsAndKeywords(child);
     }
 
+    /// <summary> Classifies all attribute application lists attached to a declaration. </summary>
     private void ClassifyAttributeLists(IReadOnlyList<AttributeListSyntax> lists)
     {
         foreach (var list in lists)
             CollectAstDeclarationsAndKeywords(list);
     }
 
+    /// <summary> Emits <c>modifier</c> semantic tokens for a list of declaration modifier tokens. </summary>
     private void ClassifyModifierTokens(IReadOnlyList<Token> modifiers)
     {
         foreach (var mod in modifiers)
@@ -734,6 +747,7 @@ internal sealed class SemanticTokenClassifier
 
     // --- Stage 2: Resolved Symbol Bindings Mapped Strictly to Leaf Tokens ---
 
+    /// <summary> Stage 2: emits semantic tokens for resolved symbol bindings mapped to their leaf syntax tokens. </summary>
     private void CollectResolvedNodeReferences()
     {
         foreach (var (node, handle) in model.NodeSymbols)
@@ -868,6 +882,7 @@ internal sealed class SemanticTokenClassifier
         }
     }
 
+    /// <summary> Emits a token for the leaf callee identifier when the callee expression lacks its own tighter symbol binding. </summary>
     private void EmitCalleeToken(Expression callee, string tokenType, IReadOnlyList<string>? modifiers)
     {
         switch (callee)
@@ -887,6 +902,7 @@ internal sealed class SemanticTokenClassifier
         }
     }
 
+    /// <summary> Emits the identifier token of a simple or generic <see cref="NamedExpression"/>. </summary>
     private void EmitNamedExpressionLeaf(NamedExpression expr, string tokenType, IReadOnlyList<string>? modifiers, int priority)
     {
         if (expr is IdentifierNameExpression id)
@@ -895,6 +911,7 @@ internal sealed class SemanticTokenClassifier
             AddToken(gen.Identifier, tokenType, modifiers, priority);
     }
 
+    /// <summary> Emits declaration semantic tokens for a <see cref="NamedSyntax"/>, classifying qualifying segments separately. </summary>
     private void EmitDeclarationNamed(NamedSyntax name, string tokenType, IReadOnlyList<string>? modifiers, int priority = 122)
     {
         switch (name)
@@ -923,6 +940,7 @@ internal sealed class SemanticTokenClassifier
         }
     }
 
+    /// <summary> Emits all identifier segments of a <see cref="NamedSyntax"/> using the specified token type and modifiers. </summary>
     private void EmitNamedAs(NamedSyntax name, string tokenType, IReadOnlyList<string>? modifiers, int priority)
     {
         switch (name)
@@ -946,6 +964,7 @@ internal sealed class SemanticTokenClassifier
         }
     }
 
+    /// <summary> Emits only the rightmost leaf identifier token of a <see cref="NamedSyntax"/>. </summary>
     private void EmitNamedLeaf(NamedSyntax name, string tokenType, IReadOnlyList<string>? modifiers, int priority)
     {
         switch (name)
@@ -965,6 +984,7 @@ internal sealed class SemanticTokenClassifier
         }
     }
 
+    /// <summary> Determines whether a qualifier token represents a namespace/module or a known type. </summary>
     private string ResolveQualifierTokenType(Token qualifier)
     {
         var name = qualifier.Value;
@@ -982,6 +1002,7 @@ internal sealed class SemanticTokenClassifier
         return "namespace";
     }
 
+    /// <summary> Maps a <see cref="SymbolHandle"/> and resolved <see cref="Symbol"/> to an LSP semantic token type and modifiers. </summary>
     private (string TokenType, IReadOnlyList<string>? Modifiers) ClassifySymbol(SymbolHandle handle, Symbol? symbol)
     {
         string tokenType = handle.Kind switch
@@ -1042,6 +1063,7 @@ internal sealed class SemanticTokenClassifier
         return (tokenType, mods);
     }
 
+    /// <summary> Maps a semantic <see cref="Resolution.TypeKind"/> to its semantic token type name. </summary>
     private static string ClassifyTypeKind(Resolution.TypeKind kind) => kind switch
     {
         Resolution.TypeKind.Struct => "struct",
@@ -1051,9 +1073,11 @@ internal sealed class SemanticTokenClassifier
         _ => "type"
     };
 
+    /// <summary> Checks whether a type declaration carries the <c>IntrinsicType</c> attribute. </summary>
     private bool IsDefaultLibrarySymbol(TypeDeclaration td) =>
         td.Attributes.Any(list => list.Attributes.Any(a => a.Name.ToString() == "IntrinsicType"));
 
+    /// <summary> Returns whether <paramref name="symbol"/> is an intrinsic or resides in the <c>Std</c> namespace. </summary>
     private bool IsDefaultLibrary(Symbol? symbol) => symbol switch
     {
         TypeSymbol t => t.Flags.HasFlag(TypeFlags.Intrinsic) || IsInStdNamespace(t.ContainingNamespace),
@@ -1061,6 +1085,7 @@ internal sealed class SemanticTokenClassifier
         _ => false
     };
 
+    /// <summary> Checks whether <paramref name="ns"/> or any of its ancestor namespaces is named <c>Std</c>. </summary>
     private bool IsInStdNamespace(NamespaceTrieNode? ns)
     {
         var cur = ns;
@@ -1073,6 +1098,7 @@ internal sealed class SemanticTokenClassifier
         return false;
     }
 
+    /// <summary> Builds the semantic token modifier list for a declaration, always including <c>declaration</c>. </summary>
     private static List<string> BuildDeclarationModifiers(bool isStatic = false, bool isReadonly = false, bool isDefaultLib = false)
     {
         var mods = new List<string>(3) { "declaration" };
@@ -1087,6 +1113,7 @@ internal sealed class SemanticTokenClassifier
 
     // --- Stage 3: Macro Invocation Sites ---
 
+    /// <summary> Stage 3: emits high-priority <c>macro</c> tokens for preserved macro invocation sites. </summary>
     private void CollectMacroInvocationSites()
     {
         foreach (var site in model.MacroInvocations)
@@ -1095,6 +1122,7 @@ internal sealed class SemanticTokenClassifier
 
     // --- Stage 4: Resolved Literal Spans ---
 
+    /// <summary> Stage 4: emits string and escape-sequence tokens for resolved quoted literals. </summary>
     private void CollectLiteralTokens()
     {
         foreach (var (lit, info) in model.LiteralInfos)
@@ -1114,9 +1142,11 @@ internal sealed class SemanticTokenClassifier
         }
     }
 
+    /// <summary> Checks whether any literal-suffix macro invocation falls within <paramref name="literalSpan"/>. </summary>
     private bool HasSuffixMacroSite(TextSpan literalSpan) =>
         model.MacroInvocations.Any(m => m.IsLiteralSuffix && m.Span.Start >= literalSpan.Start && m.Span.End <= literalSpan.End);
 
+    /// <summary> Splits a quoted literal span into <c>string</c> segments interleaved with <c>escapeSequence</c> spans. </summary>
     private void EmitQuotedLiteralWithEscapes(int start, int litEnd, ResolvedLiteralInfo info, int priority)
     {
         int cursor = start;
@@ -1139,6 +1169,10 @@ internal sealed class SemanticTokenClassifier
 
     // --- Stage 5: Token & Trivia Stream Fallbacks (Comments, Numbers, Operators, Macro Templates, Error Recovery) ---
 
+    /// <summary>
+    /// Stage 5: scans the raw token and trivia streams for comments, numeric/quoted literals, operators,
+    /// macro invocations, lifetimes, and fallback keywords.
+    /// </summary>
     private void CollectTokenStreamAndTriviaFallbacks()
     {
         if (tree.Tokens is null)
@@ -1227,6 +1261,7 @@ internal sealed class SemanticTokenClassifier
         }
     }
 
+    /// <summary> Emits <c>comment</c> semantic tokens (with <c>documentation</c> modifier for doc comments) from trivia. </summary>
     private void EmitCommentTrivia(SyntaxTrivia[]? trivia)
     {
         if (trivia is null || trivia.Length == 0)
@@ -1247,10 +1282,12 @@ internal sealed class SemanticTokenClassifier
         }
     }
 
+    /// <summary> Checks whether <paramref name="ident"/> immediately follows <paramref name="dollar"/> (allowing an <c>@</c> escape prefix). </summary>
     private static bool IsAdjacentMacroIdentifier(Token dollar, Token ident) =>
         dollar.Span.End == ident.Span.Start ||
         (ident.IsEscapedIdentifier && dollar.Span.End + 1 == ident.Span.Start);
 
+    /// <summary> Highlights <c>$param</c> substitutions inside a macro arm template that match declared pattern parameters. </summary>
     private void ClassifyMacroTemplateParameters(MacroArmSyntax arm)
     {
         if (arm.Pattern is null || arm.Template.Tokens.Count == 0)
@@ -1288,6 +1325,7 @@ internal sealed class SemanticTokenClassifier
         }
     }
 
+    /// <summary> Emits a <c>typeParameter</c> token for a lifetime token, tagging <c>'static</c> with the <c>static</c> modifier. </summary>
     private void AddLifetimeToken(Token? lifetime, int priority = 100)
     {
         if (lifetime is null || lifetime.Kind is not TokenKind.Lifetime)
@@ -1297,6 +1335,7 @@ internal sealed class SemanticTokenClassifier
         AddToken(lifetime, "typeParameter", mods, priority);
     }
 
+    /// <summary> Finds the token immediately following <paramref name="anchor"/> in the tree's token stream. </summary>
     private Token? FindTokenImmediatelyAfter(Token anchor)
     {
         if (tree.Tokens is null)
@@ -1311,6 +1350,7 @@ internal sealed class SemanticTokenClassifier
         return null;
     }
 
+    /// <summary> Maps a lexer <see cref="MatchingKeywordKind"/> to a fallback semantic token type and modifier list. </summary>
     private static (string? TokenType, IReadOnlyList<string>? Modifiers) ClassifyFallbackKeyword(MatchingKeywordKind kind) => kind switch
     {
         MatchingKeywordKind.Public or MatchingKeywordKind.Private or MatchingKeywordKind.Internal or MatchingKeywordKind.Protected or
@@ -1337,6 +1377,7 @@ internal sealed class SemanticTokenClassifier
         _ => (null, null)
     };
 
+    /// <summary> Returns whether <paramref name="kind"/> is an operator or punctuation token classified as <c>operator</c>. </summary>
     private static bool IsOperatorTokenKind(TokenKind kind) => kind is
         TokenKind.Plus or TokenKind.Minus or TokenKind.Asterisk or TokenKind.ForwardSlash or TokenKind.Percentage or
         TokenKind.Ampersand or TokenKind.VerticalBar or TokenKind.Caret or TokenKind.Tilde or TokenKind.ExclamationMark or
@@ -1355,6 +1396,7 @@ internal sealed class SemanticTokenClassifier
     private static readonly Comparer<CandidateSpan> ByStartComparer =
         Comparer<CandidateSpan>.Create((a, b) => a.Start.CompareTo(b.Start));
 
+    /// <summary> Stage 6: resolves overlapping candidate spans by priority/specificity and emits single-line tokens. </summary>
     private List<SemanticTokenInfo> BuildOrderedNonOverlappingTokens()
     {
         if (candidates.Count == 0)
@@ -1395,6 +1437,7 @@ internal sealed class SemanticTokenClassifier
         return result;
     }
 
+    /// <summary> Emits one <see cref="SemanticTokenInfo"/> per non-empty source line spanned by <paramref name="item"/>. </summary>
     private void EmitSplitLines(CandidateSpan item, List<SemanticTokenInfo> output)
     {
         int start = item.Start;
@@ -1423,6 +1466,7 @@ internal sealed class SemanticTokenClassifier
         }
     }
 
+    /// <summary> Classifies the name of a macro invocation, distinguishing leading namespace qualifiers from the macro leaf. </summary>
     private void ClassifyMacroInvocationName(NamedSyntax name)
     {
         switch (name)
@@ -1447,6 +1491,7 @@ internal sealed class SemanticTokenClassifier
         }
     }
 
+    /// <summary> Emits <c>namespace</c> semantic tokens for a qualified macro path prefix part. </summary>
     private void ClassifyNamespacePartTokens(NamedSyntax part)
     {
         switch (part)

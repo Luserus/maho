@@ -799,6 +799,12 @@ internal sealed partial class ExpressionResolutionPass
         return TypeRef.Unresolved;
     }
 
+    /// <summary>
+    /// Builds a generic parameter substitution map for <paramref name="recvTs"/> from a generic or structural wrapper <paramref name="receiverType"/>.
+    /// </summary>
+    /// <param name="receiverType">The concrete receiver semantic type.</param>
+    /// <param name="recvTs">The resolved receiver type symbol.</param>
+    /// <returns>A substitution dictionary mapping generic parameter handles to type arguments, or <see langword="null"/> if not generic.</returns>
     private static Dictionary<SymbolHandle, TypeRef>? BuildReceiverTypeSubstitutions(TypeRef receiverType, TypeSymbol recvTs)
     {
         if (recvTs.GenericParameters.Count == 0)
@@ -828,6 +834,17 @@ internal sealed partial class ExpressionResolutionPass
         return null;
     }
 
+    /// <summary>
+    /// Searches visible extensions unifying with <paramref name="receiverType"/> for a matching method or property named <paramref name="memberName"/>,
+    /// resolving overloads or reporting ambiguity (<c>MH0172</c>) if multiple extensions match.
+    /// </summary>
+    /// <param name="access">The member access expression syntax node.</param>
+    /// <param name="receiverType">The resolved receiver type.</param>
+    /// <param name="memberName">The accessed member identifier.</param>
+    /// <param name="isStaticAccessOnType">Whether the member is accessed statically on a type.</param>
+    /// <param name="scope">The current lexical scope.</param>
+    /// <param name="containingFunction">Handle to the enclosing function or method symbol.</param>
+    /// <returns>The resolved member type if an extension member matched; otherwise <see langword="null"/>.</returns>
     private TypeRef? TryResolveExtensionMember(
         MemberAccessExpression access,
         TypeRef receiverType,
@@ -956,6 +973,14 @@ internal sealed partial class ExpressionResolutionPass
             containingFunction);
     }
 
+    /// <summary>
+    /// Unifies an extension's target type pattern against <paramref name="actualType"/>, binding generic parameters in <paramref name="typeArgs"/>.
+    /// </summary>
+    /// <param name="targetPattern">The target type pattern declared on the extension.</param>
+    /// <param name="actualType">The concrete receiver type being matched.</param>
+    /// <param name="genericParams">The extension's generic parameter handles.</param>
+    /// <param name="typeArgs">Dictionary receiving bound generic type arguments.</param>
+    /// <returns><see langword="true"/> if <paramref name="actualType"/> matches <paramref name="targetPattern"/> and satisfies constraints; otherwise <see langword="false"/>.</returns>
     private bool TryUnifyExtensionTarget(
         TypeRef targetPattern,
         TypeRef actualType,
@@ -963,6 +988,16 @@ internal sealed partial class ExpressionResolutionPass
         Dictionary<SymbolHandle, TypeRef> typeArgs) =>
         TryUnifyExtensionTarget(context, targetPattern, actualType, genericParams, typeArgs);
 
+    /// <summary>
+    /// Unifies an extension's target type pattern (including slices, arrays, pointers, references, generics with optional variadics,
+    /// optionals, functions/delegates, and concrete types) against <paramref name="actualType"/> and validates extension generic constraints.
+    /// </summary>
+    /// <param name="context">The active resolution context.</param>
+    /// <param name="targetPattern">The target type pattern declared on the extension.</param>
+    /// <param name="actualType">The concrete type being matched.</param>
+    /// <param name="genericParams">The extension's generic parameter handles.</param>
+    /// <param name="typeArgs">Dictionary receiving bound generic type arguments.</param>
+    /// <returns><see langword="true"/> if unification and constraint checks succeed; otherwise <see langword="false"/>.</returns>
     internal static bool TryUnifyExtensionTarget(
         ResolutionContext context,
         TypeRef targetPattern,
@@ -1088,6 +1123,14 @@ internal sealed partial class ExpressionResolutionPass
         return targetPattern.Equals(actualType) && ValidateExtensionTargetConstraints(context, genericParams, typeArgs);
     }
 
+    /// <summary>
+    /// Validates that all bound generic arguments in <paramref name="typeArgs"/> satisfy the <c>Sized</c>, <c>Unsized</c>, <c>Layout</c>,
+    /// and interface constraints declared on <paramref name="genericParams"/>.
+    /// </summary>
+    /// <param name="context">The active resolution context.</param>
+    /// <param name="genericParams">The extension's generic parameter handles.</param>
+    /// <param name="typeArgs">The bound generic argument map.</param>
+    /// <returns><see langword="true"/> if all bound constraints are satisfied; otherwise <see langword="false"/>.</returns>
     internal static bool ValidateExtensionTargetConstraints(
         ResolutionContext context,
         IReadOnlyList<SymbolHandle> genericParams,
@@ -1139,9 +1182,11 @@ internal sealed partial class ExpressionResolutionPass
         return true;
     }
 
+    /// <summary>Resolves the indirect member access (<c>-&gt;</c>) operator on <paramref name="type"/> and returns its result element type.</summary>
     private bool TryResolveIndirectMemberAccessOperator(TypeRef type, out TypeRef elemType) =>
         TryResolveIndirectMemberAccessOperator(context, type, out elemType, out _);
 
+    /// <summary>Resolves the indirect member access (<c>-&gt;</c>) operator on <paramref name="type"/>, returning its result type and method handle.</summary>
     private bool TryResolveIndirectMemberAccessOperator(TypeRef type, out TypeRef elemType, out SymbolHandle arrowMethodHandle) =>
         TryResolveIndirectMemberAccessOperator(context, type, out elemType, out arrowMethodHandle);
 
@@ -1175,6 +1220,15 @@ internal sealed partial class ExpressionResolutionPass
         return !targetType.IsError && !targetType.IsUnresolved;
     }
 
+    /// <summary>
+    /// Resolves the <see cref="OperatorKind.IndirectMemberAccess"/> (<c>-&gt;</c>) operator method on <paramref name="type"/>,
+    /// validating mutable-receiver requirements and substituting generic type arguments into the return type.
+    /// </summary>
+    /// <param name="context">The active resolution context.</param>
+    /// <param name="type">The receiver semantic type on the left of <c>-&gt;</c>.</param>
+    /// <param name="elemType">Receives the instantiated return type of the indirect member access operator.</param>
+    /// <param name="arrowMethodHandle">Receives the handle of the matched operator method.</param>
+    /// <returns><see langword="true"/> if a matching indirect member access operator was found; otherwise <see langword="false"/>.</returns>
     internal static bool TryResolveIndirectMemberAccessOperator(ResolutionContext context, TypeRef type, out TypeRef elemType, out SymbolHandle arrowMethodHandle)
     {
         elemType = TypeRef.Unresolved;
@@ -1329,6 +1383,13 @@ internal sealed partial class ExpressionResolutionPass
         return false;
     }
 
+    /// <summary>
+    /// Traverses <paramref name="receiverType"/>'s inheritance hierarchy to compute generic parameter substitutions
+    /// for an inherited member owned by <paramref name="targetOwnerHandle"/>.
+    /// </summary>
+    /// <param name="receiverType">The derived receiver semantic type.</param>
+    /// <param name="targetOwnerHandle">The unwrapped handle of the ancestor type declaring the member.</param>
+    /// <returns>A substitution map for the ancestor's generic parameters.</returns>
     private Dictionary<SymbolHandle, TypeRef> CollectBaseTypeSubstitutionsForMember(TypeRef receiverType, SymbolHandle targetOwnerHandle)
     {
         var result = new Dictionary<SymbolHandle, TypeRef>();
@@ -1377,6 +1438,17 @@ internal sealed partial class ExpressionResolutionPass
         return result;
     }
 
+    /// <summary>
+    /// Selects a single member from <paramref name="members"/>, running callable overload resolution when invoked as a call
+    /// or reporting ambiguity if multiple distinct non-callable members exist.
+    /// </summary>
+    /// <param name="members">The candidate member symbols found in the type hierarchy.</param>
+    /// <param name="memberName">The accessed member identifier.</param>
+    /// <param name="isTypeAccess">Whether the member is accessed statically on a type.</param>
+    /// <param name="access">The member access expression syntax node.</param>
+    /// <param name="scope">The current lexical scope.</param>
+    /// <param name="containingFunction">Handle to the enclosing function or method symbol.</param>
+    /// <returns>The selected member <see cref="Symbol"/>, or <see langword="null"/> if ambiguous.</returns>
     private Symbol? SelectDirectMemberCandidate(
         IReadOnlyList<Symbol> members,
         string memberName,
@@ -1430,6 +1502,17 @@ internal sealed partial class ExpressionResolutionPass
         return unique[0];
     }
 
+    /// <summary>
+    /// Resolves an ambiguous set of inherited sibling base members at a call site via callable overload selection.
+    /// </summary>
+    /// <param name="ambiguities">The competing member symbols from non-shadowed base types.</param>
+    /// <param name="callCtx">The enclosing call expression.</param>
+    /// <param name="isTypeAccess">Whether the call is a static type access.</param>
+    /// <param name="access">The member access expression syntax node.</param>
+    /// <param name="receiverTypeName">Display name of the receiver type for diagnostics.</param>
+    /// <param name="scope">The current lexical scope.</param>
+    /// <param name="containingFunction">Handle to the enclosing function or method symbol.</param>
+    /// <returns>The selected member symbol, or <see langword="null"/> if still ambiguous.</returns>
     private Symbol? ResolveSiblingBaseCallCandidate(
         IReadOnlyList<Symbol> ambiguities,
         CallExpression callCtx,
@@ -1455,6 +1538,14 @@ internal sealed partial class ExpressionResolutionPass
             : null;
     }
 
+    /// <summary>
+    /// Looks up the first matching member named <paramref name="memberName"/> in <paramref name="typeHandle"/>'s type hierarchy.
+    /// </summary>
+    /// <param name="typeHandle">The receiver type handle.</param>
+    /// <param name="memberName">The member name to find.</param>
+    /// <param name="isExplicitInterfaceAccess">Whether interface-scoped members should be included.</param>
+    /// <param name="genericArity">The explicit generic arity at the access site, or <c>0</c>.</param>
+    /// <returns>The matched member (if unambiguous), an ambiguity flag, and any competing ambiguity candidates.</returns>
     private (Symbol? Member, bool IsAmbiguous, List<Symbol>? Ambiguities) FindMemberInTypeHierarchy(
         SymbolHandle typeHandle,
         string memberName,
@@ -1465,6 +1556,15 @@ internal sealed partial class ExpressionResolutionPass
         return (members.Count > 0 ? members[0] : null, isAmbiguous, ambiguities);
     }
 
+    /// <summary>
+    /// Searches <paramref name="typeHandle"/>'s direct scope and then its linearized base hierarchy (or generic constraints)
+    /// for accessible members matching <paramref name="memberName"/> and <paramref name="genericArity"/>, detecting sibling ambiguities.
+    /// </summary>
+    /// <param name="typeHandle">The receiver type or generic parameter handle.</param>
+    /// <param name="memberName">The member name to find.</param>
+    /// <param name="isExplicitInterfaceAccess">Whether interface-scoped members should be included.</param>
+    /// <param name="genericArity">The explicit generic arity at the access site, or <c>0</c>.</param>
+    /// <returns>The matched members (if unambiguous), an ambiguity flag, and any competing symbols across non-shadowed bases.</returns>
     private (IReadOnlyList<Symbol> Members, bool IsAmbiguous, List<Symbol>? Ambiguities) FindMembersInTypeHierarchy(
         SymbolHandle typeHandle,
         string memberName,
@@ -1619,6 +1719,11 @@ internal sealed partial class ExpressionResolutionPass
         return ([], true, allMembers);
     }
 
+    /// <summary>
+    /// Builds a generic substitution map from instantiated generic constraints declared on generic parameter <paramref name="gp"/>.
+    /// </summary>
+    /// <param name="gp">The generic parameter symbol whose constraints to inspect.</param>
+    /// <returns>A substitution dictionary mapping constraint generic parameters to their concrete type arguments.</returns>
     private Dictionary<SymbolHandle, TypeRef> BuildConstraintMemberSubstitutions(GenericParameterSymbol gp)
     {
         var subst = new Dictionary<SymbolHandle, TypeRef>();
@@ -1760,6 +1865,19 @@ internal sealed partial class ExpressionResolutionPass
         return false;
     }
 
+    /// <summary>
+    /// Validates and records specialization when an inherited instance method is invoked on a derived receiver type,
+    /// enforcing destructor-value and base-contiguity rules and substituting the <c>this</c> receiver parameter type.
+    /// </summary>
+    /// <param name="access">The member access expression syntax node.</param>
+    /// <param name="member">The resolved member symbol.</param>
+    /// <param name="memberParentHandle">The unwrapped handle of the member's declaring parent.</param>
+    /// <param name="receiverHandle">The receiver type handle.</param>
+    /// <param name="concreteReceiverType">The unwrapped concrete receiver type.</param>
+    /// <param name="originalReceiverType">The original receiver type before unwrapping aliases/<c>dyn</c>.</param>
+    /// <param name="isExplicitInterfaceAccess">Whether the access is an explicit interface view cast.</param>
+    /// <param name="memberType">The current resolved type of the member.</param>
+    /// <returns>The specialized member <see cref="TypeRef"/>, or <see cref="TypeRef.Error"/> if inherited invocation rules are violated.</returns>
     private TypeRef ApplyInheritedMethodReceiverDeduction(
         MemberAccessExpression access,
         Symbol member,
@@ -1855,6 +1973,7 @@ internal sealed partial class ExpressionResolutionPass
         return memberType;
     }
 
+    /// <summary>Replaces the underlying element type of an inherited receiver parameter wrapper with <paramref name="concreteChildType"/>.</summary>
     private static TypeRef DeduceInheritedReceiverParameterType(TypeRef origParamType, TypeRef concreteChildType) =>
         origParamType.SpecialType switch
         {

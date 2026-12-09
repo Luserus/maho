@@ -20,6 +20,7 @@ internal sealed partial class ExpressionResolutionPass
     private readonly HashSet<MemberAccessExpression> directCallMemberAccesses = [];
     private readonly HashSet<Expression> directCallCallees = [];
 
+    /// <summary>Unwraps nested alias and <c>dyn</c> semantic wrappers from <paramref name="type"/>.</summary>
     private static TypeRef UnwrapAliasAndDyn(TypeRef type)
     {
         while (type.SpecialType is AliasSemanticType or DynSemanticType)
@@ -31,6 +32,10 @@ internal sealed partial class ExpressionResolutionPass
         return type;
     }
 
+    /// <summary>
+    /// Extracts expected parameter and return types from a function/delegate type or from a
+    /// <c>Callable</c>, <c>CallableMut</c>, or <c>CallableOnce</c> interface instantiation.
+    /// </summary>
     private bool TryExtractCallableExpectation(
         TypeRef expectedType,
         out IReadOnlyList<TypeRef>? parameterTypes,
@@ -67,6 +72,7 @@ internal sealed partial class ExpressionResolutionPass
         return false;
     }
 
+    /// <summary>Determines whether <paramref name="ifaceHandle"/> is a <c>Callable</c>, <c>CallableMut</c>, or <c>CallableOnce</c> operator interface.</summary>
     private bool IsCallableInterfaceHandle(SymbolHandle ifaceHandle)
     {
         ifaceHandle = context.UnwrapAlias(ifaceHandle);
@@ -84,6 +90,10 @@ internal sealed partial class ExpressionResolutionPass
         return false;
     }
 
+    /// <summary>
+    /// Finalizes a method member access by checking literal generic arguments, handling static or type-qualified
+    /// access, validating receiver mutability, and marking direct calls or creating a bound-method delegate.
+    /// </summary>
     private TypeRef FinalizeMethodMemberAccess(
         MemberAccessExpression access,
         Symbol? member,
@@ -136,6 +146,7 @@ internal sealed partial class ExpressionResolutionPass
         return CreateBoundMethodDelegate(access, method, receiverType, resolvedType);
     }
 
+    /// <summary>Formats a mutable <see cref="ReceiverKind"/> into its source syntax representation for diagnostics.</summary>
     private static string FormatReceiverKind(ReceiverKind kind) => kind switch
     {
         ReceiverKind.MutReference => "this mut&",
@@ -145,6 +156,7 @@ internal sealed partial class ExpressionResolutionPass
         _ => "mut"
     };
 
+    /// <summary>Determines whether the receiver of <paramref name="access"/> is mutable for invoking a <c>mut</c> receiver method.</summary>
     private bool IsMemberAccessReceiverMutableForMutMethod(
         MemberAccessExpression access,
         Scope scope,
@@ -167,6 +179,7 @@ internal sealed partial class ExpressionResolutionPass
             isAssignmentTarget: false);
     }
 
+    /// <summary>Records bound-method closure metadata on <paramref name="access"/> and returns its delegate <see cref="TypeRef"/>.</summary>
     private TypeRef CreateBoundMethodDelegate(
         MemberAccessExpression access,
         MethodSymbol method,
@@ -187,6 +200,10 @@ internal sealed partial class ExpressionResolutionPass
         return TypeRef.Delegate(returnType, paramTypes);
     }
 
+    /// <summary>
+    /// Determines the callable capability and capture fields of a lambda expression,
+    /// synthesizes its backing closure struct symbol, and stores it on <see cref="ResolutionContext.ResolvedTree"/>.
+    /// </summary>
     private TypeRef SynthesizeLambdaClosureType(
         LambdaExpression lambda,
         Scope lambdaScope,
@@ -236,12 +253,17 @@ internal sealed partial class ExpressionResolutionPass
         return closureType;
     }
 
+    /// <summary>Determines whether a move-captured field of <paramref name="type"/> requires a synthesized destructor on the closure struct.</summary>
     private bool RequiresDropForClosureField(TypeRef type)
     {
         var classifier = new OwnershipTypeClassifier(context);
         return classifier.Classify(type) == OwnershipKind.Move;
     }
 
+    /// <summary>
+    /// Synthesizes a sealed closure struct symbol with capture fields, base/ownership conformances,
+    /// <c>Callable*</c> operator implementations, and an optional destructor.
+    /// </summary>
     private TypeSymbol SynthesizeClosureStructSymbol(
         Scope parentScope,
         TypeRef returnType,
@@ -341,6 +363,7 @@ internal sealed partial class ExpressionResolutionPass
         return closureSym;
     }
 
+    /// <summary>Propagates <c>derived</c>-templated interface conformances from a synthesized closure's base type to the closure itself.</summary>
     private void RegisterSynthesizedBaseDerivedConformances(SymbolHandle closureHandle, TypeRef closureSelf, SymbolHandle baseTypeHandle)
     {
         var baseConfs = new List<InterfaceConformance>();
@@ -366,6 +389,7 @@ internal sealed partial class ExpressionResolutionPass
         }
     }
 
+    /// <summary>Synthesizes and registers a <c>Callable</c>, <c>CallableMut</c>, or <c>CallableOnce</c> implementation and conformance on a closure struct.</summary>
     private void RegisterClosureCallable(
         SymbolHandle closureHandle,
         Scope closureScope,
@@ -433,6 +457,7 @@ internal sealed partial class ExpressionResolutionPass
         conf.MethodMap[op.MethodHandle] = invokeHandle;
     }
 
+    /// <summary>Conservatively determines whether a <c>Move</c>-owned captured symbol is moved out within <paramref name="lambda"/>.</summary>
     private bool IsSymbolMovedInLambda(LambdaExpression lambda, Symbol targetSym, TypeRef targetType)
     {
         if (new OwnershipTypeClassifier(context).Classify(targetType) != OwnershipKind.Move)
@@ -540,6 +565,7 @@ internal sealed partial class ExpressionResolutionPass
         return moved;
     }
 
+    /// <summary>Determines whether <paramref name="argExpr"/> is passed to a reference, alias, or pointer parameter of <paramref name="call"/>.</summary>
     private bool IsBorrowedCallArgument(CallExpression call, Expression argExpr)
     {
         if (!context.ResolvedTree.TryGetReference(call.Callee, out var h))

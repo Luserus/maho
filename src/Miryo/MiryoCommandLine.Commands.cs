@@ -29,6 +29,10 @@ public static partial class MiryoCommandLine
         public bool LaterStagesNotImplemented { get; init; }
     }
 
+    /// <summary>
+    /// Invokes <c>mahoc</c> for a single workspace project, streaming source paths via stdin and reading
+    /// structured compilation metrics from a named result pipe.
+    /// </summary>
     private static ProjectCompilationResult CompileProject(
         string mahocPath,
         MahoProject project,
@@ -209,6 +213,7 @@ public static partial class MiryoCommandLine
         };
     }
 
+    /// <summary> Executes the <c>miryo compile</c> command by forwarding raw arguments directly to <c>mahoc</c>. </summary>
     private static int ExecuteCompile(MiryoInvocation invocation, IToolchainManager toolchain, TextWriter stdout, TextWriter stderr)
     {
         string? colorMode = invocation.ColorMode ?? ExtractColorMode(invocation.Arguments);
@@ -237,6 +242,7 @@ public static partial class MiryoCommandLine
         return process.ExitCode;
     }
 
+    /// <summary> Executes the <c>miryo run</c> command, building the target project before attempting execution. </summary>
     private static int ExecuteRun(
         string[] args,
         TextWriter stdout,
@@ -332,12 +338,14 @@ public static partial class MiryoCommandLine
         return 1;
     }
 
+    /// <summary> Executes the <c>miryo test</c> command by running a check-only build for the target. </summary>
     private static int ExecuteTest(MiryoInvocation invocation, IToolchainManager toolchain, TextWriter stdout, TextWriter stderr)
     {
         stdout.WriteLine($"Running tests with toolchain v{invocation.TargetVersion}...");
         return ExecuteBuild(invocation.Arguments, stdout, stderr, checkOnly: true, invocation: invocation, toolchain: toolchain);
     }
 
+    /// <summary> Executes the <c>miryo ls</c> command in either stdio LSP server mode or one-shot query mode. </summary>
     private static int ExecuteLs(MiryoInvocation invocation, IToolchainManager toolchain, TextWriter stdout, TextWriter stderr)
     {
         string? colorMode = invocation.ColorMode ?? ExtractColorMode(invocation.Arguments);
@@ -400,6 +408,7 @@ public static partial class MiryoCommandLine
         return ExecuteOneShotLsQuery(invocation.TargetVersion, mahoHome, positional, jsonOutput, useColors, stdout, stderr);
     }
 
+    /// <summary> Runs the JSON-RPC 2.0 LSP stdio host over standard input and output. </summary>
     private static int RunLspStdioSession(string targetVersion, string mahoHome)
     {
         // Watching is centralized inside the shared maho-server daemon (via LspStdioHost's
@@ -414,6 +423,10 @@ public static partial class MiryoCommandLine
         return host.RunAsync().GetAwaiter().GetResult();
     }
 
+    /// <summary>
+    /// Dispatches a single CLI language-server query (such as hover, definition, or diagnostics)
+    /// to <c>maho-server</c> and writes the JSON result to <paramref name="stdout"/>.
+    /// </summary>
     private static int ExecuteOneShotLsQuery(
         string targetVersion,
         string mahoHome,
@@ -522,6 +535,10 @@ public static partial class MiryoCommandLine
         return 0;
     }
 
+    /// <summary>
+    /// Walks ancestor directories from <paramref name="filePath"/> to locate an owning <c>.mhpr</c>
+    /// project and construct its <see cref="CompilerProjectContext"/>, or returns <c>null</c> if none is found.
+    /// </summary>
     public static CompilerProjectContext? ResolveProjectContextForFile(string filePath, string defaultVersion)
     {
         try
@@ -566,6 +583,7 @@ public static partial class MiryoCommandLine
         return null;
     }
 
+    /// <summary> Collects the project file, project directory, and referenced project paths to watch for changes. </summary>
     private static string[] CollectProjectWatchPaths(MahoProject project)
     {
         var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -587,6 +605,7 @@ public static partial class MiryoCommandLine
         return [.. paths];
     }
 
+    /// <summary> Writes CLI usage information for <c>miryo ls</c> to <paramref name="writer"/>. </summary>
     private static void PrintLsUsage(TextWriter writer)
     {
         writer.WriteLine("Usage: miryo ls [--stdio | <query> <file> [line column]] [options]");
@@ -608,6 +627,10 @@ public static partial class MiryoCommandLine
         writer.WriteLine("  -h, --help                       Show this help text");
     }
 
+    /// <summary>
+    /// Executes the <c>miryo tool</c> subcommands (<c>list</c>, <c>install</c>, <c>update</c>,
+    /// <c>uninstall</c>, <c>use</c>, <c>doctor</c>, and <c>update-shims</c>).
+    /// </summary>
     private static int ExecuteTool(
         MiryoInvocation invocation,
         IToolchainManager toolchain,
@@ -897,6 +920,7 @@ public static partial class MiryoCommandLine
         }
     }
 
+    /// <summary> Executes the <c>miryo update</c> command to self-update the Miryo toolchain manager. </summary>
     private static int ExecuteUpdate(
         MiryoInvocation invocation,
         IToolchainManager toolchain,
@@ -986,6 +1010,10 @@ public static partial class MiryoCommandLine
         return 0;
     }
 
+    /// <summary>
+    /// Spawns <c>miryo-update</c> with an inherited anonymous pipe handle so the updater can replace
+    /// the running Miryo binary after this process exits.
+    /// </summary>
     private static int LaunchMiryoUpdater(string stagedPath, string targetVersion, bool useColors, TextWriter stdout, TextWriter stderr)
     {
         string currentExe = Environment.ProcessPath ?? Path.Combine(AppContext.BaseDirectory, "miryo");

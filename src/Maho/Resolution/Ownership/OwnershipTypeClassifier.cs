@@ -17,6 +17,10 @@ internal sealed class OwnershipTypeClassifier
     private readonly Dictionary<TypeRef, bool> dropCache = [];
     private readonly HashSet<TypeRef> visitingDrop = [];
 
+    /// <summary>
+    /// Initializes a new <see cref="OwnershipTypeClassifier"/> bound to the given resolution context.
+    /// </summary>
+    /// <param name="context">The active semantic resolution context.</param>
     public OwnershipTypeClassifier(ResolutionContext context) => this.context = context;
 
     /// <summary>
@@ -89,6 +93,14 @@ internal sealed class OwnershipTypeClassifier
         return HasOwnLifecycleOperator(handle, OperatorKind.Destructor, null);
     }
 
+    /// <summary>
+    /// Checks whether <paramref name="typeHandle"/> directly declares the specified lifecycle operator
+    /// or intrinsic interface (excluding inherited conformances).
+    /// </summary>
+    /// <param name="typeHandle">The unwrapped handle of the type to inspect.</param>
+    /// <param name="opKind">The operator kind (such as <see cref="OperatorKind.Destructor"/>) to look up.</param>
+    /// <param name="intrinsicName">An optional intrinsic interface name to include in the check.</param>
+    /// <returns><see langword="true"/> if the type directly implements the operator or intrinsic interface.</returns>
     private bool HasOwnLifecycleOperator(SymbolHandle typeHandle, OperatorKind opKind, string? intrinsicName)
     {
         var interfaces = context.DiscoveredOperators.GetOperators(opKind)
@@ -228,6 +240,15 @@ internal sealed class OwnershipTypeClassifier
         return false;
     }
 
+    /// <summary>
+    /// Attempts to resolve a dereference operator of kind <paramref name="opKind"/> on <paramref name="type"/>,
+    /// yielding its pointee type and implementing method when found.
+    /// </summary>
+    /// <param name="type">The container or indirection type to inspect.</param>
+    /// <param name="opKind">The dereference operator kind to resolve.</param>
+    /// <param name="pointeeType">Receives the unwrapped pointee type if resolution succeeds.</param>
+    /// <param name="implementingMethod">Receives the implementing method symbol if one was matched.</param>
+    /// <returns><see langword="true"/> if a matching dereference operator was resolved with a valid pointee type.</returns>
     private bool TryResolveDerefOperator(
         TypeRef type,
         OperatorKind opKind,
@@ -309,6 +330,7 @@ internal sealed class OwnershipTypeClassifier
         return false;
     }
 
+    /// <summary>Unwraps a top-level reference, pointer, or alias wrapper to obtain its underlying element type.</summary>
     private static TypeRef UnwrapIndirectionType(TypeRef retType)
     {
         if (retType.SpecialType is ReferenceSemanticType refType)
@@ -320,6 +342,9 @@ internal sealed class OwnershipTypeClassifier
         return retType;
     }
 
+    /// <summary>
+    /// Builds a mapping from a generic declaration's type parameters to the concrete type arguments on <paramref name="type"/>.
+    /// </summary>
     private Dictionary<SymbolHandle, TypeRef> BuildTypeSubstitutionMap(TypeRef type, Symbol? sym)
     {
         Dictionary<SymbolHandle, TypeRef> subst = [];
@@ -337,6 +362,10 @@ internal sealed class OwnershipTypeClassifier
         return subst;
     }
 
+    /// <summary>
+    /// Finds the method on <paramref name="ownerSym"/> matching the discovered operator candidate <paramref name="cand"/>,
+    /// falling back to the operator interface method symbol itself.
+    /// </summary>
     private MethodSymbol? FindDirectOperatorMethod(Symbol? ownerSym, DiscoveredOperatorMethod cand)
     {
         IReadOnlyList<SymbolHandle> methods = ownerSym switch
@@ -360,6 +389,9 @@ internal sealed class OwnershipTypeClassifier
         return context.GetSymbol(cand.MethodHandle) as MethodSymbol;
     }
 
+    /// <summary>
+    /// Determines whether <paramref name="method"/> matches the interface-scoped or named signature of <paramref name="cand"/>.
+    /// </summary>
     private bool MatchesOperatorMethodSignature(MethodSymbol method, DiscoveredOperatorMethod cand)
     {
         if (cand.MethodHandle == ResolutionContext.GetHandle(method))
@@ -377,6 +409,9 @@ internal sealed class OwnershipTypeClassifier
                method.Name.Text == opMethod.Name.Text;
     }
 
+    /// <summary>
+    /// Resolves the constructed target <see cref="TypeRef"/> from the parent type, extension, or interface of an allocation operator.
+    /// </summary>
     private TypeRef ResolveAllocationTargetFromParent(SymbolHandle parentHandle)
     {
         var sym = context.GetSymbol(parentHandle);
@@ -409,6 +444,9 @@ internal sealed class OwnershipTypeClassifier
             : TypeRef.Resolved(parentHandle);
     }
 
+    /// <summary>
+    /// Collects field handles returned directly or by address from a function body or local statement node.
+    /// </summary>
     private void CollectReturnedFieldHandles(SyntaxNode? node, SymbolHandle containerHandle, HashSet<SymbolHandle> fields)
     {
         switch (node)
@@ -434,6 +472,9 @@ internal sealed class OwnershipTypeClassifier
         }
     }
 
+    /// <summary>
+    /// Walks returnable expression shapes to collect any container-receiver field handles returned by value or address.
+    /// </summary>
     private void CollectReturnedFieldHandlesFromExpr(Expression? expr, SymbolHandle containerHandle, HashSet<SymbolHandle> fields)
     {
         while (expr is not null)
@@ -474,6 +515,9 @@ internal sealed class OwnershipTypeClassifier
         }
     }
 
+    /// <summary>
+    /// Returns <see langword="true"/> if the member-access chain <paramref name="ma"/> is rooted at the receiver (<c>this</c>).
+    /// </summary>
     private bool RootsAtContainerReceiver(MemberAccessExpression ma, SymbolHandle containerHandle)
     {
         Expression cur = ma.Expression;
@@ -633,6 +677,9 @@ internal sealed class OwnershipTypeClassifier
         return result;
     }
 
+    /// <summary>
+    /// Computes destructor requirement after recursion/cache checks have been performed by <see cref="RequiresDrop"/>.
+    /// </summary>
     private bool ComputeRequiresDrop(TypeRef type)
     {
         if (type.IsError || type.IsUnresolved || type.IsInferred || type.IsLiteral || type.IsNever())
@@ -801,6 +848,10 @@ internal sealed class OwnershipTypeClassifier
         return false;
     }
 
+    /// <summary>
+    /// Tests whether <paramref name="typeHandle"/> implements the given lifecycle <paramref name="kind"/>
+    /// directly or via its C3 linearized base hierarchy.
+    /// </summary>
     private bool HasLifecycleOperator(SymbolHandle typeHandle, OperatorKind kind)
     {
         var interfaces = context.DiscoveredOperators.GetOperators(kind)

@@ -22,6 +22,7 @@ internal sealed class OwnershipBody
 
     private readonly Dictionary<Symbol, TypeRef> placeTypes = [];
 
+    /// <summary>Initializes an ownership body for <paramref name="containingSymbol"/> with the given entry and exit blocks.</summary>
     internal OwnershipBody(SymbolHandle containingSymbol, OwnershipBlock entry, OwnershipBlock exit)
     {
         ContainingSymbol = containingSymbol;
@@ -45,6 +46,7 @@ internal sealed class OwnershipBlock
     public List<OwnershipBlock> Successors { get; } = [];
     public OwnershipTerminator Terminator { get; set; } = OwnershipTerminator.Unreachable;
 
+    /// <summary>Initializes a basic block with the specified block identifier.</summary>
     internal OwnershipBlock(int id) => Id = id;
 
     /// <summary>
@@ -104,6 +106,7 @@ internal sealed class OwnershipTerminator
     /// <summary>The thrown expression for a throw terminator, if any.</summary>
     public Expression? ThrowExpression => Kind == OwnershipTerminatorKind.Throw ? Condition : null;
 
+    /// <summary>Initializes a terminator with its kind, optional branch targets, and optional source expression.</summary>
     private OwnershipTerminator(OwnershipTerminatorKind kind, OwnershipBlock? target = null, OwnershipBlock? falseTarget = null, Expression? condition = null)
     {
         Kind = kind;

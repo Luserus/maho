@@ -352,4 +352,69 @@ public sealed class ConstEvaluatorTests
         Assert.Contains(badContracts.Diagnostics, d => d.Code == "MH0541" && d.Message.Contains("MissingReceiver"));
         Assert.Contains(badContracts.Diagnostics, d => d.Code == "MH0541" && d.Message.Contains("WrongArity"));
     }
+
+    [Fact]
+    public void UserStructOverloadedOperators_DispatchConstImplsInCtfe_WhileRuntimeIntrinsicsAndNonConstOpsAreRejected()
+    {
+        var okComp = Compilation.FromSource($$"""
+            {{Prelude}}
+
+            public interface Neg<T> { [OperatorFunction("UnaryNegation")] func Neg(this) -> T; }
+
+            public struct Counter : Add<Counter>, Neg<Counter>
+            {
+                public int32 Value;
+
+                const func Add.Add(this, Counter rhs) -> Counter
+                {
+                    return Counter { Value = this.Value + rhs.Value };
+                }
+
+                const func Neg.Neg(this) -> Counter
+                {
+                    return Counter { Value = 0i32 - this.Value };
+                }
+            }
+
+            public const Counter C_RES = const {
+                mut Counter a = Counter { Value = 10i32 };
+                Counter b = Counter { Value = 5i32 };
+                a += b;
+                -a
+            };
+            """);
+
+        Assert.False(okComp.HasErrors, string.Join("\n", okComp.Diagnostics.Select(d => $"{d.Code}: {d.Message} @{d.Span} [{string.Join(", ", d.Labels?.Select(l => l.Message) ?? [])}]")));
+        var cRes = Assert.Single(okComp.Context!.ConstantSymbols, c => c.Name.Text == "C_RES");
+        Assert.Equal(ConstantValueKind.Aggregate, cRes.Value.Kind);
+        Assert.Equal(new BigInteger(-15), cRes.Value.AsAggregate.Fields!["Value"].AsInt);
+
+        string stdCorePath = TestWorkspaceHelper.GetFile("Std.Core.mh");
+        string stdCore = System.IO.File.ReadAllText(stdCorePath);
+        var badComp = Compilation.FromSource($$"""
+            {{stdCore}}
+
+            using Std;
+
+            public struct NonConstVec : Addition<NonConstVec, NonConstVec>
+            {
+                public Int32 X;
+
+                func Addition.Add(this, NonConstVec rhs) -> NonConstVec
+                {
+                    return NonConstVec { X = this.X + rhs.X };
+                }
+            }
+
+            public func BadConstCall(Metadata<Int32> m) -> ()
+            {
+                NUInt s = const { m.Size() };
+                NonConstVec v = const { NonConstVec { X = 1 } + NonConstVec { X = 2 } };
+            }
+            """);
+
+        Assert.True(badComp.HasErrors);
+        Assert.Contains(badComp.Diagnostics, d => d.Code == "MH1501" && d.Message.Contains("Size"));
+        Assert.Contains(badComp.Diagnostics, d => d.Code == "MH1501" && d.Message.Contains("Add"));
+    }
 }

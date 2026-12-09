@@ -16,6 +16,13 @@ internal sealed class AliasSemanticType : SemanticType
     public override bool IsResolved => TargetType.IsResolved;
     public override bool IsError => TargetType.IsError;
 
+    /// <summary>
+    /// Initializes a new <see cref="AliasSemanticType"/> wrapping <paramref name="targetType"/>.
+    /// </summary>
+    /// <param name="targetType">The aliased underlying storage type.</param>
+    /// <param name="isMutable">Whether the alias grants mutable access.</param>
+    /// <param name="isUnsafe">Whether the alias uses unsafe pointer-alias (<c>*</c>) syntax.</param>
+    /// <param name="lifetime">Optional borrow lifetime associated with safe aliases.</param>
     public AliasSemanticType(TypeRef targetType, bool isMutable = false, bool isUnsafe = false, LifetimeRef lifetime = default)
     {
         TargetType = targetType;
@@ -25,13 +32,17 @@ internal sealed class AliasSemanticType : SemanticType
     }
 
     // Structural type identity erases regions; BorrowAnalysis / BorrowEscapeAnalysis enforce lifetime constraints.
+    /// <summary>Determines structural equality with <paramref name="other"/> based on mutability, unsafety, and target type.</summary>
     public override bool Equals(SemanticType? other) =>
         other is AliasSemanticType alias && IsMutable == alias.IsMutable && IsUnsafe == alias.IsUnsafe && TargetType.Equals(alias.TargetType);
 
+    /// <summary>Computes a hash code from the kind, target type, mutability, and unsafety flags.</summary>
     public override int GetHashCode() => HashCode.Combine(Kind, TargetType, IsMutable, IsUnsafe);
 
+    /// <summary>Returns the display representation of this alias semantic type.</summary>
     public override string ToString() => ToDisplayString();
 
+    /// <summary>Formats this alias type with its mutability, sigil (<c>&amp;</c> or <c>*</c>), and optional lifetime.</summary>
     public override string ToDisplayString(ResolutionContext? context = null)
     {
         string prefix = IsUnsafe ? "*" : "&";

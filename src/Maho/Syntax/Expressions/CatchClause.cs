@@ -10,6 +10,7 @@ internal sealed class CatchClause : SyntaxNode
     public Token? CloseParen { get; }
     public BlockExpression Block { get; internal set; }
 
+    /// <summary> Creates one catch clause syntax node. </summary>
     public CatchClause(
         Token catchKeyword,
         Token? openParen,

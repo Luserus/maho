@@ -12,6 +12,7 @@ internal sealed class DefaultExpression : Expression
     /// <summary> Optional closing parenthesis in <c>default(Type)</c>. </summary>
     public Token? CloseParen { get; }
 
+    /// <summary> Creates one <c>default</c> expression node with an optional explicit type. </summary>
     public DefaultExpression(Token defaultKeyword, Token? openParen = null, TypeSyntax? explicitType = null, Token? closeParen = null)
     {
         DefaultKeyword = defaultKeyword;

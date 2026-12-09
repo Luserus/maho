@@ -21,6 +21,13 @@ internal sealed record ExtractedAttributeMacroInvocation(
 /// </summary>
 internal static class LosslessAttributeExtractor
 {
+    /// <summary>
+    /// Attempts to extract the next attribute or <c>derive</c> macro invocation from a top-level declaration.
+    /// </summary>
+    /// <param name="member">The top-level declaration to inspect.</param>
+    /// <param name="fallbackSource">Fallback source text when token source metadata is absent.</param>
+    /// <param name="extracted">Receives the extracted macro invocation details if found.</param>
+    /// <returns><c>true</c> if an attribute or derive macro invocation was extracted; otherwise <c>false</c>.</returns>
     public static bool TryExtractFromTopLevel(TopLevel member, SourceText fallbackSource, out ExtractedAttributeMacroInvocation? extracted)
     {
         extracted = null;
@@ -30,6 +37,13 @@ internal static class LosslessAttributeExtractor
         return TryExtractCore(member, lists, fallbackSource, out extracted);
     }
 
+    /// <summary>
+    /// Attempts to extract the next attribute or <c>derive</c> macro invocation from a type member declaration.
+    /// </summary>
+    /// <param name="member">The member declaration to inspect.</param>
+    /// <param name="fallbackSource">Fallback source text when token source metadata is absent.</param>
+    /// <param name="extracted">Receives the extracted macro invocation details if found.</param>
+    /// <returns><c>true</c> if an attribute or derive macro invocation was extracted; otherwise <c>false</c>.</returns>
     public static bool TryExtractFromMember(Member member, SourceText fallbackSource, out ExtractedAttributeMacroInvocation? extracted)
     {
         extracted = null;
@@ -39,6 +53,13 @@ internal static class LosslessAttributeExtractor
         return TryExtractCore(member, lists, fallbackSource, out extracted);
     }
 
+    /// <summary>
+    /// Attempts to extract the next attribute or <c>derive</c> macro invocation from a local statement or declaration.
+    /// </summary>
+    /// <param name="local">The local declaration or statement to inspect.</param>
+    /// <param name="fallbackSource">Fallback source text when token source metadata is absent.</param>
+    /// <param name="extracted">Receives the extracted macro invocation details if found.</param>
+    /// <returns><c>true</c> if an attribute or derive macro invocation was extracted; otherwise <c>false</c>.</returns>
     public static bool TryExtractFromLocal(Local local, SourceText fallbackSource, out ExtractedAttributeMacroInvocation? extracted)
     {
         extracted = null;
@@ -48,6 +69,11 @@ internal static class LosslessAttributeExtractor
         return TryExtractCore(local, lists, fallbackSource, out extracted);
     }
 
+    /// <summary>
+    /// Replaces the attribute list collection on the target declaration node after consuming a macro attribute or derive argument.
+    /// </summary>
+    /// <param name="declNode">The declaration syntax node to update.</param>
+    /// <param name="updated">The updated attribute lists to assign.</param>
     public static void ApplyUpdatedAttributes(SyntaxNode declNode, IReadOnlyList<AttributeListSyntax> updated)
     {
         switch (declNode)
@@ -69,6 +95,7 @@ internal static class LosslessAttributeExtractor
         }
     }
 
+    /// <summary>Retrieves the attribute lists attached to the specified declaration syntax node, returning <c>true</c> if any exist.</summary>
     private static bool TryGetAttributeLists(SyntaxNode node, out IReadOnlyList<AttributeListSyntax> lists)
     {
         lists = node switch
@@ -92,6 +119,7 @@ internal static class LosslessAttributeExtractor
         return lists.Count > 0;
     }
 
+    /// <summary>Scans a declaration's attribute lists for the first transformative <c>[$Attr]</c> or additive <c>[derive(...)]</c> invocation.</summary>
     private static bool TryExtractCore(
         SyntaxNode declNode,
         IReadOnlyList<AttributeListSyntax> attributeLists,
@@ -157,6 +185,7 @@ internal static class LosslessAttributeExtractor
         return false;
     }
 
+    /// <summary>Extracts a simple or scope-qualified macro name and anchor token from a <c>derive(...)</c> argument expression.</summary>
     private static bool TryExtractDeriveName(Expression expr, out NamedSyntax? name, out Token anchor)
     {
         switch (expr)
@@ -181,6 +210,7 @@ internal static class LosslessAttributeExtractor
         }
     }
 
+    /// <summary>Flattens a comma-separated list of attribute argument expressions and their separator tokens into a single token list.</summary>
     private static List<Token> CollectSeparatedExpressionTokens(SeparatedSyntaxList<Expression> expressions)
     {
         var tokens = new List<Token>();
@@ -193,6 +223,7 @@ internal static class LosslessAttributeExtractor
         return tokens;
     }
 
+    /// <summary>Collects all tokens of <paramref name="declNode"/> while excluding the active macro attribute application (and its enclosing list if sole).</summary>
     private static List<Token> CollectTargetTokensWithoutAttribute(
         SyntaxNode declNode,
         AttributeListSyntax containingList,
@@ -217,6 +248,7 @@ internal static class LosslessAttributeExtractor
             n => ReferenceEquals(n, targetApp) || (adjacentComma is not null && ReferenceEquals(n, adjacentComma)));
     }
 
+    /// <summary>Constructs an updated attribute list collection with the specified <c>derive</c> argument removed.</summary>
     private static IReadOnlyList<AttributeListSyntax> BuildAttributesWithoutDeriveArg(
         IReadOnlyList<AttributeListSyntax> lists,
         int targetListIdx,
@@ -284,6 +316,7 @@ internal static class LosslessAttributeExtractor
         return ReplaceListInLists(lists, targetListIdx, shrunkList);
     }
 
+    /// <summary>Returns a copy of <paramref name="list"/> with the attribute application at <paramref name="idx"/> replaced.</summary>
     private static AttributeListSyntax ReplaceAttributeInList(AttributeListSyntax list, int idx, AttributeApplication replacement)
     {
         var nodes = new List<SyntaxNode>();
@@ -296,6 +329,7 @@ internal static class LosslessAttributeExtractor
         return new AttributeListSyntax(list.OpenBracket, new SeparatedSyntaxList<AttributeApplication>(nodes), list.CloseBracket);
     }
 
+    /// <summary>Returns a copy of <paramref name="lists"/> with the attribute list at <paramref name="idx"/> replaced.</summary>
     private static IReadOnlyList<AttributeListSyntax> ReplaceListInLists(
         IReadOnlyList<AttributeListSyntax> lists,
         int idx,
@@ -307,6 +341,7 @@ internal static class LosslessAttributeExtractor
         return result;
     }
 
+    /// <summary>Resolves the trailing identifier token of a <see cref="NamedSyntax"/>, or synthesizes a dummy token using <paramref name="fallback"/>.</summary>
     private static Token GetTrailingNameToken(NamedSyntax name, SourceText fallback) => name switch
     {
         SimpleName s => s.Name,

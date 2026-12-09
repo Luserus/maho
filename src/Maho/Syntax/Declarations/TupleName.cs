@@ -12,6 +12,7 @@ internal sealed class TupleName : NamedSyntax
     /// <summary> Closing parenthesis token. </summary>
     public Token CloseParen { get; }
 
+    /// <summary> Creates one tuple name node. </summary>
     public TupleName(Token openParen, SeparatedSyntaxList<NamedSyntax> elements, Token closeParen)
     {
         OpenParen = openParen;

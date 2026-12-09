@@ -36,6 +36,17 @@ internal sealed partial class ExpressionResolutionPass
         return TryMatchBinaryConformances(candidates, confs, concreteLhs, specialTypeArgs, lhs, rhs, syntax, out resultType);
     }
 
+    /// <summary>
+    /// Matches a binary operator against a generic parameter's declared <paramref name="constraints"/> and records the interface method reference.
+    /// </summary>
+    /// <param name="candidates">Discovered operator method descriptors for the binary operator kind.</param>
+    /// <param name="constraints">The generic parameter's constraint types.</param>
+    /// <param name="selfType">The concrete <c>this</c> type of the generic parameter.</param>
+    /// <param name="lhs">The left operand type.</param>
+    /// <param name="rhs">The right operand type.</param>
+    /// <param name="syntax">The syntax node at which to record resolved references.</param>
+    /// <param name="resultType">Receives the instantiated operator return type if matched.</param>
+    /// <returns><see langword="true"/> if a matching constraint operator was found; otherwise <see langword="false"/>.</returns>
     private bool TryMatchBinaryConstraints(
         IReadOnlyList<DiscoveredOperatorMethod> candidates,
         IReadOnlyList<TypeRef> constraints,
@@ -75,6 +86,18 @@ internal sealed partial class ExpressionResolutionPass
         return false;
     }
 
+    /// <summary>
+    /// Matches a binary operator against registered <paramref name="conformances"/> on the operand type, recording the target implementation method and any operand casts.
+    /// </summary>
+    /// <param name="candidates">Discovered operator method descriptors for the binary operator kind.</param>
+    /// <param name="conformances">Collected interface conformances for the operand type.</param>
+    /// <param name="operandType">The unwrapped concrete operand type.</param>
+    /// <param name="specialTypeArgs">Optional generic arguments extracted from structural special types.</param>
+    /// <param name="lhs">The left operand type.</param>
+    /// <param name="rhs">The right operand type.</param>
+    /// <param name="syntax">The syntax node at which to record resolved references.</param>
+    /// <param name="resultType">Receives the instantiated operator return type if matched.</param>
+    /// <returns><see langword="true"/> if a matching conformance operator was found; otherwise <see langword="false"/>.</returns>
     private bool TryMatchBinaryConformances(
         IReadOnlyList<DiscoveredOperatorMethod> candidates,
         IReadOnlyList<InterfaceConformance> conformances,
@@ -119,6 +142,7 @@ internal sealed partial class ExpressionResolutionPass
         return false;
     }
 
+    /// <summary>Builds a mapping from <paramref name="ifaceSym"/>'s generic parameters to the type arguments of <paramref name="ifaceType"/>.</summary>
     private Dictionary<SymbolHandle, TypeRef> BuildInterfaceSubstitutionMap(TypeSymbol ifaceSym, TypeRef ifaceType)
     {
         var map = new Dictionary<SymbolHandle, TypeRef>();
@@ -131,6 +155,7 @@ internal sealed partial class ExpressionResolutionPass
         return map;
     }
 
+    /// <summary>Records any implicit cast methods required for the left and right operands of a binary or assignment node as secondary references.</summary>
     private void RecordBinaryOperandCasts(SyntaxNode syntax, MethodSymbol? lhsCast, MethodSymbol? rhsCast)
     {
         if (lhsCast is not null)
@@ -146,6 +171,19 @@ internal sealed partial class ExpressionResolutionPass
         }
     }
 
+    /// <summary>
+    /// Checks whether <paramref name="ifaceMethod"/>'s substituted binary parameter types accept <paramref name="lhs"/> and <paramref name="rhs"/>
+    /// (directly or via implicit casts) and computes its substituted <paramref name="returnType"/>.
+    /// </summary>
+    /// <param name="ifaceMethod">The interface operator method symbol.</param>
+    /// <param name="typeArgs">Interface generic parameter substitutions.</param>
+    /// <param name="selfType">The concrete implementing <c>this</c> type.</param>
+    /// <param name="lhs">The actual left operand type.</param>
+    /// <param name="rhs">The actual right operand type.</param>
+    /// <param name="returnType">Receives the substituted return type on match.</param>
+    /// <param name="lhsCastMethod">Receives any implicit cast needed for the left operand.</param>
+    /// <param name="rhsCastMethod">Receives any implicit cast needed for the right operand.</param>
+    /// <returns><see langword="true"/> if both operands match; otherwise <see langword="false"/>.</returns>
     private bool MatchesBinaryInterfaceSignature(
         MethodSymbol ifaceMethod,
         Dictionary<SymbolHandle, TypeRef> typeArgs,
@@ -179,6 +217,7 @@ internal sealed partial class ExpressionResolutionPass
         return true;
     }
 
+    /// <summary>Checks whether <paramref name="actual"/> (unwrapping aliases) is assignable to <paramref name="expected"/> or implicitly convertible via <paramref name="castMethod"/>.</summary>
     private bool IsBinaryOperandCompatible(TypeRef actual, TypeRef expected, out MethodSymbol? castMethod)
     {
         castMethod = null;
@@ -228,6 +267,16 @@ internal sealed partial class ExpressionResolutionPass
         return false;
     }
 
+    /// <summary>
+    /// Matches a unary operator against a generic parameter's declared <paramref name="constraints"/> and any conformances inherited from base-type constraints.
+    /// </summary>
+    /// <param name="candidates">Discovered operator method descriptors for the unary operator kind.</param>
+    /// <param name="constraints">The generic parameter's constraint types.</param>
+    /// <param name="operand">The unary operand type.</param>
+    /// <param name="unary">The unary expression syntax node.</param>
+    /// <param name="resultType">Receives the instantiated operator return type if matched.</param>
+    /// <param name="allowImplicitValueReceiver">Whether mutable-receiver checks may be bypassed (e.g. for address-of).</param>
+    /// <returns><see langword="true"/> if a matching constraint operator was found; otherwise <see langword="false"/>.</returns>
     private bool TryMatchUnaryConstraints(
         IReadOnlyList<DiscoveredOperatorMethod> candidates,
         IReadOnlyList<TypeRef> constraints,
@@ -316,6 +365,18 @@ internal sealed partial class ExpressionResolutionPass
         return false;
     }
 
+    /// <summary>
+    /// Matches a unary operator against registered <paramref name="conformances"/> on the operand type, recording the target implementation method and any operand cast.
+    /// </summary>
+    /// <param name="candidates">Discovered operator method descriptors for the unary operator kind.</param>
+    /// <param name="conformances">Collected interface conformances for the operand type.</param>
+    /// <param name="operandType">The unwrapped concrete operand type.</param>
+    /// <param name="specialTypeArgs">Optional generic arguments extracted from structural special types.</param>
+    /// <param name="operand">The original unary operand type.</param>
+    /// <param name="unary">The unary expression syntax node.</param>
+    /// <param name="resultType">Receives the instantiated operator return type if matched.</param>
+    /// <param name="allowImplicitValueReceiver">Whether mutable-receiver checks may be bypassed.</param>
+    /// <returns><see langword="true"/> if a matching conformance operator was found; otherwise <see langword="false"/>.</returns>
     private bool TryMatchUnaryConformances(
         IReadOnlyList<DiscoveredOperatorMethod> candidates,
         IReadOnlyList<InterfaceConformance> conformances,
@@ -361,6 +422,14 @@ internal sealed partial class ExpressionResolutionPass
         return false;
     }
 
+    /// <summary>
+    /// Instantiates a conformance's interface type and target <paramref name="selfType"/> with generic arguments derived from <paramref name="operandType"/>.
+    /// </summary>
+    /// <param name="conf">The interface conformance record.</param>
+    /// <param name="operandType">The concrete operand type.</param>
+    /// <param name="specialTypeArgs">Optional generic arguments extracted from structural special types.</param>
+    /// <param name="selfType">Receives the instantiated concrete target type.</param>
+    /// <returns>The instantiated interface <see cref="TypeRef"/>.</returns>
     private TypeRef InstantiateConformanceTypes(
         InterfaceConformance conf,
         TypeRef operandType,
@@ -398,6 +467,7 @@ internal sealed partial class ExpressionResolutionPass
         return instantiatedIfaceType;
     }
 
+    /// <summary>Recursively replaces occurrences of <paramref name="targetType"/> within <paramref name="type"/> with <paramref name="concreteType"/>.</summary>
     private TypeRef ReplaceSelfTargetType(TypeRef type, TypeRef targetType, TypeRef concreteType)
     {
         var targetH = targetType.Handle is { } th ? context.UnwrapAlias(th) : (SymbolHandle?)null;
@@ -433,6 +503,18 @@ internal sealed partial class ExpressionResolutionPass
         return Replace(type);
     }
 
+    /// <summary>
+    /// Checks whether a unary interface operator method accepts <paramref name="operand"/> (respecting receiver mutability or parameter compatibility)
+    /// and computes its substituted <paramref name="returnType"/>.
+    /// </summary>
+    /// <param name="ifaceMethod">The interface unary operator method symbol.</param>
+    /// <param name="typeArgs">Interface generic parameter substitutions.</param>
+    /// <param name="operand">The actual operand type.</param>
+    /// <param name="returnType">Receives the substituted return type on match.</param>
+    /// <param name="castMethod">Receives any implicit cast needed for the operand.</param>
+    /// <param name="allowImplicitValueReceiver">Whether mutable-receiver checks may be bypassed.</param>
+    /// <param name="selfType">Optional instantiated concrete <c>this</c> type.</param>
+    /// <returns><see langword="true"/> if the operand matches; otherwise <see langword="false"/>.</returns>
     private bool MatchesUnaryInterfaceSignature(
         MethodSymbol ifaceMethod,
         Dictionary<SymbolHandle, TypeRef> typeArgs,
@@ -471,6 +553,7 @@ internal sealed partial class ExpressionResolutionPass
         return true;
     }
 
+    /// <summary>Returns the generic parameter handles declared on <paramref name="typeHandle"/>, or an empty list if none.</summary>
     private IReadOnlyList<SymbolHandle> GetTypeGenericParameters(SymbolHandle typeHandle) => context.GetSymbol(typeHandle) switch
     {
         TypeSymbol ts => ts.GenericParameters,

@@ -31,11 +31,16 @@ public sealed class ToolchainRepository : IToolchainRepository
 
     private readonly HttpMessageInvoker? httpOverride;
 
+    /// <summary>
+    /// Initializes a new <see cref="ToolchainRepository"/> with an optional HTTP invoker override for testing.
+    /// </summary>
+    /// <param name="httpOverride">Optional custom <see cref="HttpMessageInvoker"/> used instead of the shared HTTP client.</param>
     public ToolchainRepository(HttpMessageInvoker? httpOverride = null)
     {
         this.httpOverride = httpOverride;
     }
 
+    /// <summary> Creates the shared <see cref="HttpClient"/> configured with default timeout and user-agent headers. </summary>
     private static HttpClient CreateHttpClient()
     {
         var client = new HttpClient { Timeout = TimeSpan.FromMinutes(10) };
@@ -52,9 +57,11 @@ public sealed class ToolchainRepository : IToolchainRepository
         string? FallbackArchiveUrl,
         IReadOnlyList<string> CleanupTempDirs);
 
+    /// <inheritdoc />
     public IReadOnlyList<RepositoryPackageSummary> ListAvailable(string sourceUrlOrPath, string? requestedVersion = null) =>
         ListAvailable([sourceUrlOrPath], requestedVersion);
 
+    /// <inheritdoc />
     public IReadOnlyList<RepositoryPackageSummary> ListAvailable(IReadOnlyList<string> sources, string? requestedVersion = null)
     {
         var results = new List<RepositoryPackageSummary>();
@@ -127,6 +134,7 @@ public sealed class ToolchainRepository : IToolchainRepository
         ToolchainBuildComponent? BuildComponent,
         ToolchainBuildManifest? BuildManifest);
 
+    /// <inheritdoc />
     public ToolchainInstallResult Install(ToolchainInstallRequest request, TextWriter? progressOutput = null)
     {
         string rid = string.IsNullOrWhiteSpace(request.PlatformRid)
@@ -192,6 +200,9 @@ public sealed class ToolchainRepository : IToolchainRepository
         }
     }
 
+    /// <summary>
+    /// Resolves bundle expansions and cross-source dependencies, then installs or builds each component into <paramref name="request"/>.
+    /// </summary>
     private ToolchainInstallResult InstallFromMultipleSources(
         List<(string UrlOrPath, ResolvedSource Source)> resolvedSources,
         List<string> sourceErrors,
@@ -540,6 +551,9 @@ public sealed class ToolchainRepository : IToolchainRepository
             StagedMiryoUpdatePath: stagedMiryoExe);
     }
 
+    /// <summary>
+    /// Resolves a GitHub Releases URL, direct HTTP(S) URL, archive, manifest file, or local directory into a <see cref="ResolvedSource"/>.
+    /// </summary>
     private ResolvedSource ResolveSource(
         string sourceUrlOrPath,
         string? requestedVersion,
@@ -701,6 +715,7 @@ public sealed class ToolchainRepository : IToolchainRepository
         throw new DirectoryNotFoundException($"Repository path not found: {localPath}");
     }
 
+    /// <summary> Resolves a local directory containing <c>index.json</c>, <c>toolchain.build.json</c>, or a standard toolchain layout. </summary>
     private static ResolvedSource ResolveLocalDirectory(string dirPath, bool forceBuildFromSource, List<string> cleanupDirs)
     {
         string indexPath = Path.Combine(dirPath, "index.json");
@@ -724,6 +739,7 @@ public sealed class ToolchainRepository : IToolchainRepository
         throw new InvalidOperationException($"Directory '{dirPath}' does not contain index.json, toolchain.build.json, or a recognized bin/ toolchain layout.");
     }
 
+    /// <summary> Synthesizes a <see cref="ToolchainRepositoryIndex"/> by inspecting an unpacked <c>maho/</c> and <c>miryo/</c> directory tree. </summary>
     private static bool TrySynthesizeIndexFromLayout(string rootDir, out ToolchainRepositoryIndex? index)
     {
         string mahoSub = Directory.Exists(Path.Combine(rootDir, "maho")) ? Path.Combine(rootDir, "maho") : rootDir;
@@ -869,6 +885,7 @@ public sealed class ToolchainRepository : IToolchainRepository
         return true;
     }
 
+    /// <summary> Downloads or locates and extracts the source tree required to build a component from a build manifest. </summary>
     private string EnsureExtractedSourceRoot(
         ResolvedSource resolved,
         ToolchainBuildManifest manifest,
@@ -926,6 +943,7 @@ public sealed class ToolchainRepository : IToolchainRepository
         throw new FileNotFoundException($"Source path not found: {localSrc}", localSrc);
     }
 
+    /// <summary> Expands a component or bundle name against a prebuilt <see cref="ToolchainRepositoryIndex"/>. </summary>
     private static List<string> ExpandIndexBundle(ToolchainRepositoryIndex index, string componentOrBundle)
     {
         if (index.Bundles is not null &&
@@ -938,6 +956,7 @@ public sealed class ToolchainRepository : IToolchainRepository
         return [componentOrBundle];
     }
 
+    /// <summary> Expands a component or bundle name in a <see cref="ToolchainBuildManifest"/>, optionally ordering dependencies topologically. </summary>
     private static List<string> ExpandBuildManifestComponents(
         ToolchainBuildManifest manifest,
         string componentOrBundle,
@@ -984,6 +1003,7 @@ public sealed class ToolchainRepository : IToolchainRepository
         return ordered;
     }
 
+    /// <summary> Selects the best matching <see cref="ToolchainIndexPackage"/> for <paramref name="id"/> and <paramref name="requestedVersion"/>. </summary>
     private static ToolchainIndexPackage? SelectIndexPackage(List<ToolchainIndexPackage> packages, string id, string? requestedVersion)
     {
         var matching = packages.Where(p => string.Equals(p.Id, id, StringComparison.OrdinalIgnoreCase)).ToList();
@@ -1000,6 +1020,7 @@ public sealed class ToolchainRepository : IToolchainRepository
                ?? matching.FirstOrDefault();
     }
 
+    /// <summary> Executes a prerequisite command check and validates its minimum version if specified. </summary>
     private static void RunBuildCheck(ToolchainBuildCheck check, string workingDir, IReadOnlyDictionary<string, string> vars)
     {
         var psi = new ProcessStartInfo(Substitute(check.Command, vars))
@@ -1036,12 +1057,14 @@ public sealed class ToolchainRepository : IToolchainRepository
         }
     }
 
+    /// <summary> Ensures a version string has at least a major.minor format for <c>Version.TryParse</c>. </summary>
     private static string NormalizeToComparableVersion(string v)
     {
         int dotCount = v.Count(c => c == '.');
         return dotCount == 0 ? v + ".0" : v;
     }
 
+    /// <summary> Executes a single build step process with substituted arguments, working directory, and environment variables. </summary>
     private static void RunBuildStep(
         ToolchainBuildStep step,
         string srcRoot,
@@ -1088,6 +1111,7 @@ public sealed class ToolchainRepository : IToolchainRepository
         }
     }
 
+    /// <summary> Deletes files matching any glob pattern in <paramref name="patterns"/> under <paramref name="dir"/>. </summary>
     private static void ApplyCleanupPatterns(string dir, IEnumerable<string> patterns)
     {
         foreach (string pattern in patterns)
@@ -1099,6 +1123,7 @@ public sealed class ToolchainRepository : IToolchainRepository
         }
     }
 
+    /// <summary> Substitutes variables into <paramref name="outputManifest"/> JSON content and writes the formatted manifest file. </summary>
     private static void WriteManifestFile(string targetDir, ToolchainBuildOutputManifest outputManifest, IReadOnlyDictionary<string, string> vars)
     {
         Directory.CreateDirectory(targetDir);
@@ -1109,6 +1134,7 @@ public sealed class ToolchainRepository : IToolchainRepository
         File.WriteAllText(Path.Combine(targetDir, outputManifest.File), formatted);
     }
 
+    /// <summary> Resolves the <c>maho</c> toolchain subroot directory within <paramref name="destRoot"/>. </summary>
     private static string ResolveMahoSubroot(string destRoot)
     {
         if (Directory.Exists(Path.Combine(destRoot, "maho")) || Directory.Exists(Path.Combine(destRoot, "miryo")))
@@ -1122,6 +1148,7 @@ public sealed class ToolchainRepository : IToolchainRepository
         return Path.Combine(destRoot, "maho");
     }
 
+    /// <summary> Maps a manifest layout path (such as <c>maho/...</c> or <c>miryo/...</c>) to its destination directory. </summary>
     private static string ResolveLayoutDestination(string destRoot, string destMahoRoot, string layout)
     {
         string normalized = layout.Replace('\\', '/').Trim('/');
@@ -1136,6 +1163,7 @@ public sealed class ToolchainRepository : IToolchainRepository
         return Path.Combine(destMahoRoot, normalized);
     }
 
+    /// <summary> Updates root and tool manifests under <paramref name="mahoRoot"/> and refreshes shims after installation. </summary>
     private static void UpdateManifestsAndShims(
         string mahoRoot,
         string version,
@@ -1187,6 +1215,7 @@ public sealed class ToolchainRepository : IToolchainRepository
         }
     }
 
+    /// <summary> Determines whether installing <paramref name="componentId"/> would overwrite the currently running <c>miryo</c> executable. </summary>
     private static bool IsRunningMiryoSelfOverwrite(string componentId, string targetDir, out string? currentExeName)
     {
         currentExeName = null;
@@ -1206,6 +1235,7 @@ public sealed class ToolchainRepository : IToolchainRepository
         return true;
     }
 
+    /// <summary> Copies supporting files to <paramref name="targetDir"/> and stages the running <c>miryo</c> executable to a temp file for deferred replacement. </summary>
     private static string StageMiryoUpdate(string stagedDir, string targetDir, string exeName)
     {
         Directory.CreateDirectory(targetDir);
@@ -1226,6 +1256,7 @@ public sealed class ToolchainRepository : IToolchainRepository
         return pendingExe;
     }
 
+    /// <summary> Parses a GitHub Releases URL into repository owner, name, and optional release tag. </summary>
     private static bool TryParseGitHubReleasesUrl(string url, out string owner, out string repo, out string? tag)
     {
         owner = string.Empty;
@@ -1248,9 +1279,11 @@ public sealed class ToolchainRepository : IToolchainRepository
         return true;
     }
 
+    /// <summary> Ensures a version string is prefixed with <c>v</c> for GitHub release tag lookups. </summary>
     private static string NormalizeGitHubTag(string version) =>
         version.StartsWith('v') || version.StartsWith('V') ? version : "v" + version;
 
+    /// <summary> Downloads the response body from <paramref name="url"/> as a UTF-8 string. </summary>
     private string DownloadString(string url)
     {
         using var req = new HttpRequestMessage(HttpMethod.Get, url);
@@ -1262,6 +1295,7 @@ public sealed class ToolchainRepository : IToolchainRepository
         return resp.Content.ReadAsStringAsync().GetAwaiter().GetResult();
     }
 
+    /// <summary> Attempts to download <paramref name="url"/> as a string, returning <c>false</c> on HTTP or network failure. </summary>
     private bool TryDownloadString(string url, out string? content)
     {
         try
@@ -1276,6 +1310,7 @@ public sealed class ToolchainRepository : IToolchainRepository
         }
     }
 
+    /// <summary> Streams the contents of <paramref name="url"/> to <paramref name="destinationPath"/>. </summary>
     private void DownloadFile(string url, string destinationPath)
     {
         using var req = new HttpRequestMessage(HttpMethod.Get, url);
@@ -1289,6 +1324,7 @@ public sealed class ToolchainRepository : IToolchainRepository
         src.CopyTo(dst);
     }
 
+    /// <summary> Extracts a <c>.zip</c>, <c>.tar.gz</c>, <c>.tgz</c>, or <c>.tar</c> archive, unwrapping a single top-level directory if present. </summary>
     private static string ExtractArchiveUnwrappingSingleRoot(string archivePath, string extractDir)
     {
         Directory.CreateDirectory(extractDir);
@@ -1320,6 +1356,7 @@ public sealed class ToolchainRepository : IToolchainRepository
         return extractDir;
     }
 
+    /// <summary> Extracts <paramref name="filePath"/> into <paramref name="destDir"/> if it is a supported archive, or copies it directly otherwise. </summary>
     private static void ExtractOrCopyFile(string filePath, string destDir, string id)
     {
         if (filePath.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) ||
@@ -1341,6 +1378,7 @@ public sealed class ToolchainRepository : IToolchainRepository
         }
     }
 
+    /// <summary> Verifies that the SHA-256 hash of <paramref name="filePath"/> matches <paramref name="expectedSha256"/>. </summary>
     private static void VerifySha256(string filePath, string expectedSha256)
     {
         using var stream = File.OpenRead(filePath);
@@ -1352,6 +1390,7 @@ public sealed class ToolchainRepository : IToolchainRepository
         }
     }
 
+    /// <summary> Recursively copies files and subdirectories from <paramref name="sourceDir"/> into <paramref name="destDir"/>. </summary>
     private static void CopyDirectoryRecursive(string sourceDir, string destDir)
     {
         Directory.CreateDirectory(destDir);
@@ -1362,6 +1401,7 @@ public sealed class ToolchainRepository : IToolchainRepository
             CopyDirectoryRecursive(sub, Path.Combine(destDir, Path.GetFileName(sub)));
     }
 
+    /// <summary> Replaces case-insensitive <c>{key}</c> placeholders in <paramref name="input"/> using <paramref name="vars"/>. </summary>
     private static string Substitute(string input, IReadOnlyDictionary<string, string> vars)
     {
         string result = input;
@@ -1370,15 +1410,18 @@ public sealed class ToolchainRepository : IToolchainRepository
         return result;
     }
 
+    /// <summary> Combines a base URL with a relative path segment. </summary>
     private static string CombineUrl(string baseUrl, string relative) =>
         baseUrl.TrimEnd('/') + "/" + relative.TrimStart('/');
 
+    /// <summary> Returns the parent URL prefix before the final slash. </summary>
     private static string GetUrlParent(string url)
     {
         int lastSlash = url.LastIndexOf('/');
         return lastSlash > 0 ? url[..lastSlash] : url;
     }
 
+    /// <summary> Best-effort recursive deletion of temporary staging directories. </summary>
     private static void CleanupDirectories(IEnumerable<string> dirs)
     {
         foreach (string dir in dirs)

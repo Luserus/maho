@@ -25,6 +25,7 @@ public readonly struct ConstantValue : IEquatable<ConstantValue>
     public bool IsTrue => Kind == ConstantValueKind.Bool && (bool)Value!;
     public bool IsFalse => Kind == ConstantValueKind.Bool && !(bool)Value!;
 
+    /// <summary> Initializes a <see cref="ConstantValue"/> with the specified kind and boxed payload. </summary>
     public ConstantValue(ConstantValueKind kind, object? value)
     {
         Kind = kind;
@@ -32,17 +33,25 @@ public readonly struct ConstantValue : IEquatable<ConstantValue>
     }
 
     public static ConstantValue Unit => new(ConstantValueKind.Unit, null);
+    /// <summary> Creates a boolean constant value. </summary>
     public static ConstantValue FromBool(bool val) => new(ConstantValueKind.Bool, val);
+    /// <summary> Creates an arbitrary-precision integer constant value. </summary>
     public static ConstantValue FromInt(BigInteger val) => new(ConstantValueKind.Int, val);
+    /// <summary> Creates a double-precision floating-point constant value. </summary>
     public static ConstantValue FromFloat(double val) => new(ConstantValueKind.Float, val);
+    /// <summary> Creates a Unicode scalar character constant value. </summary>
     public static ConstantValue FromChar(uint val) => new(ConstantValueKind.Char, val);
+    /// <summary> Creates a string constant value. </summary>
     public static ConstantValue FromStr(string val) => new(ConstantValueKind.Str, val);
+    /// <summary> Creates an aggregate struct constant value from its field map. </summary>
     public static ConstantValue FromStruct(string? typeName, IReadOnlyDictionary<string, ConstantValue> fields) =>
         new(ConstantValueKind.Aggregate, new ConstAggregateValue(typeName, fields, null));
+    /// <summary> Creates an aggregate sequence constant value (e.g. tuple or array) from its elements. </summary>
     public static ConstantValue FromSequence(string? kindName, IReadOnlyList<ConstantValue> elements) =>
         new(ConstantValueKind.Aggregate, new ConstAggregateValue(kindName, null, elements));
     public static ConstantValue None => default;
 
+    /// <summary> Determines structural equality with another <see cref="ConstantValue"/>, including nested aggregates. </summary>
     public bool Equals(ConstantValue other)
     {
         if (Kind != other.Kind)
@@ -72,12 +81,15 @@ public readonly struct ConstantValue : IEquatable<ConstantValue>
         return Equals(Value, other.Value);
     }
 
+    /// <summary> Determines equality with an arbitrary object. </summary>
     public override bool Equals(object? obj) =>
         obj is ConstantValue other && Equals(other);
 
+    /// <summary> Returns a hash code combining the value kind and payload. </summary>
     public override int GetHashCode() =>
         HashCode.Combine(Kind, Value);
 
+    /// <summary> Formats this constant value as a human-readable Maho literal representation. </summary>
     public override string ToString() => Kind switch
     {
         ConstantValueKind.Unit => "()",
@@ -90,6 +102,8 @@ public readonly struct ConstantValue : IEquatable<ConstantValue>
         _ => "<none>"
     };
 
+    /// <summary> Compares two <see cref="ConstantValue"/> instances for structural equality. </summary>
     public static bool operator ==(ConstantValue left, ConstantValue right) => left.Equals(right);
+    /// <summary> Compares two <see cref="ConstantValue"/> instances for structural inequality. </summary>
     public static bool operator !=(ConstantValue left, ConstantValue right) => !left.Equals(right);
 }

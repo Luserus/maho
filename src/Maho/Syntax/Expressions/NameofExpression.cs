@@ -8,6 +8,7 @@ internal sealed class NameofExpression : Expression
     public Expression Argument { get; set; }
     public Token CloseParen { get; }
 
+    /// <summary> Creates one <c>nameof(...)</c> expression node. </summary>
     public NameofExpression(Token keyword, Token openParen, Expression argument, Token closeParen)
     {
         Keyword = keyword;

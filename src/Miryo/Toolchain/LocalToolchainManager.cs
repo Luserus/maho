@@ -20,6 +20,12 @@ public sealed class LocalToolchainManager : IToolchainManager
     /// <summary> Effective home directory for layout operations (ToolchainRoot or BaseDirectory). </summary>
     public string MahoHome => ToolchainRoot ?? AppContext.BaseDirectory;
 
+    /// <summary>
+    /// Initializes a new <see cref="LocalToolchainManager"/> using an optional root override, configuration, and fallback setting.
+    /// </summary>
+    /// <param name="toolchainRoot">Explicit toolchain root directory override, if any.</param>
+    /// <param name="config">Loaded Miryo configuration used to resolve tool and compiler paths.</param>
+    /// <param name="allowColocatedFallback">Whether to fall back to binaries colocated in the application base directory.</param>
     public LocalToolchainManager(string? toolchainRoot = null, MiryoConfiguration? config = null, bool? allowColocatedFallback = null)
     {
         this.config = config;
@@ -80,12 +86,20 @@ public sealed class LocalToolchainManager : IToolchainManager
         }
     }
 
+    /// <summary> Returns the normalized fallback toolchain version from configuration or the built-in default. </summary>
     private string ActiveVersionFallback()
     {
         string? cfgVer = config?.GetString("toolchain", "default_version");
         return !string.IsNullOrWhiteSpace(cfgVer) ? MahoPaths.NormalizeVersion(cfgVer) : "0.2";
     }
 
+    /// <summary>
+    /// Resolves the executable or assembly path for <paramref name="toolName"/> by checking configuration,
+    /// the toolchain root layout, <c>PATH</c>, and optional colocated test/dev binaries.
+    /// </summary>
+    /// <param name="toolName">Logical tool name (for example, <c>mahoc</c>, <c>maho-server</c>, or <c>server-manager</c>).</param>
+    /// <param name="version">Optional toolchain version override; defaults to <see cref="ActiveVersion"/>.</param>
+    /// <returns>The resolved file path, or <c>null</c> if the tool cannot be found.</returns>
     public string? FindTool(string toolName, string? version = null)
     {
         string normVersion = MahoPaths.NormalizeVersion(version ?? ActiveVersion);
@@ -158,6 +172,11 @@ public sealed class LocalToolchainManager : IToolchainManager
         return null;
     }
 
+    /// <summary>
+    /// Resolves the compiler package directory for the specified or active toolchain version.
+    /// </summary>
+    /// <param name="version">Optional toolchain version override; defaults to <see cref="ActiveVersion"/>.</param>
+    /// <returns>The existing compiler directory path, or <c>null</c> if not found.</returns>
     public string? FindCompilerDirectory(string? version = null)
     {
         string normVersion = MahoPaths.NormalizeVersion(version ?? ActiveVersion);
@@ -186,6 +205,11 @@ public sealed class LocalToolchainManager : IToolchainManager
         return null;
     }
 
+    /// <summary>
+    /// Sets the active toolchain version in the root manifest, registers it if absent, and refreshes tool shims.
+    /// </summary>
+    /// <param name="version">Target toolchain version to activate.</param>
+    /// <exception cref="InvalidOperationException">Thrown when no toolchain root directory is configured or resolved.</exception>
     public void SetActiveVersion(string version)
     {
         string root = ToolchainRoot ?? throw new InvalidOperationException("No toolchain root directory is configured or resolved.");
@@ -205,6 +229,10 @@ public sealed class LocalToolchainManager : IToolchainManager
         UpdateShims(normVersion);
     }
 
+    /// <summary>
+    /// Creates or updates platform shims (symlinks, shell wrappers, or <c>.cmd</c> scripts) for standard toolchain binaries.
+    /// </summary>
+    /// <param name="version">Optional toolchain version to target; defaults to <see cref="ActiveVersion"/>.</param>
     public void UpdateShims(string? version = null)
     {
         string targetVersion = MahoPaths.NormalizeVersion(version ?? ActiveVersion);
@@ -253,6 +281,7 @@ public sealed class LocalToolchainManager : IToolchainManager
         }
     }
 
+    /// <summary> Searches directories in the <c>PATH</c> environment variable for the specified tool binary. </summary>
     private static string? FindOnPath(string toolName, string exeExt)
     {
         string? pathEnv = Environment.GetEnvironmentVariable("PATH");
@@ -270,6 +299,7 @@ public sealed class LocalToolchainManager : IToolchainManager
         return null;
     }
 
+    /// <summary> Returns whether the process is running from a test host output directory. </summary>
     private static bool IsTestHostEnvironment()
     {
         string baseDir = AppContext.BaseDirectory;

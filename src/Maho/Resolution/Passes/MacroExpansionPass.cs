@@ -14,6 +14,10 @@ namespace Maho.Resolution;
 /// </summary>
 internal sealed class MacroExpansionPass : ResolutionPass
 {
+    /// <summary>
+    /// Collects declarative, literal, and procedural macros across current and referenced trees and iteratively expands macro invocations until fixed point or recursion limit.
+    /// </summary>
+    /// <param name="context">The shared compilation resolution context.</param>
     public override void Resolve(ResolutionContext context)
     {
         var macroTable = new Dictionary<SymbolPart, MacroDeclaration>();
@@ -97,6 +101,9 @@ internal sealed class MacroExpansionPass : ResolutionPass
         } while (anyExpanded);
     }
 
+    /// <summary>
+    /// Recursively collects macro, literal-macro, and <c>[IntrinsicMacro]</c> declarations from top-level members.
+    /// </summary>
     private static void CollectMacros(
         IEnumerable<TopLevel> members,
         Dictionary<SymbolPart, MacroDeclaration> macroTable,
@@ -122,6 +129,9 @@ internal sealed class MacroExpansionPass : ResolutionPass
         }
     }
 
+    /// <summary>
+    /// Recursively collects macro, literal-macro, and <c>[IntrinsicMacro]</c> declarations from type members.
+    /// </summary>
     private static void CollectMemberMacros(
         IEnumerable<Member> members,
         Dictionary<SymbolPart, MacroDeclaration> macroTable,
@@ -143,6 +153,9 @@ internal sealed class MacroExpansionPass : ResolutionPass
         }
     }
 
+    /// <summary>
+    /// Recursively collects macro, literal-macro, and <c>[IntrinsicMacro]</c> declarations from local statements and nested blocks.
+    /// </summary>
     private static void CollectLocalMacros(
         IEnumerable<Local> locals,
         Dictionary<SymbolPart, MacroDeclaration> macroTable,
@@ -168,6 +181,9 @@ internal sealed class MacroExpansionPass : ResolutionPass
         }
     }
 
+    /// <summary>
+    /// Returns whether <paramref name="sig"/> declares the <c>intrinsic</c> <c>IntrinsicMacro</c> attribute.
+    /// </summary>
     private static bool IsIntrinsicMacroAttributeDecl(AttributeSignature sig)
     {
         foreach (var mod in sig.Modifiers)
@@ -179,6 +195,9 @@ internal sealed class MacroExpansionPass : ResolutionPass
         return false;
     }
 
+    /// <summary>
+    /// Returns the rightmost identifier segment text of a possibly qualified <see cref="NamedSyntax"/>.
+    /// </summary>
     private static string GetLastNameSegment(NamedSyntax name) => name switch
     {
         QualifiedName q when q.Parts.Count > 0 => GetLastNameSegment(q.Parts[^1]),
@@ -186,6 +205,9 @@ internal sealed class MacroExpansionPass : ResolutionPass
         _ => name.ToString() ?? string.Empty
     };
 
+    /// <summary>
+    /// Builds a child <see cref="MacroLookupScope"/> incorporating <c>using</c> and <c>extern using</c> directives from top-level members.
+    /// </summary>
     private static MacroLookupScope PushDirectivesFromTopLevels(IReadOnlyList<TopLevel> members, string nsPath, MacroLookupScope parent)
     {
         List<string>? usings = null;
@@ -217,6 +239,9 @@ internal sealed class MacroExpansionPass : ResolutionPass
             parent.Source);
     }
 
+    /// <summary>
+    /// Builds a child <see cref="MacroLookupScope"/> incorporating <c>using</c> directives and local macro/proc-macro declarations from type members.
+    /// </summary>
     private static MacroLookupScope PushMemberScope(IReadOnlyList<Member> members, MacroLookupScope parent)
     {
         List<string>? usings = null;
@@ -267,6 +292,9 @@ internal sealed class MacroExpansionPass : ResolutionPass
             localProcScopes);
     }
 
+    /// <summary>
+    /// Builds a child <see cref="MacroLookupScope"/> incorporating <c>using</c> directives and local macro/proc-macro declarations from local statements.
+    /// </summary>
     private static MacroLookupScope PushLocalScope(IReadOnlyList<Local> localsList, MacroLookupScope parent)
     {
         List<string>? usings = null;
@@ -317,6 +345,9 @@ internal sealed class MacroExpansionPass : ResolutionPass
             localProcScopes);
     }
 
+    /// <summary>
+    /// Expands all macro invocations within a <see cref="CompilationUnit"/> and updates its members if any expansion occurred.
+    /// </summary>
     private static bool ExpandCompilationUnit(CompilationUnit unit, MacroExpander expander, Dictionary<(LiteralMacroKind Kind, string Suffix), LiteralMacroDeclaration> literalMacroTable, ulong currentDepth, SourceText sourceText, MacroLookupScope parentScope)
     {
         var scope = PushDirectivesFromTopLevels(unit.Members, "", parentScope);
@@ -329,6 +360,9 @@ internal sealed class MacroExpansionPass : ResolutionPass
         return false;
     }
 
+    /// <summary>
+    /// Expands macro invocations, attribute macros, and nested declarations across a list of top-level nodes.
+    /// </summary>
     private static bool ExpandTopLevels(
         IReadOnlyList<TopLevel> members,
         MacroExpander expander,
@@ -447,6 +481,9 @@ internal sealed class MacroExpansionPass : ResolutionPass
         return changed;
     }
 
+    /// <summary>
+    /// Expands macro invocations inside a type declaration's block body.
+    /// </summary>
     private static bool ExpandTypeDeclaration(
         TypeDeclaration type,
         MacroExpander expander,
@@ -467,6 +504,9 @@ internal sealed class MacroExpansionPass : ResolutionPass
         return changed;
     }
 
+    /// <summary>
+    /// Expands macro invocations, attribute macros, and member expressions across a type's member list.
+    /// </summary>
     private static bool ExpandMembersList(
         IReadOnlyList<Member> members,
         MacroExpander expander,
@@ -571,6 +611,9 @@ internal sealed class MacroExpansionPass : ResolutionPass
         return changed;
     }
 
+    /// <summary>
+    /// Expands macro invocations within a function's lambda or block body.
+    /// </summary>
     private static bool ExpandFunctionBody(
         FunctionBody body,
         MacroExpander expander,
@@ -596,6 +639,9 @@ internal sealed class MacroExpansionPass : ResolutionPass
         return changed;
     }
 
+    /// <summary>
+    /// Expands statement-level, expression-level, and attribute macro invocations across a list of local statements.
+    /// </summary>
     private static bool ExpandLocalsList(
         IReadOnlyList<Local> locals,
         MacroExpander expander,
@@ -664,6 +710,9 @@ internal sealed class MacroExpansionPass : ResolutionPass
         return changed;
     }
 
+    /// <summary>
+    /// Expands macro invocations inside a <see cref="TopLevelBlockDeclaration"/>.
+    /// </summary>
     private static bool ExpandTopLevelBlock(
         TopLevelBlockDeclaration block,
         MacroExpander expander,
@@ -681,6 +730,9 @@ internal sealed class MacroExpansionPass : ResolutionPass
         return false;
     }
 
+    /// <summary>
+    /// Expands expressions and nested declarations within a single non-macro local statement.
+    /// </summary>
     private static bool ExpandLocal(
         Local local,
         MacroExpander expander,
@@ -756,6 +808,9 @@ internal sealed class MacroExpansionPass : ResolutionPass
         return changed;
     }
 
+    /// <summary>
+    /// Expands expressions within a single top-level statement.
+    /// </summary>
     private static bool ExpandTopLevelStatement(
         TopLevelStatement stmt,
         MacroExpander expander,
@@ -794,6 +849,9 @@ internal sealed class MacroExpansionPass : ResolutionPass
         return changed;
     }
 
+    /// <summary>
+    /// Expands each expression in a <see cref="SeparatedSyntaxList{Expression}"/> and returns a new list if any element changed.
+    /// </summary>
     private static SeparatedSyntaxList<Expression> ExpandSeparatedExpressions(
         SeparatedSyntaxList<Expression> list,
         MacroExpander expander,
@@ -824,6 +882,9 @@ internal sealed class MacroExpansionPass : ResolutionPass
         return listChanged ? new SeparatedSyntaxList<Expression>(newElements) : list;
     }
 
+    /// <summary>
+    /// Recursively expands suffixed literal macros, expression macro invocations, and child subexpressions within <paramref name="expr"/>.
+    /// </summary>
     private static Expression ExpandExpression(
         Expression expr,
         MacroExpander expander,

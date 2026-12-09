@@ -17,6 +17,7 @@ internal sealed class BorrowEscapeAnalysis
     private readonly Dictionary<Symbol, Place> namedLoans = [];
     private readonly Dictionary<Expression, List<Place>> temporaryLoans = [];
 
+    /// <summary>Initializes borrow escape and lifetime constraint analysis for a lowered ownership body.</summary>
     public BorrowEscapeAnalysis(ResolutionContext context, OwnershipBody body)
     {
         this.context = context;
@@ -75,6 +76,7 @@ internal sealed class BorrowEscapeAnalysis
         VerifyExplicitLifetimeConstraintsInBody();
     }
 
+    /// <summary>Reports diagnostics for any temporary or local-variable referents in <paramref name="referents"/> escaping via <paramref name="expr"/>.</summary>
     private void ReportEscapingReferents(Expression expr, List<Place> referents, string temporaryScopeLabel)
     {
         foreach (var referent in referents)
@@ -93,8 +95,10 @@ internal sealed class BorrowEscapeAnalysis
         }
     }
 
+    /// <summary>Determines whether the containing callable's return type contains any safe reference, safe alias, or lifetime-parameterized type.</summary>
     private bool ReturnsSafeBorrow() => ContainsSafeBorrowType(GetReturnType());
 
+    /// <summary>Recursively checks whether <paramref name="type"/> is or contains a safe reference, safe alias, or lifetime argument.</summary>
     private bool ContainsSafeBorrowType(TypeRef type, HashSet<SymbolHandle>? visited = null)
     {
         var unwrapped = TypeRef.UnwrapDyn(type);
@@ -131,6 +135,7 @@ internal sealed class BorrowEscapeAnalysis
         return false;
     }
 
+    /// <summary>Returns the resolved return type of the containing function or method, or <see cref="TypeRef.Unresolved"/> if unavailable.</summary>
     private TypeRef GetReturnType() => context.GetSymbol(body.ContainingSymbol) switch
     {
         FunctionSymbol function => function.ReturnType,
@@ -211,6 +216,7 @@ internal sealed class BorrowEscapeAnalysis
             local.Syntax?.GetSource());
     }
 
+    /// <summary>Verifies that source lifetimes of <paramref name="returned"/> outlive the declared return lifetime.</summary>
     private void VerifyReturnLifetimeOutlives(Expression returned)
     {
         var retType = GetReturnType();
@@ -252,6 +258,7 @@ internal sealed class BorrowEscapeAnalysis
         }
     }
 
+    /// <summary>Walks all syntax roots in the body to verify explicit lifetime bounds at calls and assignments.</summary>
     private void VerifyExplicitLifetimeConstraintsInBody()
     {
         var visitedNodes = new HashSet<SyntaxNode>();
@@ -277,6 +284,7 @@ internal sealed class BorrowEscapeAnalysis
         }
     }
 
+    /// <summary>Recursively visits syntax nodes in <paramref name="root"/> (stopping at nested lambdas or local functions) to check call and assignment lifetime constraints.</summary>
     private void InspectSyntaxTreeForLifetimeConstraints(SyntaxNode root, HashSet<SyntaxNode> visited)
     {
         if (root is LambdaExpression or LocalFunctionDeclaration)
@@ -294,6 +302,7 @@ internal sealed class BorrowEscapeAnalysis
         }
     }
 
+    /// <summary>Validates <c>'static</c> requirements and generic lifetime outlives bounds (<c>'a : 'b</c>) at a call site.</summary>
     private void CheckCallLifetimeConstraints(CallExpression call)
     {
         if (!TryGetCallTarget(call, out var calleeSym, out var paramHandles, out var gpHandles))
@@ -422,6 +431,7 @@ internal sealed class BorrowEscapeAnalysis
         }
     }
 
+    /// <summary>Validates that the right-hand side of an assignment outlives any <c>'static</c> or lifetime-parameterized destination.</summary>
     private void CheckAssignmentLifetimeConstraints(AssignmentExpression assign)
     {
         var lhsType = context.GetExpressionType(assign.LhsExpression);
@@ -471,6 +481,7 @@ internal sealed class BorrowEscapeAnalysis
         }
     }
 
+    /// <summary>Resolves the target function or method symbol along with its parameter and generic parameter handles for <paramref name="call"/>.</summary>
     private bool TryGetCallTarget(
         CallExpression call,
         out Symbol calleeSym,
@@ -503,6 +514,7 @@ internal sealed class BorrowEscapeAnalysis
         }
     }
 
+    /// <summary>Determines whether <paramref name="expr"/> borrows local-variable or temporary storage.</summary>
     private bool BorrowsLocalOrTemporary(Expression expr)
     {
         if (temporaryLoans.TryGetValue(expr, out var direct) &&
@@ -542,6 +554,7 @@ internal sealed class BorrowEscapeAnalysis
         return false;
     }
 
+    /// <summary>Collects the source lifetimes, spans, and descriptive labels contributing to <paramref name="expr"/>.</summary>
     private void CollectExpressionSourceLifetimes(
         Expression expr,
         List<(LifetimeRef Lifetime, TextSpan Span, string Label, SourceText? Source)> result,
@@ -657,6 +670,7 @@ internal sealed class BorrowEscapeAnalysis
         }
     }
 
+    /// <summary>Determines whether <paramref name="expr"/> denotes static storage (a <c>nameof</c> expression or string literal).</summary>
     private static bool IsStaticExpression(Expression expr)
     {
         while (expr is ParenthesizedExpression paren)
@@ -665,6 +679,7 @@ internal sealed class BorrowEscapeAnalysis
         return expr is NameofExpression || (expr is LiteralExpression lit && lit.Literal.Kind == TokenKind.String);
     }
 
+    /// <summary>Collects explicit and elided borrow lifetimes from <paramref name="type"/> into <paramref name="result"/>.</summary>
     private static void CollectExplicitOrElidedLifetimes(TypeRef type, List<LifetimeRef> result) =>
         ResolutionContext.CollectBorrowLifetimes(type, result, includeNone: false, excludeStatic: false);
 }

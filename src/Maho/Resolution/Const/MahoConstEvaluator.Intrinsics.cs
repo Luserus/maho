@@ -8,6 +8,7 @@ namespace Maho.Resolution.Const;
 
 internal sealed partial class MahoConstEvaluator
 {
+    /// <summary> Evaluates a compile-time property getter on a receiver cell, handling intrinsic length properties and user getters. </summary>
     private ConstVal EvalPropertyGet(PropertySymbol prop, ConstCell receiverCell, SyntaxNode site)
     {
         string? sig = prop.IntrinsicSignature;
@@ -35,32 +36,18 @@ internal sealed partial class MahoConstEvaluator
         };
     }
 
-    internal bool TryInvokeRuntimeConstFunc(
-        string signature,
-        ConstCell? receiverCell,
-        List<ConstVal> args,
-        SyntaxNode callSite,
-        out ConstVal result)
-    {
-        if (BuiltinConstIntrinsics.TryGetRuntimeConstHook(signature, out var handler) && handler is not null)
-        {
-            result = handler(this, receiverCell, args, callSite);
-            return result.Kind != ConstValKind.None;
-        }
-
-        result = ConstVal.NoneVal;
-        return false;
-    }
-
+    /// <summary> Returns the source buffer associated with <paramref name="node"/>, falling back to the active source. </summary>
     internal SourceText GetEffectiveSource(SyntaxNode node) =>
         node.GetSource() ?? currentSource ?? new SourceText(string.Empty);
 
+    /// <summary> Creates a <c>MacroSpan</c> value pointing to the macro call site with root hygiene context. </summary>
     internal ConstVal CreateCallSiteSpanValue(SyntaxNode callSite) =>
         ConstVal.MacroSpan(new ConstSpanValue(
             activeOrigin?.InvocationSpan ?? callSite.GetSpan() ?? default,
             activeOrigin?.InvocationSource ?? currentSource,
             SyntaxContextId.Root));
 
+    /// <summary> Creates a <c>MacroSpan</c> value pointing to the macro definition site with a fresh opaque hygiene context. </summary>
     internal ConstVal CreateDefSiteSpanValue(SyntaxNode callSite) =>
         ConstVal.MacroSpan(new ConstSpanValue(
             activeOrigin?.DefinitionSpan ?? callSite.GetSpan() ?? default,
@@ -69,6 +56,7 @@ internal sealed partial class MahoConstEvaluator
                 ? context.SyntaxContexts.PushExpansion(SyntaxContextId.Root, eid, (SyntaxNode?)null, isOpaque: true)
                 : SyntaxContextId.Root));
 
+    /// <summary> Emits a compile-time error or warning diagnostic constructed by a procedural macro. </summary>
     internal void EmitMacroDiagnostic(ConstDiagBuilderValue diag)
     {
         if (diag.IsWarning)
@@ -77,16 +65,15 @@ internal sealed partial class MahoConstEvaluator
             diagnostics.ReportMacroCompileError(diag.Span.Span, diag.Message, diag.Span.Source ?? currentSource);
     }
 
+    /// <summary> Associates a synthesized token with the specified macro hygiene syntax context. </summary>
     internal void RegisterTokenSyntaxContext(Token token, SyntaxContextId syntaxContext) =>
         context.RegisterSyntaxContext(token, syntaxContext);
 
-    internal bool CheckInt32ConstRange(BigInteger value, SyntaxNode site) =>
-        CheckFixedWidthIntRange(
-            value,
-            context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Int32, out var ih) ? TypeRef.Resolved(ih) : null,
-            site.GetSpan() ?? default,
-            site.GetSource());
-
+    /// <summary>
+    /// Groups a flat token sequence into balanced <see cref="ConstTokenTreeValue"/> nodes for parentheses, brackets, and braces.
+    /// </summary>
+    /// <param name="tokens">Flat list of tokens to structure into token trees.</param>
+    /// <returns>The top-level list of single-token leaves and delimiter-grouped token trees.</returns>
     internal static List<ConstTokenTreeValue> BuildTokenTrees(IReadOnlyList<Token> tokens)
     {
         var trees = new List<ConstTokenTreeValue>();
@@ -126,6 +113,7 @@ internal sealed partial class MahoConstEvaluator
         return trees;
     }
 
+    /// <summary> Renders a list of tokens back into source text, preserving spacing where trivia was present. </summary>
     internal static string RenderTokenList(IReadOnlyList<Token>? tokens)
     {
         if (tokens is null || tokens.Count == 0)

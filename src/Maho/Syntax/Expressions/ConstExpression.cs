@@ -11,6 +11,7 @@ internal sealed class ConstExpression : Expression
     /// <summary> The block body evaluated at compile time. </summary>
     public BlockExpression Body { get; }
 
+    /// <summary> Creates one compile-time <c>const</c> block expression node. </summary>
     public ConstExpression(Token constKeyword, BlockExpression body)
     {
         ConstKeyword = constKeyword;

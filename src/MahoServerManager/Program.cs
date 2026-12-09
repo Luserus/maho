@@ -9,6 +9,7 @@ internal static class Program
     private const string AnsiReset = "\u001b[0m";
     private const string AnsiRed = "\u001b[31;1m";
 
+    /// <summary> Determines whether ANSI color escapes should be used based on <paramref name="colorMode"/>, stream redirection, and <c>NO_COLOR</c>. </summary>
     private static bool ShouldUseColors(string? colorMode) => colorMode switch
     {
         "never" or "false" or "off" => false,
@@ -18,8 +19,14 @@ internal static class Program
         _ => Environment.GetEnvironmentVariable("NO_COLOR") == null
     };
 
+    /// <summary> Wraps <paramref name="text"/> in ANSI red formatting when <paramref name="useColors"/> is enabled. </summary>
     private static string FormatError(string text, bool useColors) => useColors ? $"{AnsiRed}{text}{AnsiReset}" : text;
 
+    /// <summary>
+    /// Entry point for the <c>server-manager</c> CLI, handling daemon management commands such as <c>shutdown</c>.
+    /// </summary>
+    /// <param name="args">Command-line arguments passed to <c>server-manager</c>.</param>
+    /// <returns>Zero on success; non-zero on invalid arguments or shutdown failure.</returns>
     public static int Main(string[] args)
     {
         try
@@ -110,6 +117,7 @@ internal static class Program
         return 1;
     }
 
+    /// <summary> Writes CLI usage information for <c>server-manager</c> to <paramref name="writer"/>. </summary>
     private static void PrintUsage(TextWriter writer)
     {
         writer.WriteLine("Usage: server-manager <command> [options]");

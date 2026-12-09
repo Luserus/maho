@@ -11,6 +11,7 @@ internal readonly struct LifetimeRef : IEquatable<LifetimeRef>
     public SymbolHandle ParameterHandle { get; }
     public int ElidedSlot { get; }
 
+    /// <summary>Initializes a lifetime reference from its kind and optional parameter handle or elided slot.</summary>
     private LifetimeRef(LifetimeKind kind, SymbolHandle parameterHandle = default, int elidedSlot = 0)
     {
         Kind = kind;
@@ -21,7 +22,9 @@ internal readonly struct LifetimeRef : IEquatable<LifetimeRef>
     public static LifetimeRef None => default;
     public static LifetimeRef Static => new(LifetimeKind.Static);
     public static LifetimeRef Inferred => new(LifetimeKind.Inferred);
+    /// <summary>Creates a lifetime reference bound to a declared generic lifetime parameter.</summary>
     public static LifetimeRef Param(SymbolHandle parameterHandle) => new(LifetimeKind.Param, parameterHandle: parameterHandle);
+    /// <summary>Creates a compiler-assigned elided lifetime slot reference.</summary>
     public static LifetimeRef Elided(int slot) => new(LifetimeKind.Elided, elidedSlot: slot);
 
     public bool IsNone => Kind == LifetimeKind.None;
@@ -29,18 +32,24 @@ internal readonly struct LifetimeRef : IEquatable<LifetimeRef>
     public bool IsExplicit => Kind is LifetimeKind.Static or LifetimeKind.Param;
     public bool IsResolvedOrStatic => Kind is LifetimeKind.Static or LifetimeKind.Param or LifetimeKind.Elided;
 
+    /// <summary>Determines whether this lifetime reference equals another <see cref="LifetimeRef"/>.</summary>
     public bool Equals(LifetimeRef other) =>
         Kind == other.Kind &&
         ParameterHandle == other.ParameterHandle &&
         ElidedSlot == other.ElidedSlot;
 
+    /// <inheritdoc/>
     public override bool Equals(object? obj) => obj is LifetimeRef other && Equals(other);
 
+    /// <inheritdoc/>
     public override int GetHashCode() => HashCode.Combine(Kind, ParameterHandle, ElidedSlot);
 
+    /// <summary>Determines whether two <see cref="LifetimeRef"/> values are equal.</summary>
     public static bool operator ==(LifetimeRef left, LifetimeRef right) => left.Equals(right);
+    /// <summary>Determines whether two <see cref="LifetimeRef"/> values are not equal.</summary>
     public static bool operator !=(LifetimeRef left, LifetimeRef right) => !left.Equals(right);
 
+    /// <summary>Formats this lifetime for display, resolving generic parameter names when <paramref name="context"/> is provided.</summary>
     public string ToDisplayString(ResolutionContext? context = null) => Kind switch
     {
         LifetimeKind.Static => "'static",
@@ -52,6 +61,7 @@ internal readonly struct LifetimeRef : IEquatable<LifetimeRef>
         _ => string.Empty
     };
 
+    /// <inheritdoc/>
     public override string ToString() => ToDisplayString();
 }
 

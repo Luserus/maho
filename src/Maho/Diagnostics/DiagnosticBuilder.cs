@@ -23,6 +23,15 @@ internal sealed class DiagnosticBuilder
     private Dictionary<string, object?>? customData;
     private ExpansionOrigin? expansionOrigin;
 
+    /// <summary>
+    /// Initializes a new <see cref="DiagnosticBuilder"/> targeting the specified diagnostics manager and primary span.
+    /// </summary>
+    /// <param name="manager">The <see cref="DiagnosticsManager"/> that will receive the built diagnostic.</param>
+    /// <param name="code">Stable diagnostic code identifier.</param>
+    /// <param name="message">Primary diagnostic message.</param>
+    /// <param name="kind">Internal diagnostic severity kind.</param>
+    /// <param name="primarySpan">Primary source span associated with the diagnostic.</param>
+    /// <param name="defaultSource">Optional fallback source buffer used for the diagnostic and child annotations.</param>
     public DiagnosticBuilder(
         DiagnosticsManager manager,
         string code,

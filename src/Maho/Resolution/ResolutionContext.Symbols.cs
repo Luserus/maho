@@ -10,6 +10,7 @@ namespace Maho.Resolution;
 
 internal sealed partial class ResolutionContext
 {
+    /// <summary>Creates a new <see cref="Scope"/> with the specified parent and tracks it in <see cref="Scopes"/>.</summary>
     public Scope CreateScope(Scope? parent)
     {
         var scope = new Scope(parent);
@@ -18,6 +19,7 @@ internal sealed partial class ResolutionContext
         return scope;
     }
 
+    /// <summary>Creates and registers a top-level <see cref="TypeSymbol"/>, routing sink declarations to <see cref="SinkSymbols"/>.</summary>
     public TypeSymbol CreateTypeSymbol(Scope enclosingScope, SymbolPart name, TypeKind typeKind, NamespaceTrieNode? containingNamespace, TypeDeclaration? syntax)
     {
         bool isSink = name.Text == "_" || enclosingScope.IsSink;
@@ -42,6 +44,7 @@ internal sealed partial class ResolutionContext
         return symbol;
     }
 
+    /// <summary>Creates and registers a <see cref="MemberTypeSymbol"/> nested inside <paramref name="parent"/>, routing sink declarations to <see cref="SinkSymbols"/>.</summary>
     public MemberTypeSymbol CreateMemberTypeSymbol(Scope enclosingScope, SymbolPart name, TypeKind typeKind, SymbolHandle? parent, TypeDeclaration? syntax)
     {
         bool isSink = name.Text == "_" || enclosingScope.IsSink;
@@ -66,6 +69,7 @@ internal sealed partial class ResolutionContext
         return symbol;
     }
 
+    /// <summary>Creates and registers a <see cref="LocalTypeSymbol"/> scoped to a local block or function, routing sink declarations to <see cref="SinkSymbols"/>.</summary>
     public LocalTypeSymbol CreateLocalTypeSymbol(Scope enclosingScope, SymbolPart name, TypeKind typeKind, SymbolHandle? parent, TypeDeclaration? syntax)
     {
         bool isSink = name.Text == "_" || enclosingScope.IsSink;
@@ -90,6 +94,7 @@ internal sealed partial class ResolutionContext
         return symbol;
     }
 
+    /// <summary>Creates and registers a top-level <see cref="AttributeSymbol"/>, routing sink declarations to <see cref="SinkSymbols"/>.</summary>
     public AttributeSymbol CreateAttributeSymbol(Scope enclosingScope, SymbolPart name, NamespaceTrieNode? containingNamespace, AttributeSignature? syntax)
     {
         bool isSink = name.Text == "_" || enclosingScope.IsSink;
@@ -108,6 +113,7 @@ internal sealed partial class ResolutionContext
         return symbol;
     }
 
+    /// <summary>Creates and registers a <see cref="MemberAttributeSymbol"/> nested inside <paramref name="parent"/>, routing sink declarations to <see cref="SinkSymbols"/>.</summary>
     public MemberAttributeSymbol CreateMemberAttributeSymbol(Scope enclosingScope, SymbolPart name, SymbolHandle? parent, AttributeSignature? syntax)
     {
         bool isSink = name.Text == "_" || enclosingScope.IsSink;
@@ -126,6 +132,7 @@ internal sealed partial class ResolutionContext
         return symbol;
     }
 
+    /// <summary>Creates and registers a <see cref="LocalAttributeSymbol"/> in a local scope, routing sink declarations to <see cref="SinkSymbols"/>.</summary>
     public LocalAttributeSymbol CreateLocalAttributeSymbol(Scope enclosingScope, SymbolPart name, SymbolHandle? parent, AttributeSignature? syntax)
     {
         bool isSink = name.Text == "_" || enclosingScope.IsSink;
@@ -144,6 +151,7 @@ internal sealed partial class ResolutionContext
         return symbol;
     }
 
+    /// <summary>Creates and registers a top-level <see cref="FunctionSymbol"/>, routing sink declarations to <see cref="SinkSymbols"/>.</summary>
     public FunctionSymbol CreateFunctionSymbol(Scope enclosingScope, SymbolPart name, NamespaceTrieNode? containingNamespace, FunctionDeclaration? syntax)
     {
         bool isSink = name.Text == "_" || enclosingScope.IsSink;
@@ -162,6 +170,7 @@ internal sealed partial class ResolutionContext
         return symbol;
     }
 
+    /// <summary>Creates and registers a <see cref="MemberMethodSymbol"/> owned by <paramref name="parent"/>, routing sink declarations to <see cref="SinkSymbols"/>.</summary>
     public MemberMethodSymbol CreateMemberMethodSymbol(Scope enclosingScope, SymbolPart name, SymbolHandle? parent, FunctionDeclaration? syntax)
     {
         bool isSink = name.Text == "_" || enclosingScope.IsSink;
@@ -180,6 +189,7 @@ internal sealed partial class ResolutionContext
         return symbol;
     }
 
+    /// <summary>Creates and registers a <see cref="LocalFunctionSymbol"/> in a local scope, routing sink declarations to <see cref="SinkSymbols"/>.</summary>
     public LocalFunctionSymbol CreateLocalFunctionSymbol(Scope enclosingScope, SymbolPart name, SymbolHandle? parent, FunctionDeclaration? syntax)
     {
         bool isSink = name.Text == "_" || enclosingScope.IsSink;
@@ -198,6 +208,7 @@ internal sealed partial class ResolutionContext
         return symbol;
     }
 
+    /// <summary>Creates and registers a top-level <see cref="GlobalVariableSymbol"/>, routing sink declarations to <see cref="SinkSymbols"/>.</summary>
     public GlobalVariableSymbol CreateGlobalVariableSymbol(Scope enclosingScope, SymbolPart name, NamespaceTrieNode? containingNamespace, VariableDeclaration? syntax)
     {
         bool isSink = name.Text == "_" || enclosingScope.IsSink;
@@ -216,6 +227,7 @@ internal sealed partial class ResolutionContext
         return symbol;
     }
 
+    /// <summary>Creates and registers a top-level <see cref="ConstantSymbol"/>, routing sink declarations to <see cref="SinkSymbols"/>.</summary>
     public ConstantSymbol CreateConstantSymbol(Scope enclosingScope, SymbolPart name, NamespaceTrieNode? containingNamespace, ConstantDeclaration? syntax)
     {
         bool isSink = name.Text == "_" || enclosingScope.IsSink;
@@ -234,6 +246,7 @@ internal sealed partial class ResolutionContext
         return symbol;
     }
 
+    /// <summary>Creates and registers a <see cref="FieldSymbol"/> owned by <paramref name="parent"/>, routing sink declarations to <see cref="SinkSymbols"/>.</summary>
     public FieldSymbol CreateFieldSymbol(Scope enclosingScope, SymbolPart name, SymbolHandle? parent, VariableDeclaration? syntax)
     {
         bool isSink = name.Text == "_" || enclosingScope.IsSink;
@@ -254,6 +267,7 @@ internal sealed partial class ResolutionContext
         return symbol;
     }
 
+    /// <summary>Creates and registers a <see cref="ParameterSymbol"/> owned by <paramref name="containingSymbol"/>, routing sink declarations to <see cref="SinkSymbols"/>.</summary>
     public ParameterSymbol CreateParameterSymbol(Scope enclosingScope, SymbolPart name, SymbolHandle? containingSymbol, Parameter? syntax)
     {
         bool isSink = name.Text == "_" || enclosingScope.IsSink;
@@ -272,6 +286,10 @@ internal sealed partial class ResolutionContext
         return symbol;
     }
 
+    /// <summary>
+    /// Creates and registers a <see cref="LocalVariableSymbol"/>, assigning a per-callable local ID
+    /// when <paramref name="parent"/> is a valid function, method, or proc-macro, or a standalone/sink ID otherwise.
+    /// </summary>
     public LocalVariableSymbol CreateLocalVariableSymbol(Scope enclosingScope, SymbolPart name, SymbolHandle? parent, VariableDeclaration? syntax)
     {
         bool isSink = name.Text == "_" || enclosingScope.IsSink;
@@ -334,12 +352,15 @@ internal sealed partial class ResolutionContext
         }
         else
         {
+            id = new SymbolID(standaloneLocalID++);
             var symbol = TrackSymbol(new LocalVariableSymbol(id, enclosingScope, name, parent, syntax));
+            standaloneLocalVariables.Add(symbol);
             Register(enclosingScope, symbol);
             return symbol;
         }
     }
 
+    /// <summary>Creates and registers a <see cref="PropertySymbol"/> owned by <paramref name="parent"/>, routing sink declarations to <see cref="SinkSymbols"/>.</summary>
     public PropertySymbol CreatePropertySymbol(Scope enclosingScope, SymbolPart name, SymbolHandle? parent, bool hasBacking, MemberPropertyDeclaration? syntax)
     {
         bool isSink = name.Text == "_" || enclosingScope.IsSink;
@@ -358,6 +379,7 @@ internal sealed partial class ResolutionContext
         return symbol;
     }
 
+    /// <summary>Creates and registers a <see cref="GenericParameterSymbol"/> on <paramref name="genericSymbol"/>, routing sink declarations to <see cref="SinkSymbols"/>.</summary>
     public GenericParameterSymbol CreateGenericParameterSymbol(Scope enclosingScope, SymbolPart name, Symbol genericSymbol, GenericParameterKind parameterKind, bool isVariadic, GenericParameterSyntax? syntax = null)
     {
         bool isSink = name.Text == "_" || enclosingScope.IsSink;
@@ -376,6 +398,7 @@ internal sealed partial class ResolutionContext
         return symbol;
     }
 
+    /// <summary>Creates and registers a <see cref="LabelSymbol"/> in <paramref name="enclosingScope"/>, routing sink declarations to <see cref="SinkSymbols"/>.</summary>
     public LabelSymbol CreateLabelSymbol(Scope enclosingScope, SymbolPart name, SymbolHandle? containingFunction, SyntaxNode? syntax)
     {
         bool isSink = name.Text == "_" || enclosingScope.IsSink;
@@ -394,6 +417,7 @@ internal sealed partial class ResolutionContext
         return symbol;
     }
 
+    /// <summary>Creates and registers a member or local <see cref="AliasSymbol"/> owned by <paramref name="containingSymbol"/>, routing sink declarations to <see cref="SinkSymbols"/>.</summary>
     public AliasSymbol CreateAliasSymbol(Scope enclosingScope, SymbolPart name, SymbolHandle? containingSymbol, AliasDeclaration? syntax)
     {
         bool isSink = name.Text == "_" || enclosingScope.IsSink;
@@ -412,6 +436,7 @@ internal sealed partial class ResolutionContext
         return symbol;
     }
 
+    /// <summary>Creates and registers a namespace-scoped <see cref="AliasSymbol"/>, routing sink declarations to <see cref="SinkSymbols"/>.</summary>
     public AliasSymbol CreateAliasSymbol(Scope enclosingScope, SymbolPart name, NamespaceTrieNode? containingNamespace, AliasDeclaration? syntax)
     {
         bool isSink = name.Text == "_" || enclosingScope.IsSink;
@@ -430,6 +455,7 @@ internal sealed partial class ResolutionContext
         return symbol;
     }
 
+    /// <summary>Creates and registers a member or local <see cref="MacroSymbol"/> owned by <paramref name="containingSymbol"/>, routing sink declarations to <see cref="SinkSymbols"/>.</summary>
     public MacroSymbol CreateMacroSymbol(Scope enclosingScope, SymbolPart name, SymbolHandle? containingSymbol, MacroDeclaration syntax)
     {
         bool isSink = name.Text == "_" || enclosingScope.IsSink;
@@ -448,6 +474,7 @@ internal sealed partial class ResolutionContext
         return symbol;
     }
 
+    /// <summary>Creates and registers a namespace-scoped <see cref="MacroSymbol"/>, routing sink declarations to <see cref="SinkSymbols"/>.</summary>
     public MacroSymbol CreateMacroSymbol(Scope enclosingScope, SymbolPart name, NamespaceTrieNode? containingNamespace, MacroDeclaration syntax)
     {
         bool isSink = name.Text == "_" || enclosingScope.IsSink;
@@ -466,6 +493,7 @@ internal sealed partial class ResolutionContext
         return symbol;
     }
 
+    /// <summary>Creates and registers a member or local <see cref="ProcMacroSymbol"/> owned by <paramref name="containingSymbol"/>, routing sink declarations to <see cref="SinkSymbols"/>.</summary>
     public ProcMacroSymbol CreateProcMacroSymbol(Scope enclosingScope, SymbolPart name, SymbolHandle? containingSymbol, ProcMacroDeclaration syntax)
     {
         bool isSink = name.Text == "_" || enclosingScope.IsSink;
@@ -484,6 +512,7 @@ internal sealed partial class ResolutionContext
         return symbol;
     }
 
+    /// <summary>Creates and registers a namespace-scoped <see cref="ProcMacroSymbol"/>, routing sink declarations to <see cref="SinkSymbols"/>.</summary>
     public ProcMacroSymbol CreateProcMacroSymbol(Scope enclosingScope, SymbolPart name, NamespaceTrieNode? containingNamespace, ProcMacroDeclaration syntax)
     {
         bool isSink = name.Text == "_" || enclosingScope.IsSink;
@@ -502,6 +531,7 @@ internal sealed partial class ResolutionContext
         return symbol;
     }
 
+    /// <summary>Resolves a <see cref="ProcMacroSymbol"/> by <paramref name="handle"/> in the current context (including sink symbols).</summary>
     public ProcMacroSymbol? GetProcMacroSymbol(SymbolHandle handle)
     {
         if (handle.Kind != SymbolKind.ProcMacro)
@@ -513,6 +543,7 @@ internal sealed partial class ResolutionContext
         return handle.ID.Value < ProcMacroSymbols.Count ? ProcMacroSymbols[handle.ID.Value] : null;
     }
 
+    /// <summary>Creates and registers an <see cref="EnumVariantSymbol"/> belonging to <paramref name="containingType"/>, routing sink declarations to <c>sinkSymbolsByHandle</c>.</summary>
     public EnumVariantSymbol CreateEnumVariantSymbol(
         Scope enclosingScope,
         SymbolPart name,
@@ -536,6 +567,7 @@ internal sealed partial class ResolutionContext
         return symbol;
     }
 
+    /// <summary>Resolves a <see cref="FunctionSymbol"/> by <paramref name="handle"/> across the current context, sink symbols, and referenced projects.</summary>
     public FunctionSymbol? GetFunctionSymbol(SymbolHandle handle)
     {
         if (handle.Kind != SymbolKind.Function)
@@ -564,6 +596,7 @@ internal sealed partial class ResolutionContext
         return null;
     }
 
+    /// <summary>Resolves a <see cref="MethodSymbol"/> by <paramref name="handle"/> across the current context, sink symbols, and referenced projects.</summary>
     public MethodSymbol? GetMethodSymbol(SymbolHandle handle)
     {
         if (handle.Kind != SymbolKind.Method)
@@ -592,6 +625,7 @@ internal sealed partial class ResolutionContext
         return null;
     }
 
+    /// <summary>Resolves a <see cref="TypeSymbol"/> by <paramref name="handle"/> across the current context, sink symbols, and referenced projects.</summary>
     public TypeSymbol? GetTypeSymbol(SymbolHandle handle)
     {
         if (handle.Kind != SymbolKind.Type)
@@ -620,6 +654,7 @@ internal sealed partial class ResolutionContext
         return null;
     }
 
+    /// <summary>Resolves a <see cref="NestedTypeSymbol"/> by <paramref name="handle"/> across the current context, sink symbols, and referenced projects.</summary>
     public NestedTypeSymbol? GetNestedTypeSymbol(SymbolHandle handle)
     {
         if (handle.Kind != SymbolKind.NestedType)
@@ -648,6 +683,7 @@ internal sealed partial class ResolutionContext
         return null;
     }
 
+    /// <summary>Resolves an <see cref="AliasSymbol"/> by <paramref name="handle"/> across the current context, sink symbols, and referenced projects.</summary>
     public AliasSymbol? GetAliasSymbol(SymbolHandle handle)
     {
         if (handle.Kind != SymbolKind.Alias)
@@ -676,6 +712,7 @@ internal sealed partial class ResolutionContext
         return null;
     }
 
+    /// <summary>Resolves a <see cref="GenericParameterSymbol"/> by <paramref name="handle"/> across the current context, sink symbols, and referenced projects.</summary>
     public GenericParameterSymbol? GetGenericParameterSymbol(SymbolHandle handle)
     {
         if (handle.Kind != SymbolKind.GenericParameter)
@@ -704,6 +741,7 @@ internal sealed partial class ResolutionContext
         return null;
     }
 
+    /// <summary>Resolves a <see cref="ParameterSymbol"/> by <paramref name="handle"/> across the current context, sink symbols, and referenced projects.</summary>
     public ParameterSymbol? GetParameterSymbol(SymbolHandle handle)
     {
         if (handle.Kind != SymbolKind.Parameter)
@@ -732,6 +770,7 @@ internal sealed partial class ResolutionContext
         return null;
     }
 
+    /// <summary>Resolves an <see cref="AttributeSymbol"/> by <paramref name="handle"/> across the current context, sink symbols, and referenced projects.</summary>
     public AttributeSymbol? GetAttributeSymbol(SymbolHandle handle)
     {
         if (handle.Kind != SymbolKind.Attribute)
@@ -760,6 +799,7 @@ internal sealed partial class ResolutionContext
         return null;
     }
 
+    /// <summary>Resolves a <see cref="NestedAttributeSymbol"/> by <paramref name="handle"/> across the current context, sink symbols, and referenced projects.</summary>
     public NestedAttributeSymbol? GetNestedAttributeSymbol(SymbolHandle handle)
     {
         if (handle.Kind != SymbolKind.NestedAttribute)
@@ -788,6 +828,7 @@ internal sealed partial class ResolutionContext
         return null;
     }
 
+    /// <summary>Resolves a <see cref="FieldSymbol"/> by <paramref name="handle"/> across the current context, sink symbols, and referenced projects.</summary>
     public FieldSymbol? GetFieldSymbol(SymbolHandle handle)
     {
         if (handle.Kind != SymbolKind.Field)
@@ -818,6 +859,7 @@ internal sealed partial class ResolutionContext
 
     private int extensionID;
 
+    /// <summary>Creates and registers an <see cref="ExtensionSymbol"/> with its dedicated <paramref name="extensionScope"/>.</summary>
     public ExtensionSymbol CreateExtensionSymbol(Scope enclosingScope, Scope extensionScope, SymbolPart name, TypeSyntax targetTypeSyntax, ExtensionDeclaration? syntax)
     {
         var id = new SymbolID(extensionID++);
@@ -828,6 +870,7 @@ internal sealed partial class ResolutionContext
         return symbol;
     }
 
+    /// <summary>Resolves an <see cref="ExtensionSymbol"/> by <paramref name="handle"/> across the current context, sink symbols, and referenced projects.</summary>
     public ExtensionSymbol? GetExtensionSymbol(SymbolHandle handle)
     {
         if (handle.Kind != SymbolKind.Extension)
@@ -856,6 +899,7 @@ internal sealed partial class ResolutionContext
         return null;
     }
 
+    /// <summary>Resolves a <see cref="PropertySymbol"/> by <paramref name="handle"/> across the current context, sink symbols, and referenced projects.</summary>
     public PropertySymbol? GetPropertySymbol(SymbolHandle handle)
     {
         if (handle.Kind != SymbolKind.Property)
@@ -884,6 +928,7 @@ internal sealed partial class ResolutionContext
         return null;
     }
 
+    /// <summary>Resolves an <see cref="EnumVariantSymbol"/> by <paramref name="handle"/> across the current context, sink symbols, and referenced projects.</summary>
     public EnumVariantSymbol? GetEnumVariantSymbol(SymbolHandle handle)
     {
         if (handle.Kind != SymbolKind.EnumVariant)
@@ -912,6 +957,7 @@ internal sealed partial class ResolutionContext
         return null;
     }
 
+    /// <summary>Resolves a <see cref="GlobalVariableSymbol"/> by <paramref name="handle"/> across the current context, sink symbols, and referenced projects.</summary>
     public GlobalVariableSymbol? GetGlobalVariableSymbol(SymbolHandle handle)
     {
         if (handle.Kind != SymbolKind.GlobalVariable)
@@ -940,6 +986,7 @@ internal sealed partial class ResolutionContext
         return null;
     }
 
+    /// <summary>Resolves a <see cref="ConstantSymbol"/> by <paramref name="handle"/> across the current context, sink symbols, and referenced projects.</summary>
     public ConstantSymbol? GetConstantSymbol(SymbolHandle handle)
     {
         if (handle.Kind != SymbolKind.Constant)
@@ -968,6 +1015,7 @@ internal sealed partial class ResolutionContext
         return null;
     }
 
+    /// <summary>Resolves any <see cref="Symbol"/> by <paramref name="handle"/>, dispatching on <see cref="SymbolHandle.Kind"/> and searching referenced projects when needed.</summary>
     public Symbol? GetSymbol(SymbolHandle handle)
     {
         if (handle.ProjectId != 0 && handle.ProjectId != ProjectId)
@@ -1019,14 +1067,19 @@ internal sealed partial class ResolutionContext
     public bool IsDeclaredInCurrentProject(SymbolHandle handle) =>
         handle.ProjectId == 0 || handle.ProjectId == ProjectId;
 
+    /// <summary>Constructs a <see cref="SymbolHandle"/> from <paramref name="symbol"/>'s kind, ID, and project ID.</summary>
     public static SymbolHandle GetHandle(Symbol symbol) => new(symbol.Kind, symbol.ID, symbol.ProjectId);
 
+    /// <summary>Binds <paramref name="child"/> as the child scope owned by <paramref name="owner"/> inside <paramref name="parent"/>.</summary>
     public static void BindChildScope(Scope parent, Symbol owner, Scope child) => parent.ChildScopes[GetHandle(owner)] = child;
 
+    /// <summary>Associates <paramref name="scope"/> with <paramref name="syntax"/> in <see cref="SyntaxScopes"/>.</summary>
     public void RegisterSyntaxScope(SyntaxNode syntax, Scope scope) => SyntaxScopes[syntax] = scope;
 
+    /// <summary>Returns the <see cref="Scope"/> registered for <paramref name="syntax"/>, or <c>null</c> if none exists.</summary>
     public Scope? ResolveSyntaxScope(SyntaxNode syntax) => SyntaxScopes.TryGetValue(syntax, out var scope) ? scope : null;
 
+    /// <summary>Returns the <see cref="Scope"/> registered for <paramref name="syntax"/>, or <paramref name="fallback"/> if none exists.</summary>
     public Scope GetSyntaxScope(SyntaxNode syntax, Scope fallback) => SyntaxScopes.TryGetValue(syntax, out var scope) ? scope : fallback;
 
     /// <summary>
@@ -1117,6 +1170,10 @@ internal sealed partial class ResolutionContext
         return curr;
     }
 
+    /// <summary>
+    /// Registers <paramref name="symbol"/> in <paramref name="scope"/>, tracks its source-tree ownership,
+    /// and indexes it in <paramref name="containingNamespace"/> or <see cref="Scope.SymbolsByName"/> (ignoring <c>_</c> discards).
+    /// </summary>
     private void Register(Scope scope, Symbol symbol, NamespaceTrieNode? containingNamespace = null)
     {
         if (symbol.Name.Text == "_")
@@ -1151,6 +1208,7 @@ internal sealed partial class ResolutionContext
     }
 
 
+    /// <summary>Converts a <see cref="TypeSyntax"/> node into its structured <see cref="SymbolName"/> parts.</summary>
     public static SymbolName GetSymbolName(TypeSyntax typeSyntax)
     {
         var listOfParts = new List<SymbolPart>();
@@ -1162,6 +1220,7 @@ internal sealed partial class ResolutionContext
         return new SymbolName(parts);
     }
 
+    /// <summary>Returns the owning module name for <paramref name="sym"/> when declared in a referenced project, or <c>null</c> otherwise.</summary>
     private static string? GetModuleNameForSymbol(Symbol sym, ResolutionContext? context)
     {
         if (context is null)
@@ -1173,6 +1232,7 @@ internal sealed partial class ResolutionContext
         return null;
     }
 
+    /// <summary>Formats <paramref name="memberName"/> with its enclosing namespace path and optional module qualifier.</summary>
     private static string FormatNamespaceQualifiedMember(
         NamespaceTrieNode? containingNamespace,
         string memberName,
@@ -1194,9 +1254,11 @@ internal sealed partial class ResolutionContext
         return qualified;
     }
 
+    /// <summary>Returns the namespace- (and optionally module-) qualified name of an <see cref="AliasSymbol"/> declaration.</summary>
     public static string GetAliasDeclarationQualifiedName(AliasSymbol alias, ResolutionContext? context, bool includeModule = true) =>
         FormatNamespaceQualifiedMember(alias.ContainingNamespace, alias.Name.Text, alias, context, includeModule);
 
+    /// <summary>Resolves <paramref name="handle"/> in <paramref name="context"/> and returns its qualified display name.</summary>
     public static string GetQualifiedSymbolName(SymbolHandle handle, ResolutionContext? context, bool includeModule = false)
     {
         if (context is null)
@@ -1214,6 +1276,7 @@ internal sealed partial class ResolutionContext
         return GetQualifiedSymbolName(sym, context, includeModule);
     }
 
+    /// <summary>Extracts the primary declaration <see cref="TextSpan"/> and <see cref="SourceText"/> for <paramref name="sym"/> from its syntax node.</summary>
     internal static (TextSpan? Span, SourceText? Source) GetSymbolDeclarationLocation(Symbol sym) => sym switch
     {
         FunctionSymbol fn => (fn.Syntax?.Signature.Identifier.GetSpan() ?? fn.Syntax?.GetSpan(), fn.Syntax?.GetSource()),
@@ -1228,6 +1291,10 @@ internal sealed partial class ResolutionContext
         _ => (null, null)
     };
 
+    /// <summary>
+    /// Builds diagnostic <see cref="AmbiguityCandidate"/> entries for <paramref name="symbols"/> with
+    /// module-qualified names, declaration locations, and optional parameter type signatures.
+    /// </summary>
     internal static List<AmbiguityCandidate> BuildAmbiguityCandidates(
         ResolutionContext? context,
         IEnumerable<Symbol> symbols,
@@ -1262,6 +1329,7 @@ internal sealed partial class ResolutionContext
         return list;
     }
 
+    /// <summary>Returns whether all <paramref name="symbols"/> represent partial declarations of the same type or nested type.</summary>
     internal static bool AreSamePartialType(IReadOnlyList<Symbol> symbols)
     {
         if (symbols.Count <= 1)

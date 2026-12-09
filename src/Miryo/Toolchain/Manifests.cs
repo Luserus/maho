@@ -19,6 +19,11 @@ public sealed record ToolchainRootManifest(
 
     private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
 
+    /// <summary>
+    /// Loads a <see cref="ToolchainRootManifest"/> from <paramref name="path"/>, returning defaults if missing or invalid.
+    /// </summary>
+    /// <param name="path">Path to the root manifest JSON file.</param>
+    /// <returns>The deserialized manifest or a default instance.</returns>
     public static ToolchainRootManifest Load(string path)
     {
         if (!File.Exists(path))
@@ -28,6 +33,10 @@ public sealed record ToolchainRootManifest(
             ?? new ToolchainRootManifest("0.2", ["0.2"], ["0.2"]);
     }
 
+    /// <summary>
+    /// Saves this root manifest as indented JSON to <paramref name="path"/>, creating parent directories if needed.
+    /// </summary>
+    /// <param name="path">Destination file path.</param>
     public void Save(string path)
     {
         string? dir = Path.GetDirectoryName(path);
@@ -48,6 +57,11 @@ public sealed record BinManifest(
 {
     private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
 
+    /// <summary>
+    /// Loads a <see cref="BinManifest"/> from <paramref name="path"/>, returning defaults if missing or invalid.
+    /// </summary>
+    /// <param name="path">Path to the binary manifest JSON file.</param>
+    /// <returns>The deserialized manifest or a default instance.</returns>
     public static BinManifest Load(string path)
     {
         if (!File.Exists(path))
@@ -57,6 +71,10 @@ public sealed record BinManifest(
             ?? new BinManifest("1.0.0", "miryo", "miryo-update", "stable");
     }
 
+    /// <summary>
+    /// Saves this binary manifest as indented JSON to <paramref name="path"/>, creating parent directories if needed.
+    /// </summary>
+    /// <param name="path">Destination file path.</param>
     public void Save(string path)
     {
         string? dir = Path.GetDirectoryName(path);
@@ -76,6 +94,11 @@ public sealed record ToolManifest(
 {
     private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
 
+    /// <summary>
+    /// Loads a <see cref="ToolManifest"/> from <paramref name="path"/>, returning defaults if missing or invalid.
+    /// </summary>
+    /// <param name="path">Path to the tool manifest JSON file.</param>
+    /// <returns>The deserialized manifest or a default instance.</returns>
     public static ToolManifest Load(string path)
     {
         if (!File.Exists(path))
@@ -91,6 +114,10 @@ public sealed record ToolManifest(
             ?? new ToolManifest("0.2.0", "0.2", new Dictionary<string, string>());
     }
 
+    /// <summary>
+    /// Saves this tool manifest as indented JSON to <paramref name="path"/>, creating parent directories if needed.
+    /// </summary>
+    /// <param name="path">Destination file path.</param>
     public void Save(string path)
     {
         string? dir = Path.GetDirectoryName(path);
@@ -109,6 +136,11 @@ public sealed record CompilerManifest(
 {
     private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
 
+    /// <summary>
+    /// Loads a <see cref="CompilerManifest"/> from <paramref name="path"/>, returning defaults if missing or invalid.
+    /// </summary>
+    /// <param name="path">Path to the compiler manifest JSON file.</param>
+    /// <returns>The deserialized manifest or a default instance.</returns>
     public static CompilerManifest Load(string path)
     {
         if (!File.Exists(path))
@@ -118,6 +150,10 @@ public sealed record CompilerManifest(
             ?? new CompilerManifest("0.2.0", "Maho.dll");
     }
 
+    /// <summary>
+    /// Saves this compiler manifest as indented JSON to <paramref name="path"/>, creating parent directories if needed.
+    /// </summary>
+    /// <param name="path">Destination file path.</param>
     public void Save(string path)
     {
         string? dir = Path.GetDirectoryName(path);

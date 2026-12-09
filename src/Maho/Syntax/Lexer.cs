@@ -281,6 +281,11 @@ internal sealed partial class Lexer
         }
     }
 
+    /// <summary>
+    /// Checks whether the current cursor position begins a valid floating-point exponent
+    /// (<c>e</c> or <c>E</c>, optional sign, and at least one digit) without consuming characters.
+    /// </summary>
+    /// <returns><c>true</c> if a valid exponent starts at <see cref="current"/>; otherwise <c>false</c>.</returns>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private bool IsExponentStart()
     {
@@ -300,6 +305,10 @@ internal sealed partial class Lexer
         return false;
     }
 
+    /// <summary>
+    /// Scans an attached identifier suffix immediately following a numeric literal, ignoring a standalone underscore.
+    /// </summary>
+    /// <returns><c>true</c> if a suffix was scanned and <see cref="current"/> was advanced; otherwise <c>false</c>.</returns>
     private bool ScanNumericSuffix()
     {
         if (UnicodeIdentifier.IsIdentifierStart(text, current, out int startLen))

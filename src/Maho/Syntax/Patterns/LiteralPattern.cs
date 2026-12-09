@@ -5,6 +5,7 @@ internal sealed class LiteralPattern : PatternSyntax
 {
     public LiteralExpression Literal { get; }
 
+    /// <summary> Creates a literal pattern wrapping <paramref name="literal"/>. </summary>
     public LiteralPattern(LiteralExpression literal)
     {
         Literal = literal;

@@ -11,6 +11,7 @@ internal sealed class TypeExpression : Expression
     public TypeSyntax Type { get; }
     public Token GreaterThan { get; }
 
+    /// <summary> Initializes a new explicit type expression node. </summary>
     public TypeExpression(Token lessThan, TypeSyntax type, Token greaterThan)
     {
         LessThan = lessThan;

@@ -35,6 +35,7 @@ internal sealed class FunctionSymbol : Symbol
     public LocalVariableSymbol this[SymbolID id] => LocalVariables[(int)id];
     public LocalVariableSymbol this[SymbolHandle handle] => LocalVariables[(int)handle.ID];
 
+    /// <summary> Attempts to retrieve a local variable symbol by its zero-based local index. </summary>
     public bool TryGetLocalVariable(int index, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out LocalVariableSymbol? symbol)
     {
         if (index >= 0 && index < LocalVariables.Count)
@@ -47,9 +48,18 @@ internal sealed class FunctionSymbol : Symbol
         return false;
     }
 
+    /// <summary> Attempts to retrieve a local variable symbol by its <see cref="SymbolID"/>. </summary>
     public bool TryGetLocalVariable(SymbolID id, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out LocalVariableSymbol? symbol) =>
         TryGetLocalVariable((int)id, out symbol);
 
+    /// <summary>
+    /// Initializes a new top-level or namespace-scoped <see cref="FunctionSymbol"/>.
+    /// </summary>
+    /// <param name="id">The unique symbol identifier.</param>
+    /// <param name="enclosingScope">The enclosing lexical scope.</param>
+    /// <param name="name">The function name part.</param>
+    /// <param name="containingNamespace">The containing namespace node, if any.</param>
+    /// <param name="syntax">The declaring function syntax node, if any.</param>
     public FunctionSymbol(SymbolID id, Scope enclosingScope, SymbolPart name, NamespaceTrieNode? containingNamespace,
                         FunctionDeclaration? syntax) : base(id, name, enclosingScope)
     {

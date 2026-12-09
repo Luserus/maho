@@ -21,6 +21,7 @@ internal sealed class BorrowAnalysis
     private readonly Dictionary<OwnershipBlock, HashSet<Symbol>> liveOut = [];
     private readonly Dictionary<OwnershipStatement, HashSet<Symbol>> liveAfter = [];
 
+    /// <summary>Initializes borrow exclusivity analysis for a lowered ownership body.</summary>
     public BorrowAnalysis(ResolutionContext context, OwnershipBody body)
     {
         this.context = context;
@@ -266,14 +267,18 @@ internal sealed class BorrowAnalysis
         return true;
     }
 
+    /// <summary>Returns the tracked loan set for <paramref name="block"/>, or an empty set if absent.</summary>
     private static HashSet<Loan> Get(IReadOnlyDictionary<OwnershipBlock, HashSet<Loan>> map, OwnershipBlock block) =>
         map.TryGetValue(block, out var loans) ? loans : [];
 
+    /// <summary>Returns the live-symbol set for <paramref name="block"/>, or an empty set if absent.</summary>
     private static HashSet<Symbol> GetLive(IReadOnlyDictionary<OwnershipBlock, HashSet<Symbol>> map, OwnershipBlock block) =>
         map.TryGetValue(block, out var symbols) ? symbols : [];
 
+    /// <summary>Determines whether two loan sets contain identical elements.</summary>
     private static bool SetEquals(ISet<Loan> left, ISet<Loan> right) => left.SetEquals(right);
 
+    /// <summary>Determines whether two symbol sets contain identical elements.</summary>
     private static bool SetEquals(HashSet<Symbol> left, ISet<Symbol> right) => left.SetEquals(right);
 
     private sealed record Loan(Place Referent, BorrowKind Kind, Symbol Owner, TextSpan Origin, SourceText? Source);

@@ -6,6 +6,7 @@ internal sealed class BaseInitializerClause : SyntaxNode
     public Token Colon { get; }
     public SeparatedSyntaxList<BaseInitializer> Initializers { get; }
 
+    /// <summary> Initializes a new base initializer clause node. </summary>
     public BaseInitializerClause(Token colon, SeparatedSyntaxList<BaseInitializer> initializers)
     {
         Colon = colon;

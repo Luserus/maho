@@ -21,6 +21,10 @@ public sealed class ProjectDependencyGraph
     /// <summary> Projects partitioned into topological execution tiers. </summary>
     public IReadOnlyList<IReadOnlyList<MahoProject>> Tiers { get; }
 
+    /// <summary>
+    /// Builds the dependency graph for <paramref name="projects"/>, validates acyclicity, and computes
+    /// topological execution tiers.
+    /// </summary>
     public ProjectDependencyGraph(IEnumerable<MahoProject> projects)
     {
         AllProjects = [.. projects];
@@ -120,6 +124,7 @@ public sealed class ProjectDependencyGraph
         return visited;
     }
 
+    /// <summary> Recursively collects <paramref name="current"/> and all of its transitive dependencies into <paramref name="visited"/>. </summary>
     private void TraverseDependencies(MahoProject current, HashSet<MahoProject> visited)
     {
         if (!visited.Add(current))
@@ -173,6 +178,7 @@ public sealed class ProjectDependencyGraph
         return ComputeTiers(requiredProjects);
     }
 
+    /// <summary> Traverses the graph to verify there are no cyclic project dependencies, throwing if a cycle is found. </summary>
     private void DetectCycles()
     {
         var visited = new HashSet<MahoProject>();
@@ -192,6 +198,7 @@ public sealed class ProjectDependencyGraph
         }
     }
 
+    /// <summary> Performs a depth-first cycle check from <paramref name="current"/> and returns the cycle trace if one is found. </summary>
     private bool DfsCycleCheck(
         MahoProject current,
         HashSet<MahoProject> visited,
@@ -227,6 +234,10 @@ public sealed class ProjectDependencyGraph
         return false;
     }
 
+    /// <summary>
+    /// Partitions <paramref name="candidateProjects"/> into ordered topological tiers using Kahn's algorithm,
+    /// sorting projects alphabetically within each tier.
+    /// </summary>
     private IReadOnlyList<IReadOnlyList<MahoProject>> ComputeTiers(IEnumerable<MahoProject> candidateProjects)
     {
         var subset = new HashSet<MahoProject>(candidateProjects);

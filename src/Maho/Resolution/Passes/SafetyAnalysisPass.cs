@@ -20,6 +20,10 @@ internal sealed class SafetyAnalysisPass : ResolutionPass
     private int unsafeDepth;
     private readonly HashSet<(int Start, int Length, SymbolHandle Target)> reportedSites = [];
 
+    /// <summary>
+    /// Validates that <c>unsafeonly</c> operations and interface conformances only appear inside active <c>unsafe</c> contexts across the compilation.
+    /// </summary>
+    /// <param name="context">The shared compilation resolution context.</param>
     public override void Resolve(ResolutionContext context)
     {
         this.context = context;
@@ -132,6 +136,9 @@ internal sealed class SafetyAnalysisPass : ResolutionPass
         currentSource = null;
     }
 
+    /// <summary>
+    /// Returns whether the enclosing parent symbol (or an extension's target type) is declared <c>unsafe</c>.
+    /// </summary>
     private bool IsParentUnsafe(SymbolHandle? parentHandle)
     {
         if (parentHandle is not { } ph)
@@ -147,6 +154,9 @@ internal sealed class SafetyAnalysisPass : ResolutionPass
         return IsContainingTypeUnsafe(ph);
     }
 
+    /// <summary>
+    /// Returns whether <paramref name="typeHandle"/> refers to an <c>unsafe</c> type, nested type, or extension.
+    /// </summary>
     private bool IsContainingTypeUnsafe(SymbolHandle? typeHandle)
     {
         if (typeHandle is not { } th)
@@ -161,6 +171,9 @@ internal sealed class SafetyAnalysisPass : ResolutionPass
         };
     }
 
+    /// <summary>
+    /// Returns whether <paramref name="modifiers"/> contains an <c>unsafe</c> or <c>unsafeonly</c> keyword.
+    /// </summary>
     private static bool HasUnsafeModifier(IReadOnlyList<Token> modifiers)
     {
         for (int i = 0; i < modifiers.Count; i++)
@@ -171,6 +184,9 @@ internal sealed class SafetyAnalysisPass : ResolutionPass
         return false;
     }
 
+    /// <summary>
+    /// Checks top-level executable statements for <c>unsafeonly</c> operations.
+    /// </summary>
     private void CheckTopLevelStatements(IReadOnlyList<TopLevel> members)
     {
         foreach (var member in members)
@@ -194,6 +210,9 @@ internal sealed class SafetyAnalysisPass : ResolutionPass
         }
     }
 
+    /// <summary>
+    /// Checks a function or method body for <c>unsafeonly</c> operations.
+    /// </summary>
     private void CheckFunctionBody(FunctionBody body)
     {
         switch (body)
@@ -207,6 +226,9 @@ internal sealed class SafetyAnalysisPass : ResolutionPass
         }
     }
 
+    /// <summary>
+    /// Checks local statements in a block for <c>unsafeonly</c> operations and interface conformances.
+    /// </summary>
     private void CheckLocals(IReadOnlyList<Local> locals)
     {
         foreach (var local in locals)
@@ -242,6 +264,9 @@ internal sealed class SafetyAnalysisPass : ResolutionPass
         }
     }
 
+    /// <summary>
+    /// Recursively traverses <paramref name="expr"/> to verify <c>unsafeonly</c> calls, operators, dereferences, and conformances, tracking nested <c>unsafe</c> blocks and lambda boundaries.
+    /// </summary>
     private void CheckExpression(Expression? expr, bool isAssignmentLhs)
     {
         if (expr is null)
@@ -569,6 +594,9 @@ internal sealed class SafetyAnalysisPass : ResolutionPass
         }
     }
 
+    /// <summary>
+    /// Checks type arguments and nested type syntax nodes for <c>unsafeonly</c> interface conformance implementations when outside an <c>unsafe</c> context.
+    /// </summary>
     private void CheckTypeSyntaxConformances(IEnumerable<TypeSyntax> typeSyntaxes)
     {
         if (unsafeDepth > 0)
@@ -601,6 +629,9 @@ internal sealed class SafetyAnalysisPass : ResolutionPass
         }
     }
 
+    /// <summary>
+    /// Reports a diagnostic if a conformance attached to <paramref name="node"/> uses an <c>unsafeonly</c> implementation outside an <c>unsafe</c> context.
+    /// </summary>
     private void CheckConformanceAtNode(SyntaxNode node)
     {
         if (unsafeDepth > 0)
@@ -630,6 +661,9 @@ internal sealed class SafetyAnalysisPass : ResolutionPass
         }
     }
 
+    /// <summary>
+    /// Checks whether <paramref name="target"/> (function, method, or accessed property) is <c>unsafeonly</c> and reports a diagnostic if called outside an <c>unsafe</c> context.
+    /// </summary>
     private void CheckCallableUnsafeOnly(Symbol target, TextSpan span, bool isAssignmentLhs, bool isOperator)
     {
         if (unsafeDepth > 0)
@@ -658,6 +692,9 @@ internal sealed class SafetyAnalysisPass : ResolutionPass
         }
     }
 
+    /// <summary>
+    /// Deduplicates and reports an <c>unsafeonly</c>-outside-unsafe-context diagnostic for <paramref name="target"/>.
+    /// </summary>
     private void ReportUnsafeOnlySite(
         Symbol target,
         string displayName,

@@ -142,6 +142,9 @@ public sealed record DiagnosticInfo(
             macroTrace);
     }
 
+    /// <summary>
+    /// Recursively converts an internal <see cref="ExpansionOrigin"/> chain into a public <see cref="MacroExpansionTraceInfo"/>.
+    /// </summary>
     private static MacroExpansionTraceInfo CreateMacroTraceInfo(ExpansionOrigin origin, SourceText? fallbackSource, string? fallbackPath)
     {
         var invSource = origin.InvocationSource ?? fallbackSource;
@@ -169,6 +172,7 @@ public sealed record DiagnosticInfo(
             parentTrace);
     }
 
+    /// <summary> Maps an internal <see cref="DiagnosticKind"/> to the public <see cref="DiagnosticSeverity"/> enum. </summary>
     private static DiagnosticSeverity ToSeverity(DiagnosticKind kind) => kind switch
     {
         DiagnosticKind.Error => DiagnosticSeverity.Error,

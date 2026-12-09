@@ -8,6 +8,9 @@ namespace Maho.Resolution;
 
 internal sealed partial class IntrinsicDiscoveryPass
 {
+    /// <summary>
+    /// Verifies that a primitive intrinsic type has zero instance fields and (unless it is <c>Array</c>, <c>Slice</c>, <c>Tuple</c>, or <c>Metadata</c>) zero generic parameters.
+    /// </summary>
     private bool VerifyZeroFieldPrimitiveContract(Symbol symbol, string intrinsicName)
     {
         var syntax = GetSyntax(symbol);
@@ -30,6 +33,9 @@ internal sealed partial class IntrinsicDiscoveryPass
         return true;
     }
 
+    /// <summary>
+    /// Validates the ABI contract for a pointer-like intrinsic (<c>Pointer</c>, <c>MutablePointer</c>, <c>Reference</c>, or <c>MutableReference</c>) and registers it when valid.
+    /// </summary>
     private void ValidatePointerLike(string intrinsicName, Dictionary<string, List<(Symbol Symbol, TextSpan Span, SourceText? Source)>> typesByIntrinsic)
     {
         if (!typesByIntrinsic.TryGetValue(intrinsicName, out var list) || list.Count != 1 || context.DiscoveredIntrinsics.Contains(intrinsicName))
@@ -90,6 +96,9 @@ internal sealed partial class IntrinsicDiscoveryPass
         context.DiscoveredIntrinsics.Register(intrinsicName, ResolutionContext.GetHandle(symbol), entry.Span, entry.Source);
     }
 
+    /// <summary>
+    /// Validates and registers the <c>Layout</c>, <c>Sized</c>, and <c>Unsized</c> intrinsic marker interfaces.
+    /// </summary>
     private void ValidateLayoutInterfaces(Dictionary<string, List<(Symbol Symbol, TextSpan Span, SourceText? Source)>> typesByIntrinsic)
     {
         if (typesByIntrinsic.TryGetValue(KnownIntrinsics.Layout, out var layoutList) &&
@@ -114,6 +123,9 @@ internal sealed partial class IntrinsicDiscoveryPass
         }
     }
 
+    /// <summary>
+    /// Validates and registers the <c>Transfer</c>, <c>Move</c>, and <c>Copy</c> intrinsic interfaces.
+    /// </summary>
     private void ValidateTransferInterfaces(Dictionary<string, List<(Symbol Symbol, TextSpan Span, SourceText? Source)>> typesByIntrinsic)
     {
         if (typesByIntrinsic.TryGetValue(KnownIntrinsics.Transfer, out var transferList) &&
@@ -170,6 +182,9 @@ internal sealed partial class IntrinsicDiscoveryPass
         }
     }
 
+    /// <summary>
+    /// Validates that <paramref name="symbol"/> is a zero-member, non-generic interface, optionally inheriting from <c>Layout</c>.
+    /// </summary>
     private bool ValidateMarkerInterfaceContract(Symbol symbol, string intrinsicName, bool requireLayoutBase)
     {
         var syntax = GetSyntax(symbol);
@@ -234,6 +249,9 @@ internal sealed partial class IntrinsicDiscoveryPass
         return true;
     }
 
+    /// <summary>
+    /// Validates the ABI contract for the <c>Str</c> intrinsic type (zero generic parameters and a single <c>UInt8[]</c> / <c>Slice&lt;UInt8&gt;</c> field) and registers it.
+    /// </summary>
     private void ValidateStr(Dictionary<string, List<(Symbol Symbol, TextSpan Span, SourceText? Source)>> typesByIntrinsic)
     {
         if (!typesByIntrinsic.TryGetValue(KnownIntrinsics.Str, out var list) || list.Count != 1 || context.DiscoveredIntrinsics.Contains(KnownIntrinsics.Str))
@@ -280,6 +298,9 @@ internal sealed partial class IntrinsicDiscoveryPass
         context.DiscoveredIntrinsics.Register(KnownIntrinsics.Str, ResolutionContext.GetHandle(symbol), entry.Span, entry.Source);
     }
 
+    /// <summary>
+    /// Validates the ABI contract for the <c>Slice</c> intrinsic type and registers it.
+    /// </summary>
     private void ValidateSlice(Dictionary<string, List<(Symbol Symbol, TextSpan Span, SourceText? Source)>> typesByIntrinsic)
     {
         if (!typesByIntrinsic.TryGetValue(KnownIntrinsics.Slice, out var list) || list.Count != 1 || context.DiscoveredIntrinsics.Contains(KnownIntrinsics.Slice))
@@ -315,6 +336,9 @@ internal sealed partial class IntrinsicDiscoveryPass
         context.DiscoveredIntrinsics.Register(KnownIntrinsics.Slice, ResolutionContext.GetHandle(symbol), entry.Span, entry.Source);
     }
 
+    /// <summary>
+    /// Validates the ABI contract for the <c>Array</c> intrinsic type and registers it.
+    /// </summary>
     private void ValidateArray(Dictionary<string, List<(Symbol Symbol, TextSpan Span, SourceText? Source)>> typesByIntrinsic)
     {
         if (!typesByIntrinsic.TryGetValue(KnownIntrinsics.Array, out var list) || list.Count != 1 || context.DiscoveredIntrinsics.Contains(KnownIntrinsics.Array))
@@ -353,12 +377,21 @@ internal sealed partial class IntrinsicDiscoveryPass
         context.DiscoveredIntrinsics.Register(KnownIntrinsics.Array, ResolutionContext.GetHandle(symbol), entry.Span, entry.Source);
     }
 
+    /// <summary>
+    /// Validates and registers the <c>Function</c> callable intrinsic type.
+    /// </summary>
     private void ValidateFunction(Dictionary<string, List<(Symbol Symbol, TextSpan Span, SourceText? Source)>> typesByIntrinsic) =>
         ValidateCallableIntrinsic(KnownIntrinsics.Function, minFields: 1, maxFields: 1, typesByIntrinsic);
 
+    /// <summary>
+    /// Validates and registers the <c>Delegate</c> callable intrinsic type.
+    /// </summary>
     private void ValidateDelegate(Dictionary<string, List<(Symbol Symbol, TextSpan Span, SourceText? Source)>> typesByIntrinsic) =>
         ValidateCallableIntrinsic(KnownIntrinsics.Delegate, minFields: 1, maxFields: 2, typesByIntrinsic);
 
+    /// <summary>
+    /// Validates the ABI contract for a callable intrinsic (<c>Function</c> or <c>Delegate</c>) and registers it when valid.
+    /// </summary>
     private void ValidateCallableIntrinsic(
         string intrinsicName,
         int minFields,
@@ -411,6 +444,9 @@ internal sealed partial class IntrinsicDiscoveryPass
         context.DiscoveredIntrinsics.Register(intrinsicName, ResolutionContext.GetHandle(symbol), entry.Span, entry.Source);
     }
 
+    /// <summary>
+    /// Validates the ABI contract for the <c>Optional</c> enum intrinsic (<c>Some(T)</c> and <c>None</c> variants) and registers it.
+    /// </summary>
     private void ValidateOptional(Dictionary<string, List<(Symbol Symbol, TextSpan Span, SourceText? Source)>> typesByIntrinsic)
     {
         if (!typesByIntrinsic.TryGetValue(KnownIntrinsics.Optional, out var list) || list.Count != 1 || context.DiscoveredIntrinsics.Contains(KnownIntrinsics.Optional))
@@ -512,6 +548,9 @@ internal sealed partial class IntrinsicDiscoveryPass
         return false;
     }
 
+    /// <summary>
+    /// Checks whether <paramref name="syntax"/> represents a reference (<c>T&amp;</c>, <c>Reference&lt;T&gt;</c>, or <c>MutableReference&lt;T&gt;</c>) to the expected target type or generic parameter.
+    /// </summary>
     private bool IsReferenceTo(TypeSyntax? syntax, Scope scope, SymbolHandle expectedTargetHandle, GenericParameterSymbol? genericParam = null)
     {
         if (syntax is null)
@@ -568,6 +607,9 @@ internal sealed partial class IntrinsicDiscoveryPass
         return false;
     }
 
+    /// <summary>
+    /// Checks whether <paramref name="syntax"/> represents a pointer (<c>T*</c>, <c>Pointer&lt;T&gt;</c>, or <c>MutablePointer&lt;T&gt;</c>) to the expected target type or generic parameter.
+    /// </summary>
     private bool IsPointerTo(TypeSyntax? syntax, Scope scope, SymbolHandle expectedTargetHandle, GenericParameterSymbol? genericParam = null)
     {
         if (syntax is null)
@@ -624,6 +666,9 @@ internal sealed partial class IntrinsicDiscoveryPass
         return false;
     }
 
+    /// <summary>
+    /// Extracts the identifier text of a simple or named generic argument type syntax, or <c>null</c> if not applicable.
+    /// </summary>
     private static string? GetGenericArgumentName(TypeSyntax syntax) => syntax switch
     {
         SimpleType simple => simple.Name.Value,
@@ -631,6 +676,9 @@ internal sealed partial class IntrinsicDiscoveryPass
         _ => null
     };
 
+    /// <summary>
+    /// Resolves a single unambiguous type or alias target symbol in <paramref name="scope"/> by name and generic arity.
+    /// </summary>
     private SymbolHandle? ResolveTypeSymbolByName(string name, Scope scope, int arity = 0)
     {
         var symPart = new SymbolPart(name, arity);
@@ -655,9 +703,15 @@ internal sealed partial class IntrinsicDiscoveryPass
         return null;
     }
 
+    /// <summary>
+    /// Returns the child scope owned by <paramref name="symbol"/>, or <c>null</c> if none exists.
+    /// </summary>
     private static Scope? GetOwnedScope(Symbol symbol) =>
         symbol.EnclosingScope.ChildScopes.TryGetValue(ResolutionContext.GetHandle(symbol), out var s) ? s : null;
 
+    /// <summary>
+    /// Collects all non-static <see cref="FieldSymbol"/> members declared in <paramref name="symbol"/>.
+    /// </summary>
     private static List<FieldSymbol> GetInstanceFields(Symbol symbol)
     {
         var scope = GetOwnedScope(symbol);
@@ -670,6 +724,9 @@ internal sealed partial class IntrinsicDiscoveryPass
             .ToList();
     }
 
+    /// <summary>
+    /// Checks whether <paramref name="syntax"/> is an immutable reference (<c>T&amp;</c>) to <paramref name="expectedTargetHandle"/>.
+    /// </summary>
     private bool IsReferenceToType(TypeSyntax? syntax, Scope scope, SymbolHandle expectedTargetHandle)
     {
         while (syntax is GroupedType grouped)
@@ -685,6 +742,9 @@ internal sealed partial class IntrinsicDiscoveryPass
         return ResolveTypeSymbol(inner, scope) == expectedTargetHandle;
     }
 
+    /// <summary>
+    /// Checks whether <paramref name="syntax"/> represents a 1D byte slice (<c>UInt8[]</c> or <c>Slice&lt;UInt8&gt;</c>).
+    /// </summary>
     private bool IsByteSliceType(TypeSyntax? syntax, Scope scope, SymbolHandle uint8Handle)
     {
         while (syntax is GroupedType grouped)
@@ -726,6 +786,9 @@ internal sealed partial class IntrinsicDiscoveryPass
         return false;
     }
 
+    /// <summary>
+    /// Returns the generic parameter handles declared on a <see cref="TypeSymbol"/> or <see cref="NestedTypeSymbol"/>.
+    /// </summary>
     private static IReadOnlyList<SymbolHandle> GetGenericParameters(Symbol symbol) => symbol switch
     {
         TypeSymbol ts => ts.GenericParameters,
@@ -733,8 +796,14 @@ internal sealed partial class IntrinsicDiscoveryPass
         _ => []
     };
 
+    /// <summary>
+    /// Returns the number of generic parameters declared on <paramref name="symbol"/>.
+    /// </summary>
     private static int GetGenericParameterCount(Symbol symbol) => GetGenericParameters(symbol).Count;
 
+    /// <summary>
+    /// Returns the first generic parameter handle declared on <paramref name="symbol"/>, or <c>null</c> if none.
+    /// </summary>
     private static SymbolHandle? GetFirstGenericParameter(Symbol symbol) => symbol switch
     {
         TypeSymbol ts => ts.GenericParameters.Count > 0 ? ts.GenericParameters[0] : null,
@@ -742,6 +811,9 @@ internal sealed partial class IntrinsicDiscoveryPass
         _ => null
     };
 
+    /// <summary>
+    /// Returns the <see cref="TypeDeclaration"/> syntax node for a <see cref="TypeSymbol"/> or <see cref="NestedTypeSymbol"/>.
+    /// </summary>
     private static TypeDeclaration? GetSyntax(Symbol symbol) => symbol switch
     {
         TypeSymbol ts => ts.Syntax,
@@ -749,6 +821,9 @@ internal sealed partial class IntrinsicDiscoveryPass
         _ => null
     };
 
+    /// <summary>
+    /// Scans all declared types for applications of <paramref name="expectedAttributeName"/> and extracts their string literal arguments.
+    /// </summary>
     private List<(Symbol Symbol, string IntrinsicLiteral, TextSpan ArgumentSpan, TextSpan Span, SourceText? Source)> CollectIntrinsicApplications(
         AttributeSymbol? candidateAttr,
         string expectedAttributeName = KnownIntrinsics.IntrinsicTypeAttribute)
@@ -795,6 +870,9 @@ internal sealed partial class IntrinsicDiscoveryPass
         return result;
     }
 
+    /// <summary>
+    /// Finds all declared types decorated with <c>[IntrinsicType]</c> whose argument matches <paramref name="literal"/>.
+    /// </summary>
     private List<(Symbol Symbol, AttributeApplication Application)> FindTypesApplyingIntrinsic(string literal, AttributeSymbol candidateAttr)
     {
         var result = new List<(Symbol Symbol, AttributeApplication Application)>();
@@ -823,6 +901,9 @@ internal sealed partial class IntrinsicDiscoveryPass
         return result;
     }
 
+    /// <summary>
+    /// Extracts the decoded string value from a string literal or <c>nameof</c> expression, or <c>null</c> if not a constant name/string.
+    /// </summary>
     private static string? ExtractLiteralString(Expression expression)
     {
         if (expression is LiteralExpression lit && lit.Literal.Kind is TokenKind.String or TokenKind.SuffixedString)
@@ -834,6 +915,9 @@ internal sealed partial class IntrinsicDiscoveryPass
         return null;
     }
 
+    /// <summary>
+    /// Resolves <paramref name="syntax"/> in <paramref name="scope"/> to a unique <see cref="TypeSymbol"/> or <see cref="NestedTypeSymbol"/> handle, following type aliases.
+    /// </summary>
     private SymbolHandle? ResolveTypeSymbol(TypeSyntax? syntax, Scope scope)
     {
         if (syntax is null)
@@ -866,6 +950,9 @@ internal sealed partial class IntrinsicDiscoveryPass
         return null;
     }
 
+    /// <summary>
+    /// Resolves <paramref name="syntax"/> in <paramref name="scope"/> to a generic parameter, type, nested type, or resolved alias target handle.
+    /// </summary>
     private SymbolHandle? ResolveGenericOrTypeSymbol(TypeSyntax? syntax, Scope scope)
     {
         if (syntax is NamedExpressionGenericArgument named)
@@ -903,6 +990,9 @@ internal sealed partial class IntrinsicDiscoveryPass
         return ResolveTypeSymbol(syntax, scope);
     }
 
+    /// <summary>
+    /// Resolves the target of <paramref name="alias"/> if it has not yet been resolved.
+    /// </summary>
     private void EnsureAliasResolved(AliasSymbol alias)
     {
         if (alias.Target.IsResolved || alias.Syntax is null)

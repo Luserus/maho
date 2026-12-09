@@ -14,6 +14,7 @@ internal sealed class DropElaborator
     private readonly OwnershipFacts facts;
     private readonly OwnershipTypeClassifier ownership;
 
+    /// <summary>Initializes drop elaboration using converged move-analysis facts.</summary>
     public DropElaborator(ResolutionContext context, OwnershipFacts facts)
     {
         this.context = context;
@@ -193,9 +194,11 @@ internal sealed class DropElaborator
         }
     }
 
+    /// <summary>Returns all struct field handles for <paramref name="type"/> in declaration order.</summary>
     private IReadOnlyList<SymbolHandle> GetTypeFields(TypeRef type) =>
         ownership.GetAllStructFields(type);
 
+    /// <summary>Updates tracked initialization state after applying one ownership statement.</summary>
     private static void Apply(Dictionary<Place, InitializationState> state, OwnershipStatement statement)
     {
         switch (statement.Kind)
@@ -214,6 +217,7 @@ internal sealed class DropElaborator
         }
     }
 
+    /// <summary>Assigns <paramref name="newState"/> to <paramref name="target"/> and all currently tracked strict descendant places.</summary>
     private static void SetPlaceAndDescendants(Dictionary<Place, InitializationState> state, Place target, InitializationState newState)
     {
         state[target] = newState;
@@ -224,6 +228,7 @@ internal sealed class DropElaborator
         }
     }
 
+    /// <summary>Determines whether <paramref name="candidate"/> has the same root as <paramref name="ancestor"/> with strictly more projections.</summary>
     private static bool IsStrictDescendant(Place candidate, Place ancestor)
     {
         if (!ReferenceEquals(candidate.Root, ancestor.Root))

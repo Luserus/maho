@@ -82,10 +82,13 @@ internal sealed class SyntaxContextTable
         return id;
     }
 
+    /// <summary>Returns whether <paramref name="context"/> carries one or more opaque macro expansion marks.</summary>
     public bool IsOpaque(SyntaxContextId context) => GetEntry(context).OpaqueMarks.Length > 0;
 
+    /// <summary>Returns the macro expansion identifier that originated <paramref name="context"/>, or <c>0</c> for root.</summary>
     public int GetOriginExpansionId(SyntaxContextId context) => GetEntry(context).OriginExpansionId;
 
+    /// <summary>Returns the macro definition syntax node associated with <paramref name="context"/>, if any.</summary>
     public SyntaxNode? GetDefinitionNode(SyntaxContextId context) => GetEntry(context).DefinitionNode;
 
     /// <summary>
@@ -148,9 +151,11 @@ internal sealed class SyntaxContextTable
         return true;
     }
 
+    /// <summary>Looks up the table entry for <paramref name="id"/>, falling back to the root entry if out of range.</summary>
     private Entry GetEntry(SyntaxContextId id) =>
         (uint)id.Value < (uint)entries.Count ? entries[id.Value] : entries[0];
 
+    /// <summary>Inserts <paramref name="value"/> into the sorted <paramref name="sorted"/> array if not already present.</summary>
     private static int[] InsertSortedUnique(int[] sorted, int value)
     {
         int idx = Array.BinarySearch(sorted, value);
@@ -167,6 +172,7 @@ internal sealed class SyntaxContextTable
         return next;
     }
 
+    /// <summary>Checks whether sorted array <paramref name="candidateSubset"/> is a subset of sorted array <paramref name="superset"/>.</summary>
     private static bool IsSubset(int[] candidateSubset, int[] superset)
     {
         if (candidateSubset.Length == 0)

@@ -135,6 +135,7 @@ public sealed record CompilationOptions
         path = spec;
     }
 
+    /// <summary> Returns whether <paramref name="s"/> is a valid non-empty identifier starting with a letter or underscore. </summary>
     private static bool IsValidIdentifier(string s)
     {
         if (string.IsNullOrEmpty(s))

@@ -48,18 +48,27 @@ internal sealed class DiscoveredOperators
     private readonly Dictionary<SymbolHandle, string> constFunctions = [];
     private readonly Dictionary<SymbolHandle, Const.ConstIntrinsicContract> boundConstContracts = [];
 
+    /// <summary>Registers the intrinsic signature string for a compile-time const intrinsic function.</summary>
     public void RegisterConstFunc(SymbolHandle handle, string signature) =>
         constFunctions[handle] = signature;
 
+    /// <summary>
+    /// Registers a compile-time const intrinsic function signature together with its bound contract.
+    /// </summary>
+    /// <param name="handle">The symbol handle of the intrinsic const function.</param>
+    /// <param name="signature">The intrinsic signature string from <c>[IntrinsicConstFunc]</c>.</param>
+    /// <param name="contract">The resolved const intrinsic contract.</param>
     public void BindConstFunc(SymbolHandle handle, string signature, Const.ConstIntrinsicContract contract)
     {
         constFunctions[handle] = signature;
         boundConstContracts[handle] = contract;
     }
 
+    /// <summary>Attempts to retrieve the registered const intrinsic signature for the given symbol handle.</summary>
     public bool TryGetConstFuncSignature(SymbolHandle handle, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out string? signature) =>
         constFunctions.TryGetValue(handle, out signature);
 
+    /// <summary>Attempts to retrieve the bound const intrinsic contract for the given symbol handle.</summary>
     public bool TryGetBoundConstContract(SymbolHandle handle, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out Const.ConstIntrinsicContract? contract) =>
         boundConstContracts.TryGetValue(handle, out contract);
 

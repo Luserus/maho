@@ -18,6 +18,7 @@ internal sealed class BlockExpression : Expression
     /// <summary> Closing brace token. </summary>
     public Token CloseBrace { get; }
 
+    /// <summary> Creates one block expression node with attributes and modifiers. </summary>
     public BlockExpression(IReadOnlyList<AttributeListSyntax> attributes, IReadOnlyList<Token> modifiers, Token openBrace, IReadOnlyList<Local> locals, Expression? finalExpression, Token closeBrace)
     {
         Attributes = attributes;
@@ -28,6 +29,7 @@ internal sealed class BlockExpression : Expression
         CloseBrace = closeBrace;
     }
 
+    /// <summary> Creates one block expression node without attributes or modifiers. </summary>
     public BlockExpression(Token openBrace, IReadOnlyList<Local> locals, Expression? finalExpression, Token closeBrace)
         : this([], [], openBrace, locals, finalExpression, closeBrace)
     {

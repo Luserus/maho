@@ -38,6 +38,10 @@ public sealed class MahoProject
     public string? OwningWorkspaceName { get; }
     public string? OwningWorkspaceBreadcrumb { get; }
 
+    /// <summary>
+    /// Initializes a <see cref="MahoProject"/> with its resolved paths, effective compiler options,
+    /// references, and optional owning workspace metadata.
+    /// </summary>
     public MahoProject(
         string projectName,
         string projectDirectory,
@@ -92,6 +96,7 @@ public sealed class MahoProject
         OwningWorkspaceBreadcrumb = owningWorkspaceBreadcrumb;
     }
 
+    /// <summary> Normalizes a raw project or module name into a valid PascalCase Maho identifier. </summary>
     private static string NormalizeModuleIdentifier(string rawName)
     {
         var sb = new StringBuilder(rawName.Length);
@@ -115,6 +120,7 @@ public sealed class MahoProject
         return sb.ToString();
     }
 
+    /// <summary> Converts a PascalCase or camelCase identifier into kebab-case for artifact naming. </summary>
     private static string ToKebabCase(string value)
     {
         var output = new StringBuilder(value.Length + 8);
@@ -134,6 +140,10 @@ public sealed class MahoProject
 /// </summary>
 public static class MiryoBuildSystem
 {
+    /// <summary>
+    /// Splits a project reference specification of the form <c>[Alias=]Path</c> into its optional
+    /// extern alias and target path.
+    /// </summary>
     public static void ParseReferenceSpec(string spec, out string? alias, out string path)
     {
         int eqIndex = spec.IndexOf('=');
@@ -393,6 +403,7 @@ public static class MiryoBuildSystem
 /// <summary> Shared glob matching helpers used for workspace member discovery and project source filtering. </summary>
 internal static class GlobMatcher
 {
+    /// <summary> Returns whether <paramref name="path"/> matches any pattern or directory prefix in <paramref name="excludePatterns"/>. </summary>
     public static bool IsExcluded(string path, string baseDir, string[] excludePatterns)
     {
         string relPath = Path.GetRelativePath(baseDir, path).Replace('\\', '/');
@@ -408,6 +419,7 @@ internal static class GlobMatcher
         return false;
     }
 
+    /// <summary> Matches a glob <paramref name="pattern"/> against either the relative path or the file name. </summary>
     public static bool MatchesRelativeOrName(string relPath, string fileName, string pattern)
     {
         string normalized = pattern.Trim().Replace('\\', '/');
@@ -417,6 +429,7 @@ internal static class GlobMatcher
         return WildcardMatch(relPath, normalized) || (!normalized.Contains('/') && WildcardMatch(fileName, normalized));
     }
 
+    /// <summary> Performs case-insensitive wildcard matching supporting <c>*</c> and <c>?</c>. </summary>
     public static bool WildcardMatch(string text, string pattern)
     {
         if (pattern == "*" || pattern == "**")
@@ -425,6 +438,7 @@ internal static class GlobMatcher
         return SimpleWildcardMatch(text, pattern, 0, 0);
     }
 
+    /// <summary> Recursively evaluates wildcard pattern <paramref name="pattern"/> against <paramref name="text"/> from the given indices. </summary>
     private static bool SimpleWildcardMatch(string text, string pattern, int tIdx, int pIdx)
     {
         while (pIdx < pattern.Length && tIdx < text.Length)

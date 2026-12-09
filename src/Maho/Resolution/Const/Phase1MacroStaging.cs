@@ -14,6 +14,15 @@ namespace Maho.Resolution.Const;
 /// </summary>
 internal static class Phase1MacroStaging
 {
+    /// <summary>
+    /// Resolves same-compilation and referenced procedural macros in topological strata and prepares
+    /// a <see cref="IProcMacroEvaluator"/> for <see cref="Passes.MacroExpansionPass"/>.
+    /// </summary>
+    /// <param name="syntaxTrees">Source syntax trees of the current compilation.</param>
+    /// <param name="referencedProjects">Already-resolved referenced project contexts, if any.</param>
+    /// <param name="diagnostics">Diagnostic sink for reporting macro dependency cycles and compile-time errors.</param>
+    /// <param name="options">Compilation options forwarded to Phase-1 resolution.</param>
+    /// <returns>A configured procedural macro evaluator, or <c>null</c> if no procedural macros exist or staging failed due to a cycle.</returns>
     public static IProcMacroEvaluator? PrepareEvaluator(
         IReadOnlyList<SyntaxTree> syntaxTrees,
         IReadOnlyList<ResolutionContext>? referencedProjects,
@@ -65,6 +74,7 @@ internal static class Phase1MacroStaging
         return currentEvaluator;
     }
 
+    /// <summary> Collects all procedural macro declarations across the given syntax trees. </summary>
     private static List<ProcMacroDeclaration> CollectProcMacros(IReadOnlyList<SyntaxTree> trees)
     {
         var result = new List<ProcMacroDeclaration>();
@@ -73,6 +83,7 @@ internal static class Phase1MacroStaging
         return result;
     }
 
+    /// <summary> Recursively collects procedural macro declarations from top-level declarations, namespaces, and types. </summary>
     private static void CollectFromTopLevels(IReadOnlyList<TopLevel> members, List<ProcMacroDeclaration> result)
     {
         foreach (var m in members)
@@ -95,6 +106,7 @@ internal static class Phase1MacroStaging
         }
     }
 
+    /// <summary> Recursively collects procedural macro declarations nested inside type members. </summary>
     private static void CollectFromMembers(IReadOnlyList<Member> members, List<ProcMacroDeclaration> result)
     {
         foreach (var m in members)
@@ -106,6 +118,13 @@ internal static class Phase1MacroStaging
         }
     }
 
+    /// <summary>
+    /// Computes acyclic dependency strata for same-compilation procedural macros, reporting an error if a cycle exists.
+    /// </summary>
+    /// <param name="procMacros">All discovered procedural macro declarations.</param>
+    /// <param name="diagnostics">Diagnostic manager used to report dependency cycles.</param>
+    /// <param name="strata">Receives the dependency-ordered layers of procedural macros.</param>
+    /// <returns><c>true</c> if the dependency graph is acyclic; otherwise <c>false</c>.</returns>
     private static bool TryBuildStrata(
         List<ProcMacroDeclaration> procMacros,
         DiagnosticsManager diagnostics,
@@ -200,6 +219,7 @@ internal static class Phase1MacroStaging
         return true;
     }
 
+    /// <summary> Walks a syntax subtree to record calls or macro invocations referencing other same-compilation procedural macros. </summary>
     private static void CollectDependencies(
         ProcMacroDeclaration self,
         SyntaxNode? node,
@@ -239,6 +259,7 @@ internal static class Phase1MacroStaging
             CollectDependencies(self, child, byKey, deps);
     }
 
+    /// <summary> Re-lexes and re-parses source trees into isolated Phase-1 ASTs filtered to declarations needed by active macro strata. </summary>
     private static List<SyntaxTree> BuildPhase1SyntaxTrees(
         IReadOnlyList<SyntaxTree> sourceTrees,
         HashSet<(ProcMacroKind Kind, string Name)> allowedProcMacros)
@@ -257,6 +278,7 @@ internal static class Phase1MacroStaging
         return result;
     }
 
+    /// <summary> Filters top-level declarations to types, constants, <c>const</c>/intrinsic functions, and enabled procedural macros. </summary>
     private static List<TopLevel> FilterTopLevels(
         IReadOnlyList<TopLevel> members,
         HashSet<(ProcMacroKind Kind, string Name)> allowedProcMacros)
@@ -311,6 +333,7 @@ internal static class Phase1MacroStaging
         return filtered;
     }
 
+    /// <summary> Returns whether a function declaration is marked <c>const</c>, <c>constonly</c>, or with an intrinsic function attribute. </summary>
     private static bool HasConstOrIntrinsicModifier(FunctionDeclaration fn)
     {
         if (HasConstModifier(fn.Signature.Modifiers))
@@ -326,6 +349,7 @@ internal static class Phase1MacroStaging
         return false;
     }
 
+    /// <summary> Returns whether a modifier token list contains <c>const</c> or <c>constonly</c>. </summary>
     private static bool HasConstModifier(IReadOnlyList<Token> modifiers)
     {
         for (int i = 0; i < modifiers.Count; i++)

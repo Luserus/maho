@@ -248,6 +248,7 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
         ValidateMainEntryPoints();
     }
 
+    /// <summary>Resolves top-level statements in <paramref name="root"/> under its synthetic <c>Main</c> function scope.</summary>
     private void ResolveTopLevelStatements(CompilationUnit root)
     {
         var scope = context.GetSyntaxScope(root, context.GlobalScope);
@@ -271,6 +272,7 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
             ResolveTopLevel(member, statementScope, main.Value);
     }
 
+    /// <summary>Recursively resolves top-level block, namespace, expression, return, and <c>goto</c> nodes.</summary>
     private void ResolveTopLevel(TopLevel node, Scope scope, SymbolHandle containingFunction)
     {
         switch (node)
@@ -301,6 +303,7 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
         }
     }
 
+    /// <summary>Resolves applied attributes and parameter declarations on a top-level attribute symbol.</summary>
     private void ResolveAttributeDeclaration(AttributeSymbol symbol, AttributeSignature? syntax)
     {
         if (syntax is null)
@@ -315,6 +318,7 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
         }
     }
 
+    /// <summary>Resolves applied attributes and parameter declarations on a nested attribute symbol.</summary>
     private void ResolveAttributeDeclaration(NestedAttributeSymbol symbol, AttributeSignature? syntax)
     {
         if (syntax is null)
@@ -329,6 +333,10 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
         }
     }
 
+    /// <summary>
+    /// Resolves attributes, base types, implicit bases, callable requirements, generic constraints/parameters,
+    /// and members or variants for a top-level type symbol.
+    /// </summary>
     private void ResolveType(TypeSymbol symbol, TypeDeclaration? syntax)
     {
         if (syntax is null)
@@ -353,6 +361,10 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
             PopulateProductMembers(symbol);
     }
 
+    /// <summary>
+    /// Validates that any <c>This</c> generic parameter on <paramref name="ifaceHandle"/> is instantiated
+    /// with <paramref name="targetSelfType"/> or an enclosing interface <c>This</c> parameter.
+    /// </summary>
     private void ValidateThisArgumentsOnTarget(
         TypeRef ifaceRef,
         SymbolHandle ifaceHandle,
@@ -399,11 +411,16 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
         }
     }
 
+    /// <summary>Constructs the self <see cref="TypeRef"/> for a type symbol, including generic parameters when present.</summary>
     private TypeRef BuildSelfTypeRef(SymbolHandle handle, string name, IReadOnlyList<SymbolHandle> genericParams) =>
         genericParams.Count == 0
             ? TypeRef.Resolved(handle)
             : TypeRef.Generic(handle, name, [.. genericParams.Select(TypeRef.Resolved)]);
 
+    /// <summary>
+    /// Resolves a type or extension base clause, validating sealed/closed inheritance, <c>derived</c> arguments,
+    /// <c>This</c> arguments, duplicate interfaces, and registering interface conformances.
+    /// </summary>
     private List<TypeRef> ResolveBaseTypes(
         TypeBaseClause? baseClause,
         Scope scope,
@@ -550,6 +567,10 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
         return result;
     }
 
+    /// <summary>
+    /// Validates that at most one non-private conformance exists within the current module
+    /// for each target type and interface instantiation pair.
+    /// </summary>
     private void ValidateModuleConformanceUniqueness()
     {
         // Clarification #2 & #3: Within a single module, at most one non-private implementation of a given
@@ -602,6 +623,7 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
         }
     }
 
+    /// <summary>Applies implicit <c>Struct</c> or <c>Enum</c> base types to a top-level type symbol when applicable.</summary>
     private void ApplyImplicitBases(TypeSymbol symbol, TypeDeclaration? syntax)
     {
         if (symbol.TypeKind == TypeKind.Struct)
@@ -616,6 +638,7 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
         }
     }
 
+    /// <summary>Applies implicit <c>Struct</c> or <c>Enum</c> base types to a nested type symbol when applicable.</summary>
     private void ApplyImplicitBases(NestedTypeSymbol symbol, TypeDeclaration? syntax)
     {
         if (symbol.TypeKind == TypeKind.Struct)
@@ -678,6 +701,7 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
         }
     }
 
+    /// <summary>Inserts an implicit <c>Struct</c> or <c>Enum</c> base immediately after any explicit non-interface bases.</summary>
     private List<TypeRef> InsertImplicitStructOrEnumBase(IReadOnlyList<TypeRef> existingBases, TypeRef implicitBaseRef)
     {
         int lastNonInterfaceIndex = -1;
@@ -759,6 +783,10 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
         }
     }
 
+    /// <summary>
+    /// Validates lifecycle operator exclusivity (<c>Destructor</c> NAND <c>Copy</c> and <c>Copy</c> NAND <c>Move</c>)
+    /// for a single concrete type, including its linearized ancestors and instance fields.
+    /// </summary>
     private void ValidateTypeLifecycleCombinations(
         IReadOnlyList<TypeRef> directBases,
         IReadOnlyList<SymbolHandle> linearizedBases,
@@ -880,6 +908,10 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
         }
     }
 
+    /// <summary>
+    /// Synthesizes implicit <c>Copy</c> or <c>Move</c> conformances for concrete non-generic types
+    /// (and generic types with unconditional <c>Move</c>) lacking explicit transfer conformances.
+    /// </summary>
     private void SynthesizeImplicitTransferConformances()
     {
         context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Copy, out var copyH);
@@ -971,6 +1003,7 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
         }
     }
 
+    /// <summary>Determines whether <paramref name="ifaceHandle"/> is registered as an operator interface for <paramref name="opKind"/>.</summary>
     private bool HasOperatorOnInterface(SymbolHandle ifaceHandle, OperatorKind opKind)
     {
         var list = context.DiscoveredOperators.GetOperators(opKind);
@@ -982,6 +1015,7 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
         return false;
     }
 
+    /// <summary>Determines whether <paramref name="typeHandle"/> directly matches a registered operator interface for <paramref name="opKind"/>.</summary>
     private bool HasOperatorOnType(SymbolHandle typeHandle, OperatorKind opKind)
     {
         var list = context.DiscoveredOperators.GetOperators(opKind);
@@ -993,6 +1027,10 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
         return false;
     }
 
+    /// <summary>
+    /// Resolves attributes, base types, implicit bases, callable requirements, generic constraints/parameters,
+    /// and members or variants for a nested type symbol.
+    /// </summary>
     private void ResolveType(NestedTypeSymbol symbol, TypeDeclaration? syntax)
     {
         if (syntax is null)
@@ -1017,6 +1055,7 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
             PopulateProductMembers(symbol);
     }
 
+    /// <summary>Populates members and resolves discriminant, union constituents, and enum variant payloads for a sum type.</summary>
     private void ResolveSumType(ISumTypeSymbol sumType, Symbol symbol, TypeDeclaration syntax, Scope scope)
     {
         PopulateSumTypeMembers(sumType, scope);
@@ -1049,6 +1088,7 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
         }
     }
 
+    /// <summary>Resolves generic constraints, generic parameters, and the target type of an alias symbol, verifying constraint compatibility.</summary>
     private void ResolveAlias(AliasSymbol symbol)
     {
         if (symbol.Syntax is null)
@@ -1072,6 +1112,7 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
         symbol.Target = symbol.HasCompatibleConstraints ? target : (symbol.IsGlobalAlias && !target.IsResolved ? TypeRef.Unresolved : TypeRef.Error);
     }
 
+    /// <summary>Checks whether generic arguments supplied to an alias target satisfy the target declaration's sizedness and interface constraints.</summary>
     private bool AliasConstraintsAreCompatible(SymbolHandle target, TypeSyntax targetSyntax, Scope scope)
     {
         var targetParameters = GetGenericParameters(target);
@@ -1121,6 +1162,7 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
         return true;
     }
 
+    /// <summary>Returns the generic parameter handles declared on a type, nested type, or alias symbol.</summary>
     private IReadOnlyList<SymbolHandle> GetGenericParameters(SymbolHandle handle) => handle.Kind switch
     {
         SymbolKind.Type => context.GetTypeSymbol(handle)?.GenericParameters ?? [],
@@ -1129,6 +1171,7 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
         _ => []
     };
 
+    /// <summary>Extracts generic type argument syntax nodes from a type syntax node, unwrapping qualifiers and modifiers.</summary>
     private static IReadOnlyList<TypeSyntax> GetGenericArguments(TypeSyntax syntax)
     {
         switch (syntax)
@@ -1153,6 +1196,10 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
         }
     }
 
+    /// <summary>
+    /// Recursively determines whether <paramref name="candidate"/> satisfies the <paramref name="required"/>
+    /// type or built-in layout/ownership constraint (<c>Layout</c>, <c>Sized</c>, <c>Unsized</c>, <c>Transfer</c>, <c>Copy</c>, <c>Move</c>).
+    /// </summary>
     internal static bool SatisfiesConstraint(ResolutionContext context, SymbolHandle candidate, SymbolHandle required, HashSet<SymbolHandle> visited, bool isInheritedTypeAncestor = false)
     {
         if (candidate == required)
@@ -1295,6 +1342,10 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
         return false;
     }
 
+    /// <summary>
+    /// Checks whether <paramref name="requiredHandle"/> is an ownership transfer hierarchy intrinsic
+    /// (<c>Transfer</c>, <c>Copy</c>, or <c>Move</c>) and evaluates whether <paramref name="argType"/> satisfies it.
+    /// </summary>
     internal static bool TrySatisfiesTransferHierarchyConstraint(
         ResolutionContext context,
         TypeRef argType,
@@ -1331,6 +1382,7 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
         return false;
     }
 
+    /// <summary>Resolves type constraints, target type, and implemented interface bases for an extension symbol.</summary>
     private void ResolveExtension(ExtensionSymbol ext)
     {
         if (ext.Syntax is null)

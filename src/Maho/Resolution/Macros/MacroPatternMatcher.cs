@@ -14,6 +14,7 @@ internal sealed class MacroMatchBindings
     public Dictionary<SymbolPart, List<IReadOnlyList<Token>>> VariadicPacks { get; }
     public Dictionary<SymbolPart, List<MacroMatchBindings>> RepeatGroups { get; }
 
+    /// <summary>Initializes an empty <see cref="MacroMatchBindings"/> instance.</summary>
     public MacroMatchBindings()
     {
         Scalars = new Dictionary<SymbolPart, CapturedFragment>();
@@ -21,6 +22,7 @@ internal sealed class MacroMatchBindings
         RepeatGroups = new Dictionary<SymbolPart, List<MacroMatchBindings>>();
     }
 
+    /// <summary>Initializes a shallow copy of another <see cref="MacroMatchBindings"/> instance for backtracking.</summary>
     private MacroMatchBindings(MacroMatchBindings other)
     {
         Scalars = new Dictionary<SymbolPart, CapturedFragment>(other.Scalars);
@@ -28,6 +30,7 @@ internal sealed class MacroMatchBindings
         RepeatGroups = new Dictionary<SymbolPart, List<MacroMatchBindings>>(other.RepeatGroups);
     }
 
+    /// <summary>Creates a cloned <see cref="MacroMatchBindings"/> for isolated backtracking branches.</summary>
     public MacroMatchBindings Clone() => new(this);
 }
 
@@ -37,6 +40,13 @@ internal sealed class MacroMatchBindings
 /// </summary>
 internal static class MacroPatternMatcher
 {
+    /// <summary>
+    /// Attempts to match a macro arm's pattern against the invocation's body tokens.
+    /// </summary>
+    /// <param name="arm">The macro arm syntax containing the pattern to match.</param>
+    /// <param name="invocation">The macro invocation whose body tokens are matched.</param>
+    /// <param name="sourceText">The source text used when invoking fragment parsing.</param>
+    /// <returns>The captured bindings if the entire body token sequence matches; otherwise <c>null</c>.</returns>
     public static MacroMatchBindings? TryMatchArm(MacroArmSyntax arm, MacroInvocationExpression invocation, SourceText sourceText)
     {
         if (arm.Pattern is null)
@@ -64,6 +74,7 @@ internal static class MacroPatternMatcher
         return ok ? matched : null;
     }
 
+    /// <summary>Recursively matches a sequence of pattern nodes starting at <paramref name="nodeIdx"/> and <paramref name="pos"/>, invoking <paramref name="onEnd"/> upon completion.</summary>
     private static bool MatchSequence(
         IReadOnlyList<MacroPatternNode> nodes,
         int nodeIdx,
@@ -148,6 +159,7 @@ internal static class MacroPatternMatcher
         }
     }
 
+    /// <summary>Matches a quantified repetition pattern node (<c>*</c>, <c>+</c>, or <c>?</c>) with optional separator tokens and backtracking.</summary>
     private static bool MatchRepeat(
         MacroPatternRepeatNode rep,
         IReadOnlyList<Token> tokens,
@@ -210,6 +222,7 @@ internal static class MacroPatternMatcher
         return onDone(pos, doneBindings);
     }
 
+    /// <summary>Matches a legacy comma-separated <c>...</c> variadic binding node with backtracking over candidate items.</summary>
     private static bool MatchVariadicBind(
         IReadOnlyList<MacroPatternNode> nodes,
         int nodeIdx,
@@ -283,6 +296,7 @@ internal static class MacroPatternMatcher
         return RecurseItems(pos, expectItem: true);
     }
 
+    /// <summary>Matches a single scalar parameter binding node against candidate token fragments.</summary>
     private static bool MatchSingleBind(
         IReadOnlyList<MacroPatternNode> nodes,
         int nodeIdx,
@@ -314,6 +328,7 @@ internal static class MacroPatternMatcher
         return false;
     }
 
+    /// <summary>Produces candidate token slices and end positions for a parameter of the specified <paramref name="kind"/>.</summary>
     private static List<(int EndPos, IReadOnlyList<Token> Captured)> GetFragmentCandidates(
         MacroParameterKind kind,
         IReadOnlyList<Token> tokens,
@@ -412,6 +427,7 @@ internal static class MacroPatternMatcher
         return results;
     }
 
+    /// <summary>Attempts to parse a token slice as a macro fragment of the given kind without emitting diagnostics.</summary>
     private static bool TryParseSlice(MacroParameterKind kind, List<Token> slice, SourceText sourceText, out int consumed)
     {
         var parseDiags = new DiagnosticsManager(sourceText);
@@ -421,6 +437,7 @@ internal static class MacroPatternMatcher
         return success && parseDiags.Diagnostics.Count == 0;
     }
 
+    /// <summary>Returns the immediate expected literal or opening delimiter token at <paramref name="nextIdx"/>, if deterministic.</summary>
     private static Token? GetExpectedFollowToken(IReadOnlyList<MacroPatternNode> nodes, int nextIdx)
     {
         if (nextIdx >= nodes.Count)
@@ -434,6 +451,7 @@ internal static class MacroPatternMatcher
         };
     }
 
+    /// <summary>Collects all bound variable names declared anywhere inside the given pattern node sequence.</summary>
     private static List<SymbolPart> CollectBoundVariableNames(IReadOnlyList<MacroPatternNode> nodes)
     {
         var result = new List<SymbolPart>();
@@ -441,6 +459,7 @@ internal static class MacroPatternMatcher
         return result;
     }
 
+    /// <summary>Recursively appends all bound variable names found in <paramref name="nodes"/> to <paramref name="result"/>.</summary>
     private static void CollectBoundNamesRecursive(IReadOnlyList<MacroPatternNode> nodes, List<SymbolPart> result)
     {
         foreach (var node in nodes)
@@ -460,6 +479,12 @@ internal static class MacroPatternMatcher
         }
     }
 
+    /// <summary>
+    /// Compares an expected pattern token against an actual invocation token by kind and (for identifiers/literals) ordinal text value.
+    /// </summary>
+    /// <param name="expected">The pattern token.</param>
+    /// <param name="actual">The invocation token.</param>
+    /// <returns><c>true</c> if the tokens match; otherwise <c>false</c>.</returns>
     public static bool TokensMatch(Token expected, Token actual)
     {
         if (expected.Kind != actual.Kind)
@@ -474,6 +499,7 @@ internal static class MacroPatternMatcher
         return true;
     }
 
+    /// <summary>Finds the index of the closing delimiter matching the opening delimiter at <paramref name="openIdx"/>, or <c>-1</c> if unbalanced.</summary>
     private static int FindMatchingDelimiter(IReadOnlyList<Token> tokens, int openIdx, TokenKind openKind, TokenKind closeKind)
     {
         int depth = 0;
@@ -490,6 +516,7 @@ internal static class MacroPatternMatcher
         return -1;
     }
 
+    /// <summary>Finds the index of the next top-level comma (depth 0 across parens, brackets, and braces) starting at <paramref name="start"/>, or <c>tokens.Count</c>.</summary>
     private static int FindTopLevelComma(IReadOnlyList<Token> tokens, int start)
     {
         int paren = 0, bracket = 0, brace = 0;
@@ -508,6 +535,7 @@ internal static class MacroPatternMatcher
         return tokens.Count;
     }
 
+    /// <summary>Copies <paramref name="length"/> tokens starting at <paramref name="start"/> into a new list.</summary>
     private static List<Token> SliceTokens(IReadOnlyList<Token> tokens, int start, int length)
     {
         var slice = new List<Token>(length);
@@ -516,6 +544,7 @@ internal static class MacroPatternMatcher
         return slice;
     }
 
+    /// <summary>Determines whether <paramref name="token"/> is a literal token or boolean/null literal keyword.</summary>
     private static bool IsLiteralToken(Token token) =>
         token.Kind is TokenKind.Integer or TokenKind.Float or TokenKind.String or TokenKind.Char
             or TokenKind.SuffixedInteger or TokenKind.SuffixedFloat or TokenKind.SuffixedString or TokenKind.SuffixedChar ||

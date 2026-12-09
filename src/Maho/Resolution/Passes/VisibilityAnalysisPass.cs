@@ -19,6 +19,10 @@ internal sealed class VisibilityAnalysisPass : ResolutionPass
     private Scope currentScope = null!;
     private SourceText? currentSource;
 
+    /// <summary>
+    /// Validates visibility across top-level types, nested types, functions, methods, properties, and global variables.
+    /// </summary>
+    /// <param name="context">The shared compilation resolution context.</param>
     public override void Resolve(ResolutionContext context)
     {
         this.context = context;
@@ -148,6 +152,9 @@ internal sealed class VisibilityAnalysisPass : ResolutionPass
         }
     }
 
+    /// <summary>
+    /// Checks field type annotations and field initializers inside a type declaration for accessibility violations.
+    /// </summary>
     private void CheckTypeMembers(TypeDeclaration typeDecl)
     {
         if (typeDecl.Body is TypeBlockBody blockBody)
@@ -166,6 +173,9 @@ internal sealed class VisibilityAnalysisPass : ResolutionPass
         }
     }
 
+    /// <summary>
+    /// Checks parameter and return type annotations in a <see cref="FunctionSignature"/> for accessibility violations.
+    /// </summary>
     private void CheckFunctionSignature(FunctionSignature signature)
     {
         if (signature.ReturnType is not null)
@@ -178,6 +188,9 @@ internal sealed class VisibilityAnalysisPass : ResolutionPass
         }
     }
 
+    /// <summary>
+    /// Checks a function or accessor body for accessibility violations.
+    /// </summary>
     private void CheckBody(FunctionBody body)
     {
         switch (body)
@@ -191,6 +204,9 @@ internal sealed class VisibilityAnalysisPass : ResolutionPass
         }
     }
 
+    /// <summary>
+    /// Checks local variable declarations, return expressions, and expression statements for accessibility violations.
+    /// </summary>
     private void CheckLocals(IReadOnlyList<Local> locals)
     {
         foreach (var local in locals)
@@ -214,6 +230,9 @@ internal sealed class VisibilityAnalysisPass : ResolutionPass
         }
     }
 
+    /// <summary>
+    /// Recursively checks an expression for inaccessible member accesses, calls, types, and piecewise struct initializations.
+    /// </summary>
     private void CheckExpression(Expression expr, bool isAssignmentLhs)
     {
         switch (expr)
@@ -378,6 +397,9 @@ internal sealed class VisibilityAnalysisPass : ResolutionPass
         }
     }
 
+    /// <summary>
+    /// Checks accessibility of a resolved member access (distinguishing property getter vs. setter flags).
+    /// </summary>
     private void CheckMemberAccess(MemberAccessExpression access, bool isAssignmentLhs)
     {
         if (!context.ResolvedTree.TryGetReference(access, out var memberHandle))
@@ -401,6 +423,9 @@ internal sealed class VisibilityAnalysisPass : ResolutionPass
         CheckSymbolAccessibility(memberSymbol, span);
     }
 
+    /// <summary>
+    /// Checks accessibility of <paramref name="targetSymbol"/> using field effective accessibility rules when applicable.
+    /// </summary>
     private void CheckSymbolAccessibility(Symbol targetSymbol, TextSpan span)
     {
         if (targetSymbol is FieldSymbol field)
@@ -414,6 +439,9 @@ internal sealed class VisibilityAnalysisPass : ResolutionPass
         CheckAccessibility(targetSymbol, acc, span);
     }
 
+    /// <summary>
+    /// Resolves the enclosing type and optional extension symbol for <paramref name="containingSymbol"/>.
+    /// </summary>
     internal static void ResolveEnclosingContext(
         ResolutionContext context,
         SymbolHandle containingSymbol,
@@ -447,6 +475,9 @@ internal sealed class VisibilityAnalysisPass : ResolutionPass
         }
     }
 
+    /// <summary>
+    /// Searches all fields of <paramref name="structType"/> and returns the first field inaccessible from <paramref name="currentType"/> / <paramref name="currentExtension"/>.
+    /// </summary>
     internal static bool TryFindInaccessibleField(
         ResolutionContext context,
         TypeRef structType,
@@ -470,6 +501,9 @@ internal sealed class VisibilityAnalysisPass : ResolutionPass
         return false;
     }
 
+    /// <summary>
+    /// Returns whether <paramref name="field"/> is accessible from <paramref name="currentType"/> / <paramref name="currentExtension"/>.
+    /// </summary>
     internal static bool IsFieldAccessibleFrom(
         ResolutionContext context,
         FieldSymbol field,
@@ -498,6 +532,9 @@ internal sealed class VisibilityAnalysisPass : ResolutionPass
         return true;
     }
 
+    /// <summary>
+    /// Computes the effective accessibility of <paramref name="field"/> from <paramref name="currentType"/> / <paramref name="currentExtension"/>, returning <c>false</c> when accessed directly within its declaring type.
+    /// </summary>
     private static bool TryGetFieldEffectiveAccessibility(
         ResolutionContext context,
         FieldSymbol field,
@@ -550,6 +587,9 @@ internal sealed class VisibilityAnalysisPass : ResolutionPass
         return IsAccessibilitySatisfied(context, targetSymbol, acc, currentType, currentExtension);
     }
 
+    /// <summary>
+    /// Evaluates whether <paramref name="acc"/> permits access to <paramref name="targetSymbol"/> from <paramref name="currentType"/> / <paramref name="currentExtension"/>.
+    /// </summary>
     private static bool IsAccessibilitySatisfied(
         ResolutionContext context,
         Symbol targetSymbol,
@@ -581,6 +621,9 @@ internal sealed class VisibilityAnalysisPass : ResolutionPass
         return true;
     }
 
+    /// <summary>
+    /// Verifies that <paramref name="acc"/> is satisfied for <paramref name="targetSymbol"/> from the current context, reporting an access diagnostic otherwise.
+    /// </summary>
     private void CheckAccessibility(Symbol targetSymbol, Accessibility acc, TextSpan span, string? memberNameOverride = null)
     {
         if (acc == Accessibility.Public)
@@ -629,6 +672,9 @@ internal sealed class VisibilityAnalysisPass : ResolutionPass
         }
     }
 
+    /// <summary>
+    /// Recursively checks accessibility of a resolved <see cref="TypeRef"/> and any generic type arguments.
+    /// </summary>
     private void CheckTypeRefAccessibility(TypeRef typeRef, TextSpan span)
     {
         if (typeRef.Handle is { } th)
@@ -667,12 +713,18 @@ internal sealed class VisibilityAnalysisPass : ResolutionPass
         }
     }
 
+    /// <summary>
+    /// Checks accessibility of a type syntax node if it has a resolved symbol reference.
+    /// </summary>
     private void CheckTypeSyntaxAccessibility(TypeSyntax syntax)
     {
         if (context.ResolvedTree.TryGetReference(syntax, out var th))
             CheckTypeRefAccessibility(TypeRef.Resolved(th), syntax.GetSpan() ?? default);
     }
 
+    /// <summary>
+    /// Returns whether <paramref name="typeH"/> is equal to or derives from (or is nested within a type deriving from) <paramref name="targetBaseH"/>.
+    /// </summary>
     private static bool IsOrDerivesFrom(ResolutionContext context, SymbolHandle typeH, SymbolHandle targetBaseH)
     {
         if (typeH == targetBaseH)
@@ -695,6 +747,9 @@ internal sealed class VisibilityAnalysisPass : ResolutionPass
         return false;
     }
 
+    /// <summary>
+    /// Returns whether <paramref name="currentH"/> and <paramref name="declaringH"/> are the same type or one is nested within the other.
+    /// </summary>
     private static bool IsWithinTypeHierarchy(ResolutionContext context, SymbolHandle currentH, SymbolHandle declaringH)
     {
         if (currentH == declaringH)
@@ -733,6 +788,9 @@ internal sealed class VisibilityAnalysisPass : ResolutionPass
         return false;
     }
 
+    /// <summary>
+    /// Returns the handle of the type (or parent) declaring <paramref name="symbol"/>, or <c>null</c> for top-level symbols.
+    /// </summary>
     private static SymbolHandle? GetDeclaringTypeHandle(Symbol symbol) => symbol switch
     {
         MethodSymbol m => m.Parent,
@@ -743,6 +801,9 @@ internal sealed class VisibilityAnalysisPass : ResolutionPass
         _ => null
     };
 
+    /// <summary>
+    /// Returns the display name of the declaring type for <paramref name="symbol"/>, falling back to the symbol's own name.
+    /// </summary>
     private string GetDeclaringTypeName(Symbol symbol)
     {
         var parentH = GetDeclaringTypeHandle(symbol);
@@ -752,6 +813,9 @@ internal sealed class VisibilityAnalysisPass : ResolutionPass
         return symbol.Name.Text;
     }
 
+    /// <summary>
+    /// Computes the declared <see cref="Accessibility"/> of <paramref name="symbol"/>, accounting for interface-scoped members and enum parent types.
+    /// </summary>
     private static Accessibility GetAccessibility(Symbol symbol, ResolutionContext context)
     {
         if (symbol is MethodSymbol ms)
@@ -800,6 +864,9 @@ internal sealed class VisibilityAnalysisPass : ResolutionPass
         };
     }
 
+    /// <summary>
+    /// Resolves the effective accessibility of an interface-scoped member from its conformance or parent type/extension.
+    /// </summary>
     private static Accessibility GetInterfaceScopedAccessibility(
         Symbol symbol,
         SymbolHandle? parentHandle,
@@ -826,15 +893,27 @@ internal sealed class VisibilityAnalysisPass : ResolutionPass
         return Accessibility.Public;
     }
 
+    /// <summary>
+    /// Converts <see cref="TypeFlags"/> to <see cref="Accessibility"/>.
+    /// </summary>
     private static Accessibility GetTypeAccessibility(TypeFlags flags, bool isTopLevel) =>
         AccessibilityExtensions.FromTypeFlags(flags, isTopLevel);
 
+    /// <summary>
+    /// Converts <see cref="FunctionFlags"/> to <see cref="Accessibility"/>.
+    /// </summary>
     private static Accessibility GetFunctionAccessibility(FunctionFlags flags, bool isTopLevel) =>
         AccessibilityExtensions.FromFunctionFlags(flags, isTopLevel);
 
+    /// <summary>
+    /// Converts <see cref="VariableFlags"/> to <see cref="Accessibility"/>.
+    /// </summary>
     private static Accessibility GetVariableAccessibility(VariableFlags flags, bool isTopLevel = false) =>
         AccessibilityExtensions.FromVariableFlags(flags, isTopLevel);
 
+    /// <summary>
+    /// Returns the child scope owned by <paramref name="symbol"/>, falling back to its enclosing scope.
+    /// </summary>
     private static Scope GetOwnedScope(Symbol symbol) => symbol switch
     {
         TypeSymbol t => t.EnclosingScope.GetChildScope(ResolutionContext.GetHandle(t)) ?? t.EnclosingScope,

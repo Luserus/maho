@@ -8,6 +8,7 @@ internal sealed class TopLevelConstantDeclaration : TopLevelDeclaration
     public ConstantDeclaration Declaration { get; }
     public Token Semicolon { get; }
 
+    /// <summary> Creates one top-level constant declaration node. </summary>
     public TopLevelConstantDeclaration(ConstantDeclaration declaration, Token semicolon)
     {
         Declaration = declaration;

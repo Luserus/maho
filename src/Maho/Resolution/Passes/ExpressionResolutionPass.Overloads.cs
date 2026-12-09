@@ -32,6 +32,14 @@ internal sealed partial class ExpressionResolutionPass
         int[] ArgRanks,
         bool IsNonGeneric);
 
+    /// <summary>
+    /// Resolves the argument at <paramref name="index"/> of <paramref name="call"/>, reusing any pre-probed result cached during overload resolution.
+    /// </summary>
+    /// <param name="call">The call expression.</param>
+    /// <param name="index">The zero-based argument index.</param>
+    /// <param name="scope">The current lexical scope.</param>
+    /// <param name="containingFunction">Handle to the enclosing function or method symbol.</param>
+    /// <returns>The resolved argument <see cref="TypeRef"/>.</returns>
     private TypeRef ResolveCallArgument(CallExpression call, int index, Scope scope, SymbolHandle containingFunction)
     {
         if (preResolvedCallArgs.TryGetValue(call, out var cached) &&
@@ -44,9 +52,16 @@ internal sealed partial class ExpressionResolutionPass
         return ResolveExpression(call.Arguments[index], scope, containingFunction);
     }
 
+    /// <summary>Builds diagnostic ambiguity candidate entries for a set of competing symbols.</summary>
     private List<AmbiguityCandidate> BuildAmbiguityCandidates(IEnumerable<Symbol> symbols, bool includeParamSignature = false) =>
         ResolutionContext.BuildAmbiguityCandidates(context, symbols, includeParamSignature);
 
+    /// <summary>
+    /// Filters member lookup results to exclude interface-scoped methods and properties unless performing explicit interface access.
+    /// </summary>
+    /// <param name="symbols">The raw candidate member symbols.</param>
+    /// <param name="isExplicitInterfaceAccess">Whether the access targets an explicit interface view.</param>
+    /// <returns>The accessible subset of <paramref name="symbols"/>.</returns>
     private static List<Symbol> FilterAccessibleMembers(IReadOnlyList<Symbol> symbols, bool isExplicitInterfaceAccess)
     {
         var accessible = new List<Symbol>(symbols.Count);
@@ -214,6 +229,19 @@ internal sealed partial class ExpressionResolutionPass
         return true;
     }
 
+    /// <summary>
+    /// Evaluates a single callable overload candidate against a call site, checking static/instance access,
+    /// receiver mutability, parameter arity, explicit or inferred generic arguments, and per-argument conversion ranks.
+    /// </summary>
+    /// <param name="entry">The candidate callable entry and any extension/receiver substitutions.</param>
+    /// <param name="call">The call expression syntax node.</param>
+    /// <param name="probedArgs">Pre-probed non-deferred arguments and deferred lambda arities.</param>
+    /// <param name="isTypeAccess">Whether the call is invoked on a type rather than an instance.</param>
+    /// <param name="memberAccess">The enclosing member access expression, if any.</param>
+    /// <param name="explicitGenericArgs">Explicit generic type arguments provided at the call site, if any.</param>
+    /// <param name="scope">The current lexical scope.</param>
+    /// <param name="containingFunction">Handle to the enclosing function or method symbol.</param>
+    /// <returns>An <see cref="OverloadEvaluation"/> summarizing viability and specificity.</returns>
     private OverloadEvaluation EvaluateOverloadCandidate(
         CallableOverloadEntry entry,
         CallExpression call,
@@ -410,6 +438,14 @@ internal sealed partial class ExpressionResolutionPass
             IsNonGeneric: gpHandles.Count == 0);
     }
 
+    /// <summary>
+    /// Evaluates and caches non-deferred call arguments once before overload scoring while deferring lambda arguments
+    /// (recording only their parameter counts) so target-typed inference remains intact.
+    /// </summary>
+    /// <param name="call">The call expression whose arguments to probe.</param>
+    /// <param name="scope">The current lexical scope.</param>
+    /// <param name="containingFunction">Handle to the enclosing function or method symbol.</param>
+    /// <returns>A per-argument list describing whether each argument is a deferred lambda and its resolved type.</returns>
     private List<(bool IsLambda, int LambdaParamCount, TypeRef ArgType)> ProbeNonDeferredArguments(
         CallExpression call,
         Scope scope,
@@ -438,6 +474,7 @@ internal sealed partial class ExpressionResolutionPass
         return result;
     }
 
+    /// <summary>Unwraps parenthesized and address-of expressions to extract a deferred <see cref="LambdaExpression"/> argument, if any.</summary>
     private static LambdaExpression? UnwrapLambdaFromArgument(Expression expr)
     {
         while (expr is ParenthesizedExpression or UnaryExpression { OperatorToken.Kind: TokenKind.Ampersand })
@@ -447,6 +484,11 @@ internal sealed partial class ExpressionResolutionPass
         return expr as LambdaExpression;
     }
 
+    /// <summary>
+    /// Filters <paramref name="viable"/> to retain only candidates that are not strictly dominated by another viable overload.
+    /// </summary>
+    /// <param name="viable">The list of viable overload evaluations.</param>
+    /// <returns>The non-dominated subset of <paramref name="viable"/>.</returns>
     private List<OverloadEvaluation> FilterNonDominatedOverloads(List<OverloadEvaluation> viable)
     {
         var nonDominated = new List<OverloadEvaluation>();
@@ -468,6 +510,13 @@ internal sealed partial class ExpressionResolutionPass
         return nonDominated;
     }
 
+    /// <summary>
+    /// Determines whether <paramref name="candidate"/> strictly beats <paramref name="other"/> by having at least as good
+    /// conversion ranks on every argument and strictly better on at least one, breaking ties in favor of non-generic overloads.
+    /// </summary>
+    /// <param name="candidate">The candidate overload.</param>
+    /// <param name="other">The competing overload.</param>
+    /// <returns><see langword="true"/> if <paramref name="candidate"/> strictly dominates <paramref name="other"/>; otherwise <see langword="false"/>.</returns>
     private static bool StrictlyBeatsOverload(OverloadEvaluation candidate, OverloadEvaluation other)
     {
         int n = Math.Min(candidate.ArgRanks.Length, other.ArgRanks.Length);
@@ -490,6 +539,7 @@ internal sealed partial class ExpressionResolutionPass
         return false;
     }
 
+    /// <summary>Extracts the value parameter handles, generic parameter handles, and static flag for a callable symbol.</summary>
     private (IReadOnlyList<SymbolHandle> Parameters, IReadOnlyList<SymbolHandle> GenericParameters, bool IsStatic) GetCallableShape(Symbol sym) =>
         sym switch
         {
@@ -498,10 +548,17 @@ internal sealed partial class ExpressionResolutionPass
             _ => ([], [], true)
         };
 
+    /// <summary>Checks whether an unqualified call to <paramref name="sym"/> implicitly binds the enclosing <c>this</c> receiver.</summary>
     private bool IsBoundUnqualifiedCall(Symbol sym) =>
         sym is MethodSymbol m && !m.Flags.HasFlag(FunctionFlags.Static) &&
         m.Parameters.Count > 0 && context.GetParameterSymbol(m.Parameters[0])?.IsReceiver == true;
 
+    /// <summary>
+    /// Computes the minimum required and maximum accepted argument counts for <paramref name="paramHandles"/>, skipping <paramref name="recvSkip"/> receiver parameters.
+    /// </summary>
+    /// <param name="paramHandles">The callable's parameter handles.</param>
+    /// <param name="recvSkip">Number of leading receiver parameters already bound by the call syntax.</param>
+    /// <returns>The inclusive <c>(MinArgs, MaxArgs)</c> bounds.</returns>
     private (int MinArgs, int MaxArgs) ComputeParameterCountBounds(IReadOnlyList<SymbolHandle> paramHandles, int recvSkip)
     {
         int min = 0;
@@ -520,6 +577,7 @@ internal sealed partial class ExpressionResolutionPass
         return (min, isVariadic ? int.MaxValue : total);
     }
 
+    /// <summary>Computes the expected explicit argument count of <paramref name="sym"/> for fallback closest-overload error reporting.</summary>
     private int GetExpectedArgCountForFallback(Symbol sym, bool isTypeAccess, bool isMemberAccess)
     {
         var (paramHandles, _, isStatic) = GetCallableShape(sym);
@@ -529,6 +587,7 @@ internal sealed partial class ExpressionResolutionPass
         return Math.Max(0, paramHandles.Count - skip);
     }
 
+    /// <summary>Checks whether <paramref name="explicitCount"/> explicit generic arguments satisfy the arity bounds of <paramref name="gpHandles"/>.</summary>
     private bool IsExplicitGenericArityCompatible(IReadOnlyList<SymbolHandle> gpHandles, int explicitCount)
     {
         if (gpHandles.Count == 0)

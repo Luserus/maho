@@ -165,6 +165,7 @@ internal sealed partial class Parser
         return left;
     }
 
+    /// <summary> Checks whether the current token sequence starts a lambda expression (<c>x =&gt; ...</c> or <c>(...) [-&gt; T] =&gt; ...</c>). </summary>
     private bool LooksLikeLambda()
     {
         if (CurrentToken.Kind is TokenKind.Identifier &&
@@ -214,6 +215,7 @@ internal sealed partial class Parser
         return false;
     }
 
+    /// <summary> Parses a lambda expression with single-identifier or parenthesized parameters, optional return type, and expression or block body. </summary>
     private LambdaExpression ParseLambdaExpression()
     {
         var parameters = new List<LambdaParameterSyntax>();
@@ -313,6 +315,7 @@ internal sealed partial class Parser
         };
     }
 
+    /// <summary> Parses a <c>nameof(expr)</c> expression. </summary>
     private NameofExpression ParseNameofExpression()
     {
         var keyword = Consume();
@@ -322,6 +325,7 @@ internal sealed partial class Parser
         return new NameofExpression(keyword, openParen, argument, closeParen);
     }
 
+    /// <summary> Parses a <c>default</c> or <c>default(Type)</c> expression. </summary>
     private DefaultExpression ParseDefaultExpression()
     {
         var keyword = Consume();
@@ -336,6 +340,7 @@ internal sealed partial class Parser
         return new DefaultExpression(keyword);
     }
 
+    /// <summary> Parses a <c>&lt;Type&gt;</c> or <c>&lt;Type as Interface&gt;</c> type expression. </summary>
     private Expression ParseTypeOrTypeAsExpression()
     {
         var lessThan = Consume();
@@ -363,6 +368,7 @@ internal sealed partial class Parser
         return new LiteralExpression(token);
     }
 
+    /// <summary> Checks whether a <c>::</c> scope operator (either combined or adjacent colons without trivia) appears at <paramref name="offset"/>. </summary>
     private bool LooksLikeColonColonAt(int offset = 0)
     {
         var first = Peek(offset);
@@ -377,6 +383,7 @@ internal sealed partial class Parser
                second.LeadingTrivia.Length == 0;
     }
 
+    /// <summary> Checks whether the current position starts a turbofish generic argument clause (<c>::&lt;</c>). </summary>
     private bool LooksLikeTurbofish()
     {
         if (!LooksLikeColonColonAt(0))
@@ -386,6 +393,7 @@ internal sealed partial class Parser
         return Peek(afterColon).Kind is TokenKind.LessThanSign;
     }
 
+    /// <summary> Consumes a <c>::</c> operator, merging two adjacent colon tokens if needed. </summary>
     private Token ConsumeColonColon()
     {
         if (CurrentToken.Kind is TokenKind.ColonColon)
@@ -396,6 +404,7 @@ internal sealed partial class Parser
         return new Token(text, new TextSpan(first.Span.Start, second.Span.End - first.Span.Start), TokenKind.ColonColon, first.LeadingTrivia, second.TrailingTrivia);
     }
 
+    /// <summary> Parses an identifier expression or a <c>qualifier::member</c> scope-resolution expression. </summary>
     private Expression ParsePrimaryIdentifierOrScopedExpression()
     {
         if ((CurrentToken.MatchingKind is MatchingKeywordKind.Global || CurrentToken.Kind is TokenKind.Identifier) &&
@@ -416,6 +425,7 @@ internal sealed partial class Parser
         return ParseNamedExpression();
     }
 
+    /// <summary> Parses a simple identifier or generic name expression. </summary>
     private NamedExpression ParseNamedExpression()
     {
         var identifier = Consume();
@@ -430,6 +440,7 @@ internal sealed partial class Parser
         return new IdentifierNameExpression(identifier);
     }
 
+    /// <summary> Attempts to parse optional turbofish (<c>::&lt;...&gt;</c>) or disambiguated expression generic arguments. </summary>
     private bool TryParseOptionalExpressionGenerics(
         out Token? colonColon,
         out Token? lessThan,
@@ -459,6 +470,7 @@ internal sealed partial class Parser
         return false;
     }
 
+    /// <summary> Parses a parenthesized expression or a tuple expression (<c>()</c>, <c>(a, b, ...)</c>). </summary>
     private Expression ParseParenthesizedOrTupleExpression()
     {
         var openParen = Consume(); // consume '('
@@ -496,6 +508,7 @@ internal sealed partial class Parser
         return new ParenthesizedExpression(openParen, firstExpr, rightParen);
     }
 
+    /// <summary> Parses an <c>if</c> expression with an optional <c>else</c> branch. </summary>
     private IfExpression ParseIfExpression()
     {
         var ifKeyword = Consume();
@@ -516,6 +529,7 @@ internal sealed partial class Parser
         return new IfExpression(ifKeyword, openParen, declaration, semicolon, condition, closeParen, thenExpression, elseExpression);
     }
 
+    /// <summary> Parses a <c>while</c> loop expression. </summary>
     private WhileExpression ParseWhileExpression()
     {
         var whileKeyword = Consume();
@@ -526,6 +540,7 @@ internal sealed partial class Parser
         return new WhileExpression(whileKeyword, openParen, declaration, semicolon, condition, closeParen, body);
     }
 
+    /// <summary> Parses a <c>for (... in ...)</c> loop expression. </summary>
     private ForExpression ParseForExpression()
     {
         var forKeyword = Consume();
@@ -561,6 +576,7 @@ internal sealed partial class Parser
         return new ForExpression(forKeyword, openParen, declaration, variableExpr, inKeyword, collection, closeParen, body);
     }
 
+    /// <summary> Parses a control-flow statement (<c>return</c>, <c>throw</c>, <c>yield</c>, <c>goto</c>) wrapped in a synthetic block, or falls back to an expected expression. </summary>
     private Expression ParseEmbeddedStatementOrExpression(string expectedContext)
     {
         if (CurrentToken.Kind is TokenKind.Identifier &&
@@ -581,6 +597,7 @@ internal sealed partial class Parser
         return ParseExpectedExpression(expectedContext, MissingTokenAnchor.AfterPrevious);
     }
 
+    /// <summary> Parses a brace-delimited block of local statements and an optional trailing expression. </summary>
     private (Token OpenBrace, IReadOnlyList<Local> Locals, Expression? FinalExpression, Token CloseBrace) ParseBlock(bool allowFinalExpression)
     {
         var openBrace = Consume();
@@ -622,6 +639,7 @@ internal sealed partial class Parser
         return (openBrace, locals, finalExpression, closeBrace);
     }
 
+    /// <summary> Parses a brace-delimited <see cref="BlockExpression"/> allowing a final expression. </summary>
     private BlockExpression ParseBlockExpression()
     {
         var (openBrace, locals, finalExpression, closeBrace) = ParseBlock(allowFinalExpression: true);
@@ -629,6 +647,7 @@ internal sealed partial class Parser
         return new BlockExpression(openBrace, locals, finalExpression, closeBrace);
     }
 
+    /// <summary> Parses a modified block expression such as <c>unsafe { ... }</c>. </summary>
     private BlockExpression ParseModifiedBlockExpression()
     {
         var modifier = Consume();
@@ -637,6 +656,7 @@ internal sealed partial class Parser
         return new BlockExpression([], [modifier], openBrace, locals, finalExpression, closeBrace);
     }
 
+    /// <summary> Parses a <c>const { ... }</c> compile-time expression block. </summary>
     private ConstExpression ParseConstExpression()
     {
         var constKeyword = Consume();
@@ -645,6 +665,7 @@ internal sealed partial class Parser
         return new ConstExpression(constKeyword, body);
     }
 
+    /// <summary> Parses a bracketed collection expression (<c>[...]</c>) and its trailing modifiers. </summary>
     private CollectionExpression ParseCollectionExpression()
     {
         var leftBracket = Consume();
@@ -655,6 +676,7 @@ internal sealed partial class Parser
         return new CollectionExpression(leftBracket, expressions, rightBracket, modifiers);
     }
 
+    /// <summary> Parses a comma-separated list of expressions up to <paramref name="delimiter"/>, supporting <c>k: v</c> multi-term entries inside brackets. </summary>
     private SeparatedSyntaxList<Expression> ParseExpressionList(TokenKind delimiter)
     {
         List<SyntaxNode> nodesAndSeparators = [];
@@ -690,6 +712,7 @@ internal sealed partial class Parser
         return new SeparatedSyntaxList<Expression>(nodesAndSeparators);
     }
 
+    /// <summary> Parses a brace-enclosed type initializer (<c>{ ... }</c>). </summary>
     private TypeInitializer ParseTypeInitializer()
     {
         var leftBrace = Consume();
@@ -699,6 +722,7 @@ internal sealed partial class Parser
         return new TypeInitializer(leftBrace, expressions, rightBrace);
     }
 
+    /// <summary> Parses a <c>with { ... }</c> object initialization clause. </summary>
     private ObjectWithClause ParseObjectWithClause()
     {
         var withKeyword = Consume();
@@ -712,6 +736,7 @@ internal sealed partial class Parser
         return new ObjectWithClause(withKeyword, initializer);
     }
 
+    /// <summary> Parses trailing modifiers on a collection expression, such as <c>with (...)</c>. </summary>
     private IReadOnlyList<CollectionExpressionModifier> ParseCollectionExpressionModifiers()
     {
         List<CollectionExpressionModifier> modifiers = [];
@@ -722,6 +747,7 @@ internal sealed partial class Parser
         return modifiers;
     }
 
+    /// <summary> Parses a <c>with (...)</c> constructor modifier on a collection expression. </summary>
     private CollectionConstructorModifier ParseCollectionConstructorModifier()
     {
         var withKeyword = Consume();
@@ -732,6 +758,7 @@ internal sealed partial class Parser
         return new CollectionConstructorModifier(withKeyword, openParen, arguments, closeParen);
     }
 
+    /// <summary> Parses a <c>new</c> object, initializer, or array creation expression, including optional allocation generics and arguments. </summary>
     private ObjectCreationExpression ParseObjectCreationExpression()
     {
         var keyword = Consume();
@@ -845,6 +872,7 @@ internal sealed partial class Parser
             objectWithClause);
     }
 
+    /// <summary> Parses a comma-separated call or constructor argument list up to <c>)</c>. </summary>
     private SeparatedSyntaxList<Expression> ParseExpressionArgumentList()
     {
         List<SyntaxNode> nodesAndSeparators = [];
@@ -867,6 +895,7 @@ internal sealed partial class Parser
         return new SeparatedSyntaxList<Expression>(nodesAndSeparators);
     }
 
+    /// <summary> Parses a positional or <c>name: value</c> named call argument. </summary>
     private Expression ParseArgumentExpression()
     {
         if (CurrentToken.Kind is TokenKind.Identifier && Peek().Kind is TokenKind.Colon && Peek(2).Kind is not TokenKind.Colon)
@@ -881,6 +910,7 @@ internal sealed partial class Parser
         return ParseExpectedExpression("in the argument list", MissingTokenAnchor.AfterPrevious);
     }
 
+    /// <summary> Checks whether the upcoming <c>{</c> block looks like a <see cref="TypeInitializer"/> (<c>{}</c> or <c>{ field = ... }</c>). </summary>
     private bool LooksLikeTypeInitializer()
     {
         if (CurrentToken.Kind is not TokenKind.LeftBrace)
@@ -895,6 +925,7 @@ internal sealed partial class Parser
         return false;
     }
 
+    /// <summary> Parses a <c>match (expr) { ... }</c> pattern-matching expression. </summary>
     private MatchExpression ParseMatchExpression()
     {
         var matchKeyword = Consume();
@@ -932,6 +963,7 @@ internal sealed partial class Parser
         return new MatchExpression(matchKeyword, openParen, expression, closeParen, openBrace, arms, closeBrace);
     }
 
+    /// <summary> Parses a <c>try { ... } catch (...) { ... } finally { ... }</c> expression, requiring at least one <c>catch</c> or <c>finally</c> clause. </summary>
     private TryExpression ParseTryExpression()
     {
         var tryKeyword = Consume();
@@ -1013,6 +1045,7 @@ internal sealed partial class Parser
         return new TryExpression(tryKeyword, tryBlock, catchClauses, finallyClause);
     }
 
+    /// <summary> Parses a pattern for a <c>match</c> arm (wildcard, literal, enum variant, type, or parenthesized type pattern). </summary>
     private PatternSyntax ParsePattern()
     {
         // 1. Wildcard '_'

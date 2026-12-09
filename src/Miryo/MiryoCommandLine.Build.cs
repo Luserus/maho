@@ -17,6 +17,16 @@ namespace Miryo;
 
 public static partial class MiryoCommandLine
 {
+    /// <summary>
+    /// Executes the <c>miryo build</c> (or <c>--check</c>) command for a project, workspace, or directory target.
+    /// </summary>
+    /// <param name="args">Command-line arguments following the command verb.</param>
+    /// <param name="stdout">Standard output writer.</param>
+    /// <param name="stderr">Standard error writer.</param>
+    /// <param name="checkOnly">Whether to run semantic checking only without emitting binaries.</param>
+    /// <param name="invocation">Optional parsed CLI invocation metadata.</param>
+    /// <param name="toolchain">Optional toolchain manager override.</param>
+    /// <returns>Zero if the build succeeds; otherwise 1.</returns>
     private static int ExecuteBuild(
         string[] args,
         TextWriter stdout,
@@ -605,6 +615,7 @@ public static partial class MiryoCommandLine
         }
     }
 
+    /// <summary> Converts a PascalCase or camelCase string into lowercase kebab-case. </summary>
     private static string ToKebabCase(string value)
     {
         var result = new StringBuilder(value.Length + 8);
@@ -620,6 +631,7 @@ public static partial class MiryoCommandLine
         return result.ToString();
     }
 
+    /// <summary> Formats a duration using the largest unit (<c>s</c>, <c>ms</c>, <c>µs</c>, or <c>ns</c>) with non-breaking spaces. </summary>
     private static string FormatElapsed(TimeSpan elapsed)
     {
         if (elapsed.TotalSeconds >= 1)
@@ -632,6 +644,7 @@ public static partial class MiryoCommandLine
         return $"{elapsed.Ticks * 100:n0}\u00A0ns";
     }
 
+    /// <summary> Extracts the <c>--color</c> option value from raw command-line arguments, if present. </summary>
     private static string? ExtractColorMode(string[] args)
     {
         for (int i = 0; i < args.Length; i++)
@@ -646,6 +659,10 @@ public static partial class MiryoCommandLine
         return null;
     }
 
+    /// <summary>
+    /// Resolves paths to the <c>mahoc</c> compiler, <c>maho-server</c> daemon, and compiler package directory
+    /// for <paramref name="effectiveVersion"/> using the toolchain manager and configuration fallbacks.
+    /// </summary>
     private static (string? MahocPath, string? ServerPath, string? CompilerPackagePath) ResolveCompilerToolchain(
         string effectiveVersion,
         MiryoConfiguration config,
@@ -664,6 +681,7 @@ public static partial class MiryoCommandLine
         return (mahocPath, serverPath, compilerPackagePath);
     }
 
+    /// <summary> Recursively prints nested child workspaces and project counts as an indented tree. </summary>
     private static void PrintWorkspaceTree(MiryoWorkspace ws, TextWriter stdout, string indent = "  ")
     {
         foreach (var child in ws.ChildWorkspaces)
@@ -676,6 +694,11 @@ public static partial class MiryoCommandLine
         }
     }
 
+    /// <summary>
+    /// Loads a <c>.mrws</c> workspace, computes the pruned topological build plan, compiles each tier
+    /// while skipping dependents of failed projects, and prints per-workspace and overall summaries.
+    /// </summary>
+    /// <returns>Zero if every built project succeeds; otherwise 1.</returns>
     private static int ExecuteWorkspaceBuild(
         string workspaceFilePath,
         List<string> targetProjects,

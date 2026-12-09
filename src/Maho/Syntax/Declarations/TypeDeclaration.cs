@@ -15,7 +15,7 @@ internal sealed class TypeDeclaration : SyntaxNode
     public TypeKind Kind { get; }
     /// <summary> Declared name, including any generic parameter list. </summary>
     public NamedSyntax Name { get; }
-    /// <summary> Optional discriminant type for enums specified via 'with <Type>'. </summary>
+    /// <summary> Optional discriminant type for enums specified via 'with &lt;Type&gt;'. </summary>
     public TypeSyntax? DiscriminantType { get; }
     /// <summary> Constituent types for union declarations, e.g. (A | B | C). </summary>
     public SeparatedSyntaxList<TypeSyntax>? UnionConstituents { get; }

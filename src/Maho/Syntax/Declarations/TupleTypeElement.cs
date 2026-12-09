@@ -9,6 +9,7 @@ internal sealed class TupleTypeElement : SyntaxNode
     /// <summary> Optional identifier name for this tuple element. </summary>
     public Token? Name { get; }
 
+    /// <summary> Creates one tuple type element node. </summary>
     public TupleTypeElement(TypeSyntax type, Token? name = null)
     {
         Type = type;

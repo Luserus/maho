@@ -22,6 +22,7 @@ public sealed class LspTransport
     private readonly Stream output;
     private readonly SemaphoreSlim writeLock = new(1, 1);
 
+    /// <summary>Initializes an LSP transport framing JSON-RPC messages over <paramref name="input"/> and <paramref name="output"/>.</summary>
     public LspTransport(Stream input, Stream output)
     {
         this.input = input ?? throw new ArgumentNullException(nameof(input));
@@ -96,6 +97,7 @@ public sealed class LspTransport
         }
     }
 
+    /// <summary>Reads one CRLF/LF-terminated ASCII header line from <see cref="input"/>, returning <see langword="null"/> at EOF.</summary>
     private async Task<string?> ReadAsciiLineAsync(CancellationToken cancellationToken)
     {
         var bytes = new MemoryStream(64);

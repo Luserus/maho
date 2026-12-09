@@ -75,6 +75,9 @@ internal sealed partial class SymbolDiscoveryPass : ResolutionPass
         context.CurrentTreeFilePath = null;
     }
 
+    /// <summary>
+    /// Parses and registers global alias declarations configured on the compilation options.
+    /// </summary>
     private void RegisterGlobalAliases(IReadOnlyDictionary<string, string> globalAliases)
     {
         foreach (var (aliasName, target) in globalAliases)
@@ -103,6 +106,9 @@ internal sealed partial class SymbolDiscoveryPass : ResolutionPass
         }
     }
 
+    /// <summary>
+    /// Creates a file scope for <paramref name="unit"/>, resolves its using directives, optionally creates top-level <c>Main</c>, and discovers top-level members.
+    /// </summary>
     private void ResolveCompilationUnit(CompilationUnit unit, bool allowTopLevelMain)
     {
         var fileScope = context.CreateScope(context.GlobalScope);
@@ -127,6 +133,9 @@ internal sealed partial class SymbolDiscoveryPass : ResolutionPass
         ResolveTopLevelScope(unit.Members, fileScope, context.GlobalNamespace, topLevelMain, topLevelMainScope);
     }
 
+    /// <summary>
+    /// Iterates through top-level declarations/statements in a scope, tracking the active namespace.
+    /// </summary>
     private NamespaceTrieNode ResolveTopLevelScope(IReadOnlyList<TopLevel> members, Scope scope, NamespaceTrieNode containingNamespace,
                                                    FunctionSymbol? topLevelMain, Scope topLevelMainScope)
     {
@@ -138,6 +147,9 @@ internal sealed partial class SymbolDiscoveryPass : ResolutionPass
         return currentNamespace;
     }
 
+    /// <summary>
+    /// Dispatches symbol discovery for a single top-level declaration or statement and returns the resulting active namespace.
+    /// </summary>
     private NamespaceTrieNode ResolveTopLevel(TopLevel topLevel, Scope scope, NamespaceTrieNode containingNamespace,
                                               FunctionSymbol? topLevelMain, Scope topLevelMainScope)
     {
@@ -208,6 +220,9 @@ internal sealed partial class SymbolDiscoveryPass : ResolutionPass
         }
     }
 
+    /// <summary>
+    /// Binds an <c>extern using</c> module alias in <paramref name="scope"/> or reports an undefined extern module alias diagnostic.
+    /// </summary>
     private void ResolveExternUsingDirective(ExternUsingDirective directive, Scope scope)
     {
         string alias = ResolutionContext.GetSymbolName(directive.AliasName).Last.Text;
@@ -224,6 +239,9 @@ internal sealed partial class SymbolDiscoveryPass : ResolutionPass
         }
     }
 
+    /// <summary>
+    /// Resolves a <c>using</c> directive (including module-qualified namespaces) and adds the target namespace to <paramref name="scope"/>.
+    /// </summary>
     private void ResolveUsingDirective(UsingDirective directive, Scope scope)
     {
         if (directive.Namespace is ScopeQualifiedName scopeQualified)
@@ -248,6 +266,9 @@ internal sealed partial class SymbolDiscoveryPass : ResolutionPass
             scope.UsingNamespaces.Add(nsNode);
     }
 
+    /// <summary>
+    /// Returns whether <paramref name="block"/> has a <c>global</c> modifier.
+    /// </summary>
     private static bool HasGlobalModifier(TopLevelBlockDeclaration block)
     {
         foreach (Token modifier in block.Modifiers)
@@ -257,6 +278,9 @@ internal sealed partial class SymbolDiscoveryPass : ResolutionPass
         return false;
     }
 
+    /// <summary>
+    /// Discovers label symbols in a top-level statement for the synthetic <c>Main</c> function.
+    /// </summary>
     private void DiscoverTopLevelLabels(TopLevelStatement statement, Scope scope, SymbolHandle containingFunction)
     {
         switch (statement)
@@ -267,6 +291,9 @@ internal sealed partial class SymbolDiscoveryPass : ResolutionPass
         }
     }
 
+    /// <summary>
+    /// Declares a namespace node and resolves either a file-scoped or block-scoped namespace body.
+    /// </summary>
     private NamespaceTrieNode ResolveNamespaceDeclaration(NamespaceDeclaration declaration, Scope scope, NamespaceTrieNode containingNamespace,
                                                            FunctionSymbol? topLevelMain, Scope topLevelMainScope)
     {
@@ -296,6 +323,9 @@ internal sealed partial class SymbolDiscoveryPass : ResolutionPass
         return containingNamespace;
     }
 
+    /// <summary>
+    /// Discovers top-level variable symbols (as globals, or as locals of synthetic <c>Main</c> when top-level statements are enabled).
+    /// </summary>
     private void ResolveTopLevelVariableDeclaration(VariableDeclaration declaration, Scope scope, NamespaceTrieNode containingNamespace,
                                                     FunctionSymbol? topLevelMain, Scope topLevelMainScope)
     {
@@ -340,6 +370,9 @@ internal sealed partial class SymbolDiscoveryPass : ResolutionPass
         }
     }
 
+    /// <summary>
+    /// Discovers a top-level type/symbol alias declaration and its generic parameters.
+    /// </summary>
     private AliasSymbol ResolveTopLevelAliasDeclaration(AliasDeclaration declaration, Scope enclosingScope, NamespaceTrieNode containingNamespace)
     {
         Scope ownerScope = containingNamespace == context.GlobalNamespace ? context.GlobalScope : enclosingScope;
@@ -352,6 +385,9 @@ internal sealed partial class SymbolDiscoveryPass : ResolutionPass
         return symbol;
     }
 
+    /// <summary>
+    /// Discovers a member alias declaration inside a type and its generic parameters.
+    /// </summary>
     private void ResolveMemberAliasDeclaration(AliasDeclaration declaration, Scope enclosingScope, SymbolHandle? containingType)
     {
         var aliasScope = context.CreateScope(enclosingScope);
@@ -361,6 +397,9 @@ internal sealed partial class SymbolDiscoveryPass : ResolutionPass
         symbol.GenericParameters = ResolveGenericParameters(declaration.Name, aliasScope, symbol);
     }
 
+    /// <summary>
+    /// Discovers a local alias declaration inside a function or block and its generic parameters.
+    /// </summary>
     private void ResolveLocalAliasDeclaration(AliasDeclaration declaration, Scope enclosingScope, SymbolHandle? containingSymbol)
     {
         var aliasScope = context.CreateScope(enclosingScope);
@@ -370,6 +409,9 @@ internal sealed partial class SymbolDiscoveryPass : ResolutionPass
         symbol.GenericParameters = ResolveGenericParameters(declaration.Name, aliasScope, symbol);
     }
 
+    /// <summary>
+    /// Registers a top-level declarative macro symbol and binds its syntax scope.
+    /// </summary>
     private void ResolveTopLevelMacroDeclaration(MacroDeclaration declaration, Scope enclosingScope, NamespaceTrieNode containingNamespace)
     {
         Scope ownerScope = containingNamespace == context.GlobalNamespace ? context.GlobalScope : enclosingScope;
@@ -377,18 +419,27 @@ internal sealed partial class SymbolDiscoveryPass : ResolutionPass
         context.RegisterSyntaxScope(declaration, enclosingScope);
     }
 
+    /// <summary>
+    /// Registers a member declarative macro symbol and binds its syntax scope.
+    /// </summary>
     private void ResolveMemberMacroDeclaration(MacroDeclaration declaration, Scope enclosingScope, SymbolHandle? containingType)
     {
         context.CreateMacroSymbol(enclosingScope, new SymbolPart(declaration.Name), containingType, declaration);
         context.RegisterSyntaxScope(declaration, enclosingScope);
     }
 
+    /// <summary>
+    /// Registers a local declarative macro symbol and binds its syntax scope.
+    /// </summary>
     private void ResolveLocalMacroDeclaration(MacroDeclaration declaration, Scope enclosingScope, SymbolHandle? containingMethod)
     {
         context.CreateMacroSymbol(enclosingScope, new SymbolPart(declaration.Name), containingMethod, declaration);
         context.RegisterSyntaxScope(declaration, enclosingScope);
     }
 
+    /// <summary>
+    /// Creates and initializes a top-level procedural macro symbol.
+    /// </summary>
     private void ResolveTopLevelProcMacroDeclaration(ProcMacroDeclaration declaration, Scope enclosingScope, NamespaceTrieNode containingNamespace)
     {
         Scope ownerScope = containingNamespace == context.GlobalNamespace ? context.GlobalScope : enclosingScope;
@@ -396,18 +447,27 @@ internal sealed partial class SymbolDiscoveryPass : ResolutionPass
         InitializeProcMacroSymbol(symbol, declaration, enclosingScope);
     }
 
+    /// <summary>
+    /// Creates and initializes a member procedural macro symbol.
+    /// </summary>
     private void ResolveMemberProcMacroDeclaration(ProcMacroDeclaration declaration, Scope enclosingScope, SymbolHandle? containingType)
     {
         var symbol = context.CreateProcMacroSymbol(enclosingScope, new SymbolPart(declaration.Name), containingType, declaration);
         InitializeProcMacroSymbol(symbol, declaration, enclosingScope);
     }
 
+    /// <summary>
+    /// Creates and initializes a local procedural macro symbol.
+    /// </summary>
     private void ResolveLocalProcMacroDeclaration(ProcMacroDeclaration declaration, Scope enclosingScope, SymbolHandle? containingMethod)
     {
         var symbol = context.CreateProcMacroSymbol(enclosingScope, new SymbolPart(declaration.Name), containingMethod, declaration);
         InitializeProcMacroSymbol(symbol, declaration, enclosingScope);
     }
 
+    /// <summary>
+    /// Binds scopes, flags, generic parameters, parameters, derive helpers, and body locals for a <see cref="ProcMacroSymbol"/>.
+    /// </summary>
     private void InitializeProcMacroSymbol(ProcMacroSymbol symbol, ProcMacroDeclaration declaration, Scope enclosingScope)
     {
         var bodyScope = context.CreateScope(enclosingScope);
@@ -429,6 +489,9 @@ internal sealed partial class SymbolDiscoveryPass : ResolutionPass
         ResolveFunctionBody(declaration.Body, bodyScope, handle, handle);
     }
 
+    /// <summary>
+    /// Extracts <c>[DeriveHelper(...)]</c> attribute helper names from a procedural macro's attribute lists.
+    /// </summary>
     private void CollectDeriveHelperAttributes(ProcMacroSymbol symbol, IReadOnlyList<AttributeListSyntax> attributes)
     {
         foreach (var list in attributes)
@@ -450,6 +513,9 @@ internal sealed partial class SymbolDiscoveryPass : ResolutionPass
         }
     }
 
+    /// <summary>
+    /// Discovers a top-level attribute declaration, its flags, scope, and parameters.
+    /// </summary>
     private void ResolveTopLevelAttributeDeclaration(AttributeSignature declaration, Scope enclosingScope, NamespaceTrieNode containingNamespace)
     {
         Scope ownerScope = containingNamespace == context.GlobalNamespace ? context.GlobalScope : enclosingScope;
@@ -467,6 +533,9 @@ internal sealed partial class SymbolDiscoveryPass : ResolutionPass
         symbol.Parameters = DiscoverParameters(declaration, attributeScope, ResolutionContext.GetHandle(symbol));
     }
 
+    /// <summary>
+    /// Discovers a member attribute declaration inside a type, its flags, scope, and parameters.
+    /// </summary>
     private void ResolveMemberAttributeDeclaration(AttributeSignature declaration, Scope enclosingScope, SymbolHandle? containingType)
     {
         var attributeScope = context.CreateScope(enclosingScope);
@@ -482,6 +551,9 @@ internal sealed partial class SymbolDiscoveryPass : ResolutionPass
         symbol.Parameters = DiscoverParameters(declaration, attributeScope, ResolutionContext.GetHandle(symbol));
     }
 
+    /// <summary>
+    /// Discovers a local attribute declaration inside a callable, its flags, scope, and parameters.
+    /// </summary>
     private LocalAttributeSymbol ResolveLocalAttributeDeclaration(AttributeSignature declaration, Scope enclosingScope, SymbolHandle? containingFunction)
     {
         var attributeScope = context.CreateScope(enclosingScope);
@@ -499,6 +571,9 @@ internal sealed partial class SymbolDiscoveryPass : ResolutionPass
         return symbol;
     }
 
+    /// <summary>
+    /// Discovers a top-level type declaration, binds its scope and generic parameters, and resolves its members/variants.
+    /// </summary>
     private void ResolveTopLevelTypeDeclaration(TypeDeclaration declaration, Scope enclosingScope, NamespaceTrieNode containingNamespace)
     {
         Scope ownerScope = containingNamespace == context.GlobalNamespace ? context.GlobalScope : enclosingScope;
@@ -520,6 +595,9 @@ internal sealed partial class SymbolDiscoveryPass : ResolutionPass
         ResolveTypeBody(declaration.Body, typeScope, ResolutionContext.GetHandle(symbol));
     }
 
+    /// <summary>
+    /// Discovers a nested type declaration inside a containing type and resolves its members/variants.
+    /// </summary>
     private void ResolveMemberTypeDeclaration(TypeDeclaration declaration, Scope enclosingScope, SymbolHandle containingType)
     {
         var typeScope = context.CreateScope(enclosingScope);
@@ -538,6 +616,9 @@ internal sealed partial class SymbolDiscoveryPass : ResolutionPass
         ResolveTypeBody(declaration.Body, typeScope, ResolutionContext.GetHandle(symbol));
     }
 
+    /// <summary>
+    /// Discovers a local type declaration inside a callable and resolves its members/variants.
+    /// </summary>
     private LocalTypeSymbol ResolveLocalTypeDeclaration(TypeDeclaration declaration, Scope enclosingScope, SymbolHandle? containingMethod)
     {
         var typeScope = context.CreateScope(enclosingScope);
@@ -558,6 +639,9 @@ internal sealed partial class SymbolDiscoveryPass : ResolutionPass
         return symbol;
     }
 
+    /// <summary>
+    /// Discovers a top-level extension declaration, checks that it declares no fields, and catalogs its extension methods and properties.
+    /// </summary>
     private void ResolveTopLevelExtensionDeclaration(ExtensionDeclaration declaration, Scope enclosingScope, NamespaceTrieNode containingNamespace)
     {
         Scope ownerScope = containingNamespace == context.GlobalNamespace ? context.GlobalScope : enclosingScope;
@@ -608,6 +692,9 @@ internal sealed partial class SymbolDiscoveryPass : ResolutionPass
         }
     }
 
+    /// <summary>
+    /// Resolves the block members or enum variants and associated members within a <see cref="TypeBody"/>.
+    /// </summary>
     private void ResolveTypeBody(TypeBody body, Scope scope, SymbolHandle containingType)
     {
         if (body is TypeBlockBody block)
@@ -652,6 +739,9 @@ internal sealed partial class SymbolDiscoveryPass : ResolutionPass
         }
     }
 
+    /// <summary>
+    /// Dispatches symbol discovery for a single member declaration inside a type or extension body.
+    /// </summary>
     private void ResolveMember(Member member, Scope scope, SymbolHandle containingType)
     {
         switch (member)
@@ -703,6 +793,9 @@ internal sealed partial class SymbolDiscoveryPass : ResolutionPass
         }
     }
 
+    /// <summary>
+    /// Discovers a top-level constant symbol and walks its initializer expression for nested scopes/blocks.
+    /// </summary>
     private void ResolveTopLevelConstantDeclaration(ConstantDeclaration declaration, Scope enclosingScope, NamespaceTrieNode containingNamespace)
     {
         Scope ownerScope = containingNamespace == context.GlobalNamespace ? context.GlobalScope : enclosingScope;
@@ -712,6 +805,9 @@ internal sealed partial class SymbolDiscoveryPass : ResolutionPass
         DiscoverBlockExpressions(declaration.Value, ownerScope, ResolutionContext.GetHandle(symbol), containingMethod: null);
     }
 
+    /// <summary>
+    /// Discovers a member constant symbol on a type and walks its initializer expression for nested scopes/blocks.
+    /// </summary>
     private void ResolveMemberConstantDeclaration(ConstantDeclaration declaration, Scope scope, SymbolHandle containingType)
     {
         var namePart = context.GetScopedSymbolName(declaration.Identifier).Last;
@@ -721,6 +817,9 @@ internal sealed partial class SymbolDiscoveryPass : ResolutionPass
         DiscoverBlockExpressions(declaration.Value, scope, containingType, containingMethod: null);
     }
 
+    /// <summary>
+    /// Discovers a top-level function symbol, binds its scope, flags, generic parameters, parameters, and body.
+    /// </summary>
     private void ResolveTopLevelFunctionDeclaration(FunctionDeclaration declaration, Scope enclosingScope, NamespaceTrieNode containingNamespace)
     {
         Scope ownerScope = containingNamespace == context.GlobalNamespace ? context.GlobalScope : enclosingScope;

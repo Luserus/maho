@@ -5,7 +5,6 @@ using System.Linq;
 using System.Numerics;
 using Maho.Diagnostics;
 using Maho.Resolution.Macros;
-using Maho.Resolution.Passes;
 using Maho.Syntax;
 using Maho.Text;
 
@@ -14,6 +13,7 @@ namespace Maho.Resolution.Const;
 internal sealed class ConstCell
 {
     public ConstVal Value;
+    /// <summary> Initializes a mutable cell holding a compile-time value. </summary>
     public ConstCell(ConstVal value) => Value = value;
 }
 
@@ -47,6 +47,7 @@ internal sealed record ConstTokenTreeValue(
 {
     public bool IsGroup => GroupTokens is not null;
 
+    /// <summary> Flattens this token tree into a linear token sequence, wrapping group tokens in matching delimiters. </summary>
     public List<Token> FlattenTokens(SourceText fallbackSource)
     {
         if (SingleToken is not null)
@@ -80,6 +81,7 @@ internal sealed class ConstDiagBuilderValue
     public bool IsWarning { get; }
     public ConstSpanValue Span { get; }
 
+    /// <summary> Initializes a staged diagnostic builder value for a procedural macro. </summary>
     public ConstDiagBuilderValue(string message, bool isWarning, ConstSpanValue span)
     {
         Message = message;
@@ -110,8 +112,10 @@ internal sealed class ConstVal
     public ConstDiagBuilderValue? DiagVal { get; }
     public ConstCell? CellRef { get; }
 
+    /// <summary> Initializes a <see cref="ConstVal"/> sentinel with only a kind tag. </summary>
     private ConstVal(ConstValKind kind) => Kind = kind;
 
+    /// <summary> Initializes a <see cref="ConstVal"/> with the specified kind and typed payload. </summary>
     private ConstVal(ConstValKind kind, bool b = false, BigInteger? i = null, double f = 0.0, uint c = 0, string? s = null,
         Dictionary<string, ConstCell>? fields = null, string? typeName = null, List<ConstCell>? elements = null,
         List<Token>? tokens = null, ConstTokenTreeValue? tree = null, ConstSpanValue? span = null,
@@ -135,34 +139,51 @@ internal sealed class ConstVal
         CellRef = cellRef;
     }
 
+    /// <summary> Creates a boolean compile-time value. </summary>
     public static ConstVal Bool(bool v) => new(ConstValKind.Bool, b: v);
+    /// <summary> Creates an integer compile-time value. </summary>
     public static ConstVal Int(BigInteger v) => new(ConstValKind.Int, i: v);
+    /// <summary> Creates a floating-point compile-time value. </summary>
     public static ConstVal Float(double v) => new(ConstValKind.Float, f: v);
+    /// <summary> Creates a Unicode scalar character compile-time value. </summary>
     public static ConstVal Char(uint v) => new(ConstValKind.Char, c: v);
+    /// <summary> Creates a string compile-time value. </summary>
     public static ConstVal Str(string v) => new(ConstValKind.Str, s: v);
+    /// <summary> Creates a mutable struct compile-time value from its field cells. </summary>
     public static ConstVal Struct(string? typeName, Dictionary<string, ConstCell> fields) =>
         new(ConstValKind.Struct, fields: fields, typeName: typeName);
+    /// <summary> Creates a mutable array compile-time value from its element cells. </summary>
     public static ConstVal Array(List<ConstCell> elements, string? typeName = null) =>
         new(ConstValKind.Array, elements: elements, typeName: typeName);
+    /// <summary> Creates a tuple compile-time value from its element cells. </summary>
     public static ConstVal Tuple(List<ConstCell> elements) =>
         new(ConstValKind.Tuple, elements: elements);
+    /// <summary> Creates a token-stream compile-time value. </summary>
     public static ConstVal TokenStream(List<Token> tokens) =>
         new(ConstValKind.TokenStream, tokens: tokens);
+    /// <summary> Creates a token-tree compile-time value. </summary>
     public static ConstVal TokenTree(ConstTokenTreeValue tree) =>
         new(ConstValKind.TokenTree, tree: tree);
+    /// <summary> Creates a macro span compile-time value. </summary>
     public static ConstVal MacroSpan(ConstSpanValue span) =>
         new(ConstValKind.MacroSpan, span: span);
+    /// <summary> Creates a macro identifier compile-time value. </summary>
     public static ConstVal MacroIdent(Token token) =>
         new(ConstValKind.MacroIdent, identToken: token);
+    /// <summary> Creates a macro delimiter compile-time value. </summary>
     public static ConstVal MacroDelimiter(TokenKind kind) =>
         new(ConstValKind.MacroDelimiter, delim: kind);
+    /// <summary> Creates a diagnostic-builder compile-time value. </summary>
     public static ConstVal DiagnosticBuilder(ConstDiagBuilderValue diag) =>
         new(ConstValKind.DiagnosticBuilder, diag: diag);
+    /// <summary> Creates a cell-reference value pointing to an existing mutable storage cell. </summary>
     public static ConstVal Ref(ConstCell cell) =>
         new(ConstValKind.CellRef, cellRef: cell);
 
+    /// <summary> Follows one level of <see cref="ConstValKind.CellRef"/> indirection if present. </summary>
     public ConstVal Deref() => Kind == ConstValKind.CellRef && CellRef is not null ? CellRef.Value : this;
 
+    /// <summary> Converts this evaluator value into an immutable <see cref="ConstantValue"/>, or <see cref="ConstantValue.None"/> if non-representable. </summary>
     public ConstantValue ToConstantValue()
     {
         var v = Deref();
@@ -175,34 +196,35 @@ internal sealed class ConstVal
             case ConstValKind.Char: return ConstantValue.FromChar(v.CharVal);
             case ConstValKind.Str: return ConstantValue.FromStr(v.StrVal);
             case ConstValKind.Struct when v.StructFields is not null:
-            {
-                var dict = new Dictionary<string, ConstantValue>(StringComparer.Ordinal);
-                foreach (var (k, cell) in v.StructFields)
                 {
-                    var cv = cell.Value.ToConstantValue();
-                    if (cv.Kind == ConstantValueKind.None)
-                        return ConstantValue.None;
-                    dict[k] = cv;
+                    var dict = new Dictionary<string, ConstantValue>(StringComparer.Ordinal);
+                    foreach (var (k, cell) in v.StructFields)
+                    {
+                        var cv = cell.Value.ToConstantValue();
+                        if (cv.Kind == ConstantValueKind.None)
+                            return ConstantValue.None;
+                        dict[k] = cv;
+                    }
+                    return ConstantValue.FromStruct(v.TypeName, dict);
                 }
-                return ConstantValue.FromStruct(v.TypeName, dict);
-            }
             case ConstValKind.Array or ConstValKind.Tuple when v.Elements is not null:
-            {
-                var elems = new List<ConstantValue>(v.Elements.Count);
-                foreach (var cell in v.Elements)
                 {
-                    var cv = cell.Value.ToConstantValue();
-                    if (cv.Kind == ConstantValueKind.None)
-                        return ConstantValue.None;
-                    elems.Add(cv);
+                    var elems = new List<ConstantValue>(v.Elements.Count);
+                    foreach (var cell in v.Elements)
+                    {
+                        var cv = cell.Value.ToConstantValue();
+                        if (cv.Kind == ConstantValueKind.None)
+                            return ConstantValue.None;
+                        elems.Add(cv);
+                    }
+                    return ConstantValue.FromSequence(v.Kind == ConstValKind.Tuple ? "Tuple" : "Array", elems);
                 }
-                return ConstantValue.FromSequence(v.Kind == ConstValKind.Tuple ? "Tuple" : "Array", elems);
-            }
             default:
                 return ConstantValue.None;
         }
     }
 
+    /// <summary> Converts an immutable <see cref="ConstantValue"/> into a mutable <see cref="ConstVal"/> for evaluation. </summary>
     public static ConstVal FromConstantValue(ConstantValue cv) => cv.Kind switch
     {
         ConstantValueKind.Unit => UnitVal,
@@ -241,6 +263,7 @@ internal sealed partial class MahoConstEvaluator : IProcMacroEvaluator
     private SourceText? currentSource;
     private ExpansionOrigin? activeOrigin;
 
+    /// <summary> Sets the active <see cref="MacroExpander"/> used for nested quote token cloning and intrinsic macro expansion. </summary>
     internal void SetActiveExpander(MacroExpander expander) => activeExpander = expander;
 
     private enum FlowControl : byte { None, Return, Break, Continue }
@@ -252,12 +275,14 @@ internal sealed partial class MahoConstEvaluator : IProcMacroEvaluator
         public EvalEnv? Parent { get; }
         public ConstCell? ThisCell { get; }
 
+        /// <summary> Initializes a lexical evaluation scope with an optional parent scope and <c>this</c> receiver cell. </summary>
         public EvalEnv(EvalEnv? parent = null, ConstCell? thisCell = null)
         {
             Parent = parent;
             ThisCell = thisCell;
         }
 
+        /// <summary> Looks up a variable cell by symbol handle or fallback name across the lexical scope chain. </summary>
         public bool TryGetCell(SymbolHandle handle, string? name, out ConstCell cell)
         {
             for (var env = this; env is not null; env = env.Parent)
@@ -271,6 +296,7 @@ internal sealed partial class MahoConstEvaluator : IProcMacroEvaluator
             return false;
         }
 
+        /// <summary> Finds the nearest enclosing <c>this</c> receiver cell in the scope chain. </summary>
         public ConstCell? FindThisCell()
         {
             for (var env = this; env is not null; env = env.Parent)
@@ -281,6 +307,7 @@ internal sealed partial class MahoConstEvaluator : IProcMacroEvaluator
             return null;
         }
 
+        /// <summary> Binds a variable cell in the current scope by both symbol handle and identifier name. </summary>
         public void SetBinding(SymbolHandle handle, string name, ConstCell cell)
         {
             if (handle != default)
@@ -290,6 +317,15 @@ internal sealed partial class MahoConstEvaluator : IProcMacroEvaluator
         }
     }
 
+    /// <summary>
+    /// Initializes a compile-time evaluator bound to a resolution context and step/recursion budgets.
+    /// </summary>
+    /// <param name="context">Resolution context providing symbols, resolved tree references, and intrinsics.</param>
+    /// <param name="diagnostics">Optional diagnostic sink; defaults to <see cref="ResolutionContext.Diagnostics"/>.</param>
+    /// <param name="activeExpander">Optional macro expander for quote hygiene and nested intrinsic token macros.</param>
+    /// <param name="maxSteps">Maximum evaluation steps permitted per top-level evaluation.</param>
+    /// <param name="maxCallDepth">Maximum nested <c>const</c> call stack depth permitted.</param>
+    /// <param name="reportErrors">Whether evaluation failures such as integer overflow emit diagnostics.</param>
     public MahoConstEvaluator(
         ResolutionContext context,
         DiagnosticsManager? diagnostics = null,
@@ -306,6 +342,11 @@ internal sealed partial class MahoConstEvaluator : IProcMacroEvaluator
         this.reportErrors = reportErrors;
     }
 
+    /// <summary>
+    /// Evaluates a constant expression under an empty environment and returns the resulting <see cref="ConstantValue"/>.
+    /// </summary>
+    /// <param name="expr">The expression AST node to evaluate.</param>
+    /// <returns>The evaluated constant value, or <see cref="ConstantValue.None"/> if evaluation failed or aborted.</returns>
     public ConstantValue EvaluateExpression(Expression expr)
     {
         ResetBudget();
@@ -314,6 +355,15 @@ internal sealed partial class MahoConstEvaluator : IProcMacroEvaluator
         return aborted ? ConstantValue.None : val.ToConstantValue();
     }
 
+    /// <summary>
+    /// Executes a procedural macro with raw argument token streams and returns its emitted replacement tokens.
+    /// </summary>
+    /// <param name="procMacro">The procedural macro declaration to execute.</param>
+    /// <param name="arguments">Argument token streams passed to the procedural macro parameters.</param>
+    /// <param name="origin">Expansion origin metadata providing call-site and definition-site spans.</param>
+    /// <param name="callSource">Source buffer of the macro invocation site.</param>
+    /// <param name="diagSink">Diagnostic sink receiving macro-emitted and evaluator errors.</param>
+    /// <returns>The generated token list, or <c>null</c> if execution aborted or did not yield a <c>TokenStream</c>.</returns>
     public List<Token>? EvaluateProcMacro(
         ProcMacroDeclaration procMacro,
         IReadOnlyList<IReadOnlyList<Token>> arguments,
@@ -360,6 +410,7 @@ internal sealed partial class MahoConstEvaluator : IProcMacroEvaluator
         }
     }
 
+    /// <summary> Resolves the <see cref="ProcMacroSymbol"/> matching a procedural macro AST declaration across current and referenced projects. </summary>
     private ProcMacroSymbol? FindProcMacroSymbol(ProcMacroDeclaration decl)
     {
         foreach (var sym in context.ProcMacroSymbols)
@@ -387,6 +438,7 @@ internal sealed partial class MahoConstEvaluator : IProcMacroEvaluator
         return null;
     }
 
+    /// <summary> Binds one procedural macro parameter in <paramref name="env"/> as a <c>TokenStream</c> cell. </summary>
     private static void BindProcParam(EvalEnv env, ProcMacroDeclaration decl, ProcMacroSymbol? sym, int idx, IReadOnlyList<Token> argTokens)
     {
         string paramName = decl.Parameters[idx].Declarator.Identifier.ToString() ?? $"arg{idx}";
@@ -394,6 +446,7 @@ internal sealed partial class MahoConstEvaluator : IProcMacroEvaluator
         env.SetBinding(handle, paramName, new ConstCell(ConstVal.TokenStream([.. argTokens])));
     }
 
+    /// <summary> Resets step budget, call depth, and abort state prior to a fresh top-level evaluation. </summary>
     private void ResetBudget()
     {
         remainingSteps = maxSteps;
@@ -401,6 +454,7 @@ internal sealed partial class MahoConstEvaluator : IProcMacroEvaluator
         aborted = false;
     }
 
+    /// <summary> Consumes one execution step, aborting with a diagnostic if the step budget is exhausted. </summary>
     private bool Step(SyntaxNode? node = null)
     {
         if (aborted)
@@ -419,6 +473,7 @@ internal sealed partial class MahoConstEvaluator : IProcMacroEvaluator
         return true;
     }
 
+    /// <summary> Evaluates a function block or lambda body in <paramref name="env"/>. </summary>
     private ConstVal EvaluateBody(FunctionBody body, EvalEnv env)
     {
         FlowControl flow = FlowControl.None;
@@ -431,6 +486,7 @@ internal sealed partial class MahoConstEvaluator : IProcMacroEvaluator
         return flow == FlowControl.Return ? val : (val.Kind == ConstValKind.None ? ConstVal.UnitVal : val);
     }
 
+    /// <summary> Evaluates a sequence of block statements and an optional trailing expression in <paramref name="env"/>. </summary>
     private ConstVal EvalBlockLocals(IReadOnlyList<Local> locals, Expression? finalExpr, EvalEnv env, out FlowControl flow)
     {
         flow = FlowControl.None;
@@ -455,63 +511,65 @@ internal sealed partial class MahoConstEvaluator : IProcMacroEvaluator
         return last;
     }
 
+    /// <summary> Evaluates a single local statement or declaration and updates control-flow status. </summary>
     private ConstVal EvalLocal(Local local, EvalEnv env, out FlowControl flow)
     {
         flow = FlowControl.None;
         switch (local)
         {
             case LocalVariableDeclarationStatement varDecl:
-            {
-                ConstVal initVal = varDecl.Declaration.Declarator.Initializer is { } init
-                    ? EvalExpr(init.Initializer, env, out flow).Deref()
-                    : ConstVal.UnitVal;
-                if (aborted || flow != FlowControl.None)
-                    return initVal;
-
-                var symHandle = context.ResolvedTree.TryGetReference(varDecl.Declaration, out var h) ? h : default;
-                string name = varDecl.Declaration.Declarator.Identifier.ToString() ?? "";
-                env.SetBinding(symHandle, name, new ConstCell(initVal));
-                return ConstVal.UnitVal;
-            }
-
-            case LocalConstantDeclaration constDecl:
-            {
-                var initVal = EvalExpr(constDecl.Declaration.Value, env, out flow).Deref();
-                if (aborted || flow != FlowControl.None)
-                    return initVal;
-
-                var symHandle = context.ResolvedTree.TryGetReference(constDecl.Declaration, out var h) ? h : default;
-                string name = constDecl.Declaration.Identifier.ToString() ?? "";
-                env.SetBinding(symHandle, name, new ConstCell(initVal));
-                return ConstVal.UnitVal;
-            }
-
-            case LocalReturnStatement retStmt:
-            {
-                ConstVal retVal = retStmt.Statement.Expression is { } re
-                    ? EvalExpr(re, env, out _).Deref()
-                    : ConstVal.UnitVal;
-                flow = FlowControl.Return;
-                return retVal;
-            }
-
-            case LocalExpressionStatement exprStmt:
-            {
-                if (exprStmt.Expression is NamedExpression { Identifier.MatchingKind: MatchingKeywordKind.Break })
                 {
-                    flow = FlowControl.Break;
+                    ConstVal initVal = varDecl.Declaration.Declarator.Initializer is { } init
+                        ? EvalExpr(init.Initializer, env, out flow).Deref()
+                        : ConstVal.UnitVal;
+                    if (aborted || flow != FlowControl.None)
+                        return initVal;
+
+                    var symHandle = context.ResolvedTree.TryGetReference(varDecl.Declaration, out var h) ? h : default;
+                    string name = varDecl.Declaration.Declarator.Identifier.ToString() ?? "";
+                    env.SetBinding(symHandle, name, new ConstCell(initVal));
                     return ConstVal.UnitVal;
                 }
-                var v = EvalExpr(exprStmt.Expression, env, out flow);
-                if (exprStmt.IsFinalExpression && !aborted)
-                    return v.Deref();
-                return v;
-            }
+
+            case LocalConstantDeclaration constDecl:
+                {
+                    var initVal = EvalExpr(constDecl.Declaration.Value, env, out flow).Deref();
+                    if (aborted || flow != FlowControl.None)
+                        return initVal;
+
+                    var symHandle = context.ResolvedTree.TryGetReference(constDecl.Declaration, out var h) ? h : default;
+                    string name = constDecl.Declaration.Identifier.ToString() ?? "";
+                    env.SetBinding(symHandle, name, new ConstCell(initVal));
+                    return ConstVal.UnitVal;
+                }
+
+            case LocalReturnStatement retStmt:
+                {
+                    ConstVal retVal = retStmt.Statement.Expression is { } re
+                        ? EvalExpr(re, env, out _).Deref()
+                        : ConstVal.UnitVal;
+                    flow = FlowControl.Return;
+                    return retVal;
+                }
+
+            case LocalExpressionStatement exprStmt:
+                {
+                    if (exprStmt.Expression is NamedExpression { Identifier.MatchingKind: MatchingKeywordKind.Break })
+                    {
+                        flow = FlowControl.Break;
+                        return ConstVal.UnitVal;
+                    }
+                    var v = EvalExpr(exprStmt.Expression, env, out flow);
+                    if (exprStmt.IsFinalExpression && !aborted)
+                        return v.Deref();
+                    return v;
+                }
         }
 
         return ConstVal.UnitVal;
     }
 
+    /// <summary> Evaluates an expression AST node at compile time. </summary>
     private ConstVal EvalExpr(Expression expr, EvalEnv env, out FlowControl flow)
     {
         flow = FlowControl.None;
@@ -527,12 +585,12 @@ internal sealed partial class MahoConstEvaluator : IProcMacroEvaluator
                 return EvalExpr(paren.Expression, env, out flow);
 
             case ConstExpression constExpr:
-            {
-                bool prevReport = reportErrors;
-                reportErrors = true;
-                try { return EvalBlockLocals(constExpr.Body.Locals, constExpr.Body.FinalExpression, new EvalEnv(env), out flow).Deref(); }
-                finally { reportErrors = prevReport; }
-            }
+                {
+                    bool prevReport = reportErrors;
+                    reportErrors = true;
+                    try { return EvalBlockLocals(constExpr.Body.Locals, constExpr.Body.FinalExpression, new EvalEnv(env), out flow).Deref(); }
+                    finally { reportErrors = prevReport; }
+                }
 
             case BlockExpression blockExpr:
                 return EvalBlockLocals(blockExpr.Locals, blockExpr.FinalExpression, new EvalEnv(env), out flow);
@@ -562,29 +620,29 @@ internal sealed partial class MahoConstEvaluator : IProcMacroEvaluator
                 return EvalMatch(matchExpr, env, out flow);
 
             case TupleExpression tuple:
-            {
-                var items = new List<ConstCell>(tuple.Arguments.Count);
-                foreach (var a in tuple.Arguments)
                 {
-                    items.Add(new ConstCell(EvalExpr(a, env, out flow).Deref()));
-                    if (aborted || flow != FlowControl.None) return ConstVal.NoneVal;
+                    var items = new List<ConstCell>(tuple.Arguments.Count);
+                    foreach (var a in tuple.Arguments)
+                    {
+                        items.Add(new ConstCell(EvalExpr(a, env, out flow).Deref()));
+                        if (aborted || flow != FlowControl.None) return ConstVal.NoneVal;
+                    }
+                    return ConstVal.Tuple(items);
                 }
-                return ConstVal.Tuple(items);
-            }
 
             case ArrayCreationExpression arrCreate:
                 return EvalArrayCreation(arrCreate, env, out flow);
 
             case CollectionExpression col:
-            {
-                var items = new List<ConstCell>(col.Expressions.Count);
-                foreach (var e in col.Expressions)
                 {
-                    items.Add(new ConstCell(EvalExpr(e, env, out flow).Deref()));
-                    if (aborted || flow != FlowControl.None) return ConstVal.NoneVal;
+                    var items = new List<ConstCell>(col.Expressions.Count);
+                    foreach (var e in col.Expressions)
+                    {
+                        items.Add(new ConstCell(EvalExpr(e, env, out flow).Deref()));
+                        if (aborted || flow != FlowControl.None) return ConstVal.NoneVal;
+                    }
+                    return ConstVal.Array(items);
                 }
-                return ConstVal.Array(items);
-            }
 
             case ObjectInitializerExpression objInit:
                 return EvalStructInitializer(objInit, objInit.Type.ToString() ?? string.Empty, objInit.Initializer, env, out flow);
@@ -615,6 +673,7 @@ internal sealed partial class MahoConstEvaluator : IProcMacroEvaluator
         }
     }
 
+    /// <summary> Evaluates an identifier or literal keyword expression, consulting locals, <c>this</c>, and constant symbols. </summary>
     private ConstVal EvalNamed(NamedExpression named, EvalEnv env)
     {
         if (named.Identifier.MatchingKind is MatchingKeywordKind.True) return ConstVal.Bool(true);
@@ -663,66 +722,68 @@ internal sealed partial class MahoConstEvaluator : IProcMacroEvaluator
         return ConstVal.NoneVal;
     }
 
+    /// <summary> Resolves an assignable expression to its underlying mutable <see cref="ConstCell"/>, or <c>null</c> if non-addressable. </summary>
     private ConstCell? EvalLValueCell(Expression lhs, EvalEnv env)
     {
         switch (lhs)
         {
             case NamedExpression named:
-            {
-                if (named.Identifier.MatchingKind is MatchingKeywordKind.This)
-                    return env.FindThisCell();
+                {
+                    if (named.Identifier.MatchingKind is MatchingKeywordKind.This)
+                        return env.FindThisCell();
 
-                context.ResolvedTree.TryGetReference(named, out var handle);
-                return env.TryGetCell(handle, named.Identifier.Value, out var cell) ? cell : null;
-            }
+                    context.ResolvedTree.TryGetReference(named, out var handle);
+                    return env.TryGetCell(handle, named.Identifier.Value, out var cell) ? cell : null;
+                }
 
             case ParenthesizedExpression paren:
                 return EvalLValueCell(paren.Expression, env);
 
             case MemberAccessExpression access:
-            {
-                var target = EvalLValueCell(access.Expression, env)?.Value ?? EvalExpr(access.Expression, env, out _);
-                target = target.Deref();
-                if (target.Kind == ConstValKind.Struct && target.StructFields is { } fields)
                 {
-                    string fieldName = access.Identifier.Value;
-                    if (!fields.TryGetValue(fieldName, out var fc))
+                    var target = EvalLValueCell(access.Expression, env)?.Value ?? EvalExpr(access.Expression, env, out _);
+                    target = target.Deref();
+                    if (target.Kind == ConstValKind.Struct && target.StructFields is { } fields)
                     {
-                        fc = new ConstCell(ConstVal.UnitVal);
-                        fields[fieldName] = fc;
+                        string fieldName = access.Identifier.Value;
+                        if (!fields.TryGetValue(fieldName, out var fc))
+                        {
+                            fc = new ConstCell(ConstVal.UnitVal);
+                            fields[fieldName] = fc;
+                        }
+                        return fc;
                     }
-                    return fc;
+                    if (target.Kind is ConstValKind.Tuple or ConstValKind.Array && target.Elements is { } elems &&
+                        int.TryParse(access.Identifier.Value, out int tupIdx) && tupIdx >= 0 && tupIdx < elems.Count)
+                    {
+                        return elems[tupIdx];
+                    }
+                    return null;
                 }
-                if (target.Kind is ConstValKind.Tuple or ConstValKind.Array && target.Elements is { } elems &&
-                    int.TryParse(access.Identifier.Value, out int tupIdx) && tupIdx >= 0 && tupIdx < elems.Count)
-                {
-                    return elems[tupIdx];
-                }
-                return null;
-            }
 
             case IndexExpression indexExpr when indexExpr.Arguments.Count == 1:
-            {
-                var target = (EvalLValueCell(indexExpr.Expression, env)?.Value ?? EvalExpr(indexExpr.Expression, env, out _)).Deref();
-                var idxVal = EvalExpr(indexExpr.Arguments[0], env, out _).Deref();
-                if (target.Kind is ConstValKind.Array or ConstValKind.Tuple && target.Elements is { } elems && idxVal.Kind == ConstValKind.Int)
                 {
-                    if (idxVal.IntVal >= 0 && idxVal.IntVal < elems.Count)
-                        return elems[(int)idxVal.IntVal];
+                    var target = (EvalLValueCell(indexExpr.Expression, env)?.Value ?? EvalExpr(indexExpr.Expression, env, out _)).Deref();
+                    var idxVal = EvalExpr(indexExpr.Arguments[0], env, out _).Deref();
+                    if (target.Kind is ConstValKind.Array or ConstValKind.Tuple && target.Elements is { } elems && idxVal.Kind == ConstValKind.Int)
+                    {
+                        if (idxVal.IntVal >= 0 && idxVal.IntVal < elems.Count)
+                            return elems[(int)idxVal.IntVal];
 
-                    aborted = true;
-                    diagnostics.ReportInvalidConstExpression(
-                        indexExpr.GetSpan() ?? default,
-                        $"index {idxVal.IntVal} is out of bounds for length {elems.Count}",
-                        indexExpr.GetSource() ?? currentSource);
+                        aborted = true;
+                        diagnostics.ReportInvalidConstExpression(
+                            indexExpr.GetSpan() ?? default,
+                            $"index {idxVal.IntVal} is out of bounds for length {elems.Count}",
+                            indexExpr.GetSource() ?? currentSource);
+                    }
+                    return null;
                 }
-                return null;
-            }
         }
 
         return null;
     }
 
+    /// <summary> Evaluates a simple or compound assignment expression against an addressable target cell. </summary>
     private ConstVal EvalAssignment(AssignmentExpression assign, EvalEnv env, out FlowControl flow)
     {
         flow = FlowControl.None;
@@ -755,13 +816,20 @@ internal sealed partial class MahoConstEvaluator : IProcMacroEvaluator
             return ConstVal.NoneVal;
 
         var updated = ApplyBinaryOp(binOp.Value, cell.Value.Deref(), rhs, assign, context.GetExpressionType(assign.LhsExpression));
-        if (aborted || updated.Kind == ConstValKind.None)
+        if (updated.Kind == ConstValKind.None && !aborted &&
+            TryInvokeResolvedOperator(assign, cell, cell.Value.Deref(), rhs, out var overloadedUpdated, out flow))
+        {
+            updated = overloadedUpdated;
+        }
+
+        if (aborted || flow != FlowControl.None || updated.Kind == ConstValKind.None)
             return ConstVal.NoneVal;
 
         cell.Value = updated;
         return ConstVal.UnitVal;
     }
 
+    /// <summary> Evaluates a unary prefix or postfix expression, including address-of, dereference, increment/decrement, and operator overloads. </summary>
     private ConstVal EvalUnary(UnaryExpression unary, EvalEnv env, out FlowControl flow)
     {
         flow = FlowControl.None;
@@ -801,12 +869,12 @@ internal sealed partial class MahoConstEvaluator : IProcMacroEvaluator
         switch (op)
         {
             case TokenKind.Minus when operand.Kind == ConstValKind.Int:
-            {
-                var neg = -operand.IntVal;
-                if (!CheckFixedWidthIntRange(neg, context.GetExpressionType(unary), unary.OperatorToken.Span, unary.GetSource()))
-                    return ConstVal.NoneVal;
-                return ConstVal.Int(neg);
-            }
+                {
+                    var neg = -operand.IntVal;
+                    if (!CheckFixedWidthIntRange(neg, context.GetExpressionType(unary), unary.OperatorToken.Span, unary.GetSource()))
+                        return ConstVal.NoneVal;
+                    return ConstVal.Int(neg);
+                }
             case TokenKind.Minus when operand.Kind == ConstValKind.Float:
                 return ConstVal.Float(-operand.FloatVal);
             case TokenKind.Plus when operand.Kind is ConstValKind.Int or ConstValKind.Float:
@@ -817,9 +885,13 @@ internal sealed partial class MahoConstEvaluator : IProcMacroEvaluator
                 return ConstVal.Int(~operand.IntVal);
         }
 
+        if (TryInvokeResolvedOperator(unary, EvalLValueCell(unary.Operand, env), operand, null, out var overloadedUnary, out flow))
+            return overloadedUnary;
+
         return ConstVal.NoneVal;
     }
 
+    /// <summary> Evaluates a binary expression with short-circuiting logical operators, scalar folding, or overloaded operator dispatch. </summary>
     private ConstVal EvalBinary(BinaryExpression bin, EvalEnv env, out FlowControl flow)
     {
         flow = FlowControl.None;
@@ -849,9 +921,16 @@ internal sealed partial class MahoConstEvaluator : IProcMacroEvaluator
         if (aborted || flow != FlowControl.None || right.Kind == ConstValKind.None)
             return ConstVal.NoneVal;
 
-        return ApplyBinaryOp(op, left, right, bin, context.GetExpressionType(bin));
+        var scalarResult = ApplyBinaryOp(op, left, right, bin, context.GetExpressionType(bin));
+        if (scalarResult.Kind != ConstValKind.None || aborted)
+            return scalarResult;
+
+        return TryInvokeResolvedOperator(bin, EvalLValueCell(bin.LeftExpression, env), left, right, out var overloadedBin, out flow)
+            ? overloadedBin
+            : ConstVal.NoneVal;
     }
 
+    /// <summary> Applies a built-in binary operator to scalar or token-stream operands, checking division by zero and fixed-width integer range. </summary>
     private ConstVal ApplyBinaryOp(TokenKind op, ConstVal left, ConstVal right, SyntaxNode site, TypeRef? resultType)
     {
         if (left.Kind == ConstValKind.Int && right.Kind == ConstValKind.Int)
@@ -973,6 +1052,7 @@ internal sealed partial class MahoConstEvaluator : IProcMacroEvaluator
         return ConstVal.NoneVal;
     }
 
+    /// <summary> Verifies that an integer result fits within the resolved fixed-width intrinsic integer type, aborting on overflow. </summary>
     private bool CheckFixedWidthIntRange(BigInteger value, TypeRef? targetType, TextSpan span, SourceText? source)
     {
         if (targetType is not { IsResolved: true } tr || tr.IsLiteral || tr.Handle is not { } handle)
@@ -1012,6 +1092,7 @@ internal sealed partial class MahoConstEvaluator : IProcMacroEvaluator
         return ok;
     }
 
+    /// <summary> Evaluates an <c>if</c> expression (with optional declaration) and executes the matching branch. </summary>
     private ConstVal EvalIf(IfExpression ifExpr, EvalEnv env, out FlowControl flow)
     {
         var ifScope = new EvalEnv(env);
@@ -1035,6 +1116,7 @@ internal sealed partial class MahoConstEvaluator : IProcMacroEvaluator
             : ConstVal.UnitVal;
     }
 
+    /// <summary> Evaluates a <c>while</c> loop expression within the step budget until its condition is false or control breaks/returns. </summary>
     private ConstVal EvalWhile(WhileExpression whileExpr, EvalEnv env, out FlowControl flow)
     {
         flow = FlowControl.None;
@@ -1064,6 +1146,7 @@ internal sealed partial class MahoConstEvaluator : IProcMacroEvaluator
         return ConstVal.UnitVal;
     }
 
+    /// <summary> Evaluates a <c>for</c> loop over an array, tuple, or token stream. </summary>
     private ConstVal EvalFor(ForExpression forExpr, EvalEnv env, out FlowControl flow)
     {
         flow = FlowControl.None;
@@ -1101,6 +1184,7 @@ internal sealed partial class MahoConstEvaluator : IProcMacroEvaluator
         return ConstVal.UnitVal;
     }
 
+    /// <summary> Evaluates a <c>match</c> expression against its arms in order and returns the first matching arm's value. </summary>
     private ConstVal EvalMatch(MatchExpression matchExpr, EvalEnv env, out FlowControl flow)
     {
         flow = FlowControl.None;
@@ -1118,6 +1202,7 @@ internal sealed partial class MahoConstEvaluator : IProcMacroEvaluator
         return ConstVal.NoneVal;
     }
 
+    /// <summary> Attempts to match a value against a wildcard, variable, or literal pattern and bind variables in <paramref name="env"/>. </summary>
     private bool TryBindPattern(PatternSyntax pattern, ConstVal value, EvalEnv env)
     {
         switch (pattern)
@@ -1126,23 +1211,24 @@ internal sealed partial class MahoConstEvaluator : IProcMacroEvaluator
                 return true;
 
             case VariablePattern vp:
-            {
-                var h = context.ResolvedTree.TryGetReference(vp, out var vh) ? vh : default;
-                env.SetBinding(h, vp.Name.ToString() ?? "", new ConstCell(value));
-                return true;
-            }
+                {
+                    var h = context.ResolvedTree.TryGetReference(vp, out var vh) ? vh : default;
+                    env.SetBinding(h, vp.Name.ToString() ?? "", new ConstCell(value));
+                    return true;
+                }
 
             case LiteralPattern lp:
-            {
-                var pv = EvalExpr(lp.Literal, env, out _).Deref();
-                return pv.ToConstantValue().Equals(value.ToConstantValue()) && pv.Kind != ConstValKind.None;
-            }
+                {
+                    var pv = EvalExpr(lp.Literal, env, out _).Deref();
+                    return pv.ToConstantValue().Equals(value.ToConstantValue()) && pv.Kind != ConstValKind.None;
+                }
 
             default:
                 return false;
         }
     }
 
+    /// <summary> Evaluates an array creation expression from an explicit element initializer or single constant size. </summary>
     private ConstVal EvalArrayCreation(ArrayCreationExpression arrCreate, EvalEnv env, out FlowControl flow)
     {
         flow = FlowControl.None;
@@ -1174,6 +1260,7 @@ internal sealed partial class MahoConstEvaluator : IProcMacroEvaluator
         return ConstVal.NoneVal;
     }
 
+    /// <summary> Evaluates a struct or variant object initializer, populating default field values before applying explicit assignments. </summary>
     private ConstVal EvalStructInitializer(Expression site, string fallbackTypeName, TypeInitializer initializer, EvalEnv env, out FlowControl flow)
     {
         flow = FlowControl.None;
@@ -1210,6 +1297,7 @@ internal sealed partial class MahoConstEvaluator : IProcMacroEvaluator
         return ConstVal.Struct(typeName, fields);
     }
 
+    /// <summary> Evaluates a constructor call expression by initializing default struct storage and invoking the resolved constructor. </summary>
     private ConstVal EvalConstructorCall(ConstructorCallExpression ctorCall, EvalEnv env, out FlowControl flow)
     {
         flow = FlowControl.None;
@@ -1233,6 +1321,7 @@ internal sealed partial class MahoConstEvaluator : IProcMacroEvaluator
         return ConstVal.NoneVal;
     }
 
+    /// <summary> Evaluates a member access expression for <c>const</c> fields, properties, struct fields, or tuple/array elements. </summary>
     private ConstVal EvalMemberAccess(MemberAccessExpression access, EvalEnv env, out FlowControl flow)
     {
         flow = FlowControl.None;
@@ -1267,6 +1356,7 @@ internal sealed partial class MahoConstEvaluator : IProcMacroEvaluator
         return ConstVal.NoneVal;
     }
 
+    /// <summary> Evaluates an indexing expression on an array, tuple, or overloaded indexer operator, aborting on out-of-bounds access. </summary>
     private ConstVal EvalIndex(IndexExpression indexExpr, EvalEnv env, out FlowControl flow)
     {
         flow = FlowControl.None;
@@ -1291,9 +1381,47 @@ internal sealed partial class MahoConstEvaluator : IProcMacroEvaluator
             return ConstVal.NoneVal;
         }
 
+        if (TryInvokeResolvedOperator(indexExpr, EvalLValueCell(indexExpr.Expression, env), recv, idxVal, out var overloadedIdx, out flow))
+            return overloadedIdx;
+
         return ConstVal.NoneVal;
     }
 
+    /// <summary> Attempts to invoke an overloaded operator method resolved for <paramref name="site"/> if it is <c>const</c> or intrinsic. </summary>
+    private bool TryInvokeResolvedOperator(
+        SyntaxNode site,
+        ConstCell? lhsCell,
+        ConstVal lhsVal,
+        ConstVal? rhsVal,
+        out ConstVal result,
+        out FlowControl flow)
+    {
+        result = ConstVal.NoneVal;
+        flow = FlowControl.None;
+
+        if (!context.ResolvedTree.TryGetReference(site, out var opHandle))
+            return false;
+
+        if (context.GetSymbol(opHandle) is not MethodSymbol opMethod)
+            return false;
+
+        bool isConstOrHook = opMethod.Flags.HasFlag(FunctionFlags.Const) || opMethod.IntrinsicConstSignature is not null;
+        if (!isConstOrHook)
+            return false;
+
+        bool expectsReceiver = !opMethod.Flags.HasFlag(FunctionFlags.Static);
+        ConstCell? recvCell = expectsReceiver ? (lhsCell ?? new ConstCell(lhsVal)) : null;
+        var args = new List<ConstVal>(2);
+        if (!expectsReceiver)
+            args.Add(lhsVal);
+        if (rhsVal is not null)
+            args.Add(rhsVal);
+
+        result = InvokeResolvedCallable(opMethod, recvCell, args, site, out flow);
+        return result.Kind != ConstValKind.None;
+    }
+
+    /// <summary> Evaluates a function or method call expression and invokes the resolved callable. </summary>
     private ConstVal EvalCall(CallExpression call, EvalEnv env, out FlowControl flow)
     {
         flow = FlowControl.None;
@@ -1324,6 +1452,7 @@ internal sealed partial class MahoConstEvaluator : IProcMacroEvaluator
         return InvokeResolvedCallable(calleeSym, receiverCell, args, call, out flow);
     }
 
+    /// <summary> Dispatches a resolved function, method, or procedural macro via bound intrinsic contracts or <c>const</c> body execution. </summary>
     private ConstVal InvokeResolvedCallable(
         Symbol? calleeSym,
         ConstCell? receiverCell,
@@ -1348,10 +1477,6 @@ internal sealed partial class MahoConstEvaluator : IProcMacroEvaluator
                 BuiltinConstIntrinsics.TryGetConstHook(constSig, out var fallbackContract) && fallbackContract is not null)
                 return fallbackContract.Handler(this, receiverCell, args, callSite);
 
-            if (fnSym.IntrinsicSignature is { } runtimeSig && fnSym.Flags.HasFlag(FunctionFlags.Const) &&
-                TryInvokeRuntimeConstFunc(runtimeSig, receiverCell, args, callSite, out var hostResult))
-                return hostResult;
-
             if (!fnSym.Flags.HasFlag(FunctionFlags.Const) || fnSym.Syntax?.Body is not { } fnBody)
                 return ConstVal.NoneVal;
 
@@ -1363,10 +1488,6 @@ internal sealed partial class MahoConstEvaluator : IProcMacroEvaluator
             if (methodSym.IntrinsicConstSignature is { } constSig &&
                 BuiltinConstIntrinsics.TryGetConstHook(constSig, out var fallbackContract) && fallbackContract is not null)
                 return fallbackContract.Handler(this, receiverCell, args, callSite);
-
-            if (methodSym.IntrinsicSignature is { } runtimeSig &&
-                TryInvokeRuntimeConstFunc(runtimeSig, receiverCell, args, callSite, out var hostResult))
-                return hostResult;
 
             if (methodSym.Syntax?.Body is not { } mBody)
                 return ConstVal.NoneVal;
@@ -1383,6 +1504,7 @@ internal sealed partial class MahoConstEvaluator : IProcMacroEvaluator
         return ConstVal.NoneVal;
     }
 
+    /// <summary> Executes a <c>const</c> function or method body with bound generic defaults, parameter values, and recursion depth tracking. </summary>
     private ConstVal InvokeFunctionBody(
         IReadOnlyList<SymbolHandle> paramHandles,
         IReadOnlyList<SymbolHandle> genericHandles,
@@ -1435,6 +1557,7 @@ internal sealed partial class MahoConstEvaluator : IProcMacroEvaluator
         }
     }
 
+    /// <summary> Evaluates an intrinsic <c>$Quote</c> or <c>$QuoteSpanned</c> macro invocation with <c>$var</c> interpolation. </summary>
     private ConstVal EvalMacroInvocation(MacroInvocationExpression macroInv, EvalEnv env, out FlowControl flow)
     {
         flow = FlowControl.None;
@@ -1508,6 +1631,7 @@ internal sealed partial class MahoConstEvaluator : IProcMacroEvaluator
         return ConstVal.NoneVal;
     }
 
+    /// <summary> Appends tokens representing an interpolated compile-time value to a quote output stream. </summary>
     private void AppendInterpolatedConstVal(List<Token> output, ConstVal val, SourceText fallbackSrc)
     {
         switch (val.Kind)
@@ -1522,26 +1646,27 @@ internal sealed partial class MahoConstEvaluator : IProcMacroEvaluator
                 output.Add(val.IdentToken);
                 break;
             case ConstValKind.Int:
-            {
-                string s = val.IntVal.ToString();
-                output.Add(new Token(new SourceText(s), new TextSpan(0, s.Length), TokenKind.Integer, [], []));
-                break;
-            }
+                {
+                    string s = val.IntVal.ToString();
+                    output.Add(new Token(new SourceText(s), new TextSpan(0, s.Length), TokenKind.Integer, [], []));
+                    break;
+                }
             case ConstValKind.Bool:
-            {
-                string s = val.BoolVal ? "true" : "false";
-                output.Add(new Token(new SourceText(s), new TextSpan(0, s.Length), TokenKind.Identifier, [], [], val.BoolVal ? MatchingKeywordKind.True : MatchingKeywordKind.False));
-                break;
-            }
+                {
+                    string s = val.BoolVal ? "true" : "false";
+                    output.Add(new Token(new SourceText(s), new TextSpan(0, s.Length), TokenKind.Identifier, [], [], val.BoolVal ? MatchingKeywordKind.True : MatchingKeywordKind.False));
+                    break;
+                }
             case ConstValKind.Str:
-            {
-                string quoted = $"\"{val.StrVal.Replace("\\", "\\\\").Replace("\"", "\\\"")}\"";
-                output.Add(new Token(new SourceText(quoted), new TextSpan(0, quoted.Length), TokenKind.String, [], []));
-                break;
-            }
+                {
+                    string quoted = $"\"{val.StrVal.Replace("\\", "\\\\").Replace("\"", "\\\"")}\"";
+                    output.Add(new Token(new SourceText(quoted), new TextSpan(0, quoted.Length), TokenKind.String, [], []));
+                    break;
+                }
         }
     }
 
+    /// <summary> Clones a quote template token and attaches an opaque hygiene expansion context when <paramref name="expansionId"/> is non-zero. </summary>
     private Token CloneTokenSimple(Token token, int expansionId, SyntaxContextId templateContext, HashSet<Token> set)
     {
         var cloned = new Token(token.Source, token.Span, token.Kind, token.LeadingTrivia, token.TrailingTrivia, token.MatchingKind, token.CustomValue, token.IsEscapedIdentifier);
@@ -1554,6 +1679,7 @@ internal sealed partial class MahoConstEvaluator : IProcMacroEvaluator
         return cloned;
     }
 
+    /// <summary> Produces the compile-time zero/default value for a resolved primitive or product type. </summary>
     private ConstVal DefaultValueForType(TypeRef type)
     {
         if (type.IsEmptyTuple) return ConstVal.UnitVal;
@@ -1583,6 +1709,7 @@ internal sealed partial class MahoConstEvaluator : IProcMacroEvaluator
         return ConstVal.UnitVal;
     }
 
+    /// <summary> Extracts the type name and field handles from a product type symbol. </summary>
     private static bool TryGetStructFields(Symbol sym, out string name, out IReadOnlyList<SymbolHandle> fields)
     {
         switch (sym)
@@ -1606,12 +1733,14 @@ internal sealed partial class MahoConstEvaluator : IProcMacroEvaluator
         }
     }
 
+    /// <summary> Evaluates a <c>default</c> expression using its resolved expression type. </summary>
     private ConstVal EvalDefault(DefaultExpression defExpr)
     {
         var type = context.GetExpressionType(defExpr) ?? TypeRef.EmptyTuple;
         return DefaultValueForType(type);
     }
 
+    /// <summary> Parses and decodes a scalar literal expression (bool, integer, float, string, or char) into a <see cref="ConstantValue"/>. </summary>
     internal static ConstantValue EvaluateLiteralScalar(LiteralExpression lit)
     {
         var token = lit.Literal;
@@ -1643,6 +1772,7 @@ internal sealed partial class MahoConstEvaluator : IProcMacroEvaluator
         return ConstantValue.None;
     }
 
+    /// <summary> Parses decimal, hexadecimal (<c>0x</c>), or binary (<c>0b</c>) integer literal text with optional underscore separators. </summary>
     private static bool TryParseBigInt(string text, out BigInteger val)
     {
         val = BigInteger.Zero;

@@ -145,12 +145,14 @@ public static class CompilerServerRegistry
         }
     }
 
+    /// <summary>Persists a daemon registration entry under the current user's temporary registry directory.</summary>
     public static void Register(CompilerServerRegistration registration)
     {
         Directory.CreateDirectory(DirectoryPath);
         File.WriteAllText(Path.Combine(DirectoryPath, registration.PipeName + ".json"), JsonSerializer.Serialize(registration, JsonOptions));
     }
 
+    /// <summary>Removes the daemon registration file for <paramref name="pipeName"/> if it exists.</summary>
     public static void Unregister(string pipeName)
     {
         string path = Path.Combine(DirectoryPath, pipeName + ".json");
@@ -159,6 +161,7 @@ public static class CompilerServerRegistry
             File.Delete(path);
     }
 
+    /// <summary>Reads all valid daemon registrations for the current user, deleting any corrupted JSON entries.</summary>
     public static IReadOnlyList<CompilerServerRegistration> GetRegistrations()
     {
         if (!Directory.Exists(DirectoryPath))
@@ -187,6 +190,7 @@ public static class CompilerServerRegistry
 /// <summary>Identity of the compiler package hosting a server daemon.</summary>
 public sealed record CompilerIdentity(string Version, string Fingerprint)
 {
+    /// <summary>Creates a <see cref="CompilerIdentity"/> from a version string using its normalized major.minor form and SHA-256 fingerprint.</summary>
     public static CompilerIdentity ForVersion(string version)
     {
         string norm = CompilerServerEndpoint.NormalizeVersion(version);
@@ -199,6 +203,7 @@ public sealed record CompilerIdentity(string Version, string Fingerprint)
 /// <summary>Builds user- and compiler-specific daemon endpoints.</summary>
 public static class CompilerServerEndpoint
 {
+    /// <summary>Normalizes a version string (with optional <c>v</c> prefix) to <c>major.minor</c> form.</summary>
     public static string NormalizeVersion(string version)
     {
         if (string.IsNullOrWhiteSpace(version))
@@ -225,6 +230,7 @@ public static class CompilerServerEndpoint
         return $"{version}.0";
     }
 
+    /// <summary>Creates a deterministic, user- and version-scoped named pipe identifier.</summary>
     public static string CreatePipeName(string version)
     {
         string norm = NormalizeVersion(version);
@@ -235,5 +241,6 @@ public static class CompilerServerEndpoint
         return $"maho-server-{norm}-{suffix}";
     }
 
+    /// <summary>Creates a deterministic named pipe identifier for <paramref name="compiler"/>.</summary>
     public static string CreatePipeName(CompilerIdentity compiler) => CreatePipeName(compiler.Version);
 }

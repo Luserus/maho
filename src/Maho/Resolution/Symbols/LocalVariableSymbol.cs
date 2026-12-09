@@ -16,6 +16,7 @@ internal sealed class LocalVariableSymbol : Symbol
     public VariableDeclaration? Syntax { get; }
     public SyntaxNode? DeclarationNode { get; internal set; }
 
+    /// <summary> Initializes a new local variable symbol with <see cref="SymbolKind.Variable"/>. </summary>
     public LocalVariableSymbol(SymbolID id, Scope enclosingScope, SymbolPart name, SymbolHandle? parent,
                                 VariableDeclaration? syntax) : base(id, name, enclosingScope)
     {

@@ -9,6 +9,7 @@ internal sealed class BaseTypeItemSyntax : SyntaxNode
     /// <summary> The base class or implemented interface type. </summary>
     public TypeSyntax Type { get; }
 
+    /// <summary> Initializes a new base type entry node. </summary>
     public BaseTypeItemSyntax(Token? visibilityModifier, TypeSyntax type)
     {
         VisibilityModifier = visibilityModifier;

@@ -27,6 +27,11 @@ internal sealed class ConstAnalysisPass : ResolutionPass
     private readonly List<Scope> activeConstBlockScopes = [];
     private readonly HashSet<(int Start, int Length)> reportedSpans = [];
 
+    /// <summary>
+    /// Validates compile-time <c>const</c> boundaries across type fields, globals, callable signatures,
+    /// attributes, top-level statements, and executable bodies.
+    /// </summary>
+    /// <param name="context">The active semantic resolution context.</param>
     public override void Resolve(ResolutionContext context)
     {
         this.context = context;
@@ -171,6 +176,9 @@ internal sealed class ConstAnalysisPass : ResolutionPass
         }
     }
 
+    /// <summary>
+    /// Validates that <c>const</c> fields have initializers and non-<c>const</c> instance fields do not use compile-time-only types.
+    /// </summary>
     private void ValidateTypeFieldSignatures()
     {
         foreach (var field in context.FieldSymbols)
@@ -208,6 +216,7 @@ internal sealed class ConstAnalysisPass : ResolutionPass
         }
     }
 
+    /// <summary>Validates that non-<c>const</c> globals do not have compile-time-only <c>const</c> types.</summary>
     private void ValidateGlobalSignatures()
     {
         foreach (var global in context.GlobalVariableSymbols)
@@ -225,6 +234,9 @@ internal sealed class ConstAnalysisPass : ResolutionPass
         }
     }
 
+    /// <summary>
+    /// Validates parameter, return, and property types across functions, methods, procedural macros, and properties.
+    /// </summary>
     private void ValidateCallableSignatures()
     {
         foreach (var fn in context.FunctionSymbols)
@@ -284,6 +296,9 @@ internal sealed class ConstAnalysisPass : ResolutionPass
         }
     }
 
+    /// <summary>
+    /// Validates that parameters and return types of a callable obey <c>const</c> / <c>constonly</c> rules.
+    /// </summary>
     private void ValidateCallableSignatureTypes(
         IReadOnlyList<SymbolHandle> parameters,
         TypeRef returnType,
@@ -339,6 +354,7 @@ internal sealed class ConstAnalysisPass : ResolutionPass
         }
     }
 
+    /// <summary>Validates that non-<c>const</c> attributes do not accept compile-time <c>const</c> parameter types.</summary>
     private void ValidateAttributeSignatures()
     {
         foreach (var attr in context.AttributeSymbols)
@@ -359,6 +375,7 @@ internal sealed class ConstAnalysisPass : ResolutionPass
         }
     }
 
+    /// <summary>Walks top-level statements and nested namespaces to enforce runtime <c>const</c> boundaries.</summary>
     private void CheckTopLevelStatements(IReadOnlyList<TopLevel> members)
     {
         foreach (var m in members)
@@ -384,6 +401,7 @@ internal sealed class ConstAnalysisPass : ResolutionPass
         }
     }
 
+    /// <summary>Validates <c>const</c> constraints inside a function, method, or accessor body.</summary>
     private void CheckFunctionBody(FunctionBody body)
     {
         switch (body)
@@ -397,12 +415,16 @@ internal sealed class ConstAnalysisPass : ResolutionPass
         }
     }
 
+    /// <summary>Validates <c>const</c> constraints for each local statement in a block.</summary>
     private void CheckLocals(IReadOnlyList<Local> locals)
     {
         foreach (var local in locals)
             CheckLocal(local);
     }
 
+    /// <summary>
+    /// Validates variable declarations, local constants, and expression/control-flow statements against the active <c>const</c> depth.
+    /// </summary>
     private void CheckLocal(Local local)
     {
         switch (local)
@@ -471,6 +493,12 @@ internal sealed class ConstAnalysisPass : ResolutionPass
         }
     }
 
+    /// <summary>
+    /// Recursively validates an expression for <c>const</c> boundary violations, disallowed captures,
+    /// <c>unsafe</c> blocks, and non-<c>const</c> calls or destructors.
+    /// </summary>
+    /// <param name="expr">The expression to inspect.</param>
+    /// <param name="isCalleePosition">Whether <paramref name="expr"/> appears directly as a call target.</param>
     private void CheckExpression(Expression? expr, bool isCalleePosition = false)
     {
         if (expr is null)
@@ -685,6 +713,10 @@ internal sealed class ConstAnalysisPass : ResolutionPass
         }
     }
 
+    /// <summary>
+    /// Validates a named reference against compile-time-only callable value rules, non-<c>const</c> globals,
+    /// and runtime captures inside <c>const</c> blocks.
+    /// </summary>
     private void ValidateNamedReference(NamedExpression named, bool isCalleePosition)
     {
         if (context.ResolvedTree.TryGetReference(named, out var refHandle))
@@ -748,6 +780,10 @@ internal sealed class ConstAnalysisPass : ResolutionPass
         }
     }
 
+    /// <summary>
+    /// Reports an error when a compile-time-only callable or property is referenced as a runtime value
+    /// outside an eligible <c>const</c> or <c>constonly</c> context.
+    /// </summary>
     private void CheckCompileTimeOnlyCallableValueRef(SymbolHandle handle, TextSpan span, SourceText? source)
     {
         var sym = context.GetSymbol(handle);
@@ -779,6 +815,10 @@ internal sealed class ConstAnalysisPass : ResolutionPass
         }
     }
 
+    /// <summary>
+    /// Determines whether a callable signature is compile-time-only due to <c>constonly</c>,
+    /// intrinsic const signatures, or use of <c>const</c> types in its receiver, parameters, or return type.
+    /// </summary>
     private bool IsCompileTimeOnlyCallable(
         IReadOnlyList<SymbolHandle> parameters,
         TypeRef returnType,
@@ -802,6 +842,9 @@ internal sealed class ConstAnalysisPass : ResolutionPass
         return false;
     }
 
+    /// <summary>
+    /// Resolves a symbol handle, looking up function- or method-scoped local variables directly when applicable.
+    /// </summary>
     private Symbol? ResolveSymbol(SymbolHandle handle)
     {
         if (handle.Kind == SymbolKind.Variable)
@@ -815,6 +858,10 @@ internal sealed class ConstAnalysisPass : ResolutionPass
         return context.GetSymbol(handle);
     }
 
+    /// <summary>
+    /// Checks whether invoking or accessing <paramref name="handle"/> is permitted at the current
+    /// <c>const</c> / <c>constonly</c> nesting depth, reporting diagnostics on mismatches.
+    /// </summary>
     private void CheckCallableConstness(SymbolHandle handle, TextSpan span, SourceText? source, bool isOperator = false)
     {
         var sym = context.GetSymbol(handle);
@@ -822,7 +869,6 @@ internal sealed class ConstAnalysisPass : ResolutionPass
             return;
 
         bool isConstCallable;
-        bool isIntrinsic;
         bool isCompileTimeOnly = false;
         bool isConstOnlyCallable = false;
         string kind;
@@ -831,29 +877,25 @@ internal sealed class ConstAnalysisPass : ResolutionPass
         switch (sym)
         {
             case PropertySymbol prop:
-                isConstCallable = prop.Flags.HasFlag(FunctionFlags.Const) || IsConstType(prop.Parent);
-                isIntrinsic = prop.Flags.HasFlag(FunctionFlags.Intrinsic);
+                isConstCallable = prop.Flags.HasFlag(FunctionFlags.Const) || IsBuiltInConstLengthProperty(prop);
                 isCompileTimeOnly = TryFindConstType(prop.Type, out _) || IsConstType(prop.Parent);
                 isConstOnlyCallable = prop.Flags.HasFlag(FunctionFlags.ConstOnly);
                 kind = "property";
                 break;
             case MethodSymbol method:
                 isConstCallable = method.Flags.HasFlag(FunctionFlags.Const) || method.IntrinsicConstSignature is not null;
-                isIntrinsic = method.Flags.HasFlag(FunctionFlags.Intrinsic);
                 isCompileTimeOnly = IsCompileTimeOnlyCallable(method.Parameters, method.ReturnType, method.Parent, method.Flags, method.IntrinsicConstSignature, method.Flags.HasFlag(FunctionFlags.Static));
                 isConstOnlyCallable = method.Flags.HasFlag(FunctionFlags.ConstOnly) || method.IntrinsicConstSignature is not null;
                 kind = "method";
                 break;
             case FunctionSymbol fn:
                 isConstCallable = fn.Flags.HasFlag(FunctionFlags.Const) || fn.IntrinsicConstSignature is not null;
-                isIntrinsic = fn.Flags.HasFlag(FunctionFlags.Intrinsic);
                 isCompileTimeOnly = IsCompileTimeOnlyCallable(fn.Parameters, fn.ReturnType, null, fn.Flags, fn.IntrinsicConstSignature, isStatic: true);
                 isConstOnlyCallable = fn.Flags.HasFlag(FunctionFlags.ConstOnly) || fn.IntrinsicConstSignature is not null;
                 kind = "function";
                 break;
             case ProcMacroSymbol:
                 isConstCallable = true;
-                isIntrinsic = false;
                 isCompileTimeOnly = true;
                 isConstOnlyCallable = true;
                 kind = "procedural macro";
@@ -871,9 +913,9 @@ internal sealed class ConstAnalysisPass : ResolutionPass
             return;
         }
 
-        if (!isConstCallable && !isIntrinsic)
+        if (!isConstCallable)
         {
-            if (isOperator && sym is MethodSymbol opMethod && (IsIntrinsicType(opMethod.Parent) || opMethod.Flags.HasFlag(FunctionFlags.InterfaceScoped)))
+            if (isOperator && sym is MethodSymbol opMethod && IsBuiltInConstOperatorType(opMethod.Parent))
                 return;
 
             ReportConstError(span, $"cannot call non-const {kind} '{name}' inside a 'const' context", source);
@@ -889,6 +931,9 @@ internal sealed class ConstAnalysisPass : ResolutionPass
         }
     }
 
+    /// <summary>
+    /// Reports an error if a reusable <c>const</c> binding attempts to store a move-only type with a destructor.
+    /// </summary>
     private void ValidateReusableConstType(TypeRef type, string bindingName, TextSpan span, SourceText? source)
     {
         if (type.IsError || type.IsUnresolved || type.IsLiteral)
@@ -903,12 +948,18 @@ internal sealed class ConstAnalysisPass : ResolutionPass
         }
     }
 
+    /// <summary>
+    /// Determines whether <paramref name="type"/> or any of its fields/elements has a non-<c>const</c> destructor.
+    /// </summary>
     private bool HasNonConstDestructor(TypeRef type, out string offendingTypeName)
     {
         var visited = new HashSet<SymbolHandle>();
         return HasNonConstDestructorCore(type, visited, out offendingTypeName);
     }
 
+    /// <summary>
+    /// Recursively walks <paramref name="type"/> with cycle detection to locate any non-<c>const</c> destructor.
+    /// </summary>
     private bool HasNonConstDestructorCore(TypeRef type, HashSet<SymbolHandle> visited, out string offendingTypeName)
     {
         offendingTypeName = "";
@@ -962,6 +1013,10 @@ internal sealed class ConstAnalysisPass : ResolutionPass
         return false;
     }
 
+    /// <summary>
+    /// Checks whether <paramref name="typeHandle"/> implements a <see cref="OperatorKind.Destructor"/>
+    /// conformance method that is not marked <c>const</c>.
+    /// </summary>
     private bool HasDirectNonConstDrop(SymbolHandle typeHandle)
     {
         var dtorOps = context.DiscoveredOperators.GetOperators(OperatorKind.Destructor).ToList();
@@ -991,6 +1046,7 @@ internal sealed class ConstAnalysisPass : ResolutionPass
         return false;
     }
 
+    /// <summary>Returns <see langword="true"/> if <paramref name="declScope"/> is enclosed by an active <c>const</c> block scope.</summary>
     private bool IsDeclaredInsideActiveConstBlock(Scope? declScope)
     {
         while (declScope is not null)
@@ -1005,6 +1061,7 @@ internal sealed class ConstAnalysisPass : ResolutionPass
         return false;
     }
 
+    /// <summary>Returns <see langword="true"/> if <paramref name="typeHandle"/> refers to a type marked <see cref="TypeFlags.ConstOnly"/>.</summary>
     private bool IsConstType(SymbolHandle? typeHandle)
     {
         if (typeHandle is null)
@@ -1018,18 +1075,30 @@ internal sealed class ConstAnalysisPass : ResolutionPass
         };
     }
 
-    private bool IsIntrinsicType(SymbolHandle? typeHandle)
+    /// <summary>
+    /// Returns <see langword="true"/> if <paramref name="typeHandle"/> is a built-in scalar or string intrinsic
+    /// whose operators are implicitly usable in <c>const</c> expressions.
+    /// </summary>
+    private bool IsBuiltInConstOperatorType(SymbolHandle? typeHandle)
     {
-        if (typeHandle is null)
+        if (typeHandle is not { } handle)
             return false;
 
-        return context.GetSymbol(typeHandle.Value) switch
-        {
-            TypeSymbol ts => ts.Flags.HasFlag(TypeFlags.Intrinsic),
-            _ => false
-        };
+        if (!context.DiscoveredIntrinsics.TryGetIntrinsicName(context.UnwrapAlias(handle), out var intrinsicName))
+            return false;
+
+        return KnownIntrinsics.IsIntegerType(intrinsicName) ||
+               KnownIntrinsics.IsFloatType(intrinsicName) ||
+               intrinsicName is KnownIntrinsics.Bool or KnownIntrinsics.Char or KnownIntrinsics.Str;
     }
 
+    /// <summary>Returns <see langword="true"/> if <paramref name="prop"/> is a built-in compile-time-evaluable length property.</summary>
+    private static bool IsBuiltInConstLengthProperty(PropertySymbol prop) =>
+        prop.IntrinsicSignature is "Str.Length" or "Slice.Length" or "Array.Length";
+
+    /// <summary>
+    /// Recursively inspects <paramref name="type"/> for any nested or referenced <see cref="TypeFlags.ConstOnly"/> type.
+    /// </summary>
     private bool TryFindConstType(TypeRef type, out string constTypeName)
     {
         if (type.IsError || type.IsUnresolved)
@@ -1086,6 +1155,7 @@ internal sealed class ConstAnalysisPass : ResolutionPass
         return false;
     }
 
+    /// <summary>Reports a <c>const</c> boundary diagnostic once per source span.</summary>
     private void ReportConstError(TextSpan span, string message, SourceText? source)
     {
         if (!reportedSpans.Add((span.Start, span.Length)))

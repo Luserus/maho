@@ -38,6 +38,9 @@ public static partial class MiryoCommandLine
 
     public static string ToolchainVersion => Miryo.Toolchain.MahoPaths.NormalizeVersion(VersionString);
 
+    /// <summary> Executes the Miryo CLI using standard console streams after configuring UTF-8 output. </summary>
+    /// <param name="args">Command-line arguments passed to Miryo.</param>
+    /// <returns>The process exit code.</returns>
     public static int Run(string[] args)
     {
         try
@@ -50,6 +53,11 @@ public static partial class MiryoCommandLine
         return Run(args, Console.Out, Console.Error);
     }
 
+    /// <summary> Parses CLI arguments and dispatches the requested Miryo command. </summary>
+    /// <param name="args">Command-line arguments passed to Miryo.</param>
+    /// <param name="stdout">Writer for standard output.</param>
+    /// <param name="stderr">Writer for standard error diagnostics.</param>
+    /// <returns>The process exit code.</returns>
     public static int Run(string[] args, TextWriter stdout, TextWriter stderr)
     {
         if (args.Length == 0)
@@ -130,6 +138,7 @@ public static partial class MiryoCommandLine
         }
     }
 
+    /// <summary> Extracts the value of a named CLI option from <paramref name="args"/> in <c>--opt val</c> or <c>--opt=val</c> form. </summary>
     private static string? ExtractOptionValue(string[] args, string optionName)
     {
         for (int i = 0; i < args.Length; i++)
@@ -142,6 +151,7 @@ public static partial class MiryoCommandLine
         return null;
     }
 
+    /// <summary> Executes the <c>miryo new</c> command to scaffold a new binary, library, or workspace. </summary>
     private static int ExecuteNew(string[] args, TextWriter stdout, TextWriter stderr, MiryoInvocation? invocation = null)
     {
         string? sub = null;
@@ -332,6 +342,10 @@ public static partial class MiryoCommandLine
         }
     }
 
+    /// <summary>
+    /// Scaffolds a new <c>.mrws</c> workspace (optionally marked <c>Root: true</c>), rejecting root
+    /// workspaces nested inside an existing enclosing workspace.
+    /// </summary>
     private static int CreateNewWorkspace(
         string? workspaceName,
         bool isRoot,
@@ -430,6 +444,7 @@ public static partial class MiryoCommandLine
         }
     }
 
+    /// <summary> Executes the <c>miryo workspace</c> management command (currently <c>setroot</c>). </summary>
     private static int ExecuteWorkspace(string[] args, TextWriter stdout, TextWriter stderr, MiryoInvocation? invocation = null)
     {
         string? sub = null;
@@ -547,6 +562,7 @@ public static partial class MiryoCommandLine
         return 0;
     }
 
+    /// <summary> Updates or inserts <c>Root: true</c> in a <c>.mrws</c> workspace file text. </summary>
     private static string SetWorkspaceRootProperty(string content)
     {
         var lines = content.Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n').ToList();
@@ -582,6 +598,7 @@ public static partial class MiryoCommandLine
         return string.Join(Environment.NewLine, lines);
     }
 
+    /// <summary> Returns whether <paramref name="directoryPath"/> or any ancestor directory contains a <c>.mrws</c> file. </summary>
     private static bool HasAncestorWorkspace(string directoryPath)
     {
         string? current = Path.GetFullPath(directoryPath);
@@ -594,6 +611,10 @@ public static partial class MiryoCommandLine
         return false;
     }
 
+    /// <summary>
+    /// Searches parent directories for an enclosing workspace whose members directly or transitively
+    /// include <paramref name="targetDir"/> or <paramref name="targetWsFile"/>.
+    /// </summary>
     private static bool TryFindEnclosingWorkspace(string targetDir, string? targetWsFile, out string? parentWsPath, out string? parentWsName)
     {
         string? parentDir = Path.GetDirectoryName(Path.GetFullPath(targetDir));
@@ -643,6 +664,7 @@ public static partial class MiryoCommandLine
         return false;
     }
 
+    /// <summary> Recursively checks whether <paramref name="workspace"/> contains a child workspace matching <paramref name="canonicalTargetWsFile"/>. </summary>
     private static bool ContainsWorkspaceFile(MiryoWorkspace workspace, string canonicalTargetWsFile)
     {
         foreach (var child in workspace.ChildWorkspaces)
@@ -654,6 +676,7 @@ public static partial class MiryoCommandLine
         return false;
     }
 
+    /// <summary> Writes any configured extra template files into <paramref name="targetDir"/> without overwriting existing files. </summary>
     private static void WriteExtraTemplateFiles(
         MiryoConfiguration config,
         string sectionName,
@@ -672,6 +695,7 @@ public static partial class MiryoCommandLine
         }
     }
 
+    /// <summary> Normalizes a raw project name into a PascalCase module identifier for template substitution. </summary>
     private static string NormalizeModuleNameForTemplate(string rawName)
     {
         var sb = new StringBuilder(rawName.Length);
@@ -694,6 +718,7 @@ public static partial class MiryoCommandLine
     }
 
 
+    /// <summary> Executes the <c>miryo compiler-server</c> command by delegating to <c>server-manager</c>. </summary>
     private static int ExecuteCompilerServer(
         string[] args,
         TextWriter stdout,
@@ -764,6 +789,7 @@ public static partial class MiryoCommandLine
         return process.ExitCode;
     }
 
+    /// <summary> Executes the <c>miryo clean</c> command to delete <c>target</c>, <c>bin</c>, and <c>obj</c> artifact directories. </summary>
     private static int ExecuteClean(string[] args, TextWriter stdout, TextWriter stderr, MiryoInvocation? invocation = null)
     {
         string? targetDir = null;
@@ -871,6 +897,7 @@ public static partial class MiryoCommandLine
         return 0;
     }
 
+    /// <summary> Writes top-level CLI usage information for Miryo to <paramref name="writer"/>. </summary>
     private static void PrintUsage(TextWriter writer)
     {
         writer.WriteLine(VersionString);
@@ -901,6 +928,7 @@ public static partial class MiryoCommandLine
         writer.WriteLine("  -h, --help               Show this help message");
     }
 
+    /// <summary> Writes CLI usage information for <c>miryo new</c> to <paramref name="writer"/>. </summary>
     private static void PrintNewUsage(TextWriter writer)
     {
         writer.WriteLine("Usage: miryo new <bin|lib|workspace> [Name] [options]");
@@ -920,6 +948,7 @@ public static partial class MiryoCommandLine
         writer.WriteLine("  -h, --help               Show this help text");
     }
 
+    /// <summary> Writes CLI usage information for <c>miryo workspace</c> to <paramref name="writer"/>. </summary>
     private static void PrintWorkspaceUsage(TextWriter writer)
     {
         writer.WriteLine("Usage: miryo workspace <subcommand> [options]");
@@ -934,6 +963,7 @@ public static partial class MiryoCommandLine
         writer.WriteLine("  -h, --help               Show this help text");
     }
 
+    /// <summary> Writes CLI usage information for <c>miryo tool</c> to <paramref name="writer"/>. </summary>
     private static void PrintToolUsage(TextWriter writer)
     {
         writer.WriteLine("Usage: miryo tool <subcommand> [options]");
@@ -959,6 +989,7 @@ public static partial class MiryoCommandLine
         writer.WriteLine("  -h, --help               Show this help text");
     }
 
+    /// <summary> Writes CLI usage information for <c>miryo build</c> to <paramref name="writer"/>. </summary>
     private static void PrintBuildUsage(TextWriter writer)
     {
         writer.WriteLine("Usage: miryo build [path] [options]");
@@ -983,6 +1014,7 @@ public static partial class MiryoCommandLine
     private const string AnsiGreen = "\u001b[32;1m";
     private const string AnsiYellow = "\u001b[33;1m";
 
+    /// <summary> Determines whether ANSI color formatting is enabled based on <paramref name="colorMode"/>, stream redirection, and <c>NO_COLOR</c>. </summary>
     private static bool ShouldUseColors(string? colorMode) => colorMode switch
     {
         "never" or "false" or "off" => false,
@@ -992,16 +1024,21 @@ public static partial class MiryoCommandLine
         _ => Environment.GetEnvironmentVariable("NO_COLOR") == null
     };
 
+    /// <summary> Wraps <paramref name="text"/> in ANSI green formatting when <paramref name="useColors"/> is enabled. </summary>
     private static string FormatSuccess(string text, bool useColors) => useColors ? $"{AnsiGreen}{text}{AnsiReset}" : text;
+    /// <summary> Wraps <paramref name="text"/> in ANSI red formatting when <paramref name="useColors"/> is enabled. </summary>
     private static string FormatFailed(string text, bool useColors) => useColors ? $"{AnsiRed}{text}{AnsiReset}" : text;
+    /// <summary> Wraps an error label in ANSI red formatting when <paramref name="useColors"/> is enabled. </summary>
     private static string FormatError(string text, bool useColors) => useColors ? $"{AnsiRed}{text}{AnsiReset}" : text;
 
+    /// <summary> Formats a <c>succeeded</c> or <c>failed</c> status label with optional ANSI color. </summary>
     private static string FormatStatus(bool success, bool useColors)
     {
         string text = success ? "succeeded" : "failed";
         return success ? FormatSuccess(text, useColors) : FormatFailed(text, useColors);
     }
 
+    /// <summary> Writes a padded pipeline stage label to <paramref name="writer"/> without a trailing newline. </summary>
     private static void StartPipelineStage(TextWriter writer, string stage)
     {
         const int ColumnWidth = 42;
@@ -1010,6 +1047,7 @@ public static partial class MiryoCommandLine
         writer.Flush();
     }
 
+    /// <summary> Completes the current pipeline stage line with its colored status and formatted elapsed duration. </summary>
     private static void CompletePipelineStage(TextWriter writer, bool success, TimeSpan elapsed, bool useColors)
     {
         string status = success

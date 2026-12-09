@@ -9,6 +9,10 @@ namespace Maho.Resolution;
 
 internal sealed partial class DeclarationResolutionPass
 {
+    /// <summary>
+    /// Checks for duplicate top-level type, nested/local type, and type-vs-alias declarations
+    /// within the same namespace or enclosing scope.
+    /// </summary>
     private void CheckDuplicateTypeDeclarations()
     {
         // 1. Top-level types
@@ -89,6 +93,7 @@ internal sealed partial class DeclarationResolutionPass
         }
     }
 
+    /// <summary>Validates a group of same-named top-level types for conflicting partial kinds or duplicate declarations.</summary>
     private void CheckTypeGroup(List<TypeSymbol> group)
     {
         bool allPartial = group.All(static t => t.Flags.HasFlag(TypeFlags.Partial));
@@ -135,6 +140,7 @@ internal sealed partial class DeclarationResolutionPass
         }
     }
 
+    /// <summary>Validates a group of same-named nested or local types for conflicting partial kinds or duplicate declarations.</summary>
     private void CheckNestedTypeGroup(List<NestedTypeSymbol> group)
     {
         var allPartial = group.All(static t => t.Flags.HasFlag(TypeFlags.Partial));
@@ -180,6 +186,7 @@ internal sealed partial class DeclarationResolutionPass
         }
     }
 
+    /// <summary>Detects and reports inheritance cycles across all top-level and nested types.</summary>
     private void CheckCyclicTypeHierarchies()
     {
         var reported = new HashSet<SymbolHandle>();
@@ -209,6 +216,7 @@ internal sealed partial class DeclarationResolutionPass
         }
     }
 
+    /// <summary>Clears the contiguity cache and computes C3 linearized base lists for all top-level and nested types.</summary>
     private void LinearizeAndDeduplicateAllBases()
     {
         TypeContiguityAnalyzer.ClearCache();
@@ -224,6 +232,7 @@ internal sealed partial class DeclarationResolutionPass
         }
     }
 
+    /// <summary>Computes C3 base linearization for a single type symbol, reporting a diagnostic if linearization fails.</summary>
     private void LinearizeType(Symbol typeSymbol, SymbolHandle handle, Action<List<SymbolHandle>> setLinearizedBases)
     {
         if (C3Linearizer.TryLinearize(handle, context, out var linearization))
@@ -240,6 +249,10 @@ internal sealed partial class DeclarationResolutionPass
         }
     }
 
+    /// <summary>
+    /// Validates constructor base initializer clauses: rejects base clauses on non-constructors,
+    /// checks base membership and duplicates, and enforces explicit initialization for bases without parameterless constructors.
+    /// </summary>
     private void ValidateConstructorBaseInitializers()
     {
         // 1. Top-level functions cannot have base initializers
@@ -362,6 +375,7 @@ internal sealed partial class DeclarationResolutionPass
         }
     }
 
+    /// <summary>Recursively checks whether <paramref name="current"/> participates in an inheritance cycle along <paramref name="path"/>.</summary>
     private bool HasInheritanceCycle(SymbolHandle current, HashSet<SymbolHandle> path)
     {
         IReadOnlyList<TypeRef> baseTypes;
@@ -394,6 +408,7 @@ internal sealed partial class DeclarationResolutionPass
         return false;
     }
 
+    /// <summary>Groups top-level functions and member/local methods by scope and name and validates duplicates and partial signatures.</summary>
     private void CheckDuplicateAndPartialFunctions()
     {
         // 1. Top-level functions
@@ -441,6 +456,10 @@ internal sealed partial class DeclarationResolutionPass
             ValidateFunctionSignatureGroup(group);
     }
 
+    /// <summary>
+    /// Validates a group of same-named functions or methods for receiver-only overloads,
+    /// duplicate declarations, multiple partial bodies, and conflicting partial return types.
+    /// </summary>
     private void ValidateFunctionSignatureGroup(List<FunctionSignatureInfo> group)
     {
         if (group.Count <= 1)
@@ -597,6 +616,7 @@ internal sealed partial class DeclarationResolutionPass
         }
     }
 
+    /// <summary>Determines whether <paramref name="symbol"/> is an explicit or implicit cast operator method.</summary>
     private bool IsCastOperatorMethod(Symbol symbol)
     {
         if (symbol is not MethodSymbol method)
@@ -612,6 +632,7 @@ internal sealed partial class DeclarationResolutionPass
                IsOperatorMethodName(OperatorKind.ImplicitCast, method.Name.Text);
     }
 
+    /// <summary>Determines whether <paramref name="name"/> matches any discovered operator interface for <paramref name="kind"/>.</summary>
     private bool IsOperatorInterfaceName(OperatorKind kind, string name)
     {
         if (!context.DiscoveredOperators.TryGetOperators(kind, out var ops))
@@ -624,6 +645,7 @@ internal sealed partial class DeclarationResolutionPass
         return false;
     }
 
+    /// <summary>Determines whether <paramref name="name"/> matches any discovered operator method for <paramref name="kind"/>.</summary>
     private bool IsOperatorMethodName(OperatorKind kind, string name)
     {
         if (!context.DiscoveredOperators.TryGetOperators(kind, out var ops))
@@ -636,6 +658,7 @@ internal sealed partial class DeclarationResolutionPass
         return false;
     }
 
+    /// <summary>Determines whether two function signatures have the same generic arity and matching parameter types.</summary>
     private bool SignaturesMatch(IReadOnlyList<SymbolHandle> genericParamsA, List<SymbolHandle> paramsA, IReadOnlyList<SymbolHandle> genericParamsB, List<SymbolHandle> paramsB)
     {
         if (genericParamsA.Count != genericParamsB.Count)
@@ -656,6 +679,10 @@ internal sealed partial class DeclarationResolutionPass
         return true;
     }
 
+    /// <summary>
+    /// Compares two parameter types for signature equivalence, accounting for generic parameter positions,
+    /// safe immutable aliases, compound semantic types, and fallback syntax text.
+    /// </summary>
     private bool ParameterTypesMatch(TypeRef typeA, IReadOnlyList<SymbolHandle> genericParamsA, TypeRef typeB, IReadOnlyList<SymbolHandle> genericParamsB, Parameter? syntaxA, Parameter? syntaxB)
     {
         var unwrappedA = context.UnwrapAlias(typeA);
@@ -754,6 +781,7 @@ internal sealed partial class DeclarationResolutionPass
         return typeA == typeB;
     }
 
+    /// <summary>Checks for duplicate global variable declarations in a namespace and duplicate fields in a product type.</summary>
     private void CheckDuplicateVariables()
     {
         // 1. Global variables
@@ -836,6 +864,7 @@ internal sealed partial class DeclarationResolutionPass
         }
     }
 
+    /// <summary>Returns the source span of the identifier matching <paramref name="name"/> in a variable or tuple-destructuring declaration.</summary>
     private TextSpan GetVariableIdentifierSpan(VariableDeclaration? syntax, SymbolPart name)
     {
         if (syntax != null)
@@ -856,6 +885,7 @@ internal sealed partial class DeclarationResolutionPass
         return default;
     }
 
+    /// <summary>Checks for duplicate property declarations within the same scope.</summary>
     private void CheckDuplicateProperties()
     {
         var propGroups = new Dictionary<(Scope, SymbolPart), List<PropertySymbol>>();
@@ -898,6 +928,10 @@ internal sealed partial class DeclarationResolutionPass
         }
     }
 
+    /// <summary>
+    /// Validates all <c>Main</c> declarations (rejecting member <c>Main</c> methods and invalid signatures)
+    /// and selects or reports ambiguity for <see cref="ResolutionContext.EntryPoint"/>.
+    /// </summary>
     private void ValidateMainEntryPoints()
     {
         // 1. Ensure 'Main' is not declared on any type (method)
@@ -1007,8 +1041,10 @@ internal sealed partial class DeclarationResolutionPass
         }
     }
 
+    /// <summary>Determines whether <paramref name="t"/> represents the void (<c>Unit</c>) empty tuple type.</summary>
     private bool IsVoidType(TypeRef t) => t.IsEmptyTuple;
 
+    /// <summary>Determines whether <paramref name="t"/> resolves to the <c>Int32</c> (<c>int32</c>) type.</summary>
     private bool IsInt32Type(TypeRef t)
     {
         if (t.Handle is { } h)
@@ -1024,6 +1060,7 @@ internal sealed partial class DeclarationResolutionPass
         return false;
     }
 
+    /// <summary>Determines whether <paramref name="paramType"/> is a valid reference or alias to a 1D slice of string references/aliases.</summary>
     private bool IsValidStringCollectionParam(TypeRef paramType)
     {
         TypeRef inner = paramType.SpecialType is DynSemanticType d ? d.TargetType : paramType;
@@ -1050,10 +1087,12 @@ internal sealed partial class DeclarationResolutionPass
         return false;
     }
 
+    /// <summary>Determines whether <paramref name="type"/> is an alias or reference to <c>Str</c>.</summary>
     private bool IsStrAliasType(TypeRef type) =>
         (type.SpecialType is AliasSemanticType al && IsStrType(al.TargetType)) ||
         (type.SpecialType is ReferenceSemanticType rf && IsStrType(rf.ElementType));
 
+    /// <summary>Determines whether <paramref name="t"/> resolves to the <c>Str</c> (<c>str</c>) string type.</summary>
     private bool IsStrType(TypeRef t)
     {
         if (t.Handle is { } h)
@@ -1069,6 +1108,7 @@ internal sealed partial class DeclarationResolutionPass
         return t.SpecialType?.ToString() == "Str" || t.SpecialType?.ToString() == "str";
     }
 
+    /// <summary>Determines whether <paramref name="fn"/> was declared in a file matching <paramref name="entryOption"/>.</summary>
     private static bool MatchesEntryFile(FunctionSymbol fn, string entryOption)
     {
         var path = fn.Syntax?.GetSource()?.FilePath;
@@ -1079,6 +1119,7 @@ internal sealed partial class DeclarationResolutionPass
                string.Equals(System.IO.Path.GetFileName(path), entryOption, System.StringComparison.OrdinalIgnoreCase);
     }
 
+    /// <summary>Validates that <c>This</c> generic parameters are declared only on interfaces or methods.</summary>
     private void ValidateThisGenericParameters()
     {
         foreach (var gp in context.GenericParameterSymbols)
@@ -1102,6 +1143,10 @@ internal sealed partial class DeclarationResolutionPass
         }
     }
 
+    /// <summary>
+    /// Validates that every explicit default type on a generic parameter satisfies <c>Sized</c>/<c>Unsized</c>
+    /// requirements and all declared generic constraints.
+    /// </summary>
     private void ValidateGenericParameterDefaults()
     {
         foreach (var gp in context.GenericParameterSymbols)
@@ -1179,6 +1224,10 @@ internal sealed partial class DeclarationResolutionPass
         }
     }
 
+    /// <summary>
+    /// Validates sizedness and layout rules across types, globals, constants, functions, methods,
+    /// properties, and attributes, including literal function and method signatures.
+    /// </summary>
     private void ValidateTypeLayoutsAndSizedness()
     {
         context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Sized, out var sizedHandle);
@@ -1258,6 +1307,10 @@ internal sealed partial class DeclarationResolutionPass
             ValidateParameterListSizedness(nestedAttr.Parameters, "as an attribute parameter", nestedAttr.Syntax?.GetSource());
     }
 
+    /// <summary>
+    /// Validates parameter and return-type rules for a member or extension literal method,
+    /// returning whether return-type sizedness checks should proceed.
+    /// </summary>
     private bool ValidateLiteralMethodSignature(MethodSymbol method)
     {
         var source = method.Syntax?.GetSource();
@@ -1309,6 +1362,7 @@ internal sealed partial class DeclarationResolutionPass
         return true;
     }
 
+    /// <summary>Validates that a literal function or method declares at most one compile-time literal parameter.</summary>
     private void ValidateLiteralParameters(
         string methodName,
         IReadOnlyList<SymbolHandle> paramHandles,
@@ -1337,6 +1391,7 @@ internal sealed partial class DeclarationResolutionPass
         }
     }
 
+    /// <summary>Determines whether <paramref name="type"/> equals or wraps <paramref name="targetHandle"/> through indirections, wrappers, or generic arguments.</summary>
     private bool TypeRefContainsHandle(TypeRef type, SymbolHandle targetHandle)
     {
         if (type.Handle is { } h && context.UnwrapAlias(h) == targetHandle)
@@ -1354,6 +1409,7 @@ internal sealed partial class DeclarationResolutionPass
         };
     }
 
+    /// <summary>Validates that all callable parameters (except interface <c>this</c> receivers) and return types are sized.</summary>
     private void ValidateCallableSizedness(
         IReadOnlyList<SymbolHandle> paramHandles,
         TypeRef returnType,
@@ -1369,6 +1425,7 @@ internal sealed partial class DeclarationResolutionPass
         }
     }
 
+    /// <summary>Validates that each non-interface-receiver parameter in <paramref name="paramHandles"/> has a sized type.</summary>
     private void ValidateParameterListSizedness(
         IReadOnlyList<SymbolHandle> paramHandles,
         string contextDescription,
@@ -1398,6 +1455,10 @@ internal sealed partial class DeclarationResolutionPass
         }
     }
 
+    /// <summary>
+    /// Validates enum variant payload sizedness, static and non-tail field sizedness, <c>Sized</c> constraints
+    /// on implemented interfaces, and single unsized-base rules for structs and classes.
+    /// </summary>
     private void ValidateTypeSymbolLayout(Symbol typeSym, SymbolHandle handle, SymbolHandle sizedHandle)
     {
         TypeKind kind = typeSym switch

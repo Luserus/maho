@@ -63,12 +63,18 @@ internal sealed class LifetimeAnalysisPass : ResolutionPass
         AnalyzeOwnershipBody(context, body, containingSymbol);
     }
 
+    /// <summary>
+    /// Lowers a lambda expression into an ownership body and runs ownership analyses without persisting move facts.
+    /// </summary>
     private static void AnalyzeLambdaBody(ResolutionContext context, LambdaExpression lambda, Scope scope, SymbolHandle containingFunction)
     {
         var body = new OwnershipLowerer(context).LowerLambda(lambda, scope, containingFunction);
         AnalyzeOwnershipBody(context, body, storeFactsFor: null);
     }
 
+    /// <summary>
+    /// Runs move, borrow, borrow-escape, and drop-elaboration analyses on an ownership body, optionally caching move facts on <paramref name="storeFactsFor"/>.
+    /// </summary>
     private static void AnalyzeOwnershipBody(ResolutionContext context, Ownership.OwnershipBody body, SymbolHandle? storeFactsFor)
     {
         var facts = new MoveAnalysis(context, body).Analyze();

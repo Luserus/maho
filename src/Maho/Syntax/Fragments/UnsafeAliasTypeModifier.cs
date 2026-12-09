@@ -9,6 +9,7 @@ internal sealed class UnsafeAliasTypeModifier : PrefixTypeModifier
     public Token? MutToken { get; }
     public bool IsMutable => MutToken is not null;
 
+    /// <summary> Initializes a new unsafe storage alias prefix modifier. </summary>
     public UnsafeAliasTypeModifier(Token asteriskToken, Token? mutToken = null) : base(PrefixTypeModifierKind.UnsafeAlias)
     {
         AsteriskToken = asteriskToken;

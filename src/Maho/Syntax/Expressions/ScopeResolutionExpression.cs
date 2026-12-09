@@ -12,6 +12,7 @@ internal sealed class ScopeResolutionExpression : Expression
     /// <summary> Member name expression resolved within the target module. </summary>
     public NamedExpression Member { get; }
 
+    /// <summary> Creates one scope-resolution expression node. </summary>
     public ScopeResolutionExpression(Token qualifier, Token colonColonToken, NamedExpression member)
     {
         Qualifier = qualifier;

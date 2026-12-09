@@ -65,6 +65,17 @@ internal sealed class Resolver
         return ResolveCore(syntaxTrees, refs, baseContext, effectiveDiagnostics, effectiveOptions, procEvaluator, enablePhase1Staging: true);
     }
 
+    /// <summary>
+    /// Creates a <see cref="ResolutionContext"/> and runs all configured resolution passes sequentially.
+    /// </summary>
+    /// <param name="syntaxTrees">The parsed syntax trees representing source compilation units.</param>
+    /// <param name="referencedProjects">Referenced compiled project contexts providing external symbols and intrinsics.</param>
+    /// <param name="baseContext">Optional base context from an earlier compilation stage.</param>
+    /// <param name="diagnostics">Optional diagnostics manager for error and warning aggregation.</param>
+    /// <param name="options">Optional compilation configuration options.</param>
+    /// <param name="procMacroEvaluator">Optional pre-staged procedural macro evaluator for phase-1 macro expansion.</param>
+    /// <param name="enablePhase1Staging">Whether phase-1 macro staging is enabled for this run.</param>
+    /// <returns>The populated <see cref="ResolutionContext"/> after all passes complete.</returns>
     internal ResolutionContext ResolveCore(
         IReadOnlyList<SyntaxTree> syntaxTrees,
         IReadOnlyList<ResolutionContext>? referencedProjects = null,
@@ -109,6 +120,15 @@ internal sealed class Resolver
         return Resolve(syntaxTrees, referencedProjects, diagnostics: diagnostics, options: options);
     }
 
+    /// <summary>
+    /// Executes the full resolution pipeline on a single <see cref="SyntaxTree"/>.
+    /// </summary>
+    /// <param name="syntaxTree">The syntax tree to resolve.</param>
+    /// <param name="referencedProjects">Referenced compiled project contexts providing external symbols and intrinsics.</param>
+    /// <param name="baseContext">Optional base context from an earlier compilation stage.</param>
+    /// <param name="diagnostics">Optional diagnostics manager for error and warning aggregation.</param>
+    /// <param name="options">Optional compilation configuration options.</param>
+    /// <returns>A fully resolved <see cref="ResolutionContext"/> containing the semantic model, symbol tables, and CFGs.</returns>
     public ResolutionContext Resolve(
         SyntaxTree syntaxTree,
         IReadOnlyList<ResolutionContext>? referencedProjects = null,

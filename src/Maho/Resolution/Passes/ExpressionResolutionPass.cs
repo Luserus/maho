@@ -36,6 +36,7 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
     private TypeRef boolType = TypeRef.Unresolved;
     private int constValueDepth;
 
+    /// <summary>Checks whether the specified type handle refers to a <c>const</c>-only type.</summary>
     private bool IsConstTypeOwner(SymbolHandle? typeHandle) =>
         typeHandle is { } h && context.GetTypeSymbol(h)?.Flags.HasFlag(TypeFlags.ConstOnly) == true;
 
@@ -559,6 +560,13 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
         }
     }
 
+    /// <summary>
+    /// Resolves a local <c>throw</c> statement, validating the thrown expression type against <see cref="KnownIntrinsics.Throwable"/>
+    /// or ensuring a bare rethrow appears inside a <c>catch</c> block.
+    /// </summary>
+    /// <param name="throwStmt">The local throw statement syntax node.</param>
+    /// <param name="scope">The current lexical scope.</param>
+    /// <param name="containingFunction">Handle to the enclosing function or method symbol.</param>
     private void ResolveThrowStatement(LocalThrowStatement throwStmt, Scope scope, SymbolHandle containingFunction)
     {
         if (throwStmt.Statement.Expression is { } expr)
@@ -576,6 +584,12 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
         }
     }
 
+    /// <summary>
+    /// Resolves a top-level <c>throw</c> statement, validating the thrown expression type or reporting bare throws outside <c>catch</c>.
+    /// </summary>
+    /// <param name="throwStmt">The top-level throw statement syntax node.</param>
+    /// <param name="scope">The current lexical scope.</param>
+    /// <param name="main">Handle to the synthetic top-level main function.</param>
     private void ResolveTopLevelThrowStatement(TopLevelThrowStatement throwStmt, Scope scope, SymbolHandle main)
     {
         if (throwStmt.Statement.Expression is { } expr)
@@ -593,6 +607,13 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
         }
     }
 
+    /// <summary>
+    /// Validates that a thrown value is not a reference, pointer, or alias indirection and is assignable to <see cref="KnownIntrinsics.Throwable"/>.
+    /// </summary>
+    /// <param name="thrownType">The resolved type of the thrown expression.</param>
+    /// <param name="span">The source span used for error reporting.</param>
+    /// <param name="scope">The current lexical scope.</param>
+    /// <param name="source">The source text containing the throw statement.</param>
     private void ValidateThrownType(TypeRef thrownType, TextSpan span, Scope scope, SourceText? source)
     {
         if (thrownType.Kind == TypeRefKind.Error)
@@ -916,6 +937,10 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
         _ => null
     };
 
+    /// <summary>
+    /// Resolves a top-level or member constant's initializer expression, collapsing literals or checking assignability against its declared type.
+    /// </summary>
+    /// <param name="constant">The constant symbol to resolve.</param>
     private void ResolveConstant(ConstantSymbol constant)
     {
         if (constant.Syntax is not { } syntax)
@@ -944,6 +969,12 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
         }
     }
 
+    /// <summary>
+    /// Resolves a local constant declaration's value expression and binds or type-checks the declared <see cref="ConstantSymbol"/>.
+    /// </summary>
+    /// <param name="declaration">The constant declaration syntax node.</param>
+    /// <param name="scope">The current lexical scope.</param>
+    /// <param name="containingFunction">Handle to the enclosing function or method symbol.</param>
     private void ResolveConstantDeclaration(ConstantDeclaration declaration, Scope scope, SymbolHandle containingFunction)
     {
         var valType = ResolveExpression(declaration.Value, scope, containingFunction);
@@ -975,6 +1006,16 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
         }
     }
 
+    /// <summary>
+    /// Validates and records an interface conformance conversion from <paramref name="srcType"/> to <paramref name="destType"/> at <paramref name="syntaxNode"/>.
+    /// </summary>
+    /// <param name="srcType">The source expression type.</param>
+    /// <param name="destType">The target type or interface.</param>
+    /// <param name="syntaxNode">The syntax node where the conversion occurs.</param>
+    /// <param name="scope">The current lexical scope.</param>
+    /// <param name="containingFunction">Handle to the enclosing function or method symbol.</param>
+    /// <param name="explicitModuleQualifier">Optional module qualifier token disambiguating the conformance.</param>
+    /// <returns>The resolved <see cref="InterfaceConformance"/> if found and valid; otherwise <see langword="null"/>.</returns>
     internal InterfaceConformance? ValidateConformanceConversion(
         TypeRef srcType,
         TypeRef destType,
@@ -984,6 +1025,18 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
         Token? explicitModuleQualifier = null) =>
         ValidateConformanceConversion(srcType, destType, syntaxNode, scope, containingFunction, explicitModuleQualifier, out _);
 
+    /// <summary>
+    /// Validates and records an interface conformance conversion from <paramref name="srcType"/> to <paramref name="destType"/>,
+    /// emitting diagnostics if the conformance is inaccessible or ambiguous and returning the lookup status.
+    /// </summary>
+    /// <param name="srcType">The source expression type.</param>
+    /// <param name="destType">The target type or interface.</param>
+    /// <param name="syntaxNode">The syntax node where the conversion occurs.</param>
+    /// <param name="scope">The current lexical scope.</param>
+    /// <param name="containingFunction">Handle to the enclosing function or method symbol.</param>
+    /// <param name="explicitModuleQualifier">Optional module qualifier token disambiguating the conformance.</param>
+    /// <param name="lookupStatus">Receives the conformance lookup outcome.</param>
+    /// <returns>The resolved <see cref="InterfaceConformance"/> if found and valid; otherwise <see langword="null"/>.</returns>
     internal InterfaceConformance? ValidateConformanceConversion(
         TypeRef srcType,
         TypeRef destType,
@@ -1046,6 +1099,12 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
         }
     }
 
+    /// <summary>
+    /// Peels matching indirection wrappers (aliases, references, and pointers) from a source/destination type pair when the destination wraps an interface or <c>dyn</c> type.
+    /// </summary>
+    /// <param name="srcType">The source type.</param>
+    /// <param name="destType">The destination type.</param>
+    /// <returns>The peeled source and destination types ready for conformance lookup.</returns>
     private (TypeRef Src, TypeRef Dest) PeelDynIndirectionPair(TypeRef srcType, TypeRef destType)
     {
         bool IsInterfaceOrDyn(TypeRef tr) =>
@@ -1098,6 +1157,12 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
         return (s, d);
     }
 
+    /// <summary>
+    /// Computes the effective <see cref="Accessibility"/> of the enclosing function, method, or property as the minimum of its own and its owner's visibility.
+    /// </summary>
+    /// <param name="containingFunction">Handle to the enclosing callable or property.</param>
+    /// <param name="visibility">Receives the computed effective accessibility.</param>
+    /// <returns><see langword="true"/> if the containing symbol was recognized and visibility computed; otherwise <see langword="false"/>.</returns>
     private bool TryGetCallableEffectiveVisibility(SymbolHandle containingFunction, out Accessibility visibility)
     {
         visibility = Accessibility.Public;
@@ -1143,6 +1208,7 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
         return true;
     }
 
+    /// <summary>Strips surrounding <see cref="ParenthesizedExpression"/> wrappers from an expression.</summary>
     private static Expression UnwrapParentheses(Expression expr)
     {
         while (expr is ParenthesizedExpression paren)

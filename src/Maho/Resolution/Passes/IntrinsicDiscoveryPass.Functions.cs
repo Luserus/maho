@@ -8,6 +8,9 @@ namespace Maho.Resolution;
 
 internal sealed partial class IntrinsicDiscoveryPass
 {
+    /// <summary>
+    /// Scans all discovered method symbols for <c>[OperatorFunction]</c> attributes and validates and registers each operator.
+    /// </summary>
     private void DiscoverAndValidateOperatorFunctions()
     {
         var allMethods = context.MethodSymbols;
@@ -30,6 +33,9 @@ internal sealed partial class IntrinsicDiscoveryPass
         }
     }
 
+    /// <summary>
+    /// Validates the signature and enclosing interface of an <c>[OperatorFunction]</c>-annotated method and registers it in <see cref="DiscoveredOperators"/>.
+    /// </summary>
     private void ValidateAndRegisterOperatorFunction(MethodSymbol method, AttributeApplication app)
     {
         if (method.Parent is null)
@@ -471,6 +477,9 @@ internal sealed partial class IntrinsicDiscoveryPass
         return true;
     }
 
+    /// <summary>
+    /// Returns whether <paramref name="parentHandle"/> refers to a registered intrinsic type symbol.
+    /// </summary>
     private bool IsDeclaredInsideIntrinsicType(SymbolHandle parentHandle)
     {
         if (context.GetSymbol(parentHandle) is not TypeSymbol)
@@ -485,6 +494,9 @@ internal sealed partial class IntrinsicDiscoveryPass
         return false;
     }
 
+    /// <summary>
+    /// Discovers methods and top-level functions marked with <c>[IntrinsicFunction]</c>, validates their signatures and syscall contracts, and marks them <see cref="FunctionFlags.Intrinsic"/>.
+    /// </summary>
     private void DiscoverAndValidateIntrinsicFunctions()
     {
         foreach (var method in context.MethodSymbols)
@@ -577,6 +589,9 @@ internal sealed partial class IntrinsicDiscoveryPass
         }
     }
 
+    /// <summary>
+    /// Discovers methods and functions marked with <c>[IntrinsicConstFunc]</c>, binds their compile-time evaluation contracts, and marks them <c>const</c>, <c>constonly</c>, and <c>intrinsic</c>.
+    /// </summary>
     private void DiscoverAndValidateIntrinsicConstFunctions()
     {
         var constFuncAttr = context.DiscoveredOperators.IntrinsicConstFuncAttribute;
@@ -617,6 +632,9 @@ internal sealed partial class IntrinsicDiscoveryPass
         }
     }
 
+    /// <summary>
+    /// Checks <paramref name="attrLists"/> for <c>[IntrinsicConstFunc]</c>, validates the const hook contract and parameter arity, and binds the hook for <paramref name="handle"/>.
+    /// </summary>
     private bool ValidateAndBindConstIntrinsic(
         IReadOnlyList<AttributeListSyntax> attrLists,
         AttributeSymbol constFuncAttr,
@@ -694,6 +712,9 @@ internal sealed partial class IntrinsicDiscoveryPass
         return false;
     }
 
+    /// <summary>
+    /// Returns whether <paramref name="handle"/> refers to a <c>constonly</c> type or nested type symbol.
+    /// </summary>
     private bool IsConstTypeSymbol(SymbolHandle handle) =>
         context.GetSymbol(handle) switch
         {
@@ -702,6 +723,9 @@ internal sealed partial class IntrinsicDiscoveryPass
             _ => false
         };
 
+    /// <summary>
+    /// Discovers properties marked with <c>[IntrinsicProperty]</c>, verifies they are inside intrinsic types, and marks them intrinsic without backing storage.
+    /// </summary>
     private void DiscoverAndValidateIntrinsicProperties()
     {
         foreach (var prop in context.PropertySymbols)
@@ -738,6 +762,9 @@ internal sealed partial class IntrinsicDiscoveryPass
         }
     }
 
+    /// <summary>
+    /// Validates that an operator method takes a non-static raw <c>this</c> value receiver, the expected parameter count, and a non-void return type.
+    /// </summary>
     private bool ValidateValueReceiverOperator(
         TextSpan sigSpan,
         string fullName,
@@ -775,6 +802,9 @@ internal sealed partial class IntrinsicDiscoveryPass
         return true;
     }
 
+    /// <summary>
+    /// Returns whether <paramref name="type"/> represents the empty tuple (<c>()</c>) void type syntax.
+    /// </summary>
     private bool IsVoidType(TypeSyntax type, Scope scope)
     {
         if (type is TupleType tuple && tuple.Elements.Count == 0)
@@ -783,6 +813,9 @@ internal sealed partial class IntrinsicDiscoveryPass
         return false;
     }
 
+    /// <summary>
+    /// Returns whether <paramref name="type"/> represents a reference or alias-modifier type syntax.
+    /// </summary>
     private bool IsReferenceType(TypeSyntax type, Scope scope)
     {
         while (type is GroupedType grouped)
@@ -814,6 +847,9 @@ internal sealed partial class IntrinsicDiscoveryPass
         return false;
     }
 
+    /// <summary>
+    /// Checks whether <paramref name="app"/> matches <paramref name="expectedName"/> or the discovered <paramref name="candidateAttr"/> name.
+    /// </summary>
     private static bool MatchesAttributeName(AttributeApplication app, string expectedName, AttributeSymbol? candidateAttr)
     {
         ReadOnlySpan<char> nameSpan = app.Name switch

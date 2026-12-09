@@ -11,6 +11,7 @@ internal sealed class NamespaceTrieNode
     public List<Symbol> Symbols { get; } = [];
     public Dictionary<SymbolPart, List<Symbol>> SymbolsByName { get; } = [];
 
+    /// <summary>Registers <paramref name="symbol"/> in this namespace node and indexes it by arity-stripped name.</summary>
     public void RegisterSymbol(Symbol symbol)
     {
         Symbols.Add(symbol);
@@ -25,6 +26,12 @@ internal sealed class NamespaceTrieNode
         list.Add(symbol);
     }
 
+    /// <summary>
+    /// Returns symbols matching <paramref name="name"/>, falling back to variadic, defaulted, or <c>this</c>-parameterized generic types when exact arity is absent, filtered by syntax context.
+    /// </summary>
+    /// <param name="name">The symbol part (text, arity, and reference syntax context) to look up.</param>
+    /// <param name="syntaxContexts">Optional syntax context table for hygiene-aware binder matching.</param>
+    /// <returns>The matching symbols visible in the reference syntax context.</returns>
     public IReadOnlyList<Symbol> GetSymbols(SymbolPart name, SyntaxContextTable? syntaxContexts = null)
     {
         var keyPart = name.WithoutSyntaxContext();
@@ -96,6 +103,9 @@ internal sealed class NamespaceTrieNode
         return [];
     }
 
+    /// <summary>
+    /// Filters candidate symbols to those visible from <paramref name="referenceContext"/>, retaining only the highest-ranked binder matches.
+    /// </summary>
     private static IReadOnlyList<Symbol> FilterBySyntaxContext(IReadOnlyList<Symbol> candidates, SyntaxContextId referenceContext, SyntaxContextTable? syntaxContexts)
     {
         if (candidates.Count == 0)
@@ -138,6 +148,13 @@ internal sealed class NamespaceTrieNode
         return filtered ?? (IReadOnlyList<Symbol>)[];
     }
 
+    /// <summary>
+    /// Returns all <see cref="FunctionSymbol"/> and <see cref="MethodSymbol"/> entries matching <paramref name="name"/> across any arity, filtered to the highest-ranked syntax context match.
+    /// </summary>
+    /// <param name="name">The callable symbol identifier text.</param>
+    /// <param name="referenceContext">The call-site syntax context for hygiene filtering.</param>
+    /// <param name="syntaxContexts">Optional syntax context table for binder matching.</param>
+    /// <returns>Matching callable symbols in the best-matching syntax context.</returns>
     public IReadOnlyList<Symbol> GetCallableSymbolsAnyArity(string name, SyntaxContextId referenceContext = default, SyntaxContextTable? syntaxContexts = null)
     {
         int bestRank = -1;
@@ -180,6 +197,7 @@ internal sealed class NamespaceTrieNode
         return matches ?? (IReadOnlyList<Symbol>)[];
     }
 
+    /// <summary>Finds the symbol in this node matching <paramref name="handle"/>, or <see langword="null"/> if absent.</summary>
     public Symbol? GetSymbol(SymbolHandle handle)
     {
         for (int i = 0; i < Symbols.Count; i++)

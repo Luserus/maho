@@ -11,6 +11,7 @@ internal sealed class MacroArgumentSyntax : SyntaxNode
     /// <summary> The pre-parsed expression representation if available. </summary>
     public Expression? ParsedExpression { get; }
 
+    /// <summary> Initializes a new macro argument syntax node. </summary>
     public MacroArgumentSyntax(IReadOnlyList<Token> tokens, Expression? parsedExpression = null)
     {
         Tokens = tokens;

@@ -120,41 +120,54 @@ internal sealed class ResolvedTree
 
     public IReadOnlyList<LambdaAnalysisEntry> ResolvedLambdas => resolvedLambdas;
 
+    /// <summary> Records a resolved lambda expression with its enclosing scope and containing function for closure analysis. </summary>
     public void AddResolvedLambda(LambdaExpression lambda, Scope scope, SymbolHandle containingFunction)
     {
         if (resolvedLambdaSet.Add(lambda))
             resolvedLambdas.Add(new LambdaAnalysisEntry(lambda, scope, containingFunction));
     }
 
+    /// <summary> Stores the resolved capture list for a lambda expression. </summary>
     public void SetLambdaCaptures(LambdaExpression lambda, List<LambdaCaptureInfo> captures)
     {
         lambdaCaptures[lambda] = captures;
     }
 
+    /// <summary> Attempts to retrieve the resolved capture list for a lambda expression. </summary>
     public bool TryGetLambdaCaptures(LambdaExpression lambda, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out List<LambdaCaptureInfo>? captures) =>
         lambdaCaptures.TryGetValue(lambda, out captures);
 
+    /// <summary> Associates a lambda expression with its synthesized anonymous closure type. </summary>
     public void SetLambdaClosureType(LambdaExpression lambda, TypeRef closureType) => lambdaClosureTypes[lambda] = closureType;
 
+    /// <summary> Attempts to retrieve the synthesized closure type for a lambda expression. </summary>
     public bool TryGetLambdaClosureType(LambdaExpression lambda, out TypeRef closureType) =>
         lambdaClosureTypes.TryGetValue(lambda, out closureType);
 
+    /// <summary> Associates a bound method reference expression with its closure-lowering descriptor. </summary>
     public void SetBoundMethodClosure(MemberAccessExpression access, BoundMethodClosureInfo info) => boundMethodClosures[access] = info;
 
+    /// <summary> Attempts to retrieve the bound-method closure descriptor for a member access expression. </summary>
     public bool TryGetBoundMethodClosure(MemberAccessExpression access, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out BoundMethodClosureInfo? info) =>
         boundMethodClosures.TryGetValue(access, out info);
 
+    /// <summary> Records specialization info for an inherited <c>derived Self</c> method accessed through a subclass. </summary>
     public void SetInheritedMethodSpecialization(MemberAccessExpression access, InheritedMethodSpecialization spec) => inheritedMethodSpecializations[access] = spec;
 
+    /// <summary> Attempts to retrieve inherited <c>derived Self</c> specialization info for a member access expression. </summary>
     public bool TryGetInheritedMethodSpecialization(MemberAccessExpression access, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out InheritedMethodSpecialization? spec) =>
         inheritedMethodSpecializations.TryGetValue(access, out spec);
 
+    /// <summary> Marks a member access expression as a direct bound method call site (not an escaping method value). </summary>
     public void MarkBoundMethodCall(MemberAccessExpression access) => boundMethodCalls.Add(access);
 
+    /// <summary> Returns <see langword="true"/> if the member access expression is directly invoked as a bound method call. </summary>
     public bool IsBoundMethodCall(MemberAccessExpression access) => boundMethodCalls.Contains(access);
 
+    /// <summary> Marks a call expression as invoking an unbound type-qualified method (e.g. <c>Type.Method(obj, ...)</c>). </summary>
     public void MarkUnboundTypeMethodCall(CallExpression call) => unboundTypeMethodCalls.Add(call);
 
+    /// <summary> Returns <see langword="true"/> if the call expression invokes an unbound type-qualified method. </summary>
     public bool IsUnboundTypeMethodCall(CallExpression call) => unboundTypeMethodCalls.Contains(call);
 
     /// <summary> Clears all resolved syntax-to-symbol bindings. </summary>

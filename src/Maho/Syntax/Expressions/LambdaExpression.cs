@@ -20,6 +20,7 @@ internal sealed class LambdaExpression : Expression
     public Token EqualsGreaterThanToken { get; }
     public Expression Body { get; internal set; }
 
+    /// <summary> Creates one lambda expression node. </summary>
     public LambdaExpression(
         IReadOnlyList<LambdaParameterSyntax> parameters,
         Token? arrowToken,

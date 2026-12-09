@@ -887,6 +887,7 @@ internal sealed partial class DiagnosticsManager
             .Report();
     }
 
+    /// <summary> Reports an invalid explicit cast between incompatible types. </summary>
     public void ReportInvalidCast(
         TextSpan span,
         string sourceTypeName,

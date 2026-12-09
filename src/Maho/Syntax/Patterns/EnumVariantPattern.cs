@@ -27,6 +27,7 @@ internal sealed class EnumVariantPattern : PatternSyntax
     public static EnumVariantPattern Struct(TypeSyntax? typeQualifier, NamedSyntax name, Token openBrace, IReadOnlyList<FieldPatternSyntax> fieldPatterns, Token closeBrace) =>
         new(typeQualifier, name, EnumVariantKind.Struct, null, null, null, openBrace, fieldPatterns, closeBrace);
 
+    /// <summary> Initializes an enum variant pattern with its delimiter and payload fields. </summary>
     private EnumVariantPattern(
         TypeSyntax? typeQualifier,
         NamedSyntax name,

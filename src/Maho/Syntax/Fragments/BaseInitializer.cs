@@ -10,6 +10,7 @@ internal sealed class BaseInitializer : SyntaxNode
     public SeparatedSyntaxList<Expression> Arguments { get; }
     public Token CloseParen { get; }
 
+    /// <summary> Initializes a new base initializer invocation node. </summary>
     public BaseInitializer(TypeSyntax baseType, Token openParen, SeparatedSyntaxList<Expression> arguments, Token closeParen)
     {
         BaseType = baseType;

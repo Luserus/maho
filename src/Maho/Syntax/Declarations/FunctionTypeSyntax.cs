@@ -13,6 +13,7 @@ internal sealed class FunctionTypeSyntax : TypeSyntax
     public Token? ArrowToken { get; }
     public TypeSyntax ReturnType { get; }
 
+    /// <summary> Initializes a new <see cref="FunctionTypeSyntax"/> node from its parsed <c>func</c> keyword, parameter types, optional arrow token, and return type. </summary>
     public FunctionTypeSyntax(
         Token funcKeyword,
         Token openParen,

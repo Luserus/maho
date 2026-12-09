@@ -29,12 +29,14 @@ internal sealed class OwnershipLowerer
     private int nextBlockId;
     private int nextTemporaryId;
 
+    /// <summary>Records the borrowed referent places owned by <paramref name="owner"/> both locally and on the ownership body.</summary>
     private void SetKnownReferents(Symbol owner, List<(Place Referent, BorrowKind Kind)> referents)
     {
         borrowReferents[owner] = referents;
         body.ReferentMap[owner] = [.. referents];
     }
 
+    /// <summary>Removes any tracked alias and composite borrow referent mappings for <paramref name="owner"/>.</summary>
     private void ClearKnownReferents(Symbol owner)
     {
         aliasReferents.Remove(owner);
@@ -42,12 +44,14 @@ internal sealed class OwnershipLowerer
         body.ReferentMap.Remove(owner);
     }
 
+    /// <summary>Initializes an ownership lowerer bound to <paramref name="context"/>.</summary>
     public OwnershipLowerer(ResolutionContext context)
     {
         this.context = context;
         ownership = new OwnershipTypeClassifier(context);
     }
 
+    /// <summary>Allocates and registers a synthetic temporary storage root for materializing an rvalue borrow target.</summary>
     private Place CreateTemporaryPlace(Expression expression, TypeRef type, Scope scope)
     {
         var tempSym = new TemporaryStorageSymbol(new SymbolID(++nextTemporaryId), scope, type);
@@ -150,6 +154,7 @@ internal sealed class OwnershipLowerer
         return body;
     }
 
+    /// <summary>Resets per-body lowering state and creates fresh entry and exit CFG blocks.</summary>
     private void BeginBodyLowering(SymbolHandle containingSymbol)
     {
         labels.Clear();
@@ -168,8 +173,10 @@ internal sealed class OwnershipLowerer
         current = entry;
     }
 
+    /// <summary>Instantiates a new detached <see cref="OwnershipBlock"/> with the next sequential block ID.</summary>
     private OwnershipBlock NewBlock() => new(nextBlockId++);
 
+    /// <summary>Creates a new <see cref="OwnershipBlock"/> and appends it to the current body's block list.</summary>
     private OwnershipBlock AddBlock()
     {
         var block = NewBlock();
@@ -219,6 +226,7 @@ internal sealed class OwnershipLowerer
         }
     }
 
+    /// <summary>Lowers a sequence of local statements in source order.</summary>
     private void LowerLocals(IReadOnlyList<Local> locals, Scope scope)
     {
         foreach (var local in locals)
@@ -342,6 +350,7 @@ internal sealed class OwnershipLowerer
         }
     }
 
+    /// <summary>Enumerates all <see cref="LocalVariableSymbol"/> instances bound to <paramref name="declaration"/>.</summary>
     private IEnumerable<LocalVariableSymbol> GetDeclaredLocals(VariableDeclaration declaration)
     {
         foreach (var local in context.LocalVariableSymbols)
@@ -403,6 +412,10 @@ internal sealed class OwnershipLowerer
         return false;
     }
 
+    /// <summary>
+    /// Emits storage initialization (when borrowing a temporary), optional pre-borrow assignment, and
+    /// <see cref="OwnershipStatementKind.Borrow"/> statements for <paramref name="loanOwner"/> and any inner captured referents.
+    /// </summary>
     private void EmitBorrowedBindingWithInnerReferents(
         Expression sourceExpr,
         Place borrowed,
@@ -447,6 +460,7 @@ internal sealed class OwnershipLowerer
             SetKnownReferents(loanOwner, [(borrowed, borrowKind)]);
     }
 
+    /// <summary>Determines whether <paramref name="expr"/> refers to static storage (<c>nameof</c> or a string literal).</summary>
     private static bool IsStaticStorageExpression(Expression expr)
     {
         while (expr is ParenthesizedExpression p)
@@ -455,6 +469,7 @@ internal sealed class OwnershipLowerer
         return expr is NameofExpression || (expr is LiteralExpression lit && lit.Literal.Kind == TokenKind.String);
     }
 
+    /// <summary>Determines whether <paramref name="expr"/> is an rvalue expression requiring temporary storage when borrowed.</summary>
     private static bool IsTemporaryExpression(Expression expr)
     {
         while (expr is ParenthesizedExpression p)
@@ -530,6 +545,7 @@ internal sealed class OwnershipLowerer
         current = exit;
     }
 
+    /// <summary>Lowers a <c>for</c> loop by borrowing the collection across the header/body/exit blocks and releasing it after the loop.</summary>
     private void LowerFor(ForExpression expression, Scope scope)
     {
         var forScope = context.GetSyntaxScope(expression, scope);
@@ -584,6 +600,7 @@ internal sealed class OwnershipLowerer
         }
     }
 
+    /// <summary>Lowers a <c>try</c>/<c>catch</c>/<c>finally</c> expression into CFG blocks with exception edges to each catch handler.</summary>
     private void LowerTry(TryExpression tryExpr, Scope scope)
     {
         var tryBlock = AddBlock();
@@ -841,6 +858,7 @@ internal sealed class OwnershipLowerer
         LowerValueForDestination(expression, GetContainingReturnType(), scope, isReturnUse: returnLeafExpressions.Contains(expression));
     }
 
+    /// <summary>Collects place-like leaf expressions flowing directly into a return value so move analysis can mark them as return uses.</summary>
     private void CollectReturnLeafExpressions(Expression expr)
     {
         while (expr is ParenthesizedExpression paren)
@@ -870,6 +888,7 @@ internal sealed class OwnershipLowerer
             returnLeafExpressions.Add(expr);
     }
 
+    /// <summary>Returns the resolved return type of the containing callable, or <see cref="TypeRef.Unresolved"/> if unavailable.</summary>
     private TypeRef GetContainingReturnType() => context.GetSymbol(body.ContainingSymbol) switch
     {
         FunctionSymbol fn => fn.ReturnType,
@@ -877,6 +896,10 @@ internal sealed class OwnershipLowerer
         _ => TypeRef.Unresolved
     };
 
+    /// <summary>
+    /// Lowers <paramref name="expression"/> when assigned or passed to a concrete <paramref name="destination"/> type,
+    /// materializing safe aliases/references as copies and classifying owned values as copy or move.
+    /// </summary>
     private void LowerValueForDestination(Expression expression, TypeRef destination, Scope scope, bool isReturnUse = false)
     {
         isReturnUse = isReturnUse || returnLeafExpressions.Contains(expression);
@@ -1109,6 +1132,7 @@ internal sealed class OwnershipLowerer
         LowerValue(binary.RightExpression, scope);
     }
 
+    /// <summary>Emits an unowned, statement-scoped borrow for <paramref name="operand"/>, materializing temporary storage if it is not a place.</summary>
     private void EmitEphemeralBorrow(Expression operand, SyntaxNode origin, bool isMutable, Scope scope)
     {
         if (TryGetPlace(operand, scope, out var borrowed))
@@ -1132,6 +1156,7 @@ internal sealed class OwnershipLowerer
         Emit(OwnershipStatementKind.StorageDead, tempPlace, origin.GetSpan() ?? default, origin.GetSource(), origin: origin);
     }
 
+    /// <summary>Returns the resolved parameter symbols for the function or method referenced by <paramref name="syntax"/>.</summary>
     private IReadOnlyList<ParameterSymbol> GetResolvedParameters(SyntaxNode syntax)
     {
         if (!context.ResolvedTree.TryGetReference(syntax, out var handle))
@@ -1153,6 +1178,10 @@ internal sealed class OwnershipLowerer
         return result;
     }
 
+    /// <summary>
+    /// Lowers call or constructor arguments, emitting ephemeral borrows for safe-borrow parameters and
+    /// tracking temporary loan owners across composite value arguments until after the call.
+    /// </summary>
     private void LowerCallArguments(
         SeparatedSyntaxList<Expression> arguments,
         IReadOnlyList<ParameterSymbol> parameters,
@@ -1211,6 +1240,7 @@ internal sealed class OwnershipLowerer
         }
     }
 
+    /// <summary>Emits named <see cref="OwnershipStatementKind.Borrow"/> statements and updates referent tracking for composite values assigned to <paramref name="owner"/>.</summary>
     private void EmitOwnedReferentsAfterAssign(Expression sourceExpr, Symbol owner, Scope scope)
     {
         List<(Place Referent, BorrowKind Kind)> collected = [];
@@ -1229,6 +1259,7 @@ internal sealed class OwnershipLowerer
         SetKnownReferents(owner, resolvedList);
     }
 
+    /// <summary>Emits unowned borrow origin statements for safe borrows embedded inside a returned or thrown expression.</summary>
     private void EmitBorrowOriginsForExpression(Expression sourceExpr, Scope scope, Expression originExpr)
     {
         List<(Place Referent, BorrowKind Kind)> collected = [];
@@ -1241,6 +1272,7 @@ internal sealed class OwnershipLowerer
             Emit(OwnershipStatementKind.Borrow, ResolveKnownReferent(referent), span, source, borrowKind: kind, origin: originExpr);
     }
 
+    /// <summary>Collects safe-borrow referents and their mutability from lambdas, aggregates, calls, conditionals, and tracked aliases in <paramref name="expr"/>.</summary>
     private bool TryCollectSafeBorrowReferents(
         Expression expr,
         Scope scope,
@@ -1360,6 +1392,7 @@ internal sealed class OwnershipLowerer
         return referents.Count > initialCount;
     }
 
+    /// <summary>Collects argument and receiver referents whose lifetimes are linked to the return type of <paramref name="callExpr"/>.</summary>
     private bool TryCollectCallLinkedReferents(
         CallExpression callExpr,
         Scope scope,
@@ -1423,6 +1456,7 @@ internal sealed class OwnershipLowerer
         return referents.Count > initialCount;
     }
 
+    /// <summary>Resolves the callee <see cref="Symbol"/> from a direct or scope-qualified call expression.</summary>
     private bool TryGetCallCalleeSymbol(CallExpression callExpr, out Symbol calleeSym)
     {
         calleeSym = null!;
@@ -1443,6 +1477,7 @@ internal sealed class OwnershipLowerer
         return false;
     }
 
+    /// <summary>Determines whether any borrow lifetime in <paramref name="paramType"/> outlives or matches an elided/inferred lifetime in <paramref name="retLifetimes"/>.</summary>
     private bool IsParameterLinkedToReturn(TypeRef paramType, List<LifetimeRef> retLifetimes)
     {
         var paramLifetimes = new List<LifetimeRef>();
@@ -1460,6 +1495,7 @@ internal sealed class OwnershipLowerer
         return false;
     }
 
+    /// <summary>Collects safe-borrow referents from each entry in a <see cref="TypeInitializer"/>.</summary>
     private void CollectInitializerBorrowReferents(
         TypeInitializer initializer,
         Scope scope,
@@ -1475,6 +1511,7 @@ internal sealed class OwnershipLowerer
         }
     }
 
+    /// <summary>Extracts safe-borrow referents from an initializer or argument expression, handling explicit address-of expressions and temporary targets.</summary>
     private void TryCollectSafeBorrowElement(
         Expression arg,
         Scope scope,
@@ -1495,6 +1532,7 @@ internal sealed class OwnershipLowerer
         TryCollectSafeBorrowReferents(arg, scope, referents, visited);
     }
 
+    /// <summary>Determines whether <paramref name="method"/> is an instance method with a safe reference or alias receiver and outputs its mutability.</summary>
     private bool TryGetMethodReceiverMutability(MethodSymbol method, out bool isMutable)
     {
         isMutable = false;
@@ -1515,6 +1553,7 @@ internal sealed class OwnershipLowerer
         return true;
     }
 
+    /// <summary>Lowers field assignments and element expressions inside an object or <c>with</c> initializer.</summary>
     private void LowerInitializerEntries(TypeInitializer initializer, Scope scope)
     {
         foreach (var entry in initializer.Expressions)
@@ -1535,6 +1574,7 @@ internal sealed class OwnershipLowerer
         }
     }
 
+    /// <summary>Returns the non-receiver parameter symbols of the allocation operator invoked by <paramref name="creationNode"/>.</summary>
     private List<ParameterSymbol> GetAllocationOperatorParameters(Expression creationNode)
     {
         if (!context.ResolvedTree.TryGetAllocationOperatorReference(creationNode, out var handle))
@@ -1551,6 +1591,7 @@ internal sealed class OwnershipLowerer
         return [];
     }
 
+    /// <summary>Returns the non-receiver parameter symbols of the constructor invoked by <paramref name="ctor"/>.</summary>
     private List<ParameterSymbol> GetConstructorParameters(ConstructorCallExpression ctor)
     {
         if (!context.ResolvedTree.TryGetReference(ctor, out var handle))
@@ -1567,6 +1608,7 @@ internal sealed class OwnershipLowerer
         return [];
     }
 
+    /// <summary>Returns the effective parameter list (excluding bound receivers) for a function, method, or callable-operator invocation.</summary>
     private List<ParameterSymbol> GetCallParameters(CallExpression call)
     {
         if (context.ResolvedTree.TryGetReference(call.Callee, out var handle))
@@ -1602,6 +1644,7 @@ internal sealed class OwnershipLowerer
         return [];
     }
 
+    /// <summary>Determines whether <paramref name="type"/> is a safe reference or safe alias type.</summary>
     private static bool IsSafeBorrow(TypeRef type) => TypeRef.UnwrapDyn(type).SpecialType is ReferenceSemanticType or AliasSemanticType { IsUnsafe: false };
 
     /// <summary>
@@ -1714,6 +1757,7 @@ internal sealed class OwnershipLowerer
     // Field/global initialization belongs to construction and module initialization analyses.
     // This body-local pass owns only automatic locals and parameters; fields are represented as
     // projections once their receiver is itself a tracked place.
+    /// <summary>Determines whether <paramref name="symbol"/> represents automatic local or parameter storage tracked by body-local ownership.</summary>
     private static bool IsStorageSymbol(Symbol symbol) => symbol is LocalVariableSymbol or ParameterSymbol;
 
     /// <summary>
@@ -1735,6 +1779,7 @@ internal sealed class OwnershipLowerer
         return ownership.Classify(type) == OwnershipKind.Copy ? OwnershipUseKind.Copy : OwnershipUseKind.Move;
     }
 
+    /// <summary>Pushes a new lexical scope frame onto the active storage stack.</summary>
     private void BeginScope() => scopes.Push([]);
 
     /// <summary>Closes the innermost lexical scope and emits reverse-declaration storage deaths.</summary>
@@ -1760,6 +1805,7 @@ internal sealed class OwnershipLowerer
         }
     }
 
+    /// <summary>Returns the declaration <see cref="TextSpan"/> for a local variable or parameter symbol.</summary>
     private static TextSpan GetSymbolSpan(Symbol symbol) => symbol switch
     {
         LocalVariableSymbol local => local.Syntax?.GetSpan() ?? default,
@@ -1767,6 +1813,7 @@ internal sealed class OwnershipLowerer
         _ => default
     };
 
+    /// <summary>Returns the declaring <see cref="SourceText"/> for a local variable or parameter symbol.</summary>
     private static SourceText? GetSymbolSource(Symbol symbol) => symbol switch
     {
         LocalVariableSymbol local => local.Syntax?.GetSource(),
@@ -1784,6 +1831,7 @@ internal sealed class OwnershipLowerer
     private void Emit(OwnershipStatementKind kind, Place place, TextSpan span, SourceText? source, OwnershipUseKind? useKind = null, BorrowKind? borrowKind = null, Symbol? loanOwner = null, bool conditional = false, SyntaxNode? origin = null, bool isReturnUse = false) =>
         current.Statements.Add(new OwnershipStatement(kind, place, span, source, useKind, borrowKind, loanOwner, conditional, origin, isReturnUse));
 
+    /// <summary>Connects <paramref name="block"/> to <see cref="OwnershipBody.Exit"/> if it has not already been terminated.</summary>
     private void ConnectFallthroughToExit(OwnershipBlock block) => ConnectFallthrough(block, body.Exit);
 
     /// <summary>Connects an unfinished block without overwriting an explicit branch or return.</summary>

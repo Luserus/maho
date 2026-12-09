@@ -19,6 +19,7 @@ internal readonly record struct SyntaxContextId(int Value) : IEquatable<SyntaxCo
     /// <summary> Gets whether this context carries macro expansion provenance or opaque marks. </summary>
     public bool IsMacroGenerated => Value != 0;
 
+    /// <summary>Returns <c>"root"</c> for unmarked code or <c>#ctx{Value}</c> for macro expansion contexts.</summary>
     public override string ToString() => IsRoot ? "root" : $"#ctx{Value}";
 }
 

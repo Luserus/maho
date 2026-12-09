@@ -222,6 +222,9 @@ public sealed class Compilation
             EntryFile);
     }
 
+    /// <summary>
+    /// Initializes a new immutable <see cref="Compilation"/> snapshot and builds or reuses per-tree semantic models.
+    /// </summary>
     internal Compilation(
         string projectName,
         IReadOnlyList<SyntaxTree> syntaxTrees,
@@ -713,6 +716,7 @@ public sealed class Compilation
             entryFile: effectiveEntryFile);
     }
 
+    /// <summary> Checks whether two lists of referenced compilations contain identical instances in the same order. </summary>
     private static bool ReferencedCompilationsMatch(IReadOnlyList<Compilation> previous, IReadOnlyList<Compilation> current)
     {
         if (previous.Count != current.Count)
@@ -727,11 +731,13 @@ public sealed class Compilation
         return true;
     }
 
+    /// <summary> Returns whether <paramref name="path"/> matches <paramref name="entryFile"/> by full path or filename. </summary>
     private static bool IsMatchingEntryFile(string path, string? entryFile) =>
         entryFile != null &&
         (string.Equals(path, entryFile, StringComparison.OrdinalIgnoreCase) ||
          string.Equals(Path.GetFileName(path), entryFile, StringComparison.OrdinalIgnoreCase));
 
+    /// <summary> Determines whether implicit top-level statements should be permitted while parsing <paramref name="path"/>. </summary>
     private static bool ComputeAllowImplicitParse(string path, int fileCount, CompilationOptions options)
     {
         bool isEntryFile = IsMatchingEntryFile(path, options.EntryFile);
@@ -740,6 +746,7 @@ public sealed class Compilation
                (options.ImplicitTopLevel && isEntryFile);
     }
 
+    /// <summary> Re-parses an unexpanded <see cref="CompilationUnit"/> from source text, lexing first if <paramref name="tokens"/> is null. </summary>
     private static CompilationUnit ReparseUnexpandedRoot(SourceText sourceText, ref List<Token>? tokens, bool allowImplicit)
     {
         var dm = new DiagnosticsManager(sourceText);
@@ -754,6 +761,9 @@ public sealed class Compilation
         return parser.Parse(tokens);
     }
 
+    /// <summary>
+    /// Checks whether any changed file altered public symbol signatures or macro definitions relative to <paramref name="cachedCompilation"/>.
+    /// </summary>
     private static bool HasPublicSignatureChanges(
         Compilation? cachedCompilation,
         ResolutionContext newContext,
@@ -790,6 +800,7 @@ public sealed class Compilation
         return false;
     }
 
+    /// <summary> Compares two symbols from successive compilations to determine whether their public signature matches. </summary>
     private static bool SymbolSignatureMatches(Symbol oldSym, ResolutionContext oldCtx, Symbol newSym, ResolutionContext newCtx)
     {
         switch (oldSym)
@@ -815,6 +826,7 @@ public sealed class Compilation
         }
     }
 
+    /// <summary> Checks whether parameter names/types and return type match between an old and new callable signature. </summary>
     private static bool ParametersAndReturnMatch(
         IReadOnlyList<SymbolHandle> oldParams,
         TypeRef oldRet,
@@ -844,9 +856,11 @@ public sealed class Compilation
         return true;
     }
 
+    /// <summary> Returns whether <paramref name="ex"/> represents an expected file-access or path error rather than an internal failure. </summary>
     private static bool IsUserFacingError(Exception ex) => ex is FileNotFoundException or DirectoryNotFoundException or UnauthorizedAccessException or
         PathTooLongException or NotSupportedException or ArgumentException;
 
+    /// <summary> Formats a file read or path exception into a concise user-facing diagnostic message. </summary>
     private static string FormatFileError(string filePath, Exception ex) => ex switch
     {
         FileNotFoundException => $"source file not found: {filePath}.",
@@ -864,6 +878,7 @@ public sealed class Compilation
     /// </summary>
     public AnalysisSession CreateSession() => new(this);
 
+    /// <summary> Projects internal diagnostics into ordered public <see cref="DiagnosticInfo"/> records for a file. </summary>
     private static List<DiagnosticInfo> ProjectDiagnostics(
         IReadOnlyList<Diagnostic> diagnostics,
         SourceText sourceText,

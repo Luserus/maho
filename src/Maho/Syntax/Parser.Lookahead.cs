@@ -615,6 +615,7 @@ internal sealed partial class Parser
         return (lessThan, genericArguments, greaterThan, true);
     }
 
+    /// <summary> Speculatively parses a <c>func(T1, T2) -&gt; R</c> function type. </summary>
     private (TypeSyntax Type, bool Success, LookaheadResultContext Context) LookaheadParseFunctionType()
     {
         var funcKeyword = LookaheadConsume();
@@ -725,6 +726,7 @@ internal sealed partial class Parser
         return (type, true, LookaheadResultContext.Success);
     }
 
+    /// <summary> Checks whether a <c>::</c> scope operator appears at <paramref name="offset"/> from the lookahead cursor. </summary>
     private bool LookaheadLooksLikeColonColonAt(int offset = 0)
     {
         var first = LookaheadPeek(offset);
@@ -739,6 +741,7 @@ internal sealed partial class Parser
                second.LeadingTrivia.Length == 0;
     }
 
+    /// <summary> Consumes a <c>::</c> operator from the lookahead stream, merging adjacent colon tokens if needed. </summary>
     private Token LookaheadConsumeColonColon()
     {
         if (LookaheadCurrentToken.Kind is TokenKind.ColonColon)
@@ -749,6 +752,7 @@ internal sealed partial class Parser
         return new Token(text, new TextSpan(first.Span.Start, second.Span.End - first.Span.Start), TokenKind.ColonColon, first.LeadingTrivia, second.TrailingTrivia);
     }
 
+    /// <summary> Speculatively parses a type before postfix modifiers or leading prefix modifiers are applied. </summary>
     private (TypeSyntax Type, bool Success) LookaheadParseUnmodifiedType()
     {
         if (LookaheadCurrentToken.MatchingKind is MatchingKeywordKind.Const && IsLiteralTypeKeyword(LookaheadPeek().MatchingKind))
@@ -774,6 +778,7 @@ internal sealed partial class Parser
         return LookaheadParseQualifiedNamedType();
     }
 
+    /// <summary> Speculatively parses a dot-qualified type name or uniform tuple type. </summary>
     private (TypeSyntax Type, bool Success) LookaheadParseQualifiedNamedType()
     {
         var (baseType, success) = LookaheadParsePrimaryNamedTypeSegment();
@@ -864,6 +869,7 @@ internal sealed partial class Parser
         return (false, LookaheadResultContext.MissingDelimeter);
     }
 
+    /// <summary> Speculatively parses a <c>Type(a, b, ...)</c> uniform tuple type after its element type. </summary>
     private (UniformTupleType Type, bool Success) LookaheadParseUniformTupleType(TypeSyntax elementType)
     {
         var openParen = LookaheadConsume();
@@ -1041,6 +1047,7 @@ internal sealed partial class Parser
         return (type, true);
     }
 
+    /// <summary> Speculatively parses a mutable reference type modifier (<c>mut &amp;</c> with optional lifetime). </summary>
     private (ReferenceTypeModifier Modifier, bool Success) LookaheadParseMutReferenceTypeModifier()
     {
         var mutToken = LookaheadConsume();
@@ -1193,6 +1200,7 @@ internal sealed partial class Parser
         return LookaheadParseDotQualifiedNamedSyntax();
     }
 
+    /// <summary> Speculatively parses a simple, generic, or dot-qualified <see cref="NamedSyntax"/>. </summary>
     private (NamedSyntax Type, bool Success) LookaheadParseDotQualifiedNamedSyntax()
     {
         if (LookaheadCurrentToken.Kind is not TokenKind.Identifier)
@@ -1235,6 +1243,7 @@ internal sealed partial class Parser
         return (new QualifiedName(new SeparatedSyntaxList<NamedSyntax>(nodesAndSeparators)), true);
     }
 
+    /// <summary> Speculatively parses a parenthesized destructuring tuple name (<c>(a, b, ...)</c>). </summary>
     private (NamedSyntax Type, bool Success) LookaheadParseTupleName()
     {
         int saved = lookaheadCurrent;

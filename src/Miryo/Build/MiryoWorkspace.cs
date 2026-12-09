@@ -53,6 +53,10 @@ public sealed class MiryoWorkspace
     /// <summary> Nested child workspaces included by this workspace. </summary>
     public IReadOnlyList<MiryoWorkspace> ChildWorkspaces { get; }
 
+    /// <summary>
+    /// Initializes a <see cref="MiryoWorkspace"/> with its member projects, nested child workspaces,
+    /// resolved output directories, and constructed <see cref="ProjectDependencyGraph"/>.
+    /// </summary>
     public MiryoWorkspace(
         string name,
         string workspaceDirectory,

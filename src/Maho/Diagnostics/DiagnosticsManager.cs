@@ -501,6 +501,7 @@ internal sealed partial class DiagnosticsManager
     public void ReportExpectedGenericParameter(TextSpan span, DiagnosticText found, string? context = null, SourceText? source = null, TextSpan? unexpectedSpan = null) =>
         ReportExpected("MH0126", "a generic parameter", found, span, context, source, unexpectedSpan);
 
+    /// <summary> Reports a parser recovery site where pattern syntax was required. </summary>
     public void ReportExpectedPattern(TextSpan span, DiagnosticText found, string? context = null, SourceText? source = null, TextSpan? unexpectedSpan = null) =>
         ReportExpected("MH0127", "a pattern", found, span, context, source, unexpectedSpan);
 
@@ -975,6 +976,7 @@ internal sealed partial class DiagnosticsManager
     }
 
 
+    /// <summary> Formats a human-readable clause listing distinct ambiguity candidate names. </summary>
     private static string FormatBetweenClause(IReadOnlyList<AmbiguityCandidate>? candidates)
     {
         if (candidates is null || candidates.Count == 0)
@@ -997,6 +999,7 @@ internal sealed partial class DiagnosticsManager
         return $"between '{allButLast}', and '{uniqueNames[^1]}'";
     }
 
+    /// <summary> Attaches secondary diagnostic labels for each ambiguity candidate with a non-empty span. </summary>
     private static void AddCandidateLabels(DiagnosticBuilder builder, IReadOnlyList<AmbiguityCandidate>? candidates)
     {
         if (candidates is null)

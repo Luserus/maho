@@ -23,6 +23,7 @@ internal sealed class GenericParameterSymbol : Symbol
     /// <summary>Lifetimes that this generic parameter must outlive (from inline <c>'a : 'b</c> or <c>where T : 'a</c>).</summary>
     public List<LifetimeRef> OutlivesLifetimes { get; }
 
+    /// <summary> Returns <see langword="true"/> if this generic parameter requires <c>Sized</c> (implicitly or via explicit/inherited constraints). </summary>
     internal bool RequiresSized(ResolutionContext context)
     {
         if (HasExplicitSized)
@@ -34,9 +35,11 @@ internal sealed class GenericParameterSymbol : Symbol
         return true;
     }
 
+    /// <summary> Returns <see langword="true"/> if this generic parameter requires an explicitly <c>Unsized</c> type argument. </summary>
     internal bool RequiresUnsized(ResolutionContext context) =>
         !RequiresSized(context) && HasExplicitUnsized;
 
+    /// <summary> Returns <see langword="true"/> if this generic parameter is constrained to implement <c>Copy</c>. </summary>
     internal bool RequiresCopy(ResolutionContext context)
     {
         if (!context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Copy, out var copyHandle))
@@ -45,6 +48,7 @@ internal sealed class GenericParameterSymbol : Symbol
         return DeclarationResolutionPass.SatisfiesConstraint(context, ResolutionContext.GetHandle(this), copyHandle, []);
     }
 
+    /// <summary> Returns <see langword="true"/> if this generic parameter requires <c>Move</c> without implementing <c>Copy</c>. </summary>
     internal bool RequiresMoveOnly(ResolutionContext context)
     {
         if (RequiresCopy(context))
@@ -56,6 +60,7 @@ internal sealed class GenericParameterSymbol : Symbol
         return DeclarationResolutionPass.SatisfiesConstraint(context, ResolutionContext.GetHandle(this), moveHandle, []);
     }
 
+    /// <summary> Checks whether any explicit constraint on this parameter implies the <c>Sized</c> intrinsic interface. </summary>
     private bool ConstraintsRequireSized(ResolutionContext context)
     {
         if (!context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Sized, out var sizedHandle))
@@ -70,6 +75,16 @@ internal sealed class GenericParameterSymbol : Symbol
         return false;
     }
 
+    /// <summary>
+    /// Initializes a new <see cref="GenericParameterSymbol"/> declared on a generic type, function, or extension.
+    /// </summary>
+    /// <param name="id">The unique symbol identifier.</param>
+    /// <param name="enclosingScope">The enclosing lexical scope.</param>
+    /// <param name="name">The generic parameter name part.</param>
+    /// <param name="genericSymbol">The declaring generic symbol.</param>
+    /// <param name="parameterKind">The kind of generic parameter (type, constant, lifetime, or <c>This</c>).</param>
+    /// <param name="isVariadic">Whether the parameter accepts variadic arguments.</param>
+    /// <param name="syntax">The declaring generic parameter syntax node, if any.</param>
     public GenericParameterSymbol(SymbolID id, Scope enclosingScope, SymbolPart name, Symbol genericSymbol, GenericParameterKind parameterKind, bool isVariadic, GenericParameterSyntax? syntax = null) : base(id, name, enclosingScope)
     {
         Kind = SymbolKind.GenericParameter;

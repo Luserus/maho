@@ -10,6 +10,9 @@ internal sealed partial class DeclarationResolutionPass
 {
     private (SymbolHandle OwnerHandle, TypeRef OwnerSelf)? activeDerivedBaseContext;
 
+    /// <summary>
+    /// Returns <see langword="true"/> if <paramref name="syntax"/> contains a <see cref="DerivedGenericArgumentSyntax"/> (<c>Self</c>/<c>Derived</c>) placeholder.
+    /// </summary>
     private static bool ContainsDerivedGenericArgument(TypeSyntax syntax) => syntax switch
     {
         DerivedGenericArgumentSyntax => true,
@@ -27,6 +30,10 @@ internal sealed partial class DeclarationResolutionPass
         _ => false
     };
 
+    /// <summary>
+    /// Reconstructs an interface <see cref="TypeRef"/> template replacing derived generic argument positions
+    /// with <see cref="TypeRef.DerivedSelf"/> bound to <paramref name="originBaseHandle"/>.
+    /// </summary>
     private TypeRef BuildDerivedInterfaceTemplate(TypeSyntax syntax, TypeRef baseRef, SymbolHandle originBaseHandle)
     {
         switch (syntax)
@@ -100,6 +107,9 @@ internal sealed partial class DeclarationResolutionPass
         }
     }
 
+    /// <summary>
+    /// Synthesizes inherited derived-self interface conformances across all top-level and nested types.
+    /// </summary>
     private void SynthesizeDerivedConformances()
     {
         foreach (var type in context.TypeSymbols)
@@ -109,6 +119,10 @@ internal sealed partial class DeclarationResolutionPass
             SynthesizeDerivedConformancesForType(type, ResolutionContext.GetHandle(type));
     }
 
+    /// <summary>
+    /// Propagates inheritable derived-self interface conformances from linearized non-interface bases
+    /// onto <paramref name="typeSymbol"/>, rebinding the derived self type to <paramref name="typeHandle"/>.
+    /// </summary>
     private void SynthesizeDerivedConformancesForType(Symbol typeSymbol, SymbolHandle typeHandle)
     {
         typeHandle = context.UnwrapAlias(typeHandle);
@@ -178,6 +192,10 @@ internal sealed partial class DeclarationResolutionPass
         }
     }
 
+    /// <summary>
+    /// Traverses the non-interface base type graph starting from <paramref name="rootBases"/> to collect
+    /// generic argument substitutions and instantiated <see cref="TypeRef"/>s per ancestor type.
+    /// </summary>
     private (Dictionary<SymbolHandle, Dictionary<SymbolHandle, TypeRef>> TypeArgs, Dictionary<SymbolHandle, TypeRef> Instantiations)
         CollectBaseStructMetadata(IReadOnlyList<TypeRef> rootBases)
     {
@@ -222,6 +240,10 @@ internal sealed partial class DeclarationResolutionPass
         return (argsMap, instMap);
     }
 
+    /// <summary>
+    /// Validates <c>virtual</c> and <c>override</c> method declarations for receiver restrictions,
+    /// matching base <c>virtual</c> targets, and signature/covariance compatibility.
+    /// </summary>
     private void ValidateMethodOverrides()
     {
         foreach (var method in context.MethodSymbols)
@@ -314,6 +336,10 @@ internal sealed partial class DeclarationResolutionPass
         }
     }
 
+    /// <summary>
+    /// Searches <paramref name="linearizedBases"/> (excluding the derived type itself) for a matching
+    /// overridable <c>virtual</c>/<c>override</c> method, also recording any non-virtual candidate for diagnostics.
+    /// </summary>
     private (MethodSymbol? Overridable, MethodSymbol? NonVirtualMatch) FindBaseMethodToOverride(
         MethodSymbol derivedMethod,
         IReadOnlyList<SymbolHandle> linearizedBases)
@@ -362,6 +388,7 @@ internal sealed partial class DeclarationResolutionPass
         return (null, nonVirtualFallback);
     }
 
+    /// <summary>Checks whether two methods share the same name and explicit interface-scoping qualifier.</summary>
     private bool MethodNameAndScopeMatch(MethodSymbol a, MethodSymbol b)
     {
         if (a.Name.Text != b.Name.Text)
@@ -376,10 +403,15 @@ internal sealed partial class DeclarationResolutionPass
         return true;
     }
 
+    /// <summary>Returns <see langword="true"/> if <paramref name="method"/> declares a <c>this</c> receiver as its first parameter.</summary>
     private bool HasReceiverParam(MethodSymbol method) =>
         method.Parameters.Count > 0 &&
         context.GetParameterSymbol(method.Parameters[0])?.Syntax?.Declarator.IsReceiver == true;
 
+    /// <summary>
+    /// Checks whether <paramref name="derivedMethod"/> has compatible generic parameters, parameter types,
+    /// and covariant return type to override <paramref name="baseMethod"/>.
+    /// </summary>
     private bool IsMethodOverrideCompatible(
         MethodSymbol derivedMethod,
         MethodSymbol baseMethod,
@@ -431,6 +463,10 @@ internal sealed partial class DeclarationResolutionPass
         return true;
     }
 
+    /// <summary>
+    /// Returns <see langword="true"/> if any type along the linearized hierarchy from <paramref name="derivedHandle"/>
+    /// down to (excluding) <paramref name="originBaseHandle"/> declares non-static instance fields.
+    /// </summary>
     private bool HasAddedInstanceFieldsBetween(SymbolHandle derivedHandle, SymbolHandle originBaseHandle)
     {
         derivedHandle = context.UnwrapAlias(derivedHandle);
@@ -475,6 +511,10 @@ internal sealed partial class DeclarationResolutionPass
         NeedsOverrideForSelfReturn = 2
     }
 
+    /// <summary>
+    /// Evaluates whether an inherited <paramref name="ancestorMethod"/> satisfies an interface method signature
+    /// on <paramref name="targetTypeSymbol"/> when rebinding derived-self types.
+    /// </summary>
     private DerivedMethodMatchResult CheckDerivedInheritedMethodCompatibility(
         Symbol targetTypeSymbol,
         SymbolHandle targetTypeHandle,
@@ -543,6 +583,10 @@ internal sealed partial class DeclarationResolutionPass
         return DerivedMethodMatchResult.Incompatible;
     }
 
+    /// <summary>
+    /// Checks compatibility of an inherited input parameter type against an expected interface parameter type,
+    /// accounting for reference/pointer variance and ancestor-to-derived self replacement.
+    /// </summary>
     private bool IsDerivedInputParamCompatible(
         TypeRef actualParam,
         TypeRef expectedParam,
@@ -577,6 +621,10 @@ internal sealed partial class DeclarationResolutionPass
         return MatchesWithAncestorToDerivedReplacement(actualParam, expectedParam, ancestorType, derivedSelfType);
     }
 
+    /// <summary>
+    /// Recursively checks whether <paramref name="actualType"/> matches <paramref name="expectedType"/>
+    /// when replacing occurrences of <paramref name="ancestorType"/> with <paramref name="derivedSelfType"/>.
+    /// </summary>
     private bool MatchesWithAncestorToDerivedReplacement(
         TypeRef actualType,
         TypeRef expectedType,
@@ -634,6 +682,9 @@ internal sealed partial class DeclarationResolutionPass
         return false;
     }
 
+    /// <summary>
+    /// Extracts generic parameters, base types, and linearized base handles if <paramref name="sym"/> is a non-interface type.
+    /// </summary>
     private static bool TryGetNonInterfaceTypeMetadata(
         Symbol sym,
         out IReadOnlyList<SymbolHandle> genericParams,
@@ -660,6 +711,7 @@ internal sealed partial class DeclarationResolutionPass
         }
     }
 
+    /// <summary>Returns <see langword="true"/> if <paramref name="sym"/> is a top-level or nested interface type symbol.</summary>
     private static bool IsInterfaceSymbol(Symbol sym) => sym switch
     {
         TypeSymbol ts => ts.TypeKind == TypeKind.Interface,

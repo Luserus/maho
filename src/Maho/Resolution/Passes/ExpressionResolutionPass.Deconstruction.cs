@@ -6,6 +6,14 @@ namespace Maho.Resolution;
 
 internal sealed partial class ExpressionResolutionPass
 {
+    /// <summary>
+    /// Attempts to resolve tuple deconstruction for <paramref name="sourceType"/> via <c>Deconstruct</c> or <c>DeconstructMut</c> operator contracts.
+    /// </summary>
+    /// <param name="sourceType">The type being destructured.</param>
+    /// <param name="resultTuple">Receives the resulting <see cref="TupleSemanticType"/> describing the destructured elements.</param>
+    /// <param name="deconstructMethod">Receives the handle of the matched deconstruction method, if any.</param>
+    /// <param name="requireMutable">Whether only mutable (<c>DeconstructMut</c>) deconstruction contracts are accepted.</param>
+    /// <returns><see langword="true"/> if <paramref name="sourceType"/> supports tuple deconstruction; otherwise <see langword="false"/>.</returns>
     internal bool TryResolveDeconstructTuple(
         TypeRef sourceType,
         out TupleSemanticType? resultTuple,

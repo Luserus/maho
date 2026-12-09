@@ -5,5 +5,6 @@ namespace Miryo;
 /// </summary>
 internal static class Program
 {
+    /// <summary> Entry point for the Miryo command-line application. </summary>
     private static int Main(string[] args) => MiryoCommandLine.Run(args);
 }

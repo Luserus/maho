@@ -22,6 +22,11 @@ internal sealed class ConstantFoldingPass : ResolutionPass
     [ThreadStatic]
     private static HashSet<BinaryExpression>? reportedWarnings;
 
+    /// <summary>
+    /// Folds compile-time constant expressions across constant declarations, globals, fields,
+    /// functions, methods, and property accessors, caching results in <paramref name="context"/>.
+    /// </summary>
+    /// <param name="context">The active semantic resolution context.</param>
     public override void Resolve(ResolutionContext context)
     {
         reportedWarnings = [];
@@ -143,6 +148,7 @@ internal sealed class ConstantFoldingPass : ResolutionPass
         }
     }
 
+    /// <summary>Evaluates constant subexpressions within a function or lambda body.</summary>
     private static void EvaluateBody(FunctionBody body, ResolutionContext context)
     {
         switch (body)
@@ -156,6 +162,7 @@ internal sealed class ConstantFoldingPass : ResolutionPass
         }
     }
 
+    /// <summary>Evaluates constant initializers and expressions across a list of local statements.</summary>
     private static void EvaluateLocals(System.Collections.Generic.IReadOnlyList<Local> locals, ResolutionContext context)
     {
         foreach (var local in locals)
@@ -190,6 +197,13 @@ internal sealed class ConstantFoldingPass : ResolutionPass
         }
     }
 
+    /// <summary>
+    /// Evaluates <paramref name="expr"/> to a <see cref="ConstantValue"/> if possible,
+    /// reading from and storing non-empty results into the context's constant cache.
+    /// </summary>
+    /// <param name="expr">The expression to fold.</param>
+    /// <param name="context">The active semantic resolution context.</param>
+    /// <returns>The folded constant value, or <see cref="ConstantValue.None"/> if not constant.</returns>
     internal static ConstantValue Evaluate(Expression expr, ResolutionContext context)
     {
         if (context.TryGetConstantValue(expr, out var cached))
@@ -206,6 +220,10 @@ internal sealed class ConstantFoldingPass : ResolutionPass
         return result;
     }
 
+    /// <summary>
+    /// Dispatches uncached constant evaluation based on expression syntax, delegating composite
+    /// and <c>const</c>-block expressions to <see cref="Maho.Resolution.Const.MahoConstEvaluator"/>.
+    /// </summary>
     private static ConstantValue EvaluateCore(Expression expr, ResolutionContext context)
     {
         switch (expr)
@@ -329,6 +347,7 @@ internal sealed class ConstantFoldingPass : ResolutionPass
         }
     }
 
+    /// <summary>Evaluates a boolean, integer, float, string, or character literal syntax node.</summary>
     private static ConstantValue EvaluateLiteral(LiteralExpression lit)
     {
         var token = lit.Literal;
@@ -366,6 +385,9 @@ internal sealed class ConstantFoldingPass : ResolutionPass
         return ConstantValue.None;
     }
 
+    /// <summary>
+    /// Parses a decimal, hexadecimal (<c>0x</c>), or binary (<c>0b</c>) integer literal text with optional underscores into a <see cref="BigInteger"/>.
+    /// </summary>
     private static bool TryParseBigInteger(string text, out BigInteger val)
     {
         val = BigInteger.Zero;
@@ -396,6 +418,7 @@ internal sealed class ConstantFoldingPass : ResolutionPass
         return BigInteger.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out val);
     }
 
+    /// <summary>Evaluates unary negation, unary plus, logical NOT, and bitwise NOT on constant operands.</summary>
     private static ConstantValue EvaluateUnary(UnaryExpression unary, ResolutionContext context)
     {
         var operand = Evaluate(unary.Operand, context);
@@ -429,6 +452,10 @@ internal sealed class ConstantFoldingPass : ResolutionPass
         return ConstantValue.None;
     }
 
+    /// <summary>
+    /// Evaluates binary arithmetic, bitwise, shift, comparison, string concatenation, and short-circuiting
+    /// logical operations on constant operands, reporting division-by-zero errors or warnings as appropriate.
+    /// </summary>
     private static ConstantValue EvaluateBinary(BinaryExpression binary, ResolutionContext context)
     {
         var opKind = binary.OperatorToken.Kind;
@@ -593,6 +620,7 @@ internal sealed class ConstantFoldingPass : ResolutionPass
         return ConstantValue.None;
     }
 
+    /// <summary>Evaluates an <c>if</c> expression when its condition folds to a constant boolean.</summary>
     private static ConstantValue EvaluateIf(IfExpression ifExpr, ResolutionContext context)
     {
         var cond = Evaluate(ifExpr.Condition, context);

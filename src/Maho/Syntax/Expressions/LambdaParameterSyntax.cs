@@ -9,6 +9,7 @@ internal sealed class LambdaParameterSyntax : SyntaxNode
     public NamedSyntax Identifier { get; }
     public TypeSyntax? Type { get; }
 
+    /// <summary> Creates one lambda parameter syntax node. </summary>
     public LambdaParameterSyntax(NamedSyntax identifier, TypeSyntax? type = null)
     {
         Identifier = identifier;

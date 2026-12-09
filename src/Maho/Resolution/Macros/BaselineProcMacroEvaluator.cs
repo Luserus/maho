@@ -15,11 +15,21 @@ internal sealed class BaselineProcMacroEvaluator : IProcMacroEvaluator
 {
     private readonly MacroExpander expander;
 
+    /// <summary>Initializes a new <see cref="BaselineProcMacroEvaluator"/> bound to the given macro expander.</summary>
     public BaselineProcMacroEvaluator(MacroExpander expander)
     {
         this.expander = expander;
     }
 
+    /// <summary>
+    /// Evaluates a procedural macro body by binding its token-stream parameters and interpreting supported baseline constructs.
+    /// </summary>
+    /// <param name="procMacro">The procedural macro declaration to evaluate.</param>
+    /// <param name="arguments">The input token streams passed to the macro invocation.</param>
+    /// <param name="origin">The expansion origin metadata for the invocation site.</param>
+    /// <param name="callSource">The source text at the macro call site.</param>
+    /// <param name="diagnostics">The diagnostics manager for reporting evaluation errors.</param>
+    /// <returns>The generated token stream, or <c>null</c> if the macro body uses unsupported constructs or fails evaluation.</returns>
     public List<Token>? EvaluateProcMacro(
         ProcMacroDeclaration procMacro,
         IReadOnlyList<IReadOnlyList<Token>> arguments,
@@ -38,6 +48,7 @@ internal sealed class BaselineProcMacroEvaluator : IProcMacroEvaluator
         };
     }
 
+    /// <summary>Binds procedural macro parameters in <paramref name="env"/> from the supplied argument token streams.</summary>
     private static void BindParameters(
         ProcMacroDeclaration procMacro,
         IReadOnlyList<IReadOnlyList<Token>> arguments,
@@ -59,6 +70,7 @@ internal sealed class BaselineProcMacroEvaluator : IProcMacroEvaluator
         }
     }
 
+    /// <summary>Evaluates a sequence of local declarations/statements and an optional trailing expression within a scoped environment.</summary>
     private List<Token>? EvaluateBlock(
         IReadOnlyList<Local> locals,
         Expression? finalExpr,
@@ -93,6 +105,7 @@ internal sealed class BaselineProcMacroEvaluator : IProcMacroEvaluator
         return null;
     }
 
+    /// <summary>Evaluates a single return or expression statement into its resulting token stream.</summary>
     private List<Token>? EvaluateStatement(
         Local stmt,
         Dictionary<string, List<Token>> env,
@@ -109,6 +122,7 @@ internal sealed class BaselineProcMacroEvaluator : IProcMacroEvaluator
         };
     }
 
+    /// <summary>Evaluates supported token-stream expressions (identifiers, parenthesized expressions, <c>+</c> concatenation, blocks, and <c>$Quote</c>).</summary>
     private List<Token>? EvaluateExpression(
         Expression expr,
         Dictionary<string, List<Token>> env,
@@ -148,6 +162,7 @@ internal sealed class BaselineProcMacroEvaluator : IProcMacroEvaluator
         return null;
     }
 
+    /// <summary>Evaluates a <c>$Quote</c> or <c>$QuoteSpanned</c> invocation with hygienic template stamping and <c>$var</c> interpolation.</summary>
     private List<Token>? EvaluateQuoteInvocation(
         MacroInvocationExpression macroInv,
         Dictionary<string, List<Token>> env,

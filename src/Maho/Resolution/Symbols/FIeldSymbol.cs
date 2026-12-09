@@ -17,6 +17,14 @@ internal sealed class FieldSymbol : Symbol
 
     public VariableDeclaration? Syntax { get; }
 
+    /// <summary>
+    /// Initializes a new <see cref="FieldSymbol"/> declared on a type or enum variant.
+    /// </summary>
+    /// <param name="id">The unique symbol identifier.</param>
+    /// <param name="enclosingScope">The enclosing lexical scope.</param>
+    /// <param name="name">The field name part.</param>
+    /// <param name="parent">The handle of the containing type or variant symbol, if any.</param>
+    /// <param name="syntax">The declaring variable syntax node, if any.</param>
     public FieldSymbol(SymbolID id, Scope enclosingScope, SymbolPart name, SymbolHandle? parent, VariableDeclaration? syntax)
     : base(id, name, enclosingScope)
     {

@@ -11,6 +11,7 @@ namespace Maho;
 
 public sealed partial class SemanticModel
 {
+    /// <summary> Formats a resolved <see cref="Symbol"/> into a human-readable hover signature string. </summary>
     private string FormatSymbolHover(Symbol symbol)
     {
         var ctx = Compilation.Context;
@@ -40,6 +41,7 @@ public sealed partial class SemanticModel
         };
     }
 
+    /// <summary> Formats a function or method signature for hover display, including generic parameters and where clauses. </summary>
     private string FormatCallableHover(
         Symbol callable,
         IReadOnlyList<SymbolHandle> gpHandles,
@@ -52,6 +54,7 @@ public sealed partial class SemanticModel
         return $"{kw} {qualName}{FormatGenericParameterList(gpHandles)}({FormatParameterList(paramHandles)}) -> {FormatHoverType(returnType)}{FormatWhereClauses(gpHandles)}";
     }
 
+    /// <summary> Resolves hover info for a literal expression, distinguishing the literal suffix macro from the literal value. </summary>
     private bool TryResolveLiteralHover(
         SyntaxNode node,
         List<SyntaxNode> ancestors,
@@ -110,6 +113,7 @@ public sealed partial class SemanticModel
         return true;
     }
 
+    /// <summary> Formats a <see cref="TypeRef"/> as a module-qualified display string suitable for hover tooltips. </summary>
     private string FormatHoverType(TypeRef type)
     {
         if (type.SpecialType is FunctionSemanticType { IsDelegate: false } fn)
@@ -118,6 +122,7 @@ public sealed partial class SemanticModel
         return type.ToQualifiedString(Compilation.Context, includeModule: true);
     }
 
+    /// <summary> Formats a bracketed <c>&lt;...&gt;</c> generic parameter list from the given parameter handles. </summary>
     private string FormatGenericParameterList(IReadOnlyList<SymbolHandle> genericParameterHandles)
     {
         if (genericParameterHandles.Count == 0)
@@ -132,6 +137,7 @@ public sealed partial class SemanticModel
         return parts.Count > 0 ? $"<{string.Join(", ", parts)}>" : string.Empty;
     }
 
+    /// <summary> Formats a single generic parameter declaration, including kind annotations, variadic suffix, and default. </summary>
     private string FormatGenericParameterSignature(GenericParameterSymbol gp)
     {
         var sb = new System.Text.StringBuilder();
@@ -155,6 +161,7 @@ public sealed partial class SemanticModel
         return sb.ToString();
     }
 
+    /// <summary> Formats a generic type parameter and its constraint clause for hover display. </summary>
     private string FormatGenericParameterHover(GenericParameterSymbol gp)
     {
         string clause = FormatWhereClauseForParameter(gp);
@@ -164,6 +171,7 @@ public sealed partial class SemanticModel
             : $"(type parameter) {sig} {clause}";
     }
 
+    /// <summary> Formats space-separated <c>where</c> constraint clauses for all constrained generic parameters. </summary>
     private string FormatWhereClauses(IReadOnlyList<SymbolHandle> genericParameterHandles)
     {
         if (genericParameterHandles.Count == 0)
@@ -181,6 +189,7 @@ public sealed partial class SemanticModel
         return clauses.Count > 0 ? " " + string.Join(" ", clauses) : string.Empty;
     }
 
+    /// <summary> Formats the <c>where</c> constraint clause for a single generic parameter, or empty if unconstrained. </summary>
     private string FormatWhereClauseForParameter(GenericParameterSymbol gp)
     {
         var constraints = gp.Constraints
@@ -192,6 +201,7 @@ public sealed partial class SemanticModel
             : string.Empty;
     }
 
+    /// <summary> Formats a variable or field declaration with <c>static</c>/<c>mut</c> modifiers, qualified type, and name. </summary>
     private string FormatVariableDeclaration(VariableFlags flags, TypeRef type, string name)
     {
         var prefix = new List<string>();
@@ -203,12 +213,14 @@ public sealed partial class SemanticModel
         return $"{modifiers}{FormatHoverType(type)} {name}";
     }
 
+    /// <summary> Formats a comma-separated parameter list from the given parameter symbol handles. </summary>
     private string FormatParameterList(IReadOnlyList<SymbolHandle> parameterHandles) =>
         string.Join(", ", parameterHandles
             .Select(Compilation.Context.GetParameterSymbol)
             .Where(p => p != null)
             .Select(p => FormatParameterDeclaration(p!, includeReceiverType: false)));
 
+    /// <summary> Formats a single parameter declaration, rendering receiver <c>this</c> variants when applicable. </summary>
     private string FormatParameterDeclaration(ParameterSymbol p, bool includeReceiverType)
     {
         if (p.IsReceiver)
@@ -234,6 +246,7 @@ public sealed partial class SemanticModel
         return $"{FormatHoverType(p.Type)} {p.Name.Text}";
     }
 
+    /// <summary> Returns the fully module-qualified type string for a symbol, or <see langword="null"/> if not typed. </summary>
     private string? GetQualifiedSymbolType(Symbol symbol) => symbol switch
     {
         FunctionSymbol f => FormatFunctionFirstClassType(f.ReturnType, f.Parameters, f.EnclosingScope, isDelegate: false),
@@ -254,6 +267,7 @@ public sealed partial class SemanticModel
         _ => null
     };
 
+    /// <summary> Formats a value symbol's type, expanding first-class function or delegate types when applicable. </summary>
     private string FormatValueSymbolQualifiedType(TypeRef type, Scope scope)
     {
         if (type.SpecialType is FunctionSemanticType fn)
@@ -262,6 +276,7 @@ public sealed partial class SemanticModel
         return type.ToQualifiedString(Compilation.Context, includeModule: true);
     }
 
+    /// <summary> Formats a callable symbol's signature as a qualified <c>Function&lt;...&gt;</c> or <c>Delegate&lt;...&gt;</c> type. </summary>
     private string FormatFunctionFirstClassType(TypeRef returnType, IReadOnlyList<SymbolHandle> parameterHandles, Scope scope, bool isDelegate)
     {
         var paramTypes = new List<TypeRef>(parameterHandles.Count);
@@ -274,6 +289,7 @@ public sealed partial class SemanticModel
         return FormatFunctionFirstClassType(returnType, paramTypes, scope, isDelegate);
     }
 
+    /// <summary> Formats return and parameter types as a qualified <c>Function&lt;...&gt;</c> or <c>Delegate&lt;...&gt;</c> type. </summary>
     private string FormatFunctionFirstClassType(TypeRef returnType, IReadOnlyList<TypeRef> parameterTypes, Scope scope, bool isDelegate)
     {
         var ctx = Compilation.Context;
@@ -292,6 +308,7 @@ public sealed partial class SemanticModel
         return $"{fnTypeName}<{string.Join(", ", args)}>";
     }
 
+    /// <summary> Extracts leading comment trivia from <paramref name="symbol"/>'s declaration syntax as documentation text. </summary>
     private static string? GetSymbolDocumentation(Symbol symbol)
     {
         var syntax = GetSymbolDeclarationSyntax(symbol);
@@ -314,6 +331,7 @@ public sealed partial class SemanticModel
         return null;
     }
 
+    /// <summary> Extracts a plain dot-joined text representation from a <see cref="NamedSyntax"/> node. </summary>
     private static string GetNameText(NamedSyntax? name) => name switch
     {
         SimpleName s => s.Name.Value,
@@ -354,6 +372,7 @@ public sealed partial class SemanticModel
             hasChildren ? children : null);
     }
 
+    /// <summary> Creates a <see cref="DocumentSymbolInfo"/> via <see cref="TryCreateDocumentSymbol"/> and appends it to <paramref name="results"/>. </summary>
     private void AddDocumentSymbol(
         List<DocumentSymbolInfo> results,
         string? name,
@@ -367,6 +386,7 @@ public sealed partial class SemanticModel
             results.Add(sym);
     }
 
+    /// <summary> Walks top-level syntax members owned by this file and extracts hierarchical outline document symbols. </summary>
     private void ExtractDocumentSymbols(IEnumerable<TopLevel> members, List<DocumentSymbolInfo> results)
     {
         foreach (var member in members)
@@ -458,6 +478,7 @@ public sealed partial class SemanticModel
         }
     }
 
+    /// <summary> Builds a <see cref="DocumentSymbolInfo"/> for a <see cref="TypeDeclaration"/> and its body members. </summary>
     private DocumentSymbolInfo? BuildTypeDocumentSymbol(TypeDeclaration td)
     {
         var span = td.GetSpan() ?? default;
@@ -474,6 +495,7 @@ public sealed partial class SemanticModel
             children);
     }
 
+    /// <summary> Extracts document symbols for enum variants and nested type body members. </summary>
     private void ExtractTypeBodyMembers(TypeBody body, List<DocumentSymbolInfo> children)
     {
         if (body is TypeEnumBody enumBody)
@@ -492,6 +514,7 @@ public sealed partial class SemanticModel
         }
     }
 
+    /// <summary> Extracts document symbols for methods, fields, properties, constants, and nested types in a type body. </summary>
     private void ExtractMemberListSymbols(IEnumerable<Member> members, List<DocumentSymbolInfo> children)
     {
         foreach (var m in members)
@@ -537,8 +560,10 @@ public sealed partial class SemanticModel
         }
     }
 
+    /// <summary> Returns whether <paramref name="c"/> is a valid identifier character (letter, digit, or underscore). </summary>
     private static bool IsIdentifierChar(char c) => char.IsLetterOrDigit(c) || c == '_';
 
+    /// <summary> Converts a zero-based character offset in <see cref="SyntaxTree"/> into a 1-based line and column. </summary>
     private (int Line, int Column) GetLineCol(int offset)
     {
         var text = SyntaxTree.SourceText;
@@ -548,6 +573,9 @@ public sealed partial class SemanticModel
         return (line, col);
     }
 
+    /// <summary>
+    /// Resolves the lexical scope, enclosing type/extension, type-position flag, and staticness at the cursor position.
+    /// </summary>
     private (Scope Scope, SymbolHandle? CurrentType, ExtensionSymbol? CurrentExtension, bool InTypePosition, bool IsStaticContext)
         ResolveCursorContext(int line, int column, int offset)
     {
@@ -602,6 +630,10 @@ public sealed partial class SemanticModel
         return (scope, curType, curExt, inTypePos, isStatic);
     }
 
+    /// <summary>
+    /// Checks whether a <see cref="TypeSyntax"/> node is actually an incomplete statement-start variable declaration
+    /// parsed speculatively while typing an expression.
+    /// </summary>
     private bool IsSpeculativeStatementStartType(SyntaxNode node, IReadOnlyList<SyntaxNode> chain, int nodeIndex)
     {
         if (node is not TypeSyntax)
@@ -622,6 +654,7 @@ public sealed partial class SemanticModel
         return false;
     }
 
+    /// <summary> Returns whether a <see cref="VariableDeclaration"/> lacks modifiers and is missing a semicolon or split across lines. </summary>
     private bool IsSpeculativeUnclosedVarDecl(VariableDeclaration vd, Token semicolon)
     {
         if (vd.Modifiers.Count > 0)
@@ -636,6 +669,7 @@ public sealed partial class SemanticModel
         return false;
     }
 
+    /// <summary> Checks whether text preceding <paramref name="offset"/> ends at a function or function-type return arrow (<c>-&gt;</c>). </summary>
     private bool LooksLikeTypeAnnotationPosition(int offset)
     {
         var text = SyntaxTree.SourceText;
@@ -649,6 +683,7 @@ public sealed partial class SemanticModel
         return false;
     }
 
+    /// <summary> Verifies that a <c>-&gt;</c> token at <paramref name="arrowStartOffset"/> belongs to a function signature or function type. </summary>
     private bool IsReturnArrowAtOffset(int arrowStartOffset)
     {
         var (ln, col) = GetLineCol(arrowStartOffset + 1);
@@ -668,6 +703,7 @@ public sealed partial class SemanticModel
         return false;
     }
 
+    /// <summary> Adds global-namespace completions for the module or extern qualifier preceding <c>::</c> at <paramref name="colonColonStart"/>. </summary>
     private void AddScopeResolutionCompletions(
         int colonColonStart,
         SymbolHandle? currentType,
@@ -684,6 +720,7 @@ public sealed partial class SemanticModel
             AddNamespaceCompletions(mod, mod.GlobalNamespace, currentType, currentExtension, typesOnly: false, results, seen);
     }
 
+    /// <summary> Reads the identifier token immediately preceding <paramref name="offset"/>, skipping horizontal whitespace. </summary>
     private string? ReadIdentifierBefore(int offset)
     {
         var text = SyntaxTree.SourceText;
@@ -696,6 +733,7 @@ public sealed partial class SemanticModel
         return start < end ? text.ToString(new TextSpan(start, end - start)) : null;
     }
 
+    /// <summary> Resolves a qualified namespace path preceding a dot at <paramref name="dotOffset"/>. </summary>
     private bool TryResolveNamespaceBefore(
         int dotOffset,
         Scope scope,
@@ -748,6 +786,7 @@ public sealed partial class SemanticModel
         return false;
     }
 
+    /// <summary> Walks down a <see cref="NamespaceTrieNode"/> along the specified segment names. </summary>
     private static NamespaceTrieNode? WalkNamespaceNode(NamespaceTrieNode root, IReadOnlyList<string> parts)
     {
         var cur = root;
@@ -760,6 +799,10 @@ public sealed partial class SemanticModel
         return cur;
     }
 
+    /// <summary>
+    /// Scans backward from <paramref name="opOffset"/> to read a chain of <c>.</c> and <c>-&gt;</c> member segments
+    /// and any leading <c>::</c> module qualifier.
+    /// </summary>
     private List<(string Name, bool FollowsArrow)> ReadMemberAccessChainBefore(int opOffset, out string? moduleQualifier)
     {
         moduleQualifier = null;
@@ -821,12 +864,17 @@ public sealed partial class SemanticModel
         return parts;
     }
 
+    /// <summary> Reads a dot-separated identifier chain preceding <paramref name="dotOffset"/> along with an optional module qualifier. </summary>
     private List<string> ReadQualifiedIdentifierChainBefore(int dotOffset, out string? moduleQualifier)
     {
         var chain = ReadMemberAccessChainBefore(dotOffset, out moduleQualifier);
         return chain.Select(c => c.Name).ToList();
     }
 
+    /// <summary>
+    /// Resolves the receiver type, staticness, and explicit interface flag preceding a <c>.</c> or <c>-&gt;</c> operator,
+    /// using AST bindings first and lexical chain resolution as fallback for incomplete edits.
+    /// </summary>
     private bool TryResolveMemberReceiverBefore(
         int opOffset,
         Scope cursorScope,
@@ -952,6 +1000,9 @@ public sealed partial class SemanticModel
         return false;
     }
 
+    /// <summary>
+    /// Attempts to resolve a value member symbol when a qualified expression was speculatively parsed as an unresolved variable type.
+    /// </summary>
     private Symbol? TryResolveSpeculativeTypeMemberSymbol(SyntaxNode node, IReadOnlyList<SyntaxNode> ancestors)
     {
         SimpleType? targetSimple = node as SimpleType;
@@ -1030,6 +1081,7 @@ public sealed partial class SemanticModel
             : null;
     }
 
+    /// <summary> Collects simple name segments from the left-hand side of a <see cref="QualifiedType"/> tree. </summary>
     private static void CollectQualifiedLeftParts(TypeSyntax left, List<(string Name, bool FollowsArrow)> parts)
     {
         if (left is QualifiedType qt)
@@ -1043,6 +1095,7 @@ public sealed partial class SemanticModel
         }
     }
 
+    /// <summary> Resolves a chain of value/member accesses starting from a lexical root identifier. </summary>
     private bool TryResolveValueMemberChain(
         IReadOnlyList<(string Name, bool FollowsArrow)> memberChain,
         Scope cursorScope,
@@ -1084,6 +1137,7 @@ public sealed partial class SemanticModel
         return true;
     }
 
+    /// <summary> Resolves the root identifier of a value member chain from <c>this</c>, enclosing scopes, or current type members. </summary>
     private bool TryResolveRootValueReceiver(
         string ident,
         Scope cursorScope,

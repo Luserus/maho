@@ -9,6 +9,7 @@ internal sealed class MacroSymbol : Symbol
     public NamespaceTrieNode? ContainingNamespace { get; }
     public MacroDeclaration Syntax { get; }
 
+    /// <summary> Initializes a new macro symbol contained within another symbol. </summary>
     public MacroSymbol(SymbolID id, Scope enclosingScope, SymbolPart name, SymbolHandle? containingSymbol, MacroDeclaration syntax)
         : base(id, name, enclosingScope)
     {
@@ -17,6 +18,7 @@ internal sealed class MacroSymbol : Symbol
         Syntax = syntax;
     }
 
+    /// <summary> Initializes a new macro symbol declared directly in a namespace. </summary>
     public MacroSymbol(SymbolID id, Scope enclosingScope, SymbolPart name, NamespaceTrieNode? containingNamespace, MacroDeclaration syntax)
         : base(id, name, enclosingScope)
     {

@@ -124,6 +124,9 @@ public static class MahoCompiler
         return compilation;
     }
 
+    /// <summary>
+    /// Converts a zero-based <see cref="TextSpan"/> and <see cref="SourceText"/> into a 1-based <see cref="TextSpanInfo"/>.
+    /// </summary>
     internal static TextSpanInfo CreateSpanInfo(TextSpan span, SourceText text) =>
         new TextSpanInfo(span.Start, span.Length, span.End, new TextLocation(span.GetStartLine(text) + 1, span.GetStartColumn(text) + 1),
             new TextLocation(span.GetEndLine(text) + 1, span.GetEndColumn(text) + 1));

@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Numerics;
 using Maho.Syntax;
 using Maho.Text;
 
@@ -225,42 +224,11 @@ internal static class BuiltinConstIntrinsics
                 }),
         };
 
-    public static readonly IReadOnlyDictionary<string, ConstIntrinsicDelegate> RuntimeConstHooks =
-        new Dictionary<string, ConstIntrinsicDelegate>(StringComparer.Ordinal)
-        {
-            ["Int32.Add(Int32, Int32)"] = static (eval, recvCell, args, site) => EvalInt32Binary(eval, recvCell, args, site, static (a, b) => a + b),
-            ["Int32.Subtract(Int32, Int32)"] = static (eval, recvCell, args, site) => EvalInt32Binary(eval, recvCell, args, site, static (a, b) => a - b),
-            ["Int32.Multiply(Int32, Int32)"] = static (eval, recvCell, args, site) => EvalInt32Binary(eval, recvCell, args, site, static (a, b) => a * b),
-            ["Int32.UnaryNegation(Int32)"] = static (eval, recvCell, args, site) =>
-            {
-                var recv = recvCell?.Value.Deref() ?? ConstVal.NoneVal;
-                if (recv.Kind != ConstValKind.Int || args.Count != 0)
-                    return ConstVal.NoneVal;
-                var neg = -recv.IntVal;
-                return eval.CheckInt32ConstRange(neg, site) ? ConstVal.Int(neg) : ConstVal.NoneVal;
-            },
-            ["Str.Concat(Str, Str)"] = static (_, recvCell, args, _) =>
-            {
-                var recv = recvCell?.Value.Deref() ?? ConstVal.NoneVal;
-                return recv.Kind == ConstValKind.Str && args.Count == 1 && args[0].Deref().Kind == ConstValKind.Str
-                    ? ConstVal.Str(recv.StrVal + args[0].Deref().StrVal)
-                    : ConstVal.NoneVal;
-            },
-            ["Str.Equals(Str, Str)"] = static (_, recvCell, args, _) =>
-            {
-                var recv = recvCell?.Value.Deref() ?? ConstVal.NoneVal;
-                return recv.Kind == ConstValKind.Str && args.Count == 1 && args[0].Deref().Kind == ConstValKind.Str
-                    ? ConstVal.Bool(string.Equals(recv.StrVal, args[0].Deref().StrVal, StringComparison.Ordinal))
-                    : ConstVal.NoneVal;
-            },
-        };
-
+    /// <summary> Looks up a built-in compile-time intrinsic contract by its canonical signature. </summary>
     public static bool TryGetConstHook(string signature, out ConstIntrinsicContract? contract) =>
         ConstHooks.TryGetValue(signature, out contract);
 
-    public static bool TryGetRuntimeConstHook(string signature, out ConstIntrinsicDelegate? handler) =>
-        RuntimeConstHooks.TryGetValue(signature, out handler);
-
+    /// <summary> Appends a <c>TokenTree</c>, <c>TokenStream</c>, or <c>MacroIdent</c> argument to a receiver <c>TokenStream</c>. </summary>
     private static ConstVal PushToTokenStream(
         MahoConstEvaluator eval,
         ConstCell? receiverCell,
@@ -284,6 +252,7 @@ internal static class BuiltinConstIntrinsics
         return ConstVal.UnitVal;
     }
 
+    /// <summary> Constructs a <c>DiagnosticBuilder</c> value bound to the receiver <c>MacroSpan</c> and message argument. </summary>
     private static ConstVal CreateDiagnosticBuilder(ConstCell? receiverCell, IReadOnlyList<ConstVal> args, bool isWarning)
     {
         var recv = receiverCell?.Value.Deref() ?? ConstVal.NoneVal;
@@ -293,23 +262,6 @@ internal static class BuiltinConstIntrinsics
         return msg.Kind == ConstValKind.Str
             ? ConstVal.DiagnosticBuilder(new ConstDiagBuilderValue(msg.StrVal, isWarning, span))
             : ConstVal.NoneVal;
-    }
-
-    private static ConstVal EvalInt32Binary(
-        MahoConstEvaluator eval,
-        ConstCell? recvCell,
-        IReadOnlyList<ConstVal> args,
-        SyntaxNode site,
-        Func<BigInteger, BigInteger, BigInteger> op)
-    {
-        var recv = recvCell?.Value.Deref() ?? ConstVal.NoneVal;
-        if (recv.Kind != ConstValKind.Int || args.Count != 1)
-            return ConstVal.NoneVal;
-        var rhs = args[0].Deref();
-        if (rhs.Kind != ConstValKind.Int)
-            return ConstVal.NoneVal;
-        var res = op(recv.IntVal, rhs.IntVal);
-        return eval.CheckInt32ConstRange(res, site) ? ConstVal.Int(res) : ConstVal.NoneVal;
     }
 }
 

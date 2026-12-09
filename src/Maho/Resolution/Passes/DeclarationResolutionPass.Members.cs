@@ -42,6 +42,12 @@ internal sealed partial class DeclarationResolutionPass
         currentTypeSymbol = null;
     }
 
+    /// <summary>
+    /// Resolves the attributes, return type, generic constraints and parameters, parameter types,
+    /// lifetime elision, and body of a top-level function symbol.
+    /// Emits missing intrinsic, missing body, or sys-intrinsic ABI mismatch diagnostics when applicable.
+    /// </summary>
+    /// <param name="symbol">The function symbol to resolve.</param>
     private void ResolveFunction(FunctionSymbol symbol)
     {
         if (symbol.Syntax is null)
@@ -144,6 +150,12 @@ internal sealed partial class DeclarationResolutionPass
             ResolveBodyOnce(symbol.Syntax.Body, scope, ResolutionContext.GetHandle(symbol));
     }
 
+    /// <summary>
+    /// Validates the parameter count, parameter types, and return type of an intrinsic function
+    /// against its expected system ABI contract.
+    /// </summary>
+    /// <param name="symbol">The intrinsic function symbol.</param>
+    /// <param name="signature">The intrinsic ABI signature name.</param>
     private void ValidateSysIntrinsicSignature(FunctionSymbol symbol, string signature)
     {
         if (!KnownIntrinsics.TryGetSysContract(signature, out var contract))
@@ -188,6 +200,9 @@ internal sealed partial class DeclarationResolutionPass
         }
     }
 
+    /// <summary>
+    /// Determines whether <paramref name="type"/> matches the expected system intrinsic ABI type shape.
+    /// </summary>
     private bool MatchesSysTypeShape(TypeRef type, KnownIntrinsics.SysTypeShape expected)
     {
         if (type.IsError || type.IsUnresolved)
@@ -236,11 +251,13 @@ internal sealed partial class DeclarationResolutionPass
         }
     }
 
+    /// <summary>Determines whether <paramref name="type"/> resolves to the specified intrinsic type.</summary>
     private bool HasIntrinsicTypeHandle(TypeRef type, string intrinsicName) =>
         type.Handle is { } h &&
         context.DiscoveredIntrinsics.TryGet(intrinsicName, out var intrinsicH) &&
         context.UnwrapAlias(h) == intrinsicH;
 
+    /// <summary>Determines whether <paramref name="type"/> is an enum sum type with a <c>UInt32</c> discriminant.</summary>
     private bool IsUInt32DiscriminantEnum(TypeRef type)
     {
         if (type.Handle is not { } h)
@@ -250,6 +267,7 @@ internal sealed partial class DeclarationResolutionPass
                HasIntrinsicTypeHandle(disc, KnownIntrinsics.UInt32);
     }
 
+    /// <summary>Determines whether <paramref name="type"/> matches the three-field <c>SysFileInfo</c> struct layout.</summary>
     private bool IsSysFileInfoStruct(TypeRef type)
     {
         if (type.Handle is not { } h)
@@ -267,6 +285,7 @@ internal sealed partial class DeclarationResolutionPass
                IsUInt32DiscriminantEnum(f2.Type);
     }
 
+    /// <summary>Returns a human-readable description of a system intrinsic ABI type shape.</summary>
     private static string DescribeSysTypeShape(KnownIntrinsics.SysTypeShape shape) => shape switch
     {
         KnownIntrinsics.SysTypeShape.Never => KnownIntrinsics.Never,
@@ -406,6 +425,11 @@ internal sealed partial class DeclarationResolutionPass
             ResolveBodyOnce(symbol.Syntax.Body, scope, ResolutionContext.GetHandle(symbol));
     }
 
+    /// <summary>
+    /// Resolves attributes, receiver or parameter type (including alias, untagged, and lifetime normalization),
+    /// and default initializer expression for a parameter symbol once.
+    /// </summary>
+    /// <param name="symbol">The parameter symbol to resolve.</param>
     private void ResolveParameter(ParameterSymbol symbol)
     {
         if (symbol.Syntax is null || !resolvedParameters.Add(symbol))
@@ -513,6 +537,9 @@ internal sealed partial class DeclarationResolutionPass
         ResolveExpression(symbol.Syntax.Initializer?.Initializer, symbol.EnclosingScope, symbol.ContainingSymbol ?? default);
     }
 
+    /// <summary>
+    /// Resolves the default parent return type for a literal method when no explicit <c>-&gt;</c> return type is specified.
+    /// </summary>
     private TypeRef ResolveLiteralDefaultParentType(SymbolHandle parentHandle)
     {
         var parentSym = context.GetSymbol(parentHandle);
@@ -538,6 +565,7 @@ internal sealed partial class DeclarationResolutionPass
         return TypeRef.Resolved(parentHandle);
     }
 
+    /// <summary>Records resolved compile-time literal types on literal generic parameter declarator syntax nodes.</summary>
     private void RecordLiteralGenericParameterTypes(IReadOnlyList<SymbolHandle> genericParameters)
     {
         foreach (var gpH in genericParameters)
@@ -550,15 +578,19 @@ internal sealed partial class DeclarationResolutionPass
         }
     }
 
+    /// <summary>Resolves the type, attributes, and initializer of a global variable symbol.</summary>
     private void ResolveVariable(GlobalVariableSymbol symbol, VariableDeclaration? syntax) =>
         ResolveVariableCore(symbol, syntax, value => symbol.Type = value, value => symbol.Attributes = value, allowInference: true);
 
+    /// <summary>Resolves the type and attributes of a field symbol without type inference.</summary>
     private void ResolveVariable(FieldSymbol symbol, VariableDeclaration? syntax) =>
         ResolveVariableCore(symbol, syntax, value => symbol.Type = value, value => symbol.Attributes = value, allowInference: false);
 
+    /// <summary>Resolves the type, attributes, and initializer of a local variable symbol.</summary>
     private void ResolveVariable(LocalVariableSymbol symbol, VariableDeclaration? syntax) =>
         ResolveVariableCore(symbol, syntax, value => symbol.Type = value, value => symbol.Attributes = value, allowInference: true);
 
+    /// <summary>Resolves the declared type and attributes of a constant symbol.</summary>
     private void ResolveConstant(ConstantSymbol symbol)
     {
         if (symbol.Syntax is not { } syntax)
@@ -572,6 +604,10 @@ internal sealed partial class DeclarationResolutionPass
         symbol.Attributes = ResolveAttributes(syntax.Attributes, symbol.EnclosingScope);
     }
 
+    /// <summary>
+    /// Shared variable resolution helper that resolves attributes, declared or destructured types,
+    /// alias initialization constraints, and initializer expressions.
+    /// </summary>
     private void ResolveVariableCore(Symbol symbol, VariableDeclaration? syntax, Action<TypeRef> setType, Action<List<SymbolHandle>> setAttributes, bool allowInference = false)
     {
         if (syntax is null)
@@ -644,6 +680,10 @@ internal sealed partial class DeclarationResolutionPass
             }
     }
 
+    /// <summary>
+    /// Resolves the attributes, type, accessor attributes, and accessor bodies of a property symbol.
+    /// </summary>
+    /// <param name="symbol">The property symbol to resolve.</param>
     private void ResolveProperty(PropertySymbol symbol)
     {
         if (symbol.Syntax is null)
@@ -668,6 +708,7 @@ internal sealed partial class DeclarationResolutionPass
         }
     }
 
+    /// <summary>Resolves all statements or the expression body within <paramref name="body"/> at most once.</summary>
     private void ResolveBodyOnce(FunctionBody body, Scope scope, SymbolHandle containingFunction)
     {
         if (!resolvedBodies.Add(body))
@@ -680,6 +721,7 @@ internal sealed partial class DeclarationResolutionPass
             ResolveLocal(lambda.Statement, scope, containingFunction);
     }
 
+    /// <summary>Resolves expressions, label references, or local variable declarations in a local statement.</summary>
     private void ResolveLocal(Local local, Scope scope, SymbolHandle containingFunction)
     {
         switch (local)
@@ -703,12 +745,14 @@ internal sealed partial class DeclarationResolutionPass
         }
     }
 
+    /// <summary>Marks <paramref name="isAliasReceiver"/> as <see langword="true"/> and returns <paramref name="referenceType"/>.</summary>
     private static TypeRef MarkAliasReceiver(TypeRef referenceType, out bool isAliasReceiver)
     {
         isAliasReceiver = true;
         return referenceType;
     }
 
+    /// <summary>Reports an invalid unsafe alias receiver diagnostic and returns <see cref="TypeRef.Error"/>.</summary>
     private TypeRef ReportInvalidAliasReceiver(ParameterSymbol symbol)
     {
         if (symbol.Syntax is not null)
@@ -721,6 +765,7 @@ internal sealed partial class DeclarationResolutionPass
         return TypeRef.Error;
     }
 
+    /// <summary>Resolves the type, attributes, alias initialization rule, and initializer of a variable declaration syntax node.</summary>
     private void ResolveDeclarationSyntax(VariableDeclaration syntax, Scope scope, SymbolHandle containingFunction)
     {
         var resolvedType = ResolveType(syntax.Type, scope, allowInference: true, allowAlias: syntax.Declarator.Identifier is not TupleName ? AliasAllowance.All : AliasAllowance.None);
@@ -750,6 +795,7 @@ internal sealed partial class DeclarationResolutionPass
         }
     }
 
+    /// <summary>Resolves a <c>goto</c> label reference within <paramref name="containingFunction"/> and records unambiguous matches.</summary>
     private void ResolveLabelReference(SyntaxNode syntax, SymbolPart name, SymbolHandle containingFunction)
     {
         LabelSymbol? found = null;
@@ -781,10 +827,12 @@ internal sealed partial class DeclarationResolutionPass
             context.ResolvedTree.AddReference(syntax, ResolutionContext.GetHandle(found));
     }
 
+    /// <summary>Returns the child scope owned by <paramref name="symbol"/>, or falls back to its enclosing scope.</summary>
     private static Scope GetOwnedScope(Symbol symbol) =>
         symbol.EnclosingScope.GetChildScope(ResolutionContext.GetHandle(symbol)) ?? symbol.EnclosingScope;
 
 
+    /// <summary>Returns the containing function or method handle for a parameter or local variable symbol.</summary>
     private static SymbolHandle GetContainingFunction(Symbol symbol) => symbol switch
     {
         ParameterSymbol parameter when parameter.ContainingSymbol is { } handle => handle,
@@ -792,12 +840,14 @@ internal sealed partial class DeclarationResolutionPass
         _ => default
     };
 
+    /// <summary>Populates member handle lists for a top-level product type from its owned scope.</summary>
     private static void PopulateProductMembers(TypeSymbol symbol)
     {
         if (symbol is ProductTypeSymbol product)
             PopulateProductMembers(product.Fields, product.Properties, product.Methods, product.NestedTypes, GetOwnedScope(product));
     }
 
+    /// <summary>Populates member handle lists for a nested or local product type from its owned scope.</summary>
     private static void PopulateProductMembers(NestedTypeSymbol symbol)
     {
         if (symbol is MemberProductTypeSymbol member)
@@ -806,6 +856,7 @@ internal sealed partial class DeclarationResolutionPass
             PopulateProductMembers(local.Fields, local.Properties, local.Methods, local.NestedTypes, GetOwnedScope(local));
     }
 
+    /// <summary>Clears and repopulates field, property, method, and nested type handle lists from <paramref name="scope"/>.</summary>
     private static void PopulateProductMembers(List<SymbolHandle> fields, List<SymbolHandle> properties, List<SymbolHandle> methods, List<SymbolHandle> nestedTypes, Scope scope)
     {
         fields.Clear();
@@ -835,6 +886,7 @@ internal sealed partial class DeclarationResolutionPass
         }
     }
 
+    /// <summary>Clears and repopulates method and nested type handle lists for a sum type from <paramref name="scope"/>.</summary>
     private static void PopulateSumTypeMembers(ISumTypeSymbol sumType, Scope scope)
     {
         sumType.Methods.Clear();

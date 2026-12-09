@@ -20,6 +20,7 @@ internal sealed class Scope
     /// <summary> External module aliases brought into this lexical scope via <c>extern using &lt;Alias&gt;;</c>. </summary>
     public Dictionary<string, ModuleSymbol> ExternModuleAliases { get; } = new(System.StringComparer.Ordinal);
 
+    /// <summary> Walks the lexical scope chain to look up an external module alias declared via <c>extern using</c>. </summary>
     public bool TryLookupExternAlias(string alias, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out ModuleSymbol? module)
     {
         for (var current = this; current != null; current = current.Parent)
@@ -48,12 +49,18 @@ internal sealed class Scope
     /// <summary> Owning resolution context providing mark-set hygiene and definition-site scope lookup. </summary>
     internal ResolutionContext? OwnerContext { get; set; }
 
+    /// <summary> Retrieves the <see cref="SyntaxContextTable"/> from the nearest owning <see cref="ResolutionContext"/>. </summary>
     internal SyntaxContextTable? GetSyntaxContexts() =>
         OwnerContext?.SyntaxContexts ?? Parent?.GetSyntaxContexts();
 
+    /// <summary> Retrieves the nearest owning <see cref="ResolutionContext"/> along the parent scope chain. </summary>
     internal ResolutionContext? GetOwnerContext() =>
         OwnerContext ?? Parent?.GetOwnerContext();
 
+    /// <summary>
+    /// Initializes a new lexical <see cref="Scope"/>, inheriting sink status from its parent scope if present.
+    /// </summary>
+    /// <param name="parent">The enclosing parent scope, or <see langword="null"/> for a root scope.</param>
     public Scope(Scope? parent)
     {
         Parent = parent;
@@ -63,6 +70,11 @@ internal sealed class Scope
         ChildScopes = [];
     }
 
+    /// <summary>
+    /// Searches this scope, its enclosing parent scopes, and imported module scopes for the child scope associated with <paramref name="handle"/>.
+    /// </summary>
+    /// <param name="handle">The symbol handle whose child scope is requested.</param>
+    /// <returns>The matching child <see cref="Scope"/>, or <see langword="null"/> if none is found.</returns>
     public Scope? GetChildScope(SymbolHandle handle)
     {
         for (var current = this; current != null; current = current.Parent)
@@ -82,9 +94,18 @@ internal sealed class Scope
         return null;
     }
 
+    /// <summary> Looks up symbols declared directly in this scope matching <paramref name="name"/> and its macro hygiene context. </summary>
     public IReadOnlyList<Symbol> GetLocalSymbols(SymbolPart name) =>
         GetLocalSymbols(name, name.SyntaxContext, sameMacroOnly: false, excludeCallSiteLocals: false);
 
+    /// <summary>
+    /// Looks up symbols declared directly in this scope matching <paramref name="name"/>, including generic types with variadic, defaulted, or <c>This</c>-only parameters, filtered by macro hygiene.
+    /// </summary>
+    /// <param name="name">The symbol part containing text and arity.</param>
+    /// <param name="referenceContext">The syntax context at the reference site.</param>
+    /// <param name="sameMacroOnly">If <see langword="true"/>, only matches binders from the same macro expansion.</param>
+    /// <param name="excludeCallSiteLocals">If <see langword="true"/>, excludes locals, parameters, labels, and local constants.</param>
+    /// <returns>A list of matching local symbols.</returns>
     private IReadOnlyList<Symbol> GetLocalSymbols(
         SymbolPart name,
         SyntaxContextId referenceContext,
@@ -159,10 +180,14 @@ internal sealed class Scope
         return [];
     }
 
+    /// <summary> Returns <see langword="true"/> if <paramref name="sym"/> is a call-site local binding (local variable, parameter, label, or local constant). </summary>
     private static bool IsCallSiteLocalSymbol(Symbol sym) =>
         sym is LocalVariableSymbol or ParameterSymbol or LabelSymbol ||
         (sym is ConstantSymbol c && c.Parent != default);
 
+    /// <summary>
+    /// Filters candidate symbols by hygiene compatibility with <paramref name="referenceContext"/>, keeping only the highest-ranked matches.
+    /// </summary>
     private static IReadOnlyList<Symbol> FilterLocalCandidates(
         IReadOnlyList<Symbol> candidates,
         SyntaxContextId referenceContext,
@@ -223,9 +248,13 @@ internal sealed class Scope
         return filtered ?? (IReadOnlyList<Symbol>)[];
     }
 
+    /// <summary> Looks up all function or method symbols declared directly in this scope matching <paramref name="name"/> regardless of generic arity. </summary>
     public IReadOnlyList<Symbol> GetLocalCallableSymbolsAnyArity(string name, SyntaxContextId syntaxContext = default) =>
         GetLocalCallableSymbolsAnyArity(name, syntaxContext, sameMacroOnly: false, excludeCallSiteLocals: false);
 
+    /// <summary>
+    /// Looks up function or method symbols declared directly in this scope matching <paramref name="name"/> across all arities, filtered by macro hygiene.
+    /// </summary>
     private IReadOnlyList<Symbol> GetLocalCallableSymbolsAnyArity(
         string name,
         SyntaxContextId referenceContext,
@@ -279,6 +308,7 @@ internal sealed class Scope
         return matches ?? (IReadOnlyList<Symbol>)[];
     }
 
+    /// <summary> Resolves the lexical scope of the macro definition site associated with <paramref name="syntaxContext"/>, if any. </summary>
     private Scope? TryResolveDefinitionScope(SyntaxContextId syntaxContext)
     {
         var syntaxContexts = GetSyntaxContexts();
@@ -288,6 +318,9 @@ internal sealed class Scope
         return GetOwnerContext()?.ResolveSyntaxScope(defNode);
     }
 
+    /// <summary>
+    /// Searches lexical scopes, <c>using</c> namespaces, and imported module scopes starting from <paramref name="startScope"/>.
+    /// </summary>
     private IReadOnlyList<Symbol> LookupNonMacroInScopeChain(Scope startScope, SymbolPart name, bool typesOnly, bool excludeCallSiteLocals)
     {
         var syntaxContexts = GetSyntaxContexts();
@@ -349,6 +382,7 @@ internal sealed class Scope
         return [];
     }
 
+    /// <summary> Filters a symbol list to type symbols when <paramref name="typesOnly"/> is <see langword="true"/>. </summary>
     private static IReadOnlyList<Symbol> FilterTypesOnly(IReadOnlyList<Symbol> symbols, bool typesOnly)
     {
         if (!typesOnly || symbols.Count == 0)
@@ -366,12 +400,20 @@ internal sealed class Scope
         return types ?? (IReadOnlyList<Symbol>)[];
     }
 
+    /// <summary> Returns <see langword="true"/> if <paramref name="s"/> represents a type, nested type, generic parameter, or alias. </summary>
     private static bool IsTypeSymbol(Symbol s) =>
         s is TypeSymbol or NestedTypeSymbol or GenericParameterSymbol or AliasSymbol;
 
+    /// <summary> Resolves type symbols visible from this scope matching <paramref name="name"/> using macro hygiene rules. </summary>
     public IReadOnlyList<Symbol> GetTypeSymbols(SymbolPart name) =>
         ResolveSymbolsByHygiene(name, typesOnly: true);
 
+    /// <summary>
+    /// Resolves a possibly qualified type <see cref="SymbolName"/> starting from <paramref name="scope"/>, traversing nested types and namespaces.
+    /// </summary>
+    /// <param name="scope">The starting lexical scope.</param>
+    /// <param name="name">The qualified or simple type name to resolve.</param>
+    /// <returns>The matching type symbols, or an empty list if unresolved.</returns>
     public static IReadOnlyList<Symbol> ResolveType(Scope scope, SymbolName name)
     {
         if (name.Count == 0)
@@ -411,11 +453,16 @@ internal sealed class Scope
         return start;
     }
 
+    /// <summary> Resolves a possibly qualified type <see cref="SymbolName"/> starting from this scope. </summary>
     public IReadOnlyList<Symbol> ResolveType(SymbolName name) => ResolveType(this, name);
 
+    /// <summary> Resolves all symbols visible from this scope matching <paramref name="name"/> using macro hygiene rules. </summary>
     public IReadOnlyList<Symbol> GetSymbols(SymbolPart name) =>
         ResolveSymbolsByHygiene(name, typesOnly: false);
 
+    /// <summary>
+    /// Resolves <paramref name="name"/> using three-phase macro hygiene: same-macro call-site binders, macro definition-site scope chain, and semi-transparent call-site fallback.
+    /// </summary>
     private IReadOnlyList<Symbol> ResolveSymbolsByHygiene(SymbolPart name, bool typesOnly)
     {
         var defScope = TryResolveDefinitionScope(name.SyntaxContext);
@@ -443,6 +490,9 @@ internal sealed class Scope
         return LookupNonMacroInScopeChain(this, name, typesOnly, excludeCallSiteLocals: false);
     }
 
+    /// <summary>
+    /// Resolves callable symbols (<see cref="FunctionSymbol"/> or <see cref="MethodSymbol"/>) visible from this scope matching <paramref name="name"/> across all arities using macro hygiene.
+    /// </summary>
     public IReadOnlyList<Symbol> GetCallableSymbolsAnyArity(string name, SyntaxContextId syntaxContext = default)
     {
         var syntaxContexts = GetSyntaxContexts();
@@ -466,6 +516,9 @@ internal sealed class Scope
         return LookupCallableAnyArityInScopeChain(this, name, syntaxContext, syntaxContexts, excludeCallSiteLocals: false);
     }
 
+    /// <summary>
+    /// Searches lexical scopes, <c>using</c> namespaces, and imported module scopes for callable symbols matching <paramref name="name"/> across any arity.
+    /// </summary>
     private static IReadOnlyList<Symbol> LookupCallableAnyArityInScopeChain(
         Scope startScope,
         string name,
@@ -522,6 +575,11 @@ internal sealed class Scope
         return [];
     }
 
+    /// <summary>
+    /// Looks up a symbol by its <see cref="SymbolHandle"/> across this scope chain, <c>using</c> namespaces, and imported module scopes.
+    /// </summary>
+    /// <param name="handle">The symbol handle to resolve.</param>
+    /// <returns>The matching <see cref="Symbol"/>, or <see langword="null"/> if not found.</returns>
     public Symbol? GetSymbol(SymbolHandle handle)
     {
         for (var current = this; current != null; current = current.Parent)
@@ -555,6 +613,12 @@ internal sealed class Scope
         return null;
     }
 
+    /// <summary>
+    /// Resolves a possibly qualified <see cref="SymbolName"/> starting from <paramref name="scope"/>, falling back to namespace traversal if the leading part is not lexically bound.
+    /// </summary>
+    /// <param name="scope">The starting lexical scope.</param>
+    /// <param name="name">The symbol name path to resolve.</param>
+    /// <returns>The resolved symbols, or an empty list if none match.</returns>
     public static IReadOnlyList<Symbol> Resolve(Scope scope, SymbolName name)
     {
         if (name.Count == 0)
@@ -595,6 +659,7 @@ internal sealed class Scope
         return start;
     }
 
+    /// <summary> Resolves a leading namespace segment from the macro definition scope (if any) or the call-site scope chain. </summary>
     private static NamespaceTrieNode? ResolveNamespace(Scope scope, SymbolPart name)
     {
         var key = name.WithoutSyntaxContext();
@@ -609,6 +674,7 @@ internal sealed class Scope
         return ResolveNamespaceInChain(scope, key);
     }
 
+    /// <summary> Looks up a child namespace node in <c>using</c> namespaces along the scope chain or in the root global namespace. </summary>
     private static NamespaceTrieNode? ResolveNamespaceInChain(Scope scope, SymbolPart key)
     {
         // 1. Check namespaces imported via using directives in this scope or parent scopes
@@ -624,6 +690,9 @@ internal sealed class Scope
         return null;
     }
 
+    /// <summary>
+    /// Traverses nested namespace nodes and nested type scopes to resolve the remaining components of <paramref name="name"/> starting at <paramref name="index"/>.
+    /// </summary>
     private static IReadOnlyList<Symbol> ResolveInNamespace(Scope scope, NamespaceTrieNode nsNode, SymbolName name, int index)
     {
         var syntaxContexts = scope.GetSyntaxContexts();

@@ -33,10 +33,13 @@ internal sealed partial class ResolutionContext
     public List<SymbolHandle> StaticConstructors { get; } = [];
     public SymbolHandle? EntryPoint { get; internal set; }
     public List<ParameterSymbol> ParameterSymbols { get; } = [];
+    private readonly List<LocalVariableSymbol> standaloneLocalVariables = [];
     public IEnumerable<LocalVariableSymbol> LocalVariableSymbols =>
         FunctionSymbols.SelectMany(f => f.LocalVariables)
             .Concat(MethodSymbols.SelectMany(m => m.LocalVariables))
-            .Concat(ProcMacroSymbols.SelectMany(p => p.LocalVariables));
+            .Concat(ProcMacroSymbols.SelectMany(p => p.LocalVariables))
+            .Concat(standaloneLocalVariables);
+    private int standaloneLocalID;
     public List<PropertySymbol> PropertySymbols { get; } = [];
     public List<GenericParameterSymbol> GenericParameterSymbols { get; } = [];
     public List<LabelSymbol> LabelSymbols { get; } = [];
@@ -170,6 +173,7 @@ internal sealed partial class ResolutionContext
         list.Add(site);
     }
 
+    /// <summary> Records resolved literal metadata for <paramref name="literal"/> and associates it with the current syntax tree path. </summary>
     public void SetLiteralInfo(LiteralExpression literal, ResolvedLiteralInfo info)
     {
         literalInfos[literal] = info;
@@ -184,13 +188,17 @@ internal sealed partial class ResolutionContext
         }
     }
 
+    /// <summary> Attempts to retrieve resolved literal metadata for a <see cref="LiteralExpression"/>. </summary>
     public bool TryGetLiteralInfo(LiteralExpression literal, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out ResolvedLiteralInfo? info) =>
         literalInfos.TryGetValue(literal, out info);
 
+    /// <summary> Stores a folded compile-time <see cref="ConstantValue"/> for <paramref name="expr"/>. </summary>
     public void SetConstantValue(Expression expr, ConstantValue value) => constantValues[expr] = value;
+    /// <summary> Attempts to retrieve a folded compile-time <see cref="ConstantValue"/> for <paramref name="expr"/>. </summary>
     public bool TryGetConstantValue(Expression expr, out ConstantValue value) => constantValues.TryGetValue(expr, out value);
     public IReadOnlyDictionary<Expression, ConstantValue> ConstantValues => constantValues;
 
+    /// <summary> Records the resolved semantic type of <paramref name="expr"/> and tracks it under the current syntax tree path. </summary>
     public void SetExpressionType(Expression expr, TypeRef type)
     {
         expressionTypes[expr] = type;
@@ -205,15 +213,19 @@ internal sealed partial class ResolutionContext
         }
     }
 
+    /// <summary> Retrieves the resolved semantic type of <paramref name="expr"/>, or <see langword="null"/> if none is recorded. </summary>
     public TypeRef? GetExpressionType(Expression expr) =>
         expressionTypes.TryGetValue(expr, out var type) ? type : null;
 
+    /// <summary> Retrieves the resolved semantic type of <paramref name="expr"/>, returning <see cref="TypeRef.Error"/> if none is recorded. </summary>
     public TypeRef GetRequiredExpressionType(Expression expr) =>
         expressionTypes.TryGetValue(expr, out var type) ? type : TypeRef.Error;
 
+    /// <summary> Stores the constructed <see cref="ControlFlow.ControlFlowGraph"/> for a callable symbol handle. </summary>
     public void SetControlFlowGraph(SymbolHandle handle, ControlFlow.ControlFlowGraph cfg) =>
         controlFlowGraphs[handle] = cfg;
 
+    /// <summary> Attempts to retrieve the <see cref="ControlFlow.ControlFlowGraph"/> associated with <paramref name="handle"/>. </summary>
     public bool TryGetControlFlowGraph(SymbolHandle handle, out ControlFlow.ControlFlowGraph? cfg) =>
         controlFlowGraphs.TryGetValue(handle, out cfg);
 
@@ -222,13 +234,19 @@ internal sealed partial class ResolutionContext
     /// <summary> Gets lowered ownership bodies and their fixed-point initialization facts. </summary>
     public IReadOnlyDictionary<SymbolHandle, OwnershipFacts> OwnershipFacts => ownershipFacts;
 
+    /// <summary> Stores ownership and initialization analysis facts for a callable symbol handle. </summary>
     public void SetOwnershipFacts(SymbolHandle handle, OwnershipFacts facts) => ownershipFacts[handle] = facts;
 
+    /// <summary> Attempts to retrieve ownership and initialization facts for <paramref name="handle"/>. </summary>
     public bool TryGetOwnershipFacts(SymbolHandle handle, out OwnershipFacts? facts) =>
         ownershipFacts.TryGetValue(handle, out facts);
 
+    /// <summary> Associates a syntax node with its macro hygiene <see cref="SyntaxContextId"/>. </summary>
     public void RegisterSyntaxContext(SyntaxNode node, SyntaxContextId syntaxContext) => nodeSyntaxContexts[node] = syntaxContext;
 
+    /// <summary>
+    /// Retrieves the <see cref="SyntaxContextId"/> for <paramref name="node"/> or its underlying name token, defaulting to <see cref="SyntaxContextId.Root"/>.
+    /// </summary>
     public SyntaxContextId GetSyntaxContext(SyntaxNode? node)
     {
         if (node is null)
@@ -255,6 +273,7 @@ internal sealed partial class ResolutionContext
         return SyntaxContextId.Root;
     }
 
+    /// <summary> Builds a <see cref="SymbolPart"/> from <paramref name="token"/> and <paramref name="arity"/> tagged with its registered syntax context. </summary>
     public SymbolPart GetScopedSymbolPart(Token token, int arity = 0) =>
         new(token, arity, GetSyntaxContext(token));
 
@@ -283,6 +302,9 @@ internal sealed partial class ResolutionContext
 
     private readonly Dictionary<int, ResolutionContext> referencedContextsByProjectId = [];
 
+    /// <summary>
+    /// Recursively searches referenced project contexts for the <see cref="ResolutionContext"/> matching <paramref name="projectId"/>, caching hits.
+    /// </summary>
     public bool TryGetReferencedContext(int projectId, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out ResolutionContext? context)
     {
         if (referencedContextsByProjectId.TryGetValue(projectId, out context))
@@ -308,6 +330,7 @@ internal sealed partial class ResolutionContext
         return false;
     }
 
+    /// <summary> Tags <paramref name="symbol"/> with this context's <see cref="ProjectId"/> and returns it. </summary>
     private T TrackSymbol<T>(T symbol) where T : Symbol
     {
         symbol.ProjectId = ProjectId;
@@ -331,6 +354,19 @@ internal sealed partial class ResolutionContext
     private int macroID;
     private int procMacroID;
 
+    /// <summary>
+    /// Initializes a new <see cref="ResolutionContext"/> for resolving a set of syntax trees, optionally seeding state from a <paramref name="baseContext"/> and initializing referenced projects.
+    /// </summary>
+    /// <param name="syntaxTrees">The syntax trees belonging to this compilation unit.</param>
+    /// <param name="resolvedTree">Optional resolved tree for recording AST-to-symbol bindings.</param>
+    /// <param name="globalNamespace">Optional root namespace trie node.</param>
+    /// <param name="scopes">Optional pre-populated list of lexical scopes.</param>
+    /// <param name="referencedProjects">Referenced project contexts providing external modules.</param>
+    /// <param name="diagnostics">Diagnostics manager for reporting resolution errors and warnings.</param>
+    /// <param name="options">Compilation options controlling module naming, recursion limits, and references.</param>
+    /// <param name="discoveredIntrinsics">Optional pre-discovered compiler intrinsics.</param>
+    /// <param name="discoveredOperators">Optional pre-discovered operator mappings.</param>
+    /// <param name="baseContext">Optional prior context whose symbol tables, modules, and options are cloned/inherited.</param>
     public ResolutionContext(
         IReadOnlyList<SyntaxTree> syntaxTrees,
         ResolvedTree? resolvedTree = null,
@@ -430,6 +466,9 @@ internal sealed partial class ResolutionContext
             InitializeProjectReferences();
     }
 
+    /// <summary>
+    /// Merges namespaces, imports global scopes, registers module aliases, and inherits derive helper attributes from all referenced projects.
+    /// </summary>
     private void InitializeProjectReferences()
     {
         for (int i = 0; i < ReferencedProjects.Count; i++)
@@ -467,9 +506,11 @@ internal sealed partial class ResolutionContext
         }
     }
 
+    /// <summary> Returns <see langword="true"/> if <paramref name="s"/> represents a type, nested type, generic parameter, or alias symbol. </summary>
     internal static bool IsTypeSymbol(Symbol s) =>
         s is TypeSymbol or NestedTypeSymbol or GenericParameterSymbol or AliasSymbol;
 
+    /// <summary> Enumerates this context and all transitively referenced project contexts in breadth-first order without duplicates. </summary>
     internal IEnumerable<ResolutionContext> GetAllModules()
     {
         var visited = new HashSet<int>();
@@ -489,6 +530,13 @@ internal sealed partial class ResolutionContext
         }
     }
 
+    /// <summary>
+    /// Resolves a module scope qualifier token (such as <c>global</c>, an <c>extern using</c> alias, or a module name) to matching target module contexts.
+    /// </summary>
+    /// <param name="qualifier">The qualifier token preceding <c>::</c>.</param>
+    /// <param name="scope">The lexical scope where the qualified reference appears.</param>
+    /// <param name="isGlobalSelf">Outputs <see langword="true"/> if <paramref name="qualifier"/> is the <c>global</c> keyword.</param>
+    /// <returns>The matching <see cref="ResolutionContext"/> instances.</returns>
     internal IReadOnlyList<ResolutionContext> ResolveModuleTargets(Token qualifier, Scope scope, out bool isGlobalSelf)
     {
         if (qualifier.MatchingKind == MatchingKeywordKind.Global)
@@ -514,6 +562,18 @@ internal sealed partial class ResolutionContext
         return list;
     }
 
+    /// <summary>
+    /// Resolves a module-qualified member path (e.g. <c>Mod::Ns.Member</c>) across matching target modules, reporting ambiguity if multiple modules match.
+    /// </summary>
+    /// <param name="qualifier">The module qualifier token.</param>
+    /// <param name="memberPath">The member path following <c>::</c>.</param>
+    /// <param name="scope">The lexical scope of the reference.</param>
+    /// <param name="typesOnly">If <see langword="true"/>, restricts terminal matches to type symbols.</param>
+    /// <param name="diagnosticSpan">The source span used for ambiguity diagnostics.</param>
+    /// <param name="diagnosticSource">The source text used for ambiguity diagnostics.</param>
+    /// <param name="reportAmbiguity">Whether to emit an ambiguity diagnostic when multiple modules contain matches.</param>
+    /// <param name="isAmbiguousAcrossModules">Outputs <see langword="true"/> if matches were found in more than one target module.</param>
+    /// <returns>The resolved symbols from the uniquely matching module, or an empty list on failure or ambiguity.</returns>
     internal IReadOnlyList<Symbol> ResolveScopedSymbols(
         Token qualifier,
         SymbolName memberPath,
@@ -551,6 +611,9 @@ internal sealed partial class ResolutionContext
         return matchingGroups.Count == 1 ? matchingGroups[0] : [];
     }
 
+    /// <summary>
+    /// Resolves a module-qualified namespace path (e.g. <c>Mod::A.B</c>) across matching target modules, optionally reporting cross-module ambiguity.
+    /// </summary>
     internal List<(ResolutionContext Module, NamespaceTrieNode Node)> ResolveScopedNamespaces(
         Token qualifier,
         SymbolName nsPath,
@@ -593,6 +656,7 @@ internal sealed partial class ResolutionContext
         return result;
     }
 
+    /// <summary> Returns <see langword="true"/> if <paramref name="handle"/> (after unwrapping aliases) refers to <c>Layout</c>, <c>Sized</c>, or <c>Unsized</c>. </summary>
     internal bool IsBuiltInLayoutInterface(SymbolHandle handle)
     {
         handle = UnwrapAlias(handle);
@@ -601,9 +665,22 @@ internal sealed partial class ResolutionContext
                (DiscoveredIntrinsics.TryGet(KnownIntrinsics.Unsized, out var unsizedH) && handle == unsizedH);
     }
 
+    /// <summary> Returns the display name of the generic target symbol referenced by <paramref name="targetHandle"/>. </summary>
     internal static string GetTargetDisplayName(ResolutionContext context, SymbolHandle targetHandle) =>
         context.GetSymbol(targetHandle)?.Name.ToString() ?? "generic type";
 
+    /// <summary>
+    /// Validates layout bounds (<c>Sized</c>/<c>Unsized</c>), <c>This</c> conformance, lifetime outlives bounds, and interface constraints for concrete or generic type arguments supplied to <paramref name="targetHandle"/>.
+    /// </summary>
+    /// <param name="targetHandle">The generic type, function, method, or alias being instantiated.</param>
+    /// <param name="argSyntaxes">The syntax nodes of the supplied type arguments.</param>
+    /// <param name="resolvedArgs">The resolved semantic type arguments.</param>
+    /// <param name="scope">The lexical scope at the instantiation site.</param>
+    /// <param name="containingFunction">The containing function or method handle, if any.</param>
+    /// <param name="reportDiagnostics">Whether to emit diagnostics for violated constraints or inaccessible/ambiguous conformances.</param>
+    /// <param name="isConformanceOrConstraintContext">Whether validation occurs inside a conformance or constraint header where generic parameters may defer checks.</param>
+    /// <param name="fallbackSyntax">Fallback syntax node used for diagnostics when per-argument syntax is unavailable.</param>
+    /// <param name="initialSubst">Optional initial generic parameter substitution map.</param>
     internal void ValidateGenericTypeArgumentConformances(
         SymbolHandle targetHandle,
         IReadOnlyList<TypeSyntax> argSyntaxes,
@@ -849,6 +926,7 @@ internal sealed partial class ResolutionContext
         }
     }
 
+    /// <summary> Returns <see langword="true"/> if <paramref name="node"/> or any descendant namespace contains a symbol owned by <paramref name="projectId"/>. </summary>
     internal static bool HasOwnedSymbolsInSubtree(NamespaceTrieNode node, int projectId)
     {
         foreach (var sym in node.Symbols)
@@ -864,6 +942,9 @@ internal sealed partial class ResolutionContext
         return false;
     }
 
+    /// <summary>
+    /// Resolves <paramref name="path"/> starting from <paramref name="targetMod"/>'s own root scope or namespace trie, filtering strictly to symbols owned by that module.
+    /// </summary>
     private static List<Symbol> ResolveInModuleRoot(ResolutionContext targetMod, SymbolName path, bool typesOnly)
     {
         int projectId = targetMod.ProjectId;
@@ -914,6 +995,9 @@ internal sealed partial class ResolutionContext
         return [];
     }
 
+    /// <summary>
+    /// Traverses nested type child scopes inside <paramref name="targetMod"/> starting at <paramref name="startIndex"/> of <paramref name="path"/>.
+    /// </summary>
     private static List<Symbol> TraverseNestedTypesInModule(
         ResolutionContext targetMod,
         Symbol current,
@@ -948,6 +1032,7 @@ internal sealed partial class ResolutionContext
         return matches;
     }
 
+    /// <summary> Recursively merges symbols and child namespace nodes from <paramref name="source"/> into <paramref name="target"/>. </summary>
     private static void MergeNamespaceTrie(NamespaceTrieNode target, NamespaceTrieNode source)
     {
         foreach (var symbol in source.Symbols)
@@ -965,6 +1050,7 @@ internal sealed partial class ResolutionContext
         }
     }
 
+    /// <summary> Extracts the source file path from <paramref name="symbol"/>'s declaring syntax node, or <see langword="null"/> if unavailable. </summary>
     private static string? GetSymbolSourceFilePath(Symbol symbol) => symbol switch
     {
         TypeSymbol t => t.Syntax?.GetSource()?.FilePath,
@@ -1079,6 +1165,7 @@ internal sealed partial class ResolutionContext
             controlFlowGraphs[handle] = cfg;
     }
 
+    /// <summary> Looks up an existing child namespace node for <paramref name="ns"/> under <paramref name="trieNode"/>, or creates and registers a new one. </summary>
     public static NamespaceTrieNode GetOrDeclareNamespace(NamespaceTrieNode trieNode, SymbolPart ns)
     {
         var node = trieNode.Next.GetValueOrDefault(ns);
@@ -1094,6 +1181,9 @@ internal sealed partial class ResolutionContext
         return node;
     }
 
+    /// <summary>
+    /// Formats the fully qualified dot-separated display name for <paramref name="sym"/>, optionally prefixed with its defining module name.
+    /// </summary>
     public static string GetQualifiedSymbolName(Symbol sym, ResolutionContext? context, bool includeModule = false)
     {
         if (sym is AliasSymbol alias)
@@ -1163,6 +1253,7 @@ internal sealed partial class ResolutionContext
         return sym.Name.Text;
     }
 
+    /// <summary> Formats a concise display name for the symbol referenced by <paramref name="handle"/> relative to <paramref name="scope"/>. </summary>
     public static string GetLabelSymbolName(SymbolHandle handle, ResolutionContext? context, Scope? scope)
     {
         if (context is null)
@@ -1180,6 +1271,7 @@ internal sealed partial class ResolutionContext
         return GetLabelSymbolName(sym, context, scope);
     }
 
+    /// <summary> Formats a concise display name for <paramref name="sym"/>, omitting namespace prefixes when already imported into <paramref name="scope"/>. </summary>
     public static string GetLabelSymbolName(Symbol sym, ResolutionContext? context, Scope? scope)
     {
         if (sym is AliasSymbol alias)
@@ -1222,6 +1314,7 @@ internal sealed partial class ResolutionContext
         return sym.Name.Text;
     }
 
+    /// <summary> Returns <see langword="true"/> if <paramref name="targetNs"/> is imported via a <c>using</c> directive in <paramref name="scope"/> or any ancestor scope. </summary>
     public static bool IsNamespaceImported(Scope scope, NamespaceTrieNode targetNs)
     {
         for (var current = scope; current != null; current = current.Parent)
@@ -1235,6 +1328,7 @@ internal sealed partial class ResolutionContext
         return false;
     }
 
+    /// <summary> Returns <see langword="true"/> if a namespace named <paramref name="nsName"/> is imported via <c>using</c> in <paramref name="scope"/> or any ancestor scope. </summary>
     public static bool IsNamespaceImported(Scope scope, string nsName)
     {
         for (var current = scope; current != null; current = current.Parent)
@@ -1248,6 +1342,7 @@ internal sealed partial class ResolutionContext
         return false;
     }
 
+    /// <summary> Builds the dot-separated namespace path from <paramref name="globalNs"/> down to <paramref name="node"/>. </summary>
     public static string GetNamespacePath(NamespaceTrieNode node, NamespaceTrieNode? globalNs)
     {
         var parts = new List<string>();
@@ -1266,6 +1361,7 @@ internal sealed partial class ResolutionContext
 
 
 
+    /// <summary> Converts a <see cref="NamedSyntax"/> node into a <see cref="SymbolName"/> preserving each segment's registered hygiene context. </summary>
     public SymbolName GetScopedSymbolName(NamedSyntax name) => name switch
     {
         SimpleName simpleName => new SymbolName(new SymbolPart(simpleName.Name, 0, GetSyntaxContext(simpleName))),
@@ -1276,6 +1372,7 @@ internal sealed partial class ResolutionContext
         _ => throw new ArgumentOutOfRangeException(nameof(name))
     };
 
+    /// <summary> Converts a <see cref="QualifiedName"/> into a <see cref="SymbolName"/> with per-part syntax contexts. </summary>
     private SymbolName GetScopedQualifiedName(QualifiedName qualifiedName)
     {
         var parts = new SymbolPart[qualifiedName.Parts.Count];
@@ -1284,6 +1381,7 @@ internal sealed partial class ResolutionContext
         return new SymbolName(parts);
     }
 
+    /// <summary> Converts a <see cref="NamedSyntax"/> node into a <see cref="SymbolName"/> tagged with a uniform <paramref name="syntaxContext"/>. </summary>
     public static SymbolName GetSymbolName(NamedSyntax name, SyntaxContextId syntaxContext = default) => name switch
     {
         SimpleName simpleName => new SymbolName(new SymbolPart(simpleName.Name, 0, syntaxContext)),
@@ -1294,6 +1392,7 @@ internal sealed partial class ResolutionContext
         _ => throw new ArgumentOutOfRangeException(nameof(name))
     };
 
+    /// <summary> Converts a single non-qualified <see cref="NamedSyntax"/> component into a <see cref="SymbolPart"/>. </summary>
     private static SymbolPart GetSymbolPart(NamedSyntax name, SyntaxContextId syntaxContext = default) => name switch
     {
         SimpleName simpleName => new SymbolPart(simpleName.Name, 0, syntaxContext),
@@ -1302,6 +1401,7 @@ internal sealed partial class ResolutionContext
         _ => throw new ArgumentOutOfRangeException(nameof(name))
     };
 
+    /// <summary> Converts a <see cref="QualifiedName"/> into a <see cref="SymbolName"/> tagged with a uniform <paramref name="syntaxContext"/>. </summary>
     private static SymbolName GetQualifiedName(QualifiedName qualifiedName, SyntaxContextId syntaxContext = default)
     {
         var parts = new SymbolPart[qualifiedName.Parts.Count];
@@ -1312,6 +1412,7 @@ internal sealed partial class ResolutionContext
         return new SymbolName(parts);
     }
 
+    /// <summary> Extracts a <see cref="SymbolName"/> from a <see cref="TypeSyntax"/> node while preserving per-part macro hygiene contexts. </summary>
     public SymbolName GetScopedSymbolName(TypeSyntax typeSyntax)
     {
         var parts = new List<SymbolPart>();
@@ -1319,6 +1420,7 @@ internal sealed partial class ResolutionContext
         return new SymbolName([.. parts]);
     }
 
+    /// <summary> Recursively appends <see cref="SymbolPart"/> segments from <paramref name="type"/> into <paramref name="parts"/> with per-node syntax contexts. </summary>
     private void AddScopedTypeNameParts(TypeSyntax type, List<SymbolPart> parts)
     {
         switch (type)
@@ -1370,6 +1472,7 @@ internal sealed partial class ResolutionContext
         }
     }
 
+    /// <summary> Recursively appends <see cref="SymbolPart"/> segments from <paramref name="type"/> into <paramref name="parts"/> without hygiene context lookups. </summary>
     private static void AddTypeNameParts(TypeSyntax type, List<SymbolPart> parts)
     {
         switch (type)
@@ -1432,6 +1535,7 @@ internal sealed partial class ResolutionContext
         }
     }
 
+    /// <summary> Records a secondary reference from <paramref name="node"/> to the discovered intrinsic type named <paramref name="intrinsicName"/>. </summary>
     internal void RecordIntrinsicTypeReference(SyntaxNode? node, string intrinsicName)
     {
         if (node is null || !DiscoveredIntrinsics.TryGet(intrinsicName, out var handle))
@@ -1442,6 +1546,7 @@ internal sealed partial class ResolutionContext
             ResolvedTree.AddSecondaryReference(node, unwrapped);
     }
 
+    /// <summary> Records a secondary intrinsic type reference (such as <c>Reference</c> or <c>Pointer</c>) for a method receiver declarator. </summary>
     internal void RecordReceiverIntrinsicReference(SyntaxNode? declarator, ReceiverKind receiverKind)
     {
         string? intrinsicName = receiverKind switch
@@ -1493,12 +1598,15 @@ internal sealed partial class ResolutionContext
         }
     }
 
+    /// <summary> Enumerates all non-compile-time-only type symbols declared in this context. </summary>
     public IEnumerable<TypeSymbol> GetRuntimeTypes() =>
         TypeSymbols.Where(t => !IsCompileTimeOnlySymbol(t));
 
+    /// <summary> Enumerates all non-compile-time-only function symbols declared in this context. </summary>
     public IEnumerable<FunctionSymbol> GetRuntimeFunctions() =>
         FunctionSymbols.Where(f => !IsCompileTimeOnlySymbol(f));
 
+    /// <summary> Returns <see langword="true"/> if any parameter type or return type references a <c>const</c>-only type. </summary>
     private bool SignatureUsesConstType(IReadOnlyList<SymbolHandle> parameters, TypeRef returnType)
     {
         if (TypeUsesConstType(returnType))
@@ -1511,6 +1619,7 @@ internal sealed partial class ResolutionContext
         return false;
     }
 
+    /// <summary> Recursively checks whether <paramref name="type"/> references a <c>const</c>-only type symbol. </summary>
     private bool TypeUsesConstType(TypeRef type)
     {
         if (type.IsError || type.IsUnresolved || type.IsLiteral)

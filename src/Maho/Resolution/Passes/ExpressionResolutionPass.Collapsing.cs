@@ -69,6 +69,16 @@ internal sealed partial class ExpressionResolutionPass
         };
     }
 
+    /// <summary>
+    /// Retroactively collapses an uncollapsed compile-time literal expression subtree into <paramref name="targetType"/>,
+    /// propagating the concrete type through locals, operators, member calls, collections, control-flow branches, and tuples.
+    /// </summary>
+    /// <param name="node">The root syntax node of the expression subtree being collapsed.</param>
+    /// <param name="targetType">The concrete target semantic type to collapse into.</param>
+    /// <param name="scope">The current lexical scope.</param>
+    /// <param name="containingFunction">Handle to the enclosing function or method symbol.</param>
+    /// <param name="allowDefaultUnconstrained">Whether literals without an explicit literal conversion method may collapse directly into <paramref name="targetType"/>.</param>
+    /// <returns>The collapsed semantic <see cref="TypeRef"/>, or <see cref="TypeRef.Error"/> on failure.</returns>
     private TypeRef CollapseExpression(
         SyntaxNode node,
         TypeRef targetType,
@@ -437,6 +447,15 @@ internal sealed partial class ExpressionResolutionPass
         }
     }
 
+    /// <summary>
+    /// Collapses each element of a <see cref="CollectionExpression"/> against the element type of an array or slice <paramref name="targetType"/>.
+    /// </summary>
+    /// <param name="colExpr">The collection expression syntax node.</param>
+    /// <param name="targetType">The target array or slice type.</param>
+    /// <param name="scope">The current lexical scope.</param>
+    /// <param name="containingFunction">Handle to the enclosing function or method symbol.</param>
+    /// <param name="allowDefaultUnconstrained">Whether unconstrained literals may collapse without a literal conversion method.</param>
+    /// <returns>The collapsed <paramref name="targetType"/>, or <see cref="TypeRef.Error"/> if sizes or elements fail to match.</returns>
     private TypeRef CollapseCollectionExpression(
         CollectionExpression colExpr,
         TypeRef targetType,
@@ -603,6 +622,14 @@ internal sealed partial class ExpressionResolutionPass
     private bool TryResolveImplicitCast(TypeRef from, TypeRef to, out MethodSymbol? castMethod) =>
         TryResolveCastOperator(OperatorKind.ImplicitCast, from, to, out castMethod);
 
+    /// <summary>
+    /// Checks whether <paramref name="source"/> is directly assignable to <paramref name="target"/> or convertible via an implicit cast operator,
+    /// recording any matched implicit cast as a secondary reference on <paramref name="useSiteSyntax"/>.
+    /// </summary>
+    /// <param name="target">The destination semantic type.</param>
+    /// <param name="source">The source semantic type.</param>
+    /// <param name="useSiteSyntax">Optional syntax node at which to record the implicit cast reference.</param>
+    /// <returns><see langword="true"/> if assignable or implicitly convertible; otherwise <see langword="false"/>.</returns>
     private bool IsAssignableOrImplicitCast(TypeRef target, TypeRef source, SyntaxNode? useSiteSyntax)
     {
         if (target.IsAssignableFrom(source, context))
@@ -646,6 +673,16 @@ internal sealed partial class ExpressionResolutionPass
         return false;
     }
 
+    /// <summary>
+    /// Core lookup for a user-defined cast operator (<see cref="OperatorKind.ImplicitCast"/> or <see cref="OperatorKind.ExplicitCast"/>)
+    /// across the owned and extension conformance scopes of the source and destination operand types.
+    /// </summary>
+    /// <param name="kind">The cast operator kind to look up.</param>
+    /// <param name="from">The source type.</param>
+    /// <param name="to">The target type.</param>
+    /// <param name="includePointeeOperands">Whether to also inspect pointee types when <paramref name="from"/> is a reference.</param>
+    /// <param name="castMethod">Receives the matching cast method symbol if found.</param>
+    /// <returns><see langword="true"/> if a matching cast operator was found; otherwise <see langword="false"/>.</returns>
     private bool TryResolveCastOperatorCore(OperatorKind kind, TypeRef from, TypeRef to, bool includePointeeOperands, out MethodSymbol? castMethod)
     {
         castMethod = null;
@@ -737,6 +774,15 @@ internal sealed partial class ExpressionResolutionPass
         return false;
     }
 
+    /// <summary>
+    /// Checks whether a cast method's receiver/parameter type <paramref name="effectiveParam"/> accepts <paramref name="from"/>,
+    /// enforcing mutability on mutable receiver parameters and supporting intrinsic wrapper types.
+    /// </summary>
+    /// <param name="effectiveParam">The instantiated parameter type of the candidate cast method.</param>
+    /// <param name="from">The actual source operand type.</param>
+    /// <param name="paramSym">The parameter symbol, if available.</param>
+    /// <param name="includePointeeOperands">Whether pointee unwrapping is enabled for reference operands.</param>
+    /// <returns><see langword="true"/> if the source operand matches the cast parameter; otherwise <see langword="false"/>.</returns>
     private bool MatchesCastParameter(TypeRef effectiveParam, TypeRef from, ParameterSymbol? paramSym, bool includePointeeOperands)
     {
         var expectedSource = effectiveParam;
@@ -775,6 +821,13 @@ internal sealed partial class ExpressionResolutionPass
         return MatchesIntrinsicWrapperType(expectedSource, actualSource);
     }
 
+    /// <summary>
+    /// Checks whether an intrinsic generic type handle (such as <c>Optional&lt;T&gt;</c>, <c>Reference&lt;T&gt;</c>, or <c>Slice&lt;T&gt;</c>)
+    /// matches a structural semantic wrapper type with a compatible element type.
+    /// </summary>
+    /// <param name="expectedSource">The expected generic intrinsic wrapper type.</param>
+    /// <param name="actualSource">The actual structural semantic type.</param>
+    /// <returns><see langword="true"/> if the wrapper kind and element type are compatible; otherwise <see langword="false"/>.</returns>
     private bool MatchesIntrinsicWrapperType(TypeRef expectedSource, TypeRef actualSource)
     {
         while (actualSource.SpecialType is AliasSemanticType al)
@@ -803,6 +856,12 @@ internal sealed partial class ExpressionResolutionPass
         return true;
     }
 
+    /// <summary>
+    /// Maps a structural special type (optional, reference, pointer, array, slice, or tuple) to its discovered intrinsic type handle.
+    /// </summary>
+    /// <param name="tr">The semantic type reference.</param>
+    /// <param name="handle">Receives the corresponding intrinsic symbol handle if discovered.</param>
+    /// <returns><see langword="true"/> if a matching intrinsic handle was found; otherwise <see langword="false"/>.</returns>
     private bool TryGetIntrinsicHandleForSemanticType(TypeRef tr, out SymbolHandle handle)
     {
         handle = default;
@@ -821,6 +880,15 @@ internal sealed partial class ExpressionResolutionPass
         return false;
     }
 
+    /// <summary>
+    /// Builds a generic parameter substitution map for <paramref name="operandTypeSym"/> from either the <paramref name="from"/> or <paramref name="to"/> cast operand type.
+    /// </summary>
+    /// <param name="from">The cast source type.</param>
+    /// <param name="to">The cast target type.</param>
+    /// <param name="operandTypeSym">The type symbol whose generic parameters are being bound.</param>
+    /// <param name="operandHandle">The unwrapped handle of <paramref name="operandTypeSym"/>.</param>
+    /// <param name="unwrapReferenceOperand">Whether to unwrap a reference wrapper on <paramref name="from"/> when extracting generic arguments.</param>
+    /// <returns>A substitution dictionary mapping generic parameter handles to type arguments, or <see langword="null"/> if none apply.</returns>
     private Dictionary<SymbolHandle, TypeRef>? BuildOperandGenericSubstitutions(
         TypeRef from,
         TypeRef to,
@@ -950,9 +1018,11 @@ internal sealed partial class ExpressionResolutionPass
         return false;
     }
 
+    /// <summary>Substitutes generic parameters in <paramref name="type"/> using <paramref name="typeArgs"/>.</summary>
     private static TypeRef SubstituteTypeRef(TypeRef type, Dictionary<SymbolHandle, TypeRef> typeArgs) =>
         type.Substitute(typeArgs);
 
+    /// <summary>Returns the declared return type of <paramref name="containingFunction"/> if it is a function or method; otherwise <see langword="null"/>.</summary>
     private TypeRef? GetEnclosingFunctionReturnType(SymbolHandle containingFunction)
     {
         if (containingFunction != default)
@@ -964,6 +1034,12 @@ internal sealed partial class ExpressionResolutionPass
         return null;
     }
 
+    /// <summary>
+    /// Checks whether an integer literal (or negated integer literal) overflows the numeric range of <paramref name="targetType"/>
+    /// and reports an overflow warning if out of bounds.
+    /// </summary>
+    /// <param name="expr">The literal or unary negation expression.</param>
+    /// <param name="targetType">The concrete integer type into which the literal collapsed.</param>
     private void CheckLiteralRangeOverflow(Expression expr, TypeRef targetType)
     {
         if (targetType.Handle is not { } th)
@@ -1006,6 +1082,14 @@ internal sealed partial class ExpressionResolutionPass
         }
     }
 
+    /// <summary>
+    /// Determines whether an arbitrary-precision integer value fits within the bounds of the named intrinsic integer type.
+    /// </summary>
+    /// <param name="val">The parsed integer literal value.</param>
+    /// <param name="intrinsicName">The intrinsic integer type name.</param>
+    /// <param name="min">Receives the minimum representable value as a string.</param>
+    /// <param name="max">Receives the maximum representable value as a string.</param>
+    /// <returns><see langword="true"/> if <paramref name="val"/> fits in the intrinsic type; otherwise <see langword="false"/>.</returns>
     private static bool FitsInIntegerType(System.Numerics.BigInteger val, string intrinsicName, out string min, out string max)
     {
         switch (intrinsicName)
@@ -1048,12 +1132,24 @@ internal sealed partial class ExpressionResolutionPass
         }
     }
 
+    /// <summary>Records <paramref name="targetType"/> as the resolved type of <paramref name="expr"/> and returns it.</summary>
     private TypeRef RecordAndReturnCollapsed(Expression expr, TypeRef targetType)
     {
         context.SetExpressionType(expr, targetType);
         return targetType;
     }
 
+    /// <summary>
+    /// Collapses a non-literal-syntax expression whose semantic type is a compile-time literal (such as a call or <c>const</c> expression)
+    /// into <paramref name="targetType"/> at an assignment or return boundary, reporting ambiguity if multiple literal conversions match.
+    /// </summary>
+    /// <param name="expr">The expression at the boundary.</param>
+    /// <param name="litType">The uncollapsed compile-time literal type of <paramref name="expr"/>.</param>
+    /// <param name="targetType">The target concrete type.</param>
+    /// <param name="scope">The current lexical scope.</param>
+    /// <param name="allowDefaultUnconstrained">Whether to allow collapsing when no explicit literal conversion method exists.</param>
+    /// <param name="recordLiteralMethod">Whether to record the resolved literal conversion method reference on <paramref name="expr"/>.</param>
+    /// <returns>The collapsed <paramref name="targetType"/>, <see cref="TypeRef.Error"/> on ambiguity, or <see cref="TypeRef.Unresolved"/>.</returns>
     private TypeRef CollapseLiteralValueAtBoundary(
         Expression expr,
         TypeRef litType,

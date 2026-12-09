@@ -230,6 +230,14 @@ internal sealed partial class ResolutionContext
                 CollectBorrowLifetimes(arg, result, includeNone, excludeStatic);
     }
 
+    /// <summary>
+    /// Recursively assigns sequential elided lifetime slots to any unannotated or inferred lifetimes
+    /// within <paramref name="type"/>, appending each encountered input lifetime to <paramref name="collected"/>.
+    /// </summary>
+    /// <param name="type">The parameter type to rewrite.</param>
+    /// <param name="nextSlot">Running counter used to allocate distinct elided lifetime slots.</param>
+    /// <param name="collected">Destination list receiving every borrow or lifetime argument encountered.</param>
+    /// <returns>The rewritten <see cref="TypeRef"/> with concrete or elided lifetimes.</returns>
     private static TypeRef AssignElidedLifetimes(TypeRef type, ref int nextSlot, List<LifetimeRef> collected)
     {
         if (type.SpecialType is ReferenceSemanticType r)
@@ -290,6 +298,10 @@ internal sealed partial class ResolutionContext
         return type;
     }
 
+    /// <summary>
+    /// Returns whether <paramref name="type"/> contains any unannotated (<see cref="LifetimeKind.None"/>)
+    /// or inferred (<see cref="LifetimeKind.Inferred"/>) borrow or lifetime argument eligible for elision.
+    /// </summary>
     private static bool ContainsElidableLifetime(TypeRef type)
     {
         if (type.SpecialType is ReferenceSemanticType r)
@@ -313,6 +325,10 @@ internal sealed partial class ResolutionContext
         return false;
     }
 
+    /// <summary>
+    /// Recursively fills all elidable (<see cref="LifetimeKind.None"/> or <see cref="LifetimeKind.Inferred"/>)
+    /// lifetimes within <paramref name="type"/> with <paramref name="chosen"/>.
+    /// </summary>
     private static TypeRef FillElidedOutputLifetimes(TypeRef type, LifetimeRef chosen)
     {
         if (type.SpecialType is ReferenceSemanticType r)

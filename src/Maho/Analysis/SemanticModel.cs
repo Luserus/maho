@@ -31,6 +31,9 @@ public sealed partial class SemanticModel
     /// <summary> Gets the syntax and semantic diagnostics reported for this syntax tree. </summary>
     public IReadOnlyList<DiagnosticInfo> Diagnostics => SyntaxTree.Diagnostics;
 
+    /// <summary>
+    /// Initializes a new <see cref="SemanticModel"/> for <paramref name="syntaxTree"/> using precomputed resolution bindings.
+    /// </summary>
     internal SemanticModel(
         Compilation compilation,
         SyntaxTree syntaxTree,
@@ -423,6 +426,7 @@ public sealed partial class SemanticModel
         return lenses;
     }
 
+    /// <summary> Records a reference location for <paramref name="refNode"/> if it belongs to <paramref name="tree"/> and has not yet been seen. </summary>
     private static void TryAddNodeReference(
         SyntaxTree tree,
         SyntaxNode refNode,
@@ -440,6 +444,7 @@ public sealed partial class SemanticModel
             results.Add(new ReferenceLocation(tree.FilePath, spanInfo, false, contextLine));
     }
 
+    /// <summary> Records a reference location for an arrow (<c>-&gt;</c>) operator invocation on <paramref name="arrowAccess"/>. </summary>
     private static void TryAddArrowReference(
         SyntaxTree tree,
         MemberAccessExpression arrowAccess,
@@ -715,6 +720,7 @@ public sealed partial class SemanticModel
 
     // --- Private Helpers ---
 
+    /// <summary> Finds the preserved macro invocation site covering the given 1-based line and column, if any. </summary>
     private ResolvedTree.MacroInvocationSite? FindMacroSiteAt(int line, int column)
     {
         if (MacroInvocations.Count == 0)
@@ -733,6 +739,7 @@ public sealed partial class SemanticModel
         return null;
     }
 
+    /// <summary> Returns the focused highlight span (typically the leaf identifier or operator token) for a referenced syntax node. </summary>
     private static TextSpan? GetReferenceHighlightSpan(SyntaxNode refNode) => refNode switch
     {
         CallExpression call => call.Callee switch
@@ -763,6 +770,7 @@ public sealed partial class SemanticModel
         _ => null
     };
 
+    /// <summary> Resolves the semantic <see cref="Symbol"/> associated with <paramref name="node"/> or its nearest relevant ancestor. </summary>
     private Symbol? ResolveSymbolAtNode(SyntaxNode node, List<SyntaxNode> ancestors)
     {
         if (NodeSymbols.TryGetValue(node, out var handle) &&
@@ -796,6 +804,7 @@ public sealed partial class SemanticModel
         return null;
     }
 
+    /// <summary> Returns whether <paramref name="node"/> is a synthetic type node for <c>var</c> or a <c>this</c> receiver parameter. </summary>
     private static bool IsSyntheticReceiverOrVarType(SyntaxNode node, IReadOnlyList<SyntaxNode> ancestors)
     {
         if (node is not SimpleType st)
@@ -815,9 +824,11 @@ public sealed partial class SemanticModel
         return false;
     }
 
+    /// <summary> Returns whether <paramref name="node"/> is a non-synthetic type syntax that should stop declaration ancestor fallback. </summary>
     private static bool IsTypeSyntaxStoppingDeclarationWalk(SyntaxNode node, IReadOnlyList<SyntaxNode> ancestors) =>
         node is TypeSyntax && !IsSyntheticReceiverOrVarType(node, ancestors);
 
+    /// <summary> Returns whether walking past <paramref name="ancestor"/> would cross into an unrelated enclosing declaration. </summary>
     private static bool StopsDeclarationAncestorWalk(SyntaxNode ancestor, IReadOnlyList<SyntaxNode> allAncestors)
     {
         if (ancestor is TypeSyntax)
@@ -830,6 +841,7 @@ public sealed partial class SemanticModel
         return ancestor is FunctionBody or TypeBody or Expression or PatternSyntax or LocalStatement or ReturnStatement or TopLevelReturnStatement or ThrowStatement;
     }
 
+    /// <summary> Resolves hover type information when the cursor is on a resolved type syntax node. </summary>
     private HoverInfo? TryResolveTypeSyntaxHover(SyntaxNode node, IReadOnlyList<SyntaxNode> ancestors)
     {
         TypeSyntax? targetTypeSyntax = node as TypeSyntax;
@@ -868,6 +880,9 @@ public sealed partial class SemanticModel
         return new HoverInfo(typeSpan, formatted, formatted, null);
     }
 
+    /// <summary>
+    /// Resolves a bound <see cref="SymbolHandle"/> to its <see cref="Symbol"/>, falling back to enclosing function local tables for locals.
+    /// </summary>
     private Symbol? ResolveBoundSymbol(SyntaxNode node, IReadOnlyList<SyntaxNode> ancestors, SymbolHandle handle)
     {
         if (Compilation.Context.GetSymbol(handle) is { } sym)
@@ -905,6 +920,7 @@ public sealed partial class SemanticModel
         return null;
     }
 
+    /// <summary> Finds the symbol declared directly by <paramref name="node"/>, unwrapping top-level, member, and local declaration wrappers. </summary>
     private Symbol? FindDeclaredSymbol(SyntaxNode node)
     {
         var context = Compilation.Context;
@@ -959,6 +975,7 @@ public sealed partial class SemanticModel
         };
     }
 
+    /// <summary> Returns the declaration <see cref="SyntaxNode"/> for <paramref name="symbol"/>, or <see langword="null"/> if synthetic. </summary>
     private static SyntaxNode? GetSymbolDeclarationSyntax(Symbol symbol) => symbol switch
     {
         TypeSymbol t => t.Syntax,
@@ -982,6 +999,7 @@ public sealed partial class SemanticModel
         _ => null
     };
 
+    /// <summary> Returns the identifier/name <see cref="TextSpan"/> within <paramref name="symbol"/>'s declaration syntax. </summary>
     private static TextSpan? GetSymbolNameSpan(Symbol symbol) => symbol switch
     {
         TypeSymbol t => t.Syntax?.Name.GetSpan(),
@@ -1008,6 +1026,7 @@ public sealed partial class SemanticModel
         _ => null
     };
 
+    /// <summary> Gets the enclosing type or namespace display name for <paramref name="symbol"/>, if any. </summary>
     private string? GetContainerName(Symbol symbol) => symbol switch
     {
         NestedTypeSymbol nt => nt.Parent.HasValue ? Compilation.Context.GetSymbol(nt.Parent.Value)?.Name.Text : null,
@@ -1019,6 +1038,7 @@ public sealed partial class SemanticModel
         _ => null
     };
 
+    /// <summary> Extracts the trimmed source line text containing the start of <paramref name="span"/>. </summary>
     private static string? GetContextLine(SourceText text, TextSpan span)
     {
         int lineIdx = span.GetStartLine(text);
@@ -1027,6 +1047,7 @@ public sealed partial class SemanticModel
         return null;
     }
 
+    /// <summary> Converts a 1-based line and column into a clamped zero-based character offset in <see cref="SyntaxTree"/>. </summary>
     private int GetOffset(int line, int column)
     {
         var lines = SyntaxTree.SourceText.Lines;
@@ -1035,6 +1056,7 @@ public sealed partial class SemanticModel
         return Math.Min(SyntaxTree.SourceText.Length, lines[line - 1].Start + Math.Max(0, column - 1));
     }
 
+    /// <summary> Resolves an overloaded arrow (<c>-&gt;</c>) operator symbol when <paramref name="offset"/> lies within the operator token. </summary>
     private bool TryResolveArrowAtPosition(
         SyntaxNode node,
         List<SyntaxNode> ancestors,
@@ -1071,6 +1093,7 @@ public sealed partial class SemanticModel
         return false;
     }
 
+    /// <summary> Resolves a callable <c>Invoke</c>/<c>Call</c> method when <paramref name="offset"/> is on a call's parentheses. </summary>
     private bool TryResolveCallParenAtPosition(
         SyntaxNode node,
         List<SyntaxNode> ancestors,
@@ -1141,6 +1164,7 @@ public sealed partial class SemanticModel
         return false;
     }
 
+    /// <summary> Returns whether <paramref name="method"/> represents a callable invocation method (<c>Invoke</c>, <c>Call</c>, or <c>Callable*</c>). </summary>
     private static bool IsCallableInvokeMethod(MethodSymbol method) =>
         method.Flags.HasFlag(FunctionFlags.InterfaceScoped)
             ? method.ExplicitInterfaceName?.Last.Text is "Callable" or "CallableMut" or "CallableOnce"

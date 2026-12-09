@@ -19,6 +19,7 @@ internal sealed class MacroPatternBindNode : MacroPatternNode
 {
     public MacroPatternParameter Parameter { get; }
 
+    /// <summary> Initializes a <see cref="MacroPatternBindNode"/> for the specified parameter capture. </summary>
     public MacroPatternBindNode(MacroPatternParameter parameter)
     {
         Parameter = parameter;
@@ -30,6 +31,7 @@ internal sealed class MacroPatternTokenNode : MacroPatternNode
 {
     public Token Token { get; }
 
+    /// <summary> Initializes a <see cref="MacroPatternTokenNode"/> for a literal pattern token. </summary>
     public MacroPatternTokenNode(Token token)
     {
         Token = token;
@@ -43,6 +45,7 @@ internal sealed class MacroPatternGroupNode : MacroPatternNode
     public IReadOnlyList<MacroPatternNode> Inner { get; }
     public Token CloseDelimiter { get; }
 
+    /// <summary> Initializes a <see cref="MacroPatternGroupNode"/> for a delimited sub-pattern. </summary>
     public MacroPatternGroupNode(Token openDelimiter, IReadOnlyList<MacroPatternNode> inner, Token closeDelimiter)
     {
         OpenDelimiter = openDelimiter;
@@ -62,6 +65,16 @@ internal sealed class MacroPatternRepeatNode : MacroPatternNode
     public Token QuantifierToken { get; }
     public MacroRepeatKind Quantifier { get; }
 
+    /// <summary>
+    /// Initializes a <see cref="MacroPatternRepeatNode"/> representing a quantified repetition sub-pattern.
+    /// </summary>
+    /// <param name="dollarToken">The leading <c>$</c> token of the repetition.</param>
+    /// <param name="openParen">The opening <c>(</c> token enclosing the repeated pattern.</param>
+    /// <param name="inner">The pattern nodes matched on each repetition.</param>
+    /// <param name="closeParen">The closing <c>)</c> token.</param>
+    /// <param name="separatorToken">Optional separator token required between repetitions.</param>
+    /// <param name="quantifierToken">The quantifier token (<c>*</c>, <c>+</c>, or <c>?</c>).</param>
+    /// <param name="quantifier">The parsed repetition quantifier kind.</param>
     public MacroPatternRepeatNode(
         Token dollarToken,
         Token openParen,

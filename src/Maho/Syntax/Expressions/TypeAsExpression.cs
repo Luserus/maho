@@ -12,6 +12,7 @@ internal sealed class TypeAsExpression : Expression
     public TypeSyntax InterfaceType { get; }
     public Token GreaterThan { get; }
 
+    /// <summary> Creates one static-dispatch type-qualification expression node. </summary>
     public TypeAsExpression(Token lessThan, TypeSyntax targetType, Token asKeyword, TypeSyntax interfaceType, Token greaterThan)
     {
         LessThan = lessThan;

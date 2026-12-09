@@ -43,6 +43,7 @@ internal sealed class SourceText : IDisposable
     /// <summary> SHA256 content hash of the source text. </summary>
     public string ContentHash => lazyHash ??= ComputeHash();
 
+    /// <summary>Computes the uppercase hex SHA-256 hash of the UTF-8 encoded source text.</summary>
     private string ComputeHash()
     {
         var bytes = Encoding.UTF8.GetBytes(EnsureText());
@@ -110,7 +111,7 @@ internal sealed class SourceText : IDisposable
         lazyLines = ParseLines();
     }
 
-    /// <summary> Returns a non-allocating character view over one source span. </summary
+    /// <summary> Returns a non-allocating character view over one source span. </summary>
     public ReadOnlySpan<char> AsSpan(TextSpan span)
     {
         if (span.Length == 0)
@@ -119,8 +120,10 @@ internal sealed class SourceText : IDisposable
         return EnsureText().AsSpan(span.Start, span.Length);
     }
 
+    /// <summary>Returns the full decoded source text.</summary>
     public override string ToString() => EnsureText();
 
+    /// <summary>Returns the substring of the source text covered by <paramref name="span"/>.</summary>
     public string ToString(TextSpan span)
     {
         if (span.Length == 0)
@@ -155,6 +158,7 @@ internal sealed class SourceText : IDisposable
 
     // --- Line parsing ---
 
+    /// <summary>Builds and caches the line table for the decoded source text, preserving a trailing empty line if needed.</summary>
     private TextLine[] ParseLines()
     {
         var text = EnsureText();
@@ -187,6 +191,7 @@ internal sealed class SourceText : IDisposable
         return lazyLines;
     }
 
+    /// <summary>Counts the number of lines in <paramref name="text"/> using the same line-break rules as <see cref="ParseLines"/>.</summary>
     private static int CountLines(string text)
     {
         int position = 0;
@@ -214,6 +219,7 @@ internal sealed class SourceText : IDisposable
         return lineCount;
     }
 
+    /// <summary>Populates the next <see cref="TextLine"/> entry in <paramref name="lines"/> and advances <paramref name="lineIndex"/>.</summary>
     private void AddLine(TextLine[] lines, ref int lineIndex, int position, int start, int breakWidth)
     {
         int length = position - start;
@@ -221,6 +227,7 @@ internal sealed class SourceText : IDisposable
         lines[lineIndex++] = new TextLine(this, start, length, lengthIncludingBreak);
     }
 
+    /// <summary>Returns the character width of a line break at <paramref name="position"/> (2 for CRLF, 1 for CR/LF, or 0).</summary>
     private static int GetLineBreakWidth(string text, int position)
     {
         char ch = text[position];
@@ -260,6 +267,7 @@ internal sealed class SourceText : IDisposable
         return Math.Max(0, lower - 1);
     }
 
+    /// <summary>Releases any open memory-mapped file view and handle held for lazy decoding.</summary>
     void IDisposable.Dispose()
     {
         accessor?.Dispose();

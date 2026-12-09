@@ -17,6 +17,13 @@ internal sealed class MacroPatternSyntax : SyntaxNode
     /// <summary> The closing delimiter token (')', ']', or '}'). </summary>
     public Token? RightParen { get; }
 
+    /// <summary>
+    /// Initializes a <see cref="MacroPatternSyntax"/> node with its delimiters, flattened parameters, and optional tree nodes.
+    /// </summary>
+    /// <param name="leftParen">The opening delimiter token, if present.</param>
+    /// <param name="parameters">The flattened parameter captures in pattern order.</param>
+    /// <param name="rightParen">The closing delimiter token, if present.</param>
+    /// <param name="nodes">The hierarchical pattern nodes; defaults to an empty list when <c>null</c>.</param>
     public MacroPatternSyntax(
         Token? leftParen,
         IReadOnlyList<MacroPatternParameter> parameters,

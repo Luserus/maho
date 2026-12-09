@@ -7,6 +7,9 @@ namespace Maho.Resolution;
 
 internal sealed partial class DeclarationResolutionPass
 {
+    /// <summary>
+    /// Validates interface conformance obligations across all top-level types, nested types, and extensions.
+    /// </summary>
     private void ValidateInterfaceImplementations()
     {
         var validatedTypes = new HashSet<SymbolHandle>();
@@ -24,6 +27,10 @@ internal sealed partial class DeclarationResolutionPass
         ValidateExtensionConformances();
     }
 
+    /// <summary>
+    /// Validates that every extension interface conformance satisfies all required methods and properties
+    /// of the implemented interface and its transitive base interfaces.
+    /// </summary>
     private void ValidateExtensionConformances()
     {
         foreach (var conf in context.Conformances)
@@ -64,6 +71,9 @@ internal sealed partial class DeclarationResolutionPass
         }
     }
 
+    /// <summary>
+    /// Collects direct and transitive interface obligations for <paramref name="typeSymbol"/> and validates each member.
+    /// </summary>
     private void ValidateTypeInterfaceImplementations(Symbol typeSymbol, SymbolHandle typeHandle, HashSet<SymbolHandle> validatedTypes)
     {
         typeHandle = context.UnwrapAlias(typeHandle);
@@ -148,6 +158,7 @@ internal sealed partial class DeclarationResolutionPass
         }
     }
 
+    /// <summary>Compares two generic type-argument substitution maps for key/value equality.</summary>
     private static bool TypeArgMapsEqual(Dictionary<SymbolHandle, TypeRef> a, Dictionary<SymbolHandle, TypeRef> b)
     {
         if (a.Count != b.Count)
@@ -162,6 +173,10 @@ internal sealed partial class DeclarationResolutionPass
         return true;
     }
 
+    /// <summary>
+    /// Validates all required methods and properties of <paramref name="ifaceHandle"/> against a conforming type or extension,
+    /// populating conformance method mappings, registering static constructors, and reporting missing or incompatible members.
+    /// </summary>
     private void ValidateConformanceMembers(
         Symbol typeSymbol,
         SymbolHandle ownerHandle,
@@ -321,6 +336,10 @@ internal sealed partial class DeclarationResolutionPass
         }
     }
 
+    /// <summary>
+    /// Collects candidate member scopes (extension scope, type scope, matching non-conflicting extensions,
+    /// and inheritable non-interface base scopes) to search for interface implementations.
+    /// </summary>
     private List<Scope> BuildCandidateImplementationScopes(Symbol typeSymbol, SymbolHandle ownerHandle, Scope? extensionScope, SymbolHandle ifaceHandle)
     {
         var candidateScopes = new List<Scope>();
@@ -368,6 +387,10 @@ internal sealed partial class DeclarationResolutionPass
         return candidateScopes;
     }
 
+    /// <summary>
+    /// Searches candidate scopes for a method implementing <paramref name="ifaceMethod"/> under <paramref name="typeArgs"/>,
+    /// handling variadic generics, receiver ABI equivalence, explicit interface scoping, and derived-self compatibility.
+    /// </summary>
     private bool IsInterfaceMethodImplemented(
         Symbol typeSymbol,
         SymbolHandle ownerHandle,
@@ -558,6 +581,9 @@ internal sealed partial class DeclarationResolutionPass
         return false;
     }
 
+    /// <summary>
+    /// Searches candidate scopes for a property matching <paramref name="ifaceProp"/> and verifies required getter/setter accessors.
+    /// </summary>
     private (bool IsImplemented, string? Detail) CheckInterfacePropertyImplemented(
         Symbol typeSymbol,
         SymbolHandle ownerHandle,
@@ -641,6 +667,9 @@ internal sealed partial class DeclarationResolutionPass
         return (true, null);
     }
 
+    /// <summary>
+    /// Collects all interfaces implemented directly or transitively by <paramref name="typeSymbol"/> along with their type arguments.
+    /// </summary>
     private List<(SymbolHandle IfaceHandle, Dictionary<SymbolHandle, TypeRef> TypeArgs)> GetImplementedInterfaces(Symbol typeSymbol, TypeRef? rootSelfTarget = null)
     {
         var result = new List<(SymbolHandle, Dictionary<SymbolHandle, TypeRef>)>();
@@ -659,6 +688,10 @@ internal sealed partial class DeclarationResolutionPass
         return result;
     }
 
+    /// <summary>
+    /// Recursively walks an interface or base-type inheritance chain, propagating generic arguments
+    /// and collecting implemented interface obligations while respecting non-inherit interfaces.
+    /// </summary>
     private void CollectInterfaceChain(
         TypeRef typeRef,
         Dictionary<SymbolHandle, TypeRef> parentTypeArgs,
@@ -739,6 +772,7 @@ internal sealed partial class DeclarationResolutionPass
             CollectInterfaceChain(bt, currentTypeArgs, visited, result, rootSelfTarget, nextInherited);
     }
 
+    /// <summary>Checks structural equality of two <see cref="TypeRef"/> values after unwrapping type aliases.</summary>
     private bool IsTypeEquivalent(TypeRef a, TypeRef b)
     {
         var unwrapA = context.UnwrapAlias(a);
@@ -746,6 +780,10 @@ internal sealed partial class DeclarationResolutionPass
         return unwrapA.Equals(unwrapB);
     }
 
+    /// <summary>
+    /// Normalizes <see cref="ReceiverKind.Alias"/> and <see cref="ReceiverKind.MutAlias"/> to their reference equivalents
+    /// for receiver ABI comparison.
+    /// </summary>
     private static ReceiverKind? NormalizeReceiverAbiKind(ReceiverKind? kind) => kind switch
     {
         ReceiverKind.Alias => ReceiverKind.Reference,

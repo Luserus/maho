@@ -12,6 +12,7 @@ internal sealed class MemberSumTypeSymbol : MemberTypeSymbol, ISumTypeSymbol
     public List<SymbolHandle> Methods { get; internal set; }
     public List<SymbolHandle> NestedTypes { get; internal set; }
 
+    /// <summary> Initializes a new member sum type symbol (enum or union) nested in a parent symbol. </summary>
     public MemberSumTypeSymbol(SymbolID id, Scope enclosingScope, SymbolPart name, TypeKind typeKind, SymbolHandle? parent, TypeDeclaration? syntax)
         : base(id, enclosingScope, name, typeKind, parent, syntax)
     {

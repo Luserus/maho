@@ -12,6 +12,7 @@ internal sealed class LocalYieldStatement : LocalStatement
     /// <summary> Semicolon token terminating the statement. </summary>
     public Token Semicolon { get; }
 
+    /// <summary> Creates a local <c>yield</c> or <c>yield break</c> statement. </summary>
     public LocalYieldStatement(Token keyword, bool isBreak, Expression? expression, Token semicolon)
     {
         Keyword = keyword;

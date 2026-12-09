@@ -299,6 +299,7 @@ internal sealed partial class Parser
     private bool IsConstOnlyDeclarationModifierAt(int tokenIndex) =>
         IsLeadingModifierBeforeDeclarationAt(tokenIndex, MatchingKeywordKind.ConstOnly, includeOperator: true);
 
+    /// <summary> Tests whether a leading keyword modifier at <paramref name="tokenIndex"/> precedes a compatible declaration. </summary>
     private bool IsLeadingModifierBeforeDeclarationAt(int tokenIndex, MatchingKeywordKind expectedKind, bool includeOperator)
     {
         if (tokenIndex < 0 || tokenIndex >= tokens.Count || tokens[tokenIndex].MatchingKind != expectedKind)
@@ -361,9 +362,11 @@ internal sealed partial class Parser
     private bool inReceiverFunction;
     private bool inConstType;
 
+    /// <summary> Checks whether a matching keyword kind represents a literal type keyword (<c>int</c>, <c>float</c>, <c>str</c>, or <c>char</c>). </summary>
     private static bool IsLiteralTypeKeyword(MatchingKeywordKind kind) =>
         kind is MatchingKeywordKind.Int or MatchingKeywordKind.Float or MatchingKeywordKind.Str or MatchingKeywordKind.Char;
 
+    /// <summary> Checks whether the modifier list contains a <c>static</c> modifier. </summary>
     private static bool HasStaticModifier(IReadOnlyList<Token> modifiers)
     {
         for (int i = 0; i < modifiers.Count; i++)
@@ -374,6 +377,7 @@ internal sealed partial class Parser
         return false;
     }
 
+    /// <summary> Checks whether the modifier list contains a <c>const</c> or <c>constonly</c> modifier. </summary>
     private static bool HasConstModifier(IReadOnlyList<Token> modifiers)
     {
         for (int i = 0; i < modifiers.Count; i++)
@@ -384,6 +388,7 @@ internal sealed partial class Parser
         return false;
     }
 
+    /// <summary> Checks whether the current token starts a <c>const</c> literal field declaration rather than a constant assignment. </summary>
     private bool IsConstLiteralFieldStart() =>
         CurrentToken.MatchingKind is MatchingKeywordKind.Const &&
         IsLiteralTypeKeyword(Peek().MatchingKind) &&
@@ -431,6 +436,7 @@ internal sealed partial class Parser
         return filtered;
     }
 
+    /// <summary> Filters out bad tokens and appends a synthetic <see cref="TokenKind.EndToken"/> if the stream does not already end with one. </summary>
     private static List<Token> EnsureEndToken(List<Token> sourceTokens, SourceText text)
     {
         var filtered = FilterTokens(sourceTokens);
@@ -443,6 +449,7 @@ internal sealed partial class Parser
         return filtered;
     }
 
+    /// <summary> Parses a standalone token slice as a single expression. </summary>
     internal Expression ParseExpressionSnippet(List<Token> tokens)
     {
         this.tokens = EnsureEndToken(tokens, text);
@@ -450,6 +457,7 @@ internal sealed partial class Parser
         return ParseExpression();
     }
 
+    /// <summary> Parses a standalone token slice into a synthetic <see cref="BlockExpression"/>, allowing a trailing expression without a semicolon. </summary>
     internal BlockExpression ParseBlockExpressionSnippet(List<Token> tokens)
     {
         this.tokens = EnsureEndToken(tokens, text);
@@ -477,6 +485,7 @@ internal sealed partial class Parser
         return new BlockExpression(openBrace, locals, finalExpression, closeBrace);
     }
 
+    /// <summary> Parses a standalone token slice into a list of local statements and declarations. </summary>
     internal List<Local> ParseStatementsSnippet(List<Token> tokens)
     {
         this.tokens = EnsureEndToken(tokens, text);
@@ -492,6 +501,7 @@ internal sealed partial class Parser
         return locals;
     }
 
+    /// <summary> Parses a standalone token slice into a list of type member declarations. </summary>
     internal List<Member> ParseMembersSnippet(List<Token> tokens)
     {
         this.tokens = EnsureEndToken(tokens, text);
@@ -506,6 +516,7 @@ internal sealed partial class Parser
         return members;
     }
 
+    /// <summary> Parses a standalone token slice into a list of top-level items. </summary>
     internal List<TopLevel> ParseTopLevelsSnippet(List<Token> tokens)
     {
         this.tokens = EnsureEndToken(tokens, text);
@@ -520,6 +531,12 @@ internal sealed partial class Parser
         return topLevels;
     }
 
+    /// <summary>
+    /// Attempts to parse a macro fragment of the specified <paramref name="kind"/> from <paramref name="slice"/>.
+    /// </summary>
+    /// <param name="kind">Macro parameter fragment kind to parse.</param>
+    /// <param name="slice">Candidate token slice to parse from index 0.</param>
+    /// <returns>Whether parsing succeeded without diagnostics and the number of tokens consumed.</returns>
     internal (bool Success, int ConsumedCount) TryParseMacroFragment(MacroParameterKind kind, List<Token> slice)
     {
         if (slice.Count == 0)
@@ -815,6 +832,7 @@ internal sealed partial class Parser
         return (lessThan, genericArguments, greaterThan);
     }
 
+    /// <summary> Advances one step through the operator trie using the leading source character of <paramref name="token"/>. </summary>
     private static bool TryStepOperatorTrie(Token token, SourceText fallbackText, OperatorTrieNode currentNode, out OperatorTrieNode nextNode)
     {
         nextNode = null!;
@@ -897,6 +915,7 @@ internal sealed partial class Parser
         return new Token(first.Source ?? text, new TextSpan(first.Span.Start, last.Span.End - first.Span.Start), kind, first.LeadingTrivia, last.TrailingTrivia);
     }
 
+    /// <summary> Parses a top-level statement, reporting a diagnostic when top-level statements are not enabled by a pragma. </summary>
     private TopLevelStatement ParseTopLevelStatementWithValidation(bool topLevelStatementsEnabled)
     {
         if (!topLevelStatementsEnabled)

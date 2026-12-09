@@ -73,10 +73,28 @@ public sealed record RepositoryPackageSummary(
 /// </summary>
 public interface IToolchainRepository
 {
+    /// <summary>
+    /// Lists packages, components, and bundles available in a single repository source.
+    /// </summary>
+    /// <param name="sourceUrlOrPath">The repository URL or local filesystem path.</param>
+    /// <param name="requestedVersion">Optional version or tag filter used when querying releases.</param>
+    /// <returns>The list of available package summaries discovered in the source.</returns>
     IReadOnlyList<RepositoryPackageSummary> ListAvailable(string sourceUrlOrPath, string? requestedVersion = null);
 
+    /// <summary>
+    /// Lists packages, components, and bundles available across multiple repository sources.
+    /// </summary>
+    /// <param name="sources">Ordered list of repository URLs or local filesystem paths.</param>
+    /// <param name="requestedVersion">Optional version or tag filter used when querying releases.</param>
+    /// <returns>The aggregated list of available package summaries.</returns>
     IReadOnlyList<RepositoryPackageSummary> ListAvailable(IReadOnlyList<string> sources, string? requestedVersion = null);
 
+    /// <summary>
+    /// Installs or updates the requested toolchain component or bundle according to <paramref name="request"/>.
+    /// </summary>
+    /// <param name="request">Installation options, source locations, and destination root.</param>
+    /// <param name="progressOutput">Optional writer receiving progress messages during download and build steps.</param>
+    /// <returns>The result describing success, resolved versions, installed components, and any staged self-update path.</returns>
     ToolchainInstallResult Install(ToolchainInstallRequest request, TextWriter? progressOutput = null);
 }
 
@@ -85,8 +103,18 @@ public interface IToolchainRepository
 /// </summary>
 public interface IToolchainDownloader
 {
+    /// <summary>
+    /// Checks whether a newer toolchain version is available relative to <paramref name="currentVersion"/>.
+    /// </summary>
+    /// <param name="currentVersion">The currently installed toolchain version.</param>
+    /// <param name="latestVersion">When this method returns <c>true</c>, contains the latest available version.</param>
+    /// <returns><c>true</c> if a newer version is available; otherwise, <c>false</c>.</returns>
     bool CheckForUpdates(string currentVersion, out string? latestVersion);
+
+    /// <summary> Downloads the specified toolchain version and returns the local path if available. </summary>
     string? DownloadToolchain(string version);
+
+    /// <summary> Downloads the specified library package version and returns the local path if available. </summary>
     string? DownloadLibrary(string name, string version);
 }
 
@@ -95,14 +123,17 @@ public interface IToolchainDownloader
 /// </summary>
 public sealed class LocalToolchainDownloader : IToolchainDownloader
 {
+    /// <inheritdoc />
     public bool CheckForUpdates(string currentVersion, out string? latestVersion)
     {
         latestVersion = null;
         return false;
     }
 
+    /// <inheritdoc />
     public string? DownloadToolchain(string version) => null;
 
+    /// <inheritdoc />
     public string? DownloadLibrary(string name, string version) => null;
 }
 

@@ -141,6 +141,9 @@ internal sealed partial class IntrinsicDiscoveryPass : ResolutionPass
         }
     }
 
+    /// <summary>
+    /// Discovers compiler-recognized intrinsic attributes and retroactively verifies that their single parameter has type <c>Str&amp;</c>.
+    /// </summary>
     private AttributeSymbol? DiscoverAndValidateIntrinsicAttribute()
     {
         AttributeSymbol? candidateAttr = null;
@@ -301,6 +304,9 @@ internal sealed partial class IntrinsicDiscoveryPass : ResolutionPass
         return candidateAttr;
     }
 
+    /// <summary>
+    /// Verifies that <paramref name="attr"/> declares a single parameter, reporting a diagnostic if marked intrinsic or non-empty with a mismatched arity.
+    /// </summary>
     private bool HasSingleAttributeParameter(AttributeSymbol attr, string attributeName, bool isMarkedIntrinsic)
     {
         int paramCount = attr.Syntax?.Parameters?.Parameters.Count ?? 0;
@@ -320,6 +326,9 @@ internal sealed partial class IntrinsicDiscoveryPass : ResolutionPass
         return false;
     }
 
+    /// <summary>
+    /// Verifies that an intrinsic attribute's single parameter resolves to <c>Str&amp;</c> matching <paramref name="strHandle"/>.
+    /// </summary>
     private void ValidateStrIntrinsicAttribute(AttributeSymbol? attr, string attributeName, SymbolHandle strHandle)
     {
         if (attr is null)
@@ -349,6 +358,9 @@ internal sealed partial class IntrinsicDiscoveryPass : ResolutionPass
         }
     }
 
+    /// <summary>
+    /// Collects all types annotated with <c>[IntrinsicType]</c>, reports unknown or duplicate intrinsics, and validates each intrinsic group in topological dependency order.
+    /// </summary>
     private void DiscoverAndValidateIntrinsicTypes(AttributeSymbol? intrinsicAttr)
     {
         if (intrinsicAttr is null)
@@ -439,6 +451,9 @@ internal sealed partial class IntrinsicDiscoveryPass : ResolutionPass
         ValidateOptional(typesByIntrinsic);
     }
 
+    /// <summary>
+    /// Discovers types marked with <c>[IntrinsicConstType]</c>, ensures they are declared <c>constonly</c>, and registers them.
+    /// </summary>
     private void DiscoverAndValidateIntrinsicConstTypes()
     {
         var constTypeAttr = context.DiscoveredIntrinsics.IntrinsicConstTypeAttribute;

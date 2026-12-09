@@ -258,9 +258,11 @@ internal static class KnownIntrinsics
         [FnSysGetArg] = new(FnSysGetArg, [SysTypeShape.NUInt, SysTypeShape.UInt8PtrMutPtr, SysTypeShape.NUIntMutPtr], SysTypeShape.UInt32Enum),
     };
 
+    /// <summary>Determines whether an intrinsic signature denotes an OS syscall intrinsic under <c>Sys.</c>.</summary>
     internal static bool IsSysIntrinsicSignature(string signature) =>
         signature.StartsWith("Sys.", System.StringComparison.Ordinal);
 
+    /// <summary>Attempts to retrieve the syscall type-shape contract for the specified <c>Sys.*</c> intrinsic signature.</summary>
     internal static bool TryGetSysContract(string signature, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out SysIntrinsicContract? contract) =>
         sysIntrinsicContracts.TryGetValue(signature, out contract);
 
@@ -294,7 +296,9 @@ internal static class KnownIntrinsics
         Float16, Float32, Float64, Float128
     ];
 
+    /// <summary>Determines whether the given intrinsic type name is a known signed or unsigned integer primitive.</summary>
     public static bool IsIntegerType(string name) => IntegerTypes.Contains(name);
+    /// <summary>Determines whether the given intrinsic type name is a known floating-point primitive.</summary>
     public static bool IsFloatType(string name) => FloatTypes.Contains(name);
 
     public static readonly HashSet<string> ZeroInstanceFieldPrimitives =
@@ -333,6 +337,12 @@ internal static class KnownIntrinsics
         OpStaticConstructor
     ];
 
+    /// <summary>
+    /// Maps a canonical operator name (e.g., <c>Addition</c>) to its <see cref="OperatorKind"/> value.
+    /// </summary>
+    /// <param name="name">The operator name span to look up.</param>
+    /// <param name="kind">Receives the matching <see cref="OperatorKind"/>, or <see cref="OperatorKind.None"/> if unrecognized.</param>
+    /// <returns><c>true</c> if <paramref name="name"/> is a known operator name; otherwise <c>false</c>.</returns>
     public static bool TryGetOperatorKind(ReadOnlySpan<char> name, out OperatorKind kind)
     {
         switch (name)
@@ -410,6 +420,11 @@ internal static class KnownIntrinsics
         }
     }
 
+    /// <summary>
+    /// Returns the canonical operator name string for the given <see cref="OperatorKind"/>, or an empty string if unmapped.
+    /// </summary>
+    /// <param name="kind">The operator kind to convert.</param>
+    /// <returns>The canonical operator name, or <see cref="string.Empty"/> if <paramref name="kind"/> has no canonical name.</returns>
     public static string GetOperatorName(OperatorKind kind) => kind switch
     {
         OperatorKind.Addition => OpAddition,

@@ -6,6 +6,7 @@ namespace Maho.Syntax;
 
 internal sealed partial class Parser
 {
+    /// <summary> Parses a top-level statement based on the current token. </summary>
     private TopLevelStatement ParseTopLevelStatement()
     {
         switch (CurrentToken.Kind)
@@ -28,9 +29,11 @@ internal sealed partial class Parser
         return ParseTopLevelExpressionStatement();
     }
 
+    /// <summary> Parses an empty top-level statement (<c>;</c>). </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private TopLevelEmptyStatement ParseTopLevelEmptyStatement() => new TopLevelEmptyStatement(Consume());
 
+    /// <summary> Parses a top-level expression statement and its trailing semicolon (omitted if the expression ends with a block). </summary>
     private TopLevelExpressionStatement ParseTopLevelExpressionStatement()
     {
         var expression = ParseExpectedExpression("for the top-level statement");
@@ -47,6 +50,7 @@ internal sealed partial class Parser
     }
 
 
+    /// <summary> Parses a top-level <c>return</c> statement. </summary>
     private TopLevelReturnStatement ParseTopLevelReturnStatement()
     {
         var statement = ParseReturnStatement();
@@ -54,8 +58,10 @@ internal sealed partial class Parser
         return new TopLevelReturnStatement(statement);
     }
 
+    /// <summary> Parses a top-level <c>name:</c> label statement. </summary>
     private TopLevelLabelStatement ParseTopLevelLabelStatement() => new(Consume(), Consume());
 
+    /// <summary> Parses a top-level <c>goto</c> statement. </summary>
     private TopLevelGotoStatement ParseTopLevelGotoStatement()
     {
         var keyword = Consume();
@@ -100,6 +106,7 @@ internal sealed partial class Parser
 
 
 
+    /// <summary> Parses an empty local statement (<c>;</c>). </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private LocalEmptyStatement ParseLocalEmptyStatement() => new LocalEmptyStatement(Consume());
 
@@ -169,6 +176,7 @@ internal sealed partial class Parser
         return new LocalVariableDeclarationStatement(variableDeclaration, semicolon);
     }
 
+    /// <summary> Parses the header of a conditional statement (<c>if</c> or <c>while</c>), including an optional leading variable declaration. </summary>
     private (VariableDeclaration? Declaration, Token? Semicolon, Expression Condition) ParseConditionalHeader(string statementName)
     {
         if (LooksLikeVariableDeclaration().Success)
@@ -186,6 +194,7 @@ internal sealed partial class Parser
         }
     }
 
+    /// <summary> Checks whether <paramref name="expr"/> syntactically terminates with a braced block expression. </summary>
     private static bool EndsWithBlock(Expression expr)
     {
         if (expr is BlockExpression or ConstExpression)
@@ -207,6 +216,7 @@ internal sealed partial class Parser
         return false;
     }
 
+    /// <summary> Parses a local <c>yield</c> or <c>yield break</c> statement. </summary>
     private LocalYieldStatement ParseLocalYieldStatement()
     {
         var keyword = Consume();
@@ -228,6 +238,7 @@ internal sealed partial class Parser
     }
 
 
+    /// <summary> Parses a local <c>return</c> statement. </summary>
     private LocalReturnStatement ParseLocalReturnStatement()
     {
         var statement = ParseReturnStatement();
@@ -235,8 +246,10 @@ internal sealed partial class Parser
         return new LocalReturnStatement(statement);
     }
 
+    /// <summary> Parses a local <c>name:</c> label statement. </summary>
     private LocalLabelStatement ParseLocalLabelStatement() => new(Consume(), Consume());
 
+    /// <summary> Parses a local <c>goto</c> statement. </summary>
     private LocalGotoStatement ParseLocalGotoStatement()
     {
         var keyword = Consume();
@@ -246,6 +259,7 @@ internal sealed partial class Parser
         return new LocalGotoStatement(keyword, identifier, semicolon);
     }
 
+    /// <summary> Parses a shared <c>return</c> statement with an optional return expression. </summary>
     private ReturnStatement ParseReturnStatement()
     {
         var returnKeyword = Consume();
@@ -259,18 +273,21 @@ internal sealed partial class Parser
         return new ReturnStatement(returnKeyword, expression, semicolon);
     }
 
+    /// <summary> Parses a top-level <c>throw</c> statement. </summary>
     private TopLevelThrowStatement ParseTopLevelThrowStatement()
     {
         var statement = ParseThrowStatement();
         return new TopLevelThrowStatement(statement);
     }
 
+    /// <summary> Parses a local <c>throw</c> statement. </summary>
     private LocalThrowStatement ParseLocalThrowStatement()
     {
         var statement = ParseThrowStatement();
         return new LocalThrowStatement(statement);
     }
 
+    /// <summary> Parses a shared <c>throw</c> statement with an optional thrown expression. </summary>
     private ThrowStatement ParseThrowStatement()
     {
         var throwKeyword = Consume();

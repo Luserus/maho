@@ -10,20 +10,28 @@ public sealed class MahoProjectFileParser
     private readonly string text;
     private int current;
 
+    /// <summary> Initializes a new parser over the given configuration source text. </summary>
     private MahoProjectFileParser(string text) => this.text = text;
 
+    /// <summary> Parses <c>.mhpr</c> project file text into a <see cref="MahoProjectConfiguration"/>. </summary>
+    /// <param name="text">The raw <c>.mhpr</c> file contents.</param>
+    /// <returns>The parsed project configuration.</returns>
     public static MahoProjectConfiguration Parse(string text)
     {
         var parser = new MahoProjectFileParser(text);
         return parser.ParseConfiguration();
     }
 
+    /// <summary> Parses <c>.mrws</c> workspace file text into a <see cref="MiryoWorkspaceConfiguration"/>. </summary>
+    /// <param name="text">The raw <c>.mrws</c> file contents.</param>
+    /// <returns>The parsed workspace configuration.</returns>
     public static MiryoWorkspaceConfiguration ParseWorkspace(string text)
     {
         var parser = new MahoProjectFileParser(text);
         return parser.ParseWorkspaceConfiguration();
     }
 
+    /// <summary> Parses top-level workspace properties into a <see cref="MiryoWorkspaceConfiguration"/>. </summary>
     private MiryoWorkspaceConfiguration ParseWorkspaceConfiguration()
     {
         string? name = null;
@@ -114,6 +122,7 @@ public sealed class MahoProjectFileParser
         };
     }
 
+    /// <summary> Parses a <c>Profiles</c> brace-delimited map of profile names to shared configurations. </summary>
     private Dictionary<string, MiryoWorkspaceSharedConfiguration> ParseProfilesMap(string context)
     {
         SkipWhitespace();
@@ -145,6 +154,7 @@ public sealed class MahoProjectFileParser
         return profiles;
     }
 
+    /// <summary> Parses a brace-delimited <c>Shared</c> or profile configuration block. </summary>
     private MiryoWorkspaceSharedConfiguration ParseSharedConfiguration(string context)
     {
         SkipWhitespace();
@@ -247,6 +257,7 @@ public sealed class MahoProjectFileParser
         };
     }
 
+    /// <summary> Parses top-level project properties into a <see cref="MahoProjectConfiguration"/>. </summary>
     private MahoProjectConfiguration ParseConfiguration()
     {
         string? name = null;
@@ -375,6 +386,7 @@ public sealed class MahoProjectFileParser
         };
     }
 
+    /// <summary> Parses a bracket-delimited array of string specs or reference objects. </summary>
     private ProjectReferenceEntry[] ParseReferencesArray(string context)
     {
         Expect('[', context);
@@ -401,6 +413,7 @@ public sealed class MahoProjectFileParser
         return [.. entries];
     }
 
+    /// <summary> Parses a brace-delimited project reference object requiring a non-empty <c>Path</c>. </summary>
     private ProjectReferenceEntry ParseReferenceObject(string context)
     {
         Expect('{', context);
@@ -451,6 +464,7 @@ public sealed class MahoProjectFileParser
         return new ProjectReferenceEntry(path, string.IsNullOrWhiteSpace(alias) ? null : alias, export);
     }
 
+    /// <summary> Parses a <c>[Alias=]Path</c> reference specification string into a <see cref="ProjectReferenceEntry"/>. </summary>
     private static ProjectReferenceEntry ParseReferenceSpecString(string spec)
     {
         int eqIndex = spec.IndexOf('=');
@@ -463,6 +477,7 @@ public sealed class MahoProjectFileParser
         return new ProjectReferenceEntry(spec);
     }
 
+    /// <summary> Parses a <c>Sources</c> array shorthand or configuration block. </summary>
     private MahoProjectSourcesConfiguration ParseSourcesConfiguration(string context)
     {
         SkipWhitespace();
@@ -534,6 +549,7 @@ public sealed class MahoProjectFileParser
         };
     }
 
+    /// <summary> Parses a bracket-delimited array of string literals. </summary>
     private string[] ParseStringArray(string context)
     {
         Expect('[', context);
@@ -551,6 +567,7 @@ public sealed class MahoProjectFileParser
         return [.. values];
     }
 
+    /// <summary> Parses a brace-delimited map of unique keys to string values. </summary>
     private Dictionary<string, string> ParseStringMap(string context)
     {
         Expect('{', context);
@@ -575,6 +592,7 @@ public sealed class MahoProjectFileParser
         return values;
     }
 
+    /// <summary> Parses an output type identifier (<c>bin</c> or <c>lib</c>). </summary>
     private MahoOutputType ParseOutputType(string context)
     {
         string value = ParseIdentifier(context);
@@ -587,6 +605,7 @@ public sealed class MahoProjectFileParser
         };
     }
 
+    /// <summary> Parses a boolean literal identifier (<c>true</c> or <c>false</c>). </summary>
     private bool ParseBoolean(string context)
     {
         string value = ParseIdentifier(context);
@@ -599,6 +618,7 @@ public sealed class MahoProjectFileParser
         };
     }
 
+    /// <summary> Parses a double-quoted string literal with escape sequence handling. </summary>
     private string ParseString(string context)
     {
         Expect('"', context);
@@ -635,6 +655,7 @@ public sealed class MahoProjectFileParser
         }
     }
 
+    /// <summary> Parses an identifier starting with a letter or underscore. </summary>
     private string ParseIdentifier(string context)
     {
         if (!CanStartIdentifier(CurrentChar))
@@ -648,6 +669,7 @@ public sealed class MahoProjectFileParser
         return text[start..current];
     }
 
+    /// <summary> Skips whitespace and consumes an optional trailing semicolon statement terminator. </summary>
     private void ConsumeOptionalStatementTerminator()
     {
         SkipWhitespace();
@@ -679,6 +701,7 @@ public sealed class MahoProjectFileParser
         return sawNewline;
     }
 
+    /// <summary> Consumes the expected character <paramref name="expected"/> or throws a parse error. </summary>
     private void Expect(char expected, string context)
     {
         if (CurrentChar != expected)
@@ -687,8 +710,10 @@ public sealed class MahoProjectFileParser
         current++;
     }
 
+    /// <summary> Advances past whitespace and comments without reporting whether a newline was seen. </summary>
     private void SkipWhitespace() => _ = SkipWhitespaceTrackingNewline();
 
+    /// <summary> Advances past whitespace and <c>#</c>, <c>//</c>, and <c>/* ... */</c> comments, returning whether a newline was encountered. </summary>
     private bool SkipWhitespaceTrackingNewline()
     {
         bool sawNewline = false;
@@ -749,8 +774,10 @@ public sealed class MahoProjectFileParser
     private bool IsAtEnd => current >= text.Length;
     private char CurrentChar => IsAtEnd ? '\0' : text[current];
 
+    /// <summary> Returns whether <paramref name="character"/> can begin an identifier. </summary>
     private static bool CanStartIdentifier(char character) => char.IsLetter(character) || character is '_';
 
+    /// <summary> Creates a <see cref="MahoProjectParseException"/> anchored at the current cursor offset. </summary>
     private MahoProjectParseException Error(string message) => new(message, current);
 }
 
@@ -758,5 +785,6 @@ public sealed class MahoProjectParseException : Exception
 {
     public int Position { get; }
 
+    /// <summary> Initializes a parse exception with a diagnostic message and zero-based character position. </summary>
     public MahoProjectParseException(string message, int position) : base($"{message} (at character {position}).") => Position = position;
 }

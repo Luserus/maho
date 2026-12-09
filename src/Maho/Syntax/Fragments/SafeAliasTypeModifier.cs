@@ -10,6 +10,7 @@ internal sealed class SafeAliasTypeModifier : PrefixTypeModifier
     public Token? Lifetime { get; }
     public bool IsMutable => MutToken is not null;
 
+    /// <summary> Initializes a new safe storage alias prefix modifier. </summary>
     public SafeAliasTypeModifier(Token ampersandToken, Token? mutToken = null, Token? lifetime = null) : base(PrefixTypeModifierKind.SafeAlias)
     {
         AmpersandToken = ampersandToken;

@@ -31,6 +31,7 @@ internal sealed class PropertySymbol : Symbol
 
     public MemberPropertyDeclaration? Syntax { get; }
 
+    /// <summary> Initializes a new property symbol with <see cref="SymbolKind.Property"/> and empty accessor member lists. </summary>
     public PropertySymbol(SymbolID id, Scope enclosingScope, SymbolPart name, SymbolHandle? parent, bool hasBacking,
                         MemberPropertyDeclaration? syntax) : base(id, name, enclosingScope)
     {

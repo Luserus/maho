@@ -13,6 +13,7 @@ public enum MahoOutputType
 /// <summary> Structured project reference entry parsed from <c>References</c> or <c>ProjectsReferenced</c>. </summary>
 public sealed record ProjectReferenceEntry(string Path, string? Alias = null, bool Export = false)
 {
+    /// <summary> Formats this reference entry as <c>Alias=Path</c> when an alias is present, or <c>Path</c> otherwise. </summary>
     public string ToSpecString() =>
         string.IsNullOrWhiteSpace(Alias) ? Path : $"{Alias}={Path}";
 }
@@ -92,6 +93,7 @@ public sealed class MahoProjectConfiguration
     /// <summary> Optional configuration specifying how project source files are discovered and selected. </summary>
     public MahoProjectSourcesConfiguration? Sources { get; init; }
 
+    /// <summary> Parses a legacy <c>[Alias=]Path</c> reference string into a <see cref="ProjectReferenceEntry"/>. </summary>
     private static ProjectReferenceEntry ParseLegacyReference(string spec)
     {
         int eqIndex = spec.IndexOf('=');

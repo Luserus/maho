@@ -27,6 +27,9 @@ public sealed class CompilerWatchSubscription : IAsyncDisposable, IDisposable
     private readonly Action<string> onChanged;
     private int disposed;
 
+    /// <summary>
+    /// Initializes a watch subscription over an established named-pipe stream and starts the background read loop.
+    /// </summary>
     internal CompilerWatchSubscription(
         NamedPipeClientStream pipe,
         StreamWriter writer,
@@ -44,6 +47,11 @@ public sealed class CompilerWatchSubscription : IAsyncDisposable, IDisposable
         readLoopTask = Task.Run(ReadLoopAsync);
     }
 
+    /// <summary>
+    /// Registers additional file or directory paths on the active daemon watch subscription, skipping already-registered paths.
+    /// </summary>
+    /// <param name="watchPaths">File or directory paths to add to the daemon watcher.</param>
+    /// <param name="cancellationToken">Token used to cancel waiting on the send lock.</param>
     public async Task AddWatchPathsAsync(IEnumerable<string> watchPaths, CancellationToken cancellationToken = default)
     {
         if (Volatile.Read(ref disposed) != 0)
@@ -79,6 +87,7 @@ public sealed class CompilerWatchSubscription : IAsyncDisposable, IDisposable
         }
     }
 
+    /// <summary>Continuously reads newline-delimited <c>watch/changed</c> events from the daemon pipe and invokes the callback.</summary>
     private async Task ReadLoopAsync()
     {
         try
@@ -111,6 +120,7 @@ public sealed class CompilerWatchSubscription : IAsyncDisposable, IDisposable
         catch (ObjectDisposedException) { }
     }
 
+    /// <summary>Cancels the watch read loop and disposes the underlying pipe and synchronization primitives.</summary>
     public void Dispose()
     {
         if (Interlocked.Exchange(ref disposed, 1) != 0)
@@ -124,6 +134,7 @@ public sealed class CompilerWatchSubscription : IAsyncDisposable, IDisposable
         cts.Dispose();
     }
 
+    /// <summary>Disposes the subscription and awaits completion of the background read loop.</summary>
     public async ValueTask DisposeAsync()
     {
         Dispose();
@@ -221,6 +232,7 @@ public static class CompilerServerClient
         }
     }
 
+    /// <summary>Normalizes and deduplicates non-empty watch paths into full paths.</summary>
     private static string[] NormalizeWatchPaths(IReadOnlyList<string>? paths)
     {
         if (paths is not { Count: > 0 })
@@ -236,6 +248,7 @@ public static class CompilerServerClient
         return [.. set];
     }
 
+    /// <summary>Attempts to connect an asynchronous named-pipe client to <paramref name="pipeName"/> within <paramref name="timeoutMs"/>.</summary>
     private static NamedPipeClientStream? TryConnectPipe(string pipeName, int timeoutMs)
     {
         var pipe = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut, PipeOptions.Asynchronous);
@@ -250,6 +263,7 @@ public static class CompilerServerClient
         catch (TimeoutException) { pipe.Dispose(); return null; }
     }
 
+    /// <summary>Sends a request to the daemon for <paramref name="version"/>, auto-starting the server if no daemon is listening.</summary>
     private static TResponse SendWithAutoStart<TRequest, TResponse>(string version, TRequest request, string? mahoHome)
         where TResponse : class
     {
@@ -292,6 +306,7 @@ public static class CompilerServerClient
         return success;
     }
 
+    /// <summary>Synchronizes daemon startup via a named mutex, rechecks for an existing server, and sends <paramref name="request"/>.</summary>
     private static TResponse StartOrFindServer<TRequest, TResponse>(string pipeName, string version, TRequest request, string? mahoHome)
         where TResponse : class
     {
@@ -324,6 +339,7 @@ public static class CompilerServerClient
         }
     }
 
+    /// <summary>Spawns the <c>maho-server</c> daemon process bound to <paramref name="pipeName"/> and <paramref name="version"/>.</summary>
     private static void StartServer(string pipeName, string version, string? mahoHome)
     {
         string serverExe = FindServerExecutable(version, mahoHome);
@@ -357,6 +373,7 @@ public static class CompilerServerClient
         using Process process = Process.Start(startInfo) ?? throw new IOException($"Failed to launch maho-server for version {version}.");
     }
 
+    /// <summary>Resolves the root Maho installation directory from an explicit override or relative to the running binary.</summary>
     private static string? ResolveMahoHome(string? mahoHome)
     {
         if (!string.IsNullOrWhiteSpace(mahoHome))
@@ -384,6 +401,7 @@ public static class CompilerServerClient
         return null;
     }
 
+    /// <summary>Locates the <c>maho-server</c> native executable or managed assembly for <paramref name="version"/>.</summary>
     private static string FindServerExecutable(string version, string? mahoHome)
     {
         string normVersion = CompilerServerEndpoint.NormalizeVersion(version);
@@ -433,6 +451,7 @@ public static class CompilerServerClient
         throw new FileNotFoundException($"Compiler server executable '{exeName}' was not found for version {version} in '{toolDir}'.", Path.Combine(toolDir, exeName));
     }
 
+    /// <summary>Attempts one synchronous JSON request/response exchange over <paramref name="pipeName"/>.</summary>
     private static bool TrySend<TRequest, TResponse>(string pipeName, TRequest request, int timeoutMs, out TResponse? response)
         where TResponse : class
     {
@@ -460,6 +479,7 @@ public static class CompilerServerClient
         catch (TimeoutException) { return false; }
     }
 
+    /// <summary>Sends a <c>shutdown</c> control request to the daemon at <paramref name="pipeName"/> and returns whether it acknowledged.</summary>
     private static bool TryShutdown(string pipeName)
     {
         try

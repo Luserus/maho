@@ -55,6 +55,15 @@ internal sealed partial class ExpressionResolutionPass
         return TypeRef.Array(elemType, collection.Expressions.Count, arrayHandle != default ? arrayHandle : null);
     }
 
+    /// <summary>
+    /// Validates a <see cref="CollectionExpression"/> against an expected target collection, array, or slice type,
+    /// verifying <c>with(...)</c> constructor contracts, collection-add contracts, term counts, and element types.
+    /// </summary>
+    /// <param name="collection">The collection expression syntax node.</param>
+    /// <param name="targetType">The target type expected by the surrounding context.</param>
+    /// <param name="scope">The current lexical scope.</param>
+    /// <param name="containingFunction">Handle to the enclosing function or method symbol.</param>
+    /// <param name="diagnosticAnchor">Fallback syntax node used when anchoring diagnostics.</param>
     private void TypeCheckCollectionExpression(CollectionExpression collection, TypeRef targetType, Scope scope, SymbolHandle containingFunction, SyntaxNode diagnosticAnchor)
     {
         // 1. Resolve arguments in with(...) trailer

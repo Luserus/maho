@@ -42,5 +42,6 @@ internal readonly struct SeparatedSyntaxList<T> : IEnumerable<T>, ISeparatedSynt
             yield return this[i];
     }
 
+    /// <inheritdoc/>
     IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
 }

@@ -8,6 +8,7 @@ internal sealed class ExternUsingDirective : Directive
     public NamedSyntax AliasName { get; }
     public Token Semicolon { get; }
 
+    /// <summary> Creates one <c>extern using</c> directive node. </summary>
     public ExternUsingDirective(Token externKeyword, Token usingKeyword, NamedSyntax aliasName, Token semicolon)
     {
         ExternKeyword = externKeyword;

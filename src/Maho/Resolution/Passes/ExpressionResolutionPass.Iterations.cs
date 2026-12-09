@@ -6,6 +6,15 @@ namespace Maho.Resolution;
 
 internal sealed partial class ExpressionResolutionPass
 {
+    /// <summary>
+    /// Resolves a <c>for</c> loop expression: resolves the collection expression, infers the yielded element type
+    /// from <see cref="OperatorKind.Iterable"/> or <see cref="OperatorKind.Iterator"/> contracts, binds or checks the loop variable
+    /// (including tuple destructuring and L-value writability), and resolves the loop body.
+    /// </summary>
+    /// <param name="forExpr">The <c>for</c> loop expression syntax node.</param>
+    /// <param name="scope">The enclosing lexical scope.</param>
+    /// <param name="containingFunction">Handle to the enclosing function or method symbol.</param>
+    /// <returns><see cref="TypeRef.EmptyTuple"/> (void).</returns>
     private TypeRef ResolveFor(ForExpression forExpr, Scope scope, SymbolHandle containingFunction)
     {
         var forScope = context.GetSyntaxScope(forExpr, scope);
@@ -235,6 +244,13 @@ internal sealed partial class ExpressionResolutionPass
         return voidType;
     }
 
+    /// <summary>
+    /// Resolves a <c>yield</c> or <c>yield break</c> statement by extracting the expected element type from the enclosing
+    /// function's <see cref="OperatorKind.Iterator"/> or <see cref="OperatorKind.Iterable"/> return type, collapsing literals, and checking assignability.
+    /// </summary>
+    /// <param name="yieldStmt">The yield statement syntax node.</param>
+    /// <param name="scope">The current lexical scope.</param>
+    /// <param name="containingFunction">Handle to the enclosing function or method symbol.</param>
     private void ResolveYieldStatement(LocalYieldStatement yieldStmt, Scope scope, SymbolHandle containingFunction)
     {
         var funcSym = containingFunction != default ? context.GetSymbol(containingFunction) : null;
@@ -321,6 +337,18 @@ internal sealed partial class ExpressionResolutionPass
         }
     }
 
+    /// <summary>
+    /// Searches direct base types and hierarchy/extension conformances of <paramref name="targetType"/> for an iteration interface
+    /// in <paramref name="candidates"/> and extracts the type argument at <paramref name="argIndex"/>.
+    /// </summary>
+    /// <param name="targetType">The concrete collection or iterator type.</param>
+    /// <param name="targetHandle">Optional symbol handle of <paramref name="targetType"/>.</param>
+    /// <param name="baseTypes">Direct base types or constraints declared on the target symbol.</param>
+    /// <param name="typeArgs">Generic parameter substitutions for <paramref name="targetType"/>.</param>
+    /// <param name="candidates">Discovered <c>Iterable</c> or <c>Iterator</c> operator candidates.</param>
+    /// <param name="argIndex">The generic argument index representing the yielded item type.</param>
+    /// <param name="itemType">Receives the extracted item type if found.</param>
+    /// <returns><see langword="true"/> if an iteration item type was resolved; otherwise <see langword="false"/>.</returns>
     private bool TryFindIterationItemType(
         TypeRef targetType,
         SymbolHandle? targetHandle,
@@ -375,6 +403,11 @@ internal sealed partial class ExpressionResolutionPass
         return false;
     }
 
+    /// <summary>
+    /// Walks <paramref name="targetHandle"/> and its non-interface base types recursively, collecting all registered conformances into <paramref name="destination"/>.
+    /// </summary>
+    /// <param name="targetHandle">The starting concrete type symbol handle.</param>
+    /// <param name="destination">The list receiving discovered <see cref="InterfaceConformance"/> entries.</param>
     private void CollectTypeHierarchyConformances(SymbolHandle targetHandle, List<InterfaceConformance> destination)
     {
         var visited = new HashSet<SymbolHandle>();
@@ -401,6 +434,15 @@ internal sealed partial class ExpressionResolutionPass
         }
     }
 
+    /// <summary>
+    /// Unifies an extension's target pattern (including array/slice element patterns) against <paramref name="actualType"/>
+    /// to bind extension generic parameters in <paramref name="extArgs"/>.
+    /// </summary>
+    /// <param name="ext">The extension symbol declaring the conformance.</param>
+    /// <param name="actualType">The concrete collection or iterator type being iterated.</param>
+    /// <param name="normalizedHandle">The unwrapped handle of <paramref name="actualType"/>.</param>
+    /// <param name="extArgs">Dictionary receiving bound extension generic arguments.</param>
+    /// <returns><see langword="true"/> if the extension target matches <paramref name="actualType"/>; otherwise <see langword="false"/>.</returns>
     private bool TryUnifyIterationExtensionTarget(
         ExtensionSymbol ext,
         TypeRef actualType,
@@ -431,6 +473,17 @@ internal sealed partial class ExpressionResolutionPass
         return false;
     }
 
+    /// <summary>
+    /// Recursively traverses an interface reference and its base interfaces to extract the generic argument at <paramref name="argIndex"/>
+    /// for <paramref name="targetInterfaceHandle"/>.
+    /// </summary>
+    /// <param name="ifaceRef">The starting interface type reference.</param>
+    /// <param name="targetInterfaceHandle">The target interface symbol handle to match.</param>
+    /// <param name="typeArgs">Active generic parameter substitutions.</param>
+    /// <param name="argIndex">Zero-based index of the generic type argument to extract.</param>
+    /// <param name="extracted">Receives the extracted generic argument type if found.</param>
+    /// <param name="visited">Cycle-detection set of visited interface handles.</param>
+    /// <returns><see langword="true"/> if the target interface argument was found; otherwise <see langword="false"/>.</returns>
     private bool TryExtractGenericInterfaceArg(
         TypeRef ifaceRef,
         SymbolHandle targetInterfaceHandle,

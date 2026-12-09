@@ -11,6 +11,10 @@ namespace Maho;
 
 public sealed partial class SemanticModel
 {
+    /// <summary>
+    /// Resolves the accessible field, property, or nested type member <paramref name="memberName"/> on <paramref name="ownerType"/>,
+    /// walking base types, matching extensions, and owning indirection pointee types while guarding against cycles.
+    /// </summary>
     private bool TryResolveMemberTypeOn(
         TypeRef ownerType,
         bool isStaticAccess,
@@ -116,6 +120,7 @@ public sealed partial class SemanticModel
         return false;
     }
 
+    /// <summary> Extracts the substituted type and staticness of a field, property, or nested type member if accessible. </summary>
     private bool TryExtractMemberType(
         Symbol sym,
         bool isStaticAccess,
@@ -156,6 +161,7 @@ public sealed partial class SemanticModel
         return false;
     }
 
+    /// <summary> Resolves a type symbol from a qualified identifier chain and optional module qualifier. </summary>
     private bool TryResolveTypeByChain(
         IReadOnlyList<string> chain,
         string? modQualifier,
@@ -253,6 +259,7 @@ public sealed partial class SemanticModel
         return false;
     }
 
+    /// <summary> Recursively unwraps <see cref="AliasSymbol"/> targets to the underlying resolved symbol. </summary>
     private Symbol UnwrapAliasSymbol(Symbol sym)
     {
         if (sym is AliasSymbol al && al.Target.Handle is { } th && Compilation.Context.GetSymbol(th) is { } target)
@@ -260,6 +267,7 @@ public sealed partial class SemanticModel
         return sym;
     }
 
+    /// <summary> Extracts the value <see cref="TypeRef"/> of a variable, parameter, field, property, or constant symbol. </summary>
     private static bool TryGetSymbolValueType(Symbol sym, out TypeRef type)
     {
         switch (sym)
@@ -274,6 +282,7 @@ public sealed partial class SemanticModel
         }
     }
 
+    /// <summary> Adds completion items for child namespaces and accessible symbols owned by <paramref name="nsNode"/>. </summary>
     private void AddNamespaceCompletions(
         ResolutionContext moduleContext,
         NamespaceTrieNode nsNode,
@@ -302,6 +311,10 @@ public sealed partial class SemanticModel
         }
     }
 
+    /// <summary>
+    /// Collects accessible member completions for <paramref name="type"/> across direct members, enum variants,
+    /// base types, visible extensions, and owning indirection dereferences.
+    /// </summary>
     private void AddTypeMemberCompletions(
         TypeRef type,
         bool isStaticAccess,
@@ -441,6 +454,7 @@ public sealed partial class SemanticModel
         }
     }
 
+    /// <summary> Unwraps alias, <c>dyn</c>, and <c>untagged</c> type wrappers to expose the underlying member-bearing type. </summary>
     private static TypeRef UnwrapForMemberCompletion(TypeRef type)
     {
         while (type.SpecialType is AliasSemanticType or DynSemanticType or UntaggedSemanticType ||
@@ -458,6 +472,7 @@ public sealed partial class SemanticModel
         return type;
     }
 
+    /// <summary> Builds a mapping from generic parameter handles on <paramref name="ownerSym"/> to concrete arguments on <paramref name="type"/>. </summary>
     private static Dictionary<SymbolHandle, TypeRef> BuildGenericSubstitutionsForType(Symbol ownerSym, TypeRef type)
     {
         var subs = new Dictionary<SymbolHandle, TypeRef>();
@@ -488,6 +503,7 @@ public sealed partial class SemanticModel
         return subs;
     }
 
+    /// <summary> Filters and formats a single type member symbol into completion results if visible and matching static/interface rules. </summary>
     private void AddMemberSymbolCompletion(
         Symbol sym,
         bool isStaticAccess,
@@ -550,6 +566,7 @@ public sealed partial class SemanticModel
         }
     }
 
+    /// <summary> Formats a <see cref="MethodSymbol"/> signature with substituted type arguments and adds a completion item. </summary>
     private void AddMethodCompletionItem(
         MethodSymbol m,
         Dictionary<SymbolHandle, TypeRef> typeArgs,
@@ -574,6 +591,7 @@ public sealed partial class SemanticModel
         results.Add(new CompletionItemInfo(m.Name.Text, "method", detail, GetSymbolDocumentation(m)));
     }
 
+    /// <summary> Walks enclosing lexical scopes from <paramref name="cursorScope"/> to collect visible locals, parameters, constants, and <c>this</c>. </summary>
     private void AddLexicalScopeCompletions(
         Scope cursorScope,
         int cursorOffset,
@@ -604,6 +622,7 @@ public sealed partial class SemanticModel
             results.Add(new CompletionItemInfo("this", "keyword", "this"));
     }
 
+    /// <summary> Adds locals, parameters, and local constants from scope <paramref name="s"/> declared before <paramref name="cursorOffset"/>. </summary>
     private void CollectScopeLocals(Scope s, int cursorOffset, List<CompletionItemInfo> results, HashSet<string> seen)
     {
         foreach (var sym in s.Symbols.Values)
@@ -639,6 +658,7 @@ public sealed partial class SemanticModel
         }
     }
 
+    /// <summary> Adds generic parameters and accessible static/instance members from the enclosing type or extension. </summary>
     private void AddEnclosingTypeCompletions(
         SymbolHandle? currentType,
         ExtensionSymbol? currentExtension,
@@ -682,6 +702,9 @@ public sealed partial class SemanticModel
         AddTypeMemberCompletions(typeRef, isStaticAccess: true, isExplicitInterfaceAccess: false, currentType, currentExtension, results, seen);
     }
 
+    /// <summary>
+    /// Adds completions from active <c>using</c> namespaces, global module scopes, module/extern aliases, and local type parameters.
+    /// </summary>
     private void AddActiveNamespaceAndTypeCompletions(
         Scope cursorScope,
         SymbolHandle? currentType,
@@ -752,9 +775,11 @@ public sealed partial class SemanticModel
         }
     }
 
+    /// <summary> Returns the root module and all referenced module contexts available for completion lookup. </summary>
     private static IEnumerable<ResolutionContext> GetAllSearchModules(ResolutionContext root) =>
         root.GetAllModules();
 
+    /// <summary> Resolves a <c>::</c> qualifier (<c>global</c>, extern alias, or module name) to matching module contexts. </summary>
     private static IEnumerable<ResolutionContext> ResolveCompletionModuleTargets(ResolutionContext context, string qualifier)
     {
         if (string.Equals(qualifier, "global", StringComparison.Ordinal))
@@ -776,6 +801,7 @@ public sealed partial class SemanticModel
         return matches;
     }
 
+    /// <summary> Enumerates the global, <c>using</c>-imported, and file-declared namespace trie nodes active in this tree. </summary>
     private IEnumerable<NamespaceTrieNode> GetActiveSearchNamespaces()
     {
         var context = Compilation.Context;
@@ -814,6 +840,7 @@ public sealed partial class SemanticModel
         }
     }
 
+    /// <summary> Flattens a <see cref="NamedSyntax"/> tree into ordered identifier segment strings. </summary>
     private static List<string> ExtractNameParts(NamedSyntax name) => name switch
     {
         SimpleName sn => [sn.Name.Value],
@@ -823,6 +850,7 @@ public sealed partial class SemanticModel
         _ => []
     };
 
+    /// <summary> Adds context-appropriate Maho language keywords for either type position or expression/statement position. </summary>
     private static void AddCompletionKeywords(bool inTypePosition, List<CompletionItemInfo> results, HashSet<string> seen)
     {
         string[] keywords = inTypePosition
@@ -842,6 +870,7 @@ public sealed partial class SemanticModel
         }
     }
 
+    /// <summary> Formats a resolved <see cref="Symbol"/> into a <see cref="CompletionItemInfo"/> and adds it if not already seen. </summary>
     private void AddSymbolCompletionItem(
         Symbol sym,
         Dictionary<SymbolHandle, TypeRef>? typeArgs,
@@ -910,6 +939,7 @@ public sealed partial class SemanticModel
         }
     }
 
+    /// <summary> Maps a semantic <see cref="Resolution.TypeKind"/> to an LSP completion item kind string. </summary>
     private static string TypeKindToCompletionKind(Resolution.TypeKind kind) => kind switch
     {
         Resolution.TypeKind.Class => "class",
@@ -919,12 +949,14 @@ public sealed partial class SemanticModel
         _ => "struct"
     };
 
+    /// <summary> Applies optional generic type substitutions to <paramref name="type"/> and formats it for display. </summary>
     private string SubstituteAndFormat(TypeRef type, Dictionary<SymbolHandle, TypeRef>? typeArgs)
     {
         var effective = typeArgs is { Count: > 0 } ? type.Substitute(typeArgs) : type;
         return effective.ToDisplayString(Compilation.Context);
     }
 
+    /// <summary> Builds a <see cref="SignatureItemInfo"/> describing parameters and return type for a callable symbol. </summary>
     private SignatureItemInfo CreateSignatureItem(Symbol symbol)
     {
         var parameters = new List<ParameterItemInfo>();
@@ -952,6 +984,9 @@ public sealed partial class SemanticModel
         return new SignatureItemInfo(label, null, parameters);
     }
 
+    /// <summary>
+    /// Resolves hover tooltip information for module/extern/global qualifiers or namespace path segments at <paramref name="offset"/>.
+    /// </summary>
     private HoverInfo? TryResolveScopeOrNamespaceHover(SyntaxNode node, List<SyntaxNode> ancestors, int offset)
     {
         var context = Compilation.Context;
@@ -1070,6 +1105,7 @@ public sealed partial class SemanticModel
         return null;
     }
 
+    /// <summary> Inspects characters immediately before <paramref name="probeOffset"/> to detect an unattached string, char, int, or float literal. </summary>
     private bool TryLexLiteralKindBefore(int probeOffset, out CompileTimeLiteralKind kind)
     {
         kind = CompileTimeLiteralKind.Int;
@@ -1132,6 +1168,9 @@ public sealed partial class SemanticModel
         return true;
     }
 
+    /// <summary>
+    /// Determines the receiver <see cref="TypeRef"/> for dot-completion after a literal, preferring compatible contextual types over defaults.
+    /// </summary>
     private bool TryResolveLiteralCompletionReceiverType(
         CompileTimeLiteralKind litKind,
         int opOffset,
@@ -1180,6 +1219,7 @@ public sealed partial class SemanticModel
         return false;
     }
 
+    /// <summary> Infers an expected target type for a literal from an enclosing variable declaration, assignment, or return statement. </summary>
     private TypeRef? FindContextualExpectedTypeForLiteral(IReadOnlyList<SyntaxNode> ancestors, int opOffset, Scope cursorScope)
     {
         for (int i = ancestors.Count - 1; i >= 0; i--)
@@ -1217,6 +1257,7 @@ public sealed partial class SemanticModel
         return null;
     }
 
+    /// <summary> Checks whether <paramref name="targetType"/> has a matching literal method for <paramref name="litKind"/>. </summary>
     private bool IsLiteralKindCompatibleForCompletion(CompileTimeLiteralKind litKind, TypeRef targetType) =>
         ExpressionResolutionPass.GetMatchingLiteralMethods(Compilation.Context, targetType, litKind).Count > 0;
 }

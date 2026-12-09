@@ -20,6 +20,7 @@ internal sealed class ForExpression : Expression
     /// <summary> Loop body expression. </summary>
     public Expression Body { get; internal set; }
 
+    /// <summary> Creates one for-in loop expression node. </summary>
     public ForExpression(
         Token keyword,
         Token openParen,

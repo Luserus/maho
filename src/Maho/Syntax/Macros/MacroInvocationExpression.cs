@@ -32,6 +32,15 @@ internal sealed class MacroInvocationExpression : Expression
     /// <summary> Legacy alias for the closing delimiter token. </summary>
     public Token? RightParen => CloseDelimiter;
 
+    /// <summary>
+    /// Initializes a <see cref="MacroInvocationExpression"/>, flattening argument tokens into <see cref="BodyTokens"/> when raw tokens are omitted.
+    /// </summary>
+    /// <param name="dollarToken">The leading <c>$</c> token.</param>
+    /// <param name="name">The macro name (simple or qualified).</param>
+    /// <param name="openDelimiter">The opening delimiter token, or <c>null</c> for parameterless invocations.</param>
+    /// <param name="arguments">The comma-split argument slices inside the delimiters.</param>
+    /// <param name="closeDelimiter">The closing delimiter token, or <c>null</c> for parameterless invocations.</param>
+    /// <param name="bodyTokens">Optional raw inner tokens; synthesized from <paramref name="arguments"/> with comma separators when <c>null</c>.</param>
     public MacroInvocationExpression(
         Token dollarToken,
         NamedSyntax name,
@@ -66,6 +75,15 @@ internal sealed class MacroInvocationExpression : Expression
         }
     }
 
+    /// <summary>
+    /// Initializes a <see cref="MacroInvocationExpression"/> from an unqualified macro name token.
+    /// </summary>
+    /// <param name="dollarToken">The leading <c>$</c> token.</param>
+    /// <param name="name">The unqualified macro identifier token.</param>
+    /// <param name="openDelimiter">The opening delimiter token, or <c>null</c> for parameterless invocations.</param>
+    /// <param name="arguments">The comma-split argument slices inside the delimiters.</param>
+    /// <param name="closeDelimiter">The closing delimiter token, or <c>null</c> for parameterless invocations.</param>
+    /// <param name="bodyTokens">Optional raw inner tokens; synthesized from <paramref name="arguments"/> when <c>null</c>.</param>
     public MacroInvocationExpression(
         Token dollarToken,
         Token name,

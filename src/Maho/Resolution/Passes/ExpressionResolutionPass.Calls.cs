@@ -221,6 +221,11 @@ internal sealed partial class ExpressionResolutionPass
         return calleeType;
     }
 
+    /// <summary>
+    /// Infers omitted generic type and lifetime arguments for a call in two passes
+    /// (non-lambda arguments first, then deferred lambdas), instantiates the callee,
+    /// and updates <paramref name="effectiveReturnType"/> and <paramref name="effectiveParamTypes"/>.
+    /// </summary>
     private List<TypeRef> ResolveGenericCallArgumentsAndInstantiate(
         CallExpression call,
         SymbolHandle calleeHandle,
@@ -354,6 +359,7 @@ internal sealed partial class ExpressionResolutionPass
         return [.. argResults];
     }
 
+    /// <summary>Determines whether an argument expression is a lambda whose resolution should be deferred until Pass 2 of call inference.</summary>
     private static bool IsDeferredCallableArgument(Expression expr)
     {
         while (expr is ParenthesizedExpression or UnaryExpression { OperatorToken.Kind: TokenKind.Ampersand })
@@ -365,6 +371,7 @@ internal sealed partial class ExpressionResolutionPass
         return expr is LambdaExpression;
     }
 
+    /// <summary>Computes the expected parameter or <c>Callable</c>-constraint type for an argument during generic call inference.</summary>
     private TypeRef? GetCallInferenceExpectedArgumentType(
         IReadOnlyList<TypeRef> expectedParams,
         int index,
@@ -401,6 +408,7 @@ internal sealed partial class ExpressionResolutionPass
         return effParam;
     }
 
+    /// <summary>Extracts expected parameter types from a callable <see cref="TypeRef"/> or from <c>Callable</c> constraints on a generic parameter.</summary>
     private bool TryGetCallableExpectedParameters(TypeRef calleeType, out IReadOnlyList<TypeRef> paramTypes)
     {
         if (TryExtractCallableExpectation(calleeType, out var extracted, out _) && extracted is not null)
@@ -430,6 +438,7 @@ internal sealed partial class ExpressionResolutionPass
         return false;
     }
 
+    /// <summary>Unifies a signature <paramref name="pattern"/> type against an <paramref name="actual"/> type to populate generic and lifetime substitutions.</summary>
     private void UnifyTypeForCallInference(TypeRef pattern, TypeRef actual, Dictionary<SymbolHandle, TypeRef> subs)
     {
         if (actual.IsError || actual.IsUnresolved || actual.IsLiteral || actual.IsInferred)
@@ -714,6 +723,10 @@ internal sealed partial class ExpressionResolutionPass
         return false;
     }
 
+    /// <summary>
+    /// Verifies that call arguments match <paramref name="expectedParamTypes"/> (including literals, assignability,
+    /// and implicit casts), collapses literal arguments, and records pending cast references.
+    /// </summary>
     private bool TryMatchCallableArguments(
         CallExpression call,
         IReadOnlyList<TypeRef> expectedParamTypes,
@@ -882,6 +895,7 @@ internal sealed partial class ExpressionResolutionPass
         return returnType;
     }
 
+    /// <summary>Records a secondary reference on <paramref name="call"/> to the invocation method of the <c>Function</c> or <c>Delegate</c> intrinsic.</summary>
     private void RecordCallableIntrinsicInvokeReference(CallExpression call, string intrinsicTypeName)
     {
         if (!context.DiscoveredIntrinsics.TryGet(intrinsicTypeName, out var rawH))
@@ -923,6 +937,7 @@ internal sealed partial class ExpressionResolutionPass
             context.ResolvedTree.AddSecondaryReference(call, ResolutionContext.GetHandle(chosen));
     }
 
+    /// <summary>Extracts a <see cref="FunctionSemanticType"/> from a function/delegate semantic type or a <c>Function</c> intrinsic instantiation.</summary>
     private bool TryAsFunctionSemanticType(TypeRef calleeType, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out FunctionSemanticType? fnType)
     {
         calleeType = UnwrapAliasAndDyn(calleeType);
@@ -945,6 +960,10 @@ internal sealed partial class ExpressionResolutionPass
         return false;
     }
 
+    /// <summary>
+    /// Type-checks a call against resolved function or delegate parameter types, verifying argument count,
+    /// collapsing literal arguments, and validating assignability, implicit casts, and conformance conversions.
+    /// </summary>
     private TypeRef TypeCheckFunctionTypeCall(CallExpression call, IReadOnlyList<TypeRef> expectedParamTypes, TypeRef returnType, List<TypeRef> argTypes, Scope scope, SymbolHandle containingFunction)
     {
         if (argTypes.Count != expectedParamTypes.Count)

@@ -47,6 +47,15 @@ internal sealed class MacroLookupScope
     public IReadOnlyList<IReadOnlyDictionary<(ProcMacroKind Kind, string Name), ProcMacroDeclaration>> LocalProcScopes { get; }
     public SourceText Source { get; }
 
+    /// <summary>
+    /// Initializes a macro lookup scope with enclosing namespace, imports, and local macro scopes.
+    /// </summary>
+    /// <param name="namespacePath">The enclosing dot-separated namespace path.</param>
+    /// <param name="usingNamespaces">Active <c>using</c> namespace imports.</param>
+    /// <param name="externUsings">Active <c>extern using</c> project names and aliases.</param>
+    /// <param name="localScopes">Stack of local declarative macro scopes, innermost last.</param>
+    /// <param name="source">The source text where the lookup originates.</param>
+    /// <param name="localProcScopes">Optional stack of local procedural macro scopes, innermost last.</param>
     public MacroLookupScope(
         string namespacePath,
         IReadOnlyList<string> usingNamespaces,
@@ -63,6 +72,7 @@ internal sealed class MacroLookupScope
         Source = source;
     }
 
+    /// <summary>Creates an empty lookup scope with no namespace, imports, or local scopes.</summary>
     public static MacroLookupScope Empty(SourceText source) =>
         new("", [], [], [], source, []);
 }
@@ -84,11 +94,21 @@ internal sealed class MacroScopeIndex
     private readonly Dictionary<(ProcMacroKind Kind, string Name), List<ProcMacroEntry>> procByKey = [];
     private readonly Dictionary<(LiteralMacroKind Kind, string Suffix), LiteralMacroDeclaration> literalMacros = [];
 
+    /// <summary>
+    /// Indexes all top-level declarative, procedural, and literal macro declarations in <paramref name="unit"/>.
+    /// </summary>
+    /// <param name="unit">The compilation unit to traverse.</param>
+    /// <param name="source">The source text defining the compilation unit.</param>
+    /// <param name="isExternalProject">Whether the compilation unit belongs to a referenced external project.</param>
+    /// <param name="projectName">The external project name, if <paramref name="isExternalProject"/> is true.</param>
     public void AddCompilationUnit(CompilationUnit unit, SourceText source, bool isExternalProject, string? projectName)
     {
         IndexTopLevels(unit.Members, "", source, isExternalProject, projectName);
     }
 
+    /// <summary>
+    /// Recursively traverses top-level members and namespace declarations to register macros under their enclosing namespace.
+    /// </summary>
     private void IndexTopLevels(
         IReadOnlyList<TopLevel> members,
         string currentNs,
@@ -125,6 +145,15 @@ internal sealed class MacroScopeIndex
         }
     }
 
+    /// <summary>
+    /// Registers a declarative macro declaration under its resolved accessibility and namespace path.
+    /// </summary>
+    /// <param name="declaration">The declarative macro syntax node.</param>
+    /// <param name="namespacePath">The enclosing dot-separated namespace path.</param>
+    /// <param name="source">The source text defining the macro.</param>
+    /// <param name="isExternalProject">Whether the macro belongs to a referenced external project.</param>
+    /// <param name="projectName">The external project name, if external.</param>
+    /// <param name="isTopLevel">True if declared at namespace or compilation-unit level; false inside a block.</param>
     public void Register(
         MacroDeclaration declaration,
         string namespacePath,
@@ -143,6 +172,15 @@ internal sealed class MacroScopeIndex
         list.Add(entry);
     }
 
+    /// <summary>
+    /// Registers a procedural macro declaration keyed by its kind and name under its resolved accessibility.
+    /// </summary>
+    /// <param name="declaration">The procedural macro syntax node.</param>
+    /// <param name="namespacePath">The enclosing dot-separated namespace path.</param>
+    /// <param name="source">The source text defining the macro.</param>
+    /// <param name="isExternalProject">Whether the macro belongs to a referenced external project.</param>
+    /// <param name="projectName">The external project name, if external.</param>
+    /// <param name="isTopLevel">True if declared at namespace or compilation-unit level; false inside a block.</param>
     public void RegisterProcMacro(
         ProcMacroDeclaration declaration,
         string namespacePath,
@@ -162,6 +200,12 @@ internal sealed class MacroScopeIndex
         list.Add(entry);
     }
 
+    /// <summary>
+    /// Looks up a declarative macro by name using local scopes, enclosing namespaces, imports, and external projects.
+    /// </summary>
+    /// <param name="name">The invoked macro name syntax.</param>
+    /// <param name="lookupScope">The call-site lookup scope, or <see langword="null"/> for an unconstrained name match.</param>
+    /// <returns>The lookup status, matched <see cref="MacroEntry"/> when found, and owning external project name if applicable.</returns>
     public (MacroLookupStatus Status, MacroEntry? Entry, string? ProjectName) Lookup(
         NamedSyntax name,
         MacroLookupScope? lookupScope)
@@ -194,6 +238,13 @@ internal sealed class MacroScopeIndex
         return LookupInCandidates(candidates, name, lookupScope);
     }
 
+    /// <summary>
+    /// Looks up a procedural macro of the given <paramref name="kind"/> using local scopes, enclosing namespaces, imports, and external projects.
+    /// </summary>
+    /// <param name="name">The invoked macro name syntax.</param>
+    /// <param name="kind">The procedural macro kind to match.</param>
+    /// <param name="lookupScope">The call-site lookup scope, or <see langword="null"/> for an unconstrained name match.</param>
+    /// <returns>The lookup status, matched <see cref="ProcMacroEntry"/> when found, and owning external project name if applicable.</returns>
     public (MacroLookupStatus Status, ProcMacroEntry? Entry, string? ProjectName) LookupProcMacro(
         NamedSyntax name,
         ProcMacroKind kind,
@@ -227,6 +278,9 @@ internal sealed class MacroScopeIndex
         return LookupInCandidates(candidates, name, lookupScope);
     }
 
+    /// <summary>
+    /// Matches candidate macro entries against a scope-qualified, dot-qualified, or unqualified name while enforcing visibility.
+    /// </summary>
     private static (MacroLookupStatus Status, TEntry? Entry, string? ProjectName) LookupInCandidates<TEntry>(
         List<TEntry> candidates,
         NamedSyntax name,
@@ -358,6 +412,9 @@ internal sealed class MacroScopeIndex
         return sawInacc ? (MacroLookupStatus.Inaccessible, null, inacProj) : (MacroLookupStatus.NotFound, null, null);
     }
 
+    /// <summary>
+    /// Determines whether <paramref name="entry"/> is visible from <paramref name="scope"/> based on accessibility, project boundary, and source file.
+    /// </summary>
     private static bool IsAccessible(IScopedMacroEntry entry, MacroLookupScope scope)
     {
         if (entry.Accessibility == MacroAccessibility.Public)
@@ -370,6 +427,7 @@ internal sealed class MacroScopeIndex
         return ReferenceEquals(entry.Source, scope.Source);
     }
 
+    /// <summary>Combines a parent namespace path and child namespace segment with a dot separator.</summary>
     public static string CombineNamespace(string parent, string child)
     {
         if (string.IsNullOrEmpty(parent))
@@ -379,6 +437,9 @@ internal sealed class MacroScopeIndex
         return $"{parent}.{child}";
     }
 
+    /// <summary>
+    /// Resolves macro accessibility from modifier tokens, defaulting to internal at top level and private in nested scopes.
+    /// </summary>
     public static MacroAccessibility ResolveMacroAccessibility(IReadOnlyList<Token> modifiers, bool isTopLevel)
     {
         foreach (var mod in modifiers)
@@ -390,6 +451,7 @@ internal sealed class MacroScopeIndex
         return isTopLevel ? MacroAccessibility.Internal : MacroAccessibility.Private;
     }
 
+    /// <summary>Extracts the terminal identifier text from a simple, generic, qualified, or scope-qualified name.</summary>
     public static string GetLastSegmentName(NamedSyntax name) => name switch
     {
         SimpleName s => s.Name.Value,
@@ -399,6 +461,7 @@ internal sealed class MacroScopeIndex
         _ => name.ToString() ?? string.Empty
     };
 
+    /// <summary>Extracts the dot-separated qualifier namespace prefix from a qualified name, or an empty string if unqualified.</summary>
     private static string GetQualifierNamespacePath(NamedSyntax name)
     {
         if (name is QualifiedName q && q.Parts.Count > 1)

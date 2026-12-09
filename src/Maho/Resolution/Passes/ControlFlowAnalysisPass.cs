@@ -468,6 +468,10 @@ internal sealed class ControlFlowAnalysisPass : ResolutionPass
         return exitBlock;
     }
 
+    /// <summary>
+    /// Lowers a <see cref="TryExpression"/> into basic blocks for the <c>try</c> body, each <c>catch</c> clause,
+    /// and the optional <c>finally</c> clause before converging on a merge block.
+    /// </summary>
     private BasicBlock ProcessTry(
         TryExpression tryExpr,
         BasicBlock current,
@@ -519,6 +523,7 @@ internal sealed class ControlFlowAnalysisPass : ResolutionPass
         return mergeBlock;
     }
 
+    /// <summary>Returns <see langword="true"/> if <paramref name="expr"/> contains a postfix <c>?</c> propagation operator.</summary>
     private static bool ContainsTryOperator(Expression expr)
     {
         switch (expr)
@@ -548,6 +553,10 @@ internal sealed class ControlFlowAnalysisPass : ResolutionPass
         }
     }
 
+    /// <summary>
+    /// Validates that non-unit functions do not fall through to the CFG exit without returning,
+    /// and that diverging functions match or mismatch the Never (<c>!</c>) return type appropriately.
+    /// </summary>
     private void VerifyReturnsAndDivergence(
         string name,
         TypeRef returnType,
@@ -613,6 +622,7 @@ internal sealed class ControlFlowAnalysisPass : ResolutionPass
         }
     }
 
+    /// <summary>Returns <see langword="true"/> if <paramref name="t"/> is the unit (empty tuple) type.</summary>
     private bool IsUnitType(TypeRef t) => t.IsEmptyTuple;
 
     /// <summary>

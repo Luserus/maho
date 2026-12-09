@@ -279,6 +279,7 @@ internal sealed partial class ExpressionResolutionPass
         return TypeRef.Literal(GetCompileTimeLiteralKind(lit.Literal.Kind), lit.Literal.Value);
     }
 
+    /// <summary>Maps a literal token kind (suffixed or unsuffixed) to its <see cref="CompileTimeLiteralKind"/>.</summary>
     private static CompileTimeLiteralKind GetCompileTimeLiteralKind(TokenKind kind) => kind switch
     {
         TokenKind.Float or TokenKind.SuffixedFloat => CompileTimeLiteralKind.Float,
@@ -287,6 +288,11 @@ internal sealed partial class ExpressionResolutionPass
         _ => CompileTimeLiteralKind.Int
     };
 
+    /// <summary>
+    /// Parses escape sequences for a quoted string or character literal, records its parsed metadata in <see cref="ResolutionContext"/>,
+    /// and reports invalid escapes or multi-scalar character literal diagnostics.
+    /// </summary>
+    /// <param name="lit">The quoted literal expression syntax node.</param>
     private void ValidateAndRecordQuotedLiteral(LiteralExpression lit)
     {
         var info = Text.LiteralEscapeParser.Parse(lit.Literal);
@@ -320,6 +326,14 @@ internal sealed partial class ExpressionResolutionPass
     private List<MethodSymbol> GetMatchingLiteralMethods(TypeRef targetType, CompileTimeLiteralKind kind) =>
         GetMatchingLiteralMethods(context, targetType, kind);
 
+    /// <summary>
+    /// Finds all <see cref="FunctionFlags.Literal"/> conversion methods on <paramref name="targetType"/> and its matching extensions
+    /// whose literal kind and return type match <paramref name="kind"/> and <paramref name="targetType"/>.
+    /// </summary>
+    /// <param name="context">The active resolution context.</param>
+    /// <param name="targetType">The destination type to search.</param>
+    /// <param name="kind">The kind of compile-time literal being converted.</param>
+    /// <returns>A list of matching literal conversion method symbols.</returns>
     internal static List<MethodSymbol> GetMatchingLiteralMethods(ResolutionContext context, TypeRef targetType, CompileTimeLiteralKind kind)
     {
         var result = new List<MethodSymbol>();
@@ -386,6 +400,15 @@ internal sealed partial class ExpressionResolutionPass
         return result;
     }
 
+    /// <summary>
+    /// Checks whether a literal method's <paramref name="returnType"/> is compatible with <paramref name="targetType"/>,
+    /// including matching reference-to-alias return conversions when <paramref name="targetType"/> is an indirection wrapper.
+    /// </summary>
+    /// <param name="context">The active resolution context.</param>
+    /// <param name="returnType">The return type declared by the literal method.</param>
+    /// <param name="targetType">The destination type expected at the literal site.</param>
+    /// <param name="requireCompatibleReturn">Whether exact or alias-compatible return matching is required instead of unwrapped handle matching.</param>
+    /// <returns><see langword="true"/> if the return type is compatible; otherwise <see langword="false"/>.</returns>
     private static bool IsLiteralReturnCompatibleWithTarget(
         ResolutionContext context,
         TypeRef returnType,
@@ -415,6 +438,14 @@ internal sealed partial class ExpressionResolutionPass
                context.UnwrapAlias(tH) == context.UnwrapAlias(rH);
     }
 
+    /// <summary>
+    /// Checks whether a literal function or method's parameters and generic parameters accept a compile-time literal of <paramref name="kind"/>.
+    /// </summary>
+    /// <param name="context">The active resolution context.</param>
+    /// <param name="genericParameters">The callable's generic parameter handles.</param>
+    /// <param name="parameters">The callable's value parameter handles.</param>
+    /// <param name="kind">The compile-time literal kind.</param>
+    /// <returns><see langword="true"/> if the signature accepts <paramref name="kind"/>; otherwise <see langword="false"/>.</returns>
     private static bool LiteralMethodMatchesKind(
         ResolutionContext context,
         IReadOnlyList<SymbolHandle> genericParameters,
@@ -621,6 +652,14 @@ internal sealed partial class ExpressionResolutionPass
         return TypeRef.Error;
     }
 
+    /// <summary>
+    /// Verifies that an unqualified reference to an instance member <paramref name="memberSym"/> occurs within a compatible
+    /// instance context on <paramref name="containingFunction"/>'s owner type or subtype.
+    /// </summary>
+    /// <param name="memberSym">The referenced member symbol.</param>
+    /// <param name="containingFunction">Handle to the enclosing callable.</param>
+    /// <param name="requiredOwnerHandle">Receives the unwrapped handle of the type that owns <paramref name="memberSym"/>.</param>
+    /// <returns><see langword="true"/> if access is valid (static member or compatible <c>this</c> receiver); otherwise <see langword="false"/>.</returns>
     private bool HasAccessibleInstanceMemberTarget(Symbol memberSym, SymbolHandle containingFunction, out SymbolHandle requiredOwnerHandle)
     {
         SymbolHandle? memberParent = memberSym switch
@@ -658,6 +697,14 @@ internal sealed partial class ExpressionResolutionPass
         return unwrappedReq == unwrappedThis || TypeRef.IsSubtypeOf(unwrappedThis, unwrappedReq, context);
     }
 
+    /// <summary>
+    /// Resolves a scope-qualified expression (<c>Qualifier::Member</c>), handling overloaded callables, generic instantiation,
+    /// literal-generic call validation, constants, and module-rooted namespace chains.
+    /// </summary>
+    /// <param name="scopeExpr">The scope resolution expression syntax node.</param>
+    /// <param name="scope">The current lexical scope.</param>
+    /// <param name="containingFunction">Handle to the enclosing function or method symbol.</param>
+    /// <returns>The resolved semantic type of the member, or <see cref="TypeRef.Error"/>/<see cref="TypeRef.Unresolved"/>.</returns>
     private TypeRef ResolveScopeResolution(ScopeResolutionExpression scopeExpr, Scope scope, SymbolHandle containingFunction)
     {
         if (context.ResolvedTree.TryGetReference(scopeExpr, out var existingH))
@@ -897,6 +944,15 @@ internal sealed partial class ExpressionResolutionPass
         return symbolType.Substitute(subs);
     }
 
+    /// <summary>
+    /// Maps explicit callable generic argument positions to indices in <paramref name="gpHandles"/>, skipping implicit
+    /// <see cref="GenericParameterKind.Lifetime"/> parameters when the argument is not a lifetime and supporting trailing variadic parameters.
+    /// </summary>
+    /// <param name="gpHandles">The callable's declared generic parameter handles.</param>
+    /// <param name="explicitCount">The number of explicit generic arguments provided.</param>
+    /// <param name="isExplicitLifetimeArg">Predicate identifying whether the explicit argument at a given index is a lifetime argument.</param>
+    /// <param name="paramIndices">Receives the mapped generic parameter index for each explicit argument.</param>
+    /// <returns><see langword="true"/> if all explicit arguments map cleanly; otherwise <see langword="false"/>.</returns>
     private bool TryMapExplicitCallableGenericArguments(
         IReadOnlyList<SymbolHandle> gpHandles,
         int explicitCount,
@@ -931,6 +987,7 @@ internal sealed partial class ExpressionResolutionPass
         return true;
     }
 
+    /// <summary>Checks whether <paramref name="sym"/> is a function or method marked with <see cref="FunctionFlags.Literal"/>.</summary>
     private static bool HasFlagLiteral(Symbol sym) => sym switch
     {
         FunctionSymbol fn => fn.Flags.HasFlag(FunctionFlags.Literal),
@@ -938,6 +995,7 @@ internal sealed partial class ExpressionResolutionPass
         _ => false
     };
 
+    /// <summary>Returns the diagnostic display name for a literal generic parameter kind, or <see langword="null"/> if not a literal parameter.</summary>
     private static string? GetExpectedLiteralKindName(GenericParameterKind kind) => kind switch
     {
         GenericParameterKind.Integer => "integer",
@@ -947,6 +1005,7 @@ internal sealed partial class ExpressionResolutionPass
         _ => null
     };
 
+    /// <summary>Checks whether a generic parameter's literal kind matches <paramref name="litKind"/>.</summary>
     private static bool MatchesLiteralParameterKind(GenericParameterKind gpKind, CompileTimeLiteralKind litKind) => gpKind switch
     {
         GenericParameterKind.Integer => litKind == CompileTimeLiteralKind.Int,
@@ -956,6 +1015,14 @@ internal sealed partial class ExpressionResolutionPass
         _ => false
     };
 
+    /// <summary>
+    /// Validates explicit generic argument arity, lifetime parameter kinds, and literal generic parameter kinds for a callable symbol.
+    /// </summary>
+    /// <param name="sym">The target callable symbol.</param>
+    /// <param name="genericParams">The declared generic parameter handles.</param>
+    /// <param name="argSyntaxes">The explicit generic argument syntax nodes.</param>
+    /// <param name="resolvedArgs">The resolved generic argument types.</param>
+    /// <param name="fallbackSyntax">Optional fallback syntax node for diagnostic spans.</param>
     private void ValidateExplicitCallableGenericArguments(
         Symbol sym,
         IReadOnlyList<SymbolHandle> genericParams,
@@ -1035,6 +1102,7 @@ internal sealed partial class ExpressionResolutionPass
         }
     }
 
+    /// <summary>Reports a missing generic argument diagnostic for a literal-generic callable referenced without type arguments.</summary>
     private void ReportMissingLiteralGenericArgument(TextSpan siteSpan, Symbol callableSym, Text.SourceText? siteSource)
     {
         IReadOnlyList<SymbolHandle> gps = callableSym switch
@@ -1097,6 +1165,7 @@ internal sealed partial class ExpressionResolutionPass
         return GetTypeFromSymbol(sym);
     }
 
+    /// <summary>Returns the raw semantic <see cref="TypeRef"/> associated with <paramref name="sym"/>.</summary>
     private TypeRef GetTypeFromSymbol(Symbol sym) => sym switch
     {
         LocalVariableSymbol local => local.Type,
@@ -1204,6 +1273,12 @@ internal sealed partial class ExpressionResolutionPass
         return allocResultType;
     }
 
+    /// <summary>
+    /// Resolves the return type of an intrinsic macro invocation (<c>quote!</c>, <c>stringify!</c>, <c>file!</c>, <c>line!</c>, <c>column!</c>, <c>compile_error!</c>, <c>compile_warning!</c>).
+    /// </summary>
+    /// <param name="macroInv">The macro invocation expression syntax node.</param>
+    /// <param name="scope">The current lexical scope.</param>
+    /// <returns>The semantic type produced by the intrinsic macro, or <see cref="TypeRef.Unresolved"/> if not an intrinsic macro.</returns>
     private TypeRef ResolveIntrinsicMacroExpression(MacroInvocationExpression macroInv, Scope scope)
     {
         var macroName = macroInv.Name switch
@@ -1252,6 +1327,7 @@ internal sealed partial class ExpressionResolutionPass
         return TypeRef.Unresolved;
     }
 
+    /// <summary>Resolves the semantic <see cref="TypeRef"/> for <paramref name="handle"/> from its symbol, or returns a resolved reference to <paramref name="handle"/>.</summary>
     private TypeRef GetTypeFromHandle(SymbolHandle handle)
     {
         var sym = context.GetSymbol(handle);

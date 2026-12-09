@@ -5,8 +5,10 @@ namespace Maho.Syntax;
 
 internal sealed partial class Parser
 {
+    /// <summary> Checks whether the current combined operator token is <c>=&gt;</c>. </summary>
     private bool IsArrow() => GetCombinedOperatorData().Kind is TokenKind.EqualsGreaterThan;
 
+    /// <summary> Consumes a <c>=&gt;</c> arrow operator or reports an expected-token diagnostic in a macro arm. </summary>
     private Token ConsumeArrow()
     {
         if (IsArrow())
@@ -15,6 +17,7 @@ internal sealed partial class Parser
         return ExpectToken(TokenKind.EqualsGreaterThan, "'=>'", "in macro arm");
     }
 
+    /// <summary> Checks whether the <c>{</c> at the current token starts a multi-arm macro block rather than a single-body block macro. </summary>
     private bool IsMultiArmMacroStart()
     {
         if (CurrentToken.Kind is not TokenKind.LeftBrace)
@@ -60,6 +63,7 @@ internal sealed partial class Parser
         }
     }
 
+    /// <summary> Parses a declarative <c>macro $name ...</c> declaration, supporting expression, block, empty, and multi-arm forms. </summary>
     private MacroDeclaration ParseMacroDeclaration(IReadOnlyList<AttributeListSyntax> attributes, IReadOnlyList<Token> modifiers)
     {
         Token macroKeyword = Consume();
@@ -114,6 +118,7 @@ internal sealed partial class Parser
         return new MacroDeclaration(attributes, modifiers, macroKeyword, dollarToken, name, arms);
     }
 
+    /// <summary> Parses a single pattern-to-template arm inside a multi-arm macro declaration. </summary>
     private MacroArmSyntax ParseMacroArm()
     {
         MacroPatternSyntax? pattern = null;
@@ -155,6 +160,7 @@ internal sealed partial class Parser
         return new MacroArmSyntax(pattern, arrow, new MacroTemplateSyntax(templateTokens, isExpression), semicolon);
     }
 
+    /// <summary> Parses macro pattern nodes up to <paramref name="stopDelimiter"/> and collects bound parameters into <paramref name="flatParameters"/>. </summary>
     private List<MacroPatternNode> ParseMacroPatternNodes(TokenKind stopDelimiter, List<MacroPatternParameter> flatParameters)
     {
         List<MacroPatternNode> nodes = [];
@@ -234,6 +240,7 @@ internal sealed partial class Parser
         return nodes;
     }
 
+    /// <summary> Parses a <c>$ident (: kind)? (...)?</c> macro pattern parameter binding. </summary>
     private MacroPatternParameter ParseMacroPatternParameter()
     {
         Token dollarToken = Consume();
@@ -271,6 +278,7 @@ internal sealed partial class Parser
         return new MacroPatternParameter(dollarToken, name, colon, kind, isVariadic);
     }
 
+    /// <summary> Maps a macro parameter fragment-kind identifier token to its <see cref="MacroParameterKind"/>. </summary>
     private MacroParameterKind ParseMacroParameterKind(Token token) => token.MatchingKind switch
     {
         MatchingKeywordKind.Expr => MacroParameterKind.Expression,
@@ -290,17 +298,20 @@ internal sealed partial class Parser
         }
     };
 
+    /// <summary> Checks whether <paramref name="token"/> is a literal token matched directly in a macro pattern. </summary>
     private static bool IsPatternLiteralToken(Token token) =>
         token.Kind is TokenKind.Integer or TokenKind.Float or TokenKind.String or TokenKind.Char
             or TokenKind.SuffixedInteger or TokenKind.SuffixedFloat or TokenKind.SuffixedString or TokenKind.SuffixedChar ||
         token.MatchingKind is MatchingKeywordKind.True or MatchingKeywordKind.False or MatchingKeywordKind.Null;
 
+    /// <summary> Reports an invalid macro parameter fragment kind diagnostic and falls back to <see cref="MacroParameterKind.Expression"/>. </summary>
     private MacroParameterKind ReportInvalidMacroPatternKind(Token token)
     {
         diagnostics.ReportInvalidMacroPattern(token.Span, $"unknown parameter kind '{token.Value}', expected expr, type, ident, stmt, block, pat, path, vis, attr, tokens, or token", token.Source);
         return MacroParameterKind.Expression;
     }
 
+    /// <summary> Consumes template tokens up to the top-level terminating semicolon without consuming the semicolon itself. </summary>
     private List<Token> ParseTemplateTokensUntilSemicolon()
     {
         List<Token> tokens = [];
@@ -326,6 +337,7 @@ internal sealed partial class Parser
         return tokens;
     }
 
+    /// <summary> Parses a brace-delimited macro template block and returns its interior tokens. </summary>
     private List<Token> ParseTemplateTokensBlock()
     {
         List<Token> tokens = [];
@@ -352,6 +364,7 @@ internal sealed partial class Parser
         return tokens;
     }
 
+    /// <summary> Checks whether the current token starts a dot-qualified macro name followed by invocation delimiters. </summary>
     private bool LooksLikeDottedMacroInvocation()
     {
         if (CurrentToken.Kind is not TokenKind.Identifier || Peek(1).Kind is not TokenKind.Dot)
@@ -364,6 +377,7 @@ internal sealed partial class Parser
         return Peek(probe).Kind is TokenKind.LeftParen or TokenKind.LeftBracket or TokenKind.LeftBrace;
     }
 
+    /// <summary> Parses a <c>$name(...)</c>, <c>$name[...]</c>, <c>$name{...}</c>, or delimiterless <c>$name</c> macro invocation expression. </summary>
     private MacroInvocationExpression ParseMacroInvocationExpression()
     {
         containsMacroSyntax = true;
@@ -381,6 +395,7 @@ internal sealed partial class Parser
         return new MacroInvocationExpression(dollarToken, name, openDelimiter, arguments, closeDelimiter, bodyTokens);
     }
 
+    /// <summary> Consumes balanced macro invocation tokens up to <paramref name="closeDelimiterKind"/> and splits top-level comma-separated arguments. </summary>
     private (List<Token> BodyTokens, List<MacroArgumentSyntax> Arguments) ParseBalancedInvocationTokens(TokenKind closeDelimiterKind)
     {
         List<Token> bodyTokens = [];
@@ -422,6 +437,7 @@ internal sealed partial class Parser
         return (bodyTokens, arguments);
     }
 
+    /// <summary> Returns the matching closing delimiter token kind for <paramref name="openKind"/>. </summary>
     private static TokenKind MatchingCloseDelimiter(TokenKind openKind) => openKind switch
     {
         TokenKind.LeftBracket => TokenKind.RightBracket,
@@ -429,6 +445,7 @@ internal sealed partial class Parser
         _ => TokenKind.RightParen
     };
 
+    /// <summary> Returns the quoted display string for a closing delimiter token kind. </summary>
     private static string GetDelimiterDisplay(TokenKind closeKind) => closeKind switch
     {
         TokenKind.RightBracket => "']'",
@@ -436,6 +453,7 @@ internal sealed partial class Parser
         _ => "')'"
     };
 
+    /// <summary> Parses a top-level macro invocation item with an optional trailing semicolon. </summary>
     private TopLevelMacroInvocationDeclaration ParseTopLevelMacroInvocationDeclaration()
     {
         var invocation = ParseMacroInvocationExpression();
@@ -445,6 +463,7 @@ internal sealed partial class Parser
         return new TopLevelMacroInvocationDeclaration(invocation, semicolon);
     }
 
+    /// <summary> Parses a type-member macro invocation item with an optional trailing semicolon. </summary>
     private MemberMacroInvocationDeclaration ParseMemberMacroInvocationDeclaration()
     {
         var invocation = ParseMacroInvocationExpression();
@@ -454,6 +473,7 @@ internal sealed partial class Parser
         return new MemberMacroInvocationDeclaration(invocation, semicolon);
     }
 
+    /// <summary> Parses a local macro invocation item with an optional trailing semicolon. </summary>
     private LocalMacroInvocationDeclaration ParseLocalMacroInvocationDeclaration()
     {
         var invocation = ParseMacroInvocationExpression();
@@ -463,12 +483,14 @@ internal sealed partial class Parser
         return new LocalMacroInvocationDeclaration(invocation, semicolon);
     }
 
+    /// <summary> Parses a local declarative <c>macro</c> declaration. </summary>
     private LocalMacroDeclaration ParseLocalMacroDeclaration(IReadOnlyList<AttributeListSyntax> attributes, IReadOnlyList<Token> modifiers)
     {
         var macro = ParseMacroDeclaration(attributes, modifiers);
         return new LocalMacroDeclaration(macro);
     }
 
+    /// <summary> Parses a procedural macro (<c>procmacro</c>, <c>procmacro attr</c>, or <c>procmacro derive</c>) declaration. </summary>
     private ProcMacroDeclaration ParseProcMacroDeclaration(IReadOnlyList<AttributeListSyntax> attributes, IReadOnlyList<Token> modifiers)
     {
         var procMacroKeyword = Consume();
@@ -539,6 +561,7 @@ internal sealed partial class Parser
             body);
     }
 
+    /// <summary> Parses a local procedural macro declaration. </summary>
     private LocalProcMacroDeclaration ParseLocalProcMacroDeclaration(IReadOnlyList<AttributeListSyntax> attributes, IReadOnlyList<Token> modifiers)
     {
         var procMacro = ParseProcMacroDeclaration(attributes, modifiers);

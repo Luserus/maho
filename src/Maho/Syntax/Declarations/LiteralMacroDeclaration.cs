@@ -19,6 +19,7 @@ internal sealed class LiteralMacroDeclaration : SyntaxNode
     public Expression Body { get; }
     public Token? Semicolon { get; }
 
+    /// <summary> Initializes a new <see cref="LiteralMacroDeclaration"/> syntax node from its parsed attributes, modifiers, suffix, parameter, body expression, and optional semicolon. </summary>
     public LiteralMacroDeclaration(
         IReadOnlyList<AttributeListSyntax> attributes,
         IReadOnlyList<Token> modifiers,

@@ -6,6 +6,7 @@ namespace Maho.Syntax;
 
 internal sealed partial class Parser
 {
+    /// <summary> Parses a top-level declaration after leading attributes and modifiers. </summary>
     private TopLevelDeclaration ParseTopLevelDeclaration(bool topLevelStatementsEnabled)
     {
         IReadOnlyList<AttributeListSyntax> attributes = ParseAttributeLists();
@@ -35,6 +36,7 @@ internal sealed partial class Parser
             return ParseTopLevelVariableDeclaration(attributes, modifiers);
     }
 
+    /// <summary> Parses a <c>namespace</c> declaration and its empty or block body. </summary>
     private NamespaceDeclaration ParseNamespaceDeclaration(bool topLevelStatementsEnabled)
     {
         var keyword = Consume();
@@ -44,6 +46,7 @@ internal sealed partial class Parser
         return new NamespaceDeclaration(keyword, name, body);
     }
 
+    /// <summary> Parses a <c>type</c> alias declaration with optional generic constraints. </summary>
     private AliasDeclaration ParseAliasDeclaration()
     {
         Token keyword = Consume();
@@ -60,10 +63,14 @@ internal sealed partial class Parser
         return new AliasDeclaration(keyword, name, constraints, equals, target, semicolon);
     }
 
+    /// <summary> Parses a top-level alias declaration. </summary>
     private TopLevelAliasDeclaration ParseTopLevelAliasDeclaration() => new(ParseAliasDeclaration());
+    /// <summary> Parses a member alias declaration inside a type or extension. </summary>
     private MemberAliasDeclaration ParseMemberAliasDeclaration() => new(ParseAliasDeclaration());
+    /// <summary> Parses a local alias declaration inside a block or function body. </summary>
     private LocalAliasDeclaration ParseLocalAliasDeclaration() => new(ParseAliasDeclaration());
 
+    /// <summary> Parses either a semicolon-terminated or braced namespace body. </summary>
     private NamespaceBody ParseNamespaceBody(bool topLevelStatementsEnabled)
     {
         if (CurrentToken.Kind is TokenKind.Semicolon)
@@ -72,6 +79,7 @@ internal sealed partial class Parser
             return ParseNamespaceBlockBody(topLevelStatementsEnabled);
     }
 
+    /// <summary> Parses a braced namespace body containing directives and top-level members. </summary>
     private NamespaceBlockBody ParseNamespaceBlockBody(bool topLevelStatementsEnabled)
     {
         var openBrace = Consume();
@@ -101,6 +109,9 @@ internal sealed partial class Parser
         return new NamespaceBlockBody(openBrace, directives, members, closeBrace);
     }
 
+    /// <summary>
+    /// Parses a class, struct, interface, enum, or union declaration, including bases, constraints, and body.
+    /// </summary>
     private TypeDeclaration ParseType(IReadOnlyList<AttributeListSyntax> attributes, IReadOnlyList<Token> modifiers)
     {
         var keyword = Consume();
@@ -220,6 +231,7 @@ internal sealed partial class Parser
         return new AttributeApplication(dollarToken, name, openParen, arguments, closeParen);
     }
 
+    /// <summary> Parses a <c>: Base1, Base2</c> inheritance or interface implementation clause. </summary>
     private TypeBaseClause ParseTypeBaseClause()
     {
         var colon = Consume();
@@ -253,6 +265,7 @@ internal sealed partial class Parser
         return new TypeBaseClause(colon, baseTypes);
     }
 
+    /// <summary> Parses a <c>where T : ...</c> generic type or lifetime constraint clause. </summary>
     private TypeConstraintClause ParseTypeConstraintClause()
     {
         var whereKeyword = Consume();
@@ -282,11 +295,13 @@ internal sealed partial class Parser
         return new TypeConstraintClause(whereKeyword, type, colon, typeConstraints);
     }
 
+    /// <summary> Parses a single lifetime or type constraint item within a <c>where</c> clause. </summary>
     private TypeConstraint ParseTypeConstraint() =>
         CurrentToken.Kind is TokenKind.Lifetime
             ? new LifetimeConstraint(Consume())
             : new TypeTypeConstraint(ParseTypeSyntax());
 
+    /// <summary> Parses a constructor <c>: BaseType(args)</c> base initializer clause. </summary>
     private BaseInitializerClause ParseBaseInitializerClause()
     {
         var colon = Consume();
@@ -311,6 +326,7 @@ internal sealed partial class Parser
         return new BaseInitializerClause(colon, new SeparatedSyntaxList<BaseInitializer>(nodesAndSeparators));
     }
 
+    /// <summary> Parses a braced type or extension body containing member declarations. </summary>
     private TypeBlockBody ParseTypeBlockBody()
     {
         var openBrace = Consume();
@@ -329,8 +345,12 @@ internal sealed partial class Parser
         return new TypeBlockBody(openBrace, members, closeBrace);
     }
 
+    /// <summary> Parses a semicolon-terminated empty type body. </summary>
     private TypeEmptyBody ParseTypeEmptyBody() => new TypeEmptyBody(Consume());
 
+    /// <summary>
+    /// Parses an enum body containing unit, tuple, or struct variants followed by optional enum members.
+    /// </summary>
     private TypeEnumBody ParseEnumTypeBlockBody()
     {
         var openBrace = Consume();
@@ -423,6 +443,9 @@ internal sealed partial class Parser
         return new TypeEnumBody(openBrace, variants, members, closeBrace);
     }
 
+    /// <summary>
+    /// Returns whether the current token begins a member declaration rather than an enum variant.
+    /// </summary>
     private bool LooksLikeEnumMemberDeclaration()
     {
         if (IsCurrentTokenModifier)
@@ -440,6 +463,7 @@ internal sealed partial class Parser
         return false;
     }
 
+    /// <summary> Parses a parenthesized pipe-separated list of union constituent types. </summary>
     private SeparatedSyntaxList<TypeSyntax> ParseUnionConstituentList()
     {
         var openParen = ExpectToken(TokenKind.LeftParen, "'('", "for union constituent types");
@@ -461,6 +485,7 @@ internal sealed partial class Parser
     }
 
 
+    /// <summary> Parses a top-level <c>attribute</c> declaration terminated by a semicolon. </summary>
     private TopLevelAttributeDeclaration ParseTopLevelAttributeDeclaration(IReadOnlyList<AttributeListSyntax> attributes, IReadOnlyList<Token> modifiers)
     {
         var attribute = ParseAttributeSignature(attributes, modifiers);
@@ -469,12 +494,16 @@ internal sealed partial class Parser
         return new TopLevelAttributeDeclaration(attribute, semicolon);
     }
 
+    /// <summary> Parses a top-level type declaration. </summary>
     private TopLevelTypeDeclaration ParseTopLevelTypeDeclaration(IReadOnlyList<AttributeListSyntax> attributes, IReadOnlyList<Token> modifiers)
     {
         var type = ParseType(attributes, modifiers);
         return new TopLevelTypeDeclaration(type);
     }
 
+    /// <summary>
+    /// Parses an <c>extension</c> declaration with optional generic parameters, base clause, constraints, and body.
+    /// </summary>
     private ExtensionDeclaration ParseExtensionDeclaration(IReadOnlyList<AttributeListSyntax> attributes, IReadOnlyList<Token> modifiers)
     {
         var keyword = Consume();
@@ -516,6 +545,7 @@ internal sealed partial class Parser
         return new ExtensionDeclaration(attributes, modifiers, keyword, lessThan, genericParameters, greaterThan, targetType, baseClause, constraints, body);
     }
 
+    /// <summary> Parses a braced top-level modifier/declaration block. </summary>
     private TopLevelBlockDeclaration ParseTopLevelBlock(Token? attachedKeyword, bool topLevelStatementsEnabled)
     {
         var openBrace = Consume();
@@ -533,12 +563,14 @@ internal sealed partial class Parser
         return new TopLevelBlockDeclaration(attachedKeyword, openBrace, members, closeBrace);
     }
 
+    /// <summary> Parses a braced top-level block using the first modifier as the attached keyword. </summary>
     private TopLevelBlockDeclaration ParseTopLevelBlock(IReadOnlyList<AttributeListSyntax> attributes, IReadOnlyList<Token> modifiers, bool topLevelStatementsEnabled)
     {
         Token? attached = modifiers.Count > 0 ? modifiers[0] : null;
         return ParseTopLevelBlock(attached, topLevelStatementsEnabled);
     }
 
+    /// <summary> Parses a top-level variable or tuple-destructuring variable declaration. </summary>
     private TopLevelDeclaration ParseTopLevelVariableDeclaration(IReadOnlyList<AttributeListSyntax> attributes, IReadOnlyList<Token> modifiers)
     {
         var type = ParseTypeSyntax();
@@ -553,6 +585,7 @@ internal sealed partial class Parser
         return ParseTopLevelVariableDeclaration(attributes, modifiers, type, identifier);
     }
 
+    /// <summary> Parses a top-level variable declaration from its already-parsed type and identifier. </summary>
     private TopLevelVariableDeclaration ParseTopLevelVariableDeclaration(IReadOnlyList<AttributeListSyntax> attributes, IReadOnlyList<Token> modifiers, TypeSyntax type, NamedSyntax identifier)
     {
         var declaration = ParseVariableDeclaration(attributes, modifiers, type, identifier);
@@ -561,6 +594,9 @@ internal sealed partial class Parser
         return new TopLevelVariableDeclaration(declaration, semicolon);
     }
 
+    /// <summary>
+    /// Parses a <c>const</c> declaration with optional type annotation and reports conflicting <c>mut</c> modifiers.
+    /// </summary>
     private ConstantDeclaration ParseConstantDeclaration(IReadOnlyList<AttributeListSyntax> attributes, IReadOnlyList<Token> modifiers)
     {
         var constKeyword = Consume();
@@ -601,6 +637,7 @@ internal sealed partial class Parser
         return new ConstantDeclaration(attributes, modifiers, constKeyword, type, identifier, equals, value);
     }
 
+    /// <summary> Parses a semicolon-terminated top-level constant declaration. </summary>
     private TopLevelConstantDeclaration ParseTopLevelConstantDeclaration(IReadOnlyList<AttributeListSyntax> attributes, IReadOnlyList<Token> modifiers)
     {
         var decl = ParseConstantDeclaration(attributes, modifiers);
@@ -608,6 +645,7 @@ internal sealed partial class Parser
         return new TopLevelConstantDeclaration(decl, semicolon);
     }
 
+    /// <summary> Parses a semicolon-terminated member constant declaration. </summary>
     private MemberConstantDeclaration ParseMemberConstantDeclaration(IReadOnlyList<AttributeListSyntax> attributes, IReadOnlyList<Token> modifiers)
     {
         var decl = ParseConstantDeclaration(attributes, modifiers);
@@ -615,6 +653,7 @@ internal sealed partial class Parser
         return new MemberConstantDeclaration(decl, semicolon);
     }
 
+    /// <summary> Parses a semicolon-terminated local constant declaration. </summary>
     private LocalConstantDeclaration ParseLocalConstantDeclaration(IReadOnlyList<AttributeListSyntax> attributes, IReadOnlyList<Token> modifiers)
     {
         var decl = ParseConstantDeclaration(attributes, modifiers);
@@ -622,6 +661,7 @@ internal sealed partial class Parser
         return new LocalConstantDeclaration(decl, semicolon);
     }
 
+    /// <summary> Parses a member <c>attribute</c> declaration terminated by a semicolon. </summary>
     private MemberAttributeDeclaration ParseMemberAttributeDeclaration(IReadOnlyList<AttributeListSyntax> attributes, IReadOnlyList<Token> modifiers)
     {
         var attribute = ParseAttributeSignature(attributes, modifiers);
@@ -630,6 +670,7 @@ internal sealed partial class Parser
         return new MemberAttributeDeclaration(attribute, semicolon);
     }
 
+    /// <summary> Parses a nested type declaration inside a type or extension body. </summary>
     private MemberTypeDeclaration ParseMemberTypeDeclaration(IReadOnlyList<AttributeListSyntax>? attributes = null, IReadOnlyList<Token>? modifiers = null)
     {
         attributes ??= ParseAttributeLists();
@@ -639,6 +680,7 @@ internal sealed partial class Parser
         return new MemberTypeDeclaration(type);
     }
 
+    /// <summary> Parses a braced member block with an optional attached modifier keyword. </summary>
     private MemberBlockDeclaration ParseMemberBlockDeclaration(Token? attachedKeyword = null)
     {
         var openBrace = Consume();
@@ -657,12 +699,14 @@ internal sealed partial class Parser
         return new MemberBlockDeclaration(attachedKeyword, openBrace, members, closeBrace);
     }
 
+    /// <summary> Parses a braced member block using the first modifier as the attached keyword. </summary>
     private MemberBlockDeclaration ParseMemberBlockDeclaration(IReadOnlyList<AttributeListSyntax>? attributes, IReadOnlyList<Token>? modifiers)
     {
         Token? attached = modifiers is { Count: > 0 } ? modifiers[0] : null;
         return ParseMemberBlockDeclaration(attached);
     }
 
+    /// <summary> Parses a type member field or property declaration depending on whether a brace body follows. </summary>
     private Member ParseMemberFieldOrPropertyDeclaration(IReadOnlyList<AttributeListSyntax>? attributes = null, IReadOnlyList<Token>? modifiers = null)
     {
         attributes ??= ParseAttributeLists();
@@ -683,6 +727,7 @@ internal sealed partial class Parser
             return ParseMemberFieldDeclaration(attributes, modifiers, type, identifier);
     }
 
+    /// <summary> Parses a semicolon-terminated member field declaration from its type and identifier. </summary>
     private MemberFieldDeclaration ParseMemberFieldDeclaration(IReadOnlyList<AttributeListSyntax> attributes, IReadOnlyList<Token> modifiers, TypeSyntax type, NamedSyntax identifier)
     {
         var declaration = ParseVariableDeclaration(attributes, modifiers, type, identifier);
@@ -698,6 +743,7 @@ internal sealed partial class Parser
         return new MemberPropertyDeclaration(attributes, modifiers, type, identifier, body);
     }
 
+    /// <summary> Parses a local block expression or local declaration statement. </summary>
     private Local ParseLocalDeclaration(StatementParseMode parseMode = StatementParseMode.Normal)
     {
         IReadOnlyList<AttributeListSyntax> attributes = ParseAttributeLists();
@@ -740,6 +786,7 @@ internal sealed partial class Parser
             return ParseLocalVariableDeclarationStatement(attributes, modifiers);
     }
 
+    /// <summary> Parses a local <c>attribute</c> declaration terminated by a semicolon. </summary>
     private LocalAttributeDeclaration ParseLocalAttributeDeclaration(IReadOnlyList<AttributeListSyntax> attributes, IReadOnlyList<Token> modifiers)
     {
         var attribute = ParseAttributeSignature(attributes, modifiers);
@@ -748,6 +795,7 @@ internal sealed partial class Parser
         return new LocalAttributeDeclaration(attribute, semicolon);
     }
 
+    /// <summary> Parses a local type declaration inside a block or function body. </summary>
     private LocalTypeDeclaration ParseLocalTypeDeclaration(IReadOnlyList<AttributeListSyntax>? attributes = null, IReadOnlyList<Token>? modifiers = null)
     {
         attributes ??= ParseAttributeLists();
@@ -757,9 +805,11 @@ internal sealed partial class Parser
         return new LocalTypeDeclaration(type);
     }
 
+    /// <summary> Parses a local variable declaration statement. </summary>
     private Local ParseLocalVariableDeclarationStatementOrFunction(IReadOnlyList<AttributeListSyntax>? attributes = null, IReadOnlyList<Token>? modifiers = null) =>
         ParseLocalVariableDeclarationStatement(attributes, modifiers);
 
+    /// <summary> Parses a local function declaration. </summary>
     private LocalFunctionDeclaration ParseLocalFunctionDeclaration(IReadOnlyList<AttributeListSyntax>? attributes = null, IReadOnlyList<Token>? modifiers = null)
     {
         var function = ParseFunction(attributes, modifiers);
@@ -767,6 +817,7 @@ internal sealed partial class Parser
         return new LocalFunctionDeclaration(function);
     }
 
+    /// <summary> Parses an <c>attribute</c> declaration signature including its optional parameter list. </summary>
     private AttributeSignature ParseAttributeSignature(IReadOnlyList<AttributeListSyntax> attributes, IReadOnlyList<Token> modifiers)
     {
         var keyword = Consume();
@@ -780,6 +831,7 @@ internal sealed partial class Parser
         return new AttributeSignature(attributes, modifiers, keyword, identifier, parameters);
     }
 
+    /// <summary> Parses the parenthesized parameter list of an <c>attribute</c> declaration. </summary>
     private AttributeParameters ParseAttributeParameters()
     {
         var leftParen = Consume();
@@ -835,8 +887,14 @@ internal sealed partial class Parser
     }
 
 
+    /// <summary> Parses a parenthesized parameter list without exposing receiver state. </summary>
     private SeparatedSyntaxList<Parameter> ParseParameterList() => ParseParameterList(out _);
 
+    /// <summary>
+    /// Parses a comma-separated parameter list, including an optional leading <c>this</c> receiver parameter and default values.
+    /// </summary>
+    /// <param name="hasReceiver">Set to <c>true</c> when the first parameter is a valid <c>this</c> receiver.</param>
+    /// <returns>The parsed parameter list.</returns>
     private SeparatedSyntaxList<Parameter> ParseParameterList(out bool hasReceiver)
     {
         var nodesAndSeparators = new List<SyntaxNode>();
@@ -1059,6 +1117,9 @@ internal sealed partial class Parser
         return new SeparatedSyntaxList<Parameter>(nodesAndSeparators);
     }
 
+    /// <summary>
+    /// Parses a <c>func</c> declaration including its signature, return type, constraints, base initializers, and body.
+    /// </summary>
     private FunctionDeclaration ParseFunction(IReadOnlyList<AttributeListSyntax>? attributes = null, IReadOnlyList<Token>? modifiers = null)
     {
         attributes ??= ParseAttributeLists();
@@ -1164,6 +1225,9 @@ internal sealed partial class Parser
         return new PropertyAccessorDeclaration(attributes, modifiers, keyword, kind, body);
     }
 
+    /// <summary>
+    /// Looks ahead after a <c>:</c> following a <c>where</c> clause to distinguish a base initializer from a constraint.
+    /// </summary>
     private bool IsLikelyBaseInitializerAfterConstraint()
     {
         for (int i = 1; i < 64; i++)
@@ -1181,6 +1245,9 @@ internal sealed partial class Parser
         return false;
     }
 
+    /// <summary>
+    /// Reports a missing body diagnostic and skips malformed header tokens until a body delimiter or declaration boundary.
+    /// </summary>
     private bool TrySkipMalformedHeaderBeforeBody(string expectedWhat, string contextDescription, bool allowArrow = false)
     {
         if (CurrentToken.Kind is TokenKind.LeftBrace or TokenKind.Semicolon || (allowArrow && IsArrow()))
@@ -1225,6 +1292,7 @@ internal sealed partial class Parser
         return false;
     }
 
+    /// <summary> Parses a block, expression-arrow (<c>=&gt;</c>), or semicolon-terminated function body. </summary>
     private FunctionBody ParseFunctionBody()
     {
         if (CurrentToken.Kind is not TokenKind.LeftBrace and not TokenKind.Semicolon &&
@@ -1245,6 +1313,7 @@ internal sealed partial class Parser
             return ParseFunctionEmptyBody();
     }
 
+    /// <summary> Parses a braced function body containing local statements and declarations. </summary>
     private FunctionBlockBody ParseFunctionBlockBody()
     {
         var openBrace = Consume();
@@ -1262,14 +1331,17 @@ internal sealed partial class Parser
         return new FunctionBlockBody(openBrace, locals, closeBrace);
     }
 
+    /// <summary> Parses a semicolon-terminated empty function body. </summary>
     private FunctionEmptyBody ParseFunctionEmptyBody()
     {
         var semicolon = Consume();
         return new FunctionEmptyBody(semicolon);
     }
 
+    /// <summary> Returns whether the current token sequence forms a <c>-&gt;</c> operator. </summary>
     private bool IsMinusGreaterThan() => GetCombinedOperatorData().Kind is TokenKind.MinusGreaterThan;
 
+    /// <summary> Consumes a <c>-&gt;</c> token or reports a missing-token diagnostic. </summary>
     private Token ExpectMinusGreaterThan(string contextDescription = "before return type")
     {
         if (IsMinusGreaterThan())
@@ -1278,6 +1350,7 @@ internal sealed partial class Parser
         return ExpectToken(TokenKind.MinusGreaterThan, "'->'", contextDescription);
     }
 
+    /// <summary> Parses a <c>func(T1, T2) -&gt; R</c> function pointer type syntax. </summary>
     private FunctionTypeSyntax ParseFunctionType()
     {
         var funcKeyword = Consume();
@@ -1303,6 +1376,7 @@ internal sealed partial class Parser
         return new FunctionTypeSyntax(funcKeyword, openParen, parameterTypes, closeParen, arrowToken, returnType);
     }
 
+    /// <summary> Parses a comma-separated list of parameter types inside a function pointer type. </summary>
     private SeparatedSyntaxList<TypeSyntax> ParseFunctionTypeParameterList()
     {
         var nodesAndSeparators = new List<SyntaxNode>();
@@ -1321,6 +1395,9 @@ internal sealed partial class Parser
         return new SeparatedSyntaxList<TypeSyntax>(nodesAndSeparators);
     }
 
+    /// <summary>
+    /// Parses a complete type syntax including prefix modifiers (<c>&amp;</c>, <c>*</c>, <c>mut &amp;</c>, <c>untagged</c>, <c>dyn</c>) and postfix modifiers.
+    /// </summary>
     private TypeSyntax ParseTypeSyntax()
     {
         if (CurrentToken.MatchingKind is MatchingKeywordKind.Func && Peek().Kind is TokenKind.LeftParen)
@@ -1381,6 +1458,7 @@ internal sealed partial class Parser
         return type;
     }
 
+    /// <summary> Parses a core type syntax without prefix or postfix type modifiers. </summary>
     private TypeSyntax ParseUnmodifiedType()
     {
         if (CurrentToken.MatchingKind is MatchingKeywordKind.Const && IsLiteralTypeKeyword(Peek().MatchingKind))
@@ -1406,6 +1484,7 @@ internal sealed partial class Parser
         return ParseQualifiedNamedType();
     }
 
+    /// <summary> Parses a dot-qualified named type or uniform tuple type. </summary>
     private TypeSyntax ParseQualifiedNamedType()
     {
         var baseType = ParsePrimaryNamedTypeSegment();
@@ -1428,6 +1507,7 @@ internal sealed partial class Parser
         return baseType;
     }
 
+    /// <summary> Parses a single simple or generic type segment, recovering if no valid type identifier is present. </summary>
     private TypeSyntax ParsePrimaryNamedTypeSegment()
     {
         if (CurrentToken.Kind is not TokenKind.Identifier || !CanBeTypeIdentifier(CurrentToken.MatchingKind))
@@ -1443,6 +1523,7 @@ internal sealed partial class Parser
         return new SimpleType(identifier);
     }
 
+    /// <summary> Parses a uniform tuple type <c>T(a, b)</c> given its leading element type. </summary>
     private UniformTupleType ParseUniformTupleType(TypeSyntax elementType)
     {
         var openParen = Consume();
@@ -1463,6 +1544,7 @@ internal sealed partial class Parser
         return new UniformTupleType(elementType, openParen, new SeparatedSyntaxList<SimpleName>(nodesAndSeparators), closeParen);
     }
 
+    /// <summary> Parses a parenthesized unit, grouped, union (<c>A | B</c>), or tuple type. </summary>
     private TypeSyntax ParseParenthesizedType()
     {
         var openParen = Consume();
@@ -1533,6 +1615,7 @@ internal sealed partial class Parser
         return new TupleType(openParen, new SeparatedSyntaxList<TupleTypeElement>(nodesAndSeparators), tupleCloseParen);
     }
 
+    /// <summary> Parses a parenthesized tuple declarator name <c>(a, b)</c>. </summary>
     private TupleName ParseTupleName()
     {
         var openParen = Consume();
@@ -1553,6 +1636,7 @@ internal sealed partial class Parser
         return new TupleName(openParen, new SeparatedSyntaxList<NamedSyntax>(nodesAndSeparators), closeParen);
     }
 
+    /// <summary> Returns whether <paramref name="type"/> is a non-empty tuple type whose elements all have names. </summary>
     private static bool IsDestructuringTupleType(TypeSyntax type)
     {
         if (type is not TupleType tupleType || tupleType.Elements.Count == 0)
@@ -1567,6 +1651,7 @@ internal sealed partial class Parser
         return true;
     }
 
+    /// <summary> Builds a <see cref="TupleName"/> from the named elements of a destructuring <see cref="TupleType"/>. </summary>
     private static TupleName CreateTupleNameFromTupleType(TupleType tupleType)
     {
         var nodesAndSeparators = new List<SyntaxNode>();
@@ -1584,6 +1669,7 @@ internal sealed partial class Parser
         return new TupleName(tupleType.OpenParen, new SeparatedSyntaxList<NamedSyntax>(nodesAndSeparators), tupleType.CloseParen);
     }
 
+    /// <summary> Parses a generic type instantiation <c>Name&lt;...&gt;</c> after its identifier token. </summary>
     private GenericType ParseGenericType(Token identifier)
     {
         var (lessThan, genericArguments, GreaterThan) = ParseGenerics();
@@ -1591,6 +1677,7 @@ internal sealed partial class Parser
         return new GenericType(identifier, lessThan, genericArguments, GreaterThan);
     }
 
+    /// <summary> Wraps <paramref name="baseType"/> in all trailing postfix type modifiers. </summary>
     private TypeSyntax ParseModifiedType(TypeSyntax baseType)
     {
         TypeSyntax type = baseType;
@@ -1617,6 +1704,7 @@ internal sealed partial class Parser
         return type;
     }
 
+    /// <summary> Parses a variadic <c>...</c> postfix type modifier. </summary>
     private VariadicTypeModifier ParseVariadicTypeModifier()
     {
         var dot1 = Consume();
@@ -1625,6 +1713,7 @@ internal sealed partial class Parser
         return new VariadicTypeModifier([dot1, dot2, dot3]);
     }
 
+    /// <summary> Parses a slice (<c>[]</c>, <c>[,]</c>) or sized array (<c>[N]</c>, <c>[N, M]</c>) postfix type modifier. </summary>
     private PostfixTypeModifier ParseSliceOrArrayTypeModifier()
     {
         var openBracket = Consume();
@@ -1659,12 +1748,14 @@ internal sealed partial class Parser
         return new SliceTypeModifier(openBracket, rightBracket);
     }
 
+    /// <summary> Parses a postfix <c>*</c> pointer type modifier. </summary>
     private PointerTypeModifier ParsePointerTypeModifier()
     {
         var asterisk = Consume();
         return new PointerTypeModifier(asterisk);
     }
 
+    /// <summary> Parses a postfix <c>mut *</c> mutable pointer type modifier. </summary>
     private PointerTypeModifier ParseMutPointerTypeModifier()
     {
         var mutToken = Consume();
@@ -1672,12 +1763,14 @@ internal sealed partial class Parser
         return new PointerTypeModifier(asterisk, mutToken);
     }
 
+    /// <summary> Parses a postfix <c>?</c> optional type modifier. </summary>
     private OptionalTypeModifier ParseOptionalTypeModifier()
     {
         var questionMark = Consume();
         return new OptionalTypeModifier(questionMark);
     }
 
+    /// <summary> Parses a postfix <c>&amp;</c> reference type modifier with an optional lifetime. </summary>
     private ReferenceTypeModifier ParseReferenceTypeModifier()
     {
         var ampersand = Consume();
@@ -1685,6 +1778,7 @@ internal sealed partial class Parser
         return new ReferenceTypeModifier(ampersand, lifetime: lifetime);
     }
 
+    /// <summary> Parses a postfix <c>mut &amp;</c> mutable reference type modifier with an optional lifetime. </summary>
     private ReferenceTypeModifier ParseMutReferenceTypeModifier()
     {
         var mutToken = Consume();
@@ -1705,6 +1799,7 @@ internal sealed partial class Parser
         return list;
     }
 
+    /// <summary> Parses a simple, tuple, dot-qualified, or scope-qualified (<c>::</c>) name. </summary>
     private NamedSyntax ParseNamedSyntax(bool allowQualified = false, bool allowGenericName = true, bool allowGenericQualifiedParts = true, bool validateDeclarationName = false)
     {
         if (CurrentToken.Kind is TokenKind.LeftParen)
@@ -1725,6 +1820,7 @@ internal sealed partial class Parser
         return ParseDotQualifiedNamedSyntax(allowQualified, allowGenericName, allowGenericQualifiedParts, validateDeclarationName);
     }
 
+    /// <summary> Parses a simple or dot-qualified name and validates generic-segment placement. </summary>
     private NamedSyntax ParseDotQualifiedNamedSyntax(bool allowQualified, bool allowGenericName, bool allowGenericQualifiedParts, bool validateDeclarationName = false)
     {
         NamedSyntax name = ParseNamedSyntaxPart(validateDeclarationName);
@@ -1749,6 +1845,7 @@ internal sealed partial class Parser
         return new QualifiedName(new SeparatedSyntaxList<NamedSyntax>(nodesAndSeparators));
     }
 
+    /// <summary> Reports an expected-token diagnostic if a generic segment appears where generics are disallowed. </summary>
     private void ReportInvalidGenericNameSegment(NamedSyntax name, bool allowGenericName, bool isQualifiedPart)
     {
         if (name is not GenericName genericName || (allowGenericName && !isQualifiedPart))
@@ -1768,6 +1865,7 @@ internal sealed partial class Parser
             return new SimpleName(name);
     }
 
+    /// <summary> Parses a generic name <c>Identifier&lt;...&gt;</c> after its identifier token. </summary>
     private GenericName ParseGenericName(Token name)
     {
         var lessThan = Consume();
@@ -1777,6 +1875,9 @@ internal sealed partial class Parser
         return new GenericName(name, lessThan, genericParameters, greaterThan);
     }
 
+    /// <summary>
+    /// Parses a comma-separated list of generic lifetime, type, variadic, or compile-time value parameters with optional defaults.
+    /// </summary>
     private SeparatedSyntaxList<GenericParameterSyntax> ParseGenericParameterList()
     {
         var nodesAndSeparators = new List<SyntaxNode>();
@@ -1887,6 +1988,9 @@ internal sealed partial class Parser
         return new SeparatedSyntaxList<GenericParameterSyntax>(nodesAndSeparators);
     }
 
+    /// <summary>
+    /// Parses a <c>literal</c> suffix function declaration with optional return type, constraints, and body.
+    /// </summary>
     private FunctionDeclaration ParseLiteralFunctionDeclaration(
         IReadOnlyList<AttributeListSyntax> attributes,
         IReadOnlyList<Token> modifiers)
