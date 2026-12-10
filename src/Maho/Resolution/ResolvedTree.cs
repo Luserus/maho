@@ -11,6 +11,8 @@ internal sealed class ResolvedTree
     private readonly Dictionary<SyntaxNode, SymbolHandle> references = [];
     private readonly Dictionary<SyntaxNode, List<SymbolHandle>> secondaryReferences = [];
     private readonly Dictionary<MemberAccessExpression, SymbolHandle> arrowOperatorReferences = [];
+    private readonly Dictionary<MemberAccessExpression, List<ArrowHopInfo>> arrowOperatorHops = [];
+    private readonly Dictionary<MemberAccessExpression, TypeRef> arrowTargetTypes = [];
     private readonly Dictionary<SyntaxNode, SymbolHandle> allocationOperatorReferences = [];
     private readonly Dictionary<SyntaxNode, InterfaceConformance> conformances = [];
     private readonly Dictionary<TypeSyntax, TypeRef> resolvedTypes = [];
@@ -61,11 +63,41 @@ internal sealed class ResolvedTree
     /// <summary> Associates an object creation node with its resolved <c>New</c> operator symbol. </summary>
     public void AddAllocationOperatorReference(SyntaxNode syntax, SymbolHandle symbol) => allocationOperatorReferences[syntax] = symbol;
 
-    /// <summary> Associates an indirect member access node (<c>-&gt;</c>) with its resolved <c>Arrow</c> method. </summary>
+    /// <summary> Associates an indirect member access node (<c>-&gt;</c> or auto-deref <c>.</c>) with its resolved <c>Arrow</c> method. </summary>
     public void AddArrowOperatorReference(MemberAccessExpression access, SymbolHandle symbol) => arrowOperatorReferences[access] = symbol;
 
-    /// <summary> Attempts to retrieve the resolved <c>Arrow</c> method handle for a <c>-&gt;</c> member access. </summary>
+    /// <summary> Records all <c>Arrow</c>/<c>ArrowMut</c> hops and final raw target indirection type for <paramref name="access"/>. </summary>
+    public void SetArrowOperatorHops(MemberAccessExpression access, IReadOnlyList<ArrowHopInfo> hops, TypeRef finalRawTargetType)
+    {
+        if (hops.Count == 0)
+            return;
+
+        arrowOperatorHops[access] = [.. hops];
+        arrowTargetTypes[access] = finalRawTargetType;
+        arrowOperatorReferences[access] = hops[^1].OperatorHandle;
+    }
+
+    /// <summary> Removes any recorded indirect-member-access hops and target type metadata for <paramref name="access"/>. </summary>
+    public void ClearArrowOperatorHops(MemberAccessExpression access)
+    {
+        arrowOperatorReferences.Remove(access);
+        arrowOperatorHops.Remove(access);
+        arrowTargetTypes.Remove(access);
+    }
+
+    /// <summary> Attempts to retrieve the resolved <c>Arrow</c> method handle for a <c>-&gt;</c> or auto-deref <c>.</c> member access. </summary>
     public bool TryGetArrowOperatorReference(MemberAccessExpression access, out SymbolHandle symbol) => arrowOperatorReferences.TryGetValue(access, out symbol);
+
+    /// <summary> Attempts to retrieve the ordered <c>Arrow</c>/<c>ArrowMut</c> hops traversed for <paramref name="access"/>. </summary>
+    public bool TryGetArrowOperatorHops(MemberAccessExpression access, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out List<ArrowHopInfo>? hops) =>
+        arrowOperatorHops.TryGetValue(access, out hops);
+
+    /// <summary> Attempts to retrieve the final raw indirection type returned by the last <c>Arrow</c>/<c>ArrowMut</c> hop on <paramref name="access"/>. </summary>
+    public bool TryGetArrowTargetType(MemberAccessExpression access, out TypeRef targetType) =>
+        arrowTargetTypes.TryGetValue(access, out targetType);
+
+    /// <summary> Describes a single <c>Arrow</c> or <c>ArrowMut</c> dereference step on a member access expression. </summary>
+    internal readonly record struct ArrowHopInfo(TypeRef WrapperType, SymbolHandle OperatorHandle, TypeRef RawReturnType);
 
     /// <summary> Attempts to retrieve the resolved allocation operator handle for an object creation node. </summary>
     public bool TryGetAllocationOperatorReference(SyntaxNode syntax, out SymbolHandle symbol) => allocationOperatorReferences.TryGetValue(syntax, out symbol);
@@ -98,7 +130,11 @@ internal sealed class ResolvedTree
         references.Remove(syntax);
         secondaryReferences.Remove(syntax);
         if (syntax is MemberAccessExpression ma)
+        {
             arrowOperatorReferences.Remove(ma);
+            arrowOperatorHops.Remove(ma);
+            arrowTargetTypes.Remove(ma);
+        }
         allocationOperatorReferences.Remove(syntax);
         conformances.Remove(syntax);
     }
@@ -107,7 +143,14 @@ internal sealed class ResolvedTree
     public sealed record LambdaAnalysisEntry(LambdaExpression Lambda, Scope Scope, SymbolHandle ContainingFunction);
     public sealed record BoundMethodClosureInfo(MethodSymbol Method, ReceiverKind ReceiverKind, TypeRef ReceiverType, SymbolHandle ClosureTypeHandle);
     public sealed record InheritedMethodSpecialization(MethodSymbol Method, TypeRef EffectiveSelfType);
-    public sealed record MacroInvocationSite(Maho.Text.TextSpan Span, string MacroName, MacroDeclaration? MacroSyntax, LiteralMacroDeclaration? LiteralMacroSyntax, bool IsLiteralSuffix = false);
+    /// <summary>Records an expanded declarative, literal, or procedural macro invocation site preserved for tooling and navigation.</summary>
+    public sealed record MacroInvocationSite(
+        Maho.Text.TextSpan Span,
+        string MacroName,
+        MacroDeclaration? MacroSyntax,
+        LiteralMacroDeclaration? LiteralMacroSyntax,
+        bool IsLiteralSuffix = false,
+        ProcMacroDeclaration? ProcMacroSyntax = null);
 
     private readonly Dictionary<LambdaExpression, List<LambdaCaptureInfo>> lambdaCaptures = new();
     private readonly Dictionary<LambdaExpression, TypeRef> lambdaClosureTypes = new();
@@ -175,6 +218,9 @@ internal sealed class ResolvedTree
     {
         references.Clear();
         secondaryReferences.Clear();
+        arrowOperatorReferences.Clear();
+        arrowOperatorHops.Clear();
+        arrowTargetTypes.Clear();
         allocationOperatorReferences.Clear();
         conformances.Clear();
         resolvedTypes.Clear();

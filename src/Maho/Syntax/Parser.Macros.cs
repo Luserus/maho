@@ -139,7 +139,7 @@ internal sealed partial class Parser
             arrow = ExpectToken(TokenKind.EqualsGreaterThan, "'=>'", "in macro arm");
 
         bool isExpression;
-        List<Token> templateTokens;
+        TokenStream templateTokens;
         Token? semicolon = null;
 
         if (CurrentToken.Kind is TokenKind.LeftBrace)
@@ -312,9 +312,9 @@ internal sealed partial class Parser
     }
 
     /// <summary> Consumes template tokens up to the top-level terminating semicolon without consuming the semicolon itself. </summary>
-    private List<Token> ParseTemplateTokensUntilSemicolon()
+    private TokenStream ParseTemplateTokensUntilSemicolon()
     {
-        List<Token> tokens = [];
+        var tokens = new TokenStreamBuilder();
         int parenDepth = 0;
         int bracketDepth = 0;
         int braceDepth = 0;
@@ -334,13 +334,13 @@ internal sealed partial class Parser
             tokens.Add(Consume());
         }
 
-        return tokens;
+        return tokens.ToTokenStream(transferOwnership: true);
     }
 
     /// <summary> Parses a brace-delimited macro template block and returns its interior tokens. </summary>
-    private List<Token> ParseTemplateTokensBlock()
+    private TokenStream ParseTemplateTokensBlock()
     {
-        List<Token> tokens = [];
+        var tokens = new TokenStreamBuilder();
         ExpectToken(TokenKind.LeftBrace, "'{'", "to open macro body");
         int braceDepth = 1;
 
@@ -361,7 +361,7 @@ internal sealed partial class Parser
             tokens.Add(Consume());
         }
 
-        return tokens;
+        return tokens.ToTokenStream(transferOwnership: true);
     }
 
     /// <summary> Checks whether the current token starts a dot-qualified macro name followed by invocation delimiters. </summary>
@@ -386,7 +386,7 @@ internal sealed partial class Parser
         NamedSyntax name = ParseNamedSyntax(allowQualified: allowQualified, allowGenericName: false);
 
         if (CurrentToken.Kind is not (TokenKind.LeftParen or TokenKind.LeftBracket or TokenKind.LeftBrace))
-            return new MacroInvocationExpression(dollarToken, name, null, [], null, []);
+            return new MacroInvocationExpression(dollarToken, name, null, [], null, TokenStream.Empty);
 
         Token openDelimiter = Consume();
         TokenKind closeKind = MatchingCloseDelimiter(openDelimiter.Kind);
@@ -396,11 +396,11 @@ internal sealed partial class Parser
     }
 
     /// <summary> Consumes balanced macro invocation tokens up to <paramref name="closeDelimiterKind"/> and splits top-level comma-separated arguments. </summary>
-    private (List<Token> BodyTokens, List<MacroArgumentSyntax> Arguments) ParseBalancedInvocationTokens(TokenKind closeDelimiterKind)
+    private (TokenStream BodyTokens, List<MacroArgumentSyntax> Arguments) ParseBalancedInvocationTokens(TokenKind closeDelimiterKind)
     {
-        List<Token> bodyTokens = [];
-        List<MacroArgumentSyntax> arguments = [];
-        List<Token> currentArg = [];
+        var bodyBuilder = new TokenStreamBuilder();
+        List<(int Start, int Length)> argRanges = [];
+        int argStart = 0;
         int parenDepth = 0;
         int bracketDepth = 0;
         int braceDepth = 0;
@@ -412,10 +412,11 @@ internal sealed partial class Parser
 
             if (parenDepth == 0 && bracketDepth == 0 && braceDepth == 0 && CurrentToken.Kind is TokenKind.Comma)
             {
-                if (currentArg.Count > 0 || arguments.Count > 0)
-                    arguments.Add(new MacroArgumentSyntax(currentArg));
-                currentArg = [];
-                bodyTokens.Add(Consume());
+                int argLen = bodyBuilder.Count - argStart;
+                if (argLen > 0 || argRanges.Count > 0)
+                    argRanges.Add((argStart, argLen));
+                bodyBuilder.Add(Consume());
+                argStart = bodyBuilder.Count;
                 continue;
             }
 
@@ -426,13 +427,17 @@ internal sealed partial class Parser
             else if (CurrentToken.Kind is TokenKind.LeftBrace) braceDepth++;
             else if (CurrentToken.Kind is TokenKind.RightBrace && braceDepth > 0) braceDepth--;
 
-            var tok = Consume();
-            bodyTokens.Add(tok);
-            currentArg.Add(tok);
+            bodyBuilder.Add(Consume());
         }
 
-        if (currentArg.Count > 0 || (arguments.Count > 0 && bodyTokens.Count > 0 && bodyTokens[^1].Kind is TokenKind.Comma))
-            arguments.Add(new MacroArgumentSyntax(currentArg));
+        var bodyTokens = bodyBuilder.ToTokenStream(transferOwnership: true);
+        int tailLen = bodyTokens.Count - argStart;
+        if (tailLen > 0 || (argRanges.Count > 0 && bodyTokens.Count > 0 && bodyTokens[^1].Kind is TokenKind.Comma))
+            argRanges.Add((argStart, tailLen));
+
+        var arguments = new List<MacroArgumentSyntax>(argRanges.Count);
+        foreach (var (start, len) in argRanges)
+            arguments.Add(new MacroArgumentSyntax(bodyTokens.Slice(start, len)));
 
         return (bodyTokens, arguments);
     }
@@ -490,16 +495,16 @@ internal sealed partial class Parser
         return new LocalMacroDeclaration(macro);
     }
 
-    /// <summary> Parses a procedural macro (<c>procmacro</c>, <c>procmacro attr</c>, or <c>procmacro derive</c>) declaration. </summary>
+    /// <summary> Parses a procedural macro (<c>procmacro</c>, <c>procmacro attribute</c>, or <c>procmacro derive</c>) declaration. </summary>
     private ProcMacroDeclaration ParseProcMacroDeclaration(IReadOnlyList<AttributeListSyntax> attributes, IReadOnlyList<Token> modifiers)
     {
         var procMacroKeyword = Consume();
         Token? kindKeyword = null;
-        if (CurrentToken.Kind is TokenKind.Identifier && CurrentToken.Value is "attr" or "derive")
+        if (CurrentToken.MatchingKind is MatchingKeywordKind.Attribute or MatchingKeywordKind.Derive)
             kindKeyword = Consume();
 
         Token? dollarToken = null;
-        if (kindKeyword?.Value is not "derive")
+        if (kindKeyword?.MatchingKind is not MatchingKeywordKind.Derive)
         {
             containsMacroSyntax = true;
             if (CurrentToken.Kind is TokenKind.Dollar)

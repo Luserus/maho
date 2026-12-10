@@ -42,7 +42,7 @@ internal sealed class GenericParameterSymbol : Symbol
     /// <summary> Returns <see langword="true"/> if this generic parameter is constrained to implement <c>Copy</c>. </summary>
     internal bool RequiresCopy(ResolutionContext context)
     {
-        if (!context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Copy, out var copyHandle))
+        if (!context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Copy, out var copyHandle))
             return false;
 
         return DeclarationResolutionPass.SatisfiesConstraint(context, ResolutionContext.GetHandle(this), copyHandle, []);
@@ -54,7 +54,7 @@ internal sealed class GenericParameterSymbol : Symbol
         if (RequiresCopy(context))
             return false;
 
-        if (!context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Move, out var moveHandle))
+        if (!context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Move, out var moveHandle))
             return false;
 
         return DeclarationResolutionPass.SatisfiesConstraint(context, ResolutionContext.GetHandle(this), moveHandle, []);
@@ -63,7 +63,7 @@ internal sealed class GenericParameterSymbol : Symbol
     /// <summary> Checks whether any explicit constraint on this parameter implies the <c>Sized</c> intrinsic interface. </summary>
     private bool ConstraintsRequireSized(ResolutionContext context)
     {
-        if (!context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Sized, out var sizedHandle))
+        if (!context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Sized, out var sizedHandle))
             return false;
 
         foreach (var c in Constraints)

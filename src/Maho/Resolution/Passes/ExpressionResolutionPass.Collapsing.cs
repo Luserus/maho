@@ -165,6 +165,22 @@ internal sealed partial class ExpressionResolutionPass
             case BinaryExpression binary:
                 // Re-resolve binary operator overload against the concrete target type
                 var opKind = GetBinaryOperatorKind(binary.OperatorToken.Kind);
+                if (opKind == OperatorKind.Addition &&
+                    constValueDepth > 0 &&
+                    context.GetExpressionType(binary) is { IsLiteral: true } binLit &&
+                    binLit.AsLiteral?.LiteralKind == CompileTimeLiteralKind.Str &&
+                    IsLiteralCompatibleWith(binLit, targetType))
+                {
+                    var lRes = CollapseExpression(binary.LeftExpression, targetType, scope, containingFunction, allowDefaultUnconstrained);
+                    var rRes = CollapseExpression(binary.RightExpression, targetType, scope, containingFunction, allowDefaultUnconstrained);
+                    if (lRes.IsError || rRes.IsError)
+                    {
+                        context.SetExpressionType(binary, TypeRef.Error);
+                        return TypeRef.Error;
+                    }
+                    context.SetExpressionType(binary, targetType);
+                    return targetType;
+                }
                 if (TryFindOperatorForTarget(opKind, targetType, out var opMethod, out var lhsType, out var rhsType) && opMethod != null)
                 {
                     var lRes = CollapseExpression(binary.LeftExpression, lhsType, scope, containingFunction, allowDefaultUnconstrained);
@@ -228,9 +244,46 @@ internal sealed partial class ExpressionResolutionPass
                 }
 
             case CallExpression call:
-                // Re-resolve member call (e.g. 10.Abs()) against the collapsed target type
-                if (call.Callee is MemberAccessExpression access)
+                // Re-resolve member call (e.g. 10.Abs()) against the collapsed target type when the receiver itself is an uncollapsed literal;
+                // built-in const literal methods (e.g. 42.ToConstStr()) preserve the literal receiver and convert only the returned literal.
+                if (call.Callee is MemberAccessExpression access &&
+                    context.GetExpressionType(access.Expression) is { IsLiteral: true } recvLitType)
                 {
+                    if (KnownIntrinsics.TryGetBuiltInConstLiteralMethodReturn(
+                            recvLitType.AsLiteral!.LiteralKind,
+                            access.Identifier.AsSpan(),
+                            out var builtinRetKind))
+                    {
+                        var retLit = TypeRef.Literal(builtinRetKind, "");
+                        var litOverloads = GetMatchingLiteralMethods(targetType, builtinRetKind);
+                        if (litOverloads.Count > 1)
+                        {
+                            var overloadNames = string.Join(", ", litOverloads.Select(m => m.Name.Text));
+                            context.Diagnostics.ReportAmbiguousLiteralConversion(
+                                call.GetSpan() ?? default,
+                                targetType.ToQualifiedString(context),
+                                overloadNames,
+                                labelTypeName: targetType.ToLabelString(context, scope),
+                                source: call.GetSource());
+                            context.SetExpressionType(call, TypeRef.Error);
+                            return TypeRef.Error;
+                        }
+                        if (litOverloads.Count == 1)
+                        {
+                            context.SetExpressionType(call, targetType);
+                            return targetType;
+                        }
+
+                        if (allowDefaultUnconstrained && IsLiteralCompatibleWith(retLit, targetType))
+                        {
+                            context.SetExpressionType(call, targetType);
+                            return targetType;
+                        }
+
+                        context.SetExpressionType(call, TypeRef.Error);
+                        return TypeRef.Error;
+                    }
+
                     var recvRes = CollapseExpression(access.Expression, targetType, scope, containingFunction, allowDefaultUnconstrained);
                     if (recvRes.IsError)
                     {
@@ -536,7 +589,7 @@ internal sealed partial class ExpressionResolutionPass
             {
                 if (sym is MethodSymbol method && method.Flags.HasFlag(FunctionFlags.InterfaceScoped))
                 {
-                    if (method.ExplicitInterfaceName is { } ein && (ein.Last.Equals(ifaceSym.Name) || ein.Last.Text == ifaceSym.Name.Text))
+                    if (method.ExplicitInterfaceName is { } ein && ein.Last.MatchesName(ifaceSym.Name))
                     {
                         if (method.Parameters.Count == 2)
                         {
@@ -594,7 +647,7 @@ internal sealed partial class ExpressionResolutionPass
             {
                 if (sym is MethodSymbol method && method.Flags.HasFlag(FunctionFlags.InterfaceScoped))
                 {
-                    if (method.ExplicitInterfaceName is { } ein && (ein.Last.Equals(ifaceSym.Name) || ein.Last.Text == ifaceSym.Name.Text))
+                    if (method.ExplicitInterfaceName is { } ein && ein.Last.MatchesName(ifaceSym.Name))
                     {
                         if (method.Parameters.Count == 1)
                         {
@@ -665,7 +718,7 @@ internal sealed partial class ExpressionResolutionPass
             if (TryResolveCastOperatorCore(kind, unwrapped, to, includePointeeOperands: true, out castMethod))
                 return true;
 
-            var derefAlias = TypeRef.Alias(rf.ElementType, isMutable: rf.IsMutable);
+            var derefAlias = TypeRef.Alias(rf.ElementType, isMutable: rf.IsMutable, lifetime: rf.Lifetime);
             if (TryResolveCastOperatorCore(kind, derefAlias, to, includePointeeOperands: true, out castMethod))
                 return true;
         }
@@ -748,8 +801,8 @@ internal sealed partial class ExpressionResolutionPass
                             continue;
 
                         bool isInterfaceMatch = method.Flags.HasFlag(FunctionFlags.InterfaceScoped)
-                            ? method.ExplicitInterfaceName is { } ein && (ein.Last.Equals(ifaceSym.Name) || ein.Last.Text == ifaceSym.Name.Text)
-                            : context.GetMethodSymbol(candidate.MethodHandle) is { } opMethod && method.Name.Text == opMethod.Name.Text;
+                            ? method.ExplicitInterfaceName is { } ein && ein.Last.MatchesName(ifaceSym.Name)
+                            : context.GetMethodSymbol(candidate.MethodHandle) is { } opMethod && method.Name.MatchesName(opMethod.Name);
                         if (!isInterfaceMatch)
                             continue;
 
@@ -866,17 +919,17 @@ internal sealed partial class ExpressionResolutionPass
     {
         handle = default;
         if (tr.SpecialType is OptionalSemanticType)
-            return context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Optional, out handle);
+            return context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Optional, out handle);
         if (tr.SpecialType is ReferenceSemanticType r)
             return context.DiscoveredIntrinsics.TryGet(r.IsMutable ? KnownIntrinsics.MutableReference : KnownIntrinsics.Reference, out handle);
         if (tr.SpecialType is PointerSemanticType p)
             return context.DiscoveredIntrinsics.TryGet(p.IsMutable ? KnownIntrinsics.MutablePointer : KnownIntrinsics.Pointer, out handle);
         if (tr.SpecialType is ArraySemanticType)
-            return context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Array, out handle);
+            return context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Array, out handle);
         if (tr.SpecialType is SliceSemanticType)
-            return context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Slice, out handle);
+            return context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Slice, out handle);
         if (tr.SpecialType is TupleSemanticType)
-            return context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Tuple, out handle);
+            return context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Tuple, out handle);
         return false;
     }
 
@@ -1046,7 +1099,7 @@ internal sealed partial class ExpressionResolutionPass
             return;
 
         var unwrapped = context.UnwrapAlias(th);
-        if (!context.DiscoveredIntrinsics.TryGetIntrinsicName(unwrapped, out var intrinsicName))
+        if (!context.DiscoveredIntrinsics.TryGetKind(unwrapped, out var intKind))
             return;
 
         System.Numerics.BigInteger? val = null;
@@ -1069,12 +1122,12 @@ internal sealed partial class ExpressionResolutionPass
 
         if (val is { } bigInt && text is not null)
         {
-            if (!FitsInIntegerType(bigInt, intrinsicName, out var min, out var max))
+            if (!FitsInIntegerType(bigInt, intKind, out var min, out var max))
             {
                 context.Diagnostics.ReportLiteralOverflowWarning(
                     span,
                     text,
-                    intrinsicName,
+                    KnownIntrinsics.GetIntrinsicTypeName(intKind),
                     min,
                     max,
                     expr.GetSource());
@@ -1083,47 +1136,47 @@ internal sealed partial class ExpressionResolutionPass
     }
 
     /// <summary>
-    /// Determines whether an arbitrary-precision integer value fits within the bounds of the named intrinsic integer type.
+    /// Determines whether an arbitrary-precision integer value fits within the bounds of the given intrinsic integer type kind.
     /// </summary>
     /// <param name="val">The parsed integer literal value.</param>
-    /// <param name="intrinsicName">The intrinsic integer type name.</param>
+    /// <param name="intKind">The intrinsic integer type kind.</param>
     /// <param name="min">Receives the minimum representable value as a string.</param>
     /// <param name="max">Receives the maximum representable value as a string.</param>
     /// <returns><see langword="true"/> if <paramref name="val"/> fits in the intrinsic type; otherwise <see langword="false"/>.</returns>
-    private static bool FitsInIntegerType(System.Numerics.BigInteger val, string intrinsicName, out string min, out string max)
+    private static bool FitsInIntegerType(System.Numerics.BigInteger val, IntrinsicTypeKind intKind, out string min, out string max)
     {
-        switch (intrinsicName)
+        switch (intKind)
         {
-            case KnownIntrinsics.Int8:
+            case IntrinsicTypeKind.Int8:
                 min = "-128"; max = "127";
                 return val >= -128 && val <= 127;
-            case KnownIntrinsics.UInt8:
+            case IntrinsicTypeKind.UInt8:
                 min = "0"; max = "255";
                 return val >= 0 && val <= 255;
-            case KnownIntrinsics.Int16:
+            case IntrinsicTypeKind.Int16:
                 min = "-32768"; max = "32767";
                 return val >= -32768 && val <= 32767;
-            case KnownIntrinsics.UInt16:
+            case IntrinsicTypeKind.UInt16:
                 min = "0"; max = "65535";
                 return val >= 0 && val <= 65535;
-            case KnownIntrinsics.Int32:
+            case IntrinsicTypeKind.Int32:
                 min = "-2147483648"; max = "2147483647";
                 return val >= int.MinValue && val <= int.MaxValue;
-            case KnownIntrinsics.UInt32:
+            case IntrinsicTypeKind.UInt32:
                 min = "0"; max = "4294967295";
                 return val >= 0 && val <= uint.MaxValue;
-            case KnownIntrinsics.Int64:
-            case KnownIntrinsics.NInt:
+            case IntrinsicTypeKind.Int64:
+            case IntrinsicTypeKind.NInt:
                 min = "-9223372036854775808"; max = "9223372036854775807";
                 return val >= long.MinValue && val <= long.MaxValue;
-            case KnownIntrinsics.UInt64:
-            case KnownIntrinsics.NUInt:
+            case IntrinsicTypeKind.UInt64:
+            case IntrinsicTypeKind.NUInt:
                 min = "0"; max = "18446744073709551615";
                 return val >= 0 && val <= ulong.MaxValue;
-            case KnownIntrinsics.Int128:
+            case IntrinsicTypeKind.Int128:
                 min = System.Int128.MinValue.ToString(); max = System.Int128.MaxValue.ToString();
                 return val >= (System.Numerics.BigInteger)System.Int128.MinValue && val <= (System.Numerics.BigInteger)System.Int128.MaxValue;
-            case KnownIntrinsics.UInt128:
+            case IntrinsicTypeKind.UInt128:
                 min = "0"; max = System.UInt128.MaxValue.ToString();
                 return val >= 0 && val <= (System.Numerics.BigInteger)System.UInt128.MaxValue;
             default:

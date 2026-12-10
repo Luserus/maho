@@ -131,8 +131,8 @@ internal sealed partial class ResolutionContext
         if (kind == TypeKind.Interface || !flags.HasFlag(TypeFlags.Sealed))
             return false;
 
-        if (DiscoveredIntrinsics.TryGetIntrinsicName(unwrapped, out var intrName) &&
-            intrName is KnownIntrinsics.ValueType or KnownIntrinsics.Struct or KnownIntrinsics.Enum)
+        if (DiscoveredIntrinsics.TryGetKind(unwrapped, out var intrKind) &&
+            intrKind is IntrinsicTypeKind.ValueType or IntrinsicTypeKind.Struct or IntrinsicTypeKind.Enum)
         {
             return false;
         }
@@ -153,8 +153,8 @@ internal sealed partial class ResolutionContext
     internal InterfaceConformance? TryGetOrSynthesizeTransferConformance(TypeRef targetType, SymbolHandle ifaceHandle)
     {
         var unwrappedIfaceH = UnwrapAlias(ifaceHandle);
-        bool isCopy = DiscoveredIntrinsics.TryGet(KnownIntrinsics.Copy, out var copyH) && unwrappedIfaceH == copyH;
-        bool isMove = !isCopy && DiscoveredIntrinsics.TryGet(KnownIntrinsics.Move, out var moveH) && unwrappedIfaceH == moveH;
+        bool isCopy = DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Copy, out var copyH) && unwrappedIfaceH == copyH;
+        bool isMove = !isCopy && DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Move, out var moveH) && unwrappedIfaceH == moveH;
         if (!isCopy && !isMove)
             return null;
 
@@ -169,8 +169,8 @@ internal sealed partial class ResolutionContext
                 return null;
             if (GetSymbol(uth) is TypeSymbol { TypeKind: TypeKind.Interface } or NestedTypeSymbol { TypeKind: TypeKind.Interface })
                 return null;
-            if (DiscoveredIntrinsics.TryGetIntrinsicName(uth, out var intrName) &&
-                intrName is KnownIntrinsics.ValueType or KnownIntrinsics.Struct or KnownIntrinsics.Enum)
+            if (DiscoveredIntrinsics.TryGetKind(uth, out var intrKind) &&
+                intrKind is IntrinsicTypeKind.ValueType or IntrinsicTypeKind.Struct or IntrinsicTypeKind.Enum)
                 return null;
         }
 
@@ -659,7 +659,7 @@ internal sealed partial class ResolutionContext
             var variadicArgs = new List<TupleElement>(typeArguments.Count - fixedCount);
             for (int i = fixedCount; i < typeArguments.Count; i++)
                 variadicArgs.Add(new TupleElement(typeArguments[i], null));
-            DiscoveredIntrinsics.TryGet(KnownIntrinsics.Tuple, out var tupH);
+            DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Tuple, out var tupH);
             subst[genericParams[^1]] = TypeRef.Tuple(variadicArgs, tupH != default ? tupH : null);
             return subst;
         }
@@ -811,10 +811,10 @@ internal sealed partial class ResolutionContext
             ReferenceSemanticType r when DiscoveredIntrinsics.TryGet(r.IsMutable ? KnownIntrinsics.MutableReference : KnownIntrinsics.Reference, out var refH) => UnwrapAlias(refH),
             PointerSemanticType p when DiscoveredIntrinsics.TryGet(p.IsMutable ? KnownIntrinsics.MutablePointer : KnownIntrinsics.Pointer, out var ptrH) => UnwrapAlias(ptrH),
             FunctionSemanticType f when DiscoveredIntrinsics.TryGet(f.IsDelegate ? KnownIntrinsics.Delegate : KnownIntrinsics.Function, out var fnH) => UnwrapAlias(fnH),
-            OptionalSemanticType when DiscoveredIntrinsics.TryGet(KnownIntrinsics.Optional, out var optH) => UnwrapAlias(optH),
-            ArraySemanticType when DiscoveredIntrinsics.TryGet(KnownIntrinsics.Array, out var arrH) => UnwrapAlias(arrH),
-            SliceSemanticType when DiscoveredIntrinsics.TryGet(KnownIntrinsics.Slice, out var sliceH) => UnwrapAlias(sliceH),
-            TupleSemanticType when DiscoveredIntrinsics.TryGet(KnownIntrinsics.Tuple, out var tupH) => UnwrapAlias(tupH),
+            OptionalSemanticType when DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Optional, out var optH) => UnwrapAlias(optH),
+            ArraySemanticType when DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Array, out var arrH) => UnwrapAlias(arrH),
+            SliceSemanticType when DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Slice, out var sliceH) => UnwrapAlias(sliceH),
+            TupleSemanticType when DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Tuple, out var tupH) => UnwrapAlias(tupH),
             _ => default
         };
     }
@@ -863,13 +863,13 @@ internal sealed partial class ResolutionContext
         }
 
         if (t.SpecialType is OptionalSemanticType o &&
-            DiscoveredIntrinsics.TryGet(KnownIntrinsics.Optional, out var optH))
+            DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Optional, out var optH))
         {
             return TypeRef.Generic(UnwrapAlias(optH), KnownIntrinsics.Optional, [NormalizeTargetTypeForConformance(o.ElementType)]);
         }
 
         if (t.SpecialType is TupleSemanticType tup &&
-            DiscoveredIntrinsics.TryGet(KnownIntrinsics.Tuple, out var tupH))
+            DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Tuple, out var tupH))
         {
             var elems = tup.Elements.Select(e => NormalizeTargetTypeForConformance(e.Type)).ToList();
             return TypeRef.Generic(UnwrapAlias(tupH), KnownIntrinsics.Tuple, elems);

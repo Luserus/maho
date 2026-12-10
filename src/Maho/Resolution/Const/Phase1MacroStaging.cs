@@ -39,15 +39,20 @@ internal static class Phase1MacroStaging
 
             // Cross-library proc macros already resolved cleanly in referenced projects.
             var crossContext = new ResolutionContext([], referencedProjects: referencedProjects, diagnostics: diagnostics, options: options);
+            new Maho.Resolution.IntrinsicDiscoveryPass().Resolve(crossContext);
             return new MahoConstEvaluator(crossContext, diagnostics);
         }
 
         if (!TryBuildStrata(procMacros, diagnostics, out var strata))
             return null;
 
-        IProcMacroEvaluator? currentEvaluator = hasRefProcMacros
-            ? new MahoConstEvaluator(new ResolutionContext([], referencedProjects: referencedProjects, diagnostics: diagnostics, options: options), diagnostics)
-            : null;
+        IProcMacroEvaluator? currentEvaluator = null;
+        if (hasRefProcMacros)
+        {
+            var refCtx = new ResolutionContext([], referencedProjects: referencedProjects, diagnostics: diagnostics, options: options);
+            new Maho.Resolution.IntrinsicDiscoveryPass().Resolve(refCtx);
+            currentEvaluator = new MahoConstEvaluator(refCtx, diagnostics);
+        }
 
         var activeKeys = new HashSet<(ProcMacroKind Kind, string Name)>();
 
@@ -144,21 +149,31 @@ internal static class Phase1MacroStaging
             {
                 foreach (var app in list.Attributes)
                 {
-                    if (app.IsMacroAttribute &&
-                        byKey.TryGetValue((ProcMacroKind.Attribute, app.Name.ToString() ?? ""), out var attrTarget) &&
-                        !ReferenceEquals(attrTarget, pm))
+                    if (app.IsMacroAttribute)
                     {
-                        d.Add(attrTarget);
-                    }
-                    else if (app.Name is SimpleName { Name.Value: "derive" })
-                    {
-                        foreach (var arg in app.Arguments)
+                        var attrName = GetTrailingNameText(app.Name);
+                        if (byKey.TryGetValue((ProcMacroKind.Attribute, attrName), out var attrTarget) &&
+                            !ReferenceEquals(attrTarget, pm))
                         {
-                            if (arg is NamedExpression ne &&
-                                byKey.TryGetValue((ProcMacroKind.Derive, ne.Identifier.Value), out var derTarget) &&
-                                !ReferenceEquals(derTarget, pm))
+                            d.Add(attrTarget);
+                        }
+
+                        if (attrName == KnownIntrinsics.MacroDerive)
+                        {
+                            foreach (var arg in app.Arguments)
                             {
-                                d.Add(derTarget);
+                                string? traitName = arg switch
+                                {
+                                    NamedExpression ne => ne.Identifier.Value,
+                                    ScopeResolutionExpression sre => sre.Member.Identifier.Value,
+                                    _ => null
+                                };
+                                if (traitName is not null &&
+                                    byKey.TryGetValue((ProcMacroKind.Derive, traitName), out var derTarget) &&
+                                    !ReferenceEquals(derTarget, pm))
+                                {
+                                    d.Add(derTarget);
+                                }
                             }
                         }
                     }
@@ -278,6 +293,16 @@ internal static class Phase1MacroStaging
         return result;
     }
 
+    /// <summary> Extracts the trailing identifier segment from a simple, qualified, or scope-qualified attribute name. </summary>
+    private static string GetTrailingNameText(NamedSyntax name) => name switch
+    {
+        SimpleName s => s.Name.Value,
+        GenericName g => g.Name.Value,
+        ScopeQualifiedName sq => GetTrailingNameText(sq.MemberName),
+        QualifiedName q when q.Parts.Count > 0 => GetTrailingNameText(q.Parts[^1]),
+        _ => name.ToString() ?? string.Empty
+    };
+
     /// <summary> Filters top-level declarations to types, constants, <c>const</c>/intrinsic functions, and enabled procedural macros. </summary>
     private static List<TopLevel> FilterTopLevels(
         IReadOnlyList<TopLevel> members,
@@ -301,7 +326,8 @@ internal static class Phase1MacroStaging
                     break;
 
                 case TopLevelProcMacroDeclaration pm:
-                    if (allowedProcMacros.Contains((pm.ProcMacro.MacroKind, pm.ProcMacro.Name.Value)))
+                    if (pm.ProcMacro.Body is FunctionEmptyBody ||
+                        allowedProcMacros.Contains((pm.ProcMacro.MacroKind, pm.ProcMacro.Name.Value)))
                         filtered.Add(m);
                     break;
 

@@ -37,7 +37,7 @@ public sealed partial class DeclarationResolutionTests
         Assert.Equal(TypeRef.Resolved(valueHandle), Assert.Single(context.MethodSymbols).ReturnType);
         Assert.Equal(TypeRef.Resolved(valueHandle), Assert.Single(context.FunctionSymbols).ReturnType);
         Assert.Equal(TypeRef.Resolved(valueHandle), Assert.Single(context.GlobalVariableSymbols).Type);
-        Assert.All(context.ParameterSymbols, parameter => Assert.Equal(TypeRef.Resolved(valueHandle), parameter.Type));
+        Assert.All(context.ParameterSymbols.Where(p => !p.IsReceiver), parameter => Assert.Equal(TypeRef.Resolved(valueHandle), parameter.Type));
         Assert.Equal(TypeRef.Resolved(valueHandle), Assert.Single(context.LocalVariableSymbols).Type);
         Assert.Single(container.Fields);
         Assert.Single(container.Properties);
@@ -337,7 +337,7 @@ public sealed partial class DeclarationResolutionTests
         Assert.Equal(TypeRef.Error, Assert.Single(context.FieldSymbols).Type);
         Assert.Equal(TypeRef.Error, Assert.Single(context.PropertySymbols).Type);
         Assert.Equal(TypeRef.Error, Assert.Single(context.MethodSymbols).ReturnType);
-        Assert.Equal(TypeRef.Error, Assert.Single(context.ParameterSymbols).Type);
+        Assert.Equal(TypeRef.Error, Assert.Single(context.ParameterSymbols, p => !p.IsReceiver).Type);
         Assert.Equal(TypeRef.Error, Assert.Single(context.LocalVariableSymbols).Type);
 
         TypeSymbol container = Assert.Single(context.TypeSymbols, s => s.Name.ToString() == "Container");

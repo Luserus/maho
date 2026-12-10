@@ -5,6 +5,7 @@ using Maho.Resolution;
 using Maho.Resolution.Ownership;
 using Maho.Resolution.Passes;
 using Maho.Syntax;
+using Maho.Text;
 using Maho.Tooling;
 
 namespace Maho;
@@ -15,6 +16,70 @@ public sealed partial class SemanticModel
     /// Resolves the accessible field, property, or nested type member <paramref name="memberName"/> on <paramref name="ownerType"/>,
     /// walking base types, matching extensions, and owning indirection pointee types while guarding against cycles.
     /// </summary>
+    /// <summary> Normalizes a built-in reference or pointer type into its intrinsic wrapper type with preserved inner type argument. </summary>
+    private static TypeRef NormalizeIndirectIntrinsicType(ResolutionContext context, TypeRef type)
+    {
+        if (type.SpecialType is not (ReferenceSemanticType or PointerSemanticType))
+            return type;
+
+        string req = type.SpecialType switch
+        {
+            ReferenceSemanticType r => r.IsMutable ? KnownIntrinsics.MutableReference : KnownIntrinsics.Reference,
+            PointerSemanticType p => p.IsMutable ? KnownIntrinsics.MutablePointer : KnownIntrinsics.Pointer,
+            _ => KnownIntrinsics.Reference
+        };
+        if (!context.DiscoveredIntrinsics.TryGet(req, out var intrinsicH))
+            return type;
+
+        TypeRef inner = type.SpecialType switch
+        {
+            ReferenceSemanticType r => r.ElementType,
+            PointerSemanticType p => p.ElementType,
+            _ => TypeRef.Unresolved
+        };
+        if (!inner.IsError && !inner.IsUnresolved &&
+            context.GetSymbol(intrinsicH) is TypeSymbol intrinsicSym &&
+            intrinsicSym.GenericParameters.Count > 0)
+        {
+            return TypeRef.Generic(intrinsicH, intrinsicSym.Name.Text, [inner]);
+        }
+
+        return TypeRef.Resolved(intrinsicH);
+    }
+
+    /// <summary>
+    /// Resolves the next dereferenced target type for member completion/lookup by checking
+    /// <c>Arrow</c> (<c>-&gt;</c>), <c>ArrowMut</c>, built-in reference/pointer types, and owning-indirection contracts.
+    /// </summary>
+    private static bool TryResolveArrowDerefTarget(ResolutionContext context, TypeRef currentType, out TypeRef targetType)
+    {
+        if (ExpressionResolutionPass.TryResolveIndirectTargetType(context, currentType, out targetType))
+            return true;
+
+        if (ExpressionResolutionPass.TryResolveIndirectMemberAccessOperator(
+                context, currentType, out var mutReturnType, out _, OperatorKind.IndirectMemberAccessMut))
+        {
+            targetType = ExpressionResolutionPass.UnwrapArrowReturnType(mutReturnType);
+            if (!targetType.IsError && !targetType.IsUnresolved)
+                return true;
+        }
+
+        if (currentType.SpecialType is ReferenceSemanticType refSem)
+        {
+            targetType = refSem.ElementType;
+            return !targetType.IsError && !targetType.IsUnresolved;
+        }
+
+        if (currentType.SpecialType is PointerSemanticType ptrSem)
+        {
+            targetType = ptrSem.ElementType;
+            return !targetType.IsError && !targetType.IsUnresolved;
+        }
+
+        return new OwnershipTypeClassifier(context).IsOwningIndirection(currentType, out targetType);
+    }
+
+    /// <summary> Resolves a named member on <paramref name="ownerType"/>, walking base types, extensions, and bounded auto-deref targets. </summary>
     private bool TryResolveMemberTypeOn(
         TypeRef ownerType,
         bool isStaticAccess,
@@ -24,7 +89,9 @@ public sealed partial class SemanticModel
         out Symbol? memberSymbol,
         out TypeRef memberType,
         out bool memberIsStatic,
-        HashSet<SymbolHandle>? visitedTypes = null)
+        HashSet<SymbolHandle>? visitedTypes = null,
+        HashSet<TypeRef>? visitedDerefTypes = null,
+        int derefDepth = 0)
     {
         memberSymbol = null;
         memberType = TypeRef.Unresolved;
@@ -35,17 +102,9 @@ public sealed partial class SemanticModel
         if (ownerType.IsError || ownerType.IsUnresolved)
             return false;
 
-        if (!isStaticAccess && ownerType.SpecialType is ReferenceSemanticType or PointerSemanticType)
-        {
-            string req = ownerType.SpecialType switch
-            {
-                ReferenceSemanticType r => r.IsMutable ? KnownIntrinsics.MutableReference : KnownIntrinsics.Reference,
-                PointerSemanticType p => p.IsMutable ? KnownIntrinsics.MutablePointer : KnownIntrinsics.Pointer,
-                _ => KnownIntrinsics.Reference
-            };
-            if (context.DiscoveredIntrinsics.TryGet(req, out var refH))
-                ownerType = TypeRef.Resolved(refH);
-        }
+        var rawOwnerType = ownerType;
+        if (!isStaticAccess)
+            ownerType = NormalizeIndirectIntrinsicType(context, ownerType);
 
         var handle = context.GetType(ownerType);
         if (!handle.HasValue)
@@ -84,7 +143,7 @@ public sealed partial class SemanticModel
             if (baseType.Handle is { } bh && TypeRef.IsInterfaceHandle(context.UnwrapAlias(bh), context))
                 continue;
             var subBase = typeArgs.Count > 0 ? baseType.Substitute(typeArgs) : baseType;
-            if (TryResolveMemberTypeOn(subBase, isStaticAccess, memberName, currentType, currentExtension, out memberSymbol, out memberType, out memberIsStatic, visitedTypes))
+            if (TryResolveMemberTypeOn(subBase, isStaticAccess, memberName, currentType, currentExtension, out memberSymbol, out memberType, out memberIsStatic, visitedTypes, visitedDerefTypes, derefDepth))
                 return true;
         }
 
@@ -111,16 +170,21 @@ public sealed partial class SemanticModel
             }
         }
 
-        if (!isStaticAccess && new Maho.Resolution.Ownership.OwnershipTypeClassifier(context).IsOwningIndirection(ownerType, out var pointeeType))
+        if (!isStaticAccess && derefDepth < 16)
         {
-            if (TryResolveMemberTypeOn(pointeeType, isStaticAccess: false, memberName, currentType, currentExtension, out memberSymbol, out memberType, out memberIsStatic, visitedTypes))
-                return true;
+            visitedDerefTypes ??= [];
+            if (visitedDerefTypes.Add(rawOwnerType) &&
+                TryResolveArrowDerefTarget(context, rawOwnerType, out var targetType))
+            {
+                if (TryResolveMemberTypeOn(targetType, isStaticAccess: false, memberName, currentType, currentExtension, out memberSymbol, out memberType, out memberIsStatic, visitedTypes: null, visitedDerefTypes, derefDepth + 1))
+                    return true;
+            }
         }
 
         return false;
     }
 
-    /// <summary> Extracts the substituted type and staticness of a field, property, or nested type member if accessible. </summary>
+    /// <summary> Extracts the substituted type and staticness of a field, property, method return, or nested type member if accessible. </summary>
     private bool TryExtractMemberType(
         Symbol sym,
         bool isStaticAccess,
@@ -147,6 +211,15 @@ public sealed partial class SemanticModel
             VisibilityAnalysisPass.IsSymbolAccessibleFrom(context, p, currentType, currentExtension))
         {
             memberType = typeArgs.Count > 0 ? p.Type.Substitute(typeArgs) : p.Type;
+            return !memberType.IsError && !memberType.IsUnresolved;
+        }
+
+        if (sym is MethodSymbol m &&
+            !m.Flags.HasFlag(FunctionFlags.InterfaceScoped) && m.ExplicitInterfaceName is null &&
+            m.Flags.HasFlag(FunctionFlags.Static) == isStaticAccess &&
+            VisibilityAnalysisPass.IsSymbolAccessibleFrom(context, m, currentType, currentExtension))
+        {
+            memberType = typeArgs.Count > 0 ? m.ReturnType.Substitute(typeArgs) : m.ReturnType;
             return !memberType.IsError && !memberType.IsUnresolved;
         }
 
@@ -315,6 +388,10 @@ public sealed partial class SemanticModel
     /// Collects accessible member completions for <paramref name="type"/> across direct members, enum variants,
     /// base types, visible extensions, and owning indirection dereferences.
     /// </summary>
+    /// <summary>
+    /// Populates member completion items for <paramref name="type"/>, including base types, extensions,
+    /// and bounded <c>Arrow</c>/<c>ArrowMut</c>/owning-indirection auto-deref forwarding.
+    /// </summary>
     private void AddTypeMemberCompletions(
         TypeRef type,
         bool isStaticAccess,
@@ -323,25 +400,18 @@ public sealed partial class SemanticModel
         ExtensionSymbol? currentExtension,
         List<CompletionItemInfo> results,
         HashSet<string> seen,
-        HashSet<SymbolHandle>? visitedTypes = null)
+        HashSet<SymbolHandle>? visitedTypes = null,
+        HashSet<TypeRef>? visitedDerefTypes = null,
+        int derefDepth = 0)
     {
         var context = Compilation.Context;
         type = UnwrapForMemberCompletion(type);
         if (type.IsError || type.IsUnresolved)
             return;
 
-        if (!isStaticAccess && !isExplicitInterfaceAccess &&
-            type.SpecialType is ReferenceSemanticType or PointerSemanticType)
-        {
-            string req = type.SpecialType switch
-            {
-                ReferenceSemanticType r => r.IsMutable ? KnownIntrinsics.MutableReference : KnownIntrinsics.Reference,
-                PointerSemanticType p => p.IsMutable ? KnownIntrinsics.MutablePointer : KnownIntrinsics.Pointer,
-                _ => KnownIntrinsics.Reference
-            };
-            if (context.DiscoveredIntrinsics.TryGet(req, out var refH))
-                type = TypeRef.Resolved(refH);
-        }
+        var rawType = type;
+        if (!isStaticAccess && !isExplicitInterfaceAccess)
+            type = NormalizeIndirectIntrinsicType(context, type);
 
         var handle = context.GetType(type);
         if (!handle.HasValue)
@@ -421,7 +491,7 @@ public sealed partial class SemanticModel
             }
 
             var subBase = typeArgs.Count > 0 ? baseType.Substitute(typeArgs) : baseType;
-            AddTypeMemberCompletions(subBase, isStaticAccess, isExplicitInterfaceAccess, currentType, currentExtension, results, seen, visitedTypes);
+            AddTypeMemberCompletions(subBase, isStaticAccess, isExplicitInterfaceAccess, currentType, currentExtension, results, seen, visitedTypes, visitedDerefTypes, derefDepth);
         }
 
         // Matching extensions (filtered by extension visibility & explicit-interface hiding)
@@ -446,11 +516,15 @@ public sealed partial class SemanticModel
             }
         }
 
-        // Owning indirection dereference forwarding (e.g. Box<T> exposing T's non-InterfaceScoped instance members)
-        if (!isStaticAccess && !isExplicitInterfaceAccess &&
-            new OwnershipTypeClassifier(context).IsOwningIndirection(type, out var pointeeType))
+        // Bounded Arrow / ArrowMut / owning-indirection auto-deref forwarding
+        if (!isStaticAccess && !isExplicitInterfaceAccess && derefDepth < 16)
         {
-            AddTypeMemberCompletions(pointeeType, isStaticAccess: false, isExplicitInterfaceAccess: false, currentType, currentExtension, results, seen, visitedTypes);
+            visitedDerefTypes ??= [];
+            if (visitedDerefTypes.Add(rawType) &&
+                TryResolveArrowDerefTarget(context, rawType, out var targetType))
+            {
+                AddTypeMemberCompletions(targetType, isStaticAccess: false, isExplicitInterfaceAccess: false, currentType, currentExtension, results, seen, visitedTypes: null, visitedDerefTypes, derefDepth + 1);
+            }
         }
     }
 
@@ -854,9 +928,10 @@ public sealed partial class SemanticModel
     private static void AddCompletionKeywords(bool inTypePosition, List<CompletionItemInfo> results, HashSet<string> seen)
     {
         string[] keywords = inTypePosition
-            ? ["mut", "dyn", "derived", "func", "global"]
+            ? ["mut", "dyn", "derive", "func", "global"]
             : [
                 "func", "struct", "class", "interface", "enum", "union", "extension", "alias", "const",
+                "macro", "procmacro",
                 "if", "else", "match", "return", "yield", "let", "mut", "var", "global",
                 "while", "for", "in", "break", "continue", "using", "namespace",
                 "new", "as", "where", "public", "private", "internal", "protected", "static",
@@ -936,7 +1011,190 @@ public sealed partial class SemanticModel
             case EnumVariantSymbol ev:
                 results.Add(new CompletionItemInfo(label, "enumMember", label, doc));
                 break;
+            case MacroSymbol ms:
+                AddMacroCompletionItem(ms, prefixWithDollar: true, results, seen);
+                break;
+            case ProcMacroSymbol pm:
+                AddProcMacroCompletionItem(pm, prefixWithDollar: pm.MacroKind != ProcMacroKind.Derive, results, seen);
+                break;
         }
+    }
+
+    /// <summary> Adds a declarative macro completion item, optionally prefixed with <c>$</c>. </summary>
+    private void AddMacroCompletionItem(MacroSymbol m, bool prefixWithDollar, List<CompletionItemInfo> results, HashSet<string> seen)
+    {
+        string insert = prefixWithDollar ? "$" + m.Name.Text : m.Name.Text;
+        if (!seen.Add(insert))
+            return;
+        results.Add(new CompletionItemInfo(insert, "macro", $"macro ${m.Name.Text}", GetSymbolDocumentation(m)));
+    }
+
+    /// <summary> Adds a procedural macro completion item, optionally prefixed with <c>$</c>. </summary>
+    private void AddProcMacroCompletionItem(ProcMacroSymbol pm, bool prefixWithDollar, List<CompletionItemInfo> results, HashSet<string> seen)
+    {
+        bool needsDollar = prefixWithDollar && pm.MacroKind != ProcMacroKind.Derive;
+        string insert = needsDollar ? "$" + pm.Name.Text : pm.Name.Text;
+        if (!seen.Add(insert))
+            return;
+        results.Add(new CompletionItemInfo(insert, "macro", FormatProcMacroSignature(pm), GetSymbolDocumentation(pm)));
+    }
+
+    /// <summary>
+    /// Detects <c>$</c>, <c>[$</c>, and <c>[$Derive(</c> completion contexts at <paramref name="offset"/>
+    /// and populates matching declarative/procedural macros.
+    /// </summary>
+    private bool TryAddMacroCompletionsAtOffset(
+        SourceText source,
+        int identStart,
+        int offset,
+        Scope cursorScope,
+        SymbolHandle? currentType,
+        ExtensionSymbol? currentExtension,
+        List<CompletionItemInfo> results,
+        HashSet<string> seen)
+    {
+        var context = Compilation.Context;
+
+        // 1. Inside [$Derive(...)] trait argument list -> suggest procmacro derive traits
+        if (IsInsideDeriveAttributeArgs(source, offset))
+        {
+            foreach (var pm in GetAccessibleProcMacros(ProcMacroKind.Derive, cursorScope, currentType, currentExtension))
+                AddProcMacroCompletionItem(pm, prefixWithDollar: false, results, seen);
+            return true;
+        }
+
+        // 2. Right after '$' -> suggest attribute proc macros after '[' or function/declarative macros elsewhere
+        if (identStart > 0 && source[identStart - 1] == '$')
+        {
+            bool isAttributeMacroContext = IsInsideAttributeBracketBeforeDollar(source, identStart - 1);
+            if (isAttributeMacroContext)
+            {
+                foreach (var pm in GetAccessibleProcMacros(ProcMacroKind.Attribute, cursorScope, currentType, currentExtension))
+                    AddProcMacroCompletionItem(pm, prefixWithDollar: false, results, seen);
+            }
+            else
+            {
+                foreach (var pm in GetAccessibleProcMacros(ProcMacroKind.Function, cursorScope, currentType, currentExtension))
+                    AddProcMacroCompletionItem(pm, prefixWithDollar: false, results, seen);
+
+                foreach (var m in GetAccessibleDeclarativeMacros(cursorScope))
+                    AddMacroCompletionItem(m, prefixWithDollar: false, results, seen);
+            }
+            return true;
+        }
+
+        return false;
+    }
+
+    /// <summary> Enumerates procedural macros of <paramref name="kind"/> accessible from the current compilation context. </summary>
+    private IEnumerable<ProcMacroSymbol> GetAccessibleProcMacros(
+        ProcMacroKind kind,
+        Scope cursorScope,
+        SymbolHandle? currentType,
+        ExtensionSymbol? currentExtension)
+    {
+        var context = Compilation.Context;
+        var yielded = new HashSet<SymbolHandle>();
+
+        foreach (var pm in context.ProcMacroSymbols)
+        {
+            if (pm.MacroKind != kind)
+                continue;
+            if (pm.ContainingSymbol is { } cs && cs != currentType &&
+                pm.Syntax.Modifiers.Any(mod => mod.MatchingKind == MatchingKeywordKind.Private))
+            {
+                continue;
+            }
+            var h = ResolutionContext.GetHandle(pm);
+            if (yielded.Add(h))
+                yield return pm;
+        }
+
+        foreach (var ext in context.ReferencedProjects)
+        {
+            foreach (var pm in ext.ProcMacroSymbols)
+            {
+                if (pm.MacroKind != kind)
+                    continue;
+                var h = ResolutionContext.GetHandle(pm);
+                if (pm.Syntax.Modifiers.Any(mod => mod.MatchingKind == MatchingKeywordKind.Public) && yielded.Add(h))
+                    yield return pm;
+            }
+        }
+    }
+
+    /// <summary> Enumerates declarative macros available across the current module and its referenced modules. </summary>
+    private IEnumerable<MacroSymbol> GetAccessibleDeclarativeMacros(Scope cursorScope)
+    {
+        var context = Compilation.Context;
+        var yielded = new HashSet<string>(StringComparer.Ordinal);
+
+        for (Scope? s = cursorScope; s is not null; s = s.Parent)
+        {
+            foreach (var sym in s.Symbols.Values)
+            {
+                if (sym is MacroSymbol ms && yielded.Add(ms.Name.Text))
+                    yield return ms;
+            }
+        }
+
+        foreach (var mod in GetAllSearchModules(context))
+        {
+            foreach (var m in mod.MacroSymbols)
+            {
+                bool isPublic = m.Syntax.Modifiers.Any(modTok => modTok.MatchingKind == MatchingKeywordKind.Public);
+                if ((ReferenceEquals(mod, context) || isPublic) && yielded.Add(m.Name.Text))
+                    yield return m;
+            }
+        }
+    }
+
+    /// <summary> Checks whether a leading <c>$</c> sits immediately inside an attribute bracket list (<c>[</c> or comma). </summary>
+    private static bool IsInsideAttributeBracketBeforeDollar(SourceText source, int dollarOffset)
+    {
+        int i = dollarOffset - 1;
+        while (i >= 0 && char.IsWhiteSpace(source[i]))
+            i--;
+        return i >= 0 && (source[i] == '[' || source[i] == ',');
+    }
+
+    /// <summary> Checks whether <paramref name="offset"/> is positioned inside a <c>[$Derive(...)]</c> argument list. </summary>
+    private static bool IsInsideDeriveAttributeArgs(SourceText source, int offset)
+    {
+        int parenDepth = 0;
+        int i = offset - 1;
+        while (i >= 0)
+        {
+            char c = source[i];
+            if (c == ')') parenDepth++;
+            else if (c == '(')
+            {
+                if (parenDepth == 0)
+                {
+                    int end = i;
+                    while (end > 0 && (source[end - 1] == ' ' || source[end - 1] == '\t'))
+                        end--;
+                    int start = end;
+                    while (start > 0 && IsIdentifierChar(source[start - 1]))
+                        start--;
+                    string attrName = start < end ? source.ToString(new TextSpan(start, end - start)) : "";
+                    if (attrName != "Derive")
+                        return false;
+                    if (start > 0 && source[start - 1] == '$')
+                        start--;
+                    while (start > 0 && char.IsWhiteSpace(source[start - 1]))
+                        start--;
+                    return start > 0 && (source[start - 1] == '[' || source[start - 1] == ',');
+                }
+                parenDepth--;
+            }
+            else if (c is ';' or '{' or '}' or ']')
+            {
+                return false;
+            }
+            i--;
+        }
+        return false;
     }
 
     /// <summary> Maps a semantic <see cref="Resolution.TypeKind"/> to an LSP completion item kind string. </summary>
@@ -979,6 +1237,15 @@ public sealed partial class SemanticModel
                     parameters.Add(new ParameterItemInfo($"{p.Name.Text}: {p.Type.ToDisplayString(Compilation.Context)}", null));
             }
             label = $"func {m.Name.Text}({string.Join(", ", parameters.Select(p => p.Label))}) -> {m.ReturnType.ToDisplayString(Compilation.Context)}";
+        }
+        else if (symbol is ProcMacroSymbol pm)
+        {
+            foreach (var h in pm.Parameters)
+            {
+                if (Compilation.Context.GetParameterSymbol(h) is { } p)
+                    parameters.Add(new ParameterItemInfo($"{p.Name.Text}: {p.Type.ToDisplayString(Compilation.Context)}", null));
+            }
+            label = FormatProcMacroSignature(pm);
         }
 
         return new SignatureItemInfo(label, null, parameters);

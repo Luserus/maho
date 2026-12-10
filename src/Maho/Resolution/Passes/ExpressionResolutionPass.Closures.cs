@@ -103,6 +103,27 @@ internal sealed partial class ExpressionResolutionPass
         Scope scope,
         SymbolHandle containingFunction)
     {
+        if (member is PropertySymbol prop)
+        {
+            if (!prop.Flags.HasFlag(FunctionFlags.Static) &&
+                !isTypeAccess &&
+                !simpleAssignmentLhsTargets.Contains(access) &&
+                prop.GetterReceiver is { } grH &&
+                context.GetParameterSymbol(grH) is { IsReceiver: true } getRecv &&
+                IsMutableReceiverKind(getRecv.ReceiverKind) &&
+                !IsMemberAccessReceiverMutableForMutMethod(access, scope, containingFunction))
+            {
+                context.Diagnostics.ReportCannotMutateImmutable(
+                    access.Identifier.Span,
+                    $"receiver of '{prop.Name.Text}'",
+                    $"property getter requires '{FormatReceiverKind(getRecv.ReceiverKind)}'",
+                    access.GetSource());
+                return TypeRef.Error;
+            }
+
+            return resolvedType;
+        }
+
         if (member is not MethodSymbol method)
             return resolvedType;
 
@@ -162,6 +183,12 @@ internal sealed partial class ExpressionResolutionPass
         Scope scope,
         SymbolHandle containingFunction)
     {
+        if (context.ResolvedTree.TryGetArrowTargetType(access, out var recordedTarget))
+        {
+            TryUpgradeArrowHopsToMutable(access, scope, containingFunction, out var upgradedTarget);
+            return IsTypeMutableIndirection(upgradedTarget != default ? upgradedTarget : recordedTarget);
+        }
+
         var baseType = context.GetExpressionType(access.Expression) ?? TypeRef.Unresolved;
         if (access.Dot.Kind == TokenKind.MinusGreaterThan)
         {
@@ -221,7 +248,7 @@ internal sealed partial class ExpressionResolutionPass
             while (rawCapType.SpecialType is AliasSemanticType al)
                 rawCapType = al.IsUnsafe
                     ? TypeRef.Pointer(al.TargetType, al.IsMutable && cap.IsMutable)
-                    : TypeRef.Reference(al.TargetType, al.IsMutable && cap.IsMutable);
+                    : TypeRef.Reference(al.TargetType, al.IsMutable && cap.IsMutable, lifetime: al.Lifetime);
 
             if (cap.IsMove)
             {
@@ -241,7 +268,7 @@ internal sealed partial class ExpressionResolutionPass
             else
             {
                 var capRef = rawCapType.SpecialType is ReferenceSemanticType r
-                    ? TypeRef.Reference(r.ElementType, isMutable: false)
+                    ? TypeRef.Reference(r.ElementType, isMutable: false, lifetime: r.Lifetime)
                     : TypeRef.Reference(rawCapType, isMutable: false);
                 fields.Add((cap.Symbol.Name.Text, capRef, false));
             }
@@ -288,17 +315,17 @@ internal sealed partial class ExpressionResolutionPass
         var baseTypes = new List<TypeRef>();
         var linearizedBases = new List<SymbolHandle> { closureHandle };
 
-        if (context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Struct, out var structH))
+        if (context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Struct, out var structH))
         {
             baseTypes.Add(TypeRef.Resolved(structH));
             linearizedBases.Add(structH);
         }
-        if (context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.ValueType, out var valTypeH))
+        if (context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.ValueType, out var valTypeH))
         {
             linearizedBases.Add(valTypeH);
             RegisterSynthesizedBaseDerivedConformances(closureHandle, closureSelf, context.UnwrapAlias(valTypeH));
         }
-        if (context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Move, out var moveH))
+        if (context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Move, out var moveH))
         {
             baseTypes.Add(TypeRef.Resolved(moveH));
             linearizedBases.Add(moveH);

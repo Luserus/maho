@@ -147,7 +147,7 @@ internal sealed partial class ExpressionResolutionPass
                 var symList = catchScope.GetLocalSymbols(varPart);
                 if (symList.Count > 0 && symList[0] is LocalVariableSymbol local)
                 {
-                    local.Type = boundType ?? (context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Throwable, out var th) ? TypeRef.Resolved(th) : TypeRef.Unresolved);
+                    local.Type = boundType ?? (context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Throwable, out var th) ? TypeRef.Resolved(th) : TypeRef.Unresolved);
                 }
             }
 
@@ -217,7 +217,7 @@ internal sealed partial class ExpressionResolutionPass
                 changed = true;
             }
             else if (pointee.SpecialType is GenericSemanticType gen &&
-                     context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Reference, out var refH) &&
+                     context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Reference, out var refH) &&
                      gen.TargetHandle == refH)
             {
                 pointee = gen.TypeArguments.Count > 0 ? gen.TypeArguments[0] : TypeRef.Unresolved;
@@ -225,7 +225,7 @@ internal sealed partial class ExpressionResolutionPass
             }
         }
 
-        if (context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Throwable, out var throwableHandle))
+        if (context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Throwable, out var throwableHandle))
         {
             var throwableType = TypeRef.Resolved(throwableHandle);
             if (!throwableType.IsAssignableFrom(pointee, context))
@@ -1198,9 +1198,9 @@ internal sealed partial class ExpressionResolutionPass
                         continue;
 
                     bool isMatch = method.Flags.HasFlag(FunctionFlags.InterfaceScoped)
-                        ? method.ExplicitInterfaceName is { } ein && (ein.Last.Equals(ifaceSym.Name) || ein.Last.Text == ifaceSym.Name.Text)
+                        ? method.ExplicitInterfaceName is { } ein && ein.Last.MatchesName(ifaceSym.Name)
                         : context.GetMethodSymbol(candidate.MethodHandle) is { } opM &&
-                          method.Name.Text == opM.Name.Text;
+                          method.Name.MatchesName(opM.Name);
                     if (!isMatch)
                         continue;
 
@@ -1448,7 +1448,7 @@ internal sealed partial class ExpressionResolutionPass
             return TypeRef.Error;
         }
 
-        if (context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.ValueType, out var valTypeH) &&
+        if (context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.ValueType, out var valTypeH) &&
             !IsDerivedFromValueType(targetType, valTypeH))
         {
             context.Diagnostics.ReportObjectCreationNotSupported(
@@ -1677,18 +1677,34 @@ internal sealed partial class ExpressionResolutionPass
     private Dictionary<SymbolHandle, TypeRef> BuildGenericSubstitutionMap(TypeRef targetType)
     {
         var subs = new Dictionary<SymbolHandle, TypeRef>();
-        if (targetType.SpecialType is GenericSemanticType gst && targetType.Handle is { } h)
+        if (targetType.Handle is not { } h)
+            return subs;
+
+        var sym = context.GetSymbol(context.UnwrapAlias(h));
+        IReadOnlyList<SymbolHandle> gpHandles = sym switch
         {
-            var sym = context.GetSymbol(context.UnwrapAlias(h));
-            IReadOnlyList<SymbolHandle> gpHandles = sym switch
-            {
-                TypeSymbol ts => ts.GenericParameters,
-                NestedTypeSymbol nts => nts.GenericParameters,
-                _ => []
-            };
-            for (int i = 0; i < gpHandles.Count && i < gst.TypeArguments.Count; i++)
-                subs[gpHandles[i]] = gst.TypeArguments[i];
-        }
+            TypeSymbol ts => ts.GenericParameters,
+            NestedTypeSymbol nts => nts.GenericParameters,
+            _ => []
+        };
+        if (gpHandles.Count == 0)
+            return subs;
+
+        IReadOnlyList<TypeRef>? args = targetType.SpecialType switch
+        {
+            GenericSemanticType gst => gst.TypeArguments,
+            SliceSemanticType sl => [sl.ElementType],
+            ArraySemanticType arr => [arr.ElementType],
+            OptionalSemanticType opt => [opt.ElementType],
+            PointerSemanticType ptr => [ptr.ElementType],
+            ReferenceSemanticType rf => [rf.ElementType],
+            _ => null
+        };
+        if (args is null)
+            return subs;
+
+        for (int i = 0; i < gpHandles.Count && i < args.Count; i++)
+            subs[gpHandles[i]] = args[i];
         return subs;
     }
 
@@ -2026,7 +2042,7 @@ internal sealed partial class ExpressionResolutionPass
             {
                 context.Diagnostics.ReportInheritanceOrOverrideError(
                     derivedArg.GetSpan() ?? derivedArg.DerivedKeyword.Span,
-                    "'derived' generic type argument is only allowed in a base interface's generic arguments on a struct, class, enum, or union",
+                    "'derive' generic type argument is only allowed in a base interface's generic arguments on a struct, class, enum, or union",
                     derivedArg.GetSource());
             }
             return ResolveTypeSyntax(derivedArg.TargetType, scope, reportDiagnostics, isTraitBoundContext, isDynTargetContext, allowAlias);
@@ -2076,7 +2092,7 @@ internal sealed partial class ExpressionResolutionPass
         {
             if (tuple.Elements.Count == 0)
             {
-                context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Tuple, out var emptyTupleH);
+                context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Tuple, out var emptyTupleH);
                 context.RecordIntrinsicTypeReference(tuple, KnownIntrinsics.Tuple);
                 return emptyTupleH != default ? TypeRef.Tuple([], emptyTupleH) : TypeRef.EmptyTuple;
             }
@@ -2084,7 +2100,7 @@ internal sealed partial class ExpressionResolutionPass
             var elements = new List<TupleElement>(tuple.Elements.Count);
             foreach (var elem in tuple.Elements)
                 elements.Add(new TupleElement(ResolveTypeSyntax(elem.Type, scope, reportDiagnostics), elem.Name?.Value));
-            context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Tuple, out var tupleHandle);
+            context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Tuple, out var tupleHandle);
             context.RecordIntrinsicTypeReference(tuple, KnownIntrinsics.Tuple);
             return TypeRef.Tuple(elements, tupleHandle != default ? tupleHandle : null);
         }
@@ -2115,7 +2131,7 @@ internal sealed partial class ExpressionResolutionPass
             {
                 if (reportDiagnostics && !inner.IsError && !inner.IsSized(context))
                     context.Diagnostics.ReportGenericConstraintNotSized(modified.Type.GetSpan() ?? default, inner.ToDisplayString(context), "T", KnownIntrinsics.Optional, "Sized", modified.GetSource());
-                context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Optional, out var optH);
+                context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Optional, out var optH);
                 context.RecordIntrinsicTypeReference(optMod, KnownIntrinsics.Optional);
                 return TypeRef.Optional(inner, optH != default ? optH : null);
             }
@@ -2124,7 +2140,7 @@ internal sealed partial class ExpressionResolutionPass
             {
                 if (reportDiagnostics && !inner.IsError && !inner.IsSized(context))
                     context.Diagnostics.ReportGenericConstraintNotSized(modified.Type.GetSpan() ?? default, inner.ToDisplayString(context), "T", KnownIntrinsics.Slice, "Sized", modified.GetSource());
-                context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Slice, out var sliceH);
+                context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Slice, out var sliceH);
                 context.RecordIntrinsicTypeReference(sliceMod, KnownIntrinsics.Slice);
                 return TypeRef.Slice(inner, sliceMod.Dimension, sliceH != default ? sliceH : null);
             }
@@ -2133,7 +2149,7 @@ internal sealed partial class ExpressionResolutionPass
             {
                 if (reportDiagnostics && !inner.IsError && !inner.IsSized(context))
                     context.Diagnostics.ReportGenericConstraintNotSized(modified.Type.GetSpan() ?? default, inner.ToDisplayString(context), "T", KnownIntrinsics.Array, "Sized", modified.GetSource());
-                context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Array, out var arrH);
+                context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Array, out var arrH);
                 context.RecordIntrinsicTypeReference(arrMod, KnownIntrinsics.Array);
                 return TypeRef.Array(inner, arrMod.Sizes.ToList(), arrH != default ? arrH : null);
             }
@@ -2412,7 +2428,7 @@ internal sealed partial class ExpressionResolutionPass
         bool isTraitBoundContext = false,
         bool isDynTargetContext = false)
     {
-        if (context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Optional, out var optH) &&
+        if (context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Optional, out var optH) &&
             handle == optH &&
             genericArgSyntax.Count == 1)
         {
@@ -2448,7 +2464,7 @@ internal sealed partial class ExpressionResolutionPass
             context.ValidateGenericTypeArgumentConformances(handle, genericArgSyntax.ToList(), typeArgs, scope, default, reportDiagnostics);
 
         var unwrapped = context.UnwrapAlias(handle);
-        if (context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Slice, out var sliceH) && unwrapped == sliceH && typeArgs.Count >= 1)
+        if (context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Slice, out var sliceH) && unwrapped == sliceH && typeArgs.Count >= 1)
         {
             int dim = 1;
             if (genericArgSyntax.Count >= 2 && genericArgSyntax[1] is LiteralGenericArgument lit && int.TryParse(lit.Expression.Literal.Value, out int parsedDim) && parsedDim >= 1)
@@ -2456,7 +2472,7 @@ internal sealed partial class ExpressionResolutionPass
             return TypeRef.Slice(typeArgs[0], dim, sliceH);
         }
 
-        if (context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Array, out var arrH) && unwrapped == arrH && typeArgs.Count >= 2 && genericArgSyntax.Count >= 2 &&
+        if (context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Array, out var arrH) && unwrapped == arrH && typeArgs.Count >= 2 && genericArgSyntax.Count >= 2 &&
             DeclarationResolutionPass.TryExtractArraySizeExpression(genericArgSyntax[1], out var firstSizeExpr))
         {
             var sizes = new List<Expression> { firstSizeExpr };
@@ -2468,10 +2484,10 @@ internal sealed partial class ExpressionResolutionPass
             return TypeRef.Array(typeArgs[0], sizes, arrH);
         }
 
-        if (context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Delegate, out var delH) && unwrapped == delH && typeArgs.Count >= 1)
+        if (context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Delegate, out var delH) && unwrapped == delH && typeArgs.Count >= 1)
             return TypeRef.Delegate(typeArgs[0], typeArgs.Skip(1).ToList());
 
-        if (context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Tuple, out var tupleH) && unwrapped == tupleH)
+        if (context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Tuple, out var tupleH) && unwrapped == tupleH)
             return TypeRef.Tuple(typeArgs.Select(t => new TupleElement(t, null)).ToList(), tupleH);
 
         return TypeRef.Generic(handle, leafName, typeArgs);

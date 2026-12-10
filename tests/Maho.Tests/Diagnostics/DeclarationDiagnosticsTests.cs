@@ -315,6 +315,48 @@ public sealed class DeclarationDiagnosticsTests
     }
 
     [Fact]
+    public void DuplicateVariable_LocalAndParamSameScope_EmitsMH0535_WhileInnerBlockShadows()
+    {
+        var sameScope = Compilation.FromSource("""
+            public struct Val;
+            public func Test(Val p) -> ()
+            {
+                Val a;
+                Val a;
+                Val p;
+            }
+            """);
+
+        Assert.True(sameScope.HasErrors);
+        Assert.Equal(2, sameScope.Diagnostics.Count(d => d.Code == "MH0535"));
+
+        var dupParam = Compilation.FromSource("""
+            public struct Val;
+            public func Test(Val p, Val p) -> ()
+            {
+            }
+            """);
+
+        Assert.True(dupParam.HasErrors);
+        var paramDiag = Assert.Single(dupParam.Diagnostics, d => d.Code == "MH0535");
+        Assert.Contains("variable 'p' is already declared", paramDiag.Message);
+
+        var shadowed = Compilation.FromSource("""
+            public struct Val;
+            public func Test(Val p) -> ()
+            {
+                Val a;
+                {
+                    Val a;
+                    Val p;
+                }
+            }
+            """);
+
+        Assert.DoesNotContain(shadowed.Diagnostics, d => d.Code == "MH0535");
+    }
+
+    [Fact]
     public void DuplicateProperty_EmitsMH0536()
     {
         var compilation = Compilation.FromSource("""

@@ -26,7 +26,7 @@ internal sealed class DerivedSelfSemanticType : SemanticType
     public override int GetHashCode() => HashCode.Combine(Kind, BaseTypeHandle);
 
     /// <inheritdoc/>
-    public override string ToString() => $"derived {BaseTypeHandle}";
+    public override string ToString() => $"derive {BaseTypeHandle}";
 
     /// <inheritdoc/>
     public override string ToDisplayString(ResolutionContext? context = null)
@@ -35,7 +35,7 @@ internal sealed class DerivedSelfSemanticType : SemanticType
             return ToString();
 
         var name = context.GetSymbol(BaseTypeHandle)?.Name.Text ?? BaseTypeHandle.ToString();
-        return $"derived {name}";
+        return $"derive {name}";
     }
 }
 

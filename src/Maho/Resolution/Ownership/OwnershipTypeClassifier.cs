@@ -402,11 +402,11 @@ internal sealed class OwnershipTypeClassifier
         {
             return method.ExplicitInterfaceName is { } ein &&
                    ifaceSym is not null &&
-                   (ein.Last.Equals(ifaceSym.Name) || ein.Last.Text == ifaceSym.Name.Text);
+                   ein.Last.MatchesName(ifaceSym.Name);
         }
 
         return context.GetSymbol(cand.MethodHandle) is MethodSymbol opMethod &&
-               method.Name.Text == opMethod.Name.Text;
+               method.Name.MatchesName(opMethod.Name);
     }
 
     /// <summary>
@@ -538,7 +538,7 @@ internal sealed class OwnershipTypeClassifier
 
         if (cur is LiteralExpression lit && lit.Literal.MatchingKind == MatchingKeywordKind.This)
             return true;
-        if (cur is IdentifierNameExpression id && id.Identifier.Value == "this")
+        if (cur is IdentifierNameExpression id && id.Identifier.Matches("this"))
             return true;
         if (context.ResolvedTree.TryGetReference(cur, out var recvH) &&
             context.GetParameterSymbol(recvH) is { } param &&
@@ -591,7 +591,7 @@ internal sealed class OwnershipTypeClassifier
         if (typeKind != TypeKind.Struct)
             return false;
 
-        if (context.DiscoveredIntrinsics.TryGetIntrinsicName(handle, out _))
+        if (context.DiscoveredIntrinsics.IsIntrinsicType(handle))
             return false;
 
         if (GetAllStructFields(type).Count > 0)
@@ -614,8 +614,8 @@ internal sealed class OwnershipTypeClassifier
                 _ => null
             };
             if (baseKind == TypeKind.Struct &&
-                context.DiscoveredIntrinsics.TryGetIntrinsicName(baseUnwrapped, out var baseIntr) &&
-                baseIntr is not (KnownIntrinsics.ValueType or KnownIntrinsics.Struct))
+                context.DiscoveredIntrinsics.TryGetKind(baseUnwrapped, out var baseIntrKind) &&
+                baseIntrKind is not (IntrinsicTypeKind.ValueType or IntrinsicTypeKind.Struct))
             {
                 return false;
             }
@@ -775,7 +775,7 @@ internal sealed class OwnershipTypeClassifier
 
         if (HasLifecycleOperator(handle, OperatorKind.Destructor) ||
             HasLifecycleOperator(handle, OperatorKind.Move) ||
-            HasIntrinsicLifecycleInterface(handle, KnownIntrinsics.Move))
+            HasIntrinsicLifecycleInterface(handle, IntrinsicTypeKind.Move))
             return OwnershipKind.Move;
 
         // Check linearized non-interface ancestors (e.g. Move base structs, even without visible fields).
@@ -791,8 +791,8 @@ internal sealed class OwnershipTypeClassifier
             var bSym = context.GetSymbol(ubh);
             if (bSym is TypeSymbol { TypeKind: TypeKind.Interface } or NestedTypeSymbol { TypeKind: TypeKind.Interface })
                 continue;
-            if (context.DiscoveredIntrinsics.TryGetIntrinsicName(ubh, out var intrName) &&
-                intrName is KnownIntrinsics.ValueType or KnownIntrinsics.Struct or KnownIntrinsics.Enum)
+            if (context.DiscoveredIntrinsics.TryGetKind(ubh, out var intrKind) &&
+                intrKind is IntrinsicTypeKind.ValueType or IntrinsicTypeKind.Struct or IntrinsicTypeKind.Enum)
                 continue;
             if (Classify(TypeRef.Resolved(ubh)) == OwnershipKind.Move)
                 return OwnershipKind.Move;
@@ -817,9 +817,9 @@ internal sealed class OwnershipTypeClassifier
     /// Operator discovery owns the mapping from Copy/Move/Destructor to their canonical interface
     /// symbols. This keeps ownership analysis independent of user spelling or interface aliases.
     /// </remarks>
-    private bool HasIntrinsicLifecycleInterface(SymbolHandle typeHandle, string intrinsicName)
+    private bool HasIntrinsicLifecycleInterface(SymbolHandle typeHandle, IntrinsicTypeKind intrinsicKind)
     {
-        if (!context.DiscoveredIntrinsics.TryGet(intrinsicName, out var targetH))
+        if (!context.DiscoveredIntrinsics.TryGet(intrinsicKind, out var targetH))
             return false;
 
         if (TypeRef.IsSubtypeOf(typeHandle, targetH, context))

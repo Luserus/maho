@@ -39,7 +39,7 @@ internal sealed class ParameterSymbol : Symbol
         var unwrapped = TypeRef.UnwrapDyn(paramType);
         if (unwrapped.SpecialType is AliasSemanticType { IsUnsafe: false } aliasParam)
         {
-            var refType = TypeRef.Reference(aliasParam.TargetType, isMutable: aliasParam.IsMutable || hasMutModifier);
+            var refType = TypeRef.Reference(aliasParam.TargetType, isMutable: aliasParam.IsMutable || hasMutModifier, lifetime: aliasParam.Lifetime);
             return (isDyn ? TypeRef.Dyn(refType, isExplicitDyn: isExplicitDyn) : refType, true);
         }
         return (paramType, false);

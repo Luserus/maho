@@ -8,16 +8,19 @@ namespace Maho.Resolution.Macros;
 internal sealed record ExtractedAttributeMacroInvocation(
     ProcMacroKind Kind,
     NamedSyntax MacroName,
-    IReadOnlyList<IReadOnlyList<Token>> ProcArguments,
+    IReadOnlyList<TokenStream> ProcArguments,
     Token AnchorToken,
     TextSpan SiteSpan,
     SourceText? SiteSource,
     IReadOnlyList<AttributeListSyntax> UpdatedAttributes,
-    bool StripMacroAttribute);
+    bool StripMacroAttribute,
+    IReadOnlyList<AttributeListSyntax> OriginalAttributes,
+    int ListIndex,
+    int AppIndex);
 
 /// <summary>
-/// Losslessly extracts <c>[$Attr]</c> and contextual <c>[derive(...)]</c> invocations directly from
-/// parsed AST tokens using <see cref="SyntaxTokenCollector"/>, without raw source-text slicing or re-lexing.
+/// Losslessly extracts <c>[$Attr]</c> procedural attribute macro invocations (including <c>[$Derive(...)]</c>)
+/// directly from parsed AST tokens using <see cref="SyntaxTokenCollector"/>, without raw source-text slicing or re-lexing.
 /// </summary>
 internal static class LosslessAttributeExtractor
 {
@@ -119,7 +122,7 @@ internal static class LosslessAttributeExtractor
         return lists.Count > 0;
     }
 
-    /// <summary>Scans a declaration's attribute lists for the first transformative <c>[$Attr]</c> or additive <c>[derive(...)]</c> invocation.</summary>
+    /// <summary>Scans a declaration's attribute lists for the first <c>[$Attr]</c> procedural attribute macro invocation.</summary>
     private static bool TryExtractCore(
         SyntaxNode declNode,
         IReadOnlyList<AttributeListSyntax> attributeLists,
@@ -134,59 +137,37 @@ internal static class LosslessAttributeExtractor
             for (int appIdx = 0; appIdx < list.Attributes.Count; appIdx++)
             {
                 var app = list.Attributes[appIdx];
+                if (!app.IsMacroAttribute)
+                    continue;
 
-                // 1. Transformative attribute proc macro: [$Name] or [$Name(args...)]
-                if (app.IsMacroAttribute)
-                {
-                    var argsTokens = CollectSeparatedExpressionTokens(app.Arguments);
-                    var itemTokens = CollectTargetTokensWithoutAttribute(declNode, list, app, appIdx);
+                var argsTokens = CollectSeparatedExpressionTokens(app.Arguments);
+                var itemTokens = CollectTargetTokensWithoutAttribute(declNode, list, app, appIdx);
 
-                    var anchor = app.DollarToken ?? GetTrailingNameToken(app.Name, fallbackSource);
-                    var siteSpan = app.GetSpan() ?? list.GetSpan() ?? declNode.GetSpan() ?? default;
-                    var siteSource = anchor.Source ?? declNode.GetSource() ?? fallbackSource;
+                var anchor = app.DollarToken ?? GetTrailingNameToken(app.Name, fallbackSource);
+                var siteSpan = app.GetSpan() ?? list.GetSpan() ?? declNode.GetSpan() ?? default;
+                var siteSource = anchor.Source ?? declNode.GetSource() ?? fallbackSource;
 
-                    extracted = new ExtractedAttributeMacroInvocation(
-                        ProcMacroKind.Attribute,
-                        app.Name,
-                        [argsTokens, itemTokens],
-                        anchor,
-                        siteSpan,
-                        siteSource,
-                        attributeLists,
-                        StripMacroAttribute: true);
-                    return true;
-                }
-
-                // 2. Additive contextual derive macro: [derive(TraitA, TraitB)]
-                if (app.DollarToken is null &&
-                    app.Name is SimpleName { Name.Value: "derive" } &&
-                    app.Arguments.Count > 0 &&
-                    TryExtractDeriveName(app.Arguments[0], out var deriveName, out var anchorToken))
-                {
-                    var itemTokens = CollectTargetTokensWithoutAttribute(declNode, list, app, appIdx);
-                    var updated = BuildAttributesWithoutDeriveArg(attributeLists, listIdx, appIdx, argIndex: 0);
-                    var siteSpan = app.Arguments[0].GetSpan() ?? app.GetSpan() ?? default;
-                    var siteSource = anchorToken.Source ?? declNode.GetSource() ?? fallbackSource;
-
-                    extracted = new ExtractedAttributeMacroInvocation(
-                        ProcMacroKind.Derive,
-                        deriveName!,
-                        [itemTokens],
-                        anchorToken,
-                        siteSpan,
-                        siteSource,
-                        updated,
-                        StripMacroAttribute: false);
-                    return true;
-                }
+                extracted = new ExtractedAttributeMacroInvocation(
+                    ProcMacroKind.Attribute,
+                    app.Name,
+                    [argsTokens, itemTokens],
+                    anchor,
+                    siteSpan,
+                    siteSource,
+                    attributeLists,
+                    StripMacroAttribute: true,
+                    attributeLists,
+                    listIdx,
+                    appIdx);
+                return true;
             }
         }
 
         return false;
     }
 
-    /// <summary>Extracts a simple or scope-qualified macro name and anchor token from a <c>derive(...)</c> argument expression.</summary>
-    private static bool TryExtractDeriveName(Expression expr, out NamedSyntax? name, out Token anchor)
+    /// <summary>Extracts a simple or scope-qualified macro name and anchor token from a <c>[$Derive(...)]</c> argument expression.</summary>
+    internal static bool TryExtractDeriveName(Expression expr, out NamedSyntax? name, out Token anchor)
     {
         switch (expr)
         {
@@ -210,21 +191,21 @@ internal static class LosslessAttributeExtractor
         }
     }
 
-    /// <summary>Flattens a comma-separated list of attribute argument expressions and their separator tokens into a single token list.</summary>
-    private static List<Token> CollectSeparatedExpressionTokens(SeparatedSyntaxList<Expression> expressions)
+    /// <summary>Flattens a comma-separated list of attribute argument expressions and their separator tokens into a single token stream.</summary>
+    private static TokenStream CollectSeparatedExpressionTokens(SeparatedSyntaxList<Expression> expressions)
     {
-        var tokens = new List<Token>();
+        var tokens = new TokenStreamBuilder();
         for (int i = 0; i < expressions.Count; i++)
         {
             tokens.AddRange(SyntaxTokenCollector.CollectTokens(expressions[i]));
             if (expressions.GetSeparator(i) is Token sep)
                 tokens.Add(sep);
         }
-        return tokens;
+        return tokens.ToTokenStream(transferOwnership: true);
     }
 
     /// <summary>Collects all tokens of <paramref name="declNode"/> while excluding the active macro attribute application (and its enclosing list if sole).</summary>
-    private static List<Token> CollectTargetTokensWithoutAttribute(
+    private static TokenStream CollectTargetTokensWithoutAttribute(
         SyntaxNode declNode,
         AttributeListSyntax containingList,
         AttributeApplication targetApp,
@@ -248,8 +229,8 @@ internal static class LosslessAttributeExtractor
             n => ReferenceEquals(n, targetApp) || (adjacentComma is not null && ReferenceEquals(n, adjacentComma)));
     }
 
-    /// <summary>Constructs an updated attribute list collection with the specified <c>derive</c> argument removed.</summary>
-    private static IReadOnlyList<AttributeListSyntax> BuildAttributesWithoutDeriveArg(
+    /// <summary>Constructs an updated attribute list collection with the specified <c>[$Derive(...)]</c> argument removed.</summary>
+    internal static IReadOnlyList<AttributeListSyntax> BuildAttributesWithoutDeriveArg(
         IReadOnlyList<AttributeListSyntax> lists,
         int targetListIdx,
         int targetAppIdx,

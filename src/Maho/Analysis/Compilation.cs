@@ -425,7 +425,7 @@ public sealed class Compilation
         var sourceTexts = new SourceText?[pathsList.Count];
         var roots = new CompilationUnit?[pathsList.Count];
         var syntaxDms = new DiagnosticsManager?[pathsList.Count];
-        var tokenLists = new List<Token>?[pathsList.Count];
+        var tokenLists = new TokenStream?[pathsList.Count];
         var allowImplicits = new bool[pathsList.Count];
         var isOverrides = new bool[pathsList.Count];
         var cachedTrees = new SyntaxTree?[pathsList.Count];
@@ -504,7 +504,7 @@ public sealed class Compilation
         var validSourceTexts = new List<SourceText>(pathsList.Count);
         var validRoots = new List<CompilationUnit>(pathsList.Count);
         var validSyntaxDms = new List<DiagnosticsManager>(pathsList.Count);
-        var validTokenLists = new List<List<Token>?>(pathsList.Count);
+        var validTokenLists = new List<TokenStream?>(pathsList.Count);
         var validAllowImplicits = new List<bool>(pathsList.Count);
         var validIsOverrides = new List<bool>(pathsList.Count);
         var validCachedTrees = new List<SyntaxTree?>(pathsList.Count);
@@ -747,18 +747,19 @@ public sealed class Compilation
     }
 
     /// <summary> Re-parses an unexpanded <see cref="CompilationUnit"/> from source text, lexing first if <paramref name="tokens"/> is null. </summary>
-    private static CompilationUnit ReparseUnexpandedRoot(SourceText sourceText, ref List<Token>? tokens, bool allowImplicit)
+    private static CompilationUnit ReparseUnexpandedRoot(SourceText sourceText, ref TokenStream? tokens, bool allowImplicit)
     {
         var dm = new DiagnosticsManager(sourceText);
-        if (tokens is null)
+        if (tokens is not { } tokenStream)
         {
             var lexer = new Lexer(sourceText, dm);
             lexer.Lex();
-            tokens = lexer.Tokens;
+            tokenStream = lexer.Tokens;
+            tokens = tokenStream;
         }
 
         var parser = new Parser(sourceText, dm, allowImplicit);
-        return parser.Parse(tokens);
+        return parser.Parse(tokenStream);
     }
 
     /// <summary>

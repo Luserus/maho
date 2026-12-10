@@ -103,8 +103,8 @@ internal static class CompilerTestBed
         [IntrinsicType("NUInt")]
         public struct nuint
         {
-            [IntrinsicFunction("NUInt.<nuint>")]
-            public literal nuint(int v);
+            [IntrinsicFunction("NUInt.<nu>")]
+            public literal nu(int v);
         }
 
 
@@ -211,8 +211,8 @@ internal static class CompilerTestBed
         {
             public uint8[] data;
 
-            [IntrinsicFunction("Str.<str>")]
-            public literal str(str v) -> Str&;
+            [IntrinsicFunction("Str.<s>")]
+            public literal s(str v) -> Str&'static;
 
             func IndexerGetter.Get(this&, nuint index) -> uint8
             {
@@ -259,7 +259,7 @@ internal static class CompilerTestBed
         }
 
         [IntrinsicType("ValueType")]
-        public struct ValType : AddressOf<(derived ValType)&>, AddressOfMut<(derived ValType) mut&>
+        public struct ValType : AddressOf<(derive ValType)&>, AddressOfMut<(derive ValType) mut&>
         {
             [IntrinsicFunction("ValueType.AddressOf()")]
             func AddressOf.AddressOf(this&) -> ValType&;

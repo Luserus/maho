@@ -825,6 +825,25 @@ internal sealed partial class DiagnosticsManager
             .Report();
     }
 
+    /// <summary> Reports an explicit interface method or property declared on a type or extension that does not implement that interface. </summary>
+    public void ReportExplicitInterfaceNotImplemented(
+        TextSpan span,
+        string ownerName,
+        string interfaceName,
+        string memberName,
+        string memberKind,
+        SourceText? source = null)
+    {
+        BuildError(
+            "MH0557",
+            $"'{ownerName}' does not implement interface '{interfaceName}' for explicit {memberKind} '{interfaceName}.{memberName}'",
+            span,
+            source)
+            .WithPrimaryLabel(span, $"'{interfaceName}' is not implemented by '{ownerName}'", source)
+            .WithHelp($"implement '{interfaceName}' on '{ownerName}' or remove the '{interfaceName}.' qualifier")
+            .Report();
+    }
+
     /// <summary> Reports a duplicate variable declaration pointing to both declaration sites. </summary>
     public void ReportDuplicateVariableDeclaration(
         string variableName,
@@ -932,10 +951,16 @@ internal sealed partial class DiagnosticsManager
             .WithPrimaryLabel(span, message, source)
             .Report();
 
-    /// <summary> Reports an attribute macro application targeting a declarative <c>macro</c> instead of <c>procmacro attr</c>. </summary>
+    /// <summary> Reports an attribute macro application targeting a declarative <c>macro</c> instead of <c>procmacro attribute</c>. </summary>
     public void ReportAttributeMacroRequiresProcMacro(TextSpan span, string macroName, SourceText? source = null) =>
-        BuildError("MH0608", $"attribute macro '[${macroName}]' must be declared as 'procmacro attr ${macroName}(...)' rather than declarative 'macro'", span, source)
-            .WithPrimaryLabel(span, $"expected 'procmacro attr ${macroName}'", source)
+        BuildError("MH0608", $"attribute macro '[${macroName}]' must be declared as 'procmacro attribute ${macroName}(...)' rather than declarative 'macro'", span, source)
+            .WithPrimaryLabel(span, $"expected 'procmacro attribute ${macroName}'", source)
+            .Report();
+
+    /// <summary> Reports an invalid argument or missing trait list passed to <c>[$Derive(...)]</c>. </summary>
+    public void ReportInvalidDeriveMacroArgument(TextSpan span, string message, SourceText? source = null) =>
+        BuildError("MH0612", $"invalid '[$Derive]' argument: {message}", span, source)
+            .WithPrimaryLabel(span, message, source)
             .Report();
 
     /// <summary> Reports an unknown intrinsic attribute name declared with the intrinsic modifier. </summary>

@@ -26,7 +26,7 @@ internal sealed partial class ExpressionResolutionPass
         var handle = sourceType.Handle;
         if (!handle.HasValue && (sourceType.SpecialType is TupleSemanticType || sourceType.Kind == TypeRefKind.Tuple))
         {
-            if (context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Tuple, out var hTuple))
+            if (context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Tuple, out var hTuple))
                 handle = hTuple;
         }
 
@@ -71,12 +71,14 @@ internal sealed partial class ExpressionResolutionPass
                         if (s is MethodSymbol m)
                         {
                             if (m.ExplicitInterfaceName is { } ein && ifaceSym is not null &&
-                                (ein.Last.Equals(ifaceSym.Name) || ein.Last.Text == ifaceSym.Name.Text))
+                                ein.Last.MatchesName(ifaceSym.Name))
                             {
                                 matchedMethod = m;
                                 break;
                             }
-                            if (cand.MethodHandle != default && m.Name.Text == context.GetSymbol(cand.MethodHandle)?.Name.Text)
+                            if (cand.MethodHandle != default &&
+                                context.GetSymbol(cand.MethodHandle) is { } candSym &&
+                                m.Name.MatchesName(candSym.Name))
                             {
                                 matchedMethod = m;
                                 break;

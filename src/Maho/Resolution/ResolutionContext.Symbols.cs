@@ -22,7 +22,7 @@ internal sealed partial class ResolutionContext
     /// <summary>Creates and registers a top-level <see cref="TypeSymbol"/>, routing sink declarations to <see cref="SinkSymbols"/>.</summary>
     public TypeSymbol CreateTypeSymbol(Scope enclosingScope, SymbolPart name, TypeKind typeKind, NamespaceTrieNode? containingNamespace, TypeDeclaration? syntax)
     {
-        bool isSink = name.Text == "_" || enclosingScope.IsSink;
+        bool isSink = name.IsWildcard || enclosingScope.IsSink;
         SymbolID id = isSink ? new SymbolID(sinkID--) : typeID++;
         TypeSymbol symbol;
 
@@ -47,7 +47,7 @@ internal sealed partial class ResolutionContext
     /// <summary>Creates and registers a <see cref="MemberTypeSymbol"/> nested inside <paramref name="parent"/>, routing sink declarations to <see cref="SinkSymbols"/>.</summary>
     public MemberTypeSymbol CreateMemberTypeSymbol(Scope enclosingScope, SymbolPart name, TypeKind typeKind, SymbolHandle? parent, TypeDeclaration? syntax)
     {
-        bool isSink = name.Text == "_" || enclosingScope.IsSink;
+        bool isSink = name.IsWildcard || enclosingScope.IsSink;
         SymbolID id = isSink ? new SymbolID(sinkID--) : nestedTypeID++;
         MemberTypeSymbol symbol;
 
@@ -72,7 +72,7 @@ internal sealed partial class ResolutionContext
     /// <summary>Creates and registers a <see cref="LocalTypeSymbol"/> scoped to a local block or function, routing sink declarations to <see cref="SinkSymbols"/>.</summary>
     public LocalTypeSymbol CreateLocalTypeSymbol(Scope enclosingScope, SymbolPart name, TypeKind typeKind, SymbolHandle? parent, TypeDeclaration? syntax)
     {
-        bool isSink = name.Text == "_" || enclosingScope.IsSink;
+        bool isSink = name.IsWildcard || enclosingScope.IsSink;
         SymbolID id = isSink ? new SymbolID(sinkID--) : nestedTypeID++;
         LocalTypeSymbol symbol;
 
@@ -97,7 +97,7 @@ internal sealed partial class ResolutionContext
     /// <summary>Creates and registers a top-level <see cref="AttributeSymbol"/>, routing sink declarations to <see cref="SinkSymbols"/>.</summary>
     public AttributeSymbol CreateAttributeSymbol(Scope enclosingScope, SymbolPart name, NamespaceTrieNode? containingNamespace, AttributeSignature? syntax)
     {
-        bool isSink = name.Text == "_" || enclosingScope.IsSink;
+        bool isSink = name.IsWildcard || enclosingScope.IsSink;
         SymbolID id = isSink ? new SymbolID(sinkID--) : attributeID++;
         var symbol = TrackSymbol(new AttributeSymbol(id, name, enclosingScope, containingNamespace, syntax));
 
@@ -116,7 +116,7 @@ internal sealed partial class ResolutionContext
     /// <summary>Creates and registers a <see cref="MemberAttributeSymbol"/> nested inside <paramref name="parent"/>, routing sink declarations to <see cref="SinkSymbols"/>.</summary>
     public MemberAttributeSymbol CreateMemberAttributeSymbol(Scope enclosingScope, SymbolPart name, SymbolHandle? parent, AttributeSignature? syntax)
     {
-        bool isSink = name.Text == "_" || enclosingScope.IsSink;
+        bool isSink = name.IsWildcard || enclosingScope.IsSink;
         SymbolID id = isSink ? new SymbolID(sinkID--) : nestedAttributeID++;
         var symbol = TrackSymbol(new MemberAttributeSymbol(id, name, enclosingScope, parent, syntax));
 
@@ -135,7 +135,7 @@ internal sealed partial class ResolutionContext
     /// <summary>Creates and registers a <see cref="LocalAttributeSymbol"/> in a local scope, routing sink declarations to <see cref="SinkSymbols"/>.</summary>
     public LocalAttributeSymbol CreateLocalAttributeSymbol(Scope enclosingScope, SymbolPart name, SymbolHandle? parent, AttributeSignature? syntax)
     {
-        bool isSink = name.Text == "_" || enclosingScope.IsSink;
+        bool isSink = name.IsWildcard || enclosingScope.IsSink;
         SymbolID id = isSink ? new SymbolID(sinkID--) : nestedAttributeID++;
         var symbol = TrackSymbol(new LocalAttributeSymbol(id, name, enclosingScope, parent, syntax));
 
@@ -154,7 +154,7 @@ internal sealed partial class ResolutionContext
     /// <summary>Creates and registers a top-level <see cref="FunctionSymbol"/>, routing sink declarations to <see cref="SinkSymbols"/>.</summary>
     public FunctionSymbol CreateFunctionSymbol(Scope enclosingScope, SymbolPart name, NamespaceTrieNode? containingNamespace, FunctionDeclaration? syntax)
     {
-        bool isSink = name.Text == "_" || enclosingScope.IsSink;
+        bool isSink = name.IsWildcard || enclosingScope.IsSink;
         SymbolID id = isSink ? new SymbolID(sinkID--) : functionID++;
         var symbol = TrackSymbol(new FunctionSymbol(id, enclosingScope, name, containingNamespace, syntax));
 
@@ -173,7 +173,7 @@ internal sealed partial class ResolutionContext
     /// <summary>Creates and registers a <see cref="MemberMethodSymbol"/> owned by <paramref name="parent"/>, routing sink declarations to <see cref="SinkSymbols"/>.</summary>
     public MemberMethodSymbol CreateMemberMethodSymbol(Scope enclosingScope, SymbolPart name, SymbolHandle? parent, FunctionDeclaration? syntax)
     {
-        bool isSink = name.Text == "_" || enclosingScope.IsSink;
+        bool isSink = name.IsWildcard || enclosingScope.IsSink;
         SymbolID id = isSink ? new SymbolID(sinkID--) : methodID++;
         var symbol = TrackSymbol(new MemberMethodSymbol(id, enclosingScope, name, parent, syntax));
 
@@ -192,7 +192,7 @@ internal sealed partial class ResolutionContext
     /// <summary>Creates and registers a <see cref="LocalFunctionSymbol"/> in a local scope, routing sink declarations to <see cref="SinkSymbols"/>.</summary>
     public LocalFunctionSymbol CreateLocalFunctionSymbol(Scope enclosingScope, SymbolPart name, SymbolHandle? parent, FunctionDeclaration? syntax)
     {
-        bool isSink = name.Text == "_" || enclosingScope.IsSink;
+        bool isSink = name.IsWildcard || enclosingScope.IsSink;
         SymbolID id = isSink ? new SymbolID(sinkID--) : methodID++;
         var symbol = TrackSymbol(new LocalFunctionSymbol(id, name, enclosingScope, parent, syntax));
 
@@ -211,7 +211,7 @@ internal sealed partial class ResolutionContext
     /// <summary>Creates and registers a top-level <see cref="GlobalVariableSymbol"/>, routing sink declarations to <see cref="SinkSymbols"/>.</summary>
     public GlobalVariableSymbol CreateGlobalVariableSymbol(Scope enclosingScope, SymbolPart name, NamespaceTrieNode? containingNamespace, VariableDeclaration? syntax)
     {
-        bool isSink = name.Text == "_" || enclosingScope.IsSink;
+        bool isSink = name.IsWildcard || enclosingScope.IsSink;
         SymbolID id = isSink ? new SymbolID(sinkID--) : globalVariableID++;
         var symbol = TrackSymbol(new GlobalVariableSymbol(id, enclosingScope, name, containingNamespace, syntax));
 
@@ -230,7 +230,7 @@ internal sealed partial class ResolutionContext
     /// <summary>Creates and registers a top-level <see cref="ConstantSymbol"/>, routing sink declarations to <see cref="SinkSymbols"/>.</summary>
     public ConstantSymbol CreateConstantSymbol(Scope enclosingScope, SymbolPart name, NamespaceTrieNode? containingNamespace, ConstantDeclaration? syntax)
     {
-        bool isSink = name.Text == "_" || enclosingScope.IsSink;
+        bool isSink = name.IsWildcard || enclosingScope.IsSink;
         SymbolID id = isSink ? new SymbolID(sinkID--) : constantID++;
         var symbol = TrackSymbol(new ConstantSymbol(id, enclosingScope, name, containingNamespace, syntax));
 
@@ -249,7 +249,7 @@ internal sealed partial class ResolutionContext
     /// <summary>Creates and registers a <see cref="FieldSymbol"/> owned by <paramref name="parent"/>, routing sink declarations to <see cref="SinkSymbols"/>.</summary>
     public FieldSymbol CreateFieldSymbol(Scope enclosingScope, SymbolPart name, SymbolHandle? parent, VariableDeclaration? syntax)
     {
-        bool isSink = name.Text == "_" || enclosingScope.IsSink;
+        bool isSink = name.IsWildcard || enclosingScope.IsSink;
         SymbolID id = isSink ? new SymbolID(sinkID--) : fieldID++;
         var symbol = TrackSymbol(new FieldSymbol(id, enclosingScope, name, parent, syntax));
 
@@ -270,7 +270,7 @@ internal sealed partial class ResolutionContext
     /// <summary>Creates and registers a <see cref="ParameterSymbol"/> owned by <paramref name="containingSymbol"/>, routing sink declarations to <see cref="SinkSymbols"/>.</summary>
     public ParameterSymbol CreateParameterSymbol(Scope enclosingScope, SymbolPart name, SymbolHandle? containingSymbol, Parameter? syntax)
     {
-        bool isSink = name.Text == "_" || enclosingScope.IsSink;
+        bool isSink = name.IsWildcard || enclosingScope.IsSink;
         SymbolID id = isSink ? new SymbolID(sinkID--) : parameterID++;
         var symbol = TrackSymbol(new ParameterSymbol(id, enclosingScope, name, containingSymbol, syntax));
 
@@ -292,7 +292,7 @@ internal sealed partial class ResolutionContext
     /// </summary>
     public LocalVariableSymbol CreateLocalVariableSymbol(Scope enclosingScope, SymbolPart name, SymbolHandle? parent, VariableDeclaration? syntax)
     {
-        bool isSink = name.Text == "_" || enclosingScope.IsSink;
+        bool isSink = name.IsWildcard || enclosingScope.IsSink;
         if (isSink)
         {
             var sinkSym = TrackSymbol(new LocalVariableSymbol(new SymbolID(sinkID--), enclosingScope, name, parent, syntax));
@@ -363,7 +363,7 @@ internal sealed partial class ResolutionContext
     /// <summary>Creates and registers a <see cref="PropertySymbol"/> owned by <paramref name="parent"/>, routing sink declarations to <see cref="SinkSymbols"/>.</summary>
     public PropertySymbol CreatePropertySymbol(Scope enclosingScope, SymbolPart name, SymbolHandle? parent, bool hasBacking, MemberPropertyDeclaration? syntax)
     {
-        bool isSink = name.Text == "_" || enclosingScope.IsSink;
+        bool isSink = name.IsWildcard || enclosingScope.IsSink;
         SymbolID id = isSink ? new SymbolID(sinkID--) : propertyID++;
         var symbol = TrackSymbol(new PropertySymbol(id, enclosingScope, name, parent, hasBacking, syntax));
 
@@ -382,7 +382,7 @@ internal sealed partial class ResolutionContext
     /// <summary>Creates and registers a <see cref="GenericParameterSymbol"/> on <paramref name="genericSymbol"/>, routing sink declarations to <see cref="SinkSymbols"/>.</summary>
     public GenericParameterSymbol CreateGenericParameterSymbol(Scope enclosingScope, SymbolPart name, Symbol genericSymbol, GenericParameterKind parameterKind, bool isVariadic, GenericParameterSyntax? syntax = null)
     {
-        bool isSink = name.Text == "_" || enclosingScope.IsSink;
+        bool isSink = name.IsWildcard || enclosingScope.IsSink;
         SymbolID id = isSink ? new SymbolID(sinkID--) : genericParameterID++;
         var symbol = TrackSymbol(new GenericParameterSymbol(id, enclosingScope, name, genericSymbol, parameterKind, isVariadic, syntax));
 
@@ -401,7 +401,7 @@ internal sealed partial class ResolutionContext
     /// <summary>Creates and registers a <see cref="LabelSymbol"/> in <paramref name="enclosingScope"/>, routing sink declarations to <see cref="SinkSymbols"/>.</summary>
     public LabelSymbol CreateLabelSymbol(Scope enclosingScope, SymbolPart name, SymbolHandle? containingFunction, SyntaxNode? syntax)
     {
-        bool isSink = name.Text == "_" || enclosingScope.IsSink;
+        bool isSink = name.IsWildcard || enclosingScope.IsSink;
         SymbolID id = isSink ? new SymbolID(sinkID--) : labelID++;
         var symbol = TrackSymbol(new LabelSymbol(id, enclosingScope, name, containingFunction, syntax));
 
@@ -420,7 +420,7 @@ internal sealed partial class ResolutionContext
     /// <summary>Creates and registers a member or local <see cref="AliasSymbol"/> owned by <paramref name="containingSymbol"/>, routing sink declarations to <see cref="SinkSymbols"/>.</summary>
     public AliasSymbol CreateAliasSymbol(Scope enclosingScope, SymbolPart name, SymbolHandle? containingSymbol, AliasDeclaration? syntax)
     {
-        bool isSink = name.Text == "_" || enclosingScope.IsSink;
+        bool isSink = name.IsWildcard || enclosingScope.IsSink;
         SymbolID id = isSink ? new SymbolID(sinkID--) : aliasID++;
         var symbol = TrackSymbol(new AliasSymbol(id, enclosingScope, name, containingSymbol, syntax));
 
@@ -439,7 +439,7 @@ internal sealed partial class ResolutionContext
     /// <summary>Creates and registers a namespace-scoped <see cref="AliasSymbol"/>, routing sink declarations to <see cref="SinkSymbols"/>.</summary>
     public AliasSymbol CreateAliasSymbol(Scope enclosingScope, SymbolPart name, NamespaceTrieNode? containingNamespace, AliasDeclaration? syntax)
     {
-        bool isSink = name.Text == "_" || enclosingScope.IsSink;
+        bool isSink = name.IsWildcard || enclosingScope.IsSink;
         SymbolID id = isSink ? new SymbolID(sinkID--) : aliasID++;
         var symbol = TrackSymbol(new AliasSymbol(id, enclosingScope, name, containingNamespace, syntax));
 
@@ -458,7 +458,7 @@ internal sealed partial class ResolutionContext
     /// <summary>Creates and registers a member or local <see cref="MacroSymbol"/> owned by <paramref name="containingSymbol"/>, routing sink declarations to <see cref="SinkSymbols"/>.</summary>
     public MacroSymbol CreateMacroSymbol(Scope enclosingScope, SymbolPart name, SymbolHandle? containingSymbol, MacroDeclaration syntax)
     {
-        bool isSink = name.Text == "_" || enclosingScope.IsSink;
+        bool isSink = name.IsWildcard || enclosingScope.IsSink;
         SymbolID id = isSink ? new SymbolID(sinkID--) : macroID++;
         var symbol = TrackSymbol(new MacroSymbol(id, enclosingScope, name, containingSymbol, syntax));
 
@@ -477,7 +477,7 @@ internal sealed partial class ResolutionContext
     /// <summary>Creates and registers a namespace-scoped <see cref="MacroSymbol"/>, routing sink declarations to <see cref="SinkSymbols"/>.</summary>
     public MacroSymbol CreateMacroSymbol(Scope enclosingScope, SymbolPart name, NamespaceTrieNode? containingNamespace, MacroDeclaration syntax)
     {
-        bool isSink = name.Text == "_" || enclosingScope.IsSink;
+        bool isSink = name.IsWildcard || enclosingScope.IsSink;
         SymbolID id = isSink ? new SymbolID(sinkID--) : macroID++;
         var symbol = TrackSymbol(new MacroSymbol(id, enclosingScope, name, containingNamespace, syntax));
 
@@ -496,7 +496,7 @@ internal sealed partial class ResolutionContext
     /// <summary>Creates and registers a member or local <see cref="ProcMacroSymbol"/> owned by <paramref name="containingSymbol"/>, routing sink declarations to <see cref="SinkSymbols"/>.</summary>
     public ProcMacroSymbol CreateProcMacroSymbol(Scope enclosingScope, SymbolPart name, SymbolHandle? containingSymbol, ProcMacroDeclaration syntax)
     {
-        bool isSink = name.Text == "_" || enclosingScope.IsSink;
+        bool isSink = name.IsWildcard || enclosingScope.IsSink;
         SymbolID id = isSink ? new SymbolID(sinkID--) : procMacroID++;
         var symbol = TrackSymbol(new ProcMacroSymbol(id, enclosingScope, name, containingSymbol, syntax));
 
@@ -515,7 +515,7 @@ internal sealed partial class ResolutionContext
     /// <summary>Creates and registers a namespace-scoped <see cref="ProcMacroSymbol"/>, routing sink declarations to <see cref="SinkSymbols"/>.</summary>
     public ProcMacroSymbol CreateProcMacroSymbol(Scope enclosingScope, SymbolPart name, NamespaceTrieNode? containingNamespace, ProcMacroDeclaration syntax)
     {
-        bool isSink = name.Text == "_" || enclosingScope.IsSink;
+        bool isSink = name.IsWildcard || enclosingScope.IsSink;
         SymbolID id = isSink ? new SymbolID(sinkID--) : procMacroID++;
         var symbol = TrackSymbol(new ProcMacroSymbol(id, enclosingScope, name, containingNamespace, syntax));
 
@@ -552,7 +552,7 @@ internal sealed partial class ResolutionContext
         EnumVariant? syntax,
         Expression? explicitValue = null)
     {
-        bool isSink = name.Text == "_" || enclosingScope.IsSink;
+        bool isSink = name.IsWildcard || enclosingScope.IsSink;
         SymbolID id = isSink ? new SymbolID(sinkID--) : enumVariantID++;
         var symbol = TrackSymbol(new EnumVariantSymbol(id, enclosingScope, name, variantKind, containingType, syntax, explicitValue));
 
@@ -1176,7 +1176,7 @@ internal sealed partial class ResolutionContext
     /// </summary>
     private void Register(Scope scope, Symbol symbol, NamespaceTrieNode? containingNamespace = null)
     {
-        if (symbol.Name.Text == "_")
+        if (symbol.Name.IsWildcard)
             return;
 
         var handle = GetHandle(symbol);

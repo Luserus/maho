@@ -12,9 +12,65 @@ namespace Maho.Resolution.Const;
 
 internal sealed class ConstCell
 {
-    public ConstVal Value;
-    /// <summary> Initializes a mutable cell holding a compile-time value. </summary>
-    public ConstCell(ConstVal value) => Value = value;
+    private ConstVal value;
+    private TokenStreamBuilder? tokenBuilder;
+
+    /// <summary>Gets or sets the compile-time value stored in this cell, freezing any pending token-stream builder.</summary>
+    public ConstVal Value
+    {
+        get
+        {
+            if (tokenBuilder is not null)
+            {
+                value = ConstVal.TokenStream(tokenBuilder.ToTokenStream(transferOwnership: true));
+                tokenBuilder = null;
+            }
+            return value;
+        }
+        set
+        {
+            tokenBuilder = null;
+            this.value = value;
+        }
+    }
+
+    /// <summary>Initializes a mutable cell holding a compile-time value.</summary>
+    public ConstCell(ConstVal value) => this.value = value;
+
+    /// <summary>Follows any <see cref="ConstValKind.CellRef"/> indirections to the underlying target storage cell.</summary>
+    public ConstCell DerefCell()
+    {
+        var current = this;
+        while (current.Value.Kind == ConstValKind.CellRef && current.Value.CellRef is not null)
+            current = current.Value.CellRef;
+        return current;
+    }
+
+    /// <summary>
+    /// Ensures this cell holds an exclusive writable <see cref="TokenStreamBuilder"/> seeded from its current <see cref="TokenStream"/>,
+    /// invalidating any frozen snapshot until the next read.
+    /// </summary>
+    internal bool TryGetMutableTokenBuilder(out TokenStreamBuilder builder)
+    {
+        if (tokenBuilder is not null)
+        {
+            builder = tokenBuilder;
+            return true;
+        }
+
+        if (value.Kind == ConstValKind.TokenStream)
+        {
+            var existing = value.Tokens;
+            tokenBuilder = new TokenStreamBuilder(Math.Max(existing.Count, 16));
+            tokenBuilder.AddRange(existing);
+            value = ConstVal.TokenStream(TokenStream.Empty);
+            builder = tokenBuilder;
+            return true;
+        }
+
+        builder = null!;
+        return false;
+    }
 }
 
 internal enum ConstValKind : byte
@@ -43,50 +99,115 @@ internal readonly record struct ConstSpanValue(TextSpan Span, SourceText? Source
 internal sealed record ConstTokenTreeValue(
     Token? SingleToken,
     TokenKind GroupDelimiter = TokenKind.NullToken,
-    List<Token>? GroupTokens = null)
+    TokenStream? GroupTokens = null)
 {
-    public bool IsGroup => GroupTokens is not null;
+    public bool IsGroup => GroupTokens.HasValue;
 
-    /// <summary> Flattens this token tree into a linear token sequence, wrapping group tokens in matching delimiters. </summary>
-    public List<Token> FlattenTokens(SourceText fallbackSource)
+    /// <summary> Flattens this token tree into an immutable <see cref="TokenStream"/>, wrapping group tokens in matching delimiters. </summary>
+    public TokenStream FlattenTokens(SourceText fallbackSource)
     {
         if (SingleToken is not null)
-            return [SingleToken];
+            return TokenStream.Single(SingleToken);
 
-        var list = new List<Token>();
+        var inner = GroupTokens ?? TokenStream.Empty;
+        var builder = new TokenStreamBuilder(inner.Count + 2);
         if (GroupDelimiter == TokenKind.LeftParen)
-            list.Add(new Token(fallbackSource, default, TokenKind.LeftParen, [], []));
+            builder.Add(new Token(fallbackSource, default, TokenKind.LeftParen, [], []));
         else if (GroupDelimiter == TokenKind.LeftBracket)
-            list.Add(new Token(fallbackSource, default, TokenKind.LeftBracket, [], []));
+            builder.Add(new Token(fallbackSource, default, TokenKind.LeftBracket, [], []));
         else if (GroupDelimiter == TokenKind.LeftBrace)
-            list.Add(new Token(fallbackSource, default, TokenKind.LeftBrace, [], []));
+            builder.Add(new Token(fallbackSource, default, TokenKind.LeftBrace, [], []));
 
-        if (GroupTokens is not null)
-            list.AddRange(GroupTokens);
+        builder.AddRange(inner);
 
         if (GroupDelimiter == TokenKind.LeftParen)
-            list.Add(new Token(fallbackSource, default, TokenKind.RightParen, [], []));
+            builder.Add(new Token(fallbackSource, default, TokenKind.RightParen, [], []));
         else if (GroupDelimiter == TokenKind.LeftBracket)
-            list.Add(new Token(fallbackSource, default, TokenKind.RightBracket, [], []));
+            builder.Add(new Token(fallbackSource, default, TokenKind.RightBracket, [], []));
         else if (GroupDelimiter == TokenKind.LeftBrace)
-            list.Add(new Token(fallbackSource, default, TokenKind.RightBrace, [], []));
+            builder.Add(new Token(fallbackSource, default, TokenKind.RightBrace, [], []));
 
-        return list;
+        return builder.ToTokenStream(transferOwnership: true);
     }
 }
 
 internal sealed class ConstDiagBuilderValue
 {
+    public Maho.Diagnostics.DiagnosticKind Kind { get; }
+    public string Code { get; }
     public string Message { get; }
-    public bool IsWarning { get; }
     public ConstSpanValue Span { get; }
+    public IReadOnlyList<(ConstSpanValue Span, string? Message, Maho.Diagnostics.DiagnosticLabelStyle Style)> Labels { get; }
+    public IReadOnlyList<(string Message, ConstSpanValue? Span)> Notes { get; }
+    public IReadOnlyList<(string Message, ConstSpanValue? Span)> Helps { get; }
+    public IReadOnlyList<(string Description, ConstSpanValue Span, string Replacement, Maho.Diagnostics.SuggestionApplicability Applicability)> Suggestions { get; }
 
-    /// <summary> Initializes a staged diagnostic builder value for a procedural macro. </summary>
-    public ConstDiagBuilderValue(string message, bool isWarning, ConstSpanValue span)
+    /// <summary> Initializes a staged diagnostic builder value for a procedural macro or const hook. </summary>
+    public ConstDiagBuilderValue(
+        string message,
+        bool isWarning,
+        ConstSpanValue span,
+        Maho.Diagnostics.DiagnosticKind? kind = null,
+        string? code = null,
+        IReadOnlyList<(ConstSpanValue Span, string? Message, Maho.Diagnostics.DiagnosticLabelStyle Style)>? labels = null,
+        IReadOnlyList<(string Message, ConstSpanValue? Span)>? notes = null,
+        IReadOnlyList<(string Message, ConstSpanValue? Span)>? helps = null,
+        IReadOnlyList<(string Description, ConstSpanValue Span, string Replacement, Maho.Diagnostics.SuggestionApplicability Applicability)>? suggestions = null)
     {
+        Kind = kind ?? (isWarning ? Maho.Diagnostics.DiagnosticKind.Warning : Maho.Diagnostics.DiagnosticKind.Error);
+        Code = code ?? (Kind switch
+        {
+            Maho.Diagnostics.DiagnosticKind.Warning => "MH0607",
+            Maho.Diagnostics.DiagnosticKind.Info => "MH0609",
+            _ => "MH0606"
+        });
         Message = message;
-        IsWarning = isWarning;
         Span = span;
+        Labels = labels ?? [];
+        Notes = notes ?? [];
+        Helps = helps ?? [];
+        Suggestions = suggestions ?? [];
+    }
+
+    public bool IsWarning => Kind == Maho.Diagnostics.DiagnosticKind.Warning;
+
+    /// <summary> Returns a copy with an overridden diagnostic code. </summary>
+    public ConstDiagBuilderValue WithCode(string code) =>
+        new(Message, IsWarning, Span, Kind, code, Labels, Notes, Helps, Suggestions);
+
+    /// <summary> Returns a copy with an appended primary or secondary label. </summary>
+    public ConstDiagBuilderValue WithLabel(ConstSpanValue span, string? message, Maho.Diagnostics.DiagnosticLabelStyle style)
+    {
+        var next = new List<(ConstSpanValue, string?, Maho.Diagnostics.DiagnosticLabelStyle)>(Labels) { (span, message, style) };
+        return new(Message, IsWarning, Span, Kind, Code, next, Notes, Helps, Suggestions);
+    }
+
+    /// <summary> Returns a copy with an appended contextual note. </summary>
+    public ConstDiagBuilderValue WithNote(string message, ConstSpanValue? span = null)
+    {
+        var next = new List<(string, ConstSpanValue?)>(Notes) { (message, span) };
+        return new(Message, IsWarning, Span, Kind, Code, Labels, next, Helps, Suggestions);
+    }
+
+    /// <summary> Returns a copy with an appended help message. </summary>
+    public ConstDiagBuilderValue WithHelp(string message, ConstSpanValue? span = null)
+    {
+        var next = new List<(string, ConstSpanValue?)>(Helps) { (message, span) };
+        return new(Message, IsWarning, Span, Kind, Code, Labels, Notes, next, Suggestions);
+    }
+
+    /// <summary> Returns a copy with an appended code-fix suggestion. </summary>
+    public ConstDiagBuilderValue WithSuggestion(
+        string description,
+        ConstSpanValue span,
+        string replacement,
+        Maho.Diagnostics.SuggestionApplicability applicability = Maho.Diagnostics.SuggestionApplicability.MachineApplicable)
+    {
+        var next = new List<(string, ConstSpanValue, string, Maho.Diagnostics.SuggestionApplicability)>(Suggestions)
+        {
+            (description, span, replacement, applicability)
+        };
+        return new(Message, IsWarning, Span, Kind, Code, Labels, Notes, Helps, next);
     }
 }
 
@@ -104,7 +225,7 @@ internal sealed class ConstVal
     public Dictionary<string, ConstCell>? StructFields { get; }
     public string? TypeName { get; }
     public List<ConstCell>? Elements { get; }
-    public List<Token>? Tokens { get; }
+    public TokenStream Tokens { get; }
     public ConstTokenTreeValue? Tree { get; }
     public ConstSpanValue? SpanVal { get; }
     public Token? IdentToken { get; }
@@ -118,7 +239,7 @@ internal sealed class ConstVal
     /// <summary> Initializes a <see cref="ConstVal"/> with the specified kind and typed payload. </summary>
     private ConstVal(ConstValKind kind, bool b = false, BigInteger? i = null, double f = 0.0, uint c = 0, string? s = null,
         Dictionary<string, ConstCell>? fields = null, string? typeName = null, List<ConstCell>? elements = null,
-        List<Token>? tokens = null, ConstTokenTreeValue? tree = null, ConstSpanValue? span = null,
+        TokenStream tokens = default, ConstTokenTreeValue? tree = null, ConstSpanValue? span = null,
         Token? identToken = null, TokenKind delim = TokenKind.NullToken, ConstDiagBuilderValue? diag = null, ConstCell? cellRef = null)
     {
         Kind = kind;
@@ -159,7 +280,7 @@ internal sealed class ConstVal
     public static ConstVal Tuple(List<ConstCell> elements) =>
         new(ConstValKind.Tuple, elements: elements);
     /// <summary> Creates a token-stream compile-time value. </summary>
-    public static ConstVal TokenStream(List<Token> tokens) =>
+    public static ConstVal TokenStream(TokenStream tokens) =>
         new(ConstValKind.TokenStream, tokens: tokens);
     /// <summary> Creates a token-tree compile-time value. </summary>
     public static ConstVal TokenTree(ConstTokenTreeValue tree) =>
@@ -363,10 +484,10 @@ internal sealed partial class MahoConstEvaluator : IProcMacroEvaluator
     /// <param name="origin">Expansion origin metadata providing call-site and definition-site spans.</param>
     /// <param name="callSource">Source buffer of the macro invocation site.</param>
     /// <param name="diagSink">Diagnostic sink receiving macro-emitted and evaluator errors.</param>
-    /// <returns>The generated token list, or <c>null</c> if execution aborted or did not yield a <c>TokenStream</c>.</returns>
-    public List<Token>? EvaluateProcMacro(
+    /// <returns>The generated token stream, or <c>null</c> if execution aborted or did not yield a <c>TokenStream</c>.</returns>
+    public TokenStream? EvaluateProcMacro(
         ProcMacroDeclaration procMacro,
-        IReadOnlyList<IReadOnlyList<Token>> arguments,
+        IReadOnlyList<TokenStream> arguments,
         ExpansionOrigin origin,
         SourceText callSource,
         DiagnosticsManager diagSink)
@@ -392,7 +513,7 @@ internal sealed partial class MahoConstEvaluator : IProcMacroEvaluator
             {
                 for (int i = 0; i < effectiveDecl.Parameters.Count; i++)
                 {
-                    var argTokens = i < arguments.Count ? arguments[i] : [];
+                    var argTokens = i < arguments.Count ? arguments[i] : Maho.Syntax.TokenStream.Empty;
                     BindProcParam(env, effectiveDecl, resolvedSymbol, i, argTokens);
                 }
             }
@@ -430,20 +551,20 @@ internal sealed partial class MahoConstEvaluator : IProcMacroEvaluator
         foreach (var sym in context.ProcMacroSymbols)
         {
             if (sym.MacroKind == decl.MacroKind &&
-                sym.Name.Text == decl.Name.Value &&
                 sym.Syntax.Name.Span.Start == decl.Name.Span.Start &&
-                sym.Syntax.Name.Span.Length == decl.Name.Span.Length)
+                sym.Syntax.Name.Span.Length == decl.Name.Span.Length &&
+                sym.Name.MatchesText(decl.Name.AsSpan()))
                 return sym;
         }
         return null;
     }
 
     /// <summary> Binds one procedural macro parameter in <paramref name="env"/> as a <c>TokenStream</c> cell. </summary>
-    private static void BindProcParam(EvalEnv env, ProcMacroDeclaration decl, ProcMacroSymbol? sym, int idx, IReadOnlyList<Token> argTokens)
+    private static void BindProcParam(EvalEnv env, ProcMacroDeclaration decl, ProcMacroSymbol? sym, int idx, TokenStream argTokens)
     {
         string paramName = decl.Parameters[idx].Declarator.Identifier.ToString() ?? $"arg{idx}";
         SymbolHandle handle = sym is not null && idx < sym.Parameters.Count ? sym.Parameters[idx] : default;
-        env.SetBinding(handle, paramName, new ConstCell(ConstVal.TokenStream([.. argTokens])));
+        env.SetBinding(handle, paramName, new ConstCell(ConstVal.TokenStream(argTokens)));
     }
 
     /// <summary> Resets step budget, call depth, and abort state prior to a fresh top-level evaluation. </summary>
@@ -741,8 +862,19 @@ internal sealed partial class MahoConstEvaluator : IProcMacroEvaluator
 
             case MemberAccessExpression access:
                 {
-                    var target = EvalLValueCell(access.Expression, env)?.Value ?? EvalExpr(access.Expression, env, out _);
-                    target = target.Deref();
+                    var targetCell = EvalLValueCell(access.Expression, env);
+                    if (targetCell is null)
+                    {
+                        var val = EvalExpr(access.Expression, env, out _);
+                        targetCell = val.Kind == ConstValKind.CellRef && val.CellRef is not null
+                            ? val.CellRef
+                            : new ConstCell(val.Deref());
+                    }
+
+                    if (!TryAdvanceConstCellThroughArrowHops(access, ref targetCell, out _))
+                        return null;
+
+                    var target = targetCell.Value.Deref();
                     if (target.Kind == ConstValKind.Struct && target.StructFields is { } fields)
                     {
                         string fieldName = access.Identifier.Value;
@@ -1042,11 +1174,37 @@ internal sealed partial class MahoConstEvaluator : IProcMacroEvaluator
         }
 
         if (left.Kind == ConstValKind.TokenStream && right.Kind == ConstValKind.TokenStream && op == TokenKind.Plus)
+            return ConstVal.TokenStream(left.Tokens.Concat(right.Tokens));
+
+        if (left.Kind == ConstValKind.MacroDelimiter && right.Kind == ConstValKind.MacroDelimiter)
         {
-            var merged = new List<Token>((left.Tokens?.Count ?? 0) + (right.Tokens?.Count ?? 0));
-            if (left.Tokens is not null) merged.AddRange(left.Tokens);
-            if (right.Tokens is not null) merged.AddRange(right.Tokens);
-            return ConstVal.TokenStream(merged);
+            return op switch
+            {
+                TokenKind.EqualsEquals => ConstVal.Bool(left.DelimiterVal == right.DelimiterVal),
+                TokenKind.ExclamationEquals => ConstVal.Bool(left.DelimiterVal != right.DelimiterVal),
+                _ => ConstVal.NoneVal
+            };
+        }
+
+        if (left.Kind == ConstValKind.MacroIdent && right.Kind == ConstValKind.MacroIdent)
+        {
+            return op switch
+            {
+                TokenKind.EqualsEquals => ConstVal.Bool(string.Equals(left.IdentToken?.Value, right.IdentToken?.Value, StringComparison.Ordinal)),
+                TokenKind.ExclamationEquals => ConstVal.Bool(!string.Equals(left.IdentToken?.Value, right.IdentToken?.Value, StringComparison.Ordinal)),
+                _ => ConstVal.NoneVal
+            };
+        }
+
+        if (left.Kind == ConstValKind.MacroSpan && right.Kind == ConstValKind.MacroSpan &&
+            left.SpanVal is { } ls && right.SpanVal is { } rs)
+        {
+            return op switch
+            {
+                TokenKind.EqualsEquals => ConstVal.Bool(ls == rs),
+                TokenKind.ExclamationEquals => ConstVal.Bool(ls != rs),
+                _ => ConstVal.NoneVal
+            };
         }
 
         return ConstVal.NoneVal;
@@ -1059,21 +1217,21 @@ internal sealed partial class MahoConstEvaluator : IProcMacroEvaluator
             return true;
 
         var unwrapped = context.UnwrapAlias(handle);
-        if (!context.DiscoveredIntrinsics.TryGetIntrinsicName(unwrapped, out var intrinsicName))
+        if (!context.DiscoveredIntrinsics.TryGetKind(unwrapped, out var intKind))
             return true;
 
-        bool ok = intrinsicName switch
+        bool ok = intKind switch
         {
-            KnownIntrinsics.Int8 => value >= sbyte.MinValue && value <= sbyte.MaxValue,
-            KnownIntrinsics.UInt8 => value >= 0 && value <= byte.MaxValue,
-            KnownIntrinsics.Int16 => value >= short.MinValue && value <= short.MaxValue,
-            KnownIntrinsics.UInt16 => value >= 0 && value <= ushort.MaxValue,
-            KnownIntrinsics.Int32 => value >= int.MinValue && value <= int.MaxValue,
-            KnownIntrinsics.UInt32 => value >= 0 && value <= uint.MaxValue,
-            KnownIntrinsics.Int64 or KnownIntrinsics.NInt => value >= long.MinValue && value <= long.MaxValue,
-            KnownIntrinsics.UInt64 or KnownIntrinsics.NUInt => value >= 0 && value <= ulong.MaxValue,
-            KnownIntrinsics.Int128 => value >= (BigInteger)Int128.MinValue && value <= (BigInteger)Int128.MaxValue,
-            KnownIntrinsics.UInt128 => value >= 0 && value <= (BigInteger)UInt128.MaxValue,
+            IntrinsicTypeKind.Int8 => value >= sbyte.MinValue && value <= sbyte.MaxValue,
+            IntrinsicTypeKind.UInt8 => value >= 0 && value <= byte.MaxValue,
+            IntrinsicTypeKind.Int16 => value >= short.MinValue && value <= short.MaxValue,
+            IntrinsicTypeKind.UInt16 => value >= 0 && value <= ushort.MaxValue,
+            IntrinsicTypeKind.Int32 => value >= int.MinValue && value <= int.MaxValue,
+            IntrinsicTypeKind.UInt32 => value >= 0 && value <= uint.MaxValue,
+            IntrinsicTypeKind.Int64 or IntrinsicTypeKind.NInt => value >= long.MinValue && value <= long.MaxValue,
+            IntrinsicTypeKind.UInt64 or IntrinsicTypeKind.NUInt => value >= 0 && value <= ulong.MaxValue,
+            IntrinsicTypeKind.Int128 => value >= (BigInteger)Int128.MinValue && value <= (BigInteger)Int128.MaxValue,
+            IntrinsicTypeKind.UInt128 => value >= 0 && value <= (BigInteger)UInt128.MaxValue,
             _ => true
         };
 
@@ -1084,7 +1242,7 @@ internal sealed partial class MahoConstEvaluator : IProcMacroEvaluator
             {
                 diagnostics.ReportInvalidConstExpression(
                     span,
-                    $"integer overflow in 'const' evaluation: value {value} does not fit in '{intrinsicName}'",
+                    $"integer overflow in 'const' evaluation: value {value} does not fit in '{KnownIntrinsics.GetIntrinsicTypeName(intKind)}'",
                     source ?? currentSource);
             }
         }
@@ -1156,7 +1314,7 @@ internal sealed partial class MahoConstEvaluator : IProcMacroEvaluator
         IReadOnlyList<ConstCell>? items = col.Kind switch
         {
             ConstValKind.Array or ConstValKind.Tuple => col.Elements,
-            ConstValKind.TokenStream when col.Tokens is not null =>
+            ConstValKind.TokenStream =>
                 BuildTokenTrees(col.Tokens).Select(t => new ConstCell(ConstVal.TokenTree(t))).ToList(),
             _ => null
         };
@@ -1315,8 +1473,10 @@ internal sealed partial class MahoConstEvaluator : IProcMacroEvaluator
                 instance = ConstVal.Struct(ctorCall.Type.ToString(), new Dictionary<string, ConstCell>(StringComparer.Ordinal));
 
             var thisCell = new ConstCell(instance);
-            _ = InvokeResolvedCallable(ctorMethod, thisCell, args, ctorCall, out flow);
-            return thisCell.Value;
+            var ctorResult = InvokeResolvedCallable(ctorMethod, thisCell, args, ctorCall, out flow);
+            return ctorResult.Kind is not ConstValKind.None and not ConstValKind.Unit
+                ? ctorResult
+                : thisCell.Value;
         }
         return ConstVal.NoneVal;
     }
@@ -1325,12 +1485,36 @@ internal sealed partial class MahoConstEvaluator : IProcMacroEvaluator
     private ConstVal EvalMemberAccess(MemberAccessExpression access, EvalEnv env, out FlowControl flow)
     {
         flow = FlowControl.None;
+        if (context.ResolvedTree.TryGetArrowOperatorHops(access, out _))
+        {
+            var recvCell = EvalLValueCell(access.Expression, env) ?? new ConstCell(EvalExpr(access.Expression, env, out flow).Deref());
+            if (aborted || flow != FlowControl.None) return ConstVal.NoneVal;
+
+            if (!TryAdvanceConstCellThroughArrowHops(access, ref recvCell, out flow))
+                return ConstVal.NoneVal;
+
+            if (context.ResolvedTree.TryGetReference(access, out var arrowMemH) &&
+                context.GetSymbol(arrowMemH) is PropertySymbol arrowProp &&
+                (arrowProp.IntrinsicConstSignature is not null || arrowProp.IntrinsicSignature is not null || arrowProp.Syntax is not null))
+            {
+                return EvalPropertyGet(arrowProp, recvCell, access);
+            }
+
+            var derefVal = recvCell.Value.Deref();
+            if (derefVal.Kind == ConstValKind.Struct && derefVal.StructFields is { } derefFields &&
+                derefFields.TryGetValue(access.Identifier.Value, out var derefFieldCell))
+            {
+                return derefFieldCell.Value;
+            }
+            return ConstVal.NoneVal;
+        }
+
         if (context.ResolvedTree.TryGetReference(access, out var memHandle))
         {
             var memSym = context.GetSymbol(memHandle);
             if (memSym is FieldSymbol fs && fs.Flags.HasFlag(VariableFlags.Const) && fs.Syntax?.Declarator.Initializer?.Initializer is { } fi)
                 return EvalExpr(fi, new EvalEnv(), out flow).Deref();
-            if (memSym is PropertySymbol ps && (ps.IntrinsicSignature is not null || ps.Syntax is not null))
+            if (memSym is PropertySymbol ps && (ps.IntrinsicConstSignature is not null || ps.IntrinsicSignature is not null || ps.Syntax is not null))
             {
                 var recvCell = EvalLValueCell(access.Expression, env) ?? new ConstCell(EvalExpr(access.Expression, env, out flow).Deref());
                 if (aborted || flow != FlowControl.None) return ConstVal.NoneVal;
@@ -1354,6 +1538,36 @@ internal sealed partial class MahoConstEvaluator : IProcMacroEvaluator
         }
 
         return ConstVal.NoneVal;
+    }
+
+    /// <summary> Applies any recorded <c>Arrow</c>/<c>ArrowMut</c> hops for <paramref name="access"/> to advance <paramref name="cell"/>. </summary>
+    private bool TryAdvanceConstCellThroughArrowHops(MemberAccessExpression access, ref ConstCell cell, out FlowControl flow)
+    {
+        flow = FlowControl.None;
+        if (!context.ResolvedTree.TryGetArrowOperatorHops(access, out var hops))
+            return true;
+
+        foreach (var hop in hops)
+        {
+            if (context.GetMethodSymbol(hop.OperatorHandle) is { } arrowMethod)
+            {
+                if (context.DiscoveredOperators.TryGetIntrinsicFunctionKind(hop.OperatorHandle, out var arrowKind) &&
+                    arrowKind is IntrinsicFunctionKind.ReferenceArrow or IntrinsicFunctionKind.MutableReferenceArrow)
+                {
+                    if (cell.Value.Kind == ConstValKind.CellRef && cell.Value.CellRef is not null)
+                        cell = cell.Value.CellRef;
+                    continue;
+                }
+
+                var arrowRes = InvokeResolvedCallable(arrowMethod, cell, [], access, out flow);
+                if (aborted || flow != FlowControl.None || arrowRes.Kind == ConstValKind.None)
+                    return false;
+                cell = arrowRes.Kind == ConstValKind.CellRef && arrowRes.CellRef is not null
+                    ? arrowRes.CellRef
+                    : new ConstCell(arrowRes.Deref());
+            }
+        }
+        return true;
     }
 
     /// <summary> Evaluates an indexing expression on an array, tuple, or overloaded indexer operator, aborting on out-of-bounds access. </summary>
@@ -1428,12 +1642,27 @@ internal sealed partial class MahoConstEvaluator : IProcMacroEvaluator
         ConstCell? receiverCell = null;
         Symbol? calleeSym = null;
 
+        if (call.Callee is MemberAccessExpression builtinAccess &&
+            context.GetExpressionType(builtinAccess.Expression) is { IsLiteral: true } builtinRecvType &&
+            KnownIntrinsics.TryGetBuiltInConstLiteralMethodReturn(
+                builtinRecvType.AsLiteral!.LiteralKind,
+                builtinAccess.Identifier.AsSpan(),
+                out _))
+        {
+            return EvalBuiltInConstLiteralMethod(builtinAccess, env, out flow);
+        }
+
         if (context.ResolvedTree.TryGetReference(call, out var callHandle))
             calleeSym = context.GetSymbol(callHandle);
         else if (call.Callee is MemberAccessExpression ma && context.ResolvedTree.TryGetReference(ma, out var maHandle))
             calleeSym = context.GetSymbol(maHandle);
         else if (call.Callee is NamedExpression && context.ResolvedTree.TryGetReference(call.Callee, out var neHandle))
             calleeSym = context.GetSymbol(neHandle);
+
+        if (calleeSym is null && call.Callee is MemberAccessExpression fallbackBuiltinAccess)
+        {
+            return EvalBuiltInConstLiteralMethod(fallbackBuiltinAccess, env, out flow);
+        }
 
         if (call.Callee is MemberAccessExpression memAccess && calleeSym is MethodSymbol methodSym && !methodSym.Flags.HasFlag(FunctionFlags.Static))
         {
@@ -1449,7 +1678,30 @@ internal sealed partial class MahoConstEvaluator : IProcMacroEvaluator
             if (aborted || flow != FlowControl.None) return ConstVal.NoneVal;
         }
 
-        return InvokeResolvedCallable(calleeSym, receiverCell, args, call, out flow);
+        return InvokeResolvedCallable(calleeSym, receiverCell, args, call, out flow, env);
+    }
+
+    /// <summary> Evaluates a built-in compile-time method call on an unconstrained literal receiver (e.g. <c>42.ToConstStr()</c>). </summary>
+    private ConstVal EvalBuiltInConstLiteralMethod(MemberAccessExpression access, EvalEnv env, out FlowControl flow)
+    {
+        var recv = EvalExpr(access.Expression, env, out flow).Deref();
+        if (aborted || flow != FlowControl.None)
+            return ConstVal.NoneVal;
+
+        if (access.Identifier.Matches("ToConstStr"))
+        {
+            return recv.Kind switch
+            {
+                ConstValKind.Int => ConstVal.Str(recv.IntVal.ToString()),
+                ConstValKind.Float => ConstVal.Str(recv.FloatVal.ToString(CultureInfo.InvariantCulture)),
+                ConstValKind.Char => ConstVal.Str(new System.Text.Rune(recv.CharVal).ToString()),
+                ConstValKind.Str => ConstVal.Str(recv.StrVal),
+                ConstValKind.Bool => ConstVal.Str(recv.BoolVal ? "true" : "false"),
+                _ => ConstVal.NoneVal
+            };
+        }
+
+        return ConstVal.NoneVal;
     }
 
     /// <summary> Dispatches a resolved function, method, or procedural macro via bound intrinsic contracts or <c>const</c> body execution. </summary>
@@ -1458,7 +1710,8 @@ internal sealed partial class MahoConstEvaluator : IProcMacroEvaluator
         ConstCell? receiverCell,
         List<ConstVal> args,
         SyntaxNode callSite,
-        out FlowControl flow)
+        out FlowControl flow,
+        EvalEnv? callerEnv = null)
     {
         flow = FlowControl.None;
         if (calleeSym is null)
@@ -1473,45 +1726,38 @@ internal sealed partial class MahoConstEvaluator : IProcMacroEvaluator
 
         if (calleeSym is FunctionSymbol fnSym)
         {
-            if (fnSym.IntrinsicConstSignature is { } constSig &&
-                BuiltinConstIntrinsics.TryGetConstHook(constSig, out var fallbackContract) && fallbackContract is not null)
-                return fallbackContract.Handler(this, receiverCell, args, callSite);
-
             if (!fnSym.Flags.HasFlag(FunctionFlags.Const) || fnSym.Syntax?.Body is not { } fnBody)
                 return ConstVal.NoneVal;
 
-            return InvokeFunctionBody(fnSym.Parameters, fnSym.GenericParameters, fnBody, null, args, callSite);
+            return InvokeFunctionBody(fnSym.Parameters, fnSym.GenericParameters, fnBody, null, args, callSite, callerEnv);
         }
 
         if (calleeSym is MethodSymbol methodSym)
         {
-            if (methodSym.IntrinsicConstSignature is { } constSig &&
-                BuiltinConstIntrinsics.TryGetConstHook(constSig, out var fallbackContract) && fallbackContract is not null)
-                return fallbackContract.Handler(this, receiverCell, args, callSite);
-
             if (methodSym.Syntax?.Body is not { } mBody)
                 return ConstVal.NoneVal;
 
             if (!methodSym.Flags.HasFlag(FunctionFlags.Const))
                 return ConstVal.NoneVal;
 
-            return InvokeFunctionBody(methodSym.Parameters, methodSym.GenericParameters, mBody, receiverCell, args, callSite);
+            return InvokeFunctionBody(methodSym.Parameters, methodSym.GenericParameters, mBody, receiverCell, args, callSite, callerEnv);
         }
 
         if (calleeSym is ProcMacroSymbol pmSym && pmSym.Syntax.Body is { } pmBody)
-            return InvokeFunctionBody(pmSym.Parameters, pmSym.GenericParameters, pmBody, null, args, callSite);
+            return InvokeFunctionBody(pmSym.Parameters, pmSym.GenericParameters, pmBody, null, args, callSite, callerEnv);
 
         return ConstVal.NoneVal;
     }
 
-    /// <summary> Executes a <c>const</c> function or method body with bound generic defaults, parameter values, and recursion depth tracking. </summary>
+    /// <summary> Executes a <c>const</c> function or method body with bound generic arguments/defaults, parameter values, and recursion depth tracking. </summary>
     private ConstVal InvokeFunctionBody(
         IReadOnlyList<SymbolHandle> paramHandles,
         IReadOnlyList<SymbolHandle> genericHandles,
         FunctionBody body,
         ConstCell? thisCell,
         List<ConstVal> args,
-        SyntaxNode callSite)
+        SyntaxNode callSite,
+        EvalEnv? callerEnv = null)
     {
         if (callDepth >= maxCallDepth)
         {
@@ -1538,6 +1784,33 @@ internal sealed partial class MahoConstEvaluator : IProcMacroEvaluator
                 }
             }
 
+            if (genericHandles.Count > 0 && TryGetCallGenericArguments(callSite) is { Count: > 0 } explicitGenArgs)
+            {
+                var argEvalEnv = callerEnv ?? new EvalEnv();
+                int gpIdx = 0;
+                for (int a = 0; a < explicitGenArgs.Count && gpIdx < genericHandles.Count; a++)
+                {
+                    var argSyntax = explicitGenArgs[a];
+                    bool argIsLifetime = argSyntax is LifetimeTypeSyntax;
+                    while (gpIdx < genericHandles.Count &&
+                           !argIsLifetime &&
+                           context.GetGenericParameterSymbol(genericHandles[gpIdx]) is { ParameterKind: GenericParameterKind.Lifetime })
+                    {
+                        gpIdx++;
+                    }
+                    if (gpIdx >= genericHandles.Count)
+                        break;
+
+                    if (context.GetGenericParameterSymbol(genericHandles[gpIdx]) is { } gp)
+                    {
+                        var val = EvalGenericValueArgument(argSyntax, argEvalEnv);
+                        if (val.Kind != ConstValKind.None)
+                            fnEnv.SetBinding(genericHandles[gpIdx], gp.Name.Text, new ConstCell(val));
+                    }
+                    gpIdx++;
+                }
+            }
+
             int argIdx = 0;
             for (int i = 0; i < paramHandles.Count; i++)
             {
@@ -1557,41 +1830,55 @@ internal sealed partial class MahoConstEvaluator : IProcMacroEvaluator
         }
     }
 
+    private static SeparatedSyntaxList<TypeSyntax>? TryGetCallGenericArguments(SyntaxNode callSite)
+    {
+        if (callSite is not CallExpression call)
+            return null;
+
+        return call.Callee switch
+        {
+            GenericNameExpression gName => gName.GenericArguments,
+            ScopeResolutionExpression { Member: GenericNameExpression srGen } => srGen.GenericArguments,
+            MemberAccessExpression { GenericArguments: { Count: > 0 } memGen } => memGen,
+            _ => null
+        };
+    }
+
+    private ConstVal EvalGenericValueArgument(TypeSyntax argSyntax, EvalEnv callerEnv) =>
+        argSyntax switch
+        {
+            LiteralGenericArgument lga => ConstVal.FromConstantValue(EvaluateLiteralScalar(lga.Expression)),
+            ConstGenericArgument cga => EvalExpr(cga.Expression, callerEnv, out _).Deref(),
+            NamedExpressionGenericArgument nega => EvalExpr(nega.Expression, callerEnv, out _).Deref(),
+            _ => ConstVal.NoneVal
+        };
+
     /// <summary> Evaluates an intrinsic <c>$Quote</c> or <c>$QuoteSpanned</c> macro invocation with <c>$var</c> interpolation. </summary>
     private ConstVal EvalMacroInvocation(MacroInvocationExpression macroInv, EvalEnv env, out FlowControl flow)
     {
         flow = FlowControl.None;
-        string macroName = macroInv.Name switch
-        {
-            SimpleName s => s.Name.Value,
-            QualifiedName q when q.Parts.Count > 0 => q.Parts[^1].ToString() ?? "",
-            _ => macroInv.Name.ToString() ?? ""
-        };
+        SymbolHandle macroHandle = default;
+        if (context.ResolvedTree.TryGetReference(macroInv, out var invHandle))
+            macroHandle = invHandle;
+        else if (context.ResolvedTree.TryGetReference(macroInv.Name, out var nameHandle))
+            macroHandle = nameHandle;
+        else
+            macroHandle = FindIntrinsicMacroHandleByName(macroInv.Name);
 
-        var macroDecl = context.MacroSymbols.FirstOrDefault(m => m.Name.Text == macroName)?.Syntax
-            ?? context.ReferencedProjects.SelectMany(p => p.MacroSymbols).FirstOrDefault(m => m.Name.Text == macroName)?.Syntax;
-        var intrinsicAttrSet = new HashSet<string>(StringComparer.Ordinal)
-        {
-            context.DiscoveredOperators.IntrinsicMacroAttribute?.Name.Text ?? KnownIntrinsics.IntrinsicMacroAttribute
-        };
-
-        if (macroDecl is null || !MacroExpander.TryGetIntrinsicMacroKind(macroDecl, intrinsicAttrSet, out var kind))
+        if (macroHandle == default ||
+            !context.DiscoveredOperators.TryGetIntrinsicMacroKind(macroHandle, out var kind))
             return ConstVal.NoneVal;
 
-        if (kind is "Quote" or "QuoteSpanned")
+        if (kind is IntrinsicMacroKind.Quote or IntrinsicMacroKind.QuoteSpanned)
         {
-            IReadOnlyList<Token> rawTokens = macroInv.BodyTokens;
-            if (kind == "QuoteSpanned" && rawTokens.Count > 0)
+            var rawTokens = macroInv.BodyTokens;
+            if (kind == IntrinsicMacroKind.QuoteSpanned && rawTokens.Count > 0)
             {
                 int braceIdx = -1;
                 for (int i = 0; i < rawTokens.Count; i++)
                     if (rawTokens[i].Kind is TokenKind.LeftBrace) { braceIdx = i; break; }
                 if (braceIdx >= 0 && rawTokens[^1].Kind is TokenKind.RightBrace && rawTokens.Count - 1 > braceIdx)
-                {
-                    var inner = new List<Token>(rawTokens.Count - braceIdx - 2);
-                    for (int k = braceIdx + 1; k < rawTokens.Count - 1; k++) inner.Add(rawTokens[k]);
-                    rawTokens = inner;
-                }
+                    rawTokens = rawTokens.Slice(braceIdx + 1, rawTokens.Count - braceIdx - 2);
             }
 
             int expansionId = context.SyntaxContexts.AllocateExpansionId();
@@ -1599,7 +1886,7 @@ internal sealed partial class MahoConstEvaluator : IProcMacroEvaluator
                 ? context.SyntaxContexts.PushExpansion(SyntaxContextId.Root, expansionId, (SyntaxNode?)null, isOpaque: true)
                 : SyntaxContextId.Root;
             var templateTokensSet = new HashSet<Token>(ReferenceEqualityComparer.Instance);
-            var outTokens = new List<Token>(rawTokens.Count);
+            var outBuilder = new TokenStreamBuilder(rawTokens.Count);
 
             for (int i = 0; i < rawTokens.Count; i++)
             {
@@ -1610,18 +1897,19 @@ internal sealed partial class MahoConstEvaluator : IProcMacroEvaluator
                     if (env.TryGetCell(default, varName, out var cell))
                     {
                         var val = cell.Value.Deref();
-                        AppendInterpolatedConstVal(outTokens, val, tok.Source ?? currentSource ?? new SourceText(""));
+                        AppendInterpolatedConstVal(outBuilder, val, tok.Source ?? currentSource ?? new SourceText(""));
                         i++;
                         continue;
                     }
                 }
 
                 if (activeExpander is not null)
-                    outTokens.Add(activeExpander.CloneTemplateTokenForQuote(tok, expansionId, templateCtx, templateTokensSet));
+                    outBuilder.Add(activeExpander.CloneTemplateTokenForQuote(tok, expansionId, templateCtx, templateTokensSet));
                 else
-                    outTokens.Add(CloneTokenSimple(tok, expansionId, templateCtx, templateTokensSet));
+                    outBuilder.Add(CloneTokenSimple(tok, expansionId, templateCtx, templateTokensSet));
             }
 
+            var outTokens = outBuilder.ToTokenStream(transferOwnership: true);
             if (activeExpander is not null)
                 outTokens = activeExpander.ExpandIntrinsicTokenMacrosForQuote(outTokens, templateTokensSet, templateCtx, currentSource ?? new SourceText(""));
 
@@ -1631,12 +1919,43 @@ internal sealed partial class MahoConstEvaluator : IProcMacroEvaluator
         return ConstVal.NoneVal;
     }
 
+    private SymbolHandle FindIntrinsicMacroHandleByName(NamedSyntax nameSyntax)
+    {
+        Token? nameToken = nameSyntax switch
+        {
+            SimpleName s => s.Name,
+            QualifiedName q when q.Parts.Count > 0 && q.Parts[^1] is SimpleName sn => sn.Name,
+            ScopeQualifiedName sq when sq.MemberName is SimpleName sqn => sqn.Name,
+            _ => null
+        };
+        if (nameToken is null)
+            return default;
+
+        var span = nameToken.AsSpan();
+        foreach (var m in context.MacroSymbols)
+        {
+            var mh = ResolutionContext.GetHandle(m);
+            if (m.Name.MatchesText(span) && context.DiscoveredOperators.TryGetIntrinsicMacroKind(mh, out _))
+                return mh;
+        }
+        foreach (var proj in context.ReferencedProjects)
+        {
+            foreach (var m in proj.MacroSymbols)
+            {
+                var mh = ResolutionContext.GetHandle(m);
+                if (m.Name.MatchesText(span) && context.DiscoveredOperators.TryGetIntrinsicMacroKind(mh, out _))
+                    return mh;
+            }
+        }
+        return default;
+    }
+
     /// <summary> Appends tokens representing an interpolated compile-time value to a quote output stream. </summary>
-    private void AppendInterpolatedConstVal(List<Token> output, ConstVal val, SourceText fallbackSrc)
+    private void AppendInterpolatedConstVal(TokenStreamBuilder output, ConstVal val, SourceText fallbackSrc)
     {
         switch (val.Kind)
         {
-            case ConstValKind.TokenStream when val.Tokens is not null:
+            case ConstValKind.TokenStream:
                 output.AddRange(val.Tokens);
                 break;
             case ConstValKind.TokenTree when val.Tree is not null:
@@ -1686,13 +2005,13 @@ internal sealed partial class MahoConstEvaluator : IProcMacroEvaluator
         if (type.IsResolved && type.Handle is { } h)
         {
             var unwrapped = context.UnwrapAlias(h);
-            if (context.DiscoveredIntrinsics.TryGetIntrinsicName(unwrapped, out var intrinsic))
+            if (context.DiscoveredIntrinsics.TryGetKind(unwrapped, out var intrinsicKind))
             {
-                if (KnownIntrinsics.IsIntegerType(intrinsic)) return ConstVal.Int(BigInteger.Zero);
-                if (KnownIntrinsics.IsFloatType(intrinsic)) return ConstVal.Float(0.0);
-                if (intrinsic == KnownIntrinsics.Bool) return ConstVal.Bool(false);
-                if (intrinsic == KnownIntrinsics.Char) return ConstVal.Char(0);
-                if (intrinsic == KnownIntrinsics.Str) return ConstVal.Str(string.Empty);
+                if (KnownIntrinsics.IsIntegerKind(intrinsicKind)) return ConstVal.Int(BigInteger.Zero);
+                if (KnownIntrinsics.IsFloatKind(intrinsicKind)) return ConstVal.Float(0.0);
+                if (intrinsicKind == IntrinsicTypeKind.Bool) return ConstVal.Bool(false);
+                if (intrinsicKind == IntrinsicTypeKind.Char) return ConstVal.Char(0);
+                if (intrinsicKind == IntrinsicTypeKind.Str) return ConstVal.Str(string.Empty);
             }
 
             if (context.GetSymbol(unwrapped) is { } ownerSym && TryGetStructFields(ownerSym, out var ownerName, out var ownerFields))

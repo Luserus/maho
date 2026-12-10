@@ -20,7 +20,7 @@ internal sealed partial class DeclarationResolutionPass
 
         foreach (var type in context.TypeSymbols)
         {
-            if (type.Name.Text == "_")
+            if (type.Name.IsWildcard)
                 continue;
 
             var key = (type.ContainingNamespace, type.Name);
@@ -46,7 +46,7 @@ internal sealed partial class DeclarationResolutionPass
         var nestedGroups = new Dictionary<(Scope, SymbolPart), List<NestedTypeSymbol>>();
         foreach (var type in context.NestedTypeSymbols)
         {
-            if (type.Name.Text == "_")
+            if (type.Name.IsWildcard)
                 continue;
 
             var key = (type.EnclosingScope, type.Name);
@@ -335,9 +335,9 @@ internal sealed partial class DeclarationResolutionPass
                 }
             }
 
-            context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.ValueType, out var valTypeH);
-            context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Struct, out var structH);
-            context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Enum, out var enumH);
+            context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.ValueType, out var valTypeH);
+            context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Struct, out var structH);
+            context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Enum, out var enumH);
 
             // Check if any base in the hierarchy requires explicit initialization
             foreach (var bHandle in validBaseHandles)
@@ -416,7 +416,7 @@ internal sealed partial class DeclarationResolutionPass
 
         foreach (var fn in context.FunctionSymbols)
         {
-            if (fn.Name.Text == "_")
+            if (fn.Name.IsWildcard)
                 continue;
 
             var key = (fn.ContainingNamespace, fn.Name);
@@ -438,7 +438,7 @@ internal sealed partial class DeclarationResolutionPass
 
         foreach (var m in context.MethodSymbols)
         {
-            if (m.Name.Text == "_")
+            if (m.Name.IsWildcard)
                 continue;
 
             var key = (m.EnclosingScope, m.Name, m.ExplicitInterfaceName);
@@ -624,35 +624,35 @@ internal sealed partial class DeclarationResolutionPass
 
         if (method.ExplicitInterfaceName is { } ein)
         {
-            return IsOperatorInterfaceName(OperatorKind.ExplicitCast, ein.Last.Text) ||
-                   IsOperatorInterfaceName(OperatorKind.ImplicitCast, ein.Last.Text);
+            return IsOperatorInterfaceName(OperatorKind.ExplicitCast, ein.Last) ||
+                   IsOperatorInterfaceName(OperatorKind.ImplicitCast, ein.Last);
         }
 
-        return IsOperatorMethodName(OperatorKind.ExplicitCast, method.Name.Text) ||
-               IsOperatorMethodName(OperatorKind.ImplicitCast, method.Name.Text);
+        return IsOperatorMethodName(OperatorKind.ExplicitCast, method.Name) ||
+               IsOperatorMethodName(OperatorKind.ImplicitCast, method.Name);
     }
 
-    /// <summary>Determines whether <paramref name="name"/> matches any discovered operator interface for <paramref name="kind"/>.</summary>
-    private bool IsOperatorInterfaceName(OperatorKind kind, string name)
+    /// <summary>Determines whether <paramref name="name"/> matches any discovered operator interface for <paramref name="kind"/> without string materialization.</summary>
+    private bool IsOperatorInterfaceName(OperatorKind kind, SymbolPart name)
     {
         if (!context.DiscoveredOperators.TryGetOperators(kind, out var ops))
             return false;
         foreach (var op in ops)
         {
-            if (context.GetTypeSymbol(op.InterfaceHandle)?.Name.Text == name)
+            if (context.GetTypeSymbol(op.InterfaceHandle) is { } ifaceSym && ifaceSym.Name.MatchesName(name))
                 return true;
         }
         return false;
     }
 
-    /// <summary>Determines whether <paramref name="name"/> matches any discovered operator method for <paramref name="kind"/>.</summary>
-    private bool IsOperatorMethodName(OperatorKind kind, string name)
+    /// <summary>Determines whether <paramref name="name"/> matches any discovered operator method for <paramref name="kind"/> without string materialization.</summary>
+    private bool IsOperatorMethodName(OperatorKind kind, SymbolPart name)
     {
         if (!context.DiscoveredOperators.TryGetOperators(kind, out var ops))
             return false;
         foreach (var op in ops)
         {
-            if (context.GetMethodSymbol(op.MethodHandle)?.Name.Text == name)
+            if (context.GetMethodSymbol(op.MethodHandle) is { } opMethod && opMethod.Name.MatchesName(name))
                 return true;
         }
         return false;
@@ -781,87 +781,132 @@ internal sealed partial class DeclarationResolutionPass
         return typeA == typeB;
     }
 
-    /// <summary>Checks for duplicate global variable declarations in a namespace and duplicate fields in a product type.</summary>
+    /// <summary>Checks for duplicate declarations among globals, fields, parameters, and same-scope local variables (allowing inner-block shadowing).</summary>
     private void CheckDuplicateVariables()
     {
         // 1. Global variables
         var globalGroups = new Dictionary<(NamespaceTrieNode?, SymbolPart), List<GlobalVariableSymbol>>();
-
         foreach (var global in context.GlobalVariableSymbols)
         {
-            if (global.Name.Text == "_")
+            if (global.Name.IsWildcard)
                 continue;
-
-            var key = (global.ContainingNamespace, global.Name);
-
-            if (!globalGroups.TryGetValue(key, out var list))
-            {
-                list = [];
-                globalGroups[key] = list;
-            }
-
-            list.Add(global);
+            AddToGroup(globalGroups, (global.ContainingNamespace, global.Name), global);
         }
-
-        foreach (var (_, group) in globalGroups)
-        {
-            if (group.Count <= 1)
-                continue;
-
-            var first = group[0];
-            var firstSpan = GetVariableIdentifierSpan(first.Syntax, first.Name);
-
-            for (int i = 1; i < group.Count; i++)
-            {
-                var redecl = group[i];
-                var redeclSpan = GetVariableIdentifierSpan(redecl.Syntax, redecl.Name);
-                context.Diagnostics.ReportDuplicateVariableDeclaration(
-                    redecl.Name.ToString(),
-                    redeclSpan,
-                    firstSpan,
-                    redecl.Syntax?.GetSource(),
-                    first.Syntax?.GetSource());
-            }
-        }
+        ReportDuplicateGroupList(globalGroups.Values, static (v, pass) => (pass.GetVariableIdentifierSpan(v.Syntax, v.Name), v.Syntax?.GetSource()), static v => v.Name);
 
         // 2. Fields in product types
         var fieldGroups = new Dictionary<(SymbolHandle?, SymbolPart), List<FieldSymbol>>();
-
         foreach (var field in context.FieldSymbols)
         {
-            if (field.Name.Text == "_")
+            if (field.Name.IsWildcard)
+                continue;
+            AddToGroup(fieldGroups, (field.Parent, field.Name), field);
+        }
+        ReportDuplicateGroupList(fieldGroups.Values, static (v, pass) => (pass.GetVariableIdentifierSpan(v.Syntax, v.Name), v.Syntax?.GetSource()), static v => v.Name);
+
+        // 3. Parameters and same-scope local variables (inner block scopes may still shadow outer blocks)
+        var firstParamByScope = new Dictionary<(Scope, SymbolPart), ParameterSymbol>();
+        var paramGroups = new Dictionary<(Scope, SymbolPart), List<ParameterSymbol>>();
+        foreach (var param in context.ParameterSymbols)
+        {
+            if (param.Name.IsWildcard || param.EnclosingScope.IsSink || (param.IsReceiver && param.Syntax is null))
+                continue;
+            var key = (param.EnclosingScope, param.Name);
+            firstParamByScope.TryAdd(key, param);
+            AddToGroup(paramGroups, key, param);
+        }
+        ReportDuplicateGroupList(paramGroups.Values, static (p, pass) => (pass.GetParameterIdentifierSpan(p), p.Syntax?.GetSource()), static p => p.Name);
+
+        var localGroups = new Dictionary<(Scope, SymbolPart), List<LocalVariableSymbol>>();
+        foreach (var local in context.LocalVariableSymbols)
+        {
+            if (local.Name.IsWildcard || local.EnclosingScope.IsSink)
                 continue;
 
-            var key = (field.Parent, field.Name);
-            if (!fieldGroups.TryGetValue(key, out var list))
+            var key = (local.EnclosingScope, local.Name);
+            if (firstParamByScope.TryGetValue(key, out var collidingParam))
             {
-                list = [];
-                fieldGroups[key] = list;
+                var firstSpan = GetParameterIdentifierSpan(collidingParam);
+                var redeclSpan = GetLocalVariableIdentifierSpan(local, out var redeclSource);
+                context.Diagnostics.ReportDuplicateVariableDeclaration(
+                    local.Name.ToString(),
+                    redeclSpan,
+                    firstSpan,
+                    redeclSource,
+                    collidingParam.Syntax?.GetSource());
+                continue;
             }
 
-            list.Add(field);
+            AddToGroup(localGroups, key, local);
         }
+        ReportDuplicateGroupList(localGroups.Values, static (lv, pass) =>
+        {
+            var sp = pass.GetLocalVariableIdentifierSpan(lv, out var src);
+            return (sp, src);
+        }, static lv => lv.Name);
+    }
 
-        foreach (var (_, group) in fieldGroups)
+    private static void AddToGroup<TKey, TVal>(Dictionary<TKey, List<TVal>> groups, TKey key, TVal value) where TKey : notnull
+    {
+        if (!groups.TryGetValue(key, out var list))
+        {
+            list = [];
+            groups[key] = list;
+        }
+        list.Add(value);
+    }
+
+    private void ReportDuplicateGroupList<TSymbol>(
+        IEnumerable<List<TSymbol>> groups,
+        Func<TSymbol, DeclarationResolutionPass, (TextSpan Span, SourceText? Source)> getSpanAndSource,
+        Func<TSymbol, SymbolPart> getName)
+    {
+        foreach (var group in groups)
         {
             if (group.Count <= 1)
                 continue;
 
             var first = group[0];
-            var firstSpan = GetVariableIdentifierSpan(first.Syntax, first.Name);
+            var (firstSpan, firstSource) = getSpanAndSource(first, this);
 
             for (int i = 1; i < group.Count; i++)
             {
                 var redecl = group[i];
-                var redeclSpan = GetVariableIdentifierSpan(redecl.Syntax, redecl.Name);
+                var (redeclSpan, redeclSource) = getSpanAndSource(redecl, this);
                 context.Diagnostics.ReportDuplicateVariableDeclaration(
-                    redecl.Name.ToString(),
+                    getName(redecl).ToString(),
                     redeclSpan,
                     firstSpan,
-                    redecl.Syntax?.GetSource(),
-                    first.Syntax?.GetSource());
+                    redeclSource,
+                    firstSource);
             }
         }
+    }
+
+    private TextSpan GetParameterIdentifierSpan(ParameterSymbol param)
+    {
+        if (param.Syntax is null)
+            return default;
+        var decl = param.Syntax.Declarator;
+        return decl.Identifier.GetSpan() ?? decl.GetSpan() ?? param.Syntax.GetSpan() ?? default;
+    }
+
+    private TextSpan GetLocalVariableIdentifierSpan(LocalVariableSymbol local, out SourceText? source)
+    {
+        if (local.Syntax is not null)
+        {
+            source = local.Syntax.GetSource();
+            return GetVariableIdentifierSpan(local.Syntax, local.Name);
+        }
+
+        if (local.DeclarationNode is VariablePattern vp)
+        {
+            source = vp.GetSource();
+            return vp.Name.GetSpan() ?? vp.GetSpan() ?? default;
+        }
+
+        source = local.DeclarationNode?.GetSource();
+        return local.DeclarationNode?.GetSpan() ?? default;
     }
 
     /// <summary>Returns the source span of the identifier matching <paramref name="name"/> in a variable or tuple-destructuring declaration.</summary>
@@ -892,7 +937,7 @@ internal sealed partial class DeclarationResolutionPass
 
         foreach (var prop in context.PropertySymbols)
         {
-            if (prop.Name.Text == "_")
+            if (prop.Name.IsWildcard)
                 continue;
 
             var key = (prop.EnclosingScope, prop.Name);
@@ -937,7 +982,7 @@ internal sealed partial class DeclarationResolutionPass
         // 1. Ensure 'Main' is not declared on any type (method)
         foreach (var m in context.MethodSymbols)
         {
-            if (m.Name.Text == "Main" && m.Syntax is not null)
+            if (m.Name.MatchesText("Main") && m.Syntax is not null)
             {
                 var span = m.Syntax.Signature.Identifier.GetSpan() ?? m.Syntax.GetSpan() ?? default;
                 context.Diagnostics.ReportMainMustBeTopLevel(span, m.Syntax.GetSource());
@@ -949,7 +994,7 @@ internal sealed partial class DeclarationResolutionPass
 
         foreach (var fn in context.FunctionSymbols)
         {
-            if (fn.Name.Text != "Main")
+            if (!fn.Name.MatchesText("Main"))
                 continue;
 
             // Synthetic top-level statements Main (syntax is null)
@@ -1044,18 +1089,13 @@ internal sealed partial class DeclarationResolutionPass
     /// <summary>Determines whether <paramref name="t"/> represents the void (<c>Unit</c>) empty tuple type.</summary>
     private bool IsVoidType(TypeRef t) => t.IsEmptyTuple;
 
-    /// <summary>Determines whether <paramref name="t"/> resolves to the <c>Int32</c> (<c>int32</c>) type.</summary>
+    /// <summary>Determines whether <paramref name="t"/> resolves to the registered <c>Int32</c> intrinsic type.</summary>
     private bool IsInt32Type(TypeRef t)
     {
         if (t.Handle is { } h)
         {
             var unwrapped = context.UnwrapAlias(h);
-            if (context.DiscoveredIntrinsics.TryGetIntrinsicName(unwrapped, out var intrinsicName) &&
-                (intrinsicName == KnownIntrinsics.Int32 || intrinsicName == "int32"))
-                return true;
-            if (context.GetTypeSymbol(unwrapped) is { } ts &&
-                (ts.Name.Text == "Int32" || ts.Name.Text == "int32" || ts.Name.Text == "int"))
-                return true;
+            return context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Int32, out var int32H) && unwrapped == int32H;
         }
         return false;
     }
@@ -1079,7 +1119,7 @@ internal sealed partial class DeclarationResolutionPass
             return IsStrAliasType(slice.ElementType);
 
         if (target.SpecialType is GenericSemanticType gen &&
-            context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Slice, out var sliceH) &&
+            context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Slice, out var sliceH) &&
             context.UnwrapAlias(gen.TargetHandle) == sliceH &&
             gen.TypeArguments.Count >= 1)
             return IsStrAliasType(gen.TypeArguments[0]);
@@ -1092,20 +1132,15 @@ internal sealed partial class DeclarationResolutionPass
         (type.SpecialType is AliasSemanticType al && IsStrType(al.TargetType)) ||
         (type.SpecialType is ReferenceSemanticType rf && IsStrType(rf.ElementType));
 
-    /// <summary>Determines whether <paramref name="t"/> resolves to the <c>Str</c> (<c>str</c>) string type.</summary>
+    /// <summary>Determines whether <paramref name="t"/> resolves to the registered <c>Str</c> intrinsic type.</summary>
     private bool IsStrType(TypeRef t)
     {
         if (t.Handle is { } h)
         {
             var unwrapped = context.UnwrapAlias(h);
-            if (context.DiscoveredIntrinsics.TryGetIntrinsicName(unwrapped, out var name) &&
-                (name == KnownIntrinsics.Str || name == "str"))
-                return true;
-            if (context.GetTypeSymbol(unwrapped) is { } ts &&
-                (ts.Name.Text == "Str" || ts.Name.Text == "str"))
-                return true;
+            return context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Str, out var strH) && unwrapped == strH;
         }
-        return t.SpecialType?.ToString() == "Str" || t.SpecialType?.ToString() == "str";
+        return false;
     }
 
     /// <summary>Determines whether <paramref name="fn"/> was declared in a file matching <paramref name="entryOption"/>.</summary>
@@ -1230,7 +1265,7 @@ internal sealed partial class DeclarationResolutionPass
     /// </summary>
     private void ValidateTypeLayoutsAndSizedness()
     {
-        context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Sized, out var sizedHandle);
+        context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Sized, out var sizedHandle);
 
         foreach (var type in context.TypeSymbols)
         {
@@ -1265,6 +1300,7 @@ internal sealed partial class DeclarationResolutionPass
             if (fn.SpecialKind is SpecialFunctionKind.Literal)
             {
                 ValidateLiteralParameters(fn.Name.Text, fn.Parameters, fn.GenericParameters, fn.Syntax?.GetSource());
+                ValidateLiteralReturnLifetimes(fn.Name.Text, fn.ReturnType, fn.GenericParameters, null, fn.Syntax?.Signature.ReturnType, fn.Syntax?.GetSource());
                 if (fn.Syntax?.Signature.ArrowToken is not null)
                     ValidateCallableSizedness(fn.Parameters, fn.ReturnType, fn.Syntax.Signature.ReturnType, fn.Syntax.GetSource());
                 else
@@ -1349,10 +1385,13 @@ internal sealed partial class DeclarationResolutionPass
             return true;
         }
 
+        if (method.Syntax?.Signature.ArrowToken is not null)
+            ValidateLiteralReturnLifetimes(method.Name.Text, method.ReturnType, method.GenericParameters, method.Parent, method.Syntax.Signature.ReturnType, source);
+
         if (!method.ReturnType.IsError && !method.ReturnType.IsUnresolved && method.ReturnType.IsSized(context) &&
             enclosingTypeHandle is { } targetH && !TypeRefContainsHandle(method.ReturnType, targetH))
         {
-            var span = method.Syntax.Signature.ReturnType.GetSpan() ?? method.Syntax.Signature.Identifier.GetSpan() ?? default;
+            var span = method.Syntax?.Signature.ReturnType.GetSpan() ?? method.Syntax?.Signature.Identifier.GetSpan() ?? default;
             context.Diagnostics.ReportInvalidLiteralFunction(
                 span,
                 $"literal function '{method.Name.Text}' on '{enclosingType.ToDisplayString(context)}' must return '{enclosingType.ToDisplayString(context)}' or a sized indirection/wrapper over it, not '{method.ReturnType.ToDisplayString(context)}'",
@@ -1390,6 +1429,99 @@ internal sealed partial class DeclarationResolutionPass
                 help: "replace the parameter type with 'int', 'float', 'str', or 'char'");
         }
     }
+
+    /// <summary>
+    /// Validates that any safe borrow returned from a <c>literal</c> function/method has either <c>'static</c> lifetime
+    /// or a lifetime parameter explicitly declared on the literal function or its enclosing type.
+    /// </summary>
+    private void ValidateLiteralReturnLifetimes(
+        string methodName,
+        TypeRef returnType,
+        IReadOnlyList<SymbolHandle> ownGenericParams,
+        SymbolHandle? parentHandle,
+        TypeSyntax? returnSyntax,
+        SourceText? source)
+    {
+        if (returnType.IsError || returnType.IsUnresolved)
+            return;
+
+        var declaredLtParams = new HashSet<SymbolHandle>();
+        foreach (var gpH in ownGenericParams)
+        {
+            if (context.GetGenericParameterSymbol(gpH)?.ParameterKind == GenericParameterKind.Lifetime)
+                declaredLtParams.Add(gpH);
+        }
+
+        if (parentHandle is { } ph)
+        {
+            var parentSym = context.GetSymbol(ph);
+            IReadOnlyList<SymbolHandle>? parentGps = parentSym switch
+            {
+                TypeSymbol ts => ts.GenericParameters,
+                NestedTypeSymbol nts => nts.GenericParameters,
+                ExtensionSymbol ext => ext.GenericParameters,
+                _ => null
+            };
+            if (parentGps is not null)
+            {
+                foreach (var gpH in parentGps)
+                {
+                    if (context.GetGenericParameterSymbol(gpH)?.ParameterKind == GenericParameterKind.Lifetime)
+                        declaredLtParams.Add(gpH);
+                }
+            }
+        }
+
+        if (HasUngroundedLiteralBorrowLifetime(returnType, declaredLtParams))
+        {
+            var span = returnSyntax?.GetSpan() ?? default;
+            context.Diagnostics.ReportInvalidLiteralFunction(
+                span,
+                $"literal function '{methodName}' cannot return an ungrounded borrow '{returnType.ToDisplayString(context)}'",
+                source,
+                help: "use 'static on the returned borrow (e.g. '-> T&'static') or declare an explicit lifetime parameter '<'a>'");
+        }
+    }
+
+    private static bool HasUngroundedLiteralBorrowLifetime(TypeRef type, HashSet<SymbolHandle> declaredLtParams)
+    {
+        if (type.SpecialType is ReferenceSemanticType r)
+            return !IsGroundedLiteralLifetime(r.Lifetime, declaredLtParams) || HasUngroundedLiteralBorrowLifetime(r.ElementType, declaredLtParams);
+
+        if (type.SpecialType is AliasSemanticType al && !al.IsUnsafe)
+            return !IsGroundedLiteralLifetime(al.Lifetime, declaredLtParams) || HasUngroundedLiteralBorrowLifetime(al.TargetType, declaredLtParams);
+
+        if (type.SpecialType is DynSemanticType dyn)
+            return HasUngroundedLiteralBorrowLifetime(dyn.TargetType, declaredLtParams);
+
+        if (type.SpecialType is OptionalSemanticType opt)
+            return HasUngroundedLiteralBorrowLifetime(opt.ElementType, declaredLtParams);
+
+        if (type.SpecialType is SliceSemanticType sl)
+            return HasUngroundedLiteralBorrowLifetime(sl.ElementType, declaredLtParams);
+
+        if (type.SpecialType is ArraySemanticType arr)
+            return HasUngroundedLiteralBorrowLifetime(arr.ElementType, declaredLtParams);
+
+        if (type.SpecialType is TupleSemanticType tup)
+            return tup.Elements.Any(e => HasUngroundedLiteralBorrowLifetime(e.Type, declaredLtParams));
+
+        if (type.SpecialType is GenericSemanticType gen)
+        {
+            foreach (var arg in gen.TypeArguments)
+            {
+                if (arg.SpecialType is LifetimeSemanticType lt && !IsGroundedLiteralLifetime(lt.Lifetime, declaredLtParams))
+                    return true;
+                if (HasUngroundedLiteralBorrowLifetime(arg, declaredLtParams))
+                    return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool IsGroundedLiteralLifetime(LifetimeRef lt, HashSet<SymbolHandle> declaredLtParams) =>
+        lt.IsStatic || (lt.Kind == LifetimeKind.Param && declaredLtParams.Contains(lt.ParameterHandle));
 
     /// <summary>Determines whether <paramref name="type"/> equals or wraps <paramref name="targetHandle"/> through indirections, wrappers, or generic arguments.</summary>
     private bool TypeRefContainsHandle(TypeRef type, SymbolHandle targetHandle)
@@ -1439,9 +1571,10 @@ internal sealed partial class DeclarationResolutionPass
 
             // An interface method's `this` receiver represents the abstract implementing self type
             // (e.g. `CallableOnce.Invoke(this, ...)`), not an unsized value parameter at runtime.
-            if (param.IsReceiver &&
-                param.ContainingSymbol is { } mH &&
-                context.GetMethodSymbol(mH) is { Parent: { } pH } &&
+            var ownerParentH = param.IsReceiver && param.ContainingSymbol is { } mH
+                ? (context.GetMethodSymbol(mH)?.Parent ?? context.GetPropertySymbol(mH)?.Parent)
+                : null;
+            if (ownerParentH is { } pH &&
                 context.GetSymbol(context.UnwrapAlias(pH)) is TypeSymbol { TypeKind: TypeKind.Interface } or NestedTypeSymbol { TypeKind: TypeKind.Interface })
             {
                 continue;

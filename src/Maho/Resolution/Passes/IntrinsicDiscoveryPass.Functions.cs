@@ -207,6 +207,7 @@ internal sealed partial class IntrinsicDiscoveryPass
             // Dereference & IndirectMemberAccess
             case OperatorKind.Dereference:
             case OperatorKind.IndirectMemberAccess:
+            case OperatorKind.IndirectMemberAccessMut:
                 if (isStatic)
                 {
                     context.Diagnostics.ReportInvalidOperatorFunctionSignature(sigSpan, fullName, "must be declared as an instance method", source);
@@ -530,6 +531,11 @@ internal sealed partial class IntrinsicDiscoveryPass
 
                     method.Flags |= FunctionFlags.Intrinsic;
                     method.IntrinsicSignature = sig;
+                    var methodHandle = ResolutionContext.GetHandle(method);
+                    if (KnownIntrinsics.TryGetIntrinsicFunctionKind(sig.AsSpan(), out var fnKind))
+                        context.DiscoveredOperators.RegisterIntrinsicFunction(methodHandle, fnKind);
+                    if (method.Flags.HasFlag(FunctionFlags.Literal) && TryExtractLiteralSuffix(sig, out var litSuffix))
+                        method.LiteralSuffix = litSuffix;
                 }
             }
         }
@@ -551,7 +557,7 @@ internal sealed partial class IntrinsicDiscoveryPass
 
                     if (KnownIntrinsics.IsSysIntrinsicSignature(sig))
                     {
-                        if (!KnownIntrinsics.TryGetSysContract(sig, out _))
+                        if (!KnownIntrinsics.TryGetSysContract(sig, out var sysContract))
                         {
                             context.Diagnostics.ReportInvalidIntrinsicAttributeSignature(
                                 app.GetSpan() ?? default,
@@ -560,6 +566,8 @@ internal sealed partial class IntrinsicDiscoveryPass
                                 KnownIntrinsics.IntrinsicFunctionAttribute);
                             continue;
                         }
+
+                        function.SysContract = sysContract;
 
                         if (!function.Flags.HasFlag(FunctionFlags.UnsafeOnly))
                         {
@@ -584,6 +592,8 @@ internal sealed partial class IntrinsicDiscoveryPass
 
                     function.Flags |= FunctionFlags.Intrinsic;
                     function.IntrinsicSignature = sig;
+                    if (function.Flags.HasFlag(FunctionFlags.Literal) && TryExtractLiteralSuffix(sig, out var fnLitSuffix))
+                        function.LiteralSuffix = fnLitSuffix;
                 }
             }
         }
@@ -757,9 +767,191 @@ internal sealed partial class IntrinsicDiscoveryPass
                     prop.Flags |= FunctionFlags.Intrinsic;
                     prop.IntrinsicSignature = sig;
                     prop.HasBacking = false;
+                    if (KnownIntrinsics.TryGetIntrinsicPropertyKind(sig.AsSpan(), out var propKind))
+                        context.DiscoveredOperators.RegisterIntrinsicProperty(ResolutionContext.GetHandle(prop), propKind);
                 }
             }
         }
+    }
+
+    /// <summary>
+    /// Discovers properties marked with <c>[IntrinsicConstProperty]</c>, validates their compile-time hook signature and receiver mode,
+    /// binds their handlers, and marks them <c>const</c>, <c>constonly</c>, and <c>intrinsic</c> without backing storage.
+    /// </summary>
+    private void DiscoverAndValidateIntrinsicConstProperties()
+    {
+        var constPropAttr = context.DiscoveredOperators.IntrinsicConstPropertyAttribute;
+        if (constPropAttr is null)
+            return;
+
+        foreach (var prop in context.PropertySymbols)
+        {
+            if (prop.Syntax?.Attributes is not { Count: > 0 } attrLists)
+                continue;
+
+            foreach (var list in attrLists)
+            {
+                foreach (var app in list.Attributes)
+                {
+                    if (!MatchesAttributeName(app, KnownIntrinsics.IntrinsicConstPropertyAttribute, constPropAttr))
+                        continue;
+
+                    if (!TryExtractIntrinsicSignature(app, KnownIntrinsics.IntrinsicConstPropertyAttribute, prop.Syntax?.GetSource(), out var sig))
+                        continue;
+
+                    var attrSpan = app.GetSpan() ?? default;
+                    var identSpan = prop.Syntax?.Identifier.GetSpan();
+                    var source = prop.Syntax?.GetSource();
+
+                    if (!Const.BuiltinConstIntrinsics.TryGetConstPropertyHook(sig, out var contract) || contract is null)
+                    {
+                        context.Diagnostics.ReportInvalidIntrinsicAttributeSignature(
+                            attrSpan,
+                            $"unknown intrinsic const property signature '{sig}'",
+                            source,
+                            KnownIntrinsics.IntrinsicConstPropertyAttribute);
+                        break;
+                    }
+
+                    if (!prop.Flags.HasFlag(FunctionFlags.ConstOnly) && !prop.GetterFlags.HasFlag(FunctionFlags.ConstOnly))
+                    {
+                        context.Diagnostics.ReportInvalidIntrinsicAttributeSignature(
+                            identSpan ?? attrSpan,
+                            $"intrinsic const property '{prop.Name.Text}' marked with [{KnownIntrinsics.IntrinsicConstPropertyAttribute}] must be marked 'constonly'",
+                            source,
+                            KnownIntrinsics.IntrinsicConstPropertyAttribute);
+                        break;
+                    }
+
+                    bool hasReceiver = !prop.Flags.HasFlag(FunctionFlags.Static);
+                    if (hasReceiver != contract.ExpectsReceiver)
+                    {
+                        context.Diagnostics.ReportInvalidIntrinsicAttributeSignature(
+                            identSpan ?? attrSpan,
+                            $"property '{prop.Name.Text}' with intrinsic const signature '{sig}' {(contract.ExpectsReceiver ? "requires an instance receiver" : "must be marked 'static'")}",
+                            source,
+                            KnownIntrinsics.IntrinsicConstPropertyAttribute);
+                        break;
+                    }
+
+                    prop.Flags |= FunctionFlags.Const | FunctionFlags.ConstOnly | FunctionFlags.Intrinsic;
+                    prop.GetterFlags |= FunctionFlags.Const | FunctionFlags.ConstOnly | FunctionFlags.Intrinsic;
+                    prop.IntrinsicConstSignature = sig;
+                    prop.HasBacking = false;
+                    context.DiscoveredOperators.BindConstFunc(ResolutionContext.GetHandle(prop), sig, contract);
+                    break;
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// Validates <c>[IntrinsicMacro("...")]</c> attribute contracts on declarative <c>macro</c> and procedural <c>procmacro</c> declarations.
+    /// </summary>
+    private void DiscoverAndValidateIntrinsicMacros()
+    {
+        var macroAttr = context.DiscoveredOperators.IntrinsicMacroAttribute;
+        if (macroAttr is null)
+            return;
+
+        foreach (var macro in context.MacroSymbols)
+        {
+            if (macro.Syntax?.Attributes is not { Count: > 0 } attrLists)
+                continue;
+
+            foreach (var list in attrLists)
+            {
+                foreach (var app in list.Attributes)
+                {
+                    if (!MatchesAttributeName(app, KnownIntrinsics.IntrinsicMacroAttribute, macroAttr))
+                        continue;
+
+                    var source = macro.Syntax.GetSource();
+                    if (!TryExtractIntrinsicSignature(app, KnownIntrinsics.IntrinsicMacroAttribute, source, out var kind))
+                        break;
+
+                    var span = app.Arguments.Count > 0 ? app.Arguments[0].GetSpan() ?? app.GetSpan() ?? default : app.GetSpan() ?? default;
+                    if (!KnownIntrinsics.TryGetIntrinsicMacroKind(kind.AsSpan(), out var macroKind))
+                    {
+                        context.Diagnostics.ReportInvalidIntrinsicAttributeSignature(
+                            span,
+                            $"unknown intrinsic macro kind '{kind}'",
+                            source,
+                            KnownIntrinsics.IntrinsicMacroAttribute);
+                    }
+                    else if (macroKind == IntrinsicMacroKind.Derive)
+                    {
+                        context.Diagnostics.ReportInvalidIntrinsicAttributeSignature(
+                            span,
+                            $"intrinsic macro '{kind}' must be declared as 'procmacro attribute ${kind}(...)'",
+                            source,
+                            KnownIntrinsics.IntrinsicMacroAttribute);
+                    }
+                    else
+                    {
+                        context.DiscoveredOperators.RegisterIntrinsicMacro(ResolutionContext.GetHandle(macro), macroKind);
+                    }
+                    break;
+                }
+            }
+        }
+
+        foreach (var procMacro in context.ProcMacroSymbols)
+        {
+            if (procMacro.Syntax?.Attributes is not { Count: > 0 } attrLists)
+                continue;
+
+            foreach (var list in attrLists)
+            {
+                foreach (var app in list.Attributes)
+                {
+                    if (!MatchesAttributeName(app, KnownIntrinsics.IntrinsicMacroAttribute, macroAttr))
+                        continue;
+
+                    var source = procMacro.Syntax.GetSource();
+                    if (!TryExtractIntrinsicSignature(app, KnownIntrinsics.IntrinsicMacroAttribute, source, out var kind))
+                        break;
+
+                    var span = app.Arguments.Count > 0 ? app.Arguments[0].GetSpan() ?? app.GetSpan() ?? default : app.GetSpan() ?? default;
+                    if (!KnownIntrinsics.TryGetIntrinsicMacroKind(kind.AsSpan(), out var procMacroKind))
+                    {
+                        context.Diagnostics.ReportInvalidIntrinsicAttributeSignature(
+                            span,
+                            $"unknown intrinsic macro kind '{kind}'",
+                            source,
+                            KnownIntrinsics.IntrinsicMacroAttribute);
+                    }
+                    else if (procMacroKind != IntrinsicMacroKind.Derive || procMacro.Syntax.MacroKind != ProcMacroKind.Attribute)
+                    {
+                        context.Diagnostics.ReportInvalidIntrinsicAttributeSignature(
+                            span,
+                            procMacroKind == IntrinsicMacroKind.Derive
+                                ? $"intrinsic macro '{kind}' must be declared as 'procmacro attribute'"
+                                : $"intrinsic macro '{kind}' must be declared as declarative 'macro'",
+                            source,
+                            KnownIntrinsics.IntrinsicMacroAttribute);
+                    }
+                    else
+                    {
+                        context.DiscoveredOperators.RegisterIntrinsicMacro(ResolutionContext.GetHandle(procMacro), procMacroKind);
+                    }
+                    break;
+                }
+            }
+        }
+    }
+
+    private static bool TryExtractLiteralSuffix(string signature, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out string? suffix)
+    {
+        int startAngle = signature.IndexOf('<');
+        int endAngle = signature.IndexOf('>');
+        if (startAngle >= 0 && endAngle > startAngle + 1)
+        {
+            suffix = signature.Substring(startAngle + 1, endAngle - startAngle - 1);
+            return true;
+        }
+        suffix = null;
+        return false;
     }
 
     /// <summary>

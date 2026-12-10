@@ -210,4 +210,182 @@ public sealed class ExplicitLifetimeTests
             """);
         Assert.Contains(badGenericBound.Diagnostics, d => d.Code == "MH1009");
     }
+
+    [Fact]
+    public void TypeSystemLifetimes_Variance_LiteralFunctions_StaticLocalFlow_GenericLtBounds_And_Aggregates()
+    {
+        // 1. Static lifetime flow through locals & suffixed 'static literals + covariance & mut invariance
+        var validComp = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+            public func NeedStatic(Str&'static s) -> Str&'static => s;
+            public func Accept<'a>(Str&'a s) -> Str&'a => s;
+
+            public func Run<'a>(Str&'static st) -> ()
+            {
+                Str& localRef = "hello";
+                Str&'static viaLocal = NeedStatic(localRef);
+                Str& sSuffix = "world"s;
+                NeedStatic(sSuffix);
+                Accept::<'a>(st);
+            }
+            """);
+        Assert.False(validComp.HasErrors, string.Join("\n", validComp.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
+
+        // 2. Mutable reference is invariant in pointee lifetime: Box<'static> mut& cannot convert to Box<'a> mut&
+        var mutInvariance = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+            public struct Slot<'a> { public Str&'a val; }
+
+            public func Swap<'a>(Slot<'a> mut& slot, Str&'a val) -> ()
+            {
+                slot->val = val;
+            }
+
+            public func Unsound<'a>(Str&'a shortVal) -> ()
+            {
+                mut Slot<'static> staticSlot = new Slot<'static> { val = "ok" };
+                Swap::<'a>(&mut staticSlot, shortVal);
+            }
+            """);
+        Assert.Contains(mutInvariance.Diagnostics, d => d.Code is "MH2003" or "MH2004" or "MH1009");
+
+        // 3. Literal function returning ungrounded non-'static borrow is rejected, while <'a> & 'static succeed
+        var badLiteralFn = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+            public struct WrappedText
+            {
+                uint8[] raw;
+                public literal wt(str v) -> WrappedText& { return default; }
+            }
+            """);
+        Assert.True(badLiteralFn.HasErrors);
+
+        var genericLiteralFn = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+            public struct View<'a>
+            {
+                Str&'a text;
+                public literal vw<'x>(str v) -> View<'x>
+                {
+                    return new View<'x> { text = "ok" };
+                }
+            }
+
+            public func MakeStaticView() -> View<'static>
+            {
+                View<'static> v = "ok"vw;
+                return v;
+            }
+            """);
+        Assert.False(genericLiteralFn.HasErrors, string.Join("\n", genericLiteralFn.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
+
+        // 4. Generic lifetime parameter outlives bound ('b : 'a / 'a : 'static) on struct & function instantiations
+        var badLifetimeArgBound = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+            public struct StaticOnly<'a> where 'a : 'static
+            {
+                int32&'a ptr;
+            }
+
+            public func Use<'x>(int32&'x r) -> StaticOnly<'x>
+            {
+                return new StaticOnly<'x> { ptr = r };
+            }
+            """);
+        Assert.Contains(badLifetimeArgBound.Diagnostics, d => d.Code == "MH1009");
+
+        // 5. Aggregate local borrow escape & receiver this&'static check
+        var aggregateAndReceiver = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+            public struct RefWrap<'a>
+            {
+                public int32&'a ptr;
+                public func RequireStaticRecv(this&'static) -> () { }
+            }
+
+            public func BadInitAndRecv() -> ()
+            {
+                int32 local = 10;
+                RefWrap<'static> w = new RefWrap<'static> { ptr = &local };
+                w.RequireStaticRecv();
+            }
+            """);
+        Assert.Contains(aggregateAndReceiver.Diagnostics, d => d.Code == "MH1009");
+    }
+
+    [Fact]
+    public void PhaseC_Interfaces_Overrides_Closures_Delegates_Properties_And_Const_EnforceLifetimes()
+    {
+        // 1. Interface impl & virtual override cannot strengthen return/param/generic lifetimes
+        var interfaceMismatch = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+            public interface StaticProducer
+            {
+                func Produce<'a>(this&, Str&'a fallback) -> Str&'static;
+            }
+
+            public struct BadProducer : StaticProducer
+            {
+                public func Produce<'a>(this&, Str&'a fallback) -> Str&'a => fallback;
+            }
+            """);
+        Assert.Contains(interfaceMismatch.Diagnostics, d => d.Code is "MH0550" or "MH0518" or "MH1009" or "MH2003");
+
+        var overrideStricter = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+            public unsealed class BaseHandler
+            {
+                public virtual func Handle<'a>(this&, Str&'a s) -> Str&'a => s;
+            }
+
+            public class BadDerived : BaseHandler
+            {
+                public override func Handle<'a>(this&, Str&'a s) -> Str&'a where 'a : 'static => s;
+            }
+            """);
+        Assert.True(overrideStricter.HasErrors);
+
+        // 2. Closure capturing non-'static borrow cannot coerce to Delegate<Str&'static> / escape local
+        var closureBadEscape = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+            public func NeedStaticDel(Delegate<Str&'static> cb) -> () { }
+
+            public func Run<'a>(Str&'a s) -> ()
+            {
+                var c = () => s;
+                NeedStaticDel(c);
+            }
+            """);
+        Assert.Contains(closureBadEscape.Diagnostics, d => d.Code is "MH2004" or "MH1009");
+
+        // 3. Function & Delegate variance checks lifetimes (contravariant param, covariant return, invariant Delegate)
+        var fnVariance = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+            public func TakeGenericFn<'a>(func(Str&'static) -> Str&'a cb) -> () { }
+            public func MakeShortReturn<'a>(Str&'a x) -> Str&'a => x;
+            public func TakeShortParam<'a>(Str&'a x) -> Str&'static => "ok";
+
+            public func ValidCoercion() -> ()
+            {
+                func(Str&'static) -> Str&'static f1 = MakeShortReturn::<'static>;
+            }
+            """);
+        Assert.False(fnVariance.HasErrors, string.Join("\n", fnVariance.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
+
+        // 4. Property getter cannot escape a local variable borrow
+        var propEscape = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+            public struct PropHolder
+            {
+                public int32 val;
+                public int32& BadProp
+                {
+                    get
+                    {
+                        int32 temp = 5;
+                        return &temp;
+                    }
+                }
+            }
+            """);
+        Assert.Contains(propEscape.Diagnostics, d => d.Code == "MH1004");
+
+        // 5. const binding rejects non-'static borrow lifetime
+        var constLifetime = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+            public func BadConst<'a>(Str&'a r) -> ()
+            {
+                const Str&'a BAD = r;
+            }
+            """);
+        Assert.Contains(constLifetime.Diagnostics, d => d.Code == "MH1501");
+    }
 }

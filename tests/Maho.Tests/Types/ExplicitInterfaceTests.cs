@@ -21,7 +21,7 @@ public class ExplicitInterfaceTests
         public struct uint8 { [IntrinsicFunction("UInt8.<u8>")] public literal u8(int v); }
 
         [IntrinsicType("NUInt")]
-        public struct nuint { [IntrinsicFunction("NUInt.<nuint>")] public literal nuint(int v); }
+        public struct nuint { [IntrinsicFunction("NUInt.<nu>")] public literal nu(int v); }
 
         [IntrinsicType("Int8")]
         public struct int8 { [IntrinsicFunction("Int8.<i8>")] public literal i8(int v); }
@@ -49,8 +49,8 @@ public class ExplicitInterfaceTests
         public struct Str
         {
             uint8[] data;
-            [IntrinsicFunction("Str.<str>")]
-            public literal str(str v) -> Str&;
+            [IntrinsicFunction("Str.<s>")]
+            public literal s(str v) -> Str&'static;
         }
         intrinsic attribute IntrinsicFunction(Str& signature);
 
@@ -608,5 +608,106 @@ public class ExplicitInterfaceTests
             """);
 
         Assert.Equal(2, hiddenDirectCalls.Diagnostics.Count(d => d.Code == "MH2014"));
+    }
+
+    [Fact]
+    public void ExplicitInterfaceMember_WithoutImplementingInterface_ReportsMH0557()
+    {
+        var unimplementedCases = Compilation.FromSource($$"""
+            {{StandardPrelude}}
+
+            public interface Printable
+            {
+                func Print(this&) -> int32;
+                int32 Tag { get; }
+            }
+
+            public noninherit interface CopyMarker
+            {
+                func Clone(this&) -> CopyMarker;
+            }
+
+            public struct BaseCopy : CopyMarker
+            {
+                func CopyMarker.Clone(this&) -> CopyMarker { return new BaseCopy { }; }
+            }
+
+            namespace RightNs
+            {
+                public interface Tagged
+                {
+                    func GetId(this&) -> int32;
+                }
+            }
+
+            namespace WrongNs
+            {
+                public interface Tagged
+                {
+                    func GetId(this&) -> int32;
+                }
+            }
+
+            // 1. Struct does not implement Printable at all
+            public struct UnrelatedStruct
+            {
+                func Printable.Print(this&) -> int32 { return 1; }
+                int32 Printable.Tag { get { return 2; } }
+            }
+
+            // 2. Extension does not implement Printable and target struct does not implement Printable
+            public extension UnrelatedStruct
+            {
+                func Printable.Print(this&) -> int32 { return 3; }
+            }
+
+            // 3. Derived struct does not inherit noninherit CopyMarker from BaseCopy
+            public struct DerivedWithoutCopy : BaseCopy
+            {
+                func CopyMarker.Clone(this&) -> CopyMarker { return new BaseCopy { }; }
+            }
+
+            // 4. Wrong namespace qualifier on explicit interface implementation
+            public struct MismatchedNs : RightNs.Tagged
+            {
+                func RightNs.Tagged.GetId(this&) -> int32 { return 10; }
+                func WrongNs.Tagged.GetId(this&) -> int32 { return 20; }
+            }
+            """);
+
+        Assert.True(unimplementedCases.HasErrors);
+        Assert.Equal(5, unimplementedCases.Diagnostics.Count(d => d.Code == "MH0557"));
+
+        var validCases = Compilation.FromSource($$"""
+            {{StandardPrelude}}
+
+            public interface Printable
+            {
+                func Print(this&) -> int32;
+                int32 Tag { get; }
+            }
+
+            public unsealed struct BasePrintable : Printable
+            {
+                func Printable.Print(this&) -> int32 { return 1; }
+                int32 Printable.Tag { get { return 10; } }
+            }
+
+            public struct DerivedPrintable : BasePrintable
+            {
+                func Printable.Print(this&) -> int32 { return 2; }
+                int32 Printable.Tag { get { return 20; } }
+            }
+
+            public struct ExtTarget;
+
+            public extension ExtTarget : Printable
+            {
+                func Printable.Print(this&) -> int32 { return 3; }
+                int32 Printable.Tag { get { return 30; } }
+            }
+            """);
+
+        Assert.False(validCases.HasErrors, string.Join("\n", validCases.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
     }
 }

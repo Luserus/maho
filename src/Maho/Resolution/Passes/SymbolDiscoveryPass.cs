@@ -471,7 +471,7 @@ internal sealed partial class SymbolDiscoveryPass : ResolutionPass
     private void InitializeProcMacroSymbol(ProcMacroSymbol symbol, ProcMacroDeclaration declaration, Scope enclosingScope)
     {
         var bodyScope = context.CreateScope(enclosingScope);
-        if (symbol.Name.Text == "_" || enclosingScope.IsSink)
+        if (symbol.Name.IsWildcard || enclosingScope.IsSink)
             bodyScope.IsSink = true;
 
         symbol.BodyScope = bodyScope;
@@ -498,7 +498,7 @@ internal sealed partial class SymbolDiscoveryPass : ResolutionPass
         {
             foreach (var app in list.Attributes)
             {
-                if (app.Name is SimpleName sn && sn.Name.Value == KnownIntrinsics.DeriveHelperAttribute)
+                if (app.Name is SimpleName sn && sn.Name.Matches(KnownIntrinsics.DeriveHelperAttribute))
                 {
                     foreach (var arg in app.Arguments)
                     {
@@ -525,7 +525,7 @@ internal sealed partial class SymbolDiscoveryPass : ResolutionPass
 
         symbol.Flags = ResolveAttributeFlags(declaration.Modifiers);
 
-        if (symbol.Name.Text == "_" || enclosingScope.IsSink)
+        if (symbol.Name.IsWildcard || enclosingScope.IsSink)
             attributeScope.IsSink = true;
 
         ResolutionContext.BindChildScope(ownerScope, symbol, attributeScope);
@@ -543,7 +543,7 @@ internal sealed partial class SymbolDiscoveryPass : ResolutionPass
 
         symbol.Flags = ResolveAttributeFlags(declaration.Modifiers);
 
-        if (symbol.Name.Text == "_" || enclosingScope.IsSink)
+        if (symbol.Name.IsWildcard || enclosingScope.IsSink)
             attributeScope.IsSink = true;
 
         ResolutionContext.BindChildScope(enclosingScope, symbol, attributeScope);
@@ -561,7 +561,7 @@ internal sealed partial class SymbolDiscoveryPass : ResolutionPass
 
         symbol.Flags = ResolveAttributeFlags(declaration.Modifiers);
 
-        if (symbol.Name.Text == "_" || enclosingScope.IsSink)
+        if (symbol.Name.IsWildcard || enclosingScope.IsSink)
             attributeScope.IsSink = true;
 
         ResolutionContext.BindChildScope(enclosingScope, symbol, attributeScope);
@@ -581,7 +581,7 @@ internal sealed partial class SymbolDiscoveryPass : ResolutionPass
         var declaredNamespace = GetDeclaredTypeNamespace(declaration.Name, containingNamespace);
         var symbol = context.CreateTypeSymbol(ownerScope, context.GetScopedSymbolName(declaration.Name).Last, ToResolutionTypeKind(declaration.Kind),
                                                       declaredNamespace, declaration);
-        if (symbol.Name.Text == "_" || enclosingScope.IsSink)
+        if (symbol.Name.IsWildcard || enclosingScope.IsSink)
             typeScope.IsSink = true;
 
         symbol.Flags = ResolveTypeFlags(declaration.Modifiers, symbol.TypeKind);
@@ -603,7 +603,7 @@ internal sealed partial class SymbolDiscoveryPass : ResolutionPass
         var typeScope = context.CreateScope(enclosingScope);
         var symbol = context.CreateMemberTypeSymbol(enclosingScope, context.GetScopedSymbolName(declaration.Name).Last, ToResolutionTypeKind(declaration.Kind),
                                                                                containingType, declaration);
-        if (symbol.Name.Text == "_" || enclosingScope.IsSink)
+        if (symbol.Name.IsWildcard || enclosingScope.IsSink)
             typeScope.IsSink = true;
 
         symbol.Flags = ResolveTypeFlags(declaration.Modifiers, symbol.TypeKind);
@@ -624,7 +624,7 @@ internal sealed partial class SymbolDiscoveryPass : ResolutionPass
         var typeScope = context.CreateScope(enclosingScope);
         var symbol = context.CreateLocalTypeSymbol(enclosingScope, context.GetScopedSymbolName(declaration.Name).Last, ToResolutionTypeKind(declaration.Kind),
                                                                 containingMethod, declaration);
-        if (symbol.Name.Text == "_" || enclosingScope.IsSink)
+        if (symbol.Name.IsWildcard || enclosingScope.IsSink)
             typeScope.IsSink = true;
 
         symbol.Flags = ResolveTypeFlags(declaration.Modifiers, symbol.TypeKind);
@@ -827,7 +827,7 @@ internal sealed partial class SymbolDiscoveryPass : ResolutionPass
         var symbolName = GetSpecialFunctionSymbolName(declaration);
         var symbol = context.CreateFunctionSymbol(ownerScope, symbolName, containingNamespace, declaration);
         symbol.SpecialKind = declaration.SpecialKind;
-        if (symbol.Name.Text == "_" || enclosingScope.IsSink)
+        if (symbol.Name.IsWildcard || enclosingScope.IsSink)
             functionScope.IsSink = true;
 
         ResolutionContext.BindChildScope(ownerScope, symbol, functionScope);

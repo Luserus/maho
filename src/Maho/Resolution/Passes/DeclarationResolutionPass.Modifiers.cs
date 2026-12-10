@@ -161,7 +161,7 @@ internal sealed partial class DeclarationResolutionPass
                 {
                     ValidateModifierList(
                         prop.Syntax.Modifiers,
-                        allowed: [MatchingKeywordKind.Unsafe, MatchingKeywordKind.UnsafeOnly, MatchingKeywordKind.Static],
+                        allowed: [MatchingKeywordKind.Unsafe, MatchingKeywordKind.UnsafeOnly, MatchingKeywordKind.Static, MatchingKeywordKind.Const, MatchingKeywordKind.ConstOnly],
                         itemKind: "interface property",
                         name: prop.Name.Text,
                         span: prop.Syntax.Identifier.GetSpan() ?? default,
@@ -172,8 +172,8 @@ internal sealed partial class DeclarationResolutionPass
                     ValidateModifierList(
                         prop.Syntax.Modifiers,
                         allowed: isExplicitInterfaceProp
-                            ? [MatchingKeywordKind.Virtual, MatchingKeywordKind.Unsafe, MatchingKeywordKind.UnsafeOnly]
-                            : [MatchingKeywordKind.Public, MatchingKeywordKind.Internal, MatchingKeywordKind.Protected, MatchingKeywordKind.Private, MatchingKeywordKind.Virtual, MatchingKeywordKind.Unsafe, MatchingKeywordKind.UnsafeOnly],
+                            ? [MatchingKeywordKind.Virtual, MatchingKeywordKind.Unsafe, MatchingKeywordKind.UnsafeOnly, MatchingKeywordKind.Const, MatchingKeywordKind.ConstOnly]
+                            : [MatchingKeywordKind.Public, MatchingKeywordKind.Internal, MatchingKeywordKind.Protected, MatchingKeywordKind.Private, MatchingKeywordKind.Static, MatchingKeywordKind.Virtual, MatchingKeywordKind.Unsafe, MatchingKeywordKind.UnsafeOnly, MatchingKeywordKind.Const, MatchingKeywordKind.ConstOnly],
                         itemKind: isExplicitInterfaceProp ? "explicit interface property implementation" : "property",
                         name: prop.Name.Text,
                         span: prop.Syntax.Identifier.GetSpan() ?? default,
@@ -186,12 +186,22 @@ internal sealed partial class DeclarationResolutionPass
                     ValidateModifierList(
                         acc.Modifiers,
                         allowed: disallowVisibilityOnAccessors
-                            ? [MatchingKeywordKind.Unsafe, MatchingKeywordKind.UnsafeOnly]
-                            : [MatchingKeywordKind.Public, MatchingKeywordKind.Internal, MatchingKeywordKind.Protected, MatchingKeywordKind.Private, MatchingKeywordKind.Unsafe, MatchingKeywordKind.UnsafeOnly],
+                            ? [MatchingKeywordKind.Unsafe, MatchingKeywordKind.UnsafeOnly, MatchingKeywordKind.Const, MatchingKeywordKind.ConstOnly]
+                            : [MatchingKeywordKind.Public, MatchingKeywordKind.Internal, MatchingKeywordKind.Protected, MatchingKeywordKind.Private, MatchingKeywordKind.Unsafe, MatchingKeywordKind.UnsafeOnly, MatchingKeywordKind.Const, MatchingKeywordKind.ConstOnly],
                         itemKind: isInterface ? "interface property accessor" : isExplicitInterfaceProp ? "explicit interface property accessor" : "property accessor",
                         name: acc.Kind == PropertyAccessorKind.Get ? "get" : "set",
                         span: acc.GetSpan() ?? default,
                         source: acc.GetSource());
+
+                    if (prop.Flags.HasFlag(FunctionFlags.Static) && acc.Receiver is { } staticRecv)
+                    {
+                        context.Diagnostics.ReportConflictingModifiers(
+                            staticRecv.GetSpan() ?? acc.GetSpan() ?? default,
+                            "static",
+                            "this",
+                            prop.Name.Text,
+                            acc.GetSource());
+                    }
                 }
             }
         }
@@ -279,8 +289,13 @@ internal sealed partial class DeclarationResolutionPass
             if (param.Syntax?.Declarator.Modifiers is { Count: > 0 } pMods)
             {
                 bool isReceiver = param.Syntax.Declarator.IsReceiver;
-                var parentMethod = param.ContainingSymbol is { Kind: SymbolKind.Method } ph ? context.GetMethodSymbol(ph) : null;
-                var parentType = parentMethod?.Parent is { } ptH ? context.GetSymbol(ptH) : null;
+                var ownerParentH = param.ContainingSymbol switch
+                {
+                    { Kind: SymbolKind.Method } mh => context.GetMethodSymbol(mh)?.Parent,
+                    { Kind: SymbolKind.Property } ph => context.GetPropertySymbol(ph)?.Parent,
+                    _ => null
+                };
+                var parentType = ownerParentH is { } ptH ? context.GetSymbol(ptH) : null;
                 bool isInsideSumType = (parentType as TypeSymbol)?.TypeKind is TypeKind.Enum or TypeKind.Union
                                     || (parentType as NestedTypeSymbol)?.TypeKind is TypeKind.Enum or TypeKind.Union;
 

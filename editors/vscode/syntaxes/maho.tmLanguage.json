@@ -7,6 +7,7 @@
     { "include": "#hoverMarkers" },
     { "include": "#directives" },
     { "include": "#strings" },
+    { "include": "#lifetimes" },
     { "include": "#chars" },
     { "include": "#numbers" },
     { "include": "#macros" },
@@ -56,9 +57,14 @@
         { "name": "constant.character.escape.maho", "match": "\\\\(?:u\\{[0-9A-Fa-f]+\\}|x[0-9A-Fa-f]{2}|[\\\\'\"ntr0])" }
       ]
     },
+    "lifetimes": {
+      "patterns": [
+        { "name": "storage.modifier.lifetime.maho", "match": "'(?:static|_)(?!')|'[A-Za-z_][A-Za-z0-9_]*(?!')" }
+      ]
+    },
     "chars": {
       "name": "string.quoted.single.maho",
-      "begin": "'",
+      "begin": "'(?=[^'\\r\\n]*')",
       "end": "'([A-Za-z_][A-Za-z0-9_]*)?",
       "endCaptures": { "1": { "name": "entity.name.function.macro.maho" } },
       "patterns": [
@@ -107,7 +113,20 @@
         },
         {
           "name": "keyword.declaration.maho",
-          "match": "\\b(func|struct|class|enum|union|interface|namespace|using|macro|literal|attribute|extension|ext|operator|prefix|postfix|var|get|set|closure|alias|const)\\b"
+          "match": "\\b(func|struct|class|enum|union|interface|namespace|using|macro|procmacro|literal|attribute|extension|ext|operator|prefix|postfix|var|get|set|closure|alias|const)\\b"
+        },
+        {
+          "match": "\\b(const)\\s+(int|float|str|char)\\b",
+          "captures": {
+            "1": { "name": "storage.modifier.maho" },
+            "2": { "name": "keyword.other.literal-type.maho" }
+          }
+        },
+        {
+          "match": "\\b(literal\\s+[A-Za-z_][A-Za-z0-9_]*(?:<[^>]*>)?\\s*\\()\\s*(int|float|str|char)\\b",
+          "captures": {
+            "2": { "name": "keyword.other.literal-type.maho" }
+          }
         },
         {
           "name": "keyword.other.maho",
@@ -117,7 +136,7 @@
     },
     "modifiers": {
       "name": "storage.modifier.maho",
-      "match": "\\b(public|private|internal|protected|static|virtual|override|unsealed|partial|unsafe|intrinsic|extern|const|mut|dyn|untagged|global|derived)\\b"
+      "match": "\\b(public|private|internal|protected|static|virtual|override|unsealed|closed|noninherit|partial|unsafe|unsafeonly|intrinsic|extern|const|constonly|mut|dyn|untagged|global|derived)\\b"
     },
     "constants": {
       "patterns": [
@@ -149,11 +168,11 @@
       "patterns": [
         {
           "name": "entity.name.type.maho",
-          "match": "\\b(?:Int8|Int16|Int32|Int64|Int128|NInt|UInt8|UInt16|UInt32|UInt64|UInt128|NUInt|Float16|Float32|Float64|Float128|Bool|Char|Str|Never|ValType|ValueType|Struct|Enum|Tuple|Array|Slice|Pointer|MutablePointer|Reference|MutableReference|Metadata|Throwable|Box|Optional|Function|Delegate|Allocator|GlobalAllocator|Iterator|Iterable|Destructor|Arrow|Deref|OwningDeref|Callable|CallableMut|CallableOnce|Addition|Subtraction|Multiplication|Division|Remainder|Equality|Inequality|LessThan|LessThanOrEqual|GreaterThan|GreaterThanOrEqual|int8|int16|int32|int64|int128|nint|uint8|uint16|uint32|uint64|uint128|nuint|float16|float32|float64|float128|bool|char|string|int)\\b"
+          "match": "\\b(?:Int8|Int16|Int32|Int64|Int128|NInt|UInt8|UInt16|UInt32|UInt64|UInt128|NUInt|Float16|Float32|Float64|Float128|Bool|Char|Str|Never|ValType|ValueType|Struct|Enum|Tuple|Array|Slice|Pointer|MutablePointer|Reference|MutableReference|Metadata|Throwable|Box|Optional|Function|Delegate|Allocator|GlobalAllocator|Iterator|Iterable|Destructor|Arrow|Deref|OwningDeref|Callable|CallableMut|CallableOnce|Addition|Subtraction|Multiplication|Division|Remainder|Equality|Inequality|LessThan|LessThanOrEqual|GreaterThan|GreaterThanOrEqual|int8|int16|int32|int64|int128|nint|uint8|uint16|uint32|uint64|uint128|nuint|float16|float32|float64|float128|bool|char|string)\\b"
         },
         {
           "name": "entity.name.type.maho",
-          "match": "\\b[a-z_][A-Za-z0-9_]*\\b(?=(?:\\s*\\[[^\\]\\n]*\\]|\\s*[?*&]|\\s+mut\\s+[&*])*\\s+(?:mut\\s+)?[a-z_][A-Za-z0-9_]*\\b)"
+          "match": "\\b(?!(?:int|float|str|this|var)\\b)[a-z_][A-Za-z0-9_]*\\b(?=(?:\\s*\\[[^\\]\\n]*\\]|\\s*[?*&]|\\s+mut\\s+[&*])*\\s+(?:mut\\s+)?[a-z_][A-Za-z0-9_]*\\b)"
         },
         {
           "name": "entity.name.type.maho",

@@ -56,7 +56,7 @@ internal sealed class ConstantFoldingPass : ResolutionPass
                                 ConstantValueKind.Char =>
                                     TypeRef.Literal(CompileTimeLiteralKind.Char, folded.Value?.ToString() ?? ""),
                                 ConstantValueKind.Bool =>
-                                    context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Bool, out var boolHandle) && boolHandle != default ? TypeRef.Resolved(boolHandle) : constant.Type,
+                                    context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Bool, out var boolHandle) && boolHandle != default ? TypeRef.Resolved(boolHandle) : constant.Type,
                                 _ => constant.Type
                             };
                         }

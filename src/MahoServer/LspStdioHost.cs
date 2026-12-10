@@ -222,7 +222,7 @@ public sealed class LspStdioHost
                         referencesProvider = true,
                         documentSymbolProvider = true,
                         codeLensProvider = new { resolveProvider = false },
-                        completionProvider = new { triggerCharacters = new[] { ".", ":", ">" } },
+                        completionProvider = new { triggerCharacters = new[] { ".", ":", ">", "$" } },
                         signatureHelpProvider = new { triggerCharacters = new[] { "(", "," } }
                     },
                     serverInfo = new { name = "miryo-ls (via MahoServer)", version = defaultVersion }

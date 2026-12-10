@@ -19,8 +19,10 @@ internal sealed partial class Lexer
     /// <summary> Character currently under the lexer cursor, or <c>'\0'</c> once the cursor moves past the end. </summary>
     private char CurrentChar => current >= text.Length ? '\0' : text[current];
 
+    private readonly TokenStreamBuilder tokenBuilder = new(256);
+
     /// <summary> Tokens lexed by the Lexer. </summary>
-    public List<Token> Tokens { get; } = new List<Token>(256);
+    public TokenStream Tokens { get; private set; } = TokenStream.Empty;
 
     /// <summary> Initializes a new instance of the Lexer class. </summary>
     /// <param name="sourceText"> Source text of the program. </param>
@@ -32,15 +34,18 @@ internal sealed partial class Lexer
     }
 
     /// <summary> Lexes the program string into tokens with trivia. </summary>
-    public List<Token> Lex()
+    public TokenStream Lex()
     {
+        tokenBuilder.Clear();
+
         while (current < text.Length)
         {
             var leadingTrivia = LexTrivia();
 
             if (current >= text.Length)
             {
-                Tokens.Add(new(text, new TextSpan(text.Length, 0), TokenKind.EndToken, leadingTrivia, []));
+                tokenBuilder.Add(new(text, new TextSpan(text.Length, 0), TokenKind.EndToken, leadingTrivia, []));
+                Tokens = tokenBuilder.ToTokenStream(transferOwnership: true);
                 return Tokens;
             }
 
@@ -52,11 +57,12 @@ internal sealed partial class Lexer
             if (kind is TokenKind.Identifier && !isEscapedIdentifier)
                 matching = MatchKeywordKind(span);
 
-            Tokens.Add(new Token(text, span, kind, leadingTrivia, trailingTrivia, matching, isEscapedIdentifier: isEscapedIdentifier));
+            tokenBuilder.Add(new Token(text, span, kind, leadingTrivia, trailingTrivia, matching, isEscapedIdentifier: isEscapedIdentifier));
         }
 
         // Add an EndToken at the end of the list to tell the parser when the final token has been reached.
-        Tokens.Add(new Token(text, new TextSpan(text.Length, 0), TokenKind.EndToken, [], []));
+        tokenBuilder.Add(new Token(text, new TextSpan(text.Length, 0), TokenKind.EndToken, [], []));
+        Tokens = tokenBuilder.ToTokenStream(transferOwnership: true);
 
         return Tokens;
     }
@@ -482,6 +488,7 @@ internal sealed partial class Lexer
             6 when identifier.SequenceEqual("unsafe") => MatchingKeywordKind.Unsafe,
             6 when identifier.SequenceEqual("closed") => MatchingKeywordKind.Closed,
             6 when identifier.SequenceEqual("prefix") => MatchingKeywordKind.Prefix,
+            6 when identifier.SequenceEqual("derive") => MatchingKeywordKind.Derive,
             7 when identifier.SequenceEqual("partial") => MatchingKeywordKind.Partial,
             7 when identifier.SequenceEqual("default") => MatchingKeywordKind.Default,
             7 when identifier.SequenceEqual("private") => MatchingKeywordKind.Private,
@@ -489,7 +496,6 @@ internal sealed partial class Lexer
             7 when identifier.SequenceEqual("postfix") => MatchingKeywordKind.Postfix,
             7 when identifier.SequenceEqual("literal") => MatchingKeywordKind.Literal,
             7 when identifier.SequenceEqual("finally") => MatchingKeywordKind.Finally,
-            7 when identifier.SequenceEqual("derived") => MatchingKeywordKind.Derived,
             8 when identifier.SequenceEqual("unsealed") => MatchingKeywordKind.Unsealed,
             8 when identifier.SequenceEqual("internal") => MatchingKeywordKind.Internal,
             8 when identifier.SequenceEqual("operator") => MatchingKeywordKind.Operator,

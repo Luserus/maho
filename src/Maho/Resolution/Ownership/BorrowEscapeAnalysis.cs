@@ -16,6 +16,8 @@ internal sealed class BorrowEscapeAnalysis
     private readonly OwnershipBody body;
     private readonly Dictionary<Symbol, Place> namedLoans = [];
     private readonly Dictionary<Expression, List<Place>> temporaryLoans = [];
+    private readonly HashSet<Symbol> staticProvenanceLocals = [];
+    private readonly Dictionary<SymbolHandle, Symbol> bodySymbolsByHandle = [];
 
     /// <summary>Initializes borrow escape and lifetime constraint analysis for a lowered ownership body.</summary>
     public BorrowEscapeAnalysis(ResolutionContext context, OwnershipBody body)
@@ -36,6 +38,9 @@ internal sealed class BorrowEscapeAnalysis
         IndexLoans();
 
         // 1. Safe borrows of temporaries cannot escape statement to local variables
+        foreach (var placeSym in body.PlaceTypes.Keys)
+            bodySymbolsByHandle[ResolutionContext.GetHandle(placeSym)] = placeSym;
+
         foreach (var statement in body.Blocks.SelectMany(static block => block.Statements))
         {
             if (statement.Kind != OwnershipStatementKind.Borrow)
@@ -135,11 +140,15 @@ internal sealed class BorrowEscapeAnalysis
         return false;
     }
 
-    /// <summary>Returns the resolved return type of the containing function or method, or <see cref="TypeRef.Unresolved"/> if unavailable.</summary>
+    /// <summary>Returns the resolved return type of the containing callable, property getter, or global, or <see cref="TypeRef.Unresolved"/> if unavailable.</summary>
     private TypeRef GetReturnType() => context.GetSymbol(body.ContainingSymbol) switch
     {
         FunctionSymbol function => function.ReturnType,
         MethodSymbol method => method.ReturnType,
+        PropertySymbol prop => body.RootSyntax is PropertyAccessorDeclaration { Kind: PropertyAccessorKind.Set }
+            ? TypeRef.EmptyTuple
+            : prop.Type,
+        GlobalVariableSymbol global => global.Type,
         _ => TypeRef.Unresolved
     };
 
@@ -152,6 +161,9 @@ internal sealed class BorrowEscapeAnalysis
     /// </remarks>
     private void IndexLoans()
     {
+        foreach (var placeSym in body.PlaceTypes.Keys)
+            bodySymbolsByHandle[ResolutionContext.GetHandle(placeSym)] = placeSym;
+
         foreach (var statement in body.Blocks.SelectMany(static block => block.Statements))
         {
             if (statement.Kind != OwnershipStatementKind.Borrow)
@@ -168,6 +180,60 @@ internal sealed class BorrowEscapeAnalysis
                 list.Add(statement.Place);
             }
         }
+
+        // Track locals whose borrows originate purely from 'static sources or declared 'static types
+        var nonStaticLocals = new HashSet<Symbol>();
+        var candidateLocals = new List<LocalVariableSymbol>();
+        foreach (var local in body.PlaceTypes.Keys.OfType<LocalVariableSymbol>())
+        {
+            if (HasOnlyExplicitStaticLifetimes(local.Type))
+            {
+                staticProvenanceLocals.Add(local);
+                continue;
+            }
+            if (local.Syntax?.Declarator.Initializer?.Initializer is { } initExpr &&
+                !namedLoans.ContainsKey(local) &&
+                !HasNonStaticBorrow(initExpr))
+            {
+                if (IsStaticExpression(initExpr) || (context.GetExpressionType(initExpr) is { } initType && HasOnlyExplicitStaticLifetimes(initType)))
+                    candidateLocals.Add(local);
+            }
+            else if (namedLoans.ContainsKey(local))
+            {
+                nonStaticLocals.Add(local);
+            }
+        }
+
+        // Invalidate candidates that are ever reassigned from non-static / local expressions
+        foreach (var block in body.Blocks)
+        {
+            foreach (var stmt in block.Statements)
+            {
+                if (stmt.Origin is AssignmentExpression assign &&
+                    TryResolveExprSymbol(assign.LhsExpression, out var lhsSym) &&
+                    lhsSym is LocalVariableSymbol lhsLocal &&
+                    !HasOnlyExplicitStaticLifetimes(lhsLocal.Type) &&
+                    !IsStaticExpression(assign.RhsExpression))
+                {
+                    nonStaticLocals.Add(lhsLocal);
+                }
+            }
+        }
+
+        foreach (var cand in candidateLocals)
+        {
+            if (!nonStaticLocals.Contains(cand))
+                staticProvenanceLocals.Add(cand);
+        }
+
+        bool HasNonStaticBorrow(Expression expr)
+        {
+            if (IsStaticExpression(expr))
+                return false;
+            var srcLts = new List<(LifetimeRef Lifetime, TextSpan Span, string Label, SourceText? Source)>();
+            CollectExpressionSourceLifetimes(expr, srcLts);
+            return BorrowsLocalOrTemporary(expr) || srcLts.Any(s => !s.Lifetime.IsStatic);
+        }
     }
 
     /// <summary>
@@ -181,6 +247,9 @@ internal sealed class BorrowEscapeAnalysis
             referents = directLoans;
             return true;
         }
+
+        foreach (var placeSym in body.PlaceTypes.Keys)
+            bodySymbolsByHandle[ResolutionContext.GetHandle(placeSym)] = placeSym;
 
         foreach (var statement in body.Blocks.SelectMany(static block => block.Statements))
         {
@@ -225,35 +294,37 @@ internal sealed class BorrowEscapeAnalysis
         if (retLifetimes.Count == 0)
             return;
 
-        var primaryRetLt = retLifetimes[0];
-        if (primaryRetLt.Kind is LifetimeKind.None or LifetimeKind.Inferred)
-            return;
-
         if (IsStaticExpression(returned))
             return;
 
         var sources = new List<(LifetimeRef Lifetime, TextSpan Span, string Label, SourceText? Source)>();
         CollectExpressionSourceLifetimes(returned, sources);
 
-        foreach (var (srcLt, srcSpan, label, srcSource) in sources)
+        foreach (var reqRetLt in retLifetimes)
         {
-            if (srcLt.Kind is LifetimeKind.None or LifetimeKind.Inferred)
+            if (reqRetLt.Kind is LifetimeKind.None or LifetimeKind.Inferred)
                 continue;
 
-            if (!context.LifetimeOutlives(srcLt, primaryRetLt))
+            foreach (var (srcLt, srcSpan, label, srcSource) in sources)
             {
-                string srcName = srcLt.ToDisplayString(context);
-                string dstName = primaryRetLt.ToDisplayString(context);
-                context.Diagnostics.ReportLifetimeMismatch(
-                    returned.GetSpan() ?? default,
-                    $"lifetime may not live long enough: returning {label} with lifetime '{srcName}', but return type requires '{dstName}'",
-                    srcLt.Kind == LifetimeKind.Param && primaryRetLt.Kind == LifetimeKind.Param
-                        ? $"consider adding bound 'where {srcName} : {dstName}' or using the same lifetime parameter"
-                        : null,
-                    srcSpan.Length > 0 ? srcSpan : null,
-                    srcSpan.Length > 0 ? $"{label} has lifetime '{srcName}'" : null,
-                    returned.GetSource(),
-                    srcSource);
+                if (srcLt.Kind is LifetimeKind.None or LifetimeKind.Inferred)
+                    continue;
+
+                if (!context.LifetimeOutlives(srcLt, reqRetLt))
+                {
+                    string srcName = srcLt.ToDisplayString(context);
+                    string dstName = reqRetLt.ToDisplayString(context);
+                    context.Diagnostics.ReportLifetimeMismatch(
+                        returned.GetSpan() ?? default,
+                        $"lifetime may not live long enough: returning {label} with lifetime '{srcName}', but return type requires '{dstName}'",
+                        srcLt.Kind == LifetimeKind.Param && reqRetLt.Kind == LifetimeKind.Param
+                            ? $"consider adding bound 'where {srcName} : {dstName}' or using the same lifetime parameter"
+                            : null,
+                        srcSpan.Length > 0 ? srcSpan : null,
+                        srcSpan.Length > 0 ? $"{label} has lifetime '{srcName}'" : null,
+                        returned.GetSource(),
+                        srcSource);
+                }
             }
         }
     }
@@ -264,6 +335,18 @@ internal sealed class BorrowEscapeAnalysis
         var visitedNodes = new HashSet<SyntaxNode>();
         if (body.RootSyntax is { } rootSyntax && visitedNodes.Add(rootSyntax))
             InspectSyntaxTreeForLifetimeConstraints(rootSyntax, visitedNodes);
+
+        foreach (var local in body.PlaceTypes.Keys.OfType<LocalVariableSymbol>())
+        {
+            if (local.Syntax?.Declarator.Initializer?.Initializer is { } initExpr)
+            {
+                CheckDestinationLifetimeConstraints(
+                    local.Type,
+                    initExpr,
+                    local.Syntax.GetSpan() ?? initExpr.GetSpan() ?? default,
+                    local.Syntax.GetSource());
+            }
+        }
 
         foreach (var block in body.Blocks)
         {
@@ -319,65 +402,20 @@ internal sealed class BorrowEscapeAnalysis
         // Track actual lifetimes bound to callee generic lifetime parameters at this call site
         var boundCallerLifetimes = new Dictionary<SymbolHandle, (LifetimeRef Lifetime, TextSpan Span, SourceText? Source, bool IsLocalOrTemp)>();
 
+        if (isBoundMethod && call.Callee is MemberAccessExpression memberAccess)
+        {
+            CheckCallArgumentLifetimeSlot(
+                paramHandles[0],
+                memberAccess.Expression,
+                boundCallerLifetimes);
+        }
+
         for (int argIdx = 0; argIdx < call.Arguments.Count && argIdx + paramOffset < paramHandles.Count; argIdx++)
         {
-            var paramSym = context.GetParameterSymbol(paramHandles[argIdx + paramOffset]);
-            if (paramSym is null)
-                continue;
-
-            var argExpr = call.Arguments[argIdx];
-            var paramLifetimes = new List<LifetimeRef>();
-            CollectExplicitOrElidedLifetimes(paramSym.Type, paramLifetimes);
-            if (paramLifetimes.Count == 0)
-                continue;
-
-            var primaryParamLt = paramLifetimes[0];
-            bool argIsLocalOrTemp = BorrowsLocalOrTemporary(argExpr);
-            var argSources = new List<(LifetimeRef Lifetime, TextSpan Span, string Label, SourceText? Source)>();
-            if (!argIsLocalOrTemp && !IsStaticExpression(argExpr))
-                CollectExpressionSourceLifetimes(argExpr, argSources);
-
-            if (primaryParamLt.IsStatic)
-            {
-                if (argIsLocalOrTemp)
-                {
-                    context.Diagnostics.ReportLifetimeMismatch(
-                        argExpr.GetSpan() ?? default,
-                        $"borrowed value does not live long enough for parameter '{paramSym.Name.Text}' which requires 'static",
-                        "pass a borrow of static/global storage or change parameter to accept a shorter lifetime",
-                        source: argExpr.GetSource());
-                }
-                else
-                {
-                    foreach (var (srcLt, _, label, _) in argSources)
-                    {
-                        if (srcLt.Kind is not (LifetimeKind.None or LifetimeKind.Inferred) && !srcLt.IsStatic)
-                        {
-                            context.Diagnostics.ReportLifetimeMismatch(
-                                argExpr.GetSpan() ?? default,
-                                $"argument with lifetime '{srcLt.ToDisplayString(context)}' does not live long enough for 'static parameter '{paramSym.Name.Text}'",
-                                null,
-                                source: argExpr.GetSource());
-                        }
-                    }
-                }
-            }
-            else if (primaryParamLt.Kind == LifetimeKind.Param)
-            {
-                if (argIsLocalOrTemp)
-                {
-                    boundCallerLifetimes.TryAdd(primaryParamLt.ParameterHandle, (LifetimeRef.None, argExpr.GetSpan() ?? default, argExpr.GetSource(), true));
-                }
-                else if (argSources.Count > 0)
-                {
-                    var (srcLt, _, _, srcText) = argSources[0];
-                    boundCallerLifetimes.TryAdd(primaryParamLt.ParameterHandle, (srcLt, argExpr.GetSpan() ?? default, argExpr.GetSource() ?? srcText, false));
-                }
-                else if (IsStaticExpression(argExpr))
-                {
-                    boundCallerLifetimes.TryAdd(primaryParamLt.ParameterHandle, (LifetimeRef.Static, argExpr.GetSpan() ?? default, argExpr.GetSource(), false));
-                }
-            }
+            CheckCallArgumentLifetimeSlot(
+                paramHandles[argIdx + paramOffset],
+                call.Arguments[argIdx],
+                boundCallerLifetimes);
         }
 
         // Verify declared outlives constraints ('a : 'b) among the callee's generic lifetime parameters
@@ -438,45 +476,129 @@ internal sealed class BorrowEscapeAnalysis
         if (lhsType is null)
             return;
 
+        CheckDestinationLifetimeConstraints(
+            lhsType.Value,
+            assign.RhsExpression,
+            assign.GetSpan() ?? default,
+            assign.GetSource());
+    }
+
+    /// <summary>Validates that <paramref name="rhsExpr"/> outlives every <c>'static</c> or parameter lifetime slot in <paramref name="targetType"/>.</summary>
+    private void CheckDestinationLifetimeConstraints(
+        TypeRef targetType,
+        Expression rhsExpr,
+        TextSpan fallbackSpan,
+        SourceText? fallbackSource)
+    {
         var dstLifetimes = new List<LifetimeRef>();
-        CollectExplicitOrElidedLifetimes(lhsType.Value, dstLifetimes);
+        CollectExplicitOrElidedLifetimes(targetType, dstLifetimes);
         if (dstLifetimes.Count == 0)
             return;
 
-        var dstLt = dstLifetimes[0];
-        if (dstLt.Kind is not (LifetimeKind.Static or LifetimeKind.Param))
+        if (IsStaticExpression(rhsExpr))
             return;
 
-        if (IsStaticExpression(assign.RhsExpression))
-            return;
-
-        if (dstLt.IsStatic && BorrowsLocalOrTemporary(assign.RhsExpression))
-        {
-            context.Diagnostics.ReportLifetimeMismatch(
-                assign.RhsExpression.GetSpan() ?? assign.GetSpan() ?? default,
-                "cannot assign a borrow of local or temporary storage to a 'static destination",
-                source: assign.GetSource());
-            return;
-        }
-
+        bool rhsIsLocalOrTemp = BorrowsLocalOrTemporary(rhsExpr);
         var rhsSources = new List<(LifetimeRef Lifetime, TextSpan Span, string Label, SourceText? Source)>();
-        CollectExpressionSourceLifetimes(assign.RhsExpression, rhsSources);
-        foreach (var (srcLt, _, label, _) in rhsSources)
+        CollectExpressionSourceLifetimes(rhsExpr, rhsSources);
+
+        foreach (var dstLt in dstLifetimes)
         {
-            if (srcLt.Kind is LifetimeKind.None or LifetimeKind.Inferred)
+            if (dstLt.Kind is not (LifetimeKind.Static or LifetimeKind.Param))
                 continue;
 
-            if (!context.LifetimeOutlives(srcLt, dstLt))
+            if (dstLt.IsStatic && rhsIsLocalOrTemp)
             {
-                string srcStr = srcLt.ToDisplayString(context);
-                string dstStr = dstLt.ToDisplayString(context);
                 context.Diagnostics.ReportLifetimeMismatch(
-                    assign.RhsExpression.GetSpan() ?? assign.GetSpan() ?? default,
-                    $"cannot assign {label} with lifetime '{srcStr}' into target expecting '{dstStr}'",
-                    srcLt.Kind == LifetimeKind.Param && dstLt.Kind == LifetimeKind.Param
-                        ? $"consider adding 'where {srcStr} : {dstStr}'"
-                        : null,
-                    source: assign.GetSource());
+                    rhsExpr.GetSpan() ?? fallbackSpan,
+                    "cannot assign a borrow of local or temporary storage to a 'static destination",
+                    source: fallbackSource);
+                return;
+            }
+
+            foreach (var (srcLt, _, label, _) in rhsSources)
+            {
+                if (srcLt.Kind is LifetimeKind.None or LifetimeKind.Inferred)
+                    continue;
+
+                if (!context.LifetimeOutlives(srcLt, dstLt))
+                {
+                    string srcStr = srcLt.ToDisplayString(context);
+                    string dstStr = dstLt.ToDisplayString(context);
+                    context.Diagnostics.ReportLifetimeMismatch(
+                        rhsExpr.GetSpan() ?? fallbackSpan,
+                        $"cannot assign {label} with lifetime '{srcStr}' into target expecting '{dstStr}'",
+                        srcLt.Kind == LifetimeKind.Param && dstLt.Kind == LifetimeKind.Param
+                            ? $"consider adding 'where {srcStr} : {dstStr}'"
+                            : null,
+                        source: fallbackSource);
+                }
+            }
+        }
+    }
+
+    /// <summary>Validates all lifetime positions of a single call argument or receiver against <paramref name="paramHandle"/>.</summary>
+    private void CheckCallArgumentLifetimeSlot(
+        SymbolHandle paramHandle,
+        Expression argExpr,
+        Dictionary<SymbolHandle, (LifetimeRef Lifetime, TextSpan Span, SourceText? Source, bool IsLocalOrTemp)> boundCallerLifetimes)
+    {
+        var paramSym = context.GetParameterSymbol(paramHandle);
+        if (paramSym is null)
+            return;
+
+        var paramLifetimes = new List<LifetimeRef>();
+        CollectExplicitOrElidedLifetimes(paramSym.Type, paramLifetimes);
+        if (paramLifetimes.Count == 0)
+            return;
+
+        bool argIsLocalOrTemp = BorrowsLocalOrTemporary(argExpr);
+        var argSources = new List<(LifetimeRef Lifetime, TextSpan Span, string Label, SourceText? Source)>();
+        if (!argIsLocalOrTemp && !IsStaticExpression(argExpr))
+            CollectExpressionSourceLifetimes(argExpr, argSources);
+
+        foreach (var paramLt in paramLifetimes)
+        {
+            if (paramLt.IsStatic)
+            {
+                if (argIsLocalOrTemp)
+                {
+                    context.Diagnostics.ReportLifetimeMismatch(
+                        argExpr.GetSpan() ?? default,
+                        $"borrowed value does not live long enough for parameter '{paramSym.Name.Text}' which requires 'static",
+                        "pass a borrow of static/global storage or change parameter to accept a shorter lifetime",
+                        source: argExpr.GetSource());
+                }
+                else
+                {
+                    foreach (var (srcLt, _, _, _) in argSources)
+                    {
+                        if (srcLt.Kind is not (LifetimeKind.None or LifetimeKind.Inferred) && !srcLt.IsStatic)
+                        {
+                            context.Diagnostics.ReportLifetimeMismatch(
+                                argExpr.GetSpan() ?? default,
+                                $"argument with lifetime '{srcLt.ToDisplayString(context)}' does not live long enough for 'static parameter '{paramSym.Name.Text}'",
+                                null,
+                                source: argExpr.GetSource());
+                        }
+                    }
+                }
+            }
+            else if (paramLt.Kind == LifetimeKind.Param)
+            {
+                if (argIsLocalOrTemp)
+                {
+                    boundCallerLifetimes.TryAdd(paramLt.ParameterHandle, (LifetimeRef.None, argExpr.GetSpan() ?? default, argExpr.GetSource(), true));
+                }
+                else if (argSources.Count > 0)
+                {
+                    var (srcLt, _, _, srcText) = argSources[0];
+                    boundCallerLifetimes.TryAdd(paramLt.ParameterHandle, (srcLt, argExpr.GetSpan() ?? default, argExpr.GetSource() ?? srcText, false));
+                }
+                else if (IsStaticExpression(argExpr))
+                {
+                    boundCallerLifetimes.TryAdd(paramLt.ParameterHandle, (LifetimeRef.Static, argExpr.GetSpan() ?? default, argExpr.GetSource(), false));
+                }
             }
         }
     }
@@ -517,6 +639,9 @@ internal sealed class BorrowEscapeAnalysis
     /// <summary>Determines whether <paramref name="expr"/> borrows local-variable or temporary storage.</summary>
     private bool BorrowsLocalOrTemporary(Expression expr)
     {
+        if (IsStaticExpression(expr))
+            return false;
+
         if (temporaryLoans.TryGetValue(expr, out var direct) &&
             direct.Any(p => p.Root is LocalVariableSymbol or TemporaryStorageSymbol))
             return true;
@@ -527,22 +652,17 @@ internal sealed class BorrowEscapeAnalysis
 
         if (unwrapped is UnaryExpression { OperatorToken.Kind: TokenKind.Ampersand } addr)
         {
-            if (context.ResolvedTree.TryGetReference(addr.Operand, out var opH))
+            if (TryResolveExprSymbol(addr.Operand, out var opSym) && opSym is LocalVariableSymbol local)
             {
-                var opSym = context.GetSymbol(opH);
-                if (opSym is LocalVariableSymbol local)
-                {
-                    if (namedLoans.TryGetValue(local, out var refPlace))
-                        return refPlace.Root is LocalVariableSymbol or TemporaryStorageSymbol;
-                    return true;
-                }
+                if (namedLoans.TryGetValue(local, out var refPlace))
+                    return refPlace.Root is LocalVariableSymbol or TemporaryStorageSymbol;
+                return true;
             }
             if (addr.Operand is not NamedExpression and not MemberAccessExpression)
                 return true;
         }
 
-        if (context.ResolvedTree.TryGetReference(unwrapped, out var symH) &&
-            context.GetSymbol(symH) is LocalVariableSymbol locVar)
+        if (TryResolveExprSymbol(unwrapped, out var symH) && symH is LocalVariableSymbol locVar)
         {
             if (body.ReferentMap.TryGetValue(locVar, out var entries) &&
                 entries.Any(e => e.Referent.Root is LocalVariableSymbol or TemporaryStorageSymbol))
@@ -551,6 +671,38 @@ internal sealed class BorrowEscapeAnalysis
                 return refPlace.Root is LocalVariableSymbol or TemporaryStorageSymbol;
         }
 
+        return unwrapped switch
+        {
+            ObjectInitializerExpression objInit => objInit.Initializer.Expressions.Any(e => BorrowsLocalOrTemporary(e is AssignmentExpression ae ? ae.RhsExpression : e)),
+            ConstructorCallExpression ctorCall => ctorCall.Arguments.Any(BorrowsLocalOrTemporary) ||
+                (ctorCall.WithClause?.Initializer.Expressions.Any(e => BorrowsLocalOrTemporary(e is AssignmentExpression ae ? ae.RhsExpression : e)) ?? false),
+            ArrayCreationExpression arrCreate => (arrCreate.Initializer?.Expressions.Any(e => BorrowsLocalOrTemporary(e is AssignmentExpression ae ? ae.RhsExpression : e)) ?? false) ||
+                (arrCreate.WithClause?.Initializer.Expressions.Any(e => BorrowsLocalOrTemporary(e is AssignmentExpression ae ? ae.RhsExpression : e)) ?? false),
+            TupleExpression tup => tup.Arguments.Any(BorrowsLocalOrTemporary),
+            CollectionExpression col => col.Expressions.Any(BorrowsLocalOrTemporary),
+            IfExpression ifExpr => BorrowsLocalOrTemporary(ifExpr.ThenExpression) || (ifExpr.ElseExpression is { } eb && BorrowsLocalOrTemporary(eb.Expression)),
+            LambdaExpression lambda => LambdaBorrowsLocalStorage(lambda),
+            _ => false
+        };
+    }
+
+    private bool LambdaBorrowsLocalStorage(LambdaExpression lambda)
+    {
+        if (!context.ResolvedTree.TryGetLambdaCaptures(lambda, out var captures))
+            return false;
+
+        foreach (var cap in captures)
+        {
+            if (cap.Symbol is LocalVariableSymbol local)
+            {
+                if (!cap.IsMove && !staticProvenanceLocals.Contains(local))
+                    return true;
+                if (namedLoans.TryGetValue(local, out var p) && p.Root is LocalVariableSymbol or TemporaryStorageSymbol)
+                    return true;
+                if (body.ReferentMap.TryGetValue(local, out var refs) && refs.Any(r => r.Referent.Root is LocalVariableSymbol or TemporaryStorageSymbol))
+                    return true;
+            }
+        }
         return false;
     }
 
@@ -593,13 +745,102 @@ internal sealed class BorrowEscapeAnalysis
             return;
         }
 
+        if (expr is TupleExpression tupExpr)
+        {
+            foreach (var elem in tupExpr.Arguments)
+                CollectExpressionSourceLifetimes(elem, result, visited);
+            return;
+        }
+
+        if (expr is ObjectInitializerExpression objInit)
+        {
+            foreach (var entry in objInit.Initializer.Expressions)
+                CollectExpressionSourceLifetimes(entry is AssignmentExpression ae ? ae.RhsExpression : entry, result, visited);
+            return;
+        }
+
+        if (expr is ConstructorCallExpression ctorCall)
+        {
+            foreach (var arg in ctorCall.Arguments)
+                CollectExpressionSourceLifetimes(arg, result, visited);
+            if (ctorCall.WithClause is { } wc)
+            {
+                foreach (var entry in wc.Initializer.Expressions)
+                    CollectExpressionSourceLifetimes(entry is AssignmentExpression ae ? ae.RhsExpression : entry, result, visited);
+            }
+            return;
+        }
+
+        if (expr is ArrayCreationExpression arrCreate)
+        {
+            if (arrCreate.Initializer is { } ai)
+            {
+                foreach (var entry in ai.Expressions)
+                    CollectExpressionSourceLifetimes(entry is AssignmentExpression ae ? ae.RhsExpression : entry, result, visited);
+            }
+            if (arrCreate.WithClause is { } awc)
+            {
+                foreach (var entry in awc.Initializer.Expressions)
+                    CollectExpressionSourceLifetimes(entry is AssignmentExpression ae ? ae.RhsExpression : entry, result, visited);
+            }
+            return;
+        }
+
+        if (expr is CollectionExpression colExpr)
+        {
+            foreach (var elem in colExpr.Expressions)
+                CollectExpressionSourceLifetimes(elem, result, visited);
+            return;
+        }
+
+        if (expr is LambdaExpression lambda)
+        {
+            if (context.ResolvedTree.TryGetLambdaCaptures(lambda, out var captures))
+            {
+                foreach (var cap in captures)
+                {
+                    if (cap.Symbol is ParameterSymbol capParam)
+                    {
+                        var lts = new List<LifetimeRef>();
+                        CollectExplicitOrElidedLifetimes(capParam.Type, lts);
+                        foreach (var lt in lts)
+                            result.Add((lt, expr.GetSpan() ?? default, $"captured parameter '{capParam.Name.Text}'", expr.GetSource()));
+                    }
+                    else if (cap.Symbol is LocalVariableSymbol capLocal)
+                    {
+                        var lts = new List<LifetimeRef>();
+                        CollectExplicitOrElidedLifetimes(capLocal.Type, lts);
+                        foreach (var lt in lts)
+                        {
+                            if (lt.Kind is LifetimeKind.Static or LifetimeKind.Param)
+                                result.Add((lt, expr.GetSpan() ?? default, $"captured local '{capLocal.Name.Text}'", expr.GetSource()));
+                        }
+                        if (body.ReferentMap.TryGetValue(capLocal, out var capRefs))
+                        {
+                            foreach (var (rPlace, _) in capRefs)
+                            {
+                                if (rPlace.Root is ParameterSymbol rp)
+                                {
+                                    var rpLts = new List<LifetimeRef>();
+                                    CollectExplicitOrElidedLifetimes(rp.Type, rpLts);
+                                    foreach (var lt in rpLts)
+                                        result.Add((lt, expr.GetSpan() ?? default, $"captured borrow from '{rp.Name.Text}'", expr.GetSource()));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            return;
+        }
+
         if (expr is UnaryExpression { OperatorToken.Kind: TokenKind.Ampersand or TokenKind.Asterisk } unary)
         {
             CollectExpressionSourceLifetimes(unary.Operand, result, visited);
             return;
         }
 
-        if (context.ResolvedTree.TryGetReference(expr, out var refH) && context.GetSymbol(refH) is { } sym)
+        if (TryResolveExprSymbol(expr, out var sym))
         {
             if (sym is ParameterSymbol paramSym)
             {
@@ -643,13 +884,21 @@ internal sealed class BorrowEscapeAnalysis
                     if (lt.Kind is LifetimeKind.Static or LifetimeKind.Param)
                         result.Add((lt, expr.GetSpan() ?? default, $"local '{localSym.Name.Text}'", expr.GetSource()));
                 }
+                if (localLts.Count == 0 && staticProvenanceLocals.Contains(localSym))
+                    result.Add((LifetimeRef.Static, expr.GetSpan() ?? default, $"local '{localSym.Name.Text}'", expr.GetSource()));
+                return;
+            }
+
+            if (sym is ConstantSymbol || (sym is GlobalVariableSymbol globalSym && !globalSym.Flags.HasFlag(VariableFlags.Mut)))
+            {
+                result.Add((LifetimeRef.Static, expr.GetSpan() ?? default, $"static '{sym.Name.Text}'", expr.GetSource()));
                 return;
             }
         }
 
         if (expr is MemberAccessExpression member &&
-            context.ResolvedTree.TryGetReference(member.Expression, out var recvH) &&
-            context.GetSymbol(recvH) is ParameterSymbol recvParam)
+            TryResolveExprSymbol(member.Expression, out var recvSym) &&
+            recvSym is ParameterSymbol recvParam)
         {
             var lts = new List<LifetimeRef>();
             CollectExplicitOrElidedLifetimes(recvParam.Type, lts);
@@ -670,13 +919,65 @@ internal sealed class BorrowEscapeAnalysis
         }
     }
 
-    /// <summary>Determines whether <paramref name="expr"/> denotes static storage (a <c>nameof</c> expression or string literal).</summary>
-    private static bool IsStaticExpression(Expression expr)
+    /// <summary>Determines whether <paramref name="expr"/> denotes static storage (a <c>nameof</c>, string literal, <c>'static</c> local, or immutable global/const).</summary>
+    private bool IsStaticExpression(Expression expr)
     {
         while (expr is ParenthesizedExpression paren)
             expr = paren.Expression;
 
-        return expr is NameofExpression || (expr is LiteralExpression lit && lit.Literal.Kind == TokenKind.String);
+        if (expr is NameofExpression)
+            return true;
+
+        if (expr is LiteralExpression lit)
+        {
+            if (lit.Literal.Kind == TokenKind.String)
+                return true;
+            if (lit.Literal.Kind == TokenKind.SuffixedString && context.GetExpressionType(lit) is { } litType)
+                return HasOnlyExplicitStaticLifetimes(litType);
+            return false;
+        }
+
+        if (expr is UnaryExpression { OperatorToken.Kind: TokenKind.Ampersand } addr)
+            return IsStaticExpression(addr.Operand);
+
+        if (TryResolveExprSymbol(expr, out var sym))
+        {
+            if (sym is ConstantSymbol || (sym is GlobalVariableSymbol g && !g.Flags.HasFlag(VariableFlags.Mut)))
+                return true;
+            if (sym is LocalVariableSymbol local && staticProvenanceLocals.Contains(local))
+                return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Resolves <paramref name="expr"/> to its referenced symbol, including function-local symbols indexed in <see cref="bodySymbolsByHandle"/>.
+    /// </summary>
+    private bool TryResolveExprSymbol(Expression expr, out Symbol symbol)
+    {
+        if (context.ResolvedTree.TryGetReference(expr, out var h))
+        {
+            if (bodySymbolsByHandle.TryGetValue(h, out var localSym))
+            {
+                symbol = localSym;
+                return true;
+            }
+            if (context.GetSymbol(h) is { } resolvedSym)
+            {
+                symbol = resolvedSym;
+                return true;
+            }
+        }
+        symbol = null!;
+        return false;
+    }
+
+    private static bool HasOnlyExplicitStaticLifetimes(TypeRef type)
+    {
+        var lts = new List<LifetimeRef>();
+        ResolutionContext.CollectBorrowLifetimes(type, lts, includeNone: true, excludeStatic: false);
+        return lts.Count > 0 && lts.All(static lt => lt.IsStatic);
     }
 
     /// <summary>Collects explicit and elided borrow lifetimes from <paramref name="type"/> into <paramref name="result"/>.</summary>

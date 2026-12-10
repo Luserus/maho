@@ -96,7 +96,7 @@ public sealed class MultipleSharedBaseTests
         }
 
         [IntrinsicType("ValueType")]
-        public unsealed struct ValType : AddressOf<(derived ValType)&>, AddressOfMut<(derived ValType) mut&>
+        public unsealed struct ValType : AddressOf<(derive ValType)&>, AddressOfMut<(derive ValType) mut&>
         {
             [IntrinsicFunction("ValueType.AddressOf()")]
             func AddressOf.AddressOf(this&) -> ValType&;

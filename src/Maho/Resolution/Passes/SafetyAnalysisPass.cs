@@ -333,8 +333,16 @@ internal sealed class SafetyAnalysisPass : ResolutionPass
 
             case MemberAccessExpression access:
             {
-                if (context.ResolvedTree.TryGetArrowOperatorReference(access, out var arrowHandle) &&
-                    context.GetSymbol(arrowHandle) is { } arrowSym)
+                if (context.ResolvedTree.TryGetArrowOperatorHops(access, out var arrowHops))
+                {
+                    foreach (var hop in arrowHops)
+                    {
+                        if (context.GetSymbol(hop.OperatorHandle) is { } arrowSym)
+                            CheckCallableUnsafeOnly(arrowSym, access.Dot.Span, isAssignmentLhs: false, isOperator: true);
+                    }
+                }
+                else if (context.ResolvedTree.TryGetArrowOperatorReference(access, out var arrowHandle) &&
+                         context.GetSymbol(arrowHandle) is { } arrowSym)
                 {
                     CheckCallableUnsafeOnly(arrowSym, access.Dot.Span, isAssignmentLhs: false, isOperator: true);
                 }

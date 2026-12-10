@@ -24,7 +24,7 @@ public sealed class AliasAndReferenceCombinationsTests
         [IntrinsicType("Int32")]
         public struct Int32 { [IntrinsicFunction("Int32.<i32>")] public literal i32(int v); }
         [IntrinsicType("NUInt")]
-        public struct nuint { [IntrinsicFunction("NUInt.<nuint>")] public literal nuint(int v); }
+        public struct nuint { [IntrinsicFunction("NUInt.<nu>")] public literal nu(int v); }
         [IntrinsicType("Never")]
         public struct Never;
 
@@ -53,8 +53,8 @@ public sealed class AliasAndReferenceCombinationsTests
         public struct Str
         {
             uint8[] data;
-            [IntrinsicFunction("Str.<str>")]
-            public literal str(str v) -> Str&;
+            [IntrinsicFunction("Str.<s>")]
+            public literal s(str v) -> Str&'static;
         }
 
         [IntrinsicType("Reference")]
@@ -122,7 +122,7 @@ public sealed class AliasAndReferenceCombinationsTests
         }
 
         [IntrinsicType("ValueType")]
-        public unsealed struct ValType : AddressOf<(derived ValType)&>, AddressOfMut<(derived ValType) mut&>
+        public unsealed struct ValType : AddressOf<(derive ValType)&>, AddressOfMut<(derive ValType) mut&>
         {
             [IntrinsicFunction("ValueType.AddressOf()")]
             func AddressOf.AddressOf(this&) -> ValType&;
@@ -860,7 +860,7 @@ public sealed class AliasAndReferenceCombinationsTests
 
         var badUnparenthesizedDerived = Compilation.FromSource(CompilerTestBed.FullPrelude + """
             public interface IWrap<T>;
-            public unsealed struct Node : IWrap<derived Node&>;
+            public unsealed struct Node : IWrap<derive Node&>;
             """);
         Assert.Contains(badUnparenthesizedDerived.Diagnostics, d => d.Code == "MH0595");
     }

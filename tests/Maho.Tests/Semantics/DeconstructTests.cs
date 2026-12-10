@@ -23,7 +23,7 @@ public sealed class DeconstructTests
         [IntrinsicType("Int64")]
         public struct int64 { [IntrinsicFunction("Int64.<i64>")] public literal i64(int v); }
         [IntrinsicType("NUInt")]
-        public struct nuint { [IntrinsicFunction("NUInt.<nuint>")] public literal nuint(int v); }
+        public struct nuint { [IntrinsicFunction("NUInt.<nu>")] public literal nu(int v); }
         [IntrinsicType("Bool")]
         public struct bool;
 
@@ -55,8 +55,8 @@ public sealed class DeconstructTests
         public struct Str
         {
             uint8[] data;
-            [IntrinsicFunction("Str.<str>")]
-            public literal str(str v) -> Str&;
+            [IntrinsicFunction("Str.<s>")]
+            public literal s(str v) -> Str&'static;
         }
 
         [IntrinsicType("Pointer")]

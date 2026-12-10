@@ -12,7 +12,20 @@ internal static class KnownIntrinsics
     public const string IntrinsicMacroAttribute = "IntrinsicMacro";
     public const string IntrinsicConstTypeAttribute = "IntrinsicConstType";
     public const string IntrinsicConstFuncAttribute = "IntrinsicConstFunc";
+    public const string IntrinsicConstPropertyAttribute = "IntrinsicConstProperty";
     public const string DeriveHelperAttribute = "DeriveHelper";
+    public const string MacroDerive = "Derive";
+
+    public static readonly HashSet<string> KnownIntrinsicMacroKinds = new(StringComparer.Ordinal)
+    {
+        "Quote",
+        "QuoteSpanned",
+        "Concat",
+        "File",
+        "Line",
+        "Column",
+        MacroDerive
+    };
 
     // Compile-time intrinsic types ([IntrinsicConstType("...")])
     public const string ConstTokenStream = "TokenStream";
@@ -21,6 +34,7 @@ internal static class KnownIntrinsics
     public const string ConstMacroIdent = "MacroIdent";
     public const string ConstMacroDelimiter = "MacroDelimiter";
     public const string ConstDiagnosticBuilder = "DiagnosticBuilder";
+    public const string ConstTarget = "Target";
 
     // Signed Integers
     public const string Int8 = "Int8";
@@ -116,6 +130,7 @@ internal static class KnownIntrinsics
     public const string OpAddressOfMut = "AddressOfMut";
     public const string OpDereference = "Dereference";
     public const string OpIndirectMemberAccess = "IndirectMemberAccess";
+    public const string OpIndirectMemberAccessMut = "IndirectMemberAccessMut";
     public const string OpIndexerGetter = "IndexerGetter";
     public const string OpIndexerSetter = "IndexerSetter";
 
@@ -173,6 +188,20 @@ internal static class KnownIntrinsics
     public const string FnTupleDeconstructMut = "Tuple.DeconstructMut()";
     public const string FnDropInPlace = "Memory.DropInPlace";
     public const string FnWriteUninit = "Ptr.WriteUninit";
+    public const string FnMemoryCopy = "Memory.Copy";
+    public const string FnMemoryMove = "Memory.Move";
+    public const string FnMemorySet = "Memory.Set";
+    public const string FnMemoryCompare = "Memory.Compare";
+    public const string FnAtomicLoad = "Atomic.Load";
+    public const string FnAtomicStore = "Atomic.Store";
+    public const string FnAtomicExchange = "Atomic.Exchange";
+    public const string FnAtomicCompareExchange = "Atomic.CompareExchange";
+    public const string FnAtomicFetchAdd = "Atomic.FetchAdd";
+    public const string FnAtomicFetchSub = "Atomic.FetchSub";
+    public const string FnAtomicFetchAnd = "Atomic.FetchAnd";
+    public const string FnAtomicFetchOr = "Atomic.FetchOr";
+    public const string FnAtomicFetchXor = "Atomic.FetchXor";
+    public const string FnAtomicFence = "Atomic.Fence";
     public const string FnInt32Add = "Int32.Add(Int32, Int32)";
     public const string FnInt32Sub = "Int32.Subtract(Int32, Int32)";
     public const string FnInt32Mul = "Int32.Multiply(Int32, Int32)";
@@ -214,23 +243,75 @@ internal static class KnownIntrinsics
     public const string FnSysArgCount = "Sys.ArgCount";
     public const string FnSysGetArg = "Sys.GetArg";
 
+    // Tier 4 — Filesystem Path & Directory Operations
+    public const string FnSysStatPath = "Sys.StatPath";
+    public const string FnSysOpenDir = "Sys.OpenDir";
+    public const string FnSysReadDir = "Sys.ReadDir";
+    public const string FnSysCloseDir = "Sys.CloseDir";
+    public const string FnSysCreateDir = "Sys.CreateDir";
+    public const string FnSysRemoveFile = "Sys.RemoveFile";
+    public const string FnSysRemoveDir = "Sys.RemoveDir";
+    public const string FnSysRename = "Sys.Rename";
+    public const string FnSysCurrentDir = "Sys.CurrentDir";
+    public const string FnSysSetCurrentDir = "Sys.SetCurrentDir";
+    public const string FnSysCanonicalPath = "Sys.CanonicalPath";
+
+    // Tier 5 — Environment, Process Spawning & Pipes
+    public const string FnSysEnvGet = "Sys.EnvGet";
+    public const string FnSysEnvSet = "Sys.EnvSet";
+    public const string FnSysCurrentExePath = "Sys.CurrentExePath";
+    public const string FnSysProcessId = "Sys.ProcessId";
+    public const string FnSysPipe = "Sys.Pipe";
+    public const string FnSysProcessSpawn = "Sys.ProcessSpawn";
+    public const string FnSysProcessWait = "Sys.ProcessWait";
+    public const string FnSysProcessKill = "Sys.ProcessKill";
+    public const string FnSysSleepNanos = "Sys.SleepNanos";
+    public const string FnSysIsTerminal = "Sys.IsTerminal";
+
+    // Tier 6 — OS Threading & Futex
+    public const string FnSysThreadSpawn = "Sys.ThreadSpawn";
+    public const string FnSysThreadJoin = "Sys.ThreadJoin";
+    public const string FnSysFutexWait = "Sys.FutexWait";
+    public const string FnSysFutexWake = "Sys.FutexWake";
+
+    // Tier 7 — Networking & Event Polling
+    public const string FnSysSocketCreate = "Sys.SocketCreate";
+    public const string FnSysSocketBind = "Sys.SocketBind";
+    public const string FnSysSocketListen = "Sys.SocketListen";
+    public const string FnSysSocketAccept = "Sys.SocketAccept";
+    public const string FnSysSocketConnect = "Sys.SocketConnect";
+    public const string FnSysSocketSend = "Sys.SocketSend";
+    public const string FnSysSocketRecv = "Sys.SocketRecv";
+    public const string FnSysSocketClose = "Sys.SocketClose";
+    public const string FnSysPoll = "Sys.Poll";
+
     internal enum SysTypeShape : byte
     {
         Never,
+        Bool,
+        BoolMutPtr,
         Int32,
+        Int32MutPtr,
         Int64,
+        UInt16,
         UInt32,
+        UInt64,
         NUInt,
         UInt32Enum,
         ValTypePtr,
         ValTypeMutPtr,
         UInt8Ptr,
+        UInt8MutPtr,
         NUIntMutPtr,
+        UInt32Ptr,
         UInt32MutPtr,
         UInt64MutPtr,
         ValTypeMutPtrMutPtr,
         UInt8PtrMutPtr,
-        SysFileInfoMutPtr
+        SysFileInfoMutPtr,
+        SysSpawnConfigPtr,
+        SysPollFdMutPtr,
+        ThreadEntryFn
     }
 
     internal sealed record SysIntrinsicContract(string Signature, SysTypeShape[] Parameters, SysTypeShape ReturnType);
@@ -256,11 +337,74 @@ internal static class KnownIntrinsics
         [FnSysRandomBytes] = new(FnSysRandomBytes, [SysTypeShape.ValTypeMutPtr, SysTypeShape.NUInt], SysTypeShape.UInt32Enum),
         [FnSysArgCount] = new(FnSysArgCount, [], SysTypeShape.NUInt),
         [FnSysGetArg] = new(FnSysGetArg, [SysTypeShape.NUInt, SysTypeShape.UInt8PtrMutPtr, SysTypeShape.NUIntMutPtr], SysTypeShape.UInt32Enum),
+
+        // Tier 4
+        [FnSysStatPath] = new(FnSysStatPath, [SysTypeShape.UInt8Ptr, SysTypeShape.NUInt, SysTypeShape.Bool, SysTypeShape.SysFileInfoMutPtr], SysTypeShape.UInt32Enum),
+        [FnSysOpenDir] = new(FnSysOpenDir, [SysTypeShape.UInt8Ptr, SysTypeShape.NUInt, SysTypeShape.NUIntMutPtr], SysTypeShape.UInt32Enum),
+        [FnSysReadDir] = new(FnSysReadDir, [SysTypeShape.NUInt, SysTypeShape.UInt8MutPtr, SysTypeShape.NUInt, SysTypeShape.NUIntMutPtr, SysTypeShape.UInt32MutPtr, SysTypeShape.BoolMutPtr], SysTypeShape.UInt32Enum),
+        [FnSysCloseDir] = new(FnSysCloseDir, [SysTypeShape.NUInt], SysTypeShape.UInt32Enum),
+        [FnSysCreateDir] = new(FnSysCreateDir, [SysTypeShape.UInt8Ptr, SysTypeShape.NUInt, SysTypeShape.UInt32], SysTypeShape.UInt32Enum),
+        [FnSysRemoveFile] = new(FnSysRemoveFile, [SysTypeShape.UInt8Ptr, SysTypeShape.NUInt], SysTypeShape.UInt32Enum),
+        [FnSysRemoveDir] = new(FnSysRemoveDir, [SysTypeShape.UInt8Ptr, SysTypeShape.NUInt], SysTypeShape.UInt32Enum),
+        [FnSysRename] = new(FnSysRename, [SysTypeShape.UInt8Ptr, SysTypeShape.NUInt, SysTypeShape.UInt8Ptr, SysTypeShape.NUInt], SysTypeShape.UInt32Enum),
+        [FnSysCurrentDir] = new(FnSysCurrentDir, [SysTypeShape.UInt8MutPtr, SysTypeShape.NUInt, SysTypeShape.NUIntMutPtr], SysTypeShape.UInt32Enum),
+        [FnSysSetCurrentDir] = new(FnSysSetCurrentDir, [SysTypeShape.UInt8Ptr, SysTypeShape.NUInt], SysTypeShape.UInt32Enum),
+        [FnSysCanonicalPath] = new(FnSysCanonicalPath, [SysTypeShape.UInt8Ptr, SysTypeShape.NUInt, SysTypeShape.UInt8MutPtr, SysTypeShape.NUInt, SysTypeShape.NUIntMutPtr], SysTypeShape.UInt32Enum),
+
+        // Tier 5
+        [FnSysEnvGet] = new(FnSysEnvGet, [SysTypeShape.UInt8Ptr, SysTypeShape.NUInt, SysTypeShape.UInt8MutPtr, SysTypeShape.NUInt, SysTypeShape.NUIntMutPtr], SysTypeShape.UInt32Enum),
+        [FnSysEnvSet] = new(FnSysEnvSet, [SysTypeShape.UInt8Ptr, SysTypeShape.NUInt, SysTypeShape.UInt8Ptr, SysTypeShape.NUInt], SysTypeShape.UInt32Enum),
+        [FnSysCurrentExePath] = new(FnSysCurrentExePath, [SysTypeShape.UInt8MutPtr, SysTypeShape.NUInt, SysTypeShape.NUIntMutPtr], SysTypeShape.UInt32Enum),
+        [FnSysProcessId] = new(FnSysProcessId, [], SysTypeShape.UInt64),
+        [FnSysPipe] = new(FnSysPipe, [SysTypeShape.NUIntMutPtr, SysTypeShape.NUIntMutPtr], SysTypeShape.UInt32Enum),
+        [FnSysProcessSpawn] = new(FnSysProcessSpawn, [SysTypeShape.SysSpawnConfigPtr, SysTypeShape.NUIntMutPtr], SysTypeShape.UInt32Enum),
+        [FnSysProcessWait] = new(FnSysProcessWait, [SysTypeShape.NUInt, SysTypeShape.Int32MutPtr], SysTypeShape.UInt32Enum),
+        [FnSysProcessKill] = new(FnSysProcessKill, [SysTypeShape.NUInt], SysTypeShape.UInt32Enum),
+        [FnSysSleepNanos] = new(FnSysSleepNanos, [SysTypeShape.UInt64], SysTypeShape.UInt32Enum),
+        [FnSysIsTerminal] = new(FnSysIsTerminal, [SysTypeShape.NUInt, SysTypeShape.BoolMutPtr], SysTypeShape.UInt32Enum),
+
+        // Tier 6
+        [FnSysThreadSpawn] = new(FnSysThreadSpawn, [SysTypeShape.ThreadEntryFn, SysTypeShape.ValTypeMutPtr, SysTypeShape.NUIntMutPtr], SysTypeShape.UInt32Enum),
+        [FnSysThreadJoin] = new(FnSysThreadJoin, [SysTypeShape.NUInt], SysTypeShape.UInt32Enum),
+        [FnSysFutexWait] = new(FnSysFutexWait, [SysTypeShape.UInt32Ptr, SysTypeShape.UInt32, SysTypeShape.UInt64], SysTypeShape.UInt32Enum),
+        [FnSysFutexWake] = new(FnSysFutexWake, [SysTypeShape.UInt32Ptr, SysTypeShape.Int32], SysTypeShape.UInt32Enum),
+
+        // Tier 7
+        [FnSysSocketCreate] = new(FnSysSocketCreate, [SysTypeShape.UInt32Enum, SysTypeShape.UInt32Enum, SysTypeShape.NUIntMutPtr], SysTypeShape.UInt32Enum),
+        [FnSysSocketBind] = new(FnSysSocketBind, [SysTypeShape.NUInt, SysTypeShape.UInt8Ptr, SysTypeShape.NUInt, SysTypeShape.UInt16], SysTypeShape.UInt32Enum),
+        [FnSysSocketListen] = new(FnSysSocketListen, [SysTypeShape.NUInt, SysTypeShape.Int32], SysTypeShape.UInt32Enum),
+        [FnSysSocketAccept] = new(FnSysSocketAccept, [SysTypeShape.NUInt, SysTypeShape.NUIntMutPtr], SysTypeShape.UInt32Enum),
+        [FnSysSocketConnect] = new(FnSysSocketConnect, [SysTypeShape.NUInt, SysTypeShape.UInt8Ptr, SysTypeShape.NUInt, SysTypeShape.UInt16], SysTypeShape.UInt32Enum),
+        [FnSysSocketSend] = new(FnSysSocketSend, [SysTypeShape.NUInt, SysTypeShape.ValTypePtr, SysTypeShape.NUInt, SysTypeShape.NUIntMutPtr], SysTypeShape.UInt32Enum),
+        [FnSysSocketRecv] = new(FnSysSocketRecv, [SysTypeShape.NUInt, SysTypeShape.ValTypeMutPtr, SysTypeShape.NUInt, SysTypeShape.NUIntMutPtr], SysTypeShape.UInt32Enum),
+        [FnSysSocketClose] = new(FnSysSocketClose, [SysTypeShape.NUInt], SysTypeShape.UInt32Enum),
+        [FnSysPoll] = new(FnSysPoll, [SysTypeShape.SysPollFdMutPtr, SysTypeShape.NUInt, SysTypeShape.Int64, SysTypeShape.NUIntMutPtr], SysTypeShape.UInt32Enum),
     };
 
     /// <summary>Determines whether an intrinsic signature denotes an OS syscall intrinsic under <c>Sys.</c>.</summary>
     internal static bool IsSysIntrinsicSignature(string signature) =>
         signature.StartsWith("Sys.", System.StringComparison.Ordinal);
+
+    /// <summary>
+    /// Attempts to resolve a built-in compile-time-only method on an unconstrained <c>const</c> literal type
+    /// (such as <c>ToConstStr()</c> on <c>const int</c>, <c>const float</c>, <c>const char</c>, or <c>const str</c>).
+    /// </summary>
+    internal static bool TryGetBuiltInConstLiteralMethodReturn(
+        CompileTimeLiteralKind receiverKind,
+        ReadOnlySpan<char> memberName,
+        out CompileTimeLiteralKind returnKind)
+    {
+        if (memberName.SequenceEqual("ToConstStr") &&
+            receiverKind is CompileTimeLiteralKind.Int or CompileTimeLiteralKind.Float
+                or CompileTimeLiteralKind.Char or CompileTimeLiteralKind.Str)
+        {
+            returnKind = CompileTimeLiteralKind.Str;
+            return true;
+        }
+
+        returnKind = default;
+        return false;
+    }
 
     /// <summary>Attempts to retrieve the syscall type-shape contract for the specified <c>Sys.*</c> intrinsic signature.</summary>
     internal static bool TryGetSysContract(string signature, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out SysIntrinsicContract? contract) =>
@@ -282,7 +426,7 @@ internal static class KnownIntrinsics
     public static readonly HashSet<string> AllKnownConstTypes =
     [
         ConstTokenStream, ConstTokenTree, ConstMacroSpan,
-        ConstMacroIdent, ConstMacroDelimiter, ConstDiagnosticBuilder
+        ConstMacroIdent, ConstMacroDelimiter, ConstDiagnosticBuilder, ConstTarget
     ];
 
     public static readonly HashSet<string> IntegerTypes =
@@ -320,7 +464,7 @@ internal static class KnownIntrinsics
         OpLogicalAnd, OpLogicalOr,
         OpUnaryNegation, OpUnaryPositive, OpLogicalNot, OpBitwiseNot,
         OpPrefixIncrement, OpPostfixIncrement, OpPrefixDecrement, OpPostfixDecrement,
-        OpAddressOf, OpAddressOfMut, OpDereference, OpIndirectMemberAccess,
+        OpAddressOf, OpAddressOfMut, OpDereference, OpIndirectMemberAccess, OpIndirectMemberAccessMut,
         OpIndexerGetter, OpIndexerSetter,
         OpAssignment,
         OpAdditionAssignment, OpSubtractionAssignment, OpMultiplicationAssignment,
@@ -379,6 +523,7 @@ internal static class KnownIntrinsics
             case OpAddressOfMut: kind = OperatorKind.AddressOfMut; return true;
             case OpDereference: kind = OperatorKind.Dereference; return true;
             case OpIndirectMemberAccess: kind = OperatorKind.IndirectMemberAccess; return true;
+            case OpIndirectMemberAccessMut: kind = OperatorKind.IndirectMemberAccessMut; return true;
             case OpIndexerGetter: kind = OperatorKind.IndexerGetter; return true;
             case OpIndexerSetter: kind = OperatorKind.IndexerSetter; return true;
             case OpAssignment: kind = OperatorKind.Assignment; return true;
@@ -459,6 +604,7 @@ internal static class KnownIntrinsics
         OperatorKind.AddressOfMut => OpAddressOfMut,
         OperatorKind.Dereference => OpDereference,
         OperatorKind.IndirectMemberAccess => OpIndirectMemberAccess,
+        OperatorKind.IndirectMemberAccessMut => OpIndirectMemberAccessMut,
         OperatorKind.IndexerGetter => OpIndexerGetter,
         OperatorKind.IndexerSetter => OpIndexerSetter,
         OperatorKind.Assignment => OpAssignment,
@@ -496,5 +642,258 @@ internal static class KnownIntrinsics
         OperatorKind.StaticConstructor => OpStaticConstructor,
         _ => string.Empty
     };
+
+    /// <summary> Maps a non-const intrinsic type name to its <see cref="IntrinsicTypeKind"/>. </summary>
+    internal static bool TryGetIntrinsicTypeKind(ReadOnlySpan<char> name, out IntrinsicTypeKind kind)
+    {
+        switch (name)
+        {
+            case Int8: kind = IntrinsicTypeKind.Int8; return true;
+            case Int16: kind = IntrinsicTypeKind.Int16; return true;
+            case Int32: kind = IntrinsicTypeKind.Int32; return true;
+            case Int64: kind = IntrinsicTypeKind.Int64; return true;
+            case Int128: kind = IntrinsicTypeKind.Int128; return true;
+            case NInt: kind = IntrinsicTypeKind.NInt; return true;
+            case UInt8: kind = IntrinsicTypeKind.UInt8; return true;
+            case UInt16: kind = IntrinsicTypeKind.UInt16; return true;
+            case UInt32: kind = IntrinsicTypeKind.UInt32; return true;
+            case UInt64: kind = IntrinsicTypeKind.UInt64; return true;
+            case UInt128: kind = IntrinsicTypeKind.UInt128; return true;
+            case NUInt: kind = IntrinsicTypeKind.NUInt; return true;
+            case Float16: kind = IntrinsicTypeKind.Float16; return true;
+            case Float32: kind = IntrinsicTypeKind.Float32; return true;
+            case Float64: kind = IntrinsicTypeKind.Float64; return true;
+            case Float128: kind = IntrinsicTypeKind.Float128; return true;
+            case Bool: kind = IntrinsicTypeKind.Bool; return true;
+            case Char: kind = IntrinsicTypeKind.Char; return true;
+            case Str: kind = IntrinsicTypeKind.Str; return true;
+            case Never: kind = IntrinsicTypeKind.Never; return true;
+            case Throwable: kind = IntrinsicTypeKind.Throwable; return true;
+            case ValueType: kind = IntrinsicTypeKind.ValueType; return true;
+            case Struct: kind = IntrinsicTypeKind.Struct; return true;
+            case Enum: kind = IntrinsicTypeKind.Enum; return true;
+            case Function: kind = IntrinsicTypeKind.Function; return true;
+            case Delegate: kind = IntrinsicTypeKind.Delegate; return true;
+            case Tuple: kind = IntrinsicTypeKind.Tuple; return true;
+            case Pointer: kind = IntrinsicTypeKind.Pointer; return true;
+            case MutablePointer: kind = IntrinsicTypeKind.MutablePointer; return true;
+            case Reference: kind = IntrinsicTypeKind.Reference; return true;
+            case MutableReference: kind = IntrinsicTypeKind.MutableReference; return true;
+            case Metadata: kind = IntrinsicTypeKind.Metadata; return true;
+            case Layout: kind = IntrinsicTypeKind.Layout; return true;
+            case Sized: kind = IntrinsicTypeKind.Sized; return true;
+            case Unsized: kind = IntrinsicTypeKind.Unsized; return true;
+            case Transfer: kind = IntrinsicTypeKind.Transfer; return true;
+            case Move: kind = IntrinsicTypeKind.Move; return true;
+            case Copy: kind = IntrinsicTypeKind.Copy; return true;
+            case Slice: kind = IntrinsicTypeKind.Slice; return true;
+            case Array: kind = IntrinsicTypeKind.Array; return true;
+            case Optional: kind = IntrinsicTypeKind.Optional; return true;
+            default: kind = IntrinsicTypeKind.None; return false;
+        }
+    }
+
+    /// <summary> Returns the canonical display name for <paramref name="kind"/>. </summary>
+    internal static string GetIntrinsicTypeName(IntrinsicTypeKind kind) => kind switch
+    {
+        IntrinsicTypeKind.Int8 => Int8,
+        IntrinsicTypeKind.Int16 => Int16,
+        IntrinsicTypeKind.Int32 => Int32,
+        IntrinsicTypeKind.Int64 => Int64,
+        IntrinsicTypeKind.Int128 => Int128,
+        IntrinsicTypeKind.NInt => NInt,
+        IntrinsicTypeKind.UInt8 => UInt8,
+        IntrinsicTypeKind.UInt16 => UInt16,
+        IntrinsicTypeKind.UInt32 => UInt32,
+        IntrinsicTypeKind.UInt64 => UInt64,
+        IntrinsicTypeKind.UInt128 => UInt128,
+        IntrinsicTypeKind.NUInt => NUInt,
+        IntrinsicTypeKind.Float16 => Float16,
+        IntrinsicTypeKind.Float32 => Float32,
+        IntrinsicTypeKind.Float64 => Float64,
+        IntrinsicTypeKind.Float128 => Float128,
+        IntrinsicTypeKind.Bool => Bool,
+        IntrinsicTypeKind.Char => Char,
+        IntrinsicTypeKind.Str => Str,
+        IntrinsicTypeKind.Never => Never,
+        IntrinsicTypeKind.Throwable => Throwable,
+        IntrinsicTypeKind.ValueType => ValueType,
+        IntrinsicTypeKind.Struct => Struct,
+        IntrinsicTypeKind.Enum => Enum,
+        IntrinsicTypeKind.Function => Function,
+        IntrinsicTypeKind.Delegate => Delegate,
+        IntrinsicTypeKind.Tuple => Tuple,
+        IntrinsicTypeKind.Pointer => Pointer,
+        IntrinsicTypeKind.MutablePointer => MutablePointer,
+        IntrinsicTypeKind.Reference => Reference,
+        IntrinsicTypeKind.MutableReference => MutableReference,
+        IntrinsicTypeKind.Metadata => Metadata,
+        IntrinsicTypeKind.Layout => Layout,
+        IntrinsicTypeKind.Sized => Sized,
+        IntrinsicTypeKind.Unsized => Unsized,
+        IntrinsicTypeKind.Transfer => Transfer,
+        IntrinsicTypeKind.Move => Move,
+        IntrinsicTypeKind.Copy => Copy,
+        IntrinsicTypeKind.Slice => Slice,
+        IntrinsicTypeKind.Array => Array,
+        IntrinsicTypeKind.Optional => Optional,
+        _ => string.Empty
+    };
+
+    /// <summary> Determines whether <paramref name="kind"/> is a signed or unsigned integer intrinsic type. </summary>
+    internal static bool IsIntegerKind(IntrinsicTypeKind kind) =>
+        kind is >= IntrinsicTypeKind.Int8 and <= IntrinsicTypeKind.NUInt;
+
+    /// <summary> Determines whether <paramref name="kind"/> is a floating-point intrinsic type. </summary>
+    internal static bool IsFloatKind(IntrinsicTypeKind kind) =>
+        kind is >= IntrinsicTypeKind.Float16 and <= IntrinsicTypeKind.Float128;
+
+    /// <summary> Determines whether <paramref name="kind"/> is a zero-instance-field primitive intrinsic type. </summary>
+    internal static bool IsZeroInstanceFieldPrimitiveKind(IntrinsicTypeKind kind) =>
+        IsIntegerKind(kind) ||
+        IsFloatKind(kind) ||
+        kind is IntrinsicTypeKind.Bool or IntrinsicTypeKind.Char or IntrinsicTypeKind.Never
+            or IntrinsicTypeKind.ValueType or IntrinsicTypeKind.Struct or IntrinsicTypeKind.Enum
+            or IntrinsicTypeKind.Tuple or IntrinsicTypeKind.Metadata or IntrinsicTypeKind.Throwable;
+
+    /// <summary> Maps a compile-time const intrinsic type name to its <see cref="IntrinsicConstTypeKind"/>. </summary>
+    internal static bool TryGetIntrinsicConstTypeKind(ReadOnlySpan<char> name, out IntrinsicConstTypeKind kind)
+    {
+        switch (name)
+        {
+            case ConstTokenStream: kind = IntrinsicConstTypeKind.TokenStream; return true;
+            case ConstTokenTree: kind = IntrinsicConstTypeKind.TokenTree; return true;
+            case ConstMacroSpan: kind = IntrinsicConstTypeKind.MacroSpan; return true;
+            case ConstMacroIdent: kind = IntrinsicConstTypeKind.MacroIdent; return true;
+            case ConstMacroDelimiter: kind = IntrinsicConstTypeKind.MacroDelimiter; return true;
+            case ConstDiagnosticBuilder: kind = IntrinsicConstTypeKind.DiagnosticBuilder; return true;
+            case ConstTarget: kind = IntrinsicConstTypeKind.Target; return true;
+            default: kind = IntrinsicConstTypeKind.None; return false;
+        }
+    }
+
+    /// <summary> Maps an intrinsic property signature (from <c>[IntrinsicProperty("...")]</c>) to its <see cref="IntrinsicPropertyKind"/>. </summary>
+    internal static bool TryGetIntrinsicPropertyKind(ReadOnlySpan<char> signature, out IntrinsicPropertyKind kind)
+    {
+        switch (signature)
+        {
+            case "Str.Length": kind = IntrinsicPropertyKind.StrLength; return true;
+            case "Slice.Length": kind = IntrinsicPropertyKind.SliceLength; return true;
+            case "Array.Length": kind = IntrinsicPropertyKind.ArrayLength; return true;
+            default: kind = IntrinsicPropertyKind.None; return false;
+        }
+    }
+
+    /// <summary> Maps a well-known intrinsic function signature to its <see cref="IntrinsicFunctionKind"/>. </summary>
+    internal static bool TryGetIntrinsicFunctionKind(ReadOnlySpan<char> signature, out IntrinsicFunctionKind kind)
+    {
+        switch (signature)
+        {
+            case FnReferenceArrow: kind = IntrinsicFunctionKind.ReferenceArrow; return true;
+            case FnMutableReferenceArrow: kind = IntrinsicFunctionKind.MutableReferenceArrow; return true;
+            default: kind = IntrinsicFunctionKind.None; return false;
+        }
+    }
+
+    /// <summary> Maps an <c>[IntrinsicMacro("...")]</c> kind string to its <see cref="IntrinsicMacroKind"/>. </summary>
+    internal static bool TryGetIntrinsicMacroKind(ReadOnlySpan<char> kindName, out IntrinsicMacroKind kind)
+    {
+        switch (kindName)
+        {
+            case "Quote": kind = IntrinsicMacroKind.Quote; return true;
+            case "QuoteSpanned": kind = IntrinsicMacroKind.QuoteSpanned; return true;
+            case "Concat": kind = IntrinsicMacroKind.Concat; return true;
+            case "File": kind = IntrinsicMacroKind.File; return true;
+            case "Line": kind = IntrinsicMacroKind.Line; return true;
+            case "Column": kind = IntrinsicMacroKind.Column; return true;
+            case MacroDerive: kind = IntrinsicMacroKind.Derive; return true;
+            default: kind = IntrinsicMacroKind.None; return false;
+        }
+    }
+}
+
+internal enum IntrinsicTypeKind : byte
+{
+    None = 0,
+    Int8,
+    Int16,
+    Int32,
+    Int64,
+    Int128,
+    NInt,
+    UInt8,
+    UInt16,
+    UInt32,
+    UInt64,
+    UInt128,
+    NUInt,
+    Float16,
+    Float32,
+    Float64,
+    Float128,
+    Bool,
+    Char,
+    Str,
+    Never,
+    Throwable,
+    ValueType,
+    Struct,
+    Enum,
+    Function,
+    Delegate,
+    Tuple,
+    Pointer,
+    MutablePointer,
+    Reference,
+    MutableReference,
+    Metadata,
+    Layout,
+    Sized,
+    Unsized,
+    Transfer,
+    Move,
+    Copy,
+    Slice,
+    Array,
+    Optional
+}
+
+internal enum IntrinsicConstTypeKind : byte
+{
+    None = 0,
+    TokenStream,
+    TokenTree,
+    MacroSpan,
+    MacroIdent,
+    MacroDelimiter,
+    DiagnosticBuilder,
+    Target
+}
+
+internal enum IntrinsicPropertyKind : byte
+{
+    None = 0,
+    StrLength,
+    SliceLength,
+    ArrayLength
+}
+
+internal enum IntrinsicFunctionKind : byte
+{
+    None = 0,
+    ReferenceArrow,
+    MutableReferenceArrow
+}
+
+internal enum IntrinsicMacroKind : byte
+{
+    None = 0,
+    Quote,
+    QuoteSpanned,
+    Concat,
+    File,
+    Line,
+    Column,
+    Derive
 }
 

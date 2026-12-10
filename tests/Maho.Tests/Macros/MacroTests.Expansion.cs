@@ -493,7 +493,7 @@ public sealed partial class MacroTests
             [IntrinsicMacro("Quote")]
             public macro $Quote;
 
-            public procmacro attr $DeriveHelper(TokenStream args, TokenStream target) -> TokenStream {
+            public procmacro attribute $DeriveHelper(TokenStream args, TokenStream target) -> TokenStream {
                 return $Quote {
                     $target
                     public struct Helper;
@@ -526,7 +526,7 @@ public sealed partial class MacroTests
             [IntrinsicMacro("Quote")]
             public macro $Quote;
 
-            public procmacro attr $AddSuffix(TokenStream suf, TokenStream target) -> TokenStream {
+            public procmacro attribute $AddSuffix(TokenStream suf, TokenStream target) -> TokenStream {
                 return $Quote {
                     public struct $Concat(Tag_, $suf);
                     $target
@@ -556,7 +556,7 @@ public sealed partial class MacroTests
             [IntrinsicMacro("Quote")]
             public macro $Quote;
 
-            public procmacro attr $DuplicateField(TokenStream args, TokenStream target) -> TokenStream {
+            public procmacro attribute $DuplicateField(TokenStream args, TokenStream target) -> TokenStream {
                 return $Quote {
                     $target
                     public int32 Backup;

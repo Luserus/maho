@@ -26,6 +26,15 @@ internal sealed class Token : SyntaxNode
     /// <summary> Whether this token is a suffixed literal. </summary>
     public bool HasSuffix => Kind is TokenKind.SuffixedInteger or TokenKind.SuffixedFloat or TokenKind.SuffixedChar or TokenKind.SuffixedString;
 
+    /// <summary> Returns the character span of this token's text without allocating a string. </summary>
+    public ReadOnlySpan<char> AsSpan() => customValue is not null ? customValue.AsSpan() : Source.AsSpan(Span);
+
+    /// <summary> Checks whether this token's text equals <paramref name="text"/> without allocating. </summary>
+    public bool Matches(ReadOnlySpan<char> text) => AsSpan().SequenceEqual(text);
+
+    /// <summary> Checks whether this token's text equals <paramref name="other"/>'s text without allocating. </summary>
+    public bool Matches(Token other) => AsSpan().SequenceEqual(other.AsSpan());
+
     /// <summary> Gets the span of the suffix text within the token, or an empty span if not a suffixed literal. </summary>
     public ReadOnlySpan<char> GetSuffixSpan()
     {

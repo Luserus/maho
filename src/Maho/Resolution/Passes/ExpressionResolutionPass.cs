@@ -70,8 +70,11 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
     /// <summary>Tracks return expression types encountered in lambda block bodies.</summary>
     private readonly Stack<List<TypeRef>> lambdaReturnTypes = new();
 
-    /// <summary>Tracks the current property accessor kind being resolved (get/set), if any.</summary>
+    /// <summary>Tracks current property accessor kind being resolved (get/set), if any.</summary>
     private PropertyAccessorKind? currentAccessorKind;
+
+    /// <summary>Tracks active LHS expressions of simple <c>=</c> assignments so property getter receiver checks skip write-only targets.</summary>
+    private readonly HashSet<Expression> simpleAssignmentLhsTargets = [];
 
     /// <summary>Tracks uninitialized top-level locals already assigned once (top-level statements bypass Ownership passes).</summary>
     private readonly HashSet<SymbolHandle> assignedTopLevelLocals = [];
@@ -620,13 +623,13 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
             return;
 
         bool isRefOrPointer = TypeRef.UnwrapDyn(thrownType).SpecialType is ReferenceSemanticType or PointerSemanticType or AliasSemanticType;
-        if (!isRefOrPointer && context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Reference, out var refHandle) && thrownType.Handle == refHandle)
+        if (!isRefOrPointer && context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Reference, out var refHandle) && thrownType.Handle == refHandle)
             isRefOrPointer = true;
-        if (!isRefOrPointer && context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.MutableReference, out var mutRefHandle) && thrownType.Handle == mutRefHandle)
+        if (!isRefOrPointer && context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.MutableReference, out var mutRefHandle) && thrownType.Handle == mutRefHandle)
             isRefOrPointer = true;
-        if (!isRefOrPointer && context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Pointer, out var ptrHandle) && thrownType.Handle == ptrHandle)
+        if (!isRefOrPointer && context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Pointer, out var ptrHandle) && thrownType.Handle == ptrHandle)
             isRefOrPointer = true;
-        if (!isRefOrPointer && context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.MutablePointer, out var mutPtrHandle) && thrownType.Handle == mutPtrHandle)
+        if (!isRefOrPointer && context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.MutablePointer, out var mutPtrHandle) && thrownType.Handle == mutPtrHandle)
             isRefOrPointer = true;
 
         if (isRefOrPointer)
@@ -635,7 +638,7 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
             return;
         }
 
-        if (context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Throwable, out var throwableHandle))
+        if (context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Throwable, out var throwableHandle))
         {
             var throwableType = TypeRef.Resolved(throwableHandle);
             if (!throwableType.IsAssignableFrom(thrownType, context))
@@ -675,7 +678,7 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
             {
                 CompileTimeLiteralKind.Int => hInt32 is { } h ? TypeRef.Resolved(h) : TypeRef.Inferred,
                 CompileTimeLiteralKind.Float => hFloat64 is { } h ? TypeRef.Resolved(h) : TypeRef.Inferred,
-                CompileTimeLiteralKind.Str => hStr is { } h ? TypeRef.Reference(TypeRef.Resolved(h)) : TypeRef.Inferred,
+                CompileTimeLiteralKind.Str => hStr is { } h ? TypeRef.Reference(TypeRef.Resolved(h), lifetime: LifetimeRef.Static) : TypeRef.Inferred,
                 CompileTimeLiteralKind.Char => hChar is { } h ? TypeRef.Resolved(h) : TypeRef.Inferred,
                 _ => TypeRef.Inferred
             };
@@ -684,21 +687,21 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
         if (type.SpecialType is ArraySemanticType arr && ContainsUncollapsedLiteral(arr.ElementType))
         {
             var collapsedElem = CollapseLiteralToDefault(arr.ElementType);
-            context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Array, out var arrH);
+            context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Array, out var arrH);
             return TypeRef.Array(collapsedElem, [.. arr.Sizes], arrH != default ? arrH : null);
         }
 
         if (type.SpecialType is SliceSemanticType sl && ContainsUncollapsedLiteral(sl.ElementType))
         {
             var collapsedElem = CollapseLiteralToDefault(sl.ElementType);
-            context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Slice, out var sliceH);
+            context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Slice, out var sliceH);
             return TypeRef.Slice(collapsedElem, sl.Dimension, sliceH != default ? sliceH : null);
         }
 
         if (type.SpecialType is OptionalSemanticType opt && ContainsUncollapsedLiteral(opt.ElementType))
         {
             var collapsedElem = CollapseLiteralToDefault(opt.ElementType);
-            context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Optional, out var optH);
+            context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Optional, out var optH);
             return TypeRef.Optional(collapsedElem, optH != default ? optH : null);
         }
 

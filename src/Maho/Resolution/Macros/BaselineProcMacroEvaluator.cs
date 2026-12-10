@@ -30,14 +30,14 @@ internal sealed class BaselineProcMacroEvaluator : IProcMacroEvaluator
     /// <param name="callSource">The source text at the macro call site.</param>
     /// <param name="diagnostics">The diagnostics manager for reporting evaluation errors.</param>
     /// <returns>The generated token stream, or <c>null</c> if the macro body uses unsupported constructs or fails evaluation.</returns>
-    public List<Token>? EvaluateProcMacro(
+    public TokenStream? EvaluateProcMacro(
         ProcMacroDeclaration procMacro,
-        IReadOnlyList<IReadOnlyList<Token>> arguments,
+        IReadOnlyList<TokenStream> arguments,
         ExpansionOrigin origin,
         SourceText callSource,
         DiagnosticsManager diagnostics)
     {
-        var env = new Dictionary<string, List<Token>>(StringComparer.Ordinal);
+        var env = new Dictionary<string, TokenStream>(StringComparer.Ordinal);
         BindParameters(procMacro, arguments, env);
 
         return procMacro.Body switch
@@ -51,30 +51,29 @@ internal sealed class BaselineProcMacroEvaluator : IProcMacroEvaluator
     /// <summary>Binds procedural macro parameters in <paramref name="env"/> from the supplied argument token streams.</summary>
     private static void BindParameters(
         ProcMacroDeclaration procMacro,
-        IReadOnlyList<IReadOnlyList<Token>> arguments,
-        Dictionary<string, List<Token>> env)
+        IReadOnlyList<TokenStream> arguments,
+        Dictionary<string, TokenStream> env)
     {
         int paramCount = procMacro.Parameters.Count;
         if (procMacro.MacroKind == ProcMacroKind.Attribute && paramCount == 1 && arguments.Count == 2)
         {
             string name = procMacro.Parameters[0].Declarator.Identifier.ToString() ?? "item";
-            env[name] = [.. arguments[1]];
+            env[name] = arguments[1];
             return;
         }
 
         for (int i = 0; i < paramCount; i++)
         {
             string name = procMacro.Parameters[i].Declarator.Identifier.ToString() ?? $"arg{i}";
-            IReadOnlyList<Token> val = i < arguments.Count ? arguments[i] : [];
-            env[name] = [.. val];
+            env[name] = i < arguments.Count ? arguments[i] : TokenStream.Empty;
         }
     }
 
     /// <summary>Evaluates a sequence of local declarations/statements and an optional trailing expression within a scoped environment.</summary>
-    private List<Token>? EvaluateBlock(
+    private TokenStream? EvaluateBlock(
         IReadOnlyList<Local> locals,
         Expression? finalExpr,
-        Dictionary<string, List<Token>> env,
+        Dictionary<string, TokenStream> env,
         ProcMacroDeclaration procMacro,
         SourceText callSource)
     {
@@ -106,9 +105,9 @@ internal sealed class BaselineProcMacroEvaluator : IProcMacroEvaluator
     }
 
     /// <summary>Evaluates a single return or expression statement into its resulting token stream.</summary>
-    private List<Token>? EvaluateStatement(
+    private TokenStream? EvaluateStatement(
         Local stmt,
-        Dictionary<string, List<Token>> env,
+        Dictionary<string, TokenStream> env,
         ProcMacroDeclaration procMacro,
         SourceText callSource)
     {
@@ -123,9 +122,9 @@ internal sealed class BaselineProcMacroEvaluator : IProcMacroEvaluator
     }
 
     /// <summary>Evaluates supported token-stream expressions (identifiers, parenthesized expressions, <c>+</c> concatenation, blocks, and <c>$Quote</c>).</summary>
-    private List<Token>? EvaluateExpression(
+    private TokenStream? EvaluateExpression(
         Expression expr,
-        Dictionary<string, List<Token>> env,
+        Dictionary<string, TokenStream> env,
         ProcMacroDeclaration procMacro,
         SourceText callSource)
     {
@@ -134,7 +133,7 @@ internal sealed class BaselineProcMacroEvaluator : IProcMacroEvaluator
             case NamedExpression named:
             {
                 string name = named.Identifier.Value;
-                return env.TryGetValue(name, out var bound) ? [.. bound] : null;
+                return env.TryGetValue(name, out var bound) ? bound : null;
             }
 
             case ParenthesizedExpression paren:
@@ -146,14 +145,11 @@ internal sealed class BaselineProcMacroEvaluator : IProcMacroEvaluator
                 var right = EvaluateExpression(bin.RightExpression, env, procMacro, callSource);
                 if (left is null || right is null)
                     return null;
-                var merged = new List<Token>(left.Count + right.Count);
-                merged.AddRange(left);
-                merged.AddRange(right);
-                return merged;
+                return left.Value.Concat(right.Value);
             }
 
             case BlockExpression block:
-                return EvaluateBlock(block.Locals, block.FinalExpression, new Dictionary<string, List<Token>>(env, StringComparer.Ordinal), procMacro, callSource);
+                return EvaluateBlock(block.Locals, block.FinalExpression, new Dictionary<string, TokenStream>(env, StringComparer.Ordinal), procMacro, callSource);
 
             case MacroInvocationExpression macroInv:
                 return EvaluateQuoteInvocation(macroInv, env, procMacro, callSource);
@@ -163,9 +159,9 @@ internal sealed class BaselineProcMacroEvaluator : IProcMacroEvaluator
     }
 
     /// <summary>Evaluates a <c>$Quote</c> or <c>$QuoteSpanned</c> invocation with hygienic template stamping and <c>$var</c> interpolation.</summary>
-    private List<Token>? EvaluateQuoteInvocation(
+    private TokenStream? EvaluateQuoteInvocation(
         MacroInvocationExpression macroInv,
-        Dictionary<string, List<Token>> env,
+        Dictionary<string, TokenStream> env,
         ProcMacroDeclaration procMacro,
         SourceText callSource)
     {
@@ -175,7 +171,7 @@ internal sealed class BaselineProcMacroEvaluator : IProcMacroEvaluator
             return null;
         }
 
-        IReadOnlyList<Token> quoteTokens;
+        TokenStream quoteTokens;
         if (intrinsicKind == "QuoteSpanned" && macroInv.BodyTokens.Count > 0)
         {
             // Support $QuoteSpanned(span, { ... }) or $QuoteSpanned { ... }
@@ -190,10 +186,7 @@ internal sealed class BaselineProcMacroEvaluator : IProcMacroEvaluator
             }
             if (braceIdx >= 0 && macroInv.BodyTokens[^1].Kind is TokenKind.RightBrace && macroInv.BodyTokens.Count - 1 > braceIdx)
             {
-                var sliced = new List<Token>(macroInv.BodyTokens.Count - braceIdx - 2);
-                for (int k = braceIdx + 1; k < macroInv.BodyTokens.Count - 1; k++)
-                    sliced.Add(macroInv.BodyTokens[k]);
-                quoteTokens = sliced;
+                quoteTokens = macroInv.BodyTokens.Slice(braceIdx + 1, macroInv.BodyTokens.Count - braceIdx - 2);
             }
             else
             {
@@ -215,7 +208,7 @@ internal sealed class BaselineProcMacroEvaluator : IProcMacroEvaluator
             : SyntaxContextId.Root;
 
         var templateTokensSet = new HashSet<Token>(ReferenceEqualityComparer.Instance);
-        var substituted = new List<Token>(quoteTokens.Count);
+        var substituted = new TokenStreamBuilder(quoteTokens.Count);
 
         for (int i = 0; i < quoteTokens.Count; i++)
         {
@@ -234,6 +227,10 @@ internal sealed class BaselineProcMacroEvaluator : IProcMacroEvaluator
             substituted.Add(expander.CloneTemplateTokenForQuote(tok, expansionId, templateContext, templateTokensSet));
         }
 
-        return expander.ExpandIntrinsicTokenMacrosForQuote(substituted, templateTokensSet, templateContext, callSource);
+        return expander.ExpandIntrinsicTokenMacrosForQuote(
+            substituted.ToTokenStream(transferOwnership: true),
+            templateTokensSet,
+            templateContext,
+            callSource);
     }
 }

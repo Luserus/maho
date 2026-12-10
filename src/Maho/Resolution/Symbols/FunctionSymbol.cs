@@ -28,6 +28,10 @@ internal sealed class FunctionSymbol : Symbol
     public string? IntrinsicSignature { get; internal set; }
     /// <summary> Gets or sets the compile-time intrinsic signature specified via <c>[IntrinsicConstFunc("...")]</c>. </summary>
     public string? IntrinsicConstSignature { get; internal set; }
+    /// <summary> Gets or sets the literal suffix extracted once during intrinsic discovery (e.g. <c>i32</c> from <c>"Int32.&lt;i32&gt;"</c>). </summary>
+    public string? LiteralSuffix { get; internal set; }
+    /// <summary> Gets or sets the resolved syscall contract for <c>[IntrinsicFunction("Sys.*")]</c> functions. </summary>
+    internal KnownIntrinsics.SysIntrinsicContract? SysContract { get; set; }
 
     public FunctionDeclaration? Syntax { get; }
 

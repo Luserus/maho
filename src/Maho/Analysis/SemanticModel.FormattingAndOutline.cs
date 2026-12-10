@@ -31,6 +31,7 @@ public sealed partial class SemanticModel
             PropertySymbol prop => $"(property) {FormatHoverType(prop.Type)} {ResolutionContext.GetQualifiedSymbolName(prop, ctx, includeModule: true)}",
             EnumVariantSymbol ev => $"(variant) {ResolutionContext.GetQualifiedSymbolName(ev, ctx, includeModule: true)}",
             MacroSymbol macro => $"(macro) ${macro.Name.Text}",
+            ProcMacroSymbol pm => FormatProcMacroSignature(pm),
             GenericParameterSymbol gp => FormatGenericParameterHover(gp),
             AttributeSymbol attr => $"attribute {ResolutionContext.GetQualifiedSymbolName(attr, ctx, includeModule: true)}",
             NestedAttributeSymbol nattr => $"attribute {ResolutionContext.GetQualifiedSymbolName(nattr, ctx, includeModule: true)}",
@@ -39,6 +40,39 @@ public sealed partial class SemanticModel
             LabelSymbol lbl => $"(label) {lbl.Name.Text}",
             _ => symbol.Name.Text
         };
+    }
+
+    /// <summary> Formats a resolved <see cref="ProcMacroSymbol"/> signature for hover, completion, and signature help display. </summary>
+    private string FormatProcMacroSignature(ProcMacroSymbol pm)
+    {
+        var ctx = Compilation.Context;
+        string kindPart = pm.MacroKind switch
+        {
+            ProcMacroKind.Attribute => " attribute",
+            ProcMacroKind.Derive => " derive",
+            _ => ""
+        };
+        string prefix = pm.MacroKind == ProcMacroKind.Derive ? "" : "$";
+        string qualName = ResolutionContext.GetQualifiedSymbolName(pm, ctx, includeModule: true);
+        return $"procmacro{kindPart} {prefix}{qualName}{FormatGenericParameterList(pm.GenericParameters)}({FormatParameterList(pm.Parameters)}) -> {FormatHoverType(pm.ReturnType)}{FormatWhereClauses(pm.GenericParameters)}";
+    }
+
+    /// <summary> Formats a <see cref="ProcMacroDeclaration"/> signature when no resolved symbol is needed (e.g. expanded macro sites). </summary>
+    private static string FormatProcMacroDeclarationHeader(ProcMacroDeclaration pm)
+    {
+        string kindPart = pm.MacroKind switch
+        {
+            ProcMacroKind.Attribute => " attribute",
+            ProcMacroKind.Derive => " derive",
+            _ => ""
+        };
+        string prefix = pm.DollarToken is not null ? "$" : "";
+        string genPart = pm.GenericParameters is { Count: > 0 } gps
+            ? $"<{string.Join(", ", gps.Select(gp => gp.Identifier.Value))}>"
+            : "";
+        string paramPart = string.Join(", ", pm.Parameters.Select(p =>
+            $"{p.Declarator.Type} {GetNameText(p.Declarator.Identifier)}"));
+        return $"procmacro{kindPart} {prefix}{pm.Name.Value}{genPart}({paramPart}) -> {pm.ReturnType}";
     }
 
     /// <summary> Formats a function or method signature for hover display, including generic parameters and where clauses. </summary>
@@ -309,26 +343,90 @@ public sealed partial class SemanticModel
     }
 
     /// <summary> Extracts leading comment trivia from <paramref name="symbol"/>'s declaration syntax as documentation text. </summary>
-    private static string? GetSymbolDocumentation(Symbol symbol)
+    /// <summary> Extracts leading documentation comments for the declaration syntax of <paramref name="symbol"/>. </summary>
+    private string? GetSymbolDocumentation(Symbol symbol) =>
+        GetSyntaxDocumentation(GetSymbolDeclarationSyntax(symbol));
+
+    /// <summary> Extracts leading single-line or multi-line comments from the first token of <paramref name="syntax"/> or preceding token trailing trivia. </summary>
+    private string? GetSyntaxDocumentation(SyntaxNode? syntax)
     {
-        var syntax = GetSymbolDeclarationSyntax(symbol);
         if (syntax == null)
             return null;
 
         var token = SyntaxSpan.GetFirstToken(syntax);
-        if (token != null && token.LeadingTrivia != null && token.LeadingTrivia.Length > 0)
-        {
-            var source = syntax.GetSource() ?? token.Source;
-            var docLines = token.LeadingTrivia
-                .Where(tr => tr.Kind == SyntaxTriviaKind.SingleLineComment || tr.Kind == SyntaxTriviaKind.MultiLineComment)
-                .Select(tr => source.ToString(tr.Span).TrimStart('/', '*', ' '))
-                .ToList();
+        if (token is null)
+            return null;
 
-            if (docLines.Count > 0)
-                return string.Join(Environment.NewLine, docLines);
+        var source = syntax.GetSource() ?? token.Source;
+        if (source is null)
+            return null;
+
+        var docLines = new List<string>();
+        if (token.LeadingTrivia is { Length: > 0 } leading)
+        {
+            foreach (var tr in leading)
+            {
+                if (tr.Kind is SyntaxTriviaKind.SingleLineComment or SyntaxTriviaKind.MultiLineComment)
+                    docLines.Add(source.ToString(tr.Span).TrimStart('/', '*', ' '));
+            }
         }
 
-        return null;
+        // Lexer attaches inter-token whitespace, newlines, and comments to the previous token's TrailingTrivia.
+        if (docLines.Count == 0 && TryFindPreviousToken(source, token, out var prevToken) &&
+            prevToken?.TrailingTrivia is { Length: > 0 } trailing)
+        {
+            int startIdx = 0;
+            while (startIdx < trailing.Length && trailing[startIdx].Kind != SyntaxTriviaKind.EndOfLine)
+                startIdx++;
+
+            for (int i = startIdx + 1; i < trailing.Length; i++)
+            {
+                var tr = trailing[i];
+                if (tr.Kind is SyntaxTriviaKind.SingleLineComment or SyntaxTriviaKind.MultiLineComment)
+                    docLines.Add(source.ToString(tr.Span).TrimStart('/', '*', ' '));
+            }
+        }
+
+        return docLines.Count > 0 ? string.Join(Environment.NewLine, docLines) : null;
+    }
+
+    /// <summary> Locates the token immediately preceding <paramref name="token"/> within its originating syntax tree. </summary>
+    private bool TryFindPreviousToken(SourceText source, Token token, out Token? prevToken)
+    {
+        prevToken = null;
+        TokenStream? maybeTokens = ReferenceEquals(source, SyntaxTree.SourceText)
+            ? SyntaxTree.Tokens
+            : Compilation.SyntaxTrees.FirstOrDefault(t => ReferenceEquals(t.SourceText, source))?.Tokens;
+
+        if (maybeTokens is not { } tokens || tokens.Count == 0)
+            return false;
+
+        int targetStart = token.Span.Start;
+        int lo = 0, hi = tokens.Count - 1;
+        while (lo <= hi)
+        {
+            int mid = lo + ((hi - lo) >> 1);
+            int cmp = tokens[mid].Span.Start.CompareTo(targetStart);
+            if (cmp < 0)
+            {
+                lo = mid + 1;
+            }
+            else if (cmp > 0)
+            {
+                hi = mid - 1;
+            }
+            else
+            {
+                if (mid > 0)
+                {
+                    prevToken = tokens[mid - 1];
+                    return true;
+                }
+                return false;
+            }
+        }
+
+        return false;
     }
 
     /// <summary> Extracts a plain dot-joined text representation from a <see cref="NamedSyntax"/> node. </summary>
@@ -437,23 +535,11 @@ public sealed partial class SemanticModel
                         break;
                     }
                 case TopLevelMacroDeclaration topMacro:
-                    {
-                        var md = topMacro.Macro;
-                        var span = md.GetSpan() ?? default;
-                        var nameSpan = md.Name.GetSpan() ?? span;
-                        var macroName = string.IsNullOrWhiteSpace(md.Name.Value) ? string.Empty : "$" + md.Name.Value;
-                        AddDocumentSymbol(results, macroName, "macro", span, nameSpan);
-                        break;
-                    }
+                    AddMacroDocumentSymbol(results, topMacro.Macro);
+                    break;
                 case TopLevelProcMacroDeclaration topProcMacro:
-                    {
-                        var pm = topProcMacro.ProcMacro;
-                        var span = pm.GetSpan() ?? default;
-                        var nameSpan = pm.Name.GetSpan() ?? span;
-                        var pmName = pm.DollarToken is not null && !string.IsNullOrWhiteSpace(pm.Name.Value) ? "$" + pm.Name.Value : pm.Name.Value;
-                        AddDocumentSymbol(results, pmName, "macro", span, nameSpan);
-                        break;
-                    }
+                    AddProcMacroDocumentSymbol(results, topProcMacro.ProcMacro);
+                    break;
                 case TopLevelAliasDeclaration topAlias:
                     {
                         var ad = topAlias.Alias;
@@ -556,8 +642,32 @@ public sealed partial class SemanticModel
                         AddDocumentSymbol(children, GetNameText(cd.Identifier), "constant", cSpan, cNameSpan, cd.Type?.ToString());
                         break;
                     }
+                case MemberMacroDeclaration memMacro:
+                    AddMacroDocumentSymbol(children, memMacro.Macro);
+                    break;
+                case MemberProcMacroDeclaration memProcMacro:
+                    AddProcMacroDocumentSymbol(children, memProcMacro.ProcMacro);
+                    break;
             }
         }
+    }
+
+    /// <summary> Adds a declarative macro outline symbol into <paramref name="target"/>. </summary>
+    private void AddMacroDocumentSymbol(List<DocumentSymbolInfo> target, MacroDeclaration md)
+    {
+        var span = md.GetSpan() ?? default;
+        var nameSpan = md.Name.GetSpan() ?? span;
+        var macroName = string.IsNullOrWhiteSpace(md.Name.Value) ? string.Empty : "$" + md.Name.Value;
+        AddDocumentSymbol(target, macroName, "macro", span, nameSpan);
+    }
+
+    /// <summary> Adds a procedural macro outline symbol into <paramref name="target"/>. </summary>
+    private void AddProcMacroDocumentSymbol(List<DocumentSymbolInfo> target, ProcMacroDeclaration pm)
+    {
+        var span = pm.GetSpan() ?? default;
+        var nameSpan = pm.Name.GetSpan() ?? span;
+        var pmName = pm.DollarToken is not null && !string.IsNullOrWhiteSpace(pm.Name.Value) ? "$" + pm.Name.Value : pm.Name.Value;
+        AddDocumentSymbol(target, pmName, "macro", span, nameSpan);
     }
 
     /// <summary> Returns whether <paramref name="c"/> is a valid identifier character (letter, digit, or underscore). </summary>
@@ -814,6 +924,19 @@ public sealed partial class SemanticModel
         {
             while (pos > 0 && (text[pos - 1] == ' ' || text[pos - 1] == '\t'))
                 pos--;
+            if (pos > 0 && text[pos - 1] == ')')
+            {
+                int parenDepth = 1;
+                pos--;
+                while (pos > 0 && parenDepth > 0)
+                {
+                    pos--;
+                    if (text[pos] == ')') parenDepth++;
+                    else if (text[pos] == '(') parenDepth--;
+                }
+                while (pos > 0 && (text[pos - 1] == ' ' || text[pos - 1] == '\t'))
+                    pos--;
+            }
             if (pos > 0 && text[pos - 1] == '>')
             {
                 int depth = 1;

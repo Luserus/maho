@@ -281,6 +281,13 @@ internal sealed partial class DiagnosticsManager
             .WithPrimaryLabel(span, $"cannot combine '{modifier1}' with '{modifier2}'", source)
             .Report();
 
+    /// <summary> Reports an <c>extern</c> function or method that unexpectedly provides a body. </summary>
+    public void ReportExternCannotHaveBody(TextSpan span, string name, SourceText? source = null) =>
+        BuildError("MH0579", $"extern callable '{name}' cannot declare a body", span, source)
+            .WithPrimaryLabel(span, "extern declarations must terminate with ';'", source)
+            .WithHelp("remove the body and replace it with ';' or remove the 'extern' modifier")
+            .Report();
+
     /// <summary> Reports an attempt to access a private member from outside its declaring type. </summary>
     public void ReportCannotAccessPrivateMember(TextSpan span, string memberName, string declaringTypeName, SourceText? source = null) =>
         BuildError("MH0520", $"cannot access private member '{memberName}' of type '{declaringTypeName}'", span, source)
@@ -664,7 +671,7 @@ internal sealed partial class DiagnosticsManager
 
     /// <summary>
     /// Reports a field-adding derived type attempting to inherit a <c>Self</c>-returning method
-    /// from a <c>derived</c> base interface without overriding it.
+    /// from a <c>derive</c> base interface without overriding it.
     /// </summary>
     public void ReportDerivedSelfMethodNeedsOverride(
         TextSpan span,
@@ -679,7 +686,7 @@ internal sealed partial class DiagnosticsManager
     {
         var builder = BuildError(
                 "MH0594",
-                $"type '{derivedTypeName}' adds instance fields and cannot inherit base method '{baseOwnerName}.{methodName}' returning '{baseReturnType}' for 'derived' interface '{interfaceName}'; override '{methodName}' explicitly",
+                $"type '{derivedTypeName}' adds instance fields and cannot inherit base method '{baseOwnerName}.{methodName}' returning '{baseReturnType}' for 'derive' interface '{interfaceName}'; override '{methodName}' explicitly",
                 span,
                 source)
             .WithPrimaryLabel(span, $"'{derivedTypeName}' adds fields so inherited '{baseOwnerName}.{methodName}' cannot return '{derivedTypeName}'", source)
@@ -691,7 +698,7 @@ internal sealed partial class DiagnosticsManager
         builder.Report();
     }
 
-    /// <summary> Reports invalid placement or mismatched signature for <c>derived</c> generic arguments or <c>override</c> methods. </summary>
+    /// <summary> Reports invalid placement or mismatched signature for <c>derive</c> generic arguments or <c>override</c> methods. </summary>
     public void ReportInheritanceOrOverrideError(
         TextSpan span,
         string message,

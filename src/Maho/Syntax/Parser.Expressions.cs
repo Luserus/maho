@@ -179,24 +179,24 @@ internal sealed partial class Parser
         int probe = current + 1;
         int depth = 1;
 
-        while (probe < tokens.Count && depth > 0)
+        while (probe < tokenLength && depth > 0)
         {
-            if (tokens[probe].Kind is TokenKind.LeftParen)
+            if (TokenAt(probe).Kind is TokenKind.LeftParen)
                 depth++;
-            else if (tokens[probe].Kind is TokenKind.RightParen)
+            else if (TokenAt(probe).Kind is TokenKind.RightParen)
                 depth--;
 
             probe++;
         }
 
-        if (depth != 0 || probe >= tokens.Count)
+        if (depth != 0 || probe >= tokenLength)
             return false;
 
         bool IsProbeEqualsGreaterThan(int idx) =>
-            idx + 1 < tokens.Count && tokens[idx].Kind is TokenKind.Equals && tokens[idx + 1].Kind is TokenKind.GreaterThanSign;
+            idx + 1 < tokenLength && TokenAt(idx).Kind is TokenKind.Equals && TokenAt(idx + 1).Kind is TokenKind.GreaterThanSign;
 
         bool IsProbeMinusGreaterThan(int idx) =>
-            idx + 1 < tokens.Count && tokens[idx].Kind is TokenKind.Minus && tokens[idx + 1].Kind is TokenKind.GreaterThanSign;
+            idx + 1 < tokenLength && TokenAt(idx).Kind is TokenKind.Minus && TokenAt(idx + 1).Kind is TokenKind.GreaterThanSign;
 
         if (IsProbeEqualsGreaterThan(probe))
             return true;
@@ -204,7 +204,7 @@ internal sealed partial class Parser
         if (IsProbeMinusGreaterThan(probe))
         {
             int arrowProbe = probe + 2;
-            while (arrowProbe < tokens.Count && tokens[arrowProbe].Kind is not TokenKind.Semicolon and not TokenKind.RightBrace and not TokenKind.EndToken)
+            while (arrowProbe < tokenLength && TokenAt(arrowProbe).Kind is not TokenKind.Semicolon and not TokenKind.RightBrace and not TokenKind.EndToken)
             {
                 if (IsProbeEqualsGreaterThan(arrowProbe))
                     return true;

@@ -39,17 +39,17 @@ internal sealed class MoveAnalysis
     /// </summary>
     public OwnershipFacts Analyze()
     {
-        var reachable = ComputeReachableBlocks();
+        var rpoBlocks = ComputeReversePostOrder();
+        var reachable = new HashSet<OwnershipBlock>(rpoBlocks);
         bool changed;
         do
         {
             changed = false;
-            foreach (var block in body.Blocks)
+            foreach (var block in rpoBlocks)
             {
-                if (!reachable.Contains(block))
+                if (!TryJoinPredecessors(block, reachable, out var input, out var inMoved))
                     continue;
 
-                var (input, inMoved) = JoinPredecessors(block, reachable);
                 if (!incoming.TryGetValue(block, out var currentInput) || !StatesEqual(currentInput, input) ||
                     !incomingMoved.TryGetValue(block, out var currentInMoved) || !currentInMoved.SetEquals(inMoved))
                 {
@@ -186,30 +186,49 @@ internal sealed class MoveAnalysis
         return InitializationState.Uninitialized;
     }
 
-    /// <summary>Computes the set of blocks reachable from <see cref="OwnershipBody.Entry"/>.</summary>
-    private HashSet<OwnershipBlock> ComputeReachableBlocks()
+    /// <summary>Computes the reachable blocks from <see cref="OwnershipBody.Entry"/> in reverse post-order so forward predecessors are evaluated before merges.</summary>
+    private List<OwnershipBlock> ComputeReversePostOrder()
     {
-        var reachable = new HashSet<OwnershipBlock>();
-        var queue = new Queue<OwnershipBlock>();
-        queue.Enqueue(body.Entry);
-        reachable.Add(body.Entry);
-        while (queue.Count > 0)
+        var visited = new HashSet<OwnershipBlock>();
+        var postOrder = new List<OwnershipBlock>(body.Blocks.Count);
+        var stack = new Stack<(OwnershipBlock Block, int NextSuccIndex)>();
+
+        visited.Add(body.Entry);
+        stack.Push((body.Entry, 0));
+
+        while (stack.Count > 0)
         {
-            var block = queue.Dequeue();
-            foreach (var successor in block.Successors)
+            var (block, nextIndex) = stack.Pop();
+            if (nextIndex < block.Successors.Count)
             {
-                if (reachable.Add(successor))
-                    queue.Enqueue(successor);
+                stack.Push((block, nextIndex + 1));
+                var successor = block.Successors[nextIndex];
+                if (visited.Add(successor))
+                    stack.Push((successor, 0));
+            }
+            else
+            {
+                postOrder.Add(block);
             }
         }
-        return reachable;
+
+        postOrder.Reverse();
+        return postOrder;
     }
 
-    /// <summary>Joins initialization states and may-be-moved sets across all reachable predecessors of <paramref name="block"/>.</summary>
-    private (Dictionary<Place, InitializationState> Init, HashSet<Place> MayBeMoved) JoinPredecessors(OwnershipBlock block, HashSet<OwnershipBlock> reachable)
+    /// <summary>Joins initialization states and may-be-moved sets across all already-evaluated reachable predecessors of <paramref name="block"/>.</summary>
+    private bool TryJoinPredecessors(
+        OwnershipBlock block,
+        HashSet<OwnershipBlock> reachable,
+        out Dictionary<Place, InitializationState> init,
+        out HashSet<Place> mayBeMoved)
     {
         if (ReferenceEquals(block, body.Entry) || block.Predecessors.Count == 0)
-            return (NewDefaultState(), []);
+        {
+            init = NewDefaultState();
+            mayBeMoved = [];
+            return true;
+        }
 
         var result = NewDefaultState();
         var movedResult = new HashSet<Place>();
@@ -236,7 +255,10 @@ internal sealed class MoveAnalysis
             foreach (var place in allTrackedPlaces)
                 result[place] = Join(result.GetValueOrDefault(place), state.GetValueOrDefault(place));
         }
-        return (result, movedResult);
+
+        init = result;
+        mayBeMoved = movedResult;
+        return !first;
     }
 
     /// <summary>Applies all statements in a block sequentially to produce its outgoing initialization and moved sets.</summary>

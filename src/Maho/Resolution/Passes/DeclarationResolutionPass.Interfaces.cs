@@ -25,6 +25,7 @@ internal sealed partial class DeclarationResolutionPass
         }
 
         ValidateExtensionConformances();
+        ValidateExplicitInterfaceDeclarations();
     }
 
     /// <summary>
@@ -80,7 +81,7 @@ internal sealed partial class DeclarationResolutionPass
         if (!validatedTypes.Add(typeHandle))
             return;
 
-        if (typeSymbol.Name.Text == "_")
+        if (typeSymbol.Name.IsWildcard)
             return;
 
         TypeKind typeKind = typeSymbol switch
@@ -259,8 +260,8 @@ internal sealed partial class DeclarationResolutionPass
 
                 // Compiler-synthesized fieldwise defaults for Copy<Self> and Move<Self>
                 bool isTransferIntrinsic =
-                    (context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Copy, out var copyIntrH) && context.UnwrapAlias(ifaceHandle) == copyIntrH) ||
-                    (context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Move, out var moveIntrH) && context.UnwrapAlias(ifaceHandle) == moveIntrH);
+                    (context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Copy, out var copyIntrH) && context.UnwrapAlias(ifaceHandle) == copyIntrH) ||
+                    (context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Move, out var moveIntrH) && context.UnwrapAlias(ifaceHandle) == moveIntrH);
                 if (isTransferIntrinsic && extensionScope is null)
                 {
                     if (conformance is not null)
@@ -458,15 +459,15 @@ internal sealed partial class DeclarationResolutionPass
                 if (method.Flags.HasFlag(FunctionFlags.InterfaceScoped))
                 {
                     if (method.ExplicitInterfaceName is { } ein &&
-                        (ein.Last.Equals(ifaceSym.Name) || ein.Last.Text == ifaceSym.Name.Text) &&
-                        method.Name.Text == ifaceMethod.Name.Text)
+                        ein.Last.MatchesName(ifaceSym.Name) &&
+                        method.Name.MatchesName(ifaceMethod.Name))
                     {
                         nameMatches = true;
                     }
                 }
                 else
                 {
-                    if (method.Name.Text == ifaceMethod.Name.Text)
+                    if (method.Name.MatchesName(ifaceMethod.Name))
                     {
                         nameMatches = true;
                     }
@@ -513,27 +514,43 @@ internal sealed partial class DeclarationResolutionPass
                             kindMatches = false;
                             break;
                         }
-                        methodGenericSubst[method.GenericParameters[g]] = TypeRef.Resolved(ifaceMethod.GenericParameters[g]);
+                        methodGenericSubst[method.GenericParameters[g]] = ifaceGp?.ParameterKind == GenericParameterKind.Lifetime
+                            ? TypeRef.Lifetime(LifetimeRef.Param(ifaceMethod.GenericParameters[g]))
+                            : TypeRef.Resolved(ifaceMethod.GenericParameters[g]);
                     }
-                    if (!kindMatches)
+                    if (!kindMatches || !AreLifetimeBoundsNoStricter(ifaceMethod.GenericParameters, method.GenericParameters, methodGenericSubst, out _))
                         continue;
                 }
 
-                // Must have a body or be intrinsic
-                if (method.Syntax?.Body is FunctionEmptyBody && !method.Flags.HasFlag(FunctionFlags.Intrinsic))
+                // Must have a body or be intrinsic/extern
+                if (method.Syntax?.Body is FunctionEmptyBody &&
+                    !method.Flags.HasFlag(FunctionFlags.Intrinsic) &&
+                    !method.Flags.HasFlag(FunctionFlags.Extern))
                     continue;
 
                 bool isDeclaredDirectlyOnOwner = method.Parent is { } mp && context.UnwrapAlias(mp) == context.UnwrapAlias(ownerHandle);
 
                 // Check parameter types (skipping receiver parameter if present)
                 int startIdx = ifaceHasReceiver ? 1 : 0;
+                // Check receiver lifetime compatibility (interface receiver has interface Self, so compare lifetimes rather than ElementType)
+                if (ifaceHasReceiver && methodHasReceiver &&
+                    context.GetParameterSymbol(ifaceMethod.Parameters[0]) is { } ifaceRecvP &&
+                    context.GetParameterSymbol(method.Parameters[0]) is { } implRecvP)
+                {
+                    var effImplRecv = methodGenericSubst is not null ? implRecvP.Type.Substitute(methodGenericSubst) : implRecvP.Type;
+                    var effIfaceRecv = ifaceRecvP.Type.Substitute(typeArgs);
+                    if (!AreReceiverLifetimesCompatible(effImplRecv, effIfaceRecv, context))
+                        continue;
+                }
+
                 bool paramsMatch = true;
                 for (int i = startIdx; i < expectedParamTypes.Count; i++)
                 {
                     var actualParamType = context.GetParameterSymbol(method.Parameters[i])?.Type ?? TypeRef.Unresolved;
                     if (methodGenericSubst is not null)
                         actualParamType = actualParamType.Substitute(methodGenericSubst);
-                    if (!IsTypeEquivalent(actualParamType, expectedParamTypes[i]) &&
+                    bool equiv = IsTypeEquivalent(actualParamType, expectedParamTypes[i]) && actualParamType.IsAssignableFrom(expectedParamTypes[i], context);
+                    if (!equiv &&
                         !(isDeclaredDirectlyOnOwner &&
                           method.Flags.HasFlag(FunctionFlags.Override) &&
                           (actualParamType.SpecialType is ReferenceSemanticType or PointerSemanticType) &&
@@ -546,7 +563,7 @@ internal sealed partial class DeclarationResolutionPass
 
                 // Check return type
                 var actualReturnType = methodGenericSubst is not null ? method.ReturnType.Substitute(methodGenericSubst) : method.ReturnType;
-                bool returnMatch = IsTypeEquivalent(actualReturnType, expectedReturn);
+                bool returnMatch = IsTypeEquivalent(actualReturnType, expectedReturn) && expectedReturn.IsAssignableFrom(actualReturnType, context);
 
                 if (paramsMatch && returnMatch)
                 {
@@ -612,15 +629,15 @@ internal sealed partial class DeclarationResolutionPass
                 if (prop.Flags.HasFlag(FunctionFlags.InterfaceScoped))
                 {
                     if (prop.ExplicitInterfaceName is { } ein &&
-                        (ein.Last.Equals(ifaceSym.Name) || ein.Last.Text == ifaceSym.Name.Text) &&
-                        prop.Name.Text == ifaceProp.Name.Text)
+                        ein.Last.MatchesName(ifaceSym.Name) &&
+                        prop.Name.MatchesName(ifaceProp.Name))
                     {
                         nameMatches = true;
                     }
                 }
                 else
                 {
-                    if (prop.Name.Text == ifaceProp.Name.Text)
+                    if (prop.Name.MatchesName(ifaceProp.Name))
                     {
                         nameMatches = true;
                     }
@@ -630,6 +647,11 @@ internal sealed partial class DeclarationResolutionPass
                     continue;
 
                 if (!IsTypeEquivalent(prop.Type, expectedType))
+                    continue;
+
+                if (requiresGetter && !expectedType.IsAssignableFrom(prop.Type, context))
+                    continue;
+                if (requiresSetter && !prop.Type.IsAssignableFrom(expectedType, context))
                     continue;
 
                 matchedProp = prop;
@@ -663,6 +685,22 @@ internal sealed partial class DeclarationResolutionPass
 
         if (requiresSetter && !hasSetter)
             return (false, "missing setter accessor");
+
+        if (requiresGetter && hasGetter &&
+            ifaceProp.GetterReceiver is { } igH && context.GetParameterSymbol(igH) is { } igRecv &&
+            matchedProp.GetterReceiver is { } mgH && context.GetParameterSymbol(mgH) is { } mgRecv &&
+            NormalizeReceiverAbiKind(igRecv.ReceiverKind) != NormalizeReceiverAbiKind(mgRecv.ReceiverKind))
+        {
+            return (false, "getter receiver mode mismatch");
+        }
+
+        if (requiresSetter && hasSetter &&
+            ifaceProp.SetterReceiver is { } isH && context.GetParameterSymbol(isH) is { } isRecv &&
+            matchedProp.SetterReceiver is { } msH && context.GetParameterSymbol(msH) is { } msRecv &&
+            NormalizeReceiverAbiKind(isRecv.ReceiverKind) != NormalizeReceiverAbiKind(msRecv.ReceiverKind))
+        {
+            return (false, "setter receiver mode mismatch");
+        }
 
         return (true, null);
     }
@@ -752,7 +790,7 @@ internal sealed partial class DeclarationResolutionPass
                 for (int i = 0; i < fixedCount; i++)
                     currentTypeArgs[genericParams[i]] = gen.TypeArguments[i].Substitute(parentTypeArgs);
                 var variadicArgs = gen.TypeArguments.Skip(fixedCount).Select(a => a.Substitute(parentTypeArgs)).ToList();
-                context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Tuple, out var tupH);
+                context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Tuple, out var tupH);
                 currentTypeArgs[genericParams[^1]] = TypeRef.Tuple(variadicArgs.Select(a => new TupleElement(a, null)).ToList(), tupH != default ? tupH : null);
             }
         }
@@ -770,6 +808,69 @@ internal sealed partial class DeclarationResolutionPass
         bool nextInherited = inheritedFromNonInterface || (ifaceKind != TypeKind.Interface);
         foreach (var bt in baseTypes)
             CollectInterfaceChain(bt, currentTypeArgs, visited, result, rootSelfTarget, nextInherited);
+    }
+
+    /// <summary>
+    /// Verifies that lifetime parameters on an implementing or overriding method do not impose stricter outlives
+    /// bounds than the corresponding interface or base method signature.
+    /// </summary>
+    private bool AreLifetimeBoundsNoStricter(
+        IReadOnlyList<SymbolHandle> contractGps,
+        IReadOnlyList<SymbolHandle> implGps,
+        Dictionary<SymbolHandle, TypeRef> implToContractSubst,
+        out string? reason)
+    {
+        for (int g = 0; g < contractGps.Count && g < implGps.Count; g++)
+        {
+            var contractGp = context.GetGenericParameterSymbol(contractGps[g]);
+            var implGp = context.GetGenericParameterSymbol(implGps[g]);
+            if (contractGp?.ParameterKind != GenericParameterKind.Lifetime || implGp is null)
+                continue;
+
+            foreach (var implBound in implGp.OutlivesLifetimes)
+            {
+                var effImplBound = SubstituteLifetime(implBound, implToContractSubst);
+                bool covered = contractGp.OutlivesLifetimes.Any(cb =>
+                    cb == effImplBound || (effImplBound.IsStatic && cb.IsStatic));
+                if (!covered)
+                {
+                    reason = $"lifetime parameter '{implGp.Name.Text}' imposes stricter bound than base method";
+                    return false;
+                }
+            }
+        }
+        reason = null;
+        return true;
+    }
+
+    /// <summary>Substitutes a single <see cref="LifetimeRef"/> parameter handle using <paramref name="subst"/>.</summary>
+    private static LifetimeRef SubstituteLifetime(LifetimeRef lt, IReadOnlyDictionary<SymbolHandle, TypeRef> subst) =>
+        lt.Kind == LifetimeKind.Param &&
+        subst.TryGetValue(lt.ParameterHandle, out var mapped) &&
+        mapped.SpecialType is LifetimeSemanticType mlt
+            ? mlt.Lifetime
+            : lt;
+
+    /// <summary>Verifies that an implementing method's receiver lifetime is at least as permissive as the interface method's receiver.</summary>
+    private static bool AreReceiverLifetimesCompatible(TypeRef implRecv, TypeRef ifaceRecv, ResolutionContext context)
+    {
+        LifetimeRef? implLt = implRecv.SpecialType switch
+        {
+            ReferenceSemanticType r => r.Lifetime,
+            AliasSemanticType { IsUnsafe: false } a => a.Lifetime,
+            _ => null
+        };
+        LifetimeRef? ifaceLt = ifaceRecv.SpecialType switch
+        {
+            ReferenceSemanticType r => r.Lifetime,
+            AliasSemanticType { IsUnsafe: false } a => a.Lifetime,
+            _ => null
+        };
+        if (implLt is null || ifaceLt is null)
+            return true;
+        if (implLt.Value.Kind is LifetimeKind.None or LifetimeKind.Inferred or LifetimeKind.Elided)
+            return true;
+        return context.LifetimeOutlives(ifaceLt.Value, implLt.Value);
     }
 
     /// <summary>Checks structural equality of two <see cref="TypeRef"/> values after unwrapping type aliases.</summary>
@@ -790,4 +891,252 @@ internal sealed partial class DeclarationResolutionPass
         ReceiverKind.MutAlias => ReceiverKind.MutReference,
         _ => kind
     };
+
+    /// <summary>
+    /// Validates that every explicit interface method or property (<c>Interface.Member</c>) belongs to a type
+    /// or extension that actually implements the referenced interface.
+    /// </summary>
+    private void ValidateExplicitInterfaceDeclarations()
+    {
+        var implementedByOwnerCache = new Dictionary<SymbolHandle, HashSet<SymbolHandle>>();
+
+        foreach (var method in context.MethodSymbols)
+        {
+            if (method.ExplicitInterfaceName is not { } ein || method.Name.IsWildcard || method.EnclosingScope.IsSink)
+                continue;
+
+            var span = method.Syntax?.Signature.Identifier.GetSpan() ?? method.Syntax?.GetSpan() ?? default;
+            ValidateExplicitInterfaceMemberOwner(
+                method.Parent,
+                ein,
+                method.Name.Text,
+                "method",
+                span,
+                method.Syntax?.GetSource(),
+                implementedByOwnerCache);
+        }
+
+        foreach (var prop in context.PropertySymbols)
+        {
+            if (prop.ExplicitInterfaceName is not { } ein || prop.Name.IsWildcard || prop.EnclosingScope.IsSink)
+                continue;
+
+            var span = prop.Syntax?.Identifier.GetSpan() ?? prop.Syntax?.GetSpan() ?? default;
+            ValidateExplicitInterfaceMemberOwner(
+                prop.Parent,
+                ein,
+                prop.Name.Text,
+                "property",
+                span,
+                prop.Syntax?.GetSource(),
+                implementedByOwnerCache);
+        }
+    }
+
+    private void ValidateExplicitInterfaceMemberOwner(
+        SymbolHandle? parentHandle,
+        SymbolName explicitIfaceName,
+        string memberName,
+        string memberKind,
+        TextSpan span,
+        SourceText? source,
+        Dictionary<SymbolHandle, HashSet<SymbolHandle>> implementedByOwnerCache)
+    {
+        if (parentHandle is not { } rawParentH)
+            return;
+
+        var parentSym = context.GetSymbol(rawParentH);
+        if (parentSym is null)
+            return;
+
+        var implemented = GetAvailableInterfacesForExplicitMember(rawParentH, parentSym, implementedByOwnerCache);
+        foreach (var ifaceH in implemented)
+        {
+            if (ExplicitInterfaceNameMatches(explicitIfaceName, ifaceH))
+                return;
+        }
+
+        string ownerDisplayName = parentSym is ExtensionSymbol extSym && !extSym.TargetTypeRef.IsUnresolved
+            ? extSym.TargetTypeRef.ToDisplayString(context)
+            : parentSym.Name.Text;
+
+        string ifaceDisplayName = string.Join(".", explicitIfaceName.Parts.Select(p => p.Text));
+        context.Diagnostics.ReportExplicitInterfaceNotImplemented(
+            span,
+            ownerDisplayName,
+            ifaceDisplayName,
+            memberName,
+            memberKind,
+            source);
+    }
+
+    private HashSet<SymbolHandle> GetAvailableInterfacesForExplicitMember(
+        SymbolHandle ownerHandle,
+        Symbol ownerSym,
+        Dictionary<SymbolHandle, HashSet<SymbolHandle>> cache)
+    {
+        if (ownerSym is ExtensionSymbol extSym)
+        {
+            if (cache.TryGetValue(ownerHandle, out var cachedExt))
+                return cachedExt;
+
+            var result = new HashSet<SymbolHandle>();
+            var extVisited = new HashSet<SymbolHandle>();
+            var extChain = new List<(SymbolHandle IfaceHandle, Dictionary<SymbolHandle, TypeRef> TypeArgs)>();
+
+            foreach (var conf in context.Conformances)
+            {
+                if (conf.IsExtension && conf.OwnerHandle == ownerHandle)
+                    CollectInterfaceChain(conf.InterfaceType, [], extVisited, extChain, conf.TargetType);
+            }
+
+            foreach (var baseIface in extSym.BaseInterfaces)
+                CollectInterfaceChain(baseIface, [], extVisited, extChain, extSym.TargetTypeRef);
+
+            foreach (var (ifaceH, _) in extChain)
+                result.Add(ifaceH);
+
+            if ((extSym.TargetTypeRef.Handle ?? extSym.TargetTypeHandle) is { } targetH)
+            {
+                var unwrappedTargetH = context.UnwrapAlias(targetH);
+                var targetSym = (Symbol?)context.GetTypeSymbol(unwrappedTargetH) ?? context.GetNestedTypeSymbol(unwrappedTargetH);
+                if (targetSym is not null)
+                {
+                    foreach (var th in GetAvailableInterfacesForExplicitMember(unwrappedTargetH, targetSym, cache))
+                        result.Add(th);
+                }
+            }
+
+            cache[ownerHandle] = result;
+            return result;
+        }
+
+        var unwrappedOwnerH = context.UnwrapAlias(ownerHandle);
+        if (cache.TryGetValue(unwrappedOwnerH, out var cachedType))
+            return cachedType;
+
+        var implemented = new HashSet<SymbolHandle>();
+        var parts = CollectTypeParts(ownerSym);
+        foreach (var part in parts)
+        {
+            var partH = ResolutionContext.GetHandle(part);
+            var visited = new HashSet<SymbolHandle>();
+            var chain = new List<(SymbolHandle IfaceHandle, Dictionary<SymbolHandle, TypeRef> TypeArgs)>();
+
+            foreach (var conf in context.Conformances)
+            {
+                if (!conf.IsExtension && context.UnwrapAlias(conf.OwnerHandle) == partH)
+                    CollectInterfaceChain(conf.InterfaceType, [], visited, chain);
+            }
+
+            foreach (var (ifaceH, _) in GetImplementedInterfaces(part))
+                implemented.Add(ifaceH);
+
+            foreach (var (ifaceH, _) in chain)
+                implemented.Add(ifaceH);
+        }
+
+        cache[unwrappedOwnerH] = implemented;
+        return implemented;
+    }
+
+    private List<Symbol> CollectTypeParts(Symbol ownerSym)
+    {
+        var parts = new List<Symbol> { ownerSym };
+        if (ownerSym is TypeSymbol ts && ts.Flags.HasFlag(TypeFlags.Partial))
+        {
+            foreach (var sibling in context.TypeSymbols)
+            {
+                if (!ReferenceEquals(sibling, ts) &&
+                    sibling.Flags.HasFlag(TypeFlags.Partial) &&
+                    sibling.ContainingNamespace == ts.ContainingNamespace &&
+                    sibling.Name.Equals(ts.Name))
+                {
+                    parts.Add(sibling);
+                }
+            }
+        }
+        else if (ownerSym is NestedTypeSymbol nts && nts.Flags.HasFlag(TypeFlags.Partial))
+        {
+            foreach (var sibling in context.NestedTypeSymbols)
+            {
+                if (!ReferenceEquals(sibling, nts) &&
+                    sibling.Flags.HasFlag(TypeFlags.Partial) &&
+                    ReferenceEquals(sibling.EnclosingScope, nts.EnclosingScope) &&
+                    sibling.Name.Equals(nts.Name))
+                {
+                    parts.Add(sibling);
+                }
+            }
+        }
+
+        return parts;
+    }
+
+    private bool ExplicitInterfaceNameMatches(SymbolName explicitIfaceName, SymbolHandle ifaceHandle)
+    {
+        var ifaceSym = (Symbol?)context.GetTypeSymbol(ifaceHandle) ?? context.GetNestedTypeSymbol(ifaceHandle);
+        if (ifaceSym is null)
+            return false;
+
+        var lastPart = explicitIfaceName.Last;
+        if (!lastPart.MatchesName(ifaceSym.Name))
+            return false;
+
+        if (lastPart.Arity > 0)
+        {
+            int genCount = ifaceSym switch
+            {
+                TypeSymbol ts => ts.GenericParameters.Count,
+                NestedTypeSymbol nts => nts.GenericParameters.Count,
+                _ => 0
+            };
+            if (genCount != lastPart.Arity)
+                return false;
+        }
+
+        if (explicitIfaceName.Parts.Count <= 1)
+            return true;
+
+        var ifaceQualifiers = CollectQualifierChain(ifaceSym);
+        int needed = explicitIfaceName.Parts.Count - 1;
+        if (ifaceQualifiers.Count < needed)
+            return false;
+
+        int offset = ifaceQualifiers.Count - needed;
+        for (int i = 0; i < needed; i++)
+        {
+            if (!ifaceQualifiers[offset + i].MatchesName(explicitIfaceName.Parts[i]))
+                return false;
+        }
+
+        return true;
+    }
+
+    private List<SymbolPart> CollectQualifierChain(Symbol ifaceSym)
+    {
+        var chain = new List<SymbolPart>();
+        if (ifaceSym is NestedTypeSymbol nts && nts.Parent is { } parentH)
+        {
+            if (context.GetSymbol(parentH) is { } parentSym)
+            {
+                chain.AddRange(CollectQualifierChain(parentSym));
+                chain.Add(parentSym.Name);
+                return chain;
+            }
+        }
+        else if (ifaceSym is TypeSymbol ts)
+        {
+            var nsParts = new List<SymbolPart>();
+            for (var ns = ts.ContainingNamespace; ns is { Parent: not null }; ns = ns.Parent)
+            {
+                if (ns.Name.Length > 0)
+                    nsParts.Add(ns.Name);
+            }
+            nsParts.Reverse();
+            chain.AddRange(nsParts);
+        }
+
+        return chain;
+    }
 }

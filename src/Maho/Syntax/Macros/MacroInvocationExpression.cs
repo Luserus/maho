@@ -24,7 +24,7 @@ internal sealed class MacroInvocationExpression : Expression
     public IReadOnlyList<MacroArgumentSyntax> Arguments { get; }
 
     /// <summary> All raw tokens inside the invocation delimiter (excluding the outer delimiters themselves). </summary>
-    public IReadOnlyList<Token> BodyTokens { get; }
+    public TokenStream BodyTokens { get; }
 
     /// <summary> The closing delimiter (')', ']', or '}'), or null if parameterless invocation. </summary>
     public Token? CloseDelimiter { get; }
@@ -47,31 +47,31 @@ internal sealed class MacroInvocationExpression : Expression
         Token? openDelimiter,
         IReadOnlyList<MacroArgumentSyntax> arguments,
         Token? closeDelimiter,
-        IReadOnlyList<Token>? bodyTokens = null)
+        TokenStream? bodyTokens = null)
     {
         DollarToken = dollarToken;
         Name = name;
         OpenDelimiter = openDelimiter;
         Arguments = arguments;
         CloseDelimiter = closeDelimiter;
-        if (bodyTokens is not null)
+        if (bodyTokens is { } rawBody)
         {
-            BodyTokens = bodyTokens;
+            BodyTokens = rawBody;
         }
         else if (arguments.Count == 0)
         {
-            BodyTokens = [];
+            BodyTokens = TokenStream.Empty;
         }
         else
         {
-            var flat = new List<Token>();
+            var flat = new TokenStreamBuilder();
             for (int i = 0; i < arguments.Count; i++)
             {
                 if (i > 0)
                     flat.Add(new Token(dollarToken.Source, default, TokenKind.Comma, [], []));
                 flat.AddRange(arguments[i].Tokens);
             }
-            BodyTokens = flat;
+            BodyTokens = flat.ToTokenStream(transferOwnership: true);
         }
     }
 
@@ -90,7 +90,7 @@ internal sealed class MacroInvocationExpression : Expression
         Token? openDelimiter,
         IReadOnlyList<MacroArgumentSyntax> arguments,
         Token? closeDelimiter,
-        IReadOnlyList<Token>? bodyTokens = null)
+        TokenStream? bodyTokens = null)
         : this(dollarToken, new SimpleName(name), openDelimiter, arguments, closeDelimiter, bodyTokens)
     {
     }

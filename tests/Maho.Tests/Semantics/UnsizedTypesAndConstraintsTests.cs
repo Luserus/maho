@@ -62,7 +62,7 @@ public sealed class UnsizedTypesAndConstraintsTests
             [IntrinsicType("Unsized")] public interface Unsized : Layout;
             [IntrinsicType("UInt8")] public struct uint8;
             [IntrinsicType("Slice")] public struct Slice<T, D : int = 1>;
-            [IntrinsicType("Str")] public struct Str { public uint8[] data; [IntrinsicFunction("Str.<str>")] public literal str(str v) -> Str&; }
+            [IntrinsicType("Str")] public struct Str { public uint8[] data; [IntrinsicFunction("Str.<s>")] public literal s(str v) -> Str&'static; }
             intrinsic attribute IntrinsicType(Str& name);
             intrinsic attribute OperatorFunction(Str name);
             """;
@@ -206,7 +206,7 @@ public sealed class UnsizedTypesAndConstraintsTests
 
             [IntrinsicType("UInt8")] public struct uint8 { [IntrinsicFunction("UInt8.<u8>")] public literal u8(int v); }
             [IntrinsicType("Int32")] public struct int32 { [IntrinsicFunction("Int32.<i32>")] public literal i32(int v); }
-            [IntrinsicType("NUInt")] public struct nuint { [IntrinsicFunction("NUInt.<nuint>")] public literal nuint(int v); }
+            [IntrinsicType("NUInt")] public struct nuint { [IntrinsicFunction("NUInt.<nu>")] public literal nu(int v); }
 
             public interface AddressOf<TReturn>
             {
@@ -221,7 +221,7 @@ public sealed class UnsizedTypesAndConstraintsTests
             }
 
             [IntrinsicType("ValueType")]
-            public unsealed struct ValType : AddressOf<(derived ValType)&>, AddressOfMut<(derived ValType) mut&>
+            public unsealed struct ValType : AddressOf<(derive ValType)&>, AddressOfMut<(derive ValType) mut&>
             {
                 [IntrinsicFunction("ValueType.AddressOf()")] func AddressOf.AddressOf(this&) -> ValType&;
                 [IntrinsicFunction("ValueType.AddressOfMut()")] func AddressOfMut.AddressOf(this mut&) -> ValType mut&;
@@ -229,7 +229,7 @@ public sealed class UnsizedTypesAndConstraintsTests
             [IntrinsicType("Struct")] public unsealed struct Struct : ValType;
 
             [IntrinsicType("Slice")] public struct Slice<T, D : int = 1>;
-            [IntrinsicType("Str")] public struct Str { public uint8[] data; [IntrinsicFunction("Str.<str>")] public literal str(str v) -> Str&; }
+            [IntrinsicType("Str")] public struct Str { public uint8[] data; [IntrinsicFunction("Str.<s>")] public literal s(str v) -> Str&'static; }
             [IntrinsicType("Metadata")] public struct Metadata<T> where T : Layout;
 
             public interface Deref<TReturn>

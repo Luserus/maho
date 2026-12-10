@@ -27,7 +27,7 @@ internal sealed partial class ExpressionResolutionPass
         switch (expr)
         {
             case LiteralExpression lit:
-                result = ResolveLiteral(lit);
+                result = ResolveLiteral(lit, scope, containingFunction);
                 break;
 
             case NamedExpression named:
@@ -56,7 +56,7 @@ internal sealed partial class ExpressionResolutionPass
                     context.Diagnostics.ReportMissingIntrinsicForSyntax(tuple.GetSpan() ?? default, "tuple expression", KnownIntrinsics.Tuple, tuple.GetSource());
                 }
                 SymbolHandle? tupleIntrinsicHandle = null;
-                if (context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Tuple, out var tH))
+                if (context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Tuple, out var tH))
                     tupleIntrinsicHandle = tH;
                 result = TypeRef.Tuple(elements, tupleIntrinsicHandle);
                 break;
@@ -154,7 +154,7 @@ internal sealed partial class ExpressionResolutionPass
                     var tType = ResolveExpression(term, scope, containingFunction);
                     termElements.Add(new TupleElement(tType, null));
                 }
-                context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Tuple, out var mtTupleHandle);
+                context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Tuple, out var mtTupleHandle);
                 result = TypeRef.Tuple(termElements, mtTupleHandle != default ? mtTupleHandle : null);
                 break;
 
@@ -164,7 +164,7 @@ internal sealed partial class ExpressionResolutionPass
 
             case NameofExpression nameofExpr:
                 ResolveExpression(nameofExpr.Argument, scope, containingFunction);
-                result = hStr is { } hs ? TypeRef.Reference(TypeRef.Resolved(hs)) : TypeRef.Unresolved;
+                result = hStr is { } hs ? TypeRef.Reference(TypeRef.Resolved(hs), lifetime: LifetimeRef.Static) : TypeRef.Unresolved;
                 break;
 
             case MacroInvocationExpression macroInv:
@@ -195,7 +195,7 @@ internal sealed partial class ExpressionResolutionPass
     /// </summary>
     /// <param name="lit">The literal expression node.</param>
     /// <returns>The resolved or uncollapsed literal <see cref="TypeRef"/>.</returns>
-    private TypeRef ResolveLiteral(LiteralExpression lit)
+    private TypeRef ResolveLiteral(LiteralExpression lit, Scope scope, SymbolHandle containingFunction)
     {
         // 1. Canonical booleans cannot be overloaded or uncollapsed
         if (lit.Literal.MatchingKind is MatchingKeywordKind.True or MatchingKeywordKind.False)
@@ -210,7 +210,7 @@ internal sealed partial class ExpressionResolutionPass
         // 3. Suffixed literals dispatch to custom literal conversion methods or functions
         if (lit.HasSuffix)
         {
-            var suffix = lit.Literal.GetSuffixSpan().ToString();
+            var suffixSpan = lit.Literal.GetSuffixSpan();
             var litKind = GetCompileTimeLiteralKind(lit.Literal.Kind);
             bool sawMatchingSuffixName = false;
 
@@ -219,22 +219,17 @@ internal sealed partial class ExpressionResolutionPass
             {
                 if (m.Flags.HasFlag(FunctionFlags.Literal))
                 {
-                    bool matches = m.Name.Text == suffix;
-                    if (!matches && m.IntrinsicSignature is { } sig)
-                    {
-                        var startAngle = sig.IndexOf('<');
-                        var endAngle = sig.IndexOf('>');
-                        if (startAngle >= 0 && endAngle > startAngle && sig.Substring(startAngle + 1, endAngle - startAngle - 1) == suffix)
-                            matches = true;
-                    }
+                    bool matches = m.Name.MatchesText(suffixSpan) ||
+                                   (m.LiteralSuffix is { } ls && suffixSpan.SequenceEqual(ls.AsSpan()));
 
                     if (matches)
                     {
                         sawMatchingSuffixName = true;
                         if (LiteralMethodMatchesKind(context, m.GenericParameters, m.Parameters, litKind))
                         {
-                            context.ResolvedTree.AddReference(lit, ResolutionContext.GetHandle(m));
-                            return m.ReturnType;
+                            var mHandle = ResolutionContext.GetHandle(m);
+                            context.ResolvedTree.AddReference(lit, mHandle);
+                            return InstantiateLiteralReturnType(lit, mHandle, m.GenericParameters, m.ReturnType, scope, containingFunction);
                         }
                     }
                 }
@@ -245,22 +240,17 @@ internal sealed partial class ExpressionResolutionPass
             {
                 if (fn.Flags.HasFlag(FunctionFlags.Literal))
                 {
-                    bool matches = fn.Name.Text == suffix;
-                    if (!matches && fn.IntrinsicSignature is { } sig)
-                    {
-                        var startAngle = sig.IndexOf('<');
-                        var endAngle = sig.IndexOf('>');
-                        if (startAngle >= 0 && endAngle > startAngle && sig.Substring(startAngle + 1, endAngle - startAngle - 1) == suffix)
-                            matches = true;
-                    }
+                    bool matches = fn.Name.MatchesText(suffixSpan) ||
+                                   (fn.LiteralSuffix is { } ls && suffixSpan.SequenceEqual(ls.AsSpan()));
 
                     if (matches)
                     {
                         sawMatchingSuffixName = true;
                         if (LiteralMethodMatchesKind(context, fn.GenericParameters, fn.Parameters, litKind))
                         {
-                            context.ResolvedTree.AddReference(lit, ResolutionContext.GetHandle(fn));
-                            return fn.ReturnType;
+                            var fnHandle = ResolutionContext.GetHandle(fn);
+                            context.ResolvedTree.AddReference(lit, fnHandle);
+                            return InstantiateLiteralReturnType(lit, fnHandle, fn.GenericParameters, fn.ReturnType, scope, containingFunction);
                         }
                     }
                 }
@@ -268,7 +258,7 @@ internal sealed partial class ExpressionResolutionPass
 
             context.Diagnostics.ReportUnresolvedLiteralSuffix(
                 lit.GetSpan() ?? default,
-                suffix,
+                suffixSpan.ToString(),
                 litKind,
                 sawMatchingSuffixName,
                 lit.GetSource());
@@ -418,12 +408,14 @@ internal sealed partial class ExpressionResolutionPass
         if (returnType.IsError || returnType.IsUnresolved)
             return false;
 
-        if (returnType.Equals(targetType))
+        if (targetType.IsAssignableFrom(returnType, context))
             return true;
 
         if (targetType.SpecialType is AliasSemanticType targetAlias &&
             returnType.SpecialType is ReferenceSemanticType retRef &&
             retRef.IsMutable == targetAlias.IsMutable &&
+            (targetAlias.Lifetime.Kind is LifetimeKind.None or LifetimeKind.Inferred ||
+             context.LifetimeOutlives(retRef.Lifetime, targetAlias.Lifetime)) &&
             (retRef.ElementType.Equals(targetAlias.TargetType) ||
              (retRef.ElementType.Handle is { } rElemH &&
               targetAlias.TargetType.Handle is { } tElemH &&
@@ -436,6 +428,91 @@ internal sealed partial class ExpressionResolutionPass
                targetType.Handle is { } tH &&
                returnType.Handle is { } rH &&
                context.UnwrapAlias(tH) == context.UnwrapAlias(rH);
+    }
+
+    /// <summary>
+    /// Instantiates any declared lifetime generic parameters on a matched literal callable from the
+    /// expected target type (defaulting to <c>'static</c>) and validates declared generic bounds.
+    /// </summary>
+    private TypeRef InstantiateLiteralReturnType(
+        LiteralExpression lit,
+        SymbolHandle callableHandle,
+        IReadOnlyList<SymbolHandle> gpHandles,
+        TypeRef rawReturnType,
+        Scope scope,
+        SymbolHandle containingFunction)
+    {
+        if (gpHandles.Count == 0)
+            return rawReturnType;
+
+        var subst = new Dictionary<SymbolHandle, TypeRef>();
+        if (expectedExpressionTypes.TryGetValue(lit, out var expectedType) && !expectedType.IsError && !expectedType.IsUnresolved)
+            UnifyLiteralReturnLifetimes(rawReturnType, expectedType, subst);
+
+        var resolvedArgs = new List<TypeRef>(gpHandles.Count);
+        foreach (var gpH in gpHandles)
+        {
+            if (context.GetGenericParameterSymbol(gpH) is { ParameterKind: GenericParameterKind.Lifetime })
+            {
+                if (!subst.TryGetValue(gpH, out var mapped))
+                {
+                    mapped = TypeRef.Lifetime(LifetimeRef.Static);
+                    subst[gpH] = mapped;
+                }
+                resolvedArgs.Add(mapped);
+            }
+            else
+            {
+                resolvedArgs.Add(TypeRef.Literal(GetCompileTimeLiteralKind(lit.Literal.Kind), lit.Literal.Value));
+            }
+        }
+
+        context.ValidateGenericTypeArgumentConformances(
+            callableHandle,
+            [],
+            resolvedArgs,
+            scope,
+            containingFunction,
+            reportDiagnostics: true,
+            fallbackSyntax: lit,
+            initialSubst: subst);
+
+        return subst.Count > 0 ? rawReturnType.Substitute(subst) : rawReturnType;
+    }
+
+    private static void UnifyLiteralReturnLifetimes(TypeRef pattern, TypeRef actual, Dictionary<SymbolHandle, TypeRef> subst)
+    {
+        if (pattern.SpecialType is ReferenceSemanticType pr && actual.SpecialType is ReferenceSemanticType ar)
+        {
+            if (pr.Lifetime.Kind == LifetimeKind.Param && ar.Lifetime.Kind is LifetimeKind.Static or LifetimeKind.Param or LifetimeKind.Elided)
+                subst.TryAdd(pr.Lifetime.ParameterHandle, TypeRef.Lifetime(ar.Lifetime));
+            UnifyLiteralReturnLifetimes(pr.ElementType, ar.ElementType, subst);
+        }
+        else if (pattern.SpecialType is AliasSemanticType pa && actual.SpecialType is AliasSemanticType aa)
+        {
+            if (!pa.IsUnsafe && pa.Lifetime.Kind == LifetimeKind.Param && aa.Lifetime.Kind is LifetimeKind.Static or LifetimeKind.Param or LifetimeKind.Elided)
+                subst.TryAdd(pa.Lifetime.ParameterHandle, TypeRef.Lifetime(aa.Lifetime));
+            UnifyLiteralReturnLifetimes(pa.TargetType, aa.TargetType, subst);
+        }
+        else if (pattern.SpecialType is LifetimeSemanticType pl && actual.SpecialType is LifetimeSemanticType al)
+        {
+            if (pl.Lifetime.Kind == LifetimeKind.Param && al.Lifetime.Kind is LifetimeKind.Static or LifetimeKind.Param or LifetimeKind.Elided)
+                subst.TryAdd(pl.Lifetime.ParameterHandle, actual);
+        }
+        else if (pattern.SpecialType is GenericSemanticType pg && actual.SpecialType is GenericSemanticType ag && pg.TypeArguments.Count == ag.TypeArguments.Count)
+        {
+            for (int i = 0; i < pg.TypeArguments.Count; i++)
+                UnifyLiteralReturnLifetimes(pg.TypeArguments[i], ag.TypeArguments[i], subst);
+        }
+        else if (pattern.SpecialType is TupleSemanticType pt && actual.SpecialType is TupleSemanticType at && pt.Elements.Count == at.Elements.Count)
+        {
+            for (int i = 0; i < pt.Elements.Count; i++)
+                UnifyLiteralReturnLifetimes(pt.Elements[i].Type, at.Elements[i].Type, subst);
+        }
+        else if (pattern.SpecialType is OptionalSemanticType po && actual.SpecialType is OptionalSemanticType ao)
+        {
+            UnifyLiteralReturnLifetimes(po.ElementType, ao.ElementType, subst);
+        }
     }
 
     /// <summary>
@@ -459,13 +536,19 @@ internal sealed partial class ExpressionResolutionPass
             return true;
 
         var expectedKind = SymbolDiscoveryPass.ToGenericParameterKind(kind);
+        bool allLifetimes = true;
         foreach (var gpH in genericParameters)
         {
-            if (context.GetGenericParameterSymbol(gpH) is { } gp && gp.ParameterKind == expectedKind)
-                return true;
+            if (context.GetGenericParameterSymbol(gpH) is { } gp)
+            {
+                if (gp.ParameterKind == expectedKind)
+                    return true;
+                if (gp.ParameterKind != GenericParameterKind.Lifetime)
+                    allLifetimes = false;
+            }
         }
 
-        return false;
+        return allLifetimes;
     }
 
     /// <summary>
@@ -643,7 +726,7 @@ internal sealed partial class ExpressionResolutionPass
         if (context.ResolvedTree.TryGetReference(named, out var handle))
             return GetTypeFromHandle(handle);
 
-        if (named.Identifier.Value == "_")
+        if (named.Identifier.Matches("_"))
             return TypeRef.Unresolved;
 
         if (reportedUnresolvedNames.Add(named))
@@ -1158,7 +1241,7 @@ internal sealed partial class ExpressionResolutionPass
             var unwrapped = TypeRef.UnwrapDyn(aliasParam.Type);
             if (unwrapped.SpecialType is ReferenceSemanticType refSem)
             {
-                var aliasType = TypeRef.Alias(refSem.ElementType, isMutable: refSem.IsMutable);
+                var aliasType = TypeRef.Alias(refSem.ElementType, isMutable: refSem.IsMutable, lifetime: refSem.Lifetime);
                 return isDyn ? TypeRef.Dyn(aliasType, isExplicitDyn: isExplicitDyn) : aliasType;
             }
         }
@@ -1247,12 +1330,12 @@ internal sealed partial class ExpressionResolutionPass
         TypeRef targetType;
         if (arrayCreation.Sizes.Count > 0)
         {
-            context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Array, out var arrH);
+            context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Array, out var arrH);
             targetType = TypeRef.Array(elemType, [.. arrayCreation.Sizes], arrH != default ? arrH : null);
         }
         else
         {
-            context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Slice, out var sliceH);
+            context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Slice, out var sliceH);
             targetType = TypeRef.Slice(elemType, 1, sliceH != default ? sliceH : null);
         }
 
@@ -1281,47 +1364,54 @@ internal sealed partial class ExpressionResolutionPass
     /// <returns>The semantic type produced by the intrinsic macro, or <see cref="TypeRef.Unresolved"/> if not an intrinsic macro.</returns>
     private TypeRef ResolveIntrinsicMacroExpression(MacroInvocationExpression macroInv, Scope scope)
     {
-        var macroName = macroInv.Name switch
+        Token? nameToken = macroInv.Name switch
         {
-            SimpleName s => s.Name.Value,
-            QualifiedName q when q.Parts.Count > 0 => q.Parts[^1] is SimpleName sn ? sn.Name.Value : q.Parts[^1].ToString(),
-            ScopeQualifiedName sq => sq.MemberName is SimpleName sn2 ? sn2.Name.Value : sq.MemberName.ToString(),
-            _ => macroInv.Name.ToString() ?? string.Empty
+            SimpleName s => s.Name,
+            QualifiedName q when q.Parts.Count > 0 && q.Parts[^1] is SimpleName sn => sn.Name,
+            ScopeQualifiedName sq when sq.MemberName is SimpleName sqn => sqn.Name,
+            _ => null
         };
+        if (nameToken is null)
+            return TypeRef.Unresolved;
 
-        MacroDeclaration? macroDecl = null;
-        if (!string.IsNullOrEmpty(macroName))
+        var macroSpan = nameToken.AsSpan();
+        IntrinsicMacroKind kind = IntrinsicMacroKind.None;
+
+        foreach (var m in context.MacroSymbols)
         {
-            macroDecl = context.MacroSymbols.FirstOrDefault(m => m.Name.Text == macroName)?.Syntax
-                ?? context.ReferencedProjects.SelectMany(p => p.MacroSymbols).FirstOrDefault(m => m.Name.Text == macroName)?.Syntax;
+            if (m.Name.MatchesText(macroSpan) &&
+                context.DiscoveredOperators.TryGetIntrinsicMacroKind(ResolutionContext.GetHandle(m), out kind))
+                break;
+        }
+        if (kind == IntrinsicMacroKind.None)
+        {
+            foreach (var proj in context.ReferencedProjects)
+            {
+                foreach (var m in proj.MacroSymbols)
+                {
+                    if (m.Name.MatchesText(macroSpan) &&
+                        context.DiscoveredOperators.TryGetIntrinsicMacroKind(ResolutionContext.GetHandle(m), out kind))
+                        break;
+                }
+                if (kind != IntrinsicMacroKind.None)
+                    break;
+            }
         }
 
-        var intrinsicAttrSet = new HashSet<string>(StringComparer.Ordinal)
+        switch (kind)
         {
-            context.DiscoveredOperators.IntrinsicMacroAttribute?.Name.Text ?? KnownIntrinsics.IntrinsicMacroAttribute
-        };
-        if (macroDecl is not null && Macros.MacroExpander.TryGetIntrinsicMacroKind(macroDecl, intrinsicAttrSet, out var kind))
-        {
-            switch (kind)
-            {
-                case "Quote":
-                case "QuoteSpanned":
-                    if (context.DiscoveredIntrinsics.TryGetConst(KnownIntrinsics.ConstTokenStream, out var tsHandle))
-                        return TypeRef.Resolved(tsHandle);
-                    return TypeRef.Error;
+            case IntrinsicMacroKind.Quote:
+            case IntrinsicMacroKind.QuoteSpanned:
+                if (context.DiscoveredIntrinsics.TryGetConst(IntrinsicConstTypeKind.TokenStream, out var tsHandle))
+                    return TypeRef.Resolved(tsHandle);
+                return TypeRef.Error;
 
-                case "Stringify":
-                case "File":
-                    return hStr is { } hs ? TypeRef.Reference(TypeRef.Resolved(hs)) : TypeRef.Literal(CompileTimeLiteralKind.Str, "");
+            case IntrinsicMacroKind.File:
+                return hStr is { } hs ? TypeRef.Reference(TypeRef.Resolved(hs), lifetime: LifetimeRef.Static) : TypeRef.Literal(CompileTimeLiteralKind.Str, "");
 
-                case "Line":
-                case "Column":
-                    return TypeRef.Literal(CompileTimeLiteralKind.Int, "0");
-
-                case "CompileError":
-                case "CompileWarning":
-                    return TypeRef.EmptyTuple;
-            }
+            case IntrinsicMacroKind.Line:
+            case IntrinsicMacroKind.Column:
+                return TypeRef.Literal(CompileTimeLiteralKind.Int, "0");
         }
 
         return TypeRef.Unresolved;

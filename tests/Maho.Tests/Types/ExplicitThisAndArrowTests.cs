@@ -1,3 +1,5 @@
+using Maho.Syntax;
+
 namespace Maho.Tests;
 
 public sealed class ExplicitThisAndArrowTests
@@ -21,7 +23,7 @@ public sealed class ExplicitThisAndArrowTests
         [IntrinsicType("Int32")]
         public struct Int32 { [IntrinsicFunction("Int32.<i32>")] public literal i32(int v); }
         [IntrinsicType("NUInt")]
-        public struct nuint { [IntrinsicFunction("NUInt.<nuint>")] public literal nuint(int v); }
+        public struct nuint { [IntrinsicFunction("NUInt.<nu>")] public literal nu(int v); }
 
         [IntrinsicType("Slice")]
         public struct Slice<T, D : int = 1>;
@@ -109,7 +111,7 @@ public sealed class ExplicitThisAndArrowTests
         }
 
         [IntrinsicType("ValueType")]
-        public unsealed struct ValType : AddressOf<(derived ValType)&>, AddressOfMut<(derived ValType) mut&>
+        public unsealed struct ValType : AddressOf<(derive ValType)&>, AddressOfMut<(derive ValType) mut&>
         {
             [IntrinsicFunction("ValueType.AddressOf()")]
             func AddressOf.AddressOf(this&) -> ValType&;
@@ -574,5 +576,239 @@ public sealed class ExplicitThisAndArrowTests
         Assert.True(invalid.Diagnostics.Count(d => d.Code == "MH2019") == 3,
             string.Join("; ", invalid.Diagnostics.Select(d => $"{d.Code} L{d.Span.StartLocation.Line}: {d.Message}")));
         Assert.Contains(invalid.Diagnostics, d => d.Code == "MH2017");
+    }
+
+    [Fact]
+    public void Property_DefaultReceivers_GetterIsAlias_SetterIsMutAlias()
+    {
+        var valid = Compilation.FromSource(Prelude + """
+            public struct Counter
+            {
+                public Int32 count;
+
+                public Int32 Value
+                {
+                    get { return this.count; }
+                    set { this.count = value; }
+                }
+            }
+
+            public func Main() -> Int32
+            {
+                mut Counter initC;
+                initC.count = 7;
+                Counter c = initC;
+                Int32 a = c.Value;
+                mut Counter m;
+                m.count = a;
+                m.Value = 9;
+                return m.Value;
+            }
+            """);
+
+        Assert.False(valid.HasErrors, string.Join("\n", valid.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
+
+        var valueProp = valid.Context.PropertySymbols.Single(p => p.Name.Text == "Value");
+        var getterRecv = valid.Context.GetParameterSymbol(valueProp.GetterReceiver!.Value)!;
+        var setterRecv = valid.Context.GetParameterSymbol(valueProp.SetterReceiver!.Value)!;
+        Assert.Equal(ReceiverKind.Reference, getterRecv.ReceiverKind);
+        Assert.Equal(ReceiverKind.MutReference, setterRecv.ReceiverKind);
+
+        var invalidAssign = Compilation.FromSource(Prelude + """
+            public struct Counter
+            {
+                public Int32 count;
+
+                public Int32 Value
+                {
+                    get { return this.count; }
+                    set { this.count = value; }
+                }
+            }
+
+            public func Main() -> ()
+            {
+                mut Counter initC;
+                initC.count = 7;
+                Counter c = initC;
+                c.Value = 5;
+            }
+            """);
+
+        Assert.Contains(invalidAssign.Diagnostics, d => d.Code == "MH2038");
+
+        var mutInDefaultGetter = Compilation.FromSource(Prelude + """
+            public struct Counter
+            {
+                public Int32 count;
+
+                public Int32 BadGet
+                {
+                    get
+                    {
+                        this.count = 1;
+                        return this.count;
+                    }
+                }
+            }
+            """);
+
+        Assert.Contains(mutInDefaultGetter.Diagnostics, d => d.Code == "MH2038");
+    }
+
+    [Fact]
+    public void Property_ExplicitReceivers_OverrideDefaultSemantics()
+    {
+        var valid = Compilation.FromSource(Prelude + """
+            public struct Box
+            {
+                public Int32 val;
+
+                public Int32 ViaRef
+                {
+                    get(this&) { return this->val; }
+                }
+
+                public Int32 StepAndGet
+                {
+                    get(this mut&)
+                    {
+                        this->val += 1;
+                        return this->val;
+                    }
+                }
+
+                public Box DuplicateByValue
+                {
+                    get(this) { return this; }
+                }
+
+                public Int32 SinkOnImmutable
+                {
+                    set(&this)
+                    {
+                        Int32 ignored = value;
+                    }
+                }
+            }
+
+            public func Main() -> Int32
+            {
+                mut Box initB;
+                initB.val = 10;
+                Box b = initB;
+                Int32 x = b.ViaRef;
+                b.SinkOnImmutable = 99;
+                Box moved = b.DuplicateByValue;
+                mut Box m;
+                m.val = x;
+                Int32 y = m.StepAndGet;
+                return moved.val;
+            }
+            """);
+
+        Assert.False(valid.HasErrors, string.Join("\n", valid.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
+
+        var mutGetterOnImmutable = Compilation.FromSource(Prelude + """
+            public struct Box
+            {
+                public Int32 val;
+
+                public Int32 StepAndGet
+                {
+                    get(this mut&)
+                    {
+                        this->val += 1;
+                        return this->val;
+                    }
+                }
+            }
+
+            public func Main() -> Int32
+            {
+                mut Box initB;
+                initB.val = 1;
+                Box b = initB;
+                return b.StepAndGet;
+            }
+            """);
+
+        Assert.Contains(mutGetterOnImmutable.Diagnostics, d => d.Code == "MH2038");
+    }
+
+    [Fact]
+    public void Property_StaticModifier_HasNoReceiver_AndRejectsExplicitThis()
+    {
+        var valid = Compilation.FromSource(Prelude + """
+            public struct Config
+            {
+                public static Int32 Version
+                {
+                    get { return 3; }
+                }
+            }
+
+            public func Main() -> Int32
+            {
+                return Config.Version;
+            }
+            """);
+
+        Assert.False(valid.HasErrors, string.Join("\n", valid.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
+
+        var invalid = Compilation.FromSource(Prelude + """
+            public struct Config
+            {
+                public static Int32 Bad
+                {
+                    get(this&) { return 1; }
+                }
+            }
+            """);
+
+        Assert.Contains(invalid.Diagnostics, d => d.Code == "MH0131");
+    }
+
+    [Fact]
+    public void Property_InterfaceImplementation_MatchesReceiverAbi()
+    {
+        var matching = Compilation.FromSource(Prelude + """
+            public interface IValued
+            {
+                Int32 Val { get; set; }
+            }
+
+            public struct Impl : IValued
+            {
+                public Int32 x;
+
+                public Int32 Val
+                {
+                    get(this&) { return this->x; }
+                    set(this mut&) { this->x = value; }
+                }
+            }
+            """);
+
+        Assert.False(matching.HasErrors, string.Join("\n", matching.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
+
+        var mismatched = Compilation.FromSource(Prelude + """
+            public interface IValued
+            {
+                Int32 Val { get; }
+            }
+
+            public struct BadImpl : IValued
+            {
+                public Int32 x;
+
+                public Int32 Val
+                {
+                    get(this) { return this.x; }
+                }
+            }
+            """);
+
+        Assert.True(mismatched.HasErrors);
     }
 }

@@ -6,19 +6,19 @@ using Maho.Text;
 
 namespace Maho.Resolution.Macros;
 
-internal readonly record struct CapturedFragment(IReadOnlyList<Token> Tokens, MacroParameterKind Kind);
+internal readonly record struct CapturedFragment(TokenStream Tokens, MacroParameterKind Kind);
 
 internal sealed class MacroMatchBindings
 {
     public Dictionary<SymbolPart, CapturedFragment> Scalars { get; }
-    public Dictionary<SymbolPart, List<IReadOnlyList<Token>>> VariadicPacks { get; }
+    public Dictionary<SymbolPart, List<TokenStream>> VariadicPacks { get; }
     public Dictionary<SymbolPart, List<MacroMatchBindings>> RepeatGroups { get; }
 
     /// <summary>Initializes an empty <see cref="MacroMatchBindings"/> instance.</summary>
     public MacroMatchBindings()
     {
         Scalars = new Dictionary<SymbolPart, CapturedFragment>();
-        VariadicPacks = new Dictionary<SymbolPart, List<IReadOnlyList<Token>>>();
+        VariadicPacks = new Dictionary<SymbolPart, List<TokenStream>>();
         RepeatGroups = new Dictionary<SymbolPart, List<MacroMatchBindings>>();
     }
 
@@ -26,7 +26,7 @@ internal sealed class MacroMatchBindings
     private MacroMatchBindings(MacroMatchBindings other)
     {
         Scalars = new Dictionary<SymbolPart, CapturedFragment>(other.Scalars);
-        VariadicPacks = new Dictionary<SymbolPart, List<IReadOnlyList<Token>>>(other.VariadicPacks);
+        VariadicPacks = new Dictionary<SymbolPart, List<TokenStream>>(other.VariadicPacks);
         RepeatGroups = new Dictionary<SymbolPart, List<MacroMatchBindings>>(other.RepeatGroups);
     }
 
@@ -78,7 +78,7 @@ internal static class MacroPatternMatcher
     private static bool MatchSequence(
         IReadOnlyList<MacroPatternNode> nodes,
         int nodeIdx,
-        IReadOnlyList<Token> tokens,
+        TokenStream tokens,
         int pos,
         MacroMatchBindings bindings,
         SourceText sourceText,
@@ -118,8 +118,7 @@ internal static class MacroPatternMatcher
                 if (pos >= tokens.Count || tokens[pos].Kind != grpNode.OpenDelimiter.Kind)
                     return false;
 
-                int closePos = FindMatchingDelimiter(tokens, pos, grpNode.OpenDelimiter.Kind, grpNode.CloseDelimiter.Kind);
-                if (closePos < 0)
+                if (!tokens.TryFindMatchingDelimiter(pos, out int closePos))
                     return false;
 
                 return MatchSequence(
@@ -162,7 +161,7 @@ internal static class MacroPatternMatcher
     /// <summary>Matches a quantified repetition pattern node (<c>*</c>, <c>+</c>, or <c>?</c>) with optional separator tokens and backtracking.</summary>
     private static bool MatchRepeat(
         MacroPatternRepeatNode rep,
-        IReadOnlyList<Token> tokens,
+        TokenStream tokens,
         int pos,
         MacroMatchBindings outerBindings,
         List<SymbolPart> boundNames,
@@ -227,14 +226,14 @@ internal static class MacroPatternMatcher
         IReadOnlyList<MacroPatternNode> nodes,
         int nodeIdx,
         MacroPatternBindNode bindNode,
-        IReadOnlyList<Token> tokens,
+        TokenStream tokens,
         int pos,
         MacroMatchBindings bindings,
         SourceText sourceText,
         int minItems,
         Func<int, MacroMatchBindings, bool> onEnd)
     {
-        var items = new List<IReadOnlyList<Token>>();
+        var items = new List<TokenStream>();
         var part = new SymbolPart(bindNode.Parameter.Name);
 
         bool RecurseItems(int curPos, bool expectItem)
@@ -264,7 +263,7 @@ internal static class MacroPatternMatcher
                     if (items.Count >= minItems)
                     {
                         var next = bindings.Clone();
-                        next.VariadicPacks[part] = new List<IReadOnlyList<Token>>(items);
+                        next.VariadicPacks[part] = new List<TokenStream>(items);
                         if (MatchSequence(nodes, nodeIdx + 1, tokens, endPos, next, sourceText, onEnd))
                             return true;
                     }
@@ -278,7 +277,7 @@ internal static class MacroPatternMatcher
             if (items.Count >= minItems)
             {
                 var done = bindings.Clone();
-                done.VariadicPacks[part] = new List<IReadOnlyList<Token>>(items);
+                done.VariadicPacks[part] = new List<TokenStream>(items);
                 if (MatchSequence(nodes, nodeIdx + 1, tokens, curPos, done, sourceText, onEnd))
                     return true;
             }
@@ -301,7 +300,7 @@ internal static class MacroPatternMatcher
         IReadOnlyList<MacroPatternNode> nodes,
         int nodeIdx,
         MacroPatternBindNode bindNode,
-        IReadOnlyList<Token> tokens,
+        TokenStream tokens,
         int pos,
         MacroMatchBindings bindings,
         SourceText sourceText,
@@ -329,24 +328,24 @@ internal static class MacroPatternMatcher
     }
 
     /// <summary>Produces candidate token slices and end positions for a parameter of the specified <paramref name="kind"/>.</summary>
-    private static List<(int EndPos, IReadOnlyList<Token> Captured)> GetFragmentCandidates(
+    private static List<(int EndPos, TokenStream Captured)> GetFragmentCandidates(
         MacroParameterKind kind,
-        IReadOnlyList<Token> tokens,
+        TokenStream tokens,
         int pos,
         Token? followToken,
         bool isCommaSeparated,
         SourceText sourceText)
     {
-        var results = new List<(int, IReadOnlyList<Token>)>();
+        var results = new List<(int, TokenStream)>();
 
         if (kind is MacroParameterKind.Visibility)
         {
             if (pos < tokens.Count &&
                 tokens[pos].MatchingKind is MatchingKeywordKind.Public or MatchingKeywordKind.Private or MatchingKeywordKind.Internal or MatchingKeywordKind.Protected)
             {
-                results.Add((pos + 1, [tokens[pos]]));
+                results.Add((pos + 1, tokens.Slice(pos, 1)));
             }
-            results.Add((pos, []));
+            results.Add((pos, TokenStream.Empty));
             return results;
         }
 
@@ -356,54 +355,54 @@ internal static class MacroPatternMatcher
         if (kind is MacroParameterKind.Identifier)
         {
             if (tokens[pos].Kind is TokenKind.Identifier)
-                results.Add((pos + 1, [tokens[pos]]));
+                results.Add((pos + 1, tokens.Slice(pos, 1)));
             return results;
         }
 
         if (kind is MacroParameterKind.SingleToken)
         {
-            results.Add((pos + 1, [tokens[pos]]));
+            results.Add((pos + 1, tokens.Slice(pos, 1)));
             return results;
         }
 
         if (kind is MacroParameterKind.Literal)
         {
             if (IsLiteralToken(tokens[pos]))
-                results.Add((pos + 1, [tokens[pos]]));
+                results.Add((pos + 1, tokens.Slice(pos, 1)));
             else if (pos + 1 < tokens.Count &&
                      tokens[pos].Kind is TokenKind.Minus &&
                      tokens[pos + 1].Kind is TokenKind.Integer or TokenKind.Float or TokenKind.SuffixedInteger or TokenKind.SuffixedFloat)
-                results.Add((pos + 2, [tokens[pos], tokens[pos + 1]]));
+                results.Add((pos + 2, tokens.Slice(pos, 2)));
             return results;
         }
 
         if (kind is MacroParameterKind.TokenStream)
         {
-            int limit = isCommaSeparated ? FindTopLevelComma(tokens, pos) : tokens.Count;
+            int limit = isCommaSeparated ? FindTopLevelCommaOrEnd(tokens, pos) : tokens.Count;
             for (int end = pos + 1; end <= limit; end++)
             {
                 if (followToken is not null && (end >= tokens.Count || !TokensMatch(followToken, tokens[end])))
                     continue;
-                results.Add((end, SliceTokens(tokens, pos, end - pos)));
+                results.Add((end, tokens.Slice(pos, end - pos)));
             }
             if (results.Count == 0 && limit > pos)
             {
                 for (int end = pos + 1; end <= limit; end++)
-                    results.Add((end, SliceTokens(tokens, pos, end - pos)));
+                    results.Add((end, tokens.Slice(pos, end - pos)));
             }
             return results;
         }
 
         // Parser-backed fragments: Expression, Type, Statement, Block, Pattern, Path, Attribute
-        int maxEnd = isCommaSeparated ? FindTopLevelComma(tokens, pos) : tokens.Count;
+        int maxEnd = isCommaSeparated ? FindTopLevelCommaOrEnd(tokens, pos) : tokens.Count;
         if (maxEnd <= pos)
             return results;
 
-        var fullSlice = SliceTokens(tokens, pos, maxEnd - pos);
+        var fullSlice = tokens.Slice(pos, maxEnd - pos);
         int fullConsumed = 0;
         if (TryParseSlice(kind, fullSlice, sourceText, out fullConsumed) && fullConsumed > 0)
         {
-            results.Add((pos + fullConsumed, SliceTokens(tokens, pos, fullConsumed)));
+            results.Add((pos + fullConsumed, tokens.Slice(pos, fullConsumed)));
         }
 
         // Fallback candidates up to matching follow-token positions for patterns such as `($a: expr + $b: expr)`.
@@ -416,7 +415,7 @@ internal static class MacroPatternMatcher
                 if (pos + fullConsumed == cut)
                     continue;
 
-                var subSlice = SliceTokens(tokens, pos, cut - pos);
+                var subSlice = tokens.Slice(pos, cut - pos);
                 if (TryParseSlice(kind, subSlice, sourceText, out int subConsumed) && subConsumed == cut - pos)
                 {
                     results.Add((cut, subSlice));
@@ -428,7 +427,7 @@ internal static class MacroPatternMatcher
     }
 
     /// <summary>Attempts to parse a token slice as a macro fragment of the given kind without emitting diagnostics.</summary>
-    private static bool TryParseSlice(MacroParameterKind kind, List<Token> slice, SourceText sourceText, out int consumed)
+    private static bool TryParseSlice(MacroParameterKind kind, TokenStream slice, SourceText sourceText, out int consumed)
     {
         var parseDiags = new DiagnosticsManager(sourceText);
         var parser = new Parser(sourceText, parseDiags);
@@ -485,63 +484,14 @@ internal static class MacroPatternMatcher
     /// <param name="expected">The pattern token.</param>
     /// <param name="actual">The invocation token.</param>
     /// <returns><c>true</c> if the tokens match; otherwise <c>false</c>.</returns>
-    public static bool TokensMatch(Token expected, Token actual)
+    public static bool TokensMatch(Token expected, Token actual) =>
+        TokenStream.TokensEqual(expected, actual);
+
+    /// <summary>Finds the index of the next top-level comma starting at <paramref name="start"/>, or <c>tokens.Count</c>.</summary>
+    private static int FindTopLevelCommaOrEnd(TokenStream tokens, int start)
     {
-        if (expected.Kind != actual.Kind)
-            return false;
-
-        if (expected.Kind is TokenKind.Identifier or TokenKind.Integer or TokenKind.Float or TokenKind.String or TokenKind.Char
-            or TokenKind.SuffixedInteger or TokenKind.SuffixedFloat or TokenKind.SuffixedString or TokenKind.SuffixedChar)
-        {
-            return string.Equals(expected.Value, actual.Value, StringComparison.Ordinal);
-        }
-
-        return true;
-    }
-
-    /// <summary>Finds the index of the closing delimiter matching the opening delimiter at <paramref name="openIdx"/>, or <c>-1</c> if unbalanced.</summary>
-    private static int FindMatchingDelimiter(IReadOnlyList<Token> tokens, int openIdx, TokenKind openKind, TokenKind closeKind)
-    {
-        int depth = 0;
-        for (int i = openIdx; i < tokens.Count; i++)
-        {
-            if (tokens[i].Kind == openKind) depth++;
-            else if (tokens[i].Kind == closeKind)
-            {
-                depth--;
-                if (depth == 0)
-                    return i;
-            }
-        }
-        return -1;
-    }
-
-    /// <summary>Finds the index of the next top-level comma (depth 0 across parens, brackets, and braces) starting at <paramref name="start"/>, or <c>tokens.Count</c>.</summary>
-    private static int FindTopLevelComma(IReadOnlyList<Token> tokens, int start)
-    {
-        int paren = 0, bracket = 0, brace = 0;
-        for (int i = start; i < tokens.Count; i++)
-        {
-            var k = tokens[i].Kind;
-            if (paren == 0 && bracket == 0 && brace == 0 && k is TokenKind.Comma)
-                return i;
-            if (k is TokenKind.LeftParen) paren++;
-            else if (k is TokenKind.RightParen && paren > 0) paren--;
-            else if (k is TokenKind.LeftBracket) bracket++;
-            else if (k is TokenKind.RightBracket && bracket > 0) bracket--;
-            else if (k is TokenKind.LeftBrace) brace++;
-            else if (k is TokenKind.RightBrace && brace > 0) brace--;
-        }
-        return tokens.Count;
-    }
-
-    /// <summary>Copies <paramref name="length"/> tokens starting at <paramref name="start"/> into a new list.</summary>
-    private static List<Token> SliceTokens(IReadOnlyList<Token> tokens, int start, int length)
-    {
-        var slice = new List<Token>(length);
-        for (int i = 0; i < length; i++)
-            slice.Add(tokens[start + i]);
-        return slice;
+        int found = tokens.FindTopLevel(TokenKind.Comma, start);
+        return found >= 0 ? found : tokens.Count;
     }
 
     /// <summary>Determines whether <paramref name="token"/> is a literal token or boolean/null literal keyword.</summary>

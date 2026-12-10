@@ -77,7 +77,7 @@ internal enum MatchingKeywordKind : byte
     Finally,
     Ext,
     Extension,
-    Derived,
+    Derive,
     Override,
     NonInherit
 }

@@ -16,7 +16,7 @@ internal sealed partial class SymbolDiscoveryPass
         var symbolName = GetSpecialFunctionSymbolName(declaration);
         var symbol = context.CreateMemberMethodSymbol(enclosingScope, symbolName, containingType, declaration);
         symbol.SpecialKind = declaration.SpecialKind;
-        if (symbol.Name.Text == "_" || enclosingScope.IsSink)
+        if (symbol.Name.IsWildcard || enclosingScope.IsSink)
             functionScope.IsSink = true;
 
         ResolutionContext.BindChildScope(enclosingScope, symbol, functionScope);
@@ -63,7 +63,7 @@ internal sealed partial class SymbolDiscoveryPass
         var symbolName = GetSpecialFunctionSymbolName(declaration);
         var symbol = context.CreateLocalFunctionSymbol(enclosingScope, symbolName, containingMethod, declaration);
         symbol.SpecialKind = declaration.SpecialKind;
-        if (symbol.Name.Text == "_" || enclosingScope.IsSink)
+        if (symbol.Name.IsWildcard || enclosingScope.IsSink)
             functionScope.IsSink = true;
 
         ResolutionContext.BindChildScope(enclosingScope, symbol, functionScope);
@@ -120,10 +120,38 @@ internal sealed partial class SymbolDiscoveryPass
                 symbol.SetterFlags = accFlags;
 
             Scope accessorScope = context.CreateScope(enclosingScope);
-            if (symbol.Name.Text == "_" || enclosingScope.IsSink)
+            if (symbol.Name.IsWildcard || enclosingScope.IsSink)
                 accessorScope.IsSink = true;
 
             context.RegisterSyntaxScope(accessor.Body, accessorScope);
+
+            if (!symbol.Flags.HasFlag(FunctionFlags.Static))
+            {
+                var propHandle = ResolutionContext.GetHandle(symbol);
+                var receiverParam = context.CreateParameterSymbol(
+                    accessorScope,
+                    new SymbolPart("this"),
+                    propHandle,
+                    accessor.Receiver);
+
+                if (accessor.Receiver is { } explicitRecv)
+                {
+                    receiverParam.Flags = ResolveVariableFlags(explicitRecv.Declarator.Modifiers);
+                }
+                else
+                {
+                    receiverParam.SynthesizedReceiverKind = accessor.Kind == PropertyAccessorKind.Set
+                        ? ReceiverKind.MutReference
+                        : ReceiverKind.Reference;
+                }
+
+                var receiverHandle = ResolutionContext.GetHandle(receiverParam);
+                if (accessor.Kind == PropertyAccessorKind.Get)
+                    symbol.GetterReceiver = receiverHandle;
+                else if (accessor.Kind == PropertyAccessorKind.Set)
+                    symbol.SetterReceiver = receiverHandle;
+            }
+
             ResolveFunctionBody(accessor.Body, accessorScope, ResolutionContext.GetHandle(symbol), containingMethod: null);
         }
     }
@@ -960,6 +988,7 @@ internal sealed partial class SymbolDiscoveryPass
                 MatchingKeywordKind.Partial => FunctionFlags.Partial,
                 MatchingKeywordKind.Const => FunctionFlags.Const,
                 MatchingKeywordKind.ConstOnly => FunctionFlags.Const | FunctionFlags.ConstOnly,
+                MatchingKeywordKind.Extern => FunctionFlags.Extern,
                 _ => FunctionFlags.None
             };
         }

@@ -90,6 +90,65 @@ internal sealed class OwnershipLowerer
     }
 
     /// <summary>
+    /// Produces one fresh ownership CFG for a property getter or setter body using its synthesized
+    /// receiver parameter when available.
+    /// </summary>
+    public OwnershipBody LowerPropertyAccessor(PropertySymbol property, PropertyAccessorDeclaration accessor, Scope scope)
+    {
+        var propHandle = ResolutionContext.GetHandle(property);
+        BeginBodyLowering(propHandle);
+        body.RootSyntax = accessor;
+        BeginScope();
+
+        SymbolHandle? recvHandle = accessor.Kind == PropertyAccessorKind.Set ? property.SetterReceiver : property.GetterReceiver;
+        if (recvHandle is { } rh && context.GetParameterSymbol(rh) is { } recvParam)
+        {
+            receiverParameter = recvParam;
+            body.RegisterPlace(recvParam, recvParam.Type);
+            scopes.Peek().Add(recvParam);
+            Emit(OwnershipStatementKind.StorageLive, new Place(recvParam), recvParam.Syntax?.GetSpan() ?? default, recvParam.Syntax?.GetSource());
+            Emit(OwnershipStatementKind.Assign, new Place(recvParam), recvParam.Syntax?.GetSpan() ?? default, recvParam.Syntax?.GetSource());
+        }
+
+        if (accessor.Body is FunctionBlockBody block)
+        {
+            PredeclareLabels(block.Locals);
+            LowerLocals(block.Locals, scope);
+        }
+        else if (accessor.Body is FunctionLambdaBody lambda)
+        {
+            LowerLocal(lambda.Statement, scope);
+        }
+
+        EndScope();
+        ConnectFallthroughToExit(current);
+        return body;
+    }
+
+    /// <summary>
+    /// Produces one fresh ownership CFG for a global variable initializer expression so borrow,
+    /// move, and lifetime checks apply uniformly at module scope.
+    /// </summary>
+    public OwnershipBody LowerGlobalInitializer(GlobalVariableSymbol global, Expression initializer, Scope scope)
+    {
+        var globalHandle = ResolutionContext.GetHandle(global);
+        BeginBodyLowering(globalHandle);
+        body.RootSyntax = initializer;
+        BeginScope();
+
+        body.RegisterPlace(global, global.Type);
+        scopes.Peek().Add(global);
+        Emit(OwnershipStatementKind.StorageLive, new Place(global), global.Syntax?.GetSpan() ?? default, global.Syntax?.GetSource(), origin: global.Syntax);
+        LowerValueForDestination(initializer, global.Type, scope);
+        Emit(OwnershipStatementKind.Assign, new Place(global), global.Syntax?.GetSpan() ?? default, global.Syntax?.GetSource(), origin: global.Syntax);
+        EmitOwnedReferentsAfterAssign(initializer, global, scope);
+
+        EndScope();
+        ConnectFallthroughToExit(current);
+        return body;
+    }
+
+    /// <summary>
     /// Produces one fresh ownership CFG for a resolved lambda body so move, borrow, and return
     /// escape checks cover inline closures uniformly alongside named functions.
     /// </summary>
@@ -460,13 +519,56 @@ internal sealed class OwnershipLowerer
             SetKnownReferents(loanOwner, [(borrowed, borrowKind)]);
     }
 
-    /// <summary>Determines whether <paramref name="expr"/> refers to static storage (<c>nameof</c> or a string literal).</summary>
-    private static bool IsStaticStorageExpression(Expression expr)
+    /// <summary>
+    /// Determines whether <paramref name="expr"/> refers to static storage (<c>nameof</c>, unsuffixed string literals,
+    /// <c>'static</c> suffixed strings, constants, immutable globals, or borrows thereof).
+    /// </summary>
+    private bool IsStaticStorageExpression(Expression expr)
     {
         while (expr is ParenthesizedExpression p)
             expr = p.Expression;
 
-        return expr is NameofExpression || (expr is LiteralExpression lit && lit.Literal.Kind == TokenKind.String);
+        if (expr is NameofExpression)
+            return true;
+
+        if (expr is LiteralExpression lit)
+        {
+            if (lit.Literal.Kind == TokenKind.String)
+                return true;
+            if (lit.Literal.Kind == TokenKind.SuffixedString && context.GetExpressionType(lit) is { } litType)
+                return HasOnlyStaticBorrows(litType);
+            return false;
+        }
+
+        if (expr is UnaryExpression { OperatorToken.Kind: TokenKind.Ampersand } addr)
+        {
+            Expression inner = addr.Operand;
+            while (inner is ParenthesizedExpression p2)
+                inner = p2.Expression;
+            if (context.ResolvedTree.TryGetReference(inner, out var h))
+            {
+                var sym = context.GetSymbol(h);
+                if (sym is ConstantSymbol || (sym is GlobalVariableSymbol g && !g.Flags.HasFlag(VariableFlags.Mut)))
+                    return true;
+            }
+            return IsStaticStorageExpression(addr.Operand);
+        }
+
+        if (context.ResolvedTree.TryGetReference(expr, out var refH))
+        {
+            var sym = context.GetSymbol(refH);
+            if (sym is ConstantSymbol || (sym is GlobalVariableSymbol g && !g.Flags.HasFlag(VariableFlags.Mut)))
+                return true;
+        }
+
+        return false;
+    }
+
+    private static bool HasOnlyStaticBorrows(TypeRef type)
+    {
+        var lts = new List<LifetimeRef>();
+        ResolutionContext.CollectBorrowLifetimes(type, lts, includeNone: true, excludeStatic: false);
+        return lts.Count > 0 && lts.All(static lt => lt.IsStatic);
     }
 
     /// <summary>Determines whether <paramref name="expr"/> is an rvalue expression requiring temporary storage when borrowed.</summary>
@@ -1694,7 +1796,9 @@ internal sealed class OwnershipLowerer
                 fieldHandle.Kind == SymbolKind.Field &&
                 TryGetPlace(member.Expression, scope, out var receiver):
                 var recvType = context.GetExpressionType(member.Expression) ?? TypeRef.Unresolved;
-                if (ownership.IsOwningIndirection(recvType, out _))
+                var fieldSym = context.GetFieldSymbol(fieldHandle);
+                bool fieldOnWrapper = recvType.Handle is { } rh && fieldSym?.Parent is { } fp && context.UnwrapAlias(rh) == context.UnwrapAlias(fp);
+                if (!fieldOnWrapper && ownership.IsOwningIndirection(recvType, out _))
                 {
                     place = receiver.Dereference().ProjectField(fieldHandle);
                     return true;

@@ -87,10 +87,10 @@ public sealed partial class ExpressionResolutionTests
         public struct float64 { [IntrinsicFunction("Float64.<f64>")] public literal f64(float v); }
 
         [IntrinsicType("Char")]
-        public struct char { [IntrinsicFunction("Char.<char>")] public literal c(char v); }
+        public struct char { [IntrinsicFunction("Char.<c>")] public literal c(char v); }
 
         [IntrinsicType("NUInt")]
-        public struct nuint { [IntrinsicFunction("NUInt.<nuint>")] public literal nuint(int v); }
+        public struct nuint { [IntrinsicFunction("NUInt.<nu>")] public literal nu(int v); }
 
         [IntrinsicType("Slice")]
         public struct Slice<T, D : int = 1>;
@@ -132,8 +132,8 @@ public sealed partial class ExpressionResolutionTests
         public struct Str
         {
             uint8[] data;
-            [IntrinsicFunction("Str.<str>")]
-            public literal str(str v) -> Str&;
+            [IntrinsicFunction("Str.<s>")]
+            public literal s(str v) -> Str&'static;
         }
         intrinsic attribute IntrinsicFunction(Str& signature);
 
@@ -157,7 +157,7 @@ public sealed partial class ExpressionResolutionTests
         }
 
         [IntrinsicType("ValueType")]
-        public unsealed struct ValType : AddressOf<(derived ValType)&>, AddressOfMut<(derived ValType) mut&>
+        public unsealed struct ValType : AddressOf<(derive ValType)&>, AddressOfMut<(derive ValType) mut&>
         {
             [IntrinsicFunction("ValueType.AddressOf()")]
             func AddressOf.AddressOf(this&) -> ValType&;

@@ -60,6 +60,7 @@ internal sealed class MacroExpander
     public bool HasMacro(SymbolPart name) => macroTable.ContainsKey(name);
 
     private readonly HashSet<MacroInvocationExpression> failedInvocations = [];
+    private readonly HashSet<AttributeApplication> failedAttributeApps = new(ReferenceEqualityComparer.Instance);
 
     /// <summary>Computes the source span covering the <c>$</c> token through the macro name.</summary>
     private static TextSpan GetMacroSpan(MacroInvocationExpression invocation)
@@ -176,14 +177,35 @@ internal sealed class MacroExpander
         return null;
     }
 
-    /// <summary>Constructs an <see cref="ExpansionOrigin"/> pointing to a procedural macro invocation and its definition site.</summary>
+    /// <summary>Computes the source span covering the leading <c>$</c> (if present) and macro name of an attribute macro invocation.</summary>
+    private static TextSpan GetAttributeMacroSpan(AttributeApplication app, NamedSyntax macroName, TextSpan fallbackSpan)
+    {
+        var nameSpan = macroName.GetSpan() ?? app.Name.GetSpan() ?? default;
+        if (nameSpan.Length <= 0)
+            return fallbackSpan;
+        int start = app.DollarToken is { Span.Length: > 0 } dt ? dt.Span.Start : nameSpan.Start;
+        return TextSpan.FromBounds(start, nameSpan.End);
+    }
+
+    /// <summary>Constructs an <see cref="ExpansionOrigin"/> pointing to a procedural macro invocation and its definition site, and records the invocation for tooling.</summary>
     private ExpansionOrigin CreateProcMacroOrigin(
         ProcMacroDeclaration procMacro,
         NamedSyntax callName,
         TextSpan callSpan,
         SourceText callSource,
-        ExpansionOrigin? parentOrigin)
+        ExpansionOrigin? parentOrigin,
+        TextSpan? siteHighlightSpan = null)
     {
+        var nameSpan = callName.GetSpan() ?? default;
+        var nameSource = callName.GetSource() ?? callSource;
+        var recordedSpan = siteHighlightSpan ?? (nameSpan.Length > 0 ? nameSpan : callSpan);
+        if (context is not null && ReferenceEquals(nameSource, callSource) && recordedSpan.Length > 0)
+        {
+            context.RecordMacroInvocationSite(
+                nameSource,
+                new ResolvedTree.MacroInvocationSite(recordedSpan, procMacro.Name.Value, null, null, false, procMacro));
+        }
+
         var defSpan = TextSpan.FromBounds(procMacro.ProcMacroKeyword.Span.Start, procMacro.Name.Span.End);
         var defSource = procMacro.Name.Source ?? procMacro.GetSource();
         return new ExpansionOrigin(callName, callSpan, callSource, defSpan, defSource, parentOrigin);
@@ -250,17 +272,28 @@ internal sealed class MacroExpander
                 return invocation;
             }
 
-            var procOrigin = CreateProcMacroOrigin(procMacro, invocation.Name, GetInvocationSpan(invocation), invSource, parentOrigin);
-            var procTokens = procEvaluator.EvaluateProcMacro(procMacro, [invocation.BodyTokens], procOrigin, invSource, diagnostics);
-            if (procTokens is null)
+            var procOrigin = CreateProcMacroOrigin(procMacro, invocation.Name, GetInvocationSpan(invocation), invSource, parentOrigin, GetMacroSpan(invocation));
+            if (procEvaluator.EvaluateProcMacro(procMacro, [invocation.BodyTokens], procOrigin, invSource, diagnostics) is not { } procTokens)
             {
                 failedInvocations.Add(invocation);
                 return invocation;
             }
 
-            Expression procExpr = LooksLikeStatementBlockTokens(procTokens)
-                ? ParseSnippetWithOrigin(sourceText, procOrigin, p => p.ParseBlockExpressionSnippet(procTokens))
-                : ParseSnippetWithOrigin(sourceText, procOrigin, p => p.ParseExpressionSnippet(procTokens));
+            Expression procExpr;
+            if (procTokens.Count == 0)
+            {
+                var invSpan = GetInvocationSpan(invocation);
+                procExpr = new TupleExpression(
+                    new Token(invSource, new TextSpan(invSpan.Start, 0), TokenKind.LeftParen, [], []),
+                    new SeparatedSyntaxList<Expression>([]),
+                    new Token(invSource, new TextSpan(invSpan.End, 0), TokenKind.RightParen, [], []));
+            }
+            else
+            {
+                procExpr = LooksLikeStatementBlockTokens(procTokens)
+                    ? ParseSnippetWithOrigin(sourceText, procOrigin, p => p.ParseBlockExpressionSnippet(procTokens))
+                    : ParseSnippetWithOrigin(sourceText, procOrigin, p => p.ParseExpressionSnippet(procTokens));
+            }
             AttachOrigin(procExpr, procOrigin);
             return procExpr;
         }
@@ -272,8 +305,7 @@ internal sealed class MacroExpander
             if (intrinsicKind is "Quote" or "QuoteSpanned")
                 return invocation;
 
-            var intrinsicTokens = TryExpandIntrinsicExpressionTokens(intrinsicKind, invocation, sourceText);
-            if (intrinsicTokens is null)
+            if (TryExpandIntrinsicExpressionTokens(intrinsicKind, invocation, sourceText) is not { } intrinsicTokens)
             {
                 failedInvocations.Add(invocation);
                 return invocation;
@@ -284,9 +316,9 @@ internal sealed class MacroExpander
             return intrinsicExpr;
         }
 
-        var (arm, substitutedTokens) = MatchAndSubstitute(macro, invocation, sourceText);
+        var (arm, substitutedTokensOpt) = MatchAndSubstitute(macro, invocation, sourceText);
 
-        if (arm is null || substitutedTokens is null)
+        if (arm is null || substitutedTokensOpt is not { } substitutedTokens)
         {
             failedInvocations.Add(invocation);
             return invocation;
@@ -336,16 +368,16 @@ internal sealed class MacroExpander
             : SyntaxContextId.Root;
 
         var templateTokensSet = new HashSet<Token>(ReferenceEqualityComparer.Instance);
-        var substituted = new List<Token>(bodyTokens.Count);
+        var substitutedBuilder = new TokenStreamBuilder(bodyTokens.Count);
         foreach (var token in bodyTokens)
         {
             if (token.Kind is TokenKind.Identifier && token.Value == paramName)
-                substituted.Add(unsuffixedToken);
+                substitutedBuilder.Add(unsuffixedToken);
             else
-                substituted.Add(CloneTemplateToken(token, expansionId, templateContext, templateTokensSet));
+                substitutedBuilder.Add(CloneTemplateToken(token, expansionId, templateContext, templateTokensSet));
         }
 
-        substituted = ExpandIntrinsicTokenMacros(substituted, templateTokensSet, templateContext, sourceText);
+        var substituted = ExpandIntrinsicTokenMacros(substitutedBuilder.ToTokenStream(transferOwnership: true), templateTokensSet, templateContext, sourceText);
         var expanded = ParseSnippetWithOrigin(sourceText, origin, p => p.ParseExpressionSnippet(substituted));
         AttachOrigin(expanded, origin);
         return expanded;
@@ -375,9 +407,8 @@ internal sealed class MacroExpander
                 return [new LocalMacroInvocationDeclaration(invocation, null)];
             }
 
-            var procOrigin = CreateProcMacroOrigin(procMacro, invocation.Name, GetInvocationSpan(invocation), invSource, parentOrigin);
-            var procTokens = procEvaluator.EvaluateProcMacro(procMacro, [invocation.BodyTokens], procOrigin, invSource, diagnostics);
-            if (procTokens is null)
+            var procOrigin = CreateProcMacroOrigin(procMacro, invocation.Name, GetInvocationSpan(invocation), invSource, parentOrigin, GetMacroSpan(invocation));
+            if (procEvaluator.EvaluateProcMacro(procMacro, [invocation.BodyTokens], procOrigin, invSource, diagnostics) is not { } procTokens)
             {
                 failedInvocations.Add(invocation);
                 return [new LocalMacroInvocationDeclaration(invocation, null)];
@@ -400,8 +431,7 @@ internal sealed class MacroExpander
             if (intrinsicKind is "Quote" or "QuoteSpanned")
                 return [new LocalMacroInvocationDeclaration(invocation, null)];
 
-            var intrinsicTokens = TryExpandIntrinsicExpressionTokens(intrinsicKind, invocation, sourceText);
-            if (intrinsicTokens is null)
+            if (TryExpandIntrinsicExpressionTokens(intrinsicKind, invocation, sourceText) is not { } intrinsicTokens)
             {
                 failedInvocations.Add(invocation);
                 return [new LocalMacroInvocationDeclaration(invocation, null)];
@@ -413,9 +443,9 @@ internal sealed class MacroExpander
             return [stmt];
         }
 
-        var (arm, substitutedTokens) = MatchAndSubstitute(macro, invocation, sourceText);
+        var (arm, substitutedTokensOpt) = MatchAndSubstitute(macro, invocation, sourceText);
 
-        if (arm is null || substitutedTokens is null)
+        if (arm is null || substitutedTokensOpt is not { } substitutedTokens)
         {
             failedInvocations.Add(invocation);
             return [new LocalMacroInvocationDeclaration(invocation, null)];
@@ -473,9 +503,8 @@ internal sealed class MacroExpander
                 return [new MemberMacroInvocationDeclaration(invocation, null)];
             }
 
-            var procOrigin = CreateProcMacroOrigin(procMacro, invocation.Name, GetInvocationSpan(invocation), invSource, parentOrigin);
-            var procTokens = procEvaluator.EvaluateProcMacro(procMacro, [invocation.BodyTokens], procOrigin, invSource, diagnostics);
-            if (procTokens is null)
+            var procOrigin = CreateProcMacroOrigin(procMacro, invocation.Name, GetInvocationSpan(invocation), invSource, parentOrigin, GetMacroSpan(invocation));
+            if (procEvaluator.EvaluateProcMacro(procMacro, [invocation.BodyTokens], procOrigin, invSource, diagnostics) is not { } procTokens)
             {
                 failedInvocations.Add(invocation);
                 return [new MemberMacroInvocationDeclaration(invocation, null)];
@@ -490,15 +519,9 @@ internal sealed class MacroExpander
             return procMembers;
         }
 
-        if (TryGetIntrinsicMacroKind(macro, out var intrinsicKind) && intrinsicKind is "CompileError" or "CompileWarning")
-        {
-            _ = TryExpandIntrinsicExpressionTokens(intrinsicKind, invocation, sourceText);
-            return [];
-        }
+        var (arm, substitutedTokensOpt) = MatchAndSubstitute(macro, invocation, sourceText);
 
-        var (arm, substitutedTokens) = MatchAndSubstitute(macro, invocation, sourceText);
-
-        if (arm is null || substitutedTokens is null)
+        if (arm is null || substitutedTokensOpt is not { } substitutedTokens)
         {
             failedInvocations.Add(invocation);
             return [new MemberMacroInvocationDeclaration(invocation, null)];
@@ -540,9 +563,8 @@ internal sealed class MacroExpander
                 return [new TopLevelMacroInvocationDeclaration(invocation, null)];
             }
 
-            var procOrigin = CreateProcMacroOrigin(procMacro, invocation.Name, GetInvocationSpan(invocation), invSource, parentOrigin);
-            var procTokens = procEvaluator.EvaluateProcMacro(procMacro, [invocation.BodyTokens], procOrigin, invSource, diagnostics);
-            if (procTokens is null)
+            var procOrigin = CreateProcMacroOrigin(procMacro, invocation.Name, GetInvocationSpan(invocation), invSource, parentOrigin, GetMacroSpan(invocation));
+            if (procEvaluator.EvaluateProcMacro(procMacro, [invocation.BodyTokens], procOrigin, invSource, diagnostics) is not { } procTokens)
             {
                 failedInvocations.Add(invocation);
                 return [new TopLevelMacroInvocationDeclaration(invocation, null)];
@@ -557,15 +579,9 @@ internal sealed class MacroExpander
             return procTopLevels;
         }
 
-        if (TryGetIntrinsicMacroKind(macro, out var intrinsicKind) && intrinsicKind is "CompileError" or "CompileWarning")
-        {
-            _ = TryExpandIntrinsicExpressionTokens(intrinsicKind, invocation, sourceText);
-            return [];
-        }
+        var (arm, substitutedTokensOpt) = MatchAndSubstitute(macro, invocation, sourceText);
 
-        var (arm, substitutedTokens) = MatchAndSubstitute(macro, invocation, sourceText);
-
-        if (arm is null || substitutedTokens is null)
+        if (arm is null || substitutedTokensOpt is not { } substitutedTokens)
         {
             failedInvocations.Add(invocation);
             return [new TopLevelMacroInvocationDeclaration(invocation, null)];
@@ -584,7 +600,7 @@ internal sealed class MacroExpander
     }
 
     /// <summary>Matches the invocation against the declarative macro's arms and substitutes the first matching arm's template tokens.</summary>
-    private (MacroArmSyntax? Arm, List<Token>? SubstitutedTokens) MatchAndSubstitute(
+    private (MacroArmSyntax? Arm, TokenStream? SubstitutedTokens) MatchAndSubstitute(
         MacroDeclaration macro,
         MacroInvocationExpression invocation,
         SourceText sourceText)
@@ -620,8 +636,8 @@ internal sealed class MacroExpander
     }
 
     /// <summary>Substitutes matched pattern bindings into <paramref name="templateTokens"/> and expands any nested intrinsic token macros.</summary>
-    private List<Token> SubstituteTokens(
-        IReadOnlyList<Token> templateTokens,
+    private TokenStream SubstituteTokens(
+        TokenStream templateTokens,
         MacroMatchBindings bindings,
         MacroDeclaration? definingMacro,
         int expansionId,
@@ -641,15 +657,15 @@ internal sealed class MacroExpander
     }
 
     /// <summary>Performs recursive template token substitution for repetitions, variadic spreads, <c>nameof</c> folding, and scalar bindings.</summary>
-    private List<Token> SubstituteTokensCore(
-        IReadOnlyList<Token> templateTokens,
+    private TokenStream SubstituteTokensCore(
+        TokenStream templateTokens,
         MacroMatchBindings bindings,
         int expansionId,
         SyntaxContextId templateContext,
         HashSet<Token> templateTokensSet,
         SourceText sourceText)
     {
-        var result = new List<Token>(templateTokens.Count);
+        var result = new TokenStreamBuilder(templateTokens.Count);
         int i = 0;
 
         while (i < templateTokens.Count)
@@ -659,10 +675,10 @@ internal sealed class MacroExpander
                 i + 1 < templateTokens.Count &&
                 templateTokens[i + 1].Kind is TokenKind.LeftParen)
             {
-                int closeParenIdx = FindMatchingParen(templateTokens, i + 1);
-                if (closeParenIdx > 0 && TryReadTemplateRepetitionSuffix(templateTokens, closeParenIdx + 1, out Token? sepToken, out int suffixLen))
+                if (templateTokens.TryFindMatchingDelimiter(i + 1, out int closeParenIdx) &&
+                    TryReadTemplateRepetitionSuffix(templateTokens, closeParenIdx + 1, out Token? sepToken, out int suffixLen))
                 {
-                    var repetitionBody = SliceTokens(templateTokens, i + 2, closeParenIdx - (i + 2));
+                    var repetitionBody = templateTokens.Slice(i + 2, closeParenIdx - (i + 2));
 
                     // a) Prefer hierarchical RepeatGroups from `$(...) * / + / ?` patterns (supports multi-var & nesting).
                     var referencedRepeatGroup = FindReferencedRepeatGroup(repetitionBody, bindings.RepeatGroups);
@@ -746,9 +762,8 @@ internal sealed class MacroExpander
                 i + 1 < templateTokens.Count &&
                 templateTokens[i + 1].Kind is TokenKind.LeftParen)
             {
-                int closeParenIdx = FindMatchingParen(templateTokens, i + 1);
-
-                if (closeParenIdx == i + 4 &&
+                if (templateTokens.TryFindMatchingDelimiter(i + 1, out int closeParenIdx) &&
+                    closeParenIdx == i + 4 &&
                     templateTokens[i + 2].Kind is TokenKind.Dollar &&
                     templateTokens[i + 3].Kind is TokenKind.Identifier)
                 {
@@ -794,12 +809,12 @@ internal sealed class MacroExpander
             i++;
         }
 
-        return result;
+        return result.ToTokenStream(transferOwnership: true);
     }
 
     /// <summary>Attempts to parse a template repetition suffix (<c>...</c>, or optional separator followed by <c>*</c>, <c>+</c>, or <c>?</c>).</summary>
     private static bool TryReadTemplateRepetitionSuffix(
-        IReadOnlyList<Token> tokens,
+        TokenStream tokens,
         int index,
         out Token? separatorToken,
         out int length)
@@ -834,7 +849,7 @@ internal sealed class MacroExpander
 
     /// <summary>Finds the first repeat-group binding referenced by <c>$name</c> inside a repetition template body.</summary>
     private static List<MacroMatchBindings>? FindReferencedRepeatGroup(
-        List<Token> tokens,
+        TokenStream tokens,
         Dictionary<SymbolPart, List<MacroMatchBindings>> repeatGroups)
     {
         for (int i = 0; i < tokens.Count - 1; i++)
@@ -850,7 +865,7 @@ internal sealed class MacroExpander
     }
 
     /// <summary>Appends a captured fragment's tokens to <paramref name="output"/>, wrapping in synthetic parentheses when needed to preserve precedence.</summary>
-    private static void EmitCapturedFragment(List<Token> output, CapturedFragment fragment, SourceText sourceText, SourceText? templateSource)
+    private static void EmitCapturedFragment(TokenStreamBuilder output, CapturedFragment fragment, SourceText sourceText, SourceText? templateSource)
     {
         if (!NeedsPrecedenceGrouping(fragment))
         {
@@ -876,7 +891,8 @@ internal sealed class MacroExpander
         // Already balanced `(...)`
         if (fragment.Tokens[0].Kind is TokenKind.LeftParen &&
             fragment.Tokens[^1].Kind is TokenKind.RightParen &&
-            FindMatchingParen(fragment.Tokens, 0) == fragment.Tokens.Count - 1)
+            fragment.Tokens.TryFindMatchingDelimiter(0, out int closeIdx) &&
+            closeIdx == fragment.Tokens.Count - 1)
             return false;
 
         int paren = 0, bracket = 0, brace = 0, angle = 0;
@@ -946,8 +962,8 @@ internal sealed class MacroExpander
         CloneTemplateToken(token, expansionId, templateContext, templateTokensSet);
 
     /// <summary>Expands intrinsic token-level macros (such as <c>$Concat</c>) inside tokens produced by a procedural <c>$Quote</c> evaluator.</summary>
-    internal List<Token> ExpandIntrinsicTokenMacrosForQuote(
-        List<Token> tokens,
+    internal TokenStream ExpandIntrinsicTokenMacrosForQuote(
+        TokenStream tokens,
         HashSet<Token> templateTokensSet,
         SyntaxContextId templateContext,
         SourceText sourceText) =>
@@ -1018,21 +1034,26 @@ internal sealed class MacroExpander
             null,
             out resultNodes);
 
-    /// <summary>Shared implementation for resolving, evaluating, and parsing attribute and <c>derive</c> procedural macro invocations.</summary>
+    /// <summary>Shared implementation for resolving, evaluating, and parsing procedural attribute and intrinsic <c>[$Derive(...)]</c> macro invocations.</summary>
     private bool TryExpandAttributeCore<TNode>(
         TNode originalNode,
         ExtractedAttributeMacroInvocation extracted,
         SourceText sourceText,
         MacroLookupScope? lookupScope,
-        Func<Parser, List<Token>, List<TNode>> parseSnippet,
+        Func<Parser, TokenStream, List<TNode>> parseSnippet,
         Action<TNode>? onGeneratedNode,
         out List<TNode> resultNodes) where TNode : SyntaxNode
     {
         resultNodes = [];
+        var app = extracted.OriginalAttributes[extracted.ListIndex].Attributes[extracted.AppIndex];
+        if (failedAttributeApps.Contains(app))
+            return false;
+
         var siteSource = extracted.SiteSource ?? sourceText;
         var procMacro = ResolveProcMacro(extracted.MacroName, extracted.Kind, lookupScope, extracted.SiteSpan, siteSource, out bool procInacc);
         if (procMacro is null)
         {
+            failedAttributeApps.Add(app);
             if (procInacc)
                 return false;
 
@@ -1051,9 +1072,30 @@ internal sealed class MacroExpander
             return false;
         }
 
-        var origin = CreateProcMacroOrigin(procMacro, extracted.MacroName, extracted.SiteSpan, siteSource, originalNode.ExpansionOrigin);
-        var generatedTokens = procEvaluator.EvaluateProcMacro(procMacro, extracted.ProcArguments, origin, siteSource, diagnostics);
-        if (generatedTokens is null)
+        if (TryGetIntrinsicMacroKind(procMacro, out var intrinsicKind) &&
+            intrinsicKind == KnownIntrinsics.MacroDerive)
+        {
+            var deriveAttrSpan = GetAttributeMacroSpan(app, extracted.MacroName, extracted.SiteSpan);
+            var deriveAttrSource = extracted.MacroName.GetSource() ?? siteSource;
+            if (ReferenceEquals(deriveAttrSource, siteSource) && deriveAttrSpan.Length > 0)
+            {
+                context?.RecordMacroInvocationSite(
+                    siteSource,
+                    new ResolvedTree.MacroInvocationSite(deriveAttrSpan, procMacro.Name.Value, null, null, false, procMacro));
+            }
+            return TryExpandIntrinsicDeriveAttribute(
+                originalNode,
+                extracted,
+                app,
+                sourceText,
+                lookupScope,
+                parseSnippet,
+                onGeneratedNode,
+                out resultNodes);
+        }
+
+        var origin = CreateProcMacroOrigin(procMacro, extracted.MacroName, extracted.SiteSpan, siteSource, originalNode.ExpansionOrigin, GetAttributeMacroSpan(app, extracted.MacroName, extracted.SiteSpan));
+        if (procEvaluator.EvaluateProcMacro(procMacro, extracted.ProcArguments, origin, siteSource, diagnostics) is not { } generatedTokens)
             return false;
 
         var parsed = ParseSnippetWithOrigin(siteSource, origin, p => parseSnippet(p, generatedTokens));
@@ -1063,22 +1105,77 @@ internal sealed class MacroExpander
             onGeneratedNode?.Invoke(node);
         }
 
-        if (extracted.Kind == ProcMacroKind.Derive)
-        {
-            LosslessAttributeExtractor.ApplyUpdatedAttributes(originalNode, extracted.UpdatedAttributes);
-            resultNodes.Add(originalNode);
-            resultNodes.AddRange(parsed);
-        }
-        else
-        {
-            resultNodes.AddRange(parsed);
-        }
-
+        resultNodes.AddRange(parsed);
         return true;
     }
 
-    /// <summary>Expands built-in intrinsic expression macros (<c>Concat</c>, <c>Stringify</c>, <c>File</c>, <c>Line</c>, <c>Column</c>, <c>CompileError</c>, <c>CompileWarning</c>).</summary>
-    private List<Token>? TryExpandIntrinsicExpressionTokens(string intrinsicKind, MacroInvocationExpression invocation, SourceText sourceText)
+    /// <summary>Expands one trait argument from an intrinsic <c>[$Derive(TraitA, TraitB)]</c> attribute macro invocation.</summary>
+    private bool TryExpandIntrinsicDeriveAttribute<TNode>(
+        TNode originalNode,
+        ExtractedAttributeMacroInvocation extracted,
+        AttributeApplication app,
+        SourceText sourceText,
+        MacroLookupScope? lookupScope,
+        Func<Parser, TokenStream, List<TNode>> parseSnippet,
+        Action<TNode>? onGeneratedNode,
+        out List<TNode> resultNodes) where TNode : SyntaxNode
+    {
+        resultNodes = [];
+        var fallbackSource = extracted.SiteSource ?? sourceText;
+        if (app.Arguments.Count == 0)
+        {
+            failedAttributeApps.Add(app);
+            diagnostics.ReportInvalidDeriveMacroArgument(extracted.SiteSpan, "expected one or more 'procmacro derive' names inside '[$Derive(...)]'", fallbackSource);
+            return false;
+        }
+
+        var firstArg = app.Arguments[0];
+        if (!LosslessAttributeExtractor.TryExtractDeriveName(firstArg, out var deriveName, out var anchorToken) || deriveName is null)
+        {
+            failedAttributeApps.Add(app);
+            var badSpan = firstArg.GetSpan() ?? extracted.SiteSpan;
+            var badSource = firstArg.GetSource() ?? fallbackSource;
+            diagnostics.ReportInvalidDeriveMacroArgument(badSpan, "derive argument must be a 'procmacro derive' identifier or scope-qualified name", badSource);
+            return false;
+        }
+
+        var argSpan = firstArg.GetSpan() ?? app.GetSpan() ?? extracted.SiteSpan;
+        var argSource = anchorToken.Source ?? originalNode.GetSource() ?? fallbackSource;
+        var deriveMacro = ResolveProcMacro(deriveName, ProcMacroKind.Derive, lookupScope, argSpan, argSource, out bool deriveInacc);
+        if (deriveMacro is null)
+        {
+            failedAttributeApps.Add(app);
+            if (!deriveInacc)
+                diagnostics.ReportUnresolvedMacro(argSpan, deriveName.ToString() ?? "", argSource);
+            return false;
+        }
+
+        var origin = CreateProcMacroOrigin(deriveMacro, deriveName, argSpan, argSource, originalNode.ExpansionOrigin, argSpan);
+        IReadOnlyList<TokenStream> itemArgs = extracted.ProcArguments.Count > 1 ? [extracted.ProcArguments[1]] : [TokenStream.Empty];
+        if (procEvaluator.EvaluateProcMacro(deriveMacro, itemArgs, origin, argSource, diagnostics) is not { } generatedTokens)
+            return false;
+
+        var parsed = ParseSnippetWithOrigin(argSource, origin, p => parseSnippet(p, generatedTokens));
+        foreach (var node in parsed)
+        {
+            AttachOrigin(node, origin);
+            onGeneratedNode?.Invoke(node);
+        }
+
+        var updatedAttributes = LosslessAttributeExtractor.BuildAttributesWithoutDeriveArg(
+            extracted.OriginalAttributes,
+            extracted.ListIndex,
+            extracted.AppIndex,
+            argIndex: 0);
+        LosslessAttributeExtractor.ApplyUpdatedAttributes(originalNode, updatedAttributes);
+
+        resultNodes.Add(originalNode);
+        resultNodes.AddRange(parsed);
+        return true;
+    }
+
+    /// <summary>Expands built-in intrinsic expression macros (<c>Concat</c>, <c>File</c>, <c>Line</c>, <c>Column</c>).</summary>
+    private TokenStream? TryExpandIntrinsicExpressionTokens(string intrinsicKind, MacroInvocationExpression invocation, SourceText sourceText)
     {
         var invSource = invocation.DollarToken.Source ?? sourceText;
         var span = GetInvocationSpan(invocation);
@@ -1088,50 +1185,25 @@ internal sealed class MacroExpander
             case "Concat":
                 return ExpandDirectConcatInvocation(invocation, sourceText);
 
-            case "Stringify":
-            {
-                string rendered = RenderTokensText(invocation.BodyTokens);
-                string quoted = $"\"{EscapeStringLiteral(rendered)}\"";
-                return [new Token(new SourceText(quoted), new TextSpan(0, quoted.Length), TokenKind.String, [], [])];
-            }
-
             case "File":
             {
                 string path = invSource.FilePath ?? sourceText.FilePath ?? "<single-file>";
                 string quoted = $"\"{EscapeStringLiteral(path)}\"";
-                return [new Token(new SourceText(quoted), new TextSpan(0, quoted.Length), TokenKind.String, [], [])];
+                return TokenStream.Single(new Token(new SourceText(quoted), new TextSpan(0, quoted.Length), TokenKind.String, [], []));
             }
 
             case "Line":
             {
                 var info = TextSpanInfo.FromSpan(span, invSource);
                 string textNum = info.StartLocation.Line.ToString();
-                return [new Token(new SourceText(textNum), new TextSpan(0, textNum.Length), TokenKind.Integer, [], [])];
+                return TokenStream.Single(new Token(new SourceText(textNum), new TextSpan(0, textNum.Length), TokenKind.Integer, [], []));
             }
 
             case "Column":
             {
                 var info = TextSpanInfo.FromSpan(span, invSource);
                 string textNum = info.StartLocation.Column.ToString();
-                return [new Token(new SourceText(textNum), new TextSpan(0, textNum.Length), TokenKind.Integer, [], [])];
-            }
-
-            case "CompileError":
-            {
-                string msg = ExtractMacroMessage(invocation);
-                diagnostics.ReportMacroCompileError(span, msg, invSource);
-                return [];
-            }
-
-            case "CompileWarning":
-            {
-                string msg = ExtractMacroMessage(invocation);
-                diagnostics.ReportMacroCompileWarning(span, msg, invSource);
-                return
-                [
-                    new Token(invSource, new TextSpan(span.Start, 0), TokenKind.LeftParen, [], []),
-                    new Token(invSource, new TextSpan(span.End, 0), TokenKind.RightParen, [], [])
-                ];
+                return TokenStream.Single(new Token(new SourceText(textNum), new TextSpan(0, textNum.Length), TokenKind.Integer, [], []));
             }
 
             default:
@@ -1139,61 +1211,25 @@ internal sealed class MacroExpander
         }
     }
 
-    /// <summary>Renders a token sequence into a string preserving spacing where trivia existed between adjacent tokens.</summary>
-    private static string RenderTokensText(IReadOnlyList<Token> tokens)
-    {
-        if (tokens.Count == 0)
-            return string.Empty;
-
-        var sb = new System.Text.StringBuilder();
-        for (int i = 0; i < tokens.Count; i++)
-        {
-            if (i > 0 && (tokens[i - 1].TrailingTrivia.Length > 0 || tokens[i].LeadingTrivia.Length > 0))
-                sb.Append(' ');
-            sb.Append(tokens[i].Value);
-        }
-        return sb.ToString();
-    }
+    /// <summary>Renders a token stream into a string preserving spacing where trivia existed between adjacent tokens.</summary>
+    private static string RenderTokensText(TokenStream tokens) =>
+        tokens.ToSourceString();
 
     /// <summary>Escapes backslashes, double quotes, and control characters for embedding text in a string literal token.</summary>
     private static string EscapeStringLiteral(string value) =>
         value.Replace("\\", "\\\\").Replace("\"", "\\\"").Replace("\r", "\\r").Replace("\n", "\\n").Replace("\t", "\\t");
 
-    /// <summary>Extracts the diagnostic message text from a <c>CompileError</c> or <c>CompileWarning</c> macro invocation.</summary>
-    private static string ExtractMacroMessage(MacroInvocationExpression invocation)
-    {
-        if (invocation.Arguments.Count > 0 && invocation.Arguments[0].Tokens.Count > 0)
-        {
-            var firstTok = invocation.Arguments[0].Tokens[0];
-            if (firstTok.Kind is TokenKind.String or TokenKind.SuffixedString)
-                return UnquoteStringLiteral(firstTok.Value);
-            return RenderTokensText(invocation.Arguments[0].Tokens);
-        }
-        return invocation.BodyTokens.Count > 0 ? RenderTokensText(invocation.BodyTokens) : "compile error";
-    }
-
     /// <summary>Determines whether a token stream contains a top-level semicolon, indicating a statement block rather than a single expression.</summary>
-    private static bool LooksLikeStatementBlockTokens(List<Token> tokens)
-    {
-        int brace = 0, paren = 0, bracket = 0;
-        for (int i = 0; i < tokens.Count; i++)
-        {
-            var k = tokens[i].Kind;
-            if (k is TokenKind.LeftBrace) brace++;
-            else if (k is TokenKind.RightBrace && brace > 0) brace--;
-            else if (k is TokenKind.LeftParen) paren++;
-            else if (k is TokenKind.RightParen && paren > 0) paren--;
-            else if (k is TokenKind.LeftBracket) bracket++;
-            else if (k is TokenKind.RightBracket && bracket > 0) bracket--;
-            else if (k is TokenKind.Semicolon && brace == 0 && paren == 0 && bracket == 0)
-                return true;
-        }
-        return false;
-    }
+    private static bool LooksLikeStatementBlockTokens(TokenStream tokens) =>
+        tokens.FindTopLevel(TokenKind.Semicolon) >= 0;
 
     /// <summary>Checks whether <paramref name="macro"/> carries a recognized intrinsic macro attribute and extracts its kind string.</summary>
     internal bool TryGetIntrinsicMacroKind(MacroDeclaration macro, out string kind) =>
-        TryGetIntrinsicMacroKind(macro, intrinsicMacroAttributeNames, out kind);
+        TryExtractIntrinsicMacroKind(macro.Attributes, intrinsicMacroAttributeNames, out kind);
+
+    /// <summary>Checks whether <paramref name="procMacro"/> carries a recognized intrinsic macro attribute and extracts its kind string.</summary>
+    internal bool TryGetIntrinsicMacroKind(ProcMacroDeclaration procMacro, out string kind) =>
+        TryExtractIntrinsicMacroKind(procMacro.Attributes, intrinsicMacroAttributeNames, out kind);
 
     /// <summary>
     /// Inspects <paramref name="macro"/>'s attributes for any name in <paramref name="attrNames"/> and extracts its string kind argument.
@@ -1202,9 +1238,13 @@ internal sealed class MacroExpander
     /// <param name="attrNames">The set of attribute names identifying intrinsic macros.</param>
     /// <param name="kind">Receives the unquoted intrinsic kind string if found.</param>
     /// <returns><c>true</c> if an intrinsic macro attribute with a string argument was found; otherwise <c>false</c>.</returns>
-    public static bool TryGetIntrinsicMacroKind(MacroDeclaration macro, IReadOnlySet<string> attrNames, out string kind)
+    public static bool TryGetIntrinsicMacroKind(MacroDeclaration macro, IReadOnlySet<string> attrNames, out string kind) =>
+        TryExtractIntrinsicMacroKind(macro.Attributes, attrNames, out kind);
+
+    /// <summary>Inspects attribute lists for a recognized intrinsic macro attribute and extracts its string kind argument.</summary>
+    private static bool TryExtractIntrinsicMacroKind(IReadOnlyList<AttributeListSyntax> attributes, IReadOnlySet<string> attrNames, out string kind)
     {
-        foreach (var list in macro.Attributes)
+        foreach (var list in attributes)
         {
             foreach (var app in list.Attributes)
             {
@@ -1236,13 +1276,13 @@ internal sealed class MacroExpander
     }
 
     /// <summary>Scans substituted tokens for nested <c>$Concat(...)</c> invocations and folds them into single lexed tokens.</summary>
-    private List<Token> ExpandIntrinsicTokenMacros(
-        List<Token> tokens,
+    private TokenStream ExpandIntrinsicTokenMacros(
+        TokenStream tokens,
         HashSet<Token> templateTokensSet,
         SyntaxContextId templateContext,
         SourceText sourceText)
     {
-        var result = new List<Token>(tokens.Count);
+        var result = new TokenStreamBuilder(tokens.Count);
         int i = 0;
 
         while (i < tokens.Count)
@@ -1257,10 +1297,9 @@ internal sealed class MacroExpander
                     TryGetIntrinsicMacroKind(macro, out var intrinsicKind) &&
                     intrinsicKind == "Concat")
                 {
-                    int closeParenIdx = FindMatchingParen(tokens, i + 2);
-                    if (closeParenIdx > i + 2)
+                    if (tokens.TryFindMatchingDelimiter(i + 2, out int closeParenIdx) && closeParenIdx > i + 2)
                     {
-                        var innerTokens = SliceTokens(tokens, i + 3, closeParenIdx - (i + 3));
+                        var innerTokens = tokens.Slice(i + 3, closeParenIdx - (i + 3));
                         var expandedInner = ExpandIntrinsicTokenMacros(innerTokens, templateTokensSet, templateContext, sourceText);
                         if (TryEvaluateConcatTokens(expandedInner, tokens[i], tokens[closeParenIdx], templateTokensSet, templateContext, sourceText, out var mergedToken))
                         {
@@ -1276,13 +1315,13 @@ internal sealed class MacroExpander
             i++;
         }
 
-        return result;
+        return result.ToTokenStream(transferOwnership: true);
     }
 
     /// <summary>Evaluates a top-level <c>$Concat(...)</c> macro invocation into a single concatenated token.</summary>
-    private List<Token>? ExpandDirectConcatInvocation(MacroInvocationExpression invocation, SourceText sourceText)
+    private TokenStream? ExpandDirectConcatInvocation(MacroInvocationExpression invocation, SourceText sourceText)
     {
-        var combined = new List<Token>();
+        var combined = new TokenStreamBuilder();
         for (int i = 0; i < invocation.Arguments.Count; i++)
         {
             if (i > 0)
@@ -1291,7 +1330,7 @@ internal sealed class MacroExpander
         }
 
         var dummySet = new HashSet<Token>(ReferenceEqualityComparer.Instance);
-        var expandedInner = ExpandIntrinsicTokenMacros(combined, dummySet, SyntaxContextId.Root, sourceText);
+        var expandedInner = ExpandIntrinsicTokenMacros(combined.ToTokenStream(transferOwnership: true), dummySet, SyntaxContextId.Root, sourceText);
         if (!TryEvaluateConcatTokens(
                 expandedInner,
                 invocation.DollarToken,
@@ -1304,12 +1343,12 @@ internal sealed class MacroExpander
             return null;
         }
 
-        return [merged!];
+        return TokenStream.Single(merged!);
     }
 
     /// <summary>Concatenates argument tokens into text, re-lexes the result as a single token, and preserves hygiene context.</summary>
     private bool TryEvaluateConcatTokens(
-        List<Token> argumentTokens,
+        TokenStream argumentTokens,
         Token startToken,
         Token endToken,
         HashSet<Token> templateTokensSet,
@@ -1401,7 +1440,8 @@ internal sealed class MacroExpander
     }
 
     /// <summary>Strips surrounding double-quote characters from a raw string literal token value.</summary>
-    private static string UnquoteStringLiteral(string raw)
+    /// <summary>Strips surrounding double quotes from a string literal token value when present.</summary>
+    internal static string UnquoteStringLiteral(string raw)
     {
         if (raw.Length >= 2 && raw[0] == '"' && raw[^1] == '"')
             return raw[1..^1];
@@ -1509,28 +1549,8 @@ internal sealed class MacroExpander
             context.RegisterSyntaxContext(token, context.SyntaxContexts.ExposeToCallSite(current));
     }
 
-    /// <summary>Finds the index of the matching closing parenthesis for the opening parenthesis at <paramref name="openParenIdx"/>, or <c>-1</c>.</summary>
-    private static int FindMatchingParen(IReadOnlyList<Token> tokens, int openParenIdx)
-    {
-        int depth = 0;
-
-        for (int i = openParenIdx; i < tokens.Count; i++)
-        {
-            if (tokens[i].Kind is TokenKind.LeftParen)
-                depth++;
-            else if (tokens[i].Kind is TokenKind.RightParen)
-            {
-                depth--;
-
-                if (depth == 0)
-                    return i;
-            }
-        }
-        return -1;
-    }
-
     /// <summary>Checks whether an ellipsis (<c>...</c> token or three adjacent dot tokens without intervening trivia) starts at <paramref name="index"/>.</summary>
-    private static bool IsEllipsisAt(IReadOnlyList<Token> tokens, int index, out int length)
+    private static bool IsEllipsisAt(TokenStream tokens, int index, out int length)
     {
         if (index < tokens.Count && tokens[index].Kind is TokenKind.DotDotDot)
         {
@@ -1557,19 +1577,8 @@ internal sealed class MacroExpander
         return false;
     }
 
-    /// <summary>Returns a new list containing up to <paramref name="count"/> tokens starting at <paramref name="start"/>.</summary>
-    private static List<Token> SliceTokens(IReadOnlyList<Token> tokens, int start, int count)
-    {
-        var slice = new List<Token>(count);
-
-        for (int i = 0; i < count && start + i < tokens.Count; i++)
-            slice.Add(tokens[start + i]);
-
-        return slice;
-    }
-
     /// <summary>Finds the variadic pack name referenced inside a repetition body, allowing singular/plural <c>-s</c> convention matching.</summary>
-    private static SymbolPart? FindReferencedPack(List<Token> tokens, Dictionary<SymbolPart, List<IReadOnlyList<Token>>> packBindings)
+    private static SymbolPart? FindReferencedPack(TokenStream tokens, Dictionary<SymbolPart, List<TokenStream>> packBindings)
     {
         for (int i = 0; i < tokens.Count - 1; i++)
         {
@@ -1600,7 +1609,7 @@ internal sealed class MacroExpander
     }
 
     /// <summary>Finds all <c>$name</c> references inside <paramref name="tokens"/> that alias <paramref name="packName"/> (including singular/plural <c>-s</c> variants).</summary>
-    private static List<SymbolPart> FindAllPackReferences(List<Token> tokens, SymbolPart packName)
+    private static List<SymbolPart> FindAllPackReferences(TokenStream tokens, SymbolPart packName)
     {
         var list = new List<SymbolPart>();
         var packSpan = packName.AsSpan();

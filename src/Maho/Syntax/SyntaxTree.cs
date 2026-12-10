@@ -15,7 +15,7 @@ public sealed class SyntaxTree
     internal DiagnosticsManager SyntaxDiagnostics { get; }
     /// <summary>Resolution and macro-expansion diagnostics scoped to this compilation snapshot.</summary>
     internal IReadOnlyList<Diagnostic> ResolutionDiagnostics { get; }
-    internal List<Token>? Tokens { get; }
+    internal TokenStream? Tokens { get; }
     internal bool AllowImplicitTopLevel { get; }
     internal bool WasMacroExpanded { get; set; }
     internal bool IsInMemoryOverride { get; }
@@ -119,7 +119,7 @@ public sealed class SyntaxTree
         DiagnosticsManager syntaxDiagnostics,
         string filePath,
         IReadOnlyList<Diagnostic>? resolutionDiagnostics = null,
-        List<Token>? tokens = null,
+        TokenStream? tokens = null,
         bool allowImplicitTopLevel = false,
         bool wasMacroExpanded = false,
         bool isInMemoryOverride = false)

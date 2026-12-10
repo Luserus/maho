@@ -178,6 +178,19 @@ public sealed partial class SemanticModel
                     nameof(SymbolKind.Macro),
                     null);
             }
+            if (macroSite.ProcMacroSyntax is { } pmDecl)
+            {
+                var pmSource = pmDecl.Name.Source ?? pmDecl.GetSource() ?? SyntaxTree.SourceText;
+                var pmSpan = pmDecl.GetSpan() ?? default;
+                var pmNameSpan = pmDecl.Name.GetSpan() ?? pmSpan;
+                return new DefinitionLocation(
+                    pmSource.FilePath ?? SyntaxTree.FilePath,
+                    TextSpanInfo.FromSpan(pmSpan, pmSource),
+                    TextSpanInfo.FromSpan(pmNameSpan, pmSource),
+                    pmDecl.Name.Value,
+                    nameof(SymbolKind.ProcMacro),
+                    null);
+            }
             if (macroSite.LiteralMacroSyntax is { } litDecl)
             {
                 var litSource = litDecl.Suffix.Source ?? litDecl.GetSource() ?? SyntaxTree.SourceText;
@@ -235,19 +248,31 @@ public sealed partial class SemanticModel
     /// <returns>A list of reference locations matching the symbol.</returns>
     public IReadOnlyList<ReferenceLocation> FindReferences(int line, int column, bool includeDeclaration = true)
     {
-        var hit = FindNodeAndAncestorsAt(line, column);
-        if (hit is null)
-            return [];
+        Symbol? symbol = null;
+        if (FindMacroSiteAt(line, column) is { } macroSite)
+        {
+            if (macroSite.ProcMacroSyntax is { } pmDecl)
+                symbol = Compilation.Context.ProcMacroSymbols.FirstOrDefault(p => p.Syntax == pmDecl);
+            else if (macroSite.MacroSyntax is { } mDecl)
+                symbol = Compilation.Context.MacroSymbols.FirstOrDefault(m => m.Syntax == mDecl);
+        }
 
-        var (node, ancestors) = hit.Value;
-        int offset = GetOffset(line, column);
-        Symbol? symbol = TryResolveArrowAtPosition(node, ancestors, offset, out _, out var arrowSym)
-            ? arrowSym
-            : TryResolveCallParenAtPosition(node, ancestors, offset, out _, out var parenSym)
-                ? parenSym
-                : ResolveSymbolAtNode(node, ancestors);
         if (symbol is null)
-            return [];
+        {
+            var hit = FindNodeAndAncestorsAt(line, column);
+            if (hit is null)
+                return [];
+
+            var (node, ancestors) = hit.Value;
+            int offset = GetOffset(line, column);
+            symbol = TryResolveArrowAtPosition(node, ancestors, offset, out _, out var arrowSym)
+                ? arrowSym
+                : TryResolveCallParenAtPosition(node, ancestors, offset, out _, out var parenSym)
+                    ? parenSym
+                    : ResolveSymbolAtNode(node, ancestors);
+            if (symbol is null)
+                return [];
+        }
 
         var targetHandle = ResolutionContext.GetHandle(symbol);
         var results = new List<ReferenceLocation>();
@@ -320,9 +345,38 @@ public sealed partial class SemanticModel
                 if (arrowBoundHandle == targetHandle)
                     TryAddArrowReference(tree, arrowAccess, results, seenRefs);
             }
+
+            if (symbol is MacroSymbol or ProcMacroSymbol)
+            {
+                foreach (var site in model.MacroInvocations)
+                {
+                    bool matches = (symbol is MacroSymbol tm && ReferenceEquals(site.MacroSyntax, tm.Syntax)) ||
+                                   (symbol is ProcMacroSymbol tpm && ReferenceEquals(site.ProcMacroSyntax, tpm.Syntax));
+                    if (matches)
+                        TryAddMacroSiteReference(tree, site.Span, results, seenRefs);
+                }
+            }
         }
 
         return results;
+    }
+
+    /// <summary> Records a preserved macro invocation span into <paramref name="results"/> if not already seen. </summary>
+    private static void TryAddMacroSiteReference(
+        SyntaxTree tree,
+        TextSpan span,
+        List<ReferenceLocation> results,
+        HashSet<(string FilePath, int Start, int Length)> seenRefs)
+    {
+        if (span.Length <= 0)
+            return;
+
+        string filePath = tree.FilePath;
+        if (!seenRefs.Add((filePath, span.Start, span.Length)))
+            return;
+
+        var spanInfo = TextSpanInfo.FromSpan(span, tree.SourceText);
+        results.Add(new ReferenceLocation(filePath, spanInfo, false, GetContextLine(tree.SourceText, span)));
     }
 
     /// <summary>
@@ -368,12 +422,22 @@ public sealed partial class SemanticModel
         foreach (var sym in context.MethodSymbols) AddCandidate(sym);
         foreach (var sym in context.PropertySymbols) AddCandidate(sym);
         foreach (var sym in context.MacroSymbols) AddCandidate(sym);
+        foreach (var sym in context.ProcMacroSymbols) AddCandidate(sym);
         foreach (var sym in context.AliasSymbols) AddCandidate(sym);
         foreach (var sym in context.AttributeSymbols) AddCandidate(sym);
         foreach (var sym in context.NestedAttributeSymbols) AddCandidate(sym);
 
         if (entries.Count == 0)
             return [];
+
+        var macroIndexBySyntax = new Dictionary<SyntaxNode, int>(ReferenceEqualityComparer.Instance);
+        for (int i = 0; i < entries.Count; i++)
+        {
+            if (entries[i].Symbol is MacroSymbol ms)
+                macroIndexBySyntax[ms.Syntax] = i;
+            else if (entries[i].Symbol is ProcMacroSymbol pms)
+                macroIndexBySyntax[pms.Syntax] = i;
+        }
 
         foreach (var tree in Compilation.SyntaxTrees)
         {
@@ -405,6 +469,19 @@ public sealed partial class SemanticModel
                 {
                     var entry = entries[directIdx];
                     TryAddArrowReference(tree, arrowAccess, entry.Locations, entry.SeenRefs);
+                }
+            }
+
+            if (macroIndexBySyntax.Count > 0)
+            {
+                foreach (var site in model.MacroInvocations)
+                {
+                    SyntaxNode? macroSyntax = site.MacroSyntax ?? (SyntaxNode?)site.ProcMacroSyntax;
+                    if (macroSyntax is not null && macroIndexBySyntax.TryGetValue(macroSyntax, out int mIdx))
+                    {
+                        var entry = entries[mIdx];
+                        TryAddMacroSiteReference(tree, site.Span, entry.Locations, entry.SeenRefs);
+                    }
                 }
             }
         }
@@ -474,19 +551,13 @@ public sealed partial class SemanticModel
         {
             var spanInfoMacro = TextSpanInfo.FromSpan(macroSite.Span, SyntaxTree.SourceText);
             if (macroSite.MacroSyntax is { } mDecl)
+                return new HoverInfo(spanInfoMacro, $"macro ${macroSite.MacroName}", null, GetSyntaxDocumentation(mDecl));
+            if (macroSite.ProcMacroSyntax is { } pmDecl)
             {
-                string? doc = null;
-                if (mDecl.MacroKeyword.LeadingTrivia is { Length: > 0 } trivia)
-                {
-                    var src = mDecl.GetSource() ?? mDecl.MacroKeyword.Source ?? SyntaxTree.SourceText;
-                    var docLines = trivia
-                        .Where(tr => tr.Kind == SyntaxTriviaKind.SingleLineComment || tr.Kind == SyntaxTriviaKind.MultiLineComment)
-                        .Select(tr => src.ToString(tr.Span).TrimStart('/', '*', ' '))
-                        .ToList();
-                    if (docLines.Count > 0)
-                        doc = string.Join(Environment.NewLine, docLines);
-                }
-                return new HoverInfo(spanInfoMacro, $"macro ${macroSite.MacroName}", null, doc);
+                var doc = GetSyntaxDocumentation(pmDecl);
+                var pmSym = Compilation.Context.ProcMacroSymbols.FirstOrDefault(p => ReferenceEquals(p.Syntax, pmDecl));
+                string sigText = pmSym is not null ? FormatProcMacroSignature(pmSym) : FormatProcMacroDeclarationHeader(pmDecl);
+                return new HoverInfo(spanInfoMacro, sigText, null, doc);
             }
             if (macroSite.LiteralMacroSyntax is not null)
                 return new HoverInfo(spanInfoMacro, $"literal macro {macroSite.MacroName}", null, null);
@@ -602,10 +673,13 @@ public sealed partial class SemanticModel
 
         var (cursorScope, currentType, currentExtension, inTypePosition, isStaticContext) = ResolveCursorContext(line, column, offset);
 
-        // 1. Check member-access / scope-resolution trigger preceding any partial identifier
+        // 1. Check member-access / scope-resolution / macro triggers preceding any partial identifier
         int identStart = offset;
         while (identStart > 0 && IsIdentifierChar(source[identStart - 1]))
             identStart--;
+
+        if (TryAddMacroCompletionsAtOffset(source, identStart, offset, cursorScope, currentType, currentExtension, results, seen))
+            return results;
 
         int opEnd = identStart - 1;
         while (opEnd >= 0 && (source[opEnd] == ' ' || source[opEnd] == '\t'))
@@ -622,7 +696,7 @@ public sealed partial class SemanticModel
             if (!IsReturnArrowAtOffset(opEnd - 1))
             {
                 if (TryResolveMemberReceiverBefore(opEnd - 1, cursorScope, currentType, currentExtension, out var arrowRecvType, out _, out _) &&
-                    ExpressionResolutionPass.TryResolveIndirectTargetType(context, arrowRecvType, out var targetType))
+                    TryResolveArrowDerefTarget(context, arrowRecvType, out var targetType))
                 {
                     AddTypeMemberCompletions(targetType, isStaticAccess: false, isExplicitInterfaceAccess: false, currentType, currentExtension, results, seen);
                 }
@@ -673,13 +747,21 @@ public sealed partial class SemanticModel
     /// <returns>Signature help information for the active parameter and signatures, or <see langword="null"/> if not in a call.</returns>
     public SignatureHelpInfo? GetSignatureHelp(int line, int column)
     {
+        int offset = GetOffset(line, column);
         var hit = FindNodeAndAncestorsAt(line, column);
-        if (hit is null)
-            return null;
-
-        var call = hit.Value.Ancestors.OfType<CallExpression>().LastOrDefault();
-        if (call is null && hit.Value.Node is CallExpression ce)
+        var call = hit?.Ancestors.OfType<CallExpression>().LastOrDefault();
+        if (call is null && hit?.Node is CallExpression ce)
             call = ce;
+
+        var macroInv = hit?.Ancestors.OfType<MacroInvocationExpression>().LastOrDefault();
+        if (macroInv is null && hit?.Node is MacroInvocationExpression mie)
+            macroInv = mie;
+
+        if (macroInv is not null && (call is null || (macroInv.GetSpan()?.Start ?? -1) > (call.GetSpan()?.Start ?? -1)))
+            return TryBuildMacroSignatureHelp(macroInv, offset);
+
+        if (TryBuildTokenMacroSignatureHelp(offset, minStartOffset: call?.GetSpan()?.Start ?? -1) is { } tokenMacroSig)
+            return tokenMacroSig;
 
         if (call is null)
             return null;
@@ -694,7 +776,6 @@ public sealed partial class SemanticModel
             return null;
 
         int activeParam = 0;
-        int offset = SyntaxTree.SourceText.Lines[line - 1].Start + Math.Max(0, column - 1);
         if (call.Arguments.Count != 0)
         {
             for (int i = 0; i < call.Arguments.Count; i++)
@@ -703,6 +784,133 @@ public sealed partial class SemanticModel
                 if (argSpan.HasValue && offset > argSpan.Value.End)
                     activeParam = i + 1;
             }
+        }
+
+        var sig = CreateSignatureItem(calleeSymbol);
+        return new SignatureHelpInfo([sig], 0, activeParam);
+    }
+
+    /// <summary> Resolves the procedural or declarative macro symbol invoked within <c>[macroStart..macroEnd]</c>. </summary>
+    private Symbol? ResolveMacroSymbolForSpan(int macroStart, int macroEnd, string fallbackName)
+    {
+        var context = Compilation.Context;
+        foreach (var site in MacroInvocations)
+        {
+            if (site.Span.Start >= macroStart && site.Span.End <= macroEnd)
+            {
+                if (site.ProcMacroSyntax is { } sitePm)
+                {
+                    if (context.ProcMacroSymbols.FirstOrDefault(p => ReferenceEquals(p.Syntax, sitePm)) is { } foundPm)
+                        return foundPm;
+                }
+                if (site.MacroSyntax is { } siteM)
+                {
+                    if (context.MacroSymbols.FirstOrDefault(m => ReferenceEquals(m.Syntax, siteM)) is { } foundM)
+                        return foundM;
+                }
+            }
+        }
+
+        return (Symbol?)context.ProcMacroSymbols.FirstOrDefault(p =>
+                p.MacroKind == ProcMacroKind.Function && p.Name.Text == fallbackName)
+            ?? context.MacroSymbols.FirstOrDefault(m => m.Name.Text == fallbackName);
+    }
+
+    /// <summary> Builds signature help by scanning <see cref="SyntaxTree.Tokens"/> for an enclosing <c>$Macro(...)</c> call (supports expanded or incomplete calls). </summary>
+    private SignatureHelpInfo? TryBuildTokenMacroSignatureHelp(int offset, int minStartOffset)
+    {
+        if (SyntaxTree.Tokens is not { Count: > 0 } tokens)
+            return null;
+
+        var openStack = new List<(TokenKind Kind, int TokIndex, int CommaCount)>();
+        for (int i = 0; i < tokens.Count; i++)
+        {
+            var tok = tokens[i];
+            if (tok.Span.Start >= offset)
+                break;
+
+            if (tok.Kind is TokenKind.LeftParen or TokenKind.LeftBracket or TokenKind.LeftBrace)
+            {
+                openStack.Add((tok.Kind, i, 0));
+            }
+            else if (tok.Span.End <= offset && tok.Kind is TokenKind.RightParen or TokenKind.RightBracket or TokenKind.RightBrace)
+            {
+                if (openStack.Count > 0)
+                    openStack.RemoveAt(openStack.Count - 1);
+            }
+            else if (tok.Span.End <= offset && tok.Kind == TokenKind.Comma && openStack.Count > 0)
+            {
+                var top = openStack[^1];
+                openStack[^1] = (top.Kind, top.TokIndex, top.CommaCount + 1);
+            }
+        }
+
+        for (int s = openStack.Count - 1; s >= 0; s--)
+        {
+            var (kind, openIdx, commaCount) = openStack[s];
+            if (kind != TokenKind.LeftParen || openIdx < 2)
+                continue;
+
+            int nameIdx = openIdx - 1;
+            if (tokens[nameIdx].Kind != TokenKind.Identifier)
+                continue;
+
+            string leafName = tokens[nameIdx].Value;
+            int macroEnd = tokens[nameIdx].Span.End;
+            int scan = nameIdx - 1;
+            while (scan >= 1 && tokens[scan].Kind is TokenKind.Dot or TokenKind.ColonColon &&
+                   tokens[scan - 1].Kind == TokenKind.Identifier)
+            {
+                scan -= 2;
+            }
+
+            if (scan < 0 || tokens[scan].Kind != TokenKind.Dollar)
+                continue;
+
+            int macroStart = tokens[scan].Span.Start;
+            if (macroStart <= minStartOffset)
+                continue;
+
+            var callee = ResolveMacroSymbolForSpan(macroStart, macroEnd, leafName);
+            if (callee is null)
+                return null;
+
+            return new SignatureHelpInfo([CreateSignatureItem(callee)], 0, commaCount);
+        }
+
+        return null;
+    }
+
+    /// <summary> Builds signature help for a procedural or declarative macro invocation at <paramref name="offset"/>. </summary>
+    private SignatureHelpInfo? TryBuildMacroSignatureHelp(MacroInvocationExpression macroInv, int offset)
+    {
+        Symbol? calleeSymbol = null;
+        if (NodeSymbols.TryGetValue(macroInv, out var invHandle))
+            calleeSymbol = Compilation.Context.GetSymbol(invHandle);
+
+        if (calleeSymbol is null)
+        {
+            int macroStart = macroInv.DollarToken.Span.Start;
+            int macroEnd = macroInv.Name.GetSpan()?.End ?? macroInv.DollarToken.Span.End;
+            string leafName = ExtractNameParts(macroInv.Name).LastOrDefault() ?? macroInv.Name.ToString() ?? "";
+            calleeSymbol = ResolveMacroSymbolForSpan(macroStart, macroEnd, leafName);
+        }
+
+        if (calleeSymbol is null)
+            return null;
+
+        int activeParam = 0;
+        int depth = 0;
+        foreach (var tok in macroInv.BodyTokens)
+        {
+            if (tok.Span.End > offset)
+                break;
+            if (tok.Kind is TokenKind.LeftParen or TokenKind.LeftBracket or TokenKind.LeftBrace)
+                depth++;
+            else if (tok.Kind is TokenKind.RightParen or TokenKind.RightBracket or TokenKind.RightBrace)
+                depth = Math.Max(0, depth - 1);
+            else if (depth == 0 && tok.Kind == TokenKind.Comma)
+                activeParam++;
         }
 
         var sig = CreateSignatureItem(calleeSymbol);
@@ -731,12 +939,16 @@ public sealed partial class SemanticModel
             return null;
 
         int offset = lines[line - 1].Start + Math.Max(0, column - 1);
+        ResolvedTree.MacroInvocationSite? best = null;
         foreach (var site in MacroInvocations)
         {
-            if (offset >= site.Span.Start && offset <= site.Span.End)
-                return site;
+            if (offset >= site.Span.Start && offset <= site.Span.End &&
+                (best is null || site.Span.Length < best.Span.Length))
+            {
+                best = site;
+            }
         }
-        return null;
+        return best;
     }
 
     /// <summary> Returns the focused highlight span (typically the leaf identifier or operator token) for a referenced syntax node. </summary>
@@ -989,6 +1201,7 @@ public sealed partial class SemanticModel
         PropertySymbol prop => prop.Syntax,
         EnumVariantSymbol ev => ev.Syntax,
         MacroSymbol macro => macro.Syntax,
+        ProcMacroSymbol procMacro => procMacro.Syntax,
         AttributeSymbol attr => attr.Syntax,
         NestedAttributeSymbol nattr => nattr.Syntax,
         GenericParameterSymbol gp => gp.Syntax,
@@ -1016,6 +1229,7 @@ public sealed partial class SemanticModel
         PropertySymbol prop => prop.Syntax?.Identifier.GetSpan(),
         EnumVariantSymbol ev => ev.Syntax?.Name.GetSpan(),
         MacroSymbol macro => macro.Syntax.Name.GetSpan(),
+        ProcMacroSymbol procMacro => procMacro.Syntax.Name.GetSpan(),
         AttributeSymbol attr => attr.Syntax?.Name.GetSpan(),
         NestedAttributeSymbol nattr => nattr.Syntax?.Name.GetSpan(),
         GenericParameterSymbol gp => gp.Syntax?.Identifier.GetSpan() ?? gp.LiteralParameterSyntax?.Declarator.Identifier.GetSpan(),
@@ -1035,6 +1249,11 @@ public sealed partial class SemanticModel
         TypeSymbol t => t.ContainingNamespace != null && t.ContainingNamespace != Compilation.Context.GlobalNamespace ? ResolutionContext.GetNamespacePath(t.ContainingNamespace, Compilation.Context.GlobalNamespace) : null,
         FunctionSymbol f => f.ContainingNamespace != null && f.ContainingNamespace != Compilation.Context.GlobalNamespace ? ResolutionContext.GetNamespacePath(f.ContainingNamespace, Compilation.Context.GlobalNamespace) : null,
         GlobalVariableSymbol g => g.ContainingNamespace != null && g.ContainingNamespace != Compilation.Context.GlobalNamespace ? ResolutionContext.GetNamespacePath(g.ContainingNamespace, Compilation.Context.GlobalNamespace) : null,
+        ProcMacroSymbol pm => pm.ContainingSymbol.HasValue
+            ? Compilation.Context.GetSymbol(pm.ContainingSymbol.Value)?.Name.Text
+            : pm.ContainingNamespace != null && pm.ContainingNamespace != Compilation.Context.GlobalNamespace
+                ? ResolutionContext.GetNamespacePath(pm.ContainingNamespace, Compilation.Context.GlobalNamespace)
+                : null,
         _ => null
     };
 
@@ -1066,7 +1285,7 @@ public sealed partial class SemanticModel
     {
         MemberAccessExpression? CandidateAt(SyntaxNode s) =>
             s is MemberAccessExpression ma &&
-            ma.Dot.Kind == TokenKind.MinusGreaterThan &&
+            ma.Dot.Kind is TokenKind.MinusGreaterThan or TokenKind.Dot &&
             offset >= ma.Dot.Span.Start &&
             offset < ma.Dot.Span.End
                 ? ma

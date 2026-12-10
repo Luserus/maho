@@ -21,13 +21,46 @@ internal sealed partial class ExpressionResolutionPass
     /// <returns>The resolved return type of the invocation, or <see cref="TypeRef.Error"/> on failure.</returns>
     private TypeRef ResolveCall(CallExpression call, Scope scope, SymbolHandle containingFunction)
     {
-        // 1. If callee is member access on an uncollapsed literal receiver (e.g. 10.Abs()),
-        // return uncollapsed receiver type so retroactive propagation can resolve the method once typed
+        // 1. If callee is member access on an uncollapsed literal receiver (e.g. 10.Abs() or 42.ToConstStr()),
+        // resolve built-in const literal methods directly or return uncollapsed receiver type for retroactive propagation.
         if (call.Callee is MemberAccessExpression access)
         {
             var recvType = ResolveExpression(access.Expression, scope, containingFunction);
             if (recvType.IsLiteral)
             {
+                if (KnownIntrinsics.TryGetBuiltInConstLiteralMethodReturn(
+                        recvType.AsLiteral!.LiteralKind,
+                        access.Identifier.AsSpan(),
+                        out var litRetKind))
+                {
+                    if (access.GenericArguments is { Count: > 0 } litGenArgs)
+                    {
+                        context.Diagnostics.ReportGenericArityMismatch(
+                            access.Identifier.Span,
+                            access.Identifier.Value,
+                            0,
+                            litGenArgs.Count,
+                            access.GetSource());
+                    }
+
+                    foreach (var arg in call.Arguments)
+                        ResolveExpression(arg, scope, containingFunction);
+
+                    if (call.Arguments.Count != 0)
+                    {
+                        context.Diagnostics.ReportArgumentCountMismatch(
+                            call.GetSpan() ?? default,
+                            expected: 0,
+                            actual: call.Arguments.Count,
+                            source: call.GetSource());
+                    }
+
+                    var retType = TypeRef.Literal(litRetKind, "");
+                    context.SetExpressionType(access, TypeRef.Function(retType, []));
+                    context.SetExpressionType(call, retType);
+                    return retType;
+                }
+
                 return recvType;
             }
         }
@@ -386,11 +419,13 @@ internal sealed partial class ExpressionResolutionPass
 
         bool wrapRef = false;
         bool wrapMut = false;
+        LifetimeRef wrapLifetime = LifetimeRef.None;
         var unwrapped = UnwrapAliasAndDyn(effParam);
         if (unwrapped.SpecialType is ReferenceSemanticType rf)
         {
             wrapRef = true;
             wrapMut = rf.IsMutable;
+            wrapLifetime = rf.Lifetime;
             unwrapped = UnwrapAliasAndDyn(rf.ElementType);
         }
 
@@ -401,7 +436,7 @@ internal sealed partial class ExpressionResolutionPass
             {
                 var effConstraint = subs.Count > 0 ? SubstituteTypeRef(constraint, subs) : constraint;
                 if (TryExtractCallableExpectation(effConstraint, out _, out _))
-                    return wrapRef ? TypeRef.Reference(effConstraint, wrapMut) : effConstraint;
+                    return wrapRef ? TypeRef.Reference(effConstraint, wrapMut, lifetime: wrapLifetime) : effConstraint;
             }
         }
 
@@ -548,13 +583,13 @@ internal sealed partial class ExpressionResolutionPass
         var typeHandle = unwrapped.Handle;
         if (typeHandle is null)
         {
-            if (unwrapped.Kind == TypeRefKind.Array && context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Array, out var hArr))
+            if (unwrapped.Kind == TypeRefKind.Array && context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Array, out var hArr))
                 typeHandle = hArr;
-            else if (unwrapped.Kind == TypeRefKind.Slice && context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Slice, out var hSlice))
+            else if (unwrapped.Kind == TypeRefKind.Slice && context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Slice, out var hSlice))
                 typeHandle = hSlice;
-            else if (unwrapped.Kind == TypeRefKind.Tuple && context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Tuple, out var hTup))
+            else if (unwrapped.Kind == TypeRefKind.Tuple && context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Tuple, out var hTup))
                 typeHandle = hTup;
-            else if (unwrapped.Kind == TypeRefKind.Optional && context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Optional, out var hOpt))
+            else if (unwrapped.Kind == TypeRefKind.Optional && context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Optional, out var hOpt))
                 typeHandle = hOpt;
         }
 
@@ -677,13 +712,13 @@ internal sealed partial class ExpressionResolutionPass
                     bool isCandidate = false;
                     if (method.Flags.HasFlag(FunctionFlags.InterfaceScoped))
                     {
-                        if (method.ExplicitInterfaceName is { } ein && (ein.Last.Equals(ifaceSym.Name) || ein.Last.Text == ifaceSym.Name.Text))
+                        if (method.ExplicitInterfaceName is { } ein && ein.Last.MatchesName(ifaceSym.Name))
                             isCandidate = true;
                     }
                     else if (baseTypes.Any(b => b.Handle is { } bh && context.UnwrapAlias(bh) == ifaceHandle))
                     {
                         if (context.GetMethodSymbol(candidate.MethodHandle) is { } opMethod &&
-                            (method.Name.Text == opMethod.Name.Text || method.Name.Text == "Invoke" || method.Name.Text == "Call"))
+                            (method.Name.MatchesName(opMethod.Name) || method.Name.MatchesText("Invoke") || method.Name.MatchesText("Call")))
                         {
                             isCandidate = true;
                         }
@@ -949,7 +984,7 @@ internal sealed partial class ExpressionResolutionPass
 
         if (calleeType.SpecialType is GenericSemanticType gen &&
             gen.TypeArguments.Count >= 1 &&
-            context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Function, out var fnH) &&
+            context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Function, out var fnH) &&
             context.UnwrapAlias(gen.TargetHandle) == fnH)
         {
             fnType = new FunctionSemanticType(gen.TypeArguments[0], gen.TypeArguments.Skip(1).ToList());
@@ -1029,5 +1064,4 @@ internal sealed partial class ExpressionResolutionPass
 
         return returnType;
     }
-
 }

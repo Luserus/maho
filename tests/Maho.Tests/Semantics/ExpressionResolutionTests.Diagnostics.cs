@@ -612,7 +612,7 @@ public sealed partial class ExpressionResolutionTests
     {
         var compilation = Compilation.FromSource($$"""
             {{CompilerTestBed.FullPrelude}}
-            [IntrinsicType("Char")] public struct char { [IntrinsicFunction("Char.<char>")] public literal c(char v); }
+            [IntrinsicType("Char")] public struct char { [IntrinsicFunction("Char.<c>")] public literal c(char v); }
 
             public struct Tag
             {
@@ -650,7 +650,7 @@ public sealed partial class ExpressionResolutionTests
     {
         var compilation = Compilation.FromSource($$"""
             {{CompilerTestBed.FullPrelude}}
-            [IntrinsicType("Char")] public struct char { [IntrinsicFunction("Char.<char>")] public literal c(char v); }
+            [IntrinsicType("Char")] public struct char { [IntrinsicFunction("Char.<c>")] public literal c(char v); }
 
             public struct Tag
             {
@@ -684,7 +684,7 @@ public sealed partial class ExpressionResolutionTests
     {
         var compilation = Compilation.FromSource($$"""
             {{CompilerTestBed.FullPrelude}}
-            [IntrinsicType("Char")] public struct char { [IntrinsicFunction("Char.<char>")] public literal c(char v); }
+            [IntrinsicType("Char")] public struct char { [IntrinsicFunction("Char.<c>")] public literal c(char v); }
 
             public struct Tag
             {
@@ -783,13 +783,13 @@ public sealed partial class ExpressionResolutionTests
             public struct CustomText
             {
                 uint8[] bytes;
-                public literal ct(str v) -> CustomText&
+                public literal ct(str v) -> CustomText&'static
                 {
                     return default;
                 }
             }
 
-            public func Use() -> CustomText&
+            public func Use() -> CustomText&'static
             {
                 CustomText& a = "hello";
                 return "world"ct;

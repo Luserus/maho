@@ -910,9 +910,7 @@ internal sealed partial class Parser
                 var modifiers = ParseModifiers();
 
                 // Check for explicit receiver parameter 'this'
-                if (CurrentToken.MatchingKind is MatchingKeywordKind.This ||
-                    (CurrentToken.Kind is TokenKind.Ampersand && (Peek().MatchingKind is MatchingKeywordKind.This || (Peek().Kind is TokenKind.Lifetime && Peek(2).MatchingKind is MatchingKeywordKind.This))) ||
-                    (CurrentToken.Kind is TokenKind.Asterisk && Peek().MatchingKind is MatchingKeywordKind.This))
+                if (IsReceiverParameterStart())
                 {
                     if (paramIndex > 0)
                     {
@@ -924,85 +922,16 @@ internal sealed partial class Parser
                         inReceiverFunction = true;
                     }
 
-                var paramModifiers = new List<Token>(modifiers);
-                bool hasMutModifier = false;
-                for (int m = 0; m < paramModifiers.Count; m++)
-                {
-                    if (paramModifiers[m].MatchingKind is MatchingKeywordKind.Mut)
-                    {
-                        hasMutModifier = true;
-                        break;
-                    }
-                }
+                    nodesAndSeparators.Add(ParseReceiverParameter(attributes, modifiers));
+                    paramIndex++;
 
-                ReceiverKind receiverKind;
-                Token thisToken;
-                Token? receiverLifetime = null;
-
-                if (CurrentToken.Kind is TokenKind.Ampersand)
-                {
-                    var ampToken = Consume();
-                    if (CurrentToken.Kind is TokenKind.Lifetime)
-                        receiverLifetime = Consume();
-                    thisToken = ExpectToken(TokenKind.Identifier, "'this'", "for receiver parameter");
-                    receiverKind = hasMutModifier ? ReceiverKind.MutAlias : ReceiverKind.Alias;
-                }
-                else if (CurrentToken.Kind is TokenKind.Asterisk)
-                {
-                    var starToken = Consume();
-                    thisToken = ExpectToken(TokenKind.Identifier, "'this'", "for receiver parameter");
-                    receiverKind = hasMutModifier ? ReceiverKind.MutUnsafeAlias : ReceiverKind.UnsafeAlias;
-                }
-                else
-                {
-                    thisToken = ExpectToken(TokenKind.Identifier, "'this'", "for receiver parameter");
-                    if (CurrentToken.MatchingKind is MatchingKeywordKind.Mut && Peek().Kind is TokenKind.Ampersand)
-                    {
-                        var mutToken = Consume();
-                        var ampToken = Consume();
-                        if (CurrentToken.Kind is TokenKind.Lifetime)
-                            receiverLifetime = Consume();
-                        receiverKind = ReceiverKind.MutReference;
-                    }
-                    else if (CurrentToken.MatchingKind is MatchingKeywordKind.Mut && Peek().Kind is TokenKind.Asterisk)
-                    {
-                        var mutToken = Consume();
-                        var starToken = Consume();
-                        receiverKind = ReceiverKind.MutPointer;
-                    }
-                    else if (CurrentToken.Kind is TokenKind.Ampersand)
-                    {
-                        var ampToken = Consume();
-                        if (CurrentToken.Kind is TokenKind.Lifetime)
-                            receiverLifetime = Consume();
-                        receiverKind = ReceiverKind.Reference;
-                    }
-                    else if (CurrentToken.Kind is TokenKind.Asterisk)
-                    {
-                        var starToken = Consume();
-                        receiverKind = ReceiverKind.Pointer;
-                    }
+                    if (CurrentToken.Kind is TokenKind.Comma)
+                        nodesAndSeparators.Add(Consume());
                     else
-                    {
-                        receiverKind = ReceiverKind.Value;
-                    }
+                        break;
+
+                    continue;
                 }
-
-                var syntheticType = new SimpleType(new Token(text, thisToken.Span, TokenKind.Identifier, [], [], MatchingKeywordKind.This, "this"));
-                var receiverIdentifier = new SimpleName(thisToken);
-                var receiverDeclarator = new ParameterVariableDeclarator(paramModifiers, syntheticType, receiverIdentifier, receiverKind, receiverLifetime);
-                var receiverVariableDecl = new Parameter(attributes, receiverDeclarator, null);
-
-                nodesAndSeparators.Add(receiverVariableDecl);
-                paramIndex++;
-
-                if (CurrentToken.Kind is TokenKind.Comma)
-                    nodesAndSeparators.Add(Consume());
-                else
-                    break;
-
-                continue;
-            }
 
             if (CurrentToken.MatchingKind is MatchingKeywordKind.Const && !IsLiteralTypeKeyword(Peek().MatchingKind))
             {
@@ -1221,8 +1150,124 @@ internal sealed partial class Parser
             kind = PropertyAccessorKind.Get;
         }
 
+        Token? openParen = null;
+        Parameter? receiver = null;
+        Token? closeParen = null;
+
+        if (CurrentToken.Kind is TokenKind.LeftParen)
+        {
+            openParen = Consume();
+
+            if (CurrentToken.Kind is TokenKind.RightParen)
+            {
+                diagnostics.ReportExpectedToken(CurrentToken.Span, "a 'this' receiver", GetTokenDisplay(CurrentToken), "in the property accessor receiver list");
+            }
+            else
+            {
+                var recvAttrs = ParseAttributeLists();
+                var recvMods = ParseModifiers();
+
+                if (IsReceiverParameterStart())
+                {
+                    receiver = ParseReceiverParameter(recvAttrs, recvMods);
+                }
+                else
+                {
+                    diagnostics.ReportExpectedToken(CurrentToken.Span, "a 'this' receiver", GetTokenDisplay(CurrentToken), "in the property accessor receiver list");
+                }
+
+                while (CurrentToken.Kind is not TokenKind.RightParen and not TokenKind.EndToken)
+                {
+                    if (receiver is not null && CurrentToken.Kind is TokenKind.Comma or not TokenKind.RightParen)
+                        diagnostics.ReportUnexpectedToken(CurrentToken.Span, GetTokenDisplay(CurrentToken), CurrentToken.Source);
+                    Consume();
+                }
+            }
+
+            closeParen = ExpectToken(TokenKind.RightParen, "')'", "to close the property accessor receiver");
+        }
+
         FunctionBody body = ParseFunctionBody();
-        return new PropertyAccessorDeclaration(attributes, modifiers, keyword, kind, body);
+        return new PropertyAccessorDeclaration(attributes, modifiers, keyword, kind, body, openParen, receiver, closeParen);
+    }
+
+    /// <summary> Checks whether the current token sequence begins a <c>this</c> receiver parameter. </summary>
+    private bool IsReceiverParameterStart() =>
+        CurrentToken.MatchingKind is MatchingKeywordKind.This ||
+        (CurrentToken.Kind is TokenKind.Ampersand && (Peek().MatchingKind is MatchingKeywordKind.This || (Peek().Kind is TokenKind.Lifetime && Peek(2).MatchingKind is MatchingKeywordKind.This))) ||
+        (CurrentToken.Kind is TokenKind.Asterisk && Peek().MatchingKind is MatchingKeywordKind.This);
+
+    /// <summary> Parses a single <c>this</c> receiver parameter with optional reference, pointer, alias, or lifetime modifiers. </summary>
+    private Parameter ParseReceiverParameter(IReadOnlyList<AttributeListSyntax> attributes, IReadOnlyList<Token> modifiers)
+    {
+        var paramModifiers = new List<Token>(modifiers);
+        bool hasMutModifier = false;
+        for (int m = 0; m < paramModifiers.Count; m++)
+        {
+            if (paramModifiers[m].MatchingKind is MatchingKeywordKind.Mut)
+            {
+                hasMutModifier = true;
+                break;
+            }
+        }
+
+        ReceiverKind receiverKind;
+        Token thisToken;
+        Token? receiverLifetime = null;
+
+        if (CurrentToken.Kind is TokenKind.Ampersand)
+        {
+            Consume();
+            if (CurrentToken.Kind is TokenKind.Lifetime)
+                receiverLifetime = Consume();
+            thisToken = ExpectToken(TokenKind.Identifier, "'this'", "for receiver parameter");
+            receiverKind = hasMutModifier ? ReceiverKind.MutAlias : ReceiverKind.Alias;
+        }
+        else if (CurrentToken.Kind is TokenKind.Asterisk)
+        {
+            Consume();
+            thisToken = ExpectToken(TokenKind.Identifier, "'this'", "for receiver parameter");
+            receiverKind = hasMutModifier ? ReceiverKind.MutUnsafeAlias : ReceiverKind.UnsafeAlias;
+        }
+        else
+        {
+            thisToken = ExpectToken(TokenKind.Identifier, "'this'", "for receiver parameter");
+            if (CurrentToken.MatchingKind is MatchingKeywordKind.Mut && Peek().Kind is TokenKind.Ampersand)
+            {
+                Consume();
+                Consume();
+                if (CurrentToken.Kind is TokenKind.Lifetime)
+                    receiverLifetime = Consume();
+                receiverKind = ReceiverKind.MutReference;
+            }
+            else if (CurrentToken.MatchingKind is MatchingKeywordKind.Mut && Peek().Kind is TokenKind.Asterisk)
+            {
+                Consume();
+                Consume();
+                receiverKind = ReceiverKind.MutPointer;
+            }
+            else if (CurrentToken.Kind is TokenKind.Ampersand)
+            {
+                Consume();
+                if (CurrentToken.Kind is TokenKind.Lifetime)
+                    receiverLifetime = Consume();
+                receiverKind = ReceiverKind.Reference;
+            }
+            else if (CurrentToken.Kind is TokenKind.Asterisk)
+            {
+                Consume();
+                receiverKind = ReceiverKind.Pointer;
+            }
+            else
+            {
+                receiverKind = ReceiverKind.Value;
+            }
+        }
+
+        var syntheticType = new SimpleType(new Token(text, thisToken.Span, TokenKind.Identifier, [], [], MatchingKeywordKind.This, "this"));
+        var receiverIdentifier = new SimpleName(thisToken);
+        var receiverDeclarator = new ParameterVariableDeclarator(paramModifiers, syntheticType, receiverIdentifier, receiverKind, receiverLifetime);
+        return new Parameter(attributes, receiverDeclarator, null);
     }
 
     /// <summary>
@@ -1794,7 +1839,17 @@ internal sealed partial class Parser
         var list = new List<Token>();
 
         while (IsCurrentTokenModifier)
+        {
+            if (CurrentToken.MatchingKind is MatchingKeywordKind.Const &&
+                IsLiteralTypeKeyword(Peek().MatchingKind) &&
+                Peek(2).Kind is not TokenKind.Equals &&
+                (inConstType || HasConstModifier(list)))
+            {
+                break;
+            }
+
             list.Add(Consume());
+        }
 
         return list;
     }
@@ -1997,7 +2052,14 @@ internal sealed partial class Parser
     {
         var literalKeyword = Consume();
         var suffix = ExpectIdentifierToken("for the literal suffix");
-        var identifier = new SimpleName(suffix);
+        NamedSyntax identifier = new SimpleName(suffix);
+        if (CurrentToken.Kind is TokenKind.LessThanSign && LooksLikeGenericParameters(fromLookahead: false).Success)
+        {
+            var lessThan = Consume();
+            var genericParameters = ParseGenericParameterList();
+            var greaterThan = ExpectToken(TokenKind.GreaterThanSign, "'>'", "to close the generic parameter list");
+            identifier = new GenericName(suffix, lessThan, genericParameters, greaterThan);
+        }
 
         var openParen = ExpectToken(TokenKind.LeftParen, "'('", "after the literal suffix");
         var parameters = ParseParameterList();
@@ -2027,7 +2089,7 @@ internal sealed partial class Parser
 
         var signature = new FunctionSignature(
             modifiers,
-            null,
+            literalKeyword,
             identifier,
             openParen,
             parameters,

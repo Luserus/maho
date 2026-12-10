@@ -1,5 +1,6 @@
 using System.Linq;
 using Maho.Diagnostics;
+using Maho.Resolution;
 using Maho.Syntax;
 
 namespace Maho.Tests;
@@ -9,27 +10,97 @@ public sealed partial class MacroTests
     private const string ProcMacroPrelude = """
         intrinsic const attribute IntrinsicConstType(Str& name);
         intrinsic const attribute IntrinsicConstFunc(Str& sig);
+        intrinsic const attribute IntrinsicConstProperty(Str& sig);
         intrinsic attribute IntrinsicMacro(Str& name);
-
-        [IntrinsicConstType("TokenStream")]
-        public constonly struct TokenStream;
+        public intrinsic const attribute DeriveHelper;
 
         [IntrinsicMacro("Concat")]
         public macro $Concat;
         [IntrinsicMacro("Quote")]
         public macro $Quote;
-        [IntrinsicMacro("Stringify")]
-        public macro $Stringify;
         [IntrinsicMacro("File")]
         public macro $File;
         [IntrinsicMacro("Line")]
         public macro $Line;
         [IntrinsicMacro("Column")]
         public macro $Column;
-        [IntrinsicMacro("CompileError")]
-        public macro $CompileError;
-        [IntrinsicMacro("CompileWarning")]
-        public macro $CompileWarning;
+        [IntrinsicMacro("Derive")]
+        public procmacro attribute $Derive(TokenStream traits, TokenStream item) -> TokenStream;
+
+        [IntrinsicConstType("MacroSpan")]
+        public constonly struct MacroSpan
+        {
+            [IntrinsicConstFunc("MacroSpan.CallSite()")]
+            public constonly func CallSite() -> MacroSpan;
+            [IntrinsicConstFunc("MacroSpan.Error(Str&)")]
+            public constonly func Error(this&, Str& message) -> DiagnosticBuilder;
+            [IntrinsicConstFunc("MacroSpan.Warning(Str&)")]
+            public constonly func Warning(this&, Str& message) -> DiagnosticBuilder;
+        }
+
+        [IntrinsicConstType("DiagnosticBuilder")]
+        public constonly struct DiagnosticBuilder
+        {
+            [IntrinsicConstFunc("DiagnosticBuilder.Emit()")]
+            public constonly func Emit(this&) -> ();
+        }
+
+        [IntrinsicConstType("TokenTree")]
+        public constonly struct TokenTree
+        {
+            [IntrinsicConstFunc("TokenTree.LiteralStr(Str&, MacroSpan)")]
+            public constonly func LiteralStr(Str& value, MacroSpan span) -> TokenTree;
+            [IntrinsicConstProperty("TokenTree.StringValue")]
+            public constonly Str& StringValue { get; }
+        }
+
+        [IntrinsicConstType("TokenStream")]
+        public constonly struct TokenStream
+        {
+            [IntrinsicConstFunc("TokenStream.Empty()")]
+            public constonly func Empty() -> TokenStream;
+            [IntrinsicConstProperty("TokenStream.Len")]
+            public constonly const int Len { get; }
+            [IntrinsicConstProperty("TokenStream.Trees")]
+            public constonly TokenTree[]& Trees { get; }
+            [IntrinsicConstFunc("TokenStream.Push(TokenTree)")]
+            public constonly func Push(this mut&, TokenTree tree) -> ();
+            [IntrinsicConstFunc("TokenStream.ToString()")]
+            public constonly func ToString(this&) -> const str;
+        }
+
+        public procmacro $Stringify(TokenStream input) -> TokenStream
+        {
+            mut TokenStream outStream = TokenStream.Empty();
+            outStream.Push(TokenTree.LiteralStr(input.ToString(), MacroSpan.CallSite()));
+            return outStream;
+        }
+
+        public procmacro $CompileError(TokenStream input) -> TokenStream
+        {
+            if (input.Len > 0)
+            {
+                MacroSpan.CallSite().Error(input.Trees[0].StringValue).Emit();
+            }
+            else
+            {
+                MacroSpan.CallSite().Error("compile error").Emit();
+            }
+            return TokenStream.Empty();
+        }
+
+        public procmacro $CompileWarning(TokenStream input) -> TokenStream
+        {
+            if (input.Len > 0)
+            {
+                MacroSpan.CallSite().Warning(input.Trees[0].StringValue).Emit();
+            }
+            else
+            {
+                MacroSpan.CallSite().Warning("compile warning").Emit();
+            }
+            return TokenStream.Empty();
+        }
         """;
 
     [Fact]
@@ -80,7 +151,7 @@ public sealed partial class MacroTests
             }
 
             [Inline]
-            [derive(Serialize, Eq)]
+            [$Derive(Serialize, Eq)]
             public struct User
             {
                 [json]
@@ -111,7 +182,7 @@ public sealed partial class MacroTests
 
             public attribute Tag;
 
-            public procmacro attr $WrapA(TokenStream args, TokenStream target) -> TokenStream
+            public procmacro attribute $WrapA(TokenStream args, TokenStream target) -> TokenStream
             {
                 return $Quote {
                     public struct MarkerA;
@@ -119,7 +190,7 @@ public sealed partial class MacroTests
                 };
             }
 
-            public procmacro attr $WrapB(TokenStream args, TokenStream target) -> TokenStream
+            public procmacro attribute $WrapB(TokenStream args, TokenStream target) -> TokenStream
             {
                 return $Quote {
                     public struct MarkerB;
@@ -181,7 +252,7 @@ public sealed partial class MacroTests
             {{MacroPrelude}}
             {{ProcMacroPrelude}}
 
-            [IntrinsicConstType("MacroSpan")]
+            [IntrinsicConstType("MacroDelimiter")]
             public struct NonConstSpan;
 
             public struct Host
@@ -194,6 +265,96 @@ public sealed partial class MacroTests
         Assert.True(compilation.HasErrors);
         Assert.Contains(compilation.Diagnostics, d => d.Code == "MH0541" && d.Message.Contains("NonConstSpan") && d.Message.Contains("constonly"));
         Assert.Contains(compilation.Diagnostics, d => d.Code == "MH0541" && d.Message.Contains("BadMethod") && d.Message.Contains("constonly"));
+    }
+
+    [Fact]
+    public void EmptyAndMinimalCompilations_WithoutIntrinsics_CompileCleanly()
+    {
+        var emptySource = Compilation.FromSource("");
+        Assert.False(emptySource.HasErrors, string.Join("\n", emptySource.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
+
+        var commentOnly = Compilation.FromSource("// zero declarations\n");
+        Assert.False(commentOnly.HasErrors, string.Join("\n", commentOnly.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
+
+        var emptyFiles = Compilation.FromFiles([]);
+        Assert.False(emptyFiles.HasErrors, string.Join("\n", emptyFiles.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
+
+        var minimalCode = Compilation.FromSource("""
+            public struct Leaf;
+            public struct Holder
+            {
+                public Leaf leaf;
+            }
+            """);
+        Assert.False(minimalCode.HasErrors, string.Join("\n", minimalCode.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
+    }
+
+    [Fact]
+    public void ProcMacro_Derive_StdCoreAndValidation_ChecksAttributesAndArguments()
+    {
+        string stdCore = File.ReadAllText(TestWorkspaceHelper.GetFile("Std.Core.mh"));
+        var valid = Compilation.FromSource($$"""
+            {{stdCore}}
+
+            using Std;
+
+            [DeriveHelper(tag)]
+            public procmacro derive AutoTag(TokenStream item) -> TokenStream
+            {
+                return $Quote {
+                    public struct AutoTagMarker;
+                };
+            }
+
+            [$Derive(AutoTag)]
+            public struct Item
+            {
+                [tag]
+                public Int32 id;
+            }
+            """);
+
+        Assert.False(valid.HasErrors, string.Join("\n", valid.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
+        var deriveHelperAttr = valid.Context!.DiscoveredOperators.DeriveHelperAttribute;
+        Assert.NotNull(deriveHelperAttr);
+        Assert.True(deriveHelperAttr!.Flags.HasFlag(AttributeFlags.Const));
+        Assert.True(valid.Context.IsCompileTimeOnlySymbol(deriveHelperAttr));
+
+        var structs = valid.SyntaxTrees[0].Root.Members.OfType<TopLevelTypeDeclaration>()
+            .Select(t => t.Type.Name.ToString())
+            .ToList();
+        Assert.Contains("Item", structs);
+        Assert.Contains("AutoTagMarker", structs);
+
+        var invalid = Compilation.FromSource($$"""
+            {{MacroPrelude}}
+            {{ProcMacroPrelude}}
+
+            public procmacro derive Good(TokenStream item) -> TokenStream
+            {
+                return $Quote {
+                    public struct GoodMarker;
+                };
+            }
+
+            [$Derive()]
+            public struct EmptyDerive;
+
+            [$Derive(123)]
+            public struct BadArgDerive;
+
+            [derive(Good)]
+            public struct LegacySyntaxRejected;
+
+            [IntrinsicMacro("DoesNotExist")]
+            public macro $UnknownKind;
+            """);
+
+        Assert.Contains(invalid.Diagnostics, d => d.Code == "MH0612" && d.Message.Contains("procmacro derive"));
+        Assert.Contains(invalid.Diagnostics, d => d.Code == "MH0612" && d.Message.Contains("identifier"));
+        Assert.Contains(invalid.Diagnostics, d => d.Code == "MH0541" && d.Message.Contains("DoesNotExist"));
+        Assert.True(invalid.HasErrors);
+        Assert.DoesNotContain(invalid.SyntaxTrees[0].Root.Members.OfType<TopLevelTypeDeclaration>(), t => t.Type.Name.ToString() == "GoodMarker");
     }
 }
 

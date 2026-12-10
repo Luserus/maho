@@ -435,7 +435,7 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
         var result = new List<TypeRef>(baseClause.BaseTypes.Count);
         var seenInterfacesInClause = new List<(SymbolHandle IfaceH, TypeRef InterfaceType)>();
         var unwrappedOwnerH = context.UnwrapAlias(ownerHandle);
-        bool isOwnerIntrinsic = !isExtension && context.DiscoveredIntrinsics.TryGetIntrinsicName(unwrappedOwnerH, out _);
+        bool isOwnerIntrinsic = !isExtension && context.DiscoveredIntrinsics.IsIntrinsicType(unwrappedOwnerH);
         bool isOwnerInterface = !isExtension && context.GetSymbol(ownerHandle) switch
         {
             TypeSymbol ots => ots.TypeKind == TypeKind.Interface,
@@ -501,7 +501,7 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
                 {
                     context.Diagnostics.ReportInheritanceOrOverrideError(
                         item.Type.GetSpan() ?? default,
-                        "'derived' generic type argument can only be used inside a base interface's generic arguments",
+                        "'derive' generic type argument can only be used inside a base interface's generic arguments",
                         item.GetSource());
                 }
                 continue;
@@ -663,20 +663,20 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
     /// </summary>
     private void ApplyImplicitStructBasesCore(SymbolHandle handle, string typeName, IReadOnlyList<TypeRef> existingBases, TypeDeclaration? syntax, Action<List<TypeRef>> setBaseTypes)
     {
-        bool isValueType = context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.ValueType, out var valTypeH) && handle == valTypeH;
-        bool isNever = context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Never, out var neverH) && handle == neverH;
-        bool isStruct = context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Struct, out var structH) && handle == structH;
-        bool isSlice = context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Slice, out var sliceH) && handle == sliceH;
-        bool isArray = context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Array, out var arrayH) && handle == arrayH;
-        bool isMetadata = context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Metadata, out var metaH) && handle == metaH;
-        bool isEnum = context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Enum, out var enumH) && handle == enumH;
-        bool isFunction = context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Function, out var fnH) && handle == fnH;
-        bool isDelegate = context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Delegate, out var delH) && handle == delH;
-        bool isTuple = context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Tuple, out var tupleH) && handle == tupleH;
-        bool isPointer = context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Pointer, out var ptrH) && handle == ptrH;
-        bool isMutPointer = context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.MutablePointer, out var mutPtrH) && handle == mutPtrH;
-        bool isReference = context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Reference, out var refH) && handle == refH;
-        bool isMutReference = context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.MutableReference, out var mutRefH) && handle == mutRefH;
+        bool isValueType = context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.ValueType, out var valTypeH) && handle == valTypeH;
+        bool isNever = context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Never, out var neverH) && handle == neverH;
+        bool isStruct = context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Struct, out var structH) && handle == structH;
+        bool isSlice = context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Slice, out var sliceH) && handle == sliceH;
+        bool isArray = context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Array, out var arrayH) && handle == arrayH;
+        bool isMetadata = context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Metadata, out var metaH) && handle == metaH;
+        bool isEnum = context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Enum, out var enumH) && handle == enumH;
+        bool isFunction = context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Function, out var fnH) && handle == fnH;
+        bool isDelegate = context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Delegate, out var delH) && handle == delH;
+        bool isTuple = context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Tuple, out var tupleH) && handle == tupleH;
+        bool isPointer = context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Pointer, out var ptrH) && handle == ptrH;
+        bool isMutPointer = context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.MutablePointer, out var mutPtrH) && handle == mutPtrH;
+        bool isReference = context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Reference, out var refH) && handle == refH;
+        bool isMutReference = context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.MutableReference, out var mutRefH) && handle == mutRefH;
 
         if (isValueType || isNever || isStruct || isSlice || isArray || isMetadata || isEnum || isFunction || isDelegate || isTuple || isPointer || isMutPointer || isReference || isMutReference)
             return;
@@ -726,8 +726,8 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
     /// </summary>
     private void ApplyImplicitEnumBasesCore(SymbolHandle handle, string typeName, IReadOnlyList<TypeRef> existingBases, TypeDeclaration? syntax, Action<List<TypeRef>> setBaseTypes)
     {
-        bool isValueType = context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.ValueType, out var valTypeH) && handle == valTypeH;
-        bool isEnum = context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Enum, out var enumH) && handle == enumH;
+        bool isValueType = context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.ValueType, out var valTypeH) && handle == valTypeH;
+        bool isEnum = context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Enum, out var enumH) && handle == enumH;
 
         if (isValueType || isEnum)
             return;
@@ -795,8 +795,8 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
         TextSpan span,
         SourceText? source)
     {
-        context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Copy, out var copyIntrinsicH);
-        context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Move, out var moveIntrinsicH);
+        context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Copy, out var copyIntrinsicH);
+        context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Move, out var moveIntrinsicH);
 
         bool declaresDestructor = false;
         bool declaresCopy = false;
@@ -885,8 +885,8 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
             var bSym = context.GetSymbol(ubh);
             if (bSym is TypeSymbol { TypeKind: TypeKind.Interface } or NestedTypeSymbol { TypeKind: TypeKind.Interface })
                 continue;
-            if (context.DiscoveredIntrinsics.TryGetIntrinsicName(ubh, out var intrName) &&
-                intrName is KnownIntrinsics.ValueType or KnownIntrinsics.Struct or KnownIntrinsics.Enum)
+            if (context.DiscoveredIntrinsics.TryGetKind(ubh, out var intrKind) &&
+                intrKind is IntrinsicTypeKind.ValueType or IntrinsicTypeKind.Struct or IntrinsicTypeKind.Enum)
                 continue;
 
             if (classifier.Classify(TypeRef.Resolved(ubh)) == Ownership.OwnershipKind.Move)
@@ -914,8 +914,8 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
     /// </summary>
     private void SynthesizeImplicitTransferConformances()
     {
-        context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Copy, out var copyH);
-        context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Move, out var moveH);
+        context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Copy, out var copyH);
+        context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Move, out var moveH);
         if (copyH == default && moveH == default)
             return;
 
@@ -923,12 +923,12 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
 
         void TrySynthesizeForType(Symbol sym, SymbolHandle typeHandle, TypeKind kind, IReadOnlyList<SymbolHandle> gps)
         {
-            if (kind == TypeKind.Interface || sym.Name.Text == "_")
+            if (kind == TypeKind.Interface || sym.Name.IsWildcard)
                 return;
 
             var unwrapped = context.UnwrapAlias(typeHandle);
-            if (context.DiscoveredIntrinsics.TryGetIntrinsicName(unwrapped, out var intrName) &&
-                intrName is KnownIntrinsics.Never or KnownIntrinsics.ValueType or KnownIntrinsics.Struct or KnownIntrinsics.Enum)
+            if (context.DiscoveredIntrinsics.TryGetKind(unwrapped, out var intrKind) &&
+                intrKind is IntrinsicTypeKind.Never or IntrinsicTypeKind.ValueType or IntrinsicTypeKind.Struct or IntrinsicTypeKind.Enum)
                 return;
 
             var selfRef = BuildSelfTypeRef(unwrapped, sym.Name.Text, gps);
@@ -981,8 +981,8 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
     /// </summary>
     private void ValidateCallableImplementation(IReadOnlyList<TypeRef> baseTypes, SymbolHandle typeHandle, string typeName, TextSpan span, SourceText? source)
     {
-        bool isFunction = context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Function, out var fnH) && typeHandle == fnH;
-        bool isDelegate = context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Delegate, out var delH) && typeHandle == delH;
+        bool isFunction = context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Function, out var fnH) && typeHandle == fnH;
+        bool isDelegate = context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Delegate, out var delH) && typeHandle == delH;
         if (!isFunction && !isDelegate)
             return;
 
@@ -1210,7 +1210,7 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
         if (isInheritedTypeAncestor && context.IsNonInheritInterface(unwrappedRequired))
             return false;
 
-        if (context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Layout, out var layoutH) && unwrappedRequired == layoutH)
+        if (context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Layout, out var layoutH) && unwrappedRequired == layoutH)
             return true;
 
         if (!visited.Add(candidate))
@@ -1220,7 +1220,7 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
         bool candidateIsInterface = candidateSym is TypeSymbol { TypeKind: TypeKind.Interface }
             or NestedTypeSymbol { TypeKind: TypeKind.Interface };
 
-        if (context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Sized, out var sizedH) && unwrappedRequired == sizedH)
+        if (context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Sized, out var sizedH) && unwrappedRequired == sizedH)
         {
             if (unwrappedCandidate.Kind == SymbolKind.GenericParameter)
                 return context.GetGenericParameterSymbol(unwrappedCandidate)?.RequiresSized(context) ?? true;
@@ -1228,7 +1228,7 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
                 return TypeRef.Resolved(unwrappedCandidate).IsSized(context);
         }
 
-        if (context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Unsized, out var unsizedH) && unwrappedRequired == unsizedH)
+        if (context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Unsized, out var unsizedH) && unwrappedRequired == unsizedH)
         {
             if (unwrappedCandidate.Kind == SymbolKind.GenericParameter)
             {
@@ -1244,13 +1244,13 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
             }
         }
 
-        if (context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Transfer, out var transferH) && unwrappedRequired == transferH)
+        if (context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Transfer, out var transferH) && unwrappedRequired == transferH)
         {
             if (unwrappedCandidate.Kind == SymbolKind.GenericParameter || !candidateIsInterface)
                 return true;
         }
 
-        if (context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Copy, out var copyH) && unwrappedRequired == copyH)
+        if (context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Copy, out var copyH) && unwrappedRequired == copyH)
         {
             if (!candidateIsInterface && unwrappedCandidate.Kind != SymbolKind.GenericParameter)
             {
@@ -1260,7 +1260,7 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
             }
         }
 
-        if (context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Move, out var moveH) && unwrappedRequired == moveH)
+        if (context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Move, out var moveH) && unwrappedRequired == moveH)
         {
             if (unwrappedCandidate.Kind == SymbolKind.GenericParameter)
             {
@@ -1354,13 +1354,13 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
     {
         var unwrappedRequired = context.UnwrapAlias(requiredHandle);
 
-        if (context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Transfer, out var transferH) && unwrappedRequired == transferH)
+        if (context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Transfer, out var transferH) && unwrappedRequired == transferH)
         {
             satisfied = true;
             return true;
         }
 
-        if (context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Copy, out var copyH) && unwrappedRequired == copyH)
+        if (context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Copy, out var copyH) && unwrappedRequired == copyH)
         {
             if (argType.Handle is { Kind: SymbolKind.GenericParameter } gpH)
                 satisfied = context.GetGenericParameterSymbol(gpH)?.RequiresCopy(context) == true;
@@ -1369,7 +1369,7 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
             return true;
         }
 
-        if (context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Move, out var moveH) && unwrappedRequired == moveH)
+        if (context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Move, out var moveH) && unwrappedRequired == moveH)
         {
             if (argType.Handle is { Kind: SymbolKind.GenericParameter } gpH)
                 satisfied = context.GetGenericParameterSymbol(gpH)?.RequiresMoveOnly(context) == true;

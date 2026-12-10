@@ -25,8 +25,10 @@ internal sealed class MacroExpansionPass : ResolutionPass
         var intrinsicMacroAttrNames = new HashSet<string>(StringComparer.Ordinal);
         var scopeIndex = new MacroScopeIndex();
 
-        if (context.DiscoveredOperators.IntrinsicMacroAttribute is { } discMacroAttr)
-            intrinsicMacroAttrNames.Add(discMacroAttr.Name.Text);
+        IntrinsicDiscoveryPass.DiscoverMacroAndAttributeIntrinsics(
+            context,
+            intrinsicMacroAttrNames,
+            context.DeriveHelperAttributes);
 
         foreach (var macroSymbol in context.MacroSymbols)
         {
@@ -40,21 +42,18 @@ internal sealed class MacroExpansionPass : ResolutionPass
                 ? tree.SourceText
                 : (tree.Root.GetSource() ?? (tree.Root.Members.Count > 0 ? tree.Root.Members[0].GetSource() : null) ?? tree.SourceText);
             scopeIndex.AddCompilationUnit(tree.Root, src, isExternalProject: false, projectName: context.ModuleName);
-            CollectMacros(tree.Root.Members, macroTable, literalMacroTable, intrinsicMacroAttrNames);
+            CollectMacros(tree.Root.Members, macroTable, literalMacroTable);
         }
 
         foreach (var project in context.ReferencedProjects)
         {
-            if (project.DiscoveredOperators.IntrinsicMacroAttribute is { } projMacroAttr)
-                intrinsicMacroAttrNames.Add(projMacroAttr.Name.Text);
-
             foreach (var tree in project.SyntaxTrees)
             {
                 var src = tree.FilePath != "<single-file>"
                     ? tree.SourceText
                     : (tree.Root.GetSource() ?? (tree.Root.Members.Count > 0 ? tree.Root.Members[0].GetSource() : null) ?? tree.SourceText);
                 scopeIndex.AddCompilationUnit(tree.Root, src, isExternalProject: true, projectName: project.ModuleName);
-                CollectMacros(tree.Root.Members, macroTable, literalMacroTable, intrinsicMacroAttrNames);
+                CollectMacros(tree.Root.Members, macroTable, literalMacroTable);
             }
         }
 
@@ -102,13 +101,12 @@ internal sealed class MacroExpansionPass : ResolutionPass
     }
 
     /// <summary>
-    /// Recursively collects macro, literal-macro, and <c>[IntrinsicMacro]</c> declarations from top-level members.
+    /// Recursively collects declarative and literal macro declarations from top-level members.
     /// </summary>
     private static void CollectMacros(
         IEnumerable<TopLevel> members,
         Dictionary<SymbolPart, MacroDeclaration> macroTable,
-        Dictionary<(LiteralMacroKind Kind, string Suffix), LiteralMacroDeclaration> literalMacroTable,
-        HashSet<string> intrinsicMacroAttrNames)
+        Dictionary<(LiteralMacroKind Kind, string Suffix), LiteralMacroDeclaration> literalMacroTable)
     {
         foreach (var member in members)
         {
@@ -116,27 +114,24 @@ internal sealed class MacroExpansionPass : ResolutionPass
                 literalMacroTable[(litDecl.LiteralMacro.LiteralKind, litDecl.LiteralMacro.Suffix.Value)] = litDecl.LiteralMacro;
             else if (member is TopLevelMacroDeclaration macroDecl)
                 macroTable[new SymbolPart(macroDecl.Macro.Name)] = macroDecl.Macro;
-            else if (member is TopLevelAttributeDeclaration attrDecl && IsIntrinsicMacroAttributeDecl(attrDecl.Attribute))
-                intrinsicMacroAttrNames.Add(GetLastNameSegment(attrDecl.Attribute.Name));
             else if (member is TopLevelBlockDeclaration topBlock)
-                CollectMacros(topBlock.Members, macroTable, literalMacroTable, intrinsicMacroAttrNames);
+                CollectMacros(topBlock.Members, macroTable, literalMacroTable);
             else if (member is NamespaceDeclaration ns && ns.Body is NamespaceBlockBody nsBody)
-                CollectMacros(nsBody.Members, macroTable, literalMacroTable, intrinsicMacroAttrNames);
+                CollectMacros(nsBody.Members, macroTable, literalMacroTable);
             else if (member is TopLevelTypeDeclaration typeDecl && typeDecl.Type.Body is TypeBlockBody body)
-                CollectMemberMacros(body.Members, macroTable, literalMacroTable, intrinsicMacroAttrNames);
+                CollectMemberMacros(body.Members, macroTable, literalMacroTable);
             else if (member is TopLevelFunctionDeclaration funcDecl && funcDecl.Function.Body is FunctionBlockBody funcBody)
-                CollectLocalMacros(funcBody.Locals, macroTable, literalMacroTable, intrinsicMacroAttrNames);
+                CollectLocalMacros(funcBody.Locals, macroTable, literalMacroTable);
         }
     }
 
     /// <summary>
-    /// Recursively collects macro, literal-macro, and <c>[IntrinsicMacro]</c> declarations from type members.
+    /// Recursively collects declarative and literal macro declarations from type members.
     /// </summary>
     private static void CollectMemberMacros(
         IEnumerable<Member> members,
         Dictionary<SymbolPart, MacroDeclaration> macroTable,
-        Dictionary<(LiteralMacroKind Kind, string Suffix), LiteralMacroDeclaration> literalMacroTable,
-        HashSet<string> intrinsicMacroAttrNames)
+        Dictionary<(LiteralMacroKind Kind, string Suffix), LiteralMacroDeclaration> literalMacroTable)
     {
         foreach (var member in members)
         {
@@ -144,23 +139,20 @@ internal sealed class MacroExpansionPass : ResolutionPass
                 literalMacroTable[(litDecl.LiteralMacro.LiteralKind, litDecl.LiteralMacro.Suffix.Value)] = litDecl.LiteralMacro;
             else if (member is MemberMacroDeclaration innerMacro)
                 macroTable[new SymbolPart(innerMacro.Macro.Name)] = innerMacro.Macro;
-            else if (member is MemberAttributeDeclaration attrDecl && IsIntrinsicMacroAttributeDecl(attrDecl.Attribute))
-                intrinsicMacroAttrNames.Add(GetLastNameSegment(attrDecl.Attribute.Name));
             else if (member is MemberTypeDeclaration innerType && innerType.Type.Body is TypeBlockBody innerBody)
-                CollectMemberMacros(innerBody.Members, macroTable, literalMacroTable, intrinsicMacroAttrNames);
+                CollectMemberMacros(innerBody.Members, macroTable, literalMacroTable);
             else if (member is MemberFunctionDeclaration methodDecl && methodDecl.Function.Body is FunctionBlockBody methodBody)
-                CollectLocalMacros(methodBody.Locals, macroTable, literalMacroTable, intrinsicMacroAttrNames);
+                CollectLocalMacros(methodBody.Locals, macroTable, literalMacroTable);
         }
     }
 
     /// <summary>
-    /// Recursively collects macro, literal-macro, and <c>[IntrinsicMacro]</c> declarations from local statements and nested blocks.
+    /// Recursively collects declarative and literal macro declarations from local statements and nested blocks.
     /// </summary>
     private static void CollectLocalMacros(
         IEnumerable<Local> locals,
         Dictionary<SymbolPart, MacroDeclaration> macroTable,
-        Dictionary<(LiteralMacroKind Kind, string Suffix), LiteralMacroDeclaration> literalMacroTable,
-        HashSet<string> intrinsicMacroAttrNames)
+        Dictionary<(LiteralMacroKind Kind, string Suffix), LiteralMacroDeclaration> literalMacroTable)
     {
         foreach (var local in locals)
         {
@@ -168,42 +160,16 @@ internal sealed class MacroExpansionPass : ResolutionPass
                 literalMacroTable[(litDecl.LiteralMacro.LiteralKind, litDecl.LiteralMacro.Suffix.Value)] = litDecl.LiteralMacro;
             else if (local is LocalMacroDeclaration localMacro)
                 macroTable[new SymbolPart(localMacro.Macro.Name)] = localMacro.Macro;
-            else if (local is LocalAttributeDeclaration attrDecl && IsIntrinsicMacroAttributeDecl(attrDecl.Attribute))
-                intrinsicMacroAttrNames.Add(GetLastNameSegment(attrDecl.Attribute.Name));
             else if (local is LocalExpressionStatement exprStmt && exprStmt.Expression is BlockExpression block)
-                CollectLocalMacros(block.Locals, macroTable, literalMacroTable, intrinsicMacroAttrNames);
+                CollectLocalMacros(block.Locals, macroTable, literalMacroTable);
             else if (local is LocalExpressionStatement constStmt && constStmt.Expression is ConstExpression constExpr)
-                CollectLocalMacros(constExpr.Body.Locals, macroTable, literalMacroTable, intrinsicMacroAttrNames);
+                CollectLocalMacros(constExpr.Body.Locals, macroTable, literalMacroTable);
             else if (local is LocalFunctionDeclaration localFunc && localFunc.Function.Body is FunctionBlockBody funcBody)
-                CollectLocalMacros(funcBody.Locals, macroTable, literalMacroTable, intrinsicMacroAttrNames);
+                CollectLocalMacros(funcBody.Locals, macroTable, literalMacroTable);
             else if (local is LocalTypeDeclaration localType && localType.Type.Body is TypeBlockBody typeBody)
-                CollectMemberMacros(typeBody.Members, macroTable, literalMacroTable, intrinsicMacroAttrNames);
+                CollectMemberMacros(typeBody.Members, macroTable, literalMacroTable);
         }
     }
-
-    /// <summary>
-    /// Returns whether <paramref name="sig"/> declares the <c>intrinsic</c> <c>IntrinsicMacro</c> attribute.
-    /// </summary>
-    private static bool IsIntrinsicMacroAttributeDecl(AttributeSignature sig)
-    {
-        foreach (var mod in sig.Modifiers)
-        {
-            if (mod.MatchingKind is MatchingKeywordKind.Intrinsic &&
-                GetLastNameSegment(sig.Name) == KnownIntrinsics.IntrinsicMacroAttribute)
-                return true;
-        }
-        return false;
-    }
-
-    /// <summary>
-    /// Returns the rightmost identifier segment text of a possibly qualified <see cref="NamedSyntax"/>.
-    /// </summary>
-    private static string GetLastNameSegment(NamedSyntax name) => name switch
-    {
-        QualifiedName q when q.Parts.Count > 0 => GetLastNameSegment(q.Parts[^1]),
-        ScopeQualifiedName sq => GetLastNameSegment(sq.MemberName),
-        _ => name.ToString() ?? string.Empty
-    };
 
     /// <summary>
     /// Builds a child <see cref="MacroLookupScope"/> incorporating <c>using</c> and <c>extern using</c> directives from top-level members.

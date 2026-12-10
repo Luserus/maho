@@ -520,28 +520,28 @@ internal sealed partial class IntrinsicDiscoveryPass
             {
                 var baseHandle = ResolveTypeSymbolByName(gen.Name.Value, scope, 1);
                 var targetSym = context.GetSymbol(ptrHandle);
-                if (baseHandle == ptrHandle || (targetSym is not null && gen.Name.Value == targetSym.Name.Text))
+                if (baseHandle == ptrHandle || (targetSym is not null && gen.Name.Matches(targetSym.Name.AsSpan())))
                     return true;
             }
-            if (context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.MutablePointer, out var mutPtrHandle))
+            if (context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.MutablePointer, out var mutPtrHandle))
             {
                 var baseHandle = ResolveTypeSymbolByName(gen.Name.Value, scope, 1);
                 var targetSym = context.GetSymbol(mutPtrHandle);
-                if (baseHandle == mutPtrHandle || (targetSym is not null && gen.Name.Value == targetSym.Name.Text))
+                if (baseHandle == mutPtrHandle || (targetSym is not null && gen.Name.Matches(targetSym.Name.AsSpan())))
                     return true;
             }
-            if (context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Reference, out var refHandle))
+            if (context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Reference, out var refHandle))
             {
                 var baseHandle = ResolveTypeSymbolByName(gen.Name.Value, scope, 1);
                 var targetSym = context.GetSymbol(refHandle);
-                if (baseHandle == refHandle || (targetSym is not null && gen.Name.Value == targetSym.Name.Text))
+                if (baseHandle == refHandle || (targetSym is not null && gen.Name.Matches(targetSym.Name.AsSpan())))
                     return true;
             }
-            if (context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.MutableReference, out var mutRefHandle))
+            if (context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.MutableReference, out var mutRefHandle))
             {
                 var baseHandle = ResolveTypeSymbolByName(gen.Name.Value, scope, 1);
                 var targetSym = context.GetSymbol(mutRefHandle);
-                if (baseHandle == mutRefHandle || (targetSym is not null && gen.Name.Value == targetSym.Name.Text))
+                if (baseHandle == mutRefHandle || (targetSym is not null && gen.Name.Matches(targetSym.Name.AsSpan())))
                     return true;
             }
         }
@@ -559,7 +559,7 @@ internal sealed partial class IntrinsicDiscoveryPass
         // Case 1: T& syntax (ModifiedType with ReferenceTypeModifier)
         if (syntax is ModifiedType { Modifier: ReferenceTypeModifier } refType)
         {
-            if (genericParam is not null && refType.Type is SimpleType simple && simple.Name.Value == genericParam.Name.Text)
+            if (genericParam is not null && refType.Type is SimpleType simple && simple.Name.Matches(genericParam.Name.AsSpan()))
                 return true;
 
             var innerHandle = ResolveGenericOrTypeSymbol(refType.Type, scope);
@@ -569,16 +569,16 @@ internal sealed partial class IntrinsicDiscoveryPass
         // Case 2: Reference<T> or MutableReference<T> syntax (GenericType)
         if (syntax is GenericType gen && gen.GenericArguments.Count == 1)
         {
-            if (context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Reference, out var refHandle))
+            if (context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Reference, out var refHandle))
             {
                 var baseHandle = ResolveTypeSymbolByName(gen.Name.Value, scope, gen.GenericArguments.Count);
                 var targetSym = context.GetSymbol(refHandle);
 
-                if (baseHandle == refHandle || (targetSym is not null && gen.Name.Value == targetSym.Name.Text))
+                if (baseHandle == refHandle || (targetSym is not null && gen.Name.Matches(targetSym.Name.AsSpan())))
                 {
                     var argName = GetGenericArgumentName(gen.GenericArguments[0]);
 
-                    if (genericParam is not null && argName == genericParam.Name.Text)
+                    if (genericParam is not null && argName is not null && genericParam.Name.MatchesText(argName))
                         return true;
 
                     var innerHandle = ResolveGenericOrTypeSymbol(gen.GenericArguments[0], scope);
@@ -586,16 +586,16 @@ internal sealed partial class IntrinsicDiscoveryPass
                 }
             }
 
-            if (context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.MutableReference, out var mutRefHandle))
+            if (context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.MutableReference, out var mutRefHandle))
             {
                 var baseHandle = ResolveTypeSymbolByName(gen.Name.Value, scope, gen.GenericArguments.Count);
                 var targetSym = context.GetSymbol(mutRefHandle);
 
-                if (baseHandle == mutRefHandle || (targetSym is not null && gen.Name.Value == targetSym.Name.Text))
+                if (baseHandle == mutRefHandle || (targetSym is not null && gen.Name.Matches(targetSym.Name.AsSpan())))
                 {
                     var argName = GetGenericArgumentName(gen.GenericArguments[0]);
 
-                    if (genericParam is not null && argName == genericParam.Name.Text)
+                    if (genericParam is not null && argName is not null && genericParam.Name.MatchesText(argName))
                         return true;
 
                     var innerHandle = ResolveGenericOrTypeSymbol(gen.GenericArguments[0], scope);
@@ -618,7 +618,7 @@ internal sealed partial class IntrinsicDiscoveryPass
         // Case 1: T* syntax (ModifiedType with PointerTypeModifier)
         if (syntax is ModifiedType { Modifier: PointerTypeModifier } ptrType)
         {
-            if (genericParam is not null && ptrType.Type is SimpleType simple && simple.Name.Value == genericParam.Name.Text)
+            if (genericParam is not null && ptrType.Type is SimpleType simple && simple.Name.Matches(genericParam.Name.AsSpan()))
                 return true;
 
             var innerHandle = ResolveGenericOrTypeSymbol(ptrType.Type, scope);
@@ -628,16 +628,16 @@ internal sealed partial class IntrinsicDiscoveryPass
         // Case 2: Pointer<T> syntax (GenericType)
         if (syntax is GenericType gen && gen.GenericArguments.Count == 1)
         {
-            if (context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Pointer, out var pointerHandle))
+            if (context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Pointer, out var pointerHandle))
             {
                 var baseHandle = ResolveTypeSymbolByName(gen.Name.Value, scope, gen.GenericArguments.Count);
                 var targetSym = context.GetSymbol(pointerHandle);
 
-                if (baseHandle == pointerHandle || (targetSym is not null && gen.Name.Value == targetSym.Name.Text))
+                if (baseHandle == pointerHandle || (targetSym is not null && gen.Name.Matches(targetSym.Name.AsSpan())))
                 {
                     var argName = GetGenericArgumentName(gen.GenericArguments[0]);
 
-                    if (genericParam is not null && argName == genericParam.Name.Text)
+                    if (genericParam is not null && argName is not null && genericParam.Name.MatchesText(argName))
                         return true;
 
                     var innerHandle = ResolveGenericOrTypeSymbol(gen.GenericArguments[0], scope);
@@ -645,16 +645,16 @@ internal sealed partial class IntrinsicDiscoveryPass
                 }
             }
 
-            if (context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.MutablePointer, out var mutPtrHandle))
+            if (context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.MutablePointer, out var mutPtrHandle))
             {
                 var baseHandle = ResolveTypeSymbolByName(gen.Name.Value, scope, gen.GenericArguments.Count);
                 var targetSym = context.GetSymbol(mutPtrHandle);
 
-                if (baseHandle == mutPtrHandle || (targetSym is not null && gen.Name.Value == targetSym.Name.Text))
+                if (baseHandle == mutPtrHandle || (targetSym is not null && gen.Name.Matches(targetSym.Name.AsSpan())))
                 {
                     var argName = GetGenericArgumentName(gen.GenericArguments[0]);
 
-                    if (genericParam is not null && argName == genericParam.Name.Text)
+                    if (genericParam is not null && argName is not null && genericParam.Name.MatchesText(argName))
                         return true;
 
                     var innerHandle = ResolveGenericOrTypeSymbol(gen.GenericArguments[0], scope);

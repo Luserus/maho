@@ -19,7 +19,7 @@ internal sealed partial class ExpressionResolutionPass
     /// <param name="scope">The current lexical scope.</param>
     /// <param name="containingFunction">Handle to the enclosing function or method symbol.</param>
     /// <returns>The resolved type of the member, or <see cref="TypeRef.Error"/>/<see cref="TypeRef.Unresolved"/> on failure.</returns>
-    private TypeRef ResolveMemberAccess(MemberAccessExpression access, Scope scope, SymbolHandle containingFunction)
+    private TypeRef ResolveMemberAccess(MemberAccessExpression access, Scope scope, SymbolHandle containingFunction, TypeRef? receiverTypeOverride = null)
     {
         if (context.ResolvedTree.TryGetReference(access, out var existingRef))
         {
@@ -28,7 +28,7 @@ internal sealed partial class ExpressionResolutionPass
                 return GetTypeFromSymbol(existingSym);
         }
 
-        var receiverType = ResolveExpression(access.Expression, scope, containingFunction);
+        var receiverType = receiverTypeOverride ?? ResolveExpression(access.Expression, scope, containingFunction);
         var memberName = access.Identifier.Value;
 
         // Module-qualified namespace chain: ModA::Ns.Sub.Symbol or global::Ns.Symbol
@@ -103,9 +103,20 @@ internal sealed partial class ExpressionResolutionPass
             return TypeRef.Error;
         }
 
-        // If receiver is an uncollapsed literal, defer resolution until collapsed
+        // If receiver is an uncollapsed literal, expose built-in const literal methods directly
+        // or defer resolution until the literal receiver is collapsed.
         if (receiverType.IsLiteral)
         {
+            if (KnownIntrinsics.TryGetBuiltInConstLiteralMethodReturn(
+                    receiverType.AsLiteral!.LiteralKind,
+                    access.Identifier.AsSpan(),
+                    out var litRetKind))
+            {
+                var fnType = TypeRef.Function(TypeRef.Literal(litRetKind, ""), []);
+                context.SetExpressionType(access, fnType);
+                return fnType;
+            }
+
             return receiverType;
         }
 
@@ -122,33 +133,18 @@ internal sealed partial class ExpressionResolutionPass
         {
             if (TryResolveIndirectMemberAccessOperator(receiverType, out var opReturnType, out var arrowMethodHandle))
             {
-                if (arrowMethodHandle != default)
-                    context.ResolvedTree.AddArrowOperatorReference(access, arrowMethodHandle);
+                context.ResolvedTree.SetArrowOperatorHops(
+                    access,
+                    [new ResolvedTree.ArrowHopInfo(receiverType, arrowMethodHandle, opReturnType)],
+                    opReturnType);
 
                 if (access.Identifier.Kind is TokenKind.MinusGreaterThan)
-                {
                     return opReturnType;
-                }
 
-                bool unwrappedRef = false;
-                while (opReturnType.SpecialType is AliasSemanticType or DynSemanticType ||
-                       (!unwrappedRef && opReturnType.SpecialType is ReferenceSemanticType))
-                {
-                    if (opReturnType.SpecialType is ReferenceSemanticType rf)
-                    {
-                        opReturnType = rf.ElementType;
-                        unwrappedRef = true;
-                    }
-                    else
-                    {
-                        opReturnType = opReturnType.SpecialType is AliasSemanticType al
-                            ? al.TargetType
-                            : ((DynSemanticType)opReturnType.SpecialType!).TargetType;
-                    }
-                }
+                var unwrappedOpRet = UnwrapArrowReturnType(opReturnType);
                 receiverType = TypeRef.TryGetExplicitConformance(originalReceiverType, out var origArrowConf)
-                    ? TypeRef.Conformance(opReturnType, origArrowConf)
-                    : opReturnType;
+                    ? TypeRef.Conformance(unwrappedOpRet, origArrowConf)
+                    : unwrappedOpRet;
             }
             else
             {
@@ -163,12 +159,7 @@ internal sealed partial class ExpressionResolutionPass
         }
         else
         {
-            while (receiverType.SpecialType is AliasSemanticType or DynSemanticType)
-            {
-                receiverType = receiverType.SpecialType is AliasSemanticType alias
-                    ? alias.TargetType
-                    : ((DynSemanticType)receiverType.SpecialType!).TargetType;
-            }
+            receiverType = UnwrapAliasesAndDyn(receiverType);
         }
 
         // Check if access.Expression is a TypeSymbol (static access / enum variant)
@@ -189,6 +180,136 @@ internal sealed partial class ExpressionResolutionPass
                 isStaticAccessOnType = true;
             }
         }
+
+        if (isArrowAccess || isStaticAccessOnType || access.Dot.Kind != TokenKind.Dot)
+        {
+            if (TryResolveMemberOnReceiver(access, receiverType, originalReceiverType, memberName, isStaticAccessOnType, scope, containingFunction, out var resolved))
+                return resolved;
+
+            context.Diagnostics.ReportMemberNotFound(
+                access.Identifier.Span,
+                memberName,
+                originalReceiverType.ToQualifiedString(context),
+                labelTypeName: originalReceiverType.ToLabelString(context, scope),
+                source: access.GetSource());
+            return TypeRef.Error;
+        }
+
+        const int maxAutoDerefDepth = 16;
+        List<ResolvedTree.ArrowHopInfo>? autoDerefHops = null;
+        HashSet<TypeRef>? visitedTypes = null;
+        TypeRef currentType = receiverType;
+
+        for (int depth = 0; depth <= maxAutoDerefDepth; depth++)
+        {
+            currentType = UnwrapAliasesAndDyn(currentType);
+
+            if (TryResolveMemberOnReceiver(access, currentType, originalReceiverType, memberName, isStaticAccessOnType: false, scope, containingFunction, out var resolved))
+                return resolved;
+
+            if (depth == maxAutoDerefDepth || TypeRef.TryGetExplicitConformance(currentType, out _))
+                break;
+
+            visitedTypes ??= [];
+            if (!visitedTypes.Add(currentType))
+                break;
+
+            bool resolvedArrow = TryResolveIndirectMemberAccessOperator(
+                context,
+                currentType,
+                out var opReturnType,
+                out var arrowMethodHandle,
+                OperatorKind.IndirectMemberAccess);
+            if (!resolvedArrow)
+            {
+                bool isHopMutable = depth == 0
+                    ? EvaluatePlaceWritability(access.Expression, currentType, scope, containingFunction, allowUninitLocal: false, isAssignmentTarget: false)
+                    : autoDerefHops is { Count: > 0 } && IsTypeMutableIndirection(autoDerefHops[^1].RawReturnType);
+                if (isHopMutable)
+                {
+                    resolvedArrow = TryResolveIndirectMemberAccessOperator(
+                        context,
+                        currentType,
+                        out opReturnType,
+                        out arrowMethodHandle,
+                        OperatorKind.IndirectMemberAccessMut,
+                        allowMutableReceiverOnValuePlace: true);
+                }
+            }
+
+            if (!resolvedArrow)
+                break;
+
+            autoDerefHops ??= [];
+            autoDerefHops.Add(new ResolvedTree.ArrowHopInfo(currentType, arrowMethodHandle, opReturnType));
+            context.ResolvedTree.SetArrowOperatorHops(access, autoDerefHops, opReturnType);
+            currentType = UnwrapArrowReturnType(opReturnType);
+        }
+
+        if (autoDerefHops is { Count: > 0 })
+            context.ResolvedTree.ClearArrowOperatorHops(access);
+
+        context.Diagnostics.ReportMemberNotFound(
+            access.Identifier.Span,
+            memberName,
+            originalReceiverType.ToQualifiedString(context),
+            labelTypeName: originalReceiverType.ToLabelString(context, scope),
+            source: access.GetSource());
+        return TypeRef.Error;
+    }
+
+    /// <summary>Unwraps leading <see cref="AliasSemanticType"/> and <see cref="DynSemanticType"/> layers for direct member access.</summary>
+    private static TypeRef UnwrapAliasesAndDyn(TypeRef type)
+    {
+        while (type.SpecialType is AliasSemanticType or DynSemanticType)
+        {
+            type = type.SpecialType is AliasSemanticType alias
+                ? alias.TargetType
+                : ((DynSemanticType)type.SpecialType!).TargetType;
+        }
+        return type;
+    }
+
+    /// <summary>
+    /// Unwraps <see cref="AliasSemanticType"/>, <see cref="DynSemanticType"/>, and at most one <see cref="ReferenceSemanticType"/>
+    /// returned by an <c>Arrow</c>/<c>ArrowMut</c> operator.
+    /// </summary>
+    internal static TypeRef UnwrapArrowReturnType(TypeRef opReturnType)
+    {
+        bool unwrappedRef = false;
+        while (opReturnType.SpecialType is AliasSemanticType or DynSemanticType ||
+               (!unwrappedRef && opReturnType.SpecialType is ReferenceSemanticType))
+        {
+            if (opReturnType.SpecialType is ReferenceSemanticType rf)
+            {
+                opReturnType = rf.ElementType;
+                unwrappedRef = true;
+            }
+            else
+            {
+                opReturnType = opReturnType.SpecialType is AliasSemanticType al
+                    ? al.TargetType
+                    : ((DynSemanticType)opReturnType.SpecialType!).TargetType;
+            }
+        }
+        return opReturnType;
+    }
+
+    /// <summary>
+    /// Searches sum-type methods, explicit interface conformances, direct type hierarchy members, and visible extensions
+    /// on a single unwrapped <paramref name="receiverType"/>, returning <see langword="false"/> if no member was found.
+    /// </summary>
+    private bool TryResolveMemberOnReceiver(
+        MemberAccessExpression access,
+        TypeRef receiverType,
+        TypeRef originalReceiverType,
+        string memberName,
+        bool isStaticAccessOnType,
+        Scope scope,
+        SymbolHandle containingFunction,
+        out TypeRef resolvedType)
+    {
+        resolvedType = TypeRef.Unresolved;
 
         // Untagged union and sum type member safety checks (instance members only!)
         if (!isStaticAccessOnType)
@@ -236,7 +357,8 @@ internal sealed partial class ExpressionResolutionPass
                                 containingFunction,
                                 out var chosen))
                         {
-                            return TypeRef.Error;
+                            resolvedType = TypeRef.Error;
+                            return true;
                         }
                         declaredMethod = (MethodSymbol)chosen.Symbol;
                     }
@@ -248,7 +370,8 @@ internal sealed partial class ExpressionResolutionPass
                             isCall: false,
                             BuildAmbiguityCandidates(declaredMethods, includeParamSignature: true),
                             access.GetSource());
-                        return TypeRef.Error;
+                        resolvedType = TypeRef.Error;
+                        return true;
                     }
                 }
 
@@ -261,7 +384,8 @@ internal sealed partial class ExpressionResolutionPass
                             memberName,
                             (sumType as Symbol)?.Name.Text ?? receiverType.ToDisplayString(context),
                             access.GetSource());
-                        return TypeRef.Error;
+                        resolvedType = TypeRef.Error;
+                        return true;
                     }
 
                     // MH0608: Calling ordinary instance method on untagged sum type without @untagged flag
@@ -275,7 +399,7 @@ internal sealed partial class ExpressionResolutionPass
                     }
 
                     context.ResolvedTree.AddReference(access, ResolutionContext.GetHandle(declaredMethod));
-                    return FinalizeMethodMemberAccess(
+                    resolvedType = FinalizeMethodMemberAccess(
                         access,
                         declaredMethod,
                         receiverType,
@@ -283,6 +407,7 @@ internal sealed partial class ExpressionResolutionPass
                         isTypeAccess: false,
                         scope,
                         containingFunction);
+                    return true;
                 }
 
                 // MH0609: Calling variant-level method directly on sum type instance
@@ -363,7 +488,10 @@ internal sealed partial class ExpressionResolutionPass
                             ? [resolvedBaseSym]
                             : [];
                         if (ifaceMembers.Count == 0)
-                            return TypeRef.Error;
+                        {
+                            resolvedType = TypeRef.Error;
+                            return true;
+                        }
                     }
                     else
                     {
@@ -373,7 +501,8 @@ internal sealed partial class ExpressionResolutionPass
                             ifaceSymObj?.Name.Text ?? receiverType.ToDisplayString(context),
                             access.GetSource(),
                             BuildAmbiguityCandidates(ifaceAmbiguities, includeParamSignature: ifaceAmbiguities.All(static s => s is MethodSymbol or FunctionSymbol)));
-                        return TypeRef.Error;
+                        resolvedType = TypeRef.Error;
+                        return true;
                     }
                 }
 
@@ -381,7 +510,10 @@ internal sealed partial class ExpressionResolutionPass
                 {
                     Symbol? ifaceMember = SelectDirectMemberCandidate(ifaceMembers, memberName, isStaticAccessOnType, access, scope, containingFunction);
                     if (ifaceMember is null)
-                        return TypeRef.Error;
+                    {
+                        resolvedType = TypeRef.Error;
+                        return true;
+                    }
 
                     var ifaceMemberHandle = ResolutionContext.GetHandle(ifaceMember);
                     Symbol targetMember = ifaceMember;
@@ -453,7 +585,7 @@ internal sealed partial class ExpressionResolutionPass
                             scope,
                             containingFunction);
                     }
-                    return FinalizeMethodMemberAccess(
+                    resolvedType = FinalizeMethodMemberAccess(
                         access,
                         targetMember,
                         receiverType,
@@ -461,6 +593,7 @@ internal sealed partial class ExpressionResolutionPass
                         isTypeAccess: isStaticAccessOnType,
                         scope,
                         containingFunction);
+                    return true;
                 }
             }
 
@@ -508,7 +641,10 @@ internal sealed partial class ExpressionResolutionPass
                 {
                     member = ResolveSiblingBaseCallCandidate(ambiguities, callCtx, isStaticAccessOnType && !isExplicitInterfaceAccess, access, typeSymObj?.Name.Text ?? receiverType.ToString(), scope, containingFunction);
                     if (member is null)
-                        return TypeRef.Error;
+                    {
+                        resolvedType = TypeRef.Error;
+                        return true;
+                    }
                 }
                 else
                 {
@@ -518,14 +654,18 @@ internal sealed partial class ExpressionResolutionPass
                         typeSymObj?.Name.Text ?? receiverType.ToString(),
                         access.GetSource(),
                         BuildAmbiguityCandidates(ambiguities, includeParamSignature: ambiguities.All(static s => s is MethodSymbol or FunctionSymbol)));
-                    return TypeRef.Error;
+                    resolvedType = TypeRef.Error;
+                    return true;
                 }
             }
             else if (members.Count > 0)
             {
                 member = SelectDirectMemberCandidate(members, memberName, isStaticAccessOnType && !isExplicitInterfaceAccess, access, scope, containingFunction);
                 if (member is null)
-                    return TypeRef.Error;
+                {
+                    resolvedType = TypeRef.Error;
+                    return true;
+                }
             }
 
             if (member is not null)
@@ -545,22 +685,32 @@ internal sealed partial class ExpressionResolutionPass
                             memberName,
                             ifaceSym?.Name.Text ?? receiverType.ToDisplayString(context),
                             access.GetSource());
-                        return TypeRef.Error;
+                        resolvedType = TypeRef.Error;
+                        return true;
                     }
 
                     bool isMethodStatic = method.Flags.HasFlag(FunctionFlags.Static);
                     if (isMethodStatic && !isStaticAccessOnType && !ValidateStaticAccess(isMethodStatic))
-                        return TypeRef.Error;
+                    {
+                        resolvedType = TypeRef.Error;
+                        return true;
+                    }
                 }
                 else if (member is FieldSymbol field)
                 {
                     if (!ValidateStaticAccess(field.Flags.HasFlag(VariableFlags.Static)))
-                        return TypeRef.Error;
+                    {
+                        resolvedType = TypeRef.Error;
+                        return true;
+                    }
                 }
                 else if (member is PropertySymbol prop)
                 {
                     if (!ValidateStaticAccess(prop.Flags.HasFlag(FunctionFlags.Static)))
-                        return TypeRef.Error;
+                    {
+                        resolvedType = TypeRef.Error;
+                        return true;
+                    }
                 }
 
                 bool ValidateStaticAccess(bool isMemberStatic)
@@ -598,7 +748,10 @@ internal sealed partial class ExpressionResolutionPass
                 if (member is EnumVariantSymbol ev)
                 {
                     if (!ValidateStaticAccess(isMemberStatic: true))
-                        return TypeRef.Error;
+                    {
+                        resolvedType = TypeRef.Error;
+                        return true;
+                    }
 
                     if (recvTypeSym is null || recvTypeSym.GenericParameters.Count == 0 || (recvSubst is not null && recvSubst.Count == recvTypeSym.GenericParameters.Count))
                     {
@@ -652,7 +805,10 @@ internal sealed partial class ExpressionResolutionPass
                     isExplicitInterfaceAccess,
                     memberResultType);
                 if (specType.IsError)
-                    return TypeRef.Error;
+                {
+                    resolvedType = TypeRef.Error;
+                    return true;
+                }
                 memberResultType = specType;
                 if (access.GenericArguments is { Count: > 0 } memGenArgs)
                 {
@@ -668,7 +824,7 @@ internal sealed partial class ExpressionResolutionPass
                         scope,
                         containingFunction);
                 }
-                return FinalizeMethodMemberAccess(
+                resolvedType = FinalizeMethodMemberAccess(
                     access,
                     member,
                     receiverType,
@@ -676,127 +832,82 @@ internal sealed partial class ExpressionResolutionPass
                     isTypeAccess: isStaticAccessOnType,
                     scope,
                     containingFunction);
-            }
-
-            if (!isStaticAccessOnType)
-            {
-                var ownership = new Maho.Resolution.Ownership.OwnershipTypeClassifier(context);
-                if (ownership.IsOwningIndirection(receiverType, out var pointeeType) && pointeeType.Handle is { } pointeeH)
-                {
-                    int pointeeGenArity = access.GenericArguments?.Count ?? 0;
-                    var (pointeeMembers, pointeeAmbiguous, pointeeAmbiguities) = FindMembersInTypeHierarchy(pointeeH, memberName, isExplicitInterfaceAccess: false, genericArity: pointeeGenArity);
-                    Symbol? pointeeMember = null;
-                    if (pointeeAmbiguous && pointeeAmbiguities is not null)
-                    {
-                        var typeSymObj = (Symbol?)context.GetTypeSymbol(pointeeH) ?? context.GetSymbol(pointeeH);
-                        if (activeCallForCallee.TryGetValue(access, out var pCallCtx) &&
-                            pointeeAmbiguities.All(static s => s is MethodSymbol or FunctionSymbol))
-                        {
-                            pointeeMember = ResolveSiblingBaseCallCandidate(pointeeAmbiguities, pCallCtx, isTypeAccess: false, access, typeSymObj?.Name.Text ?? pointeeType.ToString(), scope, containingFunction);
-                            if (pointeeMember is null)
-                                return TypeRef.Error;
-                        }
-                        else
-                        {
-                            context.Diagnostics.ReportAmbiguousMemberAccess(
-                                access.Identifier.Span,
-                                memberName,
-                                typeSymObj?.Name.Text ?? pointeeType.ToString(),
-                                access.GetSource(),
-                                BuildAmbiguityCandidates(pointeeAmbiguities, includeParamSignature: pointeeAmbiguities.All(static s => s is MethodSymbol or FunctionSymbol)));
-                            return TypeRef.Error;
-                        }
-                    }
-                    else if (pointeeMembers.Count > 0)
-                    {
-                        pointeeMember = SelectDirectMemberCandidate(pointeeMembers, memberName, isTypeAccess: false, access, scope, containingFunction);
-                        if (pointeeMember is null)
-                            return TypeRef.Error;
-                    }
-
-                    if (pointeeMember is not null)
-                    {
-                        if (pointeeMember is MethodSymbol pMethod && pMethod.Flags.HasFlag(FunctionFlags.Static))
-                        {
-                            var typeSymObj = (Symbol?)context.GetTypeSymbol(pointeeH) ?? context.GetSymbol(pointeeH);
-                            context.Diagnostics.ReportCannotAccessStaticMemberOnInstance(
-                                access.Identifier.Span,
-                                memberName,
-                                typeSymObj?.Name.Text ?? pointeeType.ToString(),
-                                access.GetSource());
-                            return TypeRef.Error;
-                        }
-
-                        context.ResolvedTree.AddReference(access, ResolutionContext.GetHandle(pointeeMember));
-                        var pType = GetTypeFromSymbol(pointeeMember);
-                        if (pointeeType.SpecialType is GenericSemanticType pGst &&
-                            context.GetSymbol(pointeeH) is TypeSymbol pTs &&
-                            pTs.GenericParameters.Count == pGst.TypeArguments.Count)
-                        {
-                            Dictionary<SymbolHandle, TypeRef> subst = [];
-                            for (int i = 0; i < pTs.GenericParameters.Count; i++)
-                                subst[pTs.GenericParameters[i]] = pGst.TypeArguments[i];
-                            pType = SubstituteTypeRef(pType, subst);
-                        }
-                        var pointeeParentH = pointeeMember is MethodSymbol pMs && pMs.Parent is { } pMp
-                            ? context.UnwrapAlias(pMp)
-                            : default;
-                        pType = ApplyInheritedMethodReceiverDeduction(
-                            access,
-                            pointeeMember,
-                            pointeeParentH,
-                            pointeeH,
-                            pointeeType,
-                            originalReceiverType,
-                            isExplicitInterfaceAccess: false,
-                            pType);
-                        if (pType.IsError)
-                            return TypeRef.Error;
-
-                        return FinalizeMethodMemberAccess(
-                            access,
-                            pointeeMember,
-                            pointeeType,
-                            pType,
-                            isTypeAccess: false,
-                            scope,
-                            containingFunction);
-                    }
-                }
-
-                var extResult = TryResolveExtensionMember(access, receiverType, memberName, isStaticAccessOnType, scope, containingFunction);
-                if (extResult is not null)
-                    return extResult.Value;
-
-                context.Diagnostics.ReportMemberNotFound(
-                    access.Identifier.Span,
-                    memberName,
-                    originalReceiverType.ToQualifiedString(context),
-                    labelTypeName: originalReceiverType.ToLabelString(context, scope),
-                    source: access.GetSource());
-                return TypeRef.Error;
-            }
-            else
-            {
-                var extResult = TryResolveExtensionMember(access, receiverType, memberName, isStaticAccessOnType, scope, containingFunction);
-                if (extResult is not null)
-                    return extResult.Value;
-
-                context.Diagnostics.ReportMemberNotFound(
-                    access.Identifier.Span,
-                    memberName,
-                    originalReceiverType.ToQualifiedString(context),
-                    labelTypeName: originalReceiverType.ToLabelString(context, scope),
-                    source: access.GetSource());
-                return TypeRef.Error;
+                return true;
             }
         }
 
-        var extFallback = TryResolveExtensionMember(access, receiverType, memberName, isStaticAccessOnType, scope, containingFunction);
-        if (extFallback is not null)
-            return extFallback.Value;
+        var extResult = TryResolveExtensionMember(access, receiverType, memberName, isStaticAccessOnType, scope, containingFunction);
+        if (extResult is not null)
+        {
+            resolvedType = extResult.Value;
+            return true;
+        }
 
-        return TypeRef.Unresolved;
+        return false;
+    }
+
+    /// <summary>
+    /// Upgrades recorded <c>Arrow</c> hops on <paramref name="access"/> (and nested inner member accesses)
+    /// to <c>ArrowMut</c> (<see cref="OperatorKind.IndirectMemberAccessMut"/>) when writable, returning whether any hop upgraded.
+    /// </summary>
+    private bool TryUpgradeArrowHopsToMutable(
+        MemberAccessExpression access,
+        Scope? scope,
+        SymbolHandle containingFunction,
+        out TypeRef upgradedTargetType)
+    {
+        upgradedTargetType = TypeRef.Unresolved;
+
+        if (access.Expression is MemberAccessExpression innerAccess)
+            TryUpgradeArrowHopsToMutable(innerAccess, scope, containingFunction, out _);
+
+        if (!context.ResolvedTree.TryGetArrowOperatorHops(access, out var hops) || hops.Count == 0)
+            return false;
+
+        bool baseWritable = EvaluatePlaceWritability(
+            access.Expression,
+            hops[0].WrapperType,
+            scope,
+            containingFunction,
+            allowUninitLocal: false,
+            isAssignmentTarget: false);
+
+        var updatedHops = new List<ResolvedTree.ArrowHopInfo>(hops.Count);
+        bool anyUpgraded = false;
+        TypeRef currentType = hops[0].WrapperType;
+
+        for (int i = 0; i < hops.Count; i++)
+        {
+            var hop = hops[i];
+            bool canMutateThisHop = i == 0
+                ? baseWritable
+                : IsTypeMutableIndirection(updatedHops[i - 1].RawReturnType);
+
+            if (!IsTypeMutableIndirection(hop.RawReturnType) &&
+                canMutateThisHop &&
+                TryResolveIndirectMemberAccessOperator(
+                    context,
+                    currentType,
+                    out var mutRet,
+                    out var mutHandle,
+                    OperatorKind.IndirectMemberAccessMut,
+                    allowMutableReceiverOnValuePlace: true))
+            {
+                updatedHops.Add(new ResolvedTree.ArrowHopInfo(currentType, mutHandle, mutRet));
+                anyUpgraded = true;
+                currentType = UnwrapArrowReturnType(mutRet);
+                continue;
+            }
+
+            updatedHops.Add(hop);
+            currentType = UnwrapArrowReturnType(hop.RawReturnType);
+        }
+
+        if (anyUpgraded)
+            context.ResolvedTree.SetArrowOperatorHops(access, updatedHops, updatedHops[^1].RawReturnType);
+
+        upgradedTargetType = updatedHops[^1].RawReturnType;
+        return anyUpgraded;
     }
 
     /// <summary>
@@ -811,10 +922,11 @@ internal sealed partial class ExpressionResolutionPass
             return null;
 
         if (receiverType.SpecialType is GenericSemanticType recvGst &&
-            recvTs.GenericParameters.Count == recvGst.TypeArguments.Count)
+            recvGst.TypeArguments.Count > 0)
         {
-            var subst = new Dictionary<SymbolHandle, TypeRef>(recvTs.GenericParameters.Count);
-            for (int i = 0; i < recvTs.GenericParameters.Count; i++)
+            int count = System.Math.Min(recvTs.GenericParameters.Count, recvGst.TypeArguments.Count);
+            var subst = new Dictionary<SymbolHandle, TypeRef>(count);
+            for (int i = 0; i < count; i++)
                 subst[recvTs.GenericParameters[i]] = recvGst.TypeArguments[i];
             return subst;
         }
@@ -1073,7 +1185,7 @@ internal sealed partial class ExpressionResolutionPass
                 for (int i = fixedCount; i < actualGst.TypeArguments.Count; i++)
                     tailElems.Add(new TupleElement(actualGst.TypeArguments[i], null));
 
-                context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Tuple, out var tupH);
+                context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Tuple, out var tupH);
                 var tailTuple = TypeRef.Tuple(tailElems, tupH != default ? tupH : null);
                 if (!TryUnifyExtensionTarget(context, targetGst.TypeArguments[^1], tailTuple, genericParams, typeArgs))
                     return false;
@@ -1149,20 +1261,20 @@ internal sealed partial class ExpressionResolutionPass
                 if (!constraint.IsResolved || constraint.Handle is not { } cH)
                     continue;
 
-                if (context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Layout, out var layoutH) && cH == layoutH)
+                if (context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Layout, out var layoutH) && cH == layoutH)
                 {
                     hasUnsizedOrLayout = true;
                     continue;
                 }
 
-                if (context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Sized, out var sizedH) && cH == sizedH)
+                if (context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Sized, out var sizedH) && cH == sizedH)
                 {
                     if (!boundArg.IsSized(context))
                         return false;
                     continue;
                 }
 
-                if (context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Unsized, out var unsizedH) && cH == unsizedH)
+                if (context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Unsized, out var unsizedH) && cH == unsizedH)
                 {
                     hasUnsizedOrLayout = true;
                     if (!boundArg.IsKnownUnsized(context))
@@ -1199,37 +1311,21 @@ internal sealed partial class ExpressionResolutionPass
         if (!TryResolveIndirectMemberAccessOperator(context, receiverType, out var opReturnType, out _))
             return false;
 
-        bool unwrappedRef = false;
-        while (opReturnType.SpecialType is AliasSemanticType or DynSemanticType ||
-               (!unwrappedRef && opReturnType.SpecialType is ReferenceSemanticType))
-        {
-            if (opReturnType.SpecialType is ReferenceSemanticType rf)
-            {
-                opReturnType = rf.ElementType;
-                unwrappedRef = true;
-            }
-            else
-            {
-                opReturnType = opReturnType.SpecialType is AliasSemanticType al
-                    ? al.TargetType
-                    : ((DynSemanticType)opReturnType.SpecialType!).TargetType;
-            }
-        }
-
-        targetType = opReturnType;
+        targetType = UnwrapArrowReturnType(opReturnType);
         return !targetType.IsError && !targetType.IsUnresolved;
     }
 
     /// <summary>
-    /// Resolves the <see cref="OperatorKind.IndirectMemberAccess"/> (<c>-&gt;</c>) operator method on <paramref name="type"/>,
-    /// validating mutable-receiver requirements and substituting generic type arguments into the return type.
+    /// Resolves the <see cref="OperatorKind.IndirectMemberAccess"/> or <see cref="OperatorKind.IndirectMemberAccessMut"/>
+    /// operator method on <paramref name="type"/>, validating mutable-receiver requirements and substituting generic type arguments into the return type.
     /// </summary>
-    /// <param name="context">The active resolution context.</param>
-    /// <param name="type">The receiver semantic type on the left of <c>-&gt;</c>.</param>
-    /// <param name="elemType">Receives the instantiated return type of the indirect member access operator.</param>
-    /// <param name="arrowMethodHandle">Receives the handle of the matched operator method.</param>
-    /// <returns><see langword="true"/> if a matching indirect member access operator was found; otherwise <see langword="false"/>.</returns>
-    internal static bool TryResolveIndirectMemberAccessOperator(ResolutionContext context, TypeRef type, out TypeRef elemType, out SymbolHandle arrowMethodHandle)
+    internal static bool TryResolveIndirectMemberAccessOperator(
+        ResolutionContext context,
+        TypeRef type,
+        out TypeRef elemType,
+        out SymbolHandle arrowMethodHandle,
+        OperatorKind operatorKind = OperatorKind.IndirectMemberAccess,
+        bool allowMutableReceiverOnValuePlace = false)
     {
         elemType = TypeRef.Unresolved;
         arrowMethodHandle = default;
@@ -1274,7 +1370,7 @@ internal sealed partial class ExpressionResolutionPass
                 typeArgs[tsGen.GenericParameters[i]] = gst.TypeArguments[i];
         }
 
-        if (context.DiscoveredOperators.TryGetOperators(OperatorKind.IndirectMemberAccess, out var candidates))
+        if (context.DiscoveredOperators.TryGetOperators(operatorKind, out var candidates))
         {
             var typeScope = GetOwnedScope(operandTypeSym);
             IReadOnlyList<TypeRef> baseTypes = operandTypeSym switch
@@ -1283,6 +1379,37 @@ internal sealed partial class ExpressionResolutionPass
                 NestedTypeSymbol nts => nts.BaseTypes,
                 _ => []
             };
+
+            bool IsOperandMutableForReceiver(MethodSymbol? candidateMethod)
+            {
+                if (candidateMethod is not null && candidateMethod.Parameters.Count > 0 &&
+                    context.GetParameterSymbol(candidateMethod.Parameters[0]) is { } p && p.IsReceiver)
+                {
+                    bool requiresMut = p.ReceiverKind is ReceiverKind.MutAlias or ReceiverKind.MutReference or ReceiverKind.MutPointer or ReceiverKind.MutUnsafeAlias;
+                    if (!requiresMut)
+                        return true;
+                }
+                else if (operatorKind != OperatorKind.IndirectMemberAccessMut)
+                {
+                    return true;
+                }
+
+                if (allowMutableReceiverOnValuePlace)
+                    return true;
+
+                if (type.SpecialType is ReferenceSemanticType rSem)
+                    return rSem.IsMutable;
+                if (type.SpecialType is PointerSemanticType pSem)
+                    return pSem.IsMutable;
+                if (type.SpecialType is AliasSemanticType aSem)
+                    return aSem.IsMutable;
+                if (context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.MutablePointer, out var mpH) && type.Handle == mpH)
+                    return true;
+                if (context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.MutableReference, out var mrH) && type.Handle == mrH)
+                    return true;
+
+                return false;
+            }
 
             foreach (var cand in candidates)
             {
@@ -1298,42 +1425,20 @@ internal sealed partial class ExpressionResolutionPass
                         bool isCandidate = false;
                         if (method.Flags.HasFlag(FunctionFlags.InterfaceScoped))
                         {
-                            if (method.ExplicitInterfaceName is { } ein && (ein.Last.Equals(ifaceSym.Name) || ein.Last.Text == ifaceSym.Name.Text))
+                            if (method.ExplicitInterfaceName is { } ein && ein.Last.MatchesName(ifaceSym.Name))
                                 isCandidate = true;
                         }
                         else if (baseTypes.Any(b => b.Handle == cand.InterfaceHandle))
                         {
                             if (context.GetMethodSymbol(cand.MethodHandle) is { } opMethod &&
-                                method.Name.Text == opMethod.Name.Text)
+                                method.Name.MatchesName(opMethod.Name))
                             {
                                 isCandidate = true;
                             }
                         }
 
-                        if (isCandidate)
+                        if (isCandidate && IsOperandMutableForReceiver(method))
                         {
-                            if (method.Parameters.Count > 0 && context.GetParameterSymbol(method.Parameters[0]) is { } p && p.Syntax?.Declarator.IsReceiver == true)
-                            {
-                                bool requiresMut = p.Syntax.Declarator.ReceiverKind is ReceiverKind.MutAlias or ReceiverKind.MutReference or ReceiverKind.MutPointer or ReceiverKind.MutUnsafeAlias;
-                                if (requiresMut)
-                                {
-                                    bool isOperandMut = false;
-                                    if (type.SpecialType is ReferenceSemanticType rSem)
-                                        isOperandMut = rSem.IsMutable;
-                                    else if (type.SpecialType is PointerSemanticType pSem)
-                                        isOperandMut = pSem.IsMutable;
-                                    else if (type.SpecialType is AliasSemanticType aSem)
-                                        isOperandMut = aSem.IsMutable;
-                                    else if (context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.MutablePointer, out var mpH) && type.Handle == mpH)
-                                        isOperandMut = true;
-                                    else if (context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.MutableReference, out var mrH) && type.Handle == mrH)
-                                        isOperandMut = true;
-
-                                    if (!isOperandMut)
-                                        continue;
-                                }
-                            }
-
                             var rawRet = method.ReturnType;
                             elemType = typeArgs is not null ? SubstituteTypeRef(rawRet, typeArgs) : rawRet;
                             arrowMethodHandle = ResolutionContext.GetHandle(method);
@@ -1347,6 +1452,17 @@ internal sealed partial class ExpressionResolutionPass
                 {
                     if (context.GetMethodSymbol(cand.MethodHandle) is { } m)
                     {
+                        var confs = new List<InterfaceConformance>();
+                        context.CollectConformancesForTarget(context.UnwrapAlias(handle.Value), confs);
+                        var matchedConf = confs.OrderBy(c => c.InheritedFromTypeHandle is not null)
+                            .FirstOrDefault(c => context.UnwrapAlias(c.InterfaceHandle) == context.UnwrapAlias(cand.InterfaceHandle));
+                        var boundMethodH = matchedConf is not null && matchedConf.MethodMap.TryGetValue(cand.MethodHandle, out var mappedMethodH)
+                            ? mappedMethodH
+                            : cand.MethodHandle;
+                        var checkMethod = context.GetMethodSymbol(boundMethodH) ?? m;
+                        if (!IsOperandMutableForReceiver(checkMethod))
+                            continue;
+
                         Dictionary<SymbolHandle, TypeRef>? candTypeArgs = typeArgs;
                         if (ifaceSym.GenericParameters.Count > 0)
                         {
@@ -1368,13 +1484,7 @@ internal sealed partial class ExpressionResolutionPass
 
                         var rawRet = m.ReturnType;
                         elemType = candTypeArgs is not null ? SubstituteTypeRef(rawRet, candTypeArgs) : rawRet;
-                        var confs = new List<InterfaceConformance>();
-                        context.CollectConformancesForTarget(context.UnwrapAlias(handle.Value), confs);
-                        var matchedConf = confs.OrderBy(c => c.InheritedFromTypeHandle is not null)
-                            .FirstOrDefault(c => context.UnwrapAlias(c.InterfaceHandle) == context.UnwrapAlias(cand.InterfaceHandle));
-                        arrowMethodHandle = matchedConf is not null && matchedConf.MethodMap.TryGetValue(cand.MethodHandle, out var mappedMethodH)
-                            ? mappedMethodH
-                            : cand.MethodHandle;
+                        arrowMethodHandle = boundMethodH;
                         return true;
                     }
                 }
@@ -1758,6 +1868,12 @@ internal sealed partial class ExpressionResolutionPass
         foreach (var arg in index.Arguments)
             ResolveExpression(arg, scope, containingFunction);
 
+        if (targetType.IsLiteral)
+        {
+            targetType = CollapseLiteralToDefault(targetType);
+            CollapseExpression(index.Expression, targetType, scope, containingFunction, allowDefaultUnconstrained: true);
+        }
+
         var unwrapped = targetType;
         while (unwrapped.SpecialType is AliasSemanticType or ReferenceSemanticType or DynSemanticType)
         {
@@ -1849,8 +1965,8 @@ internal sealed partial class ExpressionResolutionPass
                         continue;
 
                     bool isMatch = method.Flags.HasFlag(FunctionFlags.InterfaceScoped)
-                        ? method.ExplicitInterfaceName is { } ein && (ein.Last.Equals(ifaceSym.Name) || ein.Last.Text == ifaceSym.Name.Text)
-                        : context.GetMethodSymbol(cand.MethodHandle) is { } opM && method.Name.Text == opM.Name.Text &&
+                        ? method.ExplicitInterfaceName is { } ein && ein.Last.MatchesName(ifaceSym.Name)
+                        : context.GetMethodSymbol(cand.MethodHandle) is { } opM && method.Name.MatchesName(opM.Name) &&
                           TypeRef.IsSubtypeOf(unwrappedH, cand.InterfaceHandle, context);
                     if (!isMatch)
                         continue;

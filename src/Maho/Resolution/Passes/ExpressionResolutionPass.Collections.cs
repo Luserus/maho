@@ -51,7 +51,7 @@ internal sealed partial class ExpressionResolutionPass
             }
         }
 
-        context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Array, out var arrayHandle);
+        context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Array, out var arrayHandle);
         return TypeRef.Array(elemType, collection.Expressions.Count, arrayHandle != default ? arrayHandle : null);
     }
 

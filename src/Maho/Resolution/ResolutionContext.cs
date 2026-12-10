@@ -170,7 +170,8 @@ internal sealed partial class ResolutionContext
             list = [];
             treeMacroInvocations[targetPath] = list;
         }
-        list.Add(site);
+        if (!list.Contains(site))
+            list.Add(site);
     }
 
     /// <summary> Records resolved literal metadata for <paramref name="literal"/> and associates it with the current syntax tree path. </summary>
@@ -660,9 +661,9 @@ internal sealed partial class ResolutionContext
     internal bool IsBuiltInLayoutInterface(SymbolHandle handle)
     {
         handle = UnwrapAlias(handle);
-        return (DiscoveredIntrinsics.TryGet(KnownIntrinsics.Layout, out var layoutH) && handle == layoutH) ||
-               (DiscoveredIntrinsics.TryGet(KnownIntrinsics.Sized, out var sizedH) && handle == sizedH) ||
-               (DiscoveredIntrinsics.TryGet(KnownIntrinsics.Unsized, out var unsizedH) && handle == unsizedH);
+        return (DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Layout, out var layoutH) && handle == layoutH) ||
+               (DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Sized, out var sizedH) && handle == sizedH) ||
+               (DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Unsized, out var unsizedH) && handle == unsizedH);
     }
 
     /// <summary> Returns the display name of the generic target symbol referenced by <paramref name="targetHandle"/>. </summary>
@@ -723,7 +724,41 @@ internal sealed partial class ResolutionContext
         for (int i = 0; i < count; i++)
         {
             var gp = GetGenericParameterSymbol(genericParams[i]);
-            if (gp is null || gp.ParameterKind is not (GenericParameterKind.Type or GenericParameterKind.This))
+            if (gp is null)
+                continue;
+
+            if (gp.ParameterKind == GenericParameterKind.Lifetime)
+            {
+                var argLt = resolvedArgs[i].SpecialType is LifetimeSemanticType lts ? lts.Lifetime : LifetimeRef.None;
+                if (argLt.Kind is LifetimeKind.None or LifetimeKind.Inferred)
+                    continue;
+
+                foreach (var outlivesBound in gp.OutlivesLifetimes)
+                {
+                    var effLt = outlivesBound;
+                    if (effLt.Kind == LifetimeKind.Param &&
+                        effLt.ParameterHandle != default &&
+                        genericArgSubst.TryGetValue(effLt.ParameterHandle, out var mappedLt) &&
+                        mappedLt.SpecialType is LifetimeSemanticType mlt)
+                    {
+                        effLt = mlt.Lifetime;
+                    }
+
+                    if (effLt.Kind is LifetimeKind.Static or LifetimeKind.Param &&
+                        !LifetimeOutlives(argLt, effLt) &&
+                        reportDiagnostics)
+                    {
+                        Diagnostics.ReportLifetimeMismatch(
+                            GetArgSpan(i),
+                            $"lifetime '{argLt.ToDisplayString(this)}' may not live long enough for required lifetime '{effLt.ToDisplayString(this)}'",
+                            $"the parameter '{gp.Name}' of '{targetName}' requires '{gp.Name} : {effLt.ToDisplayString(this)}'",
+                            source: GetArgSource(i));
+                    }
+                }
+                continue;
+            }
+
+            if (gp.ParameterKind is not (GenericParameterKind.Type or GenericParameterKind.This))
                 continue;
 
             var argType = resolvedArgs[i];
@@ -1121,7 +1156,8 @@ internal sealed partial class ResolutionContext
         }
         foreach (var (ma, arrowHandle) in model.ArrowOperatorReferences)
         {
-            ResolvedTree.AddArrowOperatorReference(ma, arrowHandle);
+            if (model.ArrowOperatorReferences.TryGetValue(ma, out _))
+                ResolvedTree.AddArrowOperatorReference(ma, arrowHandle);
         }
         foreach (var (secNode, secHandles) in model.SecondaryReferences)
         {

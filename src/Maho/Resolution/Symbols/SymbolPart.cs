@@ -40,6 +40,15 @@ internal readonly struct SymbolPart : IEquatable<SymbolPart>
     /// <summary>Returns the character span of this symbol part's identifier text without allocating.</summary>
     public ReadOnlySpan<char> AsSpan() => literal is not null ? literal.AsSpan() : source!.AsSpan(span);
 
+    /// <summary>Returns whether this symbol part is the discard/wildcard identifier <c>_</c> without allocating.</summary>
+    public bool IsWildcard => Length == 1 && AsSpan()[0] == '_';
+
+    /// <summary>Checks whether this symbol part's identifier text matches <paramref name="other"/> regardless of arity or hygiene context, without allocating.</summary>
+    public bool MatchesName(SymbolPart other) => AsSpan().SequenceEqual(other.AsSpan());
+
+    /// <summary>Checks whether this symbol part's identifier text equals <paramref name="text"/> without allocating.</summary>
+    public bool MatchesText(ReadOnlySpan<char> text) => AsSpan().SequenceEqual(text);
+
     /// <summary>Determines whether this <see cref="SymbolPart"/> has the same arity, syntax context, and text as <paramref name="other"/>.</summary>
     public bool Equals(SymbolPart other) => Arity == other.Arity && SyntaxContext == other.SyntaxContext && AsSpan().SequenceEqual(other.AsSpan());
 

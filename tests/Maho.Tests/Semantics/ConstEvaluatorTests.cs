@@ -281,7 +281,7 @@ public sealed class ConstEvaluatorTests
 
                 public constonly func CountTrees(TokenStream s) -> Int32
                 {
-                    return s.Len();
+                    return s.Len;
                 }
 
                 public procmacro $wrapAdd(TokenStream input) -> TokenStream
@@ -328,6 +328,7 @@ public sealed class ConstEvaluatorTests
 
             intrinsic const attribute IntrinsicConstType(Str& name);
             intrinsic const attribute IntrinsicConstFunc(Str& sig);
+            intrinsic const attribute IntrinsicConstProperty(Str& sig);
 
             [IntrinsicConstType("TokenStream")]
             public constonly struct TokenStream
@@ -338,11 +339,20 @@ public sealed class ConstEvaluatorTests
                 [IntrinsicConstFunc("TokenStream.Empty()")]
                 public const func NotConstOnly() -> TokenStream;
 
-                [IntrinsicConstFunc("TokenStream.Len()")]
-                public constonly func MissingReceiver() -> int32;
+                [IntrinsicConstFunc("TokenStream.ToString()")]
+                public constonly func MissingReceiver() -> Str&;
 
                 [IntrinsicConstFunc("TokenStream.Push(TokenTree)")]
                 public constonly func WrongArity(this mut&) -> ();
+
+                [IntrinsicConstProperty("TokenStream.DoesNotExist")]
+                public constonly Int32 UnknownProp { get; }
+
+                [IntrinsicConstProperty("TokenStream.Len")]
+                public const Int32 NotConstOnlyProp { get; }
+
+                [IntrinsicConstProperty("TokenStream.Len")]
+                public static constonly Int32 StaticProp { get; }
             }
             """);
 
@@ -351,6 +361,9 @@ public sealed class ConstEvaluatorTests
         Assert.Contains(badContracts.Diagnostics, d => d.Code == "MH0541" && d.Message.Contains("NotConstOnly") && d.Message.Contains("constonly"));
         Assert.Contains(badContracts.Diagnostics, d => d.Code == "MH0541" && d.Message.Contains("MissingReceiver"));
         Assert.Contains(badContracts.Diagnostics, d => d.Code == "MH0541" && d.Message.Contains("WrongArity"));
+        Assert.Contains(badContracts.Diagnostics, d => d.Code == "MH0541" && d.Message.Contains("TokenStream.DoesNotExist"));
+        Assert.Contains(badContracts.Diagnostics, d => d.Code == "MH0541" && d.Message.Contains("NotConstOnlyProp") && d.Message.Contains("constonly"));
+        Assert.Contains(badContracts.Diagnostics, d => d.Code == "MH0541" && d.Message.Contains("StaticProp"));
     }
 
     [Fact]
@@ -416,5 +429,181 @@ public sealed class ConstEvaluatorTests
         Assert.True(badComp.HasErrors);
         Assert.Contains(badComp.Diagnostics, d => d.Code == "MH1501" && d.Message.Contains("Size"));
         Assert.Contains(badComp.Diagnostics, d => d.Code == "MH1501" && d.Message.Contains("Add"));
+    }
+
+    [Fact]
+    public void RichConstCompilerHooks_DiagnosticBuilderChaining_Tokens_Target_And_LibAlloc_WorkCleanly()
+    {
+        string stdCorePath = TestWorkspaceHelper.GetFile("Std.Core.mh");
+        string stdCore = System.IO.File.ReadAllText(stdCorePath);
+
+        var okComp = Compilation.FromSource($$"""
+            {{stdCore}}
+
+            using Std;
+
+            public const Bool IS_WIN_OR_UNIX = const {
+                Target.Os() == "linux" || Target.Os() == "windows" || Target.Os() == "macos"
+            };
+            public const NUInt PTR_BITS = const { Target.PointerWidth() };
+
+            public procmacro $makeSum(TokenStream input) -> TokenStream
+            {
+                MacroSpan cs = MacroSpan.CallSite();
+                MacroDelimiter paren = MacroDelimiter.Parenthesis();
+                if (!paren.IsParenthesis || paren == MacroDelimiter.Brace())
+                {
+                    cs.Error("bad delimiter").Emit();
+                    return TokenStream.Empty();
+                }
+
+                mut TokenStream inner = new TokenStream();
+                inner.Push(input[0]);
+                TokenStream combined = inner + $Quote { + 41 };
+                TokenTree grouped = TokenTree.Group(paren, combined, cs);
+                if (!grouped.IsGroup || !grouped.Delimiter.IsParenthesis || grouped.Stream.IsEmpty)
+                {
+                    cs.Error("bad group").Emit();
+                    return TokenStream.Empty();
+                }
+
+                MacroIdent id = new MacroIdent("v" + 42.ToConstStr(), cs);
+                if (id != new MacroIdent("v42", cs))
+                {
+                    cs.Error("bad ident").Emit();
+                    return TokenStream.Empty();
+                }
+
+                if ("hi".ToConstStr() != "hi" || 3.5.ToConstStr() != "3.5" || 'z'.ToConstStr() != "z")
+                {
+                    cs.Error("bad literal ToConstStr").Emit();
+                    return TokenStream.Empty();
+                }
+
+                mut TokenStream result = new TokenStream();
+                result.Push(grouped);
+                return result;
+            }
+
+            public func Main() -> Int32
+            {
+                unsafe
+                {
+                    Int32 mut* p = AllocUninit::<Int32>();
+                    Int32[] mut& s = AllocSlice::<Int32>(4);
+                    *p = 1;
+                    s[0] = *p;
+                }
+                return $makeSum(1);
+            }
+            """, "HooksTest.mh");
+
+        Assert.False(okComp.HasErrors, string.Join("\n", okComp.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
+        var ptrConst = Assert.Single(okComp.Context!.ConstantSymbols, c => c.Name.Text == "PTR_BITS");
+        Assert.Equal(ConstantValueKind.Int, ptrConst.Value.Kind);
+        Assert.Equal(new BigInteger(System.IntPtr.Size * 8), ptrConst.Value.AsInt);
+
+        var diagComp = Compilation.FromSource($$"""
+            {{stdCore}}
+
+            using Std;
+
+            public procmacro $emitRich(TokenStream input) -> TokenStream
+            {
+                MacroSpan callSpan = MacroSpan.CallSite();
+                MacroSpan argSpan = input.Trees[0].Span;
+                MacroSpan joined = callSpan.Join(argSpan);
+                DiagnosticBuilder.BuildError("E901", "rich error: " + input.Trees[0].StringValue, callSpan)
+                    .WithPrimaryLabel(argSpan, "primary here")
+                    .WithSecondaryLabel(joined, "joined span")
+                    .WithHelp("try changing value on " + Target.Arch())
+                    .WithNote("line=" + argSpan.Line.ToConstStr() + ",col=" + argSpan.Column.ToConstStr())
+                    .WithSuggestion("replace arg", argSpan, "0")
+                    .Emit();
+                return TokenStream.Empty();
+            }
+
+            public func Check() -> ()
+            {
+                $emitRich("bad");
+            }
+            """, "RichDiag.mh");
+
+        var richDiag = Assert.Single(diagComp.Diagnostics, d => d.Code == "E901");
+        Assert.Equal(DiagnosticSeverity.Error, richDiag.Severity);
+        Assert.Contains("rich error: bad", richDiag.Message);
+        Assert.NotNull(richDiag.Labels);
+        Assert.Contains(richDiag.Labels!, l => l.Message == "primary here" && l.Style == DiagnosticLabelStyle.Primary);
+        Assert.Contains(richDiag.Labels!, l => l.Message == "joined span" && l.Style == DiagnosticLabelStyle.Secondary);
+        Assert.Contains(richDiag.HelpMessages, h => h.Message.Contains("try changing value on "));
+        Assert.Contains(richDiag.Notes, n => n.Message.StartsWith("line="));
+        Assert.Contains(richDiag.Suggestions, s => s.Description == "replace arg" && s.Edits.Any(e => e.NewText == "0"));
+    }
+
+    [Fact]
+    public void BuiltIn_ConstLiteral_ToConstStr_SupportsLiteralsAndConstContextOnly()
+    {
+        string stdCore = System.IO.File.ReadAllText(TestWorkspaceHelper.GetFile("Std.Core.mh"));
+
+        var valid = Compilation.FromSource($$"""
+            {{stdCore}}
+
+            using Std;
+
+            public constonly func FormatInt<N : int>() -> const str
+            {
+                return N.ToConstStr();
+            }
+
+            public const Str& INT_STR = (40 + 2).ToConstStr();
+            public const Str& NEG_STR = (-7).ToConstStr();
+            public const Str& GEN_STR = FormatInt::<99>();
+            public const Str& FLOAT_STR = 3.5.ToConstStr();
+            public const Str& CHAR_STR = 'z'.ToConstStr();
+            public const Str& STR_STR = "hi".ToConstStr();
+
+            public func Check() -> Str&
+            {
+                return INT_STR;
+            }
+            """);
+
+        Assert.False(valid.HasErrors, string.Join("\n", valid.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
+        Assert.Equal("42", Assert.Single(valid.Context!.ConstantSymbols, c => c.Name.Text == "INT_STR").Value.AsStr);
+        Assert.Equal("-7", Assert.Single(valid.Context.ConstantSymbols, c => c.Name.Text == "NEG_STR").Value.AsStr);
+        Assert.Equal("99", Assert.Single(valid.Context.ConstantSymbols, c => c.Name.Text == "GEN_STR").Value.AsStr);
+        Assert.Equal("3.5", Assert.Single(valid.Context.ConstantSymbols, c => c.Name.Text == "FLOAT_STR").Value.AsStr);
+        Assert.Equal("z", Assert.Single(valid.Context.ConstantSymbols, c => c.Name.Text == "CHAR_STR").Value.AsStr);
+        Assert.Equal("hi", Assert.Single(valid.Context.ConstantSymbols, c => c.Name.Text == "STR_STR").Value.AsStr);
+
+        // Dual-mode const function cannot call constonly built-in literal ToConstStr() directly
+        var dualModeErr = Compilation.FromSource($$"""
+            {{stdCore}}
+
+            public const func DualBad<N : int>() -> const str
+            {
+                return N.ToConstStr();
+            }
+            """);
+        Assert.Contains(dualModeErr.Diagnostics, d => d.Code == "MH1501");
+
+        // Removed from Int32: typed runtime/const Int32 no longer exposes ToConstStr()
+        var typedIntErr = Compilation.FromSource($$"""
+            {{stdCore}}
+
+            public const Str& BAD = (42i32).ToConstStr();
+            """);
+        Assert.True(typedIntErr.HasErrors);
+
+        // Runtime calls to built-in constliteral ToConstStr() are rejected
+        var runtimeCallErr = Compilation.FromSource($$"""
+            {{stdCore}}
+
+            public func RuntimeBad() -> Str&
+            {
+                return 42.ToConstStr();
+            }
+            """);
+        Assert.True(runtimeCallErr.HasErrors);
     }
 }

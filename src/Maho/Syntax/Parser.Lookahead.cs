@@ -9,7 +9,7 @@ internal sealed partial class Parser
     /// <summary> Independent cursor used while speculative parsing walks ahead of the real parser position. </summary>
     private int lookaheadCurrent;
     /// <summary> Token currently under the speculative lookahead cursor. </summary>
-    private Token LookaheadCurrentToken => tokens[lookaheadCurrent];
+    private Token LookaheadCurrentToken => TokenAt(lookaheadCurrent);
 
     /// <summary> Explains why a speculative parse succeeded or failed while disambiguating grammar. </summary>
     private enum LookaheadResultContext : byte
@@ -62,9 +62,9 @@ internal sealed partial class Parser
         return result;
     }
 
-    /// <summary> Checks whether the lookahead cursor starts a contextual <c>derived Type</c> generic argument. </summary>
+    /// <summary> Checks whether the lookahead cursor starts a contextual <c>derive Type</c> generic argument. </summary>
     private bool LookaheadIsDerivedGenericArgumentStart() =>
-        LookaheadCurrentToken.MatchingKind is MatchingKeywordKind.Derived &&
+        LookaheadCurrentToken.MatchingKind is MatchingKeywordKind.Derive &&
         LookaheadPeek().Kind is not (TokenKind.Comma or TokenKind.GreaterThanSign or TokenKind.RightParen or TokenKind.Colon or TokenKind.ColonColon or TokenKind.Dot or TokenKind.LessThanSign or TokenKind.EndToken) &&
         LookaheadPeek().MatchingKind is not MatchingKeywordKind.As;
 
@@ -471,7 +471,7 @@ internal sealed partial class Parser
     }
 
     /// <summary> Peeks ahead in the speculative token stream without advancing the cursor. </summary>
-    private Token LookaheadPeek(int offset = 1) => lookaheadCurrent + offset < tokens.Count ? tokens[lookaheadCurrent + offset] : tokens[^1];
+    private Token LookaheadPeek(int offset = 1) => TokenAt(lookaheadCurrent + offset);
 
     /// <summary> Reads the longest combined operator sequence visible from the lookahead cursor. </summary>
     private (TokenKind Kind, int Length) LookaheadGetCombinedOperatorData()
@@ -1447,15 +1447,15 @@ internal sealed partial class Parser
 
         int index = current;
 
-        while (index < tokens.Count && tokens[index].Kind is TokenKind.LeftBracket)
+        while (index < tokenLength && TokenAt(index).Kind is TokenKind.LeftBracket)
         {
             int depth = 0;
             int braceDepth = 0;
             bool foundClose = false;
 
-            while (index < tokens.Count)
+            while (index < tokenLength)
             {
-                var kind = tokens[index].Kind;
+                var kind = TokenAt(index).Kind;
                 if (kind is TokenKind.LeftBracket)
                 {
                     depth++;
@@ -1495,10 +1495,10 @@ internal sealed partial class Parser
                 return false;
         }
 
-        if (index >= tokens.Count)
+        if (index >= tokenLength)
             return false;
 
-        var nextToken = tokens[index];
+        var nextToken = TokenAt(index);
 
         if (nextToken.Kind is TokenKind.Identifier && nextToken.MatchingKind is not MatchingKeywordKind.As and not MatchingKeywordKind.With)
             return true;

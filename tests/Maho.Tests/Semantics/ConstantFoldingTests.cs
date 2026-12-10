@@ -48,7 +48,7 @@ public sealed class ConstantFoldingTests
         public struct uint64 { [IntrinsicFunction("UInt64.<u64>")] public literal u64(int v); }
 
         [IntrinsicType("NUInt")]
-        public struct nuint { [IntrinsicFunction("NUInt.<nuint>")] public literal nuint(int v); }
+        public struct nuint { [IntrinsicFunction("NUInt.<nu>")] public literal nu(int v); }
 
         [IntrinsicType("Slice")]
         public struct Slice<T, D : int = 1>;
@@ -100,7 +100,7 @@ public sealed class ConstantFoldingTests
         public struct Str
         {
             public uint8[] data;
-            [IntrinsicFunction("Str.<str>")] public literal str(str v) -> Str&;
+            [IntrinsicFunction("Str.<s>")] public literal s(str v) -> Str&'static;
         }
 
         public extension Str& : Add<Str&>, Eq<Str&>

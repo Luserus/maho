@@ -603,7 +603,18 @@ internal sealed class ConstAnalysisPass : ResolutionPass
                 break;
 
             case MemberAccessExpression access:
-                if (context.ResolvedTree.TryGetReference(access, out var memSym))
+                if (context.GetExpressionType(access.Expression) is { IsLiteral: true } litRecvType &&
+                    KnownIntrinsics.TryGetBuiltInConstLiteralMethodReturn(litRecvType.AsLiteral!.LiteralKind, access.Identifier.AsSpan(), out _))
+                {
+                    if (!isCalleePosition)
+                    {
+                        ReportConstError(
+                            access.Identifier.Span,
+                            $"compile-time-only built-in literal method '{access.Identifier.Value}' cannot be referenced as a runtime value or 'Function<>'",
+                            access.GetSource() ?? currentSource);
+                    }
+                }
+                else if (context.ResolvedTree.TryGetReference(access, out var memSym))
                 {
                     CheckCallableConstness(memSym, access.Identifier.Span, access.GetSource() ?? currentSource);
                     if (constContextDepth == 0 && !isCalleePosition)
@@ -621,7 +632,28 @@ internal sealed class ConstAnalysisPass : ResolutionPass
                 break;
 
             case CallExpression call:
-                if (context.ResolvedTree.TryGetReference(call, out var callSym))
+                if (call.Callee is MemberAccessExpression callLitAccess &&
+                    context.GetExpressionType(callLitAccess.Expression) is { IsLiteral: true } callLitRecv &&
+                    KnownIntrinsics.TryGetBuiltInConstLiteralMethodReturn(callLitRecv.AsLiteral!.LiteralKind, callLitAccess.Identifier.AsSpan(), out _))
+                {
+                    var callSpan = call.Callee.GetSpan() ?? call.GetSpan() ?? default;
+                    var callSource = call.GetSource() ?? currentSource;
+                    if (constContextDepth == 0)
+                    {
+                        ReportConstError(
+                            callSpan,
+                            $"'constonly' built-in literal method '{callLitAccess.Identifier.Value}' cannot be called in runtime code",
+                            callSource);
+                    }
+                    else if (constOnlyDepth == 0)
+                    {
+                        ReportConstError(
+                            callSpan,
+                            $"cannot call 'constonly' built-in literal method '{callLitAccess.Identifier.Value}' from a dual-mode 'const' function; wrap in 'const {{ ... }}' or mark enclosing callable 'constonly'",
+                            callSource);
+                    }
+                }
+                else if (context.ResolvedTree.TryGetReference(call, out var callSym))
                     CheckCallableConstness(callSym, call.Callee.GetSpan() ?? call.GetSpan() ?? default, call.GetSource() ?? currentSource);
                 else if (call.Callee is NamedExpression && context.ResolvedTree.TryGetReference(call.Callee, out var calleeSym))
                     CheckCallableConstness(calleeSym, call.Callee.GetSpan() ?? call.GetSpan() ?? default, call.GetSource() ?? currentSource);
@@ -877,9 +909,9 @@ internal sealed class ConstAnalysisPass : ResolutionPass
         switch (sym)
         {
             case PropertySymbol prop:
-                isConstCallable = prop.Flags.HasFlag(FunctionFlags.Const) || IsBuiltInConstLengthProperty(prop);
-                isCompileTimeOnly = TryFindConstType(prop.Type, out _) || IsConstType(prop.Parent);
-                isConstOnlyCallable = prop.Flags.HasFlag(FunctionFlags.ConstOnly);
+                isConstCallable = prop.Flags.HasFlag(FunctionFlags.Const) || prop.IntrinsicConstSignature is not null || IsBuiltInConstLengthProperty(prop);
+                isCompileTimeOnly = TryFindConstType(prop.Type, out _) || IsConstType(prop.Parent) || prop.IntrinsicConstSignature is not null;
+                isConstOnlyCallable = prop.Flags.HasFlag(FunctionFlags.ConstOnly) || prop.IntrinsicConstSignature is not null;
                 kind = "property";
                 break;
             case MethodSymbol method:
@@ -944,6 +976,16 @@ internal sealed class ConstAnalysisPass : ResolutionPass
             ReportConstError(
                 span,
                 $"reusable 'const' binding '{bindingName}' cannot store move type '{type.ToDisplayString(context)}' with a Destructor; use an inline 'const {{ ... }}' expression instead",
+                source);
+        }
+
+        var lts = new List<LifetimeRef>();
+        ResolutionContext.CollectBorrowLifetimes(type, lts, includeNone: false, excludeStatic: true);
+        if (lts.Count > 0)
+        {
+            ReportConstError(
+                span,
+                $"'const' binding '{bindingName}' cannot contain non-'static borrow lifetime '{lts[0].ToDisplayString(context)}'",
                 source);
         }
     }
@@ -1084,17 +1126,18 @@ internal sealed class ConstAnalysisPass : ResolutionPass
         if (typeHandle is not { } handle)
             return false;
 
-        if (!context.DiscoveredIntrinsics.TryGetIntrinsicName(context.UnwrapAlias(handle), out var intrinsicName))
+        if (!context.DiscoveredIntrinsics.TryGetKind(context.UnwrapAlias(handle), out var kind))
             return false;
 
-        return KnownIntrinsics.IsIntegerType(intrinsicName) ||
-               KnownIntrinsics.IsFloatType(intrinsicName) ||
-               intrinsicName is KnownIntrinsics.Bool or KnownIntrinsics.Char or KnownIntrinsics.Str;
+        return KnownIntrinsics.IsIntegerKind(kind) ||
+               KnownIntrinsics.IsFloatKind(kind) ||
+               kind is IntrinsicTypeKind.Bool or IntrinsicTypeKind.Char or IntrinsicTypeKind.Str;
     }
 
     /// <summary>Returns <see langword="true"/> if <paramref name="prop"/> is a built-in compile-time-evaluable length property.</summary>
-    private static bool IsBuiltInConstLengthProperty(PropertySymbol prop) =>
-        prop.IntrinsicSignature is "Str.Length" or "Slice.Length" or "Array.Length";
+    private bool IsBuiltInConstLengthProperty(PropertySymbol prop) =>
+        context.DiscoveredOperators.TryGetIntrinsicPropertyKind(ResolutionContext.GetHandle(prop), out var propKind) &&
+        propKind is IntrinsicPropertyKind.StrLength or IntrinsicPropertyKind.SliceLength or IntrinsicPropertyKind.ArrayLength;
 
     /// <summary>
     /// Recursively inspects <paramref name="type"/> for any nested or referenced <see cref="TypeFlags.ConstOnly"/> type.

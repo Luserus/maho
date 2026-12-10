@@ -23,4 +23,5 @@ internal enum FunctionFlags : ulong
     UnsafeOnly  = 1UL << 15,
     Const       = 1UL << 16,
     ConstOnly   = 1UL << 17,
+    Extern      = 1UL << 18,
 }

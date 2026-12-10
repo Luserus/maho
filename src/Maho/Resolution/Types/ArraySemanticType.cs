@@ -57,10 +57,10 @@ internal sealed class ArraySemanticType : SemanticType
             if (sA == sB || Nullable.Equals(sA.GetSpan(), sB.GetSpan()))
                 continue;
 
-            if (sA is LiteralExpression litA && sB is LiteralExpression litB && litA.Literal.Value == litB.Literal.Value)
+            if (sA is LiteralExpression litA && sB is LiteralExpression litB && litA.Literal.Matches(litB.Literal))
                 continue;
 
-            if (sA is IdentifierNameExpression idA && sB is IdentifierNameExpression idB && idA.Identifier.Value == idB.Identifier.Value)
+            if (sA is IdentifierNameExpression idA && sB is IdentifierNameExpression idB && idA.Identifier.Matches(idB.Identifier))
                 continue;
 
             return false;

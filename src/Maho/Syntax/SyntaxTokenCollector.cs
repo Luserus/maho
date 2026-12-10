@@ -14,19 +14,19 @@ internal static class SyntaxTokenCollector
     /// </summary>
     /// <param name="root">The root syntax node to traverse.</param>
     /// <param name="shouldSkip">Optional predicate returning <see langword="true"/> to prune a subtree from traversal.</param>
-    /// <returns>A list of distinct leaf tokens in source order, excluding <see cref="TokenKind.EndToken"/>.</returns>
-    public static List<Token> CollectTokens(SyntaxNode root, Func<SyntaxNode, bool>? shouldSkip = null)
+    /// <returns>An immutable <see cref="TokenStream"/> of distinct leaf tokens in source order, excluding <see cref="TokenKind.EndToken"/>.</returns>
+    public static TokenStream CollectTokens(SyntaxNode root, Func<SyntaxNode, bool>? shouldSkip = null)
     {
-        var tokens = new List<Token>();
+        var tokens = new TokenStreamBuilder();
         var visited = new HashSet<Token>(ReferenceEqualityComparer.Instance);
         Visit(root, tokens, visited, shouldSkip);
-        return tokens;
+        return tokens.ToTokenStream(transferOwnership: true);
     }
 
     /// <summary>Recursively visits syntax nodes in source order, appending unvisited leaf tokens.</summary>
     private static void Visit(
         SyntaxNode? node,
-        List<Token> tokens,
+        TokenStreamBuilder tokens,
         HashSet<Token> visited,
         Func<SyntaxNode, bool>? shouldSkip)
     {

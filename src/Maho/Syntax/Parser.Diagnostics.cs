@@ -21,7 +21,7 @@ internal sealed partial class Parser
 
         var tokenSource = token.Source ?? text;
 
-        if (current < tokens.Count && token == CurrentToken)
+        if (current < tokenLength && token == CurrentToken)
         {
             var (_, combinedLength) = GetCombinedOperatorData();
             if (combinedLength > 1)

@@ -6,17 +6,17 @@ using Maho.Text;
 namespace Maho.Resolution.Macros;
 
 /// <summary>
-/// Execution boundary for compile-time procedural macros (<c>procmacro</c>, <c>procmacro attr</c>, <c>procmacro derive</c>).
+/// Execution boundary for compile-time procedural macros (<c>procmacro</c>, <c>procmacro attribute</c>, <c>procmacro derive</c>).
 /// </summary>
 internal interface IProcMacroEvaluator
 {
     /// <summary>
-    /// Evaluates a procedural macro body against lossless argument <see cref="Token"/> streams
+    /// Evaluates a procedural macro body against lossless argument <see cref="TokenStream"/> inputs
     /// and returns the resulting token stream, or <c>null</c> if evaluation failed cleanly with diagnostics.
     /// </summary>
-    List<Token>? EvaluateProcMacro(
+    TokenStream? EvaluateProcMacro(
         ProcMacroDeclaration procMacro,
-        IReadOnlyList<IReadOnlyList<Token>> arguments,
+        IReadOnlyList<TokenStream> arguments,
         ExpansionOrigin origin,
         SourceText callSource,
         DiagnosticsManager diagnostics);

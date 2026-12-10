@@ -71,7 +71,7 @@ internal sealed partial class DeclarationResolutionPass
                 return baseRef.SpecialType switch
                 {
                     PointerSemanticType p => TypeRef.Pointer(BuildDerivedInterfaceTemplate(m.Type, p.ElementType, originBaseHandle), p.IsMutable),
-                    ReferenceSemanticType r => TypeRef.Reference(BuildDerivedInterfaceTemplate(m.Type, r.ElementType, originBaseHandle), r.IsMutable),
+                    ReferenceSemanticType r => TypeRef.Reference(BuildDerivedInterfaceTemplate(m.Type, r.ElementType, originBaseHandle), r.IsMutable, lifetime: r.Lifetime),
                     OptionalSemanticType o => TypeRef.Optional(BuildDerivedInterfaceTemplate(m.Type, o.ElementType, originBaseHandle), baseRef.Handle),
                     SliceSemanticType s => TypeRef.Slice(BuildDerivedInterfaceTemplate(m.Type, s.ElementType, originBaseHandle), s.Dimension, baseRef.Handle),
                     ArraySemanticType a => TypeRef.Array(BuildDerivedInterfaceTemplate(m.Type, a.ElementType, originBaseHandle), a.Sizes, baseRef.Handle),
@@ -85,7 +85,7 @@ internal sealed partial class DeclarationResolutionPass
                     DynSemanticType dyn when pm.Modifier is SafeAliasTypeModifier or UnsafeAliasTypeModifier =>
                         TypeRef.Dyn(BuildDerivedInterfaceTemplate(pm.Type, dyn.TargetType, originBaseHandle), dyn.IsExplicitDyn),
                     UntaggedSemanticType un => TypeRef.Untagged(BuildDerivedInterfaceTemplate(pm.Type, un.InnerType, originBaseHandle)),
-                    ReferenceSemanticType r => TypeRef.Reference(BuildDerivedInterfaceTemplate(pm.Type, r.ElementType, originBaseHandle), r.IsMutable),
+                    ReferenceSemanticType r => TypeRef.Reference(BuildDerivedInterfaceTemplate(pm.Type, r.ElementType, originBaseHandle), r.IsMutable, lifetime: r.Lifetime),
                     PointerSemanticType p => TypeRef.Pointer(BuildDerivedInterfaceTemplate(pm.Type, p.ElementType, originBaseHandle), p.IsMutable),
                     _ => baseRef
                 };
@@ -126,7 +126,7 @@ internal sealed partial class DeclarationResolutionPass
     private void SynthesizeDerivedConformancesForType(Symbol typeSymbol, SymbolHandle typeHandle)
     {
         typeHandle = context.UnwrapAlias(typeHandle);
-        if (typeSymbol.Name.Text == "_")
+        if (typeSymbol.Name.IsWildcard)
             return;
 
         if (!TryGetNonInterfaceTypeMetadata(typeSymbol, out var genericParams, out var baseTypes, out var linearizedBases))
@@ -391,14 +391,14 @@ internal sealed partial class DeclarationResolutionPass
     /// <summary>Checks whether two methods share the same name and explicit interface-scoping qualifier.</summary>
     private bool MethodNameAndScopeMatch(MethodSymbol a, MethodSymbol b)
     {
-        if (a.Name.Text != b.Name.Text)
+        if (!a.Name.MatchesName(b.Name))
             return false;
 
         if (a.Flags.HasFlag(FunctionFlags.InterfaceScoped) != b.Flags.HasFlag(FunctionFlags.InterfaceScoped))
             return false;
 
         if (a.Flags.HasFlag(FunctionFlags.InterfaceScoped))
-            return a.ExplicitInterfaceName?.Last.Text == b.ExplicitInterfaceName?.Last.Text;
+            return a.ExplicitInterfaceName is { } einA && b.ExplicitInterfaceName is { } einB && einA.Last.MatchesName(einB.Last);
 
         return true;
     }
@@ -435,7 +435,27 @@ internal sealed partial class DeclarationResolutionPass
                 mismatchReason = "generic parameter kinds do not match";
                 return false;
             }
-            subst[baseMethod.GenericParameters[g]] = TypeRef.Resolved(derivedMethod.GenericParameters[g]);
+            subst[baseMethod.GenericParameters[g]] = baseGp?.ParameterKind == GenericParameterKind.Lifetime
+                ? TypeRef.Lifetime(LifetimeRef.Param(derivedMethod.GenericParameters[g]))
+                : TypeRef.Resolved(derivedMethod.GenericParameters[g]);
+        }
+
+        for (int g = 0; g < baseMethod.GenericParameters.Count; g++)
+        {
+            var baseGp = context.GetGenericParameterSymbol(baseMethod.GenericParameters[g]);
+            var derivedGp = context.GetGenericParameterSymbol(derivedMethod.GenericParameters[g]);
+            if (baseGp?.ParameterKind != GenericParameterKind.Lifetime || derivedGp is null)
+                continue;
+
+            foreach (var dBound in derivedGp.OutlivesLifetimes)
+            {
+                bool covered = baseGp.OutlivesLifetimes.Any(b => SubstituteLifetime(b, subst) == dBound || (dBound.IsStatic && b.IsStatic));
+                if (!covered)
+                {
+                    mismatchReason = $"override lifetime parameter '{derivedGp.Name.Text}' imposes stricter bound than base method";
+                    return false;
+                }
+            }
         }
 
         int startIdx = HasReceiverParam(derivedMethod) ? 1 : 0;
@@ -444,7 +464,9 @@ internal sealed partial class DeclarationResolutionPass
             var actualParam = context.GetParameterSymbol(derivedMethod.Parameters[i])?.Type ?? TypeRef.Unresolved;
             var expectedBaseParam = (context.GetParameterSymbol(baseMethod.Parameters[i])?.Type ?? TypeRef.Unresolved).Substitute(subst);
 
-            if (!IsTypeEquivalent(actualParam, expectedBaseParam) && !actualParam.IsAssignableFrom(expectedBaseParam, context))
+            bool compatible = actualParam.IsAssignableFrom(expectedBaseParam, context) &&
+                              (IsTypeEquivalent(actualParam, expectedBaseParam) || actualParam.IsAssignableFrom(expectedBaseParam, context));
+            if (!compatible)
             {
                 mismatchReason = $"parameter #{i + 1 - startIdx} type '{actualParam.ToDisplayString(context)}' is not compatible with overridden parameter type '{expectedBaseParam.ToDisplayString(context)}'";
                 return false;
@@ -453,7 +475,7 @@ internal sealed partial class DeclarationResolutionPass
 
         var actualReturn = derivedMethod.ReturnType;
         var expectedBaseReturn = baseMethod.ReturnType.Substitute(subst);
-        if (!IsTypeEquivalent(actualReturn, expectedBaseReturn) && !expectedBaseReturn.IsAssignableFrom(actualReturn, context))
+        if (!expectedBaseReturn.IsAssignableFrom(actualReturn, context))
         {
             mismatchReason = $"return type '{actualReturn.ToDisplayString(context)}' is not covariant with overridden return type '{expectedBaseReturn.ToDisplayString(context)}'";
             return false;

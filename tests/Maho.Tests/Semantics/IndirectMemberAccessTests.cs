@@ -29,16 +29,22 @@ public sealed class IndirectMemberAccessTests
         [IntrinsicType("Metadata")]
         public struct Metadata<T> where T : Layout;
 
-        public interface Deref<T> where T : Layout
+        public interface Deref<TReturn>
         {
             [OperatorFunction("Dereference")]
-            func Deref(this&) -> T&;
+            func Deref(this&) -> TReturn;
         }
 
-        public interface Arrow<T> where T : Layout
+        public interface Arrow<TReturn>
         {
             [OperatorFunction("IndirectMemberAccess")]
-            func Arrow(this&) -> T&;
+            func Arrow(this&) -> TReturn;
+        }
+
+        public interface ArrowMut<TReturn>
+        {
+            [OperatorFunction("IndirectMemberAccessMut")]
+            func ArrowMut(this mut&) -> TReturn;
         }
 
         public interface AddressOf<TReturn>
@@ -54,7 +60,7 @@ public sealed class IndirectMemberAccessTests
         }
 
         [IntrinsicType("Reference")]
-        public struct Reference<T> : ValType, Arrow<T>, Deref<T> where T : Layout
+        public struct Reference<T> : ValType, Arrow<T&>, Deref<T&> where T : Layout
         {
             nuint raw;
             Metadata<T> metadata;
@@ -67,14 +73,20 @@ public sealed class IndirectMemberAccessTests
         }
 
         [IntrinsicType("MutableReference")]
-        public struct MutableReference<T> : ValType where T : Layout
+        public struct MutableReference<T> : ValType, Arrow<T mut&>, Deref<T mut&> where T : Layout
         {
             nuint raw;
             Metadata<T> metadata;
+
+            [IntrinsicFunction("MutableReference.Deref()")]
+            func Deref.Deref(this&) -> T mut&;
+
+            [IntrinsicFunction("MutableReference.Arrow()")]
+            func Arrow.Arrow(this&) -> T mut&;
         }
 
         [IntrinsicType("Pointer")]
-        public struct Pointer<T> : ValType, Arrow<T>, Deref<T> where T : Layout
+        public struct Pointer<T> : ValType, Arrow<T&>, Deref<T&> where T : Layout
         {
             nuint addr;
             Metadata<T> metadata;
@@ -93,7 +105,7 @@ public sealed class IndirectMemberAccessTests
         }
 
         [IntrinsicType("ValueType")]
-        public unsealed struct ValType : AddressOf<(derived ValType)&>, AddressOfMut<(derived ValType) mut&>
+        public unsealed struct ValType : AddressOf<(derive ValType)&>, AddressOfMut<(derive ValType) mut&>
         {
             [IntrinsicFunction("ValueType.AddressOf()")]
             func AddressOf.AddressOf(this&) -> ValType&;
@@ -170,36 +182,307 @@ public sealed class IndirectMemberAccessTests
     }
 
     [Fact]
-    public void Reference_DotOperator_DoesNotAutoDereference_ReportsMH2014()
+    public void Reference_DotOperator_AutoDereferencesToInnerMember_AndRejectsImmutableWrite()
     {
-        var source = Prelude + """
+        var valid = Compilation.FromSource(Prelude + """
             public func Test(Point& p) -> Int32
             {
                 return p.x;
             }
-            """;
+            """);
 
-        var compilation = Compilation.FromSource(source);
-        Assert.True(compilation.HasErrors);
-        var diag = Assert.Single(compilation.Diagnostics, d => d.Code == "MH2014");
-        Assert.Contains("x", diag.Message);
-        Assert.Contains("Reference", diag.Message);
+        Assert.False(valid.HasErrors, string.Join("\n", valid.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
+
+        var invalidWrite = Compilation.FromSource(Prelude + """
+            public func Test(Point& p) -> ()
+            {
+                p.x = p.y;
+            }
+            """);
+
+        Assert.Contains(invalidWrite.Diagnostics, d => d.Code == "MH2038");
     }
 
     [Fact]
-    public void Pointer_DotOperator_DoesNotAutoDereference_ReportsMH2014()
+    public void MutableReference_DotOperator_AllowsFieldMutationAndMutMethod()
     {
         var source = Prelude + """
-            public func Test(Point* p) -> Int32
+            public struct Counter
             {
-                return p.y;
+                public Int32 count;
+
+                public func CopyX(this mut&, Int32& v) -> ()
+                {
+                    this->count = *v;
+                }
+            }
+
+            public func Test(Counter mut& c, Int32& v) -> Int32
+            {
+                c.count = *v;
+                c.CopyX(v);
+                return c.count;
             }
             """;
 
         var compilation = Compilation.FromSource(source);
-        Assert.True(compilation.HasErrors);
-        var diag = Assert.Single(compilation.Diagnostics, d => d.Code == "MH2014");
-        Assert.Contains("y", diag.Message);
-        Assert.Contains("Pointer", diag.Message);
+        Assert.False(compilation.HasErrors, string.Join("\n", compilation.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
+    }
+
+    [Fact]
+    public void Pointer_DotOperator_RequiresUnsafeContext_MH2040_AndSucceedsInUnsafe()
+    {
+        string stdCore = System.IO.File.ReadAllText(TestWorkspaceHelper.GetFile("Std.Core.mh"));
+        var outsideUnsafe = Compilation.FromSource($$"""
+            {{stdCore}}
+
+            using Std;
+
+            public struct Point
+            {
+                public Int32 x;
+                public Int32 y;
+            }
+
+            public func Bad(Point* p) -> Int32
+            {
+                return p.y;
+            }
+            """);
+
+        Assert.Contains(outsideUnsafe.Diagnostics, d => d.Code == "MH2040");
+
+        var insideUnsafe = Compilation.FromSource($$"""
+            {{stdCore}}
+
+            using Std;
+
+            public struct Point
+            {
+                public Int32 x;
+                public Int32 y;
+            }
+
+            public func Ok(Point* p) -> Int32
+            {
+                unsafe
+                {
+                    return p.y;
+                }
+            }
+
+            public func OkMut(Point mut* p, Int32 v) -> ()
+            {
+                unsafe
+                {
+                    p.x = v;
+                }
+            }
+            """);
+
+        Assert.False(insideUnsafe.HasErrors, string.Join("\n", insideUnsafe.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
+    }
+
+    [Fact]
+    public void SmartWrapper_WrapperMembersAndExtensionsWinOnDot_ArrowSkipsWrapper()
+    {
+        var source = Prelude + """
+            public struct FlagA;
+            public struct FlagB;
+
+            public struct Target
+            {
+                public Int32 innerVal;
+
+                public func Tag(this&) -> FlagA
+                {
+                    FlagA f;
+                    return f;
+                }
+
+                public func Ext(this&) -> FlagA
+                {
+                    FlagA f;
+                    return f;
+                }
+            }
+
+            public struct Wrapper<T> : Arrow<T&>, ArrowMut<T mut&> where T : Layout
+            {
+                T mut& inner;
+
+                func Arrow.Arrow(this&) -> T&
+                {
+                    return this->inner;
+                }
+
+                func ArrowMut.ArrowMut(this mut&) -> T mut&
+                {
+                    return this->inner;
+                }
+
+                public func Tag(this&) -> FlagB
+                {
+                    FlagB f;
+                    return f;
+                }
+            }
+
+            public extension<T> Wrapper<T> where T : Layout
+            {
+                public func Ext(this&) -> FlagB
+                {
+                    FlagB f;
+                    return f;
+                }
+            }
+
+            public func Test(Wrapper<Target> w) -> Int32
+            {
+                FlagB fromWrapper = w.Tag();
+                FlagB fromWrapperExt = w.Ext();
+                FlagA fromInnerViaArrow = w->Tag();
+                return w.innerVal;
+            }
+            """;
+
+        var compilation = Compilation.FromSource(source);
+        Assert.False(compilation.HasErrors, string.Join("\n", compilation.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
+    }
+
+    [Fact]
+    public void SmartWrapper_ArrowAndArrowMut_EnforcesMutabilityIncludingChainedAndNestedPaths()
+    {
+        string defs = Prelude + """
+            public struct Counter
+            {
+                public Int32 count;
+
+                public func Sync(this mut&, Int32& v) -> ()
+                {
+                    this->count = *v;
+                }
+            }
+
+            public struct Outer
+            {
+                public Counter inner;
+            }
+
+            public struct Wrapper<T> : Arrow<T&>, ArrowMut<T mut&> where T : Layout
+            {
+                T mut& ptr;
+
+                func Arrow.Arrow(this&) -> T&
+                {
+                    return this->ptr;
+                }
+
+                func ArrowMut.ArrowMut(this mut&) -> T mut&
+                {
+                    return this->ptr;
+                }
+            }
+            """;
+
+        var valid = Compilation.FromSource(defs + """
+            public func ValidMut(
+                mut Wrapper<Counter> mw,
+                Wrapper<Counter> mut& mr,
+                mut Wrapper<Outer> mo,
+                Int32& v) -> Int32
+            {
+                mw.count = *v;
+                mw.Sync(v);
+                mr.count = *v;
+                mr.Sync(v);
+                mo.inner.count = *v;
+                mo.inner.Sync(v);
+                return mw.count;
+            }
+            """);
+
+        Assert.False(valid.HasErrors, string.Join("\n", valid.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
+
+        var badImmWrapperField = Compilation.FromSource(defs + """
+            public func Bad(Wrapper<Counter> iw, Int32& v) -> () { iw.count = *v; }
+            """);
+        Assert.Contains(badImmWrapperField.Diagnostics, d => d.Code == "MH2038");
+
+        var badImmWrapperMethod = Compilation.FromSource(defs + """
+            public func Bad(Wrapper<Counter> iw, Int32& v) -> () { iw.Sync(v); }
+            """);
+        Assert.Contains(badImmWrapperMethod.Diagnostics, d => d.Code == "MH2038");
+
+        var badChainedRef = Compilation.FromSource(defs + """
+            public func Bad(Wrapper<Counter>& ir, Int32& v) -> () { ir.count = *v; }
+            """);
+        Assert.Contains(badChainedRef.Diagnostics, d => d.Code == "MH2038");
+
+        var badNestedOuter = Compilation.FromSource(defs + """
+            public func Bad(Wrapper<Outer> io, Int32& v) -> () { io.inner.count = *v; }
+            """);
+        Assert.Contains(badNestedOuter.Diagnostics, d => d.Code == "MH2038");
+    }
+
+    [Fact]
+    public void Operators_RemainExclusiveToWrapper_MutableRefAssignmentRebindsReference()
+    {
+        var validRebind = Compilation.FromSource(Prelude + """
+            public func Test(mut Point& r, Point& other) -> Int32
+            {
+                r = other;
+                return r.x;
+            }
+            """);
+
+        Assert.False(validRebind.HasErrors, string.Join("\n", validRebind.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
+
+        var invalidAssignValue = Compilation.FromSource(Prelude + """
+            public func Test(mut Point& r, Point value) -> ()
+            {
+                r = value;
+            }
+            """);
+
+        Assert.True(invalidAssignValue.HasErrors);
+    }
+
+    [Fact]
+    public void ConstEvaluator_DotAutoDeref_ResolvesThroughArrowAtCompileTime()
+    {
+        string stdCore = System.IO.File.ReadAllText(TestWorkspaceHelper.GetFile("Std.Core.mh"));
+        var compilation = Compilation.FromSource($$"""
+            {{stdCore}}
+
+            using Std;
+
+            public struct Inner
+            {
+                public Int32 val;
+            }
+
+            public struct Holder : Arrow<Inner>
+            {
+                public Inner inner;
+
+                const func Arrow.Arrow(this&) -> Inner
+                {
+                    return this->inner;
+                }
+            }
+
+            public const func ReadVal() -> Int32
+            {
+                Holder h = Holder { inner = Inner { val = 42 } };
+                return h.val;
+            }
+
+            public const Int32 VERIFY = ReadVal();
+            """);
+
+        Assert.False(compilation.HasErrors, string.Join("\n", compilation.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
+        var verify = Assert.Single(compilation.Context!.ConstantSymbols, c => c.Name.Text == "VERIFY");
+        Assert.Equal(new System.Numerics.BigInteger(42), verify.Value.AsInt);
     }
 }

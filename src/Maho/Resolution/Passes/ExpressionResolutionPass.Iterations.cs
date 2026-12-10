@@ -39,9 +39,9 @@ internal sealed partial class ExpressionResolutionPass
         var handle = unwrappedCol.Handle;
         if (!handle.HasValue)
         {
-            if (unwrappedCol.SpecialType is SliceSemanticType && context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Slice, out var hSlice))
+            if (unwrappedCol.SpecialType is SliceSemanticType && context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Slice, out var hSlice))
                 handle = hSlice;
-            else if (unwrappedCol.SpecialType is ArraySemanticType && context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Array, out var hArr))
+            else if (unwrappedCol.SpecialType is ArraySemanticType && context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Array, out var hArr))
                 handle = hArr;
         }
 

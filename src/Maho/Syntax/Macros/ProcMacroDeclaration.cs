@@ -11,7 +11,7 @@ internal enum ProcMacroKind : byte
 }
 
 /// <summary>
-/// Declaration node for a procedural macro (<c>procmacro $Name(...)</c>, <c>procmacro attr $Name(...)</c>,
+/// Declaration node for a procedural macro (<c>procmacro $Name(...)</c>, <c>procmacro attribute $Name(...)</c>,
 /// or <c>procmacro derive Name(...)</c>).
 /// </summary>
 internal sealed class ProcMacroDeclaration : SyntaxNode
@@ -32,12 +32,11 @@ internal sealed class ProcMacroDeclaration : SyntaxNode
     public TypeSyntax ReturnType { get; }
     public FunctionBody Body { get; }
 
-    public ProcMacroKind MacroKind => KindKeyword?.Value switch
-    {
-        "attr" => ProcMacroKind.Attribute,
-        "derive" => ProcMacroKind.Derive,
-        _ => ProcMacroKind.Function
-    };
+    public ProcMacroKind MacroKind => KindKeyword?.MatchingKind == MatchingKeywordKind.Attribute
+        ? ProcMacroKind.Attribute
+        : KindKeyword?.Value == "derive"
+            ? ProcMacroKind.Derive
+            : ProcMacroKind.Function;
 
     /// <summary>
     /// Initializes a <see cref="ProcMacroDeclaration"/> with its signature, attributes, modifiers, and body.
@@ -45,7 +44,7 @@ internal sealed class ProcMacroDeclaration : SyntaxNode
     /// <param name="attributes">Attributes applied to the procedural macro.</param>
     /// <param name="modifiers">Declaration modifiers such as visibility.</param>
     /// <param name="procMacroKeyword">The <c>procmacro</c> keyword token.</param>
-    /// <param name="kindKeyword">Optional <c>attr</c> or <c>derive</c> kind keyword.</param>
+    /// <param name="kindKeyword">Optional <c>attribute</c> or <c>derive</c> kind keyword.</param>
     /// <param name="dollarToken">Optional leading <c>$</c> token before the macro name.</param>
     /// <param name="name">The procedural macro identifier token.</param>
     /// <param name="lessThanToken">Opening <c>&lt;</c> token for generic parameters, if present.</param>

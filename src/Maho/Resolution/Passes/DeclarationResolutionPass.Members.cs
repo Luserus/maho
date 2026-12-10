@@ -132,18 +132,22 @@ internal sealed partial class DeclarationResolutionPass
         if (symbol.Syntax?.Body is FunctionEmptyBody)
         {
             if (!symbol.Flags.HasFlag(FunctionFlags.Partial) &&
-                !symbol.Flags.HasFlag(FunctionFlags.Intrinsic))
+                !symbol.Flags.HasFlag(FunctionFlags.Intrinsic) &&
+                !symbol.Flags.HasFlag(FunctionFlags.Extern))
             {
                 var span = symbol.Syntax.Body.GetSpan() ?? symbol.Syntax.GetSpan() ?? default;
                 context.Diagnostics.ReportExpectedBody(span, "a function body", DiagnosticText.Literal(";"), "for non-partial function", symbol.Syntax.GetSource());
             }
         }
-
-        if (symbol.Flags.HasFlag(FunctionFlags.Intrinsic) &&
-            symbol.IntrinsicSignature is { } sysSig &&
-            KnownIntrinsics.IsSysIntrinsicSignature(sysSig))
+        else if (symbol.Flags.HasFlag(FunctionFlags.Extern) && symbol.Syntax?.Body is { } externBody)
         {
-            ValidateSysIntrinsicSignature(symbol, sysSig);
+            var span = externBody.GetSpan() ?? symbol.Syntax.GetSpan() ?? default;
+            context.Diagnostics.ReportExternCannotHaveBody(span, symbol.Name.Text, symbol.Syntax.GetSource());
+        }
+
+        if (symbol.Flags.HasFlag(FunctionFlags.Intrinsic) && symbol.SysContract is { } sysContract)
+        {
+            ValidateSysIntrinsicSignature(symbol, sysContract);
         }
 
         if (symbol.Syntax?.Body is not null)
@@ -152,14 +156,13 @@ internal sealed partial class DeclarationResolutionPass
 
     /// <summary>
     /// Validates the parameter count, parameter types, and return type of an intrinsic function
-    /// against its expected system ABI contract.
+    /// against its bound system ABI contract.
     /// </summary>
     /// <param name="symbol">The intrinsic function symbol.</param>
-    /// <param name="signature">The intrinsic ABI signature name.</param>
-    private void ValidateSysIntrinsicSignature(FunctionSymbol symbol, string signature)
+    /// <param name="contract">The bound intrinsic ABI contract.</param>
+    private void ValidateSysIntrinsicSignature(FunctionSymbol symbol, KnownIntrinsics.SysIntrinsicContract contract)
     {
-        if (!KnownIntrinsics.TryGetSysContract(signature, out var contract))
-            return;
+        string signature = contract.Signature;
 
         var span = symbol.Syntax?.Signature.Identifier.GetSpan() ?? default;
         var source = symbol.Syntax?.GetSource();
@@ -214,41 +217,127 @@ internal sealed partial class DeclarationResolutionPass
         {
             case KnownIntrinsics.SysTypeShape.Never:
                 return HasIntrinsicTypeHandle(unwrapped, KnownIntrinsics.Never);
+            case KnownIntrinsics.SysTypeShape.Bool:
+                return HasIntrinsicTypeHandle(unwrapped, KnownIntrinsics.Bool);
             case KnownIntrinsics.SysTypeShape.Int32:
                 return HasIntrinsicTypeHandle(unwrapped, KnownIntrinsics.Int32);
             case KnownIntrinsics.SysTypeShape.Int64:
                 return HasIntrinsicTypeHandle(unwrapped, KnownIntrinsics.Int64);
+            case KnownIntrinsics.SysTypeShape.UInt16:
+                return HasIntrinsicTypeHandle(unwrapped, KnownIntrinsics.UInt16);
             case KnownIntrinsics.SysTypeShape.UInt32:
                 return HasIntrinsicTypeHandle(unwrapped, KnownIntrinsics.UInt32);
+            case KnownIntrinsics.SysTypeShape.UInt64:
+                return HasIntrinsicTypeHandle(unwrapped, KnownIntrinsics.UInt64);
             case KnownIntrinsics.SysTypeShape.NUInt:
                 return HasIntrinsicTypeHandle(unwrapped, KnownIntrinsics.NUInt);
             case KnownIntrinsics.SysTypeShape.UInt32Enum:
                 return IsUInt32DiscriminantEnum(unwrapped);
             case KnownIntrinsics.SysTypeShape.ValTypePtr:
-                return unwrapped.SpecialType is PointerSemanticType { IsMutable: false } vp && HasIntrinsicTypeHandle(vp.ElementType, KnownIntrinsics.ValueType);
+                return IsPointerToIntrinsic(unwrapped, KnownIntrinsics.ValueType, isMutable: false);
             case KnownIntrinsics.SysTypeShape.ValTypeMutPtr:
-                return unwrapped.SpecialType is PointerSemanticType { IsMutable: true } vmp && HasIntrinsicTypeHandle(vmp.ElementType, KnownIntrinsics.ValueType);
+                return IsPointerToIntrinsic(unwrapped, KnownIntrinsics.ValueType, isMutable: true);
             case KnownIntrinsics.SysTypeShape.UInt8Ptr:
-                return unwrapped.SpecialType is PointerSemanticType { IsMutable: false } u8p && HasIntrinsicTypeHandle(u8p.ElementType, KnownIntrinsics.UInt8);
+                return IsPointerToIntrinsic(unwrapped, KnownIntrinsics.UInt8, isMutable: false);
+            case KnownIntrinsics.SysTypeShape.UInt8MutPtr:
+                return IsPointerToIntrinsic(unwrapped, KnownIntrinsics.UInt8, isMutable: true);
+            case KnownIntrinsics.SysTypeShape.BoolMutPtr:
+                return IsPointerToIntrinsic(unwrapped, KnownIntrinsics.Bool, isMutable: true);
+            case KnownIntrinsics.SysTypeShape.Int32MutPtr:
+                return IsPointerToIntrinsic(unwrapped, KnownIntrinsics.Int32, isMutable: true);
             case KnownIntrinsics.SysTypeShape.NUIntMutPtr:
-                return unwrapped.SpecialType is PointerSemanticType { IsMutable: true } nmp && HasIntrinsicTypeHandle(nmp.ElementType, KnownIntrinsics.NUInt);
+                return IsPointerToIntrinsic(unwrapped, KnownIntrinsics.NUInt, isMutable: true);
+            case KnownIntrinsics.SysTypeShape.UInt32Ptr:
+                return IsPointerToIntrinsic(unwrapped, KnownIntrinsics.UInt32, isMutable: false);
             case KnownIntrinsics.SysTypeShape.UInt32MutPtr:
-                return unwrapped.SpecialType is PointerSemanticType { IsMutable: true } u32mp && HasIntrinsicTypeHandle(u32mp.ElementType, KnownIntrinsics.UInt32);
+                return IsPointerToIntrinsic(unwrapped, KnownIntrinsics.UInt32, isMutable: true);
             case KnownIntrinsics.SysTypeShape.UInt64MutPtr:
-                return unwrapped.SpecialType is PointerSemanticType { IsMutable: true } u64mp && HasIntrinsicTypeHandle(u64mp.ElementType, KnownIntrinsics.UInt64);
+                return IsPointerToIntrinsic(unwrapped, KnownIntrinsics.UInt64, isMutable: true);
             case KnownIntrinsics.SysTypeShape.ValTypeMutPtrMutPtr:
                 return unwrapped.SpecialType is PointerSemanticType { IsMutable: true } vmpp &&
-                       vmpp.ElementType.SpecialType is PointerSemanticType { IsMutable: true } innerVmp &&
-                       HasIntrinsicTypeHandle(innerVmp.ElementType, KnownIntrinsics.ValueType);
+                       IsPointerToIntrinsic(vmpp.ElementType, KnownIntrinsics.ValueType, isMutable: true);
             case KnownIntrinsics.SysTypeShape.UInt8PtrMutPtr:
                 return unwrapped.SpecialType is PointerSemanticType { IsMutable: true } u8pp &&
-                       u8pp.ElementType.SpecialType is PointerSemanticType { IsMutable: false } innerU8p &&
-                       HasIntrinsicTypeHandle(innerU8p.ElementType, KnownIntrinsics.UInt8);
+                       IsPointerToIntrinsic(u8pp.ElementType, KnownIntrinsics.UInt8, isMutable: false);
             case KnownIntrinsics.SysTypeShape.SysFileInfoMutPtr:
                 return unwrapped.SpecialType is PointerSemanticType { IsMutable: true } fip && IsSysFileInfoStruct(fip.ElementType);
+            case KnownIntrinsics.SysTypeShape.SysSpawnConfigPtr:
+                return unwrapped.SpecialType is PointerSemanticType { IsMutable: false } scp && IsSysSpawnConfigStruct(scp.ElementType);
+            case KnownIntrinsics.SysTypeShape.SysPollFdMutPtr:
+                return unwrapped.SpecialType is PointerSemanticType { IsMutable: true } pfmp && IsSysPollFdStruct(pfmp.ElementType);
+            case KnownIntrinsics.SysTypeShape.ThreadEntryFn:
+                return IsThreadEntryFunctionType(unwrapped);
             default:
                 return false;
         }
+    }
+
+    /// <summary>Determines whether <paramref name="type"/> is a pointer with the specified mutability pointing to an intrinsic type.</summary>
+    private bool IsPointerToIntrinsic(TypeRef type, string intrinsicName, bool isMutable) =>
+        type.SpecialType is PointerSemanticType ptr &&
+        ptr.IsMutable == isMutable &&
+        HasIntrinsicTypeHandle(ptr.ElementType, intrinsicName);
+
+    /// <summary>Determines whether <paramref name="type"/> matches the <c>Function&lt;ValType mut*, ValType mut*&gt;</c> thread entry signature.</summary>
+    private bool IsThreadEntryFunctionType(TypeRef type)
+    {
+        FunctionSemanticType? fn = type.SpecialType as FunctionSemanticType;
+        if (fn is null &&
+            type.SpecialType is GenericSemanticType gen &&
+            gen.TypeArguments.Count >= 1 &&
+            context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Function, out var fnH) &&
+            context.UnwrapAlias(gen.TargetHandle) == fnH)
+        {
+            fn = new FunctionSemanticType(gen.TypeArguments[0], gen.TypeArguments.Skip(1).ToList());
+        }
+
+        return fn is not null &&
+               !fn.IsDelegate &&
+               fn.ParameterTypes.Count == 1 &&
+               IsPointerToIntrinsic(fn.ParameterTypes[0], KnownIntrinsics.ValueType, isMutable: true) &&
+               IsPointerToIntrinsic(fn.ReturnType, KnownIntrinsics.ValueType, isMutable: true);
+    }
+
+    /// <summary>Determines whether <paramref name="type"/> matches the ten-field <c>SysSpawnConfig</c> ABI struct layout.</summary>
+    private bool IsSysSpawnConfigStruct(TypeRef type)
+    {
+        if (type.Handle is not { } h)
+            return false;
+        var fields = Maho.Resolution.Ownership.OwnershipTypeClassifier.GetAllStructFields(context, context.UnwrapAlias(h));
+        if (fields.Count != 10)
+            return false;
+
+        bool MatchField(int index, System.Func<TypeRef, bool> predicate) =>
+            context.GetFieldSymbol(fields[index]) is { } f && predicate(f.Type);
+
+        return MatchField(0, t => IsPointerToIntrinsic(t, KnownIntrinsics.UInt8, isMutable: false)) &&
+               MatchField(1, t => HasIntrinsicTypeHandle(t, KnownIntrinsics.NUInt)) &&
+               MatchField(2, t => t.SpecialType is PointerSemanticType { IsMutable: false } p && IsPointerToIntrinsic(p.ElementType, KnownIntrinsics.UInt8, isMutable: false)) &&
+               MatchField(3, t => IsPointerToIntrinsic(t, KnownIntrinsics.NUInt, isMutable: false)) &&
+               MatchField(4, t => HasIntrinsicTypeHandle(t, KnownIntrinsics.NUInt)) &&
+               MatchField(5, t => IsPointerToIntrinsic(t, KnownIntrinsics.UInt8, isMutable: false)) &&
+               MatchField(6, t => HasIntrinsicTypeHandle(t, KnownIntrinsics.NUInt)) &&
+               MatchField(7, t => HasIntrinsicTypeHandle(t, KnownIntrinsics.NUInt)) &&
+               MatchField(8, t => HasIntrinsicTypeHandle(t, KnownIntrinsics.NUInt)) &&
+               MatchField(9, t => HasIntrinsicTypeHandle(t, KnownIntrinsics.NUInt));
+    }
+
+    /// <summary>Determines whether <paramref name="type"/> matches the three-field <c>SysPollFd</c> ABI struct layout.</summary>
+    private bool IsSysPollFdStruct(TypeRef type)
+    {
+        if (type.Handle is not { } h)
+            return false;
+        var fields = Maho.Resolution.Ownership.OwnershipTypeClassifier.GetAllStructFields(context, context.UnwrapAlias(h));
+        if (fields.Count != 3)
+            return false;
+
+        var f0 = context.GetFieldSymbol(fields[0]);
+        var f1 = context.GetFieldSymbol(fields[1]);
+        var f2 = context.GetFieldSymbol(fields[2]);
+        return f0 is not null && f1 is not null && f2 is not null &&
+               HasIntrinsicTypeHandle(f0.Type, KnownIntrinsics.NUInt) &&
+               HasIntrinsicTypeHandle(f1.Type, KnownIntrinsics.UInt32) &&
+               HasIntrinsicTypeHandle(f2.Type, KnownIntrinsics.UInt32);
     }
 
     /// <summary>Determines whether <paramref name="type"/> resolves to the specified intrinsic type.</summary>
@@ -289,20 +378,30 @@ internal sealed partial class DeclarationResolutionPass
     private static string DescribeSysTypeShape(KnownIntrinsics.SysTypeShape shape) => shape switch
     {
         KnownIntrinsics.SysTypeShape.Never => KnownIntrinsics.Never,
+        KnownIntrinsics.SysTypeShape.Bool => KnownIntrinsics.Bool,
         KnownIntrinsics.SysTypeShape.Int32 => KnownIntrinsics.Int32,
         KnownIntrinsics.SysTypeShape.Int64 => KnownIntrinsics.Int64,
+        KnownIntrinsics.SysTypeShape.UInt16 => KnownIntrinsics.UInt16,
         KnownIntrinsics.SysTypeShape.UInt32 => KnownIntrinsics.UInt32,
+        KnownIntrinsics.SysTypeShape.UInt64 => KnownIntrinsics.UInt64,
         KnownIntrinsics.SysTypeShape.NUInt => KnownIntrinsics.NUInt,
         KnownIntrinsics.SysTypeShape.UInt32Enum => "enum with UInt32",
         KnownIntrinsics.SysTypeShape.ValTypePtr => "ValType*",
         KnownIntrinsics.SysTypeShape.ValTypeMutPtr => "ValType mut*",
         KnownIntrinsics.SysTypeShape.UInt8Ptr => "UInt8*",
+        KnownIntrinsics.SysTypeShape.UInt8MutPtr => "UInt8 mut*",
+        KnownIntrinsics.SysTypeShape.BoolMutPtr => "Bool mut*",
+        KnownIntrinsics.SysTypeShape.Int32MutPtr => "Int32 mut*",
         KnownIntrinsics.SysTypeShape.NUIntMutPtr => "NUInt mut*",
+        KnownIntrinsics.SysTypeShape.UInt32Ptr => "UInt32*",
         KnownIntrinsics.SysTypeShape.UInt32MutPtr => "UInt32 mut*",
         KnownIntrinsics.SysTypeShape.UInt64MutPtr => "UInt64 mut*",
         KnownIntrinsics.SysTypeShape.ValTypeMutPtrMutPtr => "(ValType mut*) mut*",
         KnownIntrinsics.SysTypeShape.UInt8PtrMutPtr => "(UInt8*) mut*",
         KnownIntrinsics.SysTypeShape.SysFileInfoMutPtr => "SysFileInfo mut*",
+        KnownIntrinsics.SysTypeShape.SysSpawnConfigPtr => "SysSpawnConfig*",
+        KnownIntrinsics.SysTypeShape.SysPollFdMutPtr => "SysPollFd mut*",
+        KnownIntrinsics.SysTypeShape.ThreadEntryFn => "Function<ValType mut*, ValType mut*>",
         _ => "unknown"
     };
 
@@ -414,11 +513,17 @@ internal sealed partial class DeclarationResolutionPass
         if (symbol.Syntax?.Body is FunctionEmptyBody && !isParentInterface)
         {
             if (!symbol.Flags.HasFlag(FunctionFlags.Partial) &&
-                !symbol.Flags.HasFlag(FunctionFlags.Intrinsic))
+                !symbol.Flags.HasFlag(FunctionFlags.Intrinsic) &&
+                !symbol.Flags.HasFlag(FunctionFlags.Extern))
             {
                 var span = symbol.Syntax.Body.GetSpan() ?? symbol.Syntax.GetSpan() ?? default;
                 context.Diagnostics.ReportExpectedBody(span, "a function body", DiagnosticText.Literal(";"), "for non-partial method", symbol.Syntax.GetSource());
             }
+        }
+        else if (symbol.Flags.HasFlag(FunctionFlags.Extern) && !isParentInterface && symbol.Syntax?.Body is { } externBody)
+        {
+            var span = externBody.GetSpan() ?? symbol.Syntax.GetSpan() ?? default;
+            context.Diagnostics.ReportExternCannotHaveBody(span, symbol.Name.Text, symbol.Syntax.GetSource());
         }
 
         if (symbol.Syntax?.Body is not null)
@@ -432,92 +537,26 @@ internal sealed partial class DeclarationResolutionPass
     /// <param name="symbol">The parameter symbol to resolve.</param>
     private void ResolveParameter(ParameterSymbol symbol)
     {
-        if (symbol.Syntax is null || !resolvedParameters.Add(symbol))
+        if (!resolvedParameters.Add(symbol))
             return;
+
+        if (symbol.Syntax is null)
+        {
+            if (!symbol.IsReceiver)
+                return;
+
+            ResolveReceiverParameterType(symbol, symbol.ReceiverKind, receiverLifetimeToken: null, isUntaggedReceiver: false);
+            return;
+        }
 
         symbol.Attributes = ResolveAttributes(symbol.Syntax.Attributes, symbol.EnclosingScope);
 
         if (symbol.Syntax.Declarator.ReceiverKind != ReceiverKind.None)
         {
-            var containingMethod = symbol.ContainingSymbol is { } cs ? context.GetSymbol(cs) : null;
-            SymbolHandle? parentHandle = containingMethod switch
-            {
-                MethodSymbol m => m.Parent,
-                _ => null
-            };
-
-            if (parentHandle is not null)
-            {
-                TypeRef baseType;
-                var parentSym = context.GetSymbol(parentHandle.Value);
-                if (parentSym is ExtensionSymbol extSym)
-                {
-                    if (extSym.TargetTypeRef.Kind == TypeRefKind.Unresolved && extSym.Syntax is not null)
-                    {
-                        extSym.TargetTypeRef = ResolveType(extSym.Syntax.TargetType, extSym.Scope, allowInference: false);
-                        extSym.TargetTypeHandle = extSym.TargetTypeRef.Handle;
-                    }
-                    baseType = extSym.TargetTypeRef;
-                }
-                else
-                {
-                    baseType = TypeRef.Resolved(parentHandle.Value);
-                    IReadOnlyList<SymbolHandle>? genParams = parentSym switch
-                    {
-                        TypeSymbol ts => ts.GenericParameters,
-                        NestedTypeSymbol nts => nts.GenericParameters,
-                        _ => null
-                    };
-                    bool isInterfaceWithThisGp = false;
-                    TypeKind parentKind = parentSym switch
-                    {
-                        TypeSymbol tsKind => tsKind.TypeKind,
-                        NestedTypeSymbol ntsKind => ntsKind.TypeKind,
-                        _ => TypeKind.Struct
-                    };
-                    if (parentKind == TypeKind.Interface && genParams is not null)
-                    {
-                        foreach (var gpH in genParams)
-                        {
-                            if (context.GetGenericParameterSymbol(gpH) is { ParameterKind: GenericParameterKind.This })
-                            {
-                                baseType = TypeRef.Resolved(gpH);
-                                isInterfaceWithThisGp = true;
-                                break;
-                            }
-                        }
-                    }
-
-                    if (!isInterfaceWithThisGp && genParams is not null && genParams.Count > 0)
-                    {
-                        baseType = TypeRef.Generic(parentHandle.Value, parentSym?.Name.Text ?? "", genParams.Select(TypeRef.Resolved).ToList());
-                    }
-                }
-
-                bool isUntaggedReceiver = symbol.Syntax.Declarator.Modifiers.Any(m => m.MatchingKind == MatchingKeywordKind.Untagged);
-                if (isUntaggedReceiver)
-                {
-                    baseType = TypeRef.Untagged(baseType);
-                }
-
-                bool isAliasReceiver = false;
-                var recvLifetime = context.ResolveLifetimeToken(symbol.Syntax.Declarator.ReceiverLifetime, symbol.EnclosingScope, symbol.Syntax.Declarator);
-                symbol.Type = symbol.Syntax.Declarator.ReceiverKind switch
-                {
-                    ReceiverKind.Value => baseType,
-                    ReceiverKind.Alias => MarkAliasReceiver(TypeRef.Reference(baseType, isMutable: false, lifetime: recvLifetime), out isAliasReceiver),
-                    ReceiverKind.MutAlias => MarkAliasReceiver(TypeRef.Reference(baseType, isMutable: true, lifetime: recvLifetime), out isAliasReceiver),
-                    ReceiverKind.UnsafeAlias or ReceiverKind.MutUnsafeAlias => ReportInvalidAliasReceiver(symbol),
-                    ReceiverKind.Reference => TypeRef.Reference(baseType, isMutable: false, lifetime: recvLifetime),
-                    ReceiverKind.MutReference => TypeRef.Reference(baseType, isMutable: true, lifetime: recvLifetime),
-                    ReceiverKind.Pointer => TypeRef.Pointer(baseType, isMutable: false),
-                    ReceiverKind.MutPointer => TypeRef.Pointer(baseType, isMutable: true),
-                    _ => baseType
-                };
-                symbol.IsAlias = isAliasReceiver;
-                context.RecordReceiverIntrinsicReference(symbol.Syntax.Declarator, symbol.Syntax.Declarator.ReceiverKind);
-                return;
-            }
+            bool isUntaggedReceiver = symbol.Syntax.Declarator.Modifiers.Any(m => m.MatchingKind == MatchingKeywordKind.Untagged);
+            ResolveReceiverParameterType(symbol, symbol.Syntax.Declarator.ReceiverKind, symbol.Syntax.Declarator.ReceiverLifetime, isUntaggedReceiver);
+            context.RecordReceiverIntrinsicReference(symbol.Syntax.Declarator, symbol.Syntax.Declarator.ReceiverKind);
+            return;
         }
 
         bool isUntagged = symbol.Syntax.Declarator.Modifiers.Any(m => m.MatchingKind == MatchingKeywordKind.Untagged);
@@ -535,6 +574,91 @@ internal sealed partial class DeclarationResolutionPass
         symbol.IsAlias = isAlias;
 
         ResolveExpression(symbol.Syntax.Initializer?.Initializer, symbol.EnclosingScope, symbol.ContainingSymbol ?? default);
+    }
+
+    /// <summary>
+    /// Resolves the semantic receiver type and alias flag for a method or property <c>this</c> receiver parameter
+    /// (both explicit syntax receivers and synthetic property defaults).
+    /// </summary>
+    private void ResolveReceiverParameterType(
+        ParameterSymbol symbol,
+        ReceiverKind receiverKind,
+        Token? receiverLifetimeToken,
+        bool isUntaggedReceiver)
+    {
+        var containingMember = symbol.ContainingSymbol is { } cs ? context.GetSymbol(cs) : null;
+        SymbolHandle? parentHandle = containingMember switch
+        {
+            MethodSymbol m => m.Parent,
+            PropertySymbol p => p.Parent,
+            _ => null
+        };
+
+        if (parentHandle is null)
+            return;
+
+        TypeRef baseType;
+        var parentSym = context.GetSymbol(parentHandle.Value);
+        if (parentSym is ExtensionSymbol extSym)
+        {
+            if (extSym.TargetTypeRef.Kind == TypeRefKind.Unresolved && extSym.Syntax is not null)
+            {
+                extSym.TargetTypeRef = ResolveType(extSym.Syntax.TargetType, extSym.Scope, allowInference: false);
+                extSym.TargetTypeHandle = extSym.TargetTypeRef.Handle;
+            }
+            baseType = extSym.TargetTypeRef;
+        }
+        else
+        {
+            baseType = TypeRef.Resolved(parentHandle.Value);
+            IReadOnlyList<SymbolHandle>? genParams = parentSym switch
+            {
+                TypeSymbol ts => ts.GenericParameters,
+                NestedTypeSymbol nts => nts.GenericParameters,
+                _ => null
+            };
+            bool isInterfaceWithThisGp = false;
+            TypeKind parentKind = parentSym switch
+            {
+                TypeSymbol tsKind => tsKind.TypeKind,
+                NestedTypeSymbol ntsKind => ntsKind.TypeKind,
+                _ => TypeKind.Struct
+            };
+            if (parentKind == TypeKind.Interface && genParams is not null)
+            {
+                foreach (var gpH in genParams)
+                {
+                    if (context.GetGenericParameterSymbol(gpH) is { ParameterKind: GenericParameterKind.This })
+                    {
+                        baseType = TypeRef.Resolved(gpH);
+                        isInterfaceWithThisGp = true;
+                        break;
+                    }
+                }
+            }
+
+            if (!isInterfaceWithThisGp && genParams is not null && genParams.Count > 0)
+                baseType = TypeRef.Generic(parentHandle.Value, parentSym?.Name.Text ?? "", genParams.Select(ToGenericArgTypeRef).ToList());
+        }
+
+        if (isUntaggedReceiver)
+            baseType = TypeRef.Untagged(baseType);
+
+        bool isAliasReceiver = false;
+        var recvLifetime = context.ResolveLifetimeToken(receiverLifetimeToken, symbol.EnclosingScope, symbol.Syntax?.Declarator);
+        symbol.Type = receiverKind switch
+        {
+            ReceiverKind.Value => baseType,
+            ReceiverKind.Alias => MarkAliasReceiver(TypeRef.Reference(baseType, isMutable: false, lifetime: recvLifetime), out isAliasReceiver),
+            ReceiverKind.MutAlias => MarkAliasReceiver(TypeRef.Reference(baseType, isMutable: true, lifetime: recvLifetime), out isAliasReceiver),
+            ReceiverKind.UnsafeAlias or ReceiverKind.MutUnsafeAlias => ReportInvalidAliasReceiver(symbol),
+            ReceiverKind.Reference => TypeRef.Reference(baseType, isMutable: false, lifetime: recvLifetime),
+            ReceiverKind.MutReference => TypeRef.Reference(baseType, isMutable: true, lifetime: recvLifetime),
+            ReceiverKind.Pointer => TypeRef.Pointer(baseType, isMutable: false),
+            ReceiverKind.MutPointer => TypeRef.Pointer(baseType, isMutable: true),
+            _ => baseType
+        };
+        symbol.IsAlias = isAliasReceiver;
     }
 
     /// <summary>
@@ -560,10 +684,16 @@ internal sealed partial class DeclarationResolutionPass
             _ => null
         };
         if (genParams is not null && genParams.Count > 0)
-            return TypeRef.Generic(parentHandle, parentSym?.Name.Text ?? "", genParams.Select(TypeRef.Resolved).ToList());
+            return TypeRef.Generic(parentHandle, parentSym?.Name.Text ?? "", genParams.Select(ToGenericArgTypeRef).ToList());
 
         return TypeRef.Resolved(parentHandle);
     }
+
+    /// <summary>Converts a generic parameter handle into its <see cref="TypeRef"/> representation, preserving lifetime parameter kind.</summary>
+    private TypeRef ToGenericArgTypeRef(SymbolHandle gpH) =>
+        context.GetGenericParameterSymbol(gpH) is { ParameterKind: GenericParameterKind.Lifetime }
+            ? TypeRef.Lifetime(LifetimeRef.Param(gpH))
+            : TypeRef.Resolved(gpH);
 
     /// <summary>Records resolved compile-time literal types on literal generic parameter declarator syntax nodes.</summary>
     private void RecordLiteralGenericParameterTypes(IReadOnlyList<SymbolHandle> genericParameters)
@@ -652,7 +782,7 @@ internal sealed partial class DeclarationResolutionPass
         {
             if (syntax.Modifiers.Any(m => m.MatchingKind == MatchingKeywordKind.Mut))
             {
-                actualType = TypeRef.Alias(aliasSym.TargetType, isMutable: true, isUnsafe: aliasSym.IsUnsafe);
+                actualType = TypeRef.Alias(aliasSym.TargetType, isMutable: true, lifetime: aliasSym.Lifetime, isUnsafe: aliasSym.IsUnsafe);
                 setType(actualType);
             }
 
