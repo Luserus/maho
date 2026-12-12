@@ -168,6 +168,28 @@ internal sealed class DropElaborator
                                 }
                             }
                         }
+                        else if (type.SpecialType is TupleSemanticType tup && tup.Elements.Count > 0)
+                        {
+                            for (int i = 0; i < tup.Elements.Count; i++)
+                            {
+                                if (ownership.RequiresDrop(tup.Elements[i].Type))
+                                {
+                                    var ePlace = statement.Place.ProjectTupleElement(i);
+                                    var eInit = state.GetValueOrDefault(ePlace, InitializationState.Uninitialized);
+                                    if (eInit is InitializationState.Initialized or InitializationState.MaybeInitialized)
+                                    {
+                                        elaborated.Add(new OwnershipStatement(
+                                            OwnershipStatementKind.Drop,
+                                            ePlace,
+                                            statement.Span,
+                                            statement.Source,
+                                            Conditional: eInit == InitializationState.MaybeInitialized,
+                                            Origin: statement.Origin));
+                                        state[ePlace] = InitializationState.Uninitialized;
+                                    }
+                                }
+                            }
+                        }
                         else
                         {
                             var init = state.GetValueOrDefault(statement.Place, InitializationState.Uninitialized);

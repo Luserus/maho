@@ -10,5 +10,5 @@ struct Test
 
 func Main()
 {
-    Int32 a; Int32 b;
+    let a: Int32; let b: Int32;
 }

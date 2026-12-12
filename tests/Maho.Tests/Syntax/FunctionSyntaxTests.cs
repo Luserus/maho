@@ -8,7 +8,7 @@ public sealed class FunctionSyntaxTests
     public void FunctionDeclaration_TrailingReturnType_ParsesCorrectly()
     {
         var (_, diagnostics, _, root) = CompilerTestBed.Parse("""
-            public static func Calculate(int a, int b) -> int
+            public static func Calculate(a: int, b: int) -> int
             {
                 return a + b;
             }
@@ -55,7 +55,7 @@ public sealed class FunctionSyntaxTests
     public void FunctionDeclaration_PreAndPostModifiers_BothCapturedInModifiers()
     {
         var (_, diagnostics, _, root) = CompilerTestBed.Parse("""
-            public func Compute(int x) static -> int
+            public func Compute(x: int) static -> int
             {
                 return x;
             }
@@ -76,7 +76,7 @@ public sealed class FunctionSyntaxTests
     public void FunctionDeclaration_GenericParametersAndWhereClauses_AfterReturnType()
     {
         var (_, diagnostics, _, root) = CompilerTestBed.Parse("""
-            public static func Transform<TInput, TOutput>(TInput input) -> TOutput
+            public static func Transform<TInput, TOutput>(input: TInput) -> TOutput
                 where TInput : Source
                 where TOutput : Destination
             {
@@ -100,7 +100,7 @@ public sealed class FunctionSyntaxTests
     public void FunctionDeclaration_ExpressionBody_ParsesCorrectly()
     {
         var (_, diagnostics, _, root) = CompilerTestBed.Parse("""
-            public func Square(int x) -> int => x * x;
+            public func Square(x: int) -> int => x * x;
             """);
 
         Assert.Empty(diagnostics.Diagnostics);
@@ -114,7 +114,7 @@ public sealed class FunctionSyntaxTests
     public void FunctionDeclaration_EmptyBody_ParsesCorrectly()
     {
         var (_, diagnostics, _, root) = CompilerTestBed.Parse("""
-            public func Forward(int x) -> ();
+            public func Forward(x: int) -> ();
             """);
 
         Assert.Empty(diagnostics.Diagnostics);

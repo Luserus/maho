@@ -62,6 +62,15 @@ internal sealed partial class DeclarationResolutionPass
                 foreach (var arg in index.Arguments)
                     ResolveExpression(arg, scope, containingSymbol);
                 break;
+            case GenericIndexExpression genIndex:
+                ResolveExpression(genIndex.Expression, scope, containingSymbol);
+                foreach (var arg in genIndex.Arguments)
+                    ResolveType(arg, scope);
+                break;
+            case PackIndexExpression packIndex:
+                ResolveExpression(packIndex.Expression, scope, containingSymbol);
+                ResolveExpression(packIndex.IndexExpression, scope, containingSymbol);
+                break;
             case MemberAccessExpression access:
                 ResolveMemberAccess(access, scope, containingSymbol);
                 break;
@@ -378,7 +387,8 @@ internal sealed partial class DeclarationResolutionPass
                         return true;
                     }).ToList();
                     if (accessible.Count == 1 && variantSyms.Count == 1 &&
-                        !(accessible[0] is MethodSymbol mSym && mSym.Flags.HasFlag(FunctionFlags.Literal)))
+                        !(accessible[0] is MethodSymbol mSym && mSym.Flags.HasFlag(FunctionFlags.Literal)) &&
+                        accessible[0] is not UnionVariantSymbol)
                     {
                         context.ResolvedTree.AddReference(access, ResolutionContext.GetHandle(accessible[0]));
                         return;
@@ -415,6 +425,8 @@ internal sealed partial class DeclarationResolutionPass
                     context.GetScopedSymbolName(varPat.Name).Last,
                     containingSymbol,
                     null);
+                if (varPat.MutKeyword is not null)
+                    varSym.Flags |= VariableFlags.Mut;
                 varSym.DeclarationNode = varPat;
                 context.ResolvedTree.AddReference(varPat, ResolutionContext.GetHandle(varSym));
                 break;
@@ -438,7 +450,8 @@ internal sealed partial class DeclarationResolutionPass
                 break;
 
             case TypePattern typePat:
-                if (typePat.Variable is not null)
+                if (typePat.Variable is not null &&
+                    !(typePat.Variable is SimpleName discardVar && discardVar.Name.Value == "_"))
                 {
                     var resolvedType = ResolveType(typePat.Type, armScope, reportDiagnostics: false);
                     var varSym2 = context.CreateLocalVariableSymbol(
@@ -446,6 +459,8 @@ internal sealed partial class DeclarationResolutionPass
                         context.GetScopedSymbolName(typePat.Variable).Last,
                         containingSymbol,
                         null);
+                    if (typePat.MutKeyword is not null)
+                        varSym2.Flags |= VariableFlags.Mut;
                     varSym2.DeclarationNode = typePat.Variable;
                     varSym2.Type = resolvedType;
                     context.ResolvedTree.AddReference(typePat.Variable, ResolutionContext.GetHandle(varSym2));

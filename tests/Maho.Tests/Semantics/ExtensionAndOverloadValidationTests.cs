@@ -10,7 +10,7 @@ public sealed class ExtensionAndOverloadValidationTests
         var compilation = Compilation.FromSource($$"""
             {{Prelude}}
 
-            public struct MyList<T> { public int32 len; }
+            public struct MyList<T> { public len: int32; }
 
             public extension MyList<int32>
             {
@@ -22,7 +22,7 @@ public sealed class ExtensionAndOverloadValidationTests
 
             public func Main() -> int32
             {
-                MyList<int32> list = default;
+                let list: MyList<int32> = default;
                 return list.SumElements();
             }
             """);
@@ -36,7 +36,7 @@ public sealed class ExtensionAndOverloadValidationTests
         var compilation = Compilation.FromSource($$"""
             {{Prelude}}
 
-            public struct Container<T> { public int32 count; }
+            public struct Container<T> { public count: int32; }
 
             public extension<T> Container<T>
             {
@@ -48,7 +48,7 @@ public sealed class ExtensionAndOverloadValidationTests
 
             public func Main() -> int32
             {
-                Container<int32> c = default;
+                let c: Container<int32> = default;
                 return c.GetCount();
             }
             """);
@@ -78,7 +78,7 @@ public sealed class ExtensionAndOverloadValidationTests
 
             public func Main() -> int32
             {
-                Wrapper<Item> w;
+                let w: Wrapper<Item>;
                 return w.Display();
             }
             """);
@@ -105,7 +105,7 @@ public sealed class ExtensionAndOverloadValidationTests
 
             public func Main() -> int32
             {
-                Wrapper<Plain> w;
+                let w: Wrapper<Plain>;
                 return w.Display();
             }
             """);
@@ -129,7 +129,7 @@ public sealed class ExtensionAndOverloadValidationTests
 
             public func Main() -> int32
             {
-                Pair<bool, int32> p;
+                let p: Pair<bool, int32>;
                 return p.IntSecond();
             }
             """);
@@ -143,7 +143,7 @@ public sealed class ExtensionAndOverloadValidationTests
         var compilation = Compilation.FromSource($$"""
             {{Prelude}}
 
-            public struct Point { public int32 x; public int32 y; }
+            public struct Point { public x: int32; public y: int32; }
 
             public extension Point
             {
@@ -167,7 +167,7 @@ public sealed class ExtensionAndOverloadValidationTests
 
             public interface Identifiable { func Id(this&) -> int32; }
 
-            public struct Entity { public int32 id; }
+            public struct Entity { public id: int32; }
 
             public extension Entity : Identifiable
             {
@@ -188,7 +188,7 @@ public sealed class ExtensionAndOverloadValidationTests
 
             public extension Foo
             {
-                public int32 extra;
+                public extra: int32;
             }
             """);
 
@@ -223,7 +223,7 @@ public sealed class ExtensionAndOverloadValidationTests
 
             public struct Encapsulated
             {
-                ext int32 secret;
+                ext secret: int32;
             }
 
             public extension Encapsulated
@@ -246,12 +246,12 @@ public sealed class ExtensionAndOverloadValidationTests
 
             public struct Encapsulated
             {
-                ext int32 secret;
+                ext secret: int32;
             }
 
             public struct Host
             {
-                public func Test(Encapsulated e) -> int32
+                public func Test(e: Encapsulated) -> int32
                 {
                     return e.secret;
                 }
@@ -270,12 +270,12 @@ public sealed class ExtensionAndOverloadValidationTests
 
             public struct Encapsulated
             {
-                internal ext int32 data;
+                internal ext data: int32;
             }
 
             public struct Host
             {
-                public func Test(Encapsulated e) -> int32
+                public func Test(e: Encapsulated) -> int32
                 {
                     return e.data;
                 }
@@ -310,8 +310,8 @@ public sealed class ExtensionAndOverloadValidationTests
 
             public struct Foo
             {
-                public func Bar(int32 x) -> () { }
-                public func Bar(*int32 x) -> () { }
+                public func Bar(x: int32) -> () { }
+                public func Bar(x: *int32) -> () { }
             }
             """);
 
@@ -327,8 +327,8 @@ public sealed class ExtensionAndOverloadValidationTests
 
             public struct Foo
             {
-                public func Bar(int32& x) -> () { }
-                public func Bar(int32 mut& x) -> () { }
+                public func Bar(x: int32&) -> () { }
+                public func Bar(x: int32 mut&) -> () { }
             }
             """);
 

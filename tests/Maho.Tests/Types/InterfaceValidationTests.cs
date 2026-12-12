@@ -13,9 +13,9 @@ public sealed class InterfaceValidationTests
         [IntrinsicType("Sized")] public interface Sized : Layout;
         [IntrinsicType("Unsized")] public interface Unsized : Layout;
 
-        intrinsic attribute IntrinsicType(Str& name);
-        intrinsic attribute IntrinsicFunction(Str& signature);
-        intrinsic attribute OperatorFunction(Str& name);
+        intrinsic attribute IntrinsicType(name: Str&);
+        intrinsic attribute IntrinsicFunction(signature: Str&);
+        intrinsic attribute OperatorFunction(name: Str&);
 
         [IntrinsicType("UInt8")] public struct UInt8;
         [IntrinsicType("Int8")] public struct Int8;
@@ -36,8 +36,8 @@ public sealed class InterfaceValidationTests
         [IntrinsicType("Reference")]
         public struct Reference<T> : Arrow<T&> where T : Layout
         {
-            NUInt raw;
-            Metadata<T> metadata;
+            raw: NUInt;
+            metadata: Metadata<T>;
 
             [IntrinsicFunction("Reference.Arrow()")]
             func Arrow.Arrow(this&) -> T&;
@@ -46,18 +46,18 @@ public sealed class InterfaceValidationTests
         [IntrinsicType("MutableReference")]
         public struct MutableReference<T> : Arrow<T mut&> where T : Layout
         {
-            NUInt raw;
-            Metadata<T> metadata;
+            raw: NUInt;
+            metadata: Metadata<T>;
 
             [IntrinsicFunction("MutableReference.Arrow()")]
             func Arrow.Arrow(this&) -> T mut&;
         }
 
         [IntrinsicType("Str")]
-        public struct Str { UInt8[] data; }
+        public struct Str { data: UInt8[]; }
 
         [IntrinsicType("Pointer")]
-        public struct Pointer<T> where T : Layout { NUInt addr; Metadata<T> metadata; }
+        public struct Pointer<T> where T : Layout { addr: NUInt; metadata: Metadata<T>; }
 
         [IntrinsicType("ValueType")] public struct ValType;
         [IntrinsicType("Struct")] public struct Struct : ValType;
@@ -65,15 +65,15 @@ public sealed class InterfaceValidationTests
         public interface Callable<TReturn, TParams...>
         {
             [OperatorFunction("Callable")]
-            func Invoke(this&, TParams args) -> TReturn;
+            func Invoke(this&, args: TParams) -> TReturn;
         }
 
         [IntrinsicType("Function")]
         public struct Function<TReturn, TParams...> : ValType, Callable<TReturn, TParams...>
         {
-            NUInt codeAddress;
+            codeAddress: NUInt;
             [IntrinsicFunction("Function.Invoke(TParams...)")]
-            func Callable.Invoke(this&, TParams args) -> TReturn;
+            func Callable.Invoke(this&, args: TParams) -> TReturn;
         }
         """;
 
@@ -187,12 +187,12 @@ public sealed class InterfaceValidationTests
 
             public interface IFoo
             {
-                func Bar(Int32 x) -> Int32;
+                func Bar(x: Int32) -> Int32;
             }
 
             public struct MyStruct : IFoo
             {
-                public func Bar(Str x) -> Int32
+                public func Bar(x: Str) -> Int32
                 {
                     return 0;
                 }
@@ -243,12 +243,12 @@ public sealed class InterfaceValidationTests
 
             public interface IFoo<T>
             {
-                func Bar(T x);
+                func Bar(x: T);
             }
 
             public struct MyStruct : IFoo<Int32>
             {
-                public func Bar(Int32 x)
+                public func Bar(x: Int32)
                 {
                 }
             }
@@ -267,12 +267,12 @@ public sealed class InterfaceValidationTests
 
             public interface IFoo<T>
             {
-                func Bar(T x);
+                func Bar(x: T);
             }
 
             public struct MyStruct : IFoo<Int32>
             {
-                public func Bar(Str x)
+                public func Bar(x: Str)
                 {
                 }
             }
@@ -360,7 +360,7 @@ public sealed class InterfaceValidationTests
 
             public interface IFoo
             {
-                public Int32 Value { get; set; }
+                public Value: Int32 { get; set; }
             }
 
             public struct MyStruct : IFoo;
@@ -379,12 +379,12 @@ public sealed class InterfaceValidationTests
 
             public interface IFoo
             {
-                public Int32 Value { get; set; }
+                public Value: Int32 { get; set; }
             }
 
             public struct MyStruct : IFoo
             {
-                public Int32 Value { get; set; }
+                public Value: Int32 { get; set; }
             }
             """);
 
@@ -400,14 +400,13 @@ public sealed class InterfaceValidationTests
 
             public interface IFoo
             {
-                public Int32 Value { get; set; }
+                public Value: Int32 { get; set; }
             }
 
             public struct MyStruct : IFoo
             {
-                Int32 _v;
-                public Int32 Value
-                {
+                _v: Int32;
+                public Value: Int32 {
                     get => _v;
                     set => _v = value;
                 }
@@ -426,14 +425,13 @@ public sealed class InterfaceValidationTests
 
             public interface IFoo
             {
-                public Int32 Value { get; set; }
+                public Value: Int32 { get; set; }
             }
 
             public struct MyStruct : IFoo
             {
-                Int32 _v;
-                public Int32 IFoo.Value
-                {
+                _v: Int32;
+                public IFoo.Value: Int32 {
                     get => _v;
                     set => _v = value;
                 }
@@ -452,12 +450,12 @@ public sealed class InterfaceValidationTests
 
             public interface IFoo
             {
-                public Int32 Value { get; set; }
+                public Value: Int32 { get; set; }
             }
 
             public struct MyStruct : IFoo
             {
-                public Int32 Value { get; }
+                public Value: Int32 { get; }
             }
             """);
 
@@ -474,17 +472,17 @@ public sealed class InterfaceValidationTests
 
             public interface IFoo
             {
-                public Int32 Value { get; }
+                public Value: Int32 { get; }
             }
 
             public struct S1 : IFoo
             {
-                public Int32 Value { get; }
+                public Value: Int32 { get; }
             }
 
             public struct S2 : IFoo
             {
-                public Int32 Value { get; set; }
+                public Value: Int32 { get; set; }
             }
             """);
 
@@ -500,7 +498,7 @@ public sealed class InterfaceValidationTests
 
             public interface IFoo
             {
-                public Int32 Value { get => 42; }
+                public Value: Int32 { get => 42; }
             }
 
             public struct MyStruct : IFoo;
@@ -516,10 +514,9 @@ public sealed class InterfaceValidationTests
         var compilation = Compilation.FromSource(StdPrelude + """
             public struct Container
             {
-                public Int32 field;
+                public field: Int32;
 
-                public Int32 Prop
-                {
+                public Prop: Int32 {
                     get { return this.field; }
                     set { this.field = value; }
                 }

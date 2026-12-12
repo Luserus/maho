@@ -47,8 +47,10 @@ internal sealed partial class ResolutionContext
     public List<MacroSymbol> MacroSymbols { get; } = [];
     public List<ProcMacroSymbol> ProcMacroSymbols { get; } = [];
     internal Macros.IProcMacroEvaluator? ProcMacroEvaluator { get; set; }
+    internal bool IsPhase1Staging { get; init; }
     public HashSet<string> DeriveHelperAttributes { get; } = new(StringComparer.Ordinal);
     public List<EnumVariantSymbol> EnumVariantSymbols { get; } = [];
+    public List<UnionVariantSymbol> UnionVariantSymbols { get; } = [];
 
     public SymbolSink SinkSymbols { get; } = new();
     private readonly List<LocalVariableSymbol> sinkLocalVariables = [];
@@ -60,6 +62,7 @@ internal sealed partial class ResolutionContext
     private readonly Dictionary<SymbolHandle, Symbol> sinkSymbolsByHandle = [];
     private int sinkID = -1;
     private int enumVariantID;
+    private int unionVariantID;
 
     /// <summary>
     /// Gets or sets the file path of the syntax tree currently being processed by the resolver.
@@ -413,6 +416,7 @@ internal sealed partial class ResolutionContext
             MacroSymbols.AddRange(baseContext.MacroSymbols);
             ProcMacroSymbols.AddRange(baseContext.ProcMacroSymbols);
             EnumVariantSymbols.AddRange(baseContext.EnumVariantSymbols);
+            UnionVariantSymbols.AddRange(baseContext.UnionVariantSymbols);
             ExtensionSymbols.AddRange(baseContext.ExtensionSymbols);
         }
 
@@ -448,6 +452,7 @@ internal sealed partial class ResolutionContext
         macroID = MacroSymbols.Count;
         procMacroID = ProcMacroSymbols.Count;
         enumVariantID = EnumVariantSymbols.Count;
+        unionVariantID = UnionVariantSymbols.Count;
         extensionID = ExtensionSymbols.Count;
 
         ResolvedTree.OnReferenceAdded = (syntax, symbol) =>
@@ -764,6 +769,19 @@ internal sealed partial class ResolutionContext
             var argType = resolvedArgs[i];
             if (argType.IsError || argType.IsUnresolved)
                 continue;
+
+            if (ContainsAnyGenericParameter(this, argType, out var anyParamName))
+            {
+                if (reportDiagnostics)
+                {
+                    Diagnostics.ReportInvalidAnyGenericParameterUsage(
+                        GetArgSpan(i),
+                        anyParamName,
+                        $"as argument for type generic parameter '{gp.Name}' of '{targetName}'",
+                        GetArgSource(i));
+                }
+                continue;
+            }
 
             if (gp.RequiresSized(this) && !argType.IsSized(this))
             {
@@ -1276,6 +1294,13 @@ internal sealed partial class ResolutionContext
             return ev.Name.Text;
         }
 
+        if (sym is UnionVariantSymbol uv)
+        {
+            if (uv.ContainingType != default && context is not null)
+                return $"{GetQualifiedSymbolName(uv.ContainingType, context, includeModule)}.{uv.Name.Text}";
+            return uv.Name.Text;
+        }
+
         if (sym is GlobalVariableSymbol g)
             return FormatNamespaceQualifiedMember(g.ContainingNamespace, g.Name.Text, g, context, includeModule);
 
@@ -1547,7 +1572,6 @@ internal sealed partial class ResolutionContext
                 break;
 
             case TupleType:
-            case UniformTupleType:
             case FunctionTypeSyntax:
             case UnionType:
             case LiteralGenericArgument:
@@ -1681,5 +1705,65 @@ internal sealed partial class ResolutionContext
             TupleSemanticType tup => tup.Elements.Any(e => TypeUsesConstType(e.Type)),
             _ => false
         };
+    }
+
+    /// <summary> Checks whether <paramref name="type"/> directly or structurally references a generic parameter with kind <c>: any</c>. </summary>
+    internal static bool ContainsAnyGenericParameter(ResolutionContext context, TypeRef type, out string paramName)
+    {
+        if (type.Handle is { Kind: SymbolKind.GenericParameter } gpH &&
+            context.GetGenericParameterSymbol(gpH) is { ParameterKind: GenericParameterKind.Any } gp)
+        {
+            paramName = gp.Name.Text;
+            return true;
+        }
+
+        switch (type.SpecialType)
+        {
+            case PointerSemanticType p:
+                return ContainsAnyGenericParameter(context, p.ElementType, out paramName);
+            case ReferenceSemanticType r:
+                return ContainsAnyGenericParameter(context, r.ElementType, out paramName);
+            case AliasSemanticType a:
+                return ContainsAnyGenericParameter(context, a.TargetType, out paramName);
+            case SliceSemanticType s:
+                return ContainsAnyGenericParameter(context, s.ElementType, out paramName);
+            case ArraySemanticType arr:
+                return ContainsAnyGenericParameter(context, arr.ElementType, out paramName);
+            case OptionalSemanticType o:
+                return ContainsAnyGenericParameter(context, o.ElementType, out paramName);
+            case UntaggedSemanticType u:
+                return ContainsAnyGenericParameter(context, u.InnerType, out paramName);
+            case DynSemanticType d:
+                return ContainsAnyGenericParameter(context, d.TargetType, out paramName);
+            case ConformanceSemanticType c:
+                return ContainsAnyGenericParameter(context, c.TargetType, out paramName);
+            case PackIndexSemanticType pi:
+                return ContainsAnyGenericParameter(context, pi.PackType, out paramName);
+            case TupleSemanticType tup:
+                foreach (var elem in tup.Elements)
+                    if (ContainsAnyGenericParameter(context, elem.Type, out paramName))
+                        return true;
+                break;
+            case UnionSemanticType un:
+                foreach (var v in un.Variants)
+                    if (ContainsAnyGenericParameter(context, v, out paramName))
+                        return true;
+                break;
+            case FunctionSemanticType fn:
+                if (ContainsAnyGenericParameter(context, fn.ReturnType, out paramName))
+                    return true;
+                foreach (var pt in fn.ParameterTypes)
+                    if (ContainsAnyGenericParameter(context, pt, out paramName))
+                        return true;
+                break;
+            case GenericSemanticType gen:
+                foreach (var arg in gen.TypeArguments)
+                    if (ContainsAnyGenericParameter(context, arg, out paramName))
+                        return true;
+                break;
+        }
+
+        paramName = string.Empty;
+        return false;
     }
 }

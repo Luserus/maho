@@ -119,10 +119,24 @@ internal sealed class MoveAnalysis
                 placeTypes[fieldPlace] = fieldType;
 
                 // Only recurse into by-value structs that do not have custom Move/Destructor
-                if ((fieldType.SpecialType is null or GenericSemanticType) && !ownership.HasExplicitLifecycle(fieldType))
+                if ((fieldType.SpecialType is null or GenericSemanticType or TupleSemanticType) && !ownership.HasExplicitLifecycle(fieldType))
                 {
                     CollectFieldPlaces(fieldPlace, fieldType, result, visited);
                 }
+            }
+        }
+
+        if (type.SpecialType is TupleSemanticType tupleType)
+        {
+            for (int i = 0; i < tupleType.Elements.Count; i++)
+            {
+                var elemPlace = parent.ProjectTupleElement(i);
+                var elemType = tupleType.Elements[i].Type;
+                result.Add(elemPlace);
+                placeTypes[elemPlace] = elemType;
+
+                if ((elemType.SpecialType is null or GenericSemanticType or TupleSemanticType) && !ownership.HasExplicitLifecycle(elemType))
+                    CollectFieldPlaces(elemPlace, elemType, result, visited);
             }
         }
 
@@ -370,23 +384,41 @@ internal sealed class MoveAnalysis
                 continue;
 
             var fields = GetTypeFields(ancestorType);
-            if (fields.Count == 0)
-                continue;
-
-            bool allInit = true;
-            foreach (var f in fields)
+            if (fields.Count > 0)
             {
-                var fPlace = ancestor.ProjectField(f);
-                if (state.GetValueOrDefault(fPlace) != InitializationState.Initialized)
+                bool allInit = true;
+                foreach (var f in fields)
                 {
-                    allInit = false;
-                    break;
+                    var fPlace = ancestor.ProjectField(f);
+                    if (state.GetValueOrDefault(fPlace) != InitializationState.Initialized)
+                    {
+                        allInit = false;
+                        break;
+                    }
+                }
+                if (allInit)
+                {
+                    state[ancestor] = InitializationState.Initialized;
+                    mayBeMoved.Remove(ancestor);
                 }
             }
-            if (allInit)
+            else if (ancestorType.SpecialType is TupleSemanticType ancTup && ancTup.Elements.Count > 0)
             {
-                state[ancestor] = InitializationState.Initialized;
-                mayBeMoved.Remove(ancestor);
+                bool allInit = true;
+                for (int i = 0; i < ancTup.Elements.Count; i++)
+                {
+                    var elemPlace = ancestor.ProjectTupleElement(i);
+                    if (state.GetValueOrDefault(elemPlace) != InitializationState.Initialized)
+                    {
+                        allInit = false;
+                        break;
+                    }
+                }
+                if (allInit)
+                {
+                    state[ancestor] = InitializationState.Initialized;
+                    mayBeMoved.Remove(ancestor);
+                }
             }
         }
     }
@@ -504,6 +536,30 @@ internal sealed class MoveAnalysis
                                     statement.Source);
                             }
                         }
+                        else if ((isOwning ? pType : wholeType).SpecialType is TupleSemanticType partialTup && partialTup.Elements.Count > 0)
+                        {
+                            bool hasPartialMove = false;
+                            for (int i = 0; i < partialTup.Elements.Count; i++)
+                            {
+                                var ePlace = isOwning
+                                    ? statement.Place.Dereference().ProjectTupleElement(i)
+                                    : statement.Place.ProjectTupleElement(i);
+                                var eState = state.GetValueOrDefault(ePlace, InitializationState.Uninitialized);
+                                if (eState is InitializationState.Moved ||
+                                    (eState == InitializationState.MaybeInitialized && mayBeMoved.Contains(ePlace)))
+                                {
+                                    hasPartialMove = true;
+                                    break;
+                                }
+                            }
+                            if (hasPartialMove)
+                            {
+                                context.Diagnostics.ReportCannotMovePartiallyMoved(
+                                    statement.Span,
+                                    statement.Place.Root.Name.Text,
+                                    statement.Source);
+                            }
+                        }
                     }
                 }
 
@@ -601,6 +657,8 @@ internal sealed class MoveAnalysis
                 var fName = context.GetFieldSymbol(f)?.Name.Text ?? f.ToString();
                 sb.Append('.').Append(fName);
             }
+            else if (proj.Kind == PlaceProjectionKind.TupleElement)
+                sb.Append(".item").Append(proj.TupleElementIndex + 1);
             else if (proj.Kind == PlaceProjectionKind.Index)
                 sb.Append("[]");
             else if (proj.Kind == PlaceProjectionKind.Dereference)

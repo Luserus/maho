@@ -10,15 +10,15 @@ using Std;
 // pointer to the next node.
 public struct ListNode<T> where T : Sized
 {
-    public T value;
-    public Box<ListNode<T>>? next;
+    public value: T;
+    public next: Box<ListNode<T>>?;
 }
 
 // A singly-linked list. Owns its nodes through Box<ListNode<T>>.
 public struct LinkedList<T> : Destructor where T : Sized
 {
-    public Box<ListNode<T>>? head;
-    public Int32 count;
+    public head: Box<ListNode<T>>?;
+    public count: Int32;
 
     // Drop the list by clearing the head — Box's Destructor handles cleanup.
     func Destructor.Drop(this mut&) -> ()
@@ -27,10 +27,10 @@ public struct LinkedList<T> : Destructor where T : Sized
     }
 
     // Prepend a value to the front of the list.
-    public func Prepend(this mut&, T value) -> ()
+    public func Prepend(this mut&, value: T) -> ()
     {
         // Create a new node whose next points to the current head.
-        Box<ListNode<T>> node = new Box<ListNode<T>>(new ListNode<T> {
+        let node: Box<ListNode<T>> = new Box<ListNode<T>>(new ListNode<T> {
             value = value,
             next = this->head
         });
@@ -39,7 +39,7 @@ public struct LinkedList<T> : Destructor where T : Sized
     }
 
     // Returns the length of the list.
-    public Int32 Length { get { return this.count; } }
+    public Length: Int32 { get { return this.count; } }
 
     // Check if the list is empty.
     public func IsEmpty(this&) -> Bool
@@ -51,7 +51,7 @@ public struct LinkedList<T> : Destructor where T : Sized
 // Iterator for LinkedList<T>. Walks the chain of nodes via references.
 public struct ListIterator<T> : Iterator<T> where T : Sized, Copy<T>
 {
-    public Box<ListNode<T>>?& current;
+    public current: Box<ListNode<T>>?&;
 
     func Iterator.Next(this mut&) -> T
     {
@@ -78,9 +78,9 @@ public extension<T> LinkedList<T> where T : Sized
     }
 
     // Create a list with a single element.
-    public func Of(T value) -> LinkedList<T>
+    public func Of(value: T) -> LinkedList<T>
     {
-        mut LinkedList<T> list = LinkedList::<T>.Empty();
+        let mut list: LinkedList<T> = LinkedList::<T>.Empty();
         list.Prepend(value);
         return list;
     }

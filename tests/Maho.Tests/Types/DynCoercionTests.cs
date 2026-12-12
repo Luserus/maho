@@ -5,9 +5,9 @@ namespace Maho.Tests;
 public sealed class DynCoercionTests
 {
     private const string PreludeAndHierarchy = """
-        intrinsic attribute IntrinsicType(Str& name);
-        intrinsic attribute IntrinsicFunction(Str& signature);
-        intrinsic attribute OperatorFunction(Str& name);
+        intrinsic attribute IntrinsicType(name: Str&);
+        intrinsic attribute IntrinsicFunction(signature: Str&);
+        intrinsic attribute OperatorFunction(name: Str&);
 
         [IntrinsicType("Layout")]
         public interface Layout;
@@ -17,13 +17,13 @@ public sealed class DynCoercionTests
         public interface Unsized : Layout;
 
         [IntrinsicType("UInt8")]
-        public struct uint8 { [IntrinsicFunction("UInt8.<u8>")] public literal u8(int v); }
+        public struct uint8 { [IntrinsicFunction("UInt8.<u8>")] public literal u8(v: int); }
         [IntrinsicType("Int8")]
-        public struct int8 { [IntrinsicFunction("Int8.<i8>")] public literal i8(int v); }
+        public struct int8 { [IntrinsicFunction("Int8.<i8>")] public literal i8(v: int); }
         [IntrinsicType("Int32")]
-        public struct Int32 { [IntrinsicFunction("Int32.<i32>")] public literal i32(int v); }
+        public struct Int32 { [IntrinsicFunction("Int32.<i32>")] public literal i32(v: int); }
         [IntrinsicType("NUInt")]
-        public struct nuint { [IntrinsicFunction("NUInt.<nu>")] public literal nu(int v); }
+        public struct nuint { [IntrinsicFunction("NUInt.<nu>")] public literal nu(v: int); }
 
         public interface Arrow<TReturn>
         {
@@ -43,8 +43,8 @@ public sealed class DynCoercionTests
         [IntrinsicType("Reference")]
         public struct Reference<T> : ValType, Arrow<T&>, Deref<T&> where T : Layout
         {
-            nuint raw;
-            Metadata<T> metadata;
+            raw: nuint;
+            metadata: Metadata<T>;
 
             [IntrinsicFunction("Reference.Deref()")]
             func Deref.Deref(this&) -> T&;
@@ -56,8 +56,8 @@ public sealed class DynCoercionTests
         [IntrinsicType("MutableReference")]
         public struct MutableReference<T> : ValType, Arrow<T mut&>, Deref<T mut&> where T : Layout
         {
-            nuint raw;
-            Metadata<T> metadata;
+            raw: nuint;
+            metadata: Metadata<T>;
 
             [IntrinsicFunction("MutableReference.Deref()")]
             func Deref.Deref(this&) -> T mut&;
@@ -72,14 +72,14 @@ public sealed class DynCoercionTests
         [IntrinsicType("Str")]
         public struct Str
         {
-            uint8[] data;
+            data: uint8[];
         }
 
         [IntrinsicType("Pointer")]
         public struct Pointer<T> : ValType where T : Layout
         {
-            nuint addr;
-            Metadata<T> metadata;
+            addr: nuint;
+            metadata: Metadata<T>;
         }
 
         public interface AddressOf<TReturn>
@@ -110,35 +110,35 @@ public sealed class DynCoercionTests
         public interface Callable<TReturn, TParams...>
         {
             [OperatorFunction("Callable")]
-            func Invoke(this&, TParams args) -> TReturn;
+            func Invoke(this&, args: TParams) -> TReturn;
         }
 
         [IntrinsicType("Function")]
         public struct Function<TReturn, TParams...> : ValType, Callable<TReturn, TParams...>
         {
-            nuint codeAddress;
+            codeAddress: nuint;
             [IntrinsicFunction("Function.Invoke(TParams...)")]
-            func Callable.Invoke(this&, TParams args) -> TReturn;
+            func Callable.Invoke(this&, args: TParams) -> TReturn;
         }
 
         public closed struct Base
         {
-            public Int32 id;
+            public id: Int32;
         }
 
         public closed struct MiddleA : Base
         {
-            public Int32 a;
+            public a: Int32;
         }
 
         public closed struct MiddleB : Base
         {
-            public Int32 b;
+            public b: Int32;
         }
 
         public struct Derived : MiddleA, MiddleB
         {
-            public Int32 d;
+            public d: Int32;
         }
         """;
 
@@ -146,9 +146,9 @@ public sealed class DynCoercionTests
     public void ContiguousBase_ThinReference_Succeeds()
     {
         var source = PreludeAndHierarchy + """
-            public func Test(Derived& d) -> MiddleA&
+            public func Test(d: Derived&) -> MiddleA&
             {
-                MiddleA& refA = d;
+                let refA: MiddleA& = d;
                 return refA;
             }
             """;
@@ -161,9 +161,9 @@ public sealed class DynCoercionTests
     public void SplitBase_ThinReference_FailsWithMH0555()
     {
         var source = PreludeAndHierarchy + """
-            public func Test(Derived& d) -> ()
+            public func Test(d: Derived&) -> ()
             {
-                MiddleB& refB = d;
+                let refB: MiddleB& = d;
             }
             """;
 
@@ -176,9 +176,9 @@ public sealed class DynCoercionTests
     public void SplitBase_DynReference_Succeeds()
     {
         var source = PreludeAndHierarchy + """
-            public func Test(Derived& d) -> dyn MiddleB&
+            public func Test(d: Derived&) -> dyn MiddleB&
             {
-                dyn MiddleB& refB = d;
+                let refB: dyn MiddleB& = d;
                 return refB;
             }
             """;
@@ -191,9 +191,9 @@ public sealed class DynCoercionTests
     public void SplitBase_MethodArgument_ThinFailsMH0555_DynSucceeds()
     {
         var thinSource = PreludeAndHierarchy + """
-            public func ConsumeThin(MiddleB& b) -> () {}
+            public func ConsumeThin(b: MiddleB&) -> () {}
 
-            public func Test(Derived& d) -> ()
+            public func Test(d: Derived&) -> ()
             {
                 ConsumeThin(d);
             }
@@ -204,9 +204,9 @@ public sealed class DynCoercionTests
         Assert.Contains(thinComp.Diagnostics, d => d.Code == "MH0555");
 
         var dynSource = PreludeAndHierarchy + """
-            public func ConsumeDyn(dyn MiddleB& b) -> () {}
+            public func ConsumeDyn(b: dyn MiddleB&) -> () {}
 
-            public func Test(Derived& d) -> ()
+            public func Test(d: Derived&) -> ()
             {
                 ConsumeDyn(d);
             }
@@ -220,9 +220,9 @@ public sealed class DynCoercionTests
     public void SplitBase_AsCast_ThinFailsMH0555_DynSucceeds()
     {
         var thinSource = PreludeAndHierarchy + """
-            public func Test(Derived& d) -> ()
+            public func Test(d: Derived&) -> ()
             {
-                var b = d as MiddleB&;
+                let b = d as MiddleB&;
             }
             """;
 
@@ -231,9 +231,9 @@ public sealed class DynCoercionTests
         Assert.Contains(thinComp.Diagnostics, d => d.Code == "MH0555");
 
         var dynSource = PreludeAndHierarchy + """
-            public func Test(Derived& d) -> ()
+            public func Test(d: Derived&) -> ()
             {
-                var b = d as dyn MiddleB&;
+                let b = d as dyn MiddleB&;
             }
             """;
 
@@ -250,9 +250,9 @@ public sealed class DynCoercionTests
                 func Greet(this&) -> Int32;
             }
 
-            public func TestDynOnInterface(IGreetable& ok, dyn IGreetable& badRef) -> Int32
+            public func TestDynOnInterface(ok: IGreetable&, badRef: dyn IGreetable&) -> Int32
             {
-                dyn &IGreetable badLocalAlias = *ok;
+                let badLocalAlias: dyn &IGreetable = *ok;
                 return ok->Greet();
             }
             """;
@@ -267,7 +267,7 @@ public sealed class DynCoercionTests
                 func Greet(this&) -> Int32;
             }
 
-            public func BadBare(IGreetable g) -> Int32 { return 0; }
+            public func BadBare(g: IGreetable) -> Int32 { return 0; }
             """);
         Assert.Contains(bareValComp.Diagnostics, d => d.Code == "MH0580");
 
@@ -282,18 +282,18 @@ public sealed class DynCoercionTests
                 public func Greet(this&) -> Int32 { return 42; }
             }
 
-            public func TestLocalAlias(Greeter g) -> Int32
+            public func TestLocalAlias(g: Greeter) -> Int32
             {
-                &Greeter localAlias = g;
+                let localAlias: &Greeter = g;
                 return localAlias.Greet();
             }
 
-            public func TestRef(IGreetable& g) -> Int32
+            public func TestRef(g: IGreetable&) -> Int32
             {
                 return g->Greet();
             }
 
-            public func TestRefDeref(IGreetable& g) -> Int32
+            public func TestRefDeref(g: IGreetable&) -> Int32
             {
                 return (*g).Greet();
             }
@@ -329,7 +329,7 @@ public sealed class DynCoercionTests
                 func Work(this&) -> Int32;
             }
 
-            public func Execute<T>(T item) -> Int32 where T : IWorker
+            public func Execute<T>(item: T) -> Int32 where T : IWorker
             {
                 return 1;
             }

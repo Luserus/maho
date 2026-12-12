@@ -27,7 +27,7 @@ public sealed class ImplicitStructDerivingTests
             [IntrinsicType("Sized")] public interface Sized : Layout;
             [IntrinsicType("Unsized")] public interface Unsized : Layout;
 
-            intrinsic attribute IntrinsicType(Str& name);
+            intrinsic attribute IntrinsicType(name: Str&);
 
             [IntrinsicType("UInt8")] public struct uint8;
             [IntrinsicType("Int8")] public struct int8;
@@ -35,8 +35,8 @@ public sealed class ImplicitStructDerivingTests
             [IntrinsicType("NUInt")] public struct nuint;
             [IntrinsicType("Slice")] public struct Slice<T, D : int = 1>;
             [IntrinsicType("Metadata")] public struct Metadata<T> where T : Layout;
-            [IntrinsicType("Reference")] public struct Reference<T> where T : Layout { nuint raw; Metadata<T> metadata; }
-            [IntrinsicType("Str")] public struct Str { uint8[] data; }
+            [IntrinsicType("Reference")] public struct Reference<T> where T : Layout { raw: nuint; metadata: Metadata<T>; }
+            [IntrinsicType("Str")] public struct Str { data: uint8[]; }
 
             [IntrinsicType("ValueType")]
             public struct ValType;
@@ -69,7 +69,7 @@ public sealed class ImplicitStructDerivingTests
             [IntrinsicType("Sized")] public interface Sized : Layout;
             [IntrinsicType("Unsized")] public interface Unsized : Layout;
 
-            intrinsic attribute IntrinsicType(Str& name);
+            intrinsic attribute IntrinsicType(name: Str&);
 
             [IntrinsicType("UInt8")] public struct uint8;
             [IntrinsicType("Int8")] public struct int8;
@@ -77,8 +77,8 @@ public sealed class ImplicitStructDerivingTests
             [IntrinsicType("NUInt")] public struct nuint;
             [IntrinsicType("Slice")] public struct Slice<T, D : int = 1>;
             [IntrinsicType("Metadata")] public struct Metadata<T> where T : Layout;
-            [IntrinsicType("Reference")] public struct Reference<T> where T : Layout { nuint raw; Metadata<T> metadata; }
-            [IntrinsicType("Str")] public struct Str { uint8[] data; }
+            [IntrinsicType("Reference")] public struct Reference<T> where T : Layout { raw: nuint; metadata: Metadata<T>; }
+            [IntrinsicType("Str")] public struct Str { data: uint8[]; }
 
             [IntrinsicType("ValueType")]
             public struct ValType;
@@ -103,7 +103,7 @@ public sealed class ImplicitStructDerivingTests
             [IntrinsicType("Sized")] public interface Sized : Layout;
             [IntrinsicType("Unsized")] public interface Unsized : Layout;
 
-            intrinsic attribute IntrinsicType(Str& name);
+            intrinsic attribute IntrinsicType(name: Str&);
 
             [IntrinsicType("UInt8")] public struct uint8;
             [IntrinsicType("Int8")] public struct int8;
@@ -111,8 +111,8 @@ public sealed class ImplicitStructDerivingTests
             [IntrinsicType("NUInt")] public struct nuint;
             [IntrinsicType("Slice")] public struct Slice<T, D : int = 1>;
             [IntrinsicType("Metadata")] public struct Metadata<T> where T : Layout;
-            [IntrinsicType("Reference")] public struct Reference<T> where T : Layout { nuint raw; Metadata<T> metadata; }
-            [IntrinsicType("Str")] public struct Str { uint8[] data; }
+            [IntrinsicType("Reference")] public struct Reference<T> where T : Layout { raw: nuint; metadata: Metadata<T>; }
+            [IntrinsicType("Str")] public struct Str { data: uint8[]; }
 
             [IntrinsicType("ValueType")]
             public struct ValType;

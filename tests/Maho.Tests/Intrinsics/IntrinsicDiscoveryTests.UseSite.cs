@@ -12,7 +12,7 @@ public sealed partial class IntrinsicDiscoveryTests
             {
                 public func Test() -> ()
                 {
-                    var list = [1, 2, 3];
+                    let list = [1, 2, 3];
                 }
             }
             """);
@@ -31,7 +31,7 @@ public sealed partial class IntrinsicDiscoveryTests
                 public struct CustomList;
                 public func Test() -> ()
                 {
-                    CustomList list = [1, 2, 3];
+                    let list: CustomList = [1, 2, 3];
                 }
             }
             """);
@@ -47,7 +47,7 @@ public sealed partial class IntrinsicDiscoveryTests
             {
                 public func Test() -> ()
                 {
-                    var x = 42;
+                    let x = 42;
                 }
             }
             """);
@@ -63,14 +63,14 @@ public sealed partial class IntrinsicDiscoveryTests
         var compilation = Compilation.FromSource(UseSitePrelude + """
             public struct Custom64
             {
-                public literal i64(int v) { Custom64 res; return res; }
+                public literal i64(v: int) { let res: Custom64; return res; }
             }
 
             public struct Host
             {
                 public func Test() -> ()
                 {
-                    var x = 42i64;
+                    let x = 42i64;
                 }
             }
             """);
@@ -86,7 +86,7 @@ public sealed partial class IntrinsicDiscoveryTests
             {
                 public func Test() -> ()
                 {
-                    var x = 3.14;
+                    let x = 3.14;
                 }
             }
             """);
@@ -107,7 +107,7 @@ public sealed partial class IntrinsicDiscoveryTests
             {
                 public func Test() -> ()
                 {
-                    var x = "hello";
+                    let x = "hello";
                 }
             }
             """);
@@ -124,7 +124,7 @@ public sealed partial class IntrinsicDiscoveryTests
             {
                 public func Test() -> ()
                 {
-                    var x = 'c';
+                    let x = 'c';
                 }
             }
             """);
@@ -142,7 +142,7 @@ public sealed partial class IntrinsicDiscoveryTests
             [IntrinsicType("Int32")]
             public struct Int32
             {
-                public static Int32 Zero;
+                public static Zero: Int32;
                 public func Create() -> Int32 { return Zero; }
                 public func Abs() -> Int32 { return Zero; }
             }
@@ -162,7 +162,7 @@ public sealed partial class IntrinsicDiscoveryTests
                 [IntrinsicType("Sized")] public interface Sized : Layout;
                 [IntrinsicType("Unsized")] public interface Unsized : Layout;
 
-                intrinsic attribute IntrinsicType(MyStr& name);
+                intrinsic attribute IntrinsicType(name: MyStr&);
 
                 [IntrinsicType("ValueType")] public struct ValType;
                 [IntrinsicType("Struct")] public struct Struct : ValType;
@@ -183,21 +183,21 @@ public sealed partial class IntrinsicDiscoveryTests
                 [IntrinsicType("Reference")]
                 public struct Reference<T> where T : Layout
                 {
-                    usize addr;
-                    Metadata<T> metadata;
+                    addr: usize;
+                    metadata: Metadata<T>;
                 }
 
                 [IntrinsicType("Pointer")]
                 public struct Pointer<T> where T : Layout
                 {
-                    usize addr;
-                    Metadata<T> metadata;
+                    addr: usize;
+                    metadata: Metadata<T>;
                 }
 
                 [IntrinsicType("Str")]
                 public struct MyStr
                 {
-                    UInt8[] data;
+                    data: UInt8[];
                 }
             }
             """);
@@ -221,19 +221,19 @@ public sealed partial class IntrinsicDiscoveryTests
         var consumerCompilation = Compilation.FromSource("""
             public struct Test
             {
-                public Int32* p;
-                public Int32& r;
-                public Int32[5] fa;
-                public Int32[] a;
+                public p: Int32*;
+                public r: Int32&;
+                public fa: Int32[5];
+                public a: Int32[];
             }
 
             public struct Host
             {
                 public func Run() -> ()
                 {
-                    var x = 42;
-                    var s = "hello";
-                    var arr = [1, 2, 3];
+                    let x = 42;
+                    let s = "hello";
+                    let arr = [1, 2, 3];
                 }
             }
             """, "Consumer.mh", referencedCompilations: [libCompilation]);
@@ -263,7 +263,7 @@ public sealed partial class IntrinsicDiscoveryTests
     public void IntrinsicProperty_ValidAndDiagnostics()
     {
         var valid = Compilation.FromSource(CompilerTestBed.FullPrelude + """
-            public func ReadLen(int32[]& s) -> nuint
+            public func ReadLen(s: int32[]&) -> nuint
             {
                 return s->Length;
             }
@@ -276,31 +276,31 @@ public sealed partial class IntrinsicDiscoveryTests
         Assert.False(lenProp.HasBacking);
 
         var outsideIntrinsic = Compilation.FromSource(IntrinsicBootstrapPrelude + """
-            intrinsic attribute IntrinsicProperty(Str& signature);
+            intrinsic attribute IntrinsicProperty(signature: Str&);
 
             public struct NonIntrinsic
             {
                 [IntrinsicProperty("Foo.Bar")]
-                public NUInt Bar { get; }
+                public Bar: NUInt { get; }
             }
             """);
         Assert.True(outsideIntrinsic.HasErrors);
         Assert.Contains(outsideIntrinsic.Diagnostics, d => d.Code == "MH0541" && d.Message.Contains("must be declared in an intrinsic type"));
 
         var wrongAttrParamType = Compilation.FromSource(IntrinsicBootstrapPrelude + """
-            intrinsic attribute IntrinsicProperty(Int64 wrong);
+            intrinsic attribute IntrinsicProperty(wrong: Int64);
             """);
         Assert.True(wrongAttrParamType.HasErrors);
         Assert.Contains(wrongAttrParamType.Diagnostics, d => d.Code == "MH0541" && d.Message.Contains("must be 'Str&'"));
 
         var nonStringArg = Compilation.FromSource(IntrinsicBootstrapPrelude + """
-            intrinsic attribute IntrinsicProperty(Str& signature);
+            intrinsic attribute IntrinsicProperty(signature: Str&);
 
             [IntrinsicType("Slice")]
             public struct MySlice<T, D : int = 1>
             {
                 [IntrinsicProperty(123)]
-                public NUInt Length { get; }
+                public Length: NUInt { get; }
             }
             """);
         Assert.True(nonStringArg.HasErrors);
@@ -311,18 +311,18 @@ public sealed partial class IntrinsicDiscoveryTests
     public void OperatorFunction_ValidSignatures_RegisterSuccessfully()
     {
         var compilation = Compilation.FromSource(IntrinsicBootstrapPrelude + """
-            public attribute OperatorFunction(Str& fullName);
+            public attribute OperatorFunction(fullName: Str&);
 
             public interface Add<TRhs, TResult>
             {
                 [OperatorFunction("Addition")]
-                func Add(this, TRhs right) -> TResult;
+                func Add(this, right: TRhs) -> TResult;
             }
 
             public interface Ctor<TArgs...>
             {
                 [OperatorFunction("Constructor")]
-                func Construct(this mut&, TArgs... args) -> ();
+                func Construct(this mut&, args: TArgs...) -> ();
             }
 
             public interface Dtor
@@ -334,7 +334,7 @@ public sealed partial class IntrinsicDiscoveryTests
             public interface Index<TIndex, TResult>
             {
                 [OperatorFunction("IndexerGetter")]
-                func Get(this&, TIndex index) -> TResult;
+                func Get(this&, index: TIndex) -> TResult;
             }
 
             public interface Deref<TResult>
@@ -346,7 +346,7 @@ public sealed partial class IntrinsicDiscoveryTests
             public interface Assign<TRhs>
             {
                 [OperatorFunction("Assignment")]
-                func Assign(this mut&, TRhs value) -> ();
+                func Assign(this mut&, value: TRhs) -> ();
             }
             """);
 
@@ -369,12 +369,12 @@ public sealed partial class IntrinsicDiscoveryTests
     public void OperatorFunction_BinaryWithTwoExtraParameters_ReportsMH0560()
     {
         var compilation = Compilation.FromSource(IntrinsicBootstrapPrelude + """
-            public attribute OperatorFunction(&Str fullName);
+            public attribute OperatorFunction(fullName: &Str);
 
             public interface BadAdd<TRhs, TResult>
             {
                 [OperatorFunction("Addition")]
-                func Add(this, TRhs right, TRhs extra) -> TResult;
+                func Add(this, right: TRhs, extra: TRhs) -> TResult;
             }
             """);
 
@@ -386,12 +386,12 @@ public sealed partial class IntrinsicDiscoveryTests
     public void OperatorFunction_StaticBinary_ReportsMH0560()
     {
         var compilation = Compilation.FromSource(IntrinsicBootstrapPrelude + """
-            public attribute OperatorFunction(&Str fullName);
+            public attribute OperatorFunction(fullName: &Str);
 
             public interface BadAdd<TLhs, TRhs, TResult>
             {
                 [OperatorFunction("Addition")]
-                func Add(TLhs left, TRhs right) -> TResult;
+                func Add(left: TLhs, right: TRhs) -> TResult;
             }
             """);
 
@@ -403,12 +403,12 @@ public sealed partial class IntrinsicDiscoveryTests
     public void OperatorFunction_BinaryWithRefThis_ReportsMH0560()
     {
         var compilation = Compilation.FromSource(IntrinsicBootstrapPrelude + """
-            public attribute OperatorFunction(&Str fullName);
+            public attribute OperatorFunction(fullName: &Str);
 
             public interface BadAdd<TRhs, TResult>
             {
                 [OperatorFunction("Addition")]
-                func Add(this&, TRhs right) -> TResult;
+                func Add(this&, right: TRhs) -> TResult;
             }
             """);
 
@@ -420,12 +420,12 @@ public sealed partial class IntrinsicDiscoveryTests
     public void OperatorFunction_UnaryNegationStaticOrRefThis_ReportsMH0560()
     {
         var compilation = Compilation.FromSource(IntrinsicBootstrapPrelude + """
-            public attribute OperatorFunction(&Str fullName);
+            public attribute OperatorFunction(fullName: &Str);
 
             public interface BadStaticNeg<T>
             {
                 [OperatorFunction("UnaryNegation")]
-                func Negate(T operand) -> T;
+                func Negate(operand: T) -> T;
             }
 
             public interface BadRefNeg<T>
@@ -444,7 +444,7 @@ public sealed partial class IntrinsicDiscoveryTests
     public void OperatorFunction_IndirectMemberAccessReturningVoid_ReportsMH0560()
     {
         var compilation = Compilation.FromSource(IntrinsicBootstrapPrelude + """
-            public attribute OperatorFunction(&Str fullName);
+            public attribute OperatorFunction(fullName: &Str);
 
             public interface BadDeref
             {
@@ -461,7 +461,7 @@ public sealed partial class IntrinsicDiscoveryTests
     public void OperatorFunction_ConstructorStatic_ReportsMH0560()
     {
         var compilation = Compilation.FromSource(IntrinsicBootstrapPrelude + """
-            public attribute OperatorFunction(&Str fullName);
+            public attribute OperatorFunction(fullName: &Str);
 
             public interface BadCtor
             {
@@ -478,7 +478,7 @@ public sealed partial class IntrinsicDiscoveryTests
     public void OperatorFunction_IndexerGetterWithZeroParams_ReportsMH0560()
     {
         var compilation = Compilation.FromSource(IntrinsicBootstrapPrelude + """
-            public attribute OperatorFunction(&Str fullName);
+            public attribute OperatorFunction(fullName: &Str);
 
             public interface BadIndex<TResult>
             {
@@ -495,12 +495,12 @@ public sealed partial class IntrinsicDiscoveryTests
     public void OperatorFunction_DeclaredInStruct_ReportsMH0560()
     {
         var compilation = Compilation.FromSource(IntrinsicBootstrapPrelude + """
-            public attribute OperatorFunction(&Str fullName);
+            public attribute OperatorFunction(fullName: &Str);
 
             public struct MyStruct
             {
                 [OperatorFunction("Addition")]
-                public func Add(this, MyStruct b) -> MyStruct => this;
+                public func Add(this, b: MyStruct) -> MyStruct => this;
             }
             """);
 
@@ -512,7 +512,7 @@ public sealed partial class IntrinsicDiscoveryTests
     public void OperatorFunction_UnknownOperatorName_ReportsMH0560()
     {
         var compilation = Compilation.FromSource(IntrinsicBootstrapPrelude + """
-            public attribute OperatorFunction(&Str fullName);
+            public attribute OperatorFunction(fullName: &Str);
 
             public interface BadOp
             {
@@ -529,7 +529,7 @@ public sealed partial class IntrinsicDiscoveryTests
     public void OperatorFunction_DuplicateAcrossInterfaces_ReportsMH0563()
     {
         var compilation = Compilation.FromSource(IntrinsicBootstrapPrelude + """
-            intrinsic attribute OperatorFunction(Str& name);
+            intrinsic attribute OperatorFunction(name: Str&);
 
             public interface FirstCallable
             {
@@ -553,13 +553,13 @@ public sealed partial class IntrinsicDiscoveryTests
     public void IntrinsicFunction_InIntrinsicType_TagsFunctionFlagsIntrinsic()
     {
         var compilation = Compilation.FromSource(IntrinsicBootstrapPrelude + """
-            intrinsic attribute IntrinsicFunction(Str& target);
+            intrinsic attribute IntrinsicFunction(target: Str&);
 
             [IntrinsicType("Int32")]
             public struct Int32
             {
                 [IntrinsicFunction("Int32.Add(Int32, Int32)")]
-                public func Add(Int32 a, Int32 b) -> Int32;
+                public func Add(a: Int32, b: Int32) -> Int32;
             }
             """);
 
@@ -576,7 +576,7 @@ public sealed partial class IntrinsicDiscoveryTests
     public void IntrinsicFunction_InNonIntrinsicType_ReportsMH0541()
     {
         var compilation = Compilation.FromSource(IntrinsicBootstrapPrelude + """
-            intrinsic attribute IntrinsicFunction(Str& target);
+            intrinsic attribute IntrinsicFunction(target: Str&);
 
             public struct UserType
             {
@@ -605,7 +605,7 @@ public sealed partial class IntrinsicDiscoveryTests
     {
         var compilation = Compilation.FromSource(IntrinsicBootstrapPrelude + """
             [IntrinsicType("Int32")] public struct Int32;
-            intrinsic attribute IntrinsicFunction(Int32 target);
+            intrinsic attribute IntrinsicFunction(target: Int32);
             """);
 
         Assert.True(compilation.HasErrors);
@@ -616,13 +616,13 @@ public sealed partial class IntrinsicDiscoveryTests
     public void IntrinsicFunction_ApplicationWithoutArgument_ReportsMH0541()
     {
         var compilation = Compilation.FromSource(IntrinsicBootstrapPrelude + """
-            intrinsic attribute IntrinsicFunction(&Str target);
+            intrinsic attribute IntrinsicFunction(target: &Str);
 
             [IntrinsicType("Int32")]
             public struct Int32
             {
                 [IntrinsicFunction]
-                public func Add(Int32 a, Int32 b) -> Int32;
+                public func Add(a: Int32, b: Int32) -> Int32;
             }
             """);
 
@@ -634,13 +634,13 @@ public sealed partial class IntrinsicDiscoveryTests
     public void IntrinsicFunction_ApplicationNonStringLiteral_ReportsMH0541()
     {
         var compilation = Compilation.FromSource(IntrinsicBootstrapPrelude + """
-            intrinsic attribute IntrinsicFunction(&Str target);
+            intrinsic attribute IntrinsicFunction(target: &Str);
 
             [IntrinsicType("Int32")]
             public struct Int32
             {
                 [IntrinsicFunction(42)]
-                public func Add(Int32 a, Int32 b) -> Int32;
+                public func Add(a: Int32, b: Int32) -> Int32;
             }
             """);
 
@@ -652,7 +652,7 @@ public sealed partial class IntrinsicDiscoveryTests
     public void OperatorFunction_New_ValidAndInvalidSignatures()
     {
         var valid = Compilation.FromSource(IntrinsicBootstrapPrelude + """
-            public attribute OperatorFunction(Str& name);
+            public attribute OperatorFunction(name: Str&);
 
             public interface New<TTarget, TReturn>
             {
@@ -665,7 +665,7 @@ public sealed partial class IntrinsicDiscoveryTests
         Assert.Single(newOps);
 
         var nonStatic = Compilation.FromSource(IntrinsicBootstrapPrelude + """
-            public attribute OperatorFunction(Str& name);
+            public attribute OperatorFunction(name: Str&);
 
             public interface BadNew<TTarget, TReturn>
             {
@@ -677,7 +677,7 @@ public sealed partial class IntrinsicDiscoveryTests
         Assert.Contains(nonStatic.Diagnostics, d => d.Code == "MH0560" && d.Message.Contains("must be declared static"));
 
         var voidReturn = Compilation.FromSource(IntrinsicBootstrapPrelude + """
-            public attribute OperatorFunction(Str& name);
+            public attribute OperatorFunction(name: Str&);
 
             public interface BadNew<TTarget>
             {
@@ -694,7 +694,7 @@ public sealed partial class IntrinsicDiscoveryTests
     {
         var removed = Compilation.FromSource(IntrinsicBootstrapPrelude + """
 
-            public attribute OperatorFunction(Str& name);
+            public attribute OperatorFunction(name: Str&);
 
             public interface RemovedOps<TTarget>
             {
@@ -714,18 +714,18 @@ public sealed partial class IntrinsicDiscoveryTests
     {
         var valid = Compilation.FromSource(IntrinsicBootstrapPrelude + """
 
-            public attribute OperatorFunction(Str& name);
+            public attribute OperatorFunction(name: Str&);
 
             public interface Copy<T>
             {
                 [OperatorFunction("Copy")]
-                func Copy(T& dest, T& src) -> ();
+                func Copy(dest: T&, src: T&) -> ();
             }
 
             public interface Move<T>
             {
                 [OperatorFunction("Move")]
-                func Move(T& dest, T& src) -> ();
+                func Move(dest: T&, src: T&) -> ();
             }
             """);
         Assert.False(valid.HasErrors, string.Join("\n", valid.Diagnostics.Select(d => d.Message)));
@@ -736,12 +736,12 @@ public sealed partial class IntrinsicDiscoveryTests
 
         var badParamCount = Compilation.FromSource(IntrinsicBootstrapPrelude + """
 
-            public attribute OperatorFunction(Str& name);
+            public attribute OperatorFunction(name: Str&);
 
             public interface BadCopy<T>
             {
                 [OperatorFunction("Copy")]
-                func Copy(T& dest) -> ();
+                func Copy(dest: T&) -> ();
             }
             """);
         Assert.True(badParamCount.HasErrors);
@@ -752,12 +752,12 @@ public sealed partial class IntrinsicDiscoveryTests
     public void OperatorFunction_Callable_ValidSignature()
     {
         var valid = Compilation.FromSource(IntrinsicBootstrapPrelude + """
-            public attribute OperatorFunction(Str& name);
+            public attribute OperatorFunction(name: Str&);
 
             public interface Callable<TReturn, TArg>
             {
                 [OperatorFunction("Callable")]
-                func Call(this&, TArg arg) -> TReturn;
+                func Call(this&, arg: TArg) -> TReturn;
             }
             """);
         Assert.False(valid.HasErrors, string.Join("\n", valid.Diagnostics.Select(d => d.Message)));
@@ -770,7 +770,7 @@ public sealed partial class IntrinsicDiscoveryTests
     {
         var compilation = Compilation.FromSource(IntrinsicBootstrapPrelude + """
 
-            public attribute OperatorFunction(Str& name);
+            public attribute OperatorFunction(name: Str&);
 
             public interface Destructor
             {
@@ -781,13 +781,13 @@ public sealed partial class IntrinsicDiscoveryTests
             public interface Copy<T>
             {
                 [OperatorFunction("Copy")]
-                func Copy(T& dest, T& src) -> ();
+                func Copy(dest: T&, src: T&) -> ();
             }
 
             public struct Resource : Destructor, Copy<Resource>
             {
                 public func Drop(this mut&) -> () {}
-                public func Copy(Resource& dest, Resource& src) -> () {}
+                public func Copy(dest: Resource&, src: Resource&) -> () {}
             }
             """);
 
@@ -800,24 +800,24 @@ public sealed partial class IntrinsicDiscoveryTests
     {
         var compilation = Compilation.FromSource(IntrinsicBootstrapPrelude + """
 
-            public attribute OperatorFunction(Str& name);
+            public attribute OperatorFunction(name: Str&);
 
             public interface Copy<T>
             {
                 [OperatorFunction("Copy")]
-                func Copy(T& dest, T& src) -> ();
+                func Copy(dest: T&, src: T&) -> ();
             }
 
             public interface Move<T>
             {
                 [OperatorFunction("Move")]
-                func Move(T& dest, T& src) -> ();
+                func Move(dest: T&, src: T&) -> ();
             }
 
             public struct Conflicted : Copy<Conflicted>, Move<Conflicted>
             {
-                public func Copy(Conflicted& dest, Conflicted& src) -> () {}
-                public func Move(Conflicted& dest, Conflicted& src) -> () {}
+                public func Copy(dest: Conflicted&, src: Conflicted&) -> () {}
+                public func Move(dest: Conflicted&, src: Conflicted&) -> () {}
             }
             """);
 
@@ -829,18 +829,18 @@ public sealed partial class IntrinsicDiscoveryTests
     public void CallableMut_And_CallableOnce_OperatorContracts_Succeed()
     {
         var compilation = Compilation.FromSource(IntrinsicBootstrapPrelude + """
-            intrinsic attribute OperatorFunction(Str& name);
+            intrinsic attribute OperatorFunction(name: Str&);
 
             public interface CallableMut<TReturn, TParams...>
             {
                 [OperatorFunction("CallableMut")]
-                func Invoke(this mut&, TParams args) -> TReturn;
+                func Invoke(this mut&, args: TParams) -> TReturn;
             }
 
             public interface CallableOnce<TReturn, TParams...>
             {
                 [OperatorFunction("CallableOnce")]
-                func Invoke(this, TParams args) -> TReturn;
+                func Invoke(this, args: TParams) -> TReturn;
             }
             """);
 

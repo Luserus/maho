@@ -147,16 +147,12 @@ internal sealed class SemanticTokenClassifier
                     TypeKind.Class => "class",
                     TypeKind.Interface => "interface",
                     TypeKind.Enum => "enum",
+                    TypeKind.Union => "type",
                     _ => "type"
                 };
                 EmitDeclarationNamed(td.Name, typeKind, IsDefaultLibrarySymbol(td) ? ["declaration", "defaultLibrary"] : ["declaration"]);
                 if (td.DiscriminantType is not null)
                     CollectAstDeclarationsAndKeywords(td.DiscriminantType);
-                if (td.UnionConstituents is { } constituents)
-                {
-                    foreach (var c in constituents)
-                        CollectAstDeclarationsAndKeywords(c);
-                }
                 if (td.Base is not null)
                     CollectAstDeclarationsAndKeywords(td.Base);
                 foreach (var c in td.Constraints)
@@ -169,6 +165,20 @@ internal sealed class SemanticTokenClassifier
                     CollectAstDeclarationsAndKeywords(variant);
                 foreach (var member in enumBody.Members)
                     CollectAstDeclarationsAndKeywords(member);
+                return;
+
+            case TypeUnionBody unionBody:
+                foreach (var variant in unionBody.Variants)
+                    CollectAstDeclarationsAndKeywords(variant);
+                foreach (var member in unionBody.Members)
+                    CollectAstDeclarationsAndKeywords(member);
+                return;
+
+            case UnionVariantDeclaration unionVar:
+                ClassifyAttributeLists(unionVar.Attributes);
+                ClassifyModifierTokens(unionVar.Modifiers);
+                AddToken(unionVar.Name, "enumMember", ["declaration"], priority: 110);
+                CollectAstDeclarationsAndKeywords(unionVar.Type);
                 return;
 
             case EnumUnitVariant unitVar:
@@ -256,7 +266,18 @@ internal sealed class SemanticTokenClassifier
             case VariableDeclaration vd:
                 ClassifyAttributeLists(vd.Attributes);
                 ClassifyModifierTokens(vd.Modifiers);
-                CollectAstDeclarationsAndKeywords(vd.Type);
+                if (vd.LetKeyword is not null)
+                    AddToken(vd.LetKeyword, "keyword", priority: 110);
+                if (vd.Declarator.Identifier is TupleName tn && tn.MutKeywords is { } tnMuts)
+                {
+                    foreach (var mTok in tnMuts)
+                    {
+                        if (mTok is not null)
+                            AddToken(mTok, "modifier", priority: 110);
+                    }
+                }
+                if (vd.Type is not null)
+                    CollectAstDeclarationsAndKeywords(vd.Type);
                 bool isField = context.FieldSymbols.Any(f => ReferenceEquals(f.Syntax, vd));
                 bool isStaticVar = vd.Modifiers.Any(m => m.MatchingKind is MatchingKeywordKind.Static);
                 bool isReadonlyVar = vd.Modifiers.Any(m => m.MatchingKind is MatchingKeywordKind.Const);
@@ -485,9 +506,7 @@ internal sealed class SemanticTokenClassifier
                 return;
 
             case SimpleType st:
-                if (st.Name.MatchingKind is MatchingKeywordKind.Var)
-                    AddToken(st.Name, "keyword", priority: 110);
-                else if (st.Name.MatchingKind is MatchingKeywordKind.This)
+                if (st.Name.MatchingKind is MatchingKeywordKind.This)
                     AddToken(st.Name, "keyword", priority: 110);
                 return;
 
@@ -619,6 +638,8 @@ internal sealed class SemanticTokenClassifier
                 return;
 
             case IfExpression ifExpr:
+                if (ifExpr.ConstKeyword is { } constIfKw)
+                    AddToken(constIfKw, "keyword", ControlKeywordModifiers, priority: 110);
                 AddToken(ifExpr.Keyword, "keyword", ControlKeywordModifiers, priority: 110);
                 if (ifExpr.Declaration is not null)
                     CollectAstDeclarationsAndKeywords(ifExpr.Declaration);
@@ -642,6 +663,8 @@ internal sealed class SemanticTokenClassifier
                 return;
 
             case ForExpression forExpr:
+                if (forExpr.ConstKeyword is { } constForKw)
+                    AddToken(constForKw, "keyword", ControlKeywordModifiers, priority: 110);
                 AddToken(forExpr.Keyword, "keyword", ControlKeywordModifiers, priority: 110);
                 if (forExpr.Declaration is not null)
                     CollectAstDeclarationsAndKeywords(forExpr.Declaration);
@@ -846,7 +869,7 @@ internal sealed class SemanticTokenClassifier
                     break;
 
                 case SimpleType st:
-                    if (st.Name.MatchingKind is not MatchingKeywordKind.Var and not MatchingKeywordKind.This
+                    if (st.Name.MatchingKind is not MatchingKeywordKind.Let and not MatchingKeywordKind.This
                         and not MatchingKeywordKind.Int and not MatchingKeywordKind.Float and not MatchingKeywordKind.Str)
                         AddToken(st.Name, tokenType, modifiers, priority: 120);
                     break;
@@ -870,6 +893,8 @@ internal sealed class SemanticTokenClassifier
                 case UnaryExpression:
                 case AssignmentExpression:
                 case IndexExpression:
+                case GenericIndexExpression:
+                case PackIndexExpression:
                 case AsExpression:
                 case ForExpression:
                 case VariableDeclaration:
@@ -1420,7 +1445,7 @@ internal sealed class SemanticTokenClassifier
         MatchingKeywordKind.Interface or MatchingKeywordKind.New or MatchingKeywordKind.Macro or MatchingKeywordKind.ProcMacro or MatchingKeywordKind.Nameof or
         MatchingKeywordKind.Operator or MatchingKeywordKind.Prefix or MatchingKeywordKind.Postfix or MatchingKeywordKind.Literal or
         MatchingKeywordKind.True or MatchingKeywordKind.False or MatchingKeywordKind.Null or MatchingKeywordKind.Default or
-        MatchingKeywordKind.This or MatchingKeywordKind.Func or MatchingKeywordKind.Var or MatchingKeywordKind.Get or
+        MatchingKeywordKind.This or MatchingKeywordKind.Func or MatchingKeywordKind.Let or MatchingKeywordKind.Get or
         MatchingKeywordKind.Set or MatchingKeywordKind.Ext or MatchingKeywordKind.Extension or
         MatchingKeywordKind.Derive or MatchingKeywordKind.Int or MatchingKeywordKind.Float or
         MatchingKeywordKind.Str => ("keyword", null),

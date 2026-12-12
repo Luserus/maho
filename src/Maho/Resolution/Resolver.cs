@@ -15,10 +15,11 @@ namespace Maho.Resolution;
 /// <item><description><see cref="IntrinsicDiscoveryPass"/>: Validates compiler intrinsic attributes, types, and operator interfaces.</description></item>
 /// <item><description><see cref="DeclarationResolutionPass"/>: Resolves member signatures, field/param types, base types, and validates modifiers.</description></item>
 /// <item><description><see cref="ExpressionResolutionPass"/>: Performs expression typing, operator overload resolution, and eager retroactive literal collapsing.</description></item>
-/// <item><description><see cref="ConstantFoldingPass"/>: Evaluates pure compile-time expressions and records constants for branch analysis.</description></item>
+/// <item><description><see cref="VisibilityAnalysisPass"/>: Verifies access boundaries (private, protected, internal, public) across member accesses, calls, and type references.</description></item>
+/// <item><description><see cref="ConstAnalysisPass"/>: Validates <c>const</c> boundaries, folds compile-time constants/expressions, and checks reusable <c>const</c> types before CFG analysis.</description></item>
 /// <item><description><see cref="ControlFlowAnalysisPass"/>: Constructs control flow graphs (CFGs), checks reachability/dead code, and collapses unconstrained scalar literals in globals/fields.</description></item>
 /// <item><description><see cref="LifetimeAnalysisPass"/>: Performs ownership, move, borrow, and drop analysis.</description></item>
-/// <item><description><see cref="VisibilityAnalysisPass"/>: Verifies access boundaries (private, protected, internal, public) across member accesses, calls, and type references.</description></item>
+/// <item><description><see cref="SafetyAnalysisPass"/>: Verifies <c>unsafeonly</c> and <c>unsafe</c> safety boundaries.</description></item>
 /// </list>
 /// </para>
 /// </summary>
@@ -31,11 +32,20 @@ internal sealed class Resolver
         new IntrinsicDiscoveryPass(),
         new DeclarationResolutionPass(),
         new ExpressionResolutionPass(),
-        new ConstantFoldingPass(),
+        new VisibilityAnalysisPass(),
+        new ConstAnalysisPass(),
         new ControlFlowAnalysisPass(),
         new LifetimeAnalysisPass(),
-        new VisibilityAnalysisPass(),
-        new SafetyAnalysisPass(),
+        new SafetyAnalysisPass()
+    ];
+
+    private readonly ResolutionPass[] phase1Passes =
+    [
+        new MacroExpansionPass(),
+        new SymbolDiscoveryPass(),
+        new IntrinsicDiscoveryPass(),
+        new DeclarationResolutionPass(),
+        new ExpressionResolutionPass(),
         new ConstAnalysisPass()
     ];
 
@@ -62,7 +72,7 @@ internal sealed class Resolver
         var refs = referencedProjects ?? baseContext?.ReferencedProjects;
 
         var procEvaluator = Const.Phase1MacroStaging.PrepareEvaluator(syntaxTrees, refs, effectiveDiagnostics, effectiveOptions);
-        return ResolveCore(syntaxTrees, refs, baseContext, effectiveDiagnostics, effectiveOptions, procEvaluator, enablePhase1Staging: true);
+        return ResolveCore(syntaxTrees, refs, baseContext, effectiveDiagnostics, effectiveOptions, procEvaluator, isPhase1Staging: false);
     }
 
     /// <summary>
@@ -74,7 +84,7 @@ internal sealed class Resolver
     /// <param name="diagnostics">Optional diagnostics manager for error and warning aggregation.</param>
     /// <param name="options">Optional compilation configuration options.</param>
     /// <param name="procMacroEvaluator">Optional pre-staged procedural macro evaluator for phase-1 macro expansion.</param>
-    /// <param name="enablePhase1Staging">Whether phase-1 macro staging is enabled for this run.</param>
+    /// <param name="isPhase1Staging">Whether this run is lightweight Phase-1 macro staging.</param>
     /// <returns>The populated <see cref="ResolutionContext"/> after all passes complete.</returns>
     internal ResolutionContext ResolveCore(
         IReadOnlyList<SyntaxTree> syntaxTrees,
@@ -83,7 +93,7 @@ internal sealed class Resolver
         DiagnosticsManager? diagnostics = null,
         CompilationOptions? options = null,
         Macros.IProcMacroEvaluator? procMacroEvaluator = null,
-        bool enablePhase1Staging = true)
+        bool isPhase1Staging = false)
     {
         var context = new ResolutionContext(
             syntaxTrees,
@@ -97,10 +107,12 @@ internal sealed class Resolver
             discoveredOperators: baseContext?.DiscoveredOperators,
             baseContext: baseContext)
         {
-            ProcMacroEvaluator = procMacroEvaluator
+            ProcMacroEvaluator = procMacroEvaluator,
+            IsPhase1Staging = isPhase1Staging
         };
 
-        foreach (var pass in passes)
+        var pipeline = isPhase1Staging ? phase1Passes : passes;
+        foreach (var pass in pipeline)
             pass.Resolve(context);
 
         return context;

@@ -12,9 +12,9 @@ public sealed class OptionalAndPostfixOperatorTests
         [IntrinsicType("Unsized")]
         public interface Unsized : Layout;
 
-        intrinsic attribute IntrinsicType(Str& name);
-        intrinsic attribute IntrinsicFunction(Str& signature);
-        intrinsic attribute OperatorFunction(Str& name);
+        intrinsic attribute IntrinsicType(name: Str&);
+        intrinsic attribute IntrinsicFunction(signature: Str&);
+        intrinsic attribute OperatorFunction(name: Str&);
 
         [IntrinsicType("UInt8")]
         public struct uint8;
@@ -38,21 +38,21 @@ public sealed class OptionalAndPostfixOperatorTests
         [IntrinsicType("Reference")]
         public struct Reference<T> where T : Layout
         {
-            nuint raw;
-            Metadata<T> metadata;
+            raw: nuint;
+            metadata: Metadata<T>;
         }
 
         [IntrinsicType("Str")]
         public struct Str
         {
-            uint8[] data;
+            data: uint8[];
         }
 
         [IntrinsicType("Pointer")]
         public struct Pointer<T> where T : Layout
         {
-            nuint addr;
-            Metadata<T> metadata;
+            addr: nuint;
+            metadata: Metadata<T>;
         }
 
         [IntrinsicType("ValueType")]
@@ -67,15 +67,15 @@ public sealed class OptionalAndPostfixOperatorTests
         public interface Callable<TReturn, TParams...>
         {
             [OperatorFunction("Callable")]
-            func Invoke(this&, TParams args) -> TReturn;
+            func Invoke(this&, args: TParams) -> TReturn;
         }
 
         [IntrinsicType("Function")]
         public struct Function<TReturn, TParams...> : ValType, Callable<TReturn, TParams...>
         {
-            nuint codeAddress;
+            codeAddress: nuint;
             [IntrinsicFunction("Function.Invoke(TParams...)")]
-            func Callable.Invoke(this&, TParams args) -> TReturn;
+            func Callable.Invoke(this&, args: TParams) -> TReturn;
         }
 
 
@@ -94,13 +94,13 @@ public sealed class OptionalAndPostfixOperatorTests
         public interface Implicit<TFrom, TTo>
         {
             [OperatorFunction("ImplicitCast")]
-            func Implicit(TFrom from) -> TTo;
+            func Implicit(from: TFrom) -> TTo;
         }
 
         [IntrinsicType("Optional")]
         public enum Optional<T> : Enum, Unwrap<T>, Try<T, Optional<T>>, Implicit<T, Optional<T>>
         {
-            Some(T value),
+            Some(value: T),
             None,
 
             [IntrinsicFunction("Optional.Unwrap")]
@@ -110,7 +110,7 @@ public sealed class OptionalAndPostfixOperatorTests
             func Try.Try(this&) -> (T | Optional<T>);
 
             [IntrinsicFunction("Optional.Implicit")]
-            func Implicit.Implicit(T from) -> Optional<T>;
+            func Implicit.Implicit(from: T) -> Optional<T>;
         }
         """;
 
@@ -128,9 +128,9 @@ public sealed class OptionalAndPostfixOperatorTests
     public void Postfix_Unwrap_Operator_ResolvesPayloadType()
     {
         var compilation = Compilation.FromSource(BasePrelude + """
-            public func TestUnwrap(Optional<int32> opt) -> int32
+            public func TestUnwrap(opt: Optional<int32>) -> int32
             {
-                int32 val = opt!;
+                let val: int32 = opt!;
                 return val;
             }
             """);
@@ -142,9 +142,9 @@ public sealed class OptionalAndPostfixOperatorTests
     public void Postfix_Try_Operator_UnwrapsPayload_InFunctionReturningOptional()
     {
         var compilation = Compilation.FromSource(BasePrelude + """
-            public func TestTry(Optional<int32> opt) -> Optional<int32>
+            public func TestTry(opt: Optional<int32>) -> Optional<int32>
             {
-                int32 val = opt?;
+                let val: int32 = opt?;
                 return opt;
             }
             """);
@@ -156,9 +156,9 @@ public sealed class OptionalAndPostfixOperatorTests
     public void Postfix_Try_Operator_IncompatibleFunctionReturn_ReportsDiagnostic()
     {
         var compilation = Compilation.FromSource(BasePrelude + """
-            public func TestTryBad(Optional<int32> opt) -> int32
+            public func TestTryBad(opt: Optional<int32>) -> int32
             {
-                int32 val = opt?;
+                let val: int32 = opt?;
                 return val;
             }
             """);
@@ -171,9 +171,9 @@ public sealed class OptionalAndPostfixOperatorTests
     public void ImplicitCast_T_To_OptionalT_ViaOperator()
     {
         var compilation = Compilation.FromSource(BasePrelude + """
-            public func TestImplicit(int32 x) -> Optional<int32>
+            public func TestImplicit(x: int32) -> Optional<int32>
             {
-                Optional<int32> opt = x;
+                let opt: Optional<int32> = x;
                 return opt;
             }
             """);
@@ -185,9 +185,9 @@ public sealed class OptionalAndPostfixOperatorTests
     public void Postfix_Operator_OnNonSupportingType_ReportsMH2002()
     {
         var compilation = Compilation.FromSource(BasePrelude + """
-            public func TestBad(int32 x) -> int32
+            public func TestBad(x: int32) -> int32
             {
-                var y = x!;
+                let y = x!;
                 return x;
             }
             """);

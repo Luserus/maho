@@ -144,7 +144,7 @@ public sealed partial class ParserTests
     public void Parse_FunctionDeclaration_WithTypeConstraints()
     {
         FunctionDeclaration function = ParseSingleTopLevelFunction("""
-            public static func Build<TInput, TResult>(TInput input) -> TResult
+            public static func Build<TInput, TResult>(input: TInput) -> TResult
                 where TInput: Source
                 where TResult: Output<TInput>;
             """);
@@ -178,14 +178,14 @@ public sealed partial class ParserTests
             public struct Box<T, N: int,> : Base<T,>, Other,
                 where T : Constraint, OtherConstraint,
             {
-                public func Function(Int32 a, Int32 b,) -> ()
+                public func Function(a: Int32, b: Int32,) -> ()
                 {
                     Call(a, b,);
                     new Int32[] { a, b, };
                 }
             }
 
-            public Box<Int32, 100,> value;
+            public let value: Box<Int32, 100,>;
             """);
 
         Assert.Empty(diagnostics.Diagnostics);
@@ -214,7 +214,7 @@ public sealed partial class ParserTests
     public void Parse_GenericDeclaration_SupportsCompileTimeAndVariadicParameters()
     {
         TypeDeclaration declaration = ParseSingleTopLevelType("""
-            struct Example<T, N: int, F: float, C: const, Rest...> where N : Std.Int32;
+            struct Example<T, N: int, F: float, P: const Std.Int32, Rest...> where T : Std.Layout;
             """);
 
         GenericName name = Assert.IsType<GenericName>(declaration.Name);
@@ -223,11 +223,12 @@ public sealed partial class ParserTests
         Assert.Equal(GenericParameterKind.Integer, name.GenericParameters[1].Kind);
         Assert.Equal(GenericParameterKind.Float, name.GenericParameters[2].Kind);
         Assert.Equal(GenericParameterKind.Constant, name.GenericParameters[3].Kind);
+        Assert.NotNull(name.GenericParameters[3].ConstantType);
         Assert.True(name.GenericParameters[4].IsVariadic);
         Assert.Equal(3, name.GenericParameters[4].Ellipsis.Count);
 
         TypeConstraintClause constraint = Assert.Single(declaration.Constraints);
-        Assert.Equal("N", constraint.GenericParameter.Name.Value);
+        Assert.Equal("T", constraint.GenericParameter.Name.Value);
         Assert.IsType<QualifiedType>(Assert.IsType<TypeTypeConstraint>(Assert.Single(constraint.Constraints)).Type);
     }
 
@@ -262,7 +263,7 @@ public sealed partial class ParserTests
     public void Parse_FunctionParameter_WithAttributes()
     {
         FunctionDeclaration function = ParseSingleTopLevelFunction("""
-            func Foo([NotNull] int x, [First][Second(1)] string y = "default") -> ();
+            func Foo([NotNull] x: int, [First][Second(1)] y: string = "default") -> ();
             """);
 
         Assert.Equal(2, function.Signature.Parameters.Count);
@@ -293,7 +294,7 @@ public sealed partial class ParserTests
         Assert.Contains(intrinsicAttribute.Modifiers, token => token.MatchingKind == MatchingKeywordKind.Intrinsic);
 
         TopLevelVariableDeclaration variable = Assert.IsType<TopLevelVariableDeclaration>(ParseSingleTopLevel("""
-            public intrinsic value;
+            public let value: intrinsic;
             """, typeof(TopLevelVariableDeclaration)));
 
         SimpleType variableType = Assert.IsType<SimpleType>(variable.Declaration.Type);
@@ -306,7 +307,7 @@ public sealed partial class ParserTests
     {
         MemberPropertyDeclaration property = Assert.IsType<MemberPropertyDeclaration>(ParseSingleMember("""
             [Meta]
-            public int Value
+            public Value: int
             {
                 get;
                 private set
@@ -334,7 +335,7 @@ public sealed partial class ParserTests
             public struct Box<T> : Base<T>,
                 where T: Constraint
             {
-                public int Value;
+                public Value: int;
             }
             """);
 
@@ -356,15 +357,15 @@ public sealed partial class ParserTests
     [Fact]
     public void Parse_SupportedSyntaxSurface_BuildsCurrentNodeSet()
     {
-        var (_, diagnostics, _, root) = CompilerTestBed.Parse("""
+        var (text, diagnostics, _, root) = CompilerTestBed.Parse("""
             #pragma toplevel enable
             using Extra;
             namespace Outer;
 
-            public int topValue = 1;
-            public int topOther;
-            PointerCandidate * topPointer;
-            ReferenceCandidate & topReference;
+            public let topValue: int = 1;
+            public let topOther: int;
+            let topPointer: PointerCandidate *;
+            let topReference: ReferenceCandidate &;
             using TopAlias = Extra.Nested;
             using Extra;
 
@@ -377,53 +378,53 @@ public sealed partial class ParserTests
             {
                 using Extra;
                 using MemberAlias = Extra.Nested;
-                public T Value;
+                public Value: T;
                 public struct Nested;
 
-                public static func Transform<TInput>(int[] items, int* pointer, int? maybe, int& reference, (&int)[] groupedSliceParam, &int aliasParam, *int unsafeAliasParam, untagged int untaggedParam, Extra.Nested nested, TInput input) -> int where TInput: Extra.Nested
+                public static func Transform<TInput>(items: int[], pointer: int*, maybe: int?, reference: int&, groupedSliceParam: (&int)[], aliasParam: &int, unsafeAliasParam: *int, untaggedParam: untagged int, nested: Extra.Nested, input: TInput) -> int where TInput: Extra.Nested
                 {
                     using Extra;
                     using LocalAlias = Extra.Nested;
                     public struct LocalBox<TLocal> : Scoped where TLocal: Extra.Nested;
-                    public static func LocalFunc<TLocal>(TLocal input) -> int where TLocal: Extra.Nested
+                    public static func LocalFunc<TLocal>(input: TLocal) -> int where TLocal: Extra.Nested
                     {
                         return 0;
                     }
 
-                    int local = 1;
-                    int[] numbers = new int[3] { 1, 2, 3 };
-                    int[3] fixedNumbers;
-                    (int, int) pair = (1, 2);
-                    PointerLocal * localPointer;
-                    ReferenceLocal & localReference;
+                    let local: int = 1;
+                    let numbers: int[] = new int[3] { 1, 2, 3 };
+                    let fixedNumbers: int[3];
+                    let pair: (int, int) = (1, 2);
+                    let localPointer: PointerLocal *;
+                    let localReference: ReferenceLocal &;
                     local = -(local + 1) + (items[0] as int);
                     local = (local) - local;
-                    local = { int last = 2; 3 };
+                    local = { let last: int = 2; 3 };
                     local = [1, 2, 3] with(capacity: 10)[0];
                     local = new Box<int>(local) with { Value = local }.Value;
                     numbers = new int[3] with { Length = local };
                     local = new Box<int>(local).Value;
                     local = if (local) local else 0;
                     local = identity<int>(value: local);
-                    (int | string) anonUnion;
-                    untagged (int | string) untaggedUnion;
-                    Box<untagged int> boxOfUntagged;
-                    untagged int untaggedLocal = 0;
+                    let anonUnion: (int | string);
+                    let untaggedUnion: untagged (int | string);
+                    let boxOfUntagged: Box<untagged int>;
+                    let untaggedLocal: untagged int = 0;
                     local = match (local)
                     {
                         MyEnum.UnitVar => 1,
                         MyEnum.TupleVar(val) => val,
                         MyEnum.StructVar { x } => x,
                         1 => 2,
-                        int t => t,
+                        t: int => t,
                         _ => 0
                     };
-                    var created = MyEnum.StructVar { x = local };
+                    let created = MyEnum.StructVar { x = local };
 
-                    if (int testCond = local; testCond) local = 1; else local = 2;
+                    if (let testCond: int = local; testCond) local = 1 else local = 2;
                     ;
-                    while (int testLoop = local; testLoop) local = 1;
-                    { int scoped = 0; scoped = local; }
+                    while (let testLoop: int = local; testLoop) local = 1;
+                    { let scoped: int = 0; scoped = local; }
                     let constExprVal = const { 42 };
                     return local;
                 }
@@ -436,17 +437,17 @@ public sealed partial class ParserTests
             public enum MyEnum with int
             {
                 UnitVar = 1,
-                TupleVar(int x) = 2,
-                StructVar { int x; } = 3;
+                TupleVar(x: int) = 2,
+                StructVar { x: int; } = 3;
                 public func Method() -> () { }
             }
 
-            public union MyUnion (int | string)
-            {
+            public union MyUnion {
+                v0: int, v1: string;
                 public func Method() -> () { }
             }
 
-            public static func identity<T>(T value) -> int where T: Extra.Nested
+            public static func identity<T>(value: T) -> int where T: Extra.Nested
             {
                 return value;
             }
@@ -458,16 +459,16 @@ public sealed partial class ParserTests
 
             public static func Forward() -> ();
 
-            global { using Extra; int globalBlockValue = 0; }
+            global { using Extra; let globalBlockValue: int = 0; }
             call();
             if (1) 2 else 3;
             while (1) call();
-            { int blockValue = 0; }
+            { let blockValue: int = 0; }
             return 0;
             ;
             """);
 
-        Assert.Empty(diagnostics.Diagnostics);
+        Assert.True(diagnostics.Diagnostics.Count == 0, string.Join("\n", diagnostics.Diagnostics.Select(d => $"{d.DiagnosticCode}@{d.Span.GetStartLine(text) + 1}: {d.Message}")));
 
         HashSet<Type> nodeTypes = CollectNodeTypes(root);
 
@@ -710,26 +711,26 @@ public sealed partial class ParserTests
             #pragma toplevel enable
             namespace Sample;
 
-            some err
+            let err: some
             nice = }
             foo.;
             """);
 
         Assert.NotEmpty(diagnostics.Diagnostics);
 
-        // 1. "some err" should be parsed as TopLevelVariableDeclaration missing a semicolon
+        // 1. "let err: some" should be parsed as TopLevelVariableDeclaration missing a semicolon
         var someErrMember = Assert.IsType<TopLevelVariableDeclaration>(root.Members[1]);
         Assert.Equal("some", Assert.IsType<SimpleType>(someErrMember.Declaration.Type).Name.Value);
         Assert.Equal("err", Assert.IsType<SimpleName>(someErrMember.Declaration.Declarator.Identifier).Name.Value);
 
-        // Diagnostic for missing ';' after "some err" points to unexpected token on line 5 (1-based line 5:1) with line 4 as Context
+        // Diagnostic for missing ';' after "let err: some" points to unexpected token on line 5 (1-based line 5:1) with line 4 as Context
         var missingSemiDiag = Assert.Single(diagnostics.Diagnostics, d => d.DiagnosticCode == "MH0120" && d.Message.Contains("variable declaration"));
         Assert.Equal(5, missingSemiDiag.Span.GetStartLine(text) + 1);
         Assert.Equal(1, missingSemiDiag.Span.GetStartColumn(text) + 1);
         Assert.Equal(2, missingSemiDiag.Labels.Count);
         Assert.Equal(DiagnosticLabelStyle.Context, missingSemiDiag.Labels[0].Style);
         Assert.Equal(4, missingSemiDiag.Labels[0].Span.GetStartLine(text) + 1);
-        Assert.Equal(9, missingSemiDiag.Labels[0].Span.GetStartColumn(text) + 1);
+        Assert.Equal(14, missingSemiDiag.Labels[0].Span.GetStartColumn(text) + 1);
         Assert.Equal(DiagnosticLabelStyle.Primary, missingSemiDiag.Labels[1].Style);
         Assert.Equal(5, missingSemiDiag.Labels[1].Span.GetStartLine(text) + 1);
         Assert.Equal(1, missingSemiDiag.Labels[1].Span.GetStartColumn(text) + 1);
@@ -870,7 +871,7 @@ public sealed partial class ParserTests
         var (_, diagnostics, _, root) = CompilerTestBed.Parse("""
             public struct @class
             {
-                public int32 @macro;
+                public @macro: int32;
             }
             """);
 
@@ -883,11 +884,11 @@ public sealed partial class ParserTests
     [Fact]
     public void Parse_ContiguousCombinedOperator_ParsesAsCombined()
     {
-        var (_, diagnostics, _, root) = CompilerTestBed.Parse("""
+        var (text, diagnostics, _, root) = CompilerTestBed.Parse("""
             #pragma toplevel enable
-            var a = 1 == 2;
-            var b = 3 <= 4;
-            var c = 5 != 6;
+            let a = 1 == 2;
+            let b = 3 <= 4;
+            let c = 5 != 6;
             """);
 
         Assert.Empty(diagnostics.Diagnostics);
@@ -898,7 +899,7 @@ public sealed partial class ParserTests
     {
         var (_, diagnostics, _, _) = CompilerTestBed.Parse("""
             #pragma toplevel enable
-            var a = 1 = = 2;
+            let a = 1 = = 2;
             """);
 
         Assert.NotEmpty(diagnostics.Diagnostics);
@@ -909,7 +910,7 @@ public sealed partial class ParserTests
     {
         var (_, diagnostics, _, _) = CompilerTestBed.Parse("""
             #pragma toplevel enable
-            var a = 1 < = 2;
+            let a = 1 < = 2;
             """);
 
         Assert.NotEmpty(diagnostics.Diagnostics);
@@ -949,7 +950,7 @@ public sealed partial class ParserTests
     {
         var (_, diagnostics, _, _) = CompilerTestBed.Parse("""
             #pragma toplevel enable
-            var a = 1 => 2;
+            let a = 1 => 2;
             """);
 
         Assert.NotEmpty(diagnostics.Diagnostics);
@@ -962,7 +963,7 @@ public sealed partial class ParserTests
         var (_, diagnostics, _, root) = CompilerTestBed.Parse("""
             public func Test() -> ()
             {
-                A<B> C;
+                let C: A<B>;
             }
             """);
 
@@ -997,7 +998,7 @@ public sealed partial class ParserTests
     [InlineData("a %= b", typeof(AssignmentExpression))]
     public void Parse_SpecialExpressionKinds(string source, Type expectedType)
     {
-        var stmt = ParseSingleLocal($"var x = {source};", typeof(LocalVariableDeclarationStatement));
+        var stmt = ParseSingleLocal($"let x = {source};", typeof(LocalVariableDeclarationStatement));
         var decl = (LocalVariableDeclarationStatement)stmt;
         Assert.IsType(expectedType, decl.Declaration.Declarator.Initializer!.Initializer);
     }
@@ -1008,8 +1009,8 @@ public sealed partial class ParserTests
         var (_, diagnostics, _, root) = CompilerTestBed.Parse("""
             public func Test() -> ()
             {
-                var r1 = A<B>(x);
-                var r2 = A<B>(x, y);
+                let r1 = A<B>(x);
+                let r2 = A<B>(x, y);
             }
             """);
 
@@ -1035,12 +1036,12 @@ public sealed partial class ParserTests
         var (_, diagnostics, _, root) = CompilerTestBed.Parse("""
             public func Test() -> ()
             {
-                var r1 = A<B> * C;
-                var r2 = A<B> { 1 };
-                var r3 = A<B> [1];
-                var r4 = A<B>();
-                var r5 = A<B> + C;
-                var r6 = A<B> <T>;
+                let r1 = A<B> * C;
+                let r2 = A<B> { 1 };
+                let r3 = A<B> [1];
+                let r4 = A<B>();
+                let r5 = A<B> + C;
+                let r6 = A<B> <T>;
             }
             """);
 
@@ -1064,15 +1065,15 @@ public sealed partial class ParserTests
         var (_, diagnostics, _, root) = CompilerTestBed.Parse("""
             public func Test() -> ()
             {
-                var v1 = A<B>;
-                var v2 = A<B>.Ok(x);
-                var v3 = A<B>->Field;
-                var v4 = A<B> / c;
-                var v5 = A<B> == c;
-                var v6 = A<B> as IBar;
-                var v7 = A<B> << 1;
-                var v8 = A<B>?;
-                var v9 = A<B>++;
+                let v1 = A<B>;
+                let v2 = A<B>.Ok(x);
+                let v3 = A<B>->Field;
+                let v4 = A<B> / c;
+                let v5 = A<B> == c;
+                let v6 = A<B> as IBar;
+                let v7 = A<B> << 1;
+                let v8 = A<B>?;
+                let v9 = A<B>++;
                 Call(A<B>, C);
                 Call(A<B>);
             }
@@ -1150,9 +1151,9 @@ public sealed partial class ParserTests
         var (_, diagnostics, _, root) = CompilerTestBed.Parse("""
             public func Test() -> ()
             {
-                var r1 = A<B, C>(x);
-                var r2 = A<B>(p: x);
-                var r3 = A::<B>(x);
+                let r1 = A<B, C>(x);
+                let r2 = A<B>(p: x);
+                let r3 = A::<B>(x);
             }
             """);
 
@@ -1182,7 +1183,7 @@ public sealed partial class ParserTests
         var (_, diagnostics, _, root) = CompilerTestBed.Parse("""
             public func Test() -> ()
             {
-                var v = A::<B>;
+                let v = A::<B>;
             }
             """);
 
@@ -1201,10 +1202,10 @@ public sealed partial class ParserTests
         var (_, diagnostics, _, root) = CompilerTestBed.Parse("""
             public func Test() -> ()
             {
-                (Type a, Type2 b, Type3 c) var1;
-                Type (a, b, c) var2;
-                Type (a, b, c) = (1, 2, 3);
-                (Type a, Type2 b, Type3 c) = (1, 2, 3);
+                let var1: (a: Type, b: Type2, c: Type3);
+                let (mut a, b, c): (Type, Type, Type);
+                let (a, b, c) = (1, 2, 3);
+                let (mut x, y, z): (Type, Type2, Type3) = (1, 2, 3);
             }
             """);
 
@@ -1220,10 +1221,14 @@ public sealed partial class ParserTests
         Assert.Equal("c", tupleType.Elements[2].Name!.Value);
 
         var s2 = Assert.IsType<LocalVariableDeclarationStatement>(body.Locals[1]);
-        var uniformTupleType = Assert.IsType<UniformTupleType>(s2.Declaration.Type);
-        Assert.Equal(3, uniformTupleType.Elements.Count);
+        var s2TupleType = Assert.IsType<TupleType>(s2.Declaration.Type);
+        Assert.Equal(3, s2TupleType.Elements.Count);
+        var s2TupleName = Assert.IsType<TupleName>(s2.Declaration.Declarator.Identifier);
+        Assert.NotNull(s2TupleName.GetMutKeyword(0));
+        Assert.Null(s2TupleName.GetMutKeyword(1));
 
         var s3 = Assert.IsType<LocalVariableDeclarationStatement>(body.Locals[2]);
+        Assert.Null(s3.Declaration.Type);
         var tupleName = Assert.IsType<TupleName>(s3.Declaration.Declarator.Identifier);
         Assert.Equal(3, tupleName.Elements.Count);
 
@@ -1232,9 +1237,10 @@ public sealed partial class ParserTests
         Assert.Equal(3, s4Type.Elements.Count);
         var s4TupleName = Assert.IsType<TupleName>(s4.Declaration.Declarator.Identifier);
         Assert.Equal(3, s4TupleName.Elements.Count);
-        Assert.Equal("a", Assert.IsType<SimpleName>(s4TupleName.Elements[0]).Name.Value);
-        Assert.Equal("b", Assert.IsType<SimpleName>(s4TupleName.Elements[1]).Name.Value);
-        Assert.Equal("c", Assert.IsType<SimpleName>(s4TupleName.Elements[2]).Name.Value);
+        Assert.NotNull(s4TupleName.GetMutKeyword(0));
+        Assert.Equal("x", Assert.IsType<SimpleName>(s4TupleName.Elements[0]).Name.Value);
+        Assert.Equal("y", Assert.IsType<SimpleName>(s4TupleName.Elements[1]).Name.Value);
+        Assert.Equal("z", Assert.IsType<SimpleName>(s4TupleName.Elements[2]).Name.Value);
         Assert.NotNull(s4.Declaration.Declarator.Initializer);
     }
 
@@ -1244,10 +1250,10 @@ public sealed partial class ParserTests
         var (_, diagnostics, _, root) = CompilerTestBed.Parse("""
             public func Test() -> ()
             {
-                var a = 123f32 + 456i32;
-                var b = 1.5e-3f32 * 2_000e1_0f64;
-                var c = 'a'u8;
-                var d = "hello"s;
+                let a = 123f32 + 456i32;
+                let b = 1.5e-3f32 * 2_000e1_0f64;
+                let c = 'a'u8;
+                let d = "hello"s;
                 foo(0x10_u32, 0b1010u8);
             }
             """);
@@ -1319,7 +1325,7 @@ public sealed partial class ParserTests
     [Fact]
     public void Parse_GroupedTypeSliceInDeclarationContext_ParsesAsVariableDeclaration()
     {
-        Local local = ParseSingleLocal("(&int32)[] x;", typeof(LocalVariableDeclarationStatement));
+        Local local = ParseSingleLocal("let x: (&int32)[];", typeof(LocalVariableDeclarationStatement));
         var variable = Assert.IsType<LocalVariableDeclarationStatement>(local);
         var modified = Assert.IsType<ModifiedType>(variable.Declaration.Type);
         Assert.IsType<SliceTypeModifier>(modified.Modifier);
@@ -1333,7 +1339,7 @@ public sealed partial class ParserTests
     [Fact]
     public void Parse_SafeAliasDeclarationInDeclarationContext_ParsesAsVariableDeclaration()
     {
-        Local local = ParseSingleLocal("&int32 x = y;", typeof(LocalVariableDeclarationStatement));
+        Local local = ParseSingleLocal("let x: &int32 = y;", typeof(LocalVariableDeclarationStatement));
         var variable = Assert.IsType<LocalVariableDeclarationStatement>(local);
         var prefix = Assert.IsType<PrefixModifiedType>(variable.Declaration.Type);
         Assert.IsType<SafeAliasTypeModifier>(prefix.Modifier);
@@ -1356,7 +1362,7 @@ public sealed partial class ParserTests
     [Fact]
     public void Parse_PrefixAmpersandInExpressionContext_AlwaysParsesAsUnaryExpression()
     {
-        Local local = ParseSingleLocal("var x = &T + 1;", typeof(LocalVariableDeclarationStatement));
+        Local local = ParseSingleLocal("let x = &T + 1;", typeof(LocalVariableDeclarationStatement));
         var variable = Assert.IsType<LocalVariableDeclarationStatement>(local);
         var init = variable.Declaration.Declarator.Initializer!.Initializer;
         var bin = Assert.IsType<BinaryExpression>(init);
@@ -1368,12 +1374,12 @@ public sealed partial class ParserTests
     [Fact]
     public void Parse_SliceTypeModifier_Vs_ArrayTypeModifier()
     {
-        Local dynamicArr = ParseSingleLocal("int32[] x;", typeof(LocalVariableDeclarationStatement));
+        Local dynamicArr = ParseSingleLocal("let x: int32[];", typeof(LocalVariableDeclarationStatement));
         var dynamicVar = Assert.IsType<LocalVariableDeclarationStatement>(dynamicArr);
         var dynamicMod = Assert.IsType<ModifiedType>(dynamicVar.Declaration.Type);
         Assert.IsType<SliceTypeModifier>(dynamicMod.Modifier);
 
-        Local fixedArr = ParseSingleLocal("int32[10] y;", typeof(LocalVariableDeclarationStatement));
+        Local fixedArr = ParseSingleLocal("let y: int32[10];", typeof(LocalVariableDeclarationStatement));
         var fixedVar = Assert.IsType<LocalVariableDeclarationStatement>(fixedArr);
         var fixedMod = Assert.IsType<ModifiedType>(fixedVar.Declaration.Type);
         var fixedArrMod = Assert.IsType<ArrayTypeModifier>(fixedMod.Modifier);
@@ -1396,16 +1402,16 @@ public sealed partial class ParserTests
 
             public func Run() -> ()
             {
-                Std.Int32& a = x;
-                ModA::Ns.Item mut& b = y;
-                global::MyStruct c = default;
-                var d = default(ModA::Point);
-                var e = new Point { x = 1, y = 2 };
-                var f = new(alloc) Point { x = 3, y = 4 };
-                HashSet<Foo as ModA::Hash> hs = default;
-                var g = (ob as ModA::Bar).Step();
-                var h = global::Helper::<int32>();
-                var s = arr[1:5];
+                let a: Std.Int32& = x;
+                let b: ModA::Ns.Item mut& = y;
+                let c: global::MyStruct = default;
+                let d = default(ModA::Point);
+                let e = new Point { x = 1, y = 2 };
+                let f = new(alloc) Point { x = 3, y = 4 };
+                let hs: HashSet<Foo as ModA::Hash> = default;
+                let g = (ob as ModA::Bar).Step();
+                let h = global::Helper::<int32>();
+                let s = arr[1:5];
             }
             """);
 
@@ -1489,8 +1495,8 @@ public sealed partial class ParserTests
         var (_, diagnostics, _, root) = CompilerTestBed.Parse("""
             func Main() -> ()
             {
-                var a = <Box<Int32>?>.None;
-                var b = <Box<T>?>.StaticFunc();
+                let a = <Box<Int32>?>.None;
+                let b = <Box<T>?>.StaticFunc();
             }
             """);
 
@@ -1515,7 +1521,7 @@ public sealed partial class ParserTests
     public void MatchExpression_RequiresCommaBetweenArms_AllowsTrailingComma()
     {
         var (_, missingCommaDiags, _, _) = CompilerTestBed.Parse("""
-            func Main(Optional<int32> x) -> int32
+            func Main(x: Optional<int32>) -> int32
             {
                 return match (x)
                 {
@@ -1530,7 +1536,7 @@ public sealed partial class ParserTests
         Assert.Contains("','", diag.Message);
 
         var (_, trailingCommaDiags, _, _) = CompilerTestBed.Parse("""
-            func Main(Optional<int32> x) -> int32
+            func Main(x: Optional<int32>) -> int32
             {
                 return match (x)
                 {

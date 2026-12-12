@@ -981,6 +981,23 @@ internal sealed class MacroExpansionPass : ResolutionPass
                 return index;
             }
 
+            case GenericIndexExpression genIndex:
+            {
+                var target = ExpandExpression(genIndex.Expression, expander, literalMacroTable, currentDepth, sourceText, scope, ref changed);
+                if (!ReferenceEquals(target, genIndex.Expression)) genIndex.Expression = target;
+                return genIndex;
+            }
+
+            case PackIndexExpression packIndex:
+            {
+                var target = ExpandExpression(packIndex.Expression, expander, literalMacroTable, currentDepth, sourceText, scope, ref changed);
+                if (!ReferenceEquals(target, packIndex.Expression)) packIndex.Expression = target;
+
+                var idxExpr = ExpandExpression(packIndex.IndexExpression, expander, literalMacroTable, currentDepth, sourceText, scope, ref changed);
+                if (!ReferenceEquals(idxExpr, packIndex.IndexExpression)) packIndex.IndexExpression = idxExpr;
+                return packIndex;
+            }
+
             case AsExpression asExpr:
             {
                 var inner = ExpandExpression(asExpr.Expression, expander, literalMacroTable, currentDepth, sourceText, scope, ref changed);

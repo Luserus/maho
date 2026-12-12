@@ -10,8 +10,8 @@ public sealed class DefiniteInitializationTests
 
         public struct Pair
         {
-            public int32 a;
-            public int32 b;
+            public a: int32;
+            public b: int32;
 
             public func First(this&) -> int32 { return this->a; }
             public func Second(this&) -> int32 { return this->b; }
@@ -19,7 +19,7 @@ public sealed class DefiniteInitializationTests
 
         public struct Cell<T>
         {
-            public T val;
+            public val: T;
         }
         """;
 
@@ -29,7 +29,7 @@ public sealed class DefiniteInitializationTests
         var compilation = Compilation.FromSource(StructPrelude + """
             public func Test() -> int32
             {
-                int32 x;
+                let x: int32;
                 return x;
             }
             """);
@@ -44,7 +44,7 @@ public sealed class DefiniteInitializationTests
         var wholeCall = Compilation.FromSource(StructPrelude + """
             public func Test() -> int32
             {
-                Pair p;
+                let p: Pair;
                 return p.First();
             }
             """);
@@ -55,7 +55,7 @@ public sealed class DefiniteInitializationTests
         var partialCall = Compilation.FromSource(StructPrelude + """
             public func Test() -> int32
             {
-                Pair p;
+                let p: Pair;
                 p.a = 10;
                 return p.First();
             }
@@ -67,7 +67,7 @@ public sealed class DefiniteInitializationTests
         var unreadField = Compilation.FromSource(StructPrelude + """
             public func Test() -> int32
             {
-                Pair p;
+                let p: Pair;
                 p.a = 10;
                 return p.b;
             }
@@ -83,10 +83,10 @@ public sealed class DefiniteInitializationTests
         var compilation = Compilation.FromSource(StructPrelude + """
             public func Test() -> int32
             {
-                Empty e;
-                () u;
-                Empty d = default;
-                Empty c = new Empty();
+                let e: Empty;
+                let u: ();
+                let d: Empty = default;
+                let c: Empty = new Empty();
                 return e.Ping();
             }
             """);
@@ -100,11 +100,11 @@ public sealed class DefiniteInitializationTests
         var compilation = Compilation.FromSource(StructPrelude + """
             public func Test() -> int32
             {
-                Pair p;
+                let p: Pair;
                 p.a = 10;
-                int32 first = p.a;
+                let first: int32 = p.a;
                 p.b = 20;
-                int32 second = p.Second();
+                let second: int32 = p.Second();
                 return first;
             }
             """);
@@ -118,8 +118,8 @@ public sealed class DefiniteInitializationTests
         var valid = Compilation.FromSource(StructPrelude + """
             public func Test() -> int32
             {
-                Pair p = new Pair { a = 3, b = 4 };
-                Cell<int32> bx = new Cell<int32> { val = 5 };
+                let p: Pair = new Pair { a = 3, b = 4 };
+                let bx: Cell<int32> = new Cell<int32> { val = 5 };
                 return p.First();
             }
             """);
@@ -153,12 +153,12 @@ public sealed class DefiniteInitializationTests
         const string sourceWithSecret = StructPrelude + """
             public struct Secret
             {
-                private int32 hidden;
-                public int32 shown;
+                private hidden: int32;
+                public shown: int32;
 
                 public func MakeInside(this&) -> Secret
                 {
-                    Secret s;
+                    let s: Secret;
                     s.hidden = 1;
                     s.shown = 2;
                     return s;
@@ -169,8 +169,8 @@ public sealed class DefiniteInitializationTests
         var validInside = Compilation.FromSource(sourceWithSecret + """
             public func Test() -> int32
             {
-                Secret s = default;
-                Secret inside = s.MakeInside();
+                let s: Secret = default;
+                let inside: Secret = s.MakeInside();
                 return inside.shown;
             }
             """);
@@ -180,7 +180,7 @@ public sealed class DefiniteInitializationTests
         var piecewiseOutside = Compilation.FromSource(sourceWithSecret + """
             public func BadPiecewise() -> int32
             {
-                Secret s;
+                let s: Secret;
                 s.shown = 1;
                 return 0;
             }
@@ -204,9 +204,9 @@ public sealed class DefiniteInitializationTests
     public void ConditionalInitialization_ReportsMH1002_WhileMoveReportsMH1001()
     {
         var uninitBranch = Compilation.FromSource(StructPrelude + """
-            public func Test(bool cond) -> int32
+            public func Test(cond: bool) -> int32
             {
-                int32 x;
+                let x: int32;
                 if (cond)
                 {
                     x = 1;
@@ -219,9 +219,9 @@ public sealed class DefiniteInitializationTests
         Assert.Contains(uninitBranch.Diagnostics, d => d.Code == "MH1002");
 
         var bothBranches = Compilation.FromSource(StructPrelude + """
-            public func Test(bool cond) -> int32
+            public func Test(cond: bool) -> int32
             {
-                int32 x;
+                let x: int32;
                 if (cond)
                 {
                     x = 1;
@@ -239,14 +239,14 @@ public sealed class DefiniteInitializationTests
         var conditionalMove = Compilation.FromSource(CompilerTestBed.FullPrelude + """
             public struct Handle : Move
             {
-                public int32 id;
+                public id: int32;
             }
 
-            public func Consume(Handle h) -> () {}
+            public func Consume(h: Handle) -> () {}
 
-            public func Test(bool cond) -> ()
+            public func Test(cond: bool) -> ()
             {
-                Handle h = new Handle { id = 1 };
+                let h: Handle = new Handle { id = 1 };
                 if (cond)
                 {
                     Consume(h);
@@ -257,5 +257,34 @@ public sealed class DefiniteInitializationTests
 
         Assert.True(conditionalMove.HasErrors);
         Assert.Contains(conditionalMove.Diagnostics, d => d.Code == "MH1001");
+    }
+
+    [Fact]
+    public void UninitializedTupleDestructuring_TracksDefiniteInit_ReportsMH1002WhenPartial()
+    {
+        var okComp = Compilation.FromSource(StructPrelude + """
+            public func ValidInit() -> int32
+            {
+                let (a, b): (int32, int32);
+                a = 1;
+                b = 2;
+                return a;
+            }
+            """);
+
+        Assert.False(okComp.HasErrors, string.Join("\n", okComp.Diagnostics.Select(static d => $"{d.Code}: {d.Message}")));
+
+        var partialComp = Compilation.FromSource(StructPrelude + """
+            public func PartialInit() -> int32
+            {
+                let (mut a, b): (int32, int32);
+                a = 1;
+                a = 2;
+                return b;
+            }
+            """);
+
+        Assert.True(partialComp.HasErrors);
+        Assert.Contains(partialComp.Diagnostics, d => d.Code == "MH1000");
     }
 }

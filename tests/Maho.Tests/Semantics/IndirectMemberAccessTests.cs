@@ -10,9 +10,9 @@ public sealed class IndirectMemberAccessTests
         [IntrinsicType("Unsized")]
         public interface Unsized : Layout;
 
-        intrinsic attribute IntrinsicType(Str& name);
-        intrinsic attribute IntrinsicFunction(Str& signature);
-        intrinsic attribute OperatorFunction(Str& name);
+        intrinsic attribute IntrinsicType(name: Str&);
+        intrinsic attribute IntrinsicFunction(signature: Str&);
+        intrinsic attribute OperatorFunction(name: Str&);
 
         [IntrinsicType("UInt8")]
         public struct uint8;
@@ -62,8 +62,8 @@ public sealed class IndirectMemberAccessTests
         [IntrinsicType("Reference")]
         public struct Reference<T> : ValType, Arrow<T&>, Deref<T&> where T : Layout
         {
-            nuint raw;
-            Metadata<T> metadata;
+            raw: nuint;
+            metadata: Metadata<T>;
 
             [IntrinsicFunction("Reference.Deref()")]
             func Deref.Deref(this&) -> T&;
@@ -75,8 +75,8 @@ public sealed class IndirectMemberAccessTests
         [IntrinsicType("MutableReference")]
         public struct MutableReference<T> : ValType, Arrow<T mut&>, Deref<T mut&> where T : Layout
         {
-            nuint raw;
-            Metadata<T> metadata;
+            raw: nuint;
+            metadata: Metadata<T>;
 
             [IntrinsicFunction("MutableReference.Deref()")]
             func Deref.Deref(this&) -> T mut&;
@@ -88,8 +88,8 @@ public sealed class IndirectMemberAccessTests
         [IntrinsicType("Pointer")]
         public struct Pointer<T> : ValType, Arrow<T&>, Deref<T&> where T : Layout
         {
-            nuint addr;
-            Metadata<T> metadata;
+            addr: nuint;
+            metadata: Metadata<T>;
 
             [IntrinsicFunction("Pointer.Deref()")]
             func Deref.Deref(this&) -> T&;
@@ -101,7 +101,7 @@ public sealed class IndirectMemberAccessTests
         [IntrinsicType("Str")]
         public struct Str
         {
-            uint8[] data;
+            data: uint8[];
         }
 
         [IntrinsicType("ValueType")]
@@ -120,22 +120,22 @@ public sealed class IndirectMemberAccessTests
         public interface Callable<TReturn, TParams...>
         {
             [OperatorFunction("Callable")]
-            func Invoke(this&, TParams args) -> TReturn;
+            func Invoke(this&, args: TParams) -> TReturn;
         }
 
         [IntrinsicType("Function")]
         public struct Function<TReturn, TParams...> : ValType, Callable<TReturn, TParams...>
         {
-            nuint codeAddress;
+            codeAddress: nuint;
             [IntrinsicFunction("Function.Invoke(TParams...)")]
-            func Callable.Invoke(this&, TParams args) -> TReturn;
+            func Callable.Invoke(this&, args: TParams) -> TReturn;
         }
 
 
         public struct Point
         {
-            public Int32 x;
-            public Int32 y;
+            public x: Int32;
+            public y: Int32;
         }
         """;
 
@@ -143,7 +143,7 @@ public sealed class IndirectMemberAccessTests
     public void Reference_ArrowOperator_AccessesInnerMember_Succeeds()
     {
         var source = Prelude + """
-            public func Test(Point& p) -> Int32
+            public func Test(p: Point&) -> Int32
             {
                 return p->x;
             }
@@ -157,7 +157,7 @@ public sealed class IndirectMemberAccessTests
     public void Pointer_ArrowOperator_AccessesInnerMember_Succeeds()
     {
         var source = Prelude + """
-            public func Test(Point* p) -> Int32
+            public func Test(p: Point*) -> Int32
             {
                 return p->y;
             }
@@ -171,7 +171,7 @@ public sealed class IndirectMemberAccessTests
     public void DynReference_ArrowOperator_AccessesInnerMember_Succeeds()
     {
         var source = Prelude + """
-            public func Test(dyn Point& p) -> Int32
+            public func Test(p: dyn Point&) -> Int32
             {
                 return p->x;
             }
@@ -185,7 +185,7 @@ public sealed class IndirectMemberAccessTests
     public void Reference_DotOperator_AutoDereferencesToInnerMember_AndRejectsImmutableWrite()
     {
         var valid = Compilation.FromSource(Prelude + """
-            public func Test(Point& p) -> Int32
+            public func Test(p: Point&) -> Int32
             {
                 return p.x;
             }
@@ -194,7 +194,7 @@ public sealed class IndirectMemberAccessTests
         Assert.False(valid.HasErrors, string.Join("\n", valid.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
 
         var invalidWrite = Compilation.FromSource(Prelude + """
-            public func Test(Point& p) -> ()
+            public func Test(p: Point&) -> ()
             {
                 p.x = p.y;
             }
@@ -209,15 +209,15 @@ public sealed class IndirectMemberAccessTests
         var source = Prelude + """
             public struct Counter
             {
-                public Int32 count;
+                public count: Int32;
 
-                public func CopyX(this mut&, Int32& v) -> ()
+                public func CopyX(this mut&, v: Int32&) -> ()
                 {
                     this->count = *v;
                 }
             }
 
-            public func Test(Counter mut& c, Int32& v) -> Int32
+            public func Test(c: Counter mut&, v: Int32&) -> Int32
             {
                 c.count = *v;
                 c.CopyX(v);
@@ -240,11 +240,11 @@ public sealed class IndirectMemberAccessTests
 
             public struct Point
             {
-                public Int32 x;
-                public Int32 y;
+                public x: Int32;
+                public y: Int32;
             }
 
-            public func Bad(Point* p) -> Int32
+            public func Bad(p: Point*) -> Int32
             {
                 return p.y;
             }
@@ -259,11 +259,11 @@ public sealed class IndirectMemberAccessTests
 
             public struct Point
             {
-                public Int32 x;
-                public Int32 y;
+                public x: Int32;
+                public y: Int32;
             }
 
-            public func Ok(Point* p) -> Int32
+            public func Ok(p: Point*) -> Int32
             {
                 unsafe
                 {
@@ -271,7 +271,7 @@ public sealed class IndirectMemberAccessTests
                 }
             }
 
-            public func OkMut(Point mut* p, Int32 v) -> ()
+            public func OkMut(p: Point mut*, v: Int32) -> ()
             {
                 unsafe
                 {
@@ -292,24 +292,24 @@ public sealed class IndirectMemberAccessTests
 
             public struct Target
             {
-                public Int32 innerVal;
+                public innerVal: Int32;
 
                 public func Tag(this&) -> FlagA
                 {
-                    FlagA f;
+                    let f: FlagA;
                     return f;
                 }
 
                 public func Ext(this&) -> FlagA
                 {
-                    FlagA f;
+                    let f: FlagA;
                     return f;
                 }
             }
 
             public struct Wrapper<T> : Arrow<T&>, ArrowMut<T mut&> where T : Layout
             {
-                T mut& inner;
+                inner: T mut&;
 
                 func Arrow.Arrow(this&) -> T&
                 {
@@ -323,7 +323,7 @@ public sealed class IndirectMemberAccessTests
 
                 public func Tag(this&) -> FlagB
                 {
-                    FlagB f;
+                    let f: FlagB;
                     return f;
                 }
             }
@@ -332,16 +332,16 @@ public sealed class IndirectMemberAccessTests
             {
                 public func Ext(this&) -> FlagB
                 {
-                    FlagB f;
+                    let f: FlagB;
                     return f;
                 }
             }
 
-            public func Test(Wrapper<Target> w) -> Int32
+            public func Test(w: Wrapper<Target>) -> Int32
             {
-                FlagB fromWrapper = w.Tag();
-                FlagB fromWrapperExt = w.Ext();
-                FlagA fromInnerViaArrow = w->Tag();
+                let fromWrapper: FlagB = w.Tag();
+                let fromWrapperExt: FlagB = w.Ext();
+                let fromInnerViaArrow: FlagA = w->Tag();
                 return w.innerVal;
             }
             """;
@@ -356,9 +356,9 @@ public sealed class IndirectMemberAccessTests
         string defs = Prelude + """
             public struct Counter
             {
-                public Int32 count;
+                public count: Int32;
 
-                public func Sync(this mut&, Int32& v) -> ()
+                public func Sync(this mut&, v: Int32&) -> ()
                 {
                     this->count = *v;
                 }
@@ -366,12 +366,12 @@ public sealed class IndirectMemberAccessTests
 
             public struct Outer
             {
-                public Counter inner;
+                public inner: Counter;
             }
 
             public struct Wrapper<T> : Arrow<T&>, ArrowMut<T mut&> where T : Layout
             {
-                T mut& ptr;
+                ptr: T mut&;
 
                 func Arrow.Arrow(this&) -> T&
                 {
@@ -387,10 +387,10 @@ public sealed class IndirectMemberAccessTests
 
         var valid = Compilation.FromSource(defs + """
             public func ValidMut(
-                mut Wrapper<Counter> mw,
-                Wrapper<Counter> mut& mr,
-                mut Wrapper<Outer> mo,
-                Int32& v) -> Int32
+                mut mw: Wrapper<Counter>,
+                mr: Wrapper<Counter> mut&,
+                mut mo: Wrapper<Outer>,
+                v: Int32&) -> Int32
             {
                 mw.count = *v;
                 mw.Sync(v);
@@ -405,22 +405,22 @@ public sealed class IndirectMemberAccessTests
         Assert.False(valid.HasErrors, string.Join("\n", valid.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
 
         var badImmWrapperField = Compilation.FromSource(defs + """
-            public func Bad(Wrapper<Counter> iw, Int32& v) -> () { iw.count = *v; }
+            public func Bad(iw: Wrapper<Counter>, v: Int32&) -> () { iw.count = *v; }
             """);
         Assert.Contains(badImmWrapperField.Diagnostics, d => d.Code == "MH2038");
 
         var badImmWrapperMethod = Compilation.FromSource(defs + """
-            public func Bad(Wrapper<Counter> iw, Int32& v) -> () { iw.Sync(v); }
+            public func Bad(iw: Wrapper<Counter>, v: Int32&) -> () { iw.Sync(v); }
             """);
         Assert.Contains(badImmWrapperMethod.Diagnostics, d => d.Code == "MH2038");
 
         var badChainedRef = Compilation.FromSource(defs + """
-            public func Bad(Wrapper<Counter>& ir, Int32& v) -> () { ir.count = *v; }
+            public func Bad(ir: Wrapper<Counter>&, v: Int32&) -> () { ir.count = *v; }
             """);
         Assert.Contains(badChainedRef.Diagnostics, d => d.Code == "MH2038");
 
         var badNestedOuter = Compilation.FromSource(defs + """
-            public func Bad(Wrapper<Outer> io, Int32& v) -> () { io.inner.count = *v; }
+            public func Bad(io: Wrapper<Outer>, v: Int32&) -> () { io.inner.count = *v; }
             """);
         Assert.Contains(badNestedOuter.Diagnostics, d => d.Code == "MH2038");
     }
@@ -429,7 +429,7 @@ public sealed class IndirectMemberAccessTests
     public void Operators_RemainExclusiveToWrapper_MutableRefAssignmentRebindsReference()
     {
         var validRebind = Compilation.FromSource(Prelude + """
-            public func Test(mut Point& r, Point& other) -> Int32
+            public func Test(mut r: Point&, other: Point&) -> Int32
             {
                 r = other;
                 return r.x;
@@ -439,7 +439,7 @@ public sealed class IndirectMemberAccessTests
         Assert.False(validRebind.HasErrors, string.Join("\n", validRebind.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
 
         var invalidAssignValue = Compilation.FromSource(Prelude + """
-            public func Test(mut Point& r, Point value) -> ()
+            public func Test(mut r: Point&, value: Point) -> ()
             {
                 r = value;
             }
@@ -459,12 +459,12 @@ public sealed class IndirectMemberAccessTests
 
             public struct Inner
             {
-                public Int32 val;
+                public val: Int32;
             }
 
             public struct Holder : Arrow<Inner>
             {
-                public Inner inner;
+                public inner: Inner;
 
                 const func Arrow.Arrow(this&) -> Inner
                 {
@@ -474,11 +474,11 @@ public sealed class IndirectMemberAccessTests
 
             public const func ReadVal() -> Int32
             {
-                Holder h = Holder { inner = Inner { val = 42 } };
+                let h: Holder = Holder { inner = Inner { val = 42 } };
                 return h.val;
             }
 
-            public const Int32 VERIFY = ReadVal();
+            public const VERIFY: Int32 = ReadVal();
             """);
 
         Assert.False(compilation.HasErrors, string.Join("\n", compilation.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));

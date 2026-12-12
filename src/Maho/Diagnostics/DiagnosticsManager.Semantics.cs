@@ -207,11 +207,25 @@ internal sealed partial class DiagnosticsManager
             .WithPrimaryLabel(span, $"'{typeName}' was defined as untagged and must be declared as 'untagged {typeName}'", source)
             .Report();
 
+    /// <summary> Reports direct field-style access on a tagged nominal union outside pattern matching. </summary>
+    public void ReportTaggedUnionDirectFieldAccess(TextSpan span, string variantName, string unionName, SourceText? source = null) =>
+        BuildError("MH0611", $"cannot access union variant '.{variantName}' directly on tagged union '{unionName}'", span, source)
+            .WithPrimaryLabel(span, $"'{unionName}' is a tagged union and must be inspected via 'match'", source)
+            .WithHelp($"use 'match value {{ {variantName}: ... => ... }}' or declare '{unionName}' as 'untagged union'")
+            .Report();
+
+    /// <summary> Reports static union variant access without a payload assignment. </summary>
+    public void ReportUnionVariantRequiresAssignment(TextSpan span, string variantName, string unionName, SourceText? source = null) =>
+        BuildError("MH0612", $"union variant '{unionName}.{variantName}' must be initialized with a payload value", span, source)
+            .WithPrimaryLabel(span, $"expected '= value' to construct '{unionName}.{variantName}'", source)
+            .WithHelp($"use '{unionName}.{variantName} = <value>'")
+            .Report();
+
     /// <summary> Reports an uninferrable lambda parameter type. </summary>
     public void ReportCannotInferLambdaParameterType(TextSpan span, string name, SourceText? source = null) =>
         BuildError("MH2015", $"cannot infer type for lambda parameter '{name}'; an explicit type annotation is required", span, source)
             .WithPrimaryLabel(span, $"lambda parameter '{name}' requires an explicit type", source)
-            .WithHelp("specify the parameter type explicitly (e.g. (int x) => ...)")
+            .WithHelp("specify the parameter type explicitly (e.g. (x: Int32) => ...)")
             .Report();
 
     /// <summary> Reports a trailing expression in a lambda block body. </summary>
@@ -648,6 +662,58 @@ internal sealed partial class DiagnosticsManager
             .WithPrimaryLabel(span, $"expected '{requiredConstraint}', got '{typeName}'", source)
             .Report();
 
+    /// <summary> Reports a <c>where</c> clause targeting a compile-time constant or literal generic parameter instead of a type or lifetime parameter. </summary>
+    public void ReportInvalidWhereConstraintTarget(
+        TextSpan span,
+        string paramName,
+        SourceText? source = null) =>
+        BuildError("MH0598", $"'where' constraint cannot target constant or literal generic parameter '{paramName}'", span, source)
+            .WithPrimaryLabel(span, $"'where' constraints only apply to type or lifetime parameters", source)
+            .WithHelp($"declare a typed constant parameter directly as '{paramName} : const Type'")
+            .Report();
+
+    /// <summary> Reports an <c>: any</c> generic parameter used in a value type, field, return, or pack-index position. </summary>
+    public void ReportInvalidAnyGenericParameterUsage(
+        TextSpan span,
+        string paramName,
+        string contextDescription,
+        SourceText? source = null) =>
+        BuildError("MH0599", $"generic key parameter '{paramName} : any' is not allowed {contextDescription}", span, source)
+            .WithPrimaryLabel(span, $"'{paramName}' has kind ': any' and cannot be used {contextDescription}", source)
+            .WithHelp("': any' generic parameters may only appear as generic dispatch key arguments")
+            .Report();
+
+    /// <summary> Reports an invalid variadic pack indexing type or expression (non-pack target, non-integer/non-constant index, or out-of-bounds index). </summary>
+    public void ReportPackIndexError(
+        TextSpan span,
+        string message,
+        string label,
+        string? help = null,
+        SourceText? source = null)
+    {
+        var builder = BuildError("MH0600", message, span, source)
+            .WithPrimaryLabel(span, label, source);
+        if (!string.IsNullOrEmpty(help))
+            builder.WithHelp(help);
+        builder.Report();
+    }
+
+    /// <summary> Reports a member declaration whose name collides with the 1-based unpacked fields of a variadic field pack. </summary>
+    public void ReportVariadicFieldNameConflict(
+        TextSpan conflictSpan,
+        string conflictName,
+        string packName,
+        TextSpan packSpan,
+        SourceText? conflictSource = null,
+        SourceText? packSource = null)
+    {
+        BuildError("MH0601", $"member '{conflictName}' conflicts with unpacked field names of variadic pack '{packName}...'", conflictSpan, conflictSource)
+            .WithPrimaryLabel(conflictSpan, $"conflicts with variadic field pack '{packName}...'", conflictSource)
+            .WithSecondaryLabel(packSpan, $"variadic pack '{packName}...' expands to '{packName}1', '{packName}2', ... here", packSource)
+            .WithHelp($"rename '{conflictName}' or '{packName}...' so it cannot collide with 1-based unpacked field names")
+            .Report();
+    }
+
     /// <summary> Reports an attempt to branch out of a finally block via return, break, or continue. </summary>
     public void ReportControlLeavesFinally(TextSpan span, string kind, SourceText? source = null) =>
         BuildError("MH2033", $"control cannot leave the body of a finally clause with '{kind}'", span, source)
@@ -908,6 +974,20 @@ internal sealed partial class DiagnosticsManager
         BuildError("MH2045", $"cannot cast expression of type '{sourceTypeName}' to '{targetTypeName}'", span, source)
             .WithPrimaryLabel(span, $"no conversion from '{srcDisp}' to '{dstDisp}'", source)
             .WithHelp("implement 'ExplicitCast<TTarget>' or ensure the types are compatible")
+            .Report();
+    }
+
+    /// <summary> Reports a postfix generic index expression (<c>expr&lt;Args...&gt;</c>) with no matching <c>GenericGet</c>/<c>GenericGetMut</c>/<c>GenericSet</c> operator. </summary>
+    public void ReportNoMatchingGenericIndexer(
+        TextSpan span,
+        string targetTypeName,
+        string keySummary,
+        string? targetLabel = null,
+        SourceText? source = null)
+    {
+        string disp = targetLabel ?? targetTypeName;
+        BuildError("MH2046", $"cannot apply generic index '<{keySummary}>' to value of type '{targetTypeName}'", span, source)
+            .WithPrimaryLabel(span, $"no matching 'GenericGet'/'GenericGetMut'/'GenericSet' on '{disp}' for '<{keySummary}>'", source)
             .Report();
     }
 }

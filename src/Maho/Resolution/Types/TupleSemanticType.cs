@@ -33,8 +33,7 @@ internal sealed class TupleSemanticType : SemanticType
 
         for (int i = 0; i < Elements.Count; i++)
         {
-            if (!Elements[i].Type.Equals(tuple.Elements[i].Type) ||
-                !string.Equals(Elements[i].Name, tuple.Elements[i].Name, StringComparison.Ordinal))
+            if (!Elements[i].Type.Equals(tuple.Elements[i].Type))
             {
                 return false;
             }
@@ -51,10 +50,7 @@ internal sealed class TupleSemanticType : SemanticType
         hash.Add(Elements.Count);
 
         foreach (var element in Elements)
-        {
             hash.Add(element.Type);
-            hash.Add(element.Name);
-        }
 
         return hash.ToHashCode();
     }

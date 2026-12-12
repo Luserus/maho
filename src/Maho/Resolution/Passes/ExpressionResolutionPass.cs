@@ -76,6 +76,9 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
     /// <summary>Tracks active LHS expressions of simple <c>=</c> assignments so property getter receiver checks skip write-only targets.</summary>
     private readonly HashSet<Expression> simpleAssignmentLhsTargets = [];
 
+    /// <summary>Tracks expressions evaluated in a mutable place position (compound assignments, <c>++</c>/<c>--</c>, mutable <c>&amp;</c>) so <c>&lt;...&gt;</c> prefers <c>GenericGetMut</c>.</summary>
+    private readonly HashSet<Expression> mutableGenericIndexTargets = [];
+
     /// <summary>Tracks uninitialized top-level locals already assigned once (top-level statements bypass Ownership passes).</summary>
     private readonly HashSet<SymbolHandle> assignedTopLevelLocals = [];
 
@@ -128,6 +131,13 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
         // 4. Resolve function bodies
         foreach (var function in context.FunctionSymbols.ToArray())
         {
+            if (context.IsPhase1Staging &&
+                !function.Flags.HasFlag(FunctionFlags.Const) &&
+                !function.Flags.HasFlag(FunctionFlags.ConstOnly) &&
+                !function.Flags.HasFlag(FunctionFlags.Intrinsic) &&
+                function.IntrinsicConstSignature is null)
+                continue;
+
             context.CurrentTreeFilePath = context.GetSymbolTreeFilePath(ResolutionContext.GetHandle(function));
             if (function.Syntax is { } syntax && visitedBodies.Add(syntax.Body))
             {
@@ -154,6 +164,14 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
         // 5. Resolve method bodies
         foreach (var method in context.MethodSymbols.ToArray())
         {
+            if (context.IsPhase1Staging &&
+                !method.Flags.HasFlag(FunctionFlags.Const) &&
+                !method.Flags.HasFlag(FunctionFlags.ConstOnly) &&
+                !method.Flags.HasFlag(FunctionFlags.Intrinsic) &&
+                method.IntrinsicConstSignature is null &&
+                !IsConstTypeOwner(method.Parent))
+                continue;
+
             context.CurrentTreeFilePath = context.GetSymbolTreeFilePath(ResolutionContext.GetHandle(method));
             if (method.Syntax is { } syntax && visitedBodies.Add(syntax.Body))
             {
@@ -182,6 +200,14 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
         // 6. Resolve property accessors
         foreach (var property in context.PropertySymbols.ToArray())
         {
+            if (context.IsPhase1Staging &&
+                !property.Flags.HasFlag(FunctionFlags.Const) &&
+                !property.Flags.HasFlag(FunctionFlags.ConstOnly) &&
+                !property.Flags.HasFlag(FunctionFlags.Intrinsic) &&
+                property.IntrinsicConstSignature is null &&
+                !IsConstTypeOwner(property.Parent))
+                continue;
+
             context.CurrentTreeFilePath = context.GetSymbolTreeFilePath(ResolutionContext.GetHandle(property));
             if (property.Syntax is { } syntax)
             {
@@ -754,11 +780,33 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
                     {
                         var elemName = context.GetScopedSymbolName(tupleName.Elements[i]).Last;
                         var elemSym = ResolveLocalOrFieldSymbol(scope, elemName);
-                        if (elemSym is not null && GetVariableSymbolType(elemSym)?.IsInferred == true)
+                        if (elemSym is null)
+                            continue;
+
+                        var elemTargetType = GetVariableSymbolType(elemSym);
+                        var elemRhsType = tupleSemantic.Elements[i].Type;
+                        if (elemTargetType?.IsInferred == true)
                         {
-                            var elemType = CollapseLiteralToDefault(tupleSemantic.Elements[i].Type);
+                            var elemType = CollapseLiteralToDefault(elemRhsType);
                             if (elemType.IsResolved || elemType.IsSpecial)
                                 SetVariableSymbolType(elemSym, elemType);
+                        }
+                        else if (elemTargetType is { } et && !et.IsInferred && !et.IsUnresolved && !et.IsError &&
+                                 !elemRhsType.IsInferred && !elemRhsType.IsUnresolved && !elemRhsType.IsError)
+                        {
+                            var collapsedElem = elemRhsType.IsLiteral && initExpr is TupleExpression tupInit && i < tupInit.Arguments.Count
+                                ? CollapseExpression(tupInit.Arguments[i], et, scope, containingFunction)
+                                : elemRhsType;
+                            if (!collapsedElem.IsError && !IsAssignableOrImplicitCast(et, collapsedElem, initExpr))
+                            {
+                                context.Diagnostics.ReportAssignmentTypeMismatch(
+                                    tupleName.Elements[i].GetSpan() ?? initExpr.GetSpan() ?? default,
+                                    elemRhsType.ToQualifiedString(context),
+                                    et.ToQualifiedString(context),
+                                    rhsLabel: elemRhsType.ToLabelString(context, scope),
+                                    lhsLabel: et.ToLabelString(context, scope),
+                                    source: declaration.GetSource());
+                            }
                         }
                     }
                 }
@@ -811,7 +859,7 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
                     if (sym is LocalVariableSymbol && !st.IsSized(context))
                     {
                         context.Diagnostics.ReportUnsizedTypeNotAllowed(
-                            declaration.Type.GetSpan() ?? declarator.GetSpan() ?? default,
+                            declaration.Type?.GetSpan() ?? declarator.GetSpan() ?? default,
                             st.ToDisplayString(context),
                             "as a local variable",
                             declaration.GetSource());
@@ -884,7 +932,7 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
             else if (sym is LocalVariableSymbol && symType is { IsInferred: false, IsUnresolved: false, IsError: false } uninitType && !uninitType.IsSized(context))
             {
                 context.Diagnostics.ReportUnsizedTypeNotAllowed(
-                    declaration.Type.GetSpan() ?? declarator.GetSpan() ?? default,
+                    declaration.Type?.GetSpan() ?? declarator.GetSpan() ?? default,
                     uninitType.ToDisplayString(context),
                     "as a local variable",
                     declaration.GetSource());

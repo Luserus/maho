@@ -737,6 +737,21 @@ internal sealed partial class SymbolDiscoveryPass : ResolutionPass
             foreach (var member in enumBody.Members)
                 ResolveMember(member, scope, containingType);
         }
+        else if (body is TypeUnionBody unionBody)
+        {
+            var sumType = context.GetSymbol(containingType) as ISumTypeSymbol;
+            int variantIndex = 0;
+            foreach (var variant in unionBody.Variants)
+            {
+                var variantName = new SymbolPart(variant.Name);
+                var variantSymbol = context.CreateUnionVariantSymbol(scope, variantName, variantIndex++, containingType, variant);
+                var variantHandle = ResolutionContext.GetHandle(variantSymbol);
+                sumType?.UnionVariants.Add(variantHandle);
+            }
+
+            foreach (var member in unionBody.Members)
+                ResolveMember(member, scope, containingType);
+        }
     }
 
     /// <summary>

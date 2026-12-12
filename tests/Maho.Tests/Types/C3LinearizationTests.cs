@@ -16,7 +16,7 @@ public sealed class C3LinearizationTests
             [IntrinsicType("Unsized")]
             public interface Unsized : Layout;
 
-            intrinsic attribute IntrinsicType(Str& name);
+            intrinsic attribute IntrinsicType(name: Str&);
 
             [IntrinsicType("UInt8")]
             public struct uint8;
@@ -32,10 +32,10 @@ public sealed class C3LinearizationTests
             public struct Metadata<T> where T : Layout;
 
             [IntrinsicType("Reference")]
-            public struct Reference<T> where T : Layout { nuint raw; Metadata<T> metadata; }
+            public struct Reference<T> where T : Layout { raw: nuint; metadata: Metadata<T>; }
 
             [IntrinsicType("Str")]
-            public struct Str { uint8[] data; }
+            public struct Str { data: uint8[]; }
 
             [IntrinsicType("ValueType")]
             public struct ValType;
@@ -48,22 +48,22 @@ public sealed class C3LinearizationTests
 
             public closed struct Base
             {
-                public Int32 id;
+                public id: Int32;
             }
 
             public closed struct MiddleA : Base
             {
-                public Int32 a;
+                public a: Int32;
             }
 
             public closed struct MiddleB : Base
             {
-                public Int32 b;
+                public b: Int32;
             }
 
             public struct Derived : MiddleA, MiddleB
             {
-                public Int32 d;
+                public d: Int32;
             }
             """);
 

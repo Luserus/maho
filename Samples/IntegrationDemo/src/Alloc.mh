@@ -9,14 +9,14 @@ namespace Demo;
 // A bump allocator that tracks allocation counts and total size.
 public struct BumpAllocator
 {
-    public Int32 capacity;
-    public Int32 offset;
-    public Int32 allocationCount;
+    public capacity: Int32;
+    public offset: Int32;
+    public allocationCount: Int32;
 
     // Simulate an allocation by bumping the offset.
-    public func Allocate(this mut&, Int32 size, Int32 alignment) -> Bool
+    public func Allocate(this mut&, size: Int32, alignment: Int32) -> Bool
     {
-        Int32 newOffset = this->offset + size;
+        let newOffset: Int32 = this->offset + size;
         if (newOffset > this->capacity)
         {
             return false;
@@ -56,11 +56,11 @@ public struct BumpAllocator
 // Demonstrates interface implementation, properties.
 public struct AllocStats
 {
-    public Int32 totalAllocated;
-    public Int32 peakUsage;
+    public totalAllocated: Int32;
+    public peakUsage: Int32;
 
     // Record an allocation.
-    public func Record(this mut&, Int32 size) -> ()
+    public func Record(this mut&, size: Int32) -> ()
     {
         this->totalAllocated = this->totalAllocated + size;
         if (this->totalAllocated > this->peakUsage)
@@ -77,5 +77,5 @@ public struct AllocStats
     }
 
     // Property: peak usage.
-    public Int32 Peak { get { return this.peakUsage; } }
+    public Peak: Int32 { get { return this.peakUsage; } }
 }

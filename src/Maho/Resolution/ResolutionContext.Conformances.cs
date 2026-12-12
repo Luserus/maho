@@ -634,14 +634,15 @@ internal sealed partial class ResolutionContext
     /// Builds a generic parameter substitution map from <paramref name="genericParams"/> to
     /// <paramref name="typeArguments"/>, bundling trailing arguments into a tuple when the last parameter is variadic.
     /// </summary>
-    private Dictionary<SymbolHandle, TypeRef>? BuildGenericSubstitutionForVariadic(
+    internal static Dictionary<SymbolHandle, TypeRef>? BuildGenericSubstitutionForVariadic(
+        ResolutionContext context,
         IReadOnlyList<SymbolHandle> genericParams,
         IReadOnlyList<TypeRef> typeArguments)
     {
         if (genericParams.Count == 0)
             return null;
 
-        bool hasVariadic = (GetSymbol(genericParams[^1]) as GenericParameterSymbol)?.IsVariadic == true;
+        bool hasVariadic = (context.GetSymbol(genericParams[^1]) as GenericParameterSymbol)?.IsVariadic == true;
         if (genericParams.Count == typeArguments.Count && !hasVariadic)
         {
             var subst = new Dictionary<SymbolHandle, TypeRef>(genericParams.Count);
@@ -659,13 +660,18 @@ internal sealed partial class ResolutionContext
             var variadicArgs = new List<TupleElement>(typeArguments.Count - fixedCount);
             for (int i = fixedCount; i < typeArguments.Count; i++)
                 variadicArgs.Add(new TupleElement(typeArguments[i], null));
-            DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Tuple, out var tupH);
+            context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Tuple, out var tupH);
             subst[genericParams[^1]] = TypeRef.Tuple(variadicArgs, tupH != default ? tupH : null);
             return subst;
         }
 
         return null;
     }
+
+    private Dictionary<SymbolHandle, TypeRef>? BuildGenericSubstitutionForVariadic(
+        IReadOnlyList<SymbolHandle> genericParams,
+        IReadOnlyList<TypeRef> typeArguments) =>
+        BuildGenericSubstitutionForVariadic(this, genericParams, typeArguments);
 
     /// <summary>
     /// Compares two conformance generic argument lists for equality after flattening any trailing variadic tuple.

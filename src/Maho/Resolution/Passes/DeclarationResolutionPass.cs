@@ -1063,8 +1063,19 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
         if (syntax.DiscriminantType is not null)
             sumType.DiscriminantType = ResolveType(syntax.DiscriminantType, scope);
 
-        if (syntax.UnionConstituents is { } uConst)
-            sumType.UnionConstituents = ResolveTypes(uConst, scope);
+        if (sumType.UnionVariants.Count > 0)
+        {
+            sumType.UnionConstituents.Clear();
+            foreach (var variantHandle in sumType.UnionVariants)
+            {
+                if (context.GetUnionVariantSymbol(variantHandle) is { } uv && uv.Syntax is { } uvSyntax)
+                {
+                    uv.Attributes = ResolveAttributes(uvSyntax.Attributes, scope);
+                    uv.Type = ResolveType(uvSyntax.Type, scope);
+                    sumType.UnionConstituents.Add(uv.Type);
+                }
+            }
+        }
 
         foreach (var variantHandle in sumType.EnumVariants)
         {
@@ -1081,7 +1092,7 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
                 }
                 foreach (var fieldHandle in vSym.Fields)
                 {
-                    if (context.GetFieldSymbol(fieldHandle) is { } fSym && fSym.Syntax is { } fSyntax)
+                    if (context.GetFieldSymbol(fieldHandle) is { } fSym && fSym.Syntax is { } fSyntax && fSyntax.Type is not null)
                         fSym.Type = ResolveType(fSyntax.Type, variantScope);
                 }
             }

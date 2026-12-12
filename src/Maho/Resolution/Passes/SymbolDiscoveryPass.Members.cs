@@ -314,6 +314,7 @@ internal sealed partial class SymbolDiscoveryPass
             symbol.DirectAccessibility = dirAcc;
             symbol.ExtensionAccessibility = extAcc;
             symbol.Flags = ResolveVariableFlags(declaration.Modifiers, dirAcc);
+            symbol.IsVariadicPack = declarator.IsVariadic;
         }
     }
 
@@ -326,10 +327,13 @@ internal sealed partial class SymbolDiscoveryPass
         var declarator = declaration.Declarator;
         if (declarator.Identifier is TupleName tupleName)
         {
-            foreach (var elem in tupleName.Elements)
+            for (int i = 0; i < tupleName.Elements.Count; i++)
             {
+                var elem = tupleName.Elements[i];
                 var symbol = context.CreateLocalVariableSymbol(scope, context.GetScopedSymbolName(elem).Last, containingSymbol, declaration);
                 symbol.Flags = ResolveVariableFlags(declaration.Modifiers);
+                if (tupleName.GetMutKeyword(i) is not null)
+                    symbol.Flags |= VariableFlags.Mut;
                 symbols.Add(symbol);
                 context.ResolvedTree.AddReference(declaration, ResolutionContext.GetHandle(symbol));
             }
@@ -507,6 +511,15 @@ internal sealed partial class SymbolDiscoveryPass
         {
             DiscoverBlockExpressions(index.Expression, scope, containingSymbol, containingMethod);
             DiscoverExpressionList(index.Arguments, scope, containingSymbol, containingMethod);
+        }
+        else if (expr is GenericIndexExpression genIndex)
+        {
+            DiscoverBlockExpressions(genIndex.Expression, scope, containingSymbol, containingMethod);
+        }
+        else if (expr is PackIndexExpression packIndex)
+        {
+            DiscoverBlockExpressions(packIndex.Expression, scope, containingSymbol, containingMethod);
+            DiscoverBlockExpressions(packIndex.IndexExpression, scope, containingSymbol, containingMethod);
         }
         else if (expr is ObjectInitializerExpression objInit)
         {

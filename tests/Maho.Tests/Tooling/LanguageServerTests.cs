@@ -258,7 +258,7 @@ public sealed class LanguageServerTests
             }
 
             // 5b. hover on non-capturing closure variable shows (local), func signature, and (type) Std.Function<...>
-            var (closureLine, closureCol) = FindZeroBasedPosition(mainText, "isPositive =");
+            var (closureLine, closureCol) = FindZeroBasedPosition(mainText, "isPositive: func(Int32) -> Bool =");
             await client.WriteMessageAsync(new
             {
                 jsonrpc = "2.0",

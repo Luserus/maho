@@ -90,6 +90,12 @@ internal enum OperatorKind
     IndexerGetter,
     /// <summary>Index accessor setter (<c>x[i] = v</c>).</summary>
     IndexerSetter,
+    /// <summary>Generic compile-time indexer getter (<c>x&lt;k...&gt;</c>).</summary>
+    GenericGet,
+    /// <summary>Mutable generic compile-time indexer getter (<c>x&lt;k...&gt;</c> returning mutable reference).</summary>
+    GenericGetMut,
+    /// <summary>Generic compile-time indexer setter (<c>x&lt;k...&gt; = v</c>).</summary>
+    GenericSet,
 
     // Assignment and compound assignment operators
     /// <summary>Simple assignment (<c>=</c>).</summary>

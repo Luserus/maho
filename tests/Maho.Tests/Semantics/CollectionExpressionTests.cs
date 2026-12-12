@@ -6,9 +6,9 @@ namespace Maho.Tests;
 public sealed class CollectionExpressionTests
 {
     private const string Prelude = """
-        intrinsic attribute IntrinsicType(Str& name);
-        intrinsic attribute IntrinsicFunction(Str& signature);
-        intrinsic attribute OperatorFunction(Str& name);
+        intrinsic attribute IntrinsicType(name: Str&);
+        intrinsic attribute IntrinsicFunction(signature: Str&);
+        intrinsic attribute OperatorFunction(name: Str&);
 
         [IntrinsicType("Layout")]
         public interface Layout;
@@ -18,15 +18,15 @@ public sealed class CollectionExpressionTests
         public interface Unsized : Layout;
 
         [IntrinsicType("UInt8")]
-        public struct uint8 { [IntrinsicFunction("UInt8.<u8>")] public literal u8(int v); }
+        public struct uint8 { [IntrinsicFunction("UInt8.<u8>")] public literal u8(v: int); }
         [IntrinsicType("Int8")]
-        public struct int8 { [IntrinsicFunction("Int8.<i8>")] public literal i8(int v); }
+        public struct int8 { [IntrinsicFunction("Int8.<i8>")] public literal i8(v: int); }
         [IntrinsicType("Int32")]
-        public struct int32 { [IntrinsicFunction("Int32.<i32>")] public literal i32(int v); }
+        public struct int32 { [IntrinsicFunction("Int32.<i32>")] public literal i32(v: int); }
         [IntrinsicType("Int64")]
-        public struct int64 { [IntrinsicFunction("Int64.<i64>")] public literal i64(int v); }
+        public struct int64 { [IntrinsicFunction("Int64.<i64>")] public literal i64(v: int); }
         [IntrinsicType("NUInt")]
-        public struct nuint { [IntrinsicFunction("NUInt.<nu>")] public literal nu(int v); }
+        public struct nuint { [IntrinsicFunction("NUInt.<nu>")] public literal nu(v: int); }
         [IntrinsicType("Bool")]
         public struct bool;
 
@@ -36,8 +36,8 @@ public sealed class CollectionExpressionTests
         [IntrinsicType("Reference")]
         public struct Reference<T> where T : Layout
         {
-            nuint raw;
-            Metadata<T> metadata;
+            raw: nuint;
+            metadata: Metadata<T>;
         }
 
         [IntrinsicType("Slice")]
@@ -46,16 +46,16 @@ public sealed class CollectionExpressionTests
         [IntrinsicType("Str")]
         public struct Str
         {
-            uint8[] data;
+            data: uint8[];
             [IntrinsicFunction("Str.<s>")]
-            public literal s(str v) -> Str&'static;
+            public literal s(v: str) -> Str&'static;
         }
 
         [IntrinsicType("Pointer")]
         public struct Pointer<T> where T : Layout
         {
-            nuint addr;
-            Metadata<T> metadata;
+            addr: nuint;
+            metadata: Metadata<T>;
         }
 
         [IntrinsicType("ValueType")]
@@ -70,15 +70,15 @@ public sealed class CollectionExpressionTests
         public interface Callable<TReturn, TParams...>
         {
             [OperatorFunction("Callable")]
-            func Invoke(this&, TParams args) -> TReturn;
+            func Invoke(this&, args: TParams) -> TReturn;
         }
 
         [IntrinsicType("Function")]
         public struct Function<TReturn, TParams...> : ValType, Callable<TReturn, TParams...>
         {
-            nuint codeAddress;
+            codeAddress: nuint;
             [IntrinsicFunction("Function.Invoke(TParams...)")]
-            func Callable.Invoke(this&, TParams args) -> TReturn;
+            func Callable.Invoke(this&, args: TParams) -> TReturn;
         }
 
         """;
@@ -89,7 +89,7 @@ public sealed class CollectionExpressionTests
         var compilation = Compilation.FromSource(Prelude + """
             public func Test() -> ()
             {
-                var arr = [1, 2, 3];
+                let arr = [1, 2, 3];
             }
             """);
 
@@ -107,9 +107,9 @@ public sealed class CollectionExpressionTests
     public void CollectionExpression_MissingArrayIntrinsic_ReportsDiagnostic()
     {
         const string PreludeWithoutArray = """
-            intrinsic attribute IntrinsicType(Str& name);
-            intrinsic attribute IntrinsicFunction(Str& signature);
-            intrinsic attribute OperatorFunction(Str& name);
+            intrinsic attribute IntrinsicType(name: Str&);
+            intrinsic attribute IntrinsicFunction(signature: Str&);
+            intrinsic attribute OperatorFunction(name: Str&);
 
             [IntrinsicType("Layout")]
             public interface Layout;
@@ -135,8 +135,8 @@ public sealed class CollectionExpressionTests
             [IntrinsicType("Reference")]
             public struct Reference<T> where T : Layout
             {
-                nuint raw;
-                Metadata<T> metadata;
+                raw: nuint;
+                metadata: Metadata<T>;
             }
 
             [IntrinsicType("Slice")]
@@ -145,14 +145,14 @@ public sealed class CollectionExpressionTests
             [IntrinsicType("Str")]
             public struct Str
             {
-                uint8[] data;
+                data: uint8[];
             }
 
             [IntrinsicType("Pointer")]
             public struct Pointer<T> where T : Layout
             {
-                nuint addr;
-                Metadata<T> metadata;
+                addr: nuint;
+                metadata: Metadata<T>;
             }
 
             [IntrinsicType("ValueType")]
@@ -165,7 +165,7 @@ public sealed class CollectionExpressionTests
         var compilation = Compilation.FromSource(PreludeWithoutArray + """
             public func Test() -> ()
             {
-                var arr = [1, 2, 3];
+                let arr = [1, 2, 3];
             }
             """);
 
@@ -187,8 +187,8 @@ public sealed class CollectionExpressionTests
 
             public func Test() -> int32
             {
-                CustomFixedArray c;
-                int32 res = c();
+                let c: CustomFixedArray;
+                let res: int32 = c();
                 return res;
             }
             """);
@@ -202,7 +202,7 @@ public sealed class CollectionExpressionTests
         var compilation = Compilation.FromSource(Prelude + """
             public func Test() -> ()
             {
-                var map = [1 : 2, 3 : 4];
+                let map = [1 : 2, 3 : 4];
             }
             """);
 
@@ -222,7 +222,7 @@ public sealed class CollectionExpressionTests
         var compilation = Compilation.FromSource(Prelude + """
             public func Test() -> ()
             {
-                var quads = [1 : 2 : 3 : 4, 5 : 6 : 7 : 8];
+                let quads = [1 : 2 : 3 : 4, 5 : 6 : 7 : 8];
             }
             """);
 
@@ -240,7 +240,7 @@ public sealed class CollectionExpressionTests
         var compilation = Compilation.FromSource(Prelude + """
             public func Test() -> ()
             {
-                var bad = [1 : 2, 3];
+                let bad = [1 : 2, 3];
             }
             """);
 
@@ -255,17 +255,17 @@ public sealed class CollectionExpressionTests
             public interface Collection<TKey, TValue>
             {
                 [OperatorFunction("CollectionAdd")]
-                func Add(this mut&, TKey key, TValue value) -> ();
+                func Add(this mut&, key: TKey, value: TValue) -> ();
             }
 
             public struct MyMap : Collection<int32, int64>
             {
-                public func Add(this mut&, int32 key, int64 value) -> () {}
+                public func Add(this mut&, key: int32, value: int64) -> () {}
             }
 
             public func Test() -> ()
             {
-                MyMap m = [1 : 100, 2 : 200];
+                let m: MyMap = [1 : 100, 2 : 200];
             }
             """);
 
@@ -279,14 +279,14 @@ public sealed class CollectionExpressionTests
             public interface Collection<T>
             {
                 [OperatorFunction("CollectionAdd")]
-                func Add(this mut&, T item) -> ();
+                func Add(this mut&, item: T) -> ();
             }
 
             public struct NotACollection;
 
             public func Test() -> ()
             {
-                NotACollection c = [1, 2, 3];
+                let c: NotACollection = [1, 2, 3];
             }
             """);
 
@@ -301,17 +301,17 @@ public sealed class CollectionExpressionTests
             public interface Collection<T>
             {
                 [OperatorFunction("CollectionAdd")]
-                func Add(this mut&, T item) -> ();
+                func Add(this mut&, item: T) -> ();
             }
 
             public struct MyList : Collection<int32>
             {
-                public func Add(this mut&, int32 item) -> () {}
+                public func Add(this mut&, item: int32) -> () {}
             }
 
             public func Test() -> ()
             {
-                MyList list = [1, 2] with(10);
+                let list: MyList = [1, 2] with(10);
             }
             """);
 
@@ -326,24 +326,24 @@ public sealed class CollectionExpressionTests
             public interface Collection<T>
             {
                 [OperatorFunction("CollectionAdd")]
-                func Add(this mut&, T item) -> ();
+                func Add(this mut&, item: T) -> ();
             }
 
             public interface CollectionWith<TCount>
             {
                 [OperatorFunction("CollectionWith")]
-                func With(this mut&, TCount capacity) -> ();
+                func With(this mut&, capacity: TCount) -> ();
             }
 
             public struct MyList : Collection<int32>, CollectionWith<int32>
             {
-                public func Add(this mut&, int32 item) -> () {}
-                public func With(this mut&, int32 capacity) -> () {}
+                public func Add(this mut&, item: int32) -> () {}
+                public func With(this mut&, capacity: int32) -> () {}
             }
 
             public func Test() -> ()
             {
-                MyList list = [1, 2] with(10);
+                let list: MyList = [1, 2] with(10);
             }
             """);
 
@@ -354,10 +354,10 @@ public sealed class CollectionExpressionTests
     public void MultidimensionalSlice_RankAndIndexer_Succeeds()
     {
         var compilation = Compilation.FromSource(Prelude + """
-            public func Test(int32[,]& grid, int32[,,]& cube) -> int32
+            public func Test(grid: int32[,]&, cube: int32[,,]&) -> int32
             {
-                &int32[,] localGrid = *grid;
-                int32 x = localGrid[1, 2];
+                let localGrid: &int32[,] = *grid;
+                let x: int32 = localGrid[1, 2];
                 return x;
             }
             """);

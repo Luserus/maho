@@ -567,6 +567,29 @@ internal sealed partial class ResolutionContext
         return symbol;
     }
 
+    /// <summary>Creates and registers a <see cref="UnionVariantSymbol"/> belonging to <paramref name="containingType"/>.</summary>
+    public UnionVariantSymbol CreateUnionVariantSymbol(
+        Scope enclosingScope,
+        SymbolPart name,
+        int variantIndex,
+        SymbolHandle containingType,
+        UnionVariantDeclaration? syntax)
+    {
+        bool isSink = name.IsWildcard || enclosingScope.IsSink;
+        SymbolID id = isSink ? new SymbolID(sinkID--) : unionVariantID++;
+        var symbol = TrackSymbol(new UnionVariantSymbol(id, enclosingScope, name, variantIndex, containingType, syntax));
+
+        if (isSink)
+        {
+            sinkSymbolsByHandle[GetHandle(symbol)] = symbol;
+        }
+        else
+            UnionVariantSymbols.Add(symbol);
+
+        Register(enclosingScope, symbol);
+        return symbol;
+    }
+
     /// <summary>Resolves a <see cref="FunctionSymbol"/> by <paramref name="handle"/> across the current context, sink symbols, and referenced projects.</summary>
     public FunctionSymbol? GetFunctionSymbol(SymbolHandle handle)
     {
@@ -957,6 +980,35 @@ internal sealed partial class ResolutionContext
         return null;
     }
 
+    /// <summary>Resolves a <see cref="UnionVariantSymbol"/> by <paramref name="handle"/> across the current context, sink symbols, and referenced projects.</summary>
+    public UnionVariantSymbol? GetUnionVariantSymbol(SymbolHandle handle)
+    {
+        if (handle.Kind != SymbolKind.UnionVariant)
+            return null;
+        if (handle.ProjectId != 0 && handle.ProjectId != ProjectId)
+        {
+            if (TryGetReferencedContext(handle.ProjectId, out var refContext))
+                return refContext.GetUnionVariantSymbol(handle);
+            return null;
+        }
+
+        if (handle.ID.Value >= 0 && handle.ID.Value < UnionVariantSymbols.Count)
+            return UnionVariantSymbols[handle.ID];
+        if (sinkSymbolsByHandle.TryGetValue(handle, out var s) && s is UnionVariantSymbol v)
+            return v;
+
+        if (handle.ProjectId == 0)
+        {
+            foreach (var refProj in ReferencedProjects)
+            {
+                if (refProj.GetUnionVariantSymbol(handle) is { } refUnion)
+                    return refUnion;
+            }
+        }
+
+        return null;
+    }
+
     /// <summary>Resolves a <see cref="GlobalVariableSymbol"/> by <paramref name="handle"/> across the current context, sink symbols, and referenced projects.</summary>
     public GlobalVariableSymbol? GetGlobalVariableSymbol(SymbolHandle handle)
     {
@@ -1043,6 +1095,7 @@ internal sealed partial class ResolutionContext
             SymbolKind.Attribute => GetAttributeSymbol(handle),
             SymbolKind.NestedAttribute => GetNestedAttributeSymbol(handle),
             SymbolKind.EnumVariant => GetEnumVariantSymbol(handle),
+            SymbolKind.UnionVariant => GetUnionVariantSymbol(handle),
             SymbolKind.Extension => GetExtensionSymbol(handle),
             SymbolKind.ProcMacro => GetProcMacroSymbol(handle),
             _ => sinkSymbolsByHandle.TryGetValue(handle, out var s) ? s : null

@@ -11,7 +11,7 @@ public sealed class ScopeDirectiveTests
             global
             {
                 public struct TopStruct;
-                public static TopStruct globalVar;
+                public static let globalVar: TopStruct;
             }
             """);
 

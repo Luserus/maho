@@ -14,14 +14,14 @@ public sealed class DerivedInterfaceAndOverrideTests
             public interface IAdd<TResult, TRight>
             {
                 [OperatorFunction("Addition")]
-                func Add(this, TRight rhs) -> TResult;
+                func Add(this, rhs: TRight) -> TResult;
             }
 
             public unsealed struct Base : IAdd<Base, Base>
             {
-                public int32 val;
+                public val: int32;
 
-                func IAdd.Add(this, Base rhs) -> Base
+                func IAdd.Add(this, rhs: Base) -> Base
                 {
                     return new Base { val = this.val };
                 }
@@ -54,14 +54,14 @@ public sealed class DerivedInterfaceAndOverrideTests
             public interface IAdd<TResult, TRight>
             {
                 [OperatorFunction("Addition")]
-                func Add(this, TRight rhs) -> TResult;
+                func Add(this, rhs: TRight) -> TResult;
             }
 
             public unsealed struct Base : IAdd<derive Base, derive Base>
             {
-                public int32 val;
+                public val: int32;
 
-                func IAdd.Add(this, Base rhs) -> Base
+                func IAdd.Add(this, rhs: Base) -> Base
                 {
                     return new Base { val = this.val };
                 }
@@ -69,14 +69,14 @@ public sealed class DerivedInterfaceAndOverrideTests
 
             public struct EmptyChild : Base;
 
-            public func AddTwo<T>(T a, T b) -> T where T : IAdd<T, T>
+            public func AddTwo<T>(a: T, b: T) -> T where T : IAdd<T, T>
             {
                 return a + b;
             }
 
-            public func Test(EmptyChild a, EmptyChild b) -> EmptyChild
+            public func Test(a: EmptyChild, b: EmptyChild) -> EmptyChild
             {
-                EmptyChild c = a + b;
+                let c: EmptyChild = a + b;
                 return AddTwo::<EmptyChild>(c, b);
             }
             """);
@@ -101,14 +101,14 @@ public sealed class DerivedInterfaceAndOverrideTests
         var compilation = Compilation.FromSource(Prelude + """
             public interface IMix<TFirst, TSecond>
             {
-                func Mix(this&, TFirst a, TSecond& b) -> int32;
+                func Mix(this&, a: TFirst, b: TSecond&) -> int32;
             }
 
             public unsealed struct Base : IMix<Base, derive Base>
             {
-                public int32 v;
+                public v: int32;
 
-                public func Mix(this&, Base a, Base& b) -> int32
+                public func Mix(this&, a: Base, b: Base&) -> int32
                 {
                     return this->v;
                 }
@@ -116,7 +116,7 @@ public sealed class DerivedInterfaceAndOverrideTests
 
             public struct Child : Base
             {
-                public int32 extra;
+                public extra: int32;
             }
             """);
 
@@ -140,14 +140,14 @@ public sealed class DerivedInterfaceAndOverrideTests
         var compilation = Compilation.FromSource(Prelude + """
             public interface IEq<TRhs>
             {
-                func Eq(this&, TRhs& other) -> bool;
+                func Eq(this&, other: TRhs&) -> bool;
             }
 
             public unsealed struct Base : IEq<derive Base>
             {
-                public int32 id;
+                public id: int32;
 
-                public func Eq(this&, Base& other) -> bool
+                public func Eq(this&, other: Base&) -> bool
                 {
                     return true;
                 }
@@ -155,15 +155,15 @@ public sealed class DerivedInterfaceAndOverrideTests
 
             public struct FieldChild : Base
             {
-                public int32 tag;
+                public tag: int32;
             }
 
-            public func AreEqual<T>(T& a, T& b) -> bool where T : IEq<T>
+            public func AreEqual<T>(a: T&, b: T&) -> bool where T : IEq<T>
             {
                 return (a as IEq<T>)->Eq(b);
             }
 
-            public func Test(FieldChild& a, FieldChild& b) -> bool
+            public func Test(a: FieldChild&, b: FieldChild&) -> bool
             {
                 return AreEqual::<FieldChild>(a, b);
             }
@@ -183,7 +183,7 @@ public sealed class DerivedInterfaceAndOverrideTests
 
             public unsealed struct Base : ICloneable<derive Base>
             {
-                public int32 id;
+                public id: int32;
 
                 public virtual func Clone(this&) -> Base
                 {
@@ -193,7 +193,7 @@ public sealed class DerivedInterfaceAndOverrideTests
 
             public struct FieldChild : Base
             {
-                public int32 extra;
+                public extra: int32;
             }
             """);
 
@@ -212,7 +212,7 @@ public sealed class DerivedInterfaceAndOverrideTests
 
             public unsealed struct Base : ICloneable<derive Base>
             {
-                public int32 id;
+                public id: int32;
 
                 public virtual func Clone(this&) -> Base
                 {
@@ -222,7 +222,7 @@ public sealed class DerivedInterfaceAndOverrideTests
 
             public unsealed struct Mid : Base
             {
-                public int32 extra;
+                public extra: int32;
             }
 
             public struct Leaf : Mid;
@@ -243,7 +243,7 @@ public sealed class DerivedInterfaceAndOverrideTests
 
             public unsealed struct Base : ICloneable<derive Base>
             {
-                public int32 id;
+                public id: int32;
 
                 public virtual unsafe func Clone(this&) -> Base*
                 {
@@ -253,7 +253,7 @@ public sealed class DerivedInterfaceAndOverrideTests
 
             public struct FieldChild : Base
             {
-                public int32 extra;
+                public extra: int32;
 
                 public override unsafe func Clone(this&) -> FieldChild*
                 {
@@ -315,11 +315,11 @@ public sealed class DerivedInterfaceAndOverrideTests
     public void DerivedMarker_InvalidPlacementOrMismatchedTarget_ReportsMH0595()
     {
         var mismatchedTarget = Compilation.FromSource(Prelude + """
-            public interface IEq<TRhs> { func Eq(this&, TRhs& r) -> bool; }
+            public interface IEq<TRhs> { func Eq(this&, r: TRhs&) -> bool; }
             public struct Other;
             public unsealed struct Base : IEq<derive Other>
             {
-                public func Eq(this&, Base& r) -> bool { return true; }
+                public func Eq(this&, r: Base&) -> bool { return true; }
             }
             """);
         Assert.Contains(mismatchedTarget.Diagnostics, d => d.Code == "MH0595");
@@ -328,11 +328,11 @@ public sealed class DerivedInterfaceAndOverrideTests
             public interface IBox<T>;
             public struct Holder : IBox<Holder>
             {
-                public IBox<derive Holder> field;
+                public field: IBox<derive Holder>;
             }
             public func BadLocal() -> Unit
             {
-                IBox<derive Holder> local;
+                let local: IBox<derive Holder>;
                 return ();
             }
             """);
@@ -352,10 +352,10 @@ public sealed class DerivedInterfaceAndOverrideTests
         Assert.Contains(inNonInterfaceBase.Diagnostics, d => d.Code == "MH0595");
 
         var legacyDerivedKeyword = Compilation.FromSource(Prelude + """
-            public interface IEq<TRhs> { func Eq(this&, TRhs& r) -> bool; }
+            public interface IEq<TRhs> { func Eq(this&, r: TRhs&) -> bool; }
             public unsealed struct Base : IEq<derived Base>
             {
-                public func Eq(this&, Base& r) -> bool { return true; }
+                public func Eq(this&, r: Base&) -> bool { return true; }
             }
             """);
         Assert.True(legacyDerivedKeyword.HasErrors);
@@ -368,20 +368,20 @@ public sealed class DerivedInterfaceAndOverrideTests
             public interface IWrap<T>;
             public struct derive : IWrap<derive>
             {
-                public int32 val;
+                public val: int32;
             }
 
             public struct derived : IWrap<derived>
             {
-                public int32 val;
+                public val: int32;
             }
 
-            public func UseDerived(derive& derive) -> IWrap<derive>&
+            public func UseDerived(derive: derive&) -> IWrap<derive>&
             {
                 return derive;
             }
 
-            public func UseLegacyDerivedIdent(derived& derived) -> IWrap<derived>&
+            public func UseLegacyDerivedIdent(derived: derived&) -> IWrap<derived>&
             {
                 return derived;
             }
@@ -396,14 +396,14 @@ public sealed class DerivedInterfaceAndOverrideTests
         var compilation = Compilation.FromSource(Prelude + """
             public interface IEq<TRhs>
             {
-                func Eq(this&, TRhs& other) -> bool;
+                func Eq(this&, other: TRhs&) -> bool;
             }
 
             public unsealed struct Boxed<T> : IEq<derive Boxed<T>>
             {
-                public T item;
+                public item: T;
 
-                public func Eq(this&, Boxed<T>& other) -> bool
+                public func Eq(this&, other: Boxed<T>&) -> bool
                 {
                     return true;
                 }
@@ -411,10 +411,10 @@ public sealed class DerivedInterfaceAndOverrideTests
 
             public struct IntBox : Boxed<int32>
             {
-                public int32 extra;
+                public extra: int32;
             }
 
-            public func Check(IntBox& a, IntBox& b) -> bool
+            public func Check(a: IntBox&, b: IntBox&) -> bool
             {
                 return a->Eq(b);
             }

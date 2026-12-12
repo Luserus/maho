@@ -12,16 +12,16 @@ public sealed partial class DeclarationResolutionTests
             public struct Value;
             public struct Container : Value
             {
-                public Value field;
-                public Value Property { get; }
-                public func Method(Value parameter) -> Value
+                public field: Value;
+                public Property: Value { get; }
+                public func Method(parameter: Value) -> Value
                 {
-                    Value local = parameter;
+                    let local: Value = parameter;
                     return local;
                 }
             }
-            public func Function(Value parameter) -> Value { return parameter; }
-            public Value global;
+            public func Function(parameter: Value) -> Value { return parameter; }
+            public let global: Value;
             """);
 
         Assert.Empty(diagnostics.Diagnostics);
@@ -54,14 +54,14 @@ public sealed partial class DeclarationResolutionTests
         TopLevelVariableDeclaration global = Assert.IsType<TopLevelVariableDeclaration>(root.Members[3]);
 
         AssertReference(context, Assert.Single(containerSyntax.Type.Base!.BaseTypes).Type, valueHandle);
-        AssertReference(context, field.Declaration.Type, valueHandle);
+        AssertReference(context, field.Declaration.Type!, valueHandle);
         AssertReference(context, property.Type, valueHandle);
         AssertReference(context, method.Function.Signature.ReturnType, valueHandle);
         AssertReference(context, Assert.Single(method.Function.Signature.Parameters).Declarator.Type, valueHandle);
-        AssertReference(context, local.Declaration.Type, valueHandle);
+        AssertReference(context, local.Declaration.Type!, valueHandle);
         AssertReference(context, function.Function.Signature.ReturnType, valueHandle);
         AssertReference(context, Assert.Single(function.Function.Signature.Parameters).Declarator.Type, valueHandle);
-        AssertReference(context, global.Declaration.Type, valueHandle);
+        AssertReference(context, global.Declaration.Type!, valueHandle);
     }
 
     [Fact]
@@ -83,10 +83,10 @@ public sealed partial class DeclarationResolutionTests
             using Invalid<T> = Namespace.Generic<T>;
             using Mixed<T> = Namespace.Type<T, Namespace.Int32>;
 
-            public Direct direct;
-            public Specialized specialized;
-            public Projected<Namespace.Int32> projected;
-            public Mixed<Namespace.Int32> mixed;
+            public let direct: Direct;
+            public let specialized: Specialized;
+            public let projected: Projected<Namespace.Int32>;
+            public let mixed: Mixed<Namespace.Int32>;
             """);
 
         Assert.Empty(diagnostics.Diagnostics);
@@ -141,11 +141,11 @@ public sealed partial class DeclarationResolutionTests
     {
         var (_, diagnostics, _, root) = CompilerTestBed.Parse("""
             public struct Value;
-            public func Identity(Value value) -> Value { return value; }
-            public func Loop(Value parameter) -> Value
+            public func Identity(value: Value) -> Value { return value; }
+            public func Loop(parameter: Value) -> Value
             {
             again:
-                Value local = Identity(parameter);
+                let local: Value = Identity(parameter);
                 goto again;
                 return local;
             }
@@ -177,13 +177,14 @@ public sealed partial class DeclarationResolutionTests
     public void Resolve_RecordsCompileTimeAndVariadicGenericParameterMetadata()
     {
         var (_, diagnostics, _, root) = CompilerTestBed.Parse("""
-            namespace Std { public struct Int32; }
-            public struct Example<T, N: int, F: float, C: const, Rest...> where N : Std.Int32;
+            namespace Std { public interface Layout; public struct Int32 : Layout; }
+            public struct Example<T, N: int, F: float, P: const Std.Int32, Rest...> where T : Std.Layout;
             """);
 
         Assert.Empty(diagnostics.Diagnostics);
 
         ResolutionContext context = new Resolver().Resolve(SyntaxTree.CreateSingleRoot(root));
+        Assert.False(context.Diagnostics.HasErrors, string.Join("\n", context.Diagnostics.Diagnostics.Select(d => $"{d.DiagnosticCode}: {d.ToString()}")));
         TypeSymbol example = Assert.Single(context.TypeSymbols, symbol => symbol.Name.ToString() == "Example");
         Assert.Equal(5, example.GenericParameters.Count);
 
@@ -192,14 +193,16 @@ public sealed partial class DeclarationResolutionTests
         GenericParameterSymbol floating = context.GenericParameterSymbols[example.GenericParameters[2].ID];
         GenericParameterSymbol constant = context.GenericParameterSymbols[example.GenericParameters[3].ID];
         GenericParameterSymbol variadic = context.GenericParameterSymbols[example.GenericParameters[4].ID];
+        TypeSymbol layout = Assert.Single(context.TypeSymbols, symbol => symbol.Name.ToString() == "Layout");
         TypeSymbol int32 = Assert.Single(context.TypeSymbols, symbol => symbol.Name.ToString() == "Int32");
 
         Assert.Equal(GenericParameterKind.Type, type.ParameterKind);
         Assert.Equal(GenericParameterKind.Integer, integer.ParameterKind);
         Assert.Equal(GenericParameterKind.Float, floating.ParameterKind);
         Assert.Equal(GenericParameterKind.Constant, constant.ParameterKind);
+        Assert.Equal(ResolutionContext.GetHandle(int32), constant.ConstantType.Handle);
         Assert.True(variadic.IsVariadic);
-        Assert.Equal(ResolutionContext.GetHandle(int32), Assert.Single(integer.Constraints));
+        Assert.Equal(ResolutionContext.GetHandle(layout), Assert.Single(type.Constraints).Handle);
 
         TopLevelTypeDeclaration syntax = Assert.IsType<TopLevelTypeDeclaration>(root.Members[1]);
         TypeConstraintClause constraint = Assert.Single(syntax.Type.Constraints);
@@ -209,8 +212,20 @@ public sealed partial class DeclarationResolutionTests
         AssertReference(context, name.GenericParameters[2], ResolutionContext.GetHandle(floating));
         AssertReference(context, name.GenericParameters[3], ResolutionContext.GetHandle(constant));
         AssertReference(context, name.GenericParameters[4], ResolutionContext.GetHandle(variadic));
-        AssertReference(context, constraint.GenericParameter, ResolutionContext.GetHandle(integer));
-        AssertReference(context, Assert.IsType<TypeTypeConstraint>(Assert.Single(constraint.Constraints)).Type, ResolutionContext.GetHandle(int32));
+        AssertReference(context, constraint.GenericParameter, ResolutionContext.GetHandle(type));
+        AssertReference(context, Assert.IsType<TypeTypeConstraint>(Assert.Single(constraint.Constraints)).Type, ResolutionContext.GetHandle(layout));
+    }
+
+    [Fact]
+    public void Resolve_WhereClauseOnConstantOrLiteralParameter_ReportsMH0598()
+    {
+        var compilation = Compilation.FromSource("""
+            namespace Std { public struct Int32; }
+            public struct Example<N: int, P: const Std.Int32> where N : Std.Int32;
+            """);
+
+        Assert.True(compilation.HasErrors);
+        Assert.Contains(compilation.Diagnostics, d => d.Code == "MH0598");
     }
 
     [Fact]
@@ -219,9 +234,9 @@ public sealed partial class DeclarationResolutionTests
         var (_, diagnostics, _, root) = CompilerTestBed.Parse("""
             public struct Int32;
             public struct MyType<T, N: int>;
-            public Int32 count;
-            public MyType<Int32, 100> value;
-            public MyType<Int32, count> namedValue;
+            public let count: Int32;
+            public let value: MyType<Int32, 100>;
+            public let namedValue: MyType<Int32, count>;
             """);
 
         Assert.Empty(diagnostics.Diagnostics);
@@ -255,17 +270,17 @@ public sealed partial class DeclarationResolutionTests
         var (_, diagnostics, _, root) = CompilerTestBed.Parse("""
             public struct Value
             {
-                public Value firstField;
-                public Value secondField;
+                public firstField: Value;
+                public secondField: Value;
                 public func Method() -> Value
                 {
-                    Value firstLocal;
-                    Value secondLocal;
+                    let firstLocal: Value;
+                    let secondLocal: Value;
                     return firstLocal;
                 }
             }
-            public Value firstGlobal;
-            public Value secondGlobal;
+            public let firstGlobal: Value;
+            public let secondGlobal: Value;
             """);
 
         Assert.Empty(diagnostics.Diagnostics);
@@ -289,12 +304,12 @@ public sealed partial class DeclarationResolutionTests
     public void Resolve_AssignsInferredTypeRef_ForVarVariables()
     {
         var (_, _, _, root) = CompilerTestBed.Parse("""
-            public var global = 10;
+            public let global = 10;
             public struct Container
             {
                 public func Method() -> ()
                 {
-                    var local = 20;
+                    let local = 20;
                 }
             }
             """);
@@ -316,14 +331,14 @@ public sealed partial class DeclarationResolutionTests
     public void Resolve_AssignsErrorTypeRef_ForUnresolvedTypes()
     {
         var (_, _, _, root) = CompilerTestBed.Parse("""
-            public UnknownType global;
+            public let global: UnknownType;
             public struct Container : UnknownBase
             {
-                public UnknownType field;
-                public UnknownType Property { get; }
-                public func Method(UnknownType param) -> UnknownType
+                public field: UnknownType;
+                public Property: UnknownType { get; }
+                public func Method(param: UnknownType) -> UnknownType
                 {
-                    UnknownType local = param;
+                    let local: UnknownType = param;
                     return local;
                 }
             }

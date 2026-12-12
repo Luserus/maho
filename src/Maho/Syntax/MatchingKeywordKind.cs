@@ -41,7 +41,7 @@ internal enum MatchingKeywordKind : byte
     Unsafe,
     UnsafeOnly,
     Intrinsic,
-    Var,
+    Let,
     Dyn,
     Macro,
     ProcMacro,
@@ -79,5 +79,6 @@ internal enum MatchingKeywordKind : byte
     Extension,
     Derive,
     Override,
-    NonInherit
+    NonInherit,
+    Any
 }

@@ -15,22 +15,22 @@ public sealed class ScriptingTests
                 [IntrinsicType("Layout")] interface Layout;
                 [IntrinsicType("Sized")] interface Sized : Layout;
                 [IntrinsicType("Unsized")] interface Unsized : Layout;
-                attribute IntrinsicType(Str& name);
+                attribute IntrinsicType(name: Str&);
                 [IntrinsicType("UInt8")] struct UInt8;
                 [IntrinsicType("Int8")] struct Int8;
                 [IntrinsicType("Int64")] struct Int64;
                 [IntrinsicType("NUInt")] struct NUInt;
                 [IntrinsicType("Slice")] struct Slice<T, D : int = 1>;
                 [IntrinsicType("Metadata")] struct Metadata<T> where T : Layout;
-                [IntrinsicType("Reference")] struct Reference<T> where T : Layout { NUInt p; Metadata<T> metadata; }
-                [IntrinsicType("Pointer")] struct Pointer<T> where T : Layout { NUInt p; Metadata<T> metadata; }
-                [IntrinsicType("Str")] struct Str { UInt8[] data; }
+                [IntrinsicType("Reference")] struct Reference<T> where T : Layout { p: NUInt; metadata: Metadata<T>; }
+                [IntrinsicType("Pointer")] struct Pointer<T> where T : Layout { p: NUInt; metadata: Metadata<T>; }
+                [IntrinsicType("Str")] struct Str { data: UInt8[]; }
                 [IntrinsicType("Int32")] struct Int32;
                 [IntrinsicType("ValueType")] struct ValType;
                 [IntrinsicType("Struct")] struct Struct : ValType;
 
-                var x = 10;
-                var y = 20;
+                let x = 10;
+                let y = 20;
                 return x + y;
                 """);
 
@@ -88,7 +88,7 @@ public sealed class ScriptingTests
             string file2 = Path.Combine(tempDir, "File2.mh");
 
             File.WriteAllText(file1, """
-                var x = 10;
+                let x = 10;
                 return x;
                 """);
             File.WriteAllText(file2, """
@@ -127,7 +127,7 @@ public sealed class ScriptingTests
                     public struct Type_{{i:D2}}
                     {
                         public struct int;
-                        public int id;
+                        public id: int;
                     }
                     """);
             }

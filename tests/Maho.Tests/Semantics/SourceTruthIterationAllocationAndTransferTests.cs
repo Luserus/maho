@@ -8,8 +8,8 @@ public sealed class SourceTruthIterationAllocationAndTransferTests
     public void ArrayAndSlice_WithoutIterableConformance_ReportMH0571()
     {
         var compilation = Compilation.FromSource("""
-            intrinsic attribute IntrinsicType(Str& name);
-            intrinsic attribute OperatorFunction(Str& name);
+            intrinsic attribute IntrinsicType(name: Str&);
+            intrinsic attribute OperatorFunction(name: Str&);
 
             [IntrinsicType("Layout")] public interface Layout;
             [IntrinsicType("Sized")] public interface Sized : Layout;
@@ -29,10 +29,10 @@ public sealed class SourceTruthIterationAllocationAndTransferTests
                 func Iterate(this&) -> TIterator;
             }
 
-            public func Test(int32[2] arr, int32[] slice) -> ()
+            public func Test(arr: int32[2], slice: int32[]) -> ()
             {
-                for (var x in arr) {}
-                for (var y in slice) {}
+                for ( let x in arr) {}
+                for ( let y in slice) {}
             }
             """);
 
@@ -43,18 +43,18 @@ public sealed class SourceTruthIterationAllocationAndTransferTests
     public void FullPrelude_ArrayAndSliceIteration_EnforcesSharedBorrowDuringLoop_AndAllowsMutationAfter()
     {
         var sliceIterOk = Compilation.FromSource(CompilerTestBed.FullPrelude + """
-            public func Run(int32[]& items) -> ()
+            public func Run(items: int32[]&) -> ()
             {
-                mut int32[3] arr = [1, 2, 3];
-                for (var x in arr)
+                let mut arr: int32[3] = [1, 2, 3];
+                for ( let x in arr)
                 {
-                    int32 copy = x;
+                    let copy: int32 = x;
                 }
                 arr[0] = 99;
 
-                for (var y in items)
+                for ( let y in items)
                 {
-                    int32 copy2 = y;
+                    let copy2: int32 = y;
                 }
             }
             """);
@@ -67,8 +67,8 @@ public sealed class SourceTruthIterationAllocationAndTransferTests
         var mutateDuringLoop = Compilation.FromSource(CompilerTestBed.FullPrelude + """
             public func BadLoop() -> ()
             {
-                mut int32[3] arr = [1, 2, 3];
-                for (var x in arr)
+                let mut arr: int32[3] = [1, 2, 3];
+                for ( let x in arr)
                 {
                     arr[0] = 99;
                 }
@@ -82,7 +82,7 @@ public sealed class SourceTruthIterationAllocationAndTransferTests
     public void Str_Indexing_ResolvesThroughIndexerGetter()
     {
         var compilation = Compilation.FromSource(CompilerTestBed.FullPrelude + """
-            public func FirstByte(Str& s, nuint idx) -> uint8
+            public func FirstByte(s: Str&, idx: nuint) -> uint8
             {
                 return s[idx];
             }
@@ -95,7 +95,7 @@ public sealed class SourceTruthIterationAllocationAndTransferTests
     public void Destructor_WithNonMutReceiver_ReportsMH0560()
     {
         var compilation = Compilation.FromSource("""
-            public attribute OperatorFunction(&Str name);
+            public attribute OperatorFunction(name: &Str);
 
             public interface BadDtor
             {
@@ -113,20 +113,20 @@ public sealed class SourceTruthIterationAllocationAndTransferTests
         var valid = Compilation.FromSource(CompilerTestBed.FullPrelude + """
             public struct Item
             {
-                public int32 v;
+                public v: int32;
             }
 
             public struct CustomAlloc : Allocator
             {
-                public int32 id;
-                public func Allocate(this mut&, nuint size, nuint alignment) -> ValType* { return default; }
-                public func Deallocate(this mut&, ValType* ptr, nuint size, nuint alignment) -> () {}
+                public id: int32;
+                public func Allocate(this mut&, size: nuint, alignment: nuint) -> ValType* { return default; }
+                public func Deallocate(this mut&, ptr: ValType*, size: nuint, alignment: nuint) -> () {}
             }
 
             public func CreateItems() -> ()
             {
-                Box<Item> b1 = new Box<Item>(new Item { v = 1 });
-                Item onStack = new Item { v = 5 };
+                let b1: Box<Item> = new Box<Item>(new Item { v = 1 });
+                let onStack: Item = new Item { v = 5 };
             }
             """);
 
@@ -135,21 +135,21 @@ public sealed class SourceTruthIterationAllocationAndTransferTests
         var implicitAllocFallbackRejected = Compilation.FromSource(CompilerTestBed.FullPrelude + """
             public struct Item
             {
-                public int32 v;
+                public v: int32;
             }
 
             public struct CustomAlloc : Allocator
             {
-                public int32 id;
-                public func Allocate(this mut&, nuint size, nuint alignment) -> ValType* { return default; }
-                public func Deallocate(this mut&, ValType* ptr, nuint size, nuint alignment) -> () {}
+                public id: int32;
+                public func Allocate(this mut&, size: nuint, alignment: nuint) -> ValType* { return default; }
+                public func Deallocate(this mut&, ptr: ValType*, size: nuint, alignment: nuint) -> () {}
             }
 
             public func BadAllocArgs() -> ()
             {
-                CustomAlloc alloc = new CustomAlloc { id = 3 };
-                var b2 = new<CustomAlloc> Item { v = 2 };
-                var b3 = new(alloc) Item { v = 4 };
+                let alloc: CustomAlloc = new CustomAlloc { id = 3 };
+                let b2 = new<CustomAlloc> Item { v = 2 };
+                let b3 = new(alloc) Item { v = 4 };
             }
             """);
 
@@ -158,12 +158,12 @@ public sealed class SourceTruthIterationAllocationAndTransferTests
         var missingValType = Compilation.FromSource(CompilerTestBed.FullPrelude + """
             public class NonVal
             {
-                public int32 v;
+                public v: int32;
             }
 
             public func Bad() -> ()
             {
-                var a = new NonVal { v = 1 };
+                let a = new NonVal { v = 1 };
             }
             """);
 
@@ -175,12 +175,12 @@ public sealed class SourceTruthIterationAllocationAndTransferTests
                 "public struct Reference<T, A> : ValType, Arrow<T&>, Deref<T&>, ExplicitCast<ValType*> where T : Layout") + """
             public struct Item
             {
-                public int32 v;
+                public v: int32;
             }
 
             public func BadNew() -> ()
             {
-                Item x = new Item { v = 1 };
+                let x: Item = new Item { v = 1 };
             }
             """);
 
@@ -192,16 +192,16 @@ public sealed class SourceTruthIterationAllocationAndTransferTests
     public void Mutability_NonCoercion_EnforcedForAliasReferenceAndPointer()
     {
         var invalidAlias = Compilation.FromSource(CompilerTestBed.FullPrelude + """
-            public func BadAlias(int32 x) -> ()
+            public func BadAlias(x: int32) -> ()
             {
-                &int32 imm = x;
-                mut &int32 mutAlias = imm;
+                let imm: &int32 = x;
+                let mutAlias: mut &int32 = imm;
             }
             """);
         Assert.True(invalidAlias.HasErrors);
 
         var invalidRef = Compilation.FromSource(CompilerTestBed.FullPrelude + """
-            public func BadRef(int32& imm) -> int32 mut&
+            public func BadRef(imm: int32&) -> int32 mut&
             {
                 return imm;
             }
@@ -209,7 +209,7 @@ public sealed class SourceTruthIterationAllocationAndTransferTests
         Assert.True(invalidRef.HasErrors);
 
         var invalidPtr = Compilation.FromSource(CompilerTestBed.FullPrelude + """
-            public func BadPtr(int32* imm) -> int32 mut*
+            public func BadPtr(imm: int32*) -> int32 mut*
             {
                 return imm;
             }
@@ -217,12 +217,12 @@ public sealed class SourceTruthIterationAllocationAndTransferTests
         Assert.True(invalidPtr.HasErrors);
 
         var downgradeValid = Compilation.FromSource(CompilerTestBed.FullPrelude + """
-            public func Downgrade(mut int32 x, int32 mut& mr, int32 mut* mp) -> ()
+            public func Downgrade(mut x: int32, mr: int32 mut&, mp: int32 mut*) -> ()
             {
-                mut &int32 ma = x;
-                &int32 a = ma;
-                int32& r = mr;
-                int32* p = mp;
+                let ma: mut &int32 = x;
+                let a: &int32 = ma;
+                let r: int32& = mr;
+                let p: int32* = mp;
             }
             """);
         Assert.False(downgradeValid.HasErrors, string.Join("\n", downgradeValid.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
@@ -235,13 +235,13 @@ public sealed class SourceTruthIterationAllocationAndTransferTests
             public interface Assign<TRhs>
             {
                 [OperatorFunction("Assignment")]
-                func Assign(this mut&, TRhs rhs) -> ();
+                func Assign(this mut&, rhs: TRhs) -> ();
             }
 
             public struct CustomTarget : Assign<int32>
             {
-                public int32 value;
-                func Assign.Assign(this mut&, int32 rhs) -> ()
+                public value: int32;
+                func Assign.Assign(this mut&, rhs: int32) -> ()
                 {
                     this->value = rhs;
                 }
@@ -249,9 +249,9 @@ public sealed class SourceTruthIterationAllocationAndTransferTests
 
             public func Test() -> ()
             {
-                mut CustomTarget t = new CustomTarget { value = 0 };
+                let mut t: CustomTarget = new CustomTarget { value = 0 };
                 t = 42;
-                mut int32 n = 1;
+                let mut n: int32 = 1;
                 n = 2;
             }
             """);
@@ -263,10 +263,10 @@ public sealed class SourceTruthIterationAllocationAndTransferTests
     public void TransferHierarchy_DefaultGenericAssumesMove_CopyRejectsMoveAndTransfer_MoveRejectsCopy()
     {
         var genericDefaultMoves = Compilation.FromSource(CompilerTestBed.FullPrelude + """
-            public func TakeTwice<T>(T x) -> ()
+            public func TakeTwice<T>(x: T) -> ()
             {
-                T a = x;
-                T b = x;
+                let a: T = x;
+                let b: T = x;
             }
             """);
         Assert.Contains(genericDefaultMoves.Diagnostics, d => d.Code == "MH1001");
@@ -274,26 +274,26 @@ public sealed class SourceTruthIterationAllocationAndTransferTests
         var copyConstraintRejects = Compilation.FromSource(CompilerTestBed.FullPrelude + """
             public struct Handle : Move
             {
-                public int32 fd;
+                public fd: int32;
             }
 
             public struct WrapMove
             {
-                public Handle inner;
+                public inner: Handle;
             }
 
-            public func Dup<T>(T x) -> () where T : Copy
+            public func Dup<T>(x: T) -> () where T : Copy
             {
-                T a = x;
-                T b = x;
+                let a: T = x;
+                let b: T = x;
             }
 
-            public func PassUnconstrained<U>(U u) -> ()
+            public func PassUnconstrained<U>(u: U) -> ()
             {
                 Dup::<U>(u);
             }
 
-            public func PassMove(Handle h, WrapMove w) -> ()
+            public func PassMove(h: Handle, w: WrapMove) -> ()
             {
                 Dup::<Handle>(h);
                 Dup::<WrapMove>(w);
@@ -305,31 +305,31 @@ public sealed class SourceTruthIterationAllocationAndTransferTests
         var structuralCopyAndMoveValid = Compilation.FromSource(CompilerTestBed.FullPrelude + """
             public struct PlainPair
             {
-                public int32 a;
-                public int32 b;
+                public a: int32;
+                public b: int32;
             }
 
             public struct Handle : Move
             {
-                public int32 fd;
+                public fd: int32;
             }
 
             public struct MoveWrapper
             {
-                public Handle inner;
+                public inner: Handle;
             }
 
-            public func TakeCopy<T>(T x) -> T where T : Copy
+            public func TakeCopy<T>(x: T) -> T where T : Copy
             {
-                T a = x;
+                let a: T = x;
                 return x;
             }
 
-            public func TakeMove<T>(T x) -> () where T : Move {}
+            public func TakeMove<T>(x: T) -> () where T : Move {}
 
-            public func Run(PlainPair p, Handle h, MoveWrapper w) -> ()
+            public func Run(p: PlainPair, h: Handle, w: MoveWrapper) -> ()
             {
-                PlainPair c = TakeCopy::<PlainPair>(p);
+                let c: PlainPair = TakeCopy::<PlainPair>(p);
                 TakeMove::<Handle>(h);
                 TakeMove::<MoveWrapper>(w);
             }
@@ -338,9 +338,9 @@ public sealed class SourceTruthIterationAllocationAndTransferTests
         Assert.False(structuralCopyAndMoveValid.HasErrors, string.Join("\n", structuralCopyAndMoveValid.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
 
         var moveRejectsCopy = Compilation.FromSource(CompilerTestBed.FullPrelude + """
-            public func OnlyMove<T>(T x) -> () where T : Move {}
+            public func OnlyMove<T>(x: T) -> () where T : Move {}
 
-            public func Run(int32 n) -> ()
+            public func Run(n: int32) -> ()
             {
                 OnlyMove::<int32>(n);
             }
@@ -356,10 +356,10 @@ public sealed class SourceTruthIterationAllocationAndTransferTests
 
             public struct Widget : IWidget, Destructor
             {
-                public int32 x;
-                public int32 y;
+                public x: int32;
+                public y: int32;
 
-                public func Construct(this mut&, int32 x, int32 y) -> ()
+                public func Construct(this mut&, x: int32, y: int32) -> ()
                 {
                     this->x = x;
                     this->y = y;
@@ -369,27 +369,27 @@ public sealed class SourceTruthIterationAllocationAndTransferTests
                 func Destructor.Drop(this mut&) -> () {}
             }
 
-            public struct Pool { public int32 id; }
+            public struct Pool { public id: int32; }
             public interface NewInPool<T : this = this>
             {
                 [OperatorFunction("New")]
-                func New(Pool p) -> Box<T>;
+                func New(p: Pool) -> Box<T>;
             }
 
             public struct PooledItem : NewInPool
             {
-                public int32 v;
-                func NewInPool.New(Pool p) -> Box<PooledItem>
+                public v: int32;
+                func NewInPool.New(p: Pool) -> Box<PooledItem>
                 {
                     return new Box<PooledItem>(new PooledItem { v = p.id });
                 }
             }
 
-            public func BuildBox(Pool pool, nuint count) -> Box<PooledItem>
+            public func BuildBox(pool: Pool, count: nuint) -> Box<PooledItem>
             {
-                Box<Widget> b1 = new Box<Widget>(new Widget(10, 20));
-                Box<IWidget> coerced = new Box<Widget>(new Widget(1, 2));
-                Box<int32[]> sliceBox = Box::<int32[]>.Alloc(count);
+                let b1: Box<Widget> = new Box<Widget>(new Widget(10, 20));
+                let coerced: Box<IWidget> = new Box<Widget>(new Widget(1, 2));
+                let sliceBox: Box<int32[]> = Box::<int32[]>.Alloc(count);
                 return new(pool) PooledItem { v = 5 };
             }
             """);
@@ -397,9 +397,9 @@ public sealed class SourceTruthIterationAllocationAndTransferTests
         Assert.False(validClean.HasErrors, string.Join("\n", validClean.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
 
         var badTwoArityBox = Compilation.FromSource("""
-            intrinsic attribute IntrinsicType(Str& name);
-            intrinsic attribute IntrinsicFunction(Str& signature);
-            intrinsic attribute OperatorFunction(Str& name);
+            intrinsic attribute IntrinsicType(name: Str&);
+            intrinsic attribute IntrinsicFunction(signature: Str&);
+            intrinsic attribute OperatorFunction(name: Str&);
             [IntrinsicType("Layout")] public interface Layout;
             [IntrinsicType("Sized")] public interface Sized : Layout;
             [IntrinsicType("ValueType")] public struct ValType;
@@ -414,7 +414,7 @@ public sealed class SourceTruthIterationAllocationAndTransferTests
             [IntrinsicType("Optional")]
             public enum Optional<T, A>
             {
-                Some(T value),
+                Some(value: T),
                 None;
             }
             """);
@@ -425,15 +425,15 @@ public sealed class SourceTruthIterationAllocationAndTransferTests
         var customGenericAllocNeedsNewOp = Compilation.FromSource(CompilerTestBed.FullPrelude + """
             public struct CustomAlloc : Allocator
             {
-                public int32 id;
-                public func Allocate(this mut&, nuint size, nuint alignment) -> ValType* { return default; }
-                public func Deallocate(this mut&, ValType* ptr, nuint size, nuint alignment) -> () {}
+                public id: int32;
+                public func Allocate(this mut&, size: nuint, alignment: nuint) -> ValType* { return default; }
+                public func Deallocate(this mut&, ptr: ValType*, size: nuint, alignment: nuint) -> () {}
             }
-            public struct Item { public int32 v; }
+            public struct Item { public v: int32; }
 
             public func BadExplicitAlloc() -> ()
             {
-                var b = new<CustomAlloc> Item { v = 1 };
+                let b = new<CustomAlloc> Item { v = 1 };
             }
             """);
 
@@ -446,17 +446,17 @@ public sealed class SourceTruthIterationAllocationAndTransferTests
         var valid = Compilation.FromSource(CompilerTestBed.FullPrelude + """
             public struct MoveResource : Destructor
             {
-                public int32 handle;
+                public handle: int32;
                 func Destructor.Drop(this mut&) -> () {}
             }
 
             public struct Counter
             {
-                public static mut int32 mutCount;
-                public static int32 immCount;
-                public static const int32 constCount = 42;
-                public static mut MoveResource staticMove;
-                public int32 instanceVal;
+                public static mut mutCount: int32;
+                public static immCount: int32;
+                public static const constCount: int32 = 42;
+                public static mut staticMove: MoveResource;
+                public instanceVal: int32;
 
                 public func ResetStatic() -> ()
                 {
@@ -471,17 +471,17 @@ public sealed class SourceTruthIterationAllocationAndTransferTests
                 }
             }
 
-            public func RequireCopy<T>(T v) -> () where T : Copy
+            public func RequireCopy<T>(v: T) -> () where T : Copy
             {
             }
 
-            public func TestValid(mut Counter c) -> int32
+            public func TestValid(mut c: Counter) -> int32
             {
                 Counter.mutCount = 10;
-                int32 r = Counter.mutCount;
-                int32 imm = Counter.immCount;
-                int32 cnst = Counter.constCount;
-                Counter fresh = new Counter { instanceVal = 7 };
+                let r: int32 = Counter.mutCount;
+                let imm: int32 = Counter.immCount;
+                let cnst: int32 = Counter.constCount;
+                let fresh: Counter = new Counter { instanceVal = 7 };
                 RequireCopy::<Counter>(fresh);
                 return r;
             }
@@ -492,10 +492,10 @@ public sealed class SourceTruthIterationAllocationAndTransferTests
         var invalid = Compilation.FromSource(CompilerTestBed.FullPrelude + """
             public struct Counter
             {
-                public static mut int32 mutCount;
-                public static int32 immCount;
-                public static const int32 constCount = 42;
-                public int32 instanceVal;
+                public static mut mutCount: int32;
+                public static immCount: int32;
+                public static const constCount: int32 = 42;
+                public instanceVal: int32;
 
                 public func BadThisStatic(this&) -> int32
                 {
@@ -503,12 +503,12 @@ public sealed class SourceTruthIterationAllocationAndTransferTests
                 }
             }
 
-            public func TestInvalid(Counter c) -> ()
+            public func TestInvalid(c: Counter) -> ()
             {
                 Counter.immCount = 1;
                 Counter.constCount = 2;
-                var a = c.mutCount;
-                var b = Counter.instanceVal;
+                let a = c.mutCount;
+                let b = Counter.instanceVal;
             }
             """);
 

@@ -10,5 +10,6 @@ internal enum GenericParameterKind : byte
     Char,
     Constant,
     This,
-    Lifetime
+    Lifetime,
+    Any
 }

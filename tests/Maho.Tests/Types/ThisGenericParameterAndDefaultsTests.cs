@@ -10,7 +10,7 @@ public sealed class ThisGenericParameterAndDefaultsTests
         var compilation = Compilation.FromSource(CompilerTestBed.FullPrelude + """
             public struct BadStruct<T : this>
             {
-                public int32 v;
+                public v: int32;
             }
 
             public func BadFn<T : this>() -> ()
@@ -33,7 +33,7 @@ public sealed class ThisGenericParameterAndDefaultsTests
 
             public struct Base : Clonable<Base>
             {
-                public int32 id;
+                public id: int32;
                 public func Clone(this&) -> Base { return new Base { id = this->id }; }
             }
             """);
@@ -48,7 +48,7 @@ public sealed class ThisGenericParameterAndDefaultsTests
 
             public struct Base : Clonable<Base>
             {
-                public int32 id;
+                public id: int32;
                 public func Clone(this&) -> Base { return new Base { id = this->id }; }
             }
 
@@ -66,7 +66,7 @@ public sealed class ThisGenericParameterAndDefaultsTests
                 func Clone(this&) -> T;
             }
 
-            public struct Cat { public int32 age; }
+            public struct Cat { public age: int32; }
             public struct Dog : Clonable<Cat>
             {
                 public func Clone(this&) -> Cat { return new Cat { age = 3 }; }
@@ -82,23 +82,23 @@ public sealed class ThisGenericParameterAndDefaultsTests
         var shorthand = Compilation.FromSource(CompilerTestBed.FullPrelude + """
             public interface Eq<T : this = this>
             {
-                func Same(this&, T& other) -> bool;
+                func Same(this&, other: T&) -> bool;
             }
 
             public struct Point : Eq
             {
-                public int32 x;
-                public func Same(this&, Point& other) -> bool { return true; }
+                public x: int32;
+                public func Same(this&, other: Point&) -> bool { return true; }
             }
 
-            public func Check<U>(U a, U& b) -> bool where U : Eq
+            public func Check<U>(a: U, b: U&) -> bool where U : Eq
             {
                 return (a as Eq).Same(b);
             }
 
             public func Run() -> bool
             {
-                Point p = new Point { x = 5 };
+                let p: Point = new Point { x = 5 };
                 return Check::<Point>(p, &p);
             }
             """);
@@ -108,13 +108,13 @@ public sealed class ThisGenericParameterAndDefaultsTests
         var missingExplicit = Compilation.FromSource(CompilerTestBed.FullPrelude + """
             public interface Eq<T : this>
             {
-                func Same(this&, T& other) -> bool;
+                func Same(this&, other: T&) -> bool;
             }
 
             public struct Point : Eq
             {
-                public int32 x;
-                public func Same(this&, Point& other) -> bool { return true; }
+                public x: int32;
+                public func Same(this&, other: Point&) -> bool { return true; }
             }
             """);
 
@@ -127,16 +127,16 @@ public sealed class ThisGenericParameterAndDefaultsTests
         var okDyn = Compilation.FromSource(CompilerTestBed.FullPrelude + """
             public interface Eq<T : this = this>
             {
-                func Same(this&, T& other) -> bool;
+                func Same(this&, other: T&) -> bool;
             }
 
             public struct Point : Eq
             {
-                public int32 x;
-                public func Same(this&, Point& other) -> bool { return true; }
+                public x: int32;
+                public func Same(this&, other: Point&) -> bool { return true; }
             }
 
-            public func CompareWithDyn(Eq<Point>& item, Point& other) -> bool
+            public func CompareWithDyn(item: Eq<Point>&, other: Point&) -> bool
             {
                 return item->Same(other);
             }
@@ -147,16 +147,16 @@ public sealed class ThisGenericParameterAndDefaultsTests
         var badDynMethod = Compilation.FromSource(CompilerTestBed.FullPrelude + """
             public interface Comparable
             {
-                func Cmp<T : this>(this&, T& other) -> bool;
+                func Cmp<T : this>(this&, other: T&) -> bool;
             }
 
             public struct Point : Comparable
             {
-                public int32 x;
-                public func Cmp<T : this>(this&, T& other) -> bool { return true; }
+                public x: int32;
+                public func Cmp<T : this>(this&, other: T&) -> bool { return true; }
             }
 
-            public func BadCall(Comparable& item, Point& other) -> bool
+            public func BadCall(item: Comparable&, other: Point&) -> bool
             {
                 return item->Cmp::<Point>(&other);
             }
@@ -171,14 +171,14 @@ public sealed class ThisGenericParameterAndDefaultsTests
         var compilation = Compilation.FromSource(CompilerTestBed.FullPrelude + """
             public struct Item
             {
-                public int32 v;
-                public func Check<T : this>(this&, T& other) -> bool { return true; }
+                public v: int32;
+                public func Check<T : this>(this&, other: T&) -> bool { return true; }
             }
 
             public func Run() -> bool
             {
-                Item it = new Item { v = 1 };
-                int32 num = 2;
+                let it: Item = new Item { v = 1 };
+                let num: int32 = 2;
                 return it.Check::<int32>(&num);
             }
             """);
@@ -200,27 +200,27 @@ public sealed class ThisGenericParameterAndDefaultsTests
 
             public struct DefaultUser : Logger
             {
-                public int32 id;
+                public id: int32;
             }
 
             public struct CustomUser : Logger
             {
-                public int32 id;
+                public id: int32;
                 func Logger.Tag(this&) -> int32
                 {
                     return 99;
                 }
             }
 
-            public func CallConstrained<T>(T& item) -> int32 where T : Logger
+            public func CallConstrained<T>(item: T&) -> int32 where T : Logger
             {
                 return (item as Logger)->Tag();
             }
 
             public func Run() -> int32
             {
-                DefaultUser d = new DefaultUser { id = 1 };
-                CustomUser c = new CustomUser { id = 2 };
+                let d: DefaultUser = new DefaultUser { id = 1 };
+                let c: CustomUser = new CustomUser { id = 2 };
                 (d as Logger).Tag();
                 CallConstrained::<CustomUser>(&c);
                 return (c as Logger).Tag();
@@ -240,12 +240,12 @@ public sealed class ThisGenericParameterAndDefaultsTests
 
             public struct DefaultUser : Logger
             {
-                public int32 id;
+                public id: int32;
             }
 
             public struct CustomUser : Logger
             {
-                public int32 id;
+                public id: int32;
                 func Logger.Tag(this&) -> int32
                 {
                     return 99;
@@ -254,8 +254,8 @@ public sealed class ThisGenericParameterAndDefaultsTests
 
             public func Run() -> int32
             {
-                DefaultUser d = new DefaultUser { id = 1 };
-                CustomUser c = new CustomUser { id = 2 };
+                let d: DefaultUser = new DefaultUser { id = 1 };
+                let c: CustomUser = new CustomUser { id = 2 };
                 d.Tag();
                 return c.Tag();
             }
@@ -280,7 +280,7 @@ public sealed class ThisGenericParameterAndDefaultsTests
     public void IntrinsicType_MissingDeclaredInterfaceMethod_ReportsMH0550()
     {
         var compilation = Compilation.FromSource("""
-            intrinsic attribute IntrinsicType(Str& name);
+            intrinsic attribute IntrinsicType(name: Str&);
             [IntrinsicType("Layout")] public interface Layout;
             [IntrinsicType("Sized")] public interface Sized : Layout;
             [IntrinsicType("UInt8")] public struct uint8;
@@ -296,7 +296,7 @@ public sealed class ThisGenericParameterAndDefaultsTests
             [IntrinsicType("Str")]
             public struct Str : NeedsTag
             {
-                public uint8[] data;
+                public data: uint8[];
             }
             """);
 

@@ -8,10 +8,10 @@ namespace Maho.Tests;
 public sealed partial class MacroTests
 {
     private const string ProcMacroPrelude = """
-        intrinsic const attribute IntrinsicConstType(Str& name);
-        intrinsic const attribute IntrinsicConstFunc(Str& sig);
-        intrinsic const attribute IntrinsicConstProperty(Str& sig);
-        intrinsic attribute IntrinsicMacro(Str& name);
+        intrinsic const attribute IntrinsicConstType(name: Str&);
+        intrinsic const attribute IntrinsicConstFunc(sig: Str&);
+        intrinsic const attribute IntrinsicConstProperty(sig: Str&);
+        intrinsic attribute IntrinsicMacro(name: Str&);
         public intrinsic const attribute DeriveHelper;
 
         [IntrinsicMacro("Concat")]
@@ -25,7 +25,7 @@ public sealed partial class MacroTests
         [IntrinsicMacro("Column")]
         public macro $Column;
         [IntrinsicMacro("Derive")]
-        public procmacro attribute $Derive(TokenStream traits, TokenStream item) -> TokenStream;
+        public procmacro attribute $Derive(traits: TokenStream, item: TokenStream) -> TokenStream;
 
         [IntrinsicConstType("MacroSpan")]
         public constonly struct MacroSpan
@@ -33,9 +33,9 @@ public sealed partial class MacroTests
             [IntrinsicConstFunc("MacroSpan.CallSite()")]
             public constonly func CallSite() -> MacroSpan;
             [IntrinsicConstFunc("MacroSpan.Error(Str&)")]
-            public constonly func Error(this&, Str& message) -> DiagnosticBuilder;
+            public constonly func Error(this&, message: Str&) -> DiagnosticBuilder;
             [IntrinsicConstFunc("MacroSpan.Warning(Str&)")]
-            public constonly func Warning(this&, Str& message) -> DiagnosticBuilder;
+            public constonly func Warning(this&, message: Str&) -> DiagnosticBuilder;
         }
 
         [IntrinsicConstType("DiagnosticBuilder")]
@@ -49,9 +49,9 @@ public sealed partial class MacroTests
         public constonly struct TokenTree
         {
             [IntrinsicConstFunc("TokenTree.LiteralStr(Str&, MacroSpan)")]
-            public constonly func LiteralStr(Str& value, MacroSpan span) -> TokenTree;
+            public constonly func LiteralStr(value: Str&, span: MacroSpan) -> TokenTree;
             [IntrinsicConstProperty("TokenTree.StringValue")]
-            public constonly Str& StringValue { get; }
+            public constonly StringValue: Str& { get; }
         }
 
         [IntrinsicConstType("TokenStream")]
@@ -60,23 +60,23 @@ public sealed partial class MacroTests
             [IntrinsicConstFunc("TokenStream.Empty()")]
             public constonly func Empty() -> TokenStream;
             [IntrinsicConstProperty("TokenStream.Len")]
-            public constonly const int Len { get; }
+            public constonly Len: const int { get; }
             [IntrinsicConstProperty("TokenStream.Trees")]
-            public constonly TokenTree[]& Trees { get; }
+            public constonly Trees: TokenTree[]& { get; }
             [IntrinsicConstFunc("TokenStream.Push(TokenTree)")]
-            public constonly func Push(this mut&, TokenTree tree) -> ();
+            public constonly func Push(this mut&, tree: TokenTree) -> ();
             [IntrinsicConstFunc("TokenStream.ToString()")]
             public constonly func ToString(this&) -> const str;
         }
 
-        public procmacro $Stringify(TokenStream input) -> TokenStream
+        public procmacro $Stringify(input: TokenStream) -> TokenStream
         {
-            mut TokenStream outStream = TokenStream.Empty();
+            let mut outStream: TokenStream = TokenStream.Empty();
             outStream.Push(TokenTree.LiteralStr(input.ToString(), MacroSpan.CallSite()));
             return outStream;
         }
 
-        public procmacro $CompileError(TokenStream input) -> TokenStream
+        public procmacro $CompileError(input: TokenStream) -> TokenStream
         {
             if (input.Len > 0)
             {
@@ -89,7 +89,7 @@ public sealed partial class MacroTests
             return TokenStream.Empty();
         }
 
-        public procmacro $CompileWarning(TokenStream input) -> TokenStream
+        public procmacro $CompileWarning(input: TokenStream) -> TokenStream
         {
             if (input.Len > 0)
             {
@@ -110,7 +110,7 @@ public sealed partial class MacroTests
             {{MacroPrelude}}
             {{ProcMacroPrelude}}
 
-            public procmacro $plusTen(TokenStream input) -> TokenStream
+            public procmacro $plusTen(input: TokenStream) -> TokenStream
             {
                 return $Quote { ($input + 10i32) };
             }
@@ -136,14 +136,14 @@ public sealed partial class MacroTests
             public attribute Inline;
 
             [DeriveHelper(json)]
-            public procmacro derive Serialize(TokenStream item) -> TokenStream
+            public procmacro derive Serialize(item: TokenStream) -> TokenStream
             {
                 return $Quote {
                     public struct DerivedSerializeMarker;
                 };
             }
 
-            public procmacro derive Eq(TokenStream item) -> TokenStream
+            public procmacro derive Eq(item: TokenStream) -> TokenStream
             {
                 return $Quote {
                     public struct DerivedEqMarker;
@@ -155,7 +155,7 @@ public sealed partial class MacroTests
             public struct User
             {
                 [json]
-                public int32 Id;
+                public Id: int32;
             }
             """);
 
@@ -182,7 +182,7 @@ public sealed partial class MacroTests
 
             public attribute Tag;
 
-            public procmacro attribute $WrapA(TokenStream args, TokenStream target) -> TokenStream
+            public procmacro attribute $WrapA(args: TokenStream, target: TokenStream) -> TokenStream
             {
                 return $Quote {
                     public struct MarkerA;
@@ -190,7 +190,7 @@ public sealed partial class MacroTests
                 };
             }
 
-            public procmacro attribute $WrapB(TokenStream args, TokenStream target) -> TokenStream
+            public procmacro attribute $WrapB(args: TokenStream, target: TokenStream) -> TokenStream
             {
                 return $Quote {
                     public struct MarkerB;
@@ -220,10 +220,10 @@ public sealed partial class MacroTests
 
             public func Inspect() -> Str&
             {
-                Str& s = $Stringify(1 + 2);
-                Str& f = $File();
-                int32 ln = $Line();
-                int32 col = $Column();
+                let s: Str& = $Stringify(1 + 2);
+                let f: Str& = $File();
+                let ln: int32 = $Line();
+                let col: int32 = $Column();
                 return s;
             }
             """, "CustomSource.mh");
@@ -283,7 +283,7 @@ public sealed partial class MacroTests
             public struct Leaf;
             public struct Holder
             {
-                public Leaf leaf;
+                public leaf: Leaf;
             }
             """);
         Assert.False(minimalCode.HasErrors, string.Join("\n", minimalCode.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
@@ -299,7 +299,7 @@ public sealed partial class MacroTests
             using Std;
 
             [DeriveHelper(tag)]
-            public procmacro derive AutoTag(TokenStream item) -> TokenStream
+            public procmacro derive AutoTag(item: TokenStream) -> TokenStream
             {
                 return $Quote {
                     public struct AutoTagMarker;
@@ -310,7 +310,7 @@ public sealed partial class MacroTests
             public struct Item
             {
                 [tag]
-                public Int32 id;
+                public id: Int32;
             }
             """);
 
@@ -330,7 +330,7 @@ public sealed partial class MacroTests
             {{MacroPrelude}}
             {{ProcMacroPrelude}}
 
-            public procmacro derive Good(TokenStream item) -> TokenStream
+            public procmacro derive Good(item: TokenStream) -> TokenStream
             {
                 return $Quote {
                     public struct GoodMarker;

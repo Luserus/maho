@@ -279,6 +279,12 @@ internal sealed partial class ExpressionResolutionPass
     /// <returns>The resolved semantic type of the unary operation, or <see cref="TypeRef.Error"/> on failure.</returns>
     private TypeRef ResolveUnary(UnaryExpression unary, Scope scope, SymbolHandle containingFunction)
     {
+        bool expectMutBorrowForGenericIndex =
+            unary.OperatorToken.Kind is TokenKind.PlusPlus or TokenKind.MinusMinus ||
+            (unary.OperatorToken.Kind == TokenKind.Ampersand &&
+             expectedExpressionTypes.TryGetValue(unary, out var expMutCheck) &&
+             TypeRef.UnwrapDyn(expMutCheck).SpecialType is ReferenceSemanticType { IsMutable: true } or PointerSemanticType { IsMutable: true });
+
         if (unary.OperatorToken.Kind == TokenKind.Ampersand &&
             expectedExpressionTypes.TryGetValue(unary, out var expectedUnaryType))
         {
@@ -289,7 +295,17 @@ internal sealed partial class ExpressionResolutionPass
             }
         }
 
-        var operand = ResolveExpression(unary.Operand, scope, containingFunction);
+        TypeRef operand;
+        if (expectMutBorrowForGenericIndex)
+        {
+            mutableGenericIndexTargets.Add(unary.Operand);
+            try { operand = ResolveExpression(unary.Operand, scope, containingFunction); }
+            finally { mutableGenericIndexTargets.Remove(unary.Operand); }
+        }
+        else
+        {
+            operand = ResolveExpression(unary.Operand, scope, containingFunction);
+        }
         var opKind = GetUnaryOperatorKind(unary.OperatorToken.Kind, unary.Position);
 
         if (opKind == OperatorKind.None)
@@ -498,6 +514,12 @@ internal sealed partial class ExpressionResolutionPass
     /// <returns><see langword="true"/> if a matching unary operator was found; otherwise <see langword="false"/>.</returns>
     private bool TryResolveAddressOfOperator(OperatorKind addrKind, TypeRef operand, UnaryExpression unary, out TypeRef result)
     {
+        if (operand.SpecialType is PackIndexSemanticType)
+        {
+            result = TypeRef.Reference(operand, isMutable: addrKind == OperatorKind.AddressOfMut);
+            return true;
+        }
+
         if (TryResolveUnaryOverload(addrKind, operand, unary, out result, allowImplicitValueReceiver: true))
             return true;
 
@@ -613,7 +635,9 @@ internal sealed partial class ExpressionResolutionPass
         }
         else
         {
-            lhs = ResolveExpression(assignment.LhsExpression, scope, containingFunction);
+            mutableGenericIndexTargets.Add(assignment.LhsExpression);
+            try { lhs = ResolveExpression(assignment.LhsExpression, scope, containingFunction); }
+            finally { mutableGenericIndexTargets.Remove(assignment.LhsExpression); }
         }
         if (assignment.LhsExpression is MemberAccessExpression lhsMemberAccess)
             TryUpgradeArrowHopsToMutable(lhsMemberAccess, scope, containingFunction, out _);
@@ -628,6 +652,18 @@ internal sealed partial class ExpressionResolutionPass
                 return TypeRef.Error;
             }
             targetType = lhs.SpecialType is DynSemanticType ? TypeRef.Dyn(lhsAlias.TargetType, isExplicitDyn: true) : lhsAlias.TargetType;
+        }
+        else if (context.ResolvedTree.TryGetGenericIndexOperator(assignment.LhsExpression, out var genOpInfo) &&
+                 !genOpInfo.IsSetter &&
+                 TypeRef.UnwrapDyn(lhs).SpecialType is ReferenceSemanticType lhsGenRef)
+        {
+            if (!lhsGenRef.IsMutable)
+            {
+                var refResult = EvaluatePlaceWritabilityResult(assignment.LhsExpression, lhs, scope, containingFunction, allowUninitLocal: false, isAssignmentTarget: true);
+                ReportInvalidAssignmentTarget(refResult, assignment.LhsExpression.GetSpan() ?? default, assignment.GetSource());
+                return TypeRef.Error;
+            }
+            targetType = lhs.SpecialType is DynSemanticType ? TypeRef.Dyn(lhsGenRef.ElementType, isExplicitDyn: true) : lhsGenRef.ElementType;
         }
 
         if (!targetType.IsInferred && !targetType.IsUnresolved && !targetType.IsError && !targetType.IsLiteral)
@@ -672,7 +708,21 @@ internal sealed partial class ExpressionResolutionPass
         }
         if (opToken == TokenKind.Equals)
         {
-            // 2a. If LHS is an unconstrained literal (e.g. var x = 100; x = Some();), collapse LHS to RHS type if compatible
+            TypeRef unionConstructType = default;
+            if (isSimpleAssign &&
+                assignment.LhsExpression is MemberAccessExpression lhsUnionMae &&
+                context.ResolvedTree.TryGetReference(lhsUnionMae, out var lhsUnionVarH) &&
+                context.GetUnionVariantSymbol(lhsUnionVarH) is not null &&
+                (lhsUnionMae.Expression is TypeAsExpression or TypeExpression ||
+                 (context.ResolvedTree.TryGetReference(lhsUnionMae.Expression, out var recvTypeSymH) &&
+                  context.GetSymbol(recvTypeSymH) is TypeSymbol or NestedTypeSymbol)))
+            {
+                unionConstructType = context.GetExpressionType(lhsUnionMae.Expression) ?? TypeRef.Unresolved;
+                if (unionConstructType.IsUnresolved && context.ResolvedTree.TryGetReference(lhsUnionMae.Expression, out var fallbackUnionH))
+                    unionConstructType = TypeRef.Resolved(fallbackUnionH);
+            }
+
+            // 2a. If LHS is an unconstrained literal (e.g. let mut x = 100; x = Some();), collapse LHS to RHS type if compatible
             if (ContainsUncollapsedLiteral(targetType) && !ContainsUncollapsedLiteral(rhs) && !rhs.IsError && !rhs.IsUnresolved && !rhs.IsInferred)
             {
                 if (IsLiteralCompatibleWith(targetType, rhs))
@@ -686,14 +736,14 @@ internal sealed partial class ExpressionResolutionPass
             if (ContainsUncollapsedLiteral(rhs) && !ContainsUncollapsedLiteral(targetType) && !targetType.IsError && !targetType.IsUnresolved && !targetType.IsInferred)
             {
                 var collapsed = CollapseExpression(assignment.RhsExpression, targetType, scope, containingFunction);
-                return collapsed.IsError ? TypeRef.Error : targetType;
+                return collapsed.IsError ? TypeRef.Error : (unionConstructType != default ? unionConstructType : targetType);
             }
 
             // 2c. Target-typed collection expression
             if (assignment.RhsExpression is CollectionExpression colExpr)
             {
                 TypeCheckCollectionExpression(colExpr, targetType, scope, containingFunction, assignment);
-                return targetType;
+                return unionConstructType != default ? unionConstructType : targetType;
             }
 
             // 2d. Tuple destructuring assignment: (a, b) = pt;
@@ -777,7 +827,7 @@ internal sealed partial class ExpressionResolutionPass
                 ValidateConformanceConversion(rhs, targetType, assignment.RhsExpression, scope, containingFunction);
             }
 
-            return targetType;
+            return unionConstructType != default ? unionConstructType : targetType;
         }
 
         // Compound assignments (+=, -=, etc.) return LHS type and record underlying operator usage
@@ -938,6 +988,74 @@ internal sealed partial class ExpressionResolutionPass
             return PlaceWritabilityResult.Writable();
         }
 
+        if (context.ResolvedTree.TryGetGenericSetterMethod(expr, out _))
+        {
+            Expression? genRecv = expr switch
+            {
+                GenericIndexExpression gi => gi.Expression,
+                MemberAccessExpression mae => mae.Expression,
+                _ => null
+            };
+            if (genRecv is null)
+            {
+                // Named value target (e.g. `ob<10> = v`): `expr` already holds `NamedExpression` reference to receiver symbol.
+                if (expr is GenericNameExpression gNamed && context.ResolvedTree.TryGetReference(gNamed, out var valH))
+                {
+                    var valSym = context.GetSymbol(valH);
+                    if (valSym is LocalVariableSymbol local)
+                    {
+                        bool isMut = local.Flags.HasFlag(VariableFlags.Mut) || local.Type.SpecialType is AliasSemanticType { IsMutable: true };
+                        return isMut
+                            ? PlaceWritabilityResult.Writable()
+                            : PlaceWritabilityResult.Immutable($"local variable '{local.Name.Text}'", $"'{local.Name.Text}' was not declared 'mut'");
+                    }
+                    if (valSym is ParameterSymbol param)
+                    {
+                        bool isMut = param.Flags.HasFlag(VariableFlags.Mut) || IsTypeMutableIndirection(param.Type);
+                        return isMut
+                            ? PlaceWritabilityResult.Writable()
+                            : PlaceWritabilityResult.Immutable($"parameter '{param.Name.Text}'", $"'{param.Name.Text}' is immutable");
+                    }
+                    if (valSym is FieldSymbol fs)
+                    {
+                        bool isMut = fs.Flags.HasFlag(VariableFlags.Static) ? fs.Flags.HasFlag(VariableFlags.Mut) : IsCurrentInstanceThisMutable(containingFunction);
+                        return isMut ? PlaceWritabilityResult.Writable() : PlaceWritabilityResult.Immutable($"field '{fs.Name.Text}'", "cannot invoke mutable 'GenericSet' on immutable owner");
+                    }
+                    if (valSym is GlobalVariableSymbol gs)
+                    {
+                        return gs.Flags.HasFlag(VariableFlags.Mut)
+                            ? PlaceWritabilityResult.Writable()
+                            : PlaceWritabilityResult.Immutable($"variable '{gs.Name.Text}'", $"'{gs.Name.Text}' was not declared 'mut'");
+                    }
+                }
+                return PlaceWritabilityResult.Writable();
+            }
+            var recvType = context.GetExpressionType(genRecv) ?? TypeRef.Unresolved;
+            if (TypeRef.UnwrapDyn(recvType).SpecialType is ReferenceSemanticType rRecv)
+                return rRecv.IsMutable ? PlaceWritabilityResult.Writable() : PlaceWritabilityResult.Immutable("generic indexer target", "cannot assign through immutable '&'");
+            if (TypeRef.UnwrapDyn(recvType).SpecialType is PointerSemanticType pRecv)
+                return pRecv.IsMutable ? PlaceWritabilityResult.Writable() : PlaceWritabilityResult.Immutable("generic indexer target", "cannot assign through immutable '*'");
+            if (TypeRef.UnwrapDyn(recvType).SpecialType is AliasSemanticType aRecv)
+                return aRecv.IsMutable ? PlaceWritabilityResult.Writable() : PlaceWritabilityResult.Immutable("generic indexer target", "alias was not declared 'mut &'");
+            return EvaluatePlaceWritabilityResult(genRecv, recvType, scope, containingFunction, allowUninitLocal, isAssignmentTarget: false);
+        }
+
+        if (expr is GenericIndexExpression ||
+            (expr is Expression genIdxSite && context.ResolvedTree.TryGetGenericIndexOperator(genIdxSite, out var genOp) && !genOp.IsSetter))
+        {
+            if (unwrappedResolved is ReferenceSemanticType idxRef)
+                return idxRef.IsMutable ? PlaceWritabilityResult.Writable() : PlaceWritabilityResult.Immutable("generic indexer target", "cannot assign through immutable '&'");
+            if (unwrappedResolved is AliasSemanticType idxAlias)
+                return idxAlias.IsMutable ? PlaceWritabilityResult.Writable() : PlaceWritabilityResult.Immutable("generic indexer target", "alias was not declared 'mut &'");
+            return PlaceWritabilityResult.Immutable("generic indexer target", "generic indexer did not return a mutable reference or implement 'GenericSet'");
+        }
+
+        if (expr is PackIndexExpression packIdxExpr)
+        {
+            var recvType = context.GetExpressionType(packIdxExpr.Expression) ?? TypeRef.Unresolved;
+            return EvaluatePlaceWritabilityResult(packIdxExpr.Expression, recvType, scope, containingFunction, allowUninitLocal, isAssignmentTarget);
+        }
+
         if (expr is IndexExpression idxExpr)
         {
             if (unwrappedResolved is ReferenceSemanticType idxRef)
@@ -958,6 +1076,17 @@ internal sealed partial class ExpressionResolutionPass
         {
             if (context.ResolvedTree.TryGetReference(member, out var mH))
             {
+                if (mH.Kind == SymbolKind.UnionVariant && context.GetUnionVariantSymbol(mH) is not null)
+                {
+                    if (allowUninitLocal &&
+                        (member.Expression is TypeAsExpression or TypeExpression ||
+                         (context.ResolvedTree.TryGetReference(member.Expression, out var uTypeH) &&
+                          context.GetSymbol(uTypeH) is TypeSymbol or NestedTypeSymbol)))
+                    {
+                        return PlaceWritabilityResult.Writable();
+                    }
+                }
+
                 if (mH.Kind == SymbolKind.Constant)
                     return PlaceWritabilityResult.Immutable($"constant '{member.Identifier.Value}'", "constants cannot be reassigned");
 

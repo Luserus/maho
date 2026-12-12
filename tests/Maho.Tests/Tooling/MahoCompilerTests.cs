@@ -45,7 +45,7 @@ public sealed class MahoCompilerTests
             public func Main() -> int
             {
                 §;
-                string text = "unterminated
+                let text: string = "unterminated
                 return 0;
             }
             """, "invalid.mh");
@@ -277,7 +277,7 @@ public sealed class MahoCompilerTests
             string secondPath = Path.Combine(tempDirectory, "Entry.mh");
 
             File.WriteAllText(projectPath, "ImplicitTopLevel : true;");
-            File.WriteAllText(firstPath, "public struct Point { public struct int; public int X; }");
+            File.WriteAllText(firstPath, "public struct Point { public struct int; public X: int; }");
             File.WriteAllText(secondPath, "run();");
 
             Compilation result = AnalyzeProject(projectPath);
@@ -382,8 +382,8 @@ public sealed class MahoCompilerTests
                 namespace App;
 
                 public struct Consumer {
-                    internal int32 number;
-                    internal str message;
+                    internal number: int32;
+                    internal message: str;
                 }
                 """);
 
@@ -417,7 +417,7 @@ public sealed class MahoCompilerTests
 
             File.WriteAllText(programPath, """
                 public struct Consumer {
-                    internal int32 number;
+                    internal number: int32;
                 }
                 """);
 

@@ -350,6 +350,21 @@ internal sealed class SafetyAnalysisPass : ResolutionPass
                 if (context.ResolvedTree.TryGetReference(access, out var memberHandle) &&
                     context.GetSymbol(memberHandle) is { } memberSym)
                 {
+                    if (memberSym is UnionVariantSymbol && unsafeDepth == 0)
+                    {
+                        bool isStaticUnionAccess = access.Expression is TypeAsExpression or TypeExpression ||
+                            (context.ResolvedTree.TryGetReference(access.Expression, out var exprSymH) &&
+                             context.GetSymbol(exprSymH) is TypeSymbol or NestedTypeSymbol);
+                        if (!isStaticUnionAccess)
+                        {
+                            context.Diagnostics.ReportUnsafeOnlyRequiresUnsafeContext(
+                                access.Identifier.Span,
+                                "union variant access",
+                                $"untagged union field '.{access.Identifier.Value}'",
+                                access.GetSource() ?? currentSource);
+                        }
+                    }
+
                     CheckCallableUnsafeOnly(memberSym, access.Identifier.Span, isAssignmentLhs, isOperator: false);
                 }
 
@@ -418,6 +433,29 @@ internal sealed class SafetyAnalysisPass : ResolutionPass
                 break;
             }
 
+            case GenericIndexExpression genIndex:
+            {
+                if (context.ResolvedTree.TryGetGenericIndexOperator(genIndex, out var genOpInfo))
+                {
+                    CheckCallableUnsafeOnly(genOpInfo.Method, genIndex.GetSpan() ?? default, isAssignmentLhs: genOpInfo.IsSetter, isOperator: true);
+                }
+                else if (context.ResolvedTree.TryGetReference(genIndex, out var idxHandle) &&
+                         context.GetSymbol(idxHandle) is { } idxSym)
+                {
+                    CheckCallableUnsafeOnly(idxSym, genIndex.GetSpan() ?? default, isAssignmentLhs: false, isOperator: true);
+                }
+
+                CheckExpression(genIndex.Expression, isAssignmentLhs: false);
+                break;
+            }
+
+            case PackIndexExpression packIndex:
+            {
+                CheckExpression(packIndex.Expression, isAssignmentLhs: false);
+                CheckExpression(packIndex.IndexExpression, isAssignmentLhs: false);
+                break;
+            }
+
             case AsExpression asExpr:
             {
                 if (context.ResolvedTree.TryGetReference(asExpr, out var castHandle) &&
@@ -473,6 +511,14 @@ internal sealed class SafetyAnalysisPass : ResolutionPass
                 if (ifExpr.Declaration?.Declarator.Initializer?.Initializer is { } ifInit)
                     CheckExpression(ifInit, isAssignmentLhs: false);
                 CheckExpression(ifExpr.Condition, isAssignmentLhs: false);
+                if (context.ResolvedTree.TryGetConstIfBranchDecision(ifExpr, out bool constIfTaken))
+                {
+                    if (constIfTaken)
+                        CheckExpression(ifExpr.ThenExpression, isAssignmentLhs: false);
+                    else if (ifExpr.ElseExpression is { } takenElse)
+                        CheckExpression(takenElse.Expression, isAssignmentLhs: false);
+                    break;
+                }
                 CheckExpression(ifExpr.ThenExpression, isAssignmentLhs: false);
                 if (ifExpr.ElseExpression is { } elseExpr)
                     CheckExpression(elseExpr.Expression, isAssignmentLhs: false);

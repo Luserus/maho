@@ -38,5 +38,7 @@ internal enum TypeRefKind : byte
     /// <summary>Storage alias type (<c>ref T</c> or <c>mut ref T</c>).</summary>
     Alias,
     /// <summary>Lifetime argument (<c>'a</c>, <c>'static</c>).</summary>
-    Lifetime
+    Lifetime,
+    /// <summary>Variadic pack element index type (<c>TElements...[N]</c>).</summary>
+    PackIndex
 }

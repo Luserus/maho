@@ -35,6 +35,24 @@ internal sealed partial class ExpressionResolutionPass
                 source: conditional.GetSource());
         }
 
+        if (conditional.IsConst && !condType.IsError && !condType.IsUnresolved)
+        {
+            var condVal = Passes.ConstantFoldingPass.Evaluate(conditional.Condition, context);
+            if (condVal.Kind == ConstantValueKind.Bool)
+            {
+                bool taken = condVal.AsBool;
+                context.ResolvedTree.SetConstIfBranchDecision(conditional, taken);
+                if (taken)
+                {
+                    var chosenThen = ResolveExpression(conditional.ThenExpression, ifScope, containingFunction);
+                    return conditional.ElseExpression is null ? voidType : chosenThen;
+                }
+                if (conditional.ElseExpression is { } chosenElse)
+                    return ResolveExpression(chosenElse.Expression, ifScope, containingFunction);
+                return voidType;
+            }
+        }
+
         var thenType = ResolveExpression(conditional.ThenExpression, ifScope, containingFunction);
         if (conditional.ElseExpression is null)
             return voidType;
@@ -456,6 +474,8 @@ internal sealed partial class ExpressionResolutionPass
                 h == targetHandle || (ne.Identifier.MatchingKind is MatchingKeywordKind.This && h == targetHandle),
             MemberAccessExpression mae => IsRootTarget(mae.Expression),
             IndexExpression ie => IsRootTarget(ie.Expression),
+            GenericIndexExpression gie => IsRootTarget(gie.Expression),
+            PackIndexExpression pie => IsRootTarget(pie.Expression),
             ParenthesizedExpression pe => IsRootTarget(pe.Expression),
             _ => false
         };
@@ -600,6 +620,7 @@ internal sealed partial class ExpressionResolutionPass
 
         bool hasWildcard = false;
         var matchedVariants = new HashSet<string>();
+        var matchedUnionVariants = new HashSet<int>();
         var matchedTypes = new HashSet<TypeRef>();
         TypeRef armResultType = voidType;
         var resolvedArms = new List<(MatchArm Arm, Scope ArmScope, TypeRef Type)>(match.Arms.Count);
@@ -608,7 +629,7 @@ internal sealed partial class ExpressionResolutionPass
         foreach (var arm in match.Arms)
         {
             var armScope = context.GetSyntaxScope(arm, scope);
-            ValidatePattern(arm.Pattern, armScope, matchTargetType, typeSym, sumTypeSym, unionType, ref hasWildcard, matchedVariants, matchedTypes, arm.GetSource(), containingFunction);
+            ValidatePattern(arm.Pattern, armScope, matchTargetType, typeSym, sumTypeSym, unionType, ref hasWildcard, matchedVariants, matchedUnionVariants, matchedTypes, arm.GetSource(), containingFunction);
             var armType = ResolveExpression(arm.Expression, armScope, containingFunction);
             resolvedArms.Add((arm, armScope, armType));
 
@@ -659,6 +680,20 @@ internal sealed partial class ExpressionResolutionPass
                     }
                 }
             }
+            else if (sumTypeSym is not null && sumTypeSym.UnionVariants.Count > 0)
+            {
+                foreach (var uvHandle in sumTypeSym.UnionVariants)
+                {
+                    if (context.GetUnionVariantSymbol(uvHandle) is { } uv && !matchedUnionVariants.Contains(uv.VariantIndex))
+                    {
+                        context.Diagnostics.ReportNonExhaustiveMatch(
+                            match.MatchKeyword.Span,
+                            uv.Name.Text,
+                            match.GetSource());
+                        break;
+                    }
+                }
+            }
             else if (sumTypeSym is not null && sumTypeSym.UnionConstituents.Count > 0)
             {
                 foreach (var constituent in sumTypeSym.UnionConstituents)
@@ -701,6 +736,7 @@ internal sealed partial class ExpressionResolutionPass
         UnionSemanticType? unionType,
         ref bool hasWildcard,
         HashSet<string> matchedVariants,
+        HashSet<int> matchedUnionVariants,
         HashSet<TypeRef> matchedTypes,
         SourceText? source,
         SymbolHandle containingFunction)
@@ -776,6 +812,78 @@ internal sealed partial class ExpressionResolutionPass
                             source);
                     }
                 }
+                else if (sumTypeSym is not null && sumTypeSym.UnionVariants.Count > 0)
+                {
+                    var governingSubst = governingTypeSym is not null
+                        ? BuildReceiverTypeSubstitutions(governingType, governingTypeSym)
+                        : null;
+                    UnionVariantSymbol? matchedUv = null;
+                    SymbolHandle matchedUvHandle = default;
+                    foreach (var uvHandle in sumTypeSym.UnionVariants)
+                    {
+                        if (context.GetUnionVariantSymbol(uvHandle) is { } uv && uv.Name.Text == variantName)
+                        {
+                            matchedUv = uv;
+                            matchedUvHandle = uvHandle;
+                            break;
+                        }
+                    }
+
+                    if (matchedUv is not null)
+                    {
+                        matchedUnionVariants.Add(matchedUv.VariantIndex);
+                        context.ResolvedTree.AddReference(variantPat, matchedUvHandle);
+                        var payloadType = governingSubst is { Count: > 0 }
+                            ? SubstituteTypeRef(matchedUv.Type, governingSubst)
+                            : matchedUv.Type;
+                        matchedTypes.Add(payloadType);
+
+                        if (variantPat.SubPatterns is { } subPatterns)
+                        {
+                            if (subPatterns.Count > 1)
+                            {
+                                context.Diagnostics.ReportInvalidPatternForSumType(
+                                    variantPat.GetSpan() ?? default,
+                                    variantName,
+                                    (sumTypeSym as Symbol)?.Name.ToString() ?? "Union",
+                                    source);
+                            }
+                            else if (subPatterns.Count == 1)
+                            {
+                                BindPatternVariableType(subPatterns[0], armScope, payloadType, containingFunction);
+                            }
+                        }
+                    }
+                    else
+                    {
+                        var constituents = sumTypeSym.UnionConstituents;
+                        var matched = constituents.FirstOrDefault(c => c.ToDisplayString(context) == variantName || (c.Handle is { } ch && context.GetTypeSymbol(ch)?.Name.Text == variantName));
+                        if (matched != default)
+                        {
+                            matchedTypes.Add(matched);
+                            foreach (var uvHandle in sumTypeSym.UnionVariants)
+                            {
+                                if (context.GetUnionVariantSymbol(uvHandle) is { } uv)
+                                {
+                                    var uvType = governingSubst is { Count: > 0 } ? SubstituteTypeRef(uv.Type, governingSubst) : uv.Type;
+                                    if (uvType.Equals(matched) || (uvType.Handle is { } uvh && matched.Handle is { } mh && uvh == mh))
+                                        matchedUnionVariants.Add(uv.VariantIndex);
+                                }
+                            }
+                            if (matched.Handle is { } matchedHandle)
+                                context.ResolvedTree.AddReference(variantPat, matchedHandle);
+                        }
+                        else
+                        {
+                            string name = (sumTypeSym as Symbol)?.Name.ToString() ?? "Union";
+                            context.Diagnostics.ReportInvalidPatternForSumType(
+                                variantPat.GetSpan() ?? default,
+                                variantName,
+                                name,
+                                source);
+                        }
+                    }
+                }
                 else if (unionType is not null || (sumTypeSym is not null && sumTypeSym.UnionConstituents.Count > 0))
                 {
                     var constituents = unionType?.Variants ?? sumTypeSym!.UnionConstituents;
@@ -806,7 +914,78 @@ internal sealed partial class ExpressionResolutionPass
                 break;
 
             case TypePattern typePat:
+                if (sumTypeSym is { UnionVariants.Count: > 0 } &&
+                    typePat.Type is QualifiedType qtVariant &&
+                    qtVariant.Right is SimpleType variantRight)
+                {
+                    string vName = variantRight.Name.Value;
+                    var governingSubst = governingTypeSym is not null
+                        ? BuildReceiverTypeSubstitutions(governingType, governingTypeSym)
+                        : null;
+                    UnionVariantSymbol? directUv = null;
+                    SymbolHandle directUvHandle = default;
+                    foreach (var uvHandle in sumTypeSym.UnionVariants)
+                    {
+                        if (context.GetUnionVariantSymbol(uvHandle) is { } uv && uv.Name.Text == vName)
+                        {
+                            directUv = uv;
+                            directUvHandle = uvHandle;
+                            break;
+                        }
+                    }
+
+                    if (directUv is not null)
+                    {
+                        var resolvedQualType = ResolveTypeSyntax(qtVariant.Left, armScope, reportDiagnostics: false);
+                        bool matchesUnionType = governingType.Equals(resolvedQualType) ||
+                            (governingType.Handle is { } gh && resolvedQualType.Handle is { } rqh && gh == rqh);
+                        if (matchesUnionType)
+                        {
+                            matchedUnionVariants.Add(directUv.VariantIndex);
+                            var payloadType = governingSubst is { Count: > 0 }
+                                ? SubstituteTypeRef(directUv.Type, governingSubst)
+                                : directUv.Type;
+                            matchedTypes.Add(payloadType);
+                            context.ResolvedTree.AddReference(typePat.Type, directUvHandle);
+                            if (typePat.Variable is not null &&
+                                !(typePat.Variable is SimpleName d && d.Name.Value == "_") &&
+                                context.ResolvedTree.TryGetReference(typePat.Variable, out var varH) &&
+                                context.GetSymbol(varH) is LocalVariableSymbol localVarSym)
+                            {
+                                localVarSym.Type = payloadType;
+                            }
+                            break;
+                        }
+                    }
+                }
+
                 var resolvedType = ResolveTypeSyntax(typePat.Type, armScope);
+                if (sumTypeSym is { UnionVariants.Count: > 0 })
+                {
+                    var governingSubst = governingTypeSym is not null
+                        ? BuildReceiverTypeSubstitutions(governingType, governingTypeSym)
+                        : null;
+                    bool matchedAnyVariant = false;
+                    foreach (var uvHandle in sumTypeSym.UnionVariants)
+                    {
+                        if (context.GetUnionVariantSymbol(uvHandle) is { } uv)
+                        {
+                            var uvType = governingSubst is { Count: > 0 } ? SubstituteTypeRef(uv.Type, governingSubst) : uv.Type;
+                            if (uvType.Equals(resolvedType) || (uvType.Handle is { } uvh && resolvedType.Handle is { } rh && uvh == rh))
+                            {
+                                matchedUnionVariants.Add(uv.VariantIndex);
+                                matchedAnyVariant = true;
+                            }
+                        }
+                    }
+
+                    if (matchedAnyVariant)
+                    {
+                        matchedTypes.Add(resolvedType);
+                        break;
+                    }
+                }
+
                 var constituentsList = unionType?.Variants ?? sumTypeSym?.UnionConstituents;
 
                 if (constituentsList is not null)
@@ -897,8 +1076,9 @@ internal sealed partial class ExpressionResolutionPass
             {
                 bool subWildcard = false;
                 var subMatchedVariants = new HashSet<string>();
+                var subMatchedUnionVariants = new HashSet<int>();
                 var subMatchedTypes = new HashSet<TypeRef>();
-                ValidatePattern(variantPat, armScope, unwrappedTarget, subTypeSym, subSum, subUnion, ref subWildcard, subMatchedVariants, subMatchedTypes, variantPat.GetSource(), containingFunction);
+                ValidatePattern(variantPat, armScope, unwrappedTarget, subTypeSym, subSum, subUnion, ref subWildcard, subMatchedVariants, subMatchedUnionVariants, subMatchedTypes, variantPat.GetSource(), containingFunction);
                 return;
             }
 
@@ -1965,9 +2145,88 @@ internal sealed partial class ExpressionResolutionPass
         while (dstType.SpecialType is AliasSemanticType da)
             dstType = da.TargetType;
 
-        return srcType.SpecialType is PointerSemanticType srcPtr &&
-               dstType.SpecialType is PointerSemanticType dstPtr &&
-               (!dstPtr.IsMutable || srcPtr.IsMutable);
+        return (srcType.SpecialType is PointerSemanticType srcPtr &&
+                dstType.SpecialType is PointerSemanticType dstPtr &&
+                (!dstPtr.IsMutable || srcPtr.IsMutable)) ||
+               IsUnionWideningCastCompatible(srcType, dstType);
+    }
+
+    /// <summary>
+    /// Allows lossless widening <c>as</c>-casts between anonymous and nominal unions
+    /// (such as <c>(A | B) as U</c>, <c>U as (A | B | C)</c>, <c>U1 as U2</c>, or <c>(A | B) as (A | B | C)</c>)
+    /// when every source variant maps unambiguously to a destination variant with matching tagness.
+    /// </summary>
+    private bool IsUnionWideningCastCompatible(TypeRef srcType, TypeRef dstType)
+    {
+        if (!TryExtractUnionConstituents(srcType, out var srcVariants, out bool srcUntagged) ||
+            !TryExtractUnionConstituents(dstType, out var dstVariants, out bool dstUntagged))
+        {
+            return false;
+        }
+
+        if (srcUntagged != dstUntagged || srcVariants.Count == 0)
+            return false;
+
+        foreach (var srcVariant in srcVariants)
+        {
+            int matches = 0;
+            foreach (var dstVariant in dstVariants)
+            {
+                if (dstVariant.Equals(srcVariant))
+                    matches++;
+            }
+            if (matches != 1)
+                return false;
+        }
+
+        return true;
+    }
+
+    /// <summary> Extracts variant constituent types and untagged status for an anonymous or nominal <c>union</c> type. </summary>
+    private bool TryExtractUnionConstituents(TypeRef type, out IReadOnlyList<TypeRef> variants, out bool isUntagged)
+    {
+        isUntagged = false;
+        if (type.SpecialType is UntaggedSemanticType ut)
+        {
+            isUntagged = true;
+            type = ut.InnerType;
+        }
+
+        if (type.SpecialType is UnionSemanticType unionSem)
+        {
+            variants = unionSem.Variants;
+            isUntagged = isUntagged || unionSem.IsUntagged;
+            return true;
+        }
+
+        if (type.Handle is { } h)
+        {
+            var unwrappedH = context.UnwrapAlias(h);
+            var sym = context.GetSymbol(unwrappedH);
+            if (sym is ISumTypeSymbol sumSym &&
+                ((sym is TypeSymbol tsUnion && tsUnion.TypeKind == TypeKind.Union) ||
+                 (sym is NestedTypeSymbol ntsUnion && ntsUnion.TypeKind == TypeKind.Union)))
+            {
+                var typeFlags = sym is TypeSymbol fTs ? fTs.Flags : ((NestedTypeSymbol)sym).Flags;
+                if (typeFlags.HasFlag(TypeFlags.Untagged))
+                    isUntagged = true;
+
+                if (type.SpecialType is GenericSemanticType gst &&
+                    sym is TypeSymbol ts &&
+                    ResolutionContext.BuildGenericSubstitutionForVariadic(context, ts.GenericParameters, gst.TypeArguments) is { } subs)
+                {
+                    variants = sumSym.UnionConstituents.Select(v => v.Substitute(subs)).ToList();
+                }
+                else
+                {
+                    variants = sumSym.UnionConstituents;
+                }
+                return true;
+            }
+        }
+
+        variants = [];
+        return false;
     }
 
     /// <summary>
@@ -2061,6 +2320,39 @@ internal sealed partial class ExpressionResolutionPass
                 _ => CompileTimeLiteralKind.Int
             };
             return TypeRef.Literal(litKind, litArg.Expression.Literal.Value);
+        }
+
+        if (syntax is PackIndexTypeSyntax packIdx)
+        {
+            var packType = ResolveTypeSyntax(packIdx.PackType, scope, reportDiagnostics);
+            var idxType = ResolveExpression(packIdx.IndexExpression, scope, default);
+            var (constIdx, idxParamH, idxDisplay) = TryExtractExprPackIndexInfo(packIdx.IndexExpression, idxType);
+
+            if (reportDiagnostics && ResolutionContext.ContainsAnyGenericParameter(context, packType, out var anyParam))
+            {
+                context.Diagnostics.ReportInvalidAnyGenericParameterUsage(
+                    packIdx.PackType.GetSpan() ?? packIdx.GetSpan() ?? default,
+                    anyParam,
+                    "as a pack indexing target",
+                    packIdx.GetSource());
+                return TypeRef.Error;
+            }
+
+            if (packType.SpecialType is TupleSemanticType tup && constIdx is { } ci && (ci < 0 || ci >= tup.Elements.Count))
+            {
+                if (reportDiagnostics)
+                {
+                    context.Diagnostics.ReportPackIndexError(
+                        packIdx.IndexExpression.GetSpan() ?? packIdx.GetSpan() ?? default,
+                        $"pack index {ci} is out of bounds for tuple of length {tup.Elements.Count}",
+                        $"index {ci} out of bounds [0..{tup.Elements.Count})",
+                        null,
+                        packIdx.GetSource());
+                }
+                return TypeRef.Error;
+            }
+
+            return TypeRef.PackIndex(packType, constIdx, idxParamH, packIdx.IndexExpression, idxDisplay);
         }
 
         if (syntax is FunctionTypeSyntax fnSyntax)
@@ -2165,7 +2457,29 @@ internal sealed partial class ExpressionResolutionPass
                 return TypeRef.CreateValidatedDynType(inner, prefixModified, context, reportDiagnostics);
             }
             if (prefixModified.Modifier is UntaggedTypeModifier)
-                return TypeRef.Untagged(ResolveTypeSyntax(prefixModified.Type, scope, reportDiagnostics));
+            {
+                var inner = ResolveTypeSyntax(prefixModified.Type, scope, reportDiagnostics);
+                if (reportDiagnostics && !inner.IsError)
+                {
+                    bool isUnionType = inner.Kind == TypeRefKind.Union || inner.SpecialType is UnionSemanticType;
+                    if (!isUnionType && inner.Handle is { } h)
+                    {
+                        var sym = context.GetSymbol(context.UnwrapAlias(h));
+                        isUnionType = (sym is TypeSymbol ts && ts.TypeKind == TypeKind.Union) ||
+                                      (sym is NestedTypeSymbol nts && nts.TypeKind == TypeKind.Union);
+                    }
+                    if (!isUnionType)
+                    {
+                        context.Diagnostics.ReportInvalidModifier(
+                            prefixModified.Modifier.GetSpan() ?? default,
+                            "untagged",
+                            "type",
+                            inner.ToDisplayString(context),
+                            prefixModified.Modifier.GetSource());
+                    }
+                }
+                return TypeRef.Untagged(inner);
+            }
             if (prefixModified.Modifier is SafeAliasTypeModifier safeMod)
             {
                 if (allowAlias == AliasAllowance.None)

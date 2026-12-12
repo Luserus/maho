@@ -13,22 +13,22 @@ public sealed partial class ExpressionResolutionTests
         [IntrinsicType("Unsized")]
         public interface Unsized : Layout;
 
-        intrinsic attribute IntrinsicType(Str& name);
+        intrinsic attribute IntrinsicType(name: Str&);
 
-        intrinsic attribute OperatorFunction(Str& name);
+        intrinsic attribute OperatorFunction(name: Str&);
 
 
         [IntrinsicType("Bool")]
         public struct bool;
 
         [IntrinsicType("UInt8")]
-        public struct uint8 { [IntrinsicFunction("UInt8.<u8>")] public literal u8(int v); }
+        public struct uint8 { [IntrinsicFunction("UInt8.<u8>")] public literal u8(v: int); }
 
         [IntrinsicType("Int8")]
-        public struct int8 { [IntrinsicFunction("Int8.<i8>")] public literal i8(int v); }
+        public struct int8 { [IntrinsicFunction("Int8.<i8>")] public literal i8(v: int); }
 
         [IntrinsicType("Int16")]
-        public struct int16 { [IntrinsicFunction("Int16.<i16>")] public literal i16(int v); }
+        public struct int16 { [IntrinsicFunction("Int16.<i16>")] public literal i16(v: int); }
 
         [IntrinsicType("Int32")]
         public struct int32 : Add<int32, int32>, Sub<int32>, Mul<int32>, Div<int32>, Rem<int32>,
@@ -36,61 +36,61 @@ public sealed partial class ExpressionResolutionTests
                               LeftShift<int32>, RightShift<int32>,
                               Eq<int32>, Neq<int32>, Lt<int32>, Le<int32>, Gt<int32>, Ge<int32>
         {
-            [IntrinsicFunction("Int32.Add(Int32, Int32)")] func Add.Add(this, int32 r) -> int32;
-            [IntrinsicFunction("Int32.Subtract(Int32, Int32)")] func Sub.Sub(this, int32 r) -> int32;
-            [IntrinsicFunction("Int32.Multiply(Int32, Int32)")] func Mul.Mul(this, int32 r) -> int32;
-            [IntrinsicFunction("Int32.Divide(Int32, Int32)")] func Div.Div(this, int32 r) -> int32;
-            [IntrinsicFunction("Int32.Remainder(Int32, Int32)")] func Rem.Rem(this, int32 r) -> int32;
-            [IntrinsicFunction("Int32.BitwiseAnd(Int32, Int32)")] func BitwiseAnd.BitwiseAnd(this, int32 r) -> int32;
-            [IntrinsicFunction("Int32.BitwiseOr(Int32, Int32)")] func BitwiseOr.BitwiseOr(this, int32 r) -> int32;
-            [IntrinsicFunction("Int32.BitwiseXor(Int32, Int32)")] func BitwiseXor.BitwiseXor(this, int32 r) -> int32;
+            [IntrinsicFunction("Int32.Add(Int32, Int32)")] func Add.Add(this, r: int32) -> int32;
+            [IntrinsicFunction("Int32.Subtract(Int32, Int32)")] func Sub.Sub(this, r: int32) -> int32;
+            [IntrinsicFunction("Int32.Multiply(Int32, Int32)")] func Mul.Mul(this, r: int32) -> int32;
+            [IntrinsicFunction("Int32.Divide(Int32, Int32)")] func Div.Div(this, r: int32) -> int32;
+            [IntrinsicFunction("Int32.Remainder(Int32, Int32)")] func Rem.Rem(this, r: int32) -> int32;
+            [IntrinsicFunction("Int32.BitwiseAnd(Int32, Int32)")] func BitwiseAnd.BitwiseAnd(this, r: int32) -> int32;
+            [IntrinsicFunction("Int32.BitwiseOr(Int32, Int32)")] func BitwiseOr.BitwiseOr(this, r: int32) -> int32;
+            [IntrinsicFunction("Int32.BitwiseXor(Int32, Int32)")] func BitwiseXor.BitwiseXor(this, r: int32) -> int32;
             [IntrinsicFunction("Int32.BitwiseNot(Int32)")] func BitwiseNot.BitwiseNot(this) -> int32;
-            [IntrinsicFunction("Int32.LeftShift(Int32, Int32)")] func LeftShift.LeftShift(this, int32 r) -> int32;
-            [IntrinsicFunction("Int32.RightShift(Int32, Int32)")] func RightShift.RightShift(this, int32 r) -> int32;
-            [IntrinsicFunction("Int32.Equals(Int32, Int32)")] func Eq.Eq(this, int32 r) -> bool;
-            [IntrinsicFunction("Int32.NotEquals(Int32, Int32)")] func Neq.Neq(this, int32 r) -> bool;
-            [IntrinsicFunction("Int32.LessThan(Int32, Int32)")] func Lt.Lt(this, int32 r) -> bool;
-            [IntrinsicFunction("Int32.LessThanOrEqual(Int32, Int32)")] func Le.Le(this, int32 r) -> bool;
-            [IntrinsicFunction("Int32.GreaterThan(Int32, Int32)")] func Gt.Gt(this, int32 r) -> bool;
-            [IntrinsicFunction("Int32.GreaterThanOrEqual(Int32, Int32)")] func Ge.Ge(this, int32 r) -> bool;
-            [IntrinsicFunction("Int32.<i32>")] public literal i32(int v);
+            [IntrinsicFunction("Int32.LeftShift(Int32, Int32)")] func LeftShift.LeftShift(this, r: int32) -> int32;
+            [IntrinsicFunction("Int32.RightShift(Int32, Int32)")] func RightShift.RightShift(this, r: int32) -> int32;
+            [IntrinsicFunction("Int32.Equals(Int32, Int32)")] func Eq.Eq(this, r: int32) -> bool;
+            [IntrinsicFunction("Int32.NotEquals(Int32, Int32)")] func Neq.Neq(this, r: int32) -> bool;
+            [IntrinsicFunction("Int32.LessThan(Int32, Int32)")] func Lt.Lt(this, r: int32) -> bool;
+            [IntrinsicFunction("Int32.LessThanOrEqual(Int32, Int32)")] func Le.Le(this, r: int32) -> bool;
+            [IntrinsicFunction("Int32.GreaterThan(Int32, Int32)")] func Gt.Gt(this, r: int32) -> bool;
+            [IntrinsicFunction("Int32.GreaterThanOrEqual(Int32, Int32)")] func Ge.Ge(this, r: int32) -> bool;
+            [IntrinsicFunction("Int32.<i32>")] public literal i32(v: int);
         }
 
-        public interface Add<TRhs, TReturn> { [OperatorFunction("Addition")] func Add(this, TRhs r) -> TReturn; }
-        public interface Sub<T> { [OperatorFunction("Subtraction")] func Sub(this, int32 r) -> int32; }
-        public interface Mul<T> { [OperatorFunction("Multiplication")] func Mul(this, int32 r) -> int32; }
-        public interface Div<T> { [OperatorFunction("Division")] func Div(this, int32 r) -> int32; }
-        public interface Rem<T> { [OperatorFunction("Remainder")] func Rem(this, int32 r) -> int32; }
-        public interface BitwiseAnd<T> { [OperatorFunction("BitwiseAnd")] func BitwiseAnd(this, int32 r) -> int32; }
-        public interface BitwiseOr<T> { [OperatorFunction("BitwiseOr")] func BitwiseOr(this, int32 r) -> int32; }
-        public interface BitwiseXor<T> { [OperatorFunction("BitwiseXor")] func BitwiseXor(this, int32 r) -> int32; }
+        public interface Add<TRhs, TReturn> { [OperatorFunction("Addition")] func Add(this, r: TRhs) -> TReturn; }
+        public interface Sub<T> { [OperatorFunction("Subtraction")] func Sub(this, r: int32) -> int32; }
+        public interface Mul<T> { [OperatorFunction("Multiplication")] func Mul(this, r: int32) -> int32; }
+        public interface Div<T> { [OperatorFunction("Division")] func Div(this, r: int32) -> int32; }
+        public interface Rem<T> { [OperatorFunction("Remainder")] func Rem(this, r: int32) -> int32; }
+        public interface BitwiseAnd<T> { [OperatorFunction("BitwiseAnd")] func BitwiseAnd(this, r: int32) -> int32; }
+        public interface BitwiseOr<T> { [OperatorFunction("BitwiseOr")] func BitwiseOr(this, r: int32) -> int32; }
+        public interface BitwiseXor<T> { [OperatorFunction("BitwiseXor")] func BitwiseXor(this, r: int32) -> int32; }
         public interface BitwiseNot<T> { [OperatorFunction("BitwiseNot")] func BitwiseNot(this) -> int32; }
-        public interface LeftShift<T> { [OperatorFunction("LeftShift")] func LeftShift(this, int32 r) -> int32; }
-        public interface RightShift<T> { [OperatorFunction("RightShift")] func RightShift(this, int32 r) -> int32; }
-        public interface Eq<T> { [OperatorFunction("Equality")] func Eq(this, int32 r) -> bool; }
-        public interface Neq<T> { [OperatorFunction("Inequality")] func Neq(this, int32 r) -> bool; }
-        public interface Lt<T> { [OperatorFunction("LessThan")] func Lt(this, int32 r) -> bool; }
-        public interface Le<T> { [OperatorFunction("LessThanOrEqual")] func Le(this, int32 r) -> bool; }
-        public interface Gt<T> { [OperatorFunction("GreaterThan")] func Gt(this, int32 r) -> bool; }
-        public interface Ge<T> { [OperatorFunction("GreaterThanOrEqual")] func Ge(this, int32 r) -> bool; }
+        public interface LeftShift<T> { [OperatorFunction("LeftShift")] func LeftShift(this, r: int32) -> int32; }
+        public interface RightShift<T> { [OperatorFunction("RightShift")] func RightShift(this, r: int32) -> int32; }
+        public interface Eq<T> { [OperatorFunction("Equality")] func Eq(this, r: int32) -> bool; }
+        public interface Neq<T> { [OperatorFunction("Inequality")] func Neq(this, r: int32) -> bool; }
+        public interface Lt<T> { [OperatorFunction("LessThan")] func Lt(this, r: int32) -> bool; }
+        public interface Le<T> { [OperatorFunction("LessThanOrEqual")] func Le(this, r: int32) -> bool; }
+        public interface Gt<T> { [OperatorFunction("GreaterThan")] func Gt(this, r: int32) -> bool; }
+        public interface Ge<T> { [OperatorFunction("GreaterThanOrEqual")] func Ge(this, r: int32) -> bool; }
 
         [IntrinsicType("Int64")]
-        public struct int64 { [IntrinsicFunction("Int64.<i64>")] public literal i64(int v); }
+        public struct int64 { [IntrinsicFunction("Int64.<i64>")] public literal i64(v: int); }
 
         [IntrinsicType("UInt32")]
-        public struct uint32 { [IntrinsicFunction("UInt32.<u32>")] public literal u32(int v); }
+        public struct uint32 { [IntrinsicFunction("UInt32.<u32>")] public literal u32(v: int); }
 
         [IntrinsicType("Float32")]
-        public struct float32 { [IntrinsicFunction("Float32.<f32>")] public literal f32(float v); }
+        public struct float32 { [IntrinsicFunction("Float32.<f32>")] public literal f32(v: float); }
 
         [IntrinsicType("Float64")]
-        public struct float64 { [IntrinsicFunction("Float64.<f64>")] public literal f64(float v); }
+        public struct float64 { [IntrinsicFunction("Float64.<f64>")] public literal f64(v: float); }
 
         [IntrinsicType("Char")]
-        public struct char { [IntrinsicFunction("Char.<c>")] public literal c(char v); }
+        public struct char { [IntrinsicFunction("Char.<c>")] public literal c(v: char); }
 
         [IntrinsicType("NUInt")]
-        public struct nuint { [IntrinsicFunction("NUInt.<nu>")] public literal nu(int v); }
+        public struct nuint { [IntrinsicFunction("NUInt.<nu>")] public literal nu(v: int); }
 
         [IntrinsicType("Slice")]
         public struct Slice<T, D : int = 1>;
@@ -113,8 +113,8 @@ public sealed partial class ExpressionResolutionTests
         [IntrinsicType("Reference")]
         public struct Reference<T> : ValType, Arrow<T&>, Deref<T&> where T : Layout
         {
-            nuint raw;
-            Metadata<T> metadata;
+            raw: nuint;
+            metadata: Metadata<T>;
             [IntrinsicFunction("Reference.Deref()")] func Deref.Deref(this&) -> T&;
             [IntrinsicFunction("Reference.Arrow()")] func Arrow.Arrow(this&) -> T&;
         }
@@ -122,8 +122,8 @@ public sealed partial class ExpressionResolutionTests
         [IntrinsicType("MutableReference")]
         public struct MutableReference<T> : ValType, Arrow<T mut&>, Deref<T mut&> where T : Layout
         {
-            nuint raw;
-            Metadata<T> metadata;
+            raw: nuint;
+            metadata: Metadata<T>;
             [IntrinsicFunction("MutableReference.Deref()")] func Deref.Deref(this&) -> T mut&;
             [IntrinsicFunction("MutableReference.Arrow()")] func Arrow.Arrow(this&) -> T mut&;
         }
@@ -131,17 +131,17 @@ public sealed partial class ExpressionResolutionTests
         [IntrinsicType("Str")]
         public struct Str
         {
-            uint8[] data;
+            data: uint8[];
             [IntrinsicFunction("Str.<s>")]
-            public literal s(str v) -> Str&'static;
+            public literal s(v: str) -> Str&'static;
         }
-        intrinsic attribute IntrinsicFunction(Str& signature);
+        intrinsic attribute IntrinsicFunction(signature: Str&);
 
         [IntrinsicType("Pointer")]
         public struct Pointer<T> : ValType where T : Layout
         {
-            nuint addr;
-            Metadata<T> metadata;
+            addr: nuint;
+            metadata: Metadata<T>;
         }
 
         public interface AddressOf<TReturn>
@@ -194,15 +194,15 @@ public sealed partial class ExpressionResolutionTests
         public interface Callable<TReturn, TParams...>
         {
             [OperatorFunction("Callable")]
-            func Invoke(this&, TParams args) -> TReturn;
+            func Invoke(this&, args: TParams) -> TReturn;
         }
 
         [IntrinsicType("Function")]
         public struct Function<TReturn, TParams...> : ValType, Callable<TReturn, TParams...>
         {
-            nuint codeAddress;
+            codeAddress: nuint;
             [IntrinsicFunction("Function.Invoke(TParams...)")]
-            func Callable.Invoke(this&, TParams args) -> TReturn;
+            func Callable.Invoke(this&, args: TParams) -> TReturn;
         }
 
         """;
@@ -217,9 +217,9 @@ public sealed partial class ExpressionResolutionTests
             {
                 public func Test() -> ()
                 {
-                    var a = 42;
-                    var b = true;
-                    var c = "hello";
+                    let a = 42;
+                    let b = true;
+                    let c = "hello";
                 }
             }
             """);
@@ -253,7 +253,7 @@ public sealed partial class ExpressionResolutionTests
             {
                 public func Test() -> ()
                 {
-                    var (x, y) = (10, true);
+                    let (x, y) = (10, true);
                 }
             }
             """);
@@ -292,8 +292,8 @@ public sealed partial class ExpressionResolutionTests
 
                 public func Test() -> ()
                 {
-                    () v = Helper();
-                    var inferredVoid = v;
+                    let v: () = Helper();
+                    let inferredVoid = v;
                     return inferredVoid;
                 }
             }
@@ -312,29 +312,29 @@ public sealed partial class ExpressionResolutionTests
             {
                 public func Test() -> ()
                 {
-                    var add = 10 + 20;
-                    var sub = 30 - 5;
-                    var mul = 4 * 2;
-                    var div = 100 / 10;
-                    var rem = 17 % 5;
+                    let add = 10 + 20;
+                    let sub = 30 - 5;
+                    let mul = 4 * 2;
+                    let div = 100 / 10;
+                    let rem = 17 % 5;
 
-                    var lt = 10 < 20;
-                    var le = 10 <= 20;
-                    var gt = 10 > 20;
-                    var ge = 10 >= 20;
-                    var eq = 10 == 10;
-                    var ne = 10 != 10;
+                    let lt = 10 < 20;
+                    let le = 10 <= 20;
+                    let gt = 10 > 20;
+                    let ge = 10 >= 20;
+                    let eq = 10 == 10;
+                    let ne = 10 != 10;
 
-                    var and = true && false;
-                    var or = true || false;
-                    var not = !true;
+                    let and = true && false;
+                    let or = true || false;
+                    let not = !true;
 
-                    var band = 10 & 2;
-                    var bor = 10 | 2;
-                    var bxor = 10 ^ 2;
-                    var bnot = ~10;
-                    var shl = 1 << 2;
-                    var shr = 8 >> 1;
+                    let band = 10 & 2;
+                    let bor = 10 | 2;
+                    let bxor = 10 ^ 2;
+                    let bnot = ~10;
+                    let shl = 1 << 2;
+                    let shr = 8 >> 1;
                 }
             }
             """);
@@ -350,19 +350,19 @@ public sealed partial class ExpressionResolutionTests
 
             public struct Vector : Add<Vector, Vector>
             {
-                public int32 X;
-                public int32 Y;
+                public X: int32;
+                public Y: int32;
 
-                func Add.Add(this, Vector right) -> Vector
+                func Add.Add(this, right: Vector) -> Vector
                 {
-                    Vector result = default;
+                    let result: Vector = default;
                     return result;
                 }
             }
 
             public struct Host
             {
-                public func Test(Vector a, Vector b) -> Vector
+                public func Test(a: Vector, b: Vector) -> Vector
                 {
                     return a + b;
                 }
@@ -393,18 +393,18 @@ public sealed partial class ExpressionResolutionTests
 
             public extension float32 : Add<int32, float32>
             {
-                func Add.Add(this, int32 rhs) -> float32 { return this; }
+                func Add.Add(this, rhs: int32) -> float32 { return this; }
             }
 
-            public func AddScalar<T, R>(T lhs, int32 rhs) -> R where T : Add<int32, R>
+            public func AddScalar<T, R>(lhs: T, rhs: int32) -> R where T : Add<int32, R>
             {
                 return lhs + rhs;
             }
 
-            public func Test(float32 f, int32 i) -> float32
+            public func Test(f: float32, i: int32) -> float32
             {
-                float32 direct = f + i;
-                float32 generic = AddScalar::<float32, float32>(direct, i);
+                let direct: float32 = f + i;
+                let generic: float32 = AddScalar::<float32, float32>(direct, i);
                 return generic;
             }
             """);
@@ -423,30 +423,30 @@ public sealed partial class ExpressionResolutionTests
 
             public struct Plain
             {
-                public int32 v;
+                public v: int32;
             }
 
-            public func BadStrToBox(Str& s) -> Box<Str>
+            public func BadStrToBox(s: Str&) -> Box<Str>
             {
                 return s as Box<Str>;
             }
 
-            public func BadPrimitive(int32 n) -> bool
+            public func BadPrimitive(n: int32) -> bool
             {
                 return n as bool;
             }
 
-            public func BadBareInterface(Plain p) -> IUnused
+            public func BadBareInterface(p: Plain) -> IUnused
             {
                 return p as IUnused;
             }
 
-            public func BadRefInterface(Plain& p) -> IUnused&
+            public func BadRefInterface(p: Plain&) -> IUnused&
             {
                 return p as IUnused&;
             }
 
-            public func BadConstPtrToMutPtr(int32* p) -> int32 mut*
+            public func BadConstPtrToMutPtr(p: int32*) -> int32 mut*
             {
                 return p as int32 mut*;
             }
@@ -478,12 +478,12 @@ public sealed partial class ExpressionResolutionTests
                 }
             }
 
-            public func TakeMutPtr(nuint mut* ptr) -> () {}
-            public func TakeSlice(uint8[]& bytes) -> () {}
+            public func TakeMutPtr(ptr: nuint mut*) -> () {}
+            public func TakeSlice(bytes: uint8[]&) -> () {}
 
             public func ValidCasts() -> ()
             {
-                mut nuint h = 0;
+                let mut h: nuint = 0;
                 TakeMutPtr((&h) as nuint mut*);
                 TakeSlice("abc" as uint8[]&);
             }
@@ -502,7 +502,7 @@ public sealed partial class ExpressionResolutionTests
             {
                 public func Test() -> ()
                 {
-                    var x = 10 + true;
+                    let x = 10 + true;
                 }
             }
             """);
@@ -521,7 +521,7 @@ public sealed partial class ExpressionResolutionTests
             {
                 public func Test() -> ()
                 {
-                    var x = -true;
+                    let x = -true;
                 }
             }
             """);
@@ -540,7 +540,7 @@ public sealed partial class ExpressionResolutionTests
             {
                 public func Test() -> ()
                 {
-                    int32 x = true;
+                    let x: int32 = true;
                 }
             }
             """);
@@ -557,7 +557,7 @@ public sealed partial class ExpressionResolutionTests
 
             public struct Host
             {
-                public func Foo(int32 x) -> () { }
+                public func Foo(x: int32) -> () { }
 
                 public func Test() -> ()
                 {
@@ -578,7 +578,7 @@ public sealed partial class ExpressionResolutionTests
 
             public struct Host
             {
-                public func Foo(int32 x, int32 y) -> () { }
+                public func Foo(x: int32, y: int32) -> () { }
 
                 public func Test() -> ()
                 {
@@ -641,7 +641,7 @@ public sealed partial class ExpressionResolutionTests
             {
                 public func Test() -> ()
                 {
-                    var x;
+                    let x;
                 }
             }
             """);
@@ -679,7 +679,7 @@ public sealed partial class ExpressionResolutionTests
             {
                 public func Test() -> ()
                 {
-                    var (a, b) = 42;
+                    let (a, b) = 42;
                 }
             }
             """);
@@ -694,19 +694,15 @@ public sealed partial class ExpressionResolutionTests
         var compilation = Compilation.FromSource($$"""
             {{Prelude}}
 
-            public untagged enum UntaggedData
-            {
-                A(int32),
-                B(int32)
-            }
+            public untagged union UntaggedData { v0: int32, v1: bool }
 
             public struct Host
             {
-                public func Test(UntaggedData d) -> ()
+                public func Test(d: untagged UntaggedData) -> ()
                 {
                     match (d)
                     {
-                        A(val) => {},
+                        val: int32 => {},
                         _ => {}
                     }
                 }
@@ -737,14 +733,14 @@ public sealed partial class ExpressionResolutionTests
 
                 public func Run() -> ()
                 {
-                    mut Tuple<> t1;
-                    Tuple<> t2 = ();
-                    mut () t3 = t2;
-                    Tuple<> t4 = new Tuple<>();
-                    var t5 = new Tuple<>();
+                    let mut t1: Tuple<>;
+                    let t2: Tuple<> = ();
+                    let mut t3: () = t2;
+                    let t4: Tuple<> = new Tuple<>();
+                    let t5 = new Tuple<>();
                     t1 = t4;
                     t3 = t5;
-                    var t6 = MakeEmpty();
+                    let t6 = MakeEmpty();
                     t1 = t6;
                 }
             }
@@ -769,22 +765,22 @@ public sealed partial class ExpressionResolutionTests
 
             public struct Boxed
             {
-                public int32 val;
+                public val: int32;
             }
 
-            public func MutateViaAlias(mut &int32 a) -> int32 mut&
+            public func MutateViaAlias(a: mut &int32) -> int32 mut&
             {
                 return &mut a;
             }
 
             public func Run() -> ()
             {
-                mut int32 x = 10;
-                var mr = &mut x;
+                let mut x: int32 = 10;
+                let mr = &mut x;
                 *mr = 20;
 
-                mut Boxed b = new Boxed { val = 5 };
-                var mf = &mut b.val;
+                let mut b: Boxed = new Boxed { val = 5 };
+                let mf = &mut b.val;
                 *mf = 42;
             }
             """);
@@ -802,10 +798,10 @@ public sealed partial class ExpressionResolutionTests
         var badImmComp = Compilation.FromSource($$"""
             {{CompilerTestBed.FullPrelude}}
 
-            public func BadImm(int32 imm, &int32 immAlias) -> ()
+            public func BadImm(imm: int32, immAlias: &int32) -> ()
             {
-                var r1 = &mut imm;
-                var r2 = &mut immAlias;
+                let r1 = &mut imm;
+                let r2 = &mut immAlias;
             }
             """);
 
@@ -817,7 +813,7 @@ public sealed partial class ExpressionResolutionTests
 
             public func BadRValue() -> ()
             {
-                var r = &mut 5;
+                let r = &mut 5;
             }
             """);
 
@@ -828,9 +824,9 @@ public sealed partial class ExpressionResolutionTests
             [IntrinsicType("Layout")] public interface Layout;
             [IntrinsicType("Sized")] public interface Sized : Layout;
             [IntrinsicType("Unsized")] public interface Unsized : Layout;
-            intrinsic attribute IntrinsicType(Str& name);
-            intrinsic attribute IntrinsicFunction(Str& signature);
-            intrinsic attribute OperatorFunction(Str& name);
+            intrinsic attribute IntrinsicType(name: Str&);
+            intrinsic attribute IntrinsicFunction(signature: Str&);
+            intrinsic attribute OperatorFunction(name: Str&);
 
             public interface AddressOf<TReturn>
             {
@@ -844,18 +840,18 @@ public sealed partial class ExpressionResolutionTests
             [IntrinsicType("NUInt")] public struct nuint;
             [IntrinsicType("Slice")] public struct Slice<T, D : int = 1>;
             [IntrinsicType("Metadata")] public struct Metadata<T> where T : Layout;
-            [IntrinsicType("Str")] public struct Str { uint8[] data; }
+            [IntrinsicType("Str")] public struct Str { data: uint8[]; }
             [IntrinsicType("Reference")]
             public struct Reference<T> where T : Layout
             {
-                nuint raw;
-                Metadata<T> metadata;
+                raw: nuint;
+                metadata: Metadata<T>;
             }
             [IntrinsicType("MutableReference")]
             public struct MutableReference<T> where T : Layout
             {
-                nuint raw;
-                Metadata<T> metadata;
+                raw: nuint;
+                metadata: Metadata<T>;
             }
 
             public struct OnlyImm : AddressOf<OnlyImm&>
@@ -863,9 +859,9 @@ public sealed partial class ExpressionResolutionTests
                 func AddressOf.AddressOf(this&) -> OnlyImm& { return default; }
             }
 
-            public func Test(mut OnlyImm o) -> ()
+            public func Test(mut o: OnlyImm) -> ()
             {
-                var r = &mut o;
+                let r = &mut o;
             }
             """);
 
@@ -873,4 +869,142 @@ public sealed partial class ExpressionResolutionTests
         Assert.Contains(noAddrMutComp.Diagnostics, d => d.Code == "MH2002");
     }
 
+    [Fact]
+    public void Tuples_StructuralEqualityAndMemberAccess_ExposeItemForUnnamedAndHideForNamed()
+    {
+        var validComp = Compilation.FromSource($$"""
+            {{CompilerTestBed.FullPrelude}}
+
+            public func Run() -> int32
+            {
+                let named: (a: int32, b: bool) = (10, true);
+                let renamed: (x: int32, y: bool) = named;
+                let mut unnamed: (int32, bool) = renamed;
+                let genericTuple: Tuple<int32, bool> = unnamed;
+                unnamed.item1 = 20;
+
+                let inferredUnnamed = (30, false);
+                let customNamed: (item2: int32, item1: bool) = (1, false);
+                let s1: int32 = named.a;
+                let s2: int32 = renamed.x;
+                let s3: int32 = genericTuple.item1;
+                let s4: int32 = inferredUnnamed.item1;
+                let s5: int32 = customNamed.item2;
+                return s5;
+            }
+            """);
+
+        Assert.False(validComp.HasErrors, string.Join("; ", validComp.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
+
+        var hiddenItemComp = Compilation.FromSource($$"""
+            {{CompilerTestBed.FullPrelude}}
+
+            public func Bad() -> int32
+            {
+                let named: (a: int32, b: bool) = (10, true);
+                return named.item1;
+            }
+            """);
+
+        Assert.True(hiddenItemComp.HasErrors);
+        Assert.Contains(hiddenItemComp.Diagnostics, d => d.Code == "MH2014");
+    }
+
+    [Fact]
+    public void GenericIndexer_Tuple_And_PackUnpacking_And_BoundsCheck()
+    {
+        var validComp = Compilation.FromSource($$"""
+            {{CompilerTestBed.FullPrelude}}
+
+            public struct PackBox<TElements...>
+            {
+                public val...: TElements...;
+            }
+
+            public func Run() -> int32
+            {
+                let tup: (int32, bool) = (10, true);
+                let r0: int32& = tup<0>;
+                let r1: bool& = tup<1>;
+
+                let mut mt: (int32, bool) = (1, false);
+                mt<0> = 42;
+                mt<1> = true;
+
+                let b: PackBox<int32, bool> = default;
+                let x0: int32 = b.val1;
+                let x1: bool = b.val2;
+                let v0: int32 = *r0;
+                return v0;
+            }
+            """);
+
+        Assert.False(validComp.HasErrors, string.Join("; ", validComp.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
+
+        var oobComp = Compilation.FromSource($$"""
+            {{CompilerTestBed.FullPrelude}}
+
+            public func Bad() -> int32
+            {
+                let tup: (int32, bool) = (10, true);
+                return tup<5>;
+            }
+            """);
+
+        Assert.True(oobComp.HasErrors);
+        Assert.Contains(oobComp.Diagnostics, d => d.Code == "MH0600");
+    }
+
+    [Fact]
+    public void GenericIndexer_CustomMap_GenericGetAndGenericSet_MultiAnyKeys()
+    {
+        var validComp = Compilation.FromSource($$"""
+            {{CompilerTestBed.FullPrelude}}
+
+            public struct KeyedMap : GenericGet<int32, 10, "hello">, GenericSet<int32, 10, "hello">
+            {
+                mut stored: int32;
+                func GenericGet.Get(this&) -> int32 { return this.stored; }
+                func GenericSet.Set(this mut&, value: int32) { this.stored = value; }
+            }
+
+            public func Run() -> int32
+            {
+                let mut ob: KeyedMap = default;
+                ob<10, "hello"> = 99;
+                return ob<10, "hello">;
+            }
+            """);
+
+        Assert.False(validComp.HasErrors, string.Join("; ", validComp.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
+    }
+
+    [Fact]
+    public void AnyGenericParameter_And_VariadicFieldConflict_Validation()
+    {
+        var badAnyComp = Compilation.FromSource($$"""
+            {{CompilerTestBed.FullPrelude}}
+
+            public func Bad<K : any>(x: K) -> K
+            {
+                return x;
+            }
+            """);
+
+        Assert.True(badAnyComp.HasErrors);
+        Assert.Contains(badAnyComp.Diagnostics, d => d.Code == "MH0599");
+
+        var badConflictComp = Compilation.FromSource($$"""
+            {{CompilerTestBed.FullPrelude}}
+
+            public struct BadBox<T...>
+            {
+                public val...: T...;
+                public val10: int32;
+            }
+            """);
+
+        Assert.True(badConflictComp.HasErrors);
+        Assert.Contains(badConflictComp.Diagnostics, d => d.Code == "MH0601");
+    }
 }

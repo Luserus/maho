@@ -12,31 +12,31 @@ public sealed partial class MacroTests
         [IntrinsicType("Unsized")]
         public interface Unsized : Layout;
 
-        intrinsic attribute IntrinsicType(Str& name);
+        intrinsic attribute IntrinsicType(name: Str&);
 
-        intrinsic attribute IntrinsicFunction(Str& signature);
+        intrinsic attribute IntrinsicFunction(signature: Str&);
 
-        intrinsic attribute OperatorFunction(Str& name);
+        intrinsic attribute OperatorFunction(name: Str&);
 
 
         [IntrinsicType("NUInt")]
-        public struct nuint { [IntrinsicFunction("NUInt.<nu>")] public literal nu(int v); }
+        public struct nuint { [IntrinsicFunction("NUInt.<nu>")] public literal nu(v: int); }
 
         [IntrinsicType("UInt8")]
-        public struct uint8 { [IntrinsicFunction("UInt8.<u8>")] public literal u8(int v); }
+        public struct uint8 { [IntrinsicFunction("UInt8.<u8>")] public literal u8(v: int); }
 
         [IntrinsicType("Int8")]
-        public struct int8 { [IntrinsicFunction("Int8.<i8>")] public literal i8(int v); }
+        public struct int8 { [IntrinsicFunction("Int8.<i8>")] public literal i8(v: int); }
 
         [IntrinsicType("Int32")]
         public struct int32 : Add<int32>, Mul<int32>
         {
             [IntrinsicFunction("Int32.Add(Int32, Int32)")]
-            func Add.Add(this, int32 right) -> int32;
+            func Add.Add(this, right: int32) -> int32;
             [IntrinsicFunction("Int32.Multiply(Int32, Int32)")]
-            func Mul.Mul(this, int32 right) -> int32;
+            func Mul.Mul(this, right: int32) -> int32;
             [IntrinsicFunction("Int32.<i32>")]
-            public literal i32(int v);
+            public literal i32(v: int);
         }
 
         [IntrinsicType("Slice")]
@@ -48,26 +48,26 @@ public sealed partial class MacroTests
         [IntrinsicType("Reference")]
         public struct Reference<T> where T : Layout
         {
-            nuint raw;
-            Metadata<T> metadata;
+            raw: nuint;
+            metadata: Metadata<T>;
         }
 
         [IntrinsicType("Int64")]
-        public struct int64 { [IntrinsicFunction("Int64.<i64>")] public literal i64(int v); }
+        public struct int64 { [IntrinsicFunction("Int64.<i64>")] public literal i64(v: int); }
 
         [IntrinsicType("Str")]
         public struct Str
         {
-            uint8[] data;
+            data: uint8[];
             [IntrinsicFunction("Str.<s>")]
-            public literal s(str v) -> Str&'static;
+            public literal s(v: str) -> Str&'static;
         }
 
         [IntrinsicType("Pointer")]
         public struct Pointer<T> where T : Layout
         {
-            nuint addr;
-            Metadata<T> metadata;
+            addr: nuint;
+            metadata: Metadata<T>;
         }
 
         [IntrinsicType("ValueType")]
@@ -79,28 +79,28 @@ public sealed partial class MacroTests
         public interface Callable<TReturn, TParams...>
         {
             [OperatorFunction("Callable")]
-            func Invoke(this&, TParams args) -> TReturn;
+            func Invoke(this&, args: TParams) -> TReturn;
         }
 
         [IntrinsicType("Function")]
         public struct Function<TReturn, TParams...> : ValType, Callable<TReturn, TParams...>
         {
-            nuint codeAddress;
+            codeAddress: nuint;
             [IntrinsicFunction("Function.Invoke(TParams...)")]
-            func Callable.Invoke(this&, TParams args) -> TReturn;
+            func Callable.Invoke(this&, args: TParams) -> TReturn;
         }
 
 
         public interface Add<T>
         {
             [OperatorFunction("Addition")]
-            func Add(this, int32 right) -> int32;
+            func Add(this, right: int32) -> int32;
         }
 
         public interface Mul<T>
         {
             [OperatorFunction("Multiplication")]
-            func Mul(this, int32 right) -> int32;
+            func Mul(this, right: int32) -> int32;
         }
         """;
 
@@ -172,7 +172,7 @@ public sealed partial class MacroTests
 
             public macro $swap {
                 ($a: ident, $b: ident) => {
-                    var temp = $a;
+                    let temp = $a;
                     $a = $b;
                     $b = temp;
                 }
@@ -182,8 +182,8 @@ public sealed partial class MacroTests
             {
                 public func Test() -> ()
                 {
-                    mut int32 x = 1;
-                    mut int32 y = 2;
+                    let mut x: int32 = 1;
+                    let mut y: int32 = 2;
                     $swap(x, y);
                 }
             }
@@ -217,7 +217,7 @@ public sealed partial class MacroTests
 
             public macro $swap {
                 ($a: ident, $b: ident) => {
-                    var temp = $a;
+                    let temp = $a;
                     $a = $b;
                     $b = temp;
                 }
@@ -227,9 +227,9 @@ public sealed partial class MacroTests
             {
                 public func Test() -> ()
                 {
-                    mut int32 x = 1;
-                    mut int32 y = 2;
-                    int32 temp = 999;
+                    let mut x: int32 = 1;
+                    let mut y: int32 = 2;
+                    let temp: int32 = 999;
                     $swap(x, y);
                 }
             }
@@ -255,7 +255,7 @@ public sealed partial class MacroTests
 
             public macro $swap {
                 ($a: ident, $b: ident) => {
-                    var temp = $a;
+                    let temp = $a;
                     $a = $b;
                     $b = temp;
                 }
@@ -265,8 +265,8 @@ public sealed partial class MacroTests
             {
                 public func Test() -> ()
                 {
-                    mut int32 temp = 1;
-                    mut int32 other = 2;
+                    let mut temp: int32 = 1;
+                    let mut other: int32 = 2;
                     $swap(temp, other);
                 }
             }
@@ -291,7 +291,7 @@ public sealed partial class MacroTests
 
             public macro $swap {
                 ($a: ident, $b: ident) => {
-                    var temp = $a;
+                    let temp = $a;
                     $a = $b;
                     $b = temp;
                 }
@@ -301,10 +301,10 @@ public sealed partial class MacroTests
             {
                 public func Test() -> ()
                 {
-                    mut int32 x = 1;
-                    mut int32 y = 2;
-                    mut int32 a = 3;
-                    mut int32 b = 4;
+                    let mut x: int32 = 1;
+                    let mut y: int32 = 2;
+                    let mut a: int32 = 3;
+                    let mut b: int32 = 4;
                     $swap(x, y);
                     $swap(a, b);
                 }
@@ -323,8 +323,8 @@ public sealed partial class MacroTests
     {
         var compilation = Compilation.FromSource("""
             public macro $Point2D {
-                int32 x;
-                int32 y;
+                x: int32;
+                y: int32;
             }
 
             public struct Point
@@ -370,7 +370,7 @@ public sealed partial class MacroTests
 
                 public func Test() -> ()
                 {
-                    List arr = $wrap(10, 20, 30);
+                    let arr: List = $wrap(10, 20, 30);
                 }
             }
             """);
@@ -398,7 +398,7 @@ public sealed partial class MacroTests
                 }
             }
 
-            public func print(int32 v) -> () { }
+            public func print(v: int32) -> () { }
 
             public struct Host
             {
@@ -502,7 +502,7 @@ public sealed partial class MacroTests
             {
                 public func Test() -> int32
                 {
-                    int32 a = $valid();
+                    let a: int32 = $valid();
                     $Invalid;
                     return a;
                 }

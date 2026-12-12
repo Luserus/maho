@@ -21,21 +21,29 @@ internal sealed class ConstantFoldingPass : ResolutionPass
     private static int constContextDepth;
     [ThreadStatic]
     private static HashSet<BinaryExpression>? reportedWarnings;
+    [ThreadStatic]
+    private static HashSet<SyntaxNode>? activeInvalidConstNodes;
 
     /// <summary>
     /// Folds compile-time constant expressions across constant declarations, globals, fields,
     /// functions, methods, and property accessors, caching results in <paramref name="context"/>.
     /// </summary>
     /// <param name="context">The active semantic resolution context.</param>
-    public override void Resolve(ResolutionContext context)
+    public override void Resolve(ResolutionContext context) => FoldAll(context, invalidConstNodes: null);
+
+    /// <summary>
+    /// Folds compile-time constant expressions while skipping roots flagged invalid by boundary validation.
+    /// </summary>
+    internal static void FoldAll(ResolutionContext context, HashSet<SyntaxNode>? invalidConstNodes)
     {
         reportedWarnings = [];
+        activeInvalidConstNodes = invalidConstNodes;
         try
         {
             // 0. Evaluate dedicated constants
             foreach (var constant in context.ConstantSymbols)
             {
-                if (constant.Syntax?.Value is { } valExpr)
+                if (constant.Syntax?.Value is { } valExpr && activeInvalidConstNodes?.Contains(valExpr) != true)
                 {
                     constContextDepth++;
                     try
@@ -71,7 +79,8 @@ internal sealed class ConstantFoldingPass : ResolutionPass
             // 1. Evaluate globals
             foreach (var global in context.GlobalVariableSymbols)
             {
-                if (global.Syntax?.Declarator.Initializer?.Initializer is { } initExpr)
+                if (global.Syntax?.Declarator.Initializer?.Initializer is { } initExpr &&
+                    activeInvalidConstNodes?.Contains(initExpr) != true)
                 {
                     bool isConst = global.Flags.HasFlag(VariableFlags.Const);
                     if (isConst) constContextDepth++;
@@ -83,7 +92,8 @@ internal sealed class ConstantFoldingPass : ResolutionPass
             // 2. Evaluate fields
             foreach (var field in context.FieldSymbols)
             {
-                if (field.Syntax?.Declarator.Initializer?.Initializer is { } initExpr)
+                if (field.Syntax?.Declarator.Initializer?.Initializer is { } initExpr &&
+                    activeInvalidConstNodes?.Contains(initExpr) != true)
                 {
                     bool isConst = field.Flags.HasFlag(VariableFlags.Const);
                     if (isConst) constContextDepth++;
@@ -95,7 +105,14 @@ internal sealed class ConstantFoldingPass : ResolutionPass
             // 3. Evaluate functions
             foreach (var fn in context.FunctionSymbols)
             {
-                if (fn.Syntax?.Body is { } body)
+                if (context.IsPhase1Staging &&
+                    !fn.Flags.HasFlag(FunctionFlags.Const) &&
+                    !fn.Flags.HasFlag(FunctionFlags.ConstOnly) &&
+                    !fn.Flags.HasFlag(FunctionFlags.Intrinsic) &&
+                    fn.IntrinsicConstSignature is null)
+                    continue;
+
+                if (fn.Syntax?.Body is { } body && activeInvalidConstNodes?.Contains(body) != true)
                 {
                     currentFunction = fn;
                     currentMethod = null;
@@ -113,7 +130,15 @@ internal sealed class ConstantFoldingPass : ResolutionPass
             // 4. Evaluate methods
             foreach (var method in context.MethodSymbols)
             {
-                if (method.Syntax?.Body is { } body)
+                if (context.IsPhase1Staging &&
+                    !method.Flags.HasFlag(FunctionFlags.Const) &&
+                    !method.Flags.HasFlag(FunctionFlags.ConstOnly) &&
+                    !method.Flags.HasFlag(FunctionFlags.Intrinsic) &&
+                    method.IntrinsicConstSignature is null &&
+                    !(method.Parent is { } mp && context.GetTypeSymbol(mp)?.Flags.HasFlag(TypeFlags.ConstOnly) == true))
+                    continue;
+
+                if (method.Syntax?.Body is { } body && activeInvalidConstNodes?.Contains(body) != true)
                 {
                     currentFunction = null;
                     currentMethod = method;
@@ -131,11 +156,19 @@ internal sealed class ConstantFoldingPass : ResolutionPass
             // 5. Evaluate properties
             foreach (var prop in context.PropertySymbols)
             {
+                if (context.IsPhase1Staging &&
+                    !prop.Flags.HasFlag(FunctionFlags.Const) &&
+                    !prop.Flags.HasFlag(FunctionFlags.ConstOnly) &&
+                    !prop.Flags.HasFlag(FunctionFlags.Intrinsic) &&
+                    prop.IntrinsicConstSignature is null &&
+                    !(prop.Parent is { } pp && context.GetTypeSymbol(pp)?.Flags.HasFlag(TypeFlags.ConstOnly) == true))
+                    continue;
+
                 if (prop.Syntax is not null)
                 {
                     foreach (var acc in prop.Syntax.Body.Accessors)
                     {
-                        if (acc.Body is { } body)
+                        if (acc.Body is { } body && activeInvalidConstNodes?.Contains(body) != true)
                             EvaluateBody(body, context);
                     }
                 }
@@ -144,6 +177,7 @@ internal sealed class ConstantFoldingPass : ResolutionPass
         finally
         {
             reportedWarnings = null;
+            activeInvalidConstNodes = null;
             constContextDepth = 0;
         }
     }
@@ -163,7 +197,7 @@ internal sealed class ConstantFoldingPass : ResolutionPass
     }
 
     /// <summary>Evaluates constant initializers and expressions across a list of local statements.</summary>
-    private static void EvaluateLocals(System.Collections.Generic.IReadOnlyList<Local> locals, ResolutionContext context)
+    private static void EvaluateLocals(IReadOnlyList<Local> locals, ResolutionContext context)
     {
         foreach (var local in locals)
         {
@@ -222,7 +256,7 @@ internal sealed class ConstantFoldingPass : ResolutionPass
 
     /// <summary>
     /// Dispatches uncached constant evaluation based on expression syntax, delegating composite
-    /// and <c>const</c>-block expressions to <see cref="Maho.Resolution.Const.MahoConstEvaluator"/>.
+    /// and <c>const</c>-block expressions to <see cref="Const.MahoConstEvaluator"/>.
     /// </summary>
     private static ConstantValue EvaluateCore(Expression expr, ResolutionContext context)
     {
@@ -327,19 +361,23 @@ internal sealed class ConstantFoldingPass : ResolutionPass
                 return ConstantValue.None;
 
             case ConstExpression constExpr:
+                if (activeInvalidConstNodes?.Contains(constExpr) == true)
+                    return ConstantValue.None;
                 constContextDepth++;
                 try
                 {
-                    return new Maho.Resolution.Const.MahoConstEvaluator(context, reportErrors: true).EvaluateExpression(constExpr);
+                    return new Const.MahoConstEvaluator(context, reportErrors: true).EvaluateExpression(constExpr);
                 }
                 finally
                 {
                     constContextDepth--;
                 }
 
-            case CallExpression or ConstructorCallExpression or ObjectInitializerExpression or VariantCreationExpression or ArrayCreationExpression or CollectionExpression or TupleExpression or MemberAccessExpression or IndexExpression or MatchExpression or ForExpression:
+            case CallExpression or ConstructorCallExpression or ObjectInitializerExpression or VariantCreationExpression or ArrayCreationExpression or CollectionExpression or TupleExpression or MemberAccessExpression or IndexExpression or GenericIndexExpression or PackIndexExpression or MatchExpression or ForExpression:
+                if (activeInvalidConstNodes?.Contains(expr) == true)
+                    return ConstantValue.None;
                 if (constContextDepth > 0 || expr is CallExpression or ObjectInitializerExpression or VariantCreationExpression or ConstructorCallExpression)
-                    return new Maho.Resolution.Const.MahoConstEvaluator(context, reportErrors: constContextDepth > 0).EvaluateExpression(expr);
+                    return new Const.MahoConstEvaluator(context, reportErrors: constContextDepth > 0).EvaluateExpression(expr);
                 return ConstantValue.None;
 
             default:
@@ -624,6 +662,15 @@ internal sealed class ConstantFoldingPass : ResolutionPass
     private static ConstantValue EvaluateIf(IfExpression ifExpr, ResolutionContext context)
     {
         var cond = Evaluate(ifExpr.Condition, context);
+        if (ifExpr.IsConst)
+        {
+            if (cond.IsTrue)
+                return Evaluate(ifExpr.ThenExpression, context);
+            if (cond.IsFalse)
+                return ifExpr.ElseExpression is { } ce ? Evaluate(ce.Expression, context) : ConstantValue.Unit;
+            return ConstantValue.None;
+        }
+
         var thenVal = Evaluate(ifExpr.ThenExpression, context);
         var elseVal = ifExpr.ElseExpression is { } elseExpr ? Evaluate(elseExpr.Expression, context) : ConstantValue.None;
 

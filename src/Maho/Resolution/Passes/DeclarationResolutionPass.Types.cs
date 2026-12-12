@@ -34,10 +34,27 @@ internal sealed partial class DeclarationResolutionPass
 
             context.ResolvedTree.AddReference(clause.GenericParameter, ResolutionContext.GetHandle(parameter));
 
+            if (parameter.ParameterKind is not (GenericParameterKind.Type or GenericParameterKind.This or GenericParameterKind.Lifetime))
+            {
+                context.Diagnostics.ReportInvalidWhereConstraintTarget(
+                    clause.GetSpan() ?? clause.GenericParameter.GetSpan() ?? default,
+                    parameter.Name.Text,
+                    clause.GetSource());
+                continue;
+            }
+
             foreach (var constraint in clause.Constraints)
             {
                 if (constraint is TypeTypeConstraint typeConstraint)
                 {
+                    if (parameter.ParameterKind == GenericParameterKind.Lifetime)
+                    {
+                        context.Diagnostics.ReportInvalidWhereConstraintTarget(
+                            typeConstraint.GetSpan() ?? clause.GenericParameter.GetSpan() ?? default,
+                            parameter.Name.Text,
+                            clause.GetSource());
+                        continue;
+                    }
                     var paramSelfRef = TypeRef.Resolved(ResolutionContext.GetHandle(parameter));
                     var resolved = ResolveType(typeConstraint.Type, scope, isTraitBoundContext: true, implicitThisTarget: paramSelfRef, isConformanceOrConstraintContext: true);
                     parameter.Constraints.Add(resolved);
@@ -276,6 +293,58 @@ internal sealed partial class DeclarationResolutionPass
             };
             return TypeRef.Literal(litKind, litArg.Expression.Literal.Value);
         }
+
+        if (syntax is PackIndexTypeSyntax packIdx)
+        {
+            var packType = ResolveType(packIdx.PackType, scope, reportDiagnostics);
+            ResolveExpression(packIdx.IndexExpression, scope, default);
+            var (constIdx, idxParamH, idxDisplay) = TryExtractPackIndexInfo(packIdx.IndexExpression);
+
+            if (reportDiagnostics && ResolutionContext.ContainsAnyGenericParameter(context, packType, out var anyParam))
+            {
+                context.Diagnostics.ReportInvalidAnyGenericParameterUsage(
+                    packIdx.PackType.GetSpan() ?? packIdx.GetSpan() ?? default,
+                    anyParam,
+                    "as a pack indexing target",
+                    packIdx.GetSource());
+                return TypeRef.Error;
+            }
+
+            if (!packType.IsError && !packType.IsUnresolved && packType.SpecialType is not TupleSemanticType and not PackIndexSemanticType)
+            {
+                bool isVariadicGp = packType.Handle is { Kind: SymbolKind.GenericParameter } gpH &&
+                    context.GetGenericParameterSymbol(gpH) is { IsVariadic: true };
+                if (!isVariadicGp)
+                {
+                    if (reportDiagnostics)
+                    {
+                        context.Diagnostics.ReportPackIndexError(
+                            packIdx.PackType.GetSpan() ?? packIdx.GetSpan() ?? default,
+                            $"cannot index non-pack type '{packType.ToDisplayString(context)}' with '...[...]'",
+                            $"'{packType.ToDisplayString(context)}' is not a variadic type pack",
+                            "use a variadic generic type parameter 'TPack...'",
+                            packIdx.GetSource());
+                    }
+                    return TypeRef.Error;
+                }
+            }
+
+            if (packType.SpecialType is TupleSemanticType tup && constIdx is { } ci && (ci < 0 || ci >= tup.Elements.Count))
+            {
+                if (reportDiagnostics)
+                {
+                    context.Diagnostics.ReportPackIndexError(
+                        packIdx.IndexExpression.GetSpan() ?? packIdx.GetSpan() ?? default,
+                        $"pack index {ci} is out of bounds for tuple of length {tup.Elements.Count}",
+                        $"index {ci} out of bounds [0..{tup.Elements.Count})",
+                        null,
+                        packIdx.GetSource());
+                }
+                return TypeRef.Error;
+            }
+
+            return TypeRef.PackIndex(packType, constIdx, idxParamH, packIdx.IndexExpression, idxDisplay);
+        }
         if (syntax is FunctionTypeSyntax fnSyntax)
         {
             TypeRef ret;
@@ -296,16 +365,6 @@ internal sealed partial class DeclarationResolutionPass
 
             context.RecordIntrinsicTypeReference(fnSyntax, KnownIntrinsics.Function);
             return TypeRef.Function(ret, paramTypes);
-        }
-
-        if (syntax is SimpleType simple && (simple.Name.MatchingKind == MatchingKeywordKind.Var || simple.Name.Value == "var"))
-        {
-            if (allowInference)
-                return TypeRef.Inferred;
-
-            var varRes = ResolveTypeName(syntax, scope, reportDiagnostics);
-            CheckUntaggedUsage(varRes, syntax, isUntaggedContext, reportDiagnostics);
-            return varRes;
         }
 
         if (syntax is UnionType union)
@@ -343,24 +402,6 @@ internal sealed partial class DeclarationResolutionPass
             }
             context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Tuple, out var tupleHandle);
             context.RecordIntrinsicTypeReference(tuple, KnownIntrinsics.Tuple);
-            return TypeRef.Tuple(elements, tupleHandle != default ? tupleHandle : null);
-        }
-
-        if (syntax is UniformTupleType uniform)
-        {
-            var elemType = ResolveType(uniform.ElementType, scope, reportDiagnostics);
-            var elements = new List<TupleElement>(uniform.Elements.Count);
-
-            foreach (var elem in uniform.Elements)
-                elements.Add(new TupleElement(elemType, elem.Name.Value));
-
-            if (context.DiscoveredIntrinsics.IntrinsicTypeAttribute is not null && !context.DiscoveredIntrinsics.Contains(KnownIntrinsics.Tuple))
-            {
-                if (reportDiagnostics)
-                    context.Diagnostics.ReportMissingIntrinsicForSyntax(uniform.GetSpan() ?? default, "tuple type syntax", KnownIntrinsics.Tuple, uniform.GetSource());
-            }
-            context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Tuple, out var tupleHandle);
-            context.RecordIntrinsicTypeReference(uniform, KnownIntrinsics.Tuple);
             return TypeRef.Tuple(elements, tupleHandle != default ? tupleHandle : null);
         }
 
@@ -433,13 +474,14 @@ internal sealed partial class DeclarationResolutionPass
                 var inner = ResolveType(prefixModified.Type, scope, reportDiagnostics, allowInference, isUntaggedContext: true);
                 if (reportDiagnostics && !inner.IsError)
                 {
-                    bool isSumType = inner.Kind == TypeRefKind.Union || inner.SpecialType is UnionSemanticType;
-                    if (!isSumType && inner.Handle is { } h)
+                    bool isUnionType = inner.Kind == TypeRefKind.Union || inner.SpecialType is UnionSemanticType;
+                    if (!isUnionType && inner.Handle is { } h)
                     {
-                        var sym = context.GetTypeSymbol(h);
-                        isSumType = sym is ISumTypeSymbol;
+                        var sym = context.GetSymbol(context.UnwrapAlias(h));
+                        isUnionType = (sym is TypeSymbol ts && ts.TypeKind == TypeKind.Union) ||
+                                      (sym is NestedTypeSymbol nts && nts.TypeKind == TypeKind.Union);
                     }
-                    if (!isSumType)
+                    if (!isUnionType)
                     {
                         context.Diagnostics.ReportInvalidModifier(
                             prefixModified.Modifier.GetSpan() ?? default,
@@ -1200,4 +1242,53 @@ internal sealed partial class DeclarationResolutionPass
         }
     }
 
+    /// <summary> Extracts compile-time integer index, generic parameter handle, and display text for a pack index expression. </summary>
+    private (int? ConstIndex, SymbolHandle? ParamHandle, string Display) TryExtractPackIndexInfo(Expression expr)
+    {
+        if (expr is ParenthesizedExpression paren)
+            return TryExtractPackIndexInfo(paren.Expression);
+
+        if (expr is LiteralExpression lit && lit.Literal.Kind is TokenKind.Integer or TokenKind.SuffixedInteger)
+        {
+            var text = lit.Literal.ValueWithoutSuffix;
+            if (int.TryParse(text, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out int parsed))
+                return (parsed, null, text);
+            return (null, null, text);
+        }
+
+        if (expr is NamedExpression named && context.ResolvedTree.TryGetReference(named, out var h))
+        {
+            if (h.Kind == SymbolKind.GenericParameter)
+                return (null, h, named.Identifier.Value);
+
+            if (context.GetSymbol(h) is ConstantSymbol cs && cs.Value.Kind == ConstantValueKind.Int &&
+                cs.Value.AsInt >= int.MinValue && cs.Value.AsInt <= int.MaxValue)
+            {
+                int val = (int)cs.Value.AsInt;
+                return (val, null, val.ToString());
+            }
+        }
+
+        var folded = Passes.ConstantFoldingPass.Evaluate(expr, context);
+        if (folded.Kind == ConstantValueKind.Int && folded.AsInt >= int.MinValue && folded.AsInt <= int.MaxValue)
+        {
+            int val = (int)folded.AsInt;
+            return (val, null, val.ToString());
+        }
+
+        return (null, null, expr.ToString() ?? "?");
+    }
+
+    /// <summary> Reports <c>MH0599</c> if <paramref name="type"/> uses an <c>: any</c> generic parameter in a value position. </summary>
+    private void CheckNoAnyGenericParameterInType(TypeRef type, SyntaxNode? syntax, string contextDescription)
+    {
+        if (ResolutionContext.ContainsAnyGenericParameter(context, type, out var paramName))
+        {
+            context.Diagnostics.ReportInvalidAnyGenericParameterUsage(
+                syntax?.GetSpan() ?? default,
+                paramName,
+                contextDescription,
+                syntax?.GetSource());
+        }
+    }
 }

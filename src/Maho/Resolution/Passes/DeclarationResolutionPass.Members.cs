@@ -82,6 +82,7 @@ internal sealed partial class DeclarationResolutionPass
         else
         {
             symbol.ReturnType = ResolveType(symbol.Syntax.Signature.ReturnType, scope, allowInference: false);
+            CheckNoAnyGenericParameterInType(symbol.ReturnType, symbol.Syntax.Signature.ReturnType, "as a return type");
         }
 
         ResolveTypeConstraints(symbol.Syntax.Signature.Constraints, symbol.GenericParameters, scope);
@@ -442,6 +443,7 @@ internal sealed partial class DeclarationResolutionPass
         else
         {
             symbol.ReturnType = ResolveType(symbol.Syntax.Signature.ReturnType, scope, allowInference: false);
+            CheckNoAnyGenericParameterInType(symbol.ReturnType, symbol.Syntax.Signature.ReturnType, "as a return type");
         }
 
         ResolveTypeConstraints(symbol.Syntax.Signature.Constraints, symbol.GenericParameters, scope);
@@ -567,6 +569,7 @@ internal sealed partial class DeclarationResolutionPass
             symbol.EnclosingScope,
             isUntaggedContext: isUntagged,
             allowAlias: symbol.IsReceiver ? AliasAllowance.None : AliasAllowance.SafeOnly);
+        CheckNoAnyGenericParameterInType(paramType, symbol.Syntax.Declarator.Type, "as a parameter type");
         if (isUntagged)
             paramType = TypeRef.Untagged(paramType);
         var (normalizedParamType, isAlias) = ParameterSymbol.NormalizeAliasParameterType(paramType, hasMutModifier);
@@ -759,18 +762,51 @@ internal sealed partial class DeclarationResolutionPass
 
         TypeRef? resolvedType = null;
         bool isTupleDestructuring = syntax.Declarator.Identifier is TupleName;
-        if (isTupleDestructuring && syntax.Type is TupleType tupleType)
+        if (isTupleDestructuring && syntax.Declarator.Identifier is TupleName tupleDeclarator && syntax.Type is TupleType tupleType)
         {
             var matchedElement = tupleType.Elements.FirstOrDefault(e => e.Name != null && context.GetScopedSymbolName(new SimpleName(e.Name)).Last == symbol.Name);
+            if (matchedElement is null)
+            {
+                for (int ti = 0; ti < tupleDeclarator.Elements.Count && ti < tupleType.Elements.Count; ti++)
+                {
+                    if (context.GetScopedSymbolName(tupleDeclarator.Elements[ti]).Last == symbol.Name)
+                    {
+                        matchedElement = tupleType.Elements[ti];
+                        break;
+                    }
+                }
+            }
 
             if (matchedElement != null)
+            {
                 resolvedType = ResolveType(matchedElement.Type, symbol.EnclosingScope, allowInference: false, isUntaggedContext: isUntagged);
+                CheckNoAnyGenericParameterInType(
+                    resolvedType.Value,
+                    matchedElement.Type,
+                    symbol is FieldSymbol ? "as a field type" : "as a variable type");
+            }
         }
 
         var allowLocalAlias = symbol is LocalVariableSymbol && !isTupleDestructuring
             ? AliasAllowance.All
             : AliasAllowance.None;
-        var actualType = resolvedType ?? ResolveType(syntax.Type, symbol.EnclosingScope, allowInference: allowInference, isUntaggedContext: isUntagged, allowAlias: allowLocalAlias);
+        TypeRef actualType;
+        if (resolvedType is { } explicitElemType)
+        {
+            actualType = explicitElemType;
+        }
+        else if (syntax.Type is null)
+        {
+            actualType = allowInference ? TypeRef.Inferred : TypeRef.Error;
+        }
+        else
+        {
+            actualType = ResolveType(syntax.Type, symbol.EnclosingScope, allowInference: allowInference, isUntaggedContext: isUntagged, allowAlias: allowLocalAlias);
+            CheckNoAnyGenericParameterInType(
+                actualType,
+                syntax.Type,
+                symbol is FieldSymbol ? "as a field type" : "as a variable type");
+        }
         if (isUntagged)
             actualType = TypeRef.Untagged(actualType);
         setType(actualType);
@@ -823,6 +859,7 @@ internal sealed partial class DeclarationResolutionPass
 
         symbol.Attributes = ResolveAttributes(symbol.Syntax.Attributes, symbol.EnclosingScope);
         symbol.Type = ResolveType(symbol.Syntax.Type, symbol.EnclosingScope);
+        CheckNoAnyGenericParameterInType(symbol.Type, symbol.Syntax.Type, "as a property type");
 
         foreach (var accessor in symbol.Syntax.Body.Accessors)
         {
@@ -898,7 +935,9 @@ internal sealed partial class DeclarationResolutionPass
     /// <summary>Resolves the type, attributes, alias initialization rule, and initializer of a variable declaration syntax node.</summary>
     private void ResolveDeclarationSyntax(VariableDeclaration syntax, Scope scope, SymbolHandle containingFunction)
     {
-        var resolvedType = ResolveType(syntax.Type, scope, allowInference: true, allowAlias: syntax.Declarator.Identifier is not TupleName ? AliasAllowance.All : AliasAllowance.None);
+        var resolvedType = syntax.Type is null
+            ? TypeRef.Inferred
+            : ResolveType(syntax.Type, scope, allowInference: true, allowAlias: syntax.Declarator.Identifier is not TupleName ? AliasAllowance.All : AliasAllowance.None);
         bool isInferred = resolvedType.IsInferred;
 
         if (!resolvedVariableAttributes.TryGetValue((syntax, scope), out _))

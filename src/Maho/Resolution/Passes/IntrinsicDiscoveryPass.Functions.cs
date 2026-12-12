@@ -285,6 +285,45 @@ internal sealed partial class IntrinsicDiscoveryPass
                 }
                 break;
 
+            // GenericGet & GenericGetMut
+            case OperatorKind.GenericGet:
+            case OperatorKind.GenericGetMut:
+                if (isStatic)
+                {
+                    context.Diagnostics.ReportInvalidOperatorFunctionSignature(sigSpan, fullName, "must be declared as an instance method", source);
+                    return;
+                }
+                if (paramCount != 0)
+                {
+                    context.Diagnostics.ReportInvalidOperatorFunctionSignature(sigSpan, fullName, "cannot accept runtime parameters", source);
+                    return;
+                }
+                if (isVoidReturn)
+                {
+                    context.Diagnostics.ReportInvalidOperatorFunctionSignature(sigSpan, fullName, "return type cannot be void", source);
+                    return;
+                }
+                break;
+
+            // GenericSet
+            case OperatorKind.GenericSet:
+                if (isStatic)
+                {
+                    context.Diagnostics.ReportInvalidOperatorFunctionSignature(sigSpan, fullName, "must be declared as an instance method", source);
+                    return;
+                }
+                if (paramCount != 1)
+                {
+                    context.Diagnostics.ReportInvalidOperatorFunctionSignature(sigSpan, fullName, "must accept exactly 1 value parameter", source);
+                    return;
+                }
+                if (!isVoidReturn)
+                {
+                    context.Diagnostics.ReportInvalidOperatorFunctionSignature(sigSpan, fullName, "return type must be void", source);
+                    return;
+                }
+                break;
+
             // Assignment & Compound Assignments
             case OperatorKind.Assignment:
             case OperatorKind.AdditionAssignment:

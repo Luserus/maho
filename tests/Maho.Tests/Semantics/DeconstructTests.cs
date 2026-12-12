@@ -10,20 +10,20 @@ public sealed class DeconstructTests
         [IntrinsicType("Unsized")]
         public interface Unsized : Layout;
 
-        intrinsic attribute IntrinsicType(Str& name);
-        intrinsic attribute IntrinsicFunction(Str& signature);
-        intrinsic attribute OperatorFunction(Str& name);
+        intrinsic attribute IntrinsicType(name: Str&);
+        intrinsic attribute IntrinsicFunction(signature: Str&);
+        intrinsic attribute OperatorFunction(name: Str&);
 
         [IntrinsicType("UInt8")]
-        public struct uint8 { [IntrinsicFunction("UInt8.<u8>")] public literal u8(int v); }
+        public struct uint8 { [IntrinsicFunction("UInt8.<u8>")] public literal u8(v: int); }
         [IntrinsicType("Int8")]
-        public struct int8 { [IntrinsicFunction("Int8.<i8>")] public literal i8(int v); }
+        public struct int8 { [IntrinsicFunction("Int8.<i8>")] public literal i8(v: int); }
         [IntrinsicType("Int32")]
-        public struct int32 { [IntrinsicFunction("Int32.<i32>")] public literal i32(int v); }
+        public struct int32 { [IntrinsicFunction("Int32.<i32>")] public literal i32(v: int); }
         [IntrinsicType("Int64")]
-        public struct int64 { [IntrinsicFunction("Int64.<i64>")] public literal i64(int v); }
+        public struct int64 { [IntrinsicFunction("Int64.<i64>")] public literal i64(v: int); }
         [IntrinsicType("NUInt")]
-        public struct nuint { [IntrinsicFunction("NUInt.<nu>")] public literal nu(int v); }
+        public struct nuint { [IntrinsicFunction("NUInt.<nu>")] public literal nu(v: int); }
         [IntrinsicType("Bool")]
         public struct bool;
 
@@ -42,8 +42,8 @@ public sealed class DeconstructTests
         [IntrinsicType("Reference")]
         public struct Reference<T> : Arrow<T&> where T : Layout
         {
-            nuint raw;
-            Metadata<T> metadata;
+            raw: nuint;
+            metadata: Metadata<T>;
 
             func Arrow.Arrow(this&) -> T&
             {
@@ -54,16 +54,16 @@ public sealed class DeconstructTests
         [IntrinsicType("Str")]
         public struct Str
         {
-            uint8[] data;
+            data: uint8[];
             [IntrinsicFunction("Str.<s>")]
-            public literal s(str v) -> Str&'static;
+            public literal s(v: str) -> Str&'static;
         }
 
         [IntrinsicType("Pointer")]
         public struct Pointer<T> where T : Layout
         {
-            nuint addr;
-            Metadata<T> metadata;
+            addr: nuint;
+            metadata: Metadata<T>;
         }
 
         [IntrinsicType("ValueType")]
@@ -75,15 +75,15 @@ public sealed class DeconstructTests
         public interface Callable<TReturn, TParams...>
         {
             [OperatorFunction("Callable")]
-            func Invoke(this&, TParams args) -> TReturn;
+            func Invoke(this&, args: TParams) -> TReturn;
         }
 
         [IntrinsicType("Function")]
         public struct Function<TReturn, TParams...> : ValType, Callable<TReturn, TParams...>
         {
-            nuint codeAddress;
+            codeAddress: nuint;
             [IntrinsicFunction("Function.Invoke(TParams...)")]
-            func Callable.Invoke(this&, TParams args) -> TReturn;
+            func Callable.Invoke(this&, args: TParams) -> TReturn;
         }
 
 
@@ -107,7 +107,7 @@ public sealed class DeconstructTests
         var compilation = Compilation.FromSource(Prelude + """
             public func Test() -> ()
             {
-                var (a, b) = (10, 20);
+                let (a, b) = (10, 20);
             }
             """);
 
@@ -124,8 +124,8 @@ public sealed class DeconstructTests
         var compilation = Compilation.FromSource(Prelude + """
             public struct Point : Deconstruct<int32, int32>
             {
-                public int32 x;
-                public int32 y;
+                public x: int32;
+                public y: int32;
 
                 func Deconstruct.Deconstruct(this&) -> (int32, int32)
                 {
@@ -133,9 +133,9 @@ public sealed class DeconstructTests
                 }
             }
 
-            public func Test(Point pt) -> ()
+            public func Test(pt: Point) -> ()
             {
-                var (px, py) = pt;
+                let (px, py) = pt;
             }
             """);
 
@@ -152,8 +152,8 @@ public sealed class DeconstructTests
         var compilation = Compilation.FromSource(Prelude + """
             public struct Point : Deconstruct<int32, int32>
             {
-                public int32 x;
-                public int32 y;
+                public x: int32;
+                public y: int32;
 
                 func Deconstruct.Deconstruct(this&) -> (int32, int32)
                 {
@@ -161,10 +161,10 @@ public sealed class DeconstructTests
                 }
             }
 
-            public func Test(Point pt) -> ()
+            public func Test(pt: Point) -> ()
             {
-                mut int32 px = 0;
-                mut int32 py = 0;
+                let mut px: int32 = 0;
+                let mut py: int32 = 0;
                 (px, py) = pt;
             }
             """);
@@ -178,7 +178,7 @@ public sealed class DeconstructTests
         var compilation = Compilation.FromSource(Prelude + """
             public func Test() -> ()
             {
-                var (a, b, c) = (10, 20);
+                let (a, b, c) = (10, 20);
             }
             """);
 
@@ -192,8 +192,8 @@ public sealed class DeconstructTests
         var compilation = Compilation.FromSource(Prelude + """
             public struct Point : Deconstruct<int32, int32>
             {
-                public int32 x;
-                public int32 y;
+                public x: int32;
+                public y: int32;
 
                 func Deconstruct.Deconstruct(this&) -> (int32, int32)
                 {
@@ -201,9 +201,9 @@ public sealed class DeconstructTests
                 }
             }
 
-            public func Test(Point pt) -> ()
+            public func Test(pt: Point) -> ()
             {
-                var (a, b, c) = pt;
+                let (a, b, c) = pt;
             }
             """);
 
@@ -217,12 +217,12 @@ public sealed class DeconstructTests
         var compilation = Compilation.FromSource(Prelude + """
             public struct NonDeconstructable
             {
-                public int32 x;
+                public x: int32;
             }
 
-            public func Test(NonDeconstructable item) -> ()
+            public func Test(item: NonDeconstructable) -> ()
             {
-                var (a, b) = item;
+                let (a, b) = item;
             }
             """);
 

@@ -328,6 +328,25 @@ internal sealed class ControlFlowAnalysisPass : ResolutionPass
         BasicBlock exit,
         Func<BasicBlock> newBlock)
     {
+        if (context.ResolvedTree.TryGetConstIfBranchDecision(ifExpr, out bool constIfTaken))
+        {
+            if (constIfTaken)
+            {
+                current.Instructions.Add(ifExpr.ThenExpression);
+                if (ifExpr.ThenExpression is BlockExpression takenBlockExpr)
+                    return ProcessLocals(takenBlockExpr.Locals, current, exit, newBlock);
+                return current;
+            }
+            if (ifExpr.ElseExpression is { Expression: var takenElse })
+            {
+                current.Instructions.Add(takenElse);
+                if (takenElse is BlockExpression elseBlockExpr)
+                    return ProcessLocals(elseBlockExpr.Locals, current, exit, newBlock);
+                return current;
+            }
+            return current;
+        }
+
         var thenBlock = newBlock();
         var elseBlock = newBlock();
         var mergeBlock = newBlock();

@@ -55,7 +55,7 @@ internal sealed partial class DeclarationResolutionPass
                     MatchingKeywordKind.Unsealed, MatchingKeywordKind.Closed, MatchingKeywordKind.Unsafe,
                     MatchingKeywordKind.Partial, MatchingKeywordKind.ConstOnly
                 };
-                if (isSumType)
+                if (type.TypeKind == TypeKind.Union)
                     allowed.Add(MatchingKeywordKind.Untagged);
                 if (type.TypeKind == TypeKind.Interface)
                     allowed.Add(MatchingKeywordKind.NonInherit);
@@ -84,7 +84,7 @@ internal sealed partial class DeclarationResolutionPass
                     MatchingKeywordKind.Static, MatchingKeywordKind.Unsealed, MatchingKeywordKind.Closed, MatchingKeywordKind.Unsafe,
                     MatchingKeywordKind.Partial, MatchingKeywordKind.ConstOnly
                 };
-                if (isSumType)
+                if (type.TypeKind == TypeKind.Union)
                     allowed.Add(MatchingKeywordKind.Untagged);
                 if (type.TypeKind == TypeKind.Interface)
                     allowed.Add(MatchingKeywordKind.NonInherit);
@@ -296,11 +296,11 @@ internal sealed partial class DeclarationResolutionPass
                     _ => null
                 };
                 var parentType = ownerParentH is { } ptH ? context.GetSymbol(ptH) : null;
-                bool isInsideSumType = (parentType as TypeSymbol)?.TypeKind is TypeKind.Enum or TypeKind.Union
-                                    || (parentType as NestedTypeSymbol)?.TypeKind is TypeKind.Enum or TypeKind.Union;
+                bool isInsideUnion = (parentType as TypeSymbol)?.TypeKind == TypeKind.Union
+                                  || (parentType as NestedTypeSymbol)?.TypeKind == TypeKind.Union;
 
                 var allowed = new HashSet<MatchingKeywordKind> { MatchingKeywordKind.Mut };
-                if (isReceiver && isInsideSumType)
+                if (isReceiver && isInsideUnion)
                 {
                     allowed.Add(MatchingKeywordKind.Untagged);
                 }

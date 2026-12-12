@@ -8,6 +8,7 @@ internal sealed class LocalSumTypeSymbol : LocalTypeSymbol, ISumTypeSymbol
     public bool IsUntagged { get; set; }
     public TypeRef? DiscriminantType { get; set; }
     public List<SymbolHandle> EnumVariants { get; }
+    public List<SymbolHandle> UnionVariants { get; }
     public List<TypeRef> UnionConstituents { get; set; }
     public List<SymbolHandle> Methods { get; internal set; }
     public List<SymbolHandle> NestedTypes { get; internal set; }
@@ -17,6 +18,7 @@ internal sealed class LocalSumTypeSymbol : LocalTypeSymbol, ISumTypeSymbol
         : base(id, enclosingScope, name, typeKind, parent, syntax)
     {
         EnumVariants = [];
+        UnionVariants = [];
         UnionConstituents = [];
         Methods = [];
         NestedTypes = [];

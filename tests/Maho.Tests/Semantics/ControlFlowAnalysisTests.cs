@@ -10,9 +10,9 @@ public sealed class ControlFlowAnalysisTests
         [IntrinsicType("Unsized")]
         public interface Unsized : Layout;
 
-        intrinsic attribute IntrinsicType(Str& name);
-        intrinsic attribute IntrinsicFunction(Str& signature);
-        intrinsic attribute OperatorFunction(Str& name);
+        intrinsic attribute IntrinsicType(name: Str&);
+        intrinsic attribute IntrinsicFunction(signature: Str&);
+        intrinsic attribute OperatorFunction(name: Str&);
 
         [IntrinsicType("UInt8")]
         public struct uint8;
@@ -36,21 +36,21 @@ public sealed class ControlFlowAnalysisTests
         [IntrinsicType("Reference")]
         public struct Reference<T> where T : Layout
         {
-            nuint raw;
-            Metadata<T> metadata;
+            raw: nuint;
+            metadata: Metadata<T>;
         }
 
         [IntrinsicType("Str")]
         public struct Str
         {
-            uint8[] data;
+            data: uint8[];
         }
 
         [IntrinsicType("Pointer")]
         public struct Pointer<T> where T : Layout
         {
-            nuint addr;
-            Metadata<T> metadata;
+            addr: nuint;
+            metadata: Metadata<T>;
         }
 
         [IntrinsicType("ValueType")]
@@ -62,15 +62,15 @@ public sealed class ControlFlowAnalysisTests
         public interface Callable<TReturn, TParams...>
         {
             [OperatorFunction("Callable")]
-            func Invoke(this&, TParams args) -> TReturn;
+            func Invoke(this&, args: TParams) -> TReturn;
         }
 
         [IntrinsicType("Function")]
         public struct Function<TReturn, TParams...> : ValType, Callable<TReturn, TParams...>
         {
-            nuint codeAddress;
+            codeAddress: nuint;
             [IntrinsicFunction("Function.Invoke(TParams...)")]
-            func Callable.Invoke(this&, TParams args) -> TReturn;
+            func Callable.Invoke(this&, args: TParams) -> TReturn;
         }
         """;
 
@@ -78,9 +78,9 @@ public sealed class ControlFlowAnalysisTests
     public void MissingReturn_InNonUnitFunction_ReportsMH1010()
     {
         var compilation = Compilation.FromSource(Prelude + """
-            public func Compute(int32 x) -> int32
+            public func Compute(x: int32) -> int32
             {
-                int32 y = x;
+                let y: int32 = x;
             }
             """);
 
@@ -104,9 +104,9 @@ public sealed class ControlFlowAnalysisTests
     public void Function_OmittedReturnType_DefaultsToEmptyTuple_CompilesCleanly()
     {
         var compilation = Compilation.FromSource(Prelude + """
-            public func DoSomething(int32 x)
+            public func DoSomething(x: int32)
             {
-                int32 y = x;
+                let y: int32 = x;
             }
             """);
 
@@ -119,7 +119,7 @@ public sealed class ControlFlowAnalysisTests
     public void FunctionPointer_OmittedReturnType_DefaultsToEmptyTuple()
     {
         var compilation = Compilation.FromSource(Prelude + """
-            public func TestFnPtr(func(int32) fn) -> ()
+            public func TestFnPtr(fn: func(int32)) -> ()
             {
             }
             """);
@@ -133,7 +133,7 @@ public sealed class ControlFlowAnalysisTests
         var compilation = Compilation.FromSource(Prelude + """
             public func TestLambda() -> ()
             {
-                var fn = (int32 x) => { };
+                let fn = (x: int32) => { };
             }
             """);
 

@@ -796,13 +796,63 @@ internal sealed partial class DeclarationResolutionPass
 
         // 2. Fields in product types
         var fieldGroups = new Dictionary<(SymbolHandle?, SymbolPart), List<FieldSymbol>>();
+        var variadicPacksByParent = new Dictionary<SymbolHandle, List<FieldSymbol>>();
         foreach (var field in context.FieldSymbols)
         {
             if (field.Name.IsWildcard)
                 continue;
             AddToGroup(fieldGroups, (field.Parent, field.Name), field);
+            if (field.IsVariadicPack && field.Parent is { } parentH)
+            {
+                if (!variadicPacksByParent.TryGetValue(parentH, out var packs))
+                {
+                    packs = [];
+                    variadicPacksByParent[parentH] = packs;
+                }
+                packs.Add(field);
+            }
         }
         ReportDuplicateGroupList(fieldGroups.Values, static (v, pass) => (pass.GetVariableIdentifierSpan(v.Syntax, v.Name), v.Syntax?.GetSource()), static v => v.Name);
+
+        foreach (var (parentH, packs) in variadicPacksByParent)
+        {
+            var unwrappedParent = context.UnwrapAlias(parentH);
+            if (context.GetSymbol(unwrappedParent) is not { } parentSym)
+                continue;
+
+            var parentScope = GetOwnedScope(parentSym);
+            foreach (var sym in parentScope.Symbols.Values)
+            {
+                if (sym is not (FieldSymbol or PropertySymbol or MethodSymbol) || sym.Name.IsWildcard)
+                    continue;
+                if (sym is FieldSymbol fs && fs.IsVariadicPack)
+                    continue;
+
+                var symName = sym.Name.Text;
+                foreach (var pack in packs)
+                {
+                    var packName = pack.Name.Text;
+                    if (!IsPositiveUnpackedSuffix(symName, packName))
+                        continue;
+
+                    (TextSpan conflictSpan, SourceText? conflictSource) = sym switch
+                    {
+                        FieldSymbol cf => (GetVariableIdentifierSpan(cf.Syntax, cf.Name), cf.Syntax?.GetSource()),
+                        PropertySymbol cp => (cp.Syntax?.Identifier.GetSpan() ?? cp.Syntax?.GetSpan() ?? default, cp.Syntax?.GetSource()),
+                        MethodSymbol cm => (cm.Syntax?.Signature.Identifier.GetSpan() ?? cm.Syntax?.GetSpan() ?? default, cm.Syntax?.GetSource()),
+                        _ => (default, null)
+                    };
+                    var packSpan = GetVariableIdentifierSpan(pack.Syntax, pack.Name);
+                    context.Diagnostics.ReportVariadicFieldNameConflict(
+                        conflictSpan,
+                        symName,
+                        packName,
+                        packSpan,
+                        conflictSource,
+                        pack.Syntax?.GetSource());
+                }
+            }
+        }
 
         // 3. Parameters and same-scope local variables (inner block scopes may still shadow outer blocks)
         var firstParamByScope = new Dictionary<(Scope, SymbolPart), ParameterSymbol>();
@@ -854,6 +904,23 @@ internal sealed partial class DeclarationResolutionPass
             groups[key] = list;
         }
         list.Add(value);
+    }
+
+    private static bool IsPositiveUnpackedSuffix(string candidate, string packPrefix)
+    {
+        if (candidate.Length <= packPrefix.Length || !candidate.StartsWith(packPrefix, StringComparison.Ordinal))
+            return false;
+
+        int firstDigit = packPrefix.Length;
+        if (candidate[firstDigit] is < '1' or > '9')
+            return false;
+
+        for (int i = firstDigit + 1; i < candidate.Length; i++)
+        {
+            if (candidate[i] is < '0' or > '9')
+                return false;
+        }
+        return true;
     }
 
     private void ReportDuplicateGroupList<TSymbol>(
@@ -1281,7 +1348,7 @@ internal sealed partial class DeclarationResolutionPass
         {
             if (!global.Type.IsError && !global.Type.IsUnresolved && !global.Type.IsSized(context))
             {
-                var span = global.Syntax?.Type.GetSpan() ?? global.Syntax?.GetSpan() ?? default;
+                var span = global.Syntax?.Type?.GetSpan() ?? global.Syntax?.GetSpan() ?? default;
                 context.Diagnostics.ReportUnsizedTypeNotAllowed(span, global.Type.ToDisplayString(context), "as a global variable", global.Syntax?.GetSource());
             }
         }
@@ -1621,10 +1688,19 @@ internal sealed partial class DeclarationResolutionPass
                         var f = context.GetFieldSymbol(fh);
                         if (f is not null && !f.Type.IsError && !f.Type.IsUnresolved && !f.Type.IsSized(context))
                         {
-                            var span = f.Syntax?.Type.GetSpan() ?? f.Syntax?.GetSpan() ?? ev.Syntax?.GetSpan() ?? default;
+                            var span = f.Syntax?.Type?.GetSpan() ?? f.Syntax?.GetSpan() ?? ev.Syntax?.GetSpan() ?? default;
                             context.Diagnostics.ReportUnsizedTypeNotAllowed(span, f.Type.ToDisplayString(context), "as an enum variant payload", f.Syntax?.GetSource() ?? ev.Syntax?.GetSource());
                         }
                     }
+                }
+            }
+            foreach (var uvh in sumType.UnionVariants)
+            {
+                if (context.GetSymbol(uvh) is UnionVariantSymbol uv &&
+                    !uv.Type.IsError && !uv.Type.IsUnresolved && !uv.Type.IsSized(context))
+                {
+                    var span = uv.Syntax?.Type.GetSpan() ?? uv.Syntax?.GetSpan() ?? default;
+                    context.Diagnostics.ReportUnsizedTypeNotAllowed(span, uv.Type.ToDisplayString(context), "as a union variant", uv.Syntax?.GetSource());
                 }
             }
             return;
@@ -1660,7 +1736,7 @@ internal sealed partial class DeclarationResolutionPass
             {
                 if (!field.Type.IsError && !field.Type.IsUnresolved && !field.Type.IsSized(context))
                 {
-                    var span = field.Syntax?.Type.GetSpan() ?? field.Syntax?.GetSpan() ?? default;
+                    var span = field.Syntax?.Type?.GetSpan() ?? field.Syntax?.GetSpan() ?? default;
                     context.Diagnostics.ReportUnsizedTypeNotAllowed(span, field.Type.ToDisplayString(context), "as a static field", field.Syntax?.GetSource());
                 }
             }
@@ -1675,7 +1751,7 @@ internal sealed partial class DeclarationResolutionPass
             var field = instanceFields[i];
             if (!field.Type.IsError && !field.Type.IsUnresolved && !field.Type.IsSized(context))
             {
-                var span = field.Syntax?.Type.GetSpan() ?? field.Syntax?.GetSpan() ?? default;
+                var span = field.Syntax?.Type?.GetSpan() ?? field.Syntax?.GetSpan() ?? default;
                 context.Diagnostics.ReportUnsizedTypeNotAllowed(span, field.Type.ToDisplayString(context), "as a non-tail field (only the final field of a struct may be unsized)", field.Syntax?.GetSource());
             }
         }

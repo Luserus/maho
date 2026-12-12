@@ -25,7 +25,7 @@ public sealed class ParserKeywordDisambiguationTests
         {
             func BadLambda(this&)
             {
-                var f = (this) => 1;
+                let f = (this) => 1;
             }
         }
         """)]
@@ -42,12 +42,12 @@ public sealed class ParserKeywordDisambiguationTests
         var (_, diagnostics, _, _) = CompilerTestBed.Parse("""
             struct Counter
             {
-                Int32 value;
+                value: Int32;
 
-                func Good(this&, Int32 @this) -> Int32
+                func Good(this&, @this: Int32) -> Int32
                 {
-                    Int32 local = @this;
-                    var selfRef = this;
+                    let local: Int32 = @this;
+                    let selfRef = this;
                     return local + selfRef.value;
                 }
             }
@@ -60,9 +60,9 @@ public sealed class ParserKeywordDisambiguationTests
     public void NonReceiverFunction_AllowsUnescapedThisAsParameterAndLocalIdentifier()
     {
         var (_, diagnostics, _, _) = CompilerTestBed.Parse("""
-            func Compute(Int32 this) -> Int32
+            func Compute(this: Int32) -> Int32
             {
-                Int32 local = this;
+                let local: Int32 = this;
                 return local;
             }
             """);
@@ -72,13 +72,13 @@ public sealed class ParserKeywordDisambiguationTests
 
     [Theory]
     [InlineData("""
-        func F(struct x) { }
+        func F(x: struct) { }
         """)]
     [InlineData("""
-        func F(enum x) { }
+        func F(x: enum) { }
         """)]
     [InlineData("""
-        func F(for x) { }
+        func F(x: for) { }
         """)]
     [InlineData("""
         func F()
@@ -104,7 +104,7 @@ public sealed class ParserKeywordDisambiguationTests
             {
                 struct Local;
                 attribute LocalTag;
-                literal km(Int32 v) => v;
+                literal km(v: Int32) => v;
             }
             """);
 
@@ -125,15 +125,15 @@ public sealed class ParserKeywordDisambiguationTests
         var (_, diagnostics, _, _) = CompilerTestBed.Parse("""
             struct Widget
             {
-                public intrinsic value;
+                public value: intrinsic;
             }
 
             func Main()
             {
-                var literal = "hello";
-                Int32 public = 1;
-                Int32 intrinsic = 2;
-                @struct x = 3;
+                let literal = "hello";
+                let public: Int32 = 1;
+                let intrinsic: Int32 = 2;
+                let x: @struct = 3;
             }
             """);
 

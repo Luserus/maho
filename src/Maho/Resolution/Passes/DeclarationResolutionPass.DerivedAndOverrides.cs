@@ -25,7 +25,6 @@ internal sealed partial class DeclarationResolutionPass
         PrefixModifiedType pm => ContainsDerivedGenericArgument(pm.Type),
         TupleType tup => tup.Elements.Any(e => ContainsDerivedGenericArgument(e.Type)),
         UnionType un => un.Variants.Any(ContainsDerivedGenericArgument),
-        UniformTupleType ut => ContainsDerivedGenericArgument(ut.ElementType),
         FunctionTypeSyntax fn => ContainsDerivedGenericArgument(fn.ReturnType) || fn.ParameterTypes.Any(ContainsDerivedGenericArgument),
         _ => false
     };

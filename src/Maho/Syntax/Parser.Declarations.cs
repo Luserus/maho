@@ -30,7 +30,7 @@ internal sealed partial class Parser
             return ParseTopLevelTypeDeclaration(attributes, modifiers);
         else if (CurrentToken.MatchingKind is MatchingKeywordKind.Func && Peek().Kind is not TokenKind.LeftParen)
             return new TopLevelFunctionDeclaration(ParseFunction(attributes, modifiers));
-        else if (CurrentToken.MatchingKind is MatchingKeywordKind.Const && Peek().Kind is not TokenKind.LeftBrace)
+        else if (CurrentToken.MatchingKind is MatchingKeywordKind.Const && Peek().Kind is not TokenKind.LeftBrace && Peek().MatchingKind is not (MatchingKeywordKind.If or MatchingKeywordKind.For))
             return ParseTopLevelConstantDeclaration(attributes, modifiers);
         else
             return ParseTopLevelVariableDeclaration(attributes, modifiers);
@@ -128,16 +128,11 @@ internal sealed partial class Parser
 
         var name = ParseNamedSyntax(allowQualified: true, allowGenericQualifiedParts: false, validateDeclarationName: true);
         TypeSyntax? discriminantType = null;
-        SeparatedSyntaxList<TypeSyntax>? unionConstituents = null;
 
         if (kind == TypeKind.Enum && CurrentToken.MatchingKind is MatchingKeywordKind.With)
         {
             Consume(); // consume 'with'
             discriminantType = ParseTypeSyntax();
-        }
-        else if (kind == TypeKind.Union && CurrentToken.Kind is TokenKind.LeftParen)
-        {
-            unionConstituents = ParseUnionConstituentList();
         }
 
         TypeBaseClause? baseClause = null;
@@ -161,7 +156,12 @@ internal sealed partial class Parser
                 TrySkipMalformedHeaderBeforeBody("a type body", "after the type declaration"))
             {
                 body = CurrentToken.Kind is TokenKind.LeftBrace
-                    ? (kind == TypeKind.Enum ? ParseEnumTypeBlockBody() : ParseTypeBlockBody())
+                    ? kind switch
+                    {
+                        TypeKind.Enum => ParseEnumTypeBlockBody(),
+                        TypeKind.Union => ParseUnionTypeBlockBody(),
+                        _ => ParseTypeBlockBody()
+                    }
                     : ParseTypeEmptyBody();
             }
             else
@@ -175,7 +175,7 @@ internal sealed partial class Parser
             inConstType = previousInConstType;
         }
 
-        return new TypeDeclaration(attributes, modifiers, keyword, kind, name, baseClause, constraints, body, discriminantType, unionConstituents);
+        return new TypeDeclaration(attributes, modifiers, keyword, kind, name, baseClause, constraints, body, discriminantType);
     }
 
     /// <summary> Parses every bracketed attribute list attached to the current declaration. </summary>
@@ -395,10 +395,11 @@ internal sealed partial class Parser
                 {
                     var fieldAttrs = ParseAttributeLists();
                     var fieldModifiers = ParseModifiers();
+                    var fieldName = ParseNamedSyntax(validateDeclarationName: true);
+                    var fieldColon = ExpectToken(TokenKind.Colon, "':'", "after struct variant field name");
                     var fieldType = ParseTypeSyntax();
-                    var fieldName = ParseNamedSyntax();
                     var semicolon = ExpectToken(TokenKind.Semicolon, ";", "after struct variant field");
-                    fields.Add(new MemberFieldDeclaration(new VariableDeclaration(fieldAttrs, fieldModifiers, fieldType, new VariableDeclarator(fieldName, null)), semicolon));
+                    fields.Add(new MemberFieldDeclaration(new VariableDeclaration(fieldAttrs, fieldModifiers, fieldType, new VariableDeclarator(fieldName, null), colonToken: fieldColon), semicolon));
                 }
                 var closeVariantBrace = ExpectToken(TokenKind.RightBrace, "'}'", "to close struct variant body");
                 Token? equalsToken = null;
@@ -448,40 +449,102 @@ internal sealed partial class Parser
     /// </summary>
     private bool LooksLikeEnumMemberDeclaration()
     {
-        if (IsCurrentTokenModifier)
+        if (IsCurrentTokenModifier || IsUnionMemberKeywordStart())
             return true;
 
-        if (CurrentToken.MatchingKind is MatchingKeywordKind.Func or MatchingKeywordKind.Var or
-            MatchingKeywordKind.Const or MatchingKeywordKind.Struct or MatchingKeywordKind.Enum or MatchingKeywordKind.Interface or
-            MatchingKeywordKind.Type or MatchingKeywordKind.Using or MatchingKeywordKind.Macro or MatchingKeywordKind.ProcMacro or MatchingKeywordKind.Literal or
-            MatchingKeywordKind.Attribute)
+        if (CurrentToken.Kind is TokenKind.Identifier && Peek().Kind is TokenKind.Colon && !LooksLikeColonColonAt(1))
             return true;
 
-        if (CurrentToken.Kind is TokenKind.Identifier && Peek().Kind is TokenKind.Identifier)
-            return true;
-
-        return false;
+        return LooksLikePropertyAfterModifiersAt(current);
     }
 
-    /// <summary> Parses a parenthesized pipe-separated list of union constituent types. </summary>
-    private SeparatedSyntaxList<TypeSyntax> ParseUnionConstituentList()
+    private bool IsUnionMemberKeywordStart() =>
+        CurrentToken.MatchingKind is MatchingKeywordKind.Func or MatchingKeywordKind.Let or
+        MatchingKeywordKind.Const or MatchingKeywordKind.Struct or MatchingKeywordKind.Class or
+        MatchingKeywordKind.Enum or MatchingKeywordKind.Union or MatchingKeywordKind.Interface or
+        MatchingKeywordKind.Type or MatchingKeywordKind.Using or MatchingKeywordKind.Macro or
+        MatchingKeywordKind.ProcMacro or MatchingKeywordKind.Literal or MatchingKeywordKind.Attribute;
+
+    /// <summary> Parses a braced nominal <c>union</c> body with comma-separated <c>name: Type</c> variants terminated by <c>;</c> before members. </summary>
+    private TypeUnionBody ParseUnionTypeBlockBody()
     {
-        var openParen = ExpectToken(TokenKind.LeftParen, "'('", "for union constituent types");
-        var nodesAndSeparators = new List<SyntaxNode>();
+        var openBrace = Consume();
+        var variants = new List<UnionVariantDeclaration>();
+        var members = new List<Member>();
+        IReadOnlyList<AttributeListSyntax>? pendingMemberAttributes = null;
 
-        while (CurrentToken.Kind is not TokenKind.RightParen and not TokenKind.EndToken)
+        while (CurrentToken.Kind is not TokenKind.RightBrace and not TokenKind.EndToken)
         {
-            var type = ParseTypeSyntax();
-            nodesAndSeparators.Add(type);
+            if (CurrentToken.Kind is TokenKind.Semicolon)
+            {
+                Consume();
+                break;
+            }
 
-            if (CurrentToken.Kind is TokenKind.VerticalBar)
-                nodesAndSeparators.Add(Consume());
+            if (CurrentToken.Kind is TokenKind.LeftBrace or TokenKind.Dollar ||
+                IsCurrentTokenModifier ||
+                IsUnionMemberKeywordStart())
+            {
+                break;
+            }
+
+            var variantAttrs = ParseAttributeLists();
+            if (CurrentToken.Kind is TokenKind.LeftBrace or TokenKind.Dollar ||
+                IsCurrentTokenModifier ||
+                IsUnionMemberKeywordStart() ||
+                CurrentToken.Kind is not TokenKind.Identifier)
+            {
+                pendingMemberAttributes = variantAttrs;
+                break;
+            }
+
+            var variantModifiers = Array.Empty<Token>();
+            var variantName = CanBeDeclaredIdentifier(CurrentToken.MatchingKind)
+                ? Consume()
+                : ExpectIdentifierToken("for the union variant name", validateDeclarationName: true);
+            var colonToken = ExpectToken(TokenKind.Colon, "':'", "after union variant name");
+            var variantType = ParseTypeSyntax();
+
+            Token terminatorToken;
+            bool endVariantSection = false;
+            if (CurrentToken.Kind is TokenKind.Comma)
+            {
+                terminatorToken = Consume();
+            }
+            else if (CurrentToken.Kind is TokenKind.Semicolon)
+            {
+                terminatorToken = Consume();
+                endVariantSection = true;
+            }
+            else if (CurrentToken.Kind is TokenKind.RightBrace)
+            {
+                terminatorToken = CreateMissingToken();
+                endVariantSection = true;
+            }
             else
+            {
+                diagnostics.ReportExpectedToken(CurrentToken.Span, "',' or ';'", GetTokenDisplay(CurrentToken), "after union variant declaration");
+                terminatorToken = CreateMissingToken();
+                if (IsUnionMemberKeywordStart() || IsCurrentTokenModifier)
+                    endVariantSection = true;
+            }
+
+            variants.Add(new UnionVariantDeclaration(variantAttrs, variantModifiers, variantName, colonToken, variantType, terminatorToken));
+            if (endVariantSection)
                 break;
         }
 
-        ExpectToken(TokenKind.RightParen, "')'", "to close union constituent types");
-        return new SeparatedSyntaxList<TypeSyntax>(nodesAndSeparators);
+        while (CurrentToken.Kind is not TokenKind.RightBrace and not TokenKind.EndToken)
+        {
+            var start = current;
+            var member = ParseMember(pendingMemberAttributes);
+            pendingMemberAttributes = null;
+            members.Add(member);
+            RecoverMemberIfStalled(start);
+        }
+
+        var closeBrace = ExpectToken(TokenKind.RightBrace, "'}'", "to close the union body");
+        return new TypeUnionBody(openBrace, variants, members, closeBrace);
     }
 
 
@@ -571,31 +634,16 @@ internal sealed partial class Parser
     }
 
     /// <summary> Parses a top-level variable or tuple-destructuring variable declaration. </summary>
-    private TopLevelDeclaration ParseTopLevelVariableDeclaration(IReadOnlyList<AttributeListSyntax> attributes, IReadOnlyList<Token> modifiers)
+    private TopLevelVariableDeclaration ParseTopLevelVariableDeclaration(IReadOnlyList<AttributeListSyntax> attributes, IReadOnlyList<Token> modifiers)
     {
-        var type = ParseTypeSyntax();
-
-        if (IsDestructuringTupleType(type) && CurrentToken.Kind is TokenKind.Equals)
-        {
-            var tupleName = CreateTupleNameFromTupleType((TupleType)type);
-            return ParseTopLevelVariableDeclaration(attributes, modifiers, type, tupleName);
-        }
-
-        var identifier = ParseNamedSyntax(allowQualified: true);
-        return ParseTopLevelVariableDeclaration(attributes, modifiers, type, identifier);
-    }
-
-    /// <summary> Parses a top-level variable declaration from its already-parsed type and identifier. </summary>
-    private TopLevelVariableDeclaration ParseTopLevelVariableDeclaration(IReadOnlyList<AttributeListSyntax> attributes, IReadOnlyList<Token> modifiers, TypeSyntax type, NamedSyntax identifier)
-    {
-        var declaration = ParseVariableDeclaration(attributes, modifiers, type, identifier);
+        var declaration = ParseVariableDeclaration(attributes, modifiers);
         var semicolon = ExpectToken(TokenKind.Semicolon, "';'", "after the top-level variable declaration", MissingTokenAnchor.AfterPrevious);
 
         return new TopLevelVariableDeclaration(declaration, semicolon);
     }
 
     /// <summary>
-    /// Parses a <c>const</c> declaration with optional type annotation and reports conflicting <c>mut</c> modifiers.
+    /// Parses a <c>const</c> declaration (<c>const Name[: Type] = Expr</c>) and reports conflicting <c>mut</c> modifiers.
     /// </summary>
     private ConstantDeclaration ParseConstantDeclaration(IReadOnlyList<AttributeListSyntax> attributes, IReadOnlyList<Token> modifiers)
     {
@@ -614,17 +662,14 @@ internal sealed partial class Parser
             conflictingMut = Consume();
         }
 
+        var identifier = ParseNamedSyntax(allowQualified: false, validateDeclarationName: true);
+        Token? colonToken = null;
         TypeSyntax? type = null;
-        NamedSyntax identifier;
 
-        if (CurrentToken.Kind is TokenKind.Identifier && Peek().Kind is TokenKind.Equals or TokenKind.Semicolon)
+        if (CurrentToken.Kind is TokenKind.Colon && !LooksLikeColonColonAt(0))
         {
-            identifier = ParseNamedSyntax(allowQualified: false);
-        }
-        else
-        {
+            colonToken = Consume();
             type = ParseTypeSyntax();
-            identifier = ParseNamedSyntax(allowQualified: false);
         }
 
         if (conflictingMut is not null)
@@ -632,9 +677,9 @@ internal sealed partial class Parser
             diagnostics.ReportConflictingModifiers(conflictingMut.Span, "const", "mut", identifier.ToString() ?? "", text);
         }
 
-        var equals = ExpectToken(TokenKind.Equals, "'='", "after the constant identifier");
+        var equals = ExpectToken(TokenKind.Equals, "'='", "after the constant declaration");
         var value = ParseExpectedExpression("for the constant value");
-        return new ConstantDeclaration(attributes, modifiers, constKeyword, type, identifier, equals, value);
+        return new ConstantDeclaration(attributes, modifiers, constKeyword, type, identifier, equals, value, colonToken);
     }
 
     /// <summary> Parses a semicolon-terminated top-level constant declaration. </summary>
@@ -706,41 +751,44 @@ internal sealed partial class Parser
         return ParseMemberBlockDeclaration(attached);
     }
 
-    /// <summary> Parses a type member field or property declaration depending on whether a brace body follows. </summary>
+    /// <summary> Parses a type member field or property declaration (<c>ident[...]: Type [{ ... } | [= init];]</c>). </summary>
     private Member ParseMemberFieldOrPropertyDeclaration(IReadOnlyList<AttributeListSyntax>? attributes = null, IReadOnlyList<Token>? modifiers = null)
     {
         attributes ??= ParseAttributeLists();
         modifiers ??= ParseModifiers();
-        var type = ParseTypeSyntax();
 
-        if (IsDestructuringTupleType(type) && CurrentToken.Kind is TokenKind.Equals)
+        var identifier = ParseNamedSyntax(allowQualified: true, validateDeclarationName: true);
+        IReadOnlyList<Token>? ellipsis = null;
+        if (identifier is SimpleName && CurrentToken.Kind is TokenKind.Dot && Peek(1).Kind is TokenKind.Dot && Peek(2).Kind is TokenKind.Dot)
         {
-            var tupleName = CreateTupleNameFromTupleType((TupleType)type);
-            return ParseMemberFieldDeclaration(attributes, modifiers, type, tupleName);
+            ellipsis = [Consume(), Consume(), Consume()];
         }
 
-        var identifier = ParseNamedSyntax(allowQualified: true);
+        var colonToken = ExpectToken(TokenKind.Colon, "':'", "after the member name");
+        var type = ParseTypeSyntax();
 
-        if (CurrentToken.Kind is TokenKind.LeftBrace)
-            return ParseMemberPropertyDeclaration(attributes, modifiers, type, identifier);
-        else
-            return ParseMemberFieldDeclaration(attributes, modifiers, type, identifier);
-    }
+        if (ellipsis is null && CurrentToken.Kind is TokenKind.LeftBrace)
+            return ParseMemberPropertyDeclaration(attributes, modifiers, type, identifier, colonToken);
 
-    /// <summary> Parses a semicolon-terminated member field declaration from its type and identifier. </summary>
-    private MemberFieldDeclaration ParseMemberFieldDeclaration(IReadOnlyList<AttributeListSyntax> attributes, IReadOnlyList<Token> modifiers, TypeSyntax type, NamedSyntax identifier)
-    {
-        var declaration = ParseVariableDeclaration(attributes, modifiers, type, identifier);
+        AssignmentClause? initializer = null;
+        if (CurrentToken.Kind is TokenKind.Equals)
+        {
+            var assignmentOp = Consume();
+            var initExpr = ParseExpectedExpression("after '=' in the field initializer", MissingTokenAnchor.AfterPrevious);
+            initializer = new AssignmentClause(assignmentOp, initExpr);
+        }
+
+        var declarator = new VariableDeclarator(identifier, initializer, ellipsis);
+        var declaration = new VariableDeclaration(attributes, modifiers, type, declarator, letKeyword: null, colonToken: colonToken);
         var semicolon = ExpectToken(TokenKind.Semicolon, "';'", "after the field declaration", MissingTokenAnchor.AfterPrevious);
-
         return new MemberFieldDeclaration(declaration, semicolon);
     }
 
     /// <summary> Parses one property declaration inside a type body. </summary>
-    private MemberPropertyDeclaration ParseMemberPropertyDeclaration(IReadOnlyList<AttributeListSyntax> attributes, IReadOnlyList<Token> modifiers, TypeSyntax type, NamedSyntax identifier)
+    private MemberPropertyDeclaration ParseMemberPropertyDeclaration(IReadOnlyList<AttributeListSyntax> attributes, IReadOnlyList<Token> modifiers, TypeSyntax type, NamedSyntax identifier, Token? colonToken = null)
     {
         PropertyAccessorList body = ParsePropertyAccessorList();
-        return new MemberPropertyDeclaration(attributes, modifiers, type, identifier, body);
+        return new MemberPropertyDeclaration(attributes, modifiers, type, identifier, body, colonToken);
     }
 
     /// <summary> Parses a local block expression or local declaration statement. </summary>
@@ -780,7 +828,7 @@ internal sealed partial class Parser
             return ParseLocalTypeDeclaration(attributes, modifiers);
         else if (CurrentToken.MatchingKind is MatchingKeywordKind.Func && Peek().Kind is not TokenKind.LeftParen)
             return new LocalFunctionDeclaration(ParseFunction(attributes, modifiers));
-        else if (CurrentToken.MatchingKind is MatchingKeywordKind.Const && Peek().Kind is not TokenKind.LeftBrace)
+        else if (CurrentToken.MatchingKind is MatchingKeywordKind.Const && Peek().Kind is not TokenKind.LeftBrace && Peek().MatchingKind is not (MatchingKeywordKind.If or MatchingKeywordKind.For))
             return ParseLocalConstantDeclaration(attributes, modifiers);
         else
             return ParseLocalVariableDeclarationStatement(attributes, modifiers);
@@ -842,36 +890,47 @@ internal sealed partial class Parser
     }
 
     /// <summary>
-    /// Parses a single variable declaration consisting of optional attributes, modifiers, a type, and exactly one declarator.
-    /// In accordance with Maho's single-declarator grammar rule, multiple comma-chained declarators are rejected.
+    /// <summary>
+    /// Parses a <c>let</c> variable declaration (<c>let [mut] (ident|tuple) [: Type] [= init]</c>).
     /// </summary>
-    private VariableDeclaration ParseVariableDeclaration(IReadOnlyList<AttributeListSyntax>? attributes = null, IReadOnlyList<Token>? modifiers = null, TypeSyntax? type = null, NamedSyntax? firstIdentifier = null)
+    private VariableDeclaration ParseVariableDeclaration(IReadOnlyList<AttributeListSyntax>? attributes = null, IReadOnlyList<Token>? modifiers = null, bool requireTypeOrInitializer = true)
     {
         attributes ??= ParseAttributeLists();
-        modifiers ??= ParseModifiers();
-        type ??= ParseTypeSyntax();
+        var modifierList = modifiers is null ? new List<Token>(ParseModifiers()) : new List<Token>(modifiers);
+        var letKeyword = CurrentToken.MatchingKind is MatchingKeywordKind.Let
+            ? Consume()
+            : ExpectToken(TokenKind.Identifier, "'let'", "to declare a variable");
+
+        if (CurrentToken.MatchingKind is MatchingKeywordKind.Mut)
+            modifierList.Add(Consume());
 
         NamedSyntax identifier;
-        if (firstIdentifier is not null)
-        {
-            identifier = firstIdentifier;
-        }
-        else if (IsDestructuringTupleType(type) && CurrentToken.Kind is TokenKind.Equals)
-        {
-            identifier = CreateTupleNameFromTupleType((TupleType)type);
-        }
-        else if (CurrentToken.Kind is TokenKind.LeftParen)
+        if (CurrentToken.Kind is TokenKind.LeftParen)
         {
             identifier = ParseTupleName();
         }
         else if (CurrentToken.Kind is TokenKind.Identifier && CanBeDeclaredIdentifier(CurrentToken.MatchingKind))
         {
-            identifier = ParseNamedSyntax(validateDeclarationName: true);
+            identifier = ParseNamedSyntax(allowQualified: true, validateDeclarationName: true);
         }
         else
         {
             diagnostics.ReportExpectedIdentifier(CurrentToken.Span, GetTokenDisplay(CurrentToken), "for the variable name");
             identifier = new SimpleName(new Token(text, new TextSpan(CurrentToken.Span.Start, 0), TokenKind.MissingToken, [], []));
+        }
+
+        IReadOnlyList<Token>? ellipsis = null;
+        if (identifier is SimpleName && CurrentToken.Kind is TokenKind.Dot && Peek(1).Kind is TokenKind.Dot && Peek(2).Kind is TokenKind.Dot)
+        {
+            ellipsis = [Consume(), Consume(), Consume()];
+        }
+
+        Token? colonToken = null;
+        TypeSyntax? type = null;
+        if (CurrentToken.Kind is TokenKind.Colon && !LooksLikeColonColonAt(0))
+        {
+            colonToken = Consume();
+            type = ParseTypeSyntax();
         }
 
         AssignmentClause? initializer = null;
@@ -881,9 +940,13 @@ internal sealed partial class Parser
             var initExpr = ParseExpectedExpression("after '=' in the variable initializer", MissingTokenAnchor.AfterPrevious);
             initializer = new AssignmentClause(assignmentOp, initExpr);
         }
+        else if (requireTypeOrInitializer && type is null)
+        {
+            diagnostics.ReportExpectedToken(CurrentToken.Span, "'=' or ':'", GetTokenDisplay(CurrentToken), "in inferred 'let' declaration");
+        }
 
-        var declarator = new VariableDeclarator(identifier, initializer);
-        return new VariableDeclaration(attributes, modifiers, type, declarator);
+        var declarator = new VariableDeclarator(identifier, initializer, ellipsis);
+        return new VariableDeclaration(attributes, modifierList, type, declarator, letKeyword, colonToken);
     }
 
 
@@ -908,6 +971,12 @@ internal sealed partial class Parser
             {
                 var attributes = ParseAttributeLists();
                 var modifiers = ParseModifiers();
+                if (CurrentToken.MatchingKind is MatchingKeywordKind.Const or MatchingKeywordKind.ConstOnly &&
+                    (Peek().MatchingKind is MatchingKeywordKind.This ||
+                     (Peek().Kind is TokenKind.Identifier && Peek(2).Kind is TokenKind.Colon)))
+                {
+                    modifiers = [.. modifiers, Consume()];
+                }
 
                 // Check for explicit receiver parameter 'this'
                 if (IsReceiverParameterStart())
@@ -933,81 +1002,7 @@ internal sealed partial class Parser
                     continue;
                 }
 
-            if (CurrentToken.MatchingKind is MatchingKeywordKind.Const && !IsLiteralTypeKeyword(Peek().MatchingKind))
-            {
-                var constMod = Consume();
-                var modifiedModifiers = new List<Token>(modifiers) { constMod };
-                var paramTypeBad = ParseTypeSyntax();
-                NamedSyntax paramIdentBad = CurrentToken.Kind is TokenKind.Identifier && CanBeDeclaredIdentifier(CurrentToken.MatchingKind)
-                    ? ParseNamedSyntax(validateDeclarationName: true)
-                    : new SimpleName(RecoverWithMissingToken());
-                AssignmentClause? badInit = null;
-                if (CurrentToken.Kind is TokenKind.Equals)
-                {
-                    var op = Consume();
-                    badInit = new AssignmentClause(op, ParseExpectedExpression("for the default parameter value", MissingTokenAnchor.AfterPrevious));
-                }
-                nodesAndSeparators.Add(new Parameter(attributes, new ParameterVariableDeclarator(modifiedModifiers, paramTypeBad, paramIdentBad), badInit));
-                paramIndex++;
-                if (CurrentToken.Kind is TokenKind.Comma)
-                {
-                    nodesAndSeparators.Add(Consume());
-                    continue;
-                }
-                break;
-            }
-
-            else if (CurrentToken.MatchingKind is MatchingKeywordKind.Const && !IsLiteralTypeKeyword(Peek().MatchingKind))
-            {
-                var constMod = Consume();
-                var modifiedModifiers = new List<Token>(modifiers) { constMod };
-                var paramTypeBad = ParseTypeSyntax();
-                NamedSyntax paramIdentBad = CurrentToken.Kind is TokenKind.Identifier && CanBeDeclaredIdentifier(CurrentToken.MatchingKind)
-                    ? ParseNamedSyntax(validateDeclarationName: true)
-                    : new SimpleName(RecoverWithMissingToken());
-                AssignmentClause? badInit = null;
-                if (CurrentToken.Kind is TokenKind.Equals)
-                {
-                    var op = Consume();
-                    badInit = new AssignmentClause(op, ParseExpectedExpression("for the default parameter value", MissingTokenAnchor.AfterPrevious));
-                }
-                nodesAndSeparators.Add(new Parameter(attributes, new ParameterVariableDeclarator(modifiedModifiers, paramTypeBad, paramIdentBad), badInit));
-                paramIndex++;
-                if (CurrentToken.Kind is TokenKind.Comma)
-                {
-                    nodesAndSeparators.Add(Consume());
-                    continue;
-                }
-                break;
-            }
-
-            if (CurrentToken.MatchingKind is MatchingKeywordKind.Const && !IsLiteralTypeKeyword(Peek().MatchingKind))
-            {
-                var constMod = Consume();
-                var modifiedModifiers = new List<Token>(modifiers) { constMod };
-                var paramTypeBad = ParseTypeSyntax();
-                NamedSyntax paramIdentBad = CurrentToken.Kind is TokenKind.Identifier && CanBeDeclaredIdentifier(CurrentToken.MatchingKind)
-                    ? ParseNamedSyntax(validateDeclarationName: true)
-                    : new SimpleName(RecoverWithMissingToken());
-                AssignmentClause? badInit = null;
-                if (CurrentToken.Kind is TokenKind.Equals)
-                {
-                    var op = Consume();
-                    badInit = new AssignmentClause(op, ParseExpectedExpression("for the default parameter value", MissingTokenAnchor.AfterPrevious));
-                }
-                nodesAndSeparators.Add(new Parameter(attributes, new ParameterVariableDeclarator(modifiedModifiers, paramTypeBad, paramIdentBad), badInit));
-                paramIndex++;
-                if (CurrentToken.Kind is TokenKind.Comma)
-                {
-                    nodesAndSeparators.Add(Consume());
-                    continue;
-                }
-                break;
-            }
-
-            var type = ParseTypeSyntax();
             NamedSyntax identifier;
-
             if (CurrentToken.Kind is TokenKind.Identifier && CanBeDeclaredIdentifier(CurrentToken.MatchingKind))
                 identifier = ParseNamedSyntax(validateDeclarationName: true);
             else
@@ -1015,6 +1010,9 @@ internal sealed partial class Parser
                 diagnostics.ReportExpectedIdentifier(CurrentToken.Span, GetTokenDisplay(CurrentToken), "for the parameter name");
                 identifier = new SimpleName(RecoverWithMissingToken());
             }
+
+            var colonToken = ExpectToken(TokenKind.Colon, "':'", "after the parameter name");
+            var type = ParseTypeSyntax();
 
             AssignmentClause? initializer = null;
 
@@ -1026,7 +1024,7 @@ internal sealed partial class Parser
                 initializer = new AssignmentClause(assignmentOp, initExpr);
             }
 
-            var declarator = new ParameterVariableDeclarator(modifiers, type, identifier);
+            var declarator = new ParameterVariableDeclarator(modifiers, type, identifier, colonToken: colonToken);
             var variableDecl = new Parameter(attributes, declarator, initializer);
 
             nodesAndSeparators.Add(variableDecl);
@@ -1193,7 +1191,7 @@ internal sealed partial class Parser
 
     /// <summary> Checks whether the current token sequence begins a <c>this</c> receiver parameter. </summary>
     private bool IsReceiverParameterStart() =>
-        CurrentToken.MatchingKind is MatchingKeywordKind.This ||
+        (CurrentToken.MatchingKind is MatchingKeywordKind.This && !(Peek().Kind is TokenKind.Colon && !LooksLikeColonColonAt(1))) ||
         (CurrentToken.Kind is TokenKind.Ampersand && (Peek().MatchingKind is MatchingKeywordKind.This || (Peek().Kind is TokenKind.Lifetime && Peek(2).MatchingKind is MatchingKeywordKind.This))) ||
         (CurrentToken.Kind is TokenKind.Asterisk && Peek().MatchingKind is MatchingKeywordKind.This);
 
@@ -1529,7 +1527,7 @@ internal sealed partial class Parser
         return ParseQualifiedNamedType();
     }
 
-    /// <summary> Parses a dot-qualified named type or uniform tuple type. </summary>
+    /// <summary> Parses a dot-qualified named type. </summary>
     private TypeSyntax ParseQualifiedNamedType()
     {
         var baseType = ParsePrimaryNamedTypeSegment();
@@ -1539,14 +1537,6 @@ internal sealed partial class Parser
             var dot = Consume();
             var next = ParseQualifiedNamedType();
             return new QualifiedType(baseType, dot, next);
-        }
-
-        if (baseType is SimpleType simple &&
-            simple.Name.MatchingKind is not MatchingKeywordKind.Var &&
-            CurrentToken.Kind is TokenKind.LeftParen &&
-            LooksLikeUniformTupleType().Success)
-        {
-            return ParseUniformTupleType(baseType);
         }
 
         return baseType;
@@ -1568,28 +1558,7 @@ internal sealed partial class Parser
         return new SimpleType(identifier);
     }
 
-    /// <summary> Parses a uniform tuple type <c>T(a, b)</c> given its leading element type. </summary>
-    private UniformTupleType ParseUniformTupleType(TypeSyntax elementType)
-    {
-        var openParen = Consume();
-        var nodesAndSeparators = new List<SyntaxNode>();
-
-        while (CurrentToken.Kind is not TokenKind.RightParen and not TokenKind.EndToken)
-        {
-            var ident = ExpectIdentifierToken("in tuple element list");
-            nodesAndSeparators.Add(new SimpleName(ident));
-
-            if (CurrentToken.Kind is TokenKind.Comma)
-                nodesAndSeparators.Add(Consume());
-            else
-                break;
-        }
-
-        var closeParen = ExpectToken(TokenKind.RightParen, "')'", "to close the tuple type");
-        return new UniformTupleType(elementType, openParen, new SeparatedSyntaxList<SimpleName>(nodesAndSeparators), closeParen);
-    }
-
-    /// <summary> Parses a parenthesized unit, grouped, union (<c>A | B</c>), or tuple type. </summary>
+    /// <summary> Parses a parenthesized unit, grouped, union (<c>A | B</c>), or tuple type (<c>(x: T, y: U)</c> / <c>(T, U)</c>). </summary>
     private TypeSyntax ParseParenthesizedType()
     {
         var openParen = Consume();
@@ -1598,12 +1567,23 @@ internal sealed partial class Parser
 
         var nodesAndSeparators = new List<SyntaxNode>();
 
+        Token? firstName = null;
+        Token? firstColon = null;
+        if (CurrentToken.Kind is TokenKind.Identifier &&
+            CanBeDeclaredIdentifier(CurrentToken.MatchingKind) &&
+            Peek().Kind is TokenKind.Colon &&
+            !LooksLikeColonColonAt(1))
+        {
+            firstName = Consume();
+            firstColon = Consume();
+        }
+
         Token? firstDerivedKeyword = IsDerivedGenericArgumentStart() ? Consume() : null;
         var firstType = ParseTypeSyntax();
         if (firstDerivedKeyword is { } fdk)
             firstType = new DerivedGenericArgumentSyntax(fdk, firstType);
 
-        if (CurrentToken.Kind is TokenKind.VerticalBar)
+        if (firstName is null && CurrentToken.Kind is TokenKind.VerticalBar)
         {
             nodesAndSeparators.Add(firstType);
             nodesAndSeparators.Add(Consume());
@@ -1623,17 +1603,13 @@ internal sealed partial class Parser
             return new UnionType(openParen, new SeparatedSyntaxList<TypeSyntax>(nodesAndSeparators), closeParen);
         }
 
-        Token? firstName = null;
-        if (CurrentToken.Kind is TokenKind.Identifier && CurrentToken.Kind is not TokenKind.Comma && CurrentToken.Kind is not TokenKind.RightParen)
-            firstName = Consume();
-
         if (firstName is null && CurrentToken.Kind is not TokenKind.Comma)
         {
             var groupedCloseParen = ExpectToken(TokenKind.RightParen, "')'", "to close the grouped type");
             return new GroupedType(openParen, firstType, groupedCloseParen);
         }
 
-        nodesAndSeparators.Add(new TupleTypeElement(firstType, firstName));
+        nodesAndSeparators.Add(new TupleTypeElement(firstType, firstName, firstColon));
 
         if (CurrentToken.Kind is TokenKind.Comma)
         {
@@ -1641,13 +1617,19 @@ internal sealed partial class Parser
 
             while (CurrentToken.Kind is not TokenKind.RightParen and not TokenKind.EndToken)
             {
-                var element = ParseTypeSyntax();
                 Token? name = null;
-
-                if (CurrentToken.Kind is TokenKind.Identifier && CurrentToken.Kind is not TokenKind.Comma && CurrentToken.Kind is not TokenKind.RightParen)
+                Token? colonToken = null;
+                if (CurrentToken.Kind is TokenKind.Identifier &&
+                    CanBeDeclaredIdentifier(CurrentToken.MatchingKind) &&
+                    Peek().Kind is TokenKind.Colon &&
+                    !LooksLikeColonColonAt(1))
+                {
                     name = Consume();
+                    colonToken = Consume();
+                }
 
-                nodesAndSeparators.Add(new TupleTypeElement(element, name));
+                var element = ParseTypeSyntax();
+                nodesAndSeparators.Add(new TupleTypeElement(element, name, colonToken));
 
                 if (CurrentToken.Kind is TokenKind.Comma)
                     nodesAndSeparators.Add(Consume());
@@ -1660,16 +1642,25 @@ internal sealed partial class Parser
         return new TupleType(openParen, new SeparatedSyntaxList<TupleTypeElement>(nodesAndSeparators), tupleCloseParen);
     }
 
-    /// <summary> Parses a parenthesized tuple declarator name <c>(a, b)</c>. </summary>
+    /// <summary> Parses a parenthesized tuple declarator name <c>(mut a, b)</c>. </summary>
     private TupleName ParseTupleName()
     {
         var openParen = Consume();
         var nodesAndSeparators = new List<SyntaxNode>();
+        var mutKeywords = new List<Token?>();
+        bool hasAnyMut = false;
 
         while (CurrentToken.Kind is not TokenKind.RightParen and not TokenKind.EndToken)
         {
-            var ident = ExpectIdentifierToken("for the tuple declarator name", validateDeclarationName: true);
-            nodesAndSeparators.Add(new SimpleName(ident));
+            Token? elemMut = CurrentToken.MatchingKind is MatchingKeywordKind.Mut ? Consume() : null;
+            mutKeywords.Add(elemMut);
+            if (elemMut is not null)
+                hasAnyMut = true;
+
+            NamedSyntax element = CurrentToken.Kind is TokenKind.LeftParen
+                ? ParseTupleName()
+                : new SimpleName(ExpectIdentifierToken("for the tuple declarator name", validateDeclarationName: true));
+            nodesAndSeparators.Add(element);
 
             if (CurrentToken.Kind is TokenKind.Comma)
                 nodesAndSeparators.Add(Consume());
@@ -1678,40 +1669,7 @@ internal sealed partial class Parser
         }
 
         var closeParen = ExpectToken(TokenKind.RightParen, "')'", "to close the tuple declarator");
-        return new TupleName(openParen, new SeparatedSyntaxList<NamedSyntax>(nodesAndSeparators), closeParen);
-    }
-
-    /// <summary> Returns whether <paramref name="type"/> is a non-empty tuple type whose elements all have names. </summary>
-    private static bool IsDestructuringTupleType(TypeSyntax type)
-    {
-        if (type is not TupleType tupleType || tupleType.Elements.Count == 0)
-            return false;
-
-        for (int i = 0; i < tupleType.Elements.Count; i++)
-        {
-            if (tupleType.Elements[i].Name is null)
-                return false;
-        }
-
-        return true;
-    }
-
-    /// <summary> Builds a <see cref="TupleName"/> from the named elements of a destructuring <see cref="TupleType"/>. </summary>
-    private static TupleName CreateTupleNameFromTupleType(TupleType tupleType)
-    {
-        var nodesAndSeparators = new List<SyntaxNode>();
-
-        for (int i = 0; i < tupleType.Elements.Count; i++)
-        {
-            var elem = tupleType.Elements[i];
-            nodesAndSeparators.Add(new SimpleName(elem.Name!));
-            var separator = tupleType.Elements.GetSeparator(i);
-
-            if (separator is not null)
-                nodesAndSeparators.Add(separator);
-        }
-
-        return new TupleName(tupleType.OpenParen, new SeparatedSyntaxList<NamedSyntax>(nodesAndSeparators), tupleType.CloseParen);
+        return new TupleName(openParen, new SeparatedSyntaxList<NamedSyntax>(nodesAndSeparators), closeParen, hasAnyMut ? mutKeywords : null);
     }
 
     /// <summary> Parses a generic type instantiation <c>Name&lt;...&gt;</c> after its identifier token. </summary>
@@ -1744,6 +1702,14 @@ internal sealed partial class Parser
             };
 
             type = new ModifiedType(type, modifier);
+
+            if (modifier is VariadicTypeModifier && CurrentToken.Kind is TokenKind.LeftBracket)
+            {
+                var openBracket = Consume();
+                var indexExpr = ParseExpectedExpression("for the pack index", MissingTokenAnchor.AfterPrevious);
+                var closeBracket = ExpectToken(TokenKind.RightBracket, "']'", "to close the pack index type");
+                type = new PackIndexTypeSyntax(type, openBracket, indexExpr, closeBracket);
+            }
         }
 
         return type;
@@ -1880,7 +1846,9 @@ internal sealed partial class Parser
     {
         NamedSyntax name = ParseNamedSyntaxPart(validateDeclarationName);
 
-        if (!allowQualified || CurrentToken.Kind is not TokenKind.Dot)
+        if (!allowQualified ||
+            CurrentToken.Kind is not TokenKind.Dot ||
+            (Peek(1).Kind is TokenKind.Dot && Peek(2).Kind is TokenKind.Dot))
         {
             ReportInvalidGenericNameSegment(name, allowGenericName, isQualifiedPart: false);
             return name;
@@ -1889,7 +1857,8 @@ internal sealed partial class Parser
         List<SyntaxNode> nodesAndSeparators = [name];
         ReportInvalidGenericNameSegment(name, allowGenericName, isQualifiedPart: true);
 
-        while (CurrentToken.Kind is TokenKind.Dot)
+        while (CurrentToken.Kind is TokenKind.Dot &&
+               !(Peek(1).Kind is TokenKind.Dot && Peek(2).Kind is TokenKind.Dot))
         {
             nodesAndSeparators.Add(Consume());
             NamedSyntax part = ParseNamedSyntaxPart(validateDeclarationName);
@@ -2007,13 +1976,20 @@ internal sealed partial class Parser
                     MatchingKeywordKind.Char => GenericParameterKind.Char,
                     MatchingKeywordKind.Const => GenericParameterKind.Constant,
                     MatchingKeywordKind.This => GenericParameterKind.This,
+                    MatchingKeywordKind.Any => GenericParameterKind.Any,
                     _ => GenericParameterKind.Type
                 };
 
-                if (kind is GenericParameterKind.Constant &&
-                    CurrentToken.Kind is not (TokenKind.Comma or TokenKind.GreaterThanSign or TokenKind.Equals or TokenKind.EndToken))
+                if (kind is GenericParameterKind.Constant)
                 {
-                    constantType = ParseTypeSyntax();
+                    if (CurrentToken.Kind is TokenKind.Comma or TokenKind.GreaterThanSign or TokenKind.Equals or TokenKind.EndToken)
+                    {
+                        diagnostics.ReportExpectedToken(CurrentToken.Span, "a type", GetTokenDisplay(CurrentToken), "after 'const' in generic parameter");
+                    }
+                    else
+                    {
+                        constantType = ParseTypeSyntax();
+                    }
                 }
             }
 

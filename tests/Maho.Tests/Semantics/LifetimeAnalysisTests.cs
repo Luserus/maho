@@ -9,7 +9,7 @@ public sealed class LifetimeAnalysisTests
     public void Parameters_StartInitialized_InOwnershipBody()
     {
         var compilation = Compilation.FromSource(CompilerTestBed.FullPrelude + """
-            public func Read(int32 value) -> int32 { return value; }
+            public func Read(value: int32) -> int32 { return value; }
             """);
 
         var function = Assert.Single(compilation.Context.FunctionSymbols, f => f.Name.Text == "Read");
@@ -26,11 +26,11 @@ public sealed class LifetimeAnalysisTests
         var compilation = Compilation.FromSource(CompilerTestBed.FullPrelude + """
             public struct Resource : Move;
 
-            public func Consume(Resource resource) -> () {}
+            public func Consume(resource: Resource) -> () {}
 
             public func Test()
             {
-                Resource value;
+                let value: Resource;
                 Consume(value);
                 Consume(value);
             }
@@ -45,11 +45,11 @@ public sealed class LifetimeAnalysisTests
         var compilation = Compilation.FromSource(CompilerTestBed.FullPrelude + """
             public struct Resource : Move;
 
-            public func Consume(Resource resource) -> () {}
+            public func Consume(resource: Resource) -> () {}
 
-            public func Test(bool choose)
+            public func Test(choose: bool)
             {
-                Resource value;
+                let value: Resource;
                 if (choose) Consume(value);
                 Consume(value);
             }
@@ -64,11 +64,11 @@ public sealed class LifetimeAnalysisTests
         var compilation = Compilation.FromSource(CompilerTestBed.FullPrelude + """
             public struct Resource : Move;
 
-            public func Consume(Resource resource) -> () {}
+            public func Consume(resource: Resource) -> () {}
 
-            public func Test(Resource value)
+            public func Test(value: Resource)
             {
-                &Resource view = value;
+                let view: &Resource = value;
                 Consume(value);
                 view;
             }
@@ -83,11 +83,11 @@ public sealed class LifetimeAnalysisTests
         var compilation = Compilation.FromSource(CompilerTestBed.FullPrelude + """
             public struct Resource : Move;
 
-            public func Consume(Resource resource) -> () {}
+            public func Consume(resource: Resource) -> () {}
 
-            public func Test(Resource value)
+            public func Test(value: Resource)
             {
-                &Resource view = value;
+                let view: &Resource = value;
                 view;
                 Consume(value);
             }
@@ -102,17 +102,17 @@ public sealed class LifetimeAnalysisTests
         var compilation = Compilation.FromSource(CompilerTestBed.FullPrelude + """
             public struct Resource : Move;
 
-            public func Consume(Resource resource) -> () {}
+            public func Consume(resource: Resource) -> () {}
 
-            public func ReadThroughReference(int32 value) -> int32
+            public func ReadThroughReference(value: int32) -> int32
             {
-                int32& reference = &value;
+                let reference: int32& = &value;
                 return *reference;
             }
 
-            public func ReferencePreventsMove(Resource value) -> ()
+            public func ReferencePreventsMove(value: Resource) -> ()
             {
-                Resource& reference = &value;
+                let reference: Resource& = &value;
                 Consume(value);
                 *reference;
             }
@@ -126,17 +126,17 @@ public sealed class LifetimeAnalysisTests
     public void AliasToValue_ImplicitlyCopiesTheReferent()
     {
         var compilation = Compilation.FromSource(CompilerTestBed.FullPrelude + """
-            public func CopyAlias(int32 value) -> int32
+            public func CopyAlias(value: int32) -> int32
             {
-                &int32 alias = value;
-                int32 copy = alias;
+                let alias: &int32 = value;
+                let copy: int32 = alias;
                 return copy;
             }
 
-            public func CopyDeref(int32 value) -> int32
+            public func CopyDeref(value: int32) -> int32
             {
-                int32& reference = &value;
-                int32 copy = *reference;
+                let reference: int32& = &value;
+                let copy: int32 = *reference;
                 return copy;
             }
             """);
@@ -150,10 +150,10 @@ public sealed class LifetimeAnalysisTests
         var compilation = Compilation.FromSource(CompilerTestBed.FullPrelude + """
             public struct Resource : Move;
 
-            public func CannotCopy(Resource value) -> ()
+            public func CannotCopy(value: Resource) -> ()
             {
-                &Resource alias = value;
-                Resource copy = alias;
+                let alias: &Resource = value;
+                let copy: Resource = alias;
                 alias;
             }
             """);
@@ -168,12 +168,12 @@ public sealed class LifetimeAnalysisTests
         var compilation = Compilation.FromSource(CompilerTestBed.FullPrelude + """
             public struct Resource : Move;
 
-            public func Consume(Resource resource) -> () {}
+            public func Consume(resource: Resource) -> () {}
 
-            public func Test(Resource value)
+            public func Test(value: Resource)
             {
-                &Resource first = value;
-                &Resource second = first;
+                let first: &Resource = value;
+                let second: &Resource = first;
                 Consume(value);
                 second;
             }
@@ -191,7 +191,7 @@ public sealed class LifetimeAnalysisTests
                 public func Drop(this mut&) -> () {}
             }
 
-            public func Consume(Resource resource) -> () {}
+            public func Consume(resource: Resource) -> () {}
             """);
 
         var function = Assert.Single(compilation.Context.FunctionSymbols, f => f.Name.Text == "Consume");
@@ -203,12 +203,12 @@ public sealed class LifetimeAnalysisTests
     public void ReturningAliasOfLocal_ReportsEscape()
     {
         var compilation = Compilation.FromSource(CompilerTestBed.FullPrelude + """
-            public struct Box { int32 value; }
+            public struct Box { value: int32; }
 
             public func Escape() -> Box&
             {
-                Box local;
-                &Box alias = local;
+                let local: Box;
+                let alias: &Box = local;
                 return &alias;
             }
             """);
@@ -224,15 +224,15 @@ public sealed class LifetimeAnalysisTests
 
             public struct Pair
             {
-                public Resource a;
-                public Resource b;
+                public a: Resource;
+                public b: Resource;
             }
 
-            public func Consume(Resource r) -> () {}
+            public func Consume(r: Resource) -> () {}
 
             public func Test() -> ()
             {
-                Pair p;
+                let p: Pair;
                 Consume(p.a);
                 Consume(p.b);
             }
@@ -249,15 +249,15 @@ public sealed class LifetimeAnalysisTests
 
             public struct Pair
             {
-                public Resource a;
-                public Resource b;
+                public a: Resource;
+                public b: Resource;
             }
 
-            public func Consume(Resource r) -> () {}
+            public func Consume(r: Resource) -> () {}
 
             public func Test() -> ()
             {
-                Pair p;
+                let p: Pair;
                 Consume(p.a);
                 Consume(p.a);
             }
@@ -275,16 +275,16 @@ public sealed class LifetimeAnalysisTests
 
             public struct Pair
             {
-                public Resource a;
-                public Resource b;
+                public a: Resource;
+                public b: Resource;
             }
 
-            public func Consume(Resource r) -> () {}
-            public func ConsumePair(Pair p) -> () {}
+            public func Consume(r: Resource) -> () {}
+            public func ConsumePair(p: Pair) -> () {}
 
             public func Test() -> ()
             {
-                Pair p;
+                let p: Pair;
                 Consume(p.a);
                 ConsumePair(p);
             }
@@ -302,22 +302,22 @@ public sealed class LifetimeAnalysisTests
 
             public struct Pair
             {
-                public Resource a;
-                public Resource b;
+                public a: Resource;
+                public b: Resource;
             }
 
-            public func Consume(Resource r) -> () {}
-            public func ConsumePair(Pair p) -> () {}
+            public func Consume(r: Resource) -> () {}
+            public func ConsumePair(p: Pair) -> () {}
 
             public func Test() -> ()
             {
-                Pair p;
-                Resource r1;
-                Resource r2;
+                let p: Pair;
+                let r1: Resource;
+                let r2: Resource;
                 p.a = r1;
                 p.b = r2;
                 Consume(p.a);
-                Resource replacement;
+                let replacement: Resource;
                 p.a = replacement;
                 ConsumePair(p);
             }
@@ -334,14 +334,14 @@ public sealed class LifetimeAnalysisTests
 
             public struct Monolithic : Move
             {
-                public Resource res;
+                public res: Resource;
             }
 
-            public func Consume(Resource r) -> () {}
+            public func Consume(r: Resource) -> () {}
 
             public func Test() -> ()
             {
-                Monolithic m;
+                let m: Monolithic;
                 Consume(m.res);
             }
             """);
@@ -356,15 +356,15 @@ public sealed class LifetimeAnalysisTests
         var compilation = Compilation.FromSource(CompilerTestBed.FullPrelude + """
             public struct Pair
             {
-                public int32 a;
-                public int32 b;
+                public a: int32;
+                public b: int32;
             }
 
             public func Test() -> ()
             {
-                mut Pair p = default;
-                mut &int32 refA = p.a;
-                mut &int32 refB = p.b;
+                let mut p: Pair = default;
+                let refA: mut &int32 = p.a;
+                let refB: mut &int32 = p.b;
                 refA = 10;
                 refB = 20;
             }
@@ -384,17 +384,17 @@ public sealed class LifetimeAnalysisTests
 
             public struct Pair
             {
-                public Resource a;
-                public Resource b;
+                public a: Resource;
+                public b: Resource;
             }
 
-            public func Consume(Resource r) -> () {}
+            public func Consume(r: Resource) -> () {}
 
-            public func Test(bool cond) -> ()
+            public func Test(cond: bool) -> ()
             {
-                Pair p;
-                Resource r1;
-                Resource r2;
+                let p: Pair;
+                let r1: Resource;
+                let r2: Resource;
                 p.a = r1;
                 p.b = r2;
                 if (cond)
@@ -429,7 +429,7 @@ public sealed class LifetimeAnalysisTests
         var compilation = Compilation.FromSource(CompilerTestBed.FullPrelude + """
             public struct Counter
             {
-                public int32 count;
+                public count: int32;
                 public func Increment(this mut&) -> ()
                 {
                     this->count = 42;
@@ -438,13 +438,13 @@ public sealed class LifetimeAnalysisTests
 
             public func MakeCounter() -> Counter
             {
-                Counter c = default;
+                let c: Counter = default;
                 return c;
             }
 
             public func Test() -> ()
             {
-                mut Counter c = default;
+                let mut c: Counter = default;
                 c.Increment();
                 MakeCounter().Increment();
             }
@@ -459,7 +459,7 @@ public sealed class LifetimeAnalysisTests
         var compilation = Compilation.FromSource(CompilerTestBed.FullPrelude + """
             public func Test() -> ()
             {
-                var addr = &42;
+                let addr = &42;
             }
             """);
 

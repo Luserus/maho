@@ -3,10 +3,10 @@ namespace Maho.Tests;
 public sealed class ForLoopAndIteratorTests
 {
     private const string Prelude = """
-        intrinsic attribute IntrinsicType(Str& name);
-        intrinsic attribute IntrinsicFunction(Str& signature);
-        intrinsic attribute IntrinsicProperty(Str& signature);
-        intrinsic attribute OperatorFunction(Str& name);
+        intrinsic attribute IntrinsicType(name: Str&);
+        intrinsic attribute IntrinsicFunction(signature: Str&);
+        intrinsic attribute IntrinsicProperty(signature: Str&);
+        intrinsic attribute OperatorFunction(name: Str&);
 
         [IntrinsicType("Layout")]
         public interface Layout;
@@ -16,15 +16,15 @@ public sealed class ForLoopAndIteratorTests
         public interface Unsized : Layout;
 
         [IntrinsicType("UInt8")]
-        public struct uint8 { [IntrinsicFunction("UInt8.<u8>")] public literal u8(int v); }
+        public struct uint8 { [IntrinsicFunction("UInt8.<u8>")] public literal u8(v: int); }
         [IntrinsicType("Int8")]
-        public struct int8 { [IntrinsicFunction("Int8.<i8>")] public literal i8(int v); }
+        public struct int8 { [IntrinsicFunction("Int8.<i8>")] public literal i8(v: int); }
         [IntrinsicType("Int32")]
-        public struct int32 { [IntrinsicFunction("Int32.<i32>")] public literal i32(int v); }
+        public struct int32 { [IntrinsicFunction("Int32.<i32>")] public literal i32(v: int); }
         [IntrinsicType("Int64")]
-        public struct int64 { [IntrinsicFunction("Int64.<i64>")] public literal i64(int v); }
+        public struct int64 { [IntrinsicFunction("Int64.<i64>")] public literal i64(v: int); }
         [IntrinsicType("NUInt")]
-        public struct nuint { [IntrinsicFunction("NUInt.<nu>")] public literal nu(int v); }
+        public struct nuint { [IntrinsicFunction("NUInt.<nu>")] public literal nu(v: int); }
         [IntrinsicType("Bool")]
         public struct bool;
 
@@ -46,8 +46,8 @@ public sealed class ForLoopAndIteratorTests
         [IntrinsicType("Reference")]
         public struct Reference<T> : ValType, Arrow<T&>, Deref<T&> where T : Layout
         {
-            public nuint raw;
-            public Metadata<T> metadata;
+            public raw: nuint;
+            public metadata: Metadata<T>;
 
             [IntrinsicFunction("Reference.Deref()")]
             func Deref.Deref(this&) -> T&;
@@ -59,8 +59,8 @@ public sealed class ForLoopAndIteratorTests
         [IntrinsicType("MutableReference")]
         public struct MutableReference<T> : ValType, Arrow<T mut&>, Deref<T mut&> where T : Layout
         {
-            public nuint raw;
-            public Metadata<T> metadata;
+            public raw: nuint;
+            public metadata: Metadata<T>;
 
             [IntrinsicFunction("MutableReference.Deref()")]
             func Deref.Deref(this&) -> T mut&;
@@ -71,8 +71,8 @@ public sealed class ForLoopAndIteratorTests
 
         public struct SliceIterator<T, D : int = 1> : Iterator<T>
         {
-            public T[]& data;
-            public nuint index;
+            public data: T[]&;
+            public index: nuint;
 
             func Iterator.Next(this mut&) -> T
             {
@@ -84,7 +84,7 @@ public sealed class ForLoopAndIteratorTests
         public struct Slice<T, D : int = 1> : Iterable<T, SliceIterator<T, D>>
         {
             [IntrinsicProperty("Slice.Length")]
-            public nuint Length { get; }
+            public Length: nuint { get; }
 
             func Iterable.Iterate(this&) -> SliceIterator<T, D>
             {
@@ -95,16 +95,16 @@ public sealed class ForLoopAndIteratorTests
         [IntrinsicType("Str")]
         public struct Str
         {
-            uint8[] data;
+            data: uint8[];
             [IntrinsicFunction("Str.<s>")]
-            public literal s(str v) -> Str&'static;
+            public literal s(v: str) -> Str&'static;
         }
 
         [IntrinsicType("Pointer")]
         public struct Pointer<T> : ValType where T : Layout
         {
-            nuint addr;
-            Metadata<T> metadata;
+            addr: nuint;
+            metadata: Metadata<T>;
         }
 
         public interface AddressOf<TReturn>
@@ -147,15 +147,15 @@ public sealed class ForLoopAndIteratorTests
         public interface Callable<TReturn, TParams...>
         {
             [OperatorFunction("Callable")]
-            func Invoke(this&, TParams args) -> TReturn;
+            func Invoke(this&, args: TParams) -> TReturn;
         }
 
         [IntrinsicType("Function")]
         public struct Function<TReturn, TParams...> : ValType, Callable<TReturn, TParams...>
         {
-            nuint codeAddress;
+            codeAddress: nuint;
             [IntrinsicFunction("Function.Invoke(TParams...)")]
-            func Callable.Invoke(this&, TParams args) -> TReturn;
+            func Callable.Invoke(this&, args: TParams) -> TReturn;
         }
 
 
@@ -191,10 +191,10 @@ public sealed class ForLoopAndIteratorTests
         var compilation = Compilation.FromSource(Prelude + """
             public func Test() -> ()
             {
-                var arr = [1, 2, 3];
-                for (var x in arr)
+                let arr = [1, 2, 3];
+                for ( let x in arr)
                 {
-                    int32 val = x;
+                    let val: int32 = x;
                 }
             }
             """);
@@ -208,11 +208,11 @@ public sealed class ForLoopAndIteratorTests
         var compilation = Compilation.FromSource(Prelude + """
             public func Test() -> ()
             {
-                var arr = [1, 2, 3];
-                mut int32 x = 0;
+                let arr = [1, 2, 3];
+                let mut x: int32 = 0;
                 for (x in arr)
                 {
-                    int32 val = x;
+                    let val: int32 = x;
                 }
             }
             """);
@@ -226,7 +226,7 @@ public sealed class ForLoopAndIteratorTests
         var compilation = Compilation.FromSource(Prelude + """
             public struct MyIter : Iterator<int32>
             {
-                public int32 current;
+                public current: int32;
 
                 func Iterator.Next(this mut&) -> int32
                 {
@@ -238,16 +238,16 @@ public sealed class ForLoopAndIteratorTests
             {
                 func Iterable.Iterate(this&) -> MyIter
                 {
-                    MyIter iter = default;
+                    let iter: MyIter = default;
                     return iter;
                 }
             }
 
-            public func Test(MyCollection col) -> ()
+            public func Test(col: MyCollection) -> ()
             {
-                for (var item in col)
+                for ( let item in col)
                 {
-                    int32 val = item;
+                    let val: int32 = item;
                 }
             }
             """);
@@ -261,11 +261,11 @@ public sealed class ForLoopAndIteratorTests
         var compilation = Compilation.FromSource(Prelude + """
             public func Test() -> ()
             {
-                var pairs = [(1, 10), (2, 20)];
-                for (var (k, v) in pairs)
+                let pairs = [(1, 10), (2, 20)];
+                for ( let (k, v) in pairs)
                 {
-                    int32 key = k;
-                    int32 val = v;
+                    let key: int32 = k;
+                    let val: int32 = v;
                 }
             }
             """);
@@ -279,12 +279,12 @@ public sealed class ForLoopAndIteratorTests
         var compilation = Compilation.FromSource(Prelude + """
             public struct NotIterable
             {
-                public int32 val;
+                public val: int32;
             }
 
-            public func Test(NotIterable col) -> ()
+            public func Test(col: NotIterable) -> ()
             {
-                for (var x in col)
+                for ( let x in col)
                 {
                 }
             }
@@ -343,7 +343,7 @@ public sealed class ForLoopAndIteratorTests
                 }
             }
 
-            public func Generate(Str& s) -> SimpleGen
+            public func Generate(s: Str&) -> SimpleGen
             {
                 yield s;
             }

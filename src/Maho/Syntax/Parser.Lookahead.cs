@@ -405,61 +405,25 @@ internal sealed partial class Parser
     /// <summary> Checks whether the upcoming tokens look like a variable declaration. </summary>
     private (bool Success, LookaheadResultContext Context) LooksLikeVariableDeclaration()
     {
+        if (CurrentToken.MatchingKind is MatchingKeywordKind.Let)
+            return (true, LookaheadResultContext.Success);
+
         lookaheadCurrent = current;
-
-        var (type, success, _) = LookaheadParseTypeSyntax();
-
-        if (!success)
-            return (false, LookaheadResultContext.FailedParseTypeSyntax);
-
-        if (IsDestructuringTupleType(type) && LookaheadCurrentToken.Kind is TokenKind.Equals)
-            return (true, LookaheadResultContext.Success);
-
-        var (name, nameSuccess) = LookaheadParseNamedSyntax();
-
-        if (!nameSuccess)
-            return (false, LookaheadResultContext.FailedParseNamedSyntax);
-
-        if (name is TupleName)
-        {
-            if (LookaheadCurrentToken.Kind is not TokenKind.Equals)
-                return (false, LookaheadResultContext.FailedParseNamedSyntax);
-        }
-
-        // Disambiguate '(a) * b;' and '(a) & b;' expression statements from GroupedType pointers/references.
-        if (type is ModifiedType { Type: GroupedType grouped, Modifier: PointerTypeModifier or ReferenceTypeModifier } &&
-            grouped.InnerType is SimpleType or QualifiedType or ScopeQualifiedType &&
-            LookaheadCurrentToken.Kind is not TokenKind.Equals)
-            return (false, LookaheadResultContext.FailedParseNamedSyntax);
-
-        if (LookaheadCurrentToken.Kind is TokenKind.Equals or TokenKind.Semicolon or TokenKind.Comma)
-            return (true, LookaheadResultContext.Success);
-
-        return (false, LookaheadResultContext.MissingDelimeter);
+        LookaheadParseModifiers();
+        return LookaheadCurrentToken.MatchingKind is MatchingKeywordKind.Let
+            ? (true, LookaheadResultContext.Success)
+            : (false, LookaheadResultContext.FailedParseNamedSyntax);
     }
 
-    /// <summary> Checks whether the upcoming tokens in a 'for' loop header look like a variable declaration. </summary>
+    /// <summary> Checks whether the upcoming tokens in a 'for' loop header look like a variable declaration (<c>let ...</c>). </summary>
     private bool LooksLikeForVariableDeclaration()
     {
-        if (CurrentToken.MatchingKind is MatchingKeywordKind.Var)
-            return true;
-
-        if (IsCurrentTokenModifier)
+        if (CurrentToken.MatchingKind is MatchingKeywordKind.Let)
             return true;
 
         lookaheadCurrent = current;
-        var (type, success, _) = LookaheadParseTypeSyntax();
-        if (!success)
-            return false;
-
-        if (LookaheadCurrentToken.MatchingKind is MatchingKeywordKind.In)
-            return false;
-
-        var (name, nameSuccess) = LookaheadParseNamedSyntax();
-        if (!nameSuccess)
-            return false;
-
-        return LookaheadCurrentToken.MatchingKind is MatchingKeywordKind.In;
+        LookaheadParseModifiers();
+        return LookaheadCurrentToken.MatchingKind is MatchingKeywordKind.Let;
     }
 
     /// <summary> Consumes the current speculative token and advances the lookahead cursor. </summary>
@@ -792,15 +756,6 @@ internal sealed partial class Parser
             return (new QualifiedType(baseType, dot, next), nextSuccess);
         }
 
-        if (baseType is SimpleType simple &&
-            simple.Name.MatchingKind is not MatchingKeywordKind.Var &&
-            LookaheadCurrentToken.Kind is TokenKind.LeftParen &&
-            LooksLikeUniformTupleType(fromLookahead: true).Success)
-        {
-            var (uniformTuple, uniformSuccess) = LookaheadParseUniformTupleType(baseType);
-            return (uniformTuple, uniformSuccess);
-        }
-
         return (baseType, true);
     }
 
@@ -818,78 +773,6 @@ internal sealed partial class Parser
         }
 
         return (new SimpleType(identifier), true);
-    }
-
-    /// <summary> Checks whether the upcoming tokens form a uniform tuple type, e.g. <c>Type (a, b, c)</c>. </summary>
-    private (bool Success, LookaheadResultContext Context) LooksLikeUniformTupleType(bool fromLookahead = false)
-    {
-        if (!fromLookahead)
-            lookaheadCurrent = current;
-
-        int saved = lookaheadCurrent;
-        LookaheadConsume(); // consume '('
-        bool hasComma = false;
-        int elementCount = 0;
-
-        while (LookaheadCurrentToken.Kind is not TokenKind.RightParen and not TokenKind.EndToken)
-        {
-            if (LookaheadCurrentToken.Kind is not TokenKind.Identifier || !CanBeDeclaredIdentifier(LookaheadCurrentToken.MatchingKind))
-            {
-                lookaheadCurrent = saved;
-                return (false, LookaheadResultContext.FailedParseNamedSyntax);
-            }
-
-            LookaheadConsume(); // identifier
-            elementCount++;
-
-            if (LookaheadCurrentToken.Kind is TokenKind.Comma)
-            {
-                LookaheadConsume(); // comma
-                hasComma = true;
-            }
-            else
-                break;
-        }
-
-        if (!hasComma || LookaheadCurrentToken.Kind is not TokenKind.RightParen || elementCount < 2)
-        {
-            lookaheadCurrent = saved;
-            return (false, LookaheadResultContext.MissingDelimeter);
-        }
-
-        LookaheadConsume(); // consume ')'
-
-        if ((LookaheadCurrentToken.Kind == TokenKind.Identifier && LookaheadCurrentToken.MatchingKind != MatchingKeywordKind.In) || LookaheadCurrentToken.Kind is TokenKind.LeftBracket or TokenKind.QuestionMark or TokenKind.Asterisk or TokenKind.Ampersand)
-        {
-            lookaheadCurrent = saved;
-            return (true, LookaheadResultContext.Success);
-        }
-
-        lookaheadCurrent = saved;
-        return (false, LookaheadResultContext.MissingDelimeter);
-    }
-
-    /// <summary> Speculatively parses a <c>Type(a, b, ...)</c> uniform tuple type after its element type. </summary>
-    private (UniformTupleType Type, bool Success) LookaheadParseUniformTupleType(TypeSyntax elementType)
-    {
-        var openParen = LookaheadConsume();
-        var nodesAndSeparators = new List<SyntaxNode>();
-
-        while (LookaheadCurrentToken.Kind is not TokenKind.RightParen and not TokenKind.EndToken)
-        {
-            var ident = LookaheadConsume();
-            nodesAndSeparators.Add(new SimpleName(ident));
-
-            if (LookaheadCurrentToken.Kind is TokenKind.Comma)
-            {
-                nodesAndSeparators.Add(LookaheadConsume());
-            }
-            else
-                break;
-        }
-
-        var closeParen = LookaheadConsume();
-        return (new UniformTupleType(elementType, openParen, new SeparatedSyntaxList<SimpleName>(nodesAndSeparators), closeParen), true);
     }
 
     /// <summary> Speculatively parses a tuple type enclosed in parentheses. </summary>
@@ -922,6 +805,17 @@ internal sealed partial class Parser
                 return (new TupleType(openParen, new SeparatedSyntaxList<TupleTypeElement>([]), new Token(text, new TextSpan(LookaheadCurrentToken.Span.Start, 0), TokenKind.MissingToken, [], [])), false);
             }
 
+            Token? name = null;
+            Token? colonToken = null;
+            if (LookaheadCurrentToken.Kind is TokenKind.Identifier &&
+                CanBeDeclaredIdentifier(LookaheadCurrentToken.MatchingKind) &&
+                LookaheadPeek().Kind is TokenKind.Colon &&
+                !LookaheadLooksLikeColonColonAt(1))
+            {
+                name = LookaheadConsume();
+                colonToken = LookaheadConsume();
+            }
+
             Token? elemDerivedKeyword = LookaheadIsDerivedGenericArgumentStart() ? LookaheadConsume() : null;
             var (elemType, success, _) = LookaheadParseTypeSyntax();
             if (elemDerivedKeyword is { } edk && success)
@@ -933,7 +827,7 @@ internal sealed partial class Parser
                 return (new TupleType(openParen, new SeparatedSyntaxList<TupleTypeElement>([]), new Token(text, new TextSpan(LookaheadCurrentToken.Span.Start, 0), TokenKind.MissingToken, [], [])), false);
             }
 
-            if (LookaheadCurrentToken.Kind is TokenKind.VerticalBar)
+            if (name is null && LookaheadCurrentToken.Kind is TokenKind.VerticalBar)
             {
                 var unionNodesAndSeparators = new List<SyntaxNode> { elemType, LookaheadConsume() };
                 bool unionSuccess = true;
@@ -965,13 +859,7 @@ internal sealed partial class Parser
                 return (new UnionType(openParen, new SeparatedSyntaxList<TypeSyntax>(unionNodesAndSeparators), unionCloseParen), true);
             }
 
-            Token? name = null;
-            if (LookaheadCurrentToken.Kind is TokenKind.Identifier && LookaheadCurrentToken.Kind is not TokenKind.Comma && LookaheadCurrentToken.Kind is not TokenKind.RightParen)
-            {
-                name = LookaheadConsume();
-            }
-
-            nodesAndSeparators.Add(new TupleTypeElement(elemType, name));
+            nodesAndSeparators.Add(new TupleTypeElement(elemType, name, colonToken));
 
             if (LookaheadCurrentToken.Kind is TokenKind.Comma)
             {
@@ -1042,6 +930,30 @@ internal sealed partial class Parser
                 return (new ModifiedType(type, modifier), false);
 
             type = new ModifiedType(type, modifier);
+
+            if (modifier is VariadicTypeModifier && LookaheadCurrentToken.Kind is TokenKind.LeftBracket)
+            {
+                var openBracket = LookaheadConsume();
+                int depth = 1;
+                while (LookaheadCurrentToken.Kind is not TokenKind.EndToken)
+                {
+                    if (LookaheadCurrentToken.Kind is TokenKind.LeftBracket)
+                        depth++;
+                    else if (LookaheadCurrentToken.Kind is TokenKind.RightBracket)
+                    {
+                        depth--;
+                        if (depth == 0)
+                            break;
+                    }
+                    LookaheadConsume();
+                }
+
+                if (LookaheadCurrentToken.Kind is not TokenKind.RightBracket)
+                    return (type, false);
+
+                var closeBracket = LookaheadConsume();
+                type = new PackIndexTypeSyntax(type, openBracket, new LiteralExpression(new Token(text, new TextSpan(openBracket.Span.Start, 0), TokenKind.Integer, [], [])), closeBracket);
+            }
         }
 
         return (type, true);
@@ -1249,18 +1161,39 @@ internal sealed partial class Parser
         int saved = lookaheadCurrent;
         var openParen = LookaheadConsume();
         var nodesAndSeparators = new List<SyntaxNode>();
+        var mutKeywords = new List<Token?>();
+        bool hasAnyMut = false;
         bool hasComma = false;
 
         while (LookaheadCurrentToken.Kind is not TokenKind.RightParen and not TokenKind.EndToken)
         {
-            if (LookaheadCurrentToken.Kind is not TokenKind.Identifier || !CanBeDeclaredIdentifier(LookaheadCurrentToken.MatchingKind))
+            Token? elemMut = LookaheadCurrentToken.MatchingKind is MatchingKeywordKind.Mut ? LookaheadConsume() : null;
+            mutKeywords.Add(elemMut);
+            if (elemMut is not null)
+                hasAnyMut = true;
+
+            NamedSyntax elem;
+            if (LookaheadCurrentToken.Kind is TokenKind.LeftParen)
+            {
+                var (nestedTuple, nestedOk) = LookaheadParseTupleName();
+                if (!nestedOk)
+                {
+                    lookaheadCurrent = saved;
+                    return (new TupleName(openParen, new SeparatedSyntaxList<NamedSyntax>([]), new Token(text, new TextSpan(LookaheadCurrentToken.Span.Start, 0), TokenKind.MissingToken, [], [])), false);
+                }
+                elem = nestedTuple;
+            }
+            else if (LookaheadCurrentToken.Kind is TokenKind.Identifier && CanBeDeclaredIdentifier(LookaheadCurrentToken.MatchingKind))
+            {
+                elem = new SimpleName(LookaheadConsume());
+            }
+            else
             {
                 lookaheadCurrent = saved;
                 return (new TupleName(openParen, new SeparatedSyntaxList<NamedSyntax>([]), new Token(text, new TextSpan(LookaheadCurrentToken.Span.Start, 0), TokenKind.MissingToken, [], [])), false);
             }
 
-            var ident = LookaheadConsume();
-            nodesAndSeparators.Add(new SimpleName(ident));
+            nodesAndSeparators.Add(elem);
 
             if (LookaheadCurrentToken.Kind is TokenKind.Comma)
             {
@@ -1278,7 +1211,7 @@ internal sealed partial class Parser
         }
 
         var closeParen = LookaheadConsume();
-        return (new TupleName(openParen, new SeparatedSyntaxList<NamedSyntax>(nodesAndSeparators), closeParen), true);
+        return (new TupleName(openParen, new SeparatedSyntaxList<NamedSyntax>(nodesAndSeparators), closeParen, hasAnyMut ? mutKeywords : null), true);
     }
 
     /// <summary> Speculatively parses a generic name after its identifier has already been consumed. </summary>
@@ -1376,6 +1309,7 @@ internal sealed partial class Parser
                     MatchingKeywordKind.Char => GenericParameterKind.Char,
                     MatchingKeywordKind.Const => GenericParameterKind.Constant,
                     MatchingKeywordKind.This => GenericParameterKind.This,
+                    MatchingKeywordKind.Any => GenericParameterKind.Any,
                     _ => GenericParameterKind.Type
                 };
 

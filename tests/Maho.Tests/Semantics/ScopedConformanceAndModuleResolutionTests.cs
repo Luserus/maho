@@ -15,12 +15,12 @@ public sealed class ScopedConformanceAndModuleResolutionTests
 
         public struct Foo
         {
-            public int32 v;
+            public v: int32;
         }
 
         public struct Holder<T : Bar>
         {
-            public int32 tag;
+            public tag: int32;
         }
         """;
 
@@ -35,7 +35,7 @@ public sealed class ScopedConformanceAndModuleResolutionTests
 
             public struct Person : Greetable
             {
-                public int32 id;
+                public id: int32;
                 public func Greet(this&) -> int32 { return this->id; }
             }
             """,
@@ -45,14 +45,14 @@ public sealed class ScopedConformanceAndModuleResolutionTests
         Assert.False(modA.HasErrors);
 
         var modB = Compilation.FromSource("""
-            public func ReadGreeting(Greetable& g) -> int32
+            public func ReadGreeting(g: Greetable&) -> int32
             {
                 return g->Greet();
             }
 
             public func Run() -> int32
             {
-                Person p = new Person { id = 42 };
+                let p: Person = new Person { id = 42 };
                 return ReadGreeting(&p);
             }
             """,
@@ -129,7 +129,7 @@ public sealed class ScopedConformanceAndModuleResolutionTests
     public void MultipleSeparatePrivateExtensions_CoexistWithDistinctSemanticConformances()
     {
         var compilation = Compilation.FromSource(SharedIfaceModule + """
-            public func Consume(Bar& b) -> int32 { return b->Baz(); }
+            public func Consume(b: Bar&) -> int32 { return b->Baz(); }
 
             public extension Foo : private Bar
             {
@@ -169,11 +169,11 @@ public sealed class ScopedConformanceAndModuleResolutionTests
 
             public struct Foo : Bar
             {
-                public int32 v;
+                public v: int32;
                 func Bar.Baz(this&) -> int32 { return 1; }
             }
 
-            public func TakeBar(Bar& b) -> int32 { return b->Baz(); }
+            public func TakeBar(b: Bar&) -> int32 { return b->Baz(); }
 
             public extension Foo : private Bar
             {
@@ -186,7 +186,7 @@ public sealed class ScopedConformanceAndModuleResolutionTests
 
             public func OutsidePublic() -> int32
             {
-                Foo f = new Foo { v = 0 };
+                let f: Foo = new Foo { v = 0 };
                 return TakeBar(&f);
             }
             """,
@@ -208,7 +208,7 @@ public sealed class ScopedConformanceAndModuleResolutionTests
         Assert.Contains(publicConf, boundConfs);
 
         var outsideInaccessible = Compilation.FromSource(SharedIfaceModule + """
-            public func TakeBar(Bar& b) -> int32 { return b->Baz(); }
+            public func TakeBar(b: Bar&) -> int32 { return b->Baz(); }
 
             public extension Foo : private Bar
             {
@@ -217,7 +217,7 @@ public sealed class ScopedConformanceAndModuleResolutionTests
 
             public func Run() -> int32
             {
-                Foo f = new Foo { v = 0 };
+                let f: Foo = new Foo { v = 0 };
                 return TakeBar(&f);
             }
             """);
@@ -276,8 +276,8 @@ public sealed class ScopedConformanceAndModuleResolutionTests
     public void CrossModuleConformances_InternalIsolated_AndPublicDisambiguatedWithModuleQualifier()
     {
         var baseTypes = Compilation.FromSource(SharedIfaceModule + """
-            public func TakeBar(Bar& b) -> int32 { return b->Baz(); }
-            public func Pick<T : Bar>(T& item) -> int32 { return 1; }
+            public func TakeBar(b: Bar&) -> int32 { return b->Baz(); }
+            public func Pick<T : Bar>(item: T&) -> int32 { return 1; }
             """,
             "Core.mh",
             new CompilationOptions { ModuleName = "Core" });
@@ -291,7 +291,7 @@ public sealed class ScopedConformanceAndModuleResolutionTests
 
             public func RunA() -> int32
             {
-                Foo f = new Foo { v = 1 };
+                let f: Foo = new Foo { v = 1 };
                 return TakeBar(&f);
             }
             """,
@@ -308,7 +308,7 @@ public sealed class ScopedConformanceAndModuleResolutionTests
 
             public func RunB() -> int32
             {
-                Foo f = new Foo { v = 2 };
+                let f: Foo = new Foo { v = 2 };
                 return TakeBar(&f);
             }
             """,
@@ -342,7 +342,7 @@ public sealed class ScopedConformanceAndModuleResolutionTests
         var modCAmbiguous = Compilation.FromSource("""
             public func Run() -> int32
             {
-                Foo f = new Foo { v = 0 };
+                let f: Foo = new Foo { v = 0 };
                 return TakeBar(&f);
             }
             """,
@@ -356,16 +356,16 @@ public sealed class ScopedConformanceAndModuleResolutionTests
         var modCDisambig = Compilation.FromSource("""
             public struct PairHolders
             {
-                public Holder<Foo as ModPubA::Bar> first;
-                public Holder<Foo as ModPubB::Bar> second;
+                public first: Holder<Foo as ModPubA::Bar>;
+                public second: Holder<Foo as ModPubB::Bar>;
             }
 
             public func Run() -> int32
             {
-                Foo f = new Foo { v = 0 };
-                int32 a = (f as ModPubA::Bar).Baz();
-                int32 b = TakeBar(&f as ModPubB::Bar&);
-                int32 c = Pick::<Foo as ModPubA::Bar>(&f);
+                let f: Foo = new Foo { v = 0 };
+                let a: int32 = (f as ModPubA::Bar).Baz();
+                let b: int32 = TakeBar(&f as ModPubB::Bar&);
+                let c: int32 = Pick::<Foo as ModPubA::Bar>(&f);
                 return a;
             }
             """,
@@ -389,7 +389,7 @@ public sealed class ScopedConformanceAndModuleResolutionTests
 
             public func Run() -> int32
             {
-                Foo f = new Foo { v = 0 };
+                let f: Foo = new Foo { v = 0 };
                 return TakeBar(&f);
             }
             """,
@@ -442,20 +442,20 @@ public sealed class ScopedConformanceAndModuleResolutionTests
 
             public struct SameMod
             {
-                public int32 localField;
+                public localField: int32;
             }
 
             public func LocalHelper() -> int32 { return 99; }
 
             public func Test() -> int32
             {
-                SameMod local = new SameMod { localField = 3 };
-                int32 LocalHelper = 1;
-                int32 a = SameMod::OnlyOne();
-                int32 b = SameMod::OnlyTwo();
-                int32 s1 = LibOne::Shared();
-                int32 s2 = LibTwo::Shared();
-                int32 g = global::LocalHelper();
+                let local: SameMod = new SameMod { localField = 3 };
+                let LocalHelper: int32 = 1;
+                let a: int32 = SameMod::OnlyOne();
+                let b: int32 = SameMod::OnlyTwo();
+                let s1: int32 = LibOne::Shared();
+                let s2: int32 = LibTwo::Shared();
+                let g: int32 = global::LocalHelper();
                 return LocalHelper;
             }
             """,
@@ -498,22 +498,22 @@ public sealed class ScopedConformanceAndModuleResolutionTests
         var libMod = Compilation.FromSource(CompilerTestBed.FullPrelude + """
             public struct SealedBase
             {
-                public int32 a;
+                public a: int32;
             }
 
             public closed struct ClosedBase
             {
-                public int32 b;
+                public b: int32;
             }
 
             public unsealed struct UnsealedBase
             {
-                public int32 c;
+                public c: int32;
             }
 
             public struct SameModDerivedFromClosed : ClosedBase
             {
-                public int32 d;
+                public d: int32;
             }
             """,
             "LibMod.mh",
@@ -524,12 +524,12 @@ public sealed class ScopedConformanceAndModuleResolutionTests
         var sameModSealedViolation = Compilation.FromSource(CompilerTestBed.FullPrelude + """
             public struct SealedBase
             {
-                public int32 a;
+                public a: int32;
             }
 
             public struct DerivedFromSealed : SealedBase
             {
-                public int32 b;
+                public b: int32;
             }
             """,
             "SameModViolation.mh",
@@ -541,7 +541,7 @@ public sealed class ScopedConformanceAndModuleResolutionTests
         var crossModValid = Compilation.FromSource("""
             public struct ExtFromUnsealed : UnsealedBase
             {
-                public int32 x;
+                public x: int32;
             }
             """,
             "CrossModValid.mh",
@@ -553,12 +553,12 @@ public sealed class ScopedConformanceAndModuleResolutionTests
         var crossModViolations = Compilation.FromSource("""
             public struct ExtFromSealed : SealedBase
             {
-                public int32 x;
+                public x: int32;
             }
 
             public struct ExtFromClosed : ClosedBase
             {
-                public int32 y;
+                public y: int32;
             }
             """,
             "CrossModViolations.mh",
@@ -597,7 +597,7 @@ public sealed class ScopedConformanceAndModuleResolutionTests
 
             public struct ExtTarget
             {
-                public int32 v;
+                public v: int32;
             }
 
             public extension ExtTarget : DefaultClosedIface, RedundantClosedIface
@@ -626,7 +626,7 @@ public sealed class ScopedConformanceAndModuleResolutionTests
 
             public struct CrossTarget
             {
-                public int32 n;
+                public n: int32;
             }
 
             public extension CrossTarget : OpenIface
@@ -655,7 +655,7 @@ public sealed class ScopedConformanceAndModuleResolutionTests
 
             public struct CrossExtTarget
             {
-                public int32 q;
+                public q: int32;
             }
             """,
             "CrossModClosedFail.mh",
@@ -683,12 +683,12 @@ public sealed class ScopedConformanceAndModuleResolutionTests
 
             public struct Point
             {
-                public int32 x;
+                public x: int32;
             }
 
             public func UseContextualClosed() -> int32
             {
-                int32 closed = 42;
+                let closed: int32 = 42;
                 return closed;
             }
             """,

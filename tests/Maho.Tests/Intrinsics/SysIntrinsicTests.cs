@@ -42,7 +42,7 @@ public sealed class SysIntrinsicTests
 
             public func BadCaller() -> ()
             {
-                NUInt handle = 0u;
+                let handle: NUInt = 0u;
                 SysStdHandle(StreamKind.Stdout, &handle as NUInt mut*);
             }
             """);
@@ -60,7 +60,7 @@ public sealed class SysIntrinsicTests
             public struct uint32
             {
                 [IntrinsicFunction("UInt32.<u32>")]
-                public literal u32(int v);
+                public literal u32(v: int);
             }
             """;
 
@@ -86,7 +86,7 @@ public sealed class SysIntrinsicTests
             public enum FakeErr with uint32 { Ok = 0 }
 
             [IntrinsicFunction("Sys.Write")]
-            public unsafeonly func BadWrite(nuint handle, uint8* buf, nuint len, nuint* outWritten) -> FakeErr;
+            public unsafeonly func BadWrite(handle: nuint, buf: uint8*, len: nuint, outWritten: nuint*) -> FakeErr;
             """);
         Assert.True(wrongParam.HasErrors);
         Assert.Contains(wrongParam.Diagnostics, d => d.Code == "MH0020");
@@ -107,7 +107,7 @@ public sealed class SysIntrinsicTests
                 Console.ErrorWriteLine("Err");
                 Console.TryWrite("Safe");
 
-                Result<StreamWriter, IoError> wRes = File.OpenWrite("out.txt");
+                let wRes: Result<StreamWriter, IoError> = File.OpenWrite("out.txt");
                 match (wRes)
                 {
                     Ok(mut writer) =>
@@ -119,7 +119,7 @@ public sealed class SysIntrinsicTests
                     Err(e) => ()
                 };
 
-                Result<StreamReader, IoError> rRes = File.OpenRead("out.txt");
+                let rRes: Result<StreamReader, IoError> = File.OpenRead("out.txt");
                 match (rRes)
                 {
                     Ok(mut reader) =>
@@ -148,7 +148,7 @@ public sealed class SysIntrinsicTests
 
             public struct CustomWriter : Writer
             {
-                public func Write(this mut&, UInt8[]& data) -> Result<NUInt, IoError>
+                public func Write(this mut&, data: UInt8[]&) -> Result<NUInt, IoError>
                 {
                     return Result::<NUInt, IoError>.Ok(data->Length);
                 }
@@ -159,7 +159,7 @@ public sealed class SysIntrinsicTests
                 }
             }
 
-            public func Test(CustomWriter mut& custom) -> ()
+            public func Test(custom: CustomWriter mut&) -> ()
             {
                 Console.Out = custom;
                 Console.WriteLine("Redirected");
@@ -174,7 +174,7 @@ public sealed class SysIntrinsicTests
         var invalidAssignStdout = Compilation.FromSource($$"""
             {{stdCore}}
 
-            public func Bad(StreamWriter mut& other) -> ()
+            public func Bad(other: StreamWriter mut&) -> ()
             {
                 Console.Stdout = other;
             }
@@ -192,12 +192,12 @@ public sealed class SysIntrinsicTests
         var safeCastsAndBox = Compilation.FromSource($$"""
             {{stdCore}}
 
-            public func SafeChecks(Int32 mut& x, Str& s) -> ()
+            public func SafeChecks(x: Int32 mut&, s: Str&) -> ()
             {
-                Int32 mut* p = x as Int32 mut*;
-                ValType mut* vp = p as ValType mut*;
-                UInt8[]& bytes = s as UInt8[]&;
-                Box<Int32> b = new Box<Int32>(42i32);
+                let p: Int32 mut* = x as Int32 mut*;
+                let vp: ValType mut* = p as ValType mut*;
+                let bytes: UInt8[]& = s as UInt8[]&;
+                let b: Box<Int32> = new Box<Int32>(42i32);
             }
             """);
 
@@ -208,9 +208,9 @@ public sealed class SysIntrinsicTests
         var unsafeSliceCastOutsideUnsafe = Compilation.FromSource($$"""
             {{stdCore}}
 
-            public func BadSlicePtr(Str& s) -> UInt8*
+            public func BadSlicePtr(s: Str&) -> UInt8*
             {
-                UInt8[]& bytes = s as UInt8[]&;
+                let bytes: UInt8[]& = s as UInt8[]&;
                 return bytes as UInt8*;
             }
             """);
@@ -221,9 +221,9 @@ public sealed class SysIntrinsicTests
         var unsafeSliceCastInsideUnsafe = Compilation.FromSource($$"""
             {{stdCore}}
 
-            public func GoodSlicePtr(Str& s) -> UInt8*
+            public func GoodSlicePtr(s: Str&) -> UInt8*
             {
-                UInt8[]& bytes = s as UInt8[]&;
+                let bytes: UInt8[]& = s as UInt8[]&;
                 unsafe
                 {
                     return bytes as UInt8*;
@@ -269,7 +269,7 @@ public sealed class SysIntrinsicTests
                 Console.WriteLine("with arg");
                 Console.ErrorWriteLine();
                 Console.ErrorWriteLine("err arg");
-                Int32 v = Int32.i32::<7>();
+                let v: Int32 = Int32.i32::<7>();
             }
             """);
 
@@ -288,11 +288,11 @@ public sealed class SysIntrinsicTests
 
             [Link("c")]
             [CallingConvention("C")]
-            public extern unsafeonly func c_strlen(UInt8* s) -> NUInt;
+            public extern unsafeonly func c_strlen(s: UInt8*) -> NUInt;
 
             [Link("m")]
             [CallingConvention("C")]
-            public extern func c_sin(Float64 x) -> Float64;
+            public extern func c_sin(x: Float64) -> Float64;
 
             public struct NativeApi
             {
@@ -305,9 +305,9 @@ public sealed class SysIntrinsicTests
             {
                 unsafe
                 {
-                    UInt8[]& bytes = "hello" as UInt8[]&;
-                    NUInt n = c_strlen(bytes as UInt8*);
-                    ValType mut* ctx = NativeApi.LLVMContextCreate();
+                    let bytes: UInt8[]& = "hello" as UInt8[]&;
+                    let n: NUInt = c_strlen(bytes as UInt8*);
+                    let ctx: ValType mut* = NativeApi.LLVMContextCreate();
                 }
                 return c_sin(1.0f64);
             }
@@ -343,47 +343,47 @@ public sealed class SysIntrinsicTests
         var compilation = Compilation.FromSource($$"""
             {{stdCore}}
 
-            func ThreadWorker(ValType mut* arg) -> ValType mut*
+            func ThreadWorker(arg: ValType mut*) -> ValType mut*
             {
                 return arg;
             }
 
             public func ExerciseNumericsAndSys() -> Bool
             {
-                Int8 a8 = -3i8 + 7i8;
-                Int16 a16 = 100i16 * 2i16;
-                Int64 a64 = (1000i64 - 25i64) << 1i64;
-                UInt8 u8v = 0x2Au8 & 0x0Fu8;
-                UInt16 u16v = 10u16 | 4u16;
-                UInt32 u32v = 64u32 >> 2u32;
-                UInt64 u64v = ~0u64 ^ 15u64;
-                Float32 f32v = -1.5f32 + 3.0f32;
-                Float64 f64v = (10.0f64 / 2.5f64) - 1.0f64;
+                let a8: Int8 = -3i8 + 7i8;
+                let a16: Int16 = 100i16 * 2i16;
+                let a64: Int64 = (1000i64 - 25i64) << 1i64;
+                let u8v: UInt8 = 0x2Au8 & 0x0Fu8;
+                let u16v: UInt16 = 10u16 | 4u16;
+                let u32v: UInt32 = 64u32 >> 2u32;
+                let u64v: UInt64 = ~0u64 ^ 15u64;
+                let f32v: Float32 = -1.5f32 + 3.0f32;
+                let f64v: Float64 = (10.0f64 / 2.5f64) - 1.0f64;
 
-                mut UInt32 atomicSlot = 1u32;
-                mut UInt32 expected = 1u32;
-                mut UInt8[16] buf = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8];
-                mut SysPollFd pollFd = new SysPollFd { handle = 0, requested = 1u32, returned = 0u32 };
+                let mut atomicSlot: UInt32 = 1u32;
+                let mut expected: UInt32 = 1u32;
+                let mut buf: UInt8[16] = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8];
+                let mut pollFd: SysPollFd = new SysPollFd { handle = 0, requested = 1u32, returned = 0u32 };
 
                 unsafe
                 {
                     MemorySet((&buf[0]) as ValType mut*, 0xABu8, 4);
-                    Bool swapped = AtomicCompareExchange::<UInt32>(
+                    let swapped: Bool = AtomicCompareExchange::<UInt32>(
                         (&atomicSlot) as UInt32 mut*,
                         (&expected) as UInt32 mut*,
                         2u32,
                         MemoryOrder.SeqCst,
                         MemoryOrder.Relaxed);
 
-                    mut NUInt thr = 0;
-                    Function<ValType mut*, ValType mut*> entry = ThreadWorker;
-                    SysError tErr = SysThreadSpawn(entry, PtrFromAddressMut::<ValType>(0), (&thr) as NUInt mut*);
+                    let mut thr: NUInt = 0;
+                    let entry: Function<ValType mut*, ValType mut*> = ThreadWorker;
+                    let tErr: SysError = SysThreadSpawn(entry, PtrFromAddressMut::<ValType>(0), (&thr) as NUInt mut*);
                     if (tErr == SysError.Ok)
                         SysThreadJoin(thr);
 
-                    mut NUInt sock = 0;
-                    SysError sErr = SysSocketCreate(SocketDomain.IPv4, SocketType.Stream, (&sock) as NUInt mut*);
-                    mut NUInt ready = 0;
+                    let mut sock: NUInt = 0;
+                    let sErr: SysError = SysSocketCreate(SocketDomain.IPv4, SocketType.Stream, (&sock) as NUInt mut*);
+                    let mut ready: NUInt = 0;
                     SysPoll((&pollFd) as SysPollFd mut*, 1, 0i64, (&ready) as NUInt mut*);
 
                     return swapped && (a64 > 0i64) && (f64v > 0.0f64);
@@ -406,33 +406,33 @@ public sealed class SysIntrinsicTests
 
             public func ExerciseStdlib() -> Int32
             {
-                mut FreeListAllocator alloc = new FreeListAllocator();
-                ValType mut* block = alloc.Allocate(64, 8);
-                ValType mut* grown = alloc.Reallocate(block, 64, 128, 8);
+                let mut alloc: FreeListAllocator = new FreeListAllocator();
+                let block: ValType mut* = alloc.Allocate(64, 8);
+                let grown: ValType mut* = alloc.Reallocate(block, 64, 128, 8);
                 alloc.Deallocate(grown as ValType*, 128, 8);
 
-                mut List<Int32> nums = new List<Int32>();
+                let mut nums: List<Int32> = new List<Int32>();
                 nums.Push(10);
                 nums.Push(20);
-                Int32& first = nums[0];
+                let first: Int32& = nums[0];
 
-                mut String s = new String("Hello, ");
+                let mut s: String = new String("Hello, ");
                 s.PushStr("Maho");
                 s.PushChar(33u32);
-                Bool okUtf8 = String.IsValidUtf8(s.AsBytes());
+                let okUtf8: Bool = String.IsValidUtf8(s.AsBytes());
 
-                Int32 parsed = Int32.Parse("  -42 ");
-                String numStr = parsed.ToString();
+                let parsed: Int32 = Int32.Parse("  -42 ");
+                let numStr: String = parsed.ToString();
 
-                mut Dict<String, Int32> table = new Dict<String, Int32>();
+                let mut table: Dict<String, Int32> = new Dict<String, Int32>();
                 table.Insert(numStr, parsed);
-                mut String lookup = String.FromStr("-42");
-                Bool found = table.ContainsKey(&lookup);
+                let mut lookup: String = String.FromStr("-42");
+                let found: Bool = table.ContainsKey(&lookup);
 
-                mut Dict<Int32, Int64> idMap = new Dict<Int32, Int64>();
+                let mut idMap: Dict<Int32, Int64> = new Dict<Int32, Int64>();
                 idMap.Insert(1, 999i64);
-                Int32 key1 = 1;
-                Optional<Int64&> valRef = idMap.TryGet(&key1);
+                let key1: Int32 = 1;
+                let valRef: Optional<Int64&> = idMap.TryGet(&key1);
 
                 if (okUtf8 && found)
                     return *first + parsed;
@@ -453,16 +453,16 @@ public sealed class SysIntrinsicTests
         var compilation = Compilation.FromSource($$"""
             {{stdCore}}
 
-            public func ScanDigits(Str& text) -> Optional<Int32>
+            public func ScanDigits(text: Str&) -> Optional<Int32>
             {
-                UInt8[]& bytes = text as UInt8[]&;
-                NUInt len = bytes->Length;
-                mut NUInt i = 0;
-                mut Int64 acc = 0i64;
-                mut Bool negative = false;
+                let bytes: UInt8[]& = text as UInt8[]&;
+                let len: NUInt = bytes->Length;
+                let mut i: NUInt = 0;
+                let mut acc: Int64 = 0i64;
+                let mut negative: Bool = false;
                 while (i < len)
                 {
-                    UInt8 b = bytes[i];
+                    let b: UInt8 = bytes[i];
                     if (b >= 48u8 && b <= 57u8)
                     {
                         acc = (acc * 10i64) + (((b - 48u8) as Int32) as Int64);
@@ -494,25 +494,25 @@ public sealed class SysIntrinsicTests
 
             public func ExerciseGlobalAllocatorAndSafeSlices() -> NUInt
             {
-                mut PageHeapAllocator pageAlloc = new PageHeapAllocator();
+                let mut pageAlloc: PageHeapAllocator = new PageHeapAllocator();
                 GlobalAllocator.SetInstance::<PageHeapAllocator>(&pageAlloc);
 
-                mut FreeListAllocator customAlloc = new FreeListAllocator();
+                let mut customAlloc: FreeListAllocator = new FreeListAllocator();
                 GlobalAllocator.SetInstance::<FreeListAllocator>(&customAlloc);
 
-                Allocator mut& viaProp = GlobalAllocator.Instance;
+                let viaProp: Allocator mut& = GlobalAllocator.Instance;
                 GlobalAllocator.Instance = viaProp;
 
-                mut String emptyStr = new String();
-                mut List<Int32> emptyList = new List<Int32>();
-                mut Dict<Int32, Int32> emptyDict = new Dict<Int32, Int32>();
+                let mut emptyStr: String = new String();
+                let mut emptyList: List<Int32> = new List<Int32>();
+                let mut emptyDict: Dict<Int32, Int32> = new Dict<Int32, Int32>();
 
                 try
                 {
-                    Int32[] mut& checkedSlice = AllocCheckedSlice::<Int32>(4);
+                    let checkedSlice: Int32[] mut& = AllocCheckedSlice::<Int32>(4);
                     return checkedSlice->Length + emptyStr.Len + emptyList.Len + emptyDict.Len;
                 }
-                catch (OutOfMemoryException oom)
+                catch (oom: OutOfMemoryException)
                 {
                     return oom.requestedBytes;
                 }
@@ -528,7 +528,7 @@ public sealed class SysIntrinsicTests
 
             public func BadLegacyNew() -> ()
             {
-                List<Int32> x = List<Int32>.New();
+                let x: List<Int32> = List<Int32>.New();
             }
             """);
         Assert.True(legacyNewErr.HasErrors);

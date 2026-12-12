@@ -171,6 +171,11 @@ internal sealed class VisibilityAnalysisPass : ResolutionPass
                 }
             }
         }
+        else if (typeDecl.Body is TypeUnionBody unionBody)
+        {
+            foreach (var variant in unionBody.Variants)
+                CheckTypeSyntaxAccessibility(variant.Type);
+        }
     }
 
     /// <summary>
@@ -281,9 +286,19 @@ internal sealed class VisibilityAnalysisPass : ResolutionPass
 
             case IfExpression ifExpr:
                 CheckExpression(ifExpr.Condition, isAssignmentLhs: false);
-                CheckExpression(ifExpr.ThenExpression, isAssignmentLhs: false);
-                if (ifExpr.ElseExpression is { } elseExpr)
-                    CheckExpression(elseExpr.Expression, isAssignmentLhs: false);
+                if (context.ResolvedTree.TryGetConstIfBranchDecision(ifExpr, out bool constIfTaken))
+                {
+                    if (constIfTaken)
+                        CheckExpression(ifExpr.ThenExpression, isAssignmentLhs: false);
+                    else if (ifExpr.ElseExpression is { } constElseExpr)
+                        CheckExpression(constElseExpr.Expression, isAssignmentLhs: false);
+                }
+                else
+                {
+                    CheckExpression(ifExpr.ThenExpression, isAssignmentLhs: false);
+                    if (ifExpr.ElseExpression is { } elseExpr)
+                        CheckExpression(elseExpr.Expression, isAssignmentLhs: false);
+                }
                 break;
 
             case WhileExpression whileExpr:
@@ -798,6 +813,7 @@ internal sealed class VisibilityAnalysisPass : ResolutionPass
         PropertySymbol p => p.Parent,
         NestedTypeSymbol nt => nt.Parent,
         EnumVariantSymbol ev => ev.ContainingType,
+        UnionVariantSymbol uv => uv.ContainingType,
         _ => null
     };
 
@@ -859,6 +875,9 @@ internal sealed class VisibilityAnalysisPass : ResolutionPass
             GlobalVariableSymbol g => GetVariableAccessibility(g.Flags, isTopLevel: true),
             EnumVariantSymbol ev => (context.GetSymbol(ev.ContainingType)) is { } pSym
                 ? (pSym is TypeSymbol pts ? GetTypeAccessibility(pts.Flags, true) : (pSym is NestedTypeSymbol pnts ? GetTypeAccessibility(pnts.Flags, false) : Accessibility.Public))
+                : Accessibility.Public,
+            UnionVariantSymbol uv => (context.GetSymbol(uv.ContainingType)) is { } upSym
+                ? (upSym is TypeSymbol upts ? GetTypeAccessibility(upts.Flags, true) : (upSym is NestedTypeSymbol upnts ? GetTypeAccessibility(upnts.Flags, false) : Accessibility.Public))
                 : Accessibility.Public,
             _ => Accessibility.Public
         };

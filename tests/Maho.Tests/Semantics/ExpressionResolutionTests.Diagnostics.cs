@@ -23,7 +23,7 @@ public sealed partial class ExpressionResolutionTests
 
             public struct Host
             {
-                public func Test(untagged E e) -> ()
+                public func Test(e: untagged E) -> ()
                 {
                     e.NormalMethod();
                 }
@@ -47,7 +47,7 @@ public sealed partial class ExpressionResolutionTests
 
             public struct Host
             {
-                public func Test(Shape s) -> ()
+                public func Test(s: Shape) -> ()
                 {
                     s.Circle.Draw();
                 }
@@ -66,10 +66,10 @@ public sealed partial class ExpressionResolutionTests
 
             public struct Meters
             {
-                public int32 Value;
-                public literal m(int v)
+                public Value: int32;
+                public literal m(v: int)
                 {
-                    Meters res;
+                    let res: Meters;
                     res.Value = v;
                     return res;
                 }
@@ -109,8 +109,8 @@ public sealed partial class ExpressionResolutionTests
 
             public struct Concrete : Add<Concrete, Concrete>
             {
-                public literal int() { Concrete res; return res; }
-                func Add.Add(this, Concrete r) -> Concrete { return this; }
+                public literal int() { let res: Concrete; return res; }
+                func Add.Add(this, r: Concrete) -> Concrete { return this; }
                 public func Abs(this) -> Concrete { return this; }
             }
 
@@ -118,9 +118,9 @@ public sealed partial class ExpressionResolutionTests
             {
                 public func Test() -> ()
                 {
-                    var x = 10;
-                    var y = x + 10.Abs();
-                    Concrete c = y;
+                    let x = 10;
+                    let y = x + 10.Abs();
+                    let c: Concrete = y;
                 }
             }
             """);
@@ -136,7 +136,7 @@ public sealed partial class ExpressionResolutionTests
 
             public struct Concrete
             {
-                public literal int() { Concrete res; return res; }
+                public literal int() { let res: Concrete; return res; }
                 public func Abs(&this) -> Concrete { return this; }
             }
 
@@ -144,7 +144,7 @@ public sealed partial class ExpressionResolutionTests
             {
                 public func Test() -> ()
                 {
-                    Concrete c = 10.Abs();
+                    let c: Concrete = 10.Abs();
                 }
             }
             """);
@@ -161,17 +161,17 @@ public sealed partial class ExpressionResolutionTests
 
             public struct Concrete : Add<Concrete, Concrete>
             {
-                public literal int() { Concrete res; return res; }
-                func Add.Add(this, Concrete r) -> Concrete { return this; }
+                public literal int() { let res: Concrete; return res; }
+                func Add.Add(this, r: Concrete) -> Concrete { return this; }
             }
 
             public struct Host
             {
                 public func Test() -> ()
                 {
-                    var x = 10;
-                    var y = x + 10.Abs();
-                    Concrete c = y;
+                    let x = 10;
+                    let y = x + 10.Abs();
+                    let c: Concrete = y;
                 }
             }
             """);
@@ -188,12 +188,12 @@ public sealed partial class ExpressionResolutionTests
 
             public struct Host
             {
-                public func FromInt32(int32 x) -> () {}
-                public func FromInt64(int64 x) -> () {}
+                public func FromInt32(x: int32) -> () {}
+                public func FromInt64(x: int64) -> () {}
 
                 public func Test() -> ()
                 {
-                    var x = 10;
+                    let x = 10;
                     FromInt32(x);
                     FromInt64(x);
                 }
@@ -214,7 +214,7 @@ public sealed partial class ExpressionResolutionTests
             {
                 public func Test() -> ()
                 {
-                    var x = 10;
+                    let x = 10;
                     x.NonExistentMethod();
                 }
             }
@@ -234,8 +234,8 @@ public sealed partial class ExpressionResolutionTests
             {
                 public func Test() -> ()
                 {
-                    var t = true;
-                    var f = false;
+                    let t = true;
+                    let f = false;
                 }
             }
             """);
@@ -261,7 +261,7 @@ public sealed partial class ExpressionResolutionTests
             {
                 public func Test() -> ()
                 {
-                    var res = 10 + 20;
+                    let res = 10 + 20;
                 }
             }
             """);
@@ -291,9 +291,9 @@ public sealed partial class ExpressionResolutionTests
 
             public struct Host
             {
-                public func Test(bool cond, Dog d, Cat c) -> ()
+                public func Test(cond: bool, d: Dog, c: Cat) -> ()
                 {
-                    var res = if (cond) d else c;
+                    let res = if (cond) d else c;
                 }
             }
             """);
@@ -310,7 +310,7 @@ public sealed partial class ExpressionResolutionTests
 
             public struct Host
             {
-                public func Test(bool cond, int32 a, int32 b) -> int32
+                public func Test(cond: bool, a: int32, b: int32) -> int32
                 {
                     return if (cond) a else b;
                 }
@@ -331,42 +331,42 @@ public sealed partial class ExpressionResolutionTests
             public interface New<TArg, TTarget : this = this>
             {
                 [OperatorFunction("New")]
-                func New(TArg arg) -> TTarget;
+                func New(arg: TArg) -> TTarget;
             }
 
             public struct Point : New<Arena, Point>
             {
-                public int32 X;
-                public int32 Y;
+                public X: int32;
+                public Y: int32;
 
-                public func Construct(this mut&, int32 x, int32 y) -> ()
+                public func Construct(this mut&, x: int32, y: int32) -> ()
                 {
                     this->X = x;
                     this->Y = y;
                 }
 
-                public func New(Arena pool) -> Point
+                public func New(pool: Arena) -> Point
                 {
-                    Point p = default;
+                    let p: Point = default;
                     return p;
                 }
             }
 
             public extension Point : New<int32, Point>
             {
-                public func New(int32 offset) -> Point
+                public func New(offset: int32) -> Point
                 {
-                    Point p = default;
+                    let p: Point = default;
                     return p;
                 }
             }
 
             public struct Host
             {
-                public func Test(Arena pool) -> ()
+                public func Test(pool: Arena) -> ()
                 {
-                    var p1 = new(pool) Point(10, 20);
-                    Point p2 = new(4) Point(30, 40);
+                    let p1 = new(pool) Point(10, 20);
+                    let p2: Point = new(4) Point(30, 40);
                 }
             }
             """);
@@ -382,9 +382,9 @@ public sealed partial class ExpressionResolutionTests
 
             public struct Multiplier : Callable<int32, int32, int32>
             {
-                public int32 Factor;
+                public Factor: int32;
 
-                func Callable.Invoke(this&, int32 x, int32 y) -> int32
+                func Callable.Invoke(this&, x: int32, y: int32) -> int32
                 {
                     return x;
                 }
@@ -392,7 +392,7 @@ public sealed partial class ExpressionResolutionTests
 
             public struct Host
             {
-                public func Test(Multiplier m) -> int32
+                public func Test(m: Multiplier) -> int32
                 {
                     return m(10, 20);
                 }
@@ -412,7 +412,7 @@ public sealed partial class ExpressionResolutionTests
 
             public struct Host
             {
-                public func Test(NonCallable n) -> ()
+                public func Test(n: NonCallable) -> ()
                 {
                     n(1, 2);
                 }
@@ -431,15 +431,15 @@ public sealed partial class ExpressionResolutionTests
 
             public struct Overloaded
             {
-                public literal lit1(int v) { Overloaded res; return res; }
-                public literal lit2(int v) { Overloaded res; return res; }
+                public literal lit1(v: int) { let res: Overloaded; return res; }
+                public literal lit2(v: int) { let res: Overloaded; return res; }
             }
 
             public struct Host
             {
                 public func Test() -> ()
                 {
-                    Overloaded o = 42;
+                    let o: Overloaded = 42;
                 }
             }
             """);
@@ -456,11 +456,11 @@ public sealed partial class ExpressionResolutionTests
 
             public struct Host
             {
-                public func ExpectInt64(int64 val) -> () { }
+                public func ExpectInt64(val: int64) -> () { }
 
                 public func Test() -> ()
                 {
-                    var x = 10;
+                    let x = 10;
                     ExpectInt64(x);
                 }
             }
@@ -491,19 +491,19 @@ public sealed partial class ExpressionResolutionTests
             public struct uint64 : Add<int32, uint64>
             {
                 [IntrinsicFunction("UInt64.Add(UInt64, Int32)")]
-                func Add.Add(this, int32 r) -> uint64;
+                func Add.Add(this, r: int32) -> uint64;
 
                 [IntrinsicFunction("UInt64.<u64>")]
-                public literal u64(int v);
+                public literal u64(v: int);
             }
 
             public struct Host
             {
                 public func Test() -> uint64
                 {
-                    var lit = 100u64;
-                    uint64 a = 10u64;
-                    int32 b = 5i32;
+                    let lit = 100u64;
+                    let a: uint64 = 10u64;
+                    let b: int32 = 5i32;
                     return a + b;
                 }
             }
@@ -545,7 +545,7 @@ public sealed partial class ExpressionResolutionTests
 
                 public func Run() -> int32
                 {
-                    mut var x = 100;
+                    let mut x = 100;
                     x = Some();
                     return x;
                 }
@@ -577,7 +577,7 @@ public sealed partial class ExpressionResolutionTests
             {
                 public func Run() -> int32
                 {
-                    mut var x = 100;
+                    let mut x = 100;
                     x = 200;
                     return x;
                 }
@@ -597,7 +597,7 @@ public sealed partial class ExpressionResolutionTests
             {
                 public func Main() -> ()
                 {
-                    mut var x = 100;
+                    let mut x = 100;
                     x = true;
                 }
             }
@@ -612,26 +612,26 @@ public sealed partial class ExpressionResolutionTests
     {
         var compilation = Compilation.FromSource($$"""
             {{CompilerTestBed.FullPrelude}}
-            [IntrinsicType("Char")] public struct char { [IntrinsicFunction("Char.<c>")] public literal c(char v); }
+            [IntrinsicType("Char")] public struct char { [IntrinsicFunction("Char.<c>")] public literal c(v: char); }
 
             public struct Tag
             {
-                public literal u8(char v) { Tag t; return t; }
+                public literal u8(v: char) { let t: Tag; return t; }
             }
 
             public struct Host
             {
                 public func Run() -> ()
                 {
-                    var a = 'a';
-                    var nl = '\n';
-                    var hex = '\x41';
-                    var bmp = '\u00E9';
-                    var astral = '\u{1F600}';
-                    var rocket = '🚀';
-                    var suff = 'a'u8;
-                    var suffEsc = '\u{1F600}'u8;
-                    var str = "hello\n\t\r\0\a\b\f\v\'\"\\\x41\u0042\u{1F680}";
+                    let a = 'a';
+                    let nl = '\n';
+                    let hex = '\x41';
+                    let bmp = '\u00E9';
+                    let astral = '\u{1F600}';
+                    let rocket = '🚀';
+                    let suff = 'a'u8;
+                    let suffEsc = '\u{1F600}'u8;
+                    let str = "hello\n\t\r\0\a\b\f\v\'\"\\\x41\u0042\u{1F680}";
                 }
             }
             """);
@@ -650,18 +650,18 @@ public sealed partial class ExpressionResolutionTests
     {
         var compilation = Compilation.FromSource($$"""
             {{CompilerTestBed.FullPrelude}}
-            [IntrinsicType("Char")] public struct char { [IntrinsicFunction("Char.<c>")] public literal c(char v); }
+            [IntrinsicType("Char")] public struct char { [IntrinsicFunction("Char.<c>")] public literal c(v: char); }
 
             public struct Tag
             {
-                public literal u8(char v) { Tag t; return t; }
+                public literal u8(v: char) { let t: Tag; return t; }
             }
 
             public struct Host
             {
                 public func Run() -> ()
                 {
-                    var bad = {{literalExpr}};
+                    let bad = {{literalExpr}};
                 }
             }
             """);
@@ -684,18 +684,18 @@ public sealed partial class ExpressionResolutionTests
     {
         var compilation = Compilation.FromSource($$"""
             {{CompilerTestBed.FullPrelude}}
-            [IntrinsicType("Char")] public struct char { [IntrinsicFunction("Char.<c>")] public literal c(char v); }
+            [IntrinsicType("Char")] public struct char { [IntrinsicFunction("Char.<c>")] public literal c(v: char); }
 
             public struct Tag
             {
-                public literal u8(char v) { Tag t; return t; }
+                public literal u8(v: char) { let t: Tag; return t; }
             }
 
             public struct Host
             {
                 public func Run() -> ()
                 {
-                    var bad = {{literalExpr}};
+                    let bad = {{literalExpr}};
                 }
             }
             """);
@@ -708,7 +708,7 @@ public sealed partial class ExpressionResolutionTests
     public void UnsuffixedLiteral_RequiresLiteralMethodOnTarget_WhileVarStillDefaultsToInt32()
     {
         var preludeWithoutInt32Literal = Prelude.Replace(
-            """[IntrinsicFunction("Int32.<i32>")] public literal i32(int v);""",
+            """[IntrinsicFunction("Int32.<i32>")] public literal i32(v: int);""",
             "");
 
         var compilation = Compilation.FromSource($$"""
@@ -716,8 +716,8 @@ public sealed partial class ExpressionResolutionTests
 
             public func Test() -> ()
             {
-                var inferred = 10;
-                int32 explicitTarget = 10;
+                let inferred = 10;
+                let explicitTarget: int32 = 10;
             }
             """);
 
@@ -734,9 +734,9 @@ public sealed partial class ExpressionResolutionTests
 
             public struct Bad
             {
-                public literal bad(int32 v)
+                public literal bad(v: int32)
                 {
-                    Bad res;
+                    let res: Bad;
                     return res;
                 }
             }
@@ -754,7 +754,7 @@ public sealed partial class ExpressionResolutionTests
 
             public func Test() -> ()
             {
-                float64 f = 10;
+                let f: float64 = 10;
             }
             """);
 
@@ -766,7 +766,7 @@ public sealed partial class ExpressionResolutionTests
 
             public func Test() -> ()
             {
-                int32 x = "hello"i32;
+                let x: int32 = "hello"i32;
             }
             """);
 
@@ -782,8 +782,8 @@ public sealed partial class ExpressionResolutionTests
 
             public struct CustomText
             {
-                uint8[] bytes;
-                public literal ct(str v) -> CustomText&'static
+                bytes: uint8[];
+                public literal ct(v: str) -> CustomText&'static
                 {
                     return default;
                 }
@@ -791,7 +791,7 @@ public sealed partial class ExpressionResolutionTests
 
             public func Use() -> CustomText&'static
             {
-                CustomText& a = "hello";
+                let a: CustomText& = "hello";
                 return "world"ct;
             }
             """);
@@ -803,8 +803,8 @@ public sealed partial class ExpressionResolutionTests
 
             public struct BadUnsized
             {
-                uint8[] bytes;
-                public literal bu(str v) { }
+                bytes: uint8[];
+                public literal bu(v: str) { }
             }
             """);
 
@@ -816,10 +816,10 @@ public sealed partial class ExpressionResolutionTests
 
             public struct BadUnsizedVal
             {
-                uint8[] bytes;
-                public literal bu(str v) -> BadUnsizedVal
+                bytes: uint8[];
+                public literal bu(v: str) -> BadUnsizedVal
                 {
-                    BadUnsizedVal res = default;
+                    let res: BadUnsizedVal = default;
                     return res;
                 }
             }

@@ -9,20 +9,20 @@ using Std;
 // A key-value pair.
 public struct Entry<K, V> where K : Sized where V : Sized
 {
-    public K key;
-    public V value;
+    public key: K;
+    public value: V;
 }
 
 // An association list mapping K -> V.
 // Uses a linked list of Entry<K, V> internally.
 public struct AssocList<K, V> where K : Sized where V : Sized
 {
-    public LinkedList<Entry<K, V>> entries;
+    public entries: LinkedList<Entry<K, V>>;
 
     // Insert a key-value pair at the front (shadowing previous entries with same key).
-    public func Insert(this mut&, K key, V value) -> ()
+    public func Insert(this mut&, key: K, value: V) -> ()
     {
-        Entry<K, V> entry = new Entry<K, V> { key = key, value = value };
+        let entry: Entry<K, V> = new Entry<K, V> { key = key, value = value };
         this->entries.Prepend(entry);
     }
 

@@ -3,19 +3,20 @@ using System.Collections.Generic;
 namespace Maho.Syntax;
 
 /// <summary>
-/// Parsed constant declaration (<c>const [Type]? Identifier = Expression;</c>).
+/// Parsed constant declaration (<c>const Identifier [: Type]? = Expression;</c>).
 /// </summary>
 internal sealed class ConstantDeclaration : SyntaxNode
 {
     public IReadOnlyList<AttributeListSyntax> Attributes { get; internal set; }
     public IReadOnlyList<Token> Modifiers { get; }
     public Token ConstKeyword { get; }
-    public TypeSyntax? Type { get; }
     public NamedSyntax Identifier { get; }
+    public Token? ColonToken { get; }
+    public TypeSyntax? Type { get; }
     public Token EqualsToken { get; }
     public Expression Value { get; internal set; }
 
-    /// <summary> Initializes a new <see cref="ConstantDeclaration"/> syntax node from its parsed tokens, optional type, identifier, and value expression. </summary>
+    /// <summary> Initializes a new <see cref="ConstantDeclaration"/> syntax node from its parsed tokens, identifier, optional type, and value expression. </summary>
     public ConstantDeclaration(
         IReadOnlyList<AttributeListSyntax> attributes,
         IReadOnlyList<Token> modifiers,
@@ -23,13 +24,15 @@ internal sealed class ConstantDeclaration : SyntaxNode
         TypeSyntax? type,
         NamedSyntax identifier,
         Token equalsToken,
-        Expression value)
+        Expression value,
+        Token? colonToken = null)
     {
         Attributes = attributes;
         Modifiers = modifiers;
         ConstKeyword = constKeyword;
-        Type = type;
         Identifier = identifier;
+        ColonToken = colonToken;
+        Type = type;
         EqualsToken = equalsToken;
         Value = value;
     }

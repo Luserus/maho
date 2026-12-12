@@ -9,17 +9,17 @@ public sealed class LambdaExpressionTests
         [IntrinsicType("Sized")] public interface Sized : Layout;
         [IntrinsicType("Unsized")] public interface Unsized : Layout;
 
-        intrinsic attribute IntrinsicType(Str& name);
+        intrinsic attribute IntrinsicType(name: Str&);
 
-        intrinsic attribute IntrinsicFunction(Str& signature);
+        intrinsic attribute IntrinsicFunction(signature: Str&);
 
-        intrinsic attribute OperatorFunction(Str& name);
+        intrinsic attribute OperatorFunction(name: Str&);
 
-        [IntrinsicType("UInt8")] public struct uint8 { [IntrinsicFunction("UInt8.<u8>")] public literal u8(int v); }
-        [IntrinsicType("Int8")] public struct int8 { [IntrinsicFunction("Int8.<i8>")] public literal i8(int v); }
-        [IntrinsicType("Int64")] public struct int64 { [IntrinsicFunction("Int64.<i64>")] public literal i64(int v); }
-        [IntrinsicType("NUInt")] public struct nuint { [IntrinsicFunction("NUInt.<nu>")] public literal nu(int v); }
-        [IntrinsicType("Int32")] public struct int32 { [IntrinsicFunction("Int32.<i32>")] public literal i32(int v); }
+        [IntrinsicType("UInt8")] public struct uint8 { [IntrinsicFunction("UInt8.<u8>")] public literal u8(v: int); }
+        [IntrinsicType("Int8")] public struct int8 { [IntrinsicFunction("Int8.<i8>")] public literal i8(v: int); }
+        [IntrinsicType("Int64")] public struct int64 { [IntrinsicFunction("Int64.<i64>")] public literal i64(v: int); }
+        [IntrinsicType("NUInt")] public struct nuint { [IntrinsicFunction("NUInt.<nu>")] public literal nu(v: int); }
+        [IntrinsicType("Int32")] public struct int32 { [IntrinsicFunction("Int32.<i32>")] public literal i32(v: int); }
 
         [IntrinsicType("Slice")]
         public struct Slice<T, D : int = 1>;
@@ -30,23 +30,23 @@ public sealed class LambdaExpressionTests
         [IntrinsicType("Reference")]
         public struct Reference<T> where T : Layout
         {
-            nuint raw;
-            Metadata<T> metadata;
+            raw: nuint;
+            metadata: Metadata<T>;
         }
 
         [IntrinsicType("Str")]
         public struct Str
         {
-            uint8[] data;
+            data: uint8[];
             [IntrinsicFunction("Str.<s>")]
-            public literal s(str v) -> Str&'static;
+            public literal s(v: str) -> Str&'static;
         }
 
         [IntrinsicType("Pointer")]
         public struct Pointer<T> where T : Layout
         {
-            nuint addr;
-            Metadata<T> metadata;
+            addr: nuint;
+            metadata: Metadata<T>;
         }
 
         [IntrinsicType("ValueType")]
@@ -58,31 +58,31 @@ public sealed class LambdaExpressionTests
         public interface Callable<TReturn, TParams...>
         {
             [OperatorFunction("Callable")]
-            func Invoke(this&, TParams args) -> TReturn;
+            func Invoke(this&, args: TParams) -> TReturn;
         }
 
         public interface CallableMut<TReturn, TParams...>
         {
             [OperatorFunction("CallableMut")]
-            func Invoke(this mut&, TParams args) -> TReturn;
+            func Invoke(this mut&, args: TParams) -> TReturn;
         }
 
         public interface CallableOnce<TReturn, TParams...>
         {
             [OperatorFunction("CallableOnce")]
-            func Invoke(this, TParams args) -> TReturn;
+            func Invoke(this, args: TParams) -> TReturn;
         }
 
         [IntrinsicType("Function")]
         public struct Function<TReturn, TParams...> : ValType, Callable<TReturn, TParams...>, CallableMut<TReturn, TParams...>, CallableOnce<TReturn, TParams...>
         {
-            nuint codeAddress;
+            codeAddress: nuint;
             [IntrinsicFunction("Function.Invoke(TParams...)")]
-            func Callable.Invoke(this&, TParams args) -> TReturn;
+            func Callable.Invoke(this&, args: TParams) -> TReturn;
             [IntrinsicFunction("Function.Invoke(TParams...)")]
-            func CallableMut.Invoke(this mut&, TParams args) -> TReturn;
+            func CallableMut.Invoke(this mut&, args: TParams) -> TReturn;
             [IntrinsicFunction("Function.Invoke(TParams...)")]
-            func CallableOnce.Invoke(this, TParams args) -> TReturn;
+            func CallableOnce.Invoke(this, args: TParams) -> TReturn;
         }
         """;
 
@@ -92,10 +92,10 @@ public sealed class LambdaExpressionTests
         var (_, diagnostics, _, root) = CompilerTestBed.Parse("""
             public func Test() -> ()
             {
-                var l1 = x => x;
-                var l2 = (x, y) => x;
-                var l3 = (int a, int b) -> int => a;
-                var l4 = (int a) => { return a; };
+                let l1 = x => x;
+                let l2 = (x, y) => x;
+                let l3 = (a: int, b: int) -> int => a;
+                let l4 = (a: int) => { return a; };
             }
             """);
 
@@ -131,7 +131,7 @@ public sealed class LambdaExpressionTests
             {
                 public func Test() -> ()
                 {
-                    func(int32) -> int32 f = x => x;
+                    let f: func(int32) -> int32 = x => x;
                 }
             }
             """);
@@ -147,9 +147,9 @@ public sealed class LambdaExpressionTests
 
             public struct Host
             {
-                public func Test(int32 captured) -> int32
+                public func Test(captured: int32) -> int32
                 {
-                    var d = (int32 x) => captured;
+                    let d = (x: int32) => captured;
                     return d(5);
                 }
             }
@@ -169,8 +169,8 @@ public sealed class LambdaExpressionTests
             {
                 public func Test() -> ()
                 {
-                    func(int32) -> int32 f = (int32 x) -> int32 => {
-                        int32 y = x;
+                    let f: func(int32) -> int32 = (x: int32) -> int32 => {
+                        let y: int32 = x;
                         return y;
                     };
                 }
@@ -190,8 +190,8 @@ public sealed class LambdaExpressionTests
             {
                 public func Test() -> ()
                 {
-                    func(int32) -> int32 f = (int32 x) -> int32 => {
-                        int32 y = x;
+                    let f: func(int32) -> int32 = (x: int32) -> int32 => {
+                        let y: int32 = x;
                         y
                     };
                 }

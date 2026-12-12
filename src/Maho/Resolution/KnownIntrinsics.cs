@@ -133,6 +133,9 @@ internal static class KnownIntrinsics
     public const string OpIndirectMemberAccessMut = "IndirectMemberAccessMut";
     public const string OpIndexerGetter = "IndexerGetter";
     public const string OpIndexerSetter = "IndexerSetter";
+    public const string OpGenericGet = "GenericGet";
+    public const string OpGenericGetMut = "GenericGetMut";
+    public const string OpGenericSet = "GenericSet";
 
     public const string OpAssignment = "Assignment";
     public const string OpAdditionAssignment = "AdditionAssignment";
@@ -466,6 +469,7 @@ internal static class KnownIntrinsics
         OpPrefixIncrement, OpPostfixIncrement, OpPrefixDecrement, OpPostfixDecrement,
         OpAddressOf, OpAddressOfMut, OpDereference, OpIndirectMemberAccess, OpIndirectMemberAccessMut,
         OpIndexerGetter, OpIndexerSetter,
+        OpGenericGet, OpGenericGetMut, OpGenericSet,
         OpAssignment,
         OpAdditionAssignment, OpSubtractionAssignment, OpMultiplicationAssignment,
         OpDivisionAssignment, OpRemainderAssignment,
@@ -526,6 +530,9 @@ internal static class KnownIntrinsics
             case OpIndirectMemberAccessMut: kind = OperatorKind.IndirectMemberAccessMut; return true;
             case OpIndexerGetter: kind = OperatorKind.IndexerGetter; return true;
             case OpIndexerSetter: kind = OperatorKind.IndexerSetter; return true;
+            case OpGenericGet: kind = OperatorKind.GenericGet; return true;
+            case OpGenericGetMut: kind = OperatorKind.GenericGetMut; return true;
+            case OpGenericSet: kind = OperatorKind.GenericSet; return true;
             case OpAssignment: kind = OperatorKind.Assignment; return true;
             case OpAdditionAssignment: kind = OperatorKind.AdditionAssignment; return true;
             case OpSubtractionAssignment: kind = OperatorKind.SubtractionAssignment; return true;
@@ -607,6 +614,9 @@ internal static class KnownIntrinsics
         OperatorKind.IndirectMemberAccessMut => OpIndirectMemberAccessMut,
         OperatorKind.IndexerGetter => OpIndexerGetter,
         OperatorKind.IndexerSetter => OpIndexerSetter,
+        OperatorKind.GenericGet => OpGenericGet,
+        OperatorKind.GenericGetMut => OpGenericGetMut,
+        OperatorKind.GenericSet => OpGenericSet,
         OperatorKind.Assignment => OpAssignment,
         OperatorKind.AdditionAssignment => OpAdditionAssignment,
         OperatorKind.SubtractionAssignment => OpSubtractionAssignment,

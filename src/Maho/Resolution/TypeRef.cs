@@ -21,7 +21,7 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
         TypeRefKind.Literal or TypeRefKind.Never or TypeRefKind.Lifetime => true,
         TypeRefKind.Pointer or TypeRefKind.Reference or TypeRefKind.Slice or
         TypeRefKind.Array or TypeRefKind.Optional or TypeRefKind.Tuple or
-        TypeRefKind.Union or TypeRefKind.Untagged or TypeRefKind.Dyn or TypeRefKind.Function or TypeRefKind.Alias => SpecialType is not null && SpecialType.IsResolved,
+        TypeRefKind.Union or TypeRefKind.Untagged or TypeRefKind.Dyn or TypeRefKind.Function or TypeRefKind.Alias or TypeRefKind.PackIndex => SpecialType is not null && SpecialType.IsResolved,
         _ => false
     };
 
@@ -31,7 +31,7 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
         TypeRefKind.Resolved => SpecialType is not null && !SpecialType.IsResolved && !SpecialType.IsError,
         TypeRefKind.Pointer or TypeRefKind.Reference or TypeRefKind.Slice or
         TypeRefKind.Array or TypeRefKind.Optional or TypeRefKind.Tuple or
-        TypeRefKind.Union or TypeRefKind.Untagged or TypeRefKind.Dyn or TypeRefKind.Function or TypeRefKind.Alias => SpecialType is not null && !SpecialType.IsResolved && !SpecialType.IsError,
+        TypeRefKind.Union or TypeRefKind.Untagged or TypeRefKind.Dyn or TypeRefKind.Function or TypeRefKind.Alias or TypeRefKind.PackIndex => SpecialType is not null && !SpecialType.IsResolved && !SpecialType.IsError,
         _ => false
     };
 
@@ -86,6 +86,7 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
                 case FunctionSemanticType:
                 case CompileTimeLiteralType:
                 case LifetimeSemanticType:
+                case PackIndexSemanticType:
                     return true;
 
                 case SliceSemanticType:
@@ -256,6 +257,24 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
     /// <summary>Creates a lifetime type argument <see cref="TypeRef"/> wrapping <paramref name="lifetime"/>.</summary>
     public static TypeRef Lifetime(LifetimeRef lifetime) =>
         new TypeRef(TypeRefKind.Lifetime, null, new LifetimeSemanticType(lifetime));
+
+    /// <summary>Creates a variadic pack index <see cref="TypeRef"/> (<c>TElements...[N]</c>).</summary>
+    public static TypeRef PackIndex(
+        TypeRef packType,
+        int? constantIndex,
+        SymbolHandle? indexParamHandle,
+        Expression? indexExpression,
+        string indexDisplay,
+        bool reduceConcreteTuple = true)
+    {
+        if (reduceConcreteTuple && packType.SpecialType is TupleSemanticType tuple && constantIndex is { } idx)
+        {
+            return idx >= 0 && idx < tuple.Elements.Count
+                ? tuple.Elements[idx].Type
+                : Error;
+        }
+        return new TypeRef(TypeRefKind.PackIndex, null, new PackIndexSemanticType(packType, constantIndex, indexParamHandle, indexExpression, indexDisplay));
+    }
 
     /// <summary>Creates a slice <see cref="TypeRef"/> with the given element type, dimension, and optional intrinsic handle.</summary>
     public static TypeRef Slice(TypeRef element, int dimension = 1, SymbolHandle? sliceHandle = null) =>
@@ -1380,6 +1399,43 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
                 [.. fn.ParameterTypes.Select(pt => pt.TransformTypeRef(mapLeaf, tupleFlattenArgs))],
                 fn.IsDelegate));
 
+        if (SpecialType is PackIndexSemanticType packIdx)
+        {
+            var newPack = packIdx.PackType.TransformTypeRef(mapLeaf, tupleFlattenArgs);
+            int? resolvedConstIdx = packIdx.ConstantIndex;
+            SymbolHandle? newIdxParamH = packIdx.IndexParamHandle;
+            string newIdxDisplay = packIdx.IndexDisplay;
+
+            if (resolvedConstIdx is null &&
+                packIdx.IndexParamHandle is { } idxGpH &&
+                tupleFlattenArgs is not null &&
+                tupleFlattenArgs.TryGetValue(idxGpH, out var mappedIdx))
+            {
+                if (mappedIdx.SpecialType is CompileTimeLiteralType lit &&
+                    lit.LiteralKind == CompileTimeLiteralKind.Int &&
+                    long.TryParse(lit.RawText, out long parsedLong) &&
+                    parsedLong >= int.MinValue &&
+                    parsedLong <= int.MaxValue)
+                {
+                    resolvedConstIdx = (int)parsedLong;
+                    newIdxParamH = null;
+                    newIdxDisplay = lit.RawText ?? newIdxDisplay;
+                }
+                else
+                {
+                    newIdxParamH = mappedIdx.Handle;
+                    newIdxDisplay = mappedIdx.ToString();
+                }
+            }
+
+            if (newPack.SpecialType is TupleSemanticType tup && resolvedConstIdx is { } ci)
+            {
+                return ci >= 0 && ci < tup.Elements.Count ? tup.Elements[ci].Type : Error;
+            }
+
+            return PackIndex(newPack, resolvedConstIdx, newIdxParamH, packIdx.IndexExpression, newIdxDisplay);
+        }
+
         return this;
     }
 
@@ -1393,7 +1449,7 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
         TypeRefKind.Literal => SpecialType?.ToString() ?? "<literal>",
         TypeRefKind.Pointer or TypeRefKind.Reference or TypeRefKind.Slice or
         TypeRefKind.Array or TypeRefKind.Optional or TypeRefKind.Tuple or
-        TypeRefKind.Union or TypeRefKind.Untagged or TypeRefKind.Dyn or TypeRefKind.Function or TypeRefKind.Alias or TypeRefKind.Lifetime => SpecialType?.ToString() ?? Kind.ToString(),
+        TypeRefKind.Union or TypeRefKind.Untagged or TypeRefKind.Dyn or TypeRefKind.Function or TypeRefKind.Alias or TypeRefKind.Lifetime or TypeRefKind.PackIndex => SpecialType?.ToString() ?? Kind.ToString(),
         _ => "<unresolved>"
     };
 
@@ -1638,6 +1694,9 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
 
         if (SpecialType is LifetimeSemanticType ltLabel)
             return ltLabel.Lifetime.ToDisplayString(context);
+
+        if (SpecialType is PackIndexSemanticType packLabel)
+            return $"{packLabel.PackType.ToLabelString(context, scope)}...[{packLabel.IndexDisplay}]";
 
         if (SpecialType is TupleSemanticType tup)
             return $"({string.Join(", ", tup.Elements.Select(e => e.Type.ToLabelString(context, scope) + (e.Name is not null ? " " + e.Name : ""))!)})";

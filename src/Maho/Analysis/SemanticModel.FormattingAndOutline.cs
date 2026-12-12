@@ -523,7 +523,7 @@ public sealed partial class SemanticModel
                         var varDecl = topVar.Declaration;
                         var span = varDecl.GetSpan() ?? default;
                         var nameSpan = varDecl.Declarator.Identifier.GetSpan() ?? span;
-                        AddDocumentSymbol(results, GetNameText(varDecl.Declarator.Identifier), "variable", span, nameSpan, varDecl.Type.ToString());
+                        AddDocumentSymbol(results, GetNameText(varDecl.Declarator.Identifier), "variable", span, nameSpan, varDecl.Type?.ToString());
                         break;
                     }
                 case TopLevelConstantDeclaration topConst:
@@ -594,6 +594,15 @@ public sealed partial class SemanticModel
             }
             ExtractMemberListSymbols(enumBody.Members, children);
         }
+        else if (body is TypeUnionBody unionBody)
+        {
+            foreach (var variant in unionBody.Variants)
+            {
+                var vSpan = variant.GetSpan() ?? default;
+                AddDocumentSymbol(children, variant.Name.Value, "enumMember", vSpan, variant.Name.Span, variant.Type?.ToString());
+            }
+            ExtractMemberListSymbols(unionBody.Members, children);
+        }
         else if (body is TypeBlockBody block)
         {
             ExtractMemberListSymbols(block.Members, children);
@@ -624,7 +633,7 @@ public sealed partial class SemanticModel
                         var fld = memFld.Declaration;
                         var fSpan = fld.GetSpan() ?? default;
                         var fNameSpan = fld.Declarator.Identifier.GetSpan() ?? fSpan;
-                        AddDocumentSymbol(children, GetNameText(fld.Declarator.Identifier), "field", fSpan, fNameSpan, fld.Type.ToString());
+                        AddDocumentSymbol(children, GetNameText(fld.Declarator.Identifier), "field", fSpan, fNameSpan, fld.Type?.ToString());
                         break;
                     }
                 case MemberPropertyDeclaration memProp:
@@ -771,7 +780,7 @@ public sealed partial class SemanticModel
             return false;
         if (semicolon.Kind == TokenKind.MissingToken)
             return true;
-        if (vd.Type.GetSpan() is { } tSpan && vd.Declarator.GetSpan() is { } dSpan)
+        if (vd.Type?.GetSpan() is { } tSpan && vd.Declarator.GetSpan() is { } dSpan)
         {
             var src = SyntaxTree.SourceText;
             return src.GetLineIndex(Math.Clamp(tSpan.End, 0, src.Length)) < src.GetLineIndex(Math.Clamp(dSpan.Start, 0, src.Length));
@@ -779,7 +788,7 @@ public sealed partial class SemanticModel
         return false;
     }
 
-    /// <summary> Checks whether text preceding <paramref name="offset"/> ends at a function or function-type return arrow (<c>-&gt;</c>). </summary>
+    /// <summary> Checks whether text preceding <paramref name="offset"/> ends at a type annotation separator (<c>-&gt;</c> or <c>:</c>). </summary>
     private bool LooksLikeTypeAnnotationPosition(int offset)
     {
         var text = SyntaxTree.SourceText;
@@ -790,6 +799,24 @@ public sealed partial class SemanticModel
             pos--;
         if (pos >= 1 && text[pos] == '>' && text[pos - 1] == '-')
             return IsReturnArrowAtOffset(pos - 1);
+        if (pos >= 0 && text[pos] == ':' && (pos == 0 || text[pos - 1] != ':'))
+            return IsColonTypeAnnotationAtOffset(pos);
+        return false;
+    }
+
+    /// <summary> Verifies that a <c>:</c> token at <paramref name="colonOffset"/> introduces a trailing type annotation. </summary>
+    private bool IsColonTypeAnnotationAtOffset(int colonOffset)
+    {
+        var (ln, col) = GetLineCol(colonOffset + 1);
+        var hit = FindNodeAndAncestorsAt(ln, col);
+        if (hit is null)
+            return false;
+
+        foreach (var node in hit.Value.Ancestors.Prepend(hit.Value.Node))
+        {
+            if (node is VariableDeclaration or ConstantDeclaration or MemberPropertyDeclaration or UnionVariantDeclaration or ParameterVariableDeclarator or LambdaParameterSyntax or TupleTypeElement or CatchClause or TypePattern)
+                return true;
+        }
         return false;
     }
 

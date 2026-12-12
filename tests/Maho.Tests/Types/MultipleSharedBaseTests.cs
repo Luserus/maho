@@ -13,9 +13,9 @@ public sealed class MultipleSharedBaseTests
         [IntrinsicType("Unsized")]
         public interface Unsized : Layout;
 
-        intrinsic attribute IntrinsicType(Str& name);
-        intrinsic attribute IntrinsicFunction(Str& signature);
-        intrinsic attribute OperatorFunction(Str& name);
+        intrinsic attribute IntrinsicType(name: Str&);
+        intrinsic attribute IntrinsicFunction(signature: Str&);
+        intrinsic attribute OperatorFunction(name: Str&);
 
         [IntrinsicType("UInt8")]
         public struct uint8;
@@ -47,8 +47,8 @@ public sealed class MultipleSharedBaseTests
         [IntrinsicType("Reference")]
         public struct Reference<T> : ValType, Arrow<T>, Deref<T> where T : Layout
         {
-            nuint raw;
-            Metadata<T> metadata;
+            raw: nuint;
+            metadata: Metadata<T>;
 
             [IntrinsicFunction("Reference.Deref()")]
             func Deref.Deref(this&) -> T&;
@@ -60,15 +60,15 @@ public sealed class MultipleSharedBaseTests
         [IntrinsicType("MutableReference")]
         public struct MutableReference<T> : ValType where T : Layout
         {
-            nuint raw;
-            Metadata<T> metadata;
+            raw: nuint;
+            metadata: Metadata<T>;
         }
 
         [IntrinsicType("Pointer")]
         public struct Pointer<T> : ValType, Arrow<T>, Deref<T> where T : Layout
         {
-            nuint addr;
-            Metadata<T> metadata;
+            addr: nuint;
+            metadata: Metadata<T>;
 
             [IntrinsicFunction("Pointer.Deref()")]
             func Deref.Deref(this&) -> T&;
@@ -80,7 +80,7 @@ public sealed class MultipleSharedBaseTests
         [IntrinsicType("Str")]
         public struct Str
         {
-            uint8[] data;
+            data: uint8[];
         }
 
         public interface AddressOf<TReturn>
@@ -111,15 +111,15 @@ public sealed class MultipleSharedBaseTests
         public interface Callable<TReturn, TParams...>
         {
             [OperatorFunction("Callable")]
-            func Invoke(this&, TParams args) -> TReturn;
+            func Invoke(this&, args: TParams) -> TReturn;
         }
 
         [IntrinsicType("Function")]
         public struct Function<TReturn, TParams...> : ValType, Callable<TReturn, TParams...>
         {
-            nuint codeAddress;
+            codeAddress: nuint;
             [IntrinsicFunction("Function.Invoke(TParams...)")]
-            func Callable.Invoke(this&, TParams args) -> TReturn;
+            func Callable.Invoke(this&, args: TParams) -> TReturn;
         }
         """;
 
@@ -129,32 +129,32 @@ public sealed class MultipleSharedBaseTests
         var source = Prelude + """
             public closed struct RootA
             {
-                public Int32 a;
+                public a: Int32;
             }
 
             public closed struct RootB
             {
-                public Int32 b;
+                public b: Int32;
             }
 
             public closed struct M1 : RootA, RootB
             {
-                public Int32 m1;
+                public m1: Int32;
             }
 
             public closed struct M2 : RootA
             {
-                public Int32 m2;
+                public m2: Int32;
             }
 
             public closed struct M3 : RootB
             {
-                public Int32 m3;
+                public m3: Int32;
             }
 
             public struct Derived : M1, M2, M3
             {
-                public Int32 d;
+                public d: Int32;
             }
             """;
 
@@ -187,14 +187,14 @@ public sealed class MultipleSharedBaseTests
         var source = Prelude + """
             public closed struct RootA
             {
-                public Int32 a;
-                public func Construct(Int32 val) { a = val; }
+                public a: Int32;
+                public func Construct(val: Int32) { a = val; }
             }
 
             public closed struct RootB
             {
-                public Int32 b;
-                public func Construct(Int32 val) { b = val; }
+                public b: Int32;
+                public func Construct(val: Int32) { b = val; }
             }
 
             public closed struct M1 : RootA, RootB;
@@ -202,7 +202,7 @@ public sealed class MultipleSharedBaseTests
 
             public struct Derived : M1, M2
             {
-                public func Construct(Int32 a, Int32 b) : RootA(a), RootB(b)
+                public func Construct(a: Int32, b: Int32) : RootA(a), RootB(b)
                 {
                 }
             }

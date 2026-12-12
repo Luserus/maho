@@ -16,6 +16,11 @@ internal sealed class ResolvedTree
     private readonly Dictionary<SyntaxNode, SymbolHandle> allocationOperatorReferences = [];
     private readonly Dictionary<SyntaxNode, InterfaceConformance> conformances = [];
     private readonly Dictionary<TypeSyntax, TypeRef> resolvedTypes = [];
+    private readonly Dictionary<MemberAccessExpression, int> tupleElementAccesses = [];
+    private readonly Dictionary<PackIndexExpression, (FieldSymbol Field, int? ConcreteIndex, SymbolHandle? IndexParamHandle)> packIndexAccesses = [];
+    private readonly Dictionary<SyntaxNode, (MethodSymbol Method, bool IsSetter, TypeRef ValueType)> genericIndexOperators = [];
+    private readonly Dictionary<IfExpression, bool> constIfBranchDecisions = [];
+    private readonly Dictionary<ForExpression, IReadOnlyList<ConstantValue>> constForElements = [];
 
     /// <summary> Gets all syntax-to-symbol bindings registered in this tree. </summary>
     public IReadOnlyDictionary<SyntaxNode, SymbolHandle> References => references;
@@ -36,6 +41,54 @@ internal sealed class ResolvedTree
     public IReadOnlyDictionary<TypeSyntax, TypeRef> ResolvedTypes => resolvedTypes;
 
     internal System.Action<SyntaxNode, SymbolHandle>? OnReferenceAdded;
+
+    /// <summary> Records the 0-based element index accessed by a tuple member lookup (<c>.item1</c> or named field). </summary>
+    public void AddTupleElementAccess(MemberAccessExpression access, int elementIndex) => tupleElementAccesses[access] = elementIndex;
+
+    /// <summary> Attempts to retrieve the 0-based tuple element index accessed by <paramref name="access"/>. </summary>
+    public bool TryGetTupleElementAccess(MemberAccessExpression access, out int elementIndex) =>
+        tupleElementAccesses.TryGetValue(access, out elementIndex);
+
+    /// <summary> Records resolved variadic field pack indexing metadata (<c>expr.item...[N]</c>). </summary>
+    public void AddPackIndexAccess(PackIndexExpression expr, FieldSymbol field, int? concreteIndex, SymbolHandle? indexParamHandle) =>
+        packIndexAccesses[expr] = (field, concreteIndex, indexParamHandle);
+
+    /// <summary> Attempts to retrieve resolved variadic field pack indexing metadata for <paramref name="expr"/>. </summary>
+    public bool TryGetPackIndexAccess(PackIndexExpression expr, out (FieldSymbol Field, int? ConcreteIndex, SymbolHandle? IndexParamHandle) info) =>
+        packIndexAccesses.TryGetValue(expr, out info);
+
+    /// <summary> Records the resolved <c>GenericGet</c>/<c>GenericGetMut</c>/<c>GenericSet</c> operator info for a postfix <c>&lt;...&gt;</c> expression. </summary>
+    public void AddGenericIndexOperator(SyntaxNode site, MethodSymbol method, bool isSetter, TypeRef valueType) =>
+        genericIndexOperators[site] = (method, isSetter, valueType);
+
+    /// <summary> Attempts to retrieve the resolved generic indexer operator info for <paramref name="site"/>. </summary>
+    public bool TryGetGenericIndexOperator(SyntaxNode site, out (MethodSymbol Method, bool IsSetter, TypeRef ValueType) info) =>
+        genericIndexOperators.TryGetValue(site, out info);
+
+    /// <summary> Attempts to retrieve the resolved <c>GenericSet</c> operator info for <paramref name="site"/>. </summary>
+    public bool TryGetGenericSetterMethod(SyntaxNode site, out (MethodSymbol Method, TypeRef ValueType) info)
+    {
+        if (genericIndexOperators.TryGetValue(site, out var entry) && entry.IsSetter)
+        {
+            info = (entry.Method, entry.ValueType);
+            return true;
+        }
+        info = default;
+        return false;
+    }
+
+    /// <summary> Records the statically chosen branch (<see langword="true"/> = then, <see langword="false"/> = else) for a concrete <c>const if</c>. </summary>
+    public void SetConstIfBranchDecision(IfExpression ifExpr, bool thenTaken) => constIfBranchDecisions[ifExpr] = thenTaken;
+
+    /// <summary> Attempts to retrieve the compile-time chosen branch for a concrete <c>const if</c>. </summary>
+    public bool TryGetConstIfBranchDecision(IfExpression ifExpr, out bool thenTaken) => constIfBranchDecisions.TryGetValue(ifExpr, out thenTaken);
+
+    /// <summary> Records the statically unrolled element sequence evaluated for a concrete <c>const for</c> loop. </summary>
+    public void SetConstForElements(ForExpression forExpr, IReadOnlyList<ConstantValue> elements) => constForElements[forExpr] = elements;
+
+    /// <summary> Attempts to retrieve the statically unrolled elements recorded for a concrete <c>const for</c> loop. </summary>
+    public bool TryGetConstForElements(ForExpression forExpr, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out IReadOnlyList<ConstantValue>? elements) =>
+        constForElements.TryGetValue(forExpr, out elements);
 
     /// <summary> Associates an AST node with its resolved symbol handle. </summary>
     public void AddReference(SyntaxNode syntax, SymbolHandle symbol)
@@ -224,6 +277,11 @@ internal sealed class ResolvedTree
         allocationOperatorReferences.Clear();
         conformances.Clear();
         resolvedTypes.Clear();
+        tupleElementAccesses.Clear();
+        packIndexAccesses.Clear();
+        genericIndexOperators.Clear();
+        constIfBranchDecisions.Clear();
+        constForElements.Clear();
         lambdaCaptures.Clear();
         lambdaClosureTypes.Clear();
         boundMethodClosures.Clear();

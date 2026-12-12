@@ -13,19 +13,19 @@ public sealed class UnsizedTypesAndConstraintsTests
     public void Intrinsics_LayoutSizedUnsized_SliceArrayStr_And_LiteralsCollapseToRefStr()
     {
         var source = Prelude + """
-            public attribute CustomTag(Str& tag);
+            public attribute CustomTag(tag: Str&);
 
             public struct Packet
             {
-                public int32 header;
-                public uint8[] payload;
+                public header: int32;
+                public payload: uint8[];
             }
 
             [CustomTag("v1")]
             public func Run() -> Str&
             {
-                var literal = "hello";
-                var named = nameof(Packet);
+                let literal = "hello";
+                let named = nameof(Packet);
                 return literal;
             }
             """;
@@ -62,9 +62,9 @@ public sealed class UnsizedTypesAndConstraintsTests
             [IntrinsicType("Unsized")] public interface Unsized : Layout;
             [IntrinsicType("UInt8")] public struct uint8;
             [IntrinsicType("Slice")] public struct Slice<T, D : int = 1>;
-            [IntrinsicType("Str")] public struct Str { public uint8[] data; [IntrinsicFunction("Str.<s>")] public literal s(str v) -> Str&'static; }
-            intrinsic attribute IntrinsicType(Str& name);
-            intrinsic attribute OperatorFunction(Str name);
+            [IntrinsicType("Str")] public struct Str { public data: uint8[]; [IntrinsicFunction("Str.<s>")] public literal s(v: str) -> Str&'static; }
+            intrinsic attribute IntrinsicType(name: Str&);
+            intrinsic attribute OperatorFunction(name: Str);
             """;
 
         var intrinsicComp = Compilation.FromSource(intrinsicBadSource);
@@ -73,7 +73,7 @@ public sealed class UnsizedTypesAndConstraintsTests
         Assert.Contains(intrinsicComp.Diagnostics, d => d.Code == "MH0580");
 
         var userBadComp = Compilation.FromSource(Prelude + """
-            public attribute BadTag(Str name);
+            public attribute BadTag(name: Str);
             """);
         Assert.True(userBadComp.HasErrors);
         Assert.Contains(userBadComp.Diagnostics, d => d.Code == "MH0580");
@@ -83,14 +83,14 @@ public sealed class UnsizedTypesAndConstraintsTests
     public void PostfixBeforePrefix_And_GroupedType_Precedence_AndStatementDisambiguation()
     {
         var source = Prelude + """
-            public interface MulOp { [OperatorFunction("Multiplication")] func Mul(this, Num r) -> Num; }
-            public interface BitAndOp { [OperatorFunction("BitwiseAnd")] func BitAnd(this, Num r) -> Num; }
+            public interface MulOp { [OperatorFunction("Multiplication")] func Mul(this, r: Num) -> Num; }
+            public interface BitAndOp { [OperatorFunction("BitwiseAnd")] func BitAnd(this, r: Num) -> Num; }
 
             public struct Num : MulOp, BitAndOp
             {
-                public int32 val;
-                func MulOp.Mul(this, Num r) -> Num { return this; }
-                func BitAndOp.BitAnd(this, Num r) -> Num { return this; }
+                public val: int32;
+                func MulOp.Mul(this, r: Num) -> Num { return this; }
+                func BitAndOp.BitAnd(this, r: Num) -> Num { return this; }
             }
 
             public interface IGreetable
@@ -98,33 +98,33 @@ public sealed class UnsizedTypesAndConstraintsTests
                 func Greet(this&) -> int32;
             }
 
-            public union Choice(int32 | bool);
+            public union Choice { v0: int32, v1: bool }
 
             public struct PtrFields
             {
-                public (int32)* ptrToInt;
-                public (untagged Choice)* untaggedChoicePtr;
-                public (untagged (int32 | bool))* untaggedAnonUnionPtr;
+                public ptrToInt: (int32)*;
+                public untaggedChoicePtr: (untagged Choice)*;
+                public untaggedAnonUnionPtr: (untagged (int32 | bool))*;
             }
 
-            public struct SliceOfInt { public (int32)[] data; }
-            public struct SliceOfIntRef { public (int32&)[] data; }
-            public struct SliceOfIfaceRef { public (IGreetable&)[] data; }
-            public struct SliceOfStrRef { public (Str&)[] data; }
+            public struct SliceOfInt { public data: (int32)[]; }
+            public struct SliceOfIntRef { public data: (int32&)[]; }
+            public struct SliceOfIfaceRef { public data: (IGreetable&)[]; }
+            public struct SliceOfStrRef { public data: (Str&)[]; }
 
-            public func AcceptRef(int32[]& r, ((Str&)[])& args, ((IGreetable&)[])& d, ((int32&)[])& grouped) -> ()
+            public func AcceptRef(r: int32[]&, args: ((Str&)[])&, d: ((IGreetable&)[])&, grouped: ((int32&)[])&) -> ()
             {
-                &int32[] localAlias = *r;
+                let localAlias: &int32[] = *r;
             }
 
             public func StatementsDisambiguation() -> Num
             {
-                Num a = default;
-                Num b = default;
+                let a: Num = default;
+                let b: Num = default;
                 (a) * b;
                 (a) & b;
-                (int32)* ptr = default;
-                ((int32&)[])* slicePtr = default;
+                let ptr: (int32)* = default;
+                let slicePtr: ((int32&)[])* = default;
                 return (a) * b;
             }
             """;
@@ -179,8 +179,8 @@ public sealed class UnsizedTypesAndConstraintsTests
 
         // Verify alias elements in slices and unsafe alias in params are rejected with MH0592.
         var badAliasLocations = Compilation.FromSource(Prelude + """
-            public struct BadAliasSliceField { public (&int32)[] data; }
-            public func BadAliasParam(*int32[] a) -> () {}
+            public struct BadAliasSliceField { public data: (&int32)[]; }
+            public func BadAliasParam(a: *int32[]) -> () {}
             """);
         Assert.Equal(2, badAliasLocations.Diagnostics.Count(d => d.Code == "MH0592"));
 
@@ -196,17 +196,17 @@ public sealed class UnsizedTypesAndConstraintsTests
     public void CanonicalDyn_AliasAndRefEquivalence_BoxInterop_And_InvalidOrderings()
     {
         const string dynContractPrelude = """
-            intrinsic attribute IntrinsicType(Str& name);
-            intrinsic attribute IntrinsicFunction(Str& signature);
-            intrinsic attribute OperatorFunction(Str& name);
+            intrinsic attribute IntrinsicType(name: Str&);
+            intrinsic attribute IntrinsicFunction(signature: Str&);
+            intrinsic attribute OperatorFunction(name: Str&);
 
             [IntrinsicType("Layout")] public interface Layout;
             [IntrinsicType("Sized")] public interface Sized : Layout;
             [IntrinsicType("Unsized")] public interface Unsized : Layout;
 
-            [IntrinsicType("UInt8")] public struct uint8 { [IntrinsicFunction("UInt8.<u8>")] public literal u8(int v); }
-            [IntrinsicType("Int32")] public struct int32 { [IntrinsicFunction("Int32.<i32>")] public literal i32(int v); }
-            [IntrinsicType("NUInt")] public struct nuint { [IntrinsicFunction("NUInt.<nu>")] public literal nu(int v); }
+            [IntrinsicType("UInt8")] public struct uint8 { [IntrinsicFunction("UInt8.<u8>")] public literal u8(v: int); }
+            [IntrinsicType("Int32")] public struct int32 { [IntrinsicFunction("Int32.<i32>")] public literal i32(v: int); }
+            [IntrinsicType("NUInt")] public struct nuint { [IntrinsicFunction("NUInt.<nu>")] public literal nu(v: int); }
 
             public interface AddressOf<TReturn>
             {
@@ -229,7 +229,7 @@ public sealed class UnsizedTypesAndConstraintsTests
             [IntrinsicType("Struct")] public unsealed struct Struct : ValType;
 
             [IntrinsicType("Slice")] public struct Slice<T, D : int = 1>;
-            [IntrinsicType("Str")] public struct Str { public uint8[] data; [IntrinsicFunction("Str.<s>")] public literal s(str v) -> Str&'static; }
+            [IntrinsicType("Str")] public struct Str { public data: uint8[]; [IntrinsicFunction("Str.<s>")] public literal s(v: str) -> Str&'static; }
             [IntrinsicType("Metadata")] public struct Metadata<T> where T : Layout;
 
             public interface Deref<TReturn>
@@ -247,8 +247,8 @@ public sealed class UnsizedTypesAndConstraintsTests
             [IntrinsicType("Reference")]
             public struct Reference<T> : ValType, Arrow<T&>, Deref<T&> where T : Layout
             {
-                public nuint raw;
-                public Metadata<T> metadata;
+                public raw: nuint;
+                public metadata: Metadata<T>;
                 [IntrinsicFunction("Reference.Deref()")] func Deref.Deref(this&) -> T&;
                 [IntrinsicFunction("Reference.Arrow()")] func Arrow.Arrow(this&) -> T&;
             }
@@ -256,8 +256,8 @@ public sealed class UnsizedTypesAndConstraintsTests
             [IntrinsicType("MutableReference")]
             public struct MutableReference<T> : ValType, Arrow<T mut&>, Deref<T mut&> where T : Layout
             {
-                public nuint raw;
-                public Metadata<T> metadata;
+                public raw: nuint;
+                public metadata: Metadata<T>;
                 [IntrinsicFunction("MutableReference.Deref()")] func Deref.Deref(this&) -> T mut&;
                 [IntrinsicFunction("MutableReference.Arrow()")] func Arrow.Arrow(this&) -> T mut&;
             }
@@ -265,8 +265,8 @@ public sealed class UnsizedTypesAndConstraintsTests
             [IntrinsicType("Pointer")]
             public struct Pointer<T> : ValType, Arrow<T&>, Deref<T&> where T : Layout
             {
-                public nuint addr;
-                public Metadata<T> metadata;
+                public addr: nuint;
+                public metadata: Metadata<T>;
                 [IntrinsicFunction("Pointer.Deref()")] func Deref.Deref(this&) -> T&;
                 [IntrinsicFunction("Pointer.Arrow()")] func Arrow.Arrow(this&) -> T&;
             }
@@ -274,22 +274,22 @@ public sealed class UnsizedTypesAndConstraintsTests
             [IntrinsicType("MutablePointer")]
             public struct MutablePointer<T> : ValType, Arrow<T mut&>, Deref<T mut&> where T : Layout
             {
-                public nuint addr;
-                public Metadata<T> metadata;
+                public addr: nuint;
+                public metadata: Metadata<T>;
                 [IntrinsicFunction("MutablePointer.Deref()")] func Deref.Deref(this&) -> T mut&;
                 [IntrinsicFunction("MutablePointer.Arrow()")] func Arrow.Arrow(this&) -> T mut&;
             }
 
-            public interface Allocator { func Allocate(this mut&, nuint size, nuint alignment) -> ValType*; }
+            public interface Allocator { func Allocate(this mut&, size: nuint, alignment: nuint) -> ValType*; }
             public struct GlobalAllocator
             {
-                public static mut Allocator mut* instance;
-                public func Allocate(nuint size, nuint alignment) -> ValType* { return default; }
+                public static mut instance: Allocator mut*;
+                public func Allocate(size: nuint, alignment: nuint) -> ValType* { return default; }
             }
 
             public struct Box<T> : Arrow<T&>, Deref<T&> where T : Layout
             {
-                public T mut& pointer;
+                public pointer: T mut&;
                 func Arrow.Arrow(this&) -> T& { return this->pointer; }
                 func Deref.Deref(this&) -> T& { return this->pointer; }
             }
@@ -297,14 +297,14 @@ public sealed class UnsizedTypesAndConstraintsTests
             public interface Callable<TReturn, TParams...>
             {
                 [OperatorFunction("Callable")]
-                func Invoke(this&, TParams args) -> TReturn;
+                func Invoke(this&, args: TParams) -> TReturn;
             }
 
             [IntrinsicType("Function")]
             public struct Function<TReturn, TParams...> : ValType, Callable<TReturn, TParams...>
             {
-                public nuint codeAddress;
-                [IntrinsicFunction("Function.Invoke(TParams...)")] func Callable.Invoke(this&, TParams args) -> TReturn;
+                public codeAddress: nuint;
+                [IntrinsicFunction("Function.Invoke(TParams...)")] func Callable.Invoke(this&, args: TParams) -> TReturn;
             }
 
             """;
@@ -320,18 +320,18 @@ public sealed class UnsizedTypesAndConstraintsTests
                 public func Greet(this&) -> int32 { return 7; }
             }
 
-            public func TakeRef(IGreetable& r) -> int32 { return r->Greet(); }
-            public func TakeRefDeref(IGreetable& r) -> int32 { return (*r).Greet(); }
+            public func TakeRef(r: IGreetable&) -> int32 { return r->Greet(); }
+            public func TakeRefDeref(r: IGreetable&) -> int32 { return (*r).Greet(); }
 
-            public func CrossConvert(IGreetable& r, IGreetable* p, IGreetable mut* mp) -> int32
+            public func CrossConvert(r: IGreetable&, p: IGreetable*, mp: IGreetable mut*) -> int32
             {
-                &IGreetable a = *r;
-                IGreetable& rFromR = r;
-                &IGreetable aFromRImplicit = r;
-                int32 y = TakeRef(r);
-                Box<IGreetable> boxed = default;
-                &IGreetable fromBox = *boxed;
-                int32 z = boxed->Greet();
+                let a: &IGreetable = *r;
+                let rFromR: IGreetable& = r;
+                let aFromRImplicit: &IGreetable = r;
+                let y: int32 = TakeRef(r);
+                let boxed: Box<IGreetable> = default;
+                let fromBox: &IGreetable = *boxed;
+                let z: int32 = boxed->Greet();
                 return fromBox.Greet();
             }
             """;
@@ -341,10 +341,10 @@ public sealed class UnsizedTypesAndConstraintsTests
 
         string[] invalidTypes =
         [
-            "dyn IGreetable& x",
-            "dyn uint8[]& x",
-            "(dyn StructPoint)& x",
-            "(dyn StructPoint)* x"
+            "x: dyn IGreetable&",
+            "x: dyn uint8[]&",
+            "x: (dyn StructPoint)&",
+            "x: (dyn StructPoint)*"
         ];
 
         foreach (var decl in invalidTypes)
@@ -357,7 +357,7 @@ public sealed class UnsizedTypesAndConstraintsTests
 
                 public struct StructPoint
                 {
-                    public int32 v;
+                    public v: int32;
                 }
 
                 public func Test({{decl}}) -> ()
@@ -372,19 +372,19 @@ public sealed class UnsizedTypesAndConstraintsTests
 
         string[] invalidLocalDynAliases =
         [
-            "dyn &IGreetable x = *g;",
-            "dyn &Str s = \"hi\";",
-            "&dyn StructPoint sp = pt;",
-            "mut &dyn StructPoint msp = pt;",
-            "*dyn StructPoint usp = pt;"
+            "let x: dyn &IGreetable = *g;",
+            "let s: dyn &Str = \"hi\";",
+            "let sp: &dyn StructPoint = pt;",
+            "let msp: mut &dyn StructPoint = pt;",
+            "let usp: *dyn StructPoint = pt;"
         ];
 
         foreach (var localStmt in invalidLocalDynAliases)
         {
             var invalidSource = dynContractPrelude + $$"""
                 public interface IGreetable { func Greet(this&) -> int32; }
-                public struct StructPoint { public int32 v; }
-                public func Test(IGreetable& g, StructPoint pt) -> ()
+                public struct StructPoint { public v: int32; }
+                public func Test(g: IGreetable&, pt: StructPoint) -> ()
                 {
                     {{localStmt}}
                 }
@@ -401,19 +401,19 @@ public sealed class UnsizedTypesAndConstraintsTests
         var validSource = Prelude + """
             public closed struct Packet
             {
-                public int32 length;
-                public uint8[] data;
+                public length: int32;
+                public data: uint8[];
             }
 
             public struct OuterPacket
             {
-                public int32 tag;
-                public Packet inner;
+                public tag: int32;
+                public inner: Packet;
             }
 
             public struct ZeroFieldDerived : Packet;
 
-            public func Inspect(Packet& p, Packet& r, OuterPacket& op, ZeroFieldDerived& zd) -> uint8
+            public func Inspect(p: Packet&, r: Packet&, op: OuterPacket&, zd: ZeroFieldDerived&) -> uint8
             {
                 return p->data[0];
             }
@@ -432,57 +432,57 @@ public sealed class UnsizedTypesAndConstraintsTests
         var invalidSource = Prelude + """
             public struct Packet : Throwable
             {
-                public int32 length;
-                public uint8[] data;
+                public length: int32;
+                public data: uint8[];
             }
 
             public struct SecondUnsized
             {
-                public uint8[] bytes;
+                public bytes: uint8[];
             }
 
             public struct BadNonTail
             {
-                public uint8[] head;
-                public int32 tail;
+                public head: uint8[];
+                public tail: int32;
             }
 
             public struct BadTransitiveNonTail
             {
-                public Packet p;
-                public int32 after;
+                public p: Packet;
+                public after: int32;
             }
 
             public struct BadWithStatic
             {
-                public static Packet shared;
+                public static shared: Packet;
             }
 
             public struct BadDerivedAddsField : Packet
             {
-                public int32 extra;
+                public extra: int32;
             }
 
             public struct BadMultipleUnsizedBases : Packet, SecondUnsized;
 
             public enum BadEnum
             {
-                Payload(Packet p);
+                Payload(p: Packet);
             }
 
-            public static Str gStr;
-            public const Packet cPkt = default;
+            public static let gStr: Str;
+            public const cPkt: Packet = default;
 
-            public func BadSignatures(Str s) -> Packet
+            public func BadSignatures(s: Str) -> Packet
             {
-                Packet local;
-                (Packet | int32) badUnion;
-                var d = default(Str);
-                var p = new Packet { length = 1, data = default };
+                let local: Packet;
+                let badUnion: (Packet | int32);
+                let d = default(Str);
+                let p = new Packet { length = 1, data = default };
                 try
                 {
                 }
-                catch (Str e)
+                catch (e: Str)
                 {
                 }
             }
@@ -510,19 +510,19 @@ public sealed class UnsizedTypesAndConstraintsTests
 
             public struct Holder<T> where T : Layout
             {
-                public int32 tag;
+                public tag: int32;
             }
 
-            public func ValidConstraint<T : IRun>(T& item) -> int32 { return 1; }
-            public func ValidHolder(Holder<IRun&> h) -> () {}
-            public func ValidBox(Box<IRun> b) -> int32 { return b->Run(); }
-            public func ValidConformance(Runner r) -> int32 { return (r as IRun).Run(); }
+            public func ValidConstraint<T : IRun>(item: T&) -> int32 { return 1; }
+            public func ValidHolder(h: Holder<IRun&>) -> () {}
+            public func ValidBox(b: Box<IRun>) -> int32 { return b->Run(); }
+            public func ValidConformance(r: Runner) -> int32 { return (r as IRun).Run(); }
 
-            public func BadBare(IRun v, dyn IRun& r, IRun[] s, Box<dyn IRun> b) -> IRun
+            public func BadBare(v: IRun, r: dyn IRun&, s: IRun[], b: Box<dyn IRun>) -> IRun
             {
-                IRun local;
-                dyn &IRun a = local;
-                dyn mut &IRun ma = local;
+                let local: IRun;
+                let a: dyn &IRun = local;
+                let ma: dyn mut &IRun = local;
                 return local;
             }
             """;
@@ -539,38 +539,38 @@ public sealed class UnsizedTypesAndConstraintsTests
         var validAndCoercionSource = Prelude + """
             public struct Wrapper<T> where T : Layout
             {
-                public int32 tag;
-                public T payload;
+                public tag: int32;
+                public payload: T;
             }
 
-            public func RequireSized<T>(T& v) -> int32 { return 1; }
-            public func AllowAnyLayout<T>(T& v) -> int32 where T : Layout { return 2; }
-            public func RequireUnsized<T>(T& v) -> int32 where T : Unsized { return 3; }
+            public func RequireSized<T>(v: T&) -> int32 { return 1; }
+            public func AllowAnyLayout<T>(v: T&) -> int32 where T : Layout { return 2; }
+            public func RequireUnsized<T>(v: T&) -> int32 where T : Unsized { return 3; }
 
             public extension<T> Wrapper<T> where T : Sized
             {
                 public func ExtractSized(this&) -> T { return this->payload; }
             }
 
-            public func TakeByteSlice(uint8[]& s) -> int32 { return 1; }
-            public func TakeByteSliceRef(uint8[]& s) -> int32 { return 2; }
-            public func TakeUnsizedWrapper(Wrapper<uint8[]>& w) -> int32 { return 3; }
+            public func TakeByteSlice(s: uint8[]&) -> int32 { return 1; }
+            public func TakeByteSliceRef(s: uint8[]&) -> int32 { return 2; }
+            public func TakeUnsizedWrapper(w: Wrapper<uint8[]>&) -> int32 { return 3; }
 
-            public func Test(uint8[4]& fixedArr, Wrapper<uint8[4]>& wrappedArr, Wrapper<int32>& boxedNum, Str& text, int32& num) -> int32
+            public func Test(fixedArr: uint8[4]&, wrappedArr: Wrapper<uint8[4]>&, boxedNum: Wrapper<int32>&, text: Str&, num: int32&) -> int32
             {
-                int32 a = RequireSized::<int32>(num);
-                int32 b = AllowAnyLayout::<int32>(num);
-                int32 c = AllowAnyLayout::<Str>(text);
-                int32 d = AllowAnyLayout::<uint8[4]>(fixedArr);
-                int32 e = RequireUnsized::<Str>(text);
-                int32 f = boxedNum->ExtractSized();
+                let a: int32 = RequireSized::<int32>(num);
+                let b: int32 = AllowAnyLayout::<int32>(num);
+                let c: int32 = AllowAnyLayout::<Str>(text);
+                let d: int32 = AllowAnyLayout::<uint8[4]>(fixedArr);
+                let e: int32 = RequireUnsized::<Str>(text);
+                let f: int32 = boxedNum->ExtractSized();
 
-                &uint8[] sliceAlias = *fixedArr;
-                uint8[]& sliceRef = fixedArr;
-                &Wrapper<uint8[]> wAlias = *wrappedArr;
+                let sliceAlias: &uint8[] = *fixedArr;
+                let sliceRef: uint8[]& = fixedArr;
+                let wAlias: &Wrapper<uint8[]> = *wrappedArr;
 
-                int32 s1 = TakeByteSlice(fixedArr);
-                int32 s2 = TakeByteSliceRef(fixedArr);
+                let s1: int32 = TakeByteSlice(fixedArr);
+                let s2: int32 = TakeByteSliceRef(fixedArr);
                 return TakeUnsizedWrapper(wrappedArr);
             }
             """;
@@ -586,21 +586,21 @@ public sealed class UnsizedTypesAndConstraintsTests
 
             public struct BadUnsizedImpl : SizedOnly
             {
-                public uint8[] bytes;
+                public bytes: uint8[];
                 public func SizeTag(this&) -> int32 { return 0; }
             }
 
-            public func NeedSized<T>(T& x) -> int32 { return 1; }
-            public func NeedUnsized<T>(T& x) -> int32 where T : Unsized { return 2; }
+            public func NeedSized<T>(x: T&) -> int32 { return 1; }
+            public func NeedUnsized<T>(x: T&) -> int32 where T : Unsized { return 2; }
 
-            public func ForwardLayout<T>(T& x) -> int32 where T : Layout
+            public func ForwardLayout<T>(x: T&) -> int32 where T : Layout
             {
-                int32 a = NeedSized::<T>(x);
-                int32 b = NeedUnsized::<T>(x);
+                let a: int32 = NeedSized::<T>(x);
+                let b: int32 = NeedUnsized::<T>(x);
                 return a;
             }
 
-            public func TestConcrete(Str& text, int32& num) -> ()
+            public func TestConcrete(text: Str&, num: int32&) -> ()
             {
                 NeedSized::<Str>(text);
                 NeedUnsized::<int32>(num);
@@ -617,8 +617,8 @@ public sealed class UnsizedTypesAndConstraintsTests
     {
         string[] validMainSignatures =
         [
-            "public func Main(Str&[]& args) -> int32 { return 0; }",
-            "public func Main((Str&)[]& args) -> int32 { return 0; }"
+            "public func Main(args: Str&[]&) -> int32 { return 0; }",
+            "public func Main(args: (Str&)[]&) -> int32 { return 0; }"
         ];
 
         foreach (var sig in validMainSignatures)
@@ -629,7 +629,7 @@ public sealed class UnsizedTypesAndConstraintsTests
         }
 
         var invalidComp = Compilation.FromSource(Prelude + """
-            public func Main(Str[] args) -> int32 { return 0; }
+            public func Main(args: Str[]) -> int32 { return 0; }
             """);
         Assert.True(invalidComp.HasErrors);
         Assert.Contains(invalidComp.Diagnostics, d => d.Code is "MH0580" or "MH0163");

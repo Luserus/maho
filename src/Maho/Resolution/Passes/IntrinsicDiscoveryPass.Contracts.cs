@@ -16,7 +16,11 @@ internal sealed partial class IntrinsicDiscoveryPass
         var syntax = GetSyntax(symbol);
         var instanceFields = GetInstanceFields(symbol);
 
-        if (instanceFields.Count > 0)
+        bool allowSingleVariadicPack = intrinsicName == KnownIntrinsics.Tuple &&
+            instanceFields.Count == 1 &&
+            instanceFields[0].IsVariadicPack;
+
+        if (instanceFields.Count > 0 && !allowSingleVariadicPack)
         {
             var span = syntax?.Name.GetSpan() ?? default;
             context.Diagnostics.ReportIntrinsicAbiMismatch(span, symbol.Name.Text, intrinsicName, "must have zero instance fields", syntax?.GetSource());
@@ -88,7 +92,7 @@ internal sealed partial class IntrinsicDiscoveryPass
 
         if (resolvedFieldHandle != nuintHandle)
         {
-            var span = fieldSymbol.Syntax?.Type.GetSpan() ?? fieldSymbol.Syntax?.GetSpan() ?? default;
+            var span = fieldSymbol.Syntax?.Type?.GetSpan() ?? fieldSymbol.Syntax?.GetSpan() ?? default;
             context.Diagnostics.ReportIntrinsicAbiMismatch(span, symbol.Name.Text, intrinsicName, $"first instance field must be of type '{KnownIntrinsics.NUInt}'", fieldSymbol.Syntax?.GetSource());
             return;
         }
@@ -290,7 +294,7 @@ internal sealed partial class IntrinsicDiscoveryPass
 
         if (!IsByteSliceType(field1Type, field1.EnclosingScope, uint8Handle))
         {
-            var span = field1.Syntax?.Type.GetSpan() ?? field1.Syntax?.GetSpan() ?? default;
+            var span = field1.Syntax?.Type?.GetSpan() ?? field1.Syntax?.GetSpan() ?? default;
             context.Diagnostics.ReportIntrinsicAbiMismatch(span, symbol.Name.Text, KnownIntrinsics.Str, "field must be of type 'UInt8[]' (or 'Slice<UInt8>')", field1.Syntax?.GetSource());
             return;
         }
@@ -436,7 +440,7 @@ internal sealed partial class IntrinsicDiscoveryPass
 
         if (resolvedFieldHandle != nuintHandle)
         {
-            var span = fieldSymbol.Syntax?.Type.GetSpan() ?? fieldSymbol.Syntax?.GetSpan() ?? default;
+            var span = fieldSymbol.Syntax?.Type?.GetSpan() ?? fieldSymbol.Syntax?.GetSpan() ?? default;
             context.Diagnostics.ReportIntrinsicAbiMismatch(span, symbol.Name.Text, intrinsicName, $"first instance field must be of type '{KnownIntrinsics.NUInt}'", fieldSymbol.Syntax?.GetSource());
             return;
         }

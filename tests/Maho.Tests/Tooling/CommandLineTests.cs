@@ -88,7 +88,7 @@ public sealed class CommandLineTests
         try
         {
             string sourceFile = Path.Combine(tempDir, "Program.mh");
-            File.WriteAllText(sourceFile, "var x = 1;");
+            File.WriteAllText(sourceFile, "let x = 1;");
 
             string diagFile = Path.Combine(tempDir, "diag.json");
             CommandLine.Run(["--diagnostics", "json", "-o", diagFile, sourceFile]);
@@ -448,7 +448,7 @@ public sealed class CommandLineTests
             string typesFile = Path.Combine(tempDir, "Types.mh");
             string entryFile = Path.Combine(tempDir, "Entry.mh");
 
-            File.WriteAllText(typesFile, "public struct Point { public int X; }");
+            File.WriteAllText(typesFile, "public struct Point { public X: int; }");
             File.WriteAllText(entryFile, "call();");
 
             using var sw = new StringWriter();
@@ -714,7 +714,7 @@ public sealed class CommandLineTests
             string file1 = Path.Combine(tempDir, "A.mh");
             string file2 = Path.Combine(tempDir, "B.mh");
             File.WriteAllText(file1, "public struct Alpha;");
-            File.WriteAllText(file2, "public struct Beta { Alpha A; }");
+            File.WriteAllText(file2, "public struct Beta { A: Alpha; }");
 
             using var sw = new StringWriter();
             var originalError = Console.Error;
@@ -897,7 +897,7 @@ public sealed class CommandLineTests
             string sourceB = Path.Combine(tempDir, "B.mh");
 
             File.WriteAllText(sourceA, "namespace Lib { public struct Foo; }");
-            File.WriteAllText(sourceB, "namespace App; public struct Bar { internal MyFoo f; }");
+            File.WriteAllText(sourceB, "namespace App; public struct Bar { internal f: MyFoo; }");
 
             using var sw = new StringWriter();
             var originalError = Console.Error;

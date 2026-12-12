@@ -49,7 +49,7 @@ public class ToolingQueryTests : IDisposable
     public void FindDefinition_ResolvesFunctionDeclaration()
     {
         string code = """
-            func Add(int32 a, int32 b) -> int32
+            func Add(a: int32, b: int32) -> int32
             {
                 return a;
             }
@@ -78,11 +78,11 @@ public class ToolingQueryTests : IDisposable
         string code = """
             public struct Point
             {
-                public int32 X;
-                public int32 Y;
+                public X: int32;
+                public Y: int32;
             }
 
-            func MakePoint(Point p) -> Point
+            func MakePoint(p: Point) -> Point
             {
                 return p;
             }
@@ -92,8 +92,8 @@ public class ToolingQueryTests : IDisposable
         Assert.False(comp.HasErrors);
         Assert.NotNull(model);
 
-        // Line 7, Col 28 is return type "Point"
-        var def = model.FindDefinition(7, 28);
+        // Line 7, Col 29 is return type "Point"
+        var def = model.FindDefinition(7, 29);
         Assert.NotNull(def);
         Assert.Equal("Point", def.SymbolName);
         Assert.Equal("Type", def.SymbolKind);
@@ -104,7 +104,7 @@ public class ToolingQueryTests : IDisposable
     public void FindReferences_LocatesAllCallsAcrossCompilation()
     {
         string code = """
-            func Multiply(int32 x, int32 y) -> int32
+            func Multiply(x: int32, y: int32) -> int32
             {
                 return x;
             }
@@ -137,7 +137,7 @@ public class ToolingQueryTests : IDisposable
     {
         string code = """
             /// Calculates the square of a number.
-            func Square(int32 n) -> int32
+            func Square(n: int32) -> int32
             {
                 return n;
             }
@@ -165,8 +165,8 @@ public class ToolingQueryTests : IDisposable
         string code = """
             public struct Vector2
             {
-                public int32 X;
-                public int32 Y;
+                public X: int32;
+                public Y: int32;
                 func Length() -> int32 { return 0; }
             }
 
@@ -196,7 +196,7 @@ public class ToolingQueryTests : IDisposable
         string code = """
             public struct ValidStruct
             {
-                public int32 OK;
+                public OK: int32;
                 func 
             }
             func 
@@ -254,7 +254,7 @@ public class ToolingQueryTests : IDisposable
     public void GetSignatureHelp_ReturnsActiveParameterIndex()
     {
         string code = """
-            func Process(int32 first, int32 second, int32 third) -> int32
+            func Process(first: int32, second: int32, third: int32) -> int32
             {
                 return first;
             }
@@ -281,7 +281,7 @@ public class ToolingQueryTests : IDisposable
     public void GetSemanticTokens_ClassifiesNodes()
     {
         string code = """
-            func Add(int32 a, int32 b) -> int32
+            func Add(a: int32, b: int32) -> int32
             {
                 return a;
             }
@@ -304,8 +304,8 @@ public class ToolingQueryTests : IDisposable
 
             func Main() -> ()
             {
-                var s = "hi\n\u{1F600}!";
-                var c = '\t';
+                let s = "hi\n\u{1F600}!";
+                let c = '\t';
             }
             """;
 
@@ -335,17 +335,17 @@ public class ToolingQueryTests : IDisposable
     public void GetHover_VariableFunctionAndClosure_UsesMahoSyntaxAndHidesInternalClosureName()
     {
         var comp = Compilation.FromSource(CompilerTestBed.FullPrelude + """
-            public func DoubleIt(int32 n) -> int32 { return n; }
+            public func DoubleIt(n: int32) -> int32 { return n; }
 
             public func Main() -> int32
             {
-                int32 positiveCount = 1;
-                mut int32 mutCount = 2;
-                int32 cap = 3;
-                var closureFn = (int32 x) => x;
-                var captureFn = (int32 x) =>
+                let positiveCount: int32 = 1;
+                let mut mutCount: int32 = 2;
+                let cap: int32 = 3;
+                let closureFn = (x: int32) => x;
+                let captureFn = (x: int32) =>
                 {
-                    int32 y = cap;
+                    let y: int32 = cap;
                     return y;
                 };
                 return captureFn(closureFn(DoubleIt(positiveCount)));
@@ -370,12 +370,12 @@ public class ToolingQueryTests : IDisposable
             return (line, target - lastNl);
         }
 
-        var (immutLine, immutCol) = PosOf("positiveCount = 1");
+        var (immutLine, immutCol) = PosOf("positiveCount: int32 = 1");
         var immutHover = model.GetHover(immutLine, immutCol);
         Assert.NotNull(immutHover);
         Assert.Equal("(local) int32 positiveCount", immutHover!.DisplayString);
 
-        var (mutLine, mutCol) = PosOf("mutCount = 2");
+        var (mutLine, mutCol) = PosOf("mutCount: int32 = 2");
         var mutHover = model.GetHover(mutLine, mutCol);
         Assert.NotNull(mutHover);
         Assert.Equal("(local) mut int32 mutCount", mutHover!.DisplayString);
@@ -410,11 +410,11 @@ public class ToolingQueryTests : IDisposable
         var comp = Compilation.FromSource(CompilerTestBed.FullPrelude + """
             public struct Point
             {
-                public int32 x;
+                public x: int32;
                 public func GetX(this&) -> int32 { return this->x; }
             }
 
-            public func UseBox(Box<Point> b) -> int32
+            public func UseBox(b: Box<Point>) -> int32
             {
                 return b->GetX();
             }
@@ -474,18 +474,18 @@ public class ToolingQueryTests : IDisposable
             [IntrinsicType("Optional")]
             public enum Optional<T>
             {
-                Some(T value),
+                Some(value: T),
                 None;
             }
 
             public struct ListNode<T> where T : Sized
             {
-                public T value;
+                public value: T;
             }
 
             public struct ListIter<T> where T : Sized
             {
-                public Box<ListNode<T>>?& current;
+                public current: Box<ListNode<T>>?&;
 
                 public func Next(this mut&) -> T
                 {
@@ -570,19 +570,19 @@ public class ToolingQueryTests : IDisposable
             namespace Std
             {
             {{CompilerTestBed.FullPrelude}}
-                [IntrinsicType("Optional")] public enum Optional<T> where T : Sized { Some(T value), None; }
+                [IntrinsicType("Optional")] public enum Optional<T> where T : Sized { Some(value: T), None; }
             }
 
             using Std;
 
             namespace Math
             {
-                public func Process(int32? maybe, int32[]& items) -> int32?
+                public func Process(maybe: int32?, items: int32[]&) -> int32?
                 {
-                    int32 i = 0;
-                    int32? optCopy = maybe;
-                    int32[]& slCopy = items;
-                    int32[3] arrCopy = [1, 2, 3];
+                    let i: int32 = 0;
+                    let optCopy: int32? = maybe;
+                    let slCopy: int32[]& = items;
+                    let arrCopy: int32[3] = [1, 2, 3];
                     return optCopy;
                 }
             }
@@ -607,22 +607,22 @@ public class ToolingQueryTests : IDisposable
             return (line, target - lastNl);
         }
 
-        var (iLine, iCol) = PosOf("i = 0");
+        var (iLine, iCol) = PosOf("i: int32 = 0");
         var iHover = model.GetHover(iLine, iCol);
         Assert.NotNull(iHover);
         Assert.Equal("(local) Std.int32 i", iHover!.DisplayString);
 
-        var (optLine, optCol) = PosOf("optCopy = maybe");
+        var (optLine, optCol) = PosOf("optCopy: int32? = maybe");
         var optHover = model.GetHover(optLine, optCol);
         Assert.NotNull(optHover);
         Assert.Equal("(local) Std.Optional<Std.int32> optCopy", optHover!.DisplayString);
 
-        var (slLine, slCol) = PosOf("slCopy = items");
+        var (slLine, slCol) = PosOf("slCopy: int32[]& = items");
         var slHover = model.GetHover(slLine, slCol);
         Assert.NotNull(slHover);
         Assert.Equal("(local) Std.Reference<Std.Slice<Std.int32>> slCopy", slHover!.DisplayString);
 
-        var (arrLine, arrCol) = PosOf("arrCopy = [1");
+        var (arrLine, arrCol) = PosOf("arrCopy: int32[3] = [1");
         var arrHover = model.GetHover(arrLine, arrCol);
         Assert.NotNull(arrHover);
         Assert.Equal("(local) Std.Array<Std.int32, 3> arrCopy", arrHover!.DisplayString);
@@ -644,10 +644,10 @@ public class ToolingQueryTests : IDisposable
         string source = CompilerTestBed.FullPrelude + """
             public struct Item where int32 : Sized
             {
-                public int32 val;
-                public func Check(this&, Bool flag) -> int32
+                public val: int32;
+                public func Check(this&, flag: Bool) -> int32
                 {
-                    int32[] xs = [];
+                    let xs: int32[] = [];
                     for x in xs { }
                     while (false) { break; }
                     if (true) { return this.val; } else { return 0; }
@@ -693,11 +693,11 @@ public class ToolingQueryTests : IDisposable
             public struct char : Sized;
             public struct LitKindDemo
             {
-                public literal km(int v) => default;
-                public literal txt(str v) => default;
-                public literal ch(char v) => default;
+                public literal km(v: int) => default;
+                public literal txt(v: str) => default;
+                public literal ch(v: char) => default;
             }
-            public func TakeCharStruct(char c) -> () { }
+            public func TakeCharStruct(c: char) -> () { }
             """;
         var litComp = Compilation.FromSource(litSource, "lit_kw_test.mh");
         var litTree = litComp.SyntaxTrees[0];
@@ -735,13 +735,13 @@ public class ToolingQueryTests : IDisposable
         string code = CompilerTestBed.FullPrelude + """
             public interface Adder
             {
-                func Add(this&, int32 other) -> int32;
+                func Add(this&, other: int32) -> int32;
             }
 
             public struct Secret : Adder
             {
-                private int32 hidden;
-                public int32 visible;
+                private hidden: int32;
+                public visible: int32;
 
                 public static func Make() -> Secret
                 {
@@ -758,7 +758,7 @@ public class ToolingQueryTests : IDisposable
                     return this->hidden;
                 }
 
-                func Adder.Add(this&, int32 other) -> int32
+                func Adder.Add(this&, other: int32) -> int32
                 {
                     return this->visible + other;
                 }
@@ -772,7 +772,7 @@ public class ToolingQueryTests : IDisposable
                 }
             }
 
-            public func Outside(Secret sVal, Secret& sRef, Box<Secret> b) -> int32
+            public func Outside(sVal: Secret, sRef: Secret&, b: Box<Secret>) -> int32
             {
                 let a = sVal.;
                 let rDot = sRef.;
@@ -839,8 +839,8 @@ public class ToolingQueryTests : IDisposable
 
             public struct Counter
             {
-                private static int32 secretCount = 0;
-                public int32 val;
+                private static secretCount: int32 = 0;
+                public val: int32;
 
                 public static func Zero() -> Counter
                 {
@@ -883,29 +883,29 @@ public class ToolingQueryTests : IDisposable
         var modA = Compilation.FromSource(CompilerTestBed.FullPrelude + """
             public interface NumberAdd
             {
-                func Add(this&, int32 rhs) -> int32;
+                func Add(this&, rhs: int32) -> int32;
             }
 
             internal struct HiddenInternal
             {
-                public int32 v;
+                public v: int32;
             }
 
             public struct PublicWidget : NumberAdd
             {
-                public int32 ok;
-                internal int32 modOnly;
-                private int32 secret;
+                public ok: int32;
+                internal modOnly: int32;
+                private secret: int32;
 
                 public func PublicOp(this&) -> int32 { return this->ok; }
                 internal func InternalOp(this&) -> int32 { return this->modOnly; }
                 private func PrivateOp(this&) -> int32 { return this->secret; }
-                func NumberAdd.Add(this&, int32 rhs) -> int32 { return this->ok; }
+                func NumberAdd.Add(this&, rhs: int32) -> int32 { return this->ok; }
             }
 
             public extension int32 : NumberAdd
             {
-                func NumberAdd.Add(this&, int32 rhs) -> int32 { return rhs; }
+                func NumberAdd.Add(this&, rhs: int32) -> int32 { return rhs; }
             }
             """,
             "ModA.mh",
@@ -914,10 +914,10 @@ public class ToolingQueryTests : IDisposable
         Assert.False(modA.HasErrors);
 
         string modBSource = """
-            public func UseModA(PublicWidget w, int32 n) -> int32
+            public func UseModA(w: PublicWidget, n: int32) -> int32
             {
-                int32 a = w.;
-                int32 b = n.;
+                let a: int32 = w.;
+                let b: int32 = n.;
                 return 0;
             }
 
@@ -935,7 +935,7 @@ public class ToolingQueryTests : IDisposable
 
         var modelB = modB.GetSemanticModel(modB.SyntaxTrees[0])!;
 
-        var (wLine, wCol) = PosAfter(modBSource, "int32 a = w.");
+        var (wLine, wCol) = PosAfter(modBSource, "let a: int32 = w.");
         var wItems = modelB.GetCompletions(wLine, wCol);
         Assert.Contains(wItems, c => c.Label == "ok" && c.Kind == "field");
         Assert.Contains(wItems, c => c.Label == "PublicOp" && c.Kind == "method");
@@ -945,7 +945,7 @@ public class ToolingQueryTests : IDisposable
         Assert.DoesNotContain(wItems, c => c.Label == "PrivateOp");
         Assert.DoesNotContain(wItems, c => c.Label == "Add");
 
-        var (nLine, nCol) = PosAfter(modBSource, "int32 b = n.");
+        var (nLine, nCol) = PosAfter(modBSource, "let b: int32 = n.");
         var nItems = modelB.GetCompletions(nLine, nCol);
         Assert.DoesNotContain(nItems, c => c.Label == "Add");
 
@@ -961,16 +961,15 @@ public class ToolingQueryTests : IDisposable
         string code = CompilerTestBed.FullPrelude + """
             public struct Acc { public func Step(this) -> () {} }
 
-            public func Compute(int32 paramVal) -> int32
+            public func Compute(paramVal: int32) -> int32
             {
-                int32 localOne = 10;
-                Acc helper = new Acc {};
+                let localOne: int32 = 10;
+                let helper: Acc = new Acc {};
                 lo
                 helper.Step();
-                mut int32 localTwo = 20;
+                let mut localTwo: int32 = 20;
                 loc
-                localTwo = 30;
-                int32 inInit = localOne;
+                let inInit: int32 = localOne;
                 return localOne;
             }
             """;
@@ -992,7 +991,7 @@ public class ToolingQueryTests : IDisposable
 
         // Top-level statements file (#pragma toplevel enable)
         string topCode = "#pragma toplevel enable;\n" + CompilerTestBed.FullPrelude + """
-            int32 topAlpha = 5;
+            let topAlpha: int32 = 5;
             top
             """;
         var topComp = Compilation.FromSource(topCode, "toplevel_comp.mh");
@@ -1006,7 +1005,7 @@ public class ToolingQueryTests : IDisposable
     public void EmbeddedReturnInIfElse_AndReturnKeywordHoverBehavior()
     {
         string code = CompilerTestBed.FullPrelude + """
-            public func EmbeddedIfReturn(bool cond, int32 x) -> int32
+            public func EmbeddedIfReturn(cond: bool, x: int32) -> int32
             {
                 if (cond)
                     return x;
@@ -1021,7 +1020,7 @@ public class ToolingQueryTests : IDisposable
                 return x;
             }
 
-            public func UnitReturn(bool cond) -> ()
+            public func UnitReturn(cond: bool) -> ()
             {
                 if (cond)
                     return;
@@ -1073,28 +1072,28 @@ public class ToolingQueryTests : IDisposable
         string commonHeader = CompilerTestBed.FullPrelude + """
             public struct Bag<T>
             {
-                public T item;
-                public int32 size;
+                public item: T;
+                public size: int32;
                 public func Count(this&) -> int32 { return this->size; }
             }
 
             public struct PairBox<K, V>
             {
-                public Bag<K> entries;
+                public entries: Bag<K>;
             }
             """;
 
-        // 1. Multiline `map.entries.\n int32 cnt = 0;` AND single-line `map.entries. int32 cnt = 0;`
+        // 1. Multiline `map.entries.\n let cnt: int32 = 0;` AND single-line `map.entries. let cnt: int32 = 0;`
         foreach (string incompleteLine in new[]
         {
-            "    map.entries.\n    int32 cnt = 0;",
-            "    map.entries. int32 cnt = 0;"
+            "    map.entries.\n    let cnt: int32 = 0;",
+            "    map.entries. let cnt: int32 = 0;"
         })
         {
             string src = commonHeader + $$"""
-                public func Test(PairBox<int32, int32> paramBox) -> int32
+                public func Test(paramBox: PairBox<int32, int32>) -> int32
                 {
-                    mut PairBox<int32, int32> map = paramBox;
+                    let mut map: PairBox<int32, int32> = paramBox;
                 {{incompleteLine}}
                     return cnt;
                 }
@@ -1110,24 +1109,24 @@ public class ToolingQueryTests : IDisposable
             Assert.Contains(items, c => c.Label == "size" && c.Kind == "field");
             Assert.Contains(items, c => c.Label == "Count" && c.Kind == "method");
 
-            // Generic arg `int32` in `mut PairBox<int32, int32> map` must remain `struct` (not `variable`)
+            // Generic arg `int32` in `let mut map: PairBox<int32, int32>` must remain `struct` (not `variable`)
             var tokens = model.GetSemanticTokens();
             string Slice(Maho.Tooling.SemanticTokenInfo t) =>
                 tree.SourceText.ToString(new Maho.Text.TextSpan(
                     tree.SourceText.Lines[t.Line - 1].Start + t.Column - 1,
                     t.Length));
-            var declLine = PosAfter(src, "mut PairBox<").Line;
+            var declLine = PosAfter(src, "let mut map: PairBox<").Line;
             Assert.Contains(tokens, t => t.Line == declLine && Slice(t) == "int32" && t.TokenType == "struct");
             Assert.DoesNotContain(tokens, t => t.Line == declLine && Slice(t) == "int32" && t.TokenType == "variable");
         }
 
-        // 2. Speculative `map.entries\n int32 cnt = 0;` preserves definition & hover on `map` and `entries`
+        // 2. Speculative `map.entries\n let cnt: int32 = 0;` preserves definition & hover on `map` and `entries`
         string hoverSrc = commonHeader + """
-            public func TestHover(PairBox<int32, int32> paramBox) -> int32
+            public func TestHover(paramBox: PairBox<int32, int32>) -> int32
             {
-                mut PairBox<int32, int32> map = paramBox;
+                let mut map: PairBox<int32, int32> = paramBox;
                 map.entries
-                int32 cnt = 0;
+                let cnt: int32 = 0;
                 return cnt;
             }
             """;
@@ -1160,10 +1159,10 @@ public class ToolingQueryTests : IDisposable
 
             public struct Table<K, V = int32> where K : Sized where V : Sized, Copy<V>
             {
-                public K key;
-                public V val;
+                public key: K;
+                public val: V;
 
-                public func Merge<U>(this&, U item) -> int32 where U : Printable
+                public func Merge<U>(this&, item: U) -> int32 where U : Printable
                 {
                     return 0;
                 }
@@ -1176,7 +1175,7 @@ public class ToolingQueryTests : IDisposable
 
             using IntTable<K> where K : Sized = Table<K, int32>;
 
-            public func Compare<T>(T value) -> int32 where T : Printable
+            public func Compare<T>(value: T) -> int32 where T : Printable
             {
                 return (value as Printable).Format();
             }
@@ -1246,11 +1245,11 @@ public class ToolingQueryTests : IDisposable
 
             public func Probe()
             {
-                var x = 12.;
-                int64 y = 12.;
-                var f = 1.5.;
-                var s = "hi".;
-                var c = 'a'.;
+                let x = 12.;
+                let y: int64 = 12.;
+                let f = 1.5.;
+                let s = "hi".;
+                let c = 'a'.;
             }
             """;
 
@@ -1260,7 +1259,7 @@ public class ToolingQueryTests : IDisposable
         var (lInt, cInt) = PosAfter(code, "12.");
         Assert.Contains(model.GetCompletions(lInt, cInt), i => i.Label == "Abs" && i.Kind == "method");
 
-        var (lWide, cWide) = PosAfter(code, "int64 y = 12.");
+        var (lWide, cWide) = PosAfter(code, "y: int64 = 12.");
         var wideItems = model.GetCompletions(lWide, cWide);
         Assert.Contains(wideItems, i => i.Label == "ToWide" && i.Kind == "method");
         Assert.DoesNotContain(wideItems, i => i.Label == "Abs");
@@ -1302,11 +1301,11 @@ public class ToolingQueryTests : IDisposable
 
             public func Main() -> int32
             {
-                var closureFn = (int32 x) => x;
-                var a = global::Demo.Helper();
-                var b = global::ExtNs.ExtType.Ping();
-                var c = AppMod::Demo.Helper();
-                var d = ExtMod::ExtNs.ExtType.Ping();
+                let closureFn = (x: int32) => x;
+                let a = global::Demo.Helper();
+                let b = global::ExtNs.ExtType.Ping();
+                let c = AppMod::Demo.Helper();
+                let d = ExtMod::ExtNs.ExtType.Ping();
                 return a;
             }
             """;
@@ -1325,7 +1324,7 @@ public class ToolingQueryTests : IDisposable
         var model = appComp.GetSemanticModel(appComp.SyntaxTrees[0])!;
 
         // 1. global:: qualifier (covering all referenced compilations), current module name, and same-module namespace hover
-        var (gLine, gCol) = PosAfter(appCode, "var a = glob");
+        var (gLine, gCol) = PosAfter(appCode, "let a = glob");
         var gHover = model.GetHover(gLine, gCol);
         Assert.Equal("global", gHover?.DisplayString);
 
@@ -1333,11 +1332,11 @@ public class ToolingQueryTests : IDisposable
         var nsHover = model.GetHover(nsLine, nsCol);
         Assert.Equal("namespace Demo", nsHover?.DisplayString);
 
-        var (selfModLine, selfModCol) = PosAfter(appCode, "var c = AppM");
+        var (selfModLine, selfModCol) = PosAfter(appCode, "let c = AppM");
         Assert.Equal("module AppMod", model.GetHover(selfModLine, selfModCol)?.DisplayString);
 
         // 2. Referenced module shows ExtMod:: prefix while same-module symbol omits AppMod::
-        var (extLine, extCol) = PosAfter(appCode, "var d = ExtM");
+        var (extLine, extCol) = PosAfter(appCode, "let d = ExtM");
         Assert.Equal("module ExtMod", model.GetHover(extLine, extCol)?.DisplayString);
 
         var (extTypeLine, extTypeCol) = PosAfter(appCode, "ExtMod::ExtNs.ExtTy");
@@ -1350,7 +1349,7 @@ public class ToolingQueryTests : IDisposable
         Assert.Equal("func Demo.Helper() -> ExtMod::int32", model.GetHover(selfHelperLine, selfHelperCol)?.DisplayString);
 
         // 3. Completion suggests 'global', 'AppMod', and 'ExtMod', keeps distinct type kinds, and hides __Closure_
-        var (compLine, compCol) = PosAfter(appCode, "var a = ");
+        var (compLine, compCol) = PosAfter(appCode, "let a = ");
         var items = model.GetCompletions(compLine, compCol);
         Assert.Contains(items, i => i.Label == "global");
         Assert.Contains(items, i => i.Label == "AppMod" && i.Kind == "module");
@@ -1361,13 +1360,13 @@ public class ToolingQueryTests : IDisposable
         Assert.Contains(items, i => i.Label == "LocalTrait" && i.Kind == "interface");
 
         // 4. global:: completion suggests root namespaces from both current and referenced modules
-        var (gCompLine, gCompCol) = PosAfter(appCode, "var a = global::");
+        var (gCompLine, gCompCol) = PosAfter(appCode, "let a = global::");
         var gItems = model.GetCompletions(gCompLine, gCompCol);
         Assert.Contains(gItems, i => i.Label == "Demo" && i.Kind == "namespace");
         Assert.Contains(gItems, i => i.Label == "ExtNs" && i.Kind == "namespace");
 
         // 5. Unresolved module qualifier or unresolved member must report compiler errors instead of silently compiling
-        string badCode = appCode.Replace("var c = AppMod::Demo.Helper();", "var c = UnknownMod::Demo.Helper();");
+        string badCode = appCode.Replace("let c = AppMod::Demo.Helper();", "let c = UnknownMod::Demo.Helper();");
         var badComp = Compilation.FromSource(
             badCode,
             "bad.mh",
@@ -1379,7 +1378,7 @@ public class ToolingQueryTests : IDisposable
             referencedCompilations: [depComp]);
         Assert.True(badComp.HasErrors);
 
-        string badMemberCode = appCode.Replace("var c = AppMod::Demo.Helper();", "var c = AppMod::MissingFn();");
+        string badMemberCode = appCode.Replace("let c = AppMod::Demo.Helper();", "let c = AppMod::MissingFn();");
         var badMemberComp = Compilation.FromSource(
             badMemberCode,
             "bad_member.mh",
@@ -1398,16 +1397,16 @@ public class ToolingQueryTests : IDisposable
         string code = CompilerTestBed.FullPrelude + """
             public enum Cat { A, B }
 
-            public func Compute(Cat c) -> int32
+            public func Compute(c: Cat) -> int32
             {
-                var arr = [1, 2, 3];
-                int32[3] typedArr = arr;
-                int32 code = match (c)
+                let arr = [1, 2, 3];
+                let typedArr: int32[3] = arr;
+                let code: int32 = match (c)
                 {
                     A => 1,
                     B => 2
                 };
-                int32 first = arr[0];
+                let first: int32 = arr[0];
                 return first;
             }
             """;
@@ -1416,7 +1415,7 @@ public class ToolingQueryTests : IDisposable
         Assert.False(comp.HasErrors, string.Join("; ", comp.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
         var model = comp.GetSemanticModel(comp.SyntaxTrees[0])!;
 
-        var (arrLine, arrCol) = PosAfter(code, "var arr = [1");
+        var (arrLine, arrCol) = PosAfter(code, "let arr = [1");
         Assert.Equal("(local) Array<int32, 3> arr", model.GetHover(arrLine, arrCol - " = [1".Length)?.DisplayString);
 
         var (litLine, litCol) = PosAfter(code, "A => 1");
@@ -1425,8 +1424,8 @@ public class ToolingQueryTests : IDisposable
         string badLen = CompilerTestBed.FullPrelude + """
             public func Bad()
             {
-                var arr = [1, 2, 3];
-                int32[2] mismatch = arr;
+                let arr = [1, 2, 3];
+                let mismatch: int32[2] = arr;
             }
             """;
         var badComp = Compilation.FromSource(badLen);
@@ -1441,32 +1440,31 @@ public class ToolingQueryTests : IDisposable
 
             public struct TypeHoverHost
             {
-                public () emptyField;
-                public int32& refField;
+                public emptyField: ();
+                public refField: int32&;
 
-                public () EmptyProp
-                {
+                public EmptyProp: () {
                     get { return (); }
                 }
 
-                public func MethodRet(this&, () unitArg) -> ()
+                public func MethodRet(this&, unitArg: ()) -> ()
                 {
                     return;
                 }
             }
 
             public func FreeRet(
-                int32& immRef,
-                int32 mut& mutRef,
-                int32* rawPtr,
-                int32? optVal,
-                int32[] sliceVal,
-                (int32, bool) pairVal,
-                func(int32) -> () fnVal) -> ()
+                immRef: int32&,
+                mutRef: int32 mut&,
+                rawPtr: int32*,
+                optVal: int32?,
+                sliceVal: int32[],
+                pairVal: (int32, bool),
+                fnVal: func(int32) -> ()) -> ()
             {
-                () localUnit = ();
-                var inferred = 42;
-                int32& localRef = immRef;
+                let localUnit: () = ();
+                let inferred = 42;
+                let localRef: int32& = immRef;
                 return;
             }
             """;
@@ -1492,12 +1490,12 @@ public class ToolingQueryTests : IDisposable
         foreach (var (snippet, relOffset) in new[]
         {
             ("EmptyAlias = ()", "EmptyAlias = ".Length),
-            ("public () emptyField", "public ".Length),
-            ("public () EmptyProp", "public ".Length),
-            ("MethodRet(this&, () unitArg)", "MethodRet(this&, ".Length),
-            ("MethodRet(this&, () unitArg) -> ()", "MethodRet(this&, () unitArg) -> ".Length),
-            (") -> ()\n{", ") -> ".Length),
-            ("() localUnit = ()", 0),
+            ("public emptyField: ()", "public emptyField: ".Length),
+            ("public EmptyProp: ()", "public EmptyProp: ".Length),
+            ("MethodRet(this&, unitArg: ())", "MethodRet(this&, unitArg: ".Length),
+            ("MethodRet(this&, unitArg: ()) -> ()", "MethodRet(this&, unitArg: ()) -> ".Length),
+            ("-> ()\n{", "-> ".Length),
+            ("localUnit: () = ()", "localUnit: ".Length),
         })
         {
             var (l, c) = PosIn(code, snippet, relOffset);
@@ -1505,40 +1503,40 @@ public class ToolingQueryTests : IDisposable
         }
 
         // Compound type syntax modifiers must hover as their resolved type instead of enclosing parameter/local
-        var (rL, rC) = PosIn(code, "int32& immRef", "int32".Length);
+        var (rL, rC) = PosIn(code, "immRef: int32&", "immRef: int32".Length);
         Assert.Equal("Reference<int32>", model.GetHover(rL, rC)?.DisplayString);
 
-        var (mrL, mrC) = PosIn(code, "int32 mut& mutRef", "int32 mut".Length);
+        var (mrL, mrC) = PosIn(code, "mutRef: int32 mut&", "mutRef: int32 mut".Length);
         Assert.Equal("MutableReference<int32>", model.GetHover(mrL, mrC)?.DisplayString);
 
-        var (pL, pC) = PosIn(code, "int32* rawPtr", "int32".Length);
+        var (pL, pC) = PosIn(code, "rawPtr: int32*", "rawPtr: int32".Length);
         Assert.Equal("Pointer<int32>", model.GetHover(pL, pC)?.DisplayString);
 
-        var (oL, oC) = PosIn(code, "int32? optVal", "int32".Length);
+        var (oL, oC) = PosIn(code, "optVal: int32?", "optVal: int32".Length);
         Assert.Equal("Optional<int32>", model.GetHover(oL, oC)?.DisplayString);
 
-        var (sL, sC) = PosIn(code, "int32[] sliceVal", "int32".Length);
+        var (sL, sC) = PosIn(code, "sliceVal: int32[]", "sliceVal: int32".Length);
         Assert.Equal("Slice<int32>", model.GetHover(sL, sC)?.DisplayString);
 
-        var (tL, tC) = PosIn(code, "(int32, bool) pairVal", 0);
+        var (tL, tC) = PosIn(code, "pairVal: (int32, bool)", "pairVal: ".Length);
         Assert.Equal("Tuple<int32, bool>", model.GetHover(tL, tC)?.DisplayString);
-        var (tCloseL, tCloseC) = PosIn(code, "(int32, bool) pairVal", "(int32, bool".Length);
+        var (tCloseL, tCloseC) = PosIn(code, "pairVal: (int32, bool)", "pairVal: (int32, bool".Length);
         Assert.Equal("Tuple<int32, bool>", model.GetHover(tCloseL, tCloseC)?.DisplayString);
 
-        var (fL, fC) = PosIn(code, "func(int32) -> () fnVal", 1);
+        var (fL, fC) = PosIn(code, "fnVal: func(int32) -> ()", "fnVal: ".Length + 1);
         Assert.Equal("func(int32) -> Tuple<>", model.GetHover(fL, fC)?.DisplayString);
 
-        var (lrL, lrC) = PosIn(code, "int32& localRef", "int32".Length);
+        var (lrL, lrC) = PosIn(code, "localRef: int32&", "localRef: int32".Length);
         Assert.Equal("Reference<int32>", model.GetHover(lrL, lrC)?.DisplayString);
 
-        // Regular declaration names, receiver 'this', and 'var' still hover with their declarations
+        // Regular declaration names, receiver 'this', and 'let' still hover with their declarations
         var (fnNameL, fnNameC) = PosIn(code, "public func MethodRet(", "public func ".Length);
         Assert.Contains("func TypeHoverHost.MethodRet(", model.GetHover(fnNameL, fnNameC)?.DisplayString);
 
         var (thisL, thisC) = PosIn(code, "MethodRet(this&", "MethodRet(".Length);
         Assert.Equal("(parameter) Reference<TypeHoverHost> this", model.GetHover(thisL, thisC)?.DisplayString);
 
-        var (varL, varC) = PosIn(code, "var inferred = 42", 1);
+        var (varL, varC) = PosIn(code, "inferred = 42", 1);
         Assert.Equal("(local) int32 inferred", model.GetHover(varL, varC)?.DisplayString);
     }
 
@@ -1554,22 +1552,22 @@ public class ToolingQueryTests : IDisposable
 
             public struct Distance
             {
-                public int32 meters;
+                public meters: int32;
 
-                public func FromKm(int32 km) -> Distance
+                public func FromKm(km: int32) -> Distance
                 {
                     return new Distance { meters = km };
                 }
 
-                public literal km(int v) => Distance.FromKm(v);
+                public literal km(v: int) => Distance.FromKm(v);
             }
 
-            public func TakeText(Str& s) -> () { }
+            public func TakeText(s: Str&) -> () { }
 
             public func Run() -> ()
             {
-                int32 a = 42;
-                Distance d = 10km;
+                let a: int32 = 42;
+                let d: Distance = 10km;
                 TakeText("hello");
             }
             """;
@@ -1598,7 +1596,7 @@ public class ToolingQueryTests : IDisposable
         var model = appComp.GetSemanticModel(appComp.SyntaxTrees[0])!;
 
         // 2. Unsuffixed literals hover with their collapsed type, NOT the literal conversion function.
-        var (intL, intC) = PosAfter(appSrc, "int32 a = ");
+        var (intL, intC) = PosAfter(appSrc, "a: int32 = ");
         var intHover = model.GetHover(intL, intC);
         Assert.NotNull(intHover);
         Assert.Equal("Std::int32", intHover!.DisplayString);
@@ -1612,12 +1610,12 @@ public class ToolingQueryTests : IDisposable
 
         // 3. On suffixed literal `10km`, hovering `10` shows collapsed type `Distance`,
         //    while hovering `km` shows the literal function with generic `<v : int>` and 0 parameters.
-        var (numPartL, numPartC) = PosAfter(appSrc, "Distance d = 1");
+        var (numPartL, numPartC) = PosAfter(appSrc, "d: Distance = 1");
         var numPartHover = model.GetHover(numPartL, numPartC);
         Assert.NotNull(numPartHover);
         Assert.Equal("Distance", numPartHover!.DisplayString);
 
-        var (sfxL, sfxC) = PosAfter(appSrc, "Distance d = 10");
+        var (sfxL, sfxC) = PosAfter(appSrc, "d: Distance = 10");
         var sfxHover = model.GetHover(sfxL, sfxC);
         Assert.NotNull(sfxHover);
         Assert.Equal("literal Distance.km<v : int>() -> Distance", sfxHover!.DisplayString);
@@ -1630,7 +1628,7 @@ public class ToolingQueryTests : IDisposable
         string defsSrc = """
             public struct Widget
             {
-                public int32 Value;
+                public Value: int32;
 
                 public func Ping(this&) -> int32
                 {
@@ -1644,9 +1642,9 @@ public class ToolingQueryTests : IDisposable
             """;
 
         string useSrc = """
-            public func Run(Widget mut& w) -> int32
+            public func Run(w: Widget mut&) -> int32
             {
-                Widget localCopy = new Widget { Value = 1 };
+                let localCopy: Widget = new Widget { Value = 1 };
                 return localCopy.Ping();
             }
             """;
@@ -1691,13 +1689,13 @@ public class ToolingQueryTests : IDisposable
             public interface MyAdd<TRight, TRet>
             {
                 [OperatorFunction("Addition")]
-                func Add(this, TRight rhs) -> TRet;
+                func Add(this, rhs: TRight) -> TRet;
             }
 
             public interface MyImplicit<TFrom, TTo>
             {
                 [OperatorFunction("ImplicitCast")]
-                func Cast(TFrom value) -> TTo;
+                func Cast(value: TFrom) -> TTo;
             }
 
             public interface HasDefault
@@ -1719,14 +1717,14 @@ public class ToolingQueryTests : IDisposable
 
             public struct BoxedInt : MyAdd<BoxedInt, BoxedInt>, MyImplicit<int32, BoxedInt>, HasDefault, DefaultNeg<BoxedInt>
             {
-                public int32 Value;
+                public Value: int32;
 
-                func MyAdd.Add(this, BoxedInt rhs) -> BoxedInt
+                func MyAdd.Add(this, rhs: BoxedInt) -> BoxedInt
                 {
                     return new BoxedInt { Value = this.Value };
                 }
 
-                func MyImplicit.Cast(int32 value) -> BoxedInt
+                func MyImplicit.Cast(value: int32) -> BoxedInt
                 {
                     return new BoxedInt { Value = value };
                 }
@@ -1738,33 +1736,33 @@ public class ToolingQueryTests : IDisposable
 
                 public func CallSelf(this&) -> int32
                 {
-                    int32 x = this->Peek();
+                    let x: int32 = this->Peek();
                     return Peek();
                 }
             }
 
-            public func AcceptRef(BoxedInt& r) -> ()
+            public func AcceptRef(r: BoxedInt&) -> ()
             {
             }
 
-            public func AcceptBoxed(BoxedInt b) -> ()
+            public func AcceptBoxed(b: BoxedInt) -> ()
             {
             }
 
-            public func UseAll(int32 n) -> ()
+            public func UseAll(n: int32) -> ()
             {
-                mut BoxedInt a = n;
-                BoxedInt b = n;
-                &BoxedInt alias = a;
+                let mut a: BoxedInt = n;
+                let b: BoxedInt = n;
+                let alias: &BoxedInt = a;
                 AcceptRef(&a);
                 AcceptBoxed(n);
-                BoxedInt sum = a + b;
+                let sum: BoxedInt = a + b;
                 a += b;
-                int32 p = (a as HasDefault).DefaultPing();
-                BoxedInt neg = -a;
-                var d = a.Peek;
-                int32 pv = d();
-                int32 cs = a.CallSelf();
+                let p: int32 = (a as HasDefault).DefaultPing();
+                let neg: BoxedInt = -a;
+                let d = a.Peek;
+                let pv: int32 = d();
+                let cs: int32 = a.CallSelf();
             }
             """;
 
@@ -1806,27 +1804,27 @@ public class ToolingQueryTests : IDisposable
         // 2. Implicit cast usage increments BoxedInt.MyImplicit.Cast, NOT explicitly-implemented interface MyImplicit.Cast
         var implCastLens = Assert.Single(appLenses, l => l.Span.StartLocation.Line == LineOf(appSrc, "func MyImplicit.Cast"));
         Assert.Equal("3 references", implCastLens.Title);
-        Assert.Contains(implCastLens.Locations, l => l.FilePath == appPath && l.Span.StartLocation.Line == LineOf(appSrc, "mut BoxedInt a = n;"));
-        Assert.Contains(implCastLens.Locations, l => l.FilePath == appPath && l.Span.StartLocation.Line == LineOf(appSrc, "BoxedInt b = n;"));
+        Assert.Contains(implCastLens.Locations, l => l.FilePath == appPath && l.Span.StartLocation.Line == LineOf(appSrc, "let mut a: BoxedInt = n;"));
+        Assert.Contains(implCastLens.Locations, l => l.FilePath == appPath && l.Span.StartLocation.Line == LineOf(appSrc, "let b: BoxedInt = n;"));
         Assert.Contains(implCastLens.Locations, l => l.FilePath == appPath && l.Span.StartLocation.Line == LineOf(appSrc, "AcceptBoxed(n);"));
 
-        var ifaceCastLens = Assert.Single(appLenses, l => l.Span.StartLocation.Line == LineOf(appSrc, "func Cast(TFrom"));
+        var ifaceCastLens = Assert.Single(appLenses, l => l.Span.StartLocation.Line == LineOf(appSrc, "func Cast("));
         Assert.Equal("0 references", ifaceCastLens.Title);
 
         // FindReferences on variable 'n' still works cleanly and was not overwritten by implicit casts
-        var (nDeclLine, nDeclCol) = PosAfter(appSrc, "public func UseAll(int32 ");
+        var (nDeclLine, nDeclCol) = PosAfter(appSrc, "public func UseAll(");
         var nRefs = comp.FindReferences(appPath, nDeclLine, nDeclCol, includeDeclaration: false);
         Assert.Equal(3, nRefs.Count);
 
-        // 3. Syntax types (BoxedInt& on AcceptRef, &BoxedInt alias, this& on Peek) increment Reference<T>
+        // 3. Syntax types (r: BoxedInt& on AcceptRef, alias: &BoxedInt, this& on Peek) increment Reference<T>
         int refDeclLine = CompilerTestBed.FullPrelude
             .Split('\n')
             .Select((text, idx) => (text, idx: idx + 1))
             .First(x => x.text.Contains("public struct Reference<T>", StringComparison.Ordinal))
             .idx;
         var referenceStructLens = Assert.Single(preludeLenses, l => l.Span.StartLocation.Line == refDeclLine);
-        Assert.Contains(referenceStructLens.Locations, l => l.FilePath == appPath && l.Span.StartLocation.Line == LineOf(appSrc, "AcceptRef(BoxedInt&"));
-        Assert.Contains(referenceStructLens.Locations, l => l.FilePath == appPath && l.Span.StartLocation.Line == LineOf(appSrc, "&BoxedInt alias"));
+        Assert.Contains(referenceStructLens.Locations, l => l.FilePath == appPath && l.Span.StartLocation.Line == LineOf(appSrc, "AcceptRef(r: BoxedInt&"));
+        Assert.Contains(referenceStructLens.Locations, l => l.FilePath == appPath && l.Span.StartLocation.Line == LineOf(appSrc, "alias: &BoxedInt"));
         Assert.Contains(referenceStructLens.Locations, l => l.FilePath == appPath && l.Span.StartLocation.Line == LineOf(appSrc, "func Peek(this&)"));
 
         // 4. Free function calls increment Function.Callable.Invoke, while this->Method(), Method(),
@@ -1855,41 +1853,41 @@ public class ToolingQueryTests : IDisposable
         string code = """
             public struct Adder : Callable<int32, int32>
             {
-                public int32 Base;
+                public Base: int32;
 
-                func Callable.Invoke(this&, int32 x) -> int32
+                func Callable.Invoke(this&, x: int32) -> int32
                 {
                     return x;
                 }
 
-                public func Bump(this&, int32 x) -> int32
+                public func Bump(this&, x: int32) -> int32
                 {
                     return this->InvokeOne(x) + InvokeOne(x);
                 }
 
-                public func InvokeOne(this&, int32 x) -> int32
+                public func InvokeOne(this&, x: int32) -> int32
                 {
                     return x;
                 }
             }
 
-            public func FreeAdd(int32 x) -> int32
+            public func FreeAdd(x: int32) -> int32
             {
                 return x;
             }
 
             public func Run() -> int32
             {
-                Adder add = new Adder { Base = 1 };
-                int32 a = FreeAdd(5);
-                int32 b = add.Bump(5);
-                int32 c = add(5);
+                let add: Adder = new Adder { Base = 1 };
+                let a: int32 = FreeAdd(5);
+                let b: int32 = add.Bump(5);
+                let c: int32 = add(5);
                 return a + b + c;
             }
             """;
 
         // Provide FullPrelude with Addition for int32 in Run if needed, or avoid + on int32
-        code = code.Replace("return this->InvokeOne(x) + InvokeOne(x);", "int32 first = this->InvokeOne(x);\n        return InvokeOne(first);", StringComparison.Ordinal);
+        code = code.Replace("return this->InvokeOne(x) + InvokeOne(x);", "let first: int32 = this->InvokeOne(x);\n        return InvokeOne(first);", StringComparison.Ordinal);
         code = code.Replace("return a + b + c;", "return c;", StringComparison.Ordinal);
 
         string srcPath = Path.Combine(testDir, "CallParens.mh");
@@ -1901,8 +1899,8 @@ public class ToolingQueryTests : IDisposable
         var model = comp.GetSemanticModel(srcPath)!;
 
         // 1. Free function call FreeAdd(5): hovering & Ctrl+Click on '(' and ')' resolve Function.Callable.Invoke
-        var (freeOpenL, freeOpenC) = PosAfter(code, "int32 a = FreeAdd");
-        var (freeCloseL, freeCloseC) = PosAfter(code, "int32 a = FreeAdd(5");
+        var (freeOpenL, freeOpenC) = PosAfter(code, "a: int32 = FreeAdd");
+        var (freeCloseL, freeCloseC) = PosAfter(code, "a: int32 = FreeAdd(5");
         var freeOpenHover = model.GetHover(freeOpenL, freeOpenC);
         var freeCloseHover = model.GetHover(freeCloseL, freeCloseC);
         Assert.NotNull(freeOpenHover);
@@ -1920,7 +1918,7 @@ public class ToolingQueryTests : IDisposable
         Assert.Equal(freeOpenDef.Span, freeCloseDef!.Span);
 
         // Hovering argument '5' inside parens still resolves the literal, NOT Callable.Invoke
-        var (argL, argC) = PosAfter(code, "int32 a = FreeAdd(");
+        var (argL, argC) = PosAfter(code, "a: int32 = FreeAdd(");
         var argHover = model.GetHover(argL, argC);
         Assert.NotNull(argHover);
         Assert.Equal("int32", argHover!.DisplayString);
@@ -1940,8 +1938,8 @@ public class ToolingQueryTests : IDisposable
         }
 
         // 3. Callable object call add(5): '(' and ')' resolve Adder.Callable.Invoke
-        var (objOpenL, objOpenC) = PosAfter(code, "int32 c = add");
-        var (objCloseL, objCloseC) = PosAfter(code, "int32 c = add(5");
+        var (objOpenL, objOpenC) = PosAfter(code, "c: int32 = add");
+        var (objCloseL, objCloseC) = PosAfter(code, "c: int32 = add(5");
         var objHover = model.GetHover(objOpenL, objOpenC);
         Assert.NotNull(objHover);
         Assert.Contains("Adder", objHover!.DisplayString);
@@ -1963,8 +1961,8 @@ public class ToolingQueryTests : IDisposable
         string code = """
             public struct Point
             {
-                public int32 x;
-                public int32 tag;
+                public x: int32;
+                public tag: int32;
 
                 public func Shift(this&) -> Point
                 {
@@ -1974,8 +1972,8 @@ public class ToolingQueryTests : IDisposable
 
             public struct Wrap<T> : Arrow<T&>
             {
-                public T& item;
-                public int32 tag;
+                public item: T&;
+                public tag: int32;
 
                 public func SelfOnly(this&) -> Wrap<T>
                 {
@@ -1990,18 +1988,18 @@ public class ToolingQueryTests : IDisposable
 
             public func Main() -> int32
             {
-                Point pt = new Point { x = 10, tag = 1 };
-                Point& ptRef = &pt;
-                Wrap<Point> w = new Wrap<Point> { item = &pt, tag = 2 };
-                Wrap<Wrap<Point>> nested = new Wrap<Wrap<Point>> { item = &w, tag = 3 };
+                let pt: Point = new Point { x = 10, tag = 1 };
+                let ptRef: Point& = &pt;
+                let w: Wrap<Point> = new Wrap<Point> { item = &pt, tag = 2 };
+                let nested: Wrap<Wrap<Point>> = new Wrap<Wrap<Point>> { item = &w, tag = 3 };
 
-                int32 rx = ptRef.x;
-                int32 wx = w.x;
-                int32 nx = nested.x;
-                int32 wrapTag = w.tag;
-                int32 innerTag = w->tag;
-                int32 chained = w.SelfOnly().x;
-                Point shifted = ptRef.Shift();
+                let rx: int32 = ptRef.x;
+                let wx: int32 = w.x;
+                let nx: int32 = nested.x;
+                let wrapTag: int32 = w.tag;
+                let innerTag: int32 = w->tag;
+                let chained: int32 = w.SelfOnly().x;
+                let shifted: Point = ptRef.Shift();
                 return chained;
             }
             """;
@@ -2013,40 +2011,40 @@ public class ToolingQueryTests : IDisposable
         var model = comp.GetSemanticModel(srcPath)!;
 
         // 1. Completions through '.' on T&, Wrap<Point>, Wrap<Wrap<Point>>, and w.SelfOnly().
-        var (refLine, refCol) = PosAfter(code, "int32 rx = ptRef.");
+        var (refLine, refCol) = PosAfter(code, "rx: int32 = ptRef.");
         var refDotCompletions = model.GetCompletions(refLine, refCol);
         Assert.Contains(refDotCompletions, c => c.Label == "x" && c.Kind == "field");
         Assert.Contains(refDotCompletions, c => c.Label == "Shift" && c.Kind == "method");
 
-        var (wrapLine, wrapCol) = PosAfter(code, "int32 wx = w.");
+        var (wrapLine, wrapCol) = PosAfter(code, "wx: int32 = w.");
         var wrapCompletions = model.GetCompletions(wrapLine, wrapCol);
         Assert.Contains(wrapCompletions, c => c.Label == "SelfOnly" && c.Kind == "method");
         Assert.Contains(wrapCompletions, c => c.Label == "tag" && c.Kind == "field");
         Assert.Contains(wrapCompletions, c => c.Label == "x" && c.Kind == "field");
         Assert.Contains(wrapCompletions, c => c.Label == "Shift" && c.Kind == "method");
 
-        var (nestedLine, nestedCol) = PosAfter(code, "int32 nx = nested.");
+        var (nestedLine, nestedCol) = PosAfter(code, "nx: int32 = nested.");
         var nestedCompletions = model.GetCompletions(nestedLine, nestedCol);
         Assert.Contains(nestedCompletions, c => c.Label == "x" && c.Kind == "field");
 
-        var (chainLine, chainCol) = PosAfter(code, "int32 chained = w.SelfOnly().");
+        var (chainLine, chainCol) = PosAfter(code, "chained: int32 = w.SelfOnly().");
         var chainCompletions = model.GetCompletions(chainLine, chainCol);
         Assert.Contains(chainCompletions, c => c.Label == "x" && c.Kind == "field");
         Assert.Contains(chainCompletions, c => c.Label == "SelfOnly" && c.Kind == "method");
 
         // 2. Wrapper-first priority: w.tag vs w->tag and hovering/def on x vs '.'
-        var (wTagL, wTagC) = PosAfter(code, "int32 wrapTag = w.");
+        var (wTagL, wTagC) = PosAfter(code, "wrapTag: int32 = w.");
         var wTagDef = model.FindDefinition(wTagL, wTagC);
         Assert.NotNull(wTagDef);
         Assert.Equal("Wrap", wTagDef!.ContainerName);
 
-        var (iTagL, iTagC) = PosAfter(code, "int32 innerTag = w->");
+        var (iTagL, iTagC) = PosAfter(code, "innerTag: int32 = w->");
         var iTagDef = model.FindDefinition(iTagL, iTagC);
         Assert.NotNull(iTagDef);
         Assert.Equal("Point", iTagDef!.ContainerName);
 
         // Hover & Go-to-Def on '.' in `w.x` resolves Wrap.operator ->, while `x` resolves Point.x
-        var (dotL, dotC) = PosAfter(code, "int32 wx = w");
+        var (dotL, dotC) = PosAfter(code, "wx: int32 = w");
         var dotHover = model.GetHover(dotL, dotC);
         Assert.NotNull(dotHover);
         Assert.Contains("Wrap", dotHover!.DisplayString);
@@ -2055,7 +2053,7 @@ public class ToolingQueryTests : IDisposable
         Assert.NotNull(dotDef);
         Assert.Equal("Wrap", dotDef!.ContainerName);
 
-        var (xDefL, xDefC) = PosAfter(code, "int32 wx = w.");
+        var (xDefL, xDefC) = PosAfter(code, "wx: int32 = w.");
         var xDef = model.FindDefinition(xDefL, xDefC);
         Assert.NotNull(xDef);
         Assert.Equal("Point", xDef!.ContainerName);
@@ -2071,8 +2069,8 @@ public class ToolingQueryTests : IDisposable
     public void ProcMacro_SemanticTokens_ClassifiesDeclarationsAndInvocations()
     {
         string code = """
-            intrinsic const attribute IntrinsicConstType(Str& name);
-            intrinsic attribute IntrinsicMacro(Str& name);
+            intrinsic const attribute IntrinsicConstType(name: Str&);
+            intrinsic attribute IntrinsicMacro(name: Str&);
             public intrinsic attribute DeriveHelper;
 
             [IntrinsicConstType("TokenStream")]
@@ -2081,19 +2079,19 @@ public class ToolingQueryTests : IDisposable
             [IntrinsicMacro("Quote")]
             public macro $Quote;
             [IntrinsicMacro("Derive")]
-            public procmacro attribute $Derive(TokenStream traits, TokenStream item) -> TokenStream;
+            public procmacro attribute $Derive(traits: TokenStream, item: TokenStream) -> TokenStream;
 
-            public procmacro $MakeVal(TokenStream input) -> TokenStream
+            public procmacro $MakeVal(input: TokenStream) -> TokenStream
             {
                 return input;
             }
 
-            public procmacro attribute $TagAttr(TokenStream attrArgs, TokenStream item) -> TokenStream
+            public procmacro attribute $TagAttr(attrArgs: TokenStream, item: TokenStream) -> TokenStream
             {
                 return item;
             }
 
-            public procmacro derive Marker(TokenStream item) -> TokenStream
+            public procmacro derive Marker(item: TokenStream) -> TokenStream
             {
                 return $Quote { public struct MarkerGenerated; };
             }
@@ -2102,7 +2100,7 @@ public class ToolingQueryTests : IDisposable
             [$TagAttr]
             public struct Item
             {
-                public int32 id;
+                public id: int32;
             }
 
             public func Main() -> int32
@@ -2146,8 +2144,8 @@ public class ToolingQueryTests : IDisposable
     public void ProcMacro_Hover_Definition_References_CodeLens_Outline_SignatureHelp_And_Completions()
     {
         string code = """
-            intrinsic const attribute IntrinsicConstType(Str& name);
-            intrinsic attribute IntrinsicMacro(Str& name);
+            intrinsic const attribute IntrinsicConstType(name: Str&);
+            intrinsic attribute IntrinsicMacro(name: Str&);
 
             [IntrinsicConstType("TokenStream")]
             public constonly struct TokenStream;
@@ -2155,29 +2153,29 @@ public class ToolingQueryTests : IDisposable
             [IntrinsicMacro("Quote")]
             public macro $Quote;
             [IntrinsicMacro("Derive")]
-            public procmacro attribute $Derive(TokenStream traits, TokenStream item) -> TokenStream;
+            public procmacro attribute $Derive(traits: TokenStream, item: TokenStream) -> TokenStream;
 
             /// Echoes attribute target item unchanged.
-            public procmacro attribute $EchoAttr(TokenStream attrArgs, TokenStream item) -> TokenStream
+            public procmacro attribute $EchoAttr(attrArgs: TokenStream, item: TokenStream) -> TokenStream
             {
                 return item;
             }
 
             /// Generates a companion marker struct.
-            public procmacro derive AddHelper(TokenStream item) -> TokenStream
+            public procmacro derive AddHelper(item: TokenStream) -> TokenStream
             {
                 return $Quote { public struct HelperMarker; };
             }
 
             /// Picks the first expression.
-            public procmacro $Pair(TokenStream first, TokenStream second) -> TokenStream
+            public procmacro $Pair(first: TokenStream, second: TokenStream) -> TokenStream
             {
                 return first;
             }
 
             public struct Host
             {
-                public procmacro $MemberGen(TokenStream item) -> TokenStream
+                public procmacro $MemberGen(item: TokenStream) -> TokenStream
                 {
                     return item;
                 }
@@ -2187,7 +2185,7 @@ public class ToolingQueryTests : IDisposable
             [$EchoAttr]
             public struct Widget
             {
-                public int32 val;
+                public val: int32;
             }
 
             public func Main() -> int32
@@ -2311,16 +2309,16 @@ public class ToolingQueryTests : IDisposable
         string code = """
             public constonly struct MetaInfo
             {
-                public const int Count;
+                public Count: const int;
                 public constonly func Tag(this&) -> const str => "ok";
                 public constonly func Scale(this&) -> const float => 1.5;
             }
 
             public const func GetNum<N : int>() -> const int => N;
 
-            public func Echo<'a>(Str&'a text, int32 n) -> Str&'a where 'a : 'a
+            public func Echo<'a>(text: Str&'a, n: int32) -> Str&'a where 'a : 'a
             {
-                Str&'static st = "hello";
+                let st: Str&'static = "hello";
                 return text;
             }
             """;
@@ -2361,5 +2359,38 @@ public class ToolingQueryTests : IDisposable
         Assert.NotEmpty(staticLtTokens);
         Assert.All(ltTokens, t => Assert.Equal("typeParameter", t.TokenType));
         Assert.All(staticLtTokens, t => Assert.Equal("typeParameter", t.TokenType));
+    }
+
+    [Fact]
+    public void ColonTypeAnnotation_Completions_SuggestTypesInLetParamPropertyAndUnion()
+    {
+        string code = CompilerTestBed.FullPrelude + """
+            public struct CustomWidget
+            {
+                public Prop: 
+            }
+
+            public union CustomChoice
+            {
+                first: 
+            }
+
+            public func Helper(arg: 
+            ) -> ()
+            {
+                let val: 
+            }
+            """;
+
+        var comp = Compilation.FromSource(code, "colon_type_comp.mh");
+        var model = comp.GetSemanticModel(comp.SyntaxTrees[0])!;
+
+        foreach (string marker in new[] { "public Prop: ", "first: ", "func Helper(arg: ", "let val: " })
+        {
+            var (line, col) = PosAfter(code, marker);
+            var items = model.GetCompletions(line, col);
+            Assert.Contains(items, c => c.Label == "CustomWidget" && c.Kind == "struct");
+            Assert.Contains(items, c => c.Label == "int32" && c.Kind == "struct");
+        }
     }
 }

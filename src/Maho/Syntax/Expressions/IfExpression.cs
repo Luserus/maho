@@ -3,6 +3,10 @@ namespace Maho.Syntax;
 /// <summary> Expression-form if/else construct. </summary>
 internal sealed class IfExpression : Expression
 {
+    /// <summary> Optional leading <c>const</c> keyword token for compile-time <c>const if</c>. </summary>
+    public Token? ConstKeyword { get; }
+    /// <summary> Whether this conditional was declared as a compile-time <c>const if</c>. </summary>
+    public bool IsConst => ConstKeyword is not null;
     /// <summary> The if keyword token. </summary>
     public Token Keyword { get; }
     /// <summary> Opening parenthesis token. </summary>
@@ -20,9 +24,10 @@ internal sealed class IfExpression : Expression
     /// <summary> Optional else branch expression. </summary>
     public ElseExpression? ElseExpression { get; }
 
-    /// <summary> Creates one if-expression node with an optional declaration. </summary>
-    public IfExpression(Token keyword, Token openParen, VariableDeclaration? declaration, Token? semicolon, Expression condition, Token closeParen, Expression thenExpression, ElseExpression? elseExpression)
+    /// <summary> Creates one if-expression node with an optional declaration and optional <c>const</c> modifier. </summary>
+    public IfExpression(Token keyword, Token openParen, VariableDeclaration? declaration, Token? semicolon, Expression condition, Token closeParen, Expression thenExpression, ElseExpression? elseExpression, Token? constKeyword = null)
     {
+        ConstKeyword = constKeyword;
         Keyword = keyword;
         OpenParen = openParen;
         Declaration = declaration;
@@ -34,8 +39,8 @@ internal sealed class IfExpression : Expression
     }
 
     /// <summary> Creates one if-expression node with condition only. </summary>
-    public IfExpression(Token keyword, Token openParen, Expression condition, Token closeParen, Expression thenExpression, ElseExpression? elseExpression)
-        : this(keyword, openParen, null, null, condition, closeParen, thenExpression, elseExpression)
+    public IfExpression(Token keyword, Token openParen, Expression condition, Token closeParen, Expression thenExpression, ElseExpression? elseExpression, Token? constKeyword = null)
+        : this(keyword, openParen, null, null, condition, closeParen, thenExpression, elseExpression, constKeyword)
     {
     }
 }

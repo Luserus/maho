@@ -10,9 +10,9 @@ public sealed class ConstructorInitializerTests
         [IntrinsicType("Unsized")]
         public interface Unsized : Layout;
 
-        intrinsic attribute IntrinsicType(Str& name);
-        intrinsic attribute IntrinsicFunction(Str& signature);
-        intrinsic attribute OperatorFunction(Str& name);
+        intrinsic attribute IntrinsicType(name: Str&);
+        intrinsic attribute IntrinsicFunction(signature: Str&);
+        intrinsic attribute OperatorFunction(name: Str&);
 
         [IntrinsicType("UInt8")]
         public struct uint8;
@@ -32,21 +32,21 @@ public sealed class ConstructorInitializerTests
         [IntrinsicType("Reference")]
         public struct Reference<T> where T : Layout
         {
-            nuint raw;
-            Metadata<T> metadata;
+            raw: nuint;
+            metadata: Metadata<T>;
         }
 
         [IntrinsicType("Str")]
         public struct Str
         {
-            uint8[] data;
+            data: uint8[];
         }
 
         [IntrinsicType("Pointer")]
         public struct Pointer<T> where T : Layout
         {
-            nuint addr;
-            Metadata<T> metadata;
+            addr: nuint;
+            metadata: Metadata<T>;
         }
 
         [IntrinsicType("ValueType")]
@@ -58,15 +58,15 @@ public sealed class ConstructorInitializerTests
         public interface Callable<TReturn, TParams...>
         {
             [OperatorFunction("Callable")]
-            func Invoke(this&, TParams args) -> TReturn;
+            func Invoke(this&, args: TParams) -> TReturn;
         }
 
         [IntrinsicType("Function")]
         public struct Function<TReturn, TParams...> : ValType, Callable<TReturn, TParams...>
         {
-            nuint codeAddress;
+            codeAddress: nuint;
             [IntrinsicFunction("Function.Invoke(TParams...)")]
-            func Callable.Invoke(this&, TParams args) -> TReturn;
+            func Callable.Invoke(this&, args: TParams) -> TReturn;
         }
         """;
 
@@ -111,8 +111,8 @@ public sealed class ConstructorInitializerTests
         var source = Prelude + """
             public closed struct Base
             {
-                public Int32 x;
-                public func Construct(Int32 val)
+                public x: Int32;
+                public func Construct(val: Int32)
                 {
                     x = val;
                 }
@@ -120,7 +120,7 @@ public sealed class ConstructorInitializerTests
 
             public struct Derived : Base
             {
-                public func Construct(Int32 v) : Base(v)
+                public func Construct(v: Int32) : Base(v)
                 {
                 }
             }
@@ -174,8 +174,8 @@ public sealed class ConstructorInitializerTests
         var source = Prelude + """
             public closed struct Root
             {
-                public Int32 id;
-                public func Construct(Int32 i)
+                public id: Int32;
+                public func Construct(i: Int32)
                 {
                     id = i;
                 }
@@ -203,8 +203,8 @@ public sealed class ConstructorInitializerTests
         var source = Prelude + """
             public closed struct Root
             {
-                public Int32 id;
-                public func Construct(Int32 i)
+                public id: Int32;
+                public func Construct(i: Int32)
                 {
                     id = i;
                 }
@@ -215,7 +215,7 @@ public sealed class ConstructorInitializerTests
 
             public struct Derived : MiddleA, MiddleB
             {
-                public func Construct(Int32 i) : Root(i)
+                public func Construct(i: Int32) : Root(i)
                 {
                 }
             }

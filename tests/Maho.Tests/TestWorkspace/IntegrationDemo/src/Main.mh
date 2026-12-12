@@ -11,25 +11,25 @@ namespace Demo;
 
 func TestAllocator() -> Int32
 {
-    mut BumpAllocator alloc = new BumpAllocator { capacity = 1024, offset = 0, allocationCount = 0 };
+    let mut alloc: BumpAllocator = new BumpAllocator { capacity = 1024, offset = 0, allocationCount = 0 };
 
     // Simulate allocations.
     alloc.Allocate(64, 8);
     alloc.Allocate(128, 16);
     alloc.Allocate(256, 32);
 
-    Int32 remaining = alloc.Remaining();
-    Int32 count = alloc.Count();
+    let remaining: Int32 = alloc.Remaining();
+    let count: Int32 = alloc.Count();
 
     // Test statistics tracker.
-    mut AllocStats stats = new AllocStats { totalAllocated = 0, peakUsage = 0 };
+    let mut stats: AllocStats = new AllocStats { totalAllocated = 0, peakUsage = 0 };
     stats.Record(64);
     stats.Record(128);
-    Int32 peak = stats.Peak;
+    let peak: Int32 = stats.Peak;
 
     // Reset and verify.
     alloc.Reset();
-    Bool isEmpty = alloc.IsEmpty();
+    let isEmpty: Bool = alloc.IsEmpty();
 
     return remaining + count + peak;
 }
@@ -38,16 +38,16 @@ func TestAllocator() -> Int32
 
 func TestLinkedList() -> Int32
 {
-    mut LinkedList<Int32> list = LinkedList::<Int32>.Empty();
+    let mut list: LinkedList<Int32> = LinkedList::<Int32>.Empty();
     list.Prepend(10);
     list.Prepend(20);
     list.Prepend(30);
 
-    Int32 len = list.Length;
+    let len: Int32 = list.Length;
 
     // Test single-element factory.
-    LinkedList<Int32> single = LinkedList::<Int32>.Of(42);
-    Int32 singleLen = single.Length;
+    let single: LinkedList<Int32> = LinkedList::<Int32>.Of(42);
+    let singleLen: Int32 = single.Length;
 
     return len + singleLen;
 }
@@ -56,7 +56,7 @@ func TestLinkedList() -> Int32
 
 func TestAssocList() -> Int32
 {
-    mut AssocList<Int32, Int32> map = AssocList::<Int32, Int32>.Empty();
+    let mut map: AssocList<Int32, Int32> = AssocList::<Int32, Int32>.Empty();
     map.Insert(1, 100);
     map.Insert(2, 200);
     map.Insert(3, 300);
@@ -68,24 +68,24 @@ func TestAssocList() -> Int32
 
 func TestShapes() -> Int32
 {
-    Rect r = new Rect { width = 5, height = 3 };
-    Square s = new Square { side = 4 };
-    Circle c = new Circle { radius = 7 };
+    let r: Rect = new Rect { width = 5, height = 3 };
+    let s: Square = new Square { side = 4 };
+    let c: Circle = new Circle { radius = 7 };
 
-    Int32 rectArea = r.Area();
-    Int32 squareArea = s.Area();
-    Int32 circleArea = c.Area();
+    let rectArea: Int32 = r.Area();
+    let squareArea: Int32 = s.Area();
+    let circleArea: Int32 = c.Area();
 
     // Generic constrained function: combine two shapes' areas.
-    Int32 combined = CombinedArea::<Rect, Square>(&r, &s);
+    let combined: Int32 = CombinedArea::<Rect, Square>(&r, &s);
 
     // Scaling a shape.
-    Rect mutableRect = new Rect { width = 2, height = 3 };
-    Int32 beforeScale = mutableRect.Area();
+    let mutableRect: Rect = new Rect { width = 2, height = 3 };
+    let beforeScale: Int32 = mutableRect.Area();
 
     // Enum pattern matching.
-    ShapeCategory cat = ShapeCategory.Rectangular;
-    Int32 catCode = match (cat)
+    let cat: ShapeCategory = ShapeCategory.Rectangular;
+    let catCode: Int32 = match (cat)
     {
         Rectangular => 1,
         Circular => 2,
@@ -100,31 +100,31 @@ func TestShapes() -> Int32
 func TestFunctional() -> Int32
 {
     // Function pointers.
-    func(Int32) -> Int32 id = Identity;
-    func(Int32) -> Int32 dbl = Double;
-    func(Int32) -> Int32 neg = Negate;
+    let id: func(Int32) -> Int32 = Identity;
+    let dbl: func(Int32) -> Int32 = Double;
+    let neg: func(Int32) -> Int32 = Negate;
 
-    Int32 idResult = Apply::<func(Int32) -> Int32, Int32, Int32>(id, 5);
-    Int32 dblResult = Apply::<func(Int32) -> Int32, Int32, Int32>(dbl, 7);
+    let idResult: Int32 = Apply::<func(Int32) -> Int32, Int32, Int32>(id, 5);
+    let dblResult: Int32 = Apply::<func(Int32) -> Int32, Int32, Int32>(dbl, 7);
 
     // MapAndAdd: apply Double to 3 and 4, then add.
-    Int32 mapped = MapAndAdd::<func(Int32) -> Int32>(dbl, 3, 4);
+    let mapped: Int32 = MapAndAdd::<func(Int32) -> Int32>(dbl, 3, 4);
 
     // Stateful accumulator via CallableMut.
-    mut Accumulator acc = new Accumulator { total = 0 };
+    let mut acc: Accumulator = new Accumulator { total = 0 };
     acc(10);
     acc(20);
-    Int32 accTotal = acc.total;
+    let accTotal: Int32 = acc.total;
 
     // Predicate-based counting: count positive values.
-    func(Int32) -> Bool isPositive = IsPositive;
-    Int32 positiveCount = CountWhere::<func(Int32) -> Bool>(-1, 5, 3, isPositive);
+    let isPositive: func(Int32) -> Bool = IsPositive;
+    let positiveCount: Int32 = CountWhere::<func(Int32) -> Bool>(-1, 5, 3, isPositive);
 
     return idResult + dblResult + mapped + accTotal + positiveCount;
 }
 
 // Helper predicate for CountWhere.
-func IsPositive(Int32 x) -> Bool
+func IsPositive(x: Int32) -> Bool
 {
     return x > 0;
 }
@@ -133,11 +133,11 @@ func IsPositive(Int32 x) -> Bool
 
 func TestMacros() -> Int32
 {
-    Int32 squared = $sq(5);
-    Int32 maxVal = $max(10, 20);
-    Int32 minVal = $min(10, 20);
-    Int32 absVal = $abs(-7);
-    Int32 clamped = $clamp(15, 0, 10);
+    let squared: Int32 = $sq(5);
+    let maxVal: Int32 = $max(10, 20);
+    let minVal: Int32 = $min(10, 20);
+    let absVal: Int32 = $abs(-7);
+    let clamped: Int32 = $clamp(15, 0, 10);
 
     return squared + maxVal + minVal + absVal + clamped;
 }
@@ -147,12 +147,12 @@ func TestMacros() -> Int32
 func TestBoxOwnership() -> Int32
 {
     // Box construction: heap-allocate an Int32.
-    Box<Int32> boxed = new Box<Int32>(42);
-    Int32 val = *boxed;
+    let boxed: Box<Int32> = new Box<Int32>(42);
+    let val: Int32 = *boxed;
 
     // Box with struct value.
-    Box<Rect> boxedRect = new Box<Rect>(new Rect { width = 10, height = 5 });
-    Int32 area = boxedRect->Area();
+    let boxedRect: Box<Rect> = new Box<Rect>(new Rect { width = 10, height = 5 });
+    let area: Int32 = boxedRect->Area();
 
     return val + area;
 }
@@ -161,15 +161,15 @@ func TestBoxOwnership() -> Int32
 
 func TestOptional() -> Int32
 {
-    Int32? some = Optional::<Int32>.Some(42);
-    Int32? none = Optional::<Int32>.None;
-    Int32 fromSome = match (some)
+    let some: Int32? = Optional::<Int32>.Some(42);
+    let none: Int32? = Optional::<Int32>.None;
+    let fromSome: Int32 = match (some)
     {
         Some(v) => v,
         None => 0
     };
 
-    Int32 fromNone = match (none)
+    let fromNone: Int32 = match (none)
     {
         Some(v) => v,
         None => -1
@@ -183,13 +183,13 @@ func TestOptional() -> Int32
 func TestClosures() -> Int32
 {
     // Non-capturing closure (becomes Function pointer).
-    var addOne = (Int32 x) => x + 1;
-    Int32 r1 = addOne(9);
+    let addOne = (x: Int32) => x + 1;
+    let r1: Int32 = addOne(9);
 
     // Capturing closure.
-    Int32 base = 100;
-    var addBase = (Int32 x) => x + base;
-    Int32 r2 = addBase(5);
+    let base: Int32 = 100;
+    let addBase = (x: Int32) => x + base;
+    let r2: Int32 = addBase(5);
 
     return r1 + r2;
 }
@@ -198,15 +198,15 @@ func TestClosures() -> Int32
 
 func TestProperties() -> Int32
 {
-    mut LinkedList<Int32> list = LinkedList::<Int32>.Empty();
+    let mut list: LinkedList<Int32> = LinkedList::<Int32>.Empty();
     list.Prepend(1);
     list.Prepend(2);
-    Int32 len = list.Length;
+    let len: Int32 = list.Length;
 
-    mut AssocList<Int32, Int32> map = AssocList::<Int32, Int32>.Empty();
+    let mut map: AssocList<Int32, Int32> = AssocList::<Int32, Int32>.Empty();
     map.Insert(10, 20);
 
-    Int32 cnt = map.Count();
+    let cnt: Int32 = map.Count();
 
     return len + cnt;
 }
@@ -215,30 +215,30 @@ func TestProperties() -> Int32
 
 func TestOperators() -> Int32
 {
-    Int32 a = 15;
-    Int32 b = 4;
+    let a: Int32 = 15;
+    let b: Int32 = 4;
 
-    Int32 sum = a + b;
-    Int32 diff = a - b;
-    Int32 prod = a * b;
-    Int32 quot = a / b;
-    Int32 rem = a % b;
+    let sum: Int32 = a + b;
+    let diff: Int32 = a - b;
+    let prod: Int32 = a * b;
+    let quot: Int32 = a / b;
+    let rem: Int32 = a % b;
 
-    Int32 band = a & b;
-    Int32 bor = a | b;
-    Int32 bxor = a ^ b;
-    Int32 lsh = a << 1;
-    Int32 rsh = a >> 1;
+    let band: Int32 = a & b;
+    let bor: Int32 = a | b;
+    let bxor: Int32 = a ^ b;
+    let lsh: Int32 = a << 1;
+    let rsh: Int32 = a >> 1;
 
-    Int32 neg = -a;
-    Int32 bnot = ~a;
+    let neg: Int32 = -a;
+    let bnot: Int32 = ~a;
 
-    Bool eq = a == b;
-    Bool ne = a != b;
-    Bool lt = a < b;
-    Bool le = a <= b;
-    Bool gt = a > b;
-    Bool ge = a >= b;
+    let eq: Bool = a == b;
+    let ne: Bool = a != b;
+    let lt: Bool = a < b;
+    let le: Bool = a <= b;
+    let gt: Bool = a > b;
+    let ge: Bool = a >= b;
 
     return sum + diff + prod + quot + rem;
 }
@@ -247,19 +247,19 @@ func TestOperators() -> Int32
 
 func Main()
 {
-    Int32 allocResult = TestAllocator();
-    Int32 listResult = TestLinkedList();
-    Int32 mapResult = TestAssocList();
-    Int32 shapeResult = TestShapes();
-    Int32 funcResult = TestFunctional();
-    Int32 macroResult = TestMacros();
-    Int32 boxResult = TestBoxOwnership();
-    Int32 optResult = TestOptional();
-    Int32 closureResult = TestClosures();
-    Int32 propResult = TestProperties();
-    Int32 opResult = TestOperators();
+    let allocResult: Int32 = TestAllocator();
+    let listResult: Int32 = TestLinkedList();
+    let mapResult: Int32 = TestAssocList();
+    let shapeResult: Int32 = TestShapes();
+    let funcResult: Int32 = TestFunctional();
+    let macroResult: Int32 = TestMacros();
+    let boxResult: Int32 = TestBoxOwnership();
+    let optResult: Int32 = TestOptional();
+    let closureResult: Int32 = TestClosures();
+    let propResult: Int32 = TestProperties();
+    let opResult: Int32 = TestOperators();
 
-    Int32 total = allocResult + listResult + mapResult + shapeResult + funcResult
+    let total: Int32 = allocResult + listResult + mapResult + shapeResult + funcResult
                 + macroResult + boxResult + optResult + closureResult
                 + propResult + opResult;
 }

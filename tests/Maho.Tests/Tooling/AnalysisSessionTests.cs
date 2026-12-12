@@ -11,7 +11,7 @@ public sealed class AnalysisSessionTests
             public struct Service
             {
                 public struct int;
-                public int Count;
+                public Count: int;
             }
             """;
 
@@ -46,19 +46,19 @@ public sealed class AnalysisSessionTests
         var session = new AnalysisSession();
 
         // Prompt 1: Declare a type
-        var snippet1 = session.AnalyzeSnippet("public struct Counter { public int Value; }");
+        var snippet1 = session.AnalyzeSnippet("public struct Counter { public Value: int; }");
         Assert.True(snippet1.Success);
         Assert.True(session.CommitSnippet(snippet1));
         Assert.Equal(1, session.SnippetCount);
 
         // Prompt 2: Declare a function referencing the type from prompt 1
-        var snippet2 = session.AnalyzeSnippet("public func Increment(Counter c) { }");
+        var snippet2 = session.AnalyzeSnippet("public func Increment(c: Counter) { }");
         Assert.True(snippet2.Success);
         Assert.True(session.CommitSnippet(snippet2));
         Assert.Equal(2, session.SnippetCount);
 
         // Prompt 3: Execute a top-level statement referencing the previous declarations
-        var snippet3 = session.AnalyzeSnippet("Counter c = new Counter();");
+        var snippet3 = session.AnalyzeSnippet("let c: Counter = new Counter();");
         Assert.True(snippet3.Success);
         Assert.True(session.CommitSnippet(snippet3));
         Assert.Equal(3, session.SnippetCount);

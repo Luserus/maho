@@ -85,6 +85,14 @@ internal sealed partial class ExpressionResolutionPass
                 result = ResolveIndex(index, scope, containingFunction);
                 break;
 
+            case GenericIndexExpression genIndex:
+                result = ResolveGenericIndex(genIndex, scope, containingFunction);
+                break;
+
+            case PackIndexExpression packIndex:
+                result = ResolvePackIndex(packIndex, scope, containingFunction);
+                break;
+
             case IfExpression conditional:
                 result = ResolveIf(conditional, scope, containingFunction);
                 break;
@@ -610,6 +618,39 @@ internal sealed partial class ExpressionResolutionPass
         var syms = scope[new SymbolName(part)];
         if (syms.Count == 0 && named is not GenericNameExpression)
             syms = scope.GetCallableSymbolsAnyArity(named.Identifier.Value, syntaxContext);
+
+        // Generic indexer fallback on values (e.g. `tup<0>`, `ob<10, "hello">`):
+        // if `name<args>` did not resolve as a generic symbol of matching arity, look up a 0-arity value symbol
+        // and apply postfix generic indexing (`GenericGet` / `GenericGetMut` / `GenericSet`) to its value.
+        if (syms.Count == 0 && named is GenericNameExpression genericIdxNamed)
+        {
+            var valuePart = new SymbolPart(genericIdxNamed.Identifier, 0, syntaxContext);
+            var valueSyms = scope[new SymbolName(valuePart)]
+                .Where(static s => s is LocalVariableSymbol or ParameterSymbol or GlobalVariableSymbol or FieldSymbol or PropertySymbol)
+                .ToList();
+            if (valueSyms.Count == 1)
+            {
+                var valSym = valueSyms[0];
+                if (!HasAccessibleInstanceMemberTarget(valSym, containingFunction, out var reqOwnerH))
+                {
+                    var ownerSym = (Symbol?)context.GetTypeSymbol(reqOwnerH) ?? context.GetSymbol(reqOwnerH);
+                    context.Diagnostics.ReportCannotAccessInstanceMemberOnType(
+                        named.Identifier.Span,
+                        valSym.Name.Text,
+                        ownerSym?.Name.Text ?? "Type",
+                        named.GetSource());
+                    return TypeRef.Error;
+                }
+
+                var valSymH = ResolutionContext.GetHandle(valSym);
+                context.ResolvedTree.AddReference(named, valSymH);
+                var receiverValType = GetExpressionTypeFromSymbol(valSym);
+                if (TryResolveGenericIndexer(named, receiverValType, [.. genericIdxNamed.GenericArguments], scope, containingFunction, out var indexedResult))
+                    return indexedResult;
+
+                return TypeRef.Error;
+            }
+        }
         var accessibleSyms = syms.Where(static s =>
             s is not MacroSymbol &&
             (s is MethodSymbol m ? !m.Flags.HasFlag(FunctionFlags.InterfaceScoped) :
@@ -1014,8 +1055,31 @@ internal sealed partial class ExpressionResolutionPass
                 idx => argSyntaxes[idx] is LifetimeTypeSyntax,
                 out var paramIndices))
         {
+            int varParamIdx = genericParams.Count - 1;
+            bool lastIsVariadic = (context.GetSymbol(genericParams[varParamIdx]) as GenericParameterSymbol)?.IsVariadic == true;
+            List<TupleElement>? variadicArgs = null;
             for (int i = 0; i < paramIndices.Length; i++)
-                subs[genericParams[paramIndices[i]]] = resolvedArgs[i];
+            {
+                if (lastIsVariadic && paramIndices[i] == varParamIdx)
+                {
+                    variadicArgs ??= [];
+                    variadicArgs.Add(new TupleElement(resolvedArgs[i], null));
+                }
+                else
+                {
+                    subs[genericParams[paramIndices[i]]] = resolvedArgs[i];
+                }
+            }
+            if (lastIsVariadic && variadicArgs is not null)
+            {
+                context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Tuple, out var tupH);
+                subs[genericParams[varParamIdx]] = TypeRef.Tuple(variadicArgs, tupH != default ? tupH : null);
+            }
+        }
+        else if (ResolutionContext.BuildGenericSubstitutionForVariadic(context, genericParams, resolvedArgs) is { } varSubst)
+        {
+            foreach (var kv in varSubst)
+                subs[kv.Key] = kv.Value;
         }
         else
         {
@@ -1274,6 +1338,7 @@ internal sealed partial class ExpressionResolutionPass
         FunctionSymbol fn => fn.Type != default && fn.Type.Kind != TypeRefKind.Unresolved ? fn.Type : TypeRef.Function(fn.ReturnType, Array.Empty<TypeRef>()),
         ProcMacroSymbol pm => pm.Type != default && pm.Type.Kind != TypeRefKind.Unresolved ? pm.Type : TypeRef.Function(pm.ReturnType, Array.Empty<TypeRef>()),
         PropertySymbol prop => prop.Type,
+        UnionVariantSymbol uv => uv.Type,
         _ => TypeRef.Unresolved
     };
 

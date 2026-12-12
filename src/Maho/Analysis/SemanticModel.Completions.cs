@@ -409,6 +409,28 @@ public sealed partial class SemanticModel
         if (type.IsError || type.IsUnresolved)
             return;
 
+        if (!isStaticAccess && !isExplicitInterfaceAccess && type.SpecialType is TupleSemanticType tupleSem)
+        {
+            bool hasNamed = tupleSem.Elements.Any(static e => e.Name is not null);
+            if (hasNamed)
+            {
+                foreach (var elem in tupleSem.Elements)
+                {
+                    if (elem.Name is { } elemName && seen.Add(elemName))
+                        results.Add(new CompletionItemInfo(elemName, "field", elem.Type.ToDisplayString(context)));
+                }
+            }
+            else
+            {
+                for (int i = 0; i < tupleSem.Elements.Count; i++)
+                {
+                    string itemName = $"item{i + 1}";
+                    if (seen.Add(itemName))
+                        results.Add(new CompletionItemInfo(itemName, "field", tupleSem.Elements[i].Type.ToDisplayString(context)));
+                }
+            }
+        }
+
         var rawType = type;
         if (!isStaticAccess && !isExplicitInterfaceAccess)
             type = NormalizeIndirectIntrinsicType(context, type);
@@ -1498,7 +1520,7 @@ public sealed partial class SemanticModel
             {
                 if (FindDeclaredSymbol(vd) is { } declSym && TryGetSymbolValueType(declSym, out var symT) && !symT.IsInferred && !symT.IsLiteral)
                     return symT;
-                if (NodeSymbols.TryGetValue(vd.Type, out var typeH))
+                if (vd.Type is not null && NodeSymbols.TryGetValue(vd.Type, out var typeH))
                     return TypeRef.Resolved(typeH);
             }
             else if (anc is AssignmentExpression assign &&

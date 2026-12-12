@@ -13,11 +13,11 @@ public sealed class FunctionPointerAndDelegateTests
         [IntrinsicType("Unsized")]
         public interface Unsized : Layout;
 
-        intrinsic attribute IntrinsicType(Str& name);
+        intrinsic attribute IntrinsicType(name: Str&);
 
-        intrinsic attribute IntrinsicFunction(Str& signature);
+        intrinsic attribute IntrinsicFunction(signature: Str&);
 
-        intrinsic attribute OperatorFunction(Str& name);
+        intrinsic attribute OperatorFunction(name: Str&);
 
         [IntrinsicType("UInt8")]
         public struct uint8;
@@ -44,21 +44,21 @@ public sealed class FunctionPointerAndDelegateTests
         [IntrinsicType("Reference")]
         public struct Reference<T> where T : Layout
         {
-            nuint raw;
-            Metadata<T> metadata;
+            raw: nuint;
+            metadata: Metadata<T>;
         }
 
         [IntrinsicType("Str")]
         public struct Str
         {
-            uint8[] data;
+            data: uint8[];
         }
 
         [IntrinsicType("Pointer")]
         public struct Pointer<T> where T : Layout
         {
-            nuint addr;
-            Metadata<T> metadata;
+            addr: nuint;
+            metadata: Metadata<T>;
         }
 
         [IntrinsicType("ValueType")]
@@ -70,43 +70,43 @@ public sealed class FunctionPointerAndDelegateTests
         public interface Callable<TReturn, TParams...>
         {
             [OperatorFunction("Callable")]
-            func Invoke(this&, TParams args) -> TReturn;
+            func Invoke(this&, args: TParams) -> TReturn;
         }
 
         public interface CallableMut<TReturn, TParams...>
         {
             [OperatorFunction("CallableMut")]
-            func Invoke(this mut&, TParams args) -> TReturn;
+            func Invoke(this mut&, args: TParams) -> TReturn;
         }
 
         public interface CallableOnce<TReturn, TParams...>
         {
             [OperatorFunction("CallableOnce")]
-            func Invoke(this, TParams args) -> TReturn;
+            func Invoke(this, args: TParams) -> TReturn;
         }
 
         [IntrinsicType("Function")]
         public struct Function<TReturn, TParams...> : ValType, Callable<TReturn, TParams...>, CallableMut<TReturn, TParams...>, CallableOnce<TReturn, TParams...>
         {
-            public nuint codeAddress;
+            public codeAddress: nuint;
             [IntrinsicFunction("Function.Invoke(TParams...)")]
-            func Callable.Invoke(this&, TParams args) -> TReturn;
+            func Callable.Invoke(this&, args: TParams) -> TReturn;
             [IntrinsicFunction("Function.Invoke(TParams...)")]
-            func CallableMut.Invoke(this mut&, TParams args) -> TReturn;
+            func CallableMut.Invoke(this mut&, args: TParams) -> TReturn;
             [IntrinsicFunction("Function.Invoke(TParams...)")]
-            func CallableOnce.Invoke(this, TParams args) -> TReturn;
+            func CallableOnce.Invoke(this, args: TParams) -> TReturn;
         }
 
         [IntrinsicType("Delegate")]
         public struct Delegate<TReturn, TParams...> : ValType, Callable<TReturn, TParams...>, CallableMut<TReturn, TParams...>, CallableOnce<TReturn, TParams...>
         {
-            public nuint codeAddress;
+            public codeAddress: nuint;
             [IntrinsicFunction("Delegate.Invoke(TParams...)")]
-            func Callable.Invoke(this&, TParams args) -> TReturn;
+            func Callable.Invoke(this&, args: TParams) -> TReturn;
             [IntrinsicFunction("Delegate.Invoke(TParams...)")]
-            func CallableMut.Invoke(this mut&, TParams args) -> TReturn;
+            func CallableMut.Invoke(this mut&, args: TParams) -> TReturn;
             [IntrinsicFunction("Delegate.Invoke(TParams...)")]
-            func CallableOnce.Invoke(this, TParams args) -> TReturn;
+            func CallableOnce.Invoke(this, args: TParams) -> TReturn;
         }
         """;
 
@@ -114,8 +114,8 @@ public sealed class FunctionPointerAndDelegateTests
     public void Parse_FunctionTypeSyntax_ParsesCorrectly()
     {
         var (_, diagnostics, _, root) = CompilerTestBed.Parse("""
-            func(int, int) -> int fnPtr;
-            func(string) -> () fnUnit;
+            let fnPtr: func(int, int) -> int;
+            let fnUnit: func(string) -> ();
             """);
 
         Assert.Empty(diagnostics.Diagnostics);
@@ -141,17 +141,17 @@ public sealed class FunctionPointerAndDelegateTests
         var compilation = Compilation.FromSource(CompilerTestBed.FullPrelude + """
             public struct Counter
             {
-                public int32 val;
+                public val: int32;
                 public func Read(this&) -> int32 { return this->val; }
                 public func Inc(this mut&) -> int32 { this->val = 1; return this->val; }
-                public func Create() -> Counter { Counter c; c.val = 0; return c; }
+                public func Create() -> Counter { let c: Counter; c.val = 0; return c; }
             }
 
             public struct Host
             {
-                public func(int32, int32) -> int32 fnVar;
-                public func(Counter&) -> int32 unboundRead = Counter.Read;
-                public func(Counter mut&) -> int32 unboundInc = Counter.Inc;
+                public fnVar: func(int32, int32) -> int32;
+                public unboundRead: func(Counter&) -> int32 = Counter.Read;
+                public unboundInc: func(Counter mut&) -> int32 = Counter.Inc;
             }
             """);
 
@@ -187,18 +187,18 @@ public sealed class FunctionPointerAndDelegateTests
             [IntrinsicType("Layout")] public interface Layout;
             [IntrinsicType("Sized")] public interface Sized : Layout;
             [IntrinsicType("Unsized")] public interface Unsized : Layout;
-            intrinsic attribute IntrinsicType(Str& name);
+            intrinsic attribute IntrinsicType(name: Str&);
             [IntrinsicType("UInt8")] public struct uint8;
             [IntrinsicType("Int8")] public struct int8;
             [IntrinsicType("Int64")] public struct int64;
             [IntrinsicType("Slice")] public struct Slice<T, D : int = 1>;
             [IntrinsicType("Metadata")] public struct Metadata<T> where T : Layout;
-            [IntrinsicType("Reference")] public struct Reference<T> where T : Layout { nuint raw; Metadata<T> metadata; }
-            [IntrinsicType("Str")] public struct Str { uint8[] data; }
+            [IntrinsicType("Reference")] public struct Reference<T> where T : Layout { raw: nuint; metadata: Metadata<T>; }
+            [IntrinsicType("Str")] public struct Str { data: uint8[]; }
             [IntrinsicType("NUInt")] public struct nuint;
             [IntrinsicType("Int32")] public struct int32;
 
-            public func(int32) -> int32 fn;
+            public let fn: func(int32) -> int32;
             """);
 
         Assert.True(compilation.HasErrors);
@@ -211,13 +211,13 @@ public sealed class FunctionPointerAndDelegateTests
         var valid = Compilation.FromSource(CompilerTestBed.FullPrelude + """
             public struct Counter
             {
-                public int32 val;
-                public func Inc(this mut&, int32 delta) -> int32 { this->val = delta; return this->val; }
+                public val: int32;
+                public func Inc(this mut&, delta: int32) -> int32 { this->val = delta; return this->val; }
             }
 
             public func Test() -> int32
             {
-                mut Counter c;
+                let mut c: Counter;
                 c.val = 0;
                 return Counter.Inc(&c, 5);
             }
@@ -227,7 +227,7 @@ public sealed class FunctionPointerAndDelegateTests
         var missingRecv = Compilation.FromSource(CompilerTestBed.FullPrelude + """
             public struct Counter
             {
-                public int32 val;
+                public val: int32;
                 public func Read(this&) -> int32 { return this->val; }
             }
 
@@ -248,7 +248,7 @@ public sealed class FunctionPointerAndDelegateTests
 
             public struct Host
             {
-                public func Test(func(int32, int32) -> int32 f, int32 a, int32 b) -> int32
+                public func Test(f: func(int32, int32) -> int32, a: int32, b: int32) -> int32
                 {
                     return f(a, b);
                 }
@@ -264,12 +264,12 @@ public sealed class FunctionPointerAndDelegateTests
         var valid = Compilation.FromSource(CompilerTestBed.FullPrelude + """
             public struct Host
             {
-                public func CallShared(Callable<int32, int32>& f, int32 a) -> int32
+                public func CallShared(f: Callable<int32, int32>&, a: int32) -> int32
                 {
                     return f(a);
                 }
 
-                public func CallMut(CallableMut<int32, int32> mut& f, int32 a) -> int32
+                public func CallMut(f: CallableMut<int32, int32> mut&, a: int32) -> int32
                 {
                     return f(a);
                 }
@@ -280,7 +280,7 @@ public sealed class FunctionPointerAndDelegateTests
         var immutCallingMut = Compilation.FromSource(CompilerTestBed.FullPrelude + """
             public struct Host
             {
-                public func Bad(CallableMut<int32, int32>& f, int32 a) -> int32
+                public func Bad(f: CallableMut<int32, int32>&, a: int32) -> int32
                 {
                     return f(a);
                 }
@@ -298,7 +298,7 @@ public sealed class FunctionPointerAndDelegateTests
 
             public struct Host
             {
-                public func Test(func(int32, int32) -> int32 f) -> nuint
+                public func Test(f: func(int32, int32) -> int32) -> nuint
                 {
                     return f.codeAddress;
                 }
@@ -315,22 +315,22 @@ public sealed class FunctionPointerAndDelegateTests
             [IntrinsicType("Layout")] public interface Layout;
             [IntrinsicType("Sized")] public interface Sized : Layout;
             [IntrinsicType("Unsized")] public interface Unsized : Layout;
-            intrinsic attribute IntrinsicType(Str& name);
+            intrinsic attribute IntrinsicType(name: Str&);
 
             [IntrinsicType("UInt8")] public struct uint8;
             [IntrinsicType("Int8")] public struct int8;
             [IntrinsicType("Int64")] public struct int64;
             [IntrinsicType("Slice")] public struct Slice<T, D : int = 1>;
             [IntrinsicType("Metadata")] public struct Metadata<T> where T : Layout;
-            [IntrinsicType("Reference")] public struct Reference<T> where T : Layout { nuint raw; Metadata<T> metadata; }
-            [IntrinsicType("Str")] public struct Str { uint8[] data; }
+            [IntrinsicType("Reference")] public struct Reference<T> where T : Layout { raw: nuint; metadata: Metadata<T>; }
+            [IntrinsicType("Str")] public struct Str { data: uint8[]; }
             [IntrinsicType("NUInt")] public struct nuint;
             [IntrinsicType("ValueType")] public struct ValType;
 
             [IntrinsicType("Function")]
             public struct Function<TReturn, TParams...> : ValType
             {
-                nuint codeAddress;
+                codeAddress: nuint;
             }
             """);
 
@@ -345,15 +345,15 @@ public sealed class FunctionPointerAndDelegateTests
             [IntrinsicType("Layout")] public interface Layout;
             [IntrinsicType("Sized")] public interface Sized : Layout;
             [IntrinsicType("Unsized")] public interface Unsized : Layout;
-            intrinsic attribute IntrinsicType(Str& name);
+            intrinsic attribute IntrinsicType(name: Str&);
 
             [IntrinsicType("UInt8")] public struct uint8;
             [IntrinsicType("Int8")] public struct int8;
             [IntrinsicType("Int64")] public struct int64;
             [IntrinsicType("Slice")] public struct Slice<T, D : int = 1>;
             [IntrinsicType("Metadata")] public struct Metadata<T> where T : Layout;
-            [IntrinsicType("Reference")] public struct Reference<T> where T : Layout { nuint raw; Metadata<T> metadata; }
-            [IntrinsicType("Str")] public struct Str { uint8[] data; }
+            [IntrinsicType("Reference")] public struct Reference<T> where T : Layout { raw: nuint; metadata: Metadata<T>; }
+            [IntrinsicType("Str")] public struct Str { data: uint8[]; }
             [IntrinsicType("NUInt")] public struct nuint;
             [IntrinsicType("ValueType")] public struct ValType;
             [IntrinsicType("Struct")] public struct Struct : ValType;
@@ -375,15 +375,15 @@ public sealed class FunctionPointerAndDelegateTests
             [IntrinsicType("Layout")] public interface Layout;
             [IntrinsicType("Sized")] public interface Sized : Layout;
             [IntrinsicType("Unsized")] public interface Unsized : Layout;
-            intrinsic attribute IntrinsicType(Str& name);
+            intrinsic attribute IntrinsicType(name: Str&);
 
             [IntrinsicType("UInt8")] public struct uint8;
             [IntrinsicType("Int8")] public struct int8;
             [IntrinsicType("Int64")] public struct int64;
             [IntrinsicType("Slice")] public struct Slice<T, D : int = 1>;
             [IntrinsicType("Metadata")] public struct Metadata<T> where T : Layout;
-            [IntrinsicType("Reference")] public struct Reference<T> where T : Layout { nuint raw; Metadata<T> metadata; }
-            [IntrinsicType("Str")] public struct Str { uint8[] data; }
+            [IntrinsicType("Reference")] public struct Reference<T> where T : Layout { raw: nuint; metadata: Metadata<T>; }
+            [IntrinsicType("Str")] public struct Str { data: uint8[]; }
             [IntrinsicType("NUInt")] public struct nuint;
             [IntrinsicType("Int32")] public struct int32;
             [IntrinsicType("ValueType")] public struct ValType;
@@ -410,7 +410,7 @@ public sealed class FunctionPointerAndDelegateTests
     public void FunctionType_RightAssociativeParsing_NestedReturnTypes()
     {
         var (_, diagnostics, _, root) = CompilerTestBed.Parse("""
-            func() -> func() -> func() -> int32 fn;
+            let fn: func() -> func() -> func() -> int32;
             """);
 
         Assert.Empty(diagnostics.Diagnostics);
@@ -443,9 +443,9 @@ public sealed class FunctionPointerAndDelegateTests
 
                 public func Run() -> int32
                 {
-                    var x = Some;
-                    var f1 = x();
-                    var f2 = f1();
+                    let x = Some;
+                    let f1 = x();
+                    let f2 = f1();
                     return f2();
                 }
             }
@@ -507,36 +507,36 @@ public sealed class FunctionPointerAndDelegateTests
         var valid = Compilation.FromSource(CompilerTestBed.FullPrelude + """
             public struct Counter
             {
-                public int32 val;
-                public func Add(this&, int32 delta) -> int32 { return delta; }
+                public val: int32;
+                public func Add(this&, delta: int32) -> int32 { return delta; }
             }
 
-            public func AcceptDelegate(Delegate<int32, Counter&, int32> d, int32 x) -> int32
+            public func AcceptDelegate(d: Delegate<int32, Counter&, int32>, x: int32) -> int32
             {
                 return d(x);
             }
 
-            public func AcceptFn(func(Counter&, int32) -> int32 f, Counter& c, int32 x) -> int32
+            public func AcceptFn(f: func(Counter&, int32) -> int32, c: Counter&, x: int32) -> int32
             {
                 return f(c, x);
             }
 
             public func Test() -> int32
             {
-                Counter c = new Counter { val = 10 };
-                var bound = c.Add;
-                int32 direct = bound(5);
+                let c: Counter = new Counter { val = 10 };
+                let bound = c.Add;
+                let direct: int32 = bound(5);
 
-                Delegate<int32, Counter&, int32> d1 = c.Add;
-                Function<int32, Counter&, int32> f1 = d1;
-                func(Counter&, int32) -> int32 f2 = d1;
-                Delegate<int32, Counter&, int32> d2 = Counter.Add;
+                let d1: Delegate<int32, Counter&, int32> = c.Add;
+                let f1: Function<int32, Counter&, int32> = d1;
+                let f2: func(Counter&, int32) -> int32 = d1;
+                let d2: Delegate<int32, Counter&, int32> = Counter.Add;
 
-                int32 r1 = AcceptDelegate(d1, 1);
-                int32 r2 = AcceptDelegate(Counter.Add, 2);
-                int32 r3 = AcceptFn(d1, &c, 3);
-                int32 r4 = f1(&c, 4);
-                int32 r5 = f2(&c, 5);
+                let r1: int32 = AcceptDelegate(d1, 1);
+                let r2: int32 = AcceptDelegate(Counter.Add, 2);
+                let r3: int32 = AcceptFn(d1, &c, 3);
+                let r4: int32 = f1(&c, 4);
+                let r5: int32 = f2(&c, 5);
                 return d2(6);
             }
             """);
@@ -552,14 +552,14 @@ public sealed class FunctionPointerAndDelegateTests
         var dropReceiver = Compilation.FromSource(CompilerTestBed.FullPrelude + """
             public struct Counter
             {
-                public int32 val;
-                public func Add(this&, int32 delta) -> int32 { return delta; }
+                public val: int32;
+                public func Add(this&, delta: int32) -> int32 { return delta; }
             }
 
             public func Bad() -> ()
             {
-                Counter c = new Counter { val = 1 };
-                Function<int32, int32> f = c.Add;
+                let c: Counter = new Counter { val = 1 };
+                let f: Function<int32, int32> = c.Add;
             }
             """);
         Assert.True(dropReceiver.HasErrors);
@@ -568,14 +568,14 @@ public sealed class FunctionPointerAndDelegateTests
         var extraReceiverOnDelegateCall = Compilation.FromSource(CompilerTestBed.FullPrelude + """
             public struct Counter
             {
-                public int32 val;
-                public func Add(this&, int32 delta) -> int32 { return delta; }
+                public val: int32;
+                public func Add(this&, delta: int32) -> int32 { return delta; }
             }
 
             public func Bad() -> int32
             {
-                Counter c = new Counter { val = 1 };
-                Delegate<int32, Counter&, int32> d = c.Add;
+                let c: Counter = new Counter { val = 1 };
+                let d: Delegate<int32, Counter&, int32> = c.Add;
                 return d(&c, 5);
             }
             """);
@@ -589,7 +589,7 @@ public sealed class FunctionPointerAndDelegateTests
             [IntrinsicType("Optional")]
             public enum Optional<T>
             {
-                Some(T value),
+                Some(value: T),
                 None;
             }
 
@@ -603,16 +603,16 @@ public sealed class FunctionPointerAndDelegateTests
 
             public struct Pair
             {
-                public int32 x;
+                public x: int32;
                 public func ReadX(this&) -> int32 { return this->x; }
             }
 
             public func Test() -> int32
             {
-                Box<int32>? none = <Box<int32>?>.EmptyBox();
-                int32? some = <int32?>.Some(42);
-                int32? noneInt = <int32?>.None;
-                Pair p = new Pair { x = 7 };
+                let none: Box<int32>? = <Box<int32>?>.EmptyBox();
+                let some: int32? = <int32?>.Some(42);
+                let noneInt: int32? = <int32?>.None;
+                let p: Pair = new Pair { x = 7 };
                 return <Pair>.ReadX(&p);
             }
             """);
@@ -636,13 +636,13 @@ public sealed class FunctionPointerAndDelegateTests
 
             public func Test() -> int32
             {
-                int32[3] a = new int32[3];
-                int32[3] b = new int32[3]();
-                Array<int32, 3> c = new int32[3]();
-                int32[3] d = new Array<int32, 3>();
-                int32[3] e = new int32[3] { 1, 2, 3 };
-                mut int32 last = 0;
-                for (var item in b)
+                let a: int32[3] = new int32[3];
+                let b: int32[3] = new int32[3]();
+                let c: Array<int32, 3> = new int32[3]();
+                let d: int32[3] = new Array<int32, 3>();
+                let e: int32[3] = new int32[3] { 1, 2, 3 };
+                let mut last: int32 = 0;
+                for (let item in b)
                 {
                     last = item;
                 }

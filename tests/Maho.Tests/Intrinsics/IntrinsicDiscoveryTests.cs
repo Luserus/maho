@@ -5,7 +5,7 @@ namespace Maho.Tests;
 public sealed partial class IntrinsicDiscoveryTests
 {
     private const string IntrinsicBootstrapPrelude = """
-        intrinsic attribute IntrinsicType(Str& name);
+        intrinsic attribute IntrinsicType(name: Str&);
 
         [IntrinsicType("Layout")]
         public interface Layout;
@@ -40,15 +40,15 @@ public sealed partial class IntrinsicDiscoveryTests
         [IntrinsicType("Reference")]
         public struct Reference<T> where T : Layout
         {
-            NUInt address;
-            Metadata<T> metadata;
+            address: NUInt;
+            metadata: Metadata<T>;
         }
 
         [IntrinsicType("Pointer")]
         public struct Pointer<T> where T : Layout
         {
-            NUInt address;
-            Metadata<T> metadata;
+            address: NUInt;
+            metadata: Metadata<T>;
         }
 
         [IntrinsicType("Slice")]
@@ -57,30 +57,30 @@ public sealed partial class IntrinsicDiscoveryTests
         [IntrinsicType("Str")]
         public struct Str
         {
-            UInt8[] data;
+            data: UInt8[];
         }
         """;
 
     private const string UseSitePrelude = IntrinsicBootstrapPrelude + """
-        intrinsic attribute IntrinsicFunction(Str& signature);
+        intrinsic attribute IntrinsicFunction(signature: Str&);
 
-        intrinsic attribute IntrinsicProperty(Str& signature);
+        intrinsic attribute IntrinsicProperty(signature: Str&);
 
-        intrinsic attribute OperatorFunction(Str& name);
+        intrinsic attribute OperatorFunction(name: Str&);
 
 
         public interface Callable<TReturn, TParams...>
         {
             [OperatorFunction("Callable")]
-            func Invoke(this&, TParams args) -> TReturn;
+            func Invoke(this&, args: TParams) -> TReturn;
         }
 
         [IntrinsicType("Function")]
         public struct Function<TReturn, TParams...> : ValType, Callable<TReturn, TParams...>
         {
-            NUInt codeAddress;
+            codeAddress: NUInt;
             [IntrinsicFunction("Function.Invoke(TParams...)")]
-            func Callable.Invoke(this&, TParams args) -> TReturn;
+            func Callable.Invoke(this&, args: TParams) -> TReturn;
         }
 
         """;
@@ -100,8 +100,8 @@ public sealed partial class IntrinsicDiscoveryTests
             public struct Point
             {
                 public struct Int;
-                public Int x;
-                public Int y;
+                public x: Int;
+                public y: Int;
             }
             """);
 
@@ -152,7 +152,7 @@ public sealed partial class IntrinsicDiscoveryTests
     {
         var compilation = Compilation.FromSource("""
             public struct Str;
-            intrinsic attribute IntrinsicType(Str a, Str b);
+            intrinsic attribute IntrinsicType(a: Str, b: Str);
             """);
 
         Assert.True(compilation.HasErrors);
@@ -164,14 +164,14 @@ public sealed partial class IntrinsicDiscoveryTests
     public void IntrinsicType_ParameterTypeMismatch_EmitsMH0541()
     {
         var compilation = Compilation.FromSource("""
-            intrinsic attribute IntrinsicType(Int32 name);
+            intrinsic attribute IntrinsicType(name: Int32);
 
             [IntrinsicType("ValueType")] public struct ValType;
             [IntrinsicType("Struct")] public struct Struct : ValType;
             [IntrinsicType("UInt8")] public struct UInt8;
             [IntrinsicType("Int32")] public struct Int32;
             [IntrinsicType("Slice")] public struct Slice<T, D : int = 1>;
-            [IntrinsicType("Str")] public struct Str { UInt8[] data; }
+            [IntrinsicType("Str")] public struct Str { data: UInt8[]; }
             """);
 
         Assert.True(compilation.HasErrors);
@@ -238,7 +238,7 @@ public sealed partial class IntrinsicDiscoveryTests
             [IntrinsicType("Int32")]
             public struct Int32
             {
-                Int64 unexpectedField;
+                unexpectedField: Int64;
             }
             """);
 
@@ -268,24 +268,24 @@ public sealed partial class IntrinsicDiscoveryTests
             [IntrinsicType("Layout")] public interface Layout;
             [IntrinsicType("Sized")] public interface Sized : Layout;
             [IntrinsicType("Unsized")] public interface Unsized : Layout;
-            intrinsic attribute IntrinsicType(Str& name);
+            intrinsic attribute IntrinsicType(name: Str&);
             [IntrinsicType("UInt8")] public struct UInt8;
             [IntrinsicType("Int8")] public struct Int8;
             [IntrinsicType("Int64")] public struct Int64;
             [IntrinsicType("NUInt")] public struct NUInt;
             [IntrinsicType("Slice")] public struct Slice<T, D : int = 1>;
-            [IntrinsicType("Reference")] public struct Reference<T> { NUInt address; }
+            [IntrinsicType("Reference")] public struct Reference<T> { address: NUInt; }
 
             [IntrinsicType("Pointer")]
             public struct Pointer<T>
             {
-                Int64 address;
+                address: Int64;
             }
 
             [IntrinsicType("Str")]
             public struct Str
             {
-                UInt8[] data;
+                data: UInt8[];
             }
             """);
 
@@ -300,7 +300,7 @@ public sealed partial class IntrinsicDiscoveryTests
             [IntrinsicType("Layout")] public interface Layout;
             [IntrinsicType("Sized")] public interface Sized : Layout;
             [IntrinsicType("Unsized")] public interface Unsized : Layout;
-            intrinsic attribute IntrinsicType(Str& name);
+            intrinsic attribute IntrinsicType(name: Str&);
             [IntrinsicType("UInt8")] public struct UInt8;
             [IntrinsicType("Int8")] public struct Int8;
             [IntrinsicType("Int64")] public struct Int64;
@@ -309,13 +309,13 @@ public sealed partial class IntrinsicDiscoveryTests
             [IntrinsicType("Pointer")]
             public struct Pointer<T>
             {
-                Int64 address;
+                address: Int64;
             }
 
             [IntrinsicType("Str")]
             public struct Str
             {
-                UInt8[] data;
+                data: UInt8[];
             }
             """);
 
@@ -330,24 +330,24 @@ public sealed partial class IntrinsicDiscoveryTests
             [IntrinsicType("Layout")] public interface Layout;
             [IntrinsicType("Sized")] public interface Sized : Layout;
             [IntrinsicType("Unsized")] public interface Unsized : Layout;
-            intrinsic attribute IntrinsicType(Str& name);
+            intrinsic attribute IntrinsicType(name: Str&);
             [IntrinsicType("UInt8")] public struct UInt8;
             [IntrinsicType("Int8")] public struct Int8;
             [IntrinsicType("Int64")] public struct Int64;
             [IntrinsicType("NUInt")] public struct NUInt;
             [IntrinsicType("Slice")] public struct Slice<T, D : int = 1>;
-            [IntrinsicType("Reference")] public struct Reference<T> { NUInt address; }
+            [IntrinsicType("Reference")] public struct Reference<T> { address: NUInt; }
 
             [IntrinsicType("Pointer")]
             public struct Pointer
             {
-                NUInt address;
+                address: NUInt;
             }
 
             [IntrinsicType("Str")]
             public struct Str
             {
-                UInt8[] data;
+                data: UInt8[];
             }
             """);
 
@@ -362,25 +362,25 @@ public sealed partial class IntrinsicDiscoveryTests
             [IntrinsicType("Layout")] public interface Layout;
             [IntrinsicType("Sized")] public interface Sized : Layout;
             [IntrinsicType("Unsized")] public interface Unsized : Layout;
-            intrinsic attribute IntrinsicType(Str& name);
+            intrinsic attribute IntrinsicType(name: Str&);
             [IntrinsicType("UInt8")] public struct UInt8;
             [IntrinsicType("Int8")] public struct Int8;
             [IntrinsicType("Int64")] public struct Int64;
             [IntrinsicType("NUInt")] public struct NUInt;
             [IntrinsicType("Slice")] public struct Slice<T, D : int = 1>;
-            [IntrinsicType("Reference")] public struct Reference<T> { NUInt address; }
+            [IntrinsicType("Reference")] public struct Reference<T> { address: NUInt; }
 
             [IntrinsicType("Pointer")]
             public struct Pointer<T>
             {
-                NUInt address;
-                NUInt offset;
+                address: NUInt;
+                offset: NUInt;
             }
 
             [IntrinsicType("Str")]
             public struct Str
             {
-                UInt8[] data;
+                data: UInt8[];
             }
             """);
 
@@ -395,7 +395,7 @@ public sealed partial class IntrinsicDiscoveryTests
             [IntrinsicType("Layout")] public interface Layout;
             [IntrinsicType("Sized")] public interface Sized : Layout;
             [IntrinsicType("Unsized")] public interface Unsized : Layout;
-            intrinsic attribute IntrinsicType(Str& name);
+            intrinsic attribute IntrinsicType(name: Str&);
             [IntrinsicType("UInt8")] public struct UInt8;
             [IntrinsicType("Int8")] public struct Int8;
             [IntrinsicType("Int64")] public struct Int64;
@@ -405,19 +405,19 @@ public sealed partial class IntrinsicDiscoveryTests
             [IntrinsicType("Reference")]
             public struct Reference<T>
             {
-                Int64 wrongField;
+                wrongField: Int64;
             }
 
             [IntrinsicType("Pointer")]
             public struct Pointer<T>
             {
-                NUInt address;
+                address: NUInt;
             }
 
             [IntrinsicType("Str")]
             public struct Str
             {
-                UInt8[] data;
+                data: UInt8[];
             }
             """);
 
@@ -429,7 +429,7 @@ public sealed partial class IntrinsicDiscoveryTests
     public void AbiMismatch_StrWrongFirstField_EmitsMH0020()
     {
         var compilation = Compilation.FromSource("""
-            intrinsic attribute IntrinsicType(Str& name);
+            intrinsic attribute IntrinsicType(name: Str&);
             [IntrinsicType("UInt8")] public struct UInt8;
             [IntrinsicType("Int64")] public struct Int64;
             [IntrinsicType("Slice")] public struct Slice<T, D : int = 1>;
@@ -437,7 +437,7 @@ public sealed partial class IntrinsicDiscoveryTests
             [IntrinsicType("Str")]
             public struct Str
             {
-                Int64 wrongField;
+                wrongField: Int64;
             }
             """);
 
@@ -459,7 +459,7 @@ public sealed partial class IntrinsicDiscoveryTests
     public void AbiMismatch_StrTwoFields_EmitsMH0020()
     {
         var compilation = Compilation.FromSource("""
-            intrinsic attribute IntrinsicType(Str& name);
+            intrinsic attribute IntrinsicType(name: Str&);
             [IntrinsicType("UInt8")] public struct UInt8;
             [IntrinsicType("NUInt")] public struct NUInt;
             [IntrinsicType("Slice")] public struct Slice<T, D : int = 1>;
@@ -467,8 +467,8 @@ public sealed partial class IntrinsicDiscoveryTests
             [IntrinsicType("Str")]
             public struct Str
             {
-                UInt8[] data;
-                NUInt extraLength;
+                data: UInt8[];
+                extraLength: NUInt;
             }
             """);
 
@@ -481,20 +481,20 @@ public sealed partial class IntrinsicDiscoveryTests
     public void AbiMismatch_SliceWithFields_EmitsMH0020()
     {
         var compilation = Compilation.FromSource("""
-            intrinsic attribute IntrinsicType(Str& name);
+            intrinsic attribute IntrinsicType(name: Str&);
             [IntrinsicType("Int64")] public struct Int64;
             [IntrinsicType("UInt8")] public struct UInt8;
 
             [IntrinsicType("Slice")]
             public struct Slice<T, D : int = 1>
             {
-                Int64 data;
+                data: Int64;
             }
 
             [IntrinsicType("Str")]
             public struct Str
             {
-                UInt8[] data;
+                data: UInt8[];
             }
             """);
 
@@ -561,7 +561,7 @@ public sealed partial class IntrinsicDiscoveryTests
             public struct Dummy;
             public struct Foo
             {
-                Dummy* ptr;
+                ptr: Dummy*;
             }
             """);
 
@@ -577,7 +577,7 @@ public sealed partial class IntrinsicDiscoveryTests
             public struct Dummy;
             public struct Foo
             {
-                Dummy& r;
+                r: Dummy&;
             }
             """);
 
@@ -593,7 +593,7 @@ public sealed partial class IntrinsicDiscoveryTests
             public struct Dummy;
             public struct Foo
             {
-                Dummy[] arr;
+                arr: Dummy[];
             }
             """);
 
@@ -609,7 +609,7 @@ public sealed partial class IntrinsicDiscoveryTests
             public struct Dummy;
             public struct Foo
             {
-                Dummy[5] arr;
+                arr: Dummy[5];
             }
             """);
 
@@ -628,7 +628,7 @@ public sealed partial class IntrinsicDiscoveryTests
 
             public struct Container
             {
-                Int32[]& sliceRef;
+                sliceRef: Int32[]&;
             }
             """);
 

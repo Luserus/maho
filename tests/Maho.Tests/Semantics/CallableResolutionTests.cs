@@ -10,20 +10,20 @@ public sealed class CallableResolutionTests
         [IntrinsicType("Unsized")]
         public interface Unsized : Layout;
 
-        intrinsic attribute IntrinsicType(Str& name);
-        intrinsic attribute IntrinsicFunction(Str& signature);
-        intrinsic attribute OperatorFunction(Str& name);
+        intrinsic attribute IntrinsicType(name: Str&);
+        intrinsic attribute IntrinsicFunction(signature: Str&);
+        intrinsic attribute OperatorFunction(name: Str&);
 
         [IntrinsicType("UInt8")]
-        public struct uint8 { [IntrinsicFunction("UInt8.<u8>")] public literal u8(int v); }
+        public struct uint8 { [IntrinsicFunction("UInt8.<u8>")] public literal u8(v: int); }
         [IntrinsicType("Int8")]
-        public struct int8 { [IntrinsicFunction("Int8.<i8>")] public literal i8(int v); }
+        public struct int8 { [IntrinsicFunction("Int8.<i8>")] public literal i8(v: int); }
         [IntrinsicType("Int32")]
-        public struct int32 { [IntrinsicFunction("Int32.<i32>")] public literal i32(int v); }
+        public struct int32 { [IntrinsicFunction("Int32.<i32>")] public literal i32(v: int); }
         [IntrinsicType("Int64")]
-        public struct int64 { [IntrinsicFunction("Int64.<i64>")] public literal i64(int v); }
+        public struct int64 { [IntrinsicFunction("Int64.<i64>")] public literal i64(v: int); }
         [IntrinsicType("NUInt")]
-        public struct nuint { [IntrinsicFunction("NUInt.<nu>")] public literal nu(int v); }
+        public struct nuint { [IntrinsicFunction("NUInt.<nu>")] public literal nu(v: int); }
         [IntrinsicType("Bool")]
         public struct bool;
 
@@ -36,23 +36,23 @@ public sealed class CallableResolutionTests
         [IntrinsicType("Reference")]
         public struct Reference<T> where T : Layout
         {
-            nuint raw;
-            Metadata<T> metadata;
+            raw: nuint;
+            metadata: Metadata<T>;
         }
 
         [IntrinsicType("Str")]
         public struct Str
         {
-            uint8[] data;
+            data: uint8[];
             [IntrinsicFunction("Str.<s>")]
-            public literal s(str v) -> Str&'static;
+            public literal s(v: str) -> Str&'static;
         }
 
         [IntrinsicType("Pointer")]
         public struct Pointer<T> where T : Layout
         {
-            nuint addr;
-            Metadata<T> metadata;
+            addr: nuint;
+            metadata: Metadata<T>;
         }
 
         [IntrinsicType("ValueType")]
@@ -64,15 +64,15 @@ public sealed class CallableResolutionTests
         public interface Callable<TReturn, TParams...>
         {
             [OperatorFunction("Callable")]
-            func Invoke(this&, TParams args) -> TReturn;
+            func Invoke(this&, args: TParams) -> TReturn;
         }
 
         [IntrinsicType("Function")]
         public struct Function<TReturn, TParams...> : ValType, Callable<TReturn, TParams...>
         {
-            nuint codeAddress;
+            codeAddress: nuint;
             [IntrinsicFunction("Function.Invoke(TParams...)")]
-            func Callable.Invoke(this&, TParams args) -> TReturn;
+            func Callable.Invoke(this&, args: TParams) -> TReturn;
         }
 
         """;
@@ -97,9 +97,9 @@ public sealed class CallableResolutionTests
         var compilation = Compilation.FromSource(Prelude + """
             public struct CustomTarget : Callable<CustomTarget>
             {
-                public literal int(int val)
+                public literal int(val: int)
                 {
-                    CustomTarget res;
+                    let res: CustomTarget;
                     return res;
                 }
 
@@ -111,7 +111,7 @@ public sealed class CallableResolutionTests
 
             public func Test() -> CustomTarget
             {
-                CustomTarget c = 123();
+                let c: CustomTarget = 123();
                 return c;
             }
             """);
@@ -125,9 +125,9 @@ public sealed class CallableResolutionTests
         var compilation = Compilation.FromSource(Prelude + """
             public struct CustomTarget : Callable<CustomTarget>
             {
-                public literal int(int val)
+                public literal int(val: int)
                 {
-                    CustomTarget res;
+                    let res: CustomTarget;
                     return res;
                 }
 
@@ -139,7 +139,7 @@ public sealed class CallableResolutionTests
 
             public func Test() -> CustomTarget
             {
-                CustomTarget c = 123();
+                let c: CustomTarget = 123();
                 return c;
             }
             """);
@@ -153,15 +153,15 @@ public sealed class CallableResolutionTests
         var compilation = Compilation.FromSource(Prelude + """
             public struct CustomTarget : Callable<CustomTarget>
             {
-                public literal int(int val)
+                public literal int(val: int)
                 {
-                    CustomTarget res;
+                    let res: CustomTarget;
                     return res;
                 }
 
-                public literal int2(int val)
+                public literal int2(val: int)
                 {
-                    CustomTarget res;
+                    let res: CustomTarget;
                     return res;
                 }
 
@@ -173,7 +173,7 @@ public sealed class CallableResolutionTests
 
             public func Test() -> CustomTarget
             {
-                CustomTarget c = 123();
+                let c: CustomTarget = 123();
                 return c;
             }
             """);
@@ -186,15 +186,15 @@ public sealed class CallableResolutionTests
     public void CallableConstrainedGenericParameter_RejectsReferenceToFunction_UnlessExtensionImplementsCallable()
     {
         const string sharedDefs = CompilerTestBed.FullPrelude + """
-            public func Double(int32 x) -> int32 { return x; }
+            public func Double(x: int32) -> int32 { return x; }
 
-            public func MapAndAdd<F>(F fn, int32 a, int32 b) -> int32
+            public func MapAndAdd<F>(fn: F, a: int32, b: int32) -> int32
                 where F : Callable<int32, int32>
             {
                 return fn(a);
             }
 
-            public func MapAndAddRef<F>(F& fn, int32 a, int32 b) -> int32
+            public func MapAndAddRef<F>(fn: F&, a: int32, b: int32) -> int32
                 where F : Callable<int32, int32>
             {
                 return fn(a);
@@ -206,9 +206,9 @@ public sealed class CallableResolutionTests
         var rejected = Compilation.FromSource(sharedDefs + """
             public func BadCalls() -> ()
             {
-                func(int32) -> int32 dbl = Double;
-                int32 m1 = MapAndAdd::<func(int32) -> int32>(&dbl, 3, 4);
-                int32 m2 = MapAndAdd(&dbl, 3, 4);
+                let dbl: func(int32) -> int32 = Double;
+                let m1: int32 = MapAndAdd::<func(int32) -> int32>(&dbl, 3, 4);
+                let m2: int32 = MapAndAdd(&dbl, 3, 4);
             }
             """);
 
@@ -220,9 +220,9 @@ public sealed class CallableResolutionTests
         var validDirectAndRefParam = Compilation.FromSource(sharedDefs + """
             public func GoodCalls() -> int32
             {
-                func(int32) -> int32 dbl = Double;
-                int32 r1 = MapAndAdd::<func(int32) -> int32>(dbl, 3, 4);
-                int32 r2 = MapAndAdd(dbl, 3, 4);
+                let dbl: func(int32) -> int32 = Double;
+                let r1: int32 = MapAndAdd::<func(int32) -> int32>(dbl, 3, 4);
+                let r2: int32 = MapAndAdd(dbl, 3, 4);
                 return MapAndAddRef(&dbl, 3, 4);
             }
             """);
@@ -233,7 +233,7 @@ public sealed class CallableResolutionTests
         var concreteRefExtension = Compilation.FromSource(sharedDefs + """
             public extension (func(int32) -> int32)& : Callable<int32, int32>
             {
-                func Callable.Invoke(this&, int32 x) -> int32
+                func Callable.Invoke(this&, x: int32) -> int32
                 {
                     return (**this)(x);
                 }
@@ -241,7 +241,7 @@ public sealed class CallableResolutionTests
 
             public func CallViaConcreteRefExt() -> int32
             {
-                func(int32) -> int32 dbl = Double;
+                let dbl: func(int32) -> int32 = Double;
                 return MapAndAdd(&dbl, 3, 4);
             }
             """);
@@ -252,7 +252,7 @@ public sealed class CallableResolutionTests
         var genericRefExtension = Compilation.FromSource(sharedDefs + """
             public extension<TRet, TArgs...> Reference<Function<TRet, TArgs...>> : Callable<TRet, TArgs...>
             {
-                func Callable.Invoke(this&, TArgs... args) -> TRet
+                func Callable.Invoke(this&, args: TArgs...) -> TRet
                 {
                     return (**this)(args);
                 }
@@ -260,7 +260,7 @@ public sealed class CallableResolutionTests
 
             public func CallViaGenericRefExt() -> int32
             {
-                func(int32) -> int32 dbl = Double;
+                let dbl: func(int32) -> int32 = Double;
                 return MapAndAdd(&dbl, 3, 4);
             }
             """);
@@ -271,7 +271,7 @@ public sealed class CallableResolutionTests
         var constrainedRefExtension = Compilation.FromSource(sharedDefs + """
             public extension<F> F& : Callable<int32, int32> where F : Callable<int32, int32>
             {
-                func Callable.Invoke(this&, int32 arg) -> int32
+                func Callable.Invoke(this&, arg: int32) -> int32
                 {
                     return 0;
                 }
@@ -279,7 +279,7 @@ public sealed class CallableResolutionTests
 
             public func CallViaConstrainedRefExt() -> int32
             {
-                func(int32) -> int32 dbl = Double;
+                let dbl: func(int32) -> int32 = Double;
                 return MapAndAdd(&dbl, 3, 4);
             }
             """);
@@ -298,14 +298,14 @@ public sealed class CallableResolutionTests
                 func Tag.Id(this&) -> int32 { return 1; }
             }
 
-            public func ReadTag<T>(T v) -> int32 where T : Tag
+            public func ReadTag<T>(v: T) -> int32 where T : Tag
             {
                 return v.Id();
             }
 
             public func Bad() -> int32
             {
-                Item item = new Item();
+                let item: Item = new Item();
                 return ReadTag(&item);
             }
             """);
@@ -319,34 +319,34 @@ public sealed class CallableResolutionTests
     {
         var compilation = Compilation.FromSource(CompilerTestBed.FullPrelude + """
             public func Log() -> int32 { return 0; }
-            public func Log(int32 x) -> int32 { return x; }
-            public func Log(Str& s) -> int32 { return 1; }
+            public func Log(x: int32) -> int32 { return x; }
+            public func Log(s: Str&) -> int32 { return 1; }
 
             public struct Printer
             {
                 public func Print() -> int32 { return 10; }
-                public func Print(int32 v) -> int32 { return v; }
-                public func Print(Str& s) -> int32 { return 20; }
+                public func Print(v: int32) -> int32 { return v; }
+                public func Print(s: Str&) -> int32 { return 20; }
             }
 
-            public struct BoxedVal { public int32 val; }
+            public struct BoxedVal { public val: int32; }
 
             public extension BoxedVal
             {
                 public func Tag(this&) -> int32 { return 1i32; }
-                public func Tag(this&, int32 delta) -> int32 { return delta; }
+                public func Tag(this&, delta: int32) -> int32 { return delta; }
             }
 
             public func Main() -> int32
             {
-                int32 a = Log();
-                int32 b = Log(42i32);
-                int32 c = Log("hi");
-                int32 d = Printer.Print();
-                int32 e = Printer.Print(7i32);
-                int32 f = Printer.Print("ok");
-                BoxedVal bv = new BoxedVal { val = 5i32 };
-                int32 g = bv.Tag();
+                let a: int32 = Log();
+                let b: int32 = Log(42i32);
+                let c: int32 = Log("hi");
+                let d: int32 = Printer.Print();
+                let e: int32 = Printer.Print(7i32);
+                let f: int32 = Printer.Print("ok");
+                let bv: BoxedVal = new BoxedVal { val = 5i32 };
+                let g: int32 = bv.Tag();
                 return bv.Tag(3i32);
             }
             """);
@@ -358,7 +358,7 @@ public sealed class CallableResolutionTests
     public void LiteralFunction_DirectCall_RequiresValidGenericLiteralArgument()
     {
         string baseSrc = CompilerTestBed.FullPrelude + """
-            public literal km(int v) -> int32 { return 0i32; }
+            public literal km(v: int) -> int32 { return 0i32; }
             """;
 
         var missingMemberArg = Compilation.FromSource(baseSrc + """
@@ -372,7 +372,7 @@ public sealed class CallableResolutionTests
         Assert.Contains(missingFreeArg.Diagnostics, d => d.Code == "MH2041");
 
         var uninstantiatedRef = Compilation.FromSource(baseSrc + """
-            public func Bad() -> () { var f = int32.i32; }
+            public func Bad() -> () { let f = int32.i32; }
             """);
         Assert.Contains(uninstantiatedRef.Diagnostics, d => d.Code == "MH2041");
 
@@ -389,8 +389,8 @@ public sealed class CallableResolutionTests
         var validExplicit = Compilation.FromSource(baseSrc + """
             public func Good() -> int32
             {
-                int32 a = int32.i32::<42>();
-                int32 b = km::<10>();
+                let a: int32 = int32.i32::<42>();
+                let b: int32 = km::<10>();
                 return a;
             }
             """);

@@ -144,18 +144,18 @@ public sealed class TokenStreamTests
 
             using Std;
 
-            public procmacro $ForkStream(TokenStream input) -> TokenStream
+            public procmacro $ForkStream(input: TokenStream) -> TokenStream
             {
-                mut TokenStream copy = input;
-                for (var tree in input.Trees)
+                let mut copy: TokenStream = input;
+                for ( let tree in input.Trees)
                 {
                     copy.Push(tree);
                 }
-                Int32 encoded = input.Len * 10 + copy.Len;
+                let encoded: Int32 = input.Len * 10 + copy.Len;
                 return $Quote { $encoded };
             }
 
-            public const Int32 VERIFY = $ForkStream(10);
+            public const VERIFY: Int32 = $ForkStream(10);
             """);
 
         Assert.False(compilation.HasErrors, string.Join("\n", compilation.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
@@ -173,20 +173,20 @@ public sealed class TokenStreamTests
 
             using Std;
 
-            public procmacro $ClassifyTrees(TokenStream input) -> TokenStream
+            public procmacro $ClassifyTrees(input: TokenStream) -> TokenStream
             {
-                mut Int32 idents = 0;
-                mut Int32 literals = 0;
-                for (var tree in input.Trees)
+                let mut idents: Int32 = 0;
+                let mut literals: Int32 = 0;
+                for ( let tree in input.Trees)
                 {
                     if (tree.IsIdent) { idents += 1; }
                     if (tree.IsLiteral) { literals += 1; }
                 }
-                Int32 code = (input.Len * 100) + (idents * 10) + literals;
+                let code: Int32 = (input.Len * 100) + (idents * 10) + literals;
                 return $Quote { $code };
             }
 
-            public const Int32 VERIFY = $ClassifyTrees(foo + 42 + bar);
+            public const VERIFY: Int32 = $ClassifyTrees(foo + 42 + bar);
             """);
 
         Assert.False(compilation.HasErrors, string.Join("\n", compilation.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));

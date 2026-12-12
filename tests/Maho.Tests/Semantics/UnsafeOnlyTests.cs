@@ -25,12 +25,12 @@ public sealed class UnsafeOnlyTests
 
             public struct Item
             {
-                public int32 Value;
+                public Value: int32;
             }
 
             public struct SafeBox<T> : Deref<T&> where T : Layout
             {
-                T& inner;
+                inner: T&;
 
                 func Deref.Deref(this&) -> T&
                 {
@@ -53,7 +53,7 @@ public sealed class UnsafeOnlyTests
 
             public struct RawBox<T> : Deref<T&> where T : Layout
             {
-                T& inner;
+                inner: T&;
 
                 unsafeonly func Deref.Deref(this&) -> T&
                 {
@@ -71,13 +71,13 @@ public sealed class UnsafeOnlyTests
         var compilation = Compilation.FromSource($$"""
             {{DerefPrelude}}
 
-            public func PassThrough(int32* p) -> int32*
+            public func PassThrough(p: int32*) -> int32*
             {
-                int32* local = p;
+                let local: int32* = p;
                 return local;
             }
 
-            public func TakeFuncPtr(int32* p) -> Function<int32*, int32*>
+            public func TakeFuncPtr(p: int32*) -> Function<int32*, int32*>
             {
                 return PassThrough;
             }
@@ -92,7 +92,7 @@ public sealed class UnsafeOnlyTests
         var compilation = Compilation.FromSource($$"""
             {{DerefPrelude}}
 
-            public func BadDeref(int32* p) -> int32
+            public func BadDeref(p: int32*) -> int32
             {
                 return *p;
             }
@@ -108,7 +108,7 @@ public sealed class UnsafeOnlyTests
         var compilation = Compilation.FromSource($$"""
             {{DerefPrelude}}
 
-            public func BadArrow(Item* p) -> int32
+            public func BadArrow(p: Item*) -> int32
             {
                 return p->Value;
             }
@@ -124,12 +124,12 @@ public sealed class UnsafeOnlyTests
         var compilation = Compilation.FromSource($$"""
             {{DerefPrelude}}
 
-            public func SafeWrapper(Item* p) -> int32
+            public func SafeWrapper(p: Item*) -> int32
             {
-                var x = unsafe { p->Value };
+                let x = unsafe { p->Value };
                 unsafe
                 {
-                    var y = (*p).Value;
+                    let y = (*p).Value;
                     return x;
                 }
             }
@@ -144,22 +144,22 @@ public sealed class UnsafeOnlyTests
         var ok = Compilation.FromSource($$"""
             {{DerefPrelude}}
 
-            public unsafeonly func ReadRaw(int32* p) -> int32
+            public unsafeonly func ReadRaw(p: int32*) -> int32
             {
                 return *p;
             }
 
-            public unsafe unsafeonly func RedundantUnsafeIsAllowed(int32* p) -> int32
+            public unsafe unsafeonly func RedundantUnsafeIsAllowed(p: int32*) -> int32
             {
                 return *p;
             }
 
-            public func SafeCaller(int32* p) -> int32
+            public func SafeCaller(p: int32*) -> int32
             {
                 unsafe
                 {
-                    int32 a = ReadRaw(p);
-                    int32 b = RedundantUnsafeIsAllowed(p);
+                    let a: int32 = ReadRaw(p);
+                    let b: int32 = RedundantUnsafeIsAllowed(p);
                     return a;
                 }
             }
@@ -170,12 +170,12 @@ public sealed class UnsafeOnlyTests
         var bad = Compilation.FromSource($$"""
             {{DerefPrelude}}
 
-            public unsafeonly func ReadRaw(int32* p) -> int32
+            public unsafeonly func ReadRaw(p: int32*) -> int32
             {
                 return *p;
             }
 
-            public func SafeCaller(int32* p) -> int32
+            public func SafeCaller(p: int32*) -> int32
             {
                 return ReadRaw(p);
             }
@@ -191,12 +191,12 @@ public sealed class UnsafeOnlyTests
         var ok = Compilation.FromSource($$"""
             {{DerefPrelude}}
 
-            public func ReadSafeBox(SafeBox<int32>& b) -> int32
+            public func ReadSafeBox(b: SafeBox<int32>&) -> int32
             {
                 return **b;
             }
 
-            public func ReadRawBoxUnsafe(RawBox<int32>& b) -> int32
+            public func ReadRawBoxUnsafe(b: RawBox<int32>&) -> int32
             {
                 unsafe
                 {
@@ -210,7 +210,7 @@ public sealed class UnsafeOnlyTests
         var bad = Compilation.FromSource($$"""
             {{DerefPrelude}}
 
-            public func ReadRawBoxSafe(RawBox<int32>& b) -> int32
+            public func ReadRawBoxSafe(b: RawBox<int32>&) -> int32
             {
                 return **b;
             }
@@ -226,31 +226,31 @@ public sealed class UnsafeOnlyTests
         var compilation = Compilation.FromSource($$"""
             {{DerefPrelude}}
 
-            public func GenericDeref<P>(P& p) -> int32 where P : Deref<int32&>
+            public func GenericDeref<P>(p: P&) -> int32 where P : Deref<int32&>
             {
                 return **p;
             }
 
-            public func TakeIface(IReader& reader) -> int32
+            public func TakeIface(reader: IReader&) -> int32
             {
                 return reader->ReadVal();
             }
 
-            public func BadIface(RawReader& rr) -> int32
+            public func BadIface(rr: RawReader&) -> int32
             {
                 return TakeIface(rr);
             }
 
-            public func BadGeneric(RawBox<int32>& r) -> int32
+            public func BadGeneric(r: RawBox<int32>&) -> int32
             {
                 return GenericDeref::<RawBox<int32>>(r);
             }
 
-            public func GoodUnsafe(RawReader& rr, RawBox<int32>& r) -> int32
+            public func GoodUnsafe(rr: RawReader&, r: RawBox<int32>&) -> int32
             {
                 unsafe
                 {
-                    int32 a = TakeIface(rr);
+                    let a: int32 = TakeIface(rr);
                     return GenericDeref::<RawBox<int32>>(r);
                 }
             }
@@ -267,11 +267,11 @@ public sealed class UnsafeOnlyTests
         var bad = Compilation.FromSource($$"""
             {{DerefPrelude}}
 
-            public func BadLambda(int32* p) -> int32
+            public func BadLambda(p: int32*) -> int32
             {
                 unsafe
                 {
-                    var fn = () => { int32 v = *p; return v; };
+                    let fn = () => { let v: int32 = *p; return v; };
                     return fn();
                 }
             }
@@ -283,9 +283,9 @@ public sealed class UnsafeOnlyTests
         var ok = Compilation.FromSource($$"""
             {{DerefPrelude}}
 
-            public func GoodLambda(int32* p) -> int32
+            public func GoodLambda(p: int32*) -> int32
             {
-                var fn = () => unsafe { int32 v = *p; return v; };
+                let fn = () => unsafe { let v: int32 = *p; return v; };
                 return fn();
             }
             """);

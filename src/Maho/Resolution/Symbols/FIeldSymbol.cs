@@ -15,6 +15,9 @@ internal sealed class FieldSymbol : Symbol
 
     public TypeRef Type { get; internal set; } = TypeRef.Unresolved;
 
+    /// <summary> Whether this field declares a variadic field pack (<c>item...: TPack...;</c>). </summary>
+    public bool IsVariadicPack { get; internal set; }
+
     public VariableDeclaration? Syntax { get; }
 
     /// <summary>

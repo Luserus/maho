@@ -258,6 +258,11 @@ internal sealed class BorrowAnalysis
                 if (pLeft.Field != pRight.Field)
                     return false; // Distinct fields do not overlap!
             }
+            else if (pLeft.Kind == PlaceProjectionKind.TupleElement && pRight.Kind == PlaceProjectionKind.TupleElement)
+            {
+                if (pLeft.TupleElementIndex != pRight.TupleElementIndex)
+                    return false; // Distinct tuple slots do not overlap!
+            }
             else if (pLeft.Kind != pRight.Kind)
             {
                 return true;

@@ -13,24 +13,24 @@ public class ExplicitInterfaceTests
         [IntrinsicType("Unsized")]
         public interface Unsized : Layout;
 
-        intrinsic attribute IntrinsicType(Str& name);
+        intrinsic attribute IntrinsicType(name: Str&);
 
-        intrinsic attribute OperatorFunction(Str& name);
+        intrinsic attribute OperatorFunction(name: Str&);
 
         [IntrinsicType("UInt8")]
-        public struct uint8 { [IntrinsicFunction("UInt8.<u8>")] public literal u8(int v); }
+        public struct uint8 { [IntrinsicFunction("UInt8.<u8>")] public literal u8(v: int); }
 
         [IntrinsicType("NUInt")]
-        public struct nuint { [IntrinsicFunction("NUInt.<nu>")] public literal nu(int v); }
+        public struct nuint { [IntrinsicFunction("NUInt.<nu>")] public literal nu(v: int); }
 
         [IntrinsicType("Int8")]
-        public struct int8 { [IntrinsicFunction("Int8.<i8>")] public literal i8(int v); }
+        public struct int8 { [IntrinsicFunction("Int8.<i8>")] public literal i8(v: int); }
 
         [IntrinsicType("Int32")]
-        public struct int32 { [IntrinsicFunction("Int32.<i32>")] public literal i32(int v); }
+        public struct int32 { [IntrinsicFunction("Int32.<i32>")] public literal i32(v: int); }
 
         [IntrinsicType("Int64")]
-        public struct int64 { [IntrinsicFunction("Int64.<i64>")] public literal i64(int v); }
+        public struct int64 { [IntrinsicFunction("Int64.<i64>")] public literal i64(v: int); }
 
         [IntrinsicType("Slice")]
         public struct Slice<T, D : int = 1>;
@@ -41,24 +41,24 @@ public class ExplicitInterfaceTests
         [IntrinsicType("Reference")]
         public struct Reference<T> where T : Layout
         {
-            nuint raw;
-            Metadata<T> metadata;
+            raw: nuint;
+            metadata: Metadata<T>;
         }
 
         [IntrinsicType("Str")]
         public struct Str
         {
-            uint8[] data;
+            data: uint8[];
             [IntrinsicFunction("Str.<s>")]
-            public literal s(str v) -> Str&'static;
+            public literal s(v: str) -> Str&'static;
         }
-        intrinsic attribute IntrinsicFunction(Str& signature);
+        intrinsic attribute IntrinsicFunction(signature: Str&);
 
         [IntrinsicType("Pointer")]
         public struct Pointer<T> where T : Layout
         {
-            nuint addr;
-            Metadata<T> metadata;
+            addr: nuint;
+            metadata: Metadata<T>;
         }
 
         [IntrinsicType("ValueType")]
@@ -70,15 +70,15 @@ public class ExplicitInterfaceTests
         public interface Callable<TReturn, TParams...>
         {
             [OperatorFunction("Callable")]
-            func Invoke(this&, TParams args) -> TReturn;
+            func Invoke(this&, args: TParams) -> TReturn;
         }
 
         [IntrinsicType("Function")]
         public struct Function<TReturn, TParams...> : ValType, Callable<TReturn, TParams...>
         {
-            nuint codeAddress;
+            codeAddress: nuint;
             [IntrinsicFunction("Function.Invoke(TParams...)")]
-            func Callable.Invoke(this&, TParams args) -> TReturn;
+            func Callable.Invoke(this&, args: TParams) -> TReturn;
         }
         """;
 
@@ -93,9 +93,9 @@ public class ExplicitInterfaceTests
             [IntrinsicType("Unsized")]
             public interface Unsized : Layout;
 
-            intrinsic attribute IntrinsicType(Str& name);
+            intrinsic attribute IntrinsicType(name: Str&);
 
-            intrinsic attribute OperatorFunction(Str& name);
+            intrinsic attribute OperatorFunction(name: Str&);
 
             [IntrinsicType("ValueType")]
             public struct ValType;
@@ -124,14 +124,14 @@ public class ExplicitInterfaceTests
             [IntrinsicType("Reference")]
             public struct Reference<T> where T : Layout
             {
-                nuint raw;
-                Metadata<T> metadata;
+                raw: nuint;
+                metadata: Metadata<T>;
             }
 
             [IntrinsicType("Str")]
             public struct Str
             {
-                uint8[] data;
+                data: uint8[];
             }
 
             // Custom void type name: Unit
@@ -168,9 +168,9 @@ public class ExplicitInterfaceTests
             [IntrinsicType("Unsized")]
             public interface Unsized : Layout;
 
-            intrinsic attribute IntrinsicType(Str& name);
+            intrinsic attribute IntrinsicType(name: Str&);
 
-            intrinsic attribute OperatorFunction(Str& name);
+            intrinsic attribute OperatorFunction(name: Str&);
 
             [IntrinsicType("ValueType")]
             public struct ValType;
@@ -201,14 +201,14 @@ public class ExplicitInterfaceTests
             [IntrinsicType("Reference")]
             public struct MyRef<T> where T : Layout
             {
-                nuint raw;
-                Metadata<T> metadata;
+                raw: nuint;
+                metadata: Metadata<T>;
             }
 
             [IntrinsicType("Str")]
             public struct Str
             {
-                uint8[] data;
+                data: uint8[];
             }
 
             public interface Deref<TTarget>
@@ -233,17 +233,17 @@ public class ExplicitInterfaceTests
             public interface Add<T>
             {
                 [OperatorFunction("Addition")]
-                func Add(this, int32 right) -> int32;
+                func Add(this, right: int32) -> int32;
             }
 
             public struct Int32 : Add<Int32>
             {
-                func Add.Add(this, int32 right) -> int32 { return right; }
+                func Add.Add(this, right: int32) -> int32 { return right; }
             }
 
             public struct Host
             {
-                public func Test(Int32 a) -> ()
+                public func Test(a: Int32) -> ()
                 {
                     <Int32 as Add<Int32>>.Add(a, 2);
                 }
@@ -274,12 +274,12 @@ public class ExplicitInterfaceTests
             public interface Add
             {
                 [OperatorFunction("Addition")]
-                func Add(this, int32 right) -> int32;
+                func Add(this, right: int32) -> int32;
             }
 
             public struct Int32 : Add
             {
-                func Add.Add(this, int32 right) -> int32 { return right; }
+                func Add.Add(this, right: int32) -> int32 { return right; }
             }
 
             public struct Host
@@ -315,17 +315,17 @@ public class ExplicitInterfaceTests
             public interface Add
             {
                 [OperatorFunction("Addition")]
-                func Add(this, int32 right) -> int32;
+                func Add(this, right: int32) -> int32;
             }
 
             public struct Int32 : Add
             {
-                func Add.Add(this, int32 right) -> int32 { return right; }
+                func Add.Add(this, right: int32) -> int32 { return right; }
             }
 
             public struct Host
             {
-                public func Test(Int32 a) -> ()
+                public func Test(a: Int32) -> ()
                 {
                     <Int32 as Add>.Add(a, 2);
                 }
@@ -358,21 +358,21 @@ public class ExplicitInterfaceTests
             public interface Add
             {
                 [OperatorFunction("Addition")]
-                func Add(this, int32 right) -> int32;
+                func Add(this, right: int32) -> int32;
             }
 
             public struct Int32 : Add
             {
                 // Explicit interface implementation (priority 1)
-                func Add.Add(this, int32 right) -> int32 { return right; }
+                func Add.Add(this, right: int32) -> int32 { return right; }
 
                 // Ordinary method with same name (priority 2)
-                public func Add(this, int32 right) -> int32 { return right; }
+                public func Add(this, right: int32) -> int32 { return right; }
             }
 
             public struct Host
             {
-                public func Test(Int32 a) -> ()
+                public func Test(a: Int32) -> ()
                 {
                     <Int32 as Add>.Add(a, 2);
                 }
@@ -405,18 +405,18 @@ public class ExplicitInterfaceTests
             public interface Add
             {
                 [OperatorFunction("Addition")]
-                func Add(this, int32 right) -> int32;
+                func Add(this, right: int32) -> int32;
             }
 
             public struct Int32 : Add
             {
                 // Ordinary method only (no explicit Add.Add)
-                public func Add(this, int32 right) -> int32 { return right; }
+                public func Add(this, right: int32) -> int32 { return right; }
             }
 
             public struct Host
             {
-                public func Test(Int32 a) -> ()
+                public func Test(a: Int32) -> ()
                 {
                     <Int32 as Add>.Add(a, 2);
                 }
@@ -449,10 +449,10 @@ public class ExplicitInterfaceTests
             public interface Rot<T>
             {
                 [OperatorFunction("RotateLeft")]
-                func RotL(this, int32 count) -> int32;
+                func RotL(this, count: int32) -> int32;
 
                 [OperatorFunction("RotateRight")]
-                func RotR(this, int32 count) -> int32;
+                func RotR(this, count: int32) -> int32;
             }
 
             public interface Mut<T>
@@ -461,22 +461,22 @@ public class ExplicitInterfaceTests
                 func Inc(this mut&) -> int32;
 
                 [OperatorFunction("AdditionAssignment")]
-                func AddAssign(this mut&, int32 rhs) -> ();
+                func AddAssign(this mut&, rhs: int32) -> ();
             }
 
             public interface Idx<T, TIdx>
             {
                 [OperatorFunction("IndexerGetter")]
-                func Get(this&, int32 index) -> int32;
+                func Get(this&, index: int32) -> int32;
 
                 [OperatorFunction("IndexerSetter")]
-                func Set(this mut&, int32 val, int32 index) -> ();
+                func Set(this mut&, val: int32, index: int32) -> ();
             }
 
             public interface Cast<TFrom, TTo>
             {
                 [OperatorFunction("ImplicitCast")]
-                func ToInt64(int32 val) -> int64;
+                func ToInt64(val: int32) -> int64;
             }
             """);
 
@@ -517,18 +517,18 @@ public class ExplicitInterfaceTests
                 public interface Add
                 {
                     [OperatorFunction("Addition")]
-                    func Add(this, int32 b) -> int32;
+                    func Add(this, b: int32) -> int32;
                 }
             }
 
             public struct Int32 : Ops.Add
             {
-                func Ops.Add.Add(this, int32 b) -> int32 { return b; }
+                func Ops.Add.Add(this, b: int32) -> int32 { return b; }
             }
 
             public struct Host
             {
-                public func Test(Int32 a) -> ()
+                public func Test(a: Int32) -> ()
                 {
                     <Int32 as Ops.Add>.Add(a, 2);
                 }
@@ -567,17 +567,17 @@ public class ExplicitInterfaceTests
 
             public struct Widget : IRender
             {
-                public int32 id;
+                public id: int32;
                 public func Draw(this&) -> int32 { return 1; }
                 func IRender.Draw(this&) -> int32 { return 100; }
             }
 
             public func Run() -> int32
             {
-                Widget w = new Widget { id = 1 };
-                int32 direct = w.Draw();
-                int32 explicitCall = (w as IRender).Draw();
-                int32 defaultTag = (w as IRender).Tag();
+                let w: Widget = new Widget { id = 1 };
+                let direct: int32 = w.Draw();
+                let explicitCall: int32 = (w as IRender).Draw();
+                let defaultTag: int32 = (w as IRender).Tag();
                 return direct;
             }
             """);
@@ -595,13 +595,13 @@ public class ExplicitInterfaceTests
 
             public struct Widget : IRender
             {
-                public int32 id;
+                public id: int32;
                 func IRender.Draw(&this) -> int32 { return 100; }
             }
 
             public func Bad() -> ()
             {
-                Widget w = new Widget { id = 1 };
+                let w: Widget = new Widget { id = 1 };
                 w.Draw();
                 w.Tag();
             }
@@ -619,7 +619,7 @@ public class ExplicitInterfaceTests
             public interface Printable
             {
                 func Print(this&) -> int32;
-                int32 Tag { get; }
+                Tag: int32 { get; }
             }
 
             public noninherit interface CopyMarker
@@ -652,7 +652,7 @@ public class ExplicitInterfaceTests
             public struct UnrelatedStruct
             {
                 func Printable.Print(this&) -> int32 { return 1; }
-                int32 Printable.Tag { get { return 2; } }
+                Printable.Tag: int32 { get { return 2; } }
             }
 
             // 2. Extension does not implement Printable and target struct does not implement Printable
@@ -684,19 +684,19 @@ public class ExplicitInterfaceTests
             public interface Printable
             {
                 func Print(this&) -> int32;
-                int32 Tag { get; }
+                Tag: int32 { get; }
             }
 
             public unsealed struct BasePrintable : Printable
             {
                 func Printable.Print(this&) -> int32 { return 1; }
-                int32 Printable.Tag { get { return 10; } }
+                Printable.Tag: int32 { get { return 10; } }
             }
 
             public struct DerivedPrintable : BasePrintable
             {
                 func Printable.Print(this&) -> int32 { return 2; }
-                int32 Printable.Tag { get { return 20; } }
+                Printable.Tag: int32 { get { return 20; } }
             }
 
             public struct ExtTarget;
@@ -704,7 +704,7 @@ public class ExplicitInterfaceTests
             public extension ExtTarget : Printable
             {
                 func Printable.Print(this&) -> int32 { return 3; }
-                int32 Printable.Tag { get { return 30; } }
+                Printable.Tag: int32 { get { return 30; } }
             }
             """);
 

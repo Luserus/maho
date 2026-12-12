@@ -31,7 +31,7 @@ public class IncrementalCompilationTests : IDisposable
         string file1 = Path.Combine(testDir, "A.mh");
         string file2 = Path.Combine(testDir, "B.mh");
 
-        File.WriteAllText(file1, "public struct Point { public int32 X; }");
+        File.WriteAllText(file1, "public struct Point { public X: int32; }");
         File.WriteAllText(file2, "func GetOrigin() -> int32 { return 0; }");
 
         var comp1 = MahoCompiler.AnalyzeFiles([preludePath, file1, file2]);
@@ -49,7 +49,7 @@ public class IncrementalCompilationTests : IDisposable
         string fileB = Path.Combine(testDir, "B.mh");
         string fileC = Path.Combine(testDir, "C.mh");
 
-        File.WriteAllText(fileA, "public struct User { public int32 Id; }");
+        File.WriteAllText(fileA, "public struct User { public Id: int32; }");
         File.WriteAllText(fileB, "func GetUser() -> int32 { return 42; }");
         File.WriteAllText(fileC, "func PrintUser() { }");
 
@@ -130,7 +130,7 @@ public class IncrementalCompilationTests : IDisposable
 
         // Modify signature in file A (add parameter x: int32)
         System.Threading.Thread.Sleep(50);
-        File.WriteAllText(fileA, "func Greet(int32 x) -> int32 { return x; }");
+        File.WriteAllText(fileA, "func Greet(x: int32) -> int32 { return x; }");
 
         var comp2 = MahoCompiler.AnalyzeFiles([preludePath, fileA, fileB], cachedCompilation: comp1);
 
@@ -177,7 +177,7 @@ public class IncrementalCompilationTests : IDisposable
     [Fact]
     public void FromSource_FullReuseShortCircuit_ReturnsSameCompilation()
     {
-        string code = CompilerTestBed.FullPrelude + "\nfunc Add(int32 a, int32 b) -> int32 { return a; }";
+        string code = CompilerTestBed.FullPrelude + "\nfunc Add(a: int32, b: int32) -> int32 { return a; }";
         var comp1 = MahoCompiler.CompileSource(code);
         Assert.False(comp1.HasErrors);
 
@@ -251,7 +251,7 @@ public class IncrementalCompilationTests : IDisposable
 
         File.WriteAllText(macrosPath, "");
         File.WriteAllText(callerPath, """
-            func Id(int32 x) -> int32 { return x; }
+            func Id(x: int32) -> int32 { return x; }
             func Calc() -> int32 { return $Wrap(42); }
             """);
 
@@ -281,7 +281,7 @@ public class IncrementalCompilationTests : IDisposable
         string libPath = Path.Combine(testDir, "Lib.mh");
         string mainPath = Path.Combine(testDir, "Main.mh");
 
-        File.WriteAllText(libPath, "func NeedArg(int32 x) -> int32 { return x; }");
+        File.WriteAllText(libPath, "func NeedArg(x: int32) -> int32 { return x; }");
         File.WriteAllText(mainPath, "func Run() -> int32 { return NeedArg(); }");
 
         var comp1 = MahoCompiler.AnalyzeFiles([preludePath, libPath, mainPath]);
@@ -289,7 +289,7 @@ public class IncrementalCompilationTests : IDisposable
 
         // Edit Lib.mh in a way that keeps the same error in unchanged Main.mh -> must NOT duplicate
         System.Threading.Thread.Sleep(50);
-        File.WriteAllText(libPath, "func NeedArg(int32 y) -> int32 { return y + 1; }");
+        File.WriteAllText(libPath, "func NeedArg(y: int32) -> int32 { return y + 1; }");
 
         var comp2 = MahoCompiler.AnalyzeFiles([preludePath, libPath, mainPath], cachedCompilation: comp1);
         Assert.Single(comp2.GetSyntaxTree(mainPath)!.Diagnostics);
@@ -314,7 +314,7 @@ public class IncrementalCompilationTests : IDisposable
         File.WriteAllText(macrosPath, """
             public macro $box_val {
                 ($x: expr) => {
-                    MissingType __tmp = $x;
+                    let __tmp: MissingType = $x;
                     __tmp
                 };
             }
@@ -330,7 +330,7 @@ public class IncrementalCompilationTests : IDisposable
         File.WriteAllText(macrosPath, """
             public macro $box_val {
                 ($x: expr) => {
-                    int32 __tmp = $x;
+                    let __tmp: int32 = $x;
                     __tmp
                 };
             }
