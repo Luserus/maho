@@ -11,7 +11,7 @@ internal sealed class MemberBlockDeclaration : Member
     /// <summary> Opening brace token. </summary>
     public Token OpenBrace { get; }
     /// <summary> Members contained in the block. </summary>
-    public IReadOnlyList<Member> Members { get; }
+    public IReadOnlyList<Member> Members { get; internal set; }
     /// <summary> Closing brace token. </summary>
     public Token CloseBrace { get; }
 

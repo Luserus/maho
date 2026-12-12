@@ -17,5 +17,6 @@ internal enum SemanticTypeKind : byte
     Generic,
     Alias,
     Conformance,
-    DerivedSelf
+    DerivedSelf,
+    Lifetime
 }

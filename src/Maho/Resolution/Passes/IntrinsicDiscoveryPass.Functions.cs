@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using Maho.Syntax;
 using Maho.Text;
@@ -7,6 +8,9 @@ namespace Maho.Resolution;
 
 internal sealed partial class IntrinsicDiscoveryPass
 {
+    /// <summary>
+    /// Scans all discovered method symbols for <c>[OperatorFunction]</c> attributes and validates and registers each operator.
+    /// </summary>
     private void DiscoverAndValidateOperatorFunctions()
     {
         var allMethods = context.MethodSymbols;
@@ -29,6 +33,9 @@ internal sealed partial class IntrinsicDiscoveryPass
         }
     }
 
+    /// <summary>
+    /// Validates the signature and enclosing interface of an <c>[OperatorFunction]</c>-annotated method and registers it in <see cref="DiscoveredOperators"/>.
+    /// </summary>
     private void ValidateAndRegisterOperatorFunction(MethodSymbol method, AttributeApplication app)
     {
         if (method.Parent is null)
@@ -92,21 +99,8 @@ internal sealed partial class IntrinsicDiscoveryPass
             case OperatorKind.GreaterThanOrEqual:
             case OperatorKind.LogicalAnd:
             case OperatorKind.LogicalOr:
-                if (!isStatic)
-                {
-                    context.Diagnostics.ReportInvalidOperatorFunctionSignature(sigSpan, fullName, "must be declared static", source);
+                if (!ValidateValueReceiverOperator(sigSpan, fullName, method, isStatic, hasReceiver, paramCount, expectedNonReceiverParams: 1, isVoidReturn))
                     return;
-                }
-                if (paramCount != 2)
-                {
-                    context.Diagnostics.ReportInvalidOperatorFunctionSignature(sigSpan, fullName, "must accept exactly 2 parameters", source);
-                    return;
-                }
-                if (isVoidReturn)
-                {
-                    context.Diagnostics.ReportInvalidOperatorFunctionSignature(sigSpan, fullName, "return type cannot be void", source);
-                    return;
-                }
                 break;
 
             // Unary non-mutating
@@ -114,21 +108,8 @@ internal sealed partial class IntrinsicDiscoveryPass
             case OperatorKind.UnaryPositive:
             case OperatorKind.LogicalNot:
             case OperatorKind.BitwiseNot:
-                if (!isStatic)
-                {
-                    context.Diagnostics.ReportInvalidOperatorFunctionSignature(sigSpan, fullName, "must be declared static", source);
+                if (!ValidateValueReceiverOperator(sigSpan, fullName, method, isStatic, hasReceiver, paramCount, expectedNonReceiverParams: 0, isVoidReturn))
                     return;
-                }
-                if (paramCount != 1)
-                {
-                    context.Diagnostics.ReportInvalidOperatorFunctionSignature(sigSpan, fullName, "must accept exactly 1 parameter", source);
-                    return;
-                }
-                if (isVoidReturn)
-                {
-                    context.Diagnostics.ReportInvalidOperatorFunctionSignature(sigSpan, fullName, "return type cannot be void", source);
-                    return;
-                }
                 break;
 
             // Cast operators
@@ -226,6 +207,7 @@ internal sealed partial class IntrinsicDiscoveryPass
             // Dereference & IndirectMemberAccess
             case OperatorKind.Dereference:
             case OperatorKind.IndirectMemberAccess:
+            case OperatorKind.IndirectMemberAccessMut:
                 if (isStatic)
                 {
                     context.Diagnostics.ReportInvalidOperatorFunctionSignature(sigSpan, fullName, "must be declared as an instance method", source);
@@ -496,6 +478,9 @@ internal sealed partial class IntrinsicDiscoveryPass
         return true;
     }
 
+    /// <summary>
+    /// Returns whether <paramref name="parentHandle"/> refers to a registered intrinsic type symbol.
+    /// </summary>
     private bool IsDeclaredInsideIntrinsicType(SymbolHandle parentHandle)
     {
         if (context.GetSymbol(parentHandle) is not TypeSymbol)
@@ -510,6 +495,9 @@ internal sealed partial class IntrinsicDiscoveryPass
         return false;
     }
 
+    /// <summary>
+    /// Discovers methods and top-level functions marked with <c>[IntrinsicFunction]</c>, validates their signatures and syscall contracts, and marks them <see cref="FunctionFlags.Intrinsic"/>.
+    /// </summary>
     private void DiscoverAndValidateIntrinsicFunctions()
     {
         foreach (var method in context.MethodSymbols)
@@ -543,6 +531,11 @@ internal sealed partial class IntrinsicDiscoveryPass
 
                     method.Flags |= FunctionFlags.Intrinsic;
                     method.IntrinsicSignature = sig;
+                    var methodHandle = ResolutionContext.GetHandle(method);
+                    if (KnownIntrinsics.TryGetIntrinsicFunctionKind(sig.AsSpan(), out var fnKind))
+                        context.DiscoveredOperators.RegisterIntrinsicFunction(methodHandle, fnKind);
+                    if (method.Flags.HasFlag(FunctionFlags.Literal) && TryExtractLiteralSuffix(sig, out var litSuffix))
+                        method.LiteralSuffix = litSuffix;
                 }
             }
         }
@@ -562,13 +555,187 @@ internal sealed partial class IntrinsicDiscoveryPass
                     if (!TryExtractIntrinsicSignature(app, KnownIntrinsics.IntrinsicFunctionAttribute, function.Syntax?.GetSource(), out var sig))
                         continue;
 
+                    if (KnownIntrinsics.IsSysIntrinsicSignature(sig))
+                    {
+                        if (!KnownIntrinsics.TryGetSysContract(sig, out var sysContract))
+                        {
+                            context.Diagnostics.ReportInvalidIntrinsicAttributeSignature(
+                                app.GetSpan() ?? default,
+                                $"unknown syscall intrinsic signature '{sig}'",
+                                function.Syntax?.GetSource(),
+                                KnownIntrinsics.IntrinsicFunctionAttribute);
+                            continue;
+                        }
+
+                        function.SysContract = sysContract;
+
+                        if (!function.Flags.HasFlag(FunctionFlags.UnsafeOnly))
+                        {
+                            context.Diagnostics.ReportIntrinsicAbiMismatch(
+                                function.Syntax?.Signature.Identifier.GetSpan() ?? default,
+                                function.Name.Text,
+                                sig,
+                                "syscall intrinsics must be marked 'unsafeonly'",
+                                function.Syntax?.GetSource());
+                        }
+
+                        if (function.GenericParameters.Count > 0)
+                        {
+                            context.Diagnostics.ReportIntrinsicAbiMismatch(
+                                function.Syntax?.Signature.Identifier.GetSpan() ?? default,
+                                function.Name.Text,
+                                sig,
+                                "syscall intrinsics cannot declare generic parameters",
+                                function.Syntax?.GetSource());
+                        }
+                    }
+
                     function.Flags |= FunctionFlags.Intrinsic;
                     function.IntrinsicSignature = sig;
+                    if (function.Flags.HasFlag(FunctionFlags.Literal) && TryExtractLiteralSuffix(sig, out var fnLitSuffix))
+                        function.LiteralSuffix = fnLitSuffix;
                 }
             }
         }
     }
 
+    /// <summary>
+    /// Discovers methods and functions marked with <c>[IntrinsicConstFunc]</c>, binds their compile-time evaluation contracts, and marks them <c>const</c>, <c>constonly</c>, and <c>intrinsic</c>.
+    /// </summary>
+    private void DiscoverAndValidateIntrinsicConstFunctions()
+    {
+        var constFuncAttr = context.DiscoveredOperators.IntrinsicConstFuncAttribute;
+        if (constFuncAttr is null)
+            return;
+
+        foreach (var method in context.MethodSymbols)
+        {
+            if (method.Syntax?.Attributes is not { Count: > 0 } attrLists)
+                continue;
+
+            bool hasReceiver = !method.Flags.HasFlag(FunctionFlags.Static);
+            if (ValidateAndBindConstIntrinsic(
+                attrLists, constFuncAttr, ResolutionContext.GetHandle(method), method.Name.Text,
+                method.Flags, method.Parameters, hasReceiver,
+                method.Syntax?.Signature.Identifier.GetSpan(), method.Syntax?.GetSource(),
+                out var sig))
+            {
+                method.Flags |= FunctionFlags.Const | FunctionFlags.ConstOnly | FunctionFlags.Intrinsic;
+                method.IntrinsicConstSignature = sig;
+            }
+        }
+
+        foreach (var function in context.FunctionSymbols)
+        {
+            if (function.Syntax?.Attributes is not { Count: > 0 } attrLists)
+                continue;
+
+            if (ValidateAndBindConstIntrinsic(
+                attrLists, constFuncAttr, ResolutionContext.GetHandle(function), function.Name.Text,
+                function.Flags, function.Parameters, hasReceiver: false,
+                function.Syntax?.Signature.Identifier.GetSpan(), function.Syntax?.GetSource(),
+                out var sig))
+            {
+                function.Flags |= FunctionFlags.Const | FunctionFlags.ConstOnly | FunctionFlags.Intrinsic;
+                function.IntrinsicConstSignature = sig;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Checks <paramref name="attrLists"/> for <c>[IntrinsicConstFunc]</c>, validates the const hook contract and parameter arity, and binds the hook for <paramref name="handle"/>.
+    /// </summary>
+    private bool ValidateAndBindConstIntrinsic(
+        IReadOnlyList<AttributeListSyntax> attrLists,
+        AttributeSymbol constFuncAttr,
+        SymbolHandle handle,
+        string symbolName,
+        FunctionFlags flags,
+        IReadOnlyList<SymbolHandle> parameters,
+        bool hasReceiver,
+        TextSpan? identSpan,
+        SourceText? source,
+        out string signature)
+    {
+        signature = string.Empty;
+        foreach (var list in attrLists)
+        {
+            foreach (var app in list.Attributes)
+            {
+                if (!MatchesAttributeName(app, KnownIntrinsics.IntrinsicConstFuncAttribute, constFuncAttr))
+                    continue;
+
+                if (!TryExtractIntrinsicSignature(app, KnownIntrinsics.IntrinsicConstFuncAttribute, source, out var sig))
+                    continue;
+
+                var attrSpan = app.GetSpan() ?? default;
+                if (!Const.BuiltinConstIntrinsics.TryGetConstHook(sig, out var contract) || contract is null)
+                {
+                    context.Diagnostics.ReportInvalidIntrinsicAttributeSignature(
+                        attrSpan,
+                        $"unknown intrinsic const signature '{sig}'",
+                        source,
+                        KnownIntrinsics.IntrinsicConstFuncAttribute);
+                    return false;
+                }
+
+                if (!flags.HasFlag(FunctionFlags.ConstOnly))
+                {
+                    context.Diagnostics.ReportInvalidIntrinsicAttributeSignature(
+                        identSpan ?? attrSpan,
+                        $"intrinsic const hook '{symbolName}' marked with [{KnownIntrinsics.IntrinsicConstFuncAttribute}] must be marked 'constonly'",
+                        source,
+                        KnownIntrinsics.IntrinsicConstFuncAttribute);
+                    return false;
+                }
+
+                if (hasReceiver != contract.ExpectsReceiver)
+                {
+                    context.Diagnostics.ReportInvalidIntrinsicAttributeSignature(
+                        identSpan ?? attrSpan,
+                        $"'{symbolName}' with intrinsic const signature '{sig}' {(contract.ExpectsReceiver ? "requires an instance receiver ('this'/'this&'/'this mut&')" : "must be static / non-receiver")}",
+                        source,
+                        KnownIntrinsics.IntrinsicConstFuncAttribute);
+                    return false;
+                }
+
+                int valueParamCount = parameters.Count - (hasReceiver ? 1 : 0);
+                if (valueParamCount < contract.MinArgs || valueParamCount > contract.MaxArgs)
+                {
+                    string expectedRange = contract.MinArgs == contract.MaxArgs
+                        ? contract.MinArgs.ToString()
+                        : $"{contract.MinArgs}..{contract.MaxArgs}";
+                    context.Diagnostics.ReportInvalidIntrinsicAttributeSignature(
+                        identSpan ?? attrSpan,
+                        $"'{symbolName}' with intrinsic const signature '{sig}' expects {expectedRange} parameter(s), found {valueParamCount}",
+                        source,
+                        KnownIntrinsics.IntrinsicConstFuncAttribute);
+                    return false;
+                }
+
+                context.DiscoveredOperators.BindConstFunc(handle, sig, contract);
+                signature = sig;
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Returns whether <paramref name="handle"/> refers to a <c>constonly</c> type or nested type symbol.
+    /// </summary>
+    private bool IsConstTypeSymbol(SymbolHandle handle) =>
+        context.GetSymbol(handle) switch
+        {
+            TypeSymbol ts => ts.Flags.HasFlag(TypeFlags.ConstOnly),
+            NestedTypeSymbol nts => nts.Flags.HasFlag(TypeFlags.ConstOnly),
+            _ => false
+        };
+
+    /// <summary>
+    /// Discovers properties marked with <c>[IntrinsicProperty]</c>, verifies they are inside intrinsic types, and marks them intrinsic without backing storage.
+    /// </summary>
     private void DiscoverAndValidateIntrinsicProperties()
     {
         foreach (var prop in context.PropertySymbols)
@@ -600,11 +767,236 @@ internal sealed partial class IntrinsicDiscoveryPass
                     prop.Flags |= FunctionFlags.Intrinsic;
                     prop.IntrinsicSignature = sig;
                     prop.HasBacking = false;
+                    if (KnownIntrinsics.TryGetIntrinsicPropertyKind(sig.AsSpan(), out var propKind))
+                        context.DiscoveredOperators.RegisterIntrinsicProperty(ResolutionContext.GetHandle(prop), propKind);
                 }
             }
         }
     }
 
+    /// <summary>
+    /// Discovers properties marked with <c>[IntrinsicConstProperty]</c>, validates their compile-time hook signature and receiver mode,
+    /// binds their handlers, and marks them <c>const</c>, <c>constonly</c>, and <c>intrinsic</c> without backing storage.
+    /// </summary>
+    private void DiscoverAndValidateIntrinsicConstProperties()
+    {
+        var constPropAttr = context.DiscoveredOperators.IntrinsicConstPropertyAttribute;
+        if (constPropAttr is null)
+            return;
+
+        foreach (var prop in context.PropertySymbols)
+        {
+            if (prop.Syntax?.Attributes is not { Count: > 0 } attrLists)
+                continue;
+
+            foreach (var list in attrLists)
+            {
+                foreach (var app in list.Attributes)
+                {
+                    if (!MatchesAttributeName(app, KnownIntrinsics.IntrinsicConstPropertyAttribute, constPropAttr))
+                        continue;
+
+                    if (!TryExtractIntrinsicSignature(app, KnownIntrinsics.IntrinsicConstPropertyAttribute, prop.Syntax?.GetSource(), out var sig))
+                        continue;
+
+                    var attrSpan = app.GetSpan() ?? default;
+                    var identSpan = prop.Syntax?.Identifier.GetSpan();
+                    var source = prop.Syntax?.GetSource();
+
+                    if (!Const.BuiltinConstIntrinsics.TryGetConstPropertyHook(sig, out var contract) || contract is null)
+                    {
+                        context.Diagnostics.ReportInvalidIntrinsicAttributeSignature(
+                            attrSpan,
+                            $"unknown intrinsic const property signature '{sig}'",
+                            source,
+                            KnownIntrinsics.IntrinsicConstPropertyAttribute);
+                        break;
+                    }
+
+                    if (!prop.Flags.HasFlag(FunctionFlags.ConstOnly) && !prop.GetterFlags.HasFlag(FunctionFlags.ConstOnly))
+                    {
+                        context.Diagnostics.ReportInvalidIntrinsicAttributeSignature(
+                            identSpan ?? attrSpan,
+                            $"intrinsic const property '{prop.Name.Text}' marked with [{KnownIntrinsics.IntrinsicConstPropertyAttribute}] must be marked 'constonly'",
+                            source,
+                            KnownIntrinsics.IntrinsicConstPropertyAttribute);
+                        break;
+                    }
+
+                    bool hasReceiver = !prop.Flags.HasFlag(FunctionFlags.Static);
+                    if (hasReceiver != contract.ExpectsReceiver)
+                    {
+                        context.Diagnostics.ReportInvalidIntrinsicAttributeSignature(
+                            identSpan ?? attrSpan,
+                            $"property '{prop.Name.Text}' with intrinsic const signature '{sig}' {(contract.ExpectsReceiver ? "requires an instance receiver" : "must be marked 'static'")}",
+                            source,
+                            KnownIntrinsics.IntrinsicConstPropertyAttribute);
+                        break;
+                    }
+
+                    prop.Flags |= FunctionFlags.Const | FunctionFlags.ConstOnly | FunctionFlags.Intrinsic;
+                    prop.GetterFlags |= FunctionFlags.Const | FunctionFlags.ConstOnly | FunctionFlags.Intrinsic;
+                    prop.IntrinsicConstSignature = sig;
+                    prop.HasBacking = false;
+                    context.DiscoveredOperators.BindConstFunc(ResolutionContext.GetHandle(prop), sig, contract);
+                    break;
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// Validates <c>[IntrinsicMacro("...")]</c> attribute contracts on declarative <c>macro</c> and procedural <c>procmacro</c> declarations.
+    /// </summary>
+    private void DiscoverAndValidateIntrinsicMacros()
+    {
+        var macroAttr = context.DiscoveredOperators.IntrinsicMacroAttribute;
+        if (macroAttr is null)
+            return;
+
+        foreach (var macro in context.MacroSymbols)
+        {
+            if (macro.Syntax?.Attributes is not { Count: > 0 } attrLists)
+                continue;
+
+            foreach (var list in attrLists)
+            {
+                foreach (var app in list.Attributes)
+                {
+                    if (!MatchesAttributeName(app, KnownIntrinsics.IntrinsicMacroAttribute, macroAttr))
+                        continue;
+
+                    var source = macro.Syntax.GetSource();
+                    if (!TryExtractIntrinsicSignature(app, KnownIntrinsics.IntrinsicMacroAttribute, source, out var kind))
+                        break;
+
+                    var span = app.Arguments.Count > 0 ? app.Arguments[0].GetSpan() ?? app.GetSpan() ?? default : app.GetSpan() ?? default;
+                    if (!KnownIntrinsics.TryGetIntrinsicMacroKind(kind.AsSpan(), out var macroKind))
+                    {
+                        context.Diagnostics.ReportInvalidIntrinsicAttributeSignature(
+                            span,
+                            $"unknown intrinsic macro kind '{kind}'",
+                            source,
+                            KnownIntrinsics.IntrinsicMacroAttribute);
+                    }
+                    else if (macroKind == IntrinsicMacroKind.Derive)
+                    {
+                        context.Diagnostics.ReportInvalidIntrinsicAttributeSignature(
+                            span,
+                            $"intrinsic macro '{kind}' must be declared as 'procmacro attribute ${kind}(...)'",
+                            source,
+                            KnownIntrinsics.IntrinsicMacroAttribute);
+                    }
+                    else
+                    {
+                        context.DiscoveredOperators.RegisterIntrinsicMacro(ResolutionContext.GetHandle(macro), macroKind);
+                    }
+                    break;
+                }
+            }
+        }
+
+        foreach (var procMacro in context.ProcMacroSymbols)
+        {
+            if (procMacro.Syntax?.Attributes is not { Count: > 0 } attrLists)
+                continue;
+
+            foreach (var list in attrLists)
+            {
+                foreach (var app in list.Attributes)
+                {
+                    if (!MatchesAttributeName(app, KnownIntrinsics.IntrinsicMacroAttribute, macroAttr))
+                        continue;
+
+                    var source = procMacro.Syntax.GetSource();
+                    if (!TryExtractIntrinsicSignature(app, KnownIntrinsics.IntrinsicMacroAttribute, source, out var kind))
+                        break;
+
+                    var span = app.Arguments.Count > 0 ? app.Arguments[0].GetSpan() ?? app.GetSpan() ?? default : app.GetSpan() ?? default;
+                    if (!KnownIntrinsics.TryGetIntrinsicMacroKind(kind.AsSpan(), out var procMacroKind))
+                    {
+                        context.Diagnostics.ReportInvalidIntrinsicAttributeSignature(
+                            span,
+                            $"unknown intrinsic macro kind '{kind}'",
+                            source,
+                            KnownIntrinsics.IntrinsicMacroAttribute);
+                    }
+                    else if (procMacroKind != IntrinsicMacroKind.Derive || procMacro.Syntax.MacroKind != ProcMacroKind.Attribute)
+                    {
+                        context.Diagnostics.ReportInvalidIntrinsicAttributeSignature(
+                            span,
+                            procMacroKind == IntrinsicMacroKind.Derive
+                                ? $"intrinsic macro '{kind}' must be declared as 'procmacro attribute'"
+                                : $"intrinsic macro '{kind}' must be declared as declarative 'macro'",
+                            source,
+                            KnownIntrinsics.IntrinsicMacroAttribute);
+                    }
+                    else
+                    {
+                        context.DiscoveredOperators.RegisterIntrinsicMacro(ResolutionContext.GetHandle(procMacro), procMacroKind);
+                    }
+                    break;
+                }
+            }
+        }
+    }
+
+    private static bool TryExtractLiteralSuffix(string signature, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out string? suffix)
+    {
+        int startAngle = signature.IndexOf('<');
+        int endAngle = signature.IndexOf('>');
+        if (startAngle >= 0 && endAngle > startAngle + 1)
+        {
+            suffix = signature.Substring(startAngle + 1, endAngle - startAngle - 1);
+            return true;
+        }
+        suffix = null;
+        return false;
+    }
+
+    /// <summary>
+    /// Validates that an operator method takes a non-static raw <c>this</c> value receiver, the expected parameter count, and a non-void return type.
+    /// </summary>
+    private bool ValidateValueReceiverOperator(
+        TextSpan sigSpan,
+        string fullName,
+        MethodSymbol method,
+        bool isStatic,
+        bool hasReceiver,
+        int paramCount,
+        int expectedNonReceiverParams,
+        bool isVoidReturn)
+    {
+        var source = method.Syntax?.GetSource();
+        if (isStatic || !hasReceiver)
+        {
+            context.Diagnostics.ReportInvalidOperatorFunctionSignature(sigSpan, fullName, "must take a 'this' value receiver", source);
+            return false;
+        }
+        if (method.Syntax?.Signature.Parameters is not [{ Declarator: { IsReceiver: true, ReceiverKind: ReceiverKind.Value } }, ..])
+        {
+            context.Diagnostics.ReportInvalidOperatorFunctionSignature(sigSpan, fullName, "must take a raw 'this' value receiver", source);
+            return false;
+        }
+        if (paramCount != expectedNonReceiverParams)
+        {
+            string message = expectedNonReceiverParams == 0
+                ? "cannot accept parameters besides 'this'"
+                : $"must accept {expectedNonReceiverParams} parameter besides 'this'";
+            context.Diagnostics.ReportInvalidOperatorFunctionSignature(sigSpan, fullName, message, source);
+            return false;
+        }
+        if (isVoidReturn)
+        {
+            context.Diagnostics.ReportInvalidOperatorFunctionSignature(sigSpan, fullName, "return type cannot be void", source);
+            return false;
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// Returns whether <paramref name="type"/> represents the empty tuple (<c>()</c>) void type syntax.
+    /// </summary>
     private bool IsVoidType(TypeSyntax type, Scope scope)
     {
         if (type is TupleType tuple && tuple.Elements.Count == 0)
@@ -613,6 +1005,9 @@ internal sealed partial class IntrinsicDiscoveryPass
         return false;
     }
 
+    /// <summary>
+    /// Returns whether <paramref name="type"/> represents a reference or alias-modifier type syntax.
+    /// </summary>
     private bool IsReferenceType(TypeSyntax type, Scope scope)
     {
         while (type is GroupedType grouped)
@@ -644,6 +1039,9 @@ internal sealed partial class IntrinsicDiscoveryPass
         return false;
     }
 
+    /// <summary>
+    /// Checks whether <paramref name="app"/> matches <paramref name="expectedName"/> or the discovered <paramref name="candidateAttr"/> name.
+    /// </summary>
     private static bool MatchesAttributeName(AttributeApplication app, string expectedName, AttributeSymbol? candidateAttr)
     {
         ReadOnlySpan<char> nameSpan = app.Name switch

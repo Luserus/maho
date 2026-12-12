@@ -4,6 +4,7 @@ namespace Maho.Server;
 
 internal static class DiagnosticWireMapper
 {
+    /// <summary>Maps an internal compiler <see cref="DiagnosticInfo"/> to a serializable <see cref="CompilerDiagnostic"/> wire DTO.</summary>
     public static CompilerDiagnostic ToWireDiagnostic(DiagnosticInfo diagnostic) => new(
         diagnostic.Code,
         diagnostic.Message,
@@ -17,6 +18,7 @@ internal static class DiagnosticWireMapper
             [.. suggestion.Edits.Select(edit => new CompilerTextEdit(ToWireSpan(edit.Span), edit.NewText, edit.FilePath))]))],
         diagnostic.MacroTrace is null ? null : ToWireMacroTrace(diagnostic.MacroTrace));
 
+    /// <summary>Recursively maps a <see cref="MacroExpansionTraceInfo"/> chain to a <see cref="CompilerMacroTrace"/> wire DTO.</summary>
     public static CompilerMacroTrace ToWireMacroTrace(MacroExpansionTraceInfo trace) => new(
         trace.MacroName,
         ToWireSpan(trace.InvocationSpan),
@@ -25,6 +27,7 @@ internal static class DiagnosticWireMapper
         trace.DefinitionFilePath,
         trace.Parent is null ? null : ToWireMacroTrace(trace.Parent));
 
+    /// <summary>Maps an internal <see cref="TextSpanInfo"/> to a <see cref="CompilerTextSpan"/> wire DTO.</summary>
     public static CompilerTextSpan ToWireSpan(TextSpanInfo span) => new(
         span.Start,
         span.Length,

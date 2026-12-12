@@ -15,6 +15,7 @@ internal sealed class MacroArmSyntax : SyntaxNode
     /// <summary> The terminating semicolon token if present. </summary>
     public Token? Semicolon { get; }
 
+    /// <summary> Initializes a new macro arm syntax node. </summary>
     public MacroArmSyntax(MacroPatternSyntax? pattern, Token? arrowToken, MacroTemplateSyntax template, Token? semicolon)
     {
         Pattern = pattern;

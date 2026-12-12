@@ -900,16 +900,15 @@ public sealed partial class ParserTests
     }
 
     [Fact]
-    public void Parse_GlobalAndConstBlocks_PreserveAttachedKeywordAndMembers()
+    public void Parse_GlobalBlockAndConstExpression_PreserveKeywordsAndChildren()
     {
         TopLevelBlockDeclaration block = Assert.IsType<TopLevelBlockDeclaration>(ParseSingleTopLevel("""
             global
             {
                 public struct Example
                 {
-                    const
                     {
-                        func Func() -> () { }
+                        const func Func() -> int { return const { 1 + 2 }; }
                     }
                 }
             }
@@ -921,10 +920,14 @@ public sealed partial class ParserTests
         TopLevelTypeDeclaration topLevelType = Assert.IsType<TopLevelTypeDeclaration>(Assert.Single(block.Members));
         TypeBlockBody typeBody = Assert.IsType<TypeBlockBody>(topLevelType.Type.Body);
         MemberBlockDeclaration memberBlock = Assert.IsType<MemberBlockDeclaration>(Assert.Single(typeBody.Members));
+        Assert.Null(memberBlock.AttachedKeyword);
 
-        Assert.NotNull(memberBlock.AttachedKeyword);
-        Assert.Equal("const", memberBlock.AttachedKeyword.Value);
-        Assert.IsType<MemberFunctionDeclaration>(Assert.Single(memberBlock.Members));
+        MemberFunctionDeclaration fnDecl = Assert.IsType<MemberFunctionDeclaration>(Assert.Single(memberBlock.Members));
+        Assert.Contains(fnDecl.Function.Signature.Modifiers, m => m.MatchingKind == MatchingKeywordKind.Const);
+        FunctionBlockBody fnBody = Assert.IsType<FunctionBlockBody>(fnDecl.Function.Body);
+        LocalReturnStatement retStmt = Assert.IsType<LocalReturnStatement>(Assert.Single(fnBody.Locals));
+        ConstExpression constExpr = Assert.IsType<ConstExpression>(retStmt.Statement.Expression);
+        Assert.Equal("const", constExpr.ConstKeyword.Value);
     }
 
     [Fact]

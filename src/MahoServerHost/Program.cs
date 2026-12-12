@@ -16,11 +16,15 @@ namespace Maho.Server;
 /// </summary>
 public static class MahoServerDaemon
 {
+    private sealed record CachedCompilationEntry(Compilation Compilation, long WatchGeneration);
+
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
-    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, Compilation> CompilationCache = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, CachedCompilationEntry> CompilationCache = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly ServerWatchManager WatchManager = new();
     private const string AnsiReset = "\u001b[0m";
     private const string AnsiRed = "\u001b[31;1m";
 
+    /// <summary>Determines whether ANSI colors should be enabled for server error output based on mode and <c>NO_COLOR</c>.</summary>
     private static bool ShouldUseColors(string? colorMode) => colorMode switch
     {
         "never" or "false" or "off" => false,
@@ -30,8 +34,15 @@ public static class MahoServerDaemon
         _ => Environment.GetEnvironmentVariable("NO_COLOR") == null
     };
 
+    /// <summary>Wraps <paramref name="text"/> in ANSI bold red when <paramref name="useColors"/> is enabled.</summary>
     private static string FormatError(string text, bool useColors) => useColors ? $"{AnsiRed}{text}{AnsiReset}" : text;
 
+    /// <summary>
+    /// Entry point for the <c>maho-server</c> daemon; registers the named-pipe endpoint, services compilation,
+    /// watch, and tooling connections, and exits on shutdown or idle timeout.
+    /// </summary>
+    /// <param name="args">Command-line arguments configuring pipe name, version, idle timeout, and color mode.</param>
+    /// <returns>Process exit code (<c>0</c> on clean exit, <c>1</c> on argument or fatal runtime error).</returns>
     public static int Main(string[] args)
     {
         if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS())
@@ -54,6 +65,7 @@ public static class MahoServerDaemon
         var connections = new List<Task>();
         DateTimeOffset lastActivityUtc = DateTimeOffset.UtcNow;
         bool servedRequest = false;
+        bool hadConnections = false;
 
         CompilerServerRegistry.Register(new CompilerServerRegistration(pipeName, identity.Version, identity.Fingerprint));
 
@@ -62,16 +74,19 @@ public static class MahoServerDaemon
             while (!shutdown.IsCancellationRequested)
             {
                 connections.RemoveAll(c => c.IsCompleted);
+                if (hadConnections && connections.Count == 0)
+                    lastActivityUtc = DateTimeOffset.UtcNow;
+                hadConnections = connections.Count > 0;
 
-                // Check idle timeout
-                if (idleTimeout is { } timeout && servedRequest && connections.Count == 0)
+                // Check idle timeout (suppressed while any watch subscriber or request connection is active)
+                if (idleTimeout is { } timeout && servedRequest && connections.Count == 0 && WatchManager.ActiveSubscriberCount == 0)
                 {
                     if (DateTimeOffset.UtcNow - lastActivityUtc >= timeout)
                         return 0;
                 }
 
                 CancellationTokenSource acceptCts;
-                if (idleTimeout is { } t && connections.Count == 0)
+                if (idleTimeout is { } t && connections.Count == 0 && WatchManager.ActiveSubscriberCount == 0)
                 {
                     TimeSpan remaining = servedRequest
                         ? (lastActivityUtc + t) - DateTimeOffset.UtcNow
@@ -141,6 +156,10 @@ public static class MahoServerDaemon
         }
     }
 
+    /// <summary>
+    /// Handles a single named-pipe client connection, dispatching control, watch subscription, tooling query,
+    /// or project compilation requests.
+    /// </summary>
     private static void HandleConnection(NamedPipeServerStream pipe, CompilerIdentity identity, CancellationTokenSource shutdown, bool useColors)
     {
         using (pipe)
@@ -167,6 +186,12 @@ public static class MahoServerDaemon
                         return;
                     }
 
+                    if (string.Equals(method, "watch/subscribe", StringComparison.Ordinal))
+                    {
+                        WatchManager.HandleSubscriptionAsync(reader, writer, line, JsonOptions, shutdown.Token).GetAwaiter().GetResult();
+                        return;
+                    }
+
                     if (method != null && (method.StartsWith("textDocument/", StringComparison.Ordinal) ||
                                            string.Equals(method, "tooling/analyze", StringComparison.Ordinal)))
                     {
@@ -183,7 +208,10 @@ public static class MahoServerDaemon
                 var compilationOptions = BuildCompilationOptions(request.Options, request.ModuleName);
 
                 string cacheKey = GetCacheKey(request.Options, request.ProjectName, request.SourcePaths);
-                CompilationCache.TryGetValue(cacheKey, out var cachedComp);
+                long watchGen = WatchManager.UpdateAndGetCacheGeneration(cacheKey, request.WatchPaths);
+                Compilation? cachedComp = null;
+                if (CompilationCache.TryGetValue(cacheKey, out var cachedEntry) && cachedEntry.WatchGeneration == watchGen)
+                    cachedComp = cachedEntry.Compilation;
 
                 var compilation = MahoCompiler.AnalyzeFiles(
                     request.SourcePaths,
@@ -192,7 +220,7 @@ public static class MahoServerDaemon
                     request.ProjectName,
                     cachedCompilation: cachedComp);
 
-                CompilationCache[cacheKey] = compilation;
+                CompilationCache[cacheKey] = new CachedCompilationEntry(compilation, watchGen);
 
                 var filesList = BuildFileResults(compilation);
 
@@ -226,6 +254,7 @@ public static class MahoServerDaemon
         }
     }
 
+    /// <summary>Converts wire <see cref="CompilerOptions"/> and module identity into compiler-internal <see cref="CompilationOptions"/>.</summary>
     private static CompilationOptions BuildCompilationOptions(CompilerOptions opts, string? moduleName) => new()
     {
         ColorMode = (DiagnosticColorMode)opts.ColorMode,
@@ -242,9 +271,11 @@ public static class MahoServerDaemon
         MacroRecursionLimit = opts.MacroRecursionLimit
     };
 
+    /// <summary>Computes the compilation cache key from project file, root directory, project name, or first source path.</summary>
     private static string GetCacheKey(CompilerOptions opts, string? projectName, string[] sourcePaths) =>
         opts.ProjectFilePath ?? opts.RootDirectory ?? projectName ?? (sourcePaths.Length > 0 ? sourcePaths[0] : "default");
 
+    /// <summary>Collects per-file wire diagnostics and file-level analysis errors from <paramref name="compilation"/>.</summary>
     private static CompilerServerFileResult[] BuildFileResults(Compilation compilation)
     {
         var filesList = compilation.SyntaxTrees.Select(tree => new CompilerServerFileResult(
@@ -259,6 +290,10 @@ public static class MahoServerDaemon
         return filesList.ToArray();
     }
 
+    /// <summary>
+    /// Executes an editor tooling or LSP query against a cached or freshly analyzed compilation (including unsaved buffer overrides)
+    /// and writes a <see cref="CompilerToolingResponse"/> to <paramref name="writer"/>.
+    /// </summary>
     private static void HandleToolingQuery(string rawJson, string method, StreamWriter writer)
     {
         var req = JsonSerializer.Deserialize<CompilerToolingRequest>(rawJson, JsonOptions);
@@ -282,8 +317,12 @@ public static class MahoServerDaemon
             string diskKey = GetCacheKey(opts, req.ProjectName, req.SourcePaths);
             string activeKey = hasOverrides ? "editor:" + diskKey : diskKey;
 
-            if (!CompilationCache.TryGetValue(activeKey, out var cachedComp) && hasOverrides)
-                CompilationCache.TryGetValue(diskKey, out cachedComp);
+            long watchGen = WatchManager.UpdateAndGetCacheGeneration(diskKey, req.WatchPaths);
+            Compilation? cachedComp = null;
+            if (CompilationCache.TryGetValue(activeKey, out var activeEntry) && activeEntry.WatchGeneration == watchGen)
+                cachedComp = activeEntry.Compilation;
+            else if (hasOverrides && CompilationCache.TryGetValue(diskKey, out var diskEntry) && diskEntry.WatchGeneration == watchGen)
+                cachedComp = diskEntry.Compilation;
 
             comp = MahoCompiler.AnalyzeFiles(
                 req.SourcePaths,
@@ -293,23 +332,24 @@ public static class MahoServerDaemon
                 cachedCompilation: cachedComp,
                 sourceOverrides: req.SourceOverrides);
 
-            CompilationCache[activeKey] = comp;
+            CompilationCache[activeKey] = new CachedCompilationEntry(comp, watchGen);
         }
         else
         {
             foreach (var kvp in CompilationCache)
             {
-                if (kvp.Value.GetSyntaxTree(filePath) != null)
+                if (kvp.Value.Compilation.GetSyntaxTree(filePath) != null)
                 {
-                    comp = kvp.Value;
+                    comp = kvp.Value.Compilation;
                     break;
                 }
             }
 
             if (comp is null && File.Exists(filePath))
             {
+                long watchGen = WatchManager.UpdateAndGetCacheGeneration(filePath, req.WatchPaths);
                 comp = MahoCompiler.AnalyzeFiles([filePath], Path.GetDirectoryName(filePath));
-                CompilationCache[filePath] = comp;
+                CompilationCache[filePath] = new CachedCompilationEntry(comp, watchGen);
             }
         }
 
@@ -325,6 +365,7 @@ public static class MahoServerDaemon
             "textDocument/references" => comp.FindReferences(filePath, line, column),
             "textDocument/hover" => comp.GetHover(filePath, line, column),
             "textDocument/documentSymbol" => comp.GetDocumentSymbols(filePath),
+            "textDocument/codeLens" => comp.GetCodeLenses(filePath),
             "textDocument/completion" => comp.GetCompletions(filePath, line, column),
             "textDocument/signatureHelp" => comp.GetSignatureHelp(filePath, line, column),
             "textDocument/semanticTokens" => comp.GetSemanticTokens(filePath),
@@ -340,6 +381,7 @@ public static class MahoServerDaemon
         writer.WriteLine(JsonSerializer.Serialize(new CompilerToolingResponse(true, resultElem, files), JsonOptions));
     }
 
+    /// <summary>Parses daemon CLI options for pipe name, compiler version, idle timeout, and diagnostic color mode.</summary>
     private static bool TryParseArguments(string[] args, out string pipeName, out string version, out TimeSpan? idleTimeout, out bool oneShot, out bool useColors)
     {
         pipeName = string.Empty;

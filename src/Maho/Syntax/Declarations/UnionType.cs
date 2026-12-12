@@ -7,6 +7,7 @@ internal sealed class UnionType : TypeSyntax
     public SeparatedSyntaxList<TypeSyntax> Variants { get; }
     public Token CloseParen { get; }
 
+    /// <summary> Creates one union type node. </summary>
     public UnionType(Token openParen, SeparatedSyntaxList<TypeSyntax> variants, Token closeParen)
     {
         OpenParen = openParen;

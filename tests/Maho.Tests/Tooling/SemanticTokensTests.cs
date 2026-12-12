@@ -7,14 +7,8 @@ namespace Maho.Tests;
 
 public sealed class SemanticTokensTests
 {
-    private static string GetIntegrationDemoProjectPath()
-    {
-        string dir = AppContext.BaseDirectory;
-        while (!Directory.Exists(Path.Combine(dir, "Samples")) && Directory.GetParent(dir) is { } parent)
-            dir = parent.FullName;
-
-        return Path.Combine(dir, "Samples", "IntegrationDemo", "IntegrationDemo.mhpr");
-    }
+    private static string GetIntegrationDemoProjectPath() =>
+        TestWorkspaceHelper.GetFile("IntegrationDemo", "IntegrationDemo.mhpr");
 
     private static Compilation CompileIntegrationDemo()
     {
@@ -106,7 +100,7 @@ public sealed class SemanticTokensTests
 
             public macro $twice
             {
-                (@x: expr) => @x + @x;
+                ($x: expr) => $x + $x;
             }
 
             public enum Color
@@ -351,5 +345,71 @@ public sealed class SemanticTokensTests
         {
             try { Directory.Delete(tempDir, recursive: true); } catch { }
         }
+    }
+
+    [Fact]
+    public void EscapedAtIdentifier_MacroParams_AndLifetimes_ColorExpectedSpans()
+    {
+        string source = CompilerTestBed.FullPrelude + "\n" + """
+            public macro $sq
+            {
+                ($x: expr) => $x;
+            }
+
+            public macro $wrap
+            {
+                ($v: expr) => $sq($v);
+            }
+
+            public struct @class
+            {
+                public int32 @this;
+            }
+
+            public func Keep<'a>(int32&'a x) -> int32&'a
+            {
+                return x;
+            }
+
+            public func StaticStr() -> Str&'static
+            {
+                return "ok";
+            }
+
+            public func Run(int32 @struct) -> int32
+            {
+                @class @if;
+                @if.@this = $wrap(@struct);
+                return @if.@this;
+            }
+            """;
+
+        var compilation = Compilation.FromSource(source, "escape_lifetime.mh");
+        Assert.False(compilation.HasErrors, string.Join("\n", compilation.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
+        var tree = compilation.GetSyntaxTree("escape_lifetime.mh")!;
+        var model = compilation.GetSemanticModel(tree)!;
+        var tokens = model.GetSemanticTokens();
+
+        AssertNonOverlappingSingleLineTokens(tree, tokens);
+
+        string Slice(SemanticTokenInfo t) =>
+            tree.SourceText.ToString(new TextSpan(
+                tree.SourceText.Lines[t.Line - 1].Start + t.Column - 1,
+                t.Length));
+
+        // Escaped identifiers color BOTH '@' and the identifier as a single token
+        Assert.Contains(tokens, t => t.TokenType == "struct" && Slice(t) == "@class" && (t.Modifiers?.Contains("declaration") ?? false));
+        Assert.Contains(tokens, t => t.TokenType == "struct" && Slice(t) == "@class" && !(t.Modifiers?.Contains("declaration") ?? false));
+        Assert.Contains(tokens, t => t.TokenType == "property" && Slice(t) == "@this");
+        Assert.Contains(tokens, t => t.TokenType == "parameter" && Slice(t) == "@struct");
+        Assert.Contains(tokens, t => t.TokenType == "variable" && Slice(t) == "@if");
+
+        // Unified '$' distinguishes declared macro parameters from nested macro invocations
+        Assert.Contains(tokens, t => t.TokenType == "parameter" && Slice(t) == "$v");
+        Assert.Contains(tokens, t => t.TokenType == "macro" && Slice(t) == "$sq");
+
+        // Lifetimes ('a and 'static) highlight as typeParameter (with static modifier for 'static)
+        Assert.Contains(tokens, t => t.TokenType == "typeParameter" && Slice(t) == "'a");
+        Assert.Contains(tokens, t => t.TokenType == "typeParameter" && Slice(t) == "'static" && (t.Modifiers?.Contains("static") ?? false));
     }
 }

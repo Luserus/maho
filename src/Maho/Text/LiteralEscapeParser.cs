@@ -62,6 +62,7 @@ internal static class LiteralEscapeParser
         return ParseContent(content, contentStartOffset, hasExactSourceSpans);
     }
 
+    /// <summary>Strips a trailing literal suffix after the closing quote when <paramref name="hasSuffix"/> is set.</summary>
     private static ReadOnlySpan<char> StripSuffix(ReadOnlySpan<char> raw, bool hasSuffix, char quote)
     {
         if (!hasSuffix)
@@ -71,6 +72,13 @@ internal static class LiteralEscapeParser
         return lastQuote > 0 ? raw[..(lastQuote + 1)] : raw;
     }
 
+    /// <summary>
+    /// Decodes and validates escape sequences in unquoted literal body text, counting Unicode scalars and tracking escape spans.
+    /// </summary>
+    /// <param name="content">The literal character span with enclosing quotes and any suffix removed.</param>
+    /// <param name="contentStartOffset">Absolute character offset of <paramref name="content"/> in the source text.</param>
+    /// <param name="trackSourceSpans">Whether to record source <see cref="TextSpan"/> coordinates for escapes and errors.</param>
+    /// <returns>The decoded value, scalar count, escape spans, and any escape validation errors.</returns>
     private static ResolvedLiteralInfo ParseContent(ReadOnlySpan<char> content, int contentStartOffset, bool trackSourceSpans)
     {
         var sb = new StringBuilder(content.Length);
@@ -239,6 +247,7 @@ internal static class LiteralEscapeParser
             errors is null ? Array.Empty<LiteralEscapeError>() : errors);
     }
 
+    /// <summary>Returns whether every character in <paramref name="chars"/> is an ASCII hexadecimal digit.</summary>
     private static bool AreAllHexDigits(ReadOnlySpan<char> chars)
     {
         foreach (char c in chars)
@@ -249,6 +258,7 @@ internal static class LiteralEscapeParser
         return true;
     }
 
+    /// <summary>Attempts to parse all characters in <paramref name="digits"/> as an unsigned hexadecimal integer.</summary>
     private static bool TryParseFixedHex(ReadOnlySpan<char> digits, out uint value)
     {
         value = 0;
@@ -261,6 +271,7 @@ internal static class LiteralEscapeParser
         return true;
     }
 
+    /// <summary>Attempts to parse all characters in <paramref name="digits"/> as a 64-bit unsigned hexadecimal integer.</summary>
     private static bool TryParseHexUInt64(ReadOnlySpan<char> digits, out ulong value)
     {
         value = 0;
@@ -273,6 +284,7 @@ internal static class LiteralEscapeParser
         return true;
     }
 
+    /// <summary>Converts a single ASCII hexadecimal character to its numeric value from 0 to 15.</summary>
     private static bool TryHexDigit(char c, out uint digit)
     {
         if (c is >= '0' and <= '9') { digit = (uint)(c - '0'); return true; }

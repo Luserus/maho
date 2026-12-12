@@ -6,8 +6,9 @@ namespace Maho.Syntax;
 internal sealed class MultiTermExpression : Expression
 {
     /// <summary> The terms comprising this element. </summary>
-    public SeparatedSyntaxList<Expression> Terms { get; }
+    public SeparatedSyntaxList<Expression> Terms { get; internal set; }
 
+    /// <summary> Creates one multi-term collection element expression node. </summary>
     public MultiTermExpression(SeparatedSyntaxList<Expression> terms)
     {
         Terms = terms;

@@ -28,6 +28,13 @@ public sealed class TerminalDiagnosticRenderer
     internal const string Blue = "\u001b[34;1m";
     internal const string Green = "\u001b[32;1m";
 
+    /// <summary>
+    /// Initializes a terminal diagnostic renderer with color, path formatting, and directory root settings.
+    /// </summary>
+    /// <param name="colorMode">Controls whether ANSI escape sequences are emitted.</param>
+    /// <param name="pathStyle">Controls how diagnostic file paths are displayed.</param>
+    /// <param name="rootDirectory">Base directory for relative paths; defaults to the current working directory.</param>
+    /// <param name="projectDirectory">Optional project root directory used when <paramref name="pathStyle"/> is <see cref="CompilerDiagnosticPathStyle.ProjectRelative"/>.</param>
     public TerminalDiagnosticRenderer(
         CompilerDiagnosticColorMode colorMode = CompilerDiagnosticColorMode.Auto,
         CompilerDiagnosticPathStyle pathStyle = CompilerDiagnosticPathStyle.Relative,
@@ -475,6 +482,7 @@ public sealed class TerminalDiagnosticRenderer
         return sb.ToString();
     }
 
+    /// <summary>Loads and caches source lines for <paramref name="path"/> from the in-memory cache or disk.</summary>
     private string[]? GetSourceLines(string? path)
     {
         if (path is null)
@@ -500,6 +508,7 @@ public sealed class TerminalDiagnosticRenderer
         return null;
     }
 
+    /// <summary>Wraps <paramref name="text"/> in <paramref name="ansiColor"/> and reset codes when color output is enabled.</summary>
     private string Colorize(string ansiColor, string text)
     {
         if (!useColors)
@@ -508,6 +517,7 @@ public sealed class TerminalDiagnosticRenderer
         return $"{ansiColor}{text}{Reset}";
     }
 
+    /// <summary>Evaluates whether ANSI colors should be emitted for <paramref name="mode"/> based on redirection and <c>NO_COLOR</c>.</summary>
     internal static bool ShouldEnableColors(CompilerDiagnosticColorMode mode) => mode switch
     {
         CompilerDiagnosticColorMode.Always => true,
@@ -517,6 +527,7 @@ public sealed class TerminalDiagnosticRenderer
         _ => false
     };
 
+    /// <summary>Formats <paramref name="rawPath"/> according to the configured <see cref="CompilerDiagnosticPathStyle"/>.</summary>
     private string? FormatDisplayPath(string? rawPath)
     {
         if (rawPath is null)
@@ -560,6 +571,7 @@ public sealed class TerminalDiagnosticRenderer
         return rawPath;
     }
 
+    /// <summary>Appends macro trace, note, and help lines when source snippet lines are unavailable.</summary>
     private void AppendFallback(StringBuilder sb, CompilerDiagnostic diagnostic)
     {
         if (diagnostic.MacroTrace is not null)
@@ -594,6 +606,7 @@ public sealed class TerminalDiagnosticRenderer
         }
     }
 
+    /// <summary>Appends alignment whitespace from <paramref name="fromCol"/> to <paramref name="toCol"/>, preserving tabs from <paramref name="sourceLine"/>.</summary>
     private static void AppendWhitespace(StringBuilder sb, string sourceLine, int fromCol, int toCol)
     {
         for (int i = fromCol - 1; i < toCol - 1; i++)

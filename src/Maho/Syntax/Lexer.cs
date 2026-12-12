@@ -19,8 +19,10 @@ internal sealed partial class Lexer
     /// <summary> Character currently under the lexer cursor, or <c>'\0'</c> once the cursor moves past the end. </summary>
     private char CurrentChar => current >= text.Length ? '\0' : text[current];
 
+    private readonly TokenStreamBuilder tokenBuilder = new(256);
+
     /// <summary> Tokens lexed by the Lexer. </summary>
-    public List<Token> Tokens { get; } = new List<Token>(256);
+    public TokenStream Tokens { get; private set; } = TokenStream.Empty;
 
     /// <summary> Initializes a new instance of the Lexer class. </summary>
     /// <param name="sourceText"> Source text of the program. </param>
@@ -32,19 +34,22 @@ internal sealed partial class Lexer
     }
 
     /// <summary> Lexes the program string into tokens with trivia. </summary>
-    public List<Token> Lex()
+    public TokenStream Lex()
     {
+        tokenBuilder.Clear();
+
         while (current < text.Length)
         {
             var leadingTrivia = LexTrivia();
 
             if (current >= text.Length)
             {
-                Tokens.Add(new(text, new TextSpan(text.Length, 0), TokenKind.EndToken, leadingTrivia, []));
+                tokenBuilder.Add(new(text, new TextSpan(text.Length, 0), TokenKind.EndToken, leadingTrivia, []));
+                Tokens = tokenBuilder.ToTokenStream(transferOwnership: true);
                 return Tokens;
             }
 
-            bool isEscapedIdentifier = CurrentChar == '`' && UnicodeIdentifier.IsIdentifierStart(text, current + 1, out _);
+            bool isEscapedIdentifier = CurrentChar == '@' && UnicodeIdentifier.IsIdentifierStart(text, current + 1, out _);
             var (span, kind) = LexTokenData();
             var trailingTrivia = LexTrivia();
             var matching = MatchingKeywordKind.None;
@@ -52,11 +57,12 @@ internal sealed partial class Lexer
             if (kind is TokenKind.Identifier && !isEscapedIdentifier)
                 matching = MatchKeywordKind(span);
 
-            Tokens.Add(new Token(text, span, kind, leadingTrivia, trailingTrivia, matching));
+            tokenBuilder.Add(new Token(text, span, kind, leadingTrivia, trailingTrivia, matching, isEscapedIdentifier: isEscapedIdentifier));
         }
 
         // Add an EndToken at the end of the list to tell the parser when the final token has been reached.
-        Tokens.Add(new Token(text, new TextSpan(text.Length, 0), TokenKind.EndToken, [], []));
+        tokenBuilder.Add(new Token(text, new TextSpan(text.Length, 0), TokenKind.EndToken, [], []));
+        Tokens = tokenBuilder.ToTokenStream(transferOwnership: true);
 
         return Tokens;
     }
@@ -70,29 +76,16 @@ internal sealed partial class Lexer
     {
         var start = current;
 
-        if (CurrentChar == '`' && UnicodeIdentifier.IsIdentifierStart(text, current + 1, out _))
+        if (CurrentChar == '@' && UnicodeIdentifier.IsIdentifierStart(text, current + 1, out _))
         {
-            current++; // skip opening '`'
+            current++; // skip '@'
             var idStart = current;
 
             while (UnicodeIdentifier.IsIdentifierContinue(text, current, out int advance))
                 current += advance;
 
-            if (CurrentChar == '`')
-            {
-                var idSpan = new TextSpan(idStart, current - idStart);
-                current++; // skip closing '`'
-                kind = TokenKind.Identifier;
-
-                return (idSpan, kind);
-            }
-            else
-            {
-                ReportUnterminatedLiteral(start, TokenKind.Identifier);
-                kind = TokenKind.Identifier;
-
-                return (new TextSpan(idStart, current - idStart), kind);
-            }
+            kind = TokenKind.Identifier;
+            return (new TextSpan(idStart, current - idStart), kind);
         }
         else if (UnicodeIdentifier.IsIdentifierStart(text, current, out int startLen))
         {
@@ -164,7 +157,23 @@ internal sealed partial class Lexer
         else if (IsOperator(CurrentChar) is (true, var opKind))
         {
             if (opKind is TokenKind.SingleQuote)
+            {
+                if (UnicodeIdentifier.IsIdentifierStart(text, current + 1, out int idStartLen))
+                {
+                    int probe = current + 1 + idStartLen;
+                    while (UnicodeIdentifier.IsIdentifierContinue(text, probe, out int adv))
+                        probe += adv;
+
+                    if (probe >= text.Length || text[probe] is not ('\'' or '\\'))
+                    {
+                        current = probe;
+                        kind = TokenKind.Lifetime;
+                        return (new TextSpan(start, current - start), kind);
+                    }
+                }
+
                 return LexQuotedLiteral(start, '\'', TokenKind.Char);
+            }
             else if (opKind is TokenKind.DoubleQuote)
                 return LexQuotedLiteral(start, '"', TokenKind.String);
             else if (opKind is TokenKind.Dot && char.IsAsciiDigit(Peek()))
@@ -278,6 +287,11 @@ internal sealed partial class Lexer
         }
     }
 
+    /// <summary>
+    /// Checks whether the current cursor position begins a valid floating-point exponent
+    /// (<c>e</c> or <c>E</c>, optional sign, and at least one digit) without consuming characters.
+    /// </summary>
+    /// <returns><c>true</c> if a valid exponent starts at <see cref="current"/>; otherwise <c>false</c>.</returns>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private bool IsExponentStart()
     {
@@ -297,6 +311,10 @@ internal sealed partial class Lexer
         return false;
     }
 
+    /// <summary>
+    /// Scans an attached identifier suffix immediately following a numeric literal, ignoring a standalone underscore.
+    /// </summary>
+    /// <returns><c>true</c> if a suffix was scanned and <see cref="current"/> was advanced; otherwise <c>false</c>.</returns>
     private bool ScanNumericSuffix()
     {
         if (UnicodeIdentifier.IsIdentifierStart(text, current, out int startLen))
@@ -470,6 +488,7 @@ internal sealed partial class Lexer
             6 when identifier.SequenceEqual("unsafe") => MatchingKeywordKind.Unsafe,
             6 when identifier.SequenceEqual("closed") => MatchingKeywordKind.Closed,
             6 when identifier.SequenceEqual("prefix") => MatchingKeywordKind.Prefix,
+            6 when identifier.SequenceEqual("derive") => MatchingKeywordKind.Derive,
             7 when identifier.SequenceEqual("partial") => MatchingKeywordKind.Partial,
             7 when identifier.SequenceEqual("default") => MatchingKeywordKind.Default,
             7 when identifier.SequenceEqual("private") => MatchingKeywordKind.Private,
@@ -477,7 +496,6 @@ internal sealed partial class Lexer
             7 when identifier.SequenceEqual("postfix") => MatchingKeywordKind.Postfix,
             7 when identifier.SequenceEqual("literal") => MatchingKeywordKind.Literal,
             7 when identifier.SequenceEqual("finally") => MatchingKeywordKind.Finally,
-            7 when identifier.SequenceEqual("derived") => MatchingKeywordKind.Derived,
             8 when identifier.SequenceEqual("unsealed") => MatchingKeywordKind.Unsealed,
             8 when identifier.SequenceEqual("internal") => MatchingKeywordKind.Internal,
             8 when identifier.SequenceEqual("operator") => MatchingKeywordKind.Operator,
@@ -489,6 +507,10 @@ internal sealed partial class Lexer
             9 when identifier.SequenceEqual("namespace") => MatchingKeywordKind.Namespace,
             9 when identifier.SequenceEqual("interface") => MatchingKeywordKind.Interface,
             9 when identifier.SequenceEqual("extension") => MatchingKeywordKind.Extension,
+            9 when identifier.SequenceEqual("procmacro") => MatchingKeywordKind.ProcMacro,
+            9 when identifier.SequenceEqual("constonly") => MatchingKeywordKind.ConstOnly,
+            10 when identifier.SequenceEqual("unsafeonly") => MatchingKeywordKind.UnsafeOnly,
+            10 when identifier.SequenceEqual("noninherit") => MatchingKeywordKind.NonInherit,
             _ => MatchingKeywordKind.None,
         };
     }

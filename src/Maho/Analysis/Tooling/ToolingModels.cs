@@ -84,3 +84,12 @@ public sealed record SemanticTokenInfo(
     int Length,
     string TokenType,
     IReadOnlyList<string>? Modifiers = null);
+
+/// <summary>
+/// Serializable DTO for LSP CodeLens reference summaries attached to declarations.
+/// </summary>
+public sealed record CodeLensInfo(
+    TextSpanInfo Span,
+    TextSpanInfo TargetSpan,
+    string Title,
+    IReadOnlyList<ReferenceLocation> Locations);

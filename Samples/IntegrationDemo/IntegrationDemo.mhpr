@@ -1,7 +1,7 @@
-EntryFile : "src/Main.mh";
+EntryFile: "src/Main.mh"
 
-Sources : {
-    SourceFiles : [
+Sources: {
+    SourceFiles: [
         "../Std.Core.mh",
         "src/Alloc.mh",
         "src/List.mh",
@@ -11,4 +11,4 @@ Sources : {
         "src/Macros.mh",
         "src/Main.mh"
     ]
-};
+}

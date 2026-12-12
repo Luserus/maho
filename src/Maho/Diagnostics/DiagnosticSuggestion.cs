@@ -36,6 +36,12 @@ internal sealed class DiagnosticSuggestion
     public IReadOnlyList<TextEdit> Edits { get; }
     public SuggestionApplicability Applicability { get; }
 
+    /// <summary>
+    /// Initializes a new suggestion with multiple text edits.
+    /// </summary>
+    /// <param name="description">Human-readable description of the suggested fix.</param>
+    /// <param name="edits">Ordered list of text edits to apply.</param>
+    /// <param name="applicability">Certainty level indicating whether the fix can be applied automatically.</param>
     public DiagnosticSuggestion(
         string description,
         IReadOnlyList<TextEdit> edits,
@@ -46,6 +52,12 @@ internal sealed class DiagnosticSuggestion
         Applicability = applicability;
     }
 
+    /// <summary>
+    /// Initializes a new suggestion with a single text edit.
+    /// </summary>
+    /// <param name="description">Human-readable description of the suggested fix.</param>
+    /// <param name="singleEdit">Single text edit to apply.</param>
+    /// <param name="applicability">Certainty level indicating whether the fix can be applied automatically.</param>
     public DiagnosticSuggestion(
         string description,
         TextEdit singleEdit,

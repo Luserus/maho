@@ -34,14 +34,17 @@ internal enum MatchingKeywordKind : byte
     For,
     New,
     Const,
+    ConstOnly,
     Where,
     With,
     Partial,
     Unsafe,
+    UnsafeOnly,
     Intrinsic,
     Var,
     Dyn,
     Macro,
+    ProcMacro,
     Expr,
     Type,
     Ident,
@@ -74,6 +77,7 @@ internal enum MatchingKeywordKind : byte
     Finally,
     Ext,
     Extension,
-    Derived,
-    Override
+    Derive,
+    Override,
+    NonInherit
 }

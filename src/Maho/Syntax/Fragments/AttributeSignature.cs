@@ -10,6 +10,7 @@ internal sealed class AttributeSignature : SyntaxNode
     public NamedSyntax Name { get; }
     public AttributeParameters? Parameters { get; }
 
+    /// <summary> Initializes a new attribute signature node. </summary>
     public AttributeSignature(IReadOnlyList<AttributeListSyntax> attributes, IReadOnlyList<Token> modifiers, Token keyword, NamedSyntax name, AttributeParameters? parameters)
     {
         Attributes = attributes;

@@ -107,10 +107,10 @@ public sealed partial class ExpressionResolutionTests
         var compilation = Compilation.FromSource($$"""
             {{Prelude}}
 
-            public struct Concrete : Add<Concrete, Concrete, Concrete>
+            public struct Concrete : Add<Concrete, Concrete>
             {
                 public literal int() { Concrete res; return res; }
-                func Add.Add(Concrete l, Concrete r) -> Concrete { return l; }
+                func Add.Add(this, Concrete r) -> Concrete { return this; }
                 public func Abs(this) -> Concrete { return this; }
             }
 
@@ -159,10 +159,10 @@ public sealed partial class ExpressionResolutionTests
         var compilation = Compilation.FromSource($$"""
             {{Prelude}}
 
-            public struct Concrete : Add<Concrete, Concrete, Concrete>
+            public struct Concrete : Add<Concrete, Concrete>
             {
                 public literal int() { Concrete res; return res; }
-                func Add.Add(Concrete l, Concrete r) -> Concrete { return l; }
+                func Add.Add(this, Concrete r) -> Concrete { return this; }
             }
 
             public struct Host
@@ -488,10 +488,10 @@ public sealed partial class ExpressionResolutionTests
             {{Prelude}}
 
             [IntrinsicType("UInt64")]
-            public struct uint64 : Add<uint64, int32, uint64>
+            public struct uint64 : Add<int32, uint64>
             {
                 [IntrinsicFunction("UInt64.Add(UInt64, Int32)")]
-                func Add.Add(uint64 l, int32 r) -> uint64;
+                func Add.Add(this, int32 r) -> uint64;
 
                 [IntrinsicFunction("UInt64.<u64>")]
                 public literal u64(int v);
@@ -612,7 +612,7 @@ public sealed partial class ExpressionResolutionTests
     {
         var compilation = Compilation.FromSource($$"""
             {{CompilerTestBed.FullPrelude}}
-            [IntrinsicType("Char")] public struct char { [IntrinsicFunction("Char.<char>")] public literal c(char v); }
+            [IntrinsicType("Char")] public struct char { [IntrinsicFunction("Char.<c>")] public literal c(char v); }
 
             public struct Tag
             {
@@ -650,7 +650,7 @@ public sealed partial class ExpressionResolutionTests
     {
         var compilation = Compilation.FromSource($$"""
             {{CompilerTestBed.FullPrelude}}
-            [IntrinsicType("Char")] public struct char { [IntrinsicFunction("Char.<char>")] public literal c(char v); }
+            [IntrinsicType("Char")] public struct char { [IntrinsicFunction("Char.<c>")] public literal c(char v); }
 
             public struct Tag
             {
@@ -684,7 +684,7 @@ public sealed partial class ExpressionResolutionTests
     {
         var compilation = Compilation.FromSource($$"""
             {{CompilerTestBed.FullPrelude}}
-            [IntrinsicType("Char")] public struct char { [IntrinsicFunction("Char.<char>")] public literal c(char v); }
+            [IntrinsicType("Char")] public struct char { [IntrinsicFunction("Char.<c>")] public literal c(char v); }
 
             public struct Tag
             {
@@ -783,13 +783,13 @@ public sealed partial class ExpressionResolutionTests
             public struct CustomText
             {
                 uint8[] bytes;
-                public literal ct(str v) -> CustomText&
+                public literal ct(str v) -> CustomText&'static
                 {
                     return default;
                 }
             }
 
-            public func Use() -> CustomText&
+            public func Use() -> CustomText&'static
             {
                 CustomText& a = "hello";
                 return "world"ct;

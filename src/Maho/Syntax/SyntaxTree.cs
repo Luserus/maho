@@ -15,7 +15,7 @@ public sealed class SyntaxTree
     internal DiagnosticsManager SyntaxDiagnostics { get; }
     /// <summary>Resolution and macro-expansion diagnostics scoped to this compilation snapshot.</summary>
     internal IReadOnlyList<Diagnostic> ResolutionDiagnostics { get; }
-    internal List<Token>? Tokens { get; }
+    internal TokenStream? Tokens { get; }
     internal bool AllowImplicitTopLevel { get; }
     internal bool WasMacroExpanded { get; set; }
     internal bool IsInMemoryOverride { get; }
@@ -101,13 +101,25 @@ public sealed class SyntaxTree
     public bool IsEquivalent(SyntaxTree other) =>
         other != null && string.Equals(ContentHash, other.ContentHash, System.StringComparison.OrdinalIgnoreCase);
 
+    /// <summary>
+    /// Initializes a new <see cref="SyntaxTree"/> from a parsed compilation unit and its associated source and diagnostics.
+    /// </summary>
+    /// <param name="root">The root compilation unit node.</param>
+    /// <param name="sourceText">The underlying source text buffer.</param>
+    /// <param name="syntaxDiagnostics">Diagnostics produced during lexing and parsing.</param>
+    /// <param name="filePath">The file path associated with the syntax tree.</param>
+    /// <param name="resolutionDiagnostics">Optional resolution and macro-expansion diagnostics.</param>
+    /// <param name="tokens">Optional cached token stream for the tree.</param>
+    /// <param name="allowImplicitTopLevel">Whether implicit top-level statements are permitted.</param>
+    /// <param name="wasMacroExpanded">Whether macro expansion has already been applied to this tree.</param>
+    /// <param name="isInMemoryOverride">Whether the tree reflects an unsaved in-memory buffer override.</param>
     internal SyntaxTree(
         CompilationUnit root,
         SourceText sourceText,
         DiagnosticsManager syntaxDiagnostics,
         string filePath,
         IReadOnlyList<Diagnostic>? resolutionDiagnostics = null,
-        List<Token>? tokens = null,
+        TokenStream? tokens = null,
         bool allowImplicitTopLevel = false,
         bool wasMacroExpanded = false,
         bool isInMemoryOverride = false)
@@ -123,6 +135,7 @@ public sealed class SyntaxTree
         IsInMemoryOverride = isInMemoryOverride;
     }
 
+    /// <summary>Wraps an already-constructed <see cref="CompilationUnit"/> in a synthetic <see cref="SyntaxTree"/>.</summary>
     internal static SyntaxTree CreateSingleRoot(CompilationUnit root, string name = "<single-file>")
     {
         var source = new SourceText(string.Empty, name);

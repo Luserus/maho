@@ -7,6 +7,7 @@ namespace Maho.Syntax;
 internal sealed class Token : SyntaxNode
 {
     private readonly string? customValue;
+    internal string? CustomValue => customValue;
     internal SourceText Source { get; }
     /// <summary> Token data of the Token. </summary>
     public string Value => customValue ?? Source.ToString(Span);
@@ -19,9 +20,20 @@ internal sealed class Token : SyntaxNode
     /// <summary> Trailing trivia of the Token. </summary>
     public SyntaxTrivia[] TrailingTrivia { get; set; }
     public MatchingKeywordKind MatchingKind { get; }
+    /// <summary> Whether this identifier token was written with a leading <c>@</c> escape prefix. </summary>
+    public bool IsEscapedIdentifier { get; }
 
     /// <summary> Whether this token is a suffixed literal. </summary>
     public bool HasSuffix => Kind is TokenKind.SuffixedInteger or TokenKind.SuffixedFloat or TokenKind.SuffixedChar or TokenKind.SuffixedString;
+
+    /// <summary> Returns the character span of this token's text without allocating a string. </summary>
+    public ReadOnlySpan<char> AsSpan() => customValue is not null ? customValue.AsSpan() : Source.AsSpan(Span);
+
+    /// <summary> Checks whether this token's text equals <paramref name="text"/> without allocating. </summary>
+    public bool Matches(ReadOnlySpan<char> text) => AsSpan().SequenceEqual(text);
+
+    /// <summary> Checks whether this token's text equals <paramref name="other"/>'s text without allocating. </summary>
+    public bool Matches(Token other) => AsSpan().SequenceEqual(other.AsSpan());
 
     /// <summary> Gets the span of the suffix text within the token, or an empty span if not a suffixed literal. </summary>
     public ReadOnlySpan<char> GetSuffixSpan()
@@ -136,7 +148,18 @@ internal sealed class Token : SyntaxNode
     public Token(SourceText sourceText, TextSpan span, TokenKind kind, SyntaxTrivia[] leadingTrivia, SyntaxTrivia[] trailingTrivia)
         : this(sourceText, span, kind, leadingTrivia, trailingTrivia, MatchingKeywordKind.None) { }
 
-    public Token(SourceText sourceText, TextSpan span, TokenKind kind, SyntaxTrivia[] leadingTrivia, SyntaxTrivia[] trailingTrivia, MatchingKeywordKind matchingKind, string? customValue = null)
+    /// <summary>
+    /// Initializes a <see cref="Token"/> with full matching-keyword, custom-text, and escaped-identifier metadata.
+    /// </summary>
+    /// <param name="sourceText">Source text containing the token.</param>
+    /// <param name="span">Text span of the token within <paramref name="sourceText"/>.</param>
+    /// <param name="kind">Lexical kind of the token.</param>
+    /// <param name="leadingTrivia">Trivia preceding the token.</param>
+    /// <param name="trailingTrivia">Trivia following the token.</param>
+    /// <param name="matchingKind">Contextual keyword classification if the token can act as a keyword.</param>
+    /// <param name="customValue">Optional synthetic text overriding the slice of <paramref name="sourceText"/>.</param>
+    /// <param name="isEscapedIdentifier">Whether the identifier was written with a leading <c>@</c> escape prefix.</param>
+    public Token(SourceText sourceText, TextSpan span, TokenKind kind, SyntaxTrivia[] leadingTrivia, SyntaxTrivia[] trailingTrivia, MatchingKeywordKind matchingKind, string? customValue = null, bool isEscapedIdentifier = false)
     {
         Source = sourceText;
         Span = span;
@@ -144,6 +167,7 @@ internal sealed class Token : SyntaxNode
         LeadingTrivia = leadingTrivia;
         TrailingTrivia = trailingTrivia;
         MatchingKind = matchingKind;
+        IsEscapedIdentifier = isEscapedIdentifier;
         this.customValue = customValue;
     }
 }

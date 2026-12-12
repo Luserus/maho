@@ -7,6 +7,7 @@ internal sealed class LocalGotoStatement : LocalStatement
     public Token Identifier { get; }
     public Token Semicolon { get; }
 
+    /// <summary> Creates a local <c>goto</c> statement targeting <paramref name="identifier"/>. </summary>
     public LocalGotoStatement(Token keyword, Token identifier, Token semicolon)
     {
         Keyword = keyword;

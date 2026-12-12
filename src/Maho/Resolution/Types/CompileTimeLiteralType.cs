@@ -46,6 +46,7 @@ internal sealed class CompileTimeLiteralType : SemanticType
     /// <inheritdoc/>
     public override string ToString() => $"<literal {LiteralKind}: {RawText}>";
 
+    /// <inheritdoc/>
     public override string ToDisplayString(ResolutionContext? context = null)
     {
         return LiteralKind switch

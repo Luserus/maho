@@ -7,6 +7,7 @@ internal sealed class TopLevelLiteralMacroDeclaration : TopLevelDeclaration
 {
     public LiteralMacroDeclaration LiteralMacro { get; }
 
+    /// <summary> Creates one top-level literal macro declaration node. </summary>
     public TopLevelLiteralMacroDeclaration(LiteralMacroDeclaration literalMacro)
     {
         LiteralMacro = literalMacro;

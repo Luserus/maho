@@ -32,6 +32,9 @@ public sealed class SnippetAnalysisResult
     internal SyntaxTree? SyntaxTree { get; }
     internal ResolutionContext? Context { get; }
 
+    /// <summary>
+    /// Initializes a new <see cref="SnippetAnalysisResult"/> with the outcome of analyzing an interactive snippet.
+    /// </summary>
     internal SnippetAnalysisResult(
         string snippetId,
         string code,
@@ -67,6 +70,11 @@ public sealed class AnalysisSession
     public IReadOnlyList<SnippetAnalysisResult> History => history;
     public int SnippetCount => history.Count;
 
+    /// <summary>
+    /// Initializes a new interactive <see cref="AnalysisSession"/> seeded with an optional root compilation and options.
+    /// </summary>
+    /// <param name="rootCompilation">Optional base compilation whose resolved symbols and scopes seed the session.</param>
+    /// <param name="options">Optional compilation options overriding the root compilation's options.</param>
     public AnalysisSession(Compilation? rootCompilation = null, CompilationOptions? options = null)
     {
         RootCompilation = rootCompilation;
@@ -154,6 +162,9 @@ public sealed class AnalysisSession
         return true;
     }
 
+    /// <summary>
+    /// Shifts diagnostic line numbers down by one when an implicit <c>#pragma toplevel enable</c> line was prepended.
+    /// </summary>
     private static DiagnosticInfo AdjustDiagnostic(DiagnosticInfo diagnostic, bool injectedPragma)
     {
         if (!injectedPragma)

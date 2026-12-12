@@ -1,31 +1,42 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Text;
 
 namespace Miryo;
 
 /// <summary>
-/// Represents the parsed INI-style configuration for Miryo build system,
-/// controlling toolchain binary paths, template definitions, and variables.
+/// Represents the parsed INI-style configuration for the Miryo manager itself,
+/// controlling toolchain discovery paths, repositories, build defaults, and project/workspace templates.
 /// </summary>
 public sealed class MiryoConfiguration
 {
-    private readonly Dictionary<string, Dictionary<string, ConfigValue>> sections = new(StringComparer.OrdinalIgnoreCase);
+    private sealed record ConfigEntry(ConfigValue Value, string SourceDirectory);
 
-    /// <summary> Directory where the configuration file was loaded from, or base directory. </summary>
-    public string ConfigDirectory { get; }
+    private readonly Dictionary<string, Dictionary<string, ConfigEntry>> sections = new(StringComparer.OrdinalIgnoreCase);
 
-    /// <summary> Explicit file path if loaded from disk, or null. </summary>
-    public string? ConfigFilePath { get; }
+    /// <summary> Directory where the highest-priority configuration file was loaded from, or base directory. </summary>
+    public string ConfigDirectory { get; private set; }
 
-    /// <summary> Whether this configuration was loaded from an existing file on disk. </summary>
-    public bool IsLoadedFromDisk { get; }
+    /// <summary> Explicit file path of the highest-priority config loaded from disk, or null. </summary>
+    public string? ConfigFilePath { get; private set; }
+
+    /// <summary> Whether at least one configuration file was loaded from disk. </summary>
+    public bool IsLoadedFromDisk { get; private set; }
 
     /// <summary> Informative warning message if a configuration file was not found and defaults are being used. </summary>
-    public string? LoadWarning { get; }
+    public string? LoadWarning { get; private set; }
 
+    /// <summary>
+    /// Initializes a new <see cref="MiryoConfiguration"/> with metadata describing where it was loaded from.
+    /// </summary>
+    /// <param name="configDirectory">Directory of the highest-priority configuration file or base directory.</param>
+    /// <param name="configFilePath">Explicit path of the highest-priority loaded config file, if any.</param>
+    /// <param name="isLoadedFromDisk">Whether at least one configuration file was loaded from disk.</param>
+    /// <param name="loadWarning">Optional warning produced while loading configuration.</param>
     public MiryoConfiguration(
         string configDirectory,
         string? configFilePath = null,
@@ -47,95 +58,321 @@ public sealed class MiryoConfiguration
         string dir = baseDir ?? AppContext.BaseDirectory;
         var config = new MiryoConfiguration(dir, configFilePath: null, isLoadedFromDisk: isLoadedFromDisk, loadWarning: loadWarning);
 
-        config.SetRaw("tools", "mahoc", new ConfigValue.ArrayValue(["./mahoc", "../maho/tools/0.2/mahoc", "../maho/shims/mahoc", "mahoc"]));
-        config.SetRaw("tools", "mahoc_server", new ConfigValue.ArrayValue(["./maho-server", "../maho/tools/0.2/maho-server", "../maho/shims/maho-server", "maho-server"]));
-        config.SetRaw("tools", "mahoc_compiler", new ConfigValue.ArrayValue(["../maho/compiler/0.2", "./compiler/0.2"]));
-        config.SetRaw("tools", "il2llvmir", new ConfigValue.ArrayValue(["./il2llvmir", "il2llvmir"]));
-        config.SetRaw("tools", "llvm_opt", new ConfigValue.ArrayValue(["opt", "/usr/bin/opt"]));
-        config.SetRaw("tools", "llvm_clang", new ConfigValue.ArrayValue(["clang", "/usr/bin/clang"]));
+        config.SetRaw("toolchain", "default_version", new ConfigValue.StringLiteral("0.2"), dir);
+        config.SetRaw("toolchain", "channel", new ConfigValue.StringLiteral("stable"), dir);
+        config.SetRaw("toolchain", "verify_checksums", new ConfigValue.StringLiteral("true"), dir);
+        config.SetRaw("toolchain", "allow_colocated_tool_binaries", new ConfigValue.StringLiteral("false"), dir);
 
-        config.SetRaw("templates", "bin_template", new ConfigValue.StringLiteral("EntryFile : \"src/Program.mh\";\nImplicitTopLevel : true;\n"));
-        config.SetRaw("templates", "lib_template", new ConfigValue.StringLiteral("EntryFile : \"src/Lib.mh\";\nImplicitTopLevel : false;\n"));
-        config.SetRaw("templates", "bin_source_path", new ConfigValue.StringLiteral("src/Program.mh"));
-        config.SetRaw("templates", "bin_source", new ConfigValue.StringLiteral("println(\"Hello from Maho!\");\n"));
-        config.SetRaw("templates", "lib_source_path", new ConfigValue.StringLiteral("src/Lib.mh"));
-        config.SetRaw("templates", "lib_source", new ConfigValue.StringLiteral("public struct Lib;\n"));
-        config.SetRaw("templates", "gitignore", new ConfigValue.StringLiteral("target/\nbin/\nobj/\n"));
+        config.SetRaw("repositories", "default_url", new ConfigValue.StringLiteral("https://github.com/Luserus/maho/releases"), dir);
+        config.SetRaw("repositories", "github", new ConfigValue.StringLiteral("https://github.com/Luserus/maho/releases"), dir);
+
+        config.SetRaw("tools", "mahoc", new ConfigValue.ArrayValue([
+            "{toolchain_root}/tools/{version}/mahoc{exe_ext}",
+            "../maho/tools/{version}/mahoc{exe_ext}",
+            "../maho/shims/mahoc{exe_ext}",
+            "mahoc"
+        ]), dir);
+        config.SetRaw("tools", "mahoc_server", new ConfigValue.ArrayValue([
+            "{toolchain_root}/tools/{version}/maho-server{exe_ext}",
+            "../maho/tools/{version}/maho-server{exe_ext}",
+            "../maho/shims/maho-server{exe_ext}",
+            "maho-server"
+        ]), dir);
+        config.SetRaw("tools", "mahoc_compiler", new ConfigValue.ArrayValue([
+            "{toolchain_root}/compiler/{version}",
+            "../maho/compiler/{version}",
+            "./compiler/{version}"
+        ]), dir);
+        config.SetRaw("tools", "server_manager", new ConfigValue.ArrayValue([
+            "{toolchain_root}/server/server-manager{exe_ext}",
+            "../maho/server/server-manager{exe_ext}",
+            "server-manager"
+        ]), dir);
+        config.SetRaw("tools", "il2llvmir", new ConfigValue.ArrayValue(["./il2llvmir", "il2llvmir"]), dir);
+        config.SetRaw("tools", "llvm_opt", new ConfigValue.ArrayValue(["opt", "/usr/bin/opt"]), dir);
+        config.SetRaw("tools", "llvm_clang", new ConfigValue.ArrayValue(["clang", "/usr/bin/clang"]), dir);
+
+        config.SetRaw("build", "default_target_dir", new ConfigValue.StringLiteral("target"), dir);
+        config.SetRaw("build", "default_bin_dir", new ConfigValue.StringLiteral("bin"), dir);
+        config.SetRaw("build", "use_compiler_server", new ConfigValue.StringLiteral("true"), dir);
+
+        config.SetRaw("templates", "bin_template", new ConfigValue.StringLiteral(
+            "Name: \"{project_name}\"\nOutputType: bin\nEntryFile: \"src/Program.mh\"\nImplicitTopLevel: true\n"), dir);
+        config.SetRaw("templates", "lib_template", new ConfigValue.StringLiteral(
+            "Name: \"{project_name}\"\nOutputType: lib\nEntryFile: \"src/Lib.mh\"\nImplicitTopLevel: false\n"), dir);
+        config.SetRaw("templates", "bin_source_path", new ConfigValue.StringLiteral("src/Program.mh"), dir);
+        config.SetRaw("templates", "bin_source", new ConfigValue.StringLiteral("println(\"Hello from {project_name}!\");\n"), dir);
+        config.SetRaw("templates", "lib_source_path", new ConfigValue.StringLiteral("src/Lib.mh"), dir);
+        config.SetRaw("templates", "lib_source", new ConfigValue.StringLiteral("public struct {module_name};\n"), dir);
+        config.SetRaw("templates", "workspace_template", new ConfigValue.StringLiteral(
+            "Name: \"{workspace_name}\"\nVersion: \"0.1.0\"\nToolchainVersion: \"{toolchain_version}\"\n\nMembers: []\n"), dir);
+        config.SetRaw("templates", "workspace_root_template", new ConfigValue.StringLiteral(
+            "Name: \"{workspace_name}\"\nRoot: true\nVersion: \"0.1.0\"\nToolchainVersion: \"{toolchain_version}\"\n\nMembers: []\nTargetDirectory: \"target\"\nBinDirectory: \"bin\"\n"), dir);
+        config.SetRaw("templates", "gitignore", new ConfigValue.StringLiteral("target/\nbin/\nobj/\n"), dir);
 
         return config;
     }
 
     /// <summary>
-    /// Loads configuration by probing:
-    /// 1. explicitConfigPath (if provided)
-    /// 2. miryo.config relative to the Miryo executable
-    /// 3. miryo.config in current working directory
-    /// 4. Falls back to built-in default configuration with an informative message.
+    /// Loads and layers Miryo manager configuration in ascending precedence:
+    /// 1. Built-in defaults
+    /// 2. Colocated miryo.config beside the miryo executable
+    /// 3. Optional CWD ./miryo.config (if distinct from exeDir)
+    /// 4. Explicit --config &lt;path&gt; (highest priority)
     /// </summary>
     public static MiryoConfiguration Load(string? explicitConfigPath = null)
     {
         string exeDir = AppContext.BaseDirectory;
+        var config = CreateDefault(exeDir, isLoadedFromDisk: false);
+
+        string exeConfig = Path.GetFullPath(Path.Combine(exeDir, "miryo.config"));
+        if (File.Exists(exeConfig))
+            config.MergeFile(exeConfig);
+
+        string cwd = Directory.GetCurrentDirectory();
+        string cwdConfig = Path.GetFullPath(Path.Combine(cwd, "miryo.config"));
+        if (File.Exists(cwdConfig) && !string.Equals(cwdConfig, exeConfig, StringComparison.OrdinalIgnoreCase))
+            config.MergeFile(cwdConfig);
 
         if (!string.IsNullOrWhiteSpace(explicitConfigPath))
         {
             string fullPath = Path.GetFullPath(explicitConfigPath);
             if (File.Exists(fullPath))
             {
-                return Parse(File.ReadAllText(fullPath), Path.GetDirectoryName(fullPath)!, fullPath, isLoadedFromDisk: true);
+                config.MergeFile(fullPath);
+                config.LoadWarning = null;
+                return config;
             }
 
-            return CreateDefault(
-                exeDir,
-                isLoadedFromDisk: false,
-                loadWarning: $"Configuration file '{explicitConfigPath}' not found. Using default built-in template.");
+            config.LoadWarning = $"Configuration file '{explicitConfigPath}' not found. Using default built-in template.";
+            return config;
         }
 
-        string exeConfig = Path.Combine(exeDir, "miryo.config");
-        if (File.Exists(exeConfig))
-            return Parse(File.ReadAllText(exeConfig), exeDir, exeConfig, isLoadedFromDisk: true);
+        if (!config.IsLoadedFromDisk)
+            config.LoadWarning = "Configuration file not found. Using default built-in template.";
 
-        string cwd = Directory.GetCurrentDirectory();
-        string cwdConfig = Path.Combine(cwd, "miryo.config");
-        if (File.Exists(cwdConfig))
-            return Parse(File.ReadAllText(cwdConfig), cwd, cwdConfig, isLoadedFromDisk: true);
-
-        return CreateDefault(
-            exeDir,
-            isLoadedFromDisk: false,
-            loadWarning: "Configuration file not found. Using default built-in template.");
-    }
-
-    /// <summary> Parses INI-style configuration text. </summary>
-    public static MiryoConfiguration Parse(string content, string configDirectory, string? configFilePath = null, bool isLoadedFromDisk = true)
-    {
-        var config = new MiryoConfiguration(configDirectory, configFilePath, isLoadedFromDisk: isLoadedFromDisk);
-        var defaults = CreateDefault(configDirectory, isLoadedFromDisk: isLoadedFromDisk);
-        foreach (var (secName, secValues) in defaults.sections)
-        {
-            foreach (var (k, v) in secValues)
-                config.SetRaw(secName, k, v);
-        }
-
-        var parser = new ConfigParser(content);
-        parser.ParseInto(config);
         return config;
     }
 
-    public void SetRaw(string section, string key, ConfigValue value)
+    /// <summary> Parses INI-style configuration text layered on top of built-in defaults. </summary>
+    public static MiryoConfiguration Parse(string content, string configDirectory, string? configFilePath = null, bool isLoadedFromDisk = true)
+    {
+        var config = CreateDefault(configDirectory, isLoadedFromDisk: isLoadedFromDisk);
+        config.ConfigDirectory = configDirectory;
+        config.ConfigFilePath = configFilePath;
+        var parser = new ConfigParser(content);
+        parser.ParseInto(config, configDirectory);
+        return config;
+    }
+
+    /// <summary> Reads an INI-style configuration file from disk and merges its entries into this instance. </summary>
+    private void MergeFile(string filePath)
+    {
+        string fullPath = Path.GetFullPath(filePath);
+        string dir = Path.GetDirectoryName(fullPath)!;
+        string content = File.ReadAllText(fullPath);
+        var parser = new ConfigParser(content);
+        parser.ParseInto(this, dir);
+        ConfigDirectory = dir;
+        ConfigFilePath = fullPath;
+        IsLoadedFromDisk = true;
+    }
+
+    /// <summary>
+    /// Stores a raw <see cref="ConfigValue"/> in the specified section and key, recording its source directory.
+    /// </summary>
+    /// <param name="section">Configuration section name (case-insensitive).</param>
+    /// <param name="key">Configuration key name (case-insensitive).</param>
+    /// <param name="value">Parsed configuration value.</param>
+    /// <param name="sourceDirectory">Optional directory used as the base for relative paths in this entry.</param>
+    public void SetRaw(string section, string key, ConfigValue value, string? sourceDirectory = null)
     {
         if (!sections.TryGetValue(section, out var dict))
         {
-            dict = new Dictionary<string, ConfigValue>(StringComparer.OrdinalIgnoreCase);
+            dict = new Dictionary<string, ConfigEntry>(StringComparer.OrdinalIgnoreCase);
             sections[section] = dict;
         }
-        dict[key] = value;
+        dict[key] = new ConfigEntry(value, sourceDirectory ?? ConfigDirectory);
     }
 
+    /// <summary> Returns the raw <see cref="ConfigValue"/> for <paramref name="section"/> and <paramref name="key"/>, or <c>null</c> if absent. </summary>
     public ConfigValue? GetRaw(string section, string key)
     {
-        if (sections.TryGetValue(section, out var dict) && dict.TryGetValue(key, out var value))
-            return value;
+        if (sections.TryGetValue(section, out var dict) && dict.TryGetValue(key, out var entry))
+            return entry.Value;
         return null;
+    }
+
+    /// <summary> Returns the internal entry (value and source directory) for <paramref name="section"/> and <paramref name="key"/>, or <c>null</c>. </summary>
+    private ConfigEntry? GetEntry(string section, string key)
+    {
+        if (sections.TryGetValue(section, out var dict) && dict.TryGetValue(key, out var entry))
+            return entry;
+        return null;
+    }
+
+    /// <summary> Returns a case-insensitive copy of all key-value entries in <paramref name="section"/>. </summary>
+    public IReadOnlyDictionary<string, ConfigValue> GetSection(string section)
+    {
+        if (!sections.TryGetValue(section, out var dict))
+            return new Dictionary<string, ConfigValue>(StringComparer.OrdinalIgnoreCase);
+
+        var result = new Dictionary<string, ConfigValue>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (k, entry) in dict)
+            result[k] = entry.Value;
+        return result;
+    }
+
+    /// <summary> Evaluates the entry in <paramref name="section"/> and <paramref name="key"/> as an interpolated string, or <c>null</c> if absent. </summary>
+    public string? GetString(string section, string key, IReadOnlyDictionary<string, string>? variables = null)
+    {
+        var raw = GetRaw(section, key);
+        return raw?.EvaluateString(variables ?? new Dictionary<string, string>());
+    }
+
+    /// <summary>
+    /// Evaluates the entry in <paramref name="section"/> and <paramref name="key"/> as a boolean,
+    /// supporting <c>true</c>/<c>false</c>, <c>1</c>/<c>0</c>, <c>yes</c>/<c>no</c>, and <c>on</c>/<c>off</c>.
+    /// </summary>
+    public bool GetBool(string section, string key, bool defaultValue = false)
+    {
+        string? raw = GetString(section, key);
+        if (string.IsNullOrWhiteSpace(raw))
+            return defaultValue;
+
+        if (bool.TryParse(raw.Trim(), out bool parsed))
+            return parsed;
+
+        return raw.Trim().ToLowerInvariant() switch
+        {
+            "1" or "yes" or "on" => true,
+            "0" or "no" or "off" => false,
+            _ => defaultValue
+        };
+    }
+
+    /// <summary>
+    /// Resolves the configured toolchain root directory (if any) from [toolchain] toolchain_root
+    /// or the configured environment variable named in toolchain_root_env.
+    /// </summary>
+    public string? ResolveConfiguredToolchainRoot()
+    {
+        string? explicitRoot = GetString("toolchain", "toolchain_root");
+        if (!string.IsNullOrWhiteSpace(explicitRoot))
+        {
+            string expanded = Environment.ExpandEnvironmentVariables(explicitRoot);
+            string baseDir = GetEntry("toolchain", "toolchain_root")?.SourceDirectory ?? ConfigDirectory;
+            return Path.IsPathRooted(expanded)
+                ? Path.GetFullPath(expanded)
+                : Path.GetFullPath(Path.Combine(baseDir, expanded));
+        }
+
+        string? envName = GetString("toolchain", "toolchain_root_env");
+        if (!string.IsNullOrWhiteSpace(envName))
+        {
+            string? envVal = Environment.GetEnvironmentVariable(envName.Trim());
+            if (!string.IsNullOrWhiteSpace(envVal))
+                return Path.GetFullPath(envVal);
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// Resolves the primary configured repository URL or path from [repositories].
+    /// </summary>
+    public string? ResolveRepositorySource(string? explicitFrom = null) =>
+        ResolveRepositorySources(string.IsNullOrWhiteSpace(explicitFrom) ? null : [explicitFrom]).FirstOrDefault();
+
+    /// <summary>
+    /// Resolves an ordered, deduplicated list of repository URLs or paths.
+    /// Supports CLI --from overrides, [repositories.components] per-component mappings,
+    /// array or string values for default / default_url / sources, and named entries in [repositories].
+    /// </summary>
+    public IReadOnlyList<string> ResolveRepositorySources(IReadOnlyList<string>? explicitFrom = null, string? component = null)
+    {
+        var results = new List<string>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        void AddResolved(string raw, string baseDir)
+        {
+            if (string.IsNullOrWhiteSpace(raw))
+                return;
+
+            var namedEntry = GetEntry("repositories", raw.Trim());
+            if (namedEntry is not null &&
+                !string.Equals(raw.Trim(), "default", StringComparison.OrdinalIgnoreCase) &&
+                !string.Equals(raw.Trim(), "default_url", StringComparison.OrdinalIgnoreCase) &&
+                !string.Equals(raw.Trim(), "sources", StringComparison.OrdinalIgnoreCase))
+            {
+                foreach (string item in namedEntry.Value.EvaluateList(new Dictionary<string, string>()))
+                    AddDirect(item, namedEntry.SourceDirectory);
+                return;
+            }
+
+            AddDirect(raw, baseDir);
+        }
+
+        void AddDirect(string raw, string baseDir)
+        {
+            if (string.IsNullOrWhiteSpace(raw))
+                return;
+
+            string resolved = ResolveRepositoryValue(raw.Trim(), baseDir);
+            if (seen.Add(resolved))
+                results.Add(resolved);
+        }
+
+        void AddEntryList(ConfigEntry? entry)
+        {
+            if (entry is null) return;
+            foreach (string item in entry.Value.EvaluateList(new Dictionary<string, string>()))
+                AddResolved(item, entry.SourceDirectory);
+        }
+
+        if (explicitFrom is { Count: > 0 })
+        {
+            string cwd = Directory.GetCurrentDirectory();
+            foreach (string item in explicitFrom)
+                AddResolved(item, cwd);
+            return results;
+        }
+
+        if (!string.IsNullOrWhiteSpace(component) &&
+            !string.Equals(component, "all", StringComparison.OrdinalIgnoreCase))
+        {
+            AddEntryList(GetEntry("repositories.components", component));
+        }
+
+        AddEntryList(GetEntry("repositories", "default"));
+        AddEntryList(GetEntry("repositories", "sources"));
+        AddEntryList(GetEntry("repositories", "default_url"));
+
+        if (sections.TryGetValue("repositories.components", out var compEntries) &&
+            (string.IsNullOrWhiteSpace(component) || string.Equals(component, "all", StringComparison.OrdinalIgnoreCase)))
+        {
+            foreach (var (_, entry) in compEntries)
+            {
+                foreach (string item in entry.Value.EvaluateList(new Dictionary<string, string>()))
+                    AddResolved(item, entry.SourceDirectory);
+            }
+        }
+
+        return results;
+    }
+
+    /// <summary> Resolves a repository value, keeping HTTP(S)/file URLs intact and normalizing local paths against <paramref name="baseDir"/>. </summary>
+    private static string ResolveRepositoryValue(string raw, string baseDir)
+    {
+        if (raw.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
+            raw.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ||
+            raw.StartsWith("file://", StringComparison.OrdinalIgnoreCase))
+            return raw;
+
+        string expanded = Environment.ExpandEnvironmentVariables(raw);
+        return Path.IsPathRooted(expanded)
+            ? Path.GetFullPath(expanded)
+            : Path.GetFullPath(Path.Combine(baseDir, expanded));
     }
 
     /// <summary> Returns tool candidate paths for the specified tool name. </summary>
@@ -145,7 +382,10 @@ public sealed class MiryoConfiguration
         if (val is null)
             return [];
 
-        return val.EvaluateList(variables ?? new Dictionary<string, string>());
+        var effectiveVars = BuildDefaultVariables(variables, GetEntry("tools", toolName)?.SourceDirectory ?? ConfigDirectory);
+        return val.EvaluateList(effectiveVars)
+            .Where(c => !string.IsNullOrWhiteSpace(c) && !c.Contains("{toolchain_root}", StringComparison.Ordinal))
+            .ToList();
     }
 
     /// <summary>
@@ -154,11 +394,21 @@ public sealed class MiryoConfiguration
     /// </summary>
     public string? FindTool(string toolName, IReadOnlyDictionary<string, string>? variables = null)
     {
-        var candidates = GetToolCandidates(toolName, variables);
+        var entry = GetEntry("tools", toolName);
+        if (entry is null)
+            return null;
+
+        string sourceDir = entry.SourceDirectory;
+        var effectiveVars = BuildDefaultVariables(variables, sourceDir);
+        var candidates = entry.Value.EvaluateList(effectiveVars);
+
         foreach (string candidate in candidates)
         {
+            if (string.IsNullOrWhiteSpace(candidate) || candidate.Contains("{toolchain_root}", StringComparison.Ordinal))
+                continue;
+
             string expanded = Environment.ExpandEnvironmentVariables(candidate);
-            if (TryResolveExecutable(expanded, out string? resolved))
+            if (TryResolveExecutable(expanded, sourceDir, out string? resolved))
                 return resolved;
         }
 
@@ -166,18 +416,28 @@ public sealed class MiryoConfiguration
     }
 
     /// <summary>
-    /// Resolves a configured directory relative to the configuration file.
-    /// Compiler packages are deliberately not searched on PATH: the project
-    /// toolchain configuration chooses the exact compiler build.
+    /// Resolves a configured directory relative to the configuration file that defined it.
+    /// Compiler packages are deliberately not searched on PATH: the toolchain configuration
+    /// chooses the exact compiler package path.
     /// </summary>
     public string? FindDirectory(string name, IReadOnlyDictionary<string, string>? variables = null)
     {
-        foreach (string candidate in GetToolCandidates(name, variables))
+        var entry = GetEntry("tools", name);
+        if (entry is null)
+            return null;
+
+        string sourceDir = entry.SourceDirectory;
+        var effectiveVars = BuildDefaultVariables(variables, sourceDir);
+
+        foreach (string candidate in entry.Value.EvaluateList(effectiveVars))
         {
+            if (string.IsNullOrWhiteSpace(candidate) || candidate.Contains("{toolchain_root}", StringComparison.Ordinal))
+                continue;
+
             string expanded = Environment.ExpandEnvironmentVariables(candidate);
             string path = Path.IsPathRooted(expanded)
                 ? expanded
-                : Path.GetFullPath(Path.Combine(ConfigDirectory, expanded));
+                : Path.GetFullPath(Path.Combine(sourceDir, expanded));
             if (Directory.Exists(path))
                 return path;
         }
@@ -186,36 +446,100 @@ public sealed class MiryoConfiguration
 
     /// <summary>
     /// Evaluates a template string with variable substitutions (e.g. project_name).
+    /// Supports [templates] keys as well as named sub-sections [templates.&lt;pack&gt;].
     /// </summary>
-    public string GetTemplate(string templateName, IReadOnlyDictionary<string, string>? variables = null)
+    public string GetTemplate(string templateName, IReadOnlyDictionary<string, string>? variables = null, string? templatePack = null)
     {
-        var val = GetRaw("templates", templateName);
-        if (val is null)
+        ConfigEntry? entry = null;
+
+        if (!string.IsNullOrWhiteSpace(templatePack))
+            entry = GetEntry($"templates.{templatePack}", templateName);
+
+        entry ??= GetEntry("templates", templateName);
+
+        if (entry is null)
         {
-            if (templateName == "bin_source") val = GetRaw("templates", "bin_source_template");
-            else if (templateName == "lib_source") val = GetRaw("templates", "lib_source_template");
-            else if (templateName == "gitignore") val = GetRaw("templates", "gitignore_template");
+            if (templateName == "bin_source") entry = GetEntry("templates", "bin_source_template");
+            else if (templateName == "lib_source") entry = GetEntry("templates", "lib_source_template");
+            else if (templateName == "gitignore") entry = GetEntry("templates", "gitignore_template");
         }
 
-        if (val is null)
+        var effectiveVars = BuildDefaultVariables(variables, entry?.SourceDirectory ?? ConfigDirectory);
+
+        if (entry is null)
         {
-            return templateName switch
+            string fallback = templateName switch
             {
-                "lib_template" => "EntryFile : \"src/Lib.mh\";\nImplicitTopLevel : false;\n",
-                "bin_template" => "EntryFile : \"src/Program.mh\";\nImplicitTopLevel : true;\n",
+                "lib_template" => "Name: \"{project_name}\"\nOutputType: lib\nEntryFile: \"src/Lib.mh\"\nImplicitTopLevel: false\n",
+                "bin_template" => "Name: \"{project_name}\"\nOutputType: bin\nEntryFile: \"src/Program.mh\"\nImplicitTopLevel: true\n",
                 "bin_source_path" => "src/Program.mh",
-                "bin_source" or "bin_source_template" => "println(\"Hello from Maho!\");\n",
+                "bin_source" or "bin_source_template" => "println(\"Hello from {project_name}!\");\n",
                 "lib_source_path" => "src/Lib.mh",
-                "lib_source" or "lib_source_template" => "public struct Lib;\n",
+                "lib_source" or "lib_source_template" => "public struct {module_name};\n",
+                "workspace_template" => "Name: \"{workspace_name}\"\nVersion: \"0.1.0\"\nToolchainVersion: \"{toolchain_version}\"\n\nMembers: []\n",
+                "workspace_root_template" => "Name: \"{workspace_name}\"\nRoot: true\nVersion: \"0.1.0\"\nToolchainVersion: \"{toolchain_version}\"\n\nMembers: []\nTargetDirectory: \"target\"\nBinDirectory: \"bin\"\n",
                 "gitignore" or "gitignore_template" => "target/\nbin/\nobj/\n",
                 _ => string.Empty
             };
+            return ConfigValue.EvaluateStringTemplate(fallback, effectiveVars);
         }
 
-        return val.EvaluateString(variables ?? new Dictionary<string, string>());
+        return entry.Value.EvaluateString(effectiveVars);
     }
 
-    private bool TryResolveExecutable(string candidate, out string? resolvedPath)
+    /// <summary>
+    /// Evaluates extra files configured for a template pack (e.g. [templates.root_extra_files] or [templates.&lt;pack&gt;.files]).
+    /// </summary>
+    public IReadOnlyDictionary<string, string> GetTemplateExtraFiles(string sectionName, IReadOnlyDictionary<string, string>? variables = null)
+    {
+        var dict = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (!sections.TryGetValue(sectionName, out var entries))
+            return dict;
+
+        foreach (var (relPath, entry) in entries)
+        {
+            var effectiveVars = BuildDefaultVariables(variables, entry.SourceDirectory);
+            dict[relPath] = entry.Value.EvaluateString(effectiveVars);
+        }
+
+        return dict;
+    }
+
+    /// <summary> Builds the default template/tool interpolation variable dictionary merged with optional overrides. </summary>
+    private IReadOnlyDictionary<string, string> BuildDefaultVariables(IReadOnlyDictionary<string, string>? overrides, string configDir)
+    {
+        var vars = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["config_dir"] = configDir,
+            ["exe_ext"] = OperatingSystem.IsWindows() ? ".exe" : string.Empty,
+            ["rid"] = GetHostRid(),
+            ["toolchain_version"] = GetString("toolchain", "default_version") ?? "0.2",
+            ["version"] = GetString("toolchain", "default_version") ?? "0.2"
+        };
+
+        string? root = ResolveConfiguredToolchainRoot();
+        if (!string.IsNullOrWhiteSpace(root))
+            vars["toolchain_root"] = root;
+
+        if (overrides is not null)
+        {
+            foreach (var (k, v) in overrides)
+                vars[k] = v;
+        }
+
+        return vars;
+    }
+
+    /// <summary> Returns the .NET-style runtime identifier (RID) for the current host OS and architecture. </summary>
+    public static string GetHostRid()
+    {
+        string os = OperatingSystem.IsWindows() ? "win" : OperatingSystem.IsMacOS() ? "osx" : "linux";
+        string arch = RuntimeInformation.ProcessArchitecture == Architecture.Arm64 ? "arm64" : "x64";
+        return $"{os}-{arch}";
+    }
+
+    /// <summary> Attempts to resolve an executable candidate as a relative path, rooted path, or command on <c>PATH</c>. </summary>
+    private static bool TryResolveExecutable(string candidate, string baseDir, out string? resolvedPath)
     {
         bool isWindows = OperatingSystem.IsWindows();
 
@@ -225,7 +549,7 @@ public sealed class MiryoConfiguration
             candidate.StartsWith("../", StringComparison.Ordinal) ||
             candidate.StartsWith("..\\", StringComparison.Ordinal))
         {
-            string fullPath = Path.GetFullPath(Path.Combine(ConfigDirectory, candidate));
+            string fullPath = Path.GetFullPath(Path.Combine(baseDir, candidate));
             if (FileExistsWithExt(fullPath, isWindows, out resolvedPath))
                 return true;
         }
@@ -238,9 +562,12 @@ public sealed class MiryoConfiguration
         }
 
         // 3. Relative path without leading ./
-        string localPath = Path.GetFullPath(Path.Combine(ConfigDirectory, candidate));
-        if (FileExistsWithExt(localPath, isWindows, out resolvedPath))
-            return true;
+        if (candidate.Contains('/') || candidate.Contains('\\'))
+        {
+            string localPath = Path.GetFullPath(Path.Combine(baseDir, candidate));
+            if (FileExistsWithExt(localPath, isWindows, out resolvedPath))
+                return true;
+        }
 
         // 4. PATH lookup for bare commands
         string? pathEnv = Environment.GetEnvironmentVariable("PATH");
@@ -260,18 +587,24 @@ public sealed class MiryoConfiguration
     }
 
     /// <summary>
-    /// Creates a ProcessStartInfo configured to execute the tool, automatically using 'dotnet' host if tool is a managed .dll.
+    /// Creates a ProcessStartInfo configured to execute the tool.
+    /// Executes native binaries directly; supports managed .dll host fallback only when the target is a .dll.
     /// </summary>
-    public static System.Diagnostics.ProcessStartInfo CreateProcessStartInfo(string toolExecutablePath, IEnumerable<string> arguments)
+    public static ProcessStartInfo CreateProcessStartInfo(string toolExecutablePath, IEnumerable<string> arguments, string? hostRunner = null)
     {
-        var psi = new System.Diagnostics.ProcessStartInfo
+        var psi = new ProcessStartInfo
         {
             UseShellExecute = false,
             RedirectStandardOutput = false,
             RedirectStandardError = false
         };
 
-        if (toolExecutablePath.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))
+        if (!string.IsNullOrWhiteSpace(hostRunner))
+        {
+            psi.FileName = hostRunner;
+            psi.ArgumentList.Add(toolExecutablePath);
+        }
+        else if (toolExecutablePath.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))
         {
             psi.FileName = "dotnet";
             psi.ArgumentList.Add(toolExecutablePath);
@@ -287,6 +620,7 @@ public sealed class MiryoConfiguration
         return psi;
     }
 
+    /// <summary> Checks whether <paramref name="path"/> exists directly or with an <c>.exe</c> (on Windows) or <c>.dll</c> suffix. </summary>
     private static bool FileExistsWithExt(string path, bool isWindows, out string? resolved)
     {
         if (File.Exists(path))
@@ -321,29 +655,41 @@ public sealed class MiryoConfiguration
 
     public abstract record ConfigValue
     {
+        /// <summary> Evaluates this value as a single interpolated string using <paramref name="variables"/>. </summary>
         public abstract string EvaluateString(IReadOnlyDictionary<string, string> variables);
+
+        /// <summary> Evaluates this value as an ordered list of interpolated strings using <paramref name="variables"/>. </summary>
         public abstract IReadOnlyList<string> EvaluateList(IReadOnlyDictionary<string, string> variables);
+
+        /// <summary> Expands <c>${var}</c> and <c>{var}</c> placeholders in <paramref name="template"/>. </summary>
+        public static string EvaluateStringTemplate(string template, IReadOnlyDictionary<string, string> variables) =>
+            EvaluateInterpolation(template, variables);
 
         public sealed record StringLiteral(string Value) : ConfigValue
         {
+            /// <inheritdoc />
             public override string EvaluateString(IReadOnlyDictionary<string, string> variables) =>
                 EvaluateInterpolation(Value, variables);
 
+            /// <inheritdoc />
             public override IReadOnlyList<string> EvaluateList(IReadOnlyDictionary<string, string> variables) =>
                 [EvaluateString(variables)];
         }
 
         public sealed record VariableReference(string Name) : ConfigValue
         {
+            /// <inheritdoc />
             public override string EvaluateString(IReadOnlyDictionary<string, string> variables) =>
                 variables.TryGetValue(Name, out string? val) ? val : $"${{{Name}}}";
 
+            /// <inheritdoc />
             public override IReadOnlyList<string> EvaluateList(IReadOnlyDictionary<string, string> variables) =>
                 [EvaluateString(variables)];
         }
 
         public sealed record Concatenation(IReadOnlyList<ConfigValue> Parts) : ConfigValue
         {
+            /// <inheritdoc />
             public override string EvaluateString(IReadOnlyDictionary<string, string> variables)
             {
                 var sb = new StringBuilder();
@@ -354,24 +700,40 @@ public sealed class MiryoConfiguration
                 return sb.ToString();
             }
 
+            /// <inheritdoc />
             public override IReadOnlyList<string> EvaluateList(IReadOnlyDictionary<string, string> variables) =>
                 [EvaluateString(variables)];
         }
 
         public sealed record ArrayValue(IReadOnlyList<ConfigValue> Items) : ConfigValue
         {
+            /// <summary> Initializes an array configuration value from raw string literals. </summary>
             public ArrayValue(IEnumerable<string> literals)
                 : this(literals.Select(l => (ConfigValue)new StringLiteral(l)).ToList())
             {
             }
 
+            /// <inheritdoc />
             public override string EvaluateString(IReadOnlyDictionary<string, string> variables) =>
                 Items.Count > 0 ? Items[0].EvaluateString(variables) : string.Empty;
 
+            /// <inheritdoc />
             public override IReadOnlyList<string> EvaluateList(IReadOnlyDictionary<string, string> variables) =>
                 Items.Select(item => item.EvaluateString(variables)).ToList();
         }
 
+        public sealed record MapValue(IReadOnlyDictionary<string, ConfigValue> Items) : ConfigValue
+        {
+            /// <inheritdoc />
+            public override string EvaluateString(IReadOnlyDictionary<string, string> variables) =>
+                Items.Count > 0 ? Items.Values.First().EvaluateString(variables) : string.Empty;
+
+            /// <inheritdoc />
+            public override IReadOnlyList<string> EvaluateList(IReadOnlyDictionary<string, string> variables) =>
+                Items.Values.Select(v => v.EvaluateString(variables)).ToList();
+        }
+
+        /// <summary> Substitutes <c>${name}</c> and <c>{name}</c> placeholders in <paramref name="template"/> from <paramref name="variables"/>. </summary>
         protected static string EvaluateInterpolation(string template, IReadOnlyDictionary<string, string> variables)
         {
             if (string.IsNullOrEmpty(template))
@@ -423,9 +785,11 @@ public sealed class MiryoConfiguration
         private readonly string text;
         private int current;
 
+        /// <summary> Initializes a new parser over the given configuration text. </summary>
         public ConfigParser(string text) => this.text = text;
 
-        public void ParseInto(MiryoConfiguration config)
+        /// <summary> Parses sections and key-value assignments into <paramref name="config"/> using <paramref name="sourceDirectory"/>. </summary>
+        public void ParseInto(MiryoConfiguration config, string sourceDirectory)
         {
             string currentSection = "general";
 
@@ -444,25 +808,25 @@ public sealed class MiryoConfiguration
                     continue;
                 }
 
-                // Parse key = value
-                string key = ParseIdentifier();
+                string key = ch is '"' or '\'' ? ParseStringLiteral() : ParseIdentifier();
                 SkipWhitespaceOnly();
                 if (!Match('='))
                     throw new FormatException($"Expected '=' after key '{key}' at position {current}.");
 
                 SkipWhitespaceOnly();
                 var value = ParseExpression();
-                config.SetRaw(currentSection, key, value);
+                config.SetRaw(currentSection, key, value, sourceDirectory);
 
                 SkipWhitespaceAndComments();
             }
         }
 
+        /// <summary> Parses a bracketed <c>[section]</c> header and returns its section name. </summary>
         private string ParseSectionHeader()
         {
             Advance(); // skip '['
             SkipWhitespaceOnly();
-            string name = ParseIdentifier();
+            string name = ParseSectionName();
             SkipWhitespaceOnly();
 
             if (!Match(']'))
@@ -471,6 +835,20 @@ public sealed class MiryoConfiguration
             return name;
         }
 
+        /// <summary> Reads a section identifier composed of letters, digits, <c>_</c>, <c>-</c>, or <c>.</c>. </summary>
+        private string ParseSectionName()
+        {
+            int start = current;
+            while (!IsAtEnd && (char.IsLetterOrDigit(Peek()) || Peek() is '_' or '-' or '.'))
+                Advance();
+
+            if (start == current)
+                throw new FormatException($"Expected section name at position {current}.");
+
+            return text.Substring(start, current - start);
+        }
+
+        /// <summary> Parses a configuration value expression (array, map, primary, or <c>+</c>-concatenation). </summary>
         private ConfigValue ParseExpression()
         {
             SkipWhitespaceOnly();
@@ -478,8 +856,10 @@ public sealed class MiryoConfiguration
             if (Match('['))
                 return ParseArray();
 
-            var parts = new List<ConfigValue>();
-            parts.Add(ParsePrimary());
+            if (Match('{'))
+                return ParseMap();
+
+            var parts = new List<ConfigValue> { ParsePrimary() };
 
             while (true)
             {
@@ -498,6 +878,7 @@ public sealed class MiryoConfiguration
             return parts.Count == 1 ? parts[0] : new ConfigValue.Concatenation(parts);
         }
 
+        /// <summary> Parses a bracketed comma-separated array of configuration expressions. </summary>
         private ConfigValue ParseArray()
         {
             var items = new List<ConfigValue>();
@@ -509,6 +890,9 @@ public sealed class MiryoConfiguration
             while (!IsAtEnd)
             {
                 SkipWhitespaceAndComments();
+                if (Match(']'))
+                    break;
+
                 items.Add(ParseExpression());
                 SkipWhitespaceAndComments();
 
@@ -517,28 +901,91 @@ public sealed class MiryoConfiguration
 
                 if (Match(']'))
                     break;
-
-                throw new FormatException($"Expected ',' or ']' in array at position {current}.");
             }
 
             return new ConfigValue.ArrayValue(items);
         }
 
+        /// <summary> Parses a brace-delimited map of key-value configuration expressions. </summary>
+        private ConfigValue ParseMap()
+        {
+            var items = new Dictionary<string, ConfigValue>(StringComparer.OrdinalIgnoreCase);
+            SkipWhitespaceAndComments();
+
+            if (Match('}'))
+                return new ConfigValue.MapValue(items);
+
+            while (!IsAtEnd)
+            {
+                SkipWhitespaceAndComments();
+                if (Match('}'))
+                    break;
+
+                string key = Peek() is '"' or '\'' ? ParseStringLiteral() : ParseIdentifier();
+                SkipWhitespaceOnly();
+                if (!Match('=') && !Match(':'))
+                    throw new FormatException($"Expected '=' or ':' after map key '{key}' at position {current}.");
+
+                SkipWhitespaceOnly();
+                items[key] = ParseExpression();
+                SkipWhitespaceAndComments();
+
+                if (Match(','))
+                    continue;
+
+                if (Match('}'))
+                    break;
+            }
+
+            return new ConfigValue.MapValue(items);
+        }
+
+        /// <summary> Parses a primary value: single/multiline string literal, boolean literal, or variable reference. </summary>
         private ConfigValue ParsePrimary()
         {
             char ch = Peek();
             if (ch is '"' or '\'')
+            {
+                if (ch == '"' && current + 2 < text.Length && text[current + 1] == '"' && text[current + 2] == '"')
+                    return new ConfigValue.StringLiteral(ParseMultilineStringLiteral());
+
                 return new ConfigValue.StringLiteral(ParseStringLiteral());
+            }
 
             if (char.IsLetter(ch) || ch == '_')
             {
                 string ident = ParseIdentifier();
+                if (string.Equals(ident, "true", StringComparison.OrdinalIgnoreCase))
+                    return new ConfigValue.StringLiteral("true");
+                if (string.Equals(ident, "false", StringComparison.OrdinalIgnoreCase))
+                    return new ConfigValue.StringLiteral("false");
+
                 return new ConfigValue.VariableReference(ident);
             }
 
             throw new FormatException($"Unexpected character '{ch}' at position {current} while parsing config value.");
         }
 
+        /// <summary> Parses a triple-quoted multiline string literal. </summary>
+        private string ParseMultilineStringLiteral()
+        {
+            current += 3; // skip opening """
+
+            if (!IsAtEnd && text[current] == '\r')
+                current++;
+            if (!IsAtEnd && text[current] == '\n')
+                current++;
+
+            int closeIdx = text.IndexOf("\"\"\"", current, StringComparison.Ordinal);
+            if (closeIdx < 0)
+                throw new FormatException("Unterminated multiline string literal in configuration.");
+
+            string body = text[current..closeIdx];
+            current = closeIdx + 3;
+            return body;
+        }
+
+        /// <summary> Parses a single- or double-quoted string literal with backslash escape sequences. </summary>
         private string ParseStringLiteral()
         {
             char quote = Advance();
@@ -573,10 +1020,11 @@ public sealed class MiryoConfiguration
             throw new FormatException("Unterminated string literal in configuration.");
         }
 
+        /// <summary> Parses an identifier token composed of letters, digits, <c>_</c>, <c>-</c>, or <c>.</c>. </summary>
         private string ParseIdentifier()
         {
             int start = current;
-            while (!IsAtEnd && (char.IsLetterOrDigit(Peek()) || Peek() == '_' || Peek() == '-'))
+            while (!IsAtEnd && (char.IsLetterOrDigit(Peek()) || Peek() is '_' or '-' or '.'))
                 Advance();
 
             if (start == current)
@@ -585,6 +1033,7 @@ public sealed class MiryoConfiguration
             return text.Substring(start, current - start);
         }
 
+        /// <summary> Advances past whitespace and <c>#</c> or <c>;</c> line comments. </summary>
         private void SkipWhitespaceAndComments()
         {
             while (!IsAtEnd)
@@ -606,6 +1055,7 @@ public sealed class MiryoConfiguration
             }
         }
 
+        /// <summary> Advances past horizontal spaces and tabs without crossing line boundaries. </summary>
         private void SkipWhitespaceOnly()
         {
             while (!IsAtEnd && (Peek() == ' ' || Peek() == '\t'))
@@ -613,8 +1063,11 @@ public sealed class MiryoConfiguration
         }
 
         private bool IsAtEnd => current >= text.Length;
+        /// <summary> Returns the current character without advancing, or <c>\0</c> at end of input. </summary>
         private char Peek() => IsAtEnd ? '\0' : text[current];
+        /// <summary> Returns the current character and advances the cursor by one. </summary>
         private char Advance() => text[current++];
+        /// <summary> Consumes <paramref name="expected"/> if it matches the current character. </summary>
         private bool Match(char expected)
         {
             if (Peek() == expected)

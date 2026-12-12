@@ -21,7 +21,7 @@ internal sealed partial class Parser
 
         var tokenSource = token.Source ?? text;
 
-        if (current < tokens.Count && token == CurrentToken)
+        if (current < tokenLength && token == CurrentToken)
         {
             var (_, combinedLength) = GetCombinedOperatorData();
             if (combinedLength > 1)
@@ -90,6 +90,9 @@ internal sealed partial class Parser
         return CreateMissingToken();
     }
 
+    /// <summary>
+    /// Resolves the source text owning <paramref name="diagnosticSpan"/> and an optional unexpected-token span on a later line.
+    /// </summary>
     private (SourceText DiagSource, TextSpan? UnexpectedSpan) ResolveDiagnosticSourceAndUnexpectedSpan(TextSpan diagnosticSpan)
     {
         var currentSource = CurrentToken.Source ?? text;
@@ -158,6 +161,7 @@ internal sealed partial class Parser
     private Expression ParseExpectedExpression(string? context = null, MissingTokenAnchor anchor = MissingTokenAnchor.BeforeCurrent, int minBindingPower = 0) =>
         CanStartExpression() ? ParseExpression(minBindingPower) : CreateMissingExpression(context, anchor);
 
+    /// <summary> Returns a diagnostic context phrase for an object creation keyword. </summary>
     private static string GetObjectCreationContext(MatchingKeywordKind keywordKind) => keywordKind switch
     {
         MatchingKeywordKind.New => "after 'new'",

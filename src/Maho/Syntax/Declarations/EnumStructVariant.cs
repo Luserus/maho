@@ -8,6 +8,7 @@ internal sealed class EnumStructVariant : EnumVariant
     public IReadOnlyList<MemberFieldDeclaration> Fields { get; }
     public Token CloseBrace { get; }
 
+    /// <summary> Initializes a new <see cref="EnumStructVariant"/> node with <see cref="EnumVariantKind.Struct"/> and its parsed fields and optional explicit discriminant. </summary>
     public EnumStructVariant(
         IReadOnlyList<AttributeListSyntax> attributes,
         NamedSyntax name,

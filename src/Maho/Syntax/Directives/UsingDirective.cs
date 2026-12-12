@@ -7,6 +7,7 @@ internal sealed class UsingDirective : Directive
     public NamedSyntax Namespace { get; }
     public Token Semicolon { get; }
 
+    /// <summary> Creates one <c>using</c> directive node. </summary>
     public UsingDirective(Token keyword, NamedSyntax @namespace, Token semicolon)
     {
         Keyword = keyword;

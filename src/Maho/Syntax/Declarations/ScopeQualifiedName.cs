@@ -12,6 +12,7 @@ internal sealed class ScopeQualifiedName : NamedSyntax
     /// <summary> Member name resolved inside the target module. </summary>
     public NamedSyntax MemberName { get; }
 
+    /// <summary> Creates one scope-qualified name node. </summary>
     public ScopeQualifiedName(Token qualifier, Token colonColonToken, NamedSyntax memberName)
     {
         Qualifier = qualifier;

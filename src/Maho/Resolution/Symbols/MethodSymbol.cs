@@ -25,6 +25,10 @@ internal abstract class MethodSymbol : Symbol
     /// such as <c>"Int32.Add(Int32, Int32)"</c> or <c>"Int32.&lt;i32&gt;"</c>.
     /// </summary>
     public string? IntrinsicSignature { get; internal set; }
+    /// <summary> Gets or sets the compile-time intrinsic signature specified via <c>[IntrinsicConstFunc("...")]</c>. </summary>
+    public string? IntrinsicConstSignature { get; internal set; }
+    /// <summary> Gets or sets the literal suffix extracted once during intrinsic discovery (e.g. <c>i32</c> from <c>"Int32.&lt;i32&gt;"</c>). </summary>
+    public string? LiteralSuffix { get; internal set; }
 
     public FunctionDeclaration? Syntax { get; }
 
@@ -32,6 +36,10 @@ internal abstract class MethodSymbol : Symbol
     public LocalVariableSymbol this[SymbolID id] => LocalVariables[(int)id];
     public LocalVariableSymbol this[SymbolHandle handle] => LocalVariables[(int)handle.ID];
 
+    /// <summary> Attempts to retrieve a local variable by its zero-based index in <see cref="LocalVariables"/>. </summary>
+    /// <param name="index">The zero-based index of the local variable.</param>
+    /// <param name="symbol">When this method returns <see langword="true"/>, contains the local variable symbol; otherwise <see langword="null"/>.</param>
+    /// <returns><see langword="true"/> if <paramref name="index"/> is within bounds; otherwise <see langword="false"/>.</returns>
     public bool TryGetLocalVariable(int index, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out LocalVariableSymbol? symbol)
     {
         if (index >= 0 && index < LocalVariables.Count)
@@ -44,9 +52,14 @@ internal abstract class MethodSymbol : Symbol
         return false;
     }
 
+    /// <summary> Attempts to retrieve a local variable by its <see cref="SymbolID"/>. </summary>
+    /// <param name="id">The identifier of the local variable.</param>
+    /// <param name="symbol">When this method returns <see langword="true"/>, contains the local variable symbol; otherwise <see langword="null"/>.</param>
+    /// <returns><see langword="true"/> if a local variable exists for <paramref name="id"/>; otherwise <see langword="false"/>.</returns>
     public bool TryGetLocalVariable(SymbolID id, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out LocalVariableSymbol? symbol) =>
         TryGetLocalVariable((int)id, out symbol);
 
+    /// <summary> Initializes a new method symbol with <see cref="SymbolKind.Method"/> and empty member collections. </summary>
     protected MethodSymbol(SymbolID id, Scope enclosingScope, SymbolPart name, SymbolHandle? parent, FunctionDeclaration? syntax) : base(id, name, enclosingScope)
     {
         Kind = SymbolKind.Method;

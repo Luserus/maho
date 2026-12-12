@@ -18,6 +18,11 @@ internal readonly struct Place : IEquatable<Place>
     public Symbol Root { get; }
     public IReadOnlyList<PlaceProjection> Projections { get; }
 
+    /// <summary>
+    /// Initializes a <see cref="Place"/> from a root storage symbol and optional projection chain.
+    /// </summary>
+    /// <param name="root">The declared storage root symbol.</param>
+    /// <param name="projections">Optional field, index, or dereference projections applied to <paramref name="root"/>.</param>
     public Place(Symbol root, IReadOnlyList<PlaceProjection>? projections = null)
     {
         Root = root;
@@ -39,11 +44,14 @@ internal readonly struct Place : IEquatable<Place>
     public Place Dereference() =>
         new(Root, [.. Projections, PlaceProjection.Dereference()]);
 
+    /// <summary>Determines whether this place has the same root symbol and projection sequence as <paramref name="other"/>.</summary>
     public bool Equals(Place other) =>
         Root == other.Root && Projections.SequenceEqual(other.Projections);
 
+    /// <inheritdoc />
     public override bool Equals(object? obj) => obj is Place other && Equals(other);
 
+    /// <inheritdoc />
     public override int GetHashCode()
     {
         var hash = new HashCode();
@@ -53,6 +61,7 @@ internal readonly struct Place : IEquatable<Place>
         return hash.ToHashCode();
     }
 
+    /// <inheritdoc />
     public override string ToString() => Projections.Count == 0
         ? Root?.ToString() ?? "<invalid-place>"
         : $"{Root}{string.Concat(Projections.Select(static p => p.ToString()))}";
@@ -61,10 +70,16 @@ internal readonly struct Place : IEquatable<Place>
 /// <summary>One field, index, or dereference step below a place root.</summary>
 internal readonly record struct PlaceProjection(PlaceProjectionKind Kind, SymbolHandle? Field)
 {
+    /// <summary>Creates a field-access projection for <paramref name="field"/>.</summary>
     public static PlaceProjection ForField(SymbolHandle field) => new(PlaceProjectionKind.Field, field);
+
+    /// <summary>Creates an abstract element-index projection.</summary>
     public static PlaceProjection Index() => new(PlaceProjectionKind.Index, null);
+
+    /// <summary>Creates a pointer or reference dereference projection.</summary>
     public static PlaceProjection Dereference() => new(PlaceProjectionKind.Dereference, null);
 
+    /// <inheritdoc />
     public override string ToString() => Kind switch
     {
         PlaceProjectionKind.Field => $".{Field}",

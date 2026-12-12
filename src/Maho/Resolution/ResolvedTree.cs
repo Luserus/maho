@@ -9,13 +9,19 @@ namespace Maho.Resolution;
 internal sealed class ResolvedTree
 {
     private readonly Dictionary<SyntaxNode, SymbolHandle> references = [];
+    private readonly Dictionary<SyntaxNode, List<SymbolHandle>> secondaryReferences = [];
     private readonly Dictionary<MemberAccessExpression, SymbolHandle> arrowOperatorReferences = [];
+    private readonly Dictionary<MemberAccessExpression, List<ArrowHopInfo>> arrowOperatorHops = [];
+    private readonly Dictionary<MemberAccessExpression, TypeRef> arrowTargetTypes = [];
     private readonly Dictionary<SyntaxNode, SymbolHandle> allocationOperatorReferences = [];
     private readonly Dictionary<SyntaxNode, InterfaceConformance> conformances = [];
     private readonly Dictionary<TypeSyntax, TypeRef> resolvedTypes = [];
 
     /// <summary> Gets all syntax-to-symbol bindings registered in this tree. </summary>
     public IReadOnlyDictionary<SyntaxNode, SymbolHandle> References => references;
+
+    /// <summary> Gets supplemental operator/cast/syntax-type symbol bindings per AST node. </summary>
+    public IReadOnlyDictionary<SyntaxNode, List<SymbolHandle>> SecondaryReferences => secondaryReferences;
 
     /// <summary> Gets all <c>-&gt;</c> indirect member access operator bindings mapped to their resolved <c>Arrow</c> method. </summary>
     public IReadOnlyDictionary<MemberAccessExpression, SymbolHandle> ArrowOperatorReferences => arrowOperatorReferences;
@@ -38,14 +44,60 @@ internal sealed class ResolvedTree
         OnReferenceAdded?.Invoke(syntax, symbol);
     }
 
+    /// <summary> Associates a supplemental symbol reference (e.g., implicit cast or syntax type intrinsic) with an AST node without overwriting its primary binding. </summary>
+    public void AddSecondaryReference(SyntaxNode syntax, SymbolHandle symbol)
+    {
+        if (symbol == default)
+            return;
+
+        if (!secondaryReferences.TryGetValue(syntax, out var list))
+        {
+            list = [];
+            secondaryReferences[syntax] = list;
+        }
+
+        if (!list.Contains(symbol))
+            list.Add(symbol);
+    }
+
     /// <summary> Associates an object creation node with its resolved <c>New</c> operator symbol. </summary>
     public void AddAllocationOperatorReference(SyntaxNode syntax, SymbolHandle symbol) => allocationOperatorReferences[syntax] = symbol;
 
-    /// <summary> Associates an indirect member access node (<c>-&gt;</c>) with its resolved <c>Arrow</c> method. </summary>
+    /// <summary> Associates an indirect member access node (<c>-&gt;</c> or auto-deref <c>.</c>) with its resolved <c>Arrow</c> method. </summary>
     public void AddArrowOperatorReference(MemberAccessExpression access, SymbolHandle symbol) => arrowOperatorReferences[access] = symbol;
 
-    /// <summary> Attempts to retrieve the resolved <c>Arrow</c> method handle for a <c>-&gt;</c> member access. </summary>
+    /// <summary> Records all <c>Arrow</c>/<c>ArrowMut</c> hops and final raw target indirection type for <paramref name="access"/>. </summary>
+    public void SetArrowOperatorHops(MemberAccessExpression access, IReadOnlyList<ArrowHopInfo> hops, TypeRef finalRawTargetType)
+    {
+        if (hops.Count == 0)
+            return;
+
+        arrowOperatorHops[access] = [.. hops];
+        arrowTargetTypes[access] = finalRawTargetType;
+        arrowOperatorReferences[access] = hops[^1].OperatorHandle;
+    }
+
+    /// <summary> Removes any recorded indirect-member-access hops and target type metadata for <paramref name="access"/>. </summary>
+    public void ClearArrowOperatorHops(MemberAccessExpression access)
+    {
+        arrowOperatorReferences.Remove(access);
+        arrowOperatorHops.Remove(access);
+        arrowTargetTypes.Remove(access);
+    }
+
+    /// <summary> Attempts to retrieve the resolved <c>Arrow</c> method handle for a <c>-&gt;</c> or auto-deref <c>.</c> member access. </summary>
     public bool TryGetArrowOperatorReference(MemberAccessExpression access, out SymbolHandle symbol) => arrowOperatorReferences.TryGetValue(access, out symbol);
+
+    /// <summary> Attempts to retrieve the ordered <c>Arrow</c>/<c>ArrowMut</c> hops traversed for <paramref name="access"/>. </summary>
+    public bool TryGetArrowOperatorHops(MemberAccessExpression access, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out List<ArrowHopInfo>? hops) =>
+        arrowOperatorHops.TryGetValue(access, out hops);
+
+    /// <summary> Attempts to retrieve the final raw indirection type returned by the last <c>Arrow</c>/<c>ArrowMut</c> hop on <paramref name="access"/>. </summary>
+    public bool TryGetArrowTargetType(MemberAccessExpression access, out TypeRef targetType) =>
+        arrowTargetTypes.TryGetValue(access, out targetType);
+
+    /// <summary> Describes a single <c>Arrow</c> or <c>ArrowMut</c> dereference step on a member access expression. </summary>
+    internal readonly record struct ArrowHopInfo(TypeRef WrapperType, SymbolHandle OperatorHandle, TypeRef RawReturnType);
 
     /// <summary> Attempts to retrieve the resolved allocation operator handle for an object creation node. </summary>
     public bool TryGetAllocationOperatorReference(SyntaxNode syntax, out SymbolHandle symbol) => allocationOperatorReferences.TryGetValue(syntax, out symbol);
@@ -76,8 +128,13 @@ internal sealed class ResolvedTree
     public void RemoveReference(SyntaxNode syntax)
     {
         references.Remove(syntax);
+        secondaryReferences.Remove(syntax);
         if (syntax is MemberAccessExpression ma)
+        {
             arrowOperatorReferences.Remove(ma);
+            arrowOperatorHops.Remove(ma);
+            arrowTargetTypes.Remove(ma);
+        }
         allocationOperatorReferences.Remove(syntax);
         conformances.Remove(syntax);
     }
@@ -85,11 +142,20 @@ internal sealed class ResolvedTree
     public sealed record LambdaCaptureInfo(Symbol Symbol, bool IsMutable, bool IsMove = false);
     public sealed record LambdaAnalysisEntry(LambdaExpression Lambda, Scope Scope, SymbolHandle ContainingFunction);
     public sealed record BoundMethodClosureInfo(MethodSymbol Method, ReceiverKind ReceiverKind, TypeRef ReceiverType, SymbolHandle ClosureTypeHandle);
-    public sealed record MacroInvocationSite(Maho.Text.TextSpan Span, string MacroName, MacroDeclaration? MacroSyntax, LiteralMacroDeclaration? LiteralMacroSyntax, bool IsLiteralSuffix = false);
+    public sealed record InheritedMethodSpecialization(MethodSymbol Method, TypeRef EffectiveSelfType);
+    /// <summary>Records an expanded declarative, literal, or procedural macro invocation site preserved for tooling and navigation.</summary>
+    public sealed record MacroInvocationSite(
+        Maho.Text.TextSpan Span,
+        string MacroName,
+        MacroDeclaration? MacroSyntax,
+        LiteralMacroDeclaration? LiteralMacroSyntax,
+        bool IsLiteralSuffix = false,
+        ProcMacroDeclaration? ProcMacroSyntax = null);
 
     private readonly Dictionary<LambdaExpression, List<LambdaCaptureInfo>> lambdaCaptures = new();
     private readonly Dictionary<LambdaExpression, TypeRef> lambdaClosureTypes = new();
     private readonly Dictionary<MemberAccessExpression, BoundMethodClosureInfo> boundMethodClosures = new();
+    private readonly Dictionary<MemberAccessExpression, InheritedMethodSpecialization> inheritedMethodSpecializations = new();
     private readonly HashSet<MemberAccessExpression> boundMethodCalls = [];
     private readonly HashSet<CallExpression> unboundTypeMethodCalls = [];
     private readonly List<LambdaAnalysisEntry> resolvedLambdas = [];
@@ -97,48 +163,71 @@ internal sealed class ResolvedTree
 
     public IReadOnlyList<LambdaAnalysisEntry> ResolvedLambdas => resolvedLambdas;
 
+    /// <summary> Records a resolved lambda expression with its enclosing scope and containing function for closure analysis. </summary>
     public void AddResolvedLambda(LambdaExpression lambda, Scope scope, SymbolHandle containingFunction)
     {
         if (resolvedLambdaSet.Add(lambda))
             resolvedLambdas.Add(new LambdaAnalysisEntry(lambda, scope, containingFunction));
     }
 
+    /// <summary> Stores the resolved capture list for a lambda expression. </summary>
     public void SetLambdaCaptures(LambdaExpression lambda, List<LambdaCaptureInfo> captures)
     {
         lambdaCaptures[lambda] = captures;
     }
 
+    /// <summary> Attempts to retrieve the resolved capture list for a lambda expression. </summary>
     public bool TryGetLambdaCaptures(LambdaExpression lambda, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out List<LambdaCaptureInfo>? captures) =>
         lambdaCaptures.TryGetValue(lambda, out captures);
 
+    /// <summary> Associates a lambda expression with its synthesized anonymous closure type. </summary>
     public void SetLambdaClosureType(LambdaExpression lambda, TypeRef closureType) => lambdaClosureTypes[lambda] = closureType;
 
+    /// <summary> Attempts to retrieve the synthesized closure type for a lambda expression. </summary>
     public bool TryGetLambdaClosureType(LambdaExpression lambda, out TypeRef closureType) =>
         lambdaClosureTypes.TryGetValue(lambda, out closureType);
 
+    /// <summary> Associates a bound method reference expression with its closure-lowering descriptor. </summary>
     public void SetBoundMethodClosure(MemberAccessExpression access, BoundMethodClosureInfo info) => boundMethodClosures[access] = info;
 
+    /// <summary> Attempts to retrieve the bound-method closure descriptor for a member access expression. </summary>
     public bool TryGetBoundMethodClosure(MemberAccessExpression access, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out BoundMethodClosureInfo? info) =>
         boundMethodClosures.TryGetValue(access, out info);
 
+    /// <summary> Records specialization info for an inherited <c>derived Self</c> method accessed through a subclass. </summary>
+    public void SetInheritedMethodSpecialization(MemberAccessExpression access, InheritedMethodSpecialization spec) => inheritedMethodSpecializations[access] = spec;
+
+    /// <summary> Attempts to retrieve inherited <c>derived Self</c> specialization info for a member access expression. </summary>
+    public bool TryGetInheritedMethodSpecialization(MemberAccessExpression access, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out InheritedMethodSpecialization? spec) =>
+        inheritedMethodSpecializations.TryGetValue(access, out spec);
+
+    /// <summary> Marks a member access expression as a direct bound method call site (not an escaping method value). </summary>
     public void MarkBoundMethodCall(MemberAccessExpression access) => boundMethodCalls.Add(access);
 
+    /// <summary> Returns <see langword="true"/> if the member access expression is directly invoked as a bound method call. </summary>
     public bool IsBoundMethodCall(MemberAccessExpression access) => boundMethodCalls.Contains(access);
 
+    /// <summary> Marks a call expression as invoking an unbound type-qualified method (e.g. <c>Type.Method(obj, ...)</c>). </summary>
     public void MarkUnboundTypeMethodCall(CallExpression call) => unboundTypeMethodCalls.Add(call);
 
+    /// <summary> Returns <see langword="true"/> if the call expression invokes an unbound type-qualified method. </summary>
     public bool IsUnboundTypeMethodCall(CallExpression call) => unboundTypeMethodCalls.Contains(call);
 
     /// <summary> Clears all resolved syntax-to-symbol bindings. </summary>
     public void Clear()
     {
         references.Clear();
+        secondaryReferences.Clear();
+        arrowOperatorReferences.Clear();
+        arrowOperatorHops.Clear();
+        arrowTargetTypes.Clear();
         allocationOperatorReferences.Clear();
         conformances.Clear();
         resolvedTypes.Clear();
         lambdaCaptures.Clear();
         lambdaClosureTypes.Clear();
         boundMethodClosures.Clear();
+        inheritedMethodSpecializations.Clear();
         boundMethodCalls.Clear();
         unboundTypeMethodCalls.Clear();
         resolvedLambdas.Clear();

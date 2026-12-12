@@ -23,7 +23,7 @@ public sealed class CallableResolutionTests
         [IntrinsicType("Int64")]
         public struct int64 { [IntrinsicFunction("Int64.<i64>")] public literal i64(int v); }
         [IntrinsicType("NUInt")]
-        public struct nuint { [IntrinsicFunction("NUInt.<nuint>")] public literal nuint(int v); }
+        public struct nuint { [IntrinsicFunction("NUInt.<nu>")] public literal nu(int v); }
         [IntrinsicType("Bool")]
         public struct bool;
 
@@ -44,8 +44,8 @@ public sealed class CallableResolutionTests
         public struct Str
         {
             uint8[] data;
-            [IntrinsicFunction("Str.<str>")]
-            public literal str(str v) -> Str&;
+            [IntrinsicFunction("Str.<s>")]
+            public literal s(str v) -> Str&'static;
         }
 
         [IntrinsicType("Pointer")]
@@ -312,5 +312,88 @@ public sealed class CallableResolutionTests
 
         Assert.True(nonCallableConstraintRejected.HasErrors);
         Assert.Contains(nonCallableConstraintRejected.Diagnostics, d => d.Code == "MH0590");
+    }
+
+    [Fact]
+    public void OverloadResolution_FunctionsMethodsAndExtensions_SelectsMatchingOverload()
+    {
+        var compilation = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+            public func Log() -> int32 { return 0; }
+            public func Log(int32 x) -> int32 { return x; }
+            public func Log(Str& s) -> int32 { return 1; }
+
+            public struct Printer
+            {
+                public func Print() -> int32 { return 10; }
+                public func Print(int32 v) -> int32 { return v; }
+                public func Print(Str& s) -> int32 { return 20; }
+            }
+
+            public struct BoxedVal { public int32 val; }
+
+            public extension BoxedVal
+            {
+                public func Tag(this&) -> int32 { return 1i32; }
+                public func Tag(this&, int32 delta) -> int32 { return delta; }
+            }
+
+            public func Main() -> int32
+            {
+                int32 a = Log();
+                int32 b = Log(42i32);
+                int32 c = Log("hi");
+                int32 d = Printer.Print();
+                int32 e = Printer.Print(7i32);
+                int32 f = Printer.Print("ok");
+                BoxedVal bv = new BoxedVal { val = 5i32 };
+                int32 g = bv.Tag();
+                return bv.Tag(3i32);
+            }
+            """);
+
+        Assert.False(compilation.HasErrors, string.Join("\n", compilation.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
+    }
+
+    [Fact]
+    public void LiteralFunction_DirectCall_RequiresValidGenericLiteralArgument()
+    {
+        string baseSrc = CompilerTestBed.FullPrelude + """
+            public literal km(int v) -> int32 { return 0i32; }
+            """;
+
+        var missingMemberArg = Compilation.FromSource(baseSrc + """
+            public func Bad() -> int32 { return int32.i32(); }
+            """);
+        Assert.Contains(missingMemberArg.Diagnostics, d => d.Code == "MH2041");
+
+        var missingFreeArg = Compilation.FromSource(baseSrc + """
+            public func Bad() -> int32 { return km(); }
+            """);
+        Assert.Contains(missingFreeArg.Diagnostics, d => d.Code == "MH2041");
+
+        var uninstantiatedRef = Compilation.FromSource(baseSrc + """
+            public func Bad() -> () { var f = int32.i32; }
+            """);
+        Assert.Contains(uninstantiatedRef.Diagnostics, d => d.Code == "MH2041");
+
+        var wrongLiteralKind = Compilation.FromSource(baseSrc + """
+            public func Bad() -> int32 { return int32.i32::<"oops">(); }
+            """);
+        Assert.Contains(wrongLiteralKind.Diagnostics, d => d.Code == "MH2042");
+
+        var wrongTypeAsLiteral = Compilation.FromSource(baseSrc + """
+            public func Bad() -> int32 { return int32.i32::<int32>(); }
+            """);
+        Assert.Contains(wrongTypeAsLiteral.Diagnostics, d => d.Code == "MH2042");
+
+        var validExplicit = Compilation.FromSource(baseSrc + """
+            public func Good() -> int32
+            {
+                int32 a = int32.i32::<42>();
+                int32 b = km::<10>();
+                return a;
+            }
+            """);
+        Assert.False(validExplicit.HasErrors, string.Join("\n", validExplicit.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
     }
 }

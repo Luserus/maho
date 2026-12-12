@@ -6,6 +6,9 @@ namespace Maho.Resolution;
 
 internal sealed partial class DeclarationResolutionPass
 {
+    /// <summary>
+    /// Recursively resolves symbol references, nested declarations, and type expressions within <paramref name="expression"/>.
+    /// </summary>
     private void ResolveExpression(Expression? expression, Scope scope, SymbolHandle containingSymbol)
     {
         if (expression is null)
@@ -35,13 +38,13 @@ internal sealed partial class DeclarationResolutionPass
                 break;
             case AsExpression asExpr:
                 context.TryPrebindConformanceInterface(asExpr.Type, scope);
-                ResolveType(asExpr.Type, scope, isTraitBoundContext: IsNonIndirectionTypeSyntax(asExpr.Type));
+                ResolveType(asExpr.Type, scope, reportDiagnostics: !IsNonIndirectionTypeSyntax(asExpr.Type), isTraitBoundContext: IsNonIndirectionTypeSyntax(asExpr.Type));
                 ResolveExpression(asExpr.Expression, scope, containingSymbol);
                 break;
             case TypeAsExpression typeAs:
-                ResolveType(typeAs.TargetType, scope);
+                var resolvedTypeAsTarget = ResolveType(typeAs.TargetType, scope);
                 context.TryPrebindConformanceInterface(typeAs.InterfaceType, scope);
-                ResolveType(typeAs.InterfaceType, scope, isTraitBoundContext: true);
+                ResolveType(typeAs.InterfaceType, scope, isTraitBoundContext: true, implicitThisTarget: resolvedTypeAsTarget);
                 break;
             case TypeExpression typeExpr:
                 ResolveType(typeExpr.Type, scope);
@@ -123,6 +126,9 @@ internal sealed partial class DeclarationResolutionPass
             case ElseExpression @else:
                 ResolveExpression(@else.Expression, scope, containingSymbol);
                 break;
+            case ConstExpression constExpr:
+                ResolveExpression(constExpr.Body, scope, containingSymbol);
+                break;
             case BlockExpression block:
                 Scope blockScope = context.GetSyntaxScope(block, scope);
 
@@ -191,6 +197,7 @@ internal sealed partial class DeclarationResolutionPass
         }
     }
 
+    /// <summary>Resolves all expressions inside an optional <see cref="TypeInitializer"/> clause.</summary>
     private void ResolveInitializer(TypeInitializer? initializer, Scope scope, SymbolHandle containingFunction)
     {
         if (initializer is not null)
@@ -198,12 +205,13 @@ internal sealed partial class DeclarationResolutionPass
                 ResolveExpression(expression, scope, containingFunction);
     }
 
+    /// <summary>Resolves a simple or generic identifier expression and records its symbol reference and generic arguments.</summary>
     private void ResolveNamedExpression(NamedExpression syntax, Scope scope)
     {
-        var hygiene = context.GetHygiene(syntax);
+        var syntaxContext = context.GetSyntaxContext(syntax);
         var name = syntax is GenericNameExpression generic
-            ? new SymbolPart(generic.Identifier, generic.GenericArguments.Count, hygiene)
-            : new SymbolPart(syntax.Identifier, 0, hygiene);
+            ? new SymbolPart(generic.Identifier, generic.GenericArguments.Count, syntaxContext)
+            : new SymbolPart(syntax.Identifier, 0, syntaxContext);
 
         if (ResolveSingle(scope, new SymbolName(name)) is { } symbol)
             context.ResolvedTree.AddReference(syntax, ResolutionContext.GetHandle(symbol));
@@ -213,12 +221,15 @@ internal sealed partial class DeclarationResolutionPass
                 ResolveType(argument, scope);
     }
 
+    /// <summary>
+    /// Resolves a qualified <c>::</c> scope-resolution expression and records its target symbol reference when unambiguous.
+    /// </summary>
     private void ResolveScopeResolutionExpression(ScopeResolutionExpression scopeExpr, Scope scope)
     {
-        var hygiene = context.GetHygiene(scopeExpr.Member);
+        var syntaxContext = context.GetSyntaxContext(scopeExpr.Member);
         var part = scopeExpr.Member is GenericNameExpression generic
-            ? new SymbolPart(generic.Identifier, generic.GenericArguments.Count, hygiene)
-            : new SymbolPart(scopeExpr.Member.Identifier, 0, hygiene);
+            ? new SymbolPart(generic.Identifier, generic.GenericArguments.Count, syntaxContext)
+            : new SymbolPart(scopeExpr.Member.Identifier, 0, syntaxContext);
 
         var syms = context.ResolveScopedSymbols(
             scopeExpr.Qualifier,
@@ -244,12 +255,17 @@ internal sealed partial class DeclarationResolutionPass
         }
     }
 
+    /// <summary>Resolves a named syntax node in <paramref name="scope"/> and binds it onto <paramref name="reference"/>.</summary>
     private void ResolveNamed(NamedSyntax syntax, Scope scope, SyntaxNode reference)
     {
         if (ResolveSingle(scope, context.GetScopedSymbolName(syntax)) is { } symbol)
             context.ResolvedTree.AddReference(reference, ResolutionContext.GetHandle(symbol));
     }
 
+    /// <summary>
+    /// Looks up a unique symbol (or merged partial type) by <paramref name="name"/> in <paramref name="scope"/>,
+    /// falling back to the unqualified last name segment when qualified lookup yields none.
+    /// </summary>
     private static Symbol? ResolveSingle(Scope scope, SymbolName name)
     {
         var symbols = scope[name];
@@ -272,6 +288,7 @@ internal sealed partial class DeclarationResolutionPass
         return null;
     }
 
+    /// <summary>Returns <see langword="true"/> if <paramref name="syntax"/> represents a bare named or generic type rather than a pointer/reference wrapper.</summary>
     private static bool IsNonIndirectionTypeSyntax(TypeSyntax syntax)
     {
         while (syntax is GroupedType g)
@@ -280,6 +297,10 @@ internal sealed partial class DeclarationResolutionPass
         return syntax is SimpleType or QualifiedType or GenericType or ScopeQualifiedType;
     }
 
+    /// <summary>
+    /// Resolves a member-access expression, eagerly binding explicit <c>Type as Interface</c> method lookups
+    /// and unambiguous static type member accesses.
+    /// </summary>
     private void ResolveMemberAccess(MemberAccessExpression access, Scope scope, SymbolHandle containingSymbol)
     {
         ResolveExpression(access.Expression, scope, containingSymbol);
@@ -305,7 +326,7 @@ internal sealed partial class DeclarationResolutionPass
                     var memberName = new SymbolPart(access.Identifier);
                     var candidates = targetScope.GetLocalSymbols(memberName);
 
-                    MethodSymbol? chosen = null;
+                    var ifaceMatches = new List<MethodSymbol>();
 
                     // Priority 1: interface-scoped method matching interface name
                     foreach (var cand in candidates)
@@ -313,29 +334,23 @@ internal sealed partial class DeclarationResolutionPass
                         if (cand is MethodSymbol m && m.Flags.HasFlag(FunctionFlags.InterfaceScoped))
                         {
                             if (m.ExplicitInterfaceName is { } ein && ein.Last.Equals(asInterfaceType.Name))
-                            {
-                                chosen = m;
-                                break;
-                            }
+                                ifaceMatches.Add(m);
                         }
                     }
 
                     // Priority 2: ordinary method
-                    if (chosen is null)
+                    if (ifaceMatches.Count == 0)
                     {
                         foreach (var cand in candidates)
                         {
                             if (cand is MethodSymbol m && !m.Flags.HasFlag(FunctionFlags.InterfaceScoped))
-                            {
-                                chosen = m;
-                                break;
-                            }
+                                ifaceMatches.Add(m);
                         }
                     }
 
-                    if (chosen is not null)
+                    if (ifaceMatches.Count == 1)
                     {
-                        context.ResolvedTree.AddReference(access, ResolutionContext.GetHandle(chosen));
+                        context.ResolvedTree.AddReference(access, ResolutionContext.GetHandle(ifaceMatches[0]));
                         return;
                     }
                 }
@@ -362,7 +377,8 @@ internal sealed partial class DeclarationResolutionPass
                             return f.Flags.HasFlag(VariableFlags.Static);
                         return true;
                     }).ToList();
-                    if (accessible.Count > 0)
+                    if (accessible.Count == 1 && variantSyms.Count == 1 &&
+                        !(accessible[0] is MethodSymbol mSym && mSym.Flags.HasFlag(FunctionFlags.Literal)))
                     {
                         context.ResolvedTree.AddReference(access, ResolutionContext.GetHandle(accessible[0]));
                         return;
@@ -372,20 +388,23 @@ internal sealed partial class DeclarationResolutionPass
         }
     }
 
+    /// <summary>Resolves the scrutinee, pattern-bound variables, and body expressions of a <c>match</c> expression.</summary>
     private void ResolveMatchExpression(MatchExpression match, Scope scope, SymbolHandle containingSymbol)
     {
         ResolveExpression(match.Expression, scope, containingSymbol);
 
         foreach (var arm in match.Arms)
         {
-            var armScope = context.CreateScope(scope);
-            context.RegisterSyntaxScope(arm, armScope);
+            var armScope = context.GetSyntaxScope(arm, scope);
 
             DeclarePatternVariables(arm.Pattern, armScope, containingSymbol);
             ResolveExpression(arm.Expression, armScope, containingSymbol);
         }
     }
 
+    /// <summary>
+    /// Declares local variable symbols introduced by pattern bindings in <paramref name="armScope"/> and resolves pattern literals/types.
+    /// </summary>
     private void DeclarePatternVariables(PatternSyntax pattern, Scope armScope, SymbolHandle containingSymbol)
     {
         switch (pattern)
@@ -435,6 +454,7 @@ internal sealed partial class DeclarationResolutionPass
         }
     }
 
+    /// <summary>Returns <see langword="true"/> if all entries in <paramref name="symbols"/> are partial declarations of the same type.</summary>
     private static bool AreSamePartialType(IReadOnlyList<Symbol> symbols)
     {
         if (symbols.Count <= 1)

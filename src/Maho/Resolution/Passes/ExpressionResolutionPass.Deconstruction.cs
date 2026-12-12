@@ -6,6 +6,14 @@ namespace Maho.Resolution;
 
 internal sealed partial class ExpressionResolutionPass
 {
+    /// <summary>
+    /// Attempts to resolve tuple deconstruction for <paramref name="sourceType"/> via <c>Deconstruct</c> or <c>DeconstructMut</c> operator contracts.
+    /// </summary>
+    /// <param name="sourceType">The type being destructured.</param>
+    /// <param name="resultTuple">Receives the resulting <see cref="TupleSemanticType"/> describing the destructured elements.</param>
+    /// <param name="deconstructMethod">Receives the handle of the matched deconstruction method, if any.</param>
+    /// <param name="requireMutable">Whether only mutable (<c>DeconstructMut</c>) deconstruction contracts are accepted.</param>
+    /// <returns><see langword="true"/> if <paramref name="sourceType"/> supports tuple deconstruction; otherwise <see langword="false"/>.</returns>
     internal bool TryResolveDeconstructTuple(
         TypeRef sourceType,
         out TupleSemanticType? resultTuple,
@@ -18,7 +26,7 @@ internal sealed partial class ExpressionResolutionPass
         var handle = sourceType.Handle;
         if (!handle.HasValue && (sourceType.SpecialType is TupleSemanticType || sourceType.Kind == TypeRefKind.Tuple))
         {
-            if (context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Tuple, out var hTuple))
+            if (context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Tuple, out var hTuple))
                 handle = hTuple;
         }
 
@@ -63,12 +71,14 @@ internal sealed partial class ExpressionResolutionPass
                         if (s is MethodSymbol m)
                         {
                             if (m.ExplicitInterfaceName is { } ein && ifaceSym is not null &&
-                                (ein.Last.Equals(ifaceSym.Name) || ein.Last.Text == ifaceSym.Name.Text))
+                                ein.Last.MatchesName(ifaceSym.Name))
                             {
                                 matchedMethod = m;
                                 break;
                             }
-                            if (cand.MethodHandle != default && m.Name.Text == context.GetSymbol(cand.MethodHandle)?.Name.Text)
+                            if (cand.MethodHandle != default &&
+                                context.GetSymbol(cand.MethodHandle) is { } candSym &&
+                                m.Name.MatchesName(candSym.Name))
                             {
                                 matchedMethod = m;
                                 break;

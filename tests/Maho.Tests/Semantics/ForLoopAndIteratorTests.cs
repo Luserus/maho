@@ -24,7 +24,7 @@ public sealed class ForLoopAndIteratorTests
         [IntrinsicType("Int64")]
         public struct int64 { [IntrinsicFunction("Int64.<i64>")] public literal i64(int v); }
         [IntrinsicType("NUInt")]
-        public struct nuint { [IntrinsicFunction("NUInt.<nuint>")] public literal nuint(int v); }
+        public struct nuint { [IntrinsicFunction("NUInt.<nu>")] public literal nu(int v); }
         [IntrinsicType("Bool")]
         public struct bool;
 
@@ -96,8 +96,8 @@ public sealed class ForLoopAndIteratorTests
         public struct Str
         {
             uint8[] data;
-            [IntrinsicFunction("Str.<str>")]
-            public literal str(str v) -> Str&;
+            [IntrinsicFunction("Str.<s>")]
+            public literal s(str v) -> Str&'static;
         }
 
         [IntrinsicType("Pointer")]
@@ -120,7 +120,7 @@ public sealed class ForLoopAndIteratorTests
         }
 
         [IntrinsicType("ValueType")]
-        public unsealed struct ValType : AddressOf<(derived ValType)&>, AddressOfMut<(derived ValType) mut&>
+        public unsealed struct ValType : AddressOf<(derive ValType)&>, AddressOfMut<(derive ValType) mut&>
         {
             [IntrinsicFunction("ValueType.AddressOf()")]
             func AddressOf.AddressOf(this&) -> ValType&;

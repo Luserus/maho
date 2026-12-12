@@ -150,7 +150,7 @@ public sealed class SymbolDiscoveryTests
         Assert.Equal(2, context.GlobalVariableSymbols.Count);
         Assert.Single(context.FieldSymbols);
         Assert.Single(context.PropertySymbols);
-        Assert.Single(context.ParameterSymbols);
+        Assert.Single(context.ParameterSymbols, p => !p.IsReceiver);
         Assert.Single(context.LocalVariableSymbols);
         Assert.Single(context.AliasSymbols);
         Assert.Equal("ExampleAlias", context.AliasSymbols[0].Name.ToString());

@@ -9,5 +9,6 @@ internal sealed class SimpleName : NamedSyntax
     /// <summary> Creates one simple name node. </summary>
     public SimpleName(Token name) => Name = name;
 
+    /// <summary> Returns the identifier text of this name. </summary>
     public override string ToString() => Name.Value;
 }

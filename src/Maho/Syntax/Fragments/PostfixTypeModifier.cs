@@ -6,5 +6,6 @@ internal abstract class PostfixTypeModifier : SyntaxNode
     /// <summary> Modifier kind value. </summary>
     public PostfixTypeModifierKind Kind { get; }
 
+    /// <summary> Initializes a new postfix type modifier with the given kind. </summary>
     public PostfixTypeModifier(PostfixTypeModifierKind kind) => Kind = kind;
 }

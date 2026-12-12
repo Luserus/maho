@@ -14,6 +14,7 @@ internal sealed class DropElaborator
     private readonly OwnershipFacts facts;
     private readonly OwnershipTypeClassifier ownership;
 
+    /// <summary>Initializes drop elaboration using converged move-analysis facts.</summary>
     public DropElaborator(ResolutionContext context, OwnershipFacts facts)
     {
         this.context = context;
@@ -99,12 +100,38 @@ internal sealed class DropElaborator
                             }
                         }
                     }
-                    // Case 1: Monolithic drop if type has explicit Destructor
+                    // Case 1: Monolithic drop if type (or ancestor) has explicit Destructor.
+                    // Also elaborate field drops for derived fields whose declaring type has no own Destructor.
                     else if (ownership.HasExplicitDestructor(type))
                     {
                         var init = state.GetValueOrDefault(statement.Place, InitializationState.Uninitialized);
                         if (init is InitializationState.Initialized or InitializationState.MaybeInitialized)
                         {
+                            if (!ownership.HasOwnDestructor(type))
+                            {
+                                foreach (var f in GetTypeFields(type))
+                                {
+                                    if (context.GetFieldSymbol(f) is { } fSym &&
+                                        ownership.RequiresDrop(fSym.Type) &&
+                                        (fSym.Parent is not { } fp || !ownership.HasOwnDestructor(TypeRef.Resolved(fp))))
+                                    {
+                                        var fPlace = statement.Place.ProjectField(f);
+                                        var fInit = state.GetValueOrDefault(fPlace, InitializationState.Uninitialized);
+                                        if (fInit is InitializationState.Initialized or InitializationState.MaybeInitialized)
+                                        {
+                                            elaborated.Add(new OwnershipStatement(
+                                                OwnershipStatementKind.Drop,
+                                                fPlace,
+                                                statement.Span,
+                                                statement.Source,
+                                                Conditional: fInit == InitializationState.MaybeInitialized,
+                                                Origin: statement.Origin));
+                                            state[fPlace] = InitializationState.Uninitialized;
+                                        }
+                                    }
+                                }
+                            }
+
                             elaborated.Add(new OwnershipStatement(
                                 OwnershipStatementKind.Drop,
                                 statement.Place,
@@ -167,18 +194,11 @@ internal sealed class DropElaborator
         }
     }
 
-    private IReadOnlyList<SymbolHandle> GetTypeFields(TypeRef type)
-    {
-        if (type.Handle is { } h)
-        {
-            var unwrap = context.UnwrapAlias(h);
-            var sym = context.GetSymbol(unwrap);
-            if (sym is ProductTypeSymbol p) return p.Fields;
-            if (sym is MemberProductTypeSymbol mp) return mp.Fields;
-        }
-        return System.Array.Empty<SymbolHandle>();
-    }
+    /// <summary>Returns all struct field handles for <paramref name="type"/> in declaration order.</summary>
+    private IReadOnlyList<SymbolHandle> GetTypeFields(TypeRef type) =>
+        ownership.GetAllStructFields(type);
 
+    /// <summary>Updates tracked initialization state after applying one ownership statement.</summary>
     private static void Apply(Dictionary<Place, InitializationState> state, OwnershipStatement statement)
     {
         switch (statement.Kind)
@@ -197,6 +217,7 @@ internal sealed class DropElaborator
         }
     }
 
+    /// <summary>Assigns <paramref name="newState"/> to <paramref name="target"/> and all currently tracked strict descendant places.</summary>
     private static void SetPlaceAndDescendants(Dictionary<Place, InitializationState> state, Place target, InitializationState newState)
     {
         state[target] = newState;
@@ -207,6 +228,7 @@ internal sealed class DropElaborator
         }
     }
 
+    /// <summary>Determines whether <paramref name="candidate"/> has the same root as <paramref name="ancestor"/> with strictly more projections.</summary>
     private static bool IsStrictDescendant(Place candidate, Place ancestor)
     {
         if (!ReferenceEquals(candidate.Root, ancestor.Root))

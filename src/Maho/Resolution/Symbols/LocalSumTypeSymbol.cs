@@ -12,6 +12,7 @@ internal sealed class LocalSumTypeSymbol : LocalTypeSymbol, ISumTypeSymbol
     public List<SymbolHandle> Methods { get; internal set; }
     public List<SymbolHandle> NestedTypes { get; internal set; }
 
+    /// <summary> Initializes a new local sum type symbol (enum or union) declared inside a callable body. </summary>
     public LocalSumTypeSymbol(SymbolID id, Scope enclosingScope, SymbolPart name, TypeKind typeKind, SymbolHandle? parent, TypeDeclaration? syntax)
         : base(id, enclosingScope, name, typeKind, parent, syntax)
     {

@@ -9,14 +9,8 @@ namespace Maho.Tests;
 
 public sealed class LanguageServerTests
 {
-    private static string GetIntegrationDemoMainPath()
-    {
-        string dir = AppContext.BaseDirectory;
-        while (!Directory.Exists(Path.Combine(dir, "Samples")) && Directory.GetParent(dir) is { } parent)
-            dir = parent.FullName;
-
-        return Path.Combine(dir, "Samples", "IntegrationDemo", "src", "Main.mh");
-    }
+    private static string GetIntegrationDemoMainPath() =>
+        TestWorkspaceHelper.GetFile("IntegrationDemo", "src", "Main.mh");
 
     private static (int Line, int Column) FindZeroBasedPosition(string text, string marker)
     {
@@ -131,6 +125,7 @@ public sealed class LanguageServerTests
                 var tokenModifiers = legend.GetProperty("tokenModifiers").EnumerateArray().Select(e => e.GetString()!).ToArray();
                 Assert.Equal(SemanticTokensEncoder.TokenTypes, tokenTypes);
                 Assert.Equal(SemanticTokensEncoder.TokenModifiers, tokenModifiers);
+                Assert.False(caps.GetProperty("codeLensProvider").GetProperty("resolveProvider").GetBoolean());
             }
 
             await client.WriteMessageAsync(new { jsonrpc = "2.0", method = "initialized", @params = new { } }, cts.Token);
@@ -155,7 +150,7 @@ public sealed class LanguageServerTests
             using (var diagMsg = await ReadUntilMethodOrIdAsync(client, null, "textDocument/publishDiagnostics", cts.Token, mainUri))
             {
                 var diags = diagMsg.RootElement.GetProperty("params").GetProperty("diagnostics");
-                Assert.Equal(0, diags.GetArrayLength());
+                Assert.True(diags.GetArrayLength() == 0, diags.ToString());
             }
 
             // 3. semanticTokens/full -> verify delta-encoded 5-int tuple stream
@@ -213,6 +208,36 @@ public sealed class LanguageServerTests
             using (var symResp = await ReadUntilMethodOrIdAsync(client, expectedId: 3, null, cts.Token))
             {
                 Assert.True(symResp.RootElement.GetProperty("result").GetArrayLength() > 0);
+            }
+
+            // 4b. codeLens
+            string macrosPath = Path.Combine(Path.GetDirectoryName(mainPath)!, "Macros.mh");
+            string macrosUri = new Uri(macrosPath).AbsoluteUri;
+            await client.WriteMessageAsync(new
+            {
+                jsonrpc = "2.0",
+                id = 31,
+                method = "textDocument/codeLens",
+                @params = new { textDocument = new { uri = macrosUri } }
+            }, cts.Token);
+
+            using (var lensResp = await ReadUntilMethodOrIdAsync(client, expectedId: 31, null, cts.Token))
+            {
+                var lenses = lensResp.RootElement.GetProperty("result");
+                Assert.Equal(JsonValueKind.Array, lenses.ValueKind);
+                Assert.True(lenses.GetArrayLength() > 0);
+                foreach (var lens in lenses.EnumerateArray())
+                {
+                    Assert.True(lens.TryGetProperty("range", out _));
+                    var cmd = lens.GetProperty("command");
+                    Assert.Equal("maho.showReferences", cmd.GetProperty("command").GetString());
+                    string? title = cmd.GetProperty("title").GetString();
+                    Assert.NotNull(title);
+                    Assert.Contains("reference", title, StringComparison.Ordinal);
+                    var args = cmd.GetProperty("arguments");
+                    Assert.Equal(3, args.GetArrayLength());
+                    Assert.Equal(macrosUri, args[0].GetString());
+                }
             }
 
             // 5. hover & definition on $sq macro invocation
@@ -313,7 +338,7 @@ public sealed class LanguageServerTests
             using (var cleanDiag = await ReadUntilMethodOrIdAsync(client, null, "textDocument/publishDiagnostics", cts.Token, mainUri))
             {
                 var diags = cleanDiag.RootElement.GetProperty("params").GetProperty("diagnostics");
-                Assert.Equal(0, diags.GetArrayLength());
+                Assert.True(diags.GetArrayLength() == 0, diags.ToString());
             }
 
             // 7. shutdown + exit
@@ -360,6 +385,60 @@ public sealed class LanguageServerTests
         using var hoverDoc = JsonDocument.Parse(hoverOut.ToString());
         Assert.Equal(JsonValueKind.Object, hoverDoc.RootElement.ValueKind);
         Assert.Contains("sq", hoverDoc.RootElement.GetProperty("displayString").GetString(), StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task LspTransport_WriteMessageAsync_ConcurrentBurstAndCancellationNeverCorruptsFraming()
+    {
+        using var pipe = new BlockingPipeStream();
+        var writer = new LspTransport(Stream.Null, pipe);
+        var reader = new LspTransport(pipe, Stream.Null);
+
+        int written = 0;
+        var tasks = new List<Task>();
+        for (int i = 0; i < 40; i++)
+        {
+            int idx = i;
+            tasks.Add(Task.Run(async () =>
+            {
+                using var cts = new CancellationTokenSource();
+                if (idx % 4 == 0)
+                    cts.Cancel();
+                else if (idx % 4 == 1)
+                    cts.CancelAfter(0);
+
+                try
+                {
+                    await writer.WriteMessageAsync(new
+                    {
+                        jsonrpc = "2.0",
+                        method = "textDocument/publishDiagnostics",
+                        @params = new { uri = $"file:///tmp/test_{idx}.mh", diagnostics = Array.Empty<object>() }
+                    }, cts.Token);
+                    Interlocked.Increment(ref written);
+                }
+                catch (OperationCanceledException)
+                {
+                }
+            }));
+        }
+
+        await Task.WhenAll(tasks);
+        pipe.Complete();
+
+        int parsed = 0;
+        while (true)
+        {
+            using var msg = await reader.ReadMessageAsync();
+            if (msg is null)
+                break;
+
+            Assert.Equal("textDocument/publishDiagnostics", msg.RootElement.GetProperty("method").GetString());
+            parsed++;
+        }
+
+        Assert.Equal(written, parsed);
+        Assert.True(parsed >= 20);
     }
 
     /// <summary>

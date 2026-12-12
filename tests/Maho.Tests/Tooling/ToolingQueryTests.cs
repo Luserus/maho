@@ -1178,7 +1178,7 @@ public class ToolingQueryTests : IDisposable
 
             public func Compare<T>(T value) -> int32 where T : Printable
             {
-                return value.Format();
+                return (value as Printable).Format();
             }
             """;
 
@@ -1588,7 +1588,7 @@ public class ToolingQueryTests : IDisposable
         var kmFnType = Assert.IsType<FunctionSemanticType>(kmMethod.Type.SpecialType);
         Assert.Empty(kmFnType.ParameterTypes);
 
-        var strLitMethod = Assert.Single(stdComp.Context.MethodSymbols, m => m.Flags.HasFlag(FunctionFlags.Literal) && m.Name.Text == "str");
+        var strLitMethod = Assert.Single(stdComp.Context.MethodSymbols, m => m.Flags.HasFlag(FunctionFlags.Literal) && m.Name.Text == "s");
         Assert.Empty(strLitMethod.Parameters);
         var strGp = stdComp.Context.GetGenericParameterSymbol(Assert.Single(strLitMethod.GenericParameters));
         Assert.Equal(GenericParameterKind.Str, strGp!.ParameterKind);
@@ -1622,5 +1622,744 @@ public class ToolingQueryTests : IDisposable
         Assert.NotNull(sfxHover);
         Assert.Equal("literal Distance.km<v : int>() -> Distance", sfxHover!.DisplayString);
         Assert.Equal("Std::Function<Distance>", sfxHover.QualifiedType);
+    }
+
+    [Fact]
+    public void GetCodeLenses_ComputesAccurateReferenceCountsAndUsageLocationsExcludingDeclarations()
+    {
+        string defsSrc = """
+            public struct Widget
+            {
+                public int32 Value;
+
+                public func Ping(this&) -> int32
+                {
+                    return this->Value;
+                }
+            }
+
+            public func Unused() -> ()
+            {
+            }
+            """;
+
+        string useSrc = """
+            public func Run(Widget mut& w) -> int32
+            {
+                Widget localCopy = new Widget { Value = 1 };
+                return localCopy.Ping();
+            }
+            """;
+
+        string defsPath = Path.Combine(testDir, "Defs.mh");
+        string usePath = Path.Combine(testDir, "Use.mh");
+        File.WriteAllText(defsPath, defsSrc);
+        File.WriteAllText(usePath, useSrc);
+
+        var comp = MahoCompiler.AnalyzeFiles([preludePath, defsPath, usePath], testDir);
+        Assert.False(comp.HasErrors, string.Join("\n", comp.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
+
+        var lenses = comp.GetCodeLenses(defsPath);
+        Assert.Equal(3, lenses.Count); // Widget, Ping, Unused (field Value excluded)
+
+        // Line 1: struct Widget (referenced 2 times in Use.mh: param type 'Widget' and 'new Widget' / local 'Widget' type)
+        var widgetLens = Assert.Single(lenses, l => l.Span.StartLocation.Line == 1);
+        Assert.True(widgetLens.Locations.Count >= 2);
+        Assert.Equal($"{widgetLens.Locations.Count} references", widgetLens.Title);
+        Assert.All(widgetLens.Locations, loc =>
+        {
+            Assert.False(loc.IsDeclaration);
+            Assert.Equal(usePath, loc.FilePath);
+        });
+
+        // Line 5: func Ping (called once in Use.mh)
+        var pingLens = Assert.Single(lenses, l => l.Span.StartLocation.Line == 5);
+        Assert.Equal("1 reference", pingLens.Title);
+        Assert.Single(pingLens.Locations);
+        Assert.Equal(usePath, pingLens.Locations[0].FilePath);
+
+        // Line 11: func Unused (0 references)
+        var unusedLens = Assert.Single(lenses, l => l.Span.StartLocation.Line == 11);
+        Assert.Equal("0 references", unusedLens.Title);
+        Assert.Empty(unusedLens.Locations);
+    }
+
+    [Fact]
+    public void GetCodeLenses_And_FindReferences_IncludeOperatorsSyntaxTypesAndImplicitCasts()
+    {
+        string appSrc = """
+            public interface MyAdd<TRight, TRet>
+            {
+                [OperatorFunction("Addition")]
+                func Add(this, TRight rhs) -> TRet;
+            }
+
+            public interface MyImplicit<TFrom, TTo>
+            {
+                [OperatorFunction("ImplicitCast")]
+                func Cast(TFrom value) -> TTo;
+            }
+
+            public interface HasDefault
+            {
+                func DefaultPing(this&) -> int32
+                {
+                    return 7;
+                }
+            }
+
+            public interface DefaultNeg<TVal>
+            {
+                [OperatorFunction("UnaryNegation")]
+                func Negate(this) -> TVal
+                {
+                    return default;
+                }
+            }
+
+            public struct BoxedInt : MyAdd<BoxedInt, BoxedInt>, MyImplicit<int32, BoxedInt>, HasDefault, DefaultNeg<BoxedInt>
+            {
+                public int32 Value;
+
+                func MyAdd.Add(this, BoxedInt rhs) -> BoxedInt
+                {
+                    return new BoxedInt { Value = this.Value };
+                }
+
+                func MyImplicit.Cast(int32 value) -> BoxedInt
+                {
+                    return new BoxedInt { Value = value };
+                }
+
+                public func Peek(this&) -> int32
+                {
+                    return this->Value;
+                }
+
+                public func CallSelf(this&) -> int32
+                {
+                    int32 x = this->Peek();
+                    return Peek();
+                }
+            }
+
+            public func AcceptRef(BoxedInt& r) -> ()
+            {
+            }
+
+            public func AcceptBoxed(BoxedInt b) -> ()
+            {
+            }
+
+            public func UseAll(int32 n) -> ()
+            {
+                mut BoxedInt a = n;
+                BoxedInt b = n;
+                &BoxedInt alias = a;
+                AcceptRef(&a);
+                AcceptBoxed(n);
+                BoxedInt sum = a + b;
+                a += b;
+                int32 p = (a as HasDefault).DefaultPing();
+                BoxedInt neg = -a;
+                var d = a.Peek;
+                int32 pv = d();
+                int32 cs = a.CallSelf();
+            }
+            """;
+
+        string appPath = Path.Combine(testDir, "App.mh");
+        File.WriteAllText(appPath, appSrc);
+
+        var comp = MahoCompiler.AnalyzeFiles([preludePath, appPath], testDir);
+        Assert.False(comp.HasErrors, string.Join("\n", comp.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
+
+        var preludeLenses = comp.GetCodeLenses(preludePath);
+        var appLenses = comp.GetCodeLenses(appPath);
+
+        static int LineOf(string src, string marker)
+        {
+            int idx = src.IndexOf(marker, StringComparison.Ordinal);
+            Assert.True(idx >= 0, $"Marker not found: {marker}");
+            return src[..idx].Count(c => c == '\n') + 1;
+        }
+
+        // 1. Operator usage ('+' and '+=') increments BoxedInt.MyAdd.Add (including inside CallSelf: 'Peek() + x'),
+        //    NOT explicitly-implemented interface MyAdd.Add
+        var implAddLens = Assert.Single(appLenses, l => l.Span.StartLocation.Line == LineOf(appSrc, "func MyAdd.Add"));
+        Assert.Equal("2 references", implAddLens.Title);
+        Assert.Contains(implAddLens.Locations, l => l.FilePath == appPath && l.Span.StartLocation.Line == LineOf(appSrc, "a + b;"));
+        Assert.Contains(implAddLens.Locations, l => l.FilePath == appPath && l.Span.StartLocation.Line == LineOf(appSrc, "a += b;"));
+
+        var ifaceAddLens = Assert.Single(appLenses, l => l.Span.StartLocation.Line == LineOf(appSrc, "func Add(this"));
+        Assert.Equal("0 references", ifaceAddLens.Title);
+
+        // 1b. Default interface implementations ARE counted on the interface method when not overridden on BoxedInt
+        var defaultPingLens = Assert.Single(appLenses, l => l.Span.StartLocation.Line == LineOf(appSrc, "func DefaultPing(this&)"));
+        Assert.Equal("1 reference", defaultPingLens.Title);
+        Assert.Contains(defaultPingLens.Locations, l => l.FilePath == appPath && l.Span.StartLocation.Line == LineOf(appSrc, "(a as HasDefault).DefaultPing()"));
+
+        var defaultNegLens = Assert.Single(appLenses, l => l.Span.StartLocation.Line == LineOf(appSrc, "func Negate(this)"));
+        Assert.Equal("1 reference", defaultNegLens.Title);
+        Assert.Contains(defaultNegLens.Locations, l => l.FilePath == appPath && l.Span.StartLocation.Line == LineOf(appSrc, "-a;"));
+
+        // 2. Implicit cast usage increments BoxedInt.MyImplicit.Cast, NOT explicitly-implemented interface MyImplicit.Cast
+        var implCastLens = Assert.Single(appLenses, l => l.Span.StartLocation.Line == LineOf(appSrc, "func MyImplicit.Cast"));
+        Assert.Equal("3 references", implCastLens.Title);
+        Assert.Contains(implCastLens.Locations, l => l.FilePath == appPath && l.Span.StartLocation.Line == LineOf(appSrc, "mut BoxedInt a = n;"));
+        Assert.Contains(implCastLens.Locations, l => l.FilePath == appPath && l.Span.StartLocation.Line == LineOf(appSrc, "BoxedInt b = n;"));
+        Assert.Contains(implCastLens.Locations, l => l.FilePath == appPath && l.Span.StartLocation.Line == LineOf(appSrc, "AcceptBoxed(n);"));
+
+        var ifaceCastLens = Assert.Single(appLenses, l => l.Span.StartLocation.Line == LineOf(appSrc, "func Cast(TFrom"));
+        Assert.Equal("0 references", ifaceCastLens.Title);
+
+        // FindReferences on variable 'n' still works cleanly and was not overwritten by implicit casts
+        var (nDeclLine, nDeclCol) = PosAfter(appSrc, "public func UseAll(int32 ");
+        var nRefs = comp.FindReferences(appPath, nDeclLine, nDeclCol, includeDeclaration: false);
+        Assert.Equal(3, nRefs.Count);
+
+        // 3. Syntax types (BoxedInt& on AcceptRef, &BoxedInt alias, this& on Peek) increment Reference<T>
+        int refDeclLine = CompilerTestBed.FullPrelude
+            .Split('\n')
+            .Select((text, idx) => (text, idx: idx + 1))
+            .First(x => x.text.Contains("public struct Reference<T>", StringComparison.Ordinal))
+            .idx;
+        var referenceStructLens = Assert.Single(preludeLenses, l => l.Span.StartLocation.Line == refDeclLine);
+        Assert.Contains(referenceStructLens.Locations, l => l.FilePath == appPath && l.Span.StartLocation.Line == LineOf(appSrc, "AcceptRef(BoxedInt&"));
+        Assert.Contains(referenceStructLens.Locations, l => l.FilePath == appPath && l.Span.StartLocation.Line == LineOf(appSrc, "&BoxedInt alias"));
+        Assert.Contains(referenceStructLens.Locations, l => l.FilePath == appPath && l.Span.StartLocation.Line == LineOf(appSrc, "func Peek(this&)"));
+
+        // 4. Free function calls increment Function.Callable.Invoke, while this->Method(), Method(),
+        //    interface default bound calls, and delegates increment Delegate.Callable.Invoke
+        int fnInvokeLine = LineOf(CompilerTestBed.FullPrelude, "[IntrinsicFunction(\"Function.Invoke(TParams...)\")]") + 1;
+        int delInvokeLine = LineOf(CompilerTestBed.FullPrelude, "[IntrinsicFunction(\"Delegate.Invoke(TParams...)\")]") + 1;
+
+        var fnInvokeLens = Assert.Single(preludeLenses, l => l.Span.StartLocation.Line == fnInvokeLine);
+        Assert.Contains(fnInvokeLens.Locations, l => l.FilePath == appPath && l.Span.StartLocation.Line == LineOf(appSrc, "AcceptRef(&a)"));
+        Assert.Contains(fnInvokeLens.Locations, l => l.FilePath == appPath && l.Span.StartLocation.Line == LineOf(appSrc, "AcceptBoxed(n)"));
+        Assert.DoesNotContain(fnInvokeLens.Locations, l => l.FilePath == appPath && l.Span.StartLocation.Line == LineOf(appSrc, "this->Peek()"));
+        Assert.DoesNotContain(fnInvokeLens.Locations, l => l.FilePath == appPath && l.Span.StartLocation.Line == LineOf(appSrc, "return Peek()"));
+        Assert.DoesNotContain(fnInvokeLens.Locations, l => l.FilePath == appPath && l.Span.StartLocation.Line == LineOf(appSrc, "a.CallSelf()"));
+
+        var delInvokeLens = Assert.Single(preludeLenses, l => l.Span.StartLocation.Line == delInvokeLine);
+        Assert.Contains(delInvokeLens.Locations, l => l.FilePath == appPath && l.Span.StartLocation.Line == LineOf(appSrc, "this->Peek()"));
+        Assert.Contains(delInvokeLens.Locations, l => l.FilePath == appPath && l.Span.StartLocation.Line == LineOf(appSrc, "return Peek()"));
+        Assert.Contains(delInvokeLens.Locations, l => l.FilePath == appPath && l.Span.StartLocation.Line == LineOf(appSrc, "(a as HasDefault).DefaultPing()"));
+        Assert.Contains(delInvokeLens.Locations, l => l.FilePath == appPath && l.Span.StartLocation.Line == LineOf(appSrc, "d()"));
+        Assert.Contains(delInvokeLens.Locations, l => l.FilePath == appPath && l.Span.StartLocation.Line == LineOf(appSrc, "a.CallSelf()"));
+    }
+
+    [Fact]
+    public void CallParentheses_HoverDefinitionAndReferences_ResolveCallableInvoke()
+    {
+        string code = """
+            public struct Adder : Callable<int32, int32>
+            {
+                public int32 Base;
+
+                func Callable.Invoke(this&, int32 x) -> int32
+                {
+                    return x;
+                }
+
+                public func Bump(this&, int32 x) -> int32
+                {
+                    return this->InvokeOne(x) + InvokeOne(x);
+                }
+
+                public func InvokeOne(this&, int32 x) -> int32
+                {
+                    return x;
+                }
+            }
+
+            public func FreeAdd(int32 x) -> int32
+            {
+                return x;
+            }
+
+            public func Run() -> int32
+            {
+                Adder add = new Adder { Base = 1 };
+                int32 a = FreeAdd(5);
+                int32 b = add.Bump(5);
+                int32 c = add(5);
+                return a + b + c;
+            }
+            """;
+
+        // Provide FullPrelude with Addition for int32 in Run if needed, or avoid + on int32
+        code = code.Replace("return this->InvokeOne(x) + InvokeOne(x);", "int32 first = this->InvokeOne(x);\n        return InvokeOne(first);", StringComparison.Ordinal);
+        code = code.Replace("return a + b + c;", "return c;", StringComparison.Ordinal);
+
+        string srcPath = Path.Combine(testDir, "CallParens.mh");
+        File.WriteAllText(srcPath, code);
+
+        var comp = MahoCompiler.AnalyzeFiles([preludePath, srcPath], testDir);
+        Assert.False(comp.HasErrors, string.Join("\n", comp.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
+
+        var model = comp.GetSemanticModel(srcPath)!;
+
+        // 1. Free function call FreeAdd(5): hovering & Ctrl+Click on '(' and ')' resolve Function.Callable.Invoke
+        var (freeOpenL, freeOpenC) = PosAfter(code, "int32 a = FreeAdd");
+        var (freeCloseL, freeCloseC) = PosAfter(code, "int32 a = FreeAdd(5");
+        var freeOpenHover = model.GetHover(freeOpenL, freeOpenC);
+        var freeCloseHover = model.GetHover(freeCloseL, freeCloseC);
+        Assert.NotNull(freeOpenHover);
+        Assert.NotNull(freeCloseHover);
+        Assert.Contains("Function", freeOpenHover!.DisplayString);
+        Assert.Contains("Invoke", freeOpenHover.DisplayString);
+        Assert.Equal(freeOpenHover.DisplayString, freeCloseHover!.DisplayString);
+
+        var freeOpenDef = model.FindDefinition(freeOpenL, freeOpenC);
+        var freeCloseDef = model.FindDefinition(freeCloseL, freeCloseC);
+        Assert.NotNull(freeOpenDef);
+        Assert.NotNull(freeCloseDef);
+        Assert.Equal(preludePath, freeOpenDef!.FilePath);
+        Assert.Equal("Function", freeOpenDef.ContainerName);
+        Assert.Equal(freeOpenDef.Span, freeCloseDef!.Span);
+
+        // Hovering argument '5' inside parens still resolves the literal, NOT Callable.Invoke
+        var (argL, argC) = PosAfter(code, "int32 a = FreeAdd(");
+        var argHover = model.GetHover(argL, argC);
+        Assert.NotNull(argHover);
+        Assert.Equal("int32", argHover!.DisplayString);
+
+        // 2. Method calls this->InvokeOne(x), InvokeOne(first), add.Bump(5): '(' and ')' resolve Delegate.Callable.Invoke
+        foreach (string marker in new[] { "this->InvokeOne", "return InvokeOne", "add.Bump" })
+        {
+            var (mOpenL, mOpenC) = PosAfter(code, marker);
+            var mHover = model.GetHover(mOpenL, mOpenC);
+            Assert.NotNull(mHover);
+            Assert.Contains("Delegate", mHover!.DisplayString);
+            Assert.Contains("Invoke", mHover.DisplayString);
+
+            var mDef = model.FindDefinition(mOpenL, mOpenC);
+            Assert.NotNull(mDef);
+            Assert.Equal("Delegate", mDef!.ContainerName);
+        }
+
+        // 3. Callable object call add(5): '(' and ')' resolve Adder.Callable.Invoke
+        var (objOpenL, objOpenC) = PosAfter(code, "int32 c = add");
+        var (objCloseL, objCloseC) = PosAfter(code, "int32 c = add(5");
+        var objHover = model.GetHover(objOpenL, objOpenC);
+        Assert.NotNull(objHover);
+        Assert.Contains("Adder", objHover!.DisplayString);
+        Assert.Contains("Invoke", objHover.DisplayString);
+
+        var objDef = model.FindDefinition(objCloseL, objCloseC);
+        Assert.NotNull(objDef);
+        Assert.Equal(srcPath, objDef!.FilePath);
+        Assert.Equal("Adder", objDef.ContainerName);
+        Assert.Equal(5, objDef.SelectionSpan.StartLocation.Line);
+
+        var objRefs = model.FindReferences(objOpenL, objOpenC, includeDeclaration: false);
+        Assert.Contains(objRefs, r => r.FilePath == srcPath && r.Span.StartLocation.Line == objOpenL);
+    }
+
+    [Fact]
+    public void AutoDeref_Completions_Hover_Definition_References_And_MethodChaining()
+    {
+        string code = """
+            public struct Point
+            {
+                public int32 x;
+                public int32 tag;
+
+                public func Shift(this&) -> Point
+                {
+                    return new Point { x = this->x, tag = this->tag };
+                }
+            }
+
+            public struct Wrap<T> : Arrow<T&>
+            {
+                public T& item;
+                public int32 tag;
+
+                public func SelfOnly(this&) -> Wrap<T>
+                {
+                    return new Wrap<T> { item = this->item, tag = this->tag };
+                }
+
+                func Arrow.Arrow(this&) -> T&
+                {
+                    return this->item;
+                }
+            }
+
+            public func Main() -> int32
+            {
+                Point pt = new Point { x = 10, tag = 1 };
+                Point& ptRef = &pt;
+                Wrap<Point> w = new Wrap<Point> { item = &pt, tag = 2 };
+                Wrap<Wrap<Point>> nested = new Wrap<Wrap<Point>> { item = &w, tag = 3 };
+
+                int32 rx = ptRef.x;
+                int32 wx = w.x;
+                int32 nx = nested.x;
+                int32 wrapTag = w.tag;
+                int32 innerTag = w->tag;
+                int32 chained = w.SelfOnly().x;
+                Point shifted = ptRef.Shift();
+                return chained;
+            }
+            """;
+
+        string srcPath = Path.Combine(testDir, "AutoDerefLsp.mh");
+        File.WriteAllText(srcPath, code);
+        var comp = MahoCompiler.AnalyzeFiles([preludePath, srcPath], testDir);
+        Assert.False(comp.HasErrors, string.Join("; ", comp.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
+        var model = comp.GetSemanticModel(srcPath)!;
+
+        // 1. Completions through '.' on T&, Wrap<Point>, Wrap<Wrap<Point>>, and w.SelfOnly().
+        var (refLine, refCol) = PosAfter(code, "int32 rx = ptRef.");
+        var refDotCompletions = model.GetCompletions(refLine, refCol);
+        Assert.Contains(refDotCompletions, c => c.Label == "x" && c.Kind == "field");
+        Assert.Contains(refDotCompletions, c => c.Label == "Shift" && c.Kind == "method");
+
+        var (wrapLine, wrapCol) = PosAfter(code, "int32 wx = w.");
+        var wrapCompletions = model.GetCompletions(wrapLine, wrapCol);
+        Assert.Contains(wrapCompletions, c => c.Label == "SelfOnly" && c.Kind == "method");
+        Assert.Contains(wrapCompletions, c => c.Label == "tag" && c.Kind == "field");
+        Assert.Contains(wrapCompletions, c => c.Label == "x" && c.Kind == "field");
+        Assert.Contains(wrapCompletions, c => c.Label == "Shift" && c.Kind == "method");
+
+        var (nestedLine, nestedCol) = PosAfter(code, "int32 nx = nested.");
+        var nestedCompletions = model.GetCompletions(nestedLine, nestedCol);
+        Assert.Contains(nestedCompletions, c => c.Label == "x" && c.Kind == "field");
+
+        var (chainLine, chainCol) = PosAfter(code, "int32 chained = w.SelfOnly().");
+        var chainCompletions = model.GetCompletions(chainLine, chainCol);
+        Assert.Contains(chainCompletions, c => c.Label == "x" && c.Kind == "field");
+        Assert.Contains(chainCompletions, c => c.Label == "SelfOnly" && c.Kind == "method");
+
+        // 2. Wrapper-first priority: w.tag vs w->tag and hovering/def on x vs '.'
+        var (wTagL, wTagC) = PosAfter(code, "int32 wrapTag = w.");
+        var wTagDef = model.FindDefinition(wTagL, wTagC);
+        Assert.NotNull(wTagDef);
+        Assert.Equal("Wrap", wTagDef!.ContainerName);
+
+        var (iTagL, iTagC) = PosAfter(code, "int32 innerTag = w->");
+        var iTagDef = model.FindDefinition(iTagL, iTagC);
+        Assert.NotNull(iTagDef);
+        Assert.Equal("Point", iTagDef!.ContainerName);
+
+        // Hover & Go-to-Def on '.' in `w.x` resolves Wrap.operator ->, while `x` resolves Point.x
+        var (dotL, dotC) = PosAfter(code, "int32 wx = w");
+        var dotHover = model.GetHover(dotL, dotC);
+        Assert.NotNull(dotHover);
+        Assert.Contains("Wrap", dotHover!.DisplayString);
+
+        var dotDef = model.FindDefinition(dotL, dotC);
+        Assert.NotNull(dotDef);
+        Assert.Equal("Wrap", dotDef!.ContainerName);
+
+        var (xDefL, xDefC) = PosAfter(code, "int32 wx = w.");
+        var xDef = model.FindDefinition(xDefL, xDefC);
+        Assert.NotNull(xDef);
+        Assert.Equal("Point", xDef!.ContainerName);
+
+        // 3. FindReferences on Wrap Arrow.Arrow includes both auto-deref '.' sites (w.x, nested.x) and explicit '->' (w->tag)
+        var (opDeclL, opDeclC) = PosAfter(code, "func Arrow.");
+        var arrowRefs = model.FindReferences(opDeclL, opDeclC, includeDeclaration: false);
+        Assert.Contains(arrowRefs, r => r.Span.StartLocation.Line == dotL);
+        Assert.Contains(arrowRefs, r => r.Span.StartLocation.Line == iTagL);
+    }
+
+    [Fact]
+    public void ProcMacro_SemanticTokens_ClassifiesDeclarationsAndInvocations()
+    {
+        string code = """
+            intrinsic const attribute IntrinsicConstType(Str& name);
+            intrinsic attribute IntrinsicMacro(Str& name);
+            public intrinsic attribute DeriveHelper;
+
+            [IntrinsicConstType("TokenStream")]
+            public constonly struct TokenStream;
+
+            [IntrinsicMacro("Quote")]
+            public macro $Quote;
+            [IntrinsicMacro("Derive")]
+            public procmacro attribute $Derive(TokenStream traits, TokenStream item) -> TokenStream;
+
+            public procmacro $MakeVal(TokenStream input) -> TokenStream
+            {
+                return input;
+            }
+
+            public procmacro attribute $TagAttr(TokenStream attrArgs, TokenStream item) -> TokenStream
+            {
+                return item;
+            }
+
+            public procmacro derive Marker(TokenStream item) -> TokenStream
+            {
+                return $Quote { public struct MarkerGenerated; };
+            }
+
+            [$Derive(Marker)]
+            [$TagAttr]
+            public struct Item
+            {
+                public int32 id;
+            }
+
+            public func Main() -> int32
+            {
+                return $MakeVal(42);
+            }
+            """;
+
+        var (_, model, _) = Compile(code);
+        var tokens = model.GetSemanticTokens();
+
+        // Declarations: procmacro / attribute / derive are keywords, $MakeVal / $TagAttr / Marker are macro+declaration
+        static bool HasToken(SemanticTokenInfo t, string text, string source, string type, string? mod = null)
+        {
+            var lines = source.Split('\n');
+            if (t.Line < 1 || t.Line > lines.Length) return false;
+            var lineText = lines[t.Line - 1];
+            int start = t.Column - 1;
+            if (start < 0 || start + t.Length > lineText.Length) return false;
+            return lineText.Substring(start, t.Length) == text &&
+                   t.TokenType == type &&
+                   (mod is null || (t.Modifiers?.Contains(mod) ?? false));
+        }
+
+        Assert.Contains(tokens, t => HasToken(t, "procmacro", code, "keyword"));
+        Assert.Contains(tokens, t => HasToken(t, "attribute", code, "keyword"));
+        Assert.Contains(tokens, t => HasToken(t, "derive", code, "keyword"));
+        Assert.Contains(tokens, t => HasToken(t, "$", code, "macro", "declaration") || HasToken(t, "$MakeVal", code, "macro", "declaration"));
+        Assert.Contains(tokens, t => HasToken(t, "MakeVal", code, "macro", "declaration") || HasToken(t, "$MakeVal", code, "macro", "declaration"));
+        Assert.Contains(tokens, t => HasToken(t, "Marker", code, "macro", "declaration"));
+
+        // Invocations: [$Derive(Marker)], [$TagAttr], $MakeVal(42), while '42' inside args stays a number!
+        Assert.Contains(tokens, t => HasToken(t, "$Derive", code, "macro") || HasToken(t, "Derive", code, "macro"));
+        Assert.Contains(tokens, t => HasToken(t, "Marker", code, "macro") && (t.Modifiers is null || !t.Modifiers.Contains("declaration")));
+        Assert.Contains(tokens, t => HasToken(t, "$TagAttr", code, "macro") || HasToken(t, "TagAttr", code, "macro"));
+        Assert.Contains(tokens, t => HasToken(t, "$MakeVal", code, "macro") || HasToken(t, "MakeVal", code, "macro"));
+        Assert.Contains(tokens, t => HasToken(t, "42", code, "number"));
+    }
+
+    [Fact]
+    public void ProcMacro_Hover_Definition_References_CodeLens_Outline_SignatureHelp_And_Completions()
+    {
+        string code = """
+            intrinsic const attribute IntrinsicConstType(Str& name);
+            intrinsic attribute IntrinsicMacro(Str& name);
+
+            [IntrinsicConstType("TokenStream")]
+            public constonly struct TokenStream;
+
+            [IntrinsicMacro("Quote")]
+            public macro $Quote;
+            [IntrinsicMacro("Derive")]
+            public procmacro attribute $Derive(TokenStream traits, TokenStream item) -> TokenStream;
+
+            /// Echoes attribute target item unchanged.
+            public procmacro attribute $EchoAttr(TokenStream attrArgs, TokenStream item) -> TokenStream
+            {
+                return item;
+            }
+
+            /// Generates a companion marker struct.
+            public procmacro derive AddHelper(TokenStream item) -> TokenStream
+            {
+                return $Quote { public struct HelperMarker; };
+            }
+
+            /// Picks the first expression.
+            public procmacro $Pair(TokenStream first, TokenStream second) -> TokenStream
+            {
+                return first;
+            }
+
+            public struct Host
+            {
+                public procmacro $MemberGen(TokenStream item) -> TokenStream
+                {
+                    return item;
+                }
+            }
+
+            [$Derive(AddHelper)]
+            [$EchoAttr]
+            public struct Widget
+            {
+                public int32 val;
+            }
+
+            public func Main() -> int32
+            {
+                return $Pair(7, 9);
+            }
+            """;
+
+        var (_, model, srcPath) = Compile(code);
+
+        // 1. Hover & Go-to-Def on [$Derive(AddHelper)], [$EchoAttr], and $Pair(...)
+        var (drvL, drvC) = PosAfter(code, "[$Der");
+        var drvHover = model.GetHover(drvL, drvC);
+        Assert.NotNull(drvHover);
+        Assert.Contains("procmacro attribute $Derive", drvHover!.DisplayString);
+        Assert.DoesNotContain("procmacro attr ", drvHover.DisplayString);
+
+        var (echoL, echoC) = PosAfter(code, "[$Ec");
+        var echoHover = model.GetHover(echoL, echoC);
+        Assert.NotNull(echoHover);
+        Assert.Contains("procmacro attribute $EchoAttr", echoHover!.DisplayString);
+        Assert.Contains("attribute target item unchanged", echoHover.Documentation);
+        var drvDef = model.FindDefinition(drvL, drvC);
+        Assert.NotNull(drvDef);
+        Assert.Equal("Derive", drvDef!.SymbolName);
+
+        var (addL, addC) = PosAfter(code, "[$Derive(Add");
+        var addHover = model.GetHover(addL, addC);
+        Assert.NotNull(addHover);
+        Assert.Contains("procmacro derive", addHover!.DisplayString);
+        Assert.Contains("AddHelper", addHover.DisplayString);
+        Assert.Contains("companion marker", addHover.Documentation);
+        var addDef = model.FindDefinition(addL, addC);
+        Assert.NotNull(addDef);
+        Assert.Equal("AddHelper", addDef!.SymbolName);
+        Assert.Equal("ProcMacro", addDef.SymbolKind);
+
+        var (pairL, pairC) = PosAfter(code, "return $Pa");
+        var pairHover = model.GetHover(pairL, pairC);
+        Assert.NotNull(pairHover);
+        Assert.Contains("procmacro $Pair", pairHover!.DisplayString);
+        Assert.Contains("first expression", pairHover.Documentation);
+        var pairDef = model.FindDefinition(pairL, pairC);
+        Assert.NotNull(pairDef);
+        Assert.Equal("Pair", pairDef!.SymbolName);
+
+        // 2. FindReferences from both declaration and invocation site
+        var (pairDeclL, pairDeclC) = PosAfter(code, "public procmacro $");
+        var pairDeclRefs = model.FindReferences(pairDeclL, pairDeclC, includeDeclaration: false);
+        Assert.Contains(pairDeclRefs, r => r.Span.StartLocation.Line == pairL);
+
+        var pairInvRefs = model.FindReferences(pairL, pairC, includeDeclaration: false);
+        Assert.Contains(pairInvRefs, r => r.Span.StartLocation.Line == pairL);
+
+        var addInvRefs = model.FindReferences(addL, addC, includeDeclaration: false);
+        Assert.Contains(addInvRefs, r => r.Span.StartLocation.Line == addL);
+
+        // 3. CodeLens counts invocation sites
+        var lenses = model.GetCodeLenses();
+        Assert.Contains(lenses, l => l.Span.StartLocation.Line == pairDeclL && l.Title == "1 reference");
+
+        // 4. DocumentSymbols include top-level and member procmacros
+        var docSymbols = model.GetDocumentSymbols();
+        Assert.Contains(docSymbols, s => s.Name == "$Pair" && s.Kind == "macro");
+        Assert.Contains(docSymbols, s => s.Name == "$EchoAttr" && s.Kind == "macro");
+        Assert.Contains(docSymbols, s => s.Name == "AddHelper" && s.Kind == "macro");
+        var hostOutline = Assert.Single(docSymbols, s => s.Name == "Host");
+        Assert.NotNull(hostOutline.Children);
+        Assert.Contains(hostOutline.Children!, c => c.Name == "$MemberGen" && c.Kind == "macro");
+
+        // 5. SignatureHelp inside $Pair(7, 9)
+        var (sigL, sigC) = PosAfter(code, "return $Pair(7, ");
+        var sigHelp = model.GetSignatureHelp(sigL, sigC);
+        Assert.NotNull(sigHelp);
+        Assert.Contains("$Pair", sigHelp!.Signatures[0].Label);
+        Assert.Equal(1, sigHelp.ActiveParameter);
+
+        // 6. Completions for $, [$, and [$Derive( on incomplete probe buffer
+        string incomplete = code + "\n" + """
+            [$
+            ]
+            [$Derive(
+            )]
+            public struct Probe;
+            public func ProbeFn() -> ()
+            {
+                $
+            }
+            """;
+        string probePath = Path.Combine(testDir, "probe.mh");
+        File.WriteAllText(probePath, incomplete);
+        var probeComp = MahoCompiler.AnalyzeFiles([preludePath, probePath], testDir);
+        var probeModel = probeComp.GetSemanticModel(probePath)!;
+
+        // After '[$': only attr proc macros without double '$'
+        var attrIdx = incomplete.LastIndexOf("[$", StringComparison.Ordinal);
+        var (attrL, attrC) = PosAfter(incomplete[..(attrIdx + 2)], "[$");
+        var attrItems = probeModel.GetCompletions(attrL, attrC);
+        Assert.Contains(attrItems, i => i.Label == "EchoAttr" && i.Kind == "macro");
+        Assert.DoesNotContain(attrItems, i => i.Label == "Pair" || i.Label == "$Pair");
+
+        // After '[$Derive(': derive proc macros
+        var drvIdx = incomplete.LastIndexOf("[$Derive(", StringComparison.Ordinal);
+        var (drvCompL, drvCompC) = PosAfter(incomplete[..(drvIdx + "[$Derive(".Length)], "[$Derive(");
+        var drvItems = probeModel.GetCompletions(drvCompL, drvCompC);
+        Assert.Contains(drvItems, i => i.Label == "AddHelper" && i.Kind == "macro");
+        Assert.DoesNotContain(drvItems, i => i.Label == "EchoAttr" || i.Label == "Pair");
+
+        // After '$': function proc macros and declarative macros without double '$'
+        var fnIdx = incomplete.LastIndexOf("    $", StringComparison.Ordinal);
+        var (fnL, fnC) = PosAfter(incomplete[..(fnIdx + 5)], "    $");
+        var fnItems = probeModel.GetCompletions(fnL, fnC);
+        Assert.Contains(fnItems, i => i.Label == "Pair" && i.Kind == "macro");
+        Assert.Contains(fnItems, i => i.Label == "Quote" && i.Kind == "macro");
+        Assert.DoesNotContain(fnItems, i => i.Label == "EchoAttr" || i.Label == "AddHelper");
+    }
+
+    [Fact]
+    public void ConstLiteralTypeKeywords_And_LifetimeTokens_HighlightConsistentlyAsKeywordsAndTypeParams()
+    {
+        string code = """
+            public constonly struct MetaInfo
+            {
+                public const int Count;
+                public constonly func Tag(this&) -> const str => "ok";
+                public constonly func Scale(this&) -> const float => 1.5;
+            }
+
+            public const func GetNum<N : int>() -> const int => N;
+
+            public func Echo<'a>(Str&'a text, int32 n) -> Str&'a where 'a : 'a
+            {
+                Str&'static st = "hello";
+                return text;
+            }
+            """;
+
+        var (_, model, _) = Compile(code);
+        var tokens = model.GetSemanticTokens();
+
+        static List<SemanticTokenInfo> TokensFor(IReadOnlyList<SemanticTokenInfo> all, string target, string source)
+        {
+            var lines = source.Split('\n');
+            var matched = new List<SemanticTokenInfo>();
+            foreach (var t in all)
+            {
+                if (t.Line < 1 || t.Line > lines.Length) continue;
+                var lineText = lines[t.Line - 1];
+                int s = t.Column - 1;
+                if (s >= 0 && s + t.Length <= lineText.Length && lineText.Substring(s, t.Length) == target)
+                    matched.Add(t);
+            }
+            return matched;
+        }
+
+        // All const literal type keywords (in const int / const str / const float / literal s(str v)) stay 'keyword'
+        var intTokens = TokensFor(tokens, "int", code);
+        var floatTokens = TokensFor(tokens, "float", code);
+        var strTokens = TokensFor(tokens, "str", code);
+        Assert.NotEmpty(intTokens);
+        Assert.NotEmpty(floatTokens);
+        Assert.NotEmpty(strTokens);
+        Assert.All(intTokens, t => Assert.Equal("keyword", t.TokenType));
+        Assert.All(floatTokens, t => Assert.Equal("keyword", t.TokenType));
+        Assert.All(strTokens, t => Assert.Equal("keyword", t.TokenType));
+
+        // Lifetime tokens ('a / 'static) highlight as typeParameter and do not disturb subsequent tokens
+        var ltTokens = TokensFor(tokens, "'a", code);
+        var staticLtTokens = TokensFor(tokens, "'static", code);
+        Assert.NotEmpty(ltTokens);
+        Assert.NotEmpty(staticLtTokens);
+        Assert.All(ltTokens, t => Assert.Equal("typeParameter", t.TokenType));
+        Assert.All(staticLtTokens, t => Assert.Equal("typeParameter", t.TokenType));
     }
 }

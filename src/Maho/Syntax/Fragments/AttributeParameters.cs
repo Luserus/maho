@@ -6,6 +6,7 @@ internal sealed class AttributeParameters : SyntaxNode
     public SeparatedSyntaxList<Parameter> Parameters { get; }
     public Token CloseParen { get; }
 
+    /// <summary> Initializes a new attribute parameter list node. </summary>
     public AttributeParameters(Token openParen, SeparatedSyntaxList<Parameter> parameters, Token closeParen)
     {
         OpenParen = openParen;

@@ -92,13 +92,15 @@ internal sealed class ControlFlowAnalysisPass : ResolutionPass
         // 2. Collapse unconstrained global and field literal variables to their default intrinsic types
         foreach (var global in context.GlobalVariableSymbols)
         {
-            if (global.Type.IsLiteral)
+            if (global.Type.IsLiteral && !global.Flags.HasFlag(VariableFlags.Const))
                 global.Type = CollapseToDefault(global.Type);
         }
 
         foreach (var field in context.FieldSymbols)
         {
-            if (field.Type.IsLiteral)
+            bool isConstField = field.Flags.HasFlag(VariableFlags.Const) ||
+                                (field.Parent is { } pH && context.GetTypeSymbol(pH)?.Flags.HasFlag(TypeFlags.ConstOnly) == true);
+            if (field.Type.IsLiteral && !isConstField)
                 field.Type = CollapseToDefault(field.Type);
         }
     }
@@ -227,6 +229,31 @@ internal sealed class ControlFlowAnalysisPass : ResolutionPass
                     else if (exprStmt.Expression is TryExpression tryExpr)
                     {
                         block = ProcessTry(tryExpr, block, exit, newBlock);
+                    }
+                    else if (exprStmt.Expression is BlockExpression or ConstExpression)
+                    {
+                        var blockExpr = exprStmt.Expression is ConstExpression constExpr
+                            ? constExpr.Body
+                            : (BlockExpression)exprStmt.Expression;
+                        block = ProcessLocals(blockExpr.Locals, block, exit, newBlock);
+                        if (blockExpr.FinalExpression is not null)
+                        {
+                            block.Instructions.Add(blockExpr.FinalExpression);
+                            var finalType = context.GetExpressionType(blockExpr.FinalExpression);
+                            if (finalType is not null && finalType.Value.IsNever(context))
+                            {
+                                block.Terminator = BlockTerminator.Unreachable();
+                                block = newBlock();
+                                break;
+                            }
+
+                            if (exprStmt.IsFinalExpression)
+                            {
+                                block.Terminator = BlockTerminator.Return(blockExpr.FinalExpression);
+                                block.AddSuccessor(exit);
+                                block = newBlock();
+                            }
+                        }
                     }
                     else
                     {
@@ -441,6 +468,10 @@ internal sealed class ControlFlowAnalysisPass : ResolutionPass
         return exitBlock;
     }
 
+    /// <summary>
+    /// Lowers a <see cref="TryExpression"/> into basic blocks for the <c>try</c> body, each <c>catch</c> clause,
+    /// and the optional <c>finally</c> clause before converging on a merge block.
+    /// </summary>
     private BasicBlock ProcessTry(
         TryExpression tryExpr,
         BasicBlock current,
@@ -492,6 +523,7 @@ internal sealed class ControlFlowAnalysisPass : ResolutionPass
         return mergeBlock;
     }
 
+    /// <summary>Returns <see langword="true"/> if <paramref name="expr"/> contains a postfix <c>?</c> propagation operator.</summary>
     private static bool ContainsTryOperator(Expression expr)
     {
         switch (expr)
@@ -521,6 +553,10 @@ internal sealed class ControlFlowAnalysisPass : ResolutionPass
         }
     }
 
+    /// <summary>
+    /// Validates that non-unit functions do not fall through to the CFG exit without returning,
+    /// and that diverging functions match or mismatch the Never (<c>!</c>) return type appropriately.
+    /// </summary>
     private void VerifyReturnsAndDivergence(
         string name,
         TypeRef returnType,
@@ -586,6 +622,7 @@ internal sealed class ControlFlowAnalysisPass : ResolutionPass
         }
     }
 
+    /// <summary>Returns <see langword="true"/> if <paramref name="t"/> is the unit (empty tuple) type.</summary>
     private bool IsUnitType(TypeRef t) => t.IsEmptyTuple;
 
     /// <summary>
@@ -677,7 +714,7 @@ internal sealed class ControlFlowAnalysisPass : ResolutionPass
             {
                 CompileTimeLiteralKind.Int => hInt32 is { } h ? TypeRef.Resolved(h) : TypeRef.Inferred,
                 CompileTimeLiteralKind.Float => hFloat64 is { } h ? TypeRef.Resolved(h) : TypeRef.Inferred,
-                CompileTimeLiteralKind.Str => hStr is { } h ? TypeRef.Reference(TypeRef.Resolved(h)) : TypeRef.Inferred,
+                CompileTimeLiteralKind.Str => hStr is { } h ? TypeRef.Reference(TypeRef.Resolved(h), lifetime: LifetimeRef.Static) : TypeRef.Inferred,
                 CompileTimeLiteralKind.Char => hChar is { } h ? TypeRef.Resolved(h) : TypeRef.Inferred,
                 _ => TypeRef.Inferred
             };

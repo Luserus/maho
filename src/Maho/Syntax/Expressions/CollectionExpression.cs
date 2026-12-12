@@ -8,7 +8,7 @@ internal sealed class CollectionExpression : Expression
     /// <summary> Opening bracket token. </summary>
     public Token LeftBracket { get; }
     /// <summary> Elements inside the collection literal. </summary>
-    public SeparatedSyntaxList<Expression> Expressions { get; }
+    public SeparatedSyntaxList<Expression> Expressions { get; internal set; }
     /// <summary> Closing bracket token. </summary>
     public Token RightBracket { get; }
     /// <summary> Trailing collection expression modifiers. </summary>

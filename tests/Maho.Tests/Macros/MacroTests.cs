@@ -20,7 +20,7 @@ public sealed partial class MacroTests
 
 
         [IntrinsicType("NUInt")]
-        public struct nuint { [IntrinsicFunction("NUInt.<nuint>")] public literal nuint(int v); }
+        public struct nuint { [IntrinsicFunction("NUInt.<nu>")] public literal nu(int v); }
 
         [IntrinsicType("UInt8")]
         public struct uint8 { [IntrinsicFunction("UInt8.<u8>")] public literal u8(int v); }
@@ -32,9 +32,9 @@ public sealed partial class MacroTests
         public struct int32 : Add<int32>, Mul<int32>
         {
             [IntrinsicFunction("Int32.Add(Int32, Int32)")]
-            func Add.Add(int32 left, int32 right) -> int32;
+            func Add.Add(this, int32 right) -> int32;
             [IntrinsicFunction("Int32.Multiply(Int32, Int32)")]
-            func Mul.Mul(int32 left, int32 right) -> int32;
+            func Mul.Mul(this, int32 right) -> int32;
             [IntrinsicFunction("Int32.<i32>")]
             public literal i32(int v);
         }
@@ -59,8 +59,8 @@ public sealed partial class MacroTests
         public struct Str
         {
             uint8[] data;
-            [IntrinsicFunction("Str.<str>")]
-            public literal str(str v) -> Str&;
+            [IntrinsicFunction("Str.<s>")]
+            public literal s(str v) -> Str&'static;
         }
 
         [IntrinsicType("Pointer")]
@@ -94,13 +94,13 @@ public sealed partial class MacroTests
         public interface Add<T>
         {
             [OperatorFunction("Addition")]
-            func Add(int32 left, int32 right) -> int32;
+            func Add(this, int32 right) -> int32;
         }
 
         public interface Mul<T>
         {
             [OperatorFunction("Multiplication")]
-            func Mul(int32 left, int32 right) -> int32;
+            func Mul(this, int32 right) -> int32;
         }
         """;
 
@@ -111,7 +111,7 @@ public sealed partial class MacroTests
             {{MacroPrelude}}
 
             public macro $add {
-                (@a: expr, @b: expr) => @a + @b;
+                ($a: expr, $b: expr) => $a + $b;
             }
 
             public struct Host
@@ -171,10 +171,10 @@ public sealed partial class MacroTests
             {{MacroPrelude}}
 
             public macro $swap {
-                (@a: ident, @b: ident) => {
-                    var temp = @a;
-                    @a = @b;
-                    @b = temp;
+                ($a: ident, $b: ident) => {
+                    var temp = $a;
+                    $a = $b;
+                    $b = temp;
                 }
             }
 
@@ -198,15 +198,15 @@ public sealed partial class MacroTests
         // Original 2 variable declarations + 3 expanded statements from $swap
         Assert.Equal(5, funcBody.Locals.Count);
 
-        // Third statement is 'var temp = x;' with uncollidable HygieneId (no name mangling)
+        // Third statement is 'var temp = x;' with uncollidable SyntaxContextId (no name mangling)
         var varDecl = Assert.IsType<LocalVariableDeclarationStatement>(funcBody.Locals[2]);
         var declarator = varDecl.Declaration.Declarator;
         Assert.Equal("temp", declarator.Identifier.ToString());
-        Assert.True(compilation.Context.GetHygiene(declarator.Identifier).IsMacroGenerated);
+        Assert.True(compilation.Context.GetSyntaxContext(declarator.Identifier).IsMacroGenerated);
 
         var tempSymbol = Assert.Single(compilation.Context.LocalVariableSymbols, s => s.Name.ToString() == "temp");
         Assert.True(tempSymbol.IsMacroGenerated);
-        Assert.True(tempSymbol.Hygiene.IsMacroGenerated);
+        Assert.True(tempSymbol.SyntaxContext.IsMacroGenerated);
     }
 
     [Fact]
@@ -216,10 +216,10 @@ public sealed partial class MacroTests
             {{MacroPrelude}}
 
             public macro $swap {
-                (@a: ident, @b: ident) => {
-                    var temp = @a;
-                    @a = @b;
-                    @b = temp;
+                ($a: ident, $b: ident) => {
+                    var temp = $a;
+                    $a = $b;
+                    $b = temp;
                 }
             }
 
@@ -242,9 +242,9 @@ public sealed partial class MacroTests
         var userTemp = Assert.Single(tempSymbols, s => !s.IsMacroGenerated);
         var macroTemp = Assert.Single(tempSymbols, s => s.IsMacroGenerated);
 
-        Assert.True(userTemp.Hygiene.IsRoot);
-        Assert.True(macroTemp.Hygiene.IsMacroGenerated);
-        Assert.NotEqual(userTemp.Hygiene, macroTemp.Hygiene);
+        Assert.True(userTemp.SyntaxContext.IsRoot);
+        Assert.True(macroTemp.SyntaxContext.IsMacroGenerated);
+        Assert.NotEqual(userTemp.SyntaxContext, macroTemp.SyntaxContext);
     }
 
     [Fact]
@@ -254,10 +254,10 @@ public sealed partial class MacroTests
             {{MacroPrelude}}
 
             public macro $swap {
-                (@a: ident, @b: ident) => {
-                    var temp = @a;
-                    @a = @b;
-                    @b = temp;
+                ($a: ident, $b: ident) => {
+                    var temp = $a;
+                    $a = $b;
+                    $b = temp;
                 }
             }
 
@@ -279,8 +279,8 @@ public sealed partial class MacroTests
         var callerTemp = Assert.Single(tempSymbols, s => !s.IsMacroGenerated);
         var macroTemp = Assert.Single(tempSymbols, s => s.IsMacroGenerated);
 
-        Assert.True(callerTemp.Hygiene.IsRoot);
-        Assert.True(macroTemp.Hygiene.IsMacroGenerated);
+        Assert.True(callerTemp.SyntaxContext.IsRoot);
+        Assert.True(macroTemp.SyntaxContext.IsMacroGenerated);
     }
 
     [Fact]
@@ -290,10 +290,10 @@ public sealed partial class MacroTests
             {{MacroPrelude}}
 
             public macro $swap {
-                (@a: ident, @b: ident) => {
-                    var temp = @a;
-                    @a = @b;
-                    @b = temp;
+                ($a: ident, $b: ident) => {
+                    var temp = $a;
+                    $a = $b;
+                    $b = temp;
                 }
             }
 
@@ -315,7 +315,7 @@ public sealed partial class MacroTests
         var macroTemps = compilation.Context.LocalVariableSymbols.Where(s => s.Name.ToString() == "temp").ToList();
         Assert.Equal(2, macroTemps.Count);
         Assert.All(macroTemps, s => Assert.True(s.IsMacroGenerated));
-        Assert.NotEqual(macroTemps[0].Hygiene, macroTemps[1].Hygiene);
+        Assert.NotEqual(macroTemps[0].SyntaxContext, macroTemps[1].SyntaxContext);
     }
 
     [Fact]
@@ -361,7 +361,7 @@ public sealed partial class MacroTests
             {{MacroPrelude}}
 
             public macro $wrap {
-                (@items: expr...) => [@items...];
+                ($items: expr...) => [$items...];
             }
 
             public struct Host
@@ -393,8 +393,8 @@ public sealed partial class MacroTests
             {{MacroPrelude}}
 
             public macro $call_all {
-                (@fn: ident, @items: expr...) => {
-                    $(@fn(@item);)...
+                ($fn: ident, $items: expr...) => {
+                    $($fn($item);)...
                 }
             }
 

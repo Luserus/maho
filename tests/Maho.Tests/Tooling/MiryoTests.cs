@@ -82,7 +82,7 @@ public sealed class MiryoTests
         {
             Directory.SetCurrentDirectory(tempDir);
             using var sw = new StringWriter();
-            int exitCode = MiryoCommandLine.Run(["new", "SampleApp"], sw, sw);
+            int exitCode = MiryoCommandLine.Run(["new", "bin", "SampleApp"], sw, sw);
             Assert.Equal(0, exitCode);
 
             string projDir = Path.Combine(tempDir, "SampleApp");
@@ -113,7 +113,7 @@ public sealed class MiryoTests
         {
             Directory.SetCurrentDirectory(tempDir);
             using var sw = new StringWriter();
-            int exitCode = MiryoCommandLine.Run(["new", "SampleLib", "--lib"], sw, sw);
+            int exitCode = MiryoCommandLine.Run(["new", "lib", "SampleLib"], sw, sw);
             Assert.Equal(0, exitCode);
 
             string projDir = Path.Combine(tempDir, "SampleLib");
@@ -140,7 +140,7 @@ public sealed class MiryoTests
         {
             Directory.SetCurrentDirectory(tempDir);
             using var sw = new StringWriter();
-            int exitCode = MiryoCommandLine.Run(["new", "WarnApp"], sw, sw);
+            int exitCode = MiryoCommandLine.Run(["new", "bin", "WarnApp"], sw, sw);
             Assert.Equal(0, exitCode);
 
             string output = sw.ToString();
@@ -178,7 +178,7 @@ public sealed class MiryoTests
                 """);
 
             using var sw = new StringWriter();
-            int exitCode = MiryoCommandLine.Run(["new", "CustomApp", "--config", configFile], sw, sw);
+            int exitCode = MiryoCommandLine.Run(["new", "bin", "CustomApp", "--config", configFile], sw, sw);
             Assert.Equal(0, exitCode);
 
             string output = sw.ToString();
@@ -217,7 +217,7 @@ public sealed class MiryoTests
             string missingConfig = Path.Combine(tempDir, "non_existent.config");
 
             using var sw = new StringWriter();
-            int exitCode = MiryoCommandLine.Run(["new", "FallbackApp", "--config", missingConfig], sw, sw);
+            int exitCode = MiryoCommandLine.Run(["new", "bin", "FallbackApp", "--config", missingConfig], sw, sw);
             Assert.Equal(0, exitCode);
 
             string output = sw.ToString();
@@ -421,7 +421,7 @@ public sealed class MiryoTests
         Assert.Contains("Commands:", errOutput);
         Assert.Contains("build [path]", errOutput);
         Assert.Contains("run [path]", errOutput);
-        Assert.Contains("new <name>", errOutput);
+        Assert.Contains("new <bin|lib|workspace>", errOutput);
         Assert.Contains("clean [path]", errOutput);
     }
 
@@ -474,7 +474,7 @@ public sealed class MiryoTests
 
         Assert.Equal(1, exitCode);
         string errOutput = swErr.ToString();
-        Assert.StartsWith("error: missing project name.", errOutput);
+        Assert.StartsWith("error: missing subcommand.", errOutput);
         Assert.DoesNotContain("\u001b[", errOutput, StringComparison.Ordinal);
     }
 
@@ -515,5 +515,195 @@ public sealed class MiryoTests
         string errOutput = swErr.ToString();
         Assert.StartsWith("error: invalid arguments for compiler-server.", errOutput);
         Assert.DoesNotContain("\u001b[", errOutput, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void MiryoCommandLine_NewCommand_RejectsLegacyBinLibFlags()
+    {
+        using var swOut = new StringWriter();
+        using var swErr = new StringWriter();
+
+        int exit1 = MiryoCommandLine.Run(["new", "--bin", "MyApp", "--color", "never"], swOut, swErr);
+        Assert.Equal(1, exit1);
+        Assert.Contains("have been removed", swErr.ToString());
+
+        swErr.GetStringBuilder().Clear();
+        int exit2 = MiryoCommandLine.Run(["new", "--lib", "MyLib", "--color", "never"], swOut, swErr);
+        Assert.Equal(1, exit2);
+        Assert.Contains("miryo new lib", swErr.ToString());
+    }
+
+    [Fact]
+    public void MiryoCommandLine_NewWorkspace_NonRootOmitsGitignore_RootUsesCwdAndCreatesGitignore()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "Miryo_NewWs_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        string originalCwd = Directory.GetCurrentDirectory();
+
+        try
+        {
+            Directory.SetCurrentDirectory(tempDir);
+            using var swOut = new StringWriter();
+            using var swErr = new StringWriter();
+
+            // Non-root workspace creates subdir without .gitignore
+            int subExit = MiryoCommandLine.Run(["new", "workspace", "SubSuite", "--color", "never"], swOut, swErr);
+            Assert.Equal(0, subExit);
+            string subDir = Path.Combine(tempDir, "SubSuite");
+            Assert.True(File.Exists(Path.Combine(subDir, "SubSuite.mrws")));
+            Assert.False(File.Exists(Path.Combine(subDir, ".gitignore")));
+
+            // Root workspace initializes in CWD and creates .gitignore + Root: true
+            int rootExit = MiryoCommandLine.Run(["new", "workspace", "Example", "--root", "--color", "never"], swOut, swErr);
+            Assert.Equal(0, rootExit);
+            string rootWsFile = Path.Combine(tempDir, "Example.mrws");
+            Assert.True(File.Exists(rootWsFile));
+            Assert.True(File.Exists(Path.Combine(tempDir, ".gitignore")));
+            string rootWsText = File.ReadAllText(rootWsFile);
+            Assert.Contains("Root: true", rootWsText);
+
+            // Creating a project inside a workspace skips redundant .gitignore unless --add-gitignore
+            int binExit = MiryoCommandLine.Run(["new", "bin", "InnerApp", "--color", "never"], swOut, swErr);
+            Assert.Equal(0, binExit);
+            string innerDir = Path.Combine(tempDir, "InnerApp");
+            Assert.True(File.Exists(Path.Combine(innerDir, "InnerApp.mhpr")));
+            Assert.False(File.Exists(Path.Combine(innerDir, ".gitignore")));
+        }
+        finally
+        {
+            Directory.SetCurrentDirectory(originalCwd);
+            Directory.Delete(tempDir, true);
+        }
+    }
+
+    [Fact]
+    public void MiryoCommandLine_WorkspaceSetRoot_ValidatesEnclosingWorkspaceAndAddsGitignore()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "Miryo_SetRoot_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        string originalCwd = Directory.GetCurrentDirectory();
+
+        try
+        {
+            Directory.SetCurrentDirectory(tempDir);
+
+            // Standalone workspace can be promoted to root with --add-gitignore
+            string standaloneDir = Path.Combine(tempDir, "Standalone");
+            Directory.CreateDirectory(standaloneDir);
+            string standaloneWs = Path.Combine(standaloneDir, "Standalone.mrws");
+            File.WriteAllText(standaloneWs, """
+                Name: "Standalone"
+                Members: []
+                """);
+
+            using var swOut = new StringWriter();
+            using var swErr = new StringWriter();
+            int okExit = MiryoCommandLine.Run(["workspace", "setroot", standaloneDir, "--add-gitignore", "--color", "never"], swOut, swErr);
+            Assert.Equal(0, okExit);
+            Assert.Contains("Root: true", File.ReadAllText(standaloneWs));
+            Assert.True(File.Exists(Path.Combine(standaloneDir, ".gitignore")));
+
+            // Nested workspace cannot be promoted to root
+            string parentDir = Path.Combine(tempDir, "Parent");
+            string childDir = Path.Combine(parentDir, "Child");
+            Directory.CreateDirectory(childDir);
+            File.WriteAllText(Path.Combine(parentDir, "Parent.mrws"), """
+                Name: "Parent"
+                Members: [ "Child" ]
+                """);
+            string childWs = Path.Combine(childDir, "Child.mrws");
+            File.WriteAllText(childWs, """
+                Name: "Child"
+                Members: []
+                """);
+
+            swErr.GetStringBuilder().Clear();
+            int failExit = MiryoCommandLine.Run(["workspace", "setroot", childDir, "--add-gitignore", "--color", "never"], swOut, swErr);
+            Assert.Equal(1, failExit);
+            Assert.Contains("nested by enclosing workspace 'Parent'", swErr.ToString());
+            Assert.False(File.Exists(Path.Combine(childDir, ".gitignore")));
+        }
+        finally
+        {
+            Directory.SetCurrentDirectory(originalCwd);
+            Directory.Delete(tempDir, true);
+        }
+    }
+
+    [Fact]
+    public void MiryoConfiguration_SupportsMultilineStringsDefaultRepoUrlAndLayering()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "Miryo_CfgLayer_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        string originalCwd = Directory.GetCurrentDirectory();
+
+        try
+        {
+            Directory.SetCurrentDirectory(tempDir);
+
+            // Built-in default repository URL matches https://github.com/Luserus/maho/releases
+            var defaultCfg = MiryoConfiguration.CreateDefault();
+            Assert.Equal("https://github.com/Luserus/maho/releases", defaultCfg.ResolveRepositorySource());
+
+            string cfgPath = Path.Combine(tempDir, "miryo.config");
+            File.WriteAllText(cfgPath, """"
+                [repositories]
+                local = "./local-repo"
+                default = "local"
+
+                [templates]
+                bin_template = """
+                Name: "{project_name}"
+                OutputType: bin
+                """
+                """");
+
+            // Load layers ./miryo.config on top of defaults without losing built-in [tools]
+            var loaded = MiryoConfiguration.Load();
+            Assert.True(loaded.IsLoadedFromDisk);
+            Assert.Equal(Path.Combine(tempDir, "local-repo"), loaded.ResolveRepositorySource());
+            Assert.NotEmpty(loaded.GetToolCandidates("mahoc"));
+            string tmpl = loaded.GetTemplate("bin_template", new Dictionary<string, string> { ["project_name"] = "Demo" });
+            Assert.Equal("Name: \"Demo\"\nOutputType: bin\n", tmpl);
+        }
+        finally
+        {
+            Directory.SetCurrentDirectory(originalCwd);
+            Directory.Delete(tempDir, true);
+        }
+    }
+
+    [Fact]
+    public void MiryoCommandLine_ResolveProjectContextForFile_PopulatesWatchPathsWithProjectAndReferences()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "Miryo_WatchCtx_" + Guid.NewGuid().ToString("N"));
+        string libDir = Path.Combine(tempDir, "Lib");
+        string appDir = Path.Combine(tempDir, "App");
+        Directory.CreateDirectory(libDir);
+        Directory.CreateDirectory(appDir);
+
+        try
+        {
+            string libMhpr = Path.Combine(libDir, "Lib.mhpr");
+            File.WriteAllText(libMhpr, "EntryFile : \"Lib.mh\";\nImplicitTopLevel : true;\n");
+            File.WriteAllText(Path.Combine(libDir, "Lib.mh"), "public struct LibItem;");
+
+            string appMhpr = Path.Combine(appDir, "App.mhpr");
+            File.WriteAllText(appMhpr, "EntryFile : \"Program.mh\";\nImplicitTopLevel : true;\nProjectsReferenced : [ \"../Lib/Lib.mhpr\" ];\n");
+            string programPath = Path.Combine(appDir, "Program.mh");
+            File.WriteAllText(programPath, "public struct AppEntry;");
+
+            var ctx = MiryoCommandLine.ResolveProjectContextForFile(programPath, "0.2");
+            Assert.NotNull(ctx);
+            Assert.NotNull(ctx.WatchPaths);
+
+            Assert.Contains(Path.GetFullPath(appMhpr), ctx.WatchPaths);
+            Assert.Contains(Path.GetFullPath(appDir), ctx.WatchPaths);
+            Assert.Contains(Path.GetFullPath(libMhpr), ctx.WatchPaths);
+        }
+        finally
+        {
+            Directory.Delete(tempDir, true);
+        }
     }
 }

@@ -4,7 +4,7 @@ namespace Maho.Syntax;
 internal sealed class MemberAccessExpression : Expression
 {
     /// <summary> Target expression being accessed. </summary>
-    public Expression Expression { get; }
+    public Expression Expression { get; internal set; }
     /// <summary> Dot token. </summary>
     public Token Dot { get; }
     /// <summary> Member identifier token. </summary>

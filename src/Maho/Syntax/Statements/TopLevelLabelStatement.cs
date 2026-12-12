@@ -6,6 +6,7 @@ internal sealed class TopLevelLabelStatement : TopLevelStatement
     public Token Identifier { get; }
     public Token Colon { get; }
 
+    /// <summary> Creates a top-level label statement for <paramref name="identifier"/>. </summary>
     public TopLevelLabelStatement(Token identifier, Token colon)
     {
         Identifier = identifier;

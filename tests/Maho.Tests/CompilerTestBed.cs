@@ -28,24 +28,20 @@ internal static class CompilerTestBed
         public interface Transfer;
 
         [IntrinsicType("Move")]
-        public unsealed interface Move<T : this = this> : Transfer
+        public unsealed noninherit interface Move<T : this = this> : Transfer
         {
             [OperatorFunction("Move")]
-            func Move(this mut&, T mut& src) -> ()
-            {
-            }
+            func Move(this mut&, T mut& src) -> ();
         }
 
         [IntrinsicType("Copy")]
-        public unsealed interface Copy<T : this = this> : Transfer
+        public unsealed noninherit interface Copy<T : this = this> : Transfer
         {
             [OperatorFunction("Copy")]
-            func Copy(this mut&, T& src) -> ()
-            {
-            }
+            func Copy(this mut&, T& src) -> ();
         }
 
-        public unsealed interface Destructor : Move
+        public unsealed noninherit interface Destructor : Move
         {
             [OperatorFunction("Destructor")]
             func Drop(this mut&) -> ();
@@ -107,8 +103,8 @@ internal static class CompilerTestBed
         [IntrinsicType("NUInt")]
         public struct nuint
         {
-            [IntrinsicFunction("NUInt.<nuint>")]
-            public literal nuint(int v);
+            [IntrinsicFunction("NUInt.<nu>")]
+            public literal nu(int v);
         }
 
 
@@ -215,8 +211,8 @@ internal static class CompilerTestBed
         {
             public uint8[] data;
 
-            [IntrinsicFunction("Str.<str>")]
-            public literal str(str v) -> Str&;
+            [IntrinsicFunction("Str.<s>")]
+            public literal s(str v) -> Str&'static;
 
             func IndexerGetter.Get(this&, nuint index) -> uint8
             {
@@ -263,7 +259,7 @@ internal static class CompilerTestBed
         }
 
         [IntrinsicType("ValueType")]
-        public struct ValType : AddressOf<(derived ValType)&>, AddressOfMut<(derived ValType) mut&>
+        public struct ValType : AddressOf<(derive ValType)&>, AddressOfMut<(derive ValType) mut&>
         {
             [IntrinsicFunction("ValueType.AddressOf()")]
             func AddressOf.AddressOf(this&) -> ValType&;

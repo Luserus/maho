@@ -4,8 +4,13 @@ using System.Linq;
 
 namespace Maho.Syntax;
 
+internal interface ISeparatedSyntaxList
+{
+    IReadOnlyList<SyntaxNode> NodesAndSeparators { get; }
+}
+
 /// <summary> View over a syntax list that interleaves nodes and separator tokens. </summary>
-internal readonly struct SeparatedSyntaxList<T> : IEnumerable<T> where T : SyntaxNode
+internal readonly struct SeparatedSyntaxList<T> : IEnumerable<T>, ISeparatedSyntaxList where T : SyntaxNode
 {
     /// <summary> Underlying node/separator storage in source order. </summary>
     public IReadOnlyList<SyntaxNode> NodesAndSeparators { get; }
@@ -37,5 +42,6 @@ internal readonly struct SeparatedSyntaxList<T> : IEnumerable<T> where T : Synta
             yield return this[i];
     }
 
+    /// <inheritdoc/>
     IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
 }

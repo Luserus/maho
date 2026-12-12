@@ -15,6 +15,10 @@ internal sealed class GenericSemanticType : SemanticType
     public override bool IsResolved => TypeArguments.All(a => a.IsResolved);
     public override bool IsError => TypeArguments.Any(a => a.IsError);
 
+    /// <summary>Initializes an instantiated generic semantic type.</summary>
+    /// <param name="targetHandle">Canonical symbol handle of the generic type definition.</param>
+    /// <param name="targetName">Unqualified display name of the generic type definition.</param>
+    /// <param name="typeArguments">Resolved type, lifetime, or const generic arguments applied to the definition.</param>
     public GenericSemanticType(SymbolHandle targetHandle, string targetName, IReadOnlyList<TypeRef> typeArguments)
     {
         TargetHandle = targetHandle;
@@ -22,6 +26,7 @@ internal sealed class GenericSemanticType : SemanticType
         TypeArguments = typeArguments;
     }
 
+    /// <inheritdoc/>
     public override bool Equals(SemanticType? other)
     {
         if (other is not GenericSemanticType gen)
@@ -39,6 +44,7 @@ internal sealed class GenericSemanticType : SemanticType
         return true;
     }
 
+    /// <inheritdoc/>
     public override int GetHashCode()
     {
         var hash = new HashCode();
@@ -49,9 +55,11 @@ internal sealed class GenericSemanticType : SemanticType
         return hash.ToHashCode();
     }
 
+    /// <inheritdoc/>
     public override string ToString() =>
         $"{TargetName}<{string.Join(", ", TypeArguments)}>";
 
+    /// <inheritdoc/>
     public override string ToDisplayString(ResolutionContext? context = null) =>
         $"{TargetName}<{string.Join(", ", TypeArguments.Select(a => a.ToDisplayString(context)))}>";
 }

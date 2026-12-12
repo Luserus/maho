@@ -4,6 +4,9 @@ namespace Maho.Syntax;
 
 internal sealed partial class Parser
 {
+    /// <summary>
+    /// Looks ahead from a <c>using</c> keyword to distinguish a directive from a <c>using</c> declaration or statement.
+    /// </summary>
     private bool IsUsingDirective()
     {
         if (CurrentToken.MatchingKind is not MatchingKeywordKind.Using)
@@ -34,10 +37,12 @@ internal sealed partial class Parser
         return true;
     }
 
+    /// <summary> Returns whether the parser is positioned at an <c>extern using</c> directive. </summary>
     private bool IsExternUsingDirective() =>
         CurrentToken.MatchingKind is MatchingKeywordKind.Extern &&
         Peek().MatchingKind is MatchingKeywordKind.Using;
 
+    /// <summary> Parses an <c>extern using &lt;alias&gt;;</c> directive. </summary>
     private ExternUsingDirective ParseExternUsingDirective()
     {
         Token externKeyword = Consume();
@@ -47,6 +52,7 @@ internal sealed partial class Parser
         return new ExternUsingDirective(externKeyword, usingKeyword, aliasName, semicolon);
     }
 
+    /// <summary> Parses a <c>using &lt;name&gt;;</c> namespace directive. </summary>
     private UsingDirective ParseUsingDirective()
     {
         Token keyword = Consume();
@@ -55,6 +61,12 @@ internal sealed partial class Parser
         return new UsingDirective(keyword, name, semicolon);
     }
 
+    /// <summary>
+    /// Parses leading <c>#pragma</c>, <c>using</c>, and <c>extern using</c> directives and updates top-level statement state.
+    /// </summary>
+    /// <param name="topLevelStatementsEnabled">Set to the effective top-level statement mode after applying <c>#pragma toplevel</c> directives.</param>
+    /// <param name="allowImplicitTopLevel">Initial top-level statement mode before any <c>#pragma toplevel</c> overrides.</param>
+    /// <returns>The parsed directives in source order.</returns>
     private IReadOnlyList<Directive> ParseDirectives(out bool topLevelStatementsEnabled, bool allowImplicitTopLevel = false)
     {
         List<Directive> directives = [];
@@ -100,6 +112,12 @@ internal sealed partial class Parser
         return directives;
     }
 
+    /// <summary>
+    /// Parses leading directives and returns only the <see cref="PragmaDirective"/> entries.
+    /// </summary>
+    /// <param name="topLevelStatementsEnabled">Set to the effective top-level statement mode after applying <c>#pragma toplevel</c> directives.</param>
+    /// <param name="allowImplicitTopLevel">Initial top-level statement mode before any <c>#pragma toplevel</c> overrides.</param>
+    /// <returns>The parsed pragma directives in source order.</returns>
     private IReadOnlyList<PragmaDirective> ParsePragmaDirectives(out bool topLevelStatementsEnabled, bool allowImplicitTopLevel = false)
     {
         var directives = ParseDirectives(out topLevelStatementsEnabled, allowImplicitTopLevel);
@@ -110,6 +128,7 @@ internal sealed partial class Parser
         return pragmas;
     }
 
+    /// <summary> Parses a single <c>#pragma &lt;name&gt; &lt;value&gt;</c> directive. </summary>
     private PragmaDirective ParsePragmaDirective()
     {
         Token hashToken = Consume();

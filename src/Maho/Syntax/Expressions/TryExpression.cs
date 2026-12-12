@@ -6,10 +6,11 @@ namespace Maho.Syntax;
 internal sealed class TryExpression : Expression
 {
     public Token TryKeyword { get; }
-    public BlockExpression TryBlock { get; }
+    public BlockExpression TryBlock { get; internal set; }
     public IReadOnlyList<CatchClause> CatchClauses { get; }
     public FinallyClause? FinallyClause { get; }
 
+    /// <summary> Creates one try-catch-finally expression node. </summary>
     public TryExpression(
         Token tryKeyword,
         BlockExpression tryBlock,

@@ -8,6 +8,7 @@ internal sealed class EnumTupleVariant : EnumVariant
     public SeparatedSyntaxList<Parameter> Parameters { get; }
     public Token CloseParen { get; }
 
+    /// <summary> Initializes a new <see cref="EnumTupleVariant"/> node with <see cref="EnumVariantKind.Tuple"/> and its parsed parameters and optional explicit discriminant. </summary>
     public EnumTupleVariant(
         IReadOnlyList<AttributeListSyntax> attributes,
         NamedSyntax name,

@@ -9,5 +9,10 @@ internal enum MacroParameterKind : byte
     Statement,
     Literal,
     TokenStream,
-    SingleToken
+    SingleToken,
+    Block,
+    Pattern,
+    Path,
+    Visibility,
+    Attribute
 }

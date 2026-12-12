@@ -44,9 +44,9 @@ public sealed class ParserKeywordDisambiguationTests
             {
                 Int32 value;
 
-                func Good(this&, Int32 `this`) -> Int32
+                func Good(this&, Int32 @this) -> Int32
                 {
-                    Int32 local = `this`;
+                    Int32 local = @this;
                     var selfRef = this;
                     return local + selfRef.value;
                 }
@@ -133,7 +133,7 @@ public sealed class ParserKeywordDisambiguationTests
                 var literal = "hello";
                 Int32 public = 1;
                 Int32 intrinsic = 2;
-                `struct` x = 3;
+                @struct x = 3;
             }
             """);
 

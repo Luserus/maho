@@ -29,11 +29,20 @@ public sealed class AmbiguityResolutionTests
         [IntrinsicType("Metadata")]
         public struct Metadata<T> where T : Layout;
 
+        public unsealed interface Arrow<TReturn>
+        {
+            [OperatorFunction("IndirectMemberAccess")]
+            func Arrow(this&) -> TReturn;
+        }
+
         [IntrinsicType("Reference")]
-        public struct Reference<T> where T : Layout
+        public struct Reference<T> : Arrow<T&> where T : Layout
         {
             nuint raw;
             Metadata<T> metadata;
+
+            [IntrinsicFunction("Reference.Arrow()")]
+            func Arrow.Arrow(this&) -> T&;
         }
 
         [IntrinsicType("Str")]
@@ -102,21 +111,25 @@ public sealed class AmbiguityResolutionTests
 
         var compilation = Compilation.FromSource(source);
         Assert.True(compilation.HasErrors);
-        Assert.Contains(compilation.Diagnostics, d => d.Code == "MH0556" && d.Message.Contains("priority"));
+        var diag = Assert.Single(compilation.Diagnostics, d => d.Code == "MH0556");
+        Assert.Contains("priority", diag.Message);
+        Assert.Contains("between", diag.Message);
+        Assert.Contains("MiddleA.priority", diag.Message);
+        Assert.Contains("MiddleB.priority", diag.Message);
     }
 
     [Fact]
     public void SiblingMemberCollision_DisambiguateViaAs_Succeeds()
     {
         var source = Prelude + """
-            public func TestA(Derived d) -> Int32
+            public func TestA(Derived& d) -> Int32
             {
-                return (d as MiddleA).priority;
+                return (d as MiddleA&)->priority;
             }
 
-            public func TestB(Derived d) -> Int32
+            public func TestB(Derived& d) -> Int32
             {
-                return (d as MiddleB).priority;
+                return (d as dyn MiddleB&)->priority;
             }
             """;
 
@@ -155,6 +168,44 @@ public sealed class AmbiguityResolutionTests
 
         var compilation = Compilation.FromSource(source);
         Assert.False(compilation.HasErrors, string.Join("\n", compilation.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
+    }
+
+    [Fact]
+    public void AmbiguousTypeAndCallReferences_ReportDetailedCandidateNames()
+    {
+        var typeAmbig = Compilation.FromSource("""
+            namespace Alpha { public struct Item; }
+            namespace Beta { public struct Item; }
+
+            namespace Test
+            {
+                using Alpha;
+                using Beta;
+                public func Bad(Item x) -> () {}
+            }
+            """);
+
+        var mh0501 = Assert.Single(typeAmbig.Diagnostics, d => d.Code == "MH0501");
+        Assert.Contains("between", mh0501.Message);
+        Assert.Contains("Alpha.Item", mh0501.Message);
+        Assert.Contains("Beta.Item", mh0501.Message);
+
+        var callAmbig = Compilation.FromSource(Prelude + """
+            namespace Alpha { public func Ping(Int32 x) -> Int32 { return x; } }
+            namespace Beta { public func Ping(Int32 x) -> Int32 { return x; } }
+
+            namespace Test
+            {
+                using Alpha;
+                using Beta;
+                public func Run() -> Int32 { return Ping(1i32); }
+            }
+            """);
+
+        var mh2043 = Assert.Single(callAmbig.Diagnostics, d => d.Code == "MH2043");
+        Assert.Contains("between", mh2043.Message);
+        Assert.Contains("Alpha.Ping", mh2043.Message);
+        Assert.Contains("Beta.Ping", mh2043.Message);
     }
 }
 

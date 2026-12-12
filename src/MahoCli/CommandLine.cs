@@ -90,7 +90,8 @@ public static class CommandLine
         string? ProjectDirectory = null,
         bool SourcePathsStdin = false,
         string? ServerPath = null,
-        string? CompilerPackagePath = null);
+        string? CompilerPackagePath = null,
+        IReadOnlyList<string>? WatchPaths = null);
 
     // Terminal views contain protocol data only, so mahoc does not load a
     // particular compiler assembly merely to render its response.
@@ -108,8 +109,10 @@ public static class CommandLine
     private const string AnsiReset = "\u001b[0m";
     private const string AnsiRed = "\u001b[31;1m";
 
+    /// <summary>Wraps <paramref name="text"/> in ANSI bold red when <paramref name="useColors"/> is enabled.</summary>
     private static string FormatError(string text, bool useColors) => useColors ? $"{AnsiRed}{text}{AnsiReset}" : text;
 
+    /// <summary>Scans <paramref name="args"/> for a <c>--color</c> flag so argument parse errors can use the requested color mode.</summary>
     private static string? ExtractColorMode(string[] args)
     {
         for (int i = 0; i < args.Length; i++)
@@ -124,6 +127,7 @@ public static class CommandLine
         return null;
     }
 
+    /// <summary>Determines whether ANSI color output should be enabled for the given color-mode string and environment.</summary>
     private static bool ShouldUseColors(string? colorMode) => colorMode switch
     {
         "never" or "false" or "off" => false,
@@ -238,6 +242,13 @@ public static class CommandLine
         return failed ? 1 : 0;
     }
 
+    /// <summary>
+    /// Expands file and directory inputs into a sorted list of source file paths and determines the root directory.
+    /// </summary>
+    /// <param name="inputs">Input file or directory paths; defaults to the current directory if empty.</param>
+    /// <param name="pattern">Glob search pattern applied to directory inputs.</param>
+    /// <param name="noRecurse">Whether directory searches should stay in the top-level directory.</param>
+    /// <returns>The sorted unique source file paths and the resolved root directory.</returns>
     private static (List<string> Files, string RootPath) ResolveFiles(IReadOnlyList<string> inputs, string pattern, bool noRecurse)
     {
         var inputList = inputs.Count == 0 ? ["."] : inputs;
@@ -278,6 +289,11 @@ public static class CommandLine
         return (sortedFiles, rootDir ?? Directory.GetCurrentDirectory());
     }
 
+    /// <summary>
+    /// Resolves inputs and options from <paramref name="cliOptions"/> and submits a compilation request to the compiler server daemon.
+    /// </summary>
+    /// <param name="cliOptions">Parsed command-line options.</param>
+    /// <returns>The project analysis result returned by the compiler server.</returns>
     private static CompilerProjectAnalysisResult Compile(CliOptions cliOptions)
     {
         var inputs = cliOptions.SourcePathsStdin
@@ -319,7 +335,27 @@ public static class CommandLine
         string moduleName = !string.IsNullOrWhiteSpace(cliOptions.ModuleName)
             ? NormalizeModuleIdentifier(cliOptions.ModuleName)
             : NormalizeModuleIdentifier(projectName);
-        var request = new CompilerServerRequest(CompilerProtocol.Version, projectName, moduleName, projectDirectory, [.. files], compOptions, cliOptions.CheckOnly);
+        var requestWatchPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (cliOptions.WatchPaths is { Count: > 0 })
+        {
+            foreach (string w in cliOptions.WatchPaths)
+            {
+                if (!string.IsNullOrWhiteSpace(w))
+                    requestWatchPaths.Add(Path.GetFullPath(w));
+            }
+        }
+        if (!string.IsNullOrWhiteSpace(cliOptions.ProjectDirectory))
+            requestWatchPaths.Add(Path.GetFullPath(cliOptions.ProjectDirectory));
+
+        var request = new CompilerServerRequest(
+            CompilerProtocol.Version,
+            projectName,
+            moduleName,
+            projectDirectory,
+            [.. files],
+            compOptions,
+            cliOptions.CheckOnly,
+            requestWatchPaths.Count > 0 ? [.. requestWatchPaths] : null);
         CompilerServerResponse response = CompilerServerClient.Compile(ToolchainVersion, request);
 
         var batch = response.Files.Select(file => new CompilerBatchFileResult(
@@ -330,6 +366,7 @@ public static class CommandLine
         return new CompilerProjectAnalysisResult(response.ProjectName, batch, response.EntryFile, response.ElapsedTicks, response.HasErrors);
     }
 
+    /// <summary>Converts an arbitrary project or module name into a valid PascalCase Maho identifier.</summary>
     private static string NormalizeModuleIdentifier(string? rawName, string fallback = "App")
     {
         if (string.IsNullOrWhiteSpace(rawName))
@@ -358,6 +395,12 @@ public static class CommandLine
 
     private static readonly JsonSerializerOptions PipeJsonOptions = new(JsonSerializerDefaults.Web);
 
+    /// <summary>
+    /// Writes a JSON summary of compilation timing, diagnostic counts, and pipeline status to the named result pipe.
+    /// </summary>
+    /// <param name="pipeName">Named pipe created by the build orchestrator.</param>
+    /// <param name="analysis">Completed compilation analysis result.</param>
+    /// <param name="pipelineError">Optional post-analysis pipeline error message.</param>
     private static void WriteResultPipe(string pipeName, CompilerProjectAnalysisResult analysis, string? pipelineError)
     {
         using var pipe = new NamedPipeClientStream(".", pipeName, PipeDirection.Out);
@@ -394,6 +437,7 @@ public static class CommandLine
         }, PipeJsonOptions));
     }
 
+    /// <summary>Determines the base directory used when rendering project-relative diagnostic paths.</summary>
     private static string GetDisplayRoot(string? inputPath)
     {
         if (string.IsNullOrWhiteSpace(inputPath))
@@ -415,6 +459,7 @@ public static class CommandLine
         }
     }
 
+    /// <summary>Formats all compilation diagnostics, analysis errors, and optional summary into plain line-oriented text.</summary>
     private static string BuildDiagnosticsTextOutput(
         string inputPath,
         CompilerProjectAnalysisResult analysis,
@@ -484,6 +529,7 @@ public static class CommandLine
         return output.ToString();
     }
 
+    /// <summary>Formats all compilation diagnostics, analysis errors, and optional summary using <see cref="TerminalDiagnosticRenderer"/>.</summary>
     private static string BuildDiagnosticsPrettyOutput(
         string inputPath,
         CompilerProjectAnalysisResult analysis,
@@ -539,6 +585,7 @@ public static class CommandLine
         return sb.ToString();
     }
 
+    /// <summary>Serializes per-file diagnostics, analysis errors, and optional pipeline error into indented JSON.</summary>
     private static string BuildDiagnosticsJsonOutput(string inputPath, CompilerProjectAnalysisResult analysis, string? pipelineError)
     {
         JsonArray files = [];
@@ -573,6 +620,7 @@ public static class CommandLine
         return output.ToJsonString(JsonOptions);
     }
 
+    /// <summary>Writes <paramref name="output"/> to <paramref name="destination"/> file or <paramref name="standardStream"/> if <see langword="null"/>.</summary>
     private static bool WriteOutput(string? destination, string output, TextWriter standardStream, string outputName)
     {
         if (destination is null)
@@ -602,8 +650,16 @@ public static class CommandLine
 
 
 
+    /// <summary>Returns whether <paramref name="arg"/> is the output flag (<c>-o</c> or <c>--output</c>).</summary>
     private static bool IsOutputOption(string arg) => arg is "-o" or "--output";
 
+    /// <summary>
+    /// Parses CLI arguments into a <see cref="CliOptions"/> value, reporting any syntax or validation error.
+    /// </summary>
+    /// <param name="args">Command-line arguments passed to <c>mahoc</c>.</param>
+    /// <param name="options">Receives the parsed options when parsing succeeds.</param>
+    /// <param name="errorMessage">Receives a user-facing error message when parsing fails.</param>
+    /// <returns><see langword="true"/> if all arguments are valid; otherwise <see langword="false"/>.</returns>
     private static bool TryParseArguments(string[] args, out CliOptions options, out string? errorMessage)
     {
         bool diagnosticsRequested = false;
@@ -632,6 +688,7 @@ public static class CommandLine
         bool sourcePathsStdin = false;
         string? serverPath = null;
         string? compilerPackagePath = null;
+        var watchPaths = new List<string>();
 
         for (int index = 0; index < args.Length; index++)
         {
@@ -845,6 +902,29 @@ public static class CommandLine
                     }
                     break;
 
+                case "--watch":
+                case "--watch-path":
+                    if (!TryReadValue(args, ref index, argument, out string? watchPath, out errorMessage))
+                    {
+                        options = default;
+                        return false;
+                    }
+                    if (!string.IsNullOrWhiteSpace(watchPath))
+                        watchPaths.Add(watchPath);
+                    break;
+
+                case string arg when arg.StartsWith("--watch=", StringComparison.OrdinalIgnoreCase) ||
+                                     arg.StartsWith("--watch-path=", StringComparison.OrdinalIgnoreCase):
+                    string watchVal = arg[(arg.IndexOf('=') + 1)..];
+                    if (string.IsNullOrWhiteSpace(watchVal))
+                    {
+                        options = default;
+                        errorMessage = "The --watch option requires a non-empty file or directory path.";
+                        return false;
+                    }
+                    watchPaths.Add(watchVal);
+                    break;
+
                 case string arg when arg.StartsWith("--implicit-toplevel=", StringComparison.OrdinalIgnoreCase):
                     string boolStr = arg[(arg.IndexOf('=') + 1)..];
                     if (bool.TryParse(boolStr, out bool parsedBool))
@@ -931,12 +1011,14 @@ public static class CommandLine
             projectDirectory,
             sourcePathsStdin,
             serverPath,
-            compilerPackagePath);
+            compilerPackagePath,
+            watchPaths.Count > 0 ? watchPaths : null);
 
         errorMessage = null;
         return true;
     }
 
+    /// <summary>Parses comma-separated <c>alias=target</c> (or <c>alias:target</c>) global type alias entries into <paramref name="target"/>.</summary>
     private static bool TryParseAlias(string input, Dictionary<string, string> target, out string? errorMessage)
     {
         errorMessage = null;
@@ -971,6 +1053,7 @@ public static class CommandLine
         return true;
     }
 
+    /// <summary>Reads the required value argument following <paramref name="option"/> and advances <paramref name="index"/>.</summary>
     private static bool TryReadValue(string[] args, ref int index, string option, out string? value, out string? errorMessage)
     {
         if (index + 1 >= args.Length || args[index + 1].StartsWith('-'))
@@ -984,6 +1067,7 @@ public static class CommandLine
         return true;
     }
 
+    /// <summary>Parses the <c>--diagnostics</c> format selectors and required <c>-o/--output</c> destination.</summary>
     private static bool TryReadDiagnosticsRequest(string[] args, ref int index, out DiagnosticsFormat format, out string? destination, out string? errorMessage)
     {
         format = DiagnosticsFormat.Pretty;
@@ -1025,8 +1109,10 @@ public static class CommandLine
         return true;
     }
 
+    /// <summary>Normalizes the output destination argument, mapping <c>-</c> to <see langword="null"/> for standard stream output.</summary>
     private static string? ParseDestination(string value) => value is "-" ? null : value;
 
+    /// <summary>Returns whether <paramref name="exception"/> represents an expected I/O, path, or argument failure rather than an internal bug.</summary>
     private static bool IsUserFacingError(Exception exception) =>
         exception is ArgumentException
             or UnauthorizedAccessException
@@ -1037,6 +1123,7 @@ public static class CommandLine
             or NotSupportedException
             or InvalidOperationException;
 
+    /// <summary>Formats a user-facing path, I/O, or argument exception into a concise CLI error message.</summary>
     private static string FormatPathOrIoError(Exception exception, string? path, string action)
     {
         return exception switch
@@ -1054,11 +1141,13 @@ public static class CommandLine
         };
     }
 
+    /// <summary>Writes the compiler version string to <paramref name="writer"/>.</summary>
     private static void PrintVersion(TextWriter writer)
     {
         writer.WriteLine(VersionString);
     }
 
+    /// <summary>Writes CLI usage instructions and available options to <paramref name="writer"/>.</summary>
     private static void PrintUsage(TextWriter writer)
     {
         PrintVersion(writer);
@@ -1075,6 +1164,7 @@ public static class CommandLine
         writer.WriteLine("  --project-name <PascalCase>                                 Project identity supplied by the build system.");
         writer.WriteLine("  --module-name <PascalCase>                                  Symbolic module identity supplied by the build system.");
         writer.WriteLine("  --project-directory <path>                                  Directory watched by the compiler server.");
+        writer.WriteLine("  --watch <path>                                              Arbitrary file or directory watched for cache invalidation (repeatable).");
         writer.WriteLine("  --server-path <path>                                        Compiler server executable; defaults beside mahoc.");
         writer.WriteLine("  --compiler-package <path>                                   Compiler package directory or compiler.json manifest.");
         writer.WriteLine("  --shutdown-servers                                          Stop all compiler daemons owned by this user.");

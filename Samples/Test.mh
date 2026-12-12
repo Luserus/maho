@@ -1,9 +1,14 @@
+using Std;
+
 struct Test
 {
-
+    internal func Test(this&)
+    {
+        Console.WriteLine("Hello");
+    }
 }
 
 func Main()
 {
-    
+    Int32 a; Int32 b;
 }

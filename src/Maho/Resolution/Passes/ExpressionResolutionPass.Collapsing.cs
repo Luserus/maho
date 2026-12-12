@@ -17,7 +17,7 @@ internal sealed partial class ExpressionResolutionPass
     /// <param name="containingFunction">Handle to the enclosing function or method symbol.</param>
     private void CollapseRemainingLocals(Scope scope, SymbolHandle containingFunction)
     {
-        if (uncollapsedLocals.Count == 0)
+        if (constValueDepth > 0 || uncollapsedLocals.Count == 0)
             return;
 
         var snapshot = uncollapsedLocals.ToList();
@@ -69,6 +69,16 @@ internal sealed partial class ExpressionResolutionPass
         };
     }
 
+    /// <summary>
+    /// Retroactively collapses an uncollapsed compile-time literal expression subtree into <paramref name="targetType"/>,
+    /// propagating the concrete type through locals, operators, member calls, collections, control-flow branches, and tuples.
+    /// </summary>
+    /// <param name="node">The root syntax node of the expression subtree being collapsed.</param>
+    /// <param name="targetType">The concrete target semantic type to collapse into.</param>
+    /// <param name="scope">The current lexical scope.</param>
+    /// <param name="containingFunction">Handle to the enclosing function or method symbol.</param>
+    /// <param name="allowDefaultUnconstrained">Whether literals without an explicit literal conversion method may collapse directly into <paramref name="targetType"/>.</param>
+    /// <returns>The collapsed semantic <see cref="TypeRef"/>, or <see cref="TypeRef.Error"/> on failure.</returns>
     private TypeRef CollapseExpression(
         SyntaxNode node,
         TypeRef targetType,
@@ -84,7 +94,7 @@ internal sealed partial class ExpressionResolutionPass
             case NamedExpression named:
                 // Named expression: collapse referencing local variable symbol and its initializer tree
                 LocalVariableSymbol? local = null;
-                var namedPart = new SymbolPart(named.Identifier, 0, context.GetHygiene(named));
+                var namedPart = new SymbolPart(named.Identifier, 0, context.GetSyntaxContext(named));
                 var namedSyms = scope[new SymbolName(namedPart)];
                 if (namedSyms.Count > 0 && namedSyms[0] is LocalVariableSymbol ls)
                     local = ls;
@@ -155,6 +165,22 @@ internal sealed partial class ExpressionResolutionPass
             case BinaryExpression binary:
                 // Re-resolve binary operator overload against the concrete target type
                 var opKind = GetBinaryOperatorKind(binary.OperatorToken.Kind);
+                if (opKind == OperatorKind.Addition &&
+                    constValueDepth > 0 &&
+                    context.GetExpressionType(binary) is { IsLiteral: true } binLit &&
+                    binLit.AsLiteral?.LiteralKind == CompileTimeLiteralKind.Str &&
+                    IsLiteralCompatibleWith(binLit, targetType))
+                {
+                    var lRes = CollapseExpression(binary.LeftExpression, targetType, scope, containingFunction, allowDefaultUnconstrained);
+                    var rRes = CollapseExpression(binary.RightExpression, targetType, scope, containingFunction, allowDefaultUnconstrained);
+                    if (lRes.IsError || rRes.IsError)
+                    {
+                        context.SetExpressionType(binary, TypeRef.Error);
+                        return TypeRef.Error;
+                    }
+                    context.SetExpressionType(binary, targetType);
+                    return targetType;
+                }
                 if (TryFindOperatorForTarget(opKind, targetType, out var opMethod, out var lhsType, out var rhsType) && opMethod != null)
                 {
                     var lRes = CollapseExpression(binary.LeftExpression, lhsType, scope, containingFunction, allowDefaultUnconstrained);
@@ -218,9 +244,46 @@ internal sealed partial class ExpressionResolutionPass
                 }
 
             case CallExpression call:
-                // Re-resolve member call (e.g. 10.Abs()) against the collapsed target type
-                if (call.Callee is MemberAccessExpression access)
+                // Re-resolve member call (e.g. 10.Abs()) against the collapsed target type when the receiver itself is an uncollapsed literal;
+                // built-in const literal methods (e.g. 42.ToConstStr()) preserve the literal receiver and convert only the returned literal.
+                if (call.Callee is MemberAccessExpression access &&
+                    context.GetExpressionType(access.Expression) is { IsLiteral: true } recvLitType)
                 {
+                    if (KnownIntrinsics.TryGetBuiltInConstLiteralMethodReturn(
+                            recvLitType.AsLiteral!.LiteralKind,
+                            access.Identifier.AsSpan(),
+                            out var builtinRetKind))
+                    {
+                        var retLit = TypeRef.Literal(builtinRetKind, "");
+                        var litOverloads = GetMatchingLiteralMethods(targetType, builtinRetKind);
+                        if (litOverloads.Count > 1)
+                        {
+                            var overloadNames = string.Join(", ", litOverloads.Select(m => m.Name.Text));
+                            context.Diagnostics.ReportAmbiguousLiteralConversion(
+                                call.GetSpan() ?? default,
+                                targetType.ToQualifiedString(context),
+                                overloadNames,
+                                labelTypeName: targetType.ToLabelString(context, scope),
+                                source: call.GetSource());
+                            context.SetExpressionType(call, TypeRef.Error);
+                            return TypeRef.Error;
+                        }
+                        if (litOverloads.Count == 1)
+                        {
+                            context.SetExpressionType(call, targetType);
+                            return targetType;
+                        }
+
+                        if (allowDefaultUnconstrained && IsLiteralCompatibleWith(retLit, targetType))
+                        {
+                            context.SetExpressionType(call, targetType);
+                            return targetType;
+                        }
+
+                        context.SetExpressionType(call, TypeRef.Error);
+                        return TypeRef.Error;
+                    }
+
                     var recvRes = CollapseExpression(access.Expression, targetType, scope, containingFunction, allowDefaultUnconstrained);
                     if (recvRes.IsError)
                     {
@@ -249,8 +312,11 @@ internal sealed partial class ExpressionResolutionPass
                                 }
                             }
                         }
+                        bool hasReceiverParam = m.Parameters.Count > 0 &&
+                            context.GetParameterSymbol(m.Parameters[0])?.Syntax?.Declarator.IsReceiver == true;
                         context.ResolvedTree.AddReference(access, ResolutionContext.GetHandle(m));
                         context.ResolvedTree.AddReference(call, ResolutionContext.GetHandle(m));
+                        RecordCallableIntrinsicInvokeReference(call, hasReceiverParam ? KnownIntrinsics.Delegate : KnownIntrinsics.Function);
                         context.SetExpressionType(call, m.ReturnType);
                         return m.ReturnType;
                     }
@@ -335,6 +401,12 @@ internal sealed partial class ExpressionResolutionPass
                     context.SetExpressionType(call, TypeRef.Error);
                     return TypeRef.Error;
                 }
+
+                if (context.GetExpressionType(call) is { IsLiteral: true } litCallType && !targetType.IsLiteral)
+                {
+                    return CollapseLiteralValueAtBoundary(call, litCallType, targetType, scope, allowDefaultUnconstrained);
+                }
+
                 return TypeRef.Unresolved;
 
             case ParenthesizedExpression paren:
@@ -372,6 +444,30 @@ internal sealed partial class ExpressionResolutionPass
                     return targetType;
                 }
 
+            case ConstExpression constExpr:
+                {
+                    var innerType = context.GetExpressionType(constExpr.Body) ?? TypeRef.Unresolved;
+                    if (innerType.IsError)
+                        return TypeRef.Error;
+
+                    if (innerType.IsLiteral && !targetType.IsLiteral)
+                    {
+                        var collapsed = CollapseLiteralValueAtBoundary(constExpr, innerType, targetType, scope, allowDefaultUnconstrained, recordLiteralMethod: true);
+                        if (!collapsed.IsError && !collapsed.IsUnresolved)
+                            return collapsed;
+                    }
+
+                    if (targetType.IsAssignableFrom(innerType, context))
+                    {
+                        context.SetExpressionType(constExpr, targetType);
+                        return targetType;
+                    }
+
+                    return CollapseExpression(constExpr.Body, targetType, scope, containingFunction, allowDefaultUnconstrained) is { IsError: false }
+                        ? RecordAndReturnCollapsed(constExpr, targetType)
+                        : TypeRef.Error;
+                }
+
             case BlockExpression blockExpr:
                 {
                     var blockScope = context.GetSyntaxScope(blockExpr, scope);
@@ -404,6 +500,15 @@ internal sealed partial class ExpressionResolutionPass
         }
     }
 
+    /// <summary>
+    /// Collapses each element of a <see cref="CollectionExpression"/> against the element type of an array or slice <paramref name="targetType"/>.
+    /// </summary>
+    /// <param name="colExpr">The collection expression syntax node.</param>
+    /// <param name="targetType">The target array or slice type.</param>
+    /// <param name="scope">The current lexical scope.</param>
+    /// <param name="containingFunction">Handle to the enclosing function or method symbol.</param>
+    /// <param name="allowDefaultUnconstrained">Whether unconstrained literals may collapse without a literal conversion method.</param>
+    /// <returns>The collapsed <paramref name="targetType"/>, or <see cref="TypeRef.Error"/> if sizes or elements fail to match.</returns>
     private TypeRef CollapseCollectionExpression(
         CollectionExpression colExpr,
         TypeRef targetType,
@@ -484,7 +589,7 @@ internal sealed partial class ExpressionResolutionPass
             {
                 if (sym is MethodSymbol method && method.Flags.HasFlag(FunctionFlags.InterfaceScoped))
                 {
-                    if (method.ExplicitInterfaceName is { } ein && (ein.Last.Equals(ifaceSym.Name) || ein.Last.Text == ifaceSym.Name.Text))
+                    if (method.ExplicitInterfaceName is { } ein && ein.Last.MatchesName(ifaceSym.Name))
                     {
                         if (method.Parameters.Count == 2)
                         {
@@ -542,7 +647,7 @@ internal sealed partial class ExpressionResolutionPass
             {
                 if (sym is MethodSymbol method && method.Flags.HasFlag(FunctionFlags.InterfaceScoped))
                 {
-                    if (method.ExplicitInterfaceName is { } ein && (ein.Last.Equals(ifaceSym.Name) || ein.Last.Text == ifaceSym.Name.Text))
+                    if (method.ExplicitInterfaceName is { } ein && ein.Last.MatchesName(ifaceSym.Name))
                     {
                         if (method.Parameters.Count == 1)
                         {
@@ -571,42 +676,96 @@ internal sealed partial class ExpressionResolutionPass
         TryResolveCastOperator(OperatorKind.ImplicitCast, from, to, out castMethod);
 
     /// <summary>
+    /// Checks whether <paramref name="source"/> is directly assignable to <paramref name="target"/> or convertible via an implicit cast operator,
+    /// recording any matched implicit cast as a secondary reference on <paramref name="useSiteSyntax"/>.
+    /// </summary>
+    /// <param name="target">The destination semantic type.</param>
+    /// <param name="source">The source semantic type.</param>
+    /// <param name="useSiteSyntax">Optional syntax node at which to record the implicit cast reference.</param>
+    /// <returns><see langword="true"/> if assignable or implicitly convertible; otherwise <see langword="false"/>.</returns>
+    private bool IsAssignableOrImplicitCast(TypeRef target, TypeRef source, SyntaxNode? useSiteSyntax)
+    {
+        if (target.IsAssignableFrom(source, context))
+            return true;
+
+        if (TryResolveImplicitCast(source, target, out var castMethod))
+        {
+            if (useSiteSyntax is not null && castMethod is not null)
+                context.ResolvedTree.AddSecondaryReference(useSiteSyntax, ResolutionContext.GetHandle(castMethod));
+            return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>
     /// Searches for a user-defined conversion operator (<see cref="OperatorKind.ImplicitCast"/> or
     /// <see cref="OperatorKind.ExplicitCast"/>) converting <paramref name="from"/> to <paramref name="to"/>.
     /// </summary>
     private bool TryResolveCastOperator(OperatorKind kind, TypeRef from, TypeRef to, out MethodSymbol? castMethod)
+    {
+        if (TryResolveCastOperatorCore(kind, from, to, includePointeeOperands: false, out castMethod))
+            return true;
+
+        var unwrapped = TypeRef.UnwrapDyn(from);
+        if (unwrapped.SpecialType is AliasSemanticType alias)
+            unwrapped = TypeRef.UnwrapDyn(alias.TargetType);
+
+        if (unwrapped.SpecialType is ReferenceSemanticType rf)
+        {
+            // Retry with pointee type candidates while keeping the reference `from` for `this&` cast methods
+            // (e.g., `Slice.ExplicitCast<T*>.Cast(this&)`, `Str.ExplicitCast<UInt8[]&>.Cast(this&)`).
+            if (TryResolveCastOperatorCore(kind, unwrapped, to, includePointeeOperands: true, out castMethod))
+                return true;
+
+            var derefAlias = TypeRef.Alias(rf.ElementType, isMutable: rf.IsMutable, lifetime: rf.Lifetime);
+            if (TryResolveCastOperatorCore(kind, derefAlias, to, includePointeeOperands: true, out castMethod))
+                return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Core lookup for a user-defined cast operator (<see cref="OperatorKind.ImplicitCast"/> or <see cref="OperatorKind.ExplicitCast"/>)
+    /// across the owned and extension conformance scopes of the source and destination operand types.
+    /// </summary>
+    /// <param name="kind">The cast operator kind to look up.</param>
+    /// <param name="from">The source type.</param>
+    /// <param name="to">The target type.</param>
+    /// <param name="includePointeeOperands">Whether to also inspect pointee types when <paramref name="from"/> is a reference.</param>
+    /// <param name="castMethod">Receives the matching cast method symbol if found.</param>
+    /// <returns><see langword="true"/> if a matching cast operator was found; otherwise <see langword="false"/>.</returns>
+    private bool TryResolveCastOperatorCore(OperatorKind kind, TypeRef from, TypeRef to, bool includePointeeOperands, out MethodSymbol? castMethod)
     {
         castMethod = null;
         if (!context.DiscoveredOperators.TryGetOperators(kind, out var candidates))
             return false;
 
         var operandHandles = new List<SymbolHandle>();
-        void TryAddOperand(TypeRef tr)
+        void TryAddOperand(TypeRef tr, bool unwrapRef)
         {
-            if (tr.Handle is { } h)
+            while (tr.SpecialType is AliasSemanticType al)
+                tr = al.TargetType;
+
+            if (unwrapRef && tr.SpecialType is ReferenceSemanticType refType)
             {
-                if (!operandHandles.Contains(h)) operandHandles.Add(h);
+                TryAddOperand(refType.ElementType, unwrapRef: false);
                 return;
             }
-            SymbolHandle mapped = default;
-            if (tr.SpecialType is OptionalSemanticType)
-                context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Optional, out mapped);
-            else if (tr.SpecialType is ReferenceSemanticType r)
-                context.DiscoveredIntrinsics.TryGet(r.IsMutable ? KnownIntrinsics.MutableReference : KnownIntrinsics.Reference, out mapped);
-            else if (tr.SpecialType is PointerSemanticType p)
-                context.DiscoveredIntrinsics.TryGet(p.IsMutable ? KnownIntrinsics.MutablePointer : KnownIntrinsics.Pointer, out mapped);
-            else if (tr.SpecialType is ArraySemanticType)
-                context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Array, out mapped);
-            else if (tr.SpecialType is SliceSemanticType)
-                context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Slice, out mapped);
-            else if (tr.SpecialType is TupleSemanticType)
-                context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Tuple, out mapped);
-            if (mapped != default && !operandHandles.Contains(mapped))
+
+            if (tr.Handle is { } h)
+            {
+                var unwrappedH = context.UnwrapAlias(h);
+                if (!operandHandles.Contains(unwrappedH)) operandHandles.Add(unwrappedH);
+                return;
+            }
+            if (TryGetIntrinsicHandleForSemanticType(tr, out var mapped) && !operandHandles.Contains(mapped))
                 operandHandles.Add(mapped);
         }
 
-        TryAddOperand(from);
-        TryAddOperand(to);
+        TryAddOperand(from, unwrapRef: includePointeeOperands);
+        TryAddOperand(to, unwrapRef: false);
 
         foreach (var candidate in candidates)
         {
@@ -620,7 +779,7 @@ internal sealed partial class ExpressionResolutionPass
                 if (operandTypeSym is null)
                     continue;
 
-                Dictionary<SymbolHandle, TypeRef>? typeArgs = BuildOperandGenericSubstitutions(from, to, operandTypeSym);
+                Dictionary<SymbolHandle, TypeRef>? typeArgs = BuildOperandGenericSubstitutions(from, to, operandTypeSym, opHandle, unwrapReferenceOperand: includePointeeOperands);
 
                 var candidateScopes = new List<Scope> { GetOwnedScope(operandTypeSym) };
                 foreach (var conf in context.Conformances)
@@ -642,19 +801,17 @@ internal sealed partial class ExpressionResolutionPass
                             continue;
 
                         bool isInterfaceMatch = method.Flags.HasFlag(FunctionFlags.InterfaceScoped)
-                            ? method.ExplicitInterfaceName is { } ein && (ein.Last.Equals(ifaceSym.Name) || ein.Last.Text == ifaceSym.Name.Text)
-                            : context.GetMethodSymbol(candidate.MethodHandle) is { } opMethod && method.Name.Text == opMethod.Name.Text;
+                            ? method.ExplicitInterfaceName is { } ein && ein.Last.MatchesName(ifaceSym.Name)
+                            : context.GetMethodSymbol(candidate.MethodHandle) is { } opMethod && method.Name.MatchesName(opMethod.Name);
                         if (!isInterfaceMatch)
                             continue;
 
-                        var paramType = context.GetParameterSymbol(method.Parameters[0])?.Type ?? TypeRef.Unresolved;
+                        var paramSym = context.GetParameterSymbol(method.Parameters[0]);
+                        var paramType = paramSym?.Type ?? TypeRef.Unresolved;
                         var effectiveParam = typeArgs is not null ? SubstituteTypeRef(paramType, typeArgs) : paramType;
                         var effectiveReturn = typeArgs is not null ? SubstituteTypeRef(method.ReturnType, typeArgs) : method.ReturnType;
 
-                        bool paramMatches = effectiveParam.Equals(from) ||
-                            effectiveParam.IsAssignableFrom(from, context) ||
-                            (effectiveParam.SpecialType is AliasSemanticType { IsMutable: false } paramAlias &&
-                             paramAlias.TargetType.IsAssignableFrom(from, context));
+                        bool paramMatches = MatchesCastParameter(effectiveParam, from, paramSym, includePointeeOperands);
                         bool returnMatches = to.Equals(effectiveReturn) || to.IsAssignableFrom(effectiveReturn, context);
 
                         if (paramMatches && returnMatches)
@@ -670,7 +827,127 @@ internal sealed partial class ExpressionResolutionPass
         return false;
     }
 
-    private static Dictionary<SymbolHandle, TypeRef>? BuildOperandGenericSubstitutions(TypeRef from, TypeRef to, Symbol operandTypeSym)
+    /// <summary>
+    /// Checks whether a cast method's receiver/parameter type <paramref name="effectiveParam"/> accepts <paramref name="from"/>,
+    /// enforcing mutability on mutable receiver parameters and supporting intrinsic wrapper types.
+    /// </summary>
+    /// <param name="effectiveParam">The instantiated parameter type of the candidate cast method.</param>
+    /// <param name="from">The actual source operand type.</param>
+    /// <param name="paramSym">The parameter symbol, if available.</param>
+    /// <param name="includePointeeOperands">Whether pointee unwrapping is enabled for reference operands.</param>
+    /// <returns><see langword="true"/> if the source operand matches the cast parameter; otherwise <see langword="false"/>.</returns>
+    private bool MatchesCastParameter(TypeRef effectiveParam, TypeRef from, ParameterSymbol? paramSym, bool includePointeeOperands)
+    {
+        var expectedSource = effectiveParam;
+        if (paramSym?.IsReceiver == true)
+        {
+            if (expectedSource.SpecialType is ReferenceSemanticType recvRef)
+            {
+                if (recvRef.IsMutable && !IsOperandMutableForReceiver(from))
+                    return false;
+                expectedSource = recvRef.ElementType;
+            }
+            else if (expectedSource.SpecialType is AliasSemanticType recvAlias)
+            {
+                if (recvAlias.IsMutable && !IsOperandMutableForReceiver(from))
+                    return false;
+                expectedSource = recvAlias.TargetType;
+            }
+        }
+
+        var actualSource = from;
+        if (includePointeeOperands && actualSource.SpecialType is ReferenceSemanticType fromRef)
+        {
+            if (effectiveParam.SpecialType is ReferenceSemanticType expectedRef && expectedRef.IsMutable && !fromRef.IsMutable)
+                return false;
+            actualSource = fromRef.ElementType;
+        }
+
+        if (expectedSource.Equals(actualSource) ||
+            expectedSource.IsAssignableFrom(actualSource, context) ||
+            (expectedSource.SpecialType is AliasSemanticType { IsMutable: false } paramAlias &&
+             paramAlias.TargetType.IsAssignableFrom(actualSource, context)))
+        {
+            return true;
+        }
+
+        return MatchesIntrinsicWrapperType(expectedSource, actualSource);
+    }
+
+    /// <summary>
+    /// Checks whether an intrinsic generic type handle (such as <c>Optional&lt;T&gt;</c>, <c>Reference&lt;T&gt;</c>, or <c>Slice&lt;T&gt;</c>)
+    /// matches a structural semantic wrapper type with a compatible element type.
+    /// </summary>
+    /// <param name="expectedSource">The expected generic intrinsic wrapper type.</param>
+    /// <param name="actualSource">The actual structural semantic type.</param>
+    /// <returns><see langword="true"/> if the wrapper kind and element type are compatible; otherwise <see langword="false"/>.</returns>
+    private bool MatchesIntrinsicWrapperType(TypeRef expectedSource, TypeRef actualSource)
+    {
+        while (actualSource.SpecialType is AliasSemanticType al)
+            actualSource = al.TargetType;
+
+        if (expectedSource.Handle is not { } expH ||
+            !TryGetIntrinsicHandleForSemanticType(actualSource, out var actualIntrinsicH) ||
+            context.UnwrapAlias(expH) != context.UnwrapAlias(actualIntrinsicH))
+        {
+            return false;
+        }
+
+        if (expectedSource.SpecialType is GenericSemanticType expGen && expGen.TypeArguments.Count >= 1)
+        {
+            return actualSource.SpecialType switch
+            {
+                ReferenceSemanticType r => expGen.TypeArguments[0].IsAssignableFrom(r.ElementType, context),
+                PointerSemanticType p => expGen.TypeArguments[0].IsAssignableFrom(p.ElementType, context),
+                SliceSemanticType s => expGen.TypeArguments[0].IsAssignableFrom(s.ElementType, context),
+                ArraySemanticType a => expGen.TypeArguments[0].IsAssignableFrom(a.ElementType, context),
+                OptionalSemanticType o => expGen.TypeArguments[0].IsAssignableFrom(o.ElementType, context),
+                _ => true
+            };
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// Maps a structural special type (optional, reference, pointer, array, slice, or tuple) to its discovered intrinsic type handle.
+    /// </summary>
+    /// <param name="tr">The semantic type reference.</param>
+    /// <param name="handle">Receives the corresponding intrinsic symbol handle if discovered.</param>
+    /// <returns><see langword="true"/> if a matching intrinsic handle was found; otherwise <see langword="false"/>.</returns>
+    private bool TryGetIntrinsicHandleForSemanticType(TypeRef tr, out SymbolHandle handle)
+    {
+        handle = default;
+        if (tr.SpecialType is OptionalSemanticType)
+            return context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Optional, out handle);
+        if (tr.SpecialType is ReferenceSemanticType r)
+            return context.DiscoveredIntrinsics.TryGet(r.IsMutable ? KnownIntrinsics.MutableReference : KnownIntrinsics.Reference, out handle);
+        if (tr.SpecialType is PointerSemanticType p)
+            return context.DiscoveredIntrinsics.TryGet(p.IsMutable ? KnownIntrinsics.MutablePointer : KnownIntrinsics.Pointer, out handle);
+        if (tr.SpecialType is ArraySemanticType)
+            return context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Array, out handle);
+        if (tr.SpecialType is SliceSemanticType)
+            return context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Slice, out handle);
+        if (tr.SpecialType is TupleSemanticType)
+            return context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Tuple, out handle);
+        return false;
+    }
+
+    /// <summary>
+    /// Builds a generic parameter substitution map for <paramref name="operandTypeSym"/> from either the <paramref name="from"/> or <paramref name="to"/> cast operand type.
+    /// </summary>
+    /// <param name="from">The cast source type.</param>
+    /// <param name="to">The cast target type.</param>
+    /// <param name="operandTypeSym">The type symbol whose generic parameters are being bound.</param>
+    /// <param name="operandHandle">The unwrapped handle of <paramref name="operandTypeSym"/>.</param>
+    /// <param name="unwrapReferenceOperand">Whether to unwrap a reference wrapper on <paramref name="from"/> when extracting generic arguments.</param>
+    /// <returns>A substitution dictionary mapping generic parameter handles to type arguments, or <see langword="null"/> if none apply.</returns>
+    private Dictionary<SymbolHandle, TypeRef>? BuildOperandGenericSubstitutions(
+        TypeRef from,
+        TypeRef to,
+        Symbol operandTypeSym,
+        SymbolHandle operandHandle,
+        bool unwrapReferenceOperand)
     {
         IReadOnlyList<SymbolHandle> gps = operandTypeSym switch
         {
@@ -681,8 +958,14 @@ internal sealed partial class ExpressionResolutionPass
         if (gps.Count == 0)
             return null;
 
-        void TryPopulateFromTypeRef(TypeRef tr, ref Dictionary<SymbolHandle, TypeRef>? subs)
+        void TryPopulateFromTypeRef(TypeRef tr, bool unwrapRef, ref Dictionary<SymbolHandle, TypeRef>? subs)
         {
+            while (tr.SpecialType is AliasSemanticType al)
+                tr = al.TargetType;
+
+            if (unwrapRef && tr.SpecialType is ReferenceSemanticType unwrappedRef)
+                tr = unwrappedRef.ElementType;
+
             if (tr.SpecialType is OptionalSemanticType opt && gps.Count == 1)
                 subs ??= new Dictionary<SymbolHandle, TypeRef> { [gps[0]] = opt.ElementType };
             else if (tr.SpecialType is ReferenceSemanticType r && gps.Count == 1)
@@ -693,7 +976,7 @@ internal sealed partial class ExpressionResolutionPass
                 subs ??= new Dictionary<SymbolHandle, TypeRef> { [gps[0]] = s.ElementType };
             else if (tr.SpecialType is ArraySemanticType a && gps.Count >= 1)
                 subs ??= new Dictionary<SymbolHandle, TypeRef> { [gps[0]] = a.ElementType };
-            else if (tr.SpecialType is GenericSemanticType gst && gst.TypeArguments.Count == gps.Count)
+            else if (tr.SpecialType is GenericSemanticType gst && context.UnwrapAlias(gst.TargetHandle) == context.UnwrapAlias(operandHandle) && gst.TypeArguments.Count == gps.Count)
             {
                 subs ??= new Dictionary<SymbolHandle, TypeRef>(gps.Count);
                 for (int i = 0; i < gps.Count; i++)
@@ -702,9 +985,9 @@ internal sealed partial class ExpressionResolutionPass
         }
 
         Dictionary<SymbolHandle, TypeRef>? result = null;
-        TryPopulateFromTypeRef(from, ref result);
+        TryPopulateFromTypeRef(from, unwrapReferenceOperand, ref result);
         if (result is null)
-            TryPopulateFromTypeRef(to, ref result);
+            TryPopulateFromTypeRef(to, false, ref result);
         return result;
     }
 
@@ -788,9 +1071,11 @@ internal sealed partial class ExpressionResolutionPass
         return false;
     }
 
+    /// <summary>Substitutes generic parameters in <paramref name="type"/> using <paramref name="typeArgs"/>.</summary>
     private static TypeRef SubstituteTypeRef(TypeRef type, Dictionary<SymbolHandle, TypeRef> typeArgs) =>
         type.Substitute(typeArgs);
 
+    /// <summary>Returns the declared return type of <paramref name="containingFunction"/> if it is a function or method; otherwise <see langword="null"/>.</summary>
     private TypeRef? GetEnclosingFunctionReturnType(SymbolHandle containingFunction)
     {
         if (containingFunction != default)
@@ -802,13 +1087,19 @@ internal sealed partial class ExpressionResolutionPass
         return null;
     }
 
+    /// <summary>
+    /// Checks whether an integer literal (or negated integer literal) overflows the numeric range of <paramref name="targetType"/>
+    /// and reports an overflow warning if out of bounds.
+    /// </summary>
+    /// <param name="expr">The literal or unary negation expression.</param>
+    /// <param name="targetType">The concrete integer type into which the literal collapsed.</param>
     private void CheckLiteralRangeOverflow(Expression expr, TypeRef targetType)
     {
         if (targetType.Handle is not { } th)
             return;
 
         var unwrapped = context.UnwrapAlias(th);
-        if (!context.DiscoveredIntrinsics.TryGetIntrinsicName(unwrapped, out var intrinsicName))
+        if (!context.DiscoveredIntrinsics.TryGetKind(unwrapped, out var intKind))
             return;
 
         System.Numerics.BigInteger? val = null;
@@ -831,12 +1122,12 @@ internal sealed partial class ExpressionResolutionPass
 
         if (val is { } bigInt && text is not null)
         {
-            if (!FitsInIntegerType(bigInt, intrinsicName, out var min, out var max))
+            if (!FitsInIntegerType(bigInt, intKind, out var min, out var max))
             {
                 context.Diagnostics.ReportLiteralOverflowWarning(
                     span,
                     text,
-                    intrinsicName,
+                    KnownIntrinsics.GetIntrinsicTypeName(intKind),
                     min,
                     max,
                     expr.GetSource());
@@ -844,45 +1135,113 @@ internal sealed partial class ExpressionResolutionPass
         }
     }
 
-    private static bool FitsInIntegerType(System.Numerics.BigInteger val, string intrinsicName, out string min, out string max)
+    /// <summary>
+    /// Determines whether an arbitrary-precision integer value fits within the bounds of the given intrinsic integer type kind.
+    /// </summary>
+    /// <param name="val">The parsed integer literal value.</param>
+    /// <param name="intKind">The intrinsic integer type kind.</param>
+    /// <param name="min">Receives the minimum representable value as a string.</param>
+    /// <param name="max">Receives the maximum representable value as a string.</param>
+    /// <returns><see langword="true"/> if <paramref name="val"/> fits in the intrinsic type; otherwise <see langword="false"/>.</returns>
+    private static bool FitsInIntegerType(System.Numerics.BigInteger val, IntrinsicTypeKind intKind, out string min, out string max)
     {
-        switch (intrinsicName)
+        switch (intKind)
         {
-            case KnownIntrinsics.Int8:
+            case IntrinsicTypeKind.Int8:
                 min = "-128"; max = "127";
                 return val >= -128 && val <= 127;
-            case KnownIntrinsics.UInt8:
+            case IntrinsicTypeKind.UInt8:
                 min = "0"; max = "255";
                 return val >= 0 && val <= 255;
-            case KnownIntrinsics.Int16:
+            case IntrinsicTypeKind.Int16:
                 min = "-32768"; max = "32767";
                 return val >= -32768 && val <= 32767;
-            case KnownIntrinsics.UInt16:
+            case IntrinsicTypeKind.UInt16:
                 min = "0"; max = "65535";
                 return val >= 0 && val <= 65535;
-            case KnownIntrinsics.Int32:
+            case IntrinsicTypeKind.Int32:
                 min = "-2147483648"; max = "2147483647";
                 return val >= int.MinValue && val <= int.MaxValue;
-            case KnownIntrinsics.UInt32:
+            case IntrinsicTypeKind.UInt32:
                 min = "0"; max = "4294967295";
                 return val >= 0 && val <= uint.MaxValue;
-            case KnownIntrinsics.Int64:
-            case KnownIntrinsics.NInt:
+            case IntrinsicTypeKind.Int64:
+            case IntrinsicTypeKind.NInt:
                 min = "-9223372036854775808"; max = "9223372036854775807";
                 return val >= long.MinValue && val <= long.MaxValue;
-            case KnownIntrinsics.UInt64:
-            case KnownIntrinsics.NUInt:
+            case IntrinsicTypeKind.UInt64:
+            case IntrinsicTypeKind.NUInt:
                 min = "0"; max = "18446744073709551615";
                 return val >= 0 && val <= ulong.MaxValue;
-            case KnownIntrinsics.Int128:
+            case IntrinsicTypeKind.Int128:
                 min = System.Int128.MinValue.ToString(); max = System.Int128.MaxValue.ToString();
                 return val >= (System.Numerics.BigInteger)System.Int128.MinValue && val <= (System.Numerics.BigInteger)System.Int128.MaxValue;
-            case KnownIntrinsics.UInt128:
+            case IntrinsicTypeKind.UInt128:
                 min = "0"; max = System.UInt128.MaxValue.ToString();
                 return val >= 0 && val <= (System.Numerics.BigInteger)System.UInt128.MaxValue;
             default:
                 min = ""; max = "";
                 return true;
         }
+    }
+
+    /// <summary>Records <paramref name="targetType"/> as the resolved type of <paramref name="expr"/> and returns it.</summary>
+    private TypeRef RecordAndReturnCollapsed(Expression expr, TypeRef targetType)
+    {
+        context.SetExpressionType(expr, targetType);
+        return targetType;
+    }
+
+    /// <summary>
+    /// Collapses a non-literal-syntax expression whose semantic type is a compile-time literal (such as a call or <c>const</c> expression)
+    /// into <paramref name="targetType"/> at an assignment or return boundary, reporting ambiguity if multiple literal conversions match.
+    /// </summary>
+    /// <param name="expr">The expression at the boundary.</param>
+    /// <param name="litType">The uncollapsed compile-time literal type of <paramref name="expr"/>.</param>
+    /// <param name="targetType">The target concrete type.</param>
+    /// <param name="scope">The current lexical scope.</param>
+    /// <param name="allowDefaultUnconstrained">Whether to allow collapsing when no explicit literal conversion method exists.</param>
+    /// <param name="recordLiteralMethod">Whether to record the resolved literal conversion method reference on <paramref name="expr"/>.</param>
+    /// <returns>The collapsed <paramref name="targetType"/>, <see cref="TypeRef.Error"/> on ambiguity, or <see cref="TypeRef.Unresolved"/>.</returns>
+    private TypeRef CollapseLiteralValueAtBoundary(
+        Expression expr,
+        TypeRef litType,
+        TypeRef targetType,
+        Scope scope,
+        bool allowDefaultUnconstrained,
+        bool recordLiteralMethod = false)
+    {
+        if (litType.SpecialType is not CompileTimeLiteralType lit)
+            return TypeRef.Unresolved;
+
+        var literalOverloads = GetMatchingLiteralMethods(targetType, lit.LiteralKind);
+        if (literalOverloads.Count > 1)
+        {
+            var overloadNames = string.Join(", ", literalOverloads.Select(m => m.Name.Text));
+            context.Diagnostics.ReportAmbiguousLiteralConversion(
+                expr.GetSpan() ?? default,
+                targetType.ToQualifiedString(context),
+                overloadNames,
+                labelTypeName: targetType.ToLabelString(context, scope),
+                source: expr.GetSource());
+            context.SetExpressionType(expr, TypeRef.Error);
+            return TypeRef.Error;
+        }
+
+        if (literalOverloads.Count == 1)
+        {
+            if (recordLiteralMethod)
+                context.ResolvedTree.AddReference(expr, ResolutionContext.GetHandle(literalOverloads[0]));
+            context.SetExpressionType(expr, targetType);
+            return targetType;
+        }
+
+        if (allowDefaultUnconstrained)
+        {
+            context.SetExpressionType(expr, targetType);
+            return targetType;
+        }
+
+        return TypeRef.Unresolved;
     }
 }

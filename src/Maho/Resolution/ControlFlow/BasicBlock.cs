@@ -50,10 +50,6 @@ internal sealed class BasicBlock
     /// Initializes a new basic block with the specified identifier.
     /// </summary>
     /// <param name="id">The block identifier.</param>
-    /// <summary>
-    /// Initializes a new basic block with the specified identifier.
-    /// </summary>
-    /// <param name="id">The block identifier.</param>
     public BasicBlock(int id) => Id = id;
 
     /// <summary>

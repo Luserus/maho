@@ -13,6 +13,7 @@ public sealed record CompilerManifest(
 {
     private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
 
+    /// <summary>Loads a <see cref="CompilerManifest"/> from <paramref name="path"/>, returning default metadata if the file is missing or null.</summary>
     public static CompilerManifest Load(string path)
     {
         if (!File.Exists(path))
@@ -24,6 +25,7 @@ public sealed record CompilerManifest(
             ?? new CompilerManifest("0.2.0", "Maho.dll");
     }
 
+    /// <summary>Serializes this manifest as indented JSON to <paramref name="path"/>, creating parent directories if needed.</summary>
     public void Save(string path)
     {
         string? dir = Path.GetDirectoryName(path);

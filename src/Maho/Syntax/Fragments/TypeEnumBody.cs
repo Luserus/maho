@@ -10,6 +10,7 @@ internal sealed class TypeEnumBody : TypeBody
     public IReadOnlyList<Member> Members { get; }
     public Token CloseBrace { get; }
 
+    /// <summary> Initializes a new enum type body node. </summary>
     public TypeEnumBody(Token openBrace, IReadOnlyList<EnumVariant> variants, IReadOnlyList<Member> members, Token closeBrace)
     {
         OpenBrace = openBrace;

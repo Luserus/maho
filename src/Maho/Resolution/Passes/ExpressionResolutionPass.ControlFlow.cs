@@ -143,10 +143,11 @@ internal sealed partial class ExpressionResolutionPass
 
             if (catchClause.VariableIdentifier is { } varId && varId.Value != "_")
             {
-                var varPart = new SymbolPart(varId.Value);
-                if (catchScope.SymbolsByName.TryGetValue(varPart, out var symList) && symList.Count > 0 && symList[0] is LocalVariableSymbol local)
+                var varPart = context.GetScopedSymbolPart(varId);
+                var symList = catchScope.GetLocalSymbols(varPart);
+                if (symList.Count > 0 && symList[0] is LocalVariableSymbol local)
                 {
-                    local.Type = boundType ?? (context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Throwable, out var th) ? TypeRef.Resolved(th) : TypeRef.Unresolved);
+                    local.Type = boundType ?? (context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Throwable, out var th) ? TypeRef.Resolved(th) : TypeRef.Unresolved);
                 }
             }
 
@@ -179,6 +180,14 @@ internal sealed partial class ExpressionResolutionPass
         return commonType;
     }
 
+    /// <summary>
+    /// Validates that a <c>catch</c> clause type (unwrapping references, aliases, <c>dyn</c>, and <c>Reference&lt;T&gt;</c>)
+    /// is assignable to <see cref="KnownIntrinsics.Throwable"/>.
+    /// </summary>
+    /// <param name="catchType">The resolved catch clause type.</param>
+    /// <param name="span">The source span used for diagnostic reporting.</param>
+    /// <param name="scope">The lexical scope of the catch clause.</param>
+    /// <param name="source">The source text containing the catch clause.</param>
     private void ValidateCatchType(TypeRef catchType, TextSpan span, Scope scope, SourceText? source)
     {
         if (catchType.Kind == TypeRefKind.Error)
@@ -208,7 +217,7 @@ internal sealed partial class ExpressionResolutionPass
                 changed = true;
             }
             else if (pointee.SpecialType is GenericSemanticType gen &&
-                     context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Reference, out var refH) &&
+                     context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Reference, out var refH) &&
                      gen.TargetHandle == refH)
             {
                 pointee = gen.TypeArguments.Count > 0 ? gen.TypeArguments[0] : TypeRef.Unresolved;
@@ -216,7 +225,7 @@ internal sealed partial class ExpressionResolutionPass
             }
         }
 
-        if (context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Throwable, out var throwableHandle))
+        if (context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Throwable, out var throwableHandle))
         {
             var throwableType = TypeRef.Resolved(throwableHandle);
             if (!throwableType.IsAssignableFrom(pointee, context))
@@ -382,8 +391,7 @@ internal sealed partial class ExpressionResolutionPass
                     if (bodyType.IsLiteral)
                         bodyType = CollapseExpression(lambda.Body, expRet, lambdaScope, containingFunction);
 
-                    if (!expRet.IsAssignableFrom(bodyType, context) &&
-                        !TryResolveImplicitCast(bodyType, expRet, out _))
+                    if (!IsAssignableOrImplicitCast(expRet, bodyType, lambda.Body))
                     {
                         var span = lambda.Body.GetSpan() ?? lambda.EqualsGreaterThanToken.Span;
                         context.Diagnostics.ReportReturnTypeMismatch(
@@ -432,6 +440,13 @@ internal sealed partial class ExpressionResolutionPass
         return TypeRef.Function(resolvedReturnType, paramTypes);
     }
 
+    /// <summary>
+    /// Determines whether <paramref name="targetSym"/> is mutated inside <paramref name="root"/> (through assignment, increment/decrement,
+    /// mutable alias binding, or mutable-receiver calls) so the enclosing lambda capture is marked mutable.
+    /// </summary>
+    /// <param name="root">The lambda body syntax node to inspect.</param>
+    /// <param name="targetSym">The captured outer symbol.</param>
+    /// <returns><see langword="true"/> if <paramref name="targetSym"/> is mutably used in <paramref name="root"/>; otherwise <see langword="false"/>.</returns>
     private bool IsSymbolMutablyCaptured(SyntaxNode root, Symbol targetSym)
     {
         var targetHandle = ResolutionContext.GetHandle(targetSym);
@@ -531,6 +546,7 @@ internal sealed partial class ExpressionResolutionPass
         {
             FunctionSymbol fn => fn.ReturnType,
             MethodSymbol m => m.ReturnType,
+            ProcMacroSymbol pm => pm.ReturnType,
             PropertySymbol p => currentAccessorKind is PropertyAccessorKind.Set ? voidType : p.Type,
             _ => voidType
         };
@@ -814,6 +830,7 @@ internal sealed partial class ExpressionResolutionPass
         }
     }
 
+    /// <summary>Unwraps alias, <c>dyn</c>, and reference wrappers from a <c>match</c> governing type to obtain its underlying sum or union type.</summary>
     private TypeRef UnwrapMatchTargetType(TypeRef type)
     {
         var current = type;
@@ -830,6 +847,13 @@ internal sealed partial class ExpressionResolutionPass
         return current;
     }
 
+    /// <summary>
+    /// Binds a pattern variable or nested enum/union sub-pattern within <paramref name="armScope"/> to <paramref name="targetType"/>.
+    /// </summary>
+    /// <param name="pattern">The pattern syntax node to bind.</param>
+    /// <param name="armScope">The lexical scope of the enclosing match arm.</param>
+    /// <param name="targetType">The semantic type matched by the pattern.</param>
+    /// <param name="containingFunction">Handle to the enclosing function or method symbol.</param>
     private void BindPatternVariableType(PatternSyntax pattern, Scope armScope, TypeRef targetType, SymbolHandle containingFunction)
     {
         if (pattern is VariablePattern varPat)
@@ -935,6 +959,15 @@ internal sealed partial class ExpressionResolutionPass
         return allocResultType;
     }
 
+    /// <summary>
+    /// Resolves and binds a matching <c>Construct</c> method on <paramref name="ctorTargetType"/> or its visible extensions for an object creation expression.
+    /// </summary>
+    /// <param name="creationNode">The constructor or array creation expression node.</param>
+    /// <param name="ctorArgsSyntax">Optional syntax list of constructor arguments.</param>
+    /// <param name="ctorTargetType">The type being constructed.</param>
+    /// <param name="ctorArgTypes">Resolved argument types passed to the constructor.</param>
+    /// <param name="scope">The current lexical scope.</param>
+    /// <param name="containingFunction">Handle to the enclosing function or method symbol.</param>
     private void ResolveConstructorMethod(
         Expression creationNode,
         SeparatedSyntaxList<Expression>? ctorArgsSyntax,
@@ -964,6 +997,18 @@ internal sealed partial class ExpressionResolutionPass
         }
     }
 
+    /// <summary>
+    /// Searches <paramref name="memberScope"/> for a <c>Construct</c> overload compatible with <paramref name="ctorArgTypes"/>,
+    /// collapsing literal arguments and recording the constructor reference if matched.
+    /// </summary>
+    /// <param name="creationNode">The object creation expression node.</param>
+    /// <param name="ctorArgsSyntax">Optional syntax list of constructor arguments.</param>
+    /// <param name="ctorSubs">Generic type parameter substitutions for the constructed type.</param>
+    /// <param name="memberScope">The type or extension scope to search.</param>
+    /// <param name="ctorArgTypes">Resolved argument types (updated in place when literals collapse).</param>
+    /// <param name="callScope">The lexical scope at the creation call site.</param>
+    /// <param name="containingFunction">Handle to the enclosing function or method symbol.</param>
+    /// <returns><see langword="true"/> if a matching <c>Construct</c> method was bound; otherwise <see langword="false"/>.</returns>
     private bool TryBindConstructInScope(
         Expression creationNode,
         SeparatedSyntaxList<Expression>? ctorArgsSyntax,
@@ -1027,6 +1072,19 @@ internal sealed partial class ExpressionResolutionPass
         return false;
     }
 
+    /// <summary>
+    /// Resolves phase 1 of object/array creation: binds any custom <see cref="OperatorKind.New"/> allocation operator
+    /// and computes both the allocation expression result type and the target type for constructor resolution.
+    /// </summary>
+    /// <param name="targetType">The syntactically specified target type.</param>
+    /// <param name="allocArgsSyntax">Optional allocation argument syntax nodes.</param>
+    /// <param name="allocTypeArgsSyntax">Optional allocation generic argument syntax nodes.</param>
+    /// <param name="allocArgTypes">Resolved types of the allocation arguments.</param>
+    /// <param name="creationNode">The creation expression syntax node.</param>
+    /// <param name="scope">The current lexical scope.</param>
+    /// <param name="containingFunction">Handle to the enclosing function or method symbol.</param>
+    /// <param name="allocResultType">Receives the resulting semantic type of the creation expression.</param>
+    /// <param name="ctorTargetType">Receives the target type used for constructor resolution.</param>
     private void ResolveAllocationAndTarget(
         TypeRef targetType,
         SeparatedSyntaxList<Expression>? allocArgsSyntax,
@@ -1060,6 +1118,20 @@ internal sealed partial class ExpressionResolutionPass
         ctorTargetType = targetType;
     }
 
+    /// <summary>
+    /// Searches <paramref name="targetType"/>, its extensions, and default interface implementations for an <see cref="OperatorKind.New"/>
+    /// allocation operator matching the provided allocation arguments and generic type arguments.
+    /// </summary>
+    /// <param name="targetType">The type being allocated.</param>
+    /// <param name="allocArgsSyntax">Optional allocation argument syntax nodes.</param>
+    /// <param name="allocTypeArgsSyntax">Optional allocation type argument syntax nodes.</param>
+    /// <param name="allocArgTypes">Resolved allocation argument types.</param>
+    /// <param name="allocTypeArgs">Receives the resolved allocation type arguments.</param>
+    /// <param name="resolvedReturnType">Receives the instantiated return type of the matched operator.</param>
+    /// <param name="creationNode">The creation expression syntax node.</param>
+    /// <param name="scope">The current lexical scope.</param>
+    /// <param name="containingFunction">Handle to the enclosing function or method symbol.</param>
+    /// <returns>The matched allocation <see cref="MethodSymbol"/>, or <see langword="null"/> if none matched.</returns>
     private MethodSymbol? ResolveAllocationOperator(
         TypeRef targetType,
         SeparatedSyntaxList<Expression>? allocArgsSyntax,
@@ -1126,9 +1198,9 @@ internal sealed partial class ExpressionResolutionPass
                         continue;
 
                     bool isMatch = method.Flags.HasFlag(FunctionFlags.InterfaceScoped)
-                        ? method.ExplicitInterfaceName is { } ein && (ein.Last.Equals(ifaceSym.Name) || ein.Last.Text == ifaceSym.Name.Text)
+                        ? method.ExplicitInterfaceName is { } ein && ein.Last.MatchesName(ifaceSym.Name)
                         : context.GetMethodSymbol(candidate.MethodHandle) is { } opM &&
-                          method.Name.Text == opM.Name.Text;
+                          method.Name.MatchesName(opM.Name);
                     if (!isMatch)
                         continue;
 
@@ -1175,6 +1247,22 @@ internal sealed partial class ExpressionResolutionPass
         return null;
     }
 
+    /// <summary>
+    /// Checks whether <paramref name="method"/> matches the allocation arity, generic type arguments, and allocation arguments,
+    /// collapsing literals, recording implicit casts and references, and computing <paramref name="resolvedReturnType"/>.
+    /// </summary>
+    /// <param name="method">The candidate allocation operator method.</param>
+    /// <param name="targetSubs">Generic substitutions for the target type.</param>
+    /// <param name="ifaceSubs">Generic substitutions for the allocation interface.</param>
+    /// <param name="allocArgsSyntax">Optional allocation argument syntax nodes.</param>
+    /// <param name="allocTypeArgsSyntax">Optional allocation type argument syntax nodes.</param>
+    /// <param name="allocArgTypes">Resolved allocation argument types.</param>
+    /// <param name="allocTypeArgs">Resolved allocation type arguments.</param>
+    /// <param name="creationNode">The creation expression syntax node.</param>
+    /// <param name="scope">The current lexical scope.</param>
+    /// <param name="containingFunction">Handle to the enclosing function or method symbol.</param>
+    /// <param name="resolvedReturnType">Receives the instantiated return type on match.</param>
+    /// <returns><see langword="true"/> if the candidate matches and was bound; otherwise <see langword="false"/>.</returns>
     private bool TryMatchAllocationCandidate(
         MethodSymbol method,
         Dictionary<SymbolHandle, TypeRef> targetSubs,
@@ -1209,6 +1297,7 @@ internal sealed partial class ExpressionResolutionPass
                 mergedSubs[method.GenericParameters[g]] = allocTypeArgs[g];
         }
 
+        List<(Expression Arg, MethodSymbol Cast)>? pendingAllocCasts = null;
         for (int i = 0; i < allocArgTypes.Count; i++)
         {
             if (context.GetParameterSymbol(method.Parameters[i + paramStart]) is { } p)
@@ -1220,12 +1309,26 @@ internal sealed partial class ExpressionResolutionPass
                         return false;
                     CollapseExpression(aArgsLit[i], expectedParamType, scope, containingFunction);
                 }
-                else if (!expectedParamType.IsAssignableFrom(allocArgTypes[i], context) &&
-                         !TryResolveImplicitCast(allocArgTypes[i], expectedParamType, out _))
+                else if (!expectedParamType.IsAssignableFrom(allocArgTypes[i], context))
                 {
-                    return false;
+                    if (TryResolveImplicitCast(allocArgTypes[i], expectedParamType, out var allocCast) &&
+                        allocCast is not null && allocArgsSyntax is { } aArgsCast)
+                    {
+                        pendingAllocCasts ??= [];
+                        pendingAllocCasts.Add((aArgsCast[i], allocCast));
+                    }
+                    else
+                    {
+                        return false;
+                    }
                 }
             }
+        }
+
+        if (pendingAllocCasts is not null)
+        {
+            foreach (var (argNode, allocCast) in pendingAllocCasts)
+                context.ResolvedTree.AddSecondaryReference(argNode, ResolutionContext.GetHandle(allocCast));
         }
 
         if (allocTypeArgsSyntax is { Count: > 0 } taSyn && method.GenericParameters.Count > 0)
@@ -1246,6 +1349,15 @@ internal sealed partial class ExpressionResolutionPass
         return true;
     }
 
+    /// <summary>
+    /// Builds a substitution map from the generic parameters of <paramref name="ifaceSym"/> (including <c>this</c>)
+    /// to the concrete type arguments supplied by <paramref name="concreteType"/>'s base types or conformances.
+    /// </summary>
+    /// <param name="concreteTypeHandle">The unwrapped handle of the implementing concrete type.</param>
+    /// <param name="concreteType">The concrete semantic type.</param>
+    /// <param name="ifaceHandle">The handle of the interface.</param>
+    /// <param name="ifaceSym">The interface type symbol.</param>
+    /// <returns>A mapping from interface generic parameter handles to concrete <see cref="TypeRef"/> values.</returns>
     private Dictionary<SymbolHandle, TypeRef> BuildInterfaceSubstitutionMap(
         SymbolHandle concreteTypeHandle,
         TypeRef concreteType,
@@ -1298,6 +1410,17 @@ internal sealed partial class ExpressionResolutionPass
         return result;
     }
 
+    /// <summary>
+    /// Determines the final return type of an object creation expression and validates value-type derivation and <c>Sized</c> constraints
+    /// when no custom allocation operator is bound.
+    /// </summary>
+    /// <param name="targetType">The constructed target type.</param>
+    /// <param name="boundNewOperator">The bound <see cref="OperatorKind.New"/> method, if any.</param>
+    /// <param name="boundAllocReturnType">The instantiated return type of <paramref name="boundNewOperator"/>.</param>
+    /// <param name="creationNode">The creation expression syntax node.</param>
+    /// <param name="allocArgTypes">Resolved allocation argument types.</param>
+    /// <param name="allocTypeArgs">Resolved allocation type arguments.</param>
+    /// <returns>The resolved creation expression type, or <see cref="TypeRef.Error"/> on invalid creation.</returns>
     private TypeRef ResolveObjectCreationReturnType(
         TypeRef targetType,
         MethodSymbol? boundNewOperator,
@@ -1325,7 +1448,7 @@ internal sealed partial class ExpressionResolutionPass
             return TypeRef.Error;
         }
 
-        if (context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.ValueType, out var valTypeH) &&
+        if (context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.ValueType, out var valTypeH) &&
             !IsDerivedFromValueType(targetType, valTypeH))
         {
             context.Diagnostics.ReportObjectCreationNotSupported(
@@ -1351,6 +1474,7 @@ internal sealed partial class ExpressionResolutionPass
         return targetType;
     }
 
+    /// <summary>Checks whether <paramref name="type"/> is a built-in value-like structural type or derives from <paramref name="valTypeH"/>.</summary>
     private bool IsDerivedFromValueType(TypeRef type, SymbolHandle valTypeH)
     {
         if (type.IsFunction ||
@@ -1461,8 +1585,7 @@ internal sealed partial class ExpressionResolutionPass
             }
             else if (!rhsType.IsError && !rhsType.IsUnresolved && !rhsType.IsInferred &&
                      !fieldType.IsError && !fieldType.IsUnresolved && !fieldType.IsInferred &&
-                     !fieldType.IsAssignableFrom(rhsType, context) &&
-                     !TryResolveImplicitCast(rhsType, fieldType, out _))
+                     !IsAssignableOrImplicitCast(fieldType, rhsType, assign.RhsExpression))
             {
                 context.Diagnostics.ReportAssignmentTypeMismatch(
                     assign.RhsExpression.GetSpan() ?? default,
@@ -1499,6 +1622,11 @@ internal sealed partial class ExpressionResolutionPass
         return allocResultType;
     }
 
+    /// <summary>
+    /// Collects all non-static fields declared across <paramref name="targetType"/> and its linearized base hierarchy.
+    /// </summary>
+    /// <param name="targetType">The struct or product type whose fields to collect.</param>
+    /// <returns>The list of instance <see cref="FieldSymbol"/> entries in base-to-derived order.</returns>
     private List<FieldSymbol> CollectStructFields(TypeRef targetType)
     {
         var result = new List<FieldSymbol>();
@@ -1541,24 +1669,51 @@ internal sealed partial class ExpressionResolutionPass
         return result;
     }
 
+    /// <summary>
+    /// Builds a dictionary mapping generic parameter handles of <paramref name="targetType"/>'s symbol to its concrete generic type arguments.
+    /// </summary>
+    /// <param name="targetType">The generic semantic type to inspect.</param>
+    /// <returns>A substitution map (empty if <paramref name="targetType"/> is not an instantiated generic type).</returns>
     private Dictionary<SymbolHandle, TypeRef> BuildGenericSubstitutionMap(TypeRef targetType)
     {
         var subs = new Dictionary<SymbolHandle, TypeRef>();
-        if (targetType.SpecialType is GenericSemanticType gst && targetType.Handle is { } h)
+        if (targetType.Handle is not { } h)
+            return subs;
+
+        var sym = context.GetSymbol(context.UnwrapAlias(h));
+        IReadOnlyList<SymbolHandle> gpHandles = sym switch
         {
-            var sym = context.GetSymbol(context.UnwrapAlias(h));
-            IReadOnlyList<SymbolHandle> gpHandles = sym switch
-            {
-                TypeSymbol ts => ts.GenericParameters,
-                NestedTypeSymbol nts => nts.GenericParameters,
-                _ => []
-            };
-            for (int i = 0; i < gpHandles.Count && i < gst.TypeArguments.Count; i++)
-                subs[gpHandles[i]] = gst.TypeArguments[i];
-        }
+            TypeSymbol ts => ts.GenericParameters,
+            NestedTypeSymbol nts => nts.GenericParameters,
+            _ => []
+        };
+        if (gpHandles.Count == 0)
+            return subs;
+
+        IReadOnlyList<TypeRef>? args = targetType.SpecialType switch
+        {
+            GenericSemanticType gst => gst.TypeArguments,
+            SliceSemanticType sl => [sl.ElementType],
+            ArraySemanticType arr => [arr.ElementType],
+            OptionalSemanticType opt => [opt.ElementType],
+            PointerSemanticType ptr => [ptr.ElementType],
+            ReferenceSemanticType rf => [rf.ElementType],
+            _ => null
+        };
+        if (args is null)
+            return subs;
+
+        for (int i = 0; i < gpHandles.Count && i < args.Count; i++)
+            subs[gpHandles[i]] = args[i];
         return subs;
     }
 
+    /// <summary>
+    /// Resolves a <c>default</c> expression from its explicit type annotation or expected contextual type, enforcing the <c>Sized</c> constraint.
+    /// </summary>
+    /// <param name="defaultExpr">The default expression syntax node.</param>
+    /// <param name="scope">The current lexical scope.</param>
+    /// <returns>The resolved default value type, or <see cref="TypeRef.Error"/> if the type cannot be inferred.</returns>
     private TypeRef ResolveDefaultExpression(DefaultExpression defaultExpr, Scope scope)
     {
         if (defaultExpr.ExplicitType is { } explicitType)
@@ -1599,13 +1754,51 @@ internal sealed partial class ExpressionResolutionPass
     /// <param name="typeAs">The type-as expression syntax node.</param>
     /// <param name="scope">The current lexical scope.</param>
     /// <returns>The resolved target type.</returns>
-    private TypeRef ResolveTypeAs(TypeAsExpression typeAs, Scope scope)
+    private TypeRef ResolveTypeAs(TypeAsExpression typeAs, Scope scope, SymbolHandle containingFunction)
     {
         context.TryPrebindConformanceInterface(typeAs.InterfaceType, scope);
-        ResolveTypeSyntax(typeAs.InterfaceType, scope, isTraitBoundContext: true);
-        return ResolveTypeSyntax(typeAs.TargetType, scope);
+        var moduleQualifier = ResolutionContext.ExtractModuleQualifier(typeAs.InterfaceType);
+        var ifaceType = ResolveTypeSyntax(typeAs.InterfaceType, scope, reportDiagnostics: false, isTraitBoundContext: true);
+        var targetType = ResolveTypeSyntax(typeAs.TargetType, scope);
+
+        if (ifaceType.IsError || ifaceType.IsUnresolved)
+        {
+            ResolveTypeSyntax(typeAs.InterfaceType, scope, reportDiagnostics: true, isTraitBoundContext: true);
+            return targetType;
+        }
+
+        if (!targetType.IsError && !targetType.IsUnresolved &&
+            ifaceType.Handle is { } ih && IsInterfaceSymbol(context, ih))
+        {
+            var conf = ValidateConformanceConversion(
+                targetType,
+                ifaceType,
+                typeAs,
+                scope,
+                containingFunction,
+                moduleQualifier,
+                out var status);
+            if (conf is not null)
+                return TypeRef.Conformance(targetType, conf);
+
+            if (status is ResolutionContext.ConformanceLookupStatus.Inaccessible
+                or ResolutionContext.ConformanceLookupStatus.Ambiguous
+                or ResolutionContext.ConformanceLookupStatus.AmbiguousModule)
+            {
+                return TypeRef.Error;
+            }
+
+            if (moduleQualifier is null &&
+                context.CreateVirtualGenericParameterConformance(targetType, ifaceType, scope, containingFunction) is { } virtualConf)
+            {
+                return TypeRef.Conformance(targetType, virtualConf);
+            }
+        }
+
+        return targetType;
     }
 
+    /// <summary>Checks whether <paramref name="syntax"/> (unwrapping grouping parentheses) is a direct named, qualified, or generic type without indirection modifiers.</summary>
     private static bool IsNonIndirectionTypeSyntax(TypeSyntax syntax)
     {
         while (syntax is GroupedType g)
@@ -1623,33 +1816,94 @@ internal sealed partial class ExpressionResolutionPass
     private TypeRef ResolveAs(AsExpression asExpr, Scope scope, SymbolHandle containingFunction)
     {
         context.TryPrebindConformanceInterface(asExpr.Type, scope);
-        var exprType = ResolveExpression(asExpr.Expression, scope, containingFunction);
+        var moduleQualifier = ResolutionContext.ExtractModuleQualifier(asExpr.Type);
 
-        if (IsNonIndirectionTypeSyntax(asExpr.Type) && !exprType.IsError && !exprType.IsUnresolved)
+        if (IsNonIndirectionTypeSyntax(asExpr.Type))
         {
             var probeTarget = ResolveTypeSyntax(asExpr.Type, scope, reportDiagnostics: false, isTraitBoundContext: true);
-            if (probeTarget.Handle is { } ph && IsInterfaceSymbol(context, ph))
+            if (!probeTarget.IsError && !probeTarget.IsUnresolved &&
+                probeTarget.Handle is { } ph && IsInterfaceSymbol(context, ph))
             {
+                var ifaceExprType = ResolveExpression(asExpr.Expression, scope, containingFunction);
+                if (ifaceExprType.IsError || ifaceExprType.IsUnresolved || ifaceExprType.IsInferred)
+                    return probeTarget;
+
                 var conf = ValidateConformanceConversion(
-                    exprType,
+                    ifaceExprType,
                     probeTarget,
                     asExpr,
                     scope,
                     containingFunction,
-                    ResolutionContext.ExtractModuleQualifier(asExpr.Type));
+                    moduleQualifier,
+                    out var ifaceStatus);
                 if (conf is not null)
-                    return TypeRef.Conformance(exprType, conf);
+                    return TypeRef.Conformance(ifaceExprType, conf);
+
+                if (ifaceStatus is ResolutionContext.ConformanceLookupStatus.Inaccessible
+                    or ResolutionContext.ConformanceLookupStatus.Ambiguous
+                    or ResolutionContext.ConformanceLookupStatus.AmbiguousModule)
+                    return TypeRef.Error;
+
+                if (moduleQualifier is null &&
+                    ifaceStatus is ResolutionContext.ConformanceLookupStatus.NotApplicable or ResolutionContext.ConformanceLookupStatus.NotFound &&
+                    context.CreateVirtualGenericParameterConformance(ifaceExprType, probeTarget, scope, containingFunction) is { } virtualConf)
+                {
+                    return TypeRef.Conformance(ifaceExprType, virtualConf);
+                }
+
+                if (TryResolveCastOperator(OperatorKind.ExplicitCast, ifaceExprType, probeTarget, out var ifaceCastMethod) ||
+                    TryResolveImplicitCast(ifaceExprType, probeTarget, out ifaceCastMethod))
+                {
+                    if (ifaceCastMethod is not null)
+                        context.ResolvedTree.AddReference(asExpr, ResolutionContext.GetHandle(ifaceCastMethod));
+                    return probeTarget;
+                }
+
+                if (probeTarget.IsAssignableFrom(ifaceExprType, context))
+                    return probeTarget;
+
+                ReportInvalidAsCast(asExpr, ifaceExprType, probeTarget, scope);
+                return TypeRef.Error;
             }
         }
 
         var targetType = ResolveTypeSyntax(asExpr.Type, scope);
+        if (!targetType.IsError && !targetType.IsUnresolved)
+            expectedExpressionTypes[asExpr.Expression] = targetType;
 
-        if (!exprType.IsError && !exprType.IsUnresolved && !targetType.IsError && !targetType.IsUnresolved &&
-            TryResolveCastOperator(OperatorKind.ExplicitCast, exprType, targetType, out var explicitCastMethod))
+        var exprType = ResolveExpression(asExpr.Expression, scope, containingFunction);
+        if (exprType.IsError || exprType.IsUnresolved || exprType.IsInferred ||
+            targetType.IsError || targetType.IsUnresolved || targetType.IsInferred)
+            return targetType;
+
+        if (TryResolveCastOperator(OperatorKind.ExplicitCast, exprType, targetType, out var explicitCastMethod) ||
+            TryResolveImplicitCast(exprType, targetType, out explicitCastMethod))
         {
             if (explicitCastMethod is not null)
                 context.ResolvedTree.AddReference(asExpr, ResolutionContext.GetHandle(explicitCastMethod));
             return targetType;
+        }
+
+        if (exprType.IsLiteral)
+        {
+            if (targetType.IsAssignableFrom(exprType, context))
+            {
+                var collapsed = CollapseExpression(asExpr.Expression, targetType, scope, containingFunction);
+                return collapsed.IsError ? TypeRef.Error : targetType;
+            }
+
+            var defaultLitType = CollapseLiteralToDefault(exprType);
+            if (!defaultLitType.IsError && !defaultLitType.IsInferred && !defaultLitType.IsUnresolved &&
+                (TryResolveCastOperator(OperatorKind.ExplicitCast, defaultLitType, targetType, out var litCastMethod) ||
+                 TryResolveImplicitCast(defaultLitType, targetType, out litCastMethod)))
+            {
+                var collapsed = CollapseExpression(asExpr.Expression, defaultLitType, scope, containingFunction);
+                if (collapsed.IsError)
+                    return TypeRef.Error;
+                if (litCastMethod is not null)
+                    context.ResolvedTree.AddReference(asExpr, ResolutionContext.GetHandle(litCastMethod));
+                return targetType;
+            }
         }
 
         if (TypeRef.IsNonContiguousSplitBase(targetType, exprType, context, out var splitBaseName))
@@ -1658,19 +1912,62 @@ internal sealed partial class ExpressionResolutionPass
                 asExpr.GetSpan() ?? default,
                 splitBaseName!,
                 asExpr.GetSource());
-        }
-        else
-        {
-            ValidateConformanceConversion(
-                exprType,
-                targetType,
-                asExpr,
-                scope,
-                containingFunction,
-                ResolutionContext.ExtractModuleQualifier(asExpr.Type));
+            return targetType;
         }
 
-        return targetType;
+        ValidateConformanceConversion(
+            exprType,
+            targetType,
+            asExpr,
+            scope,
+            containingFunction,
+            moduleQualifier,
+            out var lookupStatus);
+
+        if (lookupStatus == ResolutionContext.ConformanceLookupStatus.Found)
+            return targetType;
+
+        if (lookupStatus is ResolutionContext.ConformanceLookupStatus.Inaccessible
+            or ResolutionContext.ConformanceLookupStatus.Ambiguous
+            or ResolutionContext.ConformanceLookupStatus.AmbiguousModule)
+            return TypeRef.Error;
+
+        if (IsBuiltInAsCastCompatible(exprType, targetType))
+            return targetType;
+
+        ReportInvalidAsCast(asExpr, exprType, targetType, scope);
+        return TypeRef.Error;
+    }
+
+    /// <summary>Reports an invalid cast diagnostic (<c>MH2009</c>) for an <c>as</c> expression.</summary>
+    private void ReportInvalidAsCast(AsExpression asExpr, TypeRef exprType, TypeRef targetType, Scope scope) =>
+        context.Diagnostics.ReportInvalidCast(
+            asExpr.AsKeyword.Span,
+            exprType.ToQualifiedString(context),
+            targetType.ToQualifiedString(context),
+            sourceLabel: exprType.ToLabelString(context, scope),
+            targetLabel: targetType.ToLabelString(context, scope),
+            source: asExpr.GetSource());
+
+    /// <summary>
+    /// Checks whether <paramref name="srcType"/> can be cast to <paramref name="dstType"/> via built-in assignability or pointer mutability conversions.
+    /// </summary>
+    /// <param name="srcType">The source type.</param>
+    /// <param name="dstType">The destination type.</param>
+    /// <returns><see langword="true"/> if built-in <c>as</c>-cast rules allow the conversion; otherwise <see langword="false"/>.</returns>
+    private bool IsBuiltInAsCastCompatible(TypeRef srcType, TypeRef dstType)
+    {
+        if (dstType.IsAssignableFrom(srcType, context))
+            return true;
+
+        while (srcType.SpecialType is AliasSemanticType sa)
+            srcType = sa.TargetType;
+        while (dstType.SpecialType is AliasSemanticType da)
+            dstType = da.TargetType;
+
+        return srcType.SpecialType is PointerSemanticType srcPtr &&
+               dstType.SpecialType is PointerSemanticType dstPtr &&
+               (!dstPtr.IsMutable || srcPtr.IsMutable);
     }
 
     /// <summary>
@@ -1683,11 +1980,27 @@ internal sealed partial class ExpressionResolutionPass
         return result;
     }
 
+    /// <summary>
+    /// Core recursive dispatcher that resolves any <see cref="TypeSyntax"/> node (grouped, generic arguments, function types, unions,
+    /// tuples, modified/prefix-modified types, conformance/scope-qualified types, and named types) into a semantic <see cref="TypeRef"/>.
+    /// </summary>
+    /// <param name="syntax">The type syntax node to resolve.</param>
+    /// <param name="scope">The current lexical scope.</param>
+    /// <param name="reportDiagnostics">Whether to emit diagnostics on unresolved or invalid type syntax.</param>
+    /// <param name="isTraitBoundContext">Whether resolution occurs inside a trait/interface bound where <c>this</c> generic defaults apply.</param>
+    /// <param name="isDynTargetContext">Whether resolution occurs directly under a <c>dyn</c> modifier.</param>
+    /// <param name="allowAlias">Specifies which alias type modifiers are permitted in the current declaration context.</param>
+    /// <returns>The resolved semantic <see cref="TypeRef"/>.</returns>
     private TypeRef ResolveTypeSyntaxCore(TypeSyntax syntax, Scope scope, bool reportDiagnostics = true, bool isTraitBoundContext = false, bool isDynTargetContext = false, AliasAllowance allowAlias = AliasAllowance.None)
     {
         if (syntax is GroupedType grouped)
         {
             return ResolveTypeSyntax(grouped.InnerType, scope, reportDiagnostics, isTraitBoundContext, isDynTargetContext, allowAlias);
+        }
+
+        if (syntax is ConstGenericArgument constGenArg)
+        {
+            return ResolveExpression(constGenArg.Expression, scope, default);
         }
 
         if (syntax is NamedExpressionGenericArgument namedGenArg)
@@ -1700,7 +2013,7 @@ internal sealed partial class ExpressionResolutionPass
                 context.ResolvedTree.AddReference(namedGenArg.Expression, h);
                 context.ResolvedTree.AddReference(namedGenArg, h);
                 var res = TypeRef.Resolved(h);
-                if (HasUninstantiatedThisGenericParameter(h, out var missingParamName))
+                if (HasUninstantiatedThisGenericParameter(h, isTraitBoundContext, out var missingParamName))
                 {
                     if (reportDiagnostics)
                         context.Diagnostics.ReportMissingExplicitThisTypeArgument(namedGenArg.GetSpan() ?? default, context.GetSymbol(h)?.Name.Text ?? res.ToDisplayString(context), missingParamName, namedGenArg.GetSource());
@@ -1729,11 +2042,14 @@ internal sealed partial class ExpressionResolutionPass
             {
                 context.Diagnostics.ReportInheritanceOrOverrideError(
                     derivedArg.GetSpan() ?? derivedArg.DerivedKeyword.Span,
-                    "'derived' generic type argument is only allowed in a base interface's generic arguments on a struct, class, enum, or union",
+                    "'derive' generic type argument is only allowed in a base interface's generic arguments on a struct, class, enum, or union",
                     derivedArg.GetSource());
             }
             return ResolveTypeSyntax(derivedArg.TargetType, scope, reportDiagnostics, isTraitBoundContext, isDynTargetContext, allowAlias);
         }
+
+        if (syntax is LifetimeTypeSyntax ltArg)
+            return TypeRef.Lifetime(context.ResolveLifetimeToken(ltArg.Lifetime, scope, ltArg, reportDiagnostics));
 
         if (syntax is LiteralGenericArgument litArg)
         {
@@ -1755,6 +2071,7 @@ internal sealed partial class ExpressionResolutionPass
             var paramTypes = new List<TypeRef>(fnSyntax.ParameterTypes.Count);
             foreach (var p in fnSyntax.ParameterTypes)
                 paramTypes.Add(ResolveTypeSyntax(p, scope, reportDiagnostics));
+            context.RecordIntrinsicTypeReference(fnSyntax, KnownIntrinsics.Function);
             return TypeRef.Function(ret, paramTypes);
         }
 
@@ -1775,14 +2092,16 @@ internal sealed partial class ExpressionResolutionPass
         {
             if (tuple.Elements.Count == 0)
             {
-                context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Tuple, out var emptyTupleH);
+                context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Tuple, out var emptyTupleH);
+                context.RecordIntrinsicTypeReference(tuple, KnownIntrinsics.Tuple);
                 return emptyTupleH != default ? TypeRef.Tuple([], emptyTupleH) : TypeRef.EmptyTuple;
             }
 
             var elements = new List<TupleElement>(tuple.Elements.Count);
             foreach (var elem in tuple.Elements)
                 elements.Add(new TupleElement(ResolveTypeSyntax(elem.Type, scope, reportDiagnostics), elem.Name?.Value));
-            context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Tuple, out var tupleHandle);
+            context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Tuple, out var tupleHandle);
+            context.RecordIntrinsicTypeReference(tuple, KnownIntrinsics.Tuple);
             return TypeRef.Tuple(elements, tupleHandle != default ? tupleHandle : null);
         }
 
@@ -1793,6 +2112,7 @@ internal sealed partial class ExpressionResolutionPass
                 if (CheckAndReportInvalidDynIndirection(modified.Type, modified, reportDiagnostics))
                     return TypeRef.Error;
                 var innerPtr = ResolveTypeSyntax(modified.Type, scope, reportDiagnostics, isDynTargetContext: isDynTargetContext);
+                context.RecordIntrinsicTypeReference(ptrMod, ptrMod.IsMutable ? KnownIntrinsics.MutablePointer : KnownIntrinsics.Pointer);
                 return TypeRef.Pointer(innerPtr, ptrMod.IsMutable);
             }
 
@@ -1801,15 +2121,18 @@ internal sealed partial class ExpressionResolutionPass
                 if (CheckAndReportInvalidDynIndirection(modified.Type, modified, reportDiagnostics))
                     return TypeRef.Error;
                 var innerRef = ResolveTypeSyntax(modified.Type, scope, reportDiagnostics, isDynTargetContext: isDynTargetContext);
-                return TypeRef.Reference(innerRef, refMod.IsMutable);
+                var refLt = context.ResolveLifetimeToken(refMod.Lifetime, scope, refMod, reportDiagnostics);
+                context.RecordIntrinsicTypeReference(refMod, refMod.IsMutable ? KnownIntrinsics.MutableReference : KnownIntrinsics.Reference);
+                return TypeRef.Reference(innerRef, refMod.IsMutable, refLt);
             }
 
             var inner = ResolveTypeSyntax(modified.Type, scope, reportDiagnostics);
-            if (modified.Modifier is OptionalTypeModifier)
+            if (modified.Modifier is OptionalTypeModifier optMod)
             {
                 if (reportDiagnostics && !inner.IsError && !inner.IsSized(context))
                     context.Diagnostics.ReportGenericConstraintNotSized(modified.Type.GetSpan() ?? default, inner.ToDisplayString(context), "T", KnownIntrinsics.Optional, "Sized", modified.GetSource());
-                context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Optional, out var optH);
+                context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Optional, out var optH);
+                context.RecordIntrinsicTypeReference(optMod, KnownIntrinsics.Optional);
                 return TypeRef.Optional(inner, optH != default ? optH : null);
             }
 
@@ -1817,7 +2140,8 @@ internal sealed partial class ExpressionResolutionPass
             {
                 if (reportDiagnostics && !inner.IsError && !inner.IsSized(context))
                     context.Diagnostics.ReportGenericConstraintNotSized(modified.Type.GetSpan() ?? default, inner.ToDisplayString(context), "T", KnownIntrinsics.Slice, "Sized", modified.GetSource());
-                context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Slice, out var sliceH);
+                context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Slice, out var sliceH);
+                context.RecordIntrinsicTypeReference(sliceMod, KnownIntrinsics.Slice);
                 return TypeRef.Slice(inner, sliceMod.Dimension, sliceH != default ? sliceH : null);
             }
 
@@ -1825,7 +2149,8 @@ internal sealed partial class ExpressionResolutionPass
             {
                 if (reportDiagnostics && !inner.IsError && !inner.IsSized(context))
                     context.Diagnostics.ReportGenericConstraintNotSized(modified.Type.GetSpan() ?? default, inner.ToDisplayString(context), "T", KnownIntrinsics.Array, "Sized", modified.GetSource());
-                context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Array, out var arrH);
+                context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Array, out var arrH);
+                context.RecordIntrinsicTypeReference(arrMod, KnownIntrinsics.Array);
                 return TypeRef.Array(inner, arrMod.Sizes.ToList(), arrH != default ? arrH : null);
             }
 
@@ -1852,7 +2177,9 @@ internal sealed partial class ExpressionResolutionPass
                 if (CheckAndReportInvalidDynIndirection(prefixModified.Type, prefixModified, reportDiagnostics))
                     return TypeRef.Error;
                 var inner = ResolveTypeSyntax(prefixModified.Type, scope, reportDiagnostics, isDynTargetContext: isDynTargetContext);
-                return TypeRef.Alias(inner, isMutable: safeMod.IsMutable, isUnsafe: false);
+                var safeLt = context.ResolveLifetimeToken(safeMod.Lifetime, scope, safeMod, reportDiagnostics);
+                context.RecordIntrinsicTypeReference(safeMod, safeMod.IsMutable ? KnownIntrinsics.MutableReference : KnownIntrinsics.Reference);
+                return TypeRef.Alias(inner, isMutable: safeMod.IsMutable, isUnsafe: false, lifetime: safeLt);
             }
             if (prefixModified.Modifier is UnsafeAliasTypeModifier unsafeMod)
             {
@@ -1865,6 +2192,7 @@ internal sealed partial class ExpressionResolutionPass
                 if (CheckAndReportInvalidDynIndirection(prefixModified.Type, prefixModified, reportDiagnostics))
                     return TypeRef.Error;
                 var inner = ResolveTypeSyntax(prefixModified.Type, scope, reportDiagnostics, isDynTargetContext: isDynTargetContext);
+                context.RecordIntrinsicTypeReference(unsafeMod, unsafeMod.IsMutable ? KnownIntrinsics.MutablePointer : KnownIntrinsics.Pointer);
                 return TypeRef.Alias(inner, isMutable: unsafeMod.IsMutable, isUnsafe: true);
             }
             return TypeRef.Error;
@@ -1903,7 +2231,7 @@ internal sealed partial class ExpressionResolutionPass
             var handle = ResolutionContext.GetHandle(syms[0]);
             context.ResolvedTree.AddReference(syntax, handle);
             var res = TypeRef.Resolved(handle);
-            if (HasUninstantiatedThisGenericParameter(handle, out var missingParamName))
+            if (HasUninstantiatedThisGenericParameter(handle, isTraitBoundContext, out var missingParamName))
             {
                 if (reportDiagnostics)
                     context.Diagnostics.ReportMissingExplicitThisTypeArgument(syntax.GetSpan() ?? default, context.GetSymbol(handle)?.Name.Text ?? res.ToDisplayString(context), missingParamName, syntax.GetSource());
@@ -1925,6 +2253,14 @@ internal sealed partial class ExpressionResolutionPass
         return TypeRef.Unresolved;
     }
 
+    /// <summary>
+    /// Validates that an indirection modifier (<c>&amp;</c>, <c>*</c>, or alias) does not wrap a <c>dyn</c> type directly,
+    /// reporting an error when <paramref name="reportDiagnostics"/> is <see langword="true"/>.
+    /// </summary>
+    /// <param name="innerSyntax">The inner type syntax wrapped by the indirection modifier.</param>
+    /// <param name="outerSyntax">The outer modified type syntax node.</param>
+    /// <param name="reportDiagnostics">Whether to emit a diagnostic when invalid <c>dyn</c> nesting is detected.</param>
+    /// <returns><see langword="true"/> if invalid <c>dyn</c> indirection was detected; otherwise <see langword="false"/>.</returns>
     private bool CheckAndReportInvalidDynIndirection(TypeSyntax innerSyntax, TypeSyntax outerSyntax, bool reportDiagnostics)
     {
         while (innerSyntax is GroupedType g)
@@ -1948,6 +2284,19 @@ internal sealed partial class ExpressionResolutionPass
         return false;
     }
 
+    /// <summary>
+    /// Resolves a named or qualified generic <see cref="TypeSyntax"/> in <paramref name="scope"/>, checks for ambiguity,
+    /// records references, and instantiates the resolved type handle with <paramref name="genericArgSyntax"/>.
+    /// </summary>
+    /// <param name="syntax">The outer type syntax node.</param>
+    /// <param name="leafName">The leaf identifier name of the type.</param>
+    /// <param name="genericArgSyntax">The explicit generic type arguments supplied at the syntax site.</param>
+    /// <param name="scope">The current lexical scope.</param>
+    /// <param name="innerGeneric">Optional inner <see cref="GenericType"/> node when <paramref name="syntax"/> is qualified.</param>
+    /// <param name="reportDiagnostics">Whether to emit diagnostics for unresolved or ambiguous references.</param>
+    /// <param name="isTraitBoundContext">Whether resolution occurs in a trait-bound context.</param>
+    /// <param name="isDynTargetContext">Whether resolution occurs under a <c>dyn</c> modifier.</param>
+    /// <returns>The instantiated semantic <see cref="TypeRef"/>, or <see cref="TypeRef.Error"/>/<see cref="TypeRef.Unresolved"/>.</returns>
     private TypeRef ResolveNamedTypeSyntax(
         TypeSyntax syntax,
         string leafName,
@@ -1960,6 +2309,22 @@ internal sealed partial class ExpressionResolutionPass
     {
         var name = ResolutionContext.GetSymbolName(syntax);
         var syms = scope.ResolveType(name);
+        if (syms.Count > 1 && !ResolutionContext.AreSamePartialType(syms))
+        {
+            if (reportDiagnostics)
+            {
+                var candidates = ResolutionContext.BuildAmbiguityCandidates(context, syms);
+                context.Diagnostics.ReportAmbiguousTypeReference(
+                    syntax.GetSpan() ?? default,
+                    name.ToDisplayString(),
+                    syntax.GetSource(),
+                    syntax.ExpansionOrigin,
+                    candidates);
+                return TypeRef.Error;
+            }
+            return TypeRef.Unresolved;
+        }
+
         if (syms.Count == 0)
         {
             if (reportDiagnostics && name.Last.Text != "_")
@@ -1982,6 +2347,15 @@ internal sealed partial class ExpressionResolutionPass
         return InstantiateNamedTypeFromHandle(handle, leafName, genericArgSyntax, scope, syntax, reportDiagnostics, isTraitBoundContext, isDynTargetContext);
     }
 
+    /// <summary>
+    /// Resolves a module/scope-qualified type syntax (<c>Mod::Type</c> or <c>Mod::Type&lt;T&gt;</c>) and instantiates any leaf generic arguments.
+    /// </summary>
+    /// <param name="scopeQualified">The scope-qualified type syntax node.</param>
+    /// <param name="scope">The current lexical scope.</param>
+    /// <param name="reportDiagnostics">Whether to emit diagnostics if the type cannot be resolved.</param>
+    /// <param name="isTraitBoundContext">Whether resolution occurs in a trait-bound context.</param>
+    /// <param name="isDynTargetContext">Whether resolution occurs under a <c>dyn</c> modifier.</param>
+    /// <returns>The resolved semantic <see cref="TypeRef"/>.</returns>
     private TypeRef ResolveScopeQualifiedTypeSyntax(ScopeQualifiedType scopeQualified, Scope scope, bool reportDiagnostics = true, bool isTraitBoundContext = false, bool isDynTargetContext = false)
     {
         if (context.ResolvedTree.TryGetReference(scopeQualified, out var existingH))
@@ -2031,6 +2405,19 @@ internal sealed partial class ExpressionResolutionPass
         return TypeRef.Resolved(handle);
     }
 
+    /// <summary>
+    /// Instantiates a resolved type symbol handle with explicit and default generic arguments, validates generic constraints,
+    /// and lowers intrinsic wrapper types (<c>Optional</c>, <c>Slice</c>, <c>Array</c>, <c>Delegate</c>, <c>Tuple</c>) to their specialized <see cref="TypeRef"/> forms.
+    /// </summary>
+    /// <param name="handle">The resolved type symbol handle.</param>
+    /// <param name="leafName">The leaf name of the type.</param>
+    /// <param name="genericArgSyntax">The explicit generic argument syntax list.</param>
+    /// <param name="scope">The current lexical scope.</param>
+    /// <param name="diagnosticSyntax">Optional syntax node for diagnostic locations.</param>
+    /// <param name="reportDiagnostics">Whether to report constraint violations.</param>
+    /// <param name="isTraitBoundContext">Whether resolution occurs in a trait-bound context.</param>
+    /// <param name="isDynTargetContext">Whether resolution occurs under a <c>dyn</c> modifier.</param>
+    /// <returns>The instantiated semantic <see cref="TypeRef"/>.</returns>
     private TypeRef InstantiateNamedTypeFromHandle(
         SymbolHandle handle,
         string leafName,
@@ -2041,7 +2428,7 @@ internal sealed partial class ExpressionResolutionPass
         bool isTraitBoundContext = false,
         bool isDynTargetContext = false)
     {
-        if (context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Optional, out var optH) &&
+        if (context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Optional, out var optH) &&
             handle == optH &&
             genericArgSyntax.Count == 1)
         {
@@ -2077,7 +2464,7 @@ internal sealed partial class ExpressionResolutionPass
             context.ValidateGenericTypeArgumentConformances(handle, genericArgSyntax.ToList(), typeArgs, scope, default, reportDiagnostics);
 
         var unwrapped = context.UnwrapAlias(handle);
-        if (context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Slice, out var sliceH) && unwrapped == sliceH && typeArgs.Count >= 1)
+        if (context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Slice, out var sliceH) && unwrapped == sliceH && typeArgs.Count >= 1)
         {
             int dim = 1;
             if (genericArgSyntax.Count >= 2 && genericArgSyntax[1] is LiteralGenericArgument lit && int.TryParse(lit.Expression.Literal.Value, out int parsedDim) && parsedDim >= 1)
@@ -2085,7 +2472,7 @@ internal sealed partial class ExpressionResolutionPass
             return TypeRef.Slice(typeArgs[0], dim, sliceH);
         }
 
-        if (context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Array, out var arrH) && unwrapped == arrH && typeArgs.Count >= 2 && genericArgSyntax.Count >= 2 &&
+        if (context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Array, out var arrH) && unwrapped == arrH && typeArgs.Count >= 2 && genericArgSyntax.Count >= 2 &&
             DeclarationResolutionPass.TryExtractArraySizeExpression(genericArgSyntax[1], out var firstSizeExpr))
         {
             var sizes = new List<Expression> { firstSizeExpr };
@@ -2097,15 +2484,16 @@ internal sealed partial class ExpressionResolutionPass
             return TypeRef.Array(typeArgs[0], sizes, arrH);
         }
 
-        if (context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Delegate, out var delH) && unwrapped == delH && typeArgs.Count >= 1)
+        if (context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Delegate, out var delH) && unwrapped == delH && typeArgs.Count >= 1)
             return TypeRef.Delegate(typeArgs[0], typeArgs.Skip(1).ToList());
 
-        if (context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Tuple, out var tupleH) && unwrapped == tupleH)
+        if (context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Tuple, out var tupleH) && unwrapped == tupleH)
             return TypeRef.Tuple(typeArgs.Select(t => new TupleElement(t, null)).ToList(), tupleH);
 
         return TypeRef.Generic(handle, leafName, typeArgs);
     }
 
+    /// <summary>Extracts the rightmost <see cref="GenericType"/> from a simple or qualified type syntax, or <see langword="null"/> if none.</summary>
     private static GenericType? FindLeafGenericType(TypeSyntax syntax) => syntax switch
     {
         GenericType gt => gt,
@@ -2113,7 +2501,14 @@ internal sealed partial class ExpressionResolutionPass
         _ => null
     };
 
-    private bool HasUninstantiatedThisGenericParameter(SymbolHandle handle, out string paramName)
+    /// <summary>
+    /// Checks whether <paramref name="handle"/> declares an explicit <c>this</c> generic parameter that was not instantiated and lacks an applicable <c>self</c> default.
+    /// </summary>
+    /// <param name="handle">The type symbol handle to inspect.</param>
+    /// <param name="allowSelfDefault">Whether a <c>this = self</c> default satisfies the requirement in the current context.</param>
+    /// <param name="paramName">Receives the uninstantiated parameter name if found.</param>
+    /// <returns><see langword="true"/> if an uninstantiated <c>this</c> generic parameter requires an explicit argument; otherwise <see langword="false"/>.</returns>
+    private bool HasUninstantiatedThisGenericParameter(SymbolHandle handle, bool allowSelfDefault, out string paramName)
     {
         paramName = string.Empty;
         IReadOnlyList<SymbolHandle> gps = context.GetSymbol(handle) switch
@@ -2128,6 +2523,8 @@ internal sealed partial class ExpressionResolutionPass
         {
             if (context.GetGenericParameterSymbol(gpH) is { ParameterKind: GenericParameterKind.This } gp)
             {
+                if (allowSelfDefault && gp.HasSelfDefault)
+                    continue;
                 paramName = gp.Name.Text;
                 return true;
             }
@@ -2135,6 +2532,7 @@ internal sealed partial class ExpressionResolutionPass
         return false;
     }
 
+    /// <summary>Checks whether the unwrapped symbol for <paramref name="handle"/> is an interface type.</summary>
     private static bool IsInterfaceSymbol(ResolutionContext context, SymbolHandle handle)
     {
         var sym = context.GetSymbol(context.UnwrapAlias(handle));

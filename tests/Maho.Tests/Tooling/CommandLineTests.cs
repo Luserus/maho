@@ -1,3 +1,5 @@
+using System.Threading.Tasks;
+
 namespace Maho.Tests;
 
 public sealed class CommandLineTests
@@ -577,8 +579,8 @@ public sealed class CommandLineTests
             string sourceFile = Path.Combine(tempDir, "Program.mh");
             File.WriteAllText(sourceFile, """
                 public macro $DefineType {
-                    (@name: ident) => {
-                        public struct @name {
+                    ($name: ident) => {
+                        public struct $name {
                             public UnknownType val;
                         }
                     }
@@ -914,6 +916,121 @@ public sealed class CommandLineTests
         }
         finally
         {
+            Directory.Delete(tempDir, true);
+        }
+    }
+
+    [Fact]
+    public void CommandLine_HelpFlag_DocumentsWatchOption()
+    {
+        using var sw = new StringWriter();
+        var originalOut = Console.Out;
+
+        try
+        {
+            Console.SetOut(sw);
+            int exitCode = CommandLine.Run(["-h"]);
+            Assert.Equal(0, exitCode);
+            Assert.Contains("--watch <path>", sw.ToString());
+        }
+        finally
+        {
+            Console.SetOut(originalOut);
+        }
+    }
+
+    [Fact]
+    public void CommandLine_WatchFlagWithEmptyEqualsValue_ReturnsError()
+    {
+        using var sw = new StringWriter();
+        var originalError = Console.Error;
+
+        try
+        {
+            Console.SetError(sw);
+            int exitCode = CommandLine.Run(["--watch=", "Program.mh"]);
+            Assert.Equal(1, exitCode);
+            Assert.Contains("--watch option requires a non-empty file or directory path", sw.ToString());
+        }
+        finally
+        {
+            Console.SetError(originalError);
+        }
+    }
+
+    [Fact]
+    public async Task CommandLine_WatchPaths_SharedDaemonNotifiesSubscribersAndInvalidatesCache()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "Maho_DaemonWatch_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        string testVersion = "0.2-watch-" + Guid.NewGuid().ToString("N")[..8];
+
+        try
+        {
+            string customConfig = Path.Combine(tempDir, "custom.mhpr");
+            string secondaryConfig = Path.Combine(tempDir, "secondary.cfg");
+            string sourcePath = Path.Combine(tempDir, "Program.mh");
+            File.WriteAllText(customConfig, "EntryFile : \"Program.mh\";\n");
+            File.WriteAllText(secondaryConfig, "key=1\n");
+            File.WriteAllText(sourcePath, "public struct Demo;");
+
+            var request = new Maho.Server.CompilerServerRequest(
+                Maho.Server.CompilerProtocol.Version,
+                "WatchTest",
+                "WatchTest",
+                tempDir,
+                [sourcePath],
+                new Maho.Server.CompilerOptions(),
+                CheckOnly: true,
+                WatchPaths: [customConfig, tempDir]);
+
+            var initialResponse = Maho.Server.CompilerServerClient.Compile(testVersion, request);
+            Assert.False(initialResponse.HasErrors);
+
+            var sub1Changed = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var sub2Changed = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var sub1SecondaryChanged = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            await using var sub1 = await Maho.Server.CompilerServerClient.SubscribeWatchAsync(
+                testVersion,
+                [customConfig],
+                changed =>
+                {
+                    if (string.Equals(Path.GetFullPath(changed), Path.GetFullPath(customConfig), StringComparison.OrdinalIgnoreCase))
+                        sub1Changed.TrySetResult(changed);
+                    else if (string.Equals(Path.GetFullPath(changed), Path.GetFullPath(secondaryConfig), StringComparison.OrdinalIgnoreCase))
+                        sub1SecondaryChanged.TrySetResult(changed);
+                });
+
+            await using var sub2 = await Maho.Server.CompilerServerClient.SubscribeWatchAsync(
+                testVersion,
+                [customConfig],
+                changed =>
+                {
+                    if (string.Equals(Path.GetFullPath(changed), Path.GetFullPath(customConfig), StringComparison.OrdinalIgnoreCase))
+                        sub2Changed.TrySetResult(changed);
+                });
+
+            await sub1.AddWatchPathsAsync([secondaryConfig]);
+            await Task.Delay(150);
+
+            File.WriteAllText(customConfig, "EntryFile : \"Program.mh\";\n// updated\n");
+
+            string hit1 = await sub1Changed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            string hit2 = await sub2Changed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(Path.GetFullPath(customConfig), Path.GetFullPath(hit1));
+            Assert.Equal(Path.GetFullPath(customConfig), Path.GetFullPath(hit2));
+
+            File.WriteAllText(secondaryConfig, "key=2\n");
+            string hitSecondary = await sub1SecondaryChanged.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(Path.GetFullPath(secondaryConfig), Path.GetFullPath(hitSecondary));
+
+            var cachedOrRebuiltResponse = Maho.Server.CompilerServerClient.Compile(testVersion, request);
+            Assert.False(cachedOrRebuiltResponse.HasErrors);
+        }
+        finally
+        {
+            Maho.Server.CompilerServerClient.ShutdownServer(testVersion);
             Directory.Delete(tempDir, true);
         }
     }

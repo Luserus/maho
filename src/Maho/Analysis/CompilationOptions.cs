@@ -35,6 +35,27 @@ public enum DiagnosticFormat : byte
 }
 
 /// <summary>
+/// Specifies the target operating system ABI for compilation and lowering.
+/// </summary>
+public enum TargetOS : byte
+{
+    Host,
+    Linux,
+    Windows,
+    MacOS
+}
+
+/// <summary>
+/// Specifies the target CPU architecture for compilation and lowering.
+/// </summary>
+public enum TargetArch : byte
+{
+    Host,
+    X64,
+    Arm64
+}
+
+/// <summary>
 /// Configuration options controlling compilation behavior, diagnostic output, and project directives.
 /// </summary>
 public sealed record CompilationOptions
@@ -84,6 +105,12 @@ public sealed record CompilationOptions
     /// </summary>
     public ulong MacroRecursionLimit { get; init; } = 128;
 
+    /// <summary> Target operating system for lowering and syscall/runtime mapping. </summary>
+    public TargetOS TargetOS { get; init; } = TargetOS.Host;
+
+    /// <summary> Target CPU architecture for lowering and runtime ABI selection. </summary>
+    public TargetArch TargetArch { get; init; } = TargetArch.Host;
+
     /// <summary> Default options with user-friendly out-of-the-box settings. </summary>
     public static CompilationOptions Default => new();
 
@@ -108,6 +135,7 @@ public sealed record CompilationOptions
         path = spec;
     }
 
+    /// <summary> Returns whether <paramref name="s"/> is a valid non-empty identifier starting with a letter or underscore. </summary>
     private static bool IsValidIdentifier(string s)
     {
         if (string.IsNullOrEmpty(s))
@@ -165,6 +193,8 @@ public sealed record CompilationOptions
         if (other is null) return true;
         if (ImplicitTopLevel != other.ImplicitTopLevel) return true;
         if (MacroRecursionLimit != other.MacroRecursionLimit) return true;
+        if (TargetOS != other.TargetOS) return true;
+        if (TargetArch != other.TargetArch) return true;
         if (!string.Equals(EntryFile, other.EntryFile, StringComparison.OrdinalIgnoreCase)) return true;
         if (!string.Equals(RootDirectory, other.RootDirectory, StringComparison.OrdinalIgnoreCase)) return true;
         if (!string.Equals(ProjectFilePath, other.ProjectFilePath, StringComparison.OrdinalIgnoreCase)) return true;

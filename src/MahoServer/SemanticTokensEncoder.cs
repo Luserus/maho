@@ -49,6 +49,7 @@ public static class SemanticTokensEncoder
     private static readonly Dictionary<string, int> TypeIndexMap = BuildIndexMap(TokenTypes);
     private static readonly Dictionary<string, int> ModifierBitMap = BuildBitMap(TokenModifiers);
 
+    /// <summary>Maps each semantic token type name to its zero-based index in the legend array.</summary>
     private static Dictionary<string, int> BuildIndexMap(string[] items)
     {
         var map = new Dictionary<string, int>(items.Length, StringComparer.Ordinal);
@@ -57,6 +58,7 @@ public static class SemanticTokensEncoder
         return map;
     }
 
+    /// <summary>Maps each semantic token modifier name to its single-bit flag in the legend bitmask.</summary>
     private static Dictionary<string, int> BuildBitMap(string[] items)
     {
         var map = new Dictionary<string, int>(items.Length, StringComparer.Ordinal);

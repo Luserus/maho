@@ -7,6 +7,7 @@ internal sealed class FieldPatternSyntax : SyntaxNode
     public Token? ColonToken { get; }
     public PatternSyntax Pattern { get; }
 
+    /// <summary> Creates a field pattern matching <paramref name="fieldName"/> against <paramref name="pattern"/>. </summary>
     public FieldPatternSyntax(NamedSyntax fieldName, Token? colonToken, PatternSyntax pattern)
     {
         FieldName = fieldName;

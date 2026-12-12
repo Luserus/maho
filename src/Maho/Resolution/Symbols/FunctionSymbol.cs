@@ -26,6 +26,12 @@ internal sealed class FunctionSymbol : Symbol
     /// such as <c>"Int32.Add(Int32, Int32)"</c> or <c>"Int32.&lt;i32&gt;"</c>.
     /// </summary>
     public string? IntrinsicSignature { get; internal set; }
+    /// <summary> Gets or sets the compile-time intrinsic signature specified via <c>[IntrinsicConstFunc("...")]</c>. </summary>
+    public string? IntrinsicConstSignature { get; internal set; }
+    /// <summary> Gets or sets the literal suffix extracted once during intrinsic discovery (e.g. <c>i32</c> from <c>"Int32.&lt;i32&gt;"</c>). </summary>
+    public string? LiteralSuffix { get; internal set; }
+    /// <summary> Gets or sets the resolved syscall contract for <c>[IntrinsicFunction("Sys.*")]</c> functions. </summary>
+    internal KnownIntrinsics.SysIntrinsicContract? SysContract { get; set; }
 
     public FunctionDeclaration? Syntax { get; }
 
@@ -33,6 +39,7 @@ internal sealed class FunctionSymbol : Symbol
     public LocalVariableSymbol this[SymbolID id] => LocalVariables[(int)id];
     public LocalVariableSymbol this[SymbolHandle handle] => LocalVariables[(int)handle.ID];
 
+    /// <summary> Attempts to retrieve a local variable symbol by its zero-based local index. </summary>
     public bool TryGetLocalVariable(int index, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out LocalVariableSymbol? symbol)
     {
         if (index >= 0 && index < LocalVariables.Count)
@@ -45,9 +52,18 @@ internal sealed class FunctionSymbol : Symbol
         return false;
     }
 
+    /// <summary> Attempts to retrieve a local variable symbol by its <see cref="SymbolID"/>. </summary>
     public bool TryGetLocalVariable(SymbolID id, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out LocalVariableSymbol? symbol) =>
         TryGetLocalVariable((int)id, out symbol);
 
+    /// <summary>
+    /// Initializes a new top-level or namespace-scoped <see cref="FunctionSymbol"/>.
+    /// </summary>
+    /// <param name="id">The unique symbol identifier.</param>
+    /// <param name="enclosingScope">The enclosing lexical scope.</param>
+    /// <param name="name">The function name part.</param>
+    /// <param name="containingNamespace">The containing namespace node, if any.</param>
+    /// <param name="syntax">The declaring function syntax node, if any.</param>
     public FunctionSymbol(SymbolID id, Scope enclosingScope, SymbolPart name, NamespaceTrieNode? containingNamespace,
                         FunctionDeclaration? syntax) : base(id, name, enclosingScope)
     {

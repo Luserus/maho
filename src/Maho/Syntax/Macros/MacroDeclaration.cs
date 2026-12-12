@@ -23,6 +23,7 @@ internal sealed class MacroDeclaration : SyntaxNode
     /// <summary> The pattern-matching or shorthand arms of this macro. </summary>
     public IReadOnlyList<MacroArmSyntax> Arms { get; }
 
+    /// <summary> Initializes a new macro declaration syntax node. </summary>
     public MacroDeclaration(
         IReadOnlyList<AttributeListSyntax> attributes,
         IReadOnlyList<Token> modifiers,

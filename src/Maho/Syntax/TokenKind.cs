@@ -15,6 +15,7 @@ public enum TokenKind
 
     // Any valid identifier word token kind
     Identifier, // 'ValidIdentifier'
+    Lifetime, // ''a'
 
     // Literal token kinds
     Integer, // '42'

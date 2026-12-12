@@ -9,6 +9,7 @@ internal sealed class MemberMacroInvocationDeclaration : Member
     /// <summary> The optional terminating semicolon token. </summary>
     public Token? Semicolon { get; }
 
+    /// <summary> Creates one member macro invocation declaration node. </summary>
     public MemberMacroInvocationDeclaration(MacroInvocationExpression invocation, Token? semicolon)
     {
         Invocation = invocation;

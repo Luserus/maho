@@ -23,7 +23,7 @@ public sealed class DynCoercionTests
         [IntrinsicType("Int32")]
         public struct Int32 { [IntrinsicFunction("Int32.<i32>")] public literal i32(int v); }
         [IntrinsicType("NUInt")]
-        public struct nuint { [IntrinsicFunction("NUInt.<nuint>")] public literal nuint(int v); }
+        public struct nuint { [IntrinsicFunction("NUInt.<nu>")] public literal nu(int v); }
 
         public interface Arrow<TReturn>
         {
@@ -95,7 +95,7 @@ public sealed class DynCoercionTests
         }
 
         [IntrinsicType("ValueType")]
-        public unsealed struct ValType : AddressOf<(derived ValType)&>, AddressOfMut<(derived ValType) mut&>
+        public unsealed struct ValType : AddressOf<(derive ValType)&>, AddressOfMut<(derive ValType) mut&>
         {
             [IntrinsicFunction("ValueType.AddressOf()")]
             func AddressOf.AddressOf(this&) -> ValType&;

@@ -27,12 +27,24 @@ public sealed class LspStdioHost
     private readonly ConcurrentDictionary<string, string> openDocuments = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, HashSet<string>> publishedUrisByProject = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, CancellationTokenSource> pendingDebounce = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, CompilerWatchSubscription> watchSubscriptions = new(StringComparer.OrdinalIgnoreCase);
     private readonly SemaphoreSlim analyzeGate = new(1, 1);
+    private readonly SemaphoreSlim watchGate = new(1, 1);
 
     private bool supportsSemanticTokensRefresh;
+    private bool supportsCodeLensRefresh;
     private bool shutdownRequested;
     private int serverRequestCounter;
 
+    /// <summary>
+    /// Initializes an LSP stdio host using the specified fallback compiler version, optional Maho home path,
+    /// project resolver callback, and JSON-RPC transport streams.
+    /// </summary>
+    /// <param name="defaultVersion">Default compiler version used when <paramref name="projectResolver"/> returns <see langword="null"/>.</param>
+    /// <param name="mahoHome">Optional root installation directory for locating compiler server binaries.</param>
+    /// <param name="projectResolver">Callback resolving a source file path to its <see cref="CompilerProjectContext"/>.</param>
+    /// <param name="input">Input stream carrying incoming LSP JSON-RPC messages.</param>
+    /// <param name="output">Output stream for outgoing LSP JSON-RPC responses and notifications.</param>
     public LspStdioHost(
         string defaultVersion,
         string? mahoHome,
@@ -92,8 +104,22 @@ public sealed class LspStdioHost
             try { await Console.Error.WriteLineAsync($"[maho-ls] fatal error: {ex.Message}").ConfigureAwait(false); } catch { }
             return 1;
         }
+        finally
+        {
+            await DisposeWatchSubscriptionsAsync().ConfigureAwait(false);
+        }
 
         return shutdownRequested ? 0 : 1;
+    }
+
+    /// <summary>Disposes all active daemon file-watch subscriptions and clears the subscription table.</summary>
+    private async Task DisposeWatchSubscriptionsAsync()
+    {
+        foreach (var kvp in watchSubscriptions)
+        {
+            try { await kvp.Value.DisposeAsync().ConfigureAwait(false); } catch { }
+        }
+        watchSubscriptions.Clear();
     }
 
     /// <summary>
@@ -115,8 +141,26 @@ public sealed class LspStdioHost
                 method = "workspace/semanticTokens/refresh"
             }, cancellationToken).ConfigureAwait(false);
         }
+
+        await RequestCodeLensRefreshAsync(cancellationToken).ConfigureAwait(false);
     }
 
+    /// <summary>Sends a <c>workspace/codeLens/refresh</c> request if the client advertised refresh support.</summary>
+    private Task RequestCodeLensRefreshAsync(CancellationToken cancellationToken)
+    {
+        if (!supportsCodeLensRefresh)
+            return Task.CompletedTask;
+
+        int reqId = Interlocked.Increment(ref serverRequestCounter);
+        return transport.WriteMessageAsync(new
+        {
+            jsonrpc = "2.0",
+            id = reqId,
+            method = "workspace/codeLens/refresh"
+        }, cancellationToken);
+    }
+
+    /// <summary>Dispatches an incoming LSP JSON-RPC request and returns the serialized result payload.</summary>
     private async Task<object?> HandleRequestAsync(string method, JsonElement @params, CancellationToken ct)
     {
         switch (method)
@@ -124,13 +168,33 @@ public sealed class LspStdioHost
             case "initialize":
                 if (@params.ValueKind == JsonValueKind.Object &&
                     @params.TryGetProperty("capabilities", out var caps) &&
-                    caps.TryGetProperty("workspace", out var wsCaps) &&
-                    wsCaps.TryGetProperty("semanticTokens", out var stCaps) &&
-                    stCaps.TryGetProperty("refreshSupport", out var rsProp) &&
-                    rsProp.ValueKind == JsonValueKind.True)
+                    caps.TryGetProperty("workspace", out var wsCaps))
                 {
-                    supportsSemanticTokensRefresh = true;
+                    if (wsCaps.TryGetProperty("semanticTokens", out var stCaps) &&
+                        stCaps.TryGetProperty("refreshSupport", out var rsProp) &&
+                        rsProp.ValueKind == JsonValueKind.True)
+                    {
+                        supportsSemanticTokensRefresh = true;
+                    }
+
+                    if (wsCaps.TryGetProperty("codeLens", out var clCaps) &&
+                        clCaps.TryGetProperty("refreshSupport", out var clRsProp) &&
+                        clRsProp.ValueKind == JsonValueKind.True)
+                    {
+                        supportsCodeLensRefresh = true;
+                    }
                 }
+
+                // Warm up the shared versioned maho-server watch stream (best-effort; also added lazily on document open)
+                string[] initWatch = [];
+                if (@params.ValueKind == JsonValueKind.Object &&
+                    @params.TryGetProperty("rootUri", out var rootUriProp) &&
+                    rootUriProp.GetString() is { } rootUri &&
+                    UriToPath(rootUri) is { } initRootPath)
+                {
+                    initWatch = [initRootPath];
+                }
+                _ = EnsureWatchRegisteredAsync(defaultVersion, initWatch, ct);
 
                 return new
                 {
@@ -157,7 +221,8 @@ public sealed class LspStdioHost
                         definitionProvider = true,
                         referencesProvider = true,
                         documentSymbolProvider = true,
-                        completionProvider = new { triggerCharacters = new[] { ".", ":", ">" } },
+                        codeLensProvider = new { resolveProvider = false },
+                        completionProvider = new { triggerCharacters = new[] { ".", ":", ">", "$" } },
                         signatureHelpProvider = new { triggerCharacters = new[] { "(", "," } }
                     },
                     serverInfo = new { name = "miryo-ls (via MahoServer)", version = defaultVersion }
@@ -229,6 +294,14 @@ public sealed class LspStdioHost
                     return ConvertDocumentSymbols(resp?.Result);
                 }
 
+            case "textDocument/codeLens":
+                {
+                    string? path = ExtractTextDocumentPath(@params);
+                    if (path is null) return Array.Empty<object>();
+                    var resp = await ExecuteToolingAsync("textDocument/codeLens", path, 1, 1, ct).ConfigureAwait(false);
+                    return ConvertCodeLenses(path, resp?.Result);
+                }
+
             case "textDocument/completion":
                 {
                     if (!TryExtractPositionParams(@params, out string? path, out int line, out int col))
@@ -250,6 +323,7 @@ public sealed class LspStdioHost
         }
     }
 
+    /// <summary>Handles incoming LSP document lifecycle notifications (<c>didOpen</c>, <c>didChange</c>, <c>didSave</c>, <c>didClose</c>).</summary>
     private async Task HandleNotificationAsync(string method, JsonElement @params, CancellationToken ct)
     {
         switch (method)
@@ -308,13 +382,13 @@ public sealed class LspStdioHost
         }
     }
 
+    /// <summary>Schedules a 50ms debounced background analysis and diagnostic publish for <paramref name="filePath"/>, canceling any prior pending run.</summary>
     private void ScheduleDebouncedPublish(string filePath)
     {
         var cts = new CancellationTokenSource();
-        var prev = pendingDebounce.AddOrUpdate(filePath, cts, (_, existing) =>
+        pendingDebounce.AddOrUpdate(filePath, cts, (_, existing) =>
         {
-            existing.Cancel();
-            existing.Dispose();
+            try { existing.Cancel(); } catch { }
             return cts;
         });
 
@@ -323,16 +397,29 @@ public sealed class LspStdioHost
             try
             {
                 await Task.Delay(50, cts.Token).ConfigureAwait(false);
-                await AnalyzeAndPublishAsync(filePath, cts.Token).ConfigureAwait(false);
+                if (cts.IsCancellationRequested)
+                    return;
+
+                var resp = await ExecuteToolingAsync("tooling/analyze", filePath, 1, 1, cts.Token).ConfigureAwait(false);
+                if (cts.IsCancellationRequested)
+                    return;
+
+                if (resp?.Files is { Length: > 0 } files)
+                    await PublishDiagnosticsAsync(filePath, files, CancellationToken.None).ConfigureAwait(false);
             }
             catch (OperationCanceledException) { }
             catch (Exception ex)
             {
                 try { await Console.Error.WriteLineAsync($"[maho-ls] background publish error: {ex.Message}").ConfigureAwait(false); } catch { }
             }
+            finally
+            {
+                cts.Dispose();
+            }
         });
     }
 
+    /// <summary>Runs <c>tooling/analyze</c> for <paramref name="filePath"/> and publishes resulting diagnostics to the client.</summary>
     private async Task AnalyzeAndPublishAsync(string filePath, CancellationToken ct)
     {
         var resp = await ExecuteToolingAsync("tooling/analyze", filePath, 1, 1, ct).ConfigureAwait(false);
@@ -340,6 +427,9 @@ public sealed class LspStdioHost
             await PublishDiagnosticsAsync(filePath, files, ct).ConfigureAwait(false);
     }
 
+    /// <summary>
+    /// Serializes and sends a tooling or LSP query to the versioned <c>maho-server</c> daemon for <paramref name="filePath"/>.
+    /// </summary>
     private async Task<CompilerToolingResponse?> ExecuteToolingAsync(string method, string filePath, int line1, int col1, CancellationToken ct)
     {
         await analyzeGate.WaitAsync(ct).ConfigureAwait(false);
@@ -347,6 +437,8 @@ public sealed class LspStdioHost
         {
             var project = ResolveProject(filePath);
             var overrides = BuildProjectOverrides(project.SourcePaths, filePath);
+            string[] watchPaths = CollectWatchPaths(project, filePath);
+            _ = EnsureWatchRegisteredAsync(project.TargetVersion, watchPaths, ct);
 
             var request = new CompilerToolingRequest(
                 CompilerProtocol.Version,
@@ -360,7 +452,8 @@ public sealed class LspStdioHost
                 project.SourcePaths,
                 project.Options,
                 CheckOnly: true,
-                SourceOverrides: overrides);
+                SourceOverrides: overrides,
+                WatchPaths: watchPaths);
 
             var response = CompilerServerClient.QueryTooling(project.TargetVersion, request, mahoHome);
             return response;
@@ -371,6 +464,7 @@ public sealed class LspStdioHost
         }
     }
 
+    /// <summary>Resolves the project context for <paramref name="filePath"/>, falling back to a single-file context if unresolved.</summary>
     private CompilerProjectContext ResolveProject(string filePath)
     {
         var resolved = projectResolver(filePath);
@@ -392,9 +486,59 @@ public sealed class LspStdioHost
                 EntryFile = fullPath,
                 ImplicitTopLevel = true,
                 RootDirectory = dir
-            });
+            },
+            WatchPaths: [fullPath, dir]);
     }
 
+    /// <summary>Collects all watch paths, watched directories, project file, root directory, and focus file for daemon invalidation.</summary>
+    private static string[] CollectWatchPaths(CompilerProjectContext project, string focusFilePath)
+    {
+        var paths = new List<string>();
+        if (project.WatchPaths is { Count: > 0 })
+            paths.AddRange(project.WatchPaths);
+        if (project.WatchedDirectories is { Count: > 0 })
+            paths.AddRange(project.WatchedDirectories);
+        if (!string.IsNullOrWhiteSpace(project.Options.ProjectFilePath))
+            paths.Add(project.Options.ProjectFilePath);
+        if (!string.IsNullOrWhiteSpace(project.RootDirectory))
+            paths.Add(project.RootDirectory);
+        if (!string.IsNullOrWhiteSpace(focusFilePath))
+            paths.Add(focusFilePath);
+        return [.. paths];
+    }
+
+    /// <summary>Ensures a shared daemon watch subscription exists for <paramref name="targetVersion"/> and registers <paramref name="watchPaths"/>.</summary>
+    private async Task EnsureWatchRegisteredAsync(string targetVersion, string[] watchPaths, CancellationToken ct)
+    {
+        string normVersion = CompilerServerEndpoint.NormalizeVersion(targetVersion);
+        await watchGate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            if (watchSubscriptions.TryGetValue(normVersion, out var existing))
+            {
+                if (watchPaths.Length > 0)
+                    await existing.AddWatchPathsAsync(watchPaths, ct).ConfigureAwait(false);
+                return;
+            }
+
+            var sub = await CompilerServerClient.SubscribeWatchAsync(
+                normVersion,
+                watchPaths,
+                changedPath => { _ = Task.Run(() => NotifyProjectChangedAsync()); },
+                mahoHome,
+                ct).ConfigureAwait(false);
+            watchSubscriptions[normVersion] = sub;
+        }
+        catch (FileNotFoundException) { }
+        catch (IOException) { }
+        catch (OperationCanceledException) { }
+        finally
+        {
+            watchGate.Release();
+        }
+    }
+
+    /// <summary>Builds a map of unsaved open editor buffer overrides matching files in the current project or focus path.</summary>
     private Dictionary<string, string>? BuildProjectOverrides(string[] sourcePaths, string focusPath)
     {
         if (openDocuments.IsEmpty)
@@ -418,6 +562,7 @@ public sealed class LspStdioHost
         return map;
     }
 
+    /// <summary>Publishes <c>textDocument/publishDiagnostics</c> for each analyzed file, clears stale URIs, and refreshes CodeLens.</summary>
     private async Task PublishDiagnosticsAsync(string anchorPath, CompilerServerFileResult[] files, CancellationToken ct)
     {
         string projectKey = projectResolver(anchorPath)?.Options.ProjectFilePath ?? Path.GetDirectoryName(anchorPath) ?? anchorPath;
@@ -480,6 +625,7 @@ public sealed class LspStdioHost
             }
         }
         publishedUrisByProject[projectKey] = currentUris;
+        await RequestCodeLensRefreshAsync(ct).ConfigureAwait(false);
     }
 
     private sealed record JsonRpcResponse(
@@ -487,11 +633,13 @@ public sealed class LspStdioHost
         [property: JsonPropertyName("id")] JsonElement Id,
         [property: JsonPropertyName("result"), JsonIgnore(Condition = JsonIgnoreCondition.Never)] object? Result);
 
+    /// <summary>Sends a JSON-RPC 2.0 response message for request <paramref name="id"/>.</summary>
     private Task SendResponseAsync(JsonElement id, object? result, CancellationToken ct) =>
         transport.WriteMessageAsync(new JsonRpcResponse("2.0", id, result), ct);
 
     // --- LSP Mapping Helpers ---
 
+    /// <summary>Extracts and normalizes the local file path from <c>params.textDocument.uri</c>.</summary>
     private static string? ExtractTextDocumentPath(JsonElement @params)
     {
         if (@params.ValueKind == JsonValueKind.Object &&
@@ -503,6 +651,7 @@ public sealed class LspStdioHost
         return null;
     }
 
+    /// <summary>Extracts the document path and converts 0-based LSP position coordinates into 1-based line and column numbers.</summary>
     private static bool TryExtractPositionParams(JsonElement @params, out string? path, out int line1, out int col1)
     {
         path = ExtractTextDocumentPath(@params);
@@ -516,6 +665,7 @@ public sealed class LspStdioHost
         return true;
     }
 
+    /// <summary>Converts a <c>file://</c> URI or raw path string into a normalized full local file path.</summary>
     private static string? UriToPath(string? uri)
     {
         if (string.IsNullOrWhiteSpace(uri))
@@ -527,9 +677,11 @@ public sealed class LspStdioHost
         return Path.GetFullPath(uri);
     }
 
+    /// <summary>Converts a local file path into an absolute <c>file://</c> URI string.</summary>
     private static string PathToUri(string filePath) =>
         new Uri(Path.GetFullPath(filePath)).AbsoluteUri;
 
+    /// <summary>Applies a sequence of LSP full or incremental <c>contentChanges</c> to <paramref name="text"/>.</summary>
     private static string ApplyContentChanges(string text, JsonElement changes)
     {
         foreach (var change in changes.EnumerateArray())
@@ -556,6 +708,7 @@ public sealed class LspStdioHost
         return text;
     }
 
+    /// <summary>Converts a 0-based LSP line and UTF-16 character offset into a linear string index within <paramref name="text"/>.</summary>
     private static int GetOffsetFromPosition(string text, int line0, int char0)
     {
         int curLine = 0;
@@ -583,12 +736,14 @@ public sealed class LspStdioHost
         return i;
     }
 
+    /// <summary>Converts a 1-based <see cref="CompilerTextSpan"/> into a 0-based LSP range object.</summary>
     private static object ToLspRange(CompilerTextSpan span) => new
     {
         start = new { line = Math.Max(0, span.StartLocation.Line - 1), character = Math.Max(0, span.StartLocation.Column - 1) },
         end = new { line = Math.Max(0, span.EndLocation.Line - 1), character = Math.Max(0, span.EndLocation.Column - 1) }
     };
 
+    /// <summary>Converts a 1-based serialized span JSON element into a 0-based LSP range object.</summary>
     private static object ToLspRange(JsonElement span)
     {
         int sl = span.GetProperty("startLocation").GetProperty("line").GetInt32();
@@ -614,6 +769,7 @@ public sealed class LspStdioHost
         return startsAfter && endsBefore;
     }
 
+    /// <summary>Reads the 1-based start and end line/column bounds from a serialized span JSON element.</summary>
     private static (int sl, int sc, int el, int ec) ReadSpanBounds(JsonElement span) =>
         (
             span.GetProperty("startLocation").GetProperty("line").GetInt32(),
@@ -622,6 +778,7 @@ public sealed class LspStdioHost
             span.GetProperty("endLocation").GetProperty("column").GetInt32()
         );
 
+    /// <summary>Converts a compiler hover JSON payload into an LSP Markdown hover object.</summary>
     private static object? ConvertHover(JsonElement? elem)
     {
         if (elem is not { ValueKind: JsonValueKind.Object } obj)
@@ -652,6 +809,7 @@ public sealed class LspStdioHost
         };
     }
 
+    /// <summary>Converts a compiler definition JSON payload into an LSP <c>Location</c> object.</summary>
     private static object? ConvertDefinition(JsonElement? elem)
     {
         if (elem is not { ValueKind: JsonValueKind.Object } obj ||
@@ -667,6 +825,7 @@ public sealed class LspStdioHost
         };
     }
 
+    /// <summary>Converts a compiler references JSON array into an array of LSP <c>Location</c> objects.</summary>
     private static object[] ConvertReferences(JsonElement? elem)
     {
         if (elem is not { ValueKind: JsonValueKind.Array } arr)
@@ -681,6 +840,55 @@ public sealed class LspStdioHost
         return list.ToArray();
     }
 
+    /// <summary>Converts a compiler CodeLens JSON array into LSP <c>CodeLens</c> items bound to <c>maho.showReferences</c>.</summary>
+    private static object[] ConvertCodeLenses(string documentPath, JsonElement? elem)
+    {
+        if (elem is not { ValueKind: JsonValueKind.Array } arr)
+            return [];
+
+        string docUri = PathToUri(documentPath);
+        var list = new List<object>(arr.GetArrayLength());
+
+        foreach (var item in arr.EnumerateArray())
+        {
+            if (!item.TryGetProperty("span", out var span) ||
+                !item.TryGetProperty("title", out var titleProp) ||
+                titleProp.GetString() is not { } title)
+                continue;
+
+            var targetSpan = item.TryGetProperty("targetSpan", out var ts) ? ts : span;
+            var targetStart = targetSpan.GetProperty("startLocation");
+            var targetPos = new
+            {
+                line = Math.Max(0, targetStart.GetProperty("line").GetInt32() - 1),
+                character = Math.Max(0, targetStart.GetProperty("column").GetInt32() - 1)
+            };
+
+            object[] locations = item.TryGetProperty("locations", out var locs)
+                ? ConvertReferences(locs)
+                : [];
+
+            list.Add(new
+            {
+                range = ToLspRange(span),
+                command = new
+                {
+                    title,
+                    command = "maho.showReferences",
+                    arguments = new object[]
+                    {
+                        docUri,
+                        targetPos,
+                        locations
+                    }
+                }
+            });
+        }
+
+        return list.ToArray();
+    }
+
+    /// <summary>Converts a compiler document-symbol JSON array into LSP <c>DocumentSymbol</c> objects.</summary>
     private static object[] ConvertDocumentSymbols(JsonElement? elem)
     {
         if (elem is not { ValueKind: JsonValueKind.Array } arr)
@@ -695,6 +903,7 @@ public sealed class LspStdioHost
         return list.ToArray();
     }
 
+    /// <summary>Converts a single compiler document-symbol JSON entry and its children into an LSP <c>DocumentSymbol</c>.</summary>
     private static object? ConvertOneDocumentSymbol(JsonElement item)
     {
         string name = item.TryGetProperty("name", out var n) ? (n.GetString() ?? string.Empty) : string.Empty;
@@ -735,6 +944,7 @@ public sealed class LspStdioHost
         return new { name, detail, kind = lspKind, range, selectionRange = selRange, children };
     }
 
+    /// <summary>Converts a compiler completion JSON array into LSP <c>CompletionItem</c> objects.</summary>
     private static object[] ConvertCompletions(JsonElement? elem)
     {
         if (elem is not { ValueKind: JsonValueKind.Array } arr)
@@ -774,6 +984,7 @@ public sealed class LspStdioHost
         return list.ToArray();
     }
 
+    /// <summary>Converts a compiler signature-help JSON payload into an LSP <c>SignatureHelp</c> object.</summary>
     private static object? ConvertSignatureHelp(JsonElement? elem)
     {
         if (elem is not { ValueKind: JsonValueKind.Object } obj)

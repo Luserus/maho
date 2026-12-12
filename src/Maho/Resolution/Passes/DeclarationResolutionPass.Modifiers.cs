@@ -13,27 +13,34 @@ internal sealed partial class DeclarationResolutionPass
         Linkage = 2,
         Storage = 3,
         Polymorphism = 4,
-        Safety = 5,
-        Partial = 6,
-        Mutability = 7,
-        Layout = 8
+        Inheritance = 5,
+        Safety = 6,
+        Partial = 7,
+        Mutability = 8,
+        Layout = 9
     }
 
+    /// <summary>Maps a modifier keyword kind to its canonical ordering category.</summary>
     private static ModifierCategory GetModifierCategory(MatchingKeywordKind kind) => kind switch
     {
         MatchingKeywordKind.Public or MatchingKeywordKind.Internal or MatchingKeywordKind.Protected or MatchingKeywordKind.Private => ModifierCategory.Visibility,
         MatchingKeywordKind.Extern or MatchingKeywordKind.Intrinsic => ModifierCategory.Linkage,
         MatchingKeywordKind.Static => ModifierCategory.Storage,
         MatchingKeywordKind.Virtual or MatchingKeywordKind.Override or MatchingKeywordKind.Unsealed or MatchingKeywordKind.Closed => ModifierCategory.Polymorphism,
-        MatchingKeywordKind.Unsafe => ModifierCategory.Safety,
+        MatchingKeywordKind.NonInherit => ModifierCategory.Inheritance,
+        MatchingKeywordKind.Unsafe or MatchingKeywordKind.UnsafeOnly => ModifierCategory.Safety,
         MatchingKeywordKind.Partial => ModifierCategory.Partial,
-        MatchingKeywordKind.Const or MatchingKeywordKind.Mut => ModifierCategory.Mutability,
+        MatchingKeywordKind.Const or MatchingKeywordKind.ConstOnly or MatchingKeywordKind.Mut => ModifierCategory.Mutability,
         MatchingKeywordKind.Untagged => ModifierCategory.Layout,
         _ => ModifierCategory.None
     };
 
-    private const string CanonicalOrderString = "[visibility] [extern|intrinsic] [static] [virtual|override|unsealed|closed] [unsafe] [partial] [const|mut] [untagged]";
+    private const string CanonicalOrderString = "[visibility] [extern|intrinsic] [static] [virtual|override|unsealed|closed] [noninherit] [unsafe|unsafeonly] [partial] [const|constonly|mut] [untagged]";
 
+    /// <summary>
+    /// Validates modifier lists across all declared types, functions, methods, properties,
+    /// accessors, globals, fields, extensions, constants, attributes, and parameters.
+    /// </summary>
     private void ValidateModifiers()
     {
         // 1. Top-level types
@@ -45,10 +52,13 @@ internal sealed partial class DeclarationResolutionPass
                 var allowed = new HashSet<MatchingKeywordKind>
                 {
                     MatchingKeywordKind.Public, MatchingKeywordKind.Internal, MatchingKeywordKind.Static,
-                    MatchingKeywordKind.Unsealed, MatchingKeywordKind.Closed, MatchingKeywordKind.Unsafe, MatchingKeywordKind.Partial
+                    MatchingKeywordKind.Unsealed, MatchingKeywordKind.Closed, MatchingKeywordKind.Unsafe,
+                    MatchingKeywordKind.Partial, MatchingKeywordKind.ConstOnly
                 };
                 if (isSumType)
                     allowed.Add(MatchingKeywordKind.Untagged);
+                if (type.TypeKind == TypeKind.Interface)
+                    allowed.Add(MatchingKeywordKind.NonInherit);
 
                 string itemKind = isSumType ? (type.TypeKind == TypeKind.Enum ? "enum" : "union") : (type.TypeKind == TypeKind.Struct ? "struct" : type.TypeKind == TypeKind.Class ? "class" : "interface");
 
@@ -71,10 +81,13 @@ internal sealed partial class DeclarationResolutionPass
                 var allowed = new HashSet<MatchingKeywordKind>
                 {
                     MatchingKeywordKind.Public, MatchingKeywordKind.Internal, MatchingKeywordKind.Protected, MatchingKeywordKind.Private,
-                    MatchingKeywordKind.Static, MatchingKeywordKind.Unsealed, MatchingKeywordKind.Closed, MatchingKeywordKind.Unsafe, MatchingKeywordKind.Partial
+                    MatchingKeywordKind.Static, MatchingKeywordKind.Unsealed, MatchingKeywordKind.Closed, MatchingKeywordKind.Unsafe,
+                    MatchingKeywordKind.Partial, MatchingKeywordKind.ConstOnly
                 };
                 if (isSumType)
                     allowed.Add(MatchingKeywordKind.Untagged);
+                if (type.TypeKind == TypeKind.Interface)
+                    allowed.Add(MatchingKeywordKind.NonInherit);
 
                 string itemKind = isSumType ? (type.TypeKind == TypeKind.Enum ? "nested enum" : "nested union") : (type.TypeKind == TypeKind.Struct ? "nested struct" : type.TypeKind == TypeKind.Class ? "nested class" : "nested interface");
 
@@ -95,7 +108,7 @@ internal sealed partial class DeclarationResolutionPass
             {
                 ValidateModifierList(
                     fn.Syntax.Signature.Modifiers,
-                    allowed: [MatchingKeywordKind.Public, MatchingKeywordKind.Internal, MatchingKeywordKind.Extern, MatchingKeywordKind.Unsafe, MatchingKeywordKind.Partial],
+                    allowed: [MatchingKeywordKind.Public, MatchingKeywordKind.Internal, MatchingKeywordKind.Extern, MatchingKeywordKind.Unsafe, MatchingKeywordKind.UnsafeOnly, MatchingKeywordKind.Partial, MatchingKeywordKind.Const, MatchingKeywordKind.ConstOnly],
                     itemKind: "function",
                     name: fn.Name.Text,
                     span: fn.Syntax.Signature.Identifier.GetSpan() ?? default,
@@ -114,7 +127,7 @@ internal sealed partial class DeclarationResolutionPass
                 {
                     ValidateModifierList(
                         method.Syntax.Signature.Modifiers,
-                        allowed: [MatchingKeywordKind.Unsafe],
+                        allowed: [MatchingKeywordKind.Unsafe, MatchingKeywordKind.UnsafeOnly, MatchingKeywordKind.Const, MatchingKeywordKind.ConstOnly],
                         itemKind: "interface method",
                         name: method.Name.Text,
                         span: method.Syntax.Signature.Identifier.GetSpan() ?? default,
@@ -126,8 +139,8 @@ internal sealed partial class DeclarationResolutionPass
                     ValidateModifierList(
                         method.Syntax.Signature.Modifiers,
                         allowed: isExplicitInterfaceImpl
-                            ? [MatchingKeywordKind.Extern, MatchingKeywordKind.Virtual, MatchingKeywordKind.Override, MatchingKeywordKind.Unsealed, MatchingKeywordKind.Unsafe, MatchingKeywordKind.Partial]
-                            : [MatchingKeywordKind.Public, MatchingKeywordKind.Internal, MatchingKeywordKind.Protected, MatchingKeywordKind.Private, MatchingKeywordKind.Extern, MatchingKeywordKind.Virtual, MatchingKeywordKind.Override, MatchingKeywordKind.Unsealed, MatchingKeywordKind.Unsafe, MatchingKeywordKind.Partial],
+                            ? [MatchingKeywordKind.Extern, MatchingKeywordKind.Virtual, MatchingKeywordKind.Override, MatchingKeywordKind.Unsealed, MatchingKeywordKind.Unsafe, MatchingKeywordKind.UnsafeOnly, MatchingKeywordKind.Partial, MatchingKeywordKind.Const, MatchingKeywordKind.ConstOnly]
+                            : [MatchingKeywordKind.Public, MatchingKeywordKind.Internal, MatchingKeywordKind.Protected, MatchingKeywordKind.Private, MatchingKeywordKind.Extern, MatchingKeywordKind.Virtual, MatchingKeywordKind.Override, MatchingKeywordKind.Unsealed, MatchingKeywordKind.Unsafe, MatchingKeywordKind.UnsafeOnly, MatchingKeywordKind.Partial, MatchingKeywordKind.Const, MatchingKeywordKind.ConstOnly],
                         itemKind: isExplicitInterfaceImpl ? "explicit interface method implementation" : "method",
                         name: method.Name.Text,
                         span: method.Syntax.Signature.Identifier.GetSpan() ?? default,
@@ -148,7 +161,7 @@ internal sealed partial class DeclarationResolutionPass
                 {
                     ValidateModifierList(
                         prop.Syntax.Modifiers,
-                        allowed: [MatchingKeywordKind.Unsafe, MatchingKeywordKind.Static],
+                        allowed: [MatchingKeywordKind.Unsafe, MatchingKeywordKind.UnsafeOnly, MatchingKeywordKind.Static, MatchingKeywordKind.Const, MatchingKeywordKind.ConstOnly],
                         itemKind: "interface property",
                         name: prop.Name.Text,
                         span: prop.Syntax.Identifier.GetSpan() ?? default,
@@ -159,8 +172,8 @@ internal sealed partial class DeclarationResolutionPass
                     ValidateModifierList(
                         prop.Syntax.Modifiers,
                         allowed: isExplicitInterfaceProp
-                            ? [MatchingKeywordKind.Virtual, MatchingKeywordKind.Unsafe]
-                            : [MatchingKeywordKind.Public, MatchingKeywordKind.Internal, MatchingKeywordKind.Protected, MatchingKeywordKind.Private, MatchingKeywordKind.Virtual, MatchingKeywordKind.Unsafe],
+                            ? [MatchingKeywordKind.Virtual, MatchingKeywordKind.Unsafe, MatchingKeywordKind.UnsafeOnly, MatchingKeywordKind.Const, MatchingKeywordKind.ConstOnly]
+                            : [MatchingKeywordKind.Public, MatchingKeywordKind.Internal, MatchingKeywordKind.Protected, MatchingKeywordKind.Private, MatchingKeywordKind.Static, MatchingKeywordKind.Virtual, MatchingKeywordKind.Unsafe, MatchingKeywordKind.UnsafeOnly, MatchingKeywordKind.Const, MatchingKeywordKind.ConstOnly],
                         itemKind: isExplicitInterfaceProp ? "explicit interface property implementation" : "property",
                         name: prop.Name.Text,
                         span: prop.Syntax.Identifier.GetSpan() ?? default,
@@ -172,11 +185,23 @@ internal sealed partial class DeclarationResolutionPass
                 {
                     ValidateModifierList(
                         acc.Modifiers,
-                        allowed: disallowVisibilityOnAccessors ? [] : [MatchingKeywordKind.Public, MatchingKeywordKind.Internal, MatchingKeywordKind.Protected, MatchingKeywordKind.Private],
+                        allowed: disallowVisibilityOnAccessors
+                            ? [MatchingKeywordKind.Unsafe, MatchingKeywordKind.UnsafeOnly, MatchingKeywordKind.Const, MatchingKeywordKind.ConstOnly]
+                            : [MatchingKeywordKind.Public, MatchingKeywordKind.Internal, MatchingKeywordKind.Protected, MatchingKeywordKind.Private, MatchingKeywordKind.Unsafe, MatchingKeywordKind.UnsafeOnly, MatchingKeywordKind.Const, MatchingKeywordKind.ConstOnly],
                         itemKind: isInterface ? "interface property accessor" : isExplicitInterfaceProp ? "explicit interface property accessor" : "property accessor",
                         name: acc.Kind == PropertyAccessorKind.Get ? "get" : "set",
                         span: acc.GetSpan() ?? default,
                         source: acc.GetSource());
+
+                    if (prop.Flags.HasFlag(FunctionFlags.Static) && acc.Receiver is { } staticRecv)
+                    {
+                        context.Diagnostics.ReportConflictingModifiers(
+                            staticRecv.GetSpan() ?? acc.GetSpan() ?? default,
+                            "static",
+                            "this",
+                            prop.Name.Text,
+                            acc.GetSource());
+                    }
                 }
             }
         }
@@ -250,7 +275,7 @@ internal sealed partial class DeclarationResolutionPass
             {
                 ValidateModifierList(
                     attr.Syntax.Modifiers,
-                    allowed: [MatchingKeywordKind.Intrinsic, MatchingKeywordKind.Public, MatchingKeywordKind.Internal],
+                    allowed: [MatchingKeywordKind.Intrinsic, MatchingKeywordKind.Public, MatchingKeywordKind.Internal, MatchingKeywordKind.Const, MatchingKeywordKind.ConstOnly],
                     itemKind: "attribute",
                     name: attr.Name.Text,
                     span: attr.Syntax.Name.GetSpan() ?? default,
@@ -264,8 +289,13 @@ internal sealed partial class DeclarationResolutionPass
             if (param.Syntax?.Declarator.Modifiers is { Count: > 0 } pMods)
             {
                 bool isReceiver = param.Syntax.Declarator.IsReceiver;
-                var parentMethod = param.ContainingSymbol is { Kind: SymbolKind.Method } ph ? context.GetMethodSymbol(ph) : null;
-                var parentType = parentMethod?.Parent is { } ptH ? context.GetSymbol(ptH) : null;
+                var ownerParentH = param.ContainingSymbol switch
+                {
+                    { Kind: SymbolKind.Method } mh => context.GetMethodSymbol(mh)?.Parent,
+                    { Kind: SymbolKind.Property } ph => context.GetPropertySymbol(ph)?.Parent,
+                    _ => null
+                };
+                var parentType = ownerParentH is { } ptH ? context.GetSymbol(ptH) : null;
                 bool isInsideSumType = (parentType as TypeSymbol)?.TypeKind is TypeKind.Enum or TypeKind.Union
                                     || (parentType as NestedTypeSymbol)?.TypeKind is TypeKind.Enum or TypeKind.Union;
 
@@ -286,6 +316,10 @@ internal sealed partial class DeclarationResolutionPass
         }
     }
 
+    /// <summary>
+    /// Validates a declaration's modifier token list against allowed modifiers, duplicate/conflict rules,
+    /// required <c>static</c> linkage, field <c>ext</c> visibility placement, and canonical ordering.
+    /// </summary>
     private void ValidateModifierList(
         IReadOnlyList<Token> modifiers,
         HashSet<MatchingKeywordKind> allowed,
@@ -333,7 +367,9 @@ internal sealed partial class DeclarationResolutionPass
         Token? seenVisibilityBeforeExt = null;
         Token? seenVisibilityAfterExt = null;
         Token? seenConst = null;
+        Token? seenConstOnly = null;
         Token? seenMut = null;
+        Token? seenExtern = null;
         Token? seenPolymorphism = null;
 
         var lastCategory = ModifierCategory.None;
@@ -396,13 +432,39 @@ internal sealed partial class DeclarationResolutionPass
             {
                 if (seenMut is not null)
                     context.Diagnostics.ReportConflictingModifiers(mod.Span, seenMut.Value, mod.Value, name, source);
+                else if (seenExtern is not null)
+                    context.Diagnostics.ReportConflictingModifiers(mod.Span, seenExtern.Value, mod.Value, name, source);
+                else if (seenConstOnly is not null)
+                    context.Diagnostics.ReportConflictingModifiers(mod.Span, seenConstOnly.Value, mod.Value, name, source);
                 else
                     seenConst = mod;
+            }
+            else if (kind == MatchingKeywordKind.ConstOnly)
+            {
+                if (seenMut is not null)
+                    context.Diagnostics.ReportConflictingModifiers(mod.Span, seenMut.Value, mod.Value, name, source);
+                else if (seenExtern is not null)
+                    context.Diagnostics.ReportConflictingModifiers(mod.Span, seenExtern.Value, mod.Value, name, source);
+                else if (seenConst is not null)
+                    context.Diagnostics.ReportConflictingModifiers(mod.Span, seenConst.Value, mod.Value, name, source);
+                else
+                    seenConstOnly = mod;
+            }
+            else if (kind == MatchingKeywordKind.Extern)
+            {
+                if (seenConst is not null)
+                    context.Diagnostics.ReportConflictingModifiers(mod.Span, seenConst.Value, mod.Value, name, source);
+                else if (seenConstOnly is not null)
+                    context.Diagnostics.ReportConflictingModifiers(mod.Span, seenConstOnly.Value, mod.Value, name, source);
+                else
+                    seenExtern = mod;
             }
             else if (kind == MatchingKeywordKind.Mut)
             {
                 if (seenConst is not null)
                     context.Diagnostics.ReportConflictingModifiers(mod.Span, seenConst.Value, mod.Value, name, source);
+                else if (seenConstOnly is not null)
+                    context.Diagnostics.ReportConflictingModifiers(mod.Span, seenConstOnly.Value, mod.Value, name, source);
                 else
                     seenMut = mod;
             }

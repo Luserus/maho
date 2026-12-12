@@ -4,7 +4,7 @@ namespace Maho.Tests;
 
 public sealed class ConstantFoldingTests
 {
-    private const string ConstantFoldingPrelude = """
+    internal const string ConstantFoldingPrelude = """
         [IntrinsicType("Layout")] public interface Layout;
         [IntrinsicType("Sized")] public interface Sized : Layout;
         [IntrinsicType("Unsized")] public interface Unsized : Layout;
@@ -48,7 +48,7 @@ public sealed class ConstantFoldingTests
         public struct uint64 { [IntrinsicFunction("UInt64.<u64>")] public literal u64(int v); }
 
         [IntrinsicType("NUInt")]
-        public struct nuint { [IntrinsicFunction("NUInt.<nuint>")] public literal nuint(int v); }
+        public struct nuint { [IntrinsicFunction("NUInt.<nu>")] public literal nu(int v); }
 
         [IntrinsicType("Slice")]
         public struct Slice<T, D : int = 1>;
@@ -72,37 +72,41 @@ public sealed class ConstantFoldingTests
             func Deref.Deref(this&) -> T&;
         }
 
-        public interface LogicalAnd<T> { [OperatorFunction("LogicalAnd")] func And(bool l, bool r) -> bool; }
-        public interface LogicalOr<T> { [OperatorFunction("LogicalOr")] func Or(bool l, bool r) -> bool; }
-        public interface LogicalNot<T> { [OperatorFunction("LogicalNot")] func Not(bool o) -> bool; }
+        public interface LogicalAnd<T> { [OperatorFunction("LogicalAnd")] func And(this, bool r) -> bool; }
+        public interface LogicalOr<T> { [OperatorFunction("LogicalOr")] func Or(this, bool r) -> bool; }
+        public interface LogicalNot<T> { [OperatorFunction("LogicalNot")] func Not(this) -> bool; }
 
         [IntrinsicType("Bool")]
         public struct bool : LogicalAnd<bool>, LogicalOr<bool>, LogicalNot<bool>
         {
-            [IntrinsicFunction("Bool.LogicalAnd(Bool, Bool)")] func LogicalAnd.And(bool l, bool r) -> bool;
-            [IntrinsicFunction("Bool.LogicalOr(Bool, Bool)")] func LogicalOr.Or(bool l, bool r) -> bool;
-            [IntrinsicFunction("Bool.LogicalNot(Bool)")] func LogicalNot.Not(bool o) -> bool;
+            [IntrinsicFunction("Bool.LogicalAnd(Bool, Bool)")] func LogicalAnd.And(this, bool r) -> bool;
+            [IntrinsicFunction("Bool.LogicalOr(Bool, Bool)")] func LogicalOr.Or(this, bool r) -> bool;
+            [IntrinsicFunction("Bool.LogicalNot(Bool)")] func LogicalNot.Not(this) -> bool;
         }
 
-        public interface Add<T> { [OperatorFunction("Addition")] func Add(T l, T r) -> T; }
-        public interface Sub<T> { [OperatorFunction("Subtraction")] func Sub(T l, T r) -> T; }
-        public interface Mul<T> { [OperatorFunction("Multiplication")] func Mul(T l, T r) -> T; }
-        public interface Div<T> { [OperatorFunction("Division")] func Div(T l, T r) -> T; }
-        public interface Rem<T> { [OperatorFunction("Remainder")] func Rem(T l, T r) -> T; }
-        public interface Eq<T> { [OperatorFunction("Equality")] func Eq(T l, T r) -> bool; }
-        public interface Neq<T> { [OperatorFunction("Inequality")] func Neq(T l, T r) -> bool; }
-        public interface Lt<T> { [OperatorFunction("LessThan")] func Lt(T l, T r) -> bool; }
-        public interface Le<T> { [OperatorFunction("LessThanOrEqual")] func Le(T l, T r) -> bool; }
-        public interface Gt<T> { [OperatorFunction("GreaterThan")] func Gt(T l, T r) -> bool; }
-        public interface Ge<T> { [OperatorFunction("GreaterThanOrEqual")] func Ge(T l, T r) -> bool; }
+        public interface Add<T> { [OperatorFunction("Addition")] func Add(this, T r) -> T; }
+        public interface Sub<T> { [OperatorFunction("Subtraction")] func Sub(this, T r) -> T; }
+        public interface Mul<T> { [OperatorFunction("Multiplication")] func Mul(this, T r) -> T; }
+        public interface Div<T> { [OperatorFunction("Division")] func Div(this, T r) -> T; }
+        public interface Rem<T> { [OperatorFunction("Remainder")] func Rem(this, T r) -> T; }
+        public interface Eq<T> { [OperatorFunction("Equality")] func Eq(this, T r) -> bool; }
+        public interface Neq<T> { [OperatorFunction("Inequality")] func Neq(this, T r) -> bool; }
+        public interface Lt<T> { [OperatorFunction("LessThan")] func Lt(this, T r) -> bool; }
+        public interface Le<T> { [OperatorFunction("LessThanOrEqual")] func Le(this, T r) -> bool; }
+        public interface Gt<T> { [OperatorFunction("GreaterThan")] func Gt(this, T r) -> bool; }
+        public interface Ge<T> { [OperatorFunction("GreaterThanOrEqual")] func Ge(this, T r) -> bool; }
 
         [IntrinsicType("Str")]
-        public struct Str : Add<Str&>, Eq<Str&>
+        public struct Str
         {
             public uint8[] data;
-            [IntrinsicFunction("Str.Add(Str&, Str&)")] func Add.Add(Str& l, Str& r) -> Str&;
-            [IntrinsicFunction("Str.Eq(Str&, Str&)")] func Eq.Eq(Str& l, Str& r) -> bool;
-            [IntrinsicFunction("Str.<str>")] public literal str(str v) -> Str&;
+            [IntrinsicFunction("Str.<s>")] public literal s(str v) -> Str&'static;
+        }
+
+        public extension Str& : Add<Str&>, Eq<Str&>
+        {
+            func Add.Add(this, Str& r) -> Str& { return this; }
+            func Eq.Eq(this, Str& r) -> bool { return true; }
         }
 
         public interface Callable<TReturn, TParams...>
@@ -124,17 +128,17 @@ public sealed class ConstantFoldingTests
         public struct int32 : Add<int32>, Sub<int32>, Mul<int32>, Div<int32>, Rem<int32>,
                               Eq<int32>, Neq<int32>, Lt<int32>, Le<int32>, Gt<int32>, Ge<int32>
         {
-            [IntrinsicFunction("Int32.Add(Int32, Int32)")] func Add.Add(int32 l, int32 r) -> int32;
-            [IntrinsicFunction("Int32.Subtract(Int32, Int32)")] func Sub.Sub(int32 l, int32 r) -> int32;
-            [IntrinsicFunction("Int32.Multiply(Int32, Int32)")] func Mul.Mul(int32 l, int32 r) -> int32;
-            [IntrinsicFunction("Int32.Divide(Int32, Int32)")] func Div.Div(int32 l, int32 r) -> int32;
-            [IntrinsicFunction("Int32.Remainder(Int32, Int32)")] func Rem.Rem(int32 l, int32 r) -> int32;
-            [IntrinsicFunction("Int32.Equals(Int32, Int32)")] func Eq.Eq(int32 l, int32 r) -> bool;
-            [IntrinsicFunction("Int32.NotEquals(Int32, Int32)")] func Neq.Neq(int32 l, int32 r) -> bool;
-            [IntrinsicFunction("Int32.LessThan(Int32, Int32)")] func Lt.Lt(int32 l, int32 r) -> bool;
-            [IntrinsicFunction("Int32.LessThanOrEqual(Int32, Int32)")] func Le.Le(int32 l, int32 r) -> bool;
-            [IntrinsicFunction("Int32.GreaterThan(Int32, Int32)")] func Gt.Gt(int32 l, int32 r) -> bool;
-            [IntrinsicFunction("Int32.GreaterThanOrEqual(Int32, Int32)")] func Ge.Ge(int32 l, int32 r) -> bool;
+            [IntrinsicFunction("Int32.Add(Int32, Int32)")] func Add.Add(this, int32 r) -> int32;
+            [IntrinsicFunction("Int32.Subtract(Int32, Int32)")] func Sub.Sub(this, int32 r) -> int32;
+            [IntrinsicFunction("Int32.Multiply(Int32, Int32)")] func Mul.Mul(this, int32 r) -> int32;
+            [IntrinsicFunction("Int32.Divide(Int32, Int32)")] func Div.Div(this, int32 r) -> int32;
+            [IntrinsicFunction("Int32.Remainder(Int32, Int32)")] func Rem.Rem(this, int32 r) -> int32;
+            [IntrinsicFunction("Int32.Equals(Int32, Int32)")] func Eq.Eq(this, int32 r) -> bool;
+            [IntrinsicFunction("Int32.NotEquals(Int32, Int32)")] func Neq.Neq(this, int32 r) -> bool;
+            [IntrinsicFunction("Int32.LessThan(Int32, Int32)")] func Lt.Lt(this, int32 r) -> bool;
+            [IntrinsicFunction("Int32.LessThanOrEqual(Int32, Int32)")] func Le.Le(this, int32 r) -> bool;
+            [IntrinsicFunction("Int32.GreaterThan(Int32, Int32)")] func Gt.Gt(this, int32 r) -> bool;
+            [IntrinsicFunction("Int32.GreaterThanOrEqual(Int32, Int32)")] func Ge.Ge(this, int32 r) -> bool;
             [IntrinsicFunction("Int32.<i32>")] public literal i32(int v);
         }
 

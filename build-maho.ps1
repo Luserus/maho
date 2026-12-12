@@ -166,44 +166,13 @@ function Publish-Target([string]$rid, [string]$outDir) {
     dotnet publish "$CliProject" -c $config -o "$toolsDir" @toolsArgs --nologo -v q
     dotnet publish "$ServerHostProject" -c $config -o "$toolsDir" @toolsArgs --nologo -v q
 
-    # Create thin maho-ls wrapper delegating to miryo ls (routed through maho-server)
-    if ($rid -like "win-*") {
-        $lsCmd = @"
-@if exist "%~dp0..\..\..\miryo\miryo.exe" (
-  @"%~dp0..\..\..\miryo\miryo.exe" ls %*
-) else if exist "%~dp0..\..\bin\miryo.exe" (
-  @"%~dp0..\..\bin\miryo.exe" ls %*
-) else if exist "%~dp0..\..\miryo\miryo.exe" (
-  @"%~dp0..\..\miryo\miryo.exe" ls %*
-) else (
-  @miryo ls %*
-)
-"@
-        Set-Content -Path (Join-Path $toolsDir "maho-ls.cmd") -Value $lsCmd
-    }
-    else {
-        $lsSh = @"
-#!/usr/bin/env sh
-RESOLVED="`$(readlink -f "`$0" 2>/dev/null || echo "`$0")"
-SCRIPT_DIR="`$(cd -- "`$(dirname -- "`$RESOLVED")" && pwd)"
-for CANDIDATE in "`$SCRIPT_DIR/../../../miryo/miryo" "`$SCRIPT_DIR/../../bin/miryo"; do
-    if [ -x "`$CANDIDATE" ]; then
-        exec "`$CANDIDATE" ls "`$@"
-    fi
-done
-exec miryo ls "`$@"
-"@
-        Set-Content -Path (Join-Path $toolsDir "maho-ls") -Value $lsSh
-    }
-
     $toolManifest = @"
 {
   "version": "$toolVersion",
   "targetCompilerVersion": "$layoutVersion",
   "tools": {
     "mahoc": "mahoc",
-    "maho-server": "maho-server",
-    "maho-ls": "maho-ls"
+    "maho-server": "maho-server"
   }
 }
 "@
@@ -270,30 +239,41 @@ exec miryo ls "`$@"
     if ($rid -like "win-*") {
         Set-Content -Path (Join-Path $shimsDir "mahoc.cmd") -Value "@`"%~dp0..\tools\$layoutVersion\mahoc.exe`" %*"
         Set-Content -Path (Join-Path $shimsDir "maho-server.cmd") -Value "@`"%~dp0..\tools\$layoutVersion\maho-server.exe`" %*"
-        Set-Content -Path (Join-Path $shimsDir "maho-ls.cmd") -Value "@`"%~dp0..\tools\$layoutVersion\maho-ls.cmd`" %*"
     }
     else {
         Set-Content -Path (Join-Path $shimsDir "mahoc") -Value "#!/usr/bin/env sh`nexec `"`$HOME/.maho/tools/$layoutVersion/mahoc`" `"`$@`""
         Set-Content -Path (Join-Path $shimsDir "maho-server") -Value "#!/usr/bin/env sh`nexec `"`$HOME/.maho/tools/$layoutVersion/maho-server`" `"`$@`""
-        Set-Content -Path (Join-Path $shimsDir "maho-ls") -Value "#!/usr/bin/env sh`nexec `"`$HOME/.maho/tools/$layoutVersion/maho-ls`" `"`$@`""
     }
 
     # 7. Generate miryo.config inside miryo folder alongside miryo
     $configContent = @"
-# Miryo Toolchain Configuration
+# Miryo Manager Configuration
+
+[toolchain]
+default_version = "$layoutVersion"
+channel = "stable"
+verify_checksums = true
+allow_colocated_tool_binaries = false
+
+[repositories]
+default_url = "https://github.com/Luserus/maho/releases"
+github = "https://github.com/Luserus/maho/releases"
 
 [tools]
 mahoc = ["../maho/tools/$layoutVersion/mahoc", "../maho/shims/mahoc", "mahoc"]
 mahoc_server = ["../maho/tools/$layoutVersion/maho-server", "../maho/shims/maho-server", "maho-server"]
 mahoc_compiler = ["../maho/compiler/$layoutVersion"]
+server_manager = ["../maho/server/server-manager", "server-manager"]
 
 [templates]
-bin_template = "EntryFile : `"src/Program.mh`";\nImplicitTopLevel : true;\n"
-lib_template = "EntryFile : `"src/Lib.mh`";\nImplicitTopLevel : false;\n"
+bin_template = "Name: `"{project_name}`"\nOutputType: bin\nEntryFile: `"src/Program.mh`"\nImplicitTopLevel: true\n"
+lib_template = "Name: `"{project_name}`"\nOutputType: lib\nEntryFile: `"src/Lib.mh`"\nImplicitTopLevel: false\n"
 bin_source_path = "src/Program.mh"
-bin_source = "println(`"Hello from Maho!`");\n"
+bin_source = "println(`"Hello from {project_name}!`");\n"
 lib_source_path = "src/Lib.mh"
-lib_source = "public struct Lib;\n"
+lib_source = "public struct {module_name};\n"
+workspace_template = "Name: `"{workspace_name}`"\nVersion: `"0.1.0`"\nToolchainVersion: `"{toolchain_version}`"\n\nMembers: []\n"
+workspace_root_template = "Name: `"{workspace_name}`"\nRoot: true\nVersion: `"0.1.0`"\nToolchainVersion: `"{toolchain_version}`"\n\nMembers: []\nTargetDirectory: `"target`"\nBinDirectory: `"bin`"\n"
 gitignore = "target/\nbin/\nobj/\n"
 "@
     Set-Content -Path (Join-Path $miryoDir "miryo.config") -Value $configContent

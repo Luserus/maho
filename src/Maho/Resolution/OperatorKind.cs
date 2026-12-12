@@ -82,6 +82,8 @@ internal enum OperatorKind
     Dereference,
     /// <summary>Indirect member access operator (<c>-&gt;</c>).</summary>
     IndirectMemberAccess,
+    /// <summary>Mutable indirect member access operator (<c>ArrowMut&lt;TReturn&gt;</c>).</summary>
+    IndirectMemberAccessMut,
 
     // Indexers
     /// <summary>Index accessor getter (<c>x[i]</c>).</summary>

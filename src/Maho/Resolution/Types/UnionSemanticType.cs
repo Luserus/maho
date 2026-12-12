@@ -14,12 +14,16 @@ internal sealed class UnionSemanticType : SemanticType
     public override bool IsResolved => Variants.Count > 0 && Variants.All(v => v.IsResolved);
     public override bool IsError => Variants.Any(v => v.IsError);
 
+    /// <summary>Initializes a union semantic type after flattening, deduplicating, and sorting its variants.</summary>
+    /// <param name="variants">The constituent variant types to normalize.</param>
+    /// <param name="isUntagged">Whether the union is untagged (<c>untagged (A | B)</c>).</param>
     internal UnionSemanticType(IReadOnlyList<TypeRef> variants, bool isUntagged = false)
     {
         Variants = NormalizeVariants(variants);
         IsUntagged = isUntagged;
     }
 
+    /// <summary>Flattens nested union variants, removes duplicates, and sorts variants canonically by string representation.</summary>
     private static List<TypeRef> NormalizeVariants(IReadOnlyList<TypeRef> inputs)
     {
         var flat = new List<TypeRef>();
@@ -50,6 +54,7 @@ internal sealed class UnionSemanticType : SemanticType
         return distinct;
     }
 
+    /// <inheritdoc/>
     public override bool Equals(SemanticType? other)
     {
         if (other is not UnionSemanticType union || IsUntagged != union.IsUntagged || Variants.Count != union.Variants.Count)
@@ -64,6 +69,7 @@ internal sealed class UnionSemanticType : SemanticType
         return true;
     }
 
+    /// <inheritdoc/>
     public override int GetHashCode()
     {
         var hash = new HashCode();
@@ -77,12 +83,14 @@ internal sealed class UnionSemanticType : SemanticType
         return hash.ToHashCode();
     }
 
+    /// <inheritdoc/>
     public override string ToString()
     {
         string repr = Variants.Count == 1 ? $"({Variants[0]} |)" : $"({string.Join(" | ", Variants)})";
         return IsUntagged ? $"untagged {repr}" : repr;
     }
 
+    /// <inheritdoc/>
     public override string ToDisplayString(ResolutionContext? context = null)
     {
         string repr = Variants.Count == 1

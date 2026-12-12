@@ -24,7 +24,7 @@ public sealed class AliasAndReferenceCombinationsTests
         [IntrinsicType("Int32")]
         public struct Int32 { [IntrinsicFunction("Int32.<i32>")] public literal i32(int v); }
         [IntrinsicType("NUInt")]
-        public struct nuint { [IntrinsicFunction("NUInt.<nuint>")] public literal nuint(int v); }
+        public struct nuint { [IntrinsicFunction("NUInt.<nu>")] public literal nu(int v); }
         [IntrinsicType("Never")]
         public struct Never;
 
@@ -53,8 +53,8 @@ public sealed class AliasAndReferenceCombinationsTests
         public struct Str
         {
             uint8[] data;
-            [IntrinsicFunction("Str.<str>")]
-            public literal str(str v) -> Str&;
+            [IntrinsicFunction("Str.<s>")]
+            public literal s(str v) -> Str&'static;
         }
 
         [IntrinsicType("Reference")]
@@ -122,7 +122,7 @@ public sealed class AliasAndReferenceCombinationsTests
         }
 
         [IntrinsicType("ValueType")]
-        public unsealed struct ValType : AddressOf<(derived ValType)&>, AddressOfMut<(derived ValType) mut&>
+        public unsealed struct ValType : AddressOf<(derive ValType)&>, AddressOfMut<(derive ValType) mut&>
         {
             [IntrinsicFunction("ValueType.AddressOf()")]
             func AddressOf.AddressOf(this&) -> ValType&;
@@ -632,28 +632,28 @@ public sealed class AliasAndReferenceCombinationsTests
             [IntrinsicType("Bool")]
             public struct Bool;
 
-            public interface LessThanOrEqual<TResult, TLeft, TRight>
+            public interface LessThanOrEqual<TResult, TRight>
             {
                 [OperatorFunction("LessThanOrEqual")]
-                func LessThanOrEqual(TLeft lhs, TRight rhs) -> TResult;
+                func LessThanOrEqual(this, TRight rhs) -> TResult;
             }
 
-            public interface GreaterThanOrEqual<TResult, TLeft, TRight>
+            public interface GreaterThanOrEqual<TResult, TRight>
             {
                 [OperatorFunction("GreaterThanOrEqual")]
-                func GreaterThanOrEqual(TLeft lhs, TRight rhs) -> TResult;
+                func GreaterThanOrEqual(this, TRight rhs) -> TResult;
             }
 
-            public struct Number : LessThanOrEqual<Bool, Number, Number>,
-                                  GreaterThanOrEqual<Bool, Number, Number>
+            public struct Number : LessThanOrEqual<Bool, Number>,
+                                  GreaterThanOrEqual<Bool, Number>
             {
-                func LessThanOrEqual.LessThanOrEqual(Number lhs, Number rhs) -> Bool
+                func LessThanOrEqual.LessThanOrEqual(this, Number rhs) -> Bool
                 {
                     Bool b = default;
                     return b;
                 }
 
-                func GreaterThanOrEqual.GreaterThanOrEqual(Number lhs, Number rhs) -> Bool
+                func GreaterThanOrEqual.GreaterThanOrEqual(this, Number rhs) -> Bool
                 {
                     Bool b = default;
                     return b;
@@ -737,10 +737,10 @@ public sealed class AliasAndReferenceCombinationsTests
                 func Move(this mut&, T mut& src) -> () {}
             }
 
-            public interface Addition<TResult, TLeft, TRight>
+            public interface Addition<TResult, TRight>
             {
                 [OperatorFunction("Addition")]
-                func Add(TLeft lhs, TRight rhs) -> TResult;
+                func Add(this, TRight rhs) -> TResult;
             }
 
             public struct MoveVec : Move
@@ -750,16 +750,17 @@ public sealed class AliasAndReferenceCombinationsTests
             """;
 
         var validRefOp = Compilation.FromSource(opsPrelude + """
-            public extension MoveVec& : Addition<MoveVec, MoveVec&, MoveVec&>
+            public extension MoveVec& : Addition<MoveVec, MoveVec&>
             {
-                func Addition.Add(MoveVec& lhs, MoveVec& rhs) -> MoveVec
+                func Addition.Add(this, MoveVec& rhs) -> MoveVec
                 {
-                    return new MoveVec { x = lhs->x };
+                    return new MoveVec { x = this->x };
                 }
             }
 
             public func SumMovedByRef(MoveVec a, MoveVec b) -> MoveVec
             {
+                MoveVec first = &a + &b;
                 return &a + &b;
             }
             """);
@@ -767,12 +768,18 @@ public sealed class AliasAndReferenceCombinationsTests
         Assert.False(validRefOp.HasErrors, string.Join("\n", validRefOp.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
 
         var badMoveAliasOp = Compilation.FromSource(opsPrelude + """
-            public extension MoveVec : Addition<MoveVec, MoveVec, MoveVec>
+            public extension MoveVec : Addition<MoveVec, MoveVec>
             {
-                func Addition.Add(MoveVec lhs, MoveVec rhs) -> MoveVec
+                func Addition.Add(this, MoveVec rhs) -> MoveVec
                 {
-                    return lhs;
+                    return this;
                 }
+            }
+
+            public func ReuseMovedValueFails(MoveVec a, MoveVec b) -> MoveVec
+            {
+                MoveVec first = a + b;
+                return a;
             }
 
             public func BadAliasPlus(MoveVec& p, MoveVec& q) -> MoveVec
@@ -783,6 +790,7 @@ public sealed class AliasAndReferenceCombinationsTests
             """);
 
         Assert.True(badMoveAliasOp.HasErrors);
+        Assert.Contains(badMoveAliasOp.Diagnostics, d => d.Code == "MH1000" || d.Code == "MH1001" || d.Code == "MH1002" || d.Code == "MH1003");
         Assert.Equal(2, badMoveAliasOp.Diagnostics.Count(d => d.Code == "MH1005"));
     }
 
@@ -852,7 +860,7 @@ public sealed class AliasAndReferenceCombinationsTests
 
         var badUnparenthesizedDerived = Compilation.FromSource(CompilerTestBed.FullPrelude + """
             public interface IWrap<T>;
-            public unsealed struct Node : IWrap<derived Node&>;
+            public unsealed struct Node : IWrap<derive Node&>;
             """);
         Assert.Contains(badUnparenthesizedDerived.Diagnostics, d => d.Code == "MH0595");
     }
@@ -861,15 +869,15 @@ public sealed class AliasAndReferenceCombinationsTests
     public void AliasParameters_ShareReferenceAbiAndSyntax_AndActAsDereferencedAliasesInBody()
     {
         var validSource = CompilerTestBed.FullPrelude + """
-            public interface Addition<TResult, TLeft, TRight>
+            public interface Addition<TResult, TRight>
             {
                 [OperatorFunction("Addition")]
-                func Add(TLeft lhs, TRight rhs) -> TResult;
+                func Add(this, TRight rhs) -> TResult;
             }
 
-            public extension int32 : Addition<int32, int32, int32>
+            public extension int32 : Addition<int32, int32>
             {
-                func Addition.Add(int32 lhs, int32 rhs) -> int32 { return lhs; }
+                func Addition.Add(this, int32 rhs) -> int32 { return this; }
             }
 
             public interface IAdder
@@ -948,15 +956,15 @@ public sealed class AliasAndReferenceCombinationsTests
         Assert.Equal("func(Pair mut&, int32) -> int32", mutateFn.Type.ToDisplayString(ctx));
 
         var invalidSource = CompilerTestBed.FullPrelude + """
-            public interface Addition<TResult, TLeft, TRight>
+            public interface Addition<TResult, TRight>
             {
                 [OperatorFunction("Addition")]
-                func Add(TLeft lhs, TRight rhs) -> TResult;
+                func Add(this, TRight rhs) -> TResult;
             }
 
-            public extension int32 : Addition<int32, int32, int32>
+            public extension int32 : Addition<int32, int32>
             {
-                func Addition.Add(int32 lhs, int32 rhs) -> int32 { return lhs; }
+                func Addition.Add(this, int32 rhs) -> int32 { return this; }
             }
 
             public struct NoCopy : Move

@@ -28,6 +28,7 @@ internal enum SymbolKind : byte
     Constant,
     Label,
     Macro,
+    ProcMacro,
     EnumVariant,
     Extension,
     /// <summary> Symbolic module identity (<c>ModA::</c> or <c>extern using Disamb;</c>). </summary>

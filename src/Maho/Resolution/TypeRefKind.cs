@@ -36,5 +36,7 @@ internal enum TypeRefKind : byte
     /// <summary>Never / bottom type (<c>Std.Never</c>).</summary>
     Never,
     /// <summary>Storage alias type (<c>ref T</c> or <c>mut ref T</c>).</summary>
-    Alias
+    Alias,
+    /// <summary>Lifetime argument (<c>'a</c>, <c>'static</c>).</summary>
+    Lifetime
 }

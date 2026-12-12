@@ -9,7 +9,7 @@ using Maho.Text;
 
 namespace Maho.Resolution;
 
-internal sealed class ResolutionContext
+internal sealed partial class ResolutionContext
 {
     public IReadOnlyList<SyntaxTree> SyntaxTrees { get; }
     public ResolvedTree ResolvedTree { get; }
@@ -33,13 +33,21 @@ internal sealed class ResolutionContext
     public List<SymbolHandle> StaticConstructors { get; } = [];
     public SymbolHandle? EntryPoint { get; internal set; }
     public List<ParameterSymbol> ParameterSymbols { get; } = [];
+    private readonly List<LocalVariableSymbol> standaloneLocalVariables = [];
     public IEnumerable<LocalVariableSymbol> LocalVariableSymbols =>
-        FunctionSymbols.SelectMany(f => f.LocalVariables).Concat(MethodSymbols.SelectMany(m => m.LocalVariables));
+        FunctionSymbols.SelectMany(f => f.LocalVariables)
+            .Concat(MethodSymbols.SelectMany(m => m.LocalVariables))
+            .Concat(ProcMacroSymbols.SelectMany(p => p.LocalVariables))
+            .Concat(standaloneLocalVariables);
+    private int standaloneLocalID;
     public List<PropertySymbol> PropertySymbols { get; } = [];
     public List<GenericParameterSymbol> GenericParameterSymbols { get; } = [];
     public List<LabelSymbol> LabelSymbols { get; } = [];
     public List<AliasSymbol> AliasSymbols { get; } = [];
     public List<MacroSymbol> MacroSymbols { get; } = [];
+    public List<ProcMacroSymbol> ProcMacroSymbols { get; } = [];
+    internal Macros.IProcMacroEvaluator? ProcMacroEvaluator { get; set; }
+    public HashSet<string> DeriveHelperAttributes { get; } = new(StringComparer.Ordinal);
     public List<EnumVariantSymbol> EnumVariantSymbols { get; } = [];
 
     public SymbolSink SinkSymbols { get; } = new();
@@ -125,15 +133,16 @@ internal sealed class ResolutionContext
     public List<Scope> Scopes { get; }
     public Scope GlobalScope => Scopes[0];
     private Dictionary<SyntaxNode, Scope> SyntaxScopes { get; } = [];
-    private readonly Dictionary<SyntaxNode, HygieneId> nodeHygiene = [];
+    public SyntaxContextTable SyntaxContexts { get; } = new();
+    private readonly Dictionary<SyntaxNode, SyntaxContextId> nodeSyntaxContexts = [];
     private readonly Dictionary<Expression, TypeRef> expressionTypes = [];
     private readonly Dictionary<SymbolHandle, ControlFlow.ControlFlowGraph> controlFlowGraphs = [];
     private readonly Dictionary<SymbolHandle, OwnershipFacts> ownershipFacts = [];
     private readonly Dictionary<string, Dictionary<SyntaxNode, SymbolHandle>> treeNodeSymbols = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, Dictionary<Expression, TypeRef>> treeExpressionTypes = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<string, Dictionary<LiteralExpression, Text.ResolvedLiteralInfo>> treeLiteralInfos = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, Dictionary<LiteralExpression, ResolvedLiteralInfo>> treeLiteralInfos = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, List<ResolvedTree.MacroInvocationSite>> treeMacroInvocations = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<LiteralExpression, Text.ResolvedLiteralInfo> literalInfos = [];
+    private readonly Dictionary<LiteralExpression, ResolvedLiteralInfo> literalInfos = [];
     private readonly Dictionary<Expression, ConstantValue> constantValues = [];
 
     /// <summary> Records an expanded macro or literal-macro invocation span against its originating syntax tree. </summary>
@@ -161,10 +170,12 @@ internal sealed class ResolutionContext
             list = [];
             treeMacroInvocations[targetPath] = list;
         }
-        list.Add(site);
+        if (!list.Contains(site))
+            list.Add(site);
     }
 
-    public void SetLiteralInfo(LiteralExpression literal, Text.ResolvedLiteralInfo info)
+    /// <summary> Records resolved literal metadata for <paramref name="literal"/> and associates it with the current syntax tree path. </summary>
+    public void SetLiteralInfo(LiteralExpression literal, ResolvedLiteralInfo info)
     {
         literalInfos[literal] = info;
         if (CurrentTreeFilePath != null)
@@ -178,13 +189,17 @@ internal sealed class ResolutionContext
         }
     }
 
-    public bool TryGetLiteralInfo(LiteralExpression literal, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out Maho.Text.ResolvedLiteralInfo? info) =>
+    /// <summary> Attempts to retrieve resolved literal metadata for a <see cref="LiteralExpression"/>. </summary>
+    public bool TryGetLiteralInfo(LiteralExpression literal, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out ResolvedLiteralInfo? info) =>
         literalInfos.TryGetValue(literal, out info);
 
+    /// <summary> Stores a folded compile-time <see cref="ConstantValue"/> for <paramref name="expr"/>. </summary>
     public void SetConstantValue(Expression expr, ConstantValue value) => constantValues[expr] = value;
+    /// <summary> Attempts to retrieve a folded compile-time <see cref="ConstantValue"/> for <paramref name="expr"/>. </summary>
     public bool TryGetConstantValue(Expression expr, out ConstantValue value) => constantValues.TryGetValue(expr, out value);
     public IReadOnlyDictionary<Expression, ConstantValue> ConstantValues => constantValues;
 
+    /// <summary> Records the resolved semantic type of <paramref name="expr"/> and tracks it under the current syntax tree path. </summary>
     public void SetExpressionType(Expression expr, TypeRef type)
     {
         expressionTypes[expr] = type;
@@ -199,15 +214,19 @@ internal sealed class ResolutionContext
         }
     }
 
+    /// <summary> Retrieves the resolved semantic type of <paramref name="expr"/>, or <see langword="null"/> if none is recorded. </summary>
     public TypeRef? GetExpressionType(Expression expr) =>
         expressionTypes.TryGetValue(expr, out var type) ? type : null;
 
+    /// <summary> Retrieves the resolved semantic type of <paramref name="expr"/>, returning <see cref="TypeRef.Error"/> if none is recorded. </summary>
     public TypeRef GetRequiredExpressionType(Expression expr) =>
         expressionTypes.TryGetValue(expr, out var type) ? type : TypeRef.Error;
 
+    /// <summary> Stores the constructed <see cref="ControlFlow.ControlFlowGraph"/> for a callable symbol handle. </summary>
     public void SetControlFlowGraph(SymbolHandle handle, ControlFlow.ControlFlowGraph cfg) =>
         controlFlowGraphs[handle] = cfg;
 
+    /// <summary> Attempts to retrieve the <see cref="ControlFlow.ControlFlowGraph"/> associated with <paramref name="handle"/>. </summary>
     public bool TryGetControlFlowGraph(SymbolHandle handle, out ControlFlow.ControlFlowGraph? cfg) =>
         controlFlowGraphs.TryGetValue(handle, out cfg);
 
@@ -216,29 +235,48 @@ internal sealed class ResolutionContext
     /// <summary> Gets lowered ownership bodies and their fixed-point initialization facts. </summary>
     public IReadOnlyDictionary<SymbolHandle, OwnershipFacts> OwnershipFacts => ownershipFacts;
 
+    /// <summary> Stores ownership and initialization analysis facts for a callable symbol handle. </summary>
     public void SetOwnershipFacts(SymbolHandle handle, OwnershipFacts facts) => ownershipFacts[handle] = facts;
 
+    /// <summary> Attempts to retrieve ownership and initialization facts for <paramref name="handle"/>. </summary>
     public bool TryGetOwnershipFacts(SymbolHandle handle, out OwnershipFacts? facts) =>
         ownershipFacts.TryGetValue(handle, out facts);
 
-    public void RegisterHygiene(SyntaxNode node, HygieneId hygiene) => nodeHygiene[node] = hygiene;
+    /// <summary> Associates a syntax node with its macro hygiene <see cref="SyntaxContextId"/>. </summary>
+    public void RegisterSyntaxContext(SyntaxNode node, SyntaxContextId syntaxContext) => nodeSyntaxContexts[node] = syntaxContext;
 
-    public HygieneId GetHygiene(SyntaxNode? node)
+    /// <summary>
+    /// Retrieves the <see cref="SyntaxContextId"/> for <paramref name="node"/> or its underlying name token, defaulting to <see cref="SyntaxContextId.Root"/>.
+    /// </summary>
+    public SyntaxContextId GetSyntaxContext(SyntaxNode? node)
     {
         if (node is null)
-            return HygieneId.Root;
+            return SyntaxContextId.Root;
 
-        if (nodeHygiene.TryGetValue(node, out var hygiene))
-            return hygiene;
+        if (nodeSyntaxContexts.TryGetValue(node, out var syntaxContext))
+            return syntaxContext;
 
-        if (node is NamedExpression named && nodeHygiene.TryGetValue(named.Identifier, out var idHygiene))
-            return idHygiene;
+        if (node is NamedExpression named && nodeSyntaxContexts.TryGetValue(named.Identifier, out var idContext))
+            return idContext;
 
-        if (node is SimpleName simple && nodeHygiene.TryGetValue(simple.Name, out var nameHygiene))
-            return nameHygiene;
+        if (node is SimpleName simple && nodeSyntaxContexts.TryGetValue(simple.Name, out var nameContext))
+            return nameContext;
 
-        return HygieneId.Root;
+        if (node is GenericName generic && nodeSyntaxContexts.TryGetValue(generic.Name, out var genContext))
+            return genContext;
+
+        if (node is SimpleType simpleType && nodeSyntaxContexts.TryGetValue(simpleType.Name, out var simpleTypeCtx))
+            return simpleTypeCtx;
+
+        if (node is GenericType genericType && nodeSyntaxContexts.TryGetValue(genericType.Name, out var genTypeCtx))
+            return genTypeCtx;
+
+        return SyntaxContextId.Root;
     }
+
+    /// <summary> Builds a <see cref="SymbolPart"/> from <paramref name="token"/> and <paramref name="arity"/> tagged with its registered syntax context. </summary>
+    public SymbolPart GetScopedSymbolPart(Token token, int arity = 0) =>
+        new(token, arity, GetSyntaxContext(token));
 
     /// <summary> Other projects or modules referenced by this compilation unit. </summary>
     public IReadOnlyList<ResolutionContext> ReferencedProjects { get; }
@@ -265,6 +303,9 @@ internal sealed class ResolutionContext
 
     private readonly Dictionary<int, ResolutionContext> referencedContextsByProjectId = [];
 
+    /// <summary>
+    /// Recursively searches referenced project contexts for the <see cref="ResolutionContext"/> matching <paramref name="projectId"/>, caching hits.
+    /// </summary>
     public bool TryGetReferencedContext(int projectId, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out ResolutionContext? context)
     {
         if (referencedContextsByProjectId.TryGetValue(projectId, out context))
@@ -290,6 +331,7 @@ internal sealed class ResolutionContext
         return false;
     }
 
+    /// <summary> Tags <paramref name="symbol"/> with this context's <see cref="ProjectId"/> and returns it. </summary>
     private T TrackSymbol<T>(T symbol) where T : Symbol
     {
         symbol.ProjectId = ProjectId;
@@ -311,7 +353,21 @@ internal sealed class ResolutionContext
     private int labelID;
     private int aliasID;
     private int macroID;
+    private int procMacroID;
 
+    /// <summary>
+    /// Initializes a new <see cref="ResolutionContext"/> for resolving a set of syntax trees, optionally seeding state from a <paramref name="baseContext"/> and initializing referenced projects.
+    /// </summary>
+    /// <param name="syntaxTrees">The syntax trees belonging to this compilation unit.</param>
+    /// <param name="resolvedTree">Optional resolved tree for recording AST-to-symbol bindings.</param>
+    /// <param name="globalNamespace">Optional root namespace trie node.</param>
+    /// <param name="scopes">Optional pre-populated list of lexical scopes.</param>
+    /// <param name="referencedProjects">Referenced project contexts providing external modules.</param>
+    /// <param name="diagnostics">Diagnostics manager for reporting resolution errors and warnings.</param>
+    /// <param name="options">Compilation options controlling module naming, recursion limits, and references.</param>
+    /// <param name="discoveredIntrinsics">Optional pre-discovered compiler intrinsics.</param>
+    /// <param name="discoveredOperators">Optional pre-discovered operator mappings.</param>
+    /// <param name="baseContext">Optional prior context whose symbol tables, modules, and options are cloned/inherited.</param>
     public ResolutionContext(
         IReadOnlyList<SyntaxTree> syntaxTrees,
         ResolvedTree? resolvedTree = null,
@@ -334,6 +390,9 @@ internal sealed class ResolutionContext
         GlobalNamespace = globalNamespace ?? baseContext?.GlobalNamespace ?? new NamespaceTrieNode();
         Scopes = scopes ?? baseContext?.Scopes ?? [new Scope(null)];
         GlobalScope.GlobalNamespace = GlobalNamespace;
+        GlobalScope.OwnerContext = this;
+        if (baseContext is not null)
+            SyntaxContexts = baseContext.SyntaxContexts;
 
         if (baseContext is not null)
         {
@@ -352,6 +411,7 @@ internal sealed class ResolutionContext
             LabelSymbols.AddRange(baseContext.LabelSymbols);
             AliasSymbols.AddRange(baseContext.AliasSymbols);
             MacroSymbols.AddRange(baseContext.MacroSymbols);
+            ProcMacroSymbols.AddRange(baseContext.ProcMacroSymbols);
             EnumVariantSymbols.AddRange(baseContext.EnumVariantSymbols);
             ExtensionSymbols.AddRange(baseContext.ExtensionSymbols);
         }
@@ -386,6 +446,7 @@ internal sealed class ResolutionContext
         labelID = LabelSymbols.Count;
         aliasID = AliasSymbols.Count;
         macroID = MacroSymbols.Count;
+        procMacroID = ProcMacroSymbols.Count;
         enumVariantID = EnumVariantSymbols.Count;
         extensionID = ExtensionSymbols.Count;
 
@@ -406,6 +467,9 @@ internal sealed class ResolutionContext
             InitializeProjectReferences();
     }
 
+    /// <summary>
+    /// Merges namespaces, imports global scopes, registers module aliases, and inherits derive helper attributes from all referenced projects.
+    /// </summary>
     private void InitializeProjectReferences()
     {
         for (int i = 0; i < ReferencedProjects.Count; i++)
@@ -437,12 +501,17 @@ internal sealed class ResolutionContext
 
             if (!string.IsNullOrWhiteSpace(alias))
                 ExternAliasesByName[alias] = moduleSym;
+
+            foreach (var dh in project.DeriveHelperAttributes)
+                DeriveHelperAttributes.Add(dh);
         }
     }
 
+    /// <summary> Returns <see langword="true"/> if <paramref name="s"/> represents a type, nested type, generic parameter, or alias symbol. </summary>
     internal static bool IsTypeSymbol(Symbol s) =>
         s is TypeSymbol or NestedTypeSymbol or GenericParameterSymbol or AliasSymbol;
 
+    /// <summary> Enumerates this context and all transitively referenced project contexts in breadth-first order without duplicates. </summary>
     internal IEnumerable<ResolutionContext> GetAllModules()
     {
         var visited = new HashSet<int>();
@@ -462,6 +531,13 @@ internal sealed class ResolutionContext
         }
     }
 
+    /// <summary>
+    /// Resolves a module scope qualifier token (such as <c>global</c>, an <c>extern using</c> alias, or a module name) to matching target module contexts.
+    /// </summary>
+    /// <param name="qualifier">The qualifier token preceding <c>::</c>.</param>
+    /// <param name="scope">The lexical scope where the qualified reference appears.</param>
+    /// <param name="isGlobalSelf">Outputs <see langword="true"/> if <paramref name="qualifier"/> is the <c>global</c> keyword.</param>
+    /// <returns>The matching <see cref="ResolutionContext"/> instances.</returns>
     internal IReadOnlyList<ResolutionContext> ResolveModuleTargets(Token qualifier, Scope scope, out bool isGlobalSelf)
     {
         if (qualifier.MatchingKind == MatchingKeywordKind.Global)
@@ -487,13 +563,25 @@ internal sealed class ResolutionContext
         return list;
     }
 
+    /// <summary>
+    /// Resolves a module-qualified member path (e.g. <c>Mod::Ns.Member</c>) across matching target modules, reporting ambiguity if multiple modules match.
+    /// </summary>
+    /// <param name="qualifier">The module qualifier token.</param>
+    /// <param name="memberPath">The member path following <c>::</c>.</param>
+    /// <param name="scope">The lexical scope of the reference.</param>
+    /// <param name="typesOnly">If <see langword="true"/>, restricts terminal matches to type symbols.</param>
+    /// <param name="diagnosticSpan">The source span used for ambiguity diagnostics.</param>
+    /// <param name="diagnosticSource">The source text used for ambiguity diagnostics.</param>
+    /// <param name="reportAmbiguity">Whether to emit an ambiguity diagnostic when multiple modules contain matches.</param>
+    /// <param name="isAmbiguousAcrossModules">Outputs <see langword="true"/> if matches were found in more than one target module.</param>
+    /// <returns>The resolved symbols from the uniquely matching module, or an empty list on failure or ambiguity.</returns>
     internal IReadOnlyList<Symbol> ResolveScopedSymbols(
         Token qualifier,
         SymbolName memberPath,
         Scope scope,
         bool typesOnly,
-        Maho.Text.TextSpan diagnosticSpan,
-        Maho.Text.SourceText? diagnosticSource,
+        TextSpan diagnosticSpan,
+        SourceText? diagnosticSource,
         bool reportAmbiguity,
         out bool isAmbiguousAcrossModules)
     {
@@ -514,19 +602,25 @@ internal sealed class ResolutionContext
         {
             isAmbiguousAcrossModules = true;
             if (reportAmbiguity)
-                Diagnostics.ReportAmbiguousModuleMember(diagnosticSpan, qualifier.Value, memberPath.ToDisplayString(), diagnosticSource);
+            {
+                var candidates = BuildAmbiguityCandidates(this, matchingGroups.Select(static g => g[0]), includeParamSignature: false);
+                Diagnostics.ReportAmbiguousModuleMember(diagnosticSpan, qualifier.Value, memberPath.ToDisplayString(), diagnosticSource, candidates);
+            }
             return [];
         }
 
         return matchingGroups.Count == 1 ? matchingGroups[0] : [];
     }
 
+    /// <summary>
+    /// Resolves a module-qualified namespace path (e.g. <c>Mod::A.B</c>) across matching target modules, optionally reporting cross-module ambiguity.
+    /// </summary>
     internal List<(ResolutionContext Module, NamespaceTrieNode Node)> ResolveScopedNamespaces(
         Token qualifier,
         SymbolName nsPath,
         Scope scope,
-        Maho.Text.TextSpan diagnosticSpan,
-        Maho.Text.SourceText? diagnosticSource,
+        TextSpan diagnosticSpan,
+        SourceText? diagnosticSource,
         bool reportAmbiguity)
     {
         var targets = ResolveModuleTargets(qualifier, scope, out _);
@@ -553,757 +647,41 @@ internal sealed class ResolutionContext
         }
 
         if (reportAmbiguity && result.Count > 1)
-            Diagnostics.ReportAmbiguousModuleMember(diagnosticSpan, qualifier.Value, nsPath.ToDisplayString(), diagnosticSource);
+        {
+            var candidates = result
+                .Select(r => new AmbiguityCandidate($"{r.Item1.ModuleName}::{nsPath.ToDisplayString()}"))
+                .ToList();
+            Diagnostics.ReportAmbiguousModuleMember(diagnosticSpan, qualifier.Value, nsPath.ToDisplayString(), diagnosticSource, candidates);
+        }
 
         return result;
     }
 
-    internal InterfaceConformance RegisterConformance(
-        TypeRef targetType,
-        TypeRef interfaceType,
-        SymbolHandle interfaceHandle,
-        Accessibility accessibility,
-        SymbolHandle ownerHandle,
-        bool isExtension,
-        BaseTypeItemSyntax? syntax,
-        TypeRef? derivedInterfaceTemplate = null,
-        SymbolHandle? inheritedFromTypeHandle = null)
-    {
-        var unwrappedTargetH = ResolveTargetHandleForConformance(targetType);
-        var unwrappedIfaceH = UnwrapAlias(interfaceHandle);
-        var conformance = new InterfaceConformance(
-            nextConformanceSerial++,
-            targetType,
-            interfaceType,
-            unwrappedIfaceH,
-            accessibility,
-            ownerHandle,
-            isExtension,
-            ModuleName,
-            ProjectId,
-            syntax,
-            derivedInterfaceTemplate,
-            inheritedFromTypeHandle);
-
-        Conformances.Add(conformance);
-        if (unwrappedTargetH != default)
-        {
-            if (!conformancesByTarget.TryGetValue(unwrappedTargetH, out var list))
-            {
-                list = [];
-                conformancesByTarget[unwrappedTargetH] = list;
-            }
-            list.Add(conformance);
-        }
-
-        return conformance;
-    }
-
-    internal void CollectConformancesForTarget(
-        SymbolHandle targetTypeHandle,
-        List<InterfaceConformance> destination)
-    {
-        var visitedProjects = new HashSet<int>();
-        CollectFromProject(this);
-
-        void CollectFromProject(ResolutionContext proj)
-        {
-            if (!visitedProjects.Add(proj.ProjectId))
-                return;
-
-            if (proj.conformancesByTarget.TryGetValue(targetTypeHandle, out var localList))
-                destination.AddRange(localList);
-
-            foreach (var dep in proj.ReferencedProjects)
-                CollectFromProject(dep);
-        }
-    }
-
-    internal bool HasAnyConformance(SymbolHandle sourceHandle, SymbolHandle interfaceHandle, GenericSemanticType? superGen = null)
-    {
-        var visited = new HashSet<SymbolHandle>();
-        return CheckRecursive(UnwrapAlias(sourceHandle));
-
-        bool CheckRecursive(SymbolHandle h)
-        {
-            if (!visited.Add(h))
-                return false;
-
-            var list = new List<InterfaceConformance>();
-            CollectConformancesForTarget(h, list);
-            foreach (var conf in list)
-            {
-                if (conf.InterfaceHandle == interfaceHandle || TypeRef.IsSubtypeOf(conf.InterfaceHandle, interfaceHandle, this))
-                {
-                    if (superGen is not null && conf.InterfaceType.SpecialType is GenericSemanticType confGen)
-                    {
-                        if (!confGen.Equals(superGen))
-                            continue;
-                    }
-                    return true;
-                }
-            }
-
-            IReadOnlyList<TypeRef> bases = (GetSymbol(h)) switch
-            {
-                TypeSymbol ts => ts.BaseTypes,
-                NestedTypeSymbol nts => nts.BaseTypes,
-                _ => []
-            };
-            foreach (var b in bases)
-            {
-                if (b.Handle is { } bh && CheckRecursive(UnwrapAlias(bh)))
-                    return true;
-            }
-            return false;
-        }
-    }
-
-    internal enum ConformanceLookupStatus
-    {
-        NotApplicable,
-        Found,
-        Inaccessible,
-        Ambiguous,
-        AmbiguousModule,
-        NotFound
-    }
-
-    internal readonly record struct ConformanceLookupResult(
-        ConformanceLookupStatus Status,
-        InterfaceConformance? Conformance,
-        IReadOnlyList<InterfaceConformance>? AmbiguousCandidates = null,
-        string? AmbiguousModuleName = null);
-
-    internal SymbolHandle? GetEnclosingOwnerHandle(SymbolHandle containingFunction, Scope? scope)
-    {
-        if (containingFunction != default && GetSymbol(containingFunction) is { } fnSym)
-        {
-            if (fnSym is MethodSymbol m && m.Parent is { } mParent)
-                return mParent;
-            if (fnSym is PropertySymbol p && p.Parent is { } pParent)
-                return pParent;
-        }
-
-        for (var cur = scope; cur is not null; cur = cur.Parent)
-        {
-            if (cur.Parent is { } parentScope)
-            {
-                foreach (var (assoc, childScope) in parentScope.ChildScopes)
-                {
-                    if (!ReferenceEquals(childScope, cur))
-                        continue;
-
-                    if (GetSymbol(assoc) is { } sym)
-                    {
-                        if (sym is ExtensionSymbol or TypeSymbol or NestedTypeSymbol)
-                            return assoc;
-                        if (sym is MethodSymbol m && m.Parent is { } mp)
-                            return mp;
-                        if (sym is PropertySymbol p && p.Parent is { } pp)
-                            return pp;
-                    }
-                }
-            }
-
-            foreach (var ext in ExtensionSymbols)
-            {
-                if (ReferenceEquals(ext.Scope, cur))
-                    return GetHandle(ext);
-            }
-        }
-
-        return null;
-    }
-
-    internal ConformanceLookupResult ResolveInterfaceConformance(
-        TypeRef sourceType,
-        TypeRef expectedInterfaceType,
-        Token? explicitModuleQualifier,
-        Scope? scope,
-        SymbolHandle containingFunction)
-    {
-        var ifaceUnwrapped = UnwrapInterfaceRef(expectedInterfaceType);
-        if (ifaceUnwrapped.Handle is not { } rawIfaceH)
-            return new(ConformanceLookupStatus.NotApplicable, null);
-
-        var ifaceH = UnwrapAlias(rawIfaceH);
-        var ifaceSym = GetSymbol(ifaceH);
-        bool isIfaceTarget = ifaceSym switch
-        {
-            TypeSymbol ts => ts.TypeKind == TypeKind.Interface,
-            NestedTypeSymbol nts => nts.TypeKind == TypeKind.Interface,
-            _ => false
-        };
-        if (!isIfaceTarget)
-            return new(ConformanceLookupStatus.NotApplicable, null);
-
-        var enclosingOwner = GetEnclosingOwnerHandle(containingFunction, scope);
-
-        if (TypeRef.TryGetExplicitConformance(sourceType, out var explicitConf))
-        {
-            if (explicitConf.InterfaceHandle == ifaceH || TypeRef.IsSubtypeOf(explicitConf.InterfaceHandle, ifaceH, this))
-            {
-                if (!IsConformanceAccessible(explicitConf, enclosingOwner))
-                    return new(ConformanceLookupStatus.Inaccessible, explicitConf);
-                return new(ConformanceLookupStatus.Found, explicitConf);
-            }
-        }
-
-        if (TypeRef.TryGetExplicitConformance(expectedInterfaceType, out var destExplicitConf))
-        {
-            if (destExplicitConf.InterfaceHandle == ifaceH || TypeRef.IsSubtypeOf(destExplicitConf.InterfaceHandle, ifaceH, this))
-            {
-                if (!IsConformanceAccessible(destExplicitConf, enclosingOwner))
-                    return new(ConformanceLookupStatus.Inaccessible, destExplicitConf);
-                return new(ConformanceLookupStatus.Found, destExplicitConf);
-            }
-        }
-
-        var concreteTarget = UnwrapConcreteTarget(sourceType);
-        var normalizedTarget = NormalizeTargetTypeForConformance(concreteTarget);
-        var targetH = ResolveTargetHandleForConformance(normalizedTarget);
-        if (targetH == default)
-            return new(ConformanceLookupStatus.NotApplicable, null);
-
-        if (targetH == ifaceH)
-            return new(ConformanceLookupStatus.NotApplicable, null);
-
-        if (GetSymbol(targetH) is GenericParameterSymbol)
-            return new(ConformanceLookupStatus.NotApplicable, null);
-
-        if (GetTypeSymbol(targetH) is { TypeKind: TypeKind.Interface })
-            return new(ConformanceLookupStatus.NotApplicable, null);
-
-        // Gather candidates on targetH (and non-interface linearized superclasses if targetH inherits them)
-        var candidates = new List<InterfaceConformance>();
-        var rawCandidates = new List<InterfaceConformance>();
-        CollectConformancesForTypeHierarchy(targetH, rawCandidates);
-
-        var expectedGen = ifaceUnwrapped.SpecialType as GenericSemanticType;
-        var actualTargetGen = normalizedTarget.SpecialType as GenericSemanticType;
-        foreach (var c in rawCandidates)
-        {
-            if (c.InterfaceHandle != ifaceH && !TypeRef.IsSubtypeOf(c.InterfaceHandle, ifaceH, this))
-                continue;
-
-            var effectiveIfaceType = c.InterfaceType;
-            if (c.IsExtension && GetSymbol(c.OwnerHandle) is ExtensionSymbol ext)
-            {
-                var normalizedExtTarget = NormalizeTargetTypeForConformance(c.TargetType);
-                var extSubs = new Dictionary<SymbolHandle, TypeRef>();
-                if (!ExpressionResolutionPass.TryUnifyExtensionTarget(this, normalizedExtTarget, normalizedTarget, ext.GenericParameters, extSubs))
-                    continue;
-
-                if (extSubs.Count > 0)
-                    effectiveIfaceType = effectiveIfaceType.Substitute(extSubs);
-            }
-            else if (expectedGen is not null &&
-                     actualTargetGen is not null &&
-                     c.TargetType.SpecialType is GenericSemanticType &&
-                     GetSymbol(UnwrapAlias(c.TargetType.Handle ?? default)) is { } confTargetSym)
-            {
-                IReadOnlyList<SymbolHandle> tGps = confTargetSym switch
-                {
-                    TypeSymbol ts => ts.GenericParameters,
-                    NestedTypeSymbol nts => nts.GenericParameters,
-                    _ => []
-                };
-                var subst = BuildGenericSubstitutionForVariadic(tGps, actualTargetGen.TypeArguments);
-                if (subst is not null)
-                    effectiveIfaceType = effectiveIfaceType.Substitute(subst);
-            }
-
-            if (expectedGen is not null && effectiveIfaceType.SpecialType is GenericSemanticType confGen)
-            {
-                if (!AreGenericArgListsEqualForConformance(confGen.TypeArguments, expectedGen.TypeArguments))
-                    continue;
-            }
-
-            candidates.Add(c);
-        }
-
-        if (candidates.Count == 0)
-            return new(ConformanceLookupStatus.NotFound, null);
-
-        // Explicit module qualifier: ModA::Bar / Disamb::Bar / global::Bar
-        if (explicitModuleQualifier is { } qualifierTok)
-        {
-            var targets = ResolveModuleTargets(qualifierTok, scope ?? GlobalScope, out _);
-            var targetIds = new HashSet<int>(targets.Select(t => t.ProjectId));
-            var modFiltered = candidates.Where(c => targetIds.Contains(c.ModuleProjectId)).ToList();
-            if (modFiltered.Count == 0)
-                return new(ConformanceLookupStatus.NotFound, null);
-
-            // Group by module and prefer owner private shadow over non-private within each target module
-            var accessiblePerModule = new List<InterfaceConformance>();
-            InterfaceConformance? inaccessibleInMod = null;
-            foreach (var targetMod in targets)
-            {
-                var inMod = modFiltered.Where(c => c.ModuleProjectId == targetMod.ProjectId).ToList();
-                if (inMod.Count == 0) continue;
-
-                var ownerPrivate = inMod.FirstOrDefault(c => c.Accessibility == Accessibility.Private && IsOwnerMatch(enclosingOwner, c));
-                if (ownerPrivate is not null)
-                {
-                    accessiblePerModule.Add(ownerPrivate);
-                    continue;
-                }
-
-                var acc = inMod.FirstOrDefault(c => IsConformanceAccessible(c, enclosingOwner));
-                if (acc is not null)
-                    accessiblePerModule.Add(acc);
-                else
-                    inaccessibleInMod ??= inMod[0];
-            }
-
-            if (accessiblePerModule.Count > 1)
-                return new(ConformanceLookupStatus.AmbiguousModule, null, accessiblePerModule, qualifierTok.Value);
-            if (accessiblePerModule.Count == 1)
-                return new(ConformanceLookupStatus.Found, accessiblePerModule[0]);
-            return new(ConformanceLookupStatus.Inaccessible, inaccessibleInMod);
-        }
-
-        // Tier 1: Strictly body-local private conformance (shadows higher-visibility conformances outside)
-        if (enclosingOwner is not null)
-        {
-            var tier1 = candidates.FirstOrDefault(c =>
-                c.ModuleProjectId == ProjectId &&
-                c.Accessibility == Accessibility.Private &&
-                IsOwnerMatch(enclosingOwner, c));
-            if (tier1 is not null)
-                return new(ConformanceLookupStatus.Found, tier1);
-        }
-
-        // Tier 2: Current module's non-private conformance (Internal / Protected / Public)
-        InterfaceConformance? inaccessibleFallback = null;
-        foreach (var c in candidates)
-        {
-            if (c.ModuleProjectId == ProjectId && c.Accessibility != Accessibility.Private)
-            {
-                if (IsConformanceAccessible(c, enclosingOwner))
-                    return new(ConformanceLookupStatus.Found, c);
-                inaccessibleFallback ??= c;
-            }
-        }
-
-        // Tier 3: Imported modules' accessible conformances (Public or inherited Protected)
-        var tier3 = new List<InterfaceConformance>();
-        foreach (var c in candidates)
-        {
-            if (c.ModuleProjectId != ProjectId)
-            {
-                if (IsConformanceAccessible(c, enclosingOwner))
-                    tier3.Add(c);
-                else
-                    inaccessibleFallback ??= c;
-            }
-        }
-
-        if (tier3.Count == 1)
-            return new(ConformanceLookupStatus.Found, tier3[0]);
-
-        if (tier3.Count > 1)
-            return new(ConformanceLookupStatus.Ambiguous, null, tier3);
-
-        // Tier 4: An inaccessible conformance existed (e.g. private or foreign internal)
-        inaccessibleFallback ??= candidates[0];
-        return new(ConformanceLookupStatus.Inaccessible, inaccessibleFallback);
-    }
-
-    private void CollectConformancesForTypeHierarchy(SymbolHandle targetH, List<InterfaceConformance> results)
-    {
-        CollectConformancesForTarget(targetH, results);
-        var sym = GetSymbol(targetH);
-        IReadOnlyList<SymbolHandle> bases = sym switch
-        {
-            TypeSymbol ts => ts.LinearizedBases,
-            NestedTypeSymbol nts => nts.LinearizedBases,
-            _ => []
-        };
-        foreach (var bh in bases.Skip(1))
-        {
-            if (GetTypeSymbol(bh) is { TypeKind: not TypeKind.Interface })
-                CollectConformancesForTarget(bh, results);
-        }
-    }
-
-    private Dictionary<SymbolHandle, TypeRef>? BuildGenericSubstitutionForVariadic(
-        IReadOnlyList<SymbolHandle> genericParams,
-        IReadOnlyList<TypeRef> typeArguments)
-    {
-        if (genericParams.Count == 0)
-            return null;
-
-        bool hasVariadic = (GetSymbol(genericParams[^1]) as GenericParameterSymbol)?.IsVariadic == true;
-        if (genericParams.Count == typeArguments.Count && !hasVariadic)
-        {
-            var subst = new Dictionary<SymbolHandle, TypeRef>(genericParams.Count);
-            for (int i = 0; i < genericParams.Count; i++)
-                subst[genericParams[i]] = typeArguments[i];
-            return subst;
-        }
-
-        if (hasVariadic && typeArguments.Count >= genericParams.Count - 1)
-        {
-            var subst = new Dictionary<SymbolHandle, TypeRef>(genericParams.Count);
-            int fixedCount = genericParams.Count - 1;
-            for (int i = 0; i < fixedCount; i++)
-                subst[genericParams[i]] = typeArguments[i];
-            var variadicArgs = new List<TupleElement>(typeArguments.Count - fixedCount);
-            for (int i = fixedCount; i < typeArguments.Count; i++)
-                variadicArgs.Add(new TupleElement(typeArguments[i], null));
-            DiscoveredIntrinsics.TryGet(KnownIntrinsics.Tuple, out var tupH);
-            subst[genericParams[^1]] = TypeRef.Tuple(variadicArgs, tupH != default ? tupH : null);
-            return subst;
-        }
-
-        return null;
-    }
-
-    private static bool AreGenericArgListsEqualForConformance(
-        IReadOnlyList<TypeRef> actualArgs,
-        IReadOnlyList<TypeRef> expectedArgs)
-    {
-        var flatActual = FlattenVariadicTrailingTuple(actualArgs);
-        var flatExpected = FlattenVariadicTrailingTuple(expectedArgs);
-        if (flatActual.Count != flatExpected.Count)
-            return false;
-        for (int i = 0; i < flatActual.Count; i++)
-        {
-            if (!flatActual[i].Equals(flatExpected[i]))
-                return false;
-        }
-        return true;
-
-        static List<TypeRef> FlattenVariadicTrailingTuple(IReadOnlyList<TypeRef> args)
-        {
-            if (args.Count > 0 && args[^1].SpecialType is TupleSemanticType tup)
-            {
-                var list = new List<TypeRef>(args.Count - 1 + tup.Elements.Count);
-                for (int i = 0; i < args.Count - 1; i++)
-                    list.Add(args[i]);
-                foreach (var elem in tup.Elements)
-                    list.Add(elem.Type);
-                return list;
-            }
-            return [.. args];
-        }
-    }
-
-    private bool IsConformanceAccessible(InterfaceConformance c, SymbolHandle? enclosingOwner)
-    {
-        return c.Accessibility switch
-        {
-            Accessibility.Public => true,
-            Accessibility.Internal => c.ModuleProjectId == ProjectId,
-            Accessibility.Private => c.ModuleProjectId == ProjectId && IsOwnerMatch(enclosingOwner, c),
-            Accessibility.Protected => IsOwnerWithinOrDerivedFrom(enclosingOwner, c),
-            _ => false
-        };
-    }
-
-    private bool IsOwnerMatch(SymbolHandle? enclosingOwner, InterfaceConformance c)
-    {
-        if (enclosingOwner is null)
-            return false;
-        if (enclosingOwner.Value == c.OwnerHandle)
-            return true;
-        if (c.IsExtension)
-            return false;
-
-        // Nested types inside a struct/class share private access with the enclosing type declaration,
-        // whereas extensions have distinct OwnerHandles and do NOT match unless c.OwnerHandle == enclosingOwner.
-        for (var cur = enclosingOwner.Value; ;)
-        {
-            if (GetSymbol(cur) is NestedTypeSymbol nts && nts.Parent is { } pH)
-            {
-                if (pH == c.OwnerHandle)
-                    return true;
-                cur = pH;
-            }
-            else
-            {
-                break;
-            }
-        }
-
-        return false;
-    }
-
-    private bool IsOwnerWithinOrDerivedFrom(SymbolHandle? enclosingOwner, InterfaceConformance c)
-    {
-        if (IsOwnerMatch(enclosingOwner, c))
-            return true;
-        if (enclosingOwner is not { } ownerH)
-            return false;
-        var ownerTargetH = GetSymbol(ownerH) is ExtensionSymbol ext ? ext.TargetTypeHandle : ownerH;
-        if (ownerTargetH is not { } srcH || c.TargetType.Handle is not { } confTargetH)
-            return false;
-        var unwrappedSrc = UnwrapAlias(srcH);
-        var unwrappedTarget = UnwrapAlias(confTargetH);
-        return unwrappedSrc == unwrappedTarget || TypeRef.IsSubtypeOf(unwrappedSrc, unwrappedTarget, this);
-    }
-
-    private static TypeRef UnwrapInterfaceRef(TypeRef t)
-    {
-        while (true)
-        {
-            if (t.SpecialType is DynSemanticType d) { t = d.TargetType; continue; }
-            if (t.SpecialType is AliasSemanticType a) { t = a.TargetType; continue; }
-            if (t.SpecialType is ReferenceSemanticType r) { t = r.ElementType; continue; }
-            if (t.SpecialType is PointerSemanticType p) { t = p.ElementType; continue; }
-            if (t.SpecialType is ConformanceSemanticType c) { t = c.InterfaceType; continue; }
-            return t;
-        }
-    }
-
-    private static TypeRef UnwrapConcreteTarget(TypeRef t)
-    {
-        while (true)
-        {
-            if (t.SpecialType is ConformanceSemanticType c) { t = c.TargetType; continue; }
-            if (t.SpecialType is AliasSemanticType a) { t = a.TargetType; continue; }
-            return t;
-        }
-    }
-
-    internal SymbolHandle ResolveTargetHandleForConformance(TypeRef target)
-    {
-        var unwrapped = UnwrapConcreteTarget(target);
-        if (unwrapped.Handle is { } rawH)
-            return UnwrapAlias(rawH);
-
-        return unwrapped.SpecialType switch
-        {
-            ReferenceSemanticType r when DiscoveredIntrinsics.TryGet(r.IsMutable ? KnownIntrinsics.MutableReference : KnownIntrinsics.Reference, out var refH) => UnwrapAlias(refH),
-            PointerSemanticType p when DiscoveredIntrinsics.TryGet(p.IsMutable ? KnownIntrinsics.MutablePointer : KnownIntrinsics.Pointer, out var ptrH) => UnwrapAlias(ptrH),
-            FunctionSemanticType f when DiscoveredIntrinsics.TryGet(f.IsDelegate ? KnownIntrinsics.Delegate : KnownIntrinsics.Function, out var fnH) => UnwrapAlias(fnH),
-            OptionalSemanticType when DiscoveredIntrinsics.TryGet(KnownIntrinsics.Optional, out var optH) => UnwrapAlias(optH),
-            ArraySemanticType when DiscoveredIntrinsics.TryGet(KnownIntrinsics.Array, out var arrH) => UnwrapAlias(arrH),
-            SliceSemanticType when DiscoveredIntrinsics.TryGet(KnownIntrinsics.Slice, out var sliceH) => UnwrapAlias(sliceH),
-            TupleSemanticType when DiscoveredIntrinsics.TryGet(KnownIntrinsics.Tuple, out var tupH) => UnwrapAlias(tupH),
-            _ => default
-        };
-    }
-
-    internal TypeRef NormalizeTargetTypeForConformance(TypeRef t)
-    {
-        t = UnwrapConcreteTarget(t);
-
-        if (t.SpecialType is ReferenceSemanticType r &&
-            DiscoveredIntrinsics.TryGet(r.IsMutable ? KnownIntrinsics.MutableReference : KnownIntrinsics.Reference, out var refH))
-        {
-            string name = r.IsMutable ? KnownIntrinsics.MutableReference : KnownIntrinsics.Reference;
-            return TypeRef.Generic(UnwrapAlias(refH), name, [NormalizeTargetTypeForConformance(r.ElementType)]);
-        }
-
-        if (t.SpecialType is PointerSemanticType p &&
-            DiscoveredIntrinsics.TryGet(p.IsMutable ? KnownIntrinsics.MutablePointer : KnownIntrinsics.Pointer, out var ptrH))
-        {
-            string name = p.IsMutable ? KnownIntrinsics.MutablePointer : KnownIntrinsics.Pointer;
-            return TypeRef.Generic(UnwrapAlias(ptrH), name, [NormalizeTargetTypeForConformance(p.ElementType)]);
-        }
-
-        if (t.SpecialType is FunctionSemanticType f &&
-            DiscoveredIntrinsics.TryGet(f.IsDelegate ? KnownIntrinsics.Delegate : KnownIntrinsics.Function, out var fnH))
-        {
-            string name = f.IsDelegate ? KnownIntrinsics.Delegate : KnownIntrinsics.Function;
-            var args = new List<TypeRef>(1 + f.ParameterTypes.Count)
-            {
-                NormalizeTargetTypeForConformance(f.ReturnType)
-            };
-            foreach (var pt in f.ParameterTypes)
-            {
-                if (pt.SpecialType is TupleSemanticType ptTup &&
-                    f.ParameterTypes.Count == 1 &&
-                    pt.Handle is null)
-                {
-                    // Keep ordinary tuple parameters intact unless variadic; add element directly.
-                }
-                args.Add(NormalizeTargetTypeForConformance(pt));
-            }
-            return TypeRef.Generic(UnwrapAlias(fnH), name, args);
-        }
-
-        if (t.SpecialType is OptionalSemanticType o &&
-            DiscoveredIntrinsics.TryGet(KnownIntrinsics.Optional, out var optH))
-        {
-            return TypeRef.Generic(UnwrapAlias(optH), KnownIntrinsics.Optional, [NormalizeTargetTypeForConformance(o.ElementType)]);
-        }
-
-        if (t.SpecialType is TupleSemanticType tup &&
-            DiscoveredIntrinsics.TryGet(KnownIntrinsics.Tuple, out var tupH))
-        {
-            var elems = tup.Elements.Select(e => NormalizeTargetTypeForConformance(e.Type)).ToList();
-            return TypeRef.Generic(UnwrapAlias(tupH), KnownIntrinsics.Tuple, elems);
-        }
-
-        if (t.SpecialType is GenericSemanticType gst)
-        {
-            var normArgs = new List<TypeRef>(gst.TypeArguments.Count);
-            foreach (var a in gst.TypeArguments)
-                normArgs.Add(NormalizeTargetTypeForConformance(a));
-            return TypeRef.Generic(UnwrapAlias(gst.TargetHandle), gst.TargetName, normArgs);
-        }
-
-        return t;
-    }
-
-    internal static Token? ExtractModuleQualifier(TypeSyntax syntax) => syntax switch
-    {
-        ScopeQualifiedType sq => sq.Qualifier,
-        GroupedType g => ExtractModuleQualifier(g.InnerType),
-        ModifiedType m => ExtractModuleQualifier(m.Type),
-        PrefixModifiedType pm => ExtractModuleQualifier(pm.Type),
-        _ => null
-    };
-
-    internal void TryPrebindConformanceInterface(TypeSyntax typeSyntax, Scope scope)
-    {
-        var inner = typeSyntax;
-        while (inner is ModifiedType or PrefixModifiedType or GroupedType)
-        {
-            inner = inner switch
-            {
-                ModifiedType m => m.Type,
-                PrefixModifiedType pm => pm.Type,
-                GroupedType g => g.InnerType,
-                _ => inner
-            };
-        }
-        if (inner is not ScopeQualifiedType sq)
-            return;
-
-        if (ResolvedTree.TryGetReference(sq, out _))
-            return;
-
-        var memberPath = GetSymbolName(sq.MemberType);
-        var strictSyms = ResolveScopedSymbols(
-            sq.Qualifier,
-            memberPath,
-            scope,
-            typesOnly: true,
-            sq.GetSpan() ?? default,
-            sq.GetSource(),
-            reportAmbiguity: false,
-            out _);
-
-        if (strictSyms.Count > 0)
-            return;
-
-        var targets = ResolveModuleTargets(sq.Qualifier, scope, out bool isGlobalSelf);
-        if (isGlobalSelf || targets.Count == 0)
-            return;
-
-        SymbolHandle? resolvedHandle = null;
-        foreach (var targetMod in targets)
-        {
-            var found = targetMod.GlobalScope.ResolveType(memberPath);
-            if (found.Count == 0)
-                continue;
-
-            var h = GetHandle(found[0]);
-            if (resolvedHandle is null)
-                resolvedHandle = h;
-            else if (resolvedHandle.Value != h)
-                return;
-        }
-
-        if (resolvedHandle is not { } symH)
-            return;
-
-        ResolvedTree.AddReference(sq, symH);
-        ResolvedTree.AddReference(sq.MemberType, symH);
-        if (sq.MemberType is QualifiedType qt)
-            ResolvedTree.AddReference(qt.Right, symH);
-        for (TypeSyntax? cur = sq.MemberType; cur != null;)
-        {
-            if (cur is GenericType gt)
-            {
-                ResolvedTree.AddReference(gt, symH);
-                break;
-            }
-            cur = cur is QualifiedType q ? q.Right : null;
-        }
-    }
-
-    internal TypeRef ResolveConformanceQualifiedType(
-        ConformanceQualifiedType confQualified,
-        Scope scope,
-        SymbolHandle containingFunction,
-        Func<TypeSyntax, Scope, TypeRef> resolveInterfaceType,
-        Func<TypeSyntax, Scope, TypeRef> resolveTargetType,
-        bool reportDiagnostics)
-    {
-        TryPrebindConformanceInterface(confQualified.InterfaceType, scope);
-        var ifaceType = resolveInterfaceType(confQualified.InterfaceType, scope);
-        var targetType = resolveTargetType(confQualified.TargetType, scope);
-
-        if (targetType.IsError || ifaceType.IsError || targetType.IsUnresolved || ifaceType.IsUnresolved)
-            return targetType;
-
-        var qualifier = ExtractModuleQualifier(confQualified.InterfaceType);
-        var lookup = ResolveInterfaceConformance(targetType, ifaceType, qualifier, scope, containingFunction);
-
-        switch (lookup.Status)
-        {
-            case ConformanceLookupStatus.Found:
-                ResolvedTree.AddConformance(confQualified, lookup.Conformance!);
-                return TypeRef.Conformance(targetType, lookup.Conformance!);
-
-            case ConformanceLookupStatus.Inaccessible:
-                if (reportDiagnostics)
-                {
-                    Diagnostics.ReportInaccessibleInterfaceConformance(
-                        confQualified.GetSpan() ?? default,
-                        targetType.ToDisplayString(this),
-                        lookup.Conformance!.InterfaceType.ToDisplayString(this),
-                        lookup.Conformance.Accessibility.ToString().ToLowerInvariant(),
-                        confQualified.GetSource());
-                }
-                return targetType;
-
-            case ConformanceLookupStatus.Ambiguous:
-                if (reportDiagnostics)
-                {
-                    var mods = lookup.AmbiguousCandidates!.Select(c => c.ModuleName).Distinct().ToList();
-                    Diagnostics.ReportAmbiguousInterfaceConformance(
-                        confQualified.GetSpan() ?? default,
-                        targetType.ToDisplayString(this),
-                        ifaceType.ToDisplayString(this),
-                        mods,
-                        confQualified.GetSource());
-                }
-                return targetType;
-
-            case ConformanceLookupStatus.AmbiguousModule:
-                if (reportDiagnostics)
-                {
-                    Diagnostics.ReportAmbiguousModuleMember(
-                        confQualified.GetSpan() ?? default,
-                        lookup.AmbiguousModuleName!,
-                        ifaceType.ToDisplayString(this),
-                        confQualified.GetSource());
-                }
-                return targetType;
-
-            default:
-                return targetType;
-        }
-    }
-
+    /// <summary> Returns <see langword="true"/> if <paramref name="handle"/> (after unwrapping aliases) refers to <c>Layout</c>, <c>Sized</c>, or <c>Unsized</c>. </summary>
     internal bool IsBuiltInLayoutInterface(SymbolHandle handle)
     {
         handle = UnwrapAlias(handle);
-        return (DiscoveredIntrinsics.TryGet(KnownIntrinsics.Layout, out var layoutH) && handle == layoutH) ||
-               (DiscoveredIntrinsics.TryGet(KnownIntrinsics.Sized, out var sizedH) && handle == sizedH) ||
-               (DiscoveredIntrinsics.TryGet(KnownIntrinsics.Unsized, out var unsizedH) && handle == unsizedH);
+        return (DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Layout, out var layoutH) && handle == layoutH) ||
+               (DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Sized, out var sizedH) && handle == sizedH) ||
+               (DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Unsized, out var unsizedH) && handle == unsizedH);
     }
 
+    /// <summary> Returns the display name of the generic target symbol referenced by <paramref name="targetHandle"/>. </summary>
     internal static string GetTargetDisplayName(ResolutionContext context, SymbolHandle targetHandle) =>
         context.GetSymbol(targetHandle)?.Name.ToString() ?? "generic type";
 
+    /// <summary>
+    /// Validates layout bounds (<c>Sized</c>/<c>Unsized</c>), <c>This</c> conformance, lifetime outlives bounds, and interface constraints for concrete or generic type arguments supplied to <paramref name="targetHandle"/>.
+    /// </summary>
+    /// <param name="targetHandle">The generic type, function, method, or alias being instantiated.</param>
+    /// <param name="argSyntaxes">The syntax nodes of the supplied type arguments.</param>
+    /// <param name="resolvedArgs">The resolved semantic type arguments.</param>
+    /// <param name="scope">The lexical scope at the instantiation site.</param>
+    /// <param name="containingFunction">The containing function or method handle, if any.</param>
+    /// <param name="reportDiagnostics">Whether to emit diagnostics for violated constraints or inaccessible/ambiguous conformances.</param>
+    /// <param name="isConformanceOrConstraintContext">Whether validation occurs inside a conformance or constraint header where generic parameters may defer checks.</param>
+    /// <param name="fallbackSyntax">Fallback syntax node used for diagnostics when per-argument syntax is unavailable.</param>
+    /// <param name="initialSubst">Optional initial generic parameter substitution map.</param>
     internal void ValidateGenericTypeArgumentConformances(
         SymbolHandle targetHandle,
         IReadOnlyList<TypeSyntax> argSyntaxes,
@@ -1341,12 +719,46 @@ internal sealed class ResolutionContext
 
         SyntaxNode? GetArgSite(int index) => index < argSyntaxes.Count ? argSyntaxes[index] : fallbackSyntax;
         TextSpan GetArgSpan(int index) => GetArgSite(index)?.GetSpan() ?? default;
-        Text.SourceText? GetArgSource(int index) => GetArgSite(index)?.GetSource();
+        SourceText? GetArgSource(int index) => GetArgSite(index)?.GetSource();
 
         for (int i = 0; i < count; i++)
         {
             var gp = GetGenericParameterSymbol(genericParams[i]);
-            if (gp is null || gp.ParameterKind is not (GenericParameterKind.Type or GenericParameterKind.This))
+            if (gp is null)
+                continue;
+
+            if (gp.ParameterKind == GenericParameterKind.Lifetime)
+            {
+                var argLt = resolvedArgs[i].SpecialType is LifetimeSemanticType lts ? lts.Lifetime : LifetimeRef.None;
+                if (argLt.Kind is LifetimeKind.None or LifetimeKind.Inferred)
+                    continue;
+
+                foreach (var outlivesBound in gp.OutlivesLifetimes)
+                {
+                    var effLt = outlivesBound;
+                    if (effLt.Kind == LifetimeKind.Param &&
+                        effLt.ParameterHandle != default &&
+                        genericArgSubst.TryGetValue(effLt.ParameterHandle, out var mappedLt) &&
+                        mappedLt.SpecialType is LifetimeSemanticType mlt)
+                    {
+                        effLt = mlt.Lifetime;
+                    }
+
+                    if (effLt.Kind is LifetimeKind.Static or LifetimeKind.Param &&
+                        !LifetimeOutlives(argLt, effLt) &&
+                        reportDiagnostics)
+                    {
+                        Diagnostics.ReportLifetimeMismatch(
+                            GetArgSpan(i),
+                            $"lifetime '{argLt.ToDisplayString(this)}' may not live long enough for required lifetime '{effLt.ToDisplayString(this)}'",
+                            $"the parameter '{gp.Name}' of '{targetName}' requires '{gp.Name} : {effLt.ToDisplayString(this)}'",
+                            source: GetArgSource(i));
+                    }
+                }
+                continue;
+            }
+
+            if (gp.ParameterKind is not (GenericParameterKind.Type or GenericParameterKind.This))
                 continue;
 
             var argType = resolvedArgs[i];
@@ -1459,8 +871,29 @@ internal sealed class ResolutionContext
                 }
             }
 
-            if (gp.Constraints.Count == 0)
+            if (gp.Constraints.Count == 0 && gp.OutlivesLifetimes.Count == 0)
                 continue;
+
+            foreach (var outlivesBound in gp.OutlivesLifetimes)
+            {
+                var effLt = outlivesBound;
+                if (effLt.Kind == LifetimeKind.Param &&
+                    effLt.ParameterHandle != default &&
+                    genericArgSubst.TryGetValue(effLt.ParameterHandle, out var mappedLt) &&
+                    mappedLt.SpecialType is LifetimeSemanticType mlt)
+                {
+                    effLt = mlt.Lifetime;
+                }
+
+                if (!TypeOutlives(argType, effLt) && reportDiagnostics)
+                {
+                    Diagnostics.ReportLifetimeMismatch(
+                        GetArgSpan(i),
+                        $"type '{argType.ToDisplayString(this)}' may not live long enough for required lifetime '{effLt.ToDisplayString(this)}'",
+                        $"the parameter '{gp.Name}' of '{targetName}' requires '{gp.Name} : {effLt.ToDisplayString(this)}'",
+                        source: GetArgSource(i));
+                }
+            }
 
             foreach (var constraint in gp.Constraints)
             {
@@ -1470,84 +903,65 @@ internal sealed class ResolutionContext
                 if (constraint.Handle is { } ch && IsBuiltInLayoutInterface(ch))
                     continue;
 
-                if (constraint.Handle is { } trCh &&
-                    DeclarationResolutionPass.TrySatisfiesTransferHierarchyConstraint(this, argType, trCh, out bool trSatisfied))
+                var effectiveConstraint = genericArgSubst.Count > 0 ? constraint.Substitute(genericArgSubst) : constraint;
+                if (isConformanceOrConstraintContext &&
+                    argType.Handle is { Kind: SymbolKind.GenericParameter })
                 {
-                    if (!trSatisfied && reportDiagnostics)
-                    {
-                        Diagnostics.ReportGenericConstraintViolation(
-                            GetArgSpan(i),
-                            argType.ToDisplayString(this),
-                            gp.Name.Text,
-                            targetName,
-                            constraint.ToDisplayString(this),
-                            GetArgSource(i));
-                    }
                     continue;
                 }
 
-                var effectiveConstraint = genericArgSubst.Count > 0 ? constraint.Substitute(genericArgSubst) : constraint;
-                var lookup = ResolveInterfaceConformance(argType, effectiveConstraint, explicitModuleQualifier: null, scope, containingFunction);
-                if (lookup.Status == ConformanceLookupStatus.Found)
+                var check = CheckGenericConstraint(argType, effectiveConstraint, scope, containingFunction);
+                switch (check.Status)
                 {
-                    if (GetArgSite(i) is { } siteNode)
-                        ResolvedTree.AddConformance(siteNode, lookup.Conformance!);
-                }
-                else if (reportDiagnostics && lookup.Status == ConformanceLookupStatus.Inaccessible)
-                {
-                    Diagnostics.ReportInaccessibleInterfaceConformance(
-                        GetArgSpan(i),
-                        TypeRef.UnwrapConformance(argType).ToDisplayString(this),
-                        lookup.Conformance!.InterfaceType.ToDisplayString(this),
-                        lookup.Conformance.Accessibility.ToString().ToLowerInvariant(),
-                        GetArgSource(i));
-                }
-                else if (reportDiagnostics && lookup.Status == ConformanceLookupStatus.Ambiguous)
-                {
-                    var mods = lookup.AmbiguousCandidates!.Select(c => c.ModuleName).Distinct().ToList();
-                    Diagnostics.ReportAmbiguousInterfaceConformance(
-                        GetArgSpan(i),
-                        TypeRef.UnwrapConformance(argType).ToDisplayString(this),
-                        effectiveConstraint.ToDisplayString(this),
-                        mods,
-                        GetArgSource(i));
-                }
-                else if (reportDiagnostics && lookup.Status == ConformanceLookupStatus.NotFound)
-                {
-                    Diagnostics.ReportGenericConstraintViolation(
-                        GetArgSpan(i),
-                        TypeRef.UnwrapConformance(argType).ToDisplayString(this),
-                        gp.Name.Text,
-                        targetName,
-                        effectiveConstraint.ToDisplayString(this),
-                        GetArgSource(i));
-                }
-                else if (reportDiagnostics &&
-                         !isConformanceOrConstraintContext &&
-                         lookup.Status == ConformanceLookupStatus.NotApplicable &&
-                         effectiveConstraint.Handle is { } reqIfaceH &&
-                         argType.Handle is { } rawArgH &&
-                         GetGenericParameterSymbol(UnwrapAlias(rawArgH)) is { } argGp)
-                {
-                    bool satisfiedByGp = argGp.Constraints.Any(c =>
-                        c.Equals(effectiveConstraint) ||
-                        c.Equals(constraint) ||
-                        (c.Handle is { } cH && DeclarationResolutionPass.SatisfiesConstraint(this, UnwrapAlias(cH), UnwrapAlias(reqIfaceH), [])));
-                    if (!satisfiedByGp)
+                    case GenericConstraintCheckStatus.Satisfied:
+                        if (check.Conformance is not null && GetArgSite(i) is { } siteNode)
+                            ResolvedTree.AddConformance(siteNode, check.Conformance);
+                        break;
+
+                    case GenericConstraintCheckStatus.Inaccessible when reportDiagnostics:
+                        Diagnostics.ReportInaccessibleInterfaceConformance(
+                            GetArgSpan(i),
+                            TypeRef.UnwrapConformance(argType).ToDisplayString(this),
+                            check.Conformance!.InterfaceType.ToDisplayString(this),
+                            check.Conformance.Accessibility.ToString().ToLowerInvariant(),
+                            GetArgSource(i));
+                        break;
+
+                    case GenericConstraintCheckStatus.Ambiguous when reportDiagnostics:
                     {
+                        var mods = check.AmbiguousCandidates!.Select(c => c.ModuleName).Distinct().ToList();
+                        Diagnostics.ReportAmbiguousInterfaceConformance(
+                            GetArgSpan(i),
+                            TypeRef.UnwrapConformance(argType).ToDisplayString(this),
+                            effectiveConstraint.ToDisplayString(this),
+                            mods,
+                            GetArgSource(i));
+                        break;
+                    }
+
+                    case GenericConstraintCheckStatus.AmbiguousModule when reportDiagnostics:
+                        Diagnostics.ReportAmbiguousModuleMember(
+                            GetArgSpan(i),
+                            check.AmbiguousModuleName!,
+                            effectiveConstraint.ToDisplayString(this),
+                            GetArgSource(i));
+                        break;
+
+                    case GenericConstraintCheckStatus.Unsatisfied when reportDiagnostics:
                         Diagnostics.ReportGenericConstraintViolation(
                             GetArgSpan(i),
-                            argType.ToDisplayString(this),
+                            TypeRef.UnwrapConformance(argType).ToDisplayString(this),
                             gp.Name.Text,
                             targetName,
                             effectiveConstraint.ToDisplayString(this),
                             GetArgSource(i));
-                    }
+                        break;
                 }
             }
         }
     }
 
+    /// <summary> Returns <see langword="true"/> if <paramref name="node"/> or any descendant namespace contains a symbol owned by <paramref name="projectId"/>. </summary>
     internal static bool HasOwnedSymbolsInSubtree(NamespaceTrieNode node, int projectId)
     {
         foreach (var sym in node.Symbols)
@@ -1563,6 +977,9 @@ internal sealed class ResolutionContext
         return false;
     }
 
+    /// <summary>
+    /// Resolves <paramref name="path"/> starting from <paramref name="targetMod"/>'s own root scope or namespace trie, filtering strictly to symbols owned by that module.
+    /// </summary>
     private static List<Symbol> ResolveInModuleRoot(ResolutionContext targetMod, SymbolName path, bool typesOnly)
     {
         int projectId = targetMod.ProjectId;
@@ -1613,6 +1030,9 @@ internal sealed class ResolutionContext
         return [];
     }
 
+    /// <summary>
+    /// Traverses nested type child scopes inside <paramref name="targetMod"/> starting at <paramref name="startIndex"/> of <paramref name="path"/>.
+    /// </summary>
     private static List<Symbol> TraverseNestedTypesInModule(
         ResolutionContext targetMod,
         Symbol current,
@@ -1647,6 +1067,7 @@ internal sealed class ResolutionContext
         return matches;
     }
 
+    /// <summary> Recursively merges symbols and child namespace nodes from <paramref name="source"/> into <paramref name="target"/>. </summary>
     private static void MergeNamespaceTrie(NamespaceTrieNode target, NamespaceTrieNode source)
     {
         foreach (var symbol in source.Symbols)
@@ -1664,1080 +1085,7 @@ internal sealed class ResolutionContext
         }
     }
 
-    public Scope CreateScope(Scope? parent)
-    {
-        var scope = new Scope(parent);
-        Scopes.Add(scope);
-
-        return scope;
-    }
-
-    public TypeSymbol CreateTypeSymbol(Scope enclosingScope, SymbolPart name, TypeKind typeKind, NamespaceTrieNode? containingNamespace, TypeDeclaration? syntax)
-    {
-        bool isSink = name.Text == "_" || enclosingScope.IsSink;
-        SymbolID id = isSink ? new SymbolID(sinkID--) : typeID++;
-        TypeSymbol symbol;
-
-        if (typeKind is TypeKind.Struct or TypeKind.Class or TypeKind.Interface)
-            symbol = new ProductTypeSymbol(id, enclosingScope, name, typeKind, containingNamespace, syntax);
-        else
-            symbol = new SumTypeSymbol(id, enclosingScope, name, typeKind, containingNamespace, syntax);
-
-        TrackSymbol(symbol);
-        if (isSink)
-        {
-            SinkSymbols.TypeSymbols.Add(symbol);
-            sinkSymbolsByHandle[GetHandle(symbol)] = symbol;
-        }
-        else
-            TypeSymbols.Add(symbol);
-
-        Register(enclosingScope, symbol, containingNamespace);
-        return symbol;
-    }
-
-    public MemberTypeSymbol CreateMemberTypeSymbol(Scope enclosingScope, SymbolPart name, TypeKind typeKind, SymbolHandle? parent, TypeDeclaration? syntax)
-    {
-        bool isSink = name.Text == "_" || enclosingScope.IsSink;
-        SymbolID id = isSink ? new SymbolID(sinkID--) : nestedTypeID++;
-        MemberTypeSymbol symbol;
-
-        if (typeKind is TypeKind.Struct or TypeKind.Class or TypeKind.Interface)
-            symbol = new MemberProductTypeSymbol(id, enclosingScope, name, typeKind, parent, syntax);
-        else
-            symbol = new MemberSumTypeSymbol(id, enclosingScope, name, typeKind, parent, syntax);
-
-        TrackSymbol(symbol);
-        if (isSink)
-        {
-            SinkSymbols.NestedTypeSymbols.Add(symbol);
-            sinkSymbolsByHandle[GetHandle(symbol)] = symbol;
-        }
-        else
-            NestedTypeSymbols.Add(symbol);
-
-        Register(enclosingScope, symbol);
-        return symbol;
-    }
-
-    public LocalTypeSymbol CreateLocalTypeSymbol(Scope enclosingScope, SymbolPart name, TypeKind typeKind, SymbolHandle? parent, TypeDeclaration? syntax)
-    {
-        bool isSink = name.Text == "_" || enclosingScope.IsSink;
-        SymbolID id = isSink ? new SymbolID(sinkID--) : nestedTypeID++;
-        LocalTypeSymbol symbol;
-
-        if (typeKind is TypeKind.Struct or TypeKind.Class or TypeKind.Interface)
-            symbol = new LocalProductTypeSymbol(id, enclosingScope, name, typeKind, parent, syntax);
-        else
-            symbol = new LocalSumTypeSymbol(id, enclosingScope, name, typeKind, parent, syntax);
-
-        TrackSymbol(symbol);
-        if (isSink)
-        {
-            SinkSymbols.NestedTypeSymbols.Add(symbol);
-            sinkSymbolsByHandle[GetHandle(symbol)] = symbol;
-        }
-        else
-            NestedTypeSymbols.Add(symbol);
-
-        Register(enclosingScope, symbol);
-        return symbol;
-    }
-
-    public AttributeSymbol CreateAttributeSymbol(Scope enclosingScope, SymbolPart name, NamespaceTrieNode? containingNamespace, AttributeSignature? syntax)
-    {
-        bool isSink = name.Text == "_" || enclosingScope.IsSink;
-        SymbolID id = isSink ? new SymbolID(sinkID--) : attributeID++;
-        var symbol = TrackSymbol(new AttributeSymbol(id, name, enclosingScope, containingNamespace, syntax));
-
-        if (isSink)
-        {
-            SinkSymbols.AttributeSymbols.Add(symbol);
-            sinkSymbolsByHandle[GetHandle(symbol)] = symbol;
-        }
-        else
-            AttributeSymbols.Add(symbol);
-
-        Register(enclosingScope, symbol, containingNamespace);
-        return symbol;
-    }
-
-    public MemberAttributeSymbol CreateMemberAttributeSymbol(Scope enclosingScope, SymbolPart name, SymbolHandle? parent, AttributeSignature? syntax)
-    {
-        bool isSink = name.Text == "_" || enclosingScope.IsSink;
-        SymbolID id = isSink ? new SymbolID(sinkID--) : nestedAttributeID++;
-        var symbol = TrackSymbol(new MemberAttributeSymbol(id, name, enclosingScope, parent, syntax));
-
-        if (isSink)
-        {
-            SinkSymbols.NestedAttributeSymbols.Add(symbol);
-            sinkSymbolsByHandle[GetHandle(symbol)] = symbol;
-        }
-        else
-            NestedAttributeSymbols.Add(symbol);
-
-        Register(enclosingScope, symbol);
-        return symbol;
-    }
-
-    public LocalAttributeSymbol CreateLocalAttributeSymbol(Scope enclosingScope, SymbolPart name, SymbolHandle? parent, AttributeSignature? syntax)
-    {
-        bool isSink = name.Text == "_" || enclosingScope.IsSink;
-        SymbolID id = isSink ? new SymbolID(sinkID--) : nestedAttributeID++;
-        var symbol = TrackSymbol(new LocalAttributeSymbol(id, name, enclosingScope, parent, syntax));
-
-        if (isSink)
-        {
-            SinkSymbols.NestedAttributeSymbols.Add(symbol);
-            sinkSymbolsByHandle[GetHandle(symbol)] = symbol;
-        }
-        else
-            NestedAttributeSymbols.Add(symbol);
-
-        Register(enclosingScope, symbol);
-        return symbol;
-    }
-
-    public FunctionSymbol CreateFunctionSymbol(Scope enclosingScope, SymbolPart name, NamespaceTrieNode? containingNamespace, FunctionDeclaration? syntax)
-    {
-        bool isSink = name.Text == "_" || enclosingScope.IsSink;
-        SymbolID id = isSink ? new SymbolID(sinkID--) : functionID++;
-        var symbol = TrackSymbol(new FunctionSymbol(id, enclosingScope, name, containingNamespace, syntax));
-
-        if (isSink)
-        {
-            SinkSymbols.FunctionSymbols.Add(symbol);
-            sinkSymbolsByHandle[GetHandle(symbol)] = symbol;
-        }
-        else
-            FunctionSymbols.Add(symbol);
-
-        Register(enclosingScope, symbol, containingNamespace);
-        return symbol;
-    }
-
-    public MemberMethodSymbol CreateMemberMethodSymbol(Scope enclosingScope, SymbolPart name, SymbolHandle? parent, FunctionDeclaration? syntax)
-    {
-        bool isSink = name.Text == "_" || enclosingScope.IsSink;
-        SymbolID id = isSink ? new SymbolID(sinkID--) : methodID++;
-        var symbol = TrackSymbol(new MemberMethodSymbol(id, enclosingScope, name, parent, syntax));
-
-        if (isSink)
-        {
-            SinkSymbols.MethodSymbols.Add(symbol);
-            sinkSymbolsByHandle[GetHandle(symbol)] = symbol;
-        }
-        else
-            MethodSymbols.Add(symbol);
-
-        Register(enclosingScope, symbol);
-        return symbol;
-    }
-
-    public LocalFunctionSymbol CreateLocalFunctionSymbol(Scope enclosingScope, SymbolPart name, SymbolHandle? parent, FunctionDeclaration? syntax)
-    {
-        bool isSink = name.Text == "_" || enclosingScope.IsSink;
-        SymbolID id = isSink ? new SymbolID(sinkID--) : methodID++;
-        var symbol = TrackSymbol(new LocalFunctionSymbol(id, name, enclosingScope, parent, syntax));
-
-        if (isSink)
-        {
-            SinkSymbols.MethodSymbols.Add(symbol);
-            sinkSymbolsByHandle[GetHandle(symbol)] = symbol;
-        }
-        else
-            MethodSymbols.Add(symbol);
-
-        Register(enclosingScope, symbol);
-        return symbol;
-    }
-
-    public GlobalVariableSymbol CreateGlobalVariableSymbol(Scope enclosingScope, SymbolPart name, NamespaceTrieNode? containingNamespace, VariableDeclaration? syntax)
-    {
-        bool isSink = name.Text == "_" || enclosingScope.IsSink;
-        SymbolID id = isSink ? new SymbolID(sinkID--) : globalVariableID++;
-        var symbol = TrackSymbol(new GlobalVariableSymbol(id, enclosingScope, name, containingNamespace, syntax));
-
-        if (isSink)
-        {
-            SinkSymbols.GlobalVariableSymbols.Add(symbol);
-            sinkSymbolsByHandle[GetHandle(symbol)] = symbol;
-        }
-        else
-            GlobalVariableSymbols.Add(symbol);
-
-        Register(enclosingScope, symbol, containingNamespace);
-        return symbol;
-    }
-
-    public ConstantSymbol CreateConstantSymbol(Scope enclosingScope, SymbolPart name, NamespaceTrieNode? containingNamespace, ConstantDeclaration? syntax)
-    {
-        bool isSink = name.Text == "_" || enclosingScope.IsSink;
-        SymbolID id = isSink ? new SymbolID(sinkID--) : constantID++;
-        var symbol = TrackSymbol(new ConstantSymbol(id, enclosingScope, name, containingNamespace, syntax));
-
-        if (isSink)
-        {
-            SinkSymbols.ConstantSymbols.Add(symbol);
-            sinkSymbolsByHandle[GetHandle(symbol)] = symbol;
-        }
-        else
-            ConstantSymbols.Add(symbol);
-
-        Register(enclosingScope, symbol, containingNamespace);
-        return symbol;
-    }
-
-    public FieldSymbol CreateFieldSymbol(Scope enclosingScope, SymbolPart name, SymbolHandle? parent, VariableDeclaration? syntax)
-    {
-        bool isSink = name.Text == "_" || enclosingScope.IsSink;
-        SymbolID id = isSink ? new SymbolID(sinkID--) : fieldID++;
-        var symbol = TrackSymbol(new FieldSymbol(id, enclosingScope, name, parent, syntax));
-
-        if (isSink)
-        {
-            SinkSymbols.FieldSymbols.Add(symbol);
-            sinkSymbolsByHandle[GetHandle(symbol)] = symbol;
-        }
-        else
-        {
-            FieldSymbols.Add(symbol);
-        }
-
-        Register(enclosingScope, symbol);
-        return symbol;
-    }
-
-    public ParameterSymbol CreateParameterSymbol(Scope enclosingScope, SymbolPart name, SymbolHandle? containingSymbol, Parameter? syntax)
-    {
-        bool isSink = name.Text == "_" || enclosingScope.IsSink;
-        SymbolID id = isSink ? new SymbolID(sinkID--) : parameterID++;
-        var symbol = TrackSymbol(new ParameterSymbol(id, enclosingScope, name, containingSymbol, syntax));
-
-        if (isSink)
-        {
-            SinkSymbols.ParameterSymbols.Add(symbol);
-            sinkSymbolsByHandle[GetHandle(symbol)] = symbol;
-        }
-        else
-            ParameterSymbols.Add(symbol);
-
-        Register(enclosingScope, symbol);
-        return symbol;
-    }
-
-    public LocalVariableSymbol CreateLocalVariableSymbol(Scope enclosingScope, SymbolPart name, SymbolHandle? parent, VariableDeclaration? syntax)
-    {
-        bool isSink = name.Text == "_" || enclosingScope.IsSink;
-        if (isSink)
-        {
-            var sinkSym = TrackSymbol(new LocalVariableSymbol(new SymbolID(sinkID--), enclosingScope, name, parent, syntax));
-            sinkLocalVariables.Add(sinkSym);
-            sinkSymbolsByHandle[GetHandle(sinkSym)] = sinkSym;
-
-            if (name.Text != "_")
-            {
-                if (parent is { Kind: SymbolKind.Function })
-                {
-                    var func = GetFunctionSymbol(parent.Value);
-                    func?.LocalVariables.Add(sinkSym);
-                }
-                else if (parent is { Kind: SymbolKind.Method })
-                {
-                    var method = GetMethodSymbol(parent.Value);
-                    method?.LocalVariables.Add(sinkSym);
-                }
-            }
-
-            Register(enclosingScope, sinkSym);
-            return sinkSym;
-        }
-
-        SymbolID id = 0;
-        if (parent is { Kind: SymbolKind.Function, ID: var funcId } && (int)funcId >= 0 && (int)funcId < FunctionSymbols.Count)
-        {
-            var func = FunctionSymbols[funcId];
-            id = new SymbolID(func.LocalVariables.Count);
-            var symbol = TrackSymbol(new LocalVariableSymbol(id, enclosingScope, name, parent, syntax));
-            func.LocalVariables.Add(symbol);
-            Register(enclosingScope, symbol);
-            return symbol;
-        }
-        else if (parent is { Kind: SymbolKind.Method, ID: var methodId } && (int)methodId >= 0 && (int)methodId < MethodSymbols.Count)
-        {
-            var method = MethodSymbols[methodId];
-            id = new SymbolID(method.LocalVariables.Count);
-            var symbol = TrackSymbol(new LocalVariableSymbol(id, enclosingScope, name, parent, syntax));
-            method.LocalVariables.Add(symbol);
-            Register(enclosingScope, symbol);
-            return symbol;
-        }
-        else
-        {
-            var symbol = TrackSymbol(new LocalVariableSymbol(id, enclosingScope, name, parent, syntax));
-            Register(enclosingScope, symbol);
-            return symbol;
-        }
-    }
-
-    public PropertySymbol CreatePropertySymbol(Scope enclosingScope, SymbolPart name, SymbolHandle? parent, bool hasBacking, MemberPropertyDeclaration? syntax)
-    {
-        bool isSink = name.Text == "_" || enclosingScope.IsSink;
-        SymbolID id = isSink ? new SymbolID(sinkID--) : propertyID++;
-        var symbol = TrackSymbol(new PropertySymbol(id, enclosingScope, name, parent, hasBacking, syntax));
-
-        if (isSink)
-        {
-            SinkSymbols.PropertySymbols.Add(symbol);
-            sinkSymbolsByHandle[GetHandle(symbol)] = symbol;
-        }
-        else
-            PropertySymbols.Add(symbol);
-
-        Register(enclosingScope, symbol);
-        return symbol;
-    }
-
-    public GenericParameterSymbol CreateGenericParameterSymbol(Scope enclosingScope, SymbolPart name, Symbol genericSymbol, GenericParameterKind parameterKind, bool isVariadic, GenericParameterSyntax? syntax = null)
-    {
-        bool isSink = name.Text == "_" || enclosingScope.IsSink;
-        SymbolID id = isSink ? new SymbolID(sinkID--) : genericParameterID++;
-        var symbol = TrackSymbol(new GenericParameterSymbol(id, enclosingScope, name, genericSymbol, parameterKind, isVariadic, syntax));
-
-        if (isSink)
-        {
-            SinkSymbols.GenericParameterSymbols.Add(symbol);
-            sinkSymbolsByHandle[GetHandle(symbol)] = symbol;
-        }
-        else
-            GenericParameterSymbols.Add(symbol);
-
-        Register(enclosingScope, symbol);
-        return symbol;
-    }
-
-    public LabelSymbol CreateLabelSymbol(Scope enclosingScope, SymbolPart name, SymbolHandle? containingFunction, SyntaxNode? syntax)
-    {
-        bool isSink = name.Text == "_" || enclosingScope.IsSink;
-        SymbolID id = isSink ? new SymbolID(sinkID--) : labelID++;
-        var symbol = TrackSymbol(new LabelSymbol(id, enclosingScope, name, containingFunction, syntax));
-
-        if (isSink)
-        {
-            SinkSymbols.LabelSymbols.Add(symbol);
-            sinkSymbolsByHandle[GetHandle(symbol)] = symbol;
-        }
-        else
-            LabelSymbols.Add(symbol);
-
-        Register(enclosingScope, symbol);
-        return symbol;
-    }
-
-    public AliasSymbol CreateAliasSymbol(Scope enclosingScope, SymbolPart name, SymbolHandle? containingSymbol, AliasDeclaration? syntax)
-    {
-        bool isSink = name.Text == "_" || enclosingScope.IsSink;
-        SymbolID id = isSink ? new SymbolID(sinkID--) : aliasID++;
-        var symbol = TrackSymbol(new AliasSymbol(id, enclosingScope, name, containingSymbol, syntax));
-
-        if (isSink)
-        {
-            SinkSymbols.AliasSymbols.Add(symbol);
-            sinkSymbolsByHandle[GetHandle(symbol)] = symbol;
-        }
-        else
-            AliasSymbols.Add(symbol);
-
-        Register(enclosingScope, symbol);
-        return symbol;
-    }
-
-    public AliasSymbol CreateAliasSymbol(Scope enclosingScope, SymbolPart name, NamespaceTrieNode? containingNamespace, AliasDeclaration? syntax)
-    {
-        bool isSink = name.Text == "_" || enclosingScope.IsSink;
-        SymbolID id = isSink ? new SymbolID(sinkID--) : aliasID++;
-        var symbol = TrackSymbol(new AliasSymbol(id, enclosingScope, name, containingNamespace, syntax));
-
-        if (isSink)
-        {
-            SinkSymbols.AliasSymbols.Add(symbol);
-            sinkSymbolsByHandle[GetHandle(symbol)] = symbol;
-        }
-        else
-            AliasSymbols.Add(symbol);
-
-        Register(enclosingScope, symbol, containingNamespace);
-        return symbol;
-    }
-
-    public MacroSymbol CreateMacroSymbol(Scope enclosingScope, SymbolPart name, SymbolHandle? containingSymbol, MacroDeclaration syntax)
-    {
-        bool isSink = name.Text == "_" || enclosingScope.IsSink;
-        SymbolID id = isSink ? new SymbolID(sinkID--) : macroID++;
-        var symbol = TrackSymbol(new MacroSymbol(id, enclosingScope, name, containingSymbol, syntax));
-
-        if (isSink)
-        {
-            SinkSymbols.MacroSymbols.Add(symbol);
-            sinkSymbolsByHandle[GetHandle(symbol)] = symbol;
-        }
-        else
-            MacroSymbols.Add(symbol);
-
-        Register(enclosingScope, symbol);
-        return symbol;
-    }
-
-    public MacroSymbol CreateMacroSymbol(Scope enclosingScope, SymbolPart name, NamespaceTrieNode? containingNamespace, MacroDeclaration syntax)
-    {
-        bool isSink = name.Text == "_" || enclosingScope.IsSink;
-        SymbolID id = isSink ? new SymbolID(sinkID--) : macroID++;
-        var symbol = TrackSymbol(new MacroSymbol(id, enclosingScope, name, containingNamespace, syntax));
-
-        if (isSink)
-        {
-            SinkSymbols.MacroSymbols.Add(symbol);
-            sinkSymbolsByHandle[GetHandle(symbol)] = symbol;
-        }
-        else
-            MacroSymbols.Add(symbol);
-
-        Register(enclosingScope, symbol, containingNamespace);
-        return symbol;
-    }
-
-    public EnumVariantSymbol CreateEnumVariantSymbol(
-        Scope enclosingScope,
-        SymbolPart name,
-        EnumVariantKind variantKind,
-        SymbolHandle containingType,
-        EnumVariant? syntax,
-        Expression? explicitValue = null)
-    {
-        bool isSink = name.Text == "_" || enclosingScope.IsSink;
-        SymbolID id = isSink ? new SymbolID(sinkID--) : enumVariantID++;
-        var symbol = TrackSymbol(new EnumVariantSymbol(id, enclosingScope, name, variantKind, containingType, syntax, explicitValue));
-
-        if (isSink)
-        {
-            sinkSymbolsByHandle[GetHandle(symbol)] = symbol;
-        }
-        else
-            EnumVariantSymbols.Add(symbol);
-
-        Register(enclosingScope, symbol);
-        return symbol;
-    }
-
-    public FunctionSymbol? GetFunctionSymbol(SymbolHandle handle)
-    {
-        if (handle.Kind != SymbolKind.Function)
-            return null;
-        if (handle.ProjectId != 0 && handle.ProjectId != ProjectId)
-        {
-            if (TryGetReferencedContext(handle.ProjectId, out var refContext))
-                return refContext.GetFunctionSymbol(handle);
-            return null;
-        }
-
-        if (handle.ID.Value >= 0 && handle.ID.Value < FunctionSymbols.Count)
-            return FunctionSymbols[handle.ID];
-        if (sinkSymbolsByHandle.TryGetValue(handle, out var s) && s is FunctionSymbol func)
-            return func;
-
-        if (handle.ProjectId == 0)
-        {
-            foreach (var refProj in ReferencedProjects)
-            {
-                if (refProj.GetFunctionSymbol(handle) is { } refFn)
-                    return refFn;
-            }
-        }
-
-        return null;
-    }
-
-    public MethodSymbol? GetMethodSymbol(SymbolHandle handle)
-    {
-        if (handle.Kind != SymbolKind.Method)
-            return null;
-        if (handle.ProjectId != 0 && handle.ProjectId != ProjectId)
-        {
-            if (TryGetReferencedContext(handle.ProjectId, out var refContext))
-                return refContext.GetMethodSymbol(handle);
-            return null;
-        }
-
-        if (handle.ID.Value >= 0 && handle.ID.Value < MethodSymbols.Count)
-            return MethodSymbols[handle.ID];
-        if (sinkSymbolsByHandle.TryGetValue(handle, out var s) && s is MethodSymbol method)
-            return method;
-
-        if (handle.ProjectId == 0)
-        {
-            foreach (var refProj in ReferencedProjects)
-            {
-                if (refProj.GetMethodSymbol(handle) is { } refMethod)
-                    return refMethod;
-            }
-        }
-
-        return null;
-    }
-
-    public TypeSymbol? GetTypeSymbol(SymbolHandle handle)
-    {
-        if (handle.Kind != SymbolKind.Type)
-            return null;
-        if (handle.ProjectId != 0 && handle.ProjectId != ProjectId)
-        {
-            if (TryGetReferencedContext(handle.ProjectId, out var refContext))
-                return refContext.GetTypeSymbol(handle);
-            return null;
-        }
-
-        if (handle.ID.Value >= 0 && handle.ID.Value < TypeSymbols.Count)
-            return TypeSymbols[handle.ID];
-        if (sinkSymbolsByHandle.TryGetValue(handle, out var s) && s is TypeSymbol t)
-            return t;
-
-        if (handle.ProjectId == 0)
-        {
-            foreach (var refProj in ReferencedProjects)
-            {
-                if (refProj.GetTypeSymbol(handle) is { } refType)
-                    return refType;
-            }
-        }
-
-        return null;
-    }
-
-    public NestedTypeSymbol? GetNestedTypeSymbol(SymbolHandle handle)
-    {
-        if (handle.Kind != SymbolKind.NestedType)
-            return null;
-        if (handle.ProjectId != 0 && handle.ProjectId != ProjectId)
-        {
-            if (TryGetReferencedContext(handle.ProjectId, out var refContext))
-                return refContext.GetNestedTypeSymbol(handle);
-            return null;
-        }
-
-        if (handle.ID.Value >= 0 && handle.ID.Value < NestedTypeSymbols.Count)
-            return NestedTypeSymbols[handle.ID];
-        if (sinkSymbolsByHandle.TryGetValue(handle, out var s) && s is NestedTypeSymbol t)
-            return t;
-
-        if (handle.ProjectId == 0)
-        {
-            foreach (var refProj in ReferencedProjects)
-            {
-                if (refProj.GetNestedTypeSymbol(handle) is { } refType)
-                    return refType;
-            }
-        }
-
-        return null;
-    }
-
-    public AliasSymbol? GetAliasSymbol(SymbolHandle handle)
-    {
-        if (handle.Kind != SymbolKind.Alias)
-            return null;
-        if (handle.ProjectId != 0 && handle.ProjectId != ProjectId)
-        {
-            if (TryGetReferencedContext(handle.ProjectId, out var refContext))
-                return refContext.GetAliasSymbol(handle);
-            return null;
-        }
-
-        if (handle.ID.Value >= 0 && handle.ID.Value < AliasSymbols.Count)
-            return AliasSymbols[handle.ID];
-        if (sinkSymbolsByHandle.TryGetValue(handle, out var s) && s is AliasSymbol a)
-            return a;
-
-        if (handle.ProjectId == 0)
-        {
-            foreach (var refProj in ReferencedProjects)
-            {
-                if (refProj.GetAliasSymbol(handle) is { } refAlias)
-                    return refAlias;
-            }
-        }
-
-        return null;
-    }
-
-    public GenericParameterSymbol? GetGenericParameterSymbol(SymbolHandle handle)
-    {
-        if (handle.Kind != SymbolKind.GenericParameter)
-            return null;
-        if (handle.ProjectId != 0 && handle.ProjectId != ProjectId)
-        {
-            if (TryGetReferencedContext(handle.ProjectId, out var refContext))
-                return refContext.GetGenericParameterSymbol(handle);
-            return null;
-        }
-
-        if (handle.ID.Value >= 0 && handle.ID.Value < GenericParameterSymbols.Count)
-            return GenericParameterSymbols[handle.ID];
-        if (sinkSymbolsByHandle.TryGetValue(handle, out var s) && s is GenericParameterSymbol gp)
-            return gp;
-
-        if (handle.ProjectId == 0)
-        {
-            foreach (var refProj in ReferencedProjects)
-            {
-                if (refProj.GetGenericParameterSymbol(handle) is { } refGp)
-                    return refGp;
-            }
-        }
-
-        return null;
-    }
-
-    public ParameterSymbol? GetParameterSymbol(SymbolHandle handle)
-    {
-        if (handle.Kind != SymbolKind.Parameter)
-            return null;
-        if (handle.ProjectId != 0 && handle.ProjectId != ProjectId)
-        {
-            if (TryGetReferencedContext(handle.ProjectId, out var refContext))
-                return refContext.GetParameterSymbol(handle);
-            return null;
-        }
-
-        if (handle.ID.Value >= 0 && handle.ID.Value < ParameterSymbols.Count)
-            return ParameterSymbols[handle.ID];
-        if (sinkSymbolsByHandle.TryGetValue(handle, out var s) && s is ParameterSymbol p)
-            return p;
-
-        if (handle.ProjectId == 0)
-        {
-            foreach (var refProj in ReferencedProjects)
-            {
-                if (refProj.GetParameterSymbol(handle) is { } refP)
-                    return refP;
-            }
-        }
-
-        return null;
-    }
-
-    public AttributeSymbol? GetAttributeSymbol(SymbolHandle handle)
-    {
-        if (handle.Kind != SymbolKind.Attribute)
-            return null;
-        if (handle.ProjectId != 0 && handle.ProjectId != ProjectId)
-        {
-            if (TryGetReferencedContext(handle.ProjectId, out var refContext))
-                return refContext.GetAttributeSymbol(handle);
-            return null;
-        }
-
-        if (handle.ID.Value >= 0 && handle.ID.Value < AttributeSymbols.Count)
-            return AttributeSymbols[handle.ID];
-        if (sinkSymbolsByHandle.TryGetValue(handle, out var s) && s is AttributeSymbol a)
-            return a;
-
-        if (handle.ProjectId == 0)
-        {
-            foreach (var refProj in ReferencedProjects)
-            {
-                if (refProj.GetAttributeSymbol(handle) is { } refAttr)
-                    return refAttr;
-            }
-        }
-
-        return null;
-    }
-
-    public NestedAttributeSymbol? GetNestedAttributeSymbol(SymbolHandle handle)
-    {
-        if (handle.Kind != SymbolKind.NestedAttribute)
-            return null;
-        if (handle.ProjectId != 0 && handle.ProjectId != ProjectId)
-        {
-            if (TryGetReferencedContext(handle.ProjectId, out var refContext))
-                return refContext.GetNestedAttributeSymbol(handle);
-            return null;
-        }
-
-        if (handle.ID.Value >= 0 && handle.ID.Value < NestedAttributeSymbols.Count)
-            return NestedAttributeSymbols[handle.ID];
-        if (sinkSymbolsByHandle.TryGetValue(handle, out var s) && s is NestedAttributeSymbol a)
-            return a;
-
-        if (handle.ProjectId == 0)
-        {
-            foreach (var refProj in ReferencedProjects)
-            {
-                if (refProj.GetNestedAttributeSymbol(handle) is { } refAttr)
-                    return refAttr;
-            }
-        }
-
-        return null;
-    }
-
-    public FieldSymbol? GetFieldSymbol(SymbolHandle handle)
-    {
-        if (handle.Kind != SymbolKind.Field)
-            return null;
-        if (handle.ProjectId != 0 && handle.ProjectId != ProjectId)
-        {
-            if (TryGetReferencedContext(handle.ProjectId, out var refContext))
-                return refContext.GetFieldSymbol(handle);
-            return null;
-        }
-
-        if (handle.ID.Value >= 0 && handle.ID.Value < FieldSymbols.Count)
-            return FieldSymbols[handle.ID];
-        if (sinkSymbolsByHandle.TryGetValue(handle, out var s) && s is FieldSymbol f)
-            return f;
-
-        if (handle.ProjectId == 0)
-        {
-            foreach (var refProj in ReferencedProjects)
-            {
-                if (refProj.GetFieldSymbol(handle) is { } refField)
-                    return refField;
-            }
-        }
-
-        return null;
-    }
-
-    private int extensionID;
-
-    public ExtensionSymbol CreateExtensionSymbol(Scope enclosingScope, Scope extensionScope, SymbolPart name, TypeSyntax targetTypeSyntax, ExtensionDeclaration? syntax)
-    {
-        var id = new SymbolID(extensionID++);
-        var symbol = new ExtensionSymbol(id, enclosingScope, extensionScope, name, targetTypeSyntax, syntax);
-        TrackSymbol(symbol);
-        ExtensionSymbols.Add(symbol);
-        Register(enclosingScope, symbol);
-        return symbol;
-    }
-
-    public ExtensionSymbol? GetExtensionSymbol(SymbolHandle handle)
-    {
-        if (handle.Kind != SymbolKind.Extension)
-            return null;
-        if (handle.ProjectId != 0 && handle.ProjectId != ProjectId)
-        {
-            if (TryGetReferencedContext(handle.ProjectId, out var refContext))
-                return refContext.GetExtensionSymbol(handle);
-            return null;
-        }
-
-        if (handle.ID.Value >= 0 && handle.ID.Value < ExtensionSymbols.Count)
-            return ExtensionSymbols[handle.ID];
-        if (sinkSymbolsByHandle.TryGetValue(handle, out var s) && s is ExtensionSymbol ext)
-            return ext;
-
-        if (handle.ProjectId == 0)
-        {
-            foreach (var refProj in ReferencedProjects)
-            {
-                if (refProj.GetExtensionSymbol(handle) is { } refSym)
-                    return refSym;
-            }
-        }
-
-        return null;
-    }
-
-    public PropertySymbol? GetPropertySymbol(SymbolHandle handle)
-    {
-        if (handle.Kind != SymbolKind.Property)
-            return null;
-        if (handle.ProjectId != 0 && handle.ProjectId != ProjectId)
-        {
-            if (TryGetReferencedContext(handle.ProjectId, out var refContext))
-                return refContext.GetPropertySymbol(handle);
-            return null;
-        }
-
-        if (handle.ID.Value >= 0 && handle.ID.Value < PropertySymbols.Count)
-            return PropertySymbols[handle.ID];
-        if (sinkSymbolsByHandle.TryGetValue(handle, out var s) && s is PropertySymbol p)
-            return p;
-
-        if (handle.ProjectId == 0)
-        {
-            foreach (var refProj in ReferencedProjects)
-            {
-                if (refProj.GetPropertySymbol(handle) is { } refProp)
-                    return refProp;
-            }
-        }
-
-        return null;
-    }
-
-    public EnumVariantSymbol? GetEnumVariantSymbol(SymbolHandle handle)
-    {
-        if (handle.Kind != SymbolKind.EnumVariant)
-            return null;
-        if (handle.ProjectId != 0 && handle.ProjectId != ProjectId)
-        {
-            if (TryGetReferencedContext(handle.ProjectId, out var refContext))
-                return refContext.GetEnumVariantSymbol(handle);
-            return null;
-        }
-
-        if (handle.ID.Value >= 0 && handle.ID.Value < EnumVariantSymbols.Count)
-            return EnumVariantSymbols[handle.ID];
-        if (sinkSymbolsByHandle.TryGetValue(handle, out var s) && s is EnumVariantSymbol v)
-            return v;
-
-        if (handle.ProjectId == 0)
-        {
-            foreach (var refProj in ReferencedProjects)
-            {
-                if (refProj.GetEnumVariantSymbol(handle) is { } refEnum)
-                    return refEnum;
-            }
-        }
-
-        return null;
-    }
-
-    public GlobalVariableSymbol? GetGlobalVariableSymbol(SymbolHandle handle)
-    {
-        if (handle.Kind != SymbolKind.GlobalVariable)
-            return null;
-        if (handle.ProjectId != 0 && handle.ProjectId != ProjectId)
-        {
-            if (TryGetReferencedContext(handle.ProjectId, out var refContext))
-                return refContext.GetGlobalVariableSymbol(handle);
-            return null;
-        }
-
-        if (handle.ID.Value >= 0 && handle.ID.Value < GlobalVariableSymbols.Count)
-            return GlobalVariableSymbols[handle.ID];
-        if (sinkSymbolsByHandle.TryGetValue(handle, out var s) && s is GlobalVariableSymbol g)
-            return g;
-
-        if (handle.ProjectId == 0)
-        {
-            foreach (var refProj in ReferencedProjects)
-            {
-                if (refProj.GetGlobalVariableSymbol(handle) is { } refGlob)
-                    return refGlob;
-            }
-        }
-
-        return null;
-    }
-
-    public ConstantSymbol? GetConstantSymbol(SymbolHandle handle)
-    {
-        if (handle.Kind != SymbolKind.Constant)
-            return null;
-        if (handle.ProjectId != 0 && handle.ProjectId != ProjectId)
-        {
-            if (TryGetReferencedContext(handle.ProjectId, out var refContext))
-                return refContext.GetConstantSymbol(handle);
-            return null;
-        }
-
-        if (handle.ID.Value >= 0 && handle.ID.Value < ConstantSymbols.Count)
-            return ConstantSymbols[handle.ID];
-        if (sinkSymbolsByHandle.TryGetValue(handle, out var s) && s is ConstantSymbol c)
-            return c;
-
-        if (handle.ProjectId == 0)
-        {
-            foreach (var refProj in ReferencedProjects)
-            {
-                if (refProj.GetConstantSymbol(handle) is { } refConst)
-                    return refConst;
-            }
-        }
-
-        return null;
-    }
-
-    public Symbol? GetSymbol(SymbolHandle handle)
-    {
-        if (handle.ProjectId != 0 && handle.ProjectId != ProjectId)
-        {
-            if (TryGetReferencedContext(handle.ProjectId, out var refContext))
-                return refContext.GetSymbol(handle);
-
-            return null;
-        }
-
-        var sym = handle.Kind switch
-        {
-            SymbolKind.Type => GetTypeSymbol(handle),
-            SymbolKind.NestedType => GetNestedTypeSymbol(handle),
-            SymbolKind.Function => GetFunctionSymbol(handle),
-            SymbolKind.Method => GetMethodSymbol(handle),
-            SymbolKind.GlobalVariable => GetGlobalVariableSymbol(handle),
-            SymbolKind.Constant => GetConstantSymbol(handle),
-            SymbolKind.Variable => sinkSymbolsByHandle.TryGetValue(handle, out var sl) ? sl : null,
-            SymbolKind.Field => GetFieldSymbol(handle),
-            SymbolKind.Property => GetPropertySymbol(handle),
-            SymbolKind.Alias => GetAliasSymbol(handle),
-            SymbolKind.GenericParameter => GetGenericParameterSymbol(handle),
-            SymbolKind.Parameter => GetParameterSymbol(handle),
-            SymbolKind.Attribute => GetAttributeSymbol(handle),
-            SymbolKind.NestedAttribute => GetNestedAttributeSymbol(handle),
-            SymbolKind.EnumVariant => GetEnumVariantSymbol(handle),
-            SymbolKind.Extension => GetExtensionSymbol(handle),
-            _ => sinkSymbolsByHandle.TryGetValue(handle, out var s) ? s : null
-        };
-
-        if (sym is not null)
-            return sym;
-
-        if (handle.ProjectId == 0)
-        {
-            foreach (var refProj in ReferencedProjects)
-            {
-                if (refProj.GetSymbol(handle) is { } refSym)
-                    return refSym;
-            }
-        }
-
-        return null;
-    }
-
-    /// <summary> Tests whether a symbol was declared in the current compilation context rather than imported from a referenced project. </summary>
-    public bool IsDeclaredInCurrentProject(SymbolHandle handle) =>
-        handle.ProjectId == 0 || handle.ProjectId == ProjectId;
-
-    public static SymbolHandle GetHandle(Symbol symbol) => new(symbol.Kind, symbol.ID, symbol.ProjectId);
-
-    public static void BindChildScope(Scope parent, Symbol owner, Scope child) => parent.ChildScopes[GetHandle(owner)] = child;
-
-    public void RegisterSyntaxScope(SyntaxNode syntax, Scope scope) => SyntaxScopes[syntax] = scope;
-
-    public Scope GetSyntaxScope(SyntaxNode syntax, Scope fallback) => SyntaxScopes.TryGetValue(syntax, out var scope) ? scope : fallback;
-
-    /// <summary>
-    /// Gets the underlying type <see cref="SymbolHandle"/> (global or nested) referenced by a <see cref="TypeRef"/>,
-    /// unwrapping any aliases transitively. Returns <c>null</c> if unresolved or not a type.
-    /// </summary>
-    public SymbolHandle? GetType(TypeRef typeRef)
-    {
-        if (typeRef.Kind == TypeRefKind.Untagged && typeRef.SpecialType is UntaggedSemanticType untagged)
-            return GetType(untagged.InnerType);
-
-        if (typeRef.Kind == TypeRefKind.Function)
-        {
-            string intrinsicName = typeRef.SpecialType is FunctionSemanticType { IsDelegate: true }
-                ? KnownIntrinsics.Delegate
-                : KnownIntrinsics.Function;
-            return DiscoveredIntrinsics.TryGet(intrinsicName, out var fnH) ? fnH : null;
-        }
-
-        if (!typeRef.IsResolved || typeRef.Handle is not { } handle)
-            return null;
-
-        var current = handle;
-        var visited = new HashSet<SymbolHandle>();
-
-        while (visited.Add(current))
-        {
-            switch (current.Kind)
-            {
-                case SymbolKind.Type when GetTypeSymbol(current) is not null:
-                case SymbolKind.NestedType when GetNestedTypeSymbol(current) is not null:
-                    return current;
-
-                case SymbolKind.Alias:
-                    var alias = GetAliasSymbol(current);
-                    if (alias is null || !alias.Target.IsResolved || alias.Target.Handle is not { } target)
-                        return null;
-
-                    current = target;
-                    break;
-
-                default:
-                    return null;
-            }
-        }
-
-        return null;
-    }
-
-    /// <summary>
-    /// Unwraps any aliases transitively, returning the underlying <see cref="TypeRef"/>.
-    /// </summary>
-    public TypeRef UnwrapAlias(TypeRef typeRef)
-    {
-        if (typeRef.Kind == TypeRefKind.Untagged && typeRef.SpecialType is UntaggedSemanticType untagged)
-            return TypeRef.Untagged(UnwrapAlias(untagged.InnerType));
-
-        var current = typeRef;
-        var visited = new HashSet<SymbolHandle>();
-
-        while (current.Kind == TypeRefKind.Resolved && current.Handle is { Kind: SymbolKind.Alias } aliasHandle && visited.Add(aliasHandle))
-        {
-            var alias = GetAliasSymbol(aliasHandle);
-
-            if (alias is null || !alias.Target.IsResolved)
-                break;
-
-            current = alias.Target;
-        }
-
-        return current;
-    }
-
-    /// <summary>
-    /// Unwraps any aliases transitively, returning the underlying symbol handle.
-    /// </summary>
-    public SymbolHandle UnwrapAlias(SymbolHandle handle)
-    {
-        var visited = new HashSet<SymbolHandle>();
-        var curr = handle;
-        while (curr.Kind == SymbolKind.Alias && visited.Add(curr))
-        {
-            var alias = GetAliasSymbol(curr);
-            if (alias is null || !alias.Target.IsResolved || alias.Target.Handle is not { } targetH)
-                break;
-            curr = targetH;
-        }
-        return curr;
-    }
-
-    private void Register(Scope scope, Symbol symbol, NamespaceTrieNode? containingNamespace = null)
-    {
-        if (symbol.Name.Text == "_")
-            return;
-
-        var handle = GetHandle(symbol);
-        string? treePath = CurrentTreeFilePath ?? GetSymbolSourceFilePath(symbol);
-        if (treePath != null)
-            TrackTreeSymbol(treePath, handle);
-
-        scope.Symbols[handle] = symbol;
-
-        if (containingNamespace != null && containingNamespace != GlobalNamespace)
-        {
-            containingNamespace.RegisterSymbol(symbol);
-
-            if (symbol is AliasSymbol)
-            {
-                ref var symbols = ref CollectionsMarshal.GetValueRefOrAddDefault(scope.SymbolsByName, symbol.Name, out _);
-                symbols ??= [];
-                symbols.Add(symbol);
-            }
-        }
-        else
-        {
-            ref var symbols = ref CollectionsMarshal.GetValueRefOrAddDefault(scope.SymbolsByName, symbol.Name, out _);
-            symbols ??= [];
-            symbols.Add(symbol);
-        }
-    }
-
+    /// <summary> Extracts the source file path from <paramref name="symbol"/>'s declaring syntax node, or <see langword="null"/> if unavailable. </summary>
     private static string? GetSymbolSourceFilePath(Symbol symbol) => symbol switch
     {
         TypeSymbol t => t.Syntax?.GetSource()?.FilePath,
@@ -2759,7 +1107,7 @@ internal sealed class ResolutionContext
     /// <returns>A tuple containing node symbols, expression types, literal escape info, and control flow graphs for the syntax tree.</returns>
     public (Dictionary<SyntaxNode, SymbolHandle> NodeSymbols,
             Dictionary<Expression, TypeRef> ExpressionTypes,
-            Dictionary<LiteralExpression, Maho.Text.ResolvedLiteralInfo> LiteralInfos,
+            Dictionary<LiteralExpression, ResolvedLiteralInfo> LiteralInfos,
             Dictionary<SymbolHandle, ControlFlow.ControlFlowGraph> ControlFlowGraphs,
             List<ResolvedTree.MacroInvocationSite> MacroInvocations) ExtractTreeBindings(SyntaxTree tree)
     {
@@ -2770,7 +1118,7 @@ internal sealed class ResolutionContext
             ? new Dictionary<Expression, TypeRef>(exprs)
             : [];
         var literals = treeLiteralInfos.TryGetValue(tree.FilePath, out var lits)
-            ? new Dictionary<LiteralExpression, Maho.Text.ResolvedLiteralInfo>(lits)
+            ? new Dictionary<LiteralExpression, ResolvedLiteralInfo>(lits)
             : [];
         var macroInvocations = treeMacroInvocations.TryGetValue(tree.FilePath, out var macros)
             ? new List<ResolvedTree.MacroInvocationSite>(macros)
@@ -2808,7 +1156,13 @@ internal sealed class ResolutionContext
         }
         foreach (var (ma, arrowHandle) in model.ArrowOperatorReferences)
         {
-            ResolvedTree.AddArrowOperatorReference(ma, arrowHandle);
+            if (model.ArrowOperatorReferences.TryGetValue(ma, out _))
+                ResolvedTree.AddArrowOperatorReference(ma, arrowHandle);
+        }
+        foreach (var (secNode, secHandles) in model.SecondaryReferences)
+        {
+            foreach (var secHandle in secHandles)
+                ResolvedTree.AddSecondaryReference(secNode, secHandle);
         }
 
         if (!treeExpressionTypes.TryGetValue(path, out var exprs))
@@ -2847,6 +1201,7 @@ internal sealed class ResolutionContext
             controlFlowGraphs[handle] = cfg;
     }
 
+    /// <summary> Looks up an existing child namespace node for <paramref name="ns"/> under <paramref name="trieNode"/>, or creates and registers a new one. </summary>
     public static NamespaceTrieNode GetOrDeclareNamespace(NamespaceTrieNode trieNode, SymbolPart ns)
     {
         var node = trieNode.Next.GetValueOrDefault(ns);
@@ -2862,69 +1217,9 @@ internal sealed class ResolutionContext
         return node;
     }
 
-    public static SymbolName GetSymbolName(TypeSyntax typeSyntax)
-    {
-        var listOfParts = new List<SymbolPart>();
-
-        AddTypeNameParts(typeSyntax, listOfParts);
-
-        SymbolPart[] parts = [.. listOfParts];
-
-        return new SymbolName(parts);
-    }
-
-    private static string? GetModuleNameForSymbol(Symbol sym, ResolutionContext? context)
-    {
-        if (context is null)
-            return null;
-
-        if (sym.ProjectId != 0 && sym.ProjectId != context.ProjectId && context.TryGetReferencedContext(sym.ProjectId, out var owner))
-            return owner.ModuleName;
-
-        return null;
-    }
-
-    private static string FormatNamespaceQualifiedMember(
-        NamespaceTrieNode? containingNamespace,
-        string memberName,
-        Symbol sym,
-        ResolutionContext? context,
-        bool includeModule)
-    {
-        string qualified = memberName;
-        if (containingNamespace != null && containingNamespace != context?.GlobalNamespace)
-        {
-            var ns = GetNamespacePath(containingNamespace, context?.GlobalNamespace);
-            if (!string.IsNullOrEmpty(ns))
-                qualified = $"{ns}.{memberName}";
-        }
-
-        if (includeModule && GetModuleNameForSymbol(sym, context) is { Length: > 0 } modName)
-            return $"{modName}::{qualified}";
-
-        return qualified;
-    }
-
-    public static string GetAliasDeclarationQualifiedName(AliasSymbol alias, ResolutionContext? context, bool includeModule = true) =>
-        FormatNamespaceQualifiedMember(alias.ContainingNamespace, alias.Name.Text, alias, context, includeModule);
-
-    public static string GetQualifiedSymbolName(SymbolHandle handle, ResolutionContext? context, bool includeModule = false)
-    {
-        if (context is null)
-            return handle.ToString() ?? string.Empty;
-
-        var sym = (Symbol?)context.GetTypeSymbol(handle) ??
-                  (Symbol?)context.GetNestedTypeSymbol(handle) ??
-                  (Symbol?)context.GetAliasSymbol(handle) ??
-                  (Symbol?)context.GetGenericParameterSymbol(handle) ??
-                  context.GetSymbol(handle);
-
-        if (sym is null)
-            return handle.ToString() ?? string.Empty;
-
-        return GetQualifiedSymbolName(sym, context, includeModule);
-    }
-
+    /// <summary>
+    /// Formats the fully qualified dot-separated display name for <paramref name="sym"/>, optionally prefixed with its defining module name.
+    /// </summary>
     public static string GetQualifiedSymbolName(Symbol sym, ResolutionContext? context, bool includeModule = false)
     {
         if (sym is AliasSymbol alias)
@@ -2994,6 +1289,7 @@ internal sealed class ResolutionContext
         return sym.Name.Text;
     }
 
+    /// <summary> Formats a concise display name for the symbol referenced by <paramref name="handle"/> relative to <paramref name="scope"/>. </summary>
     public static string GetLabelSymbolName(SymbolHandle handle, ResolutionContext? context, Scope? scope)
     {
         if (context is null)
@@ -3011,6 +1307,7 @@ internal sealed class ResolutionContext
         return GetLabelSymbolName(sym, context, scope);
     }
 
+    /// <summary> Formats a concise display name for <paramref name="sym"/>, omitting namespace prefixes when already imported into <paramref name="scope"/>. </summary>
     public static string GetLabelSymbolName(Symbol sym, ResolutionContext? context, Scope? scope)
     {
         if (sym is AliasSymbol alias)
@@ -3053,6 +1350,7 @@ internal sealed class ResolutionContext
         return sym.Name.Text;
     }
 
+    /// <summary> Returns <see langword="true"/> if <paramref name="targetNs"/> is imported via a <c>using</c> directive in <paramref name="scope"/> or any ancestor scope. </summary>
     public static bool IsNamespaceImported(Scope scope, NamespaceTrieNode targetNs)
     {
         for (var current = scope; current != null; current = current.Parent)
@@ -3066,6 +1364,7 @@ internal sealed class ResolutionContext
         return false;
     }
 
+    /// <summary> Returns <see langword="true"/> if a namespace named <paramref name="nsName"/> is imported via <c>using</c> in <paramref name="scope"/> or any ancestor scope. </summary>
     public static bool IsNamespaceImported(Scope scope, string nsName)
     {
         for (var current = scope; current != null; current = current.Parent)
@@ -3079,6 +1378,7 @@ internal sealed class ResolutionContext
         return false;
     }
 
+    /// <summary> Builds the dot-separated namespace path from <paramref name="globalNs"/> down to <paramref name="node"/>. </summary>
     public static string GetNamespacePath(NamespaceTrieNode node, NamespaceTrieNode? globalNs)
     {
         var parts = new List<string>();
@@ -3097,37 +1397,118 @@ internal sealed class ResolutionContext
 
 
 
-    public SymbolName GetScopedSymbolName(NamedSyntax name) =>
-        GetSymbolName(name, GetHygiene(name));
-
-    public static SymbolName GetSymbolName(NamedSyntax name, HygieneId hygiene = default) => name switch
+    /// <summary> Converts a <see cref="NamedSyntax"/> node into a <see cref="SymbolName"/> preserving each segment's registered hygiene context. </summary>
+    public SymbolName GetScopedSymbolName(NamedSyntax name) => name switch
     {
-        SimpleName simpleName => new SymbolName(new SymbolPart(simpleName.Name, 0, hygiene)),
-        GenericName genericName => new SymbolName(new SymbolPart(genericName.Name, genericName.GenericParameters.Count, hygiene)),
-        QualifiedName qualifiedName => GetQualifiedName(qualifiedName, hygiene),
-        ScopeQualifiedName scopeQualifiedName => GetSymbolName(scopeQualifiedName.MemberName, hygiene),
-        TupleName => new SymbolName(new SymbolPart(string.Empty, 0, hygiene)),
+        SimpleName simpleName => new SymbolName(new SymbolPart(simpleName.Name, 0, GetSyntaxContext(simpleName))),
+        GenericName genericName => new SymbolName(new SymbolPart(genericName.Name, genericName.GenericParameters.Count, GetSyntaxContext(genericName))),
+        QualifiedName qualifiedName => GetScopedQualifiedName(qualifiedName),
+        ScopeQualifiedName scopeQualifiedName => GetScopedSymbolName(scopeQualifiedName.MemberName),
+        TupleName tupleName => new SymbolName(new SymbolPart(string.Empty, 0, GetSyntaxContext(tupleName))),
         _ => throw new ArgumentOutOfRangeException(nameof(name))
     };
 
-    private static SymbolPart GetSymbolPart(NamedSyntax name, HygieneId hygiene = default) => name switch
+    /// <summary> Converts a <see cref="QualifiedName"/> into a <see cref="SymbolName"/> with per-part syntax contexts. </summary>
+    private SymbolName GetScopedQualifiedName(QualifiedName qualifiedName)
     {
-        SimpleName simpleName => new SymbolPart(simpleName.Name, 0, hygiene),
-        GenericName genericName => new SymbolPart(genericName.Name, genericName.GenericParameters.Count, hygiene),
-        TupleName => new SymbolPart(string.Empty, 0, hygiene),
+        var parts = new SymbolPart[qualifiedName.Parts.Count];
+        for (int i = 0; i < parts.Length; i++)
+            parts[i] = GetSymbolPart(qualifiedName.Parts[i], GetSyntaxContext(qualifiedName.Parts[i]));
+        return new SymbolName(parts);
+    }
+
+    /// <summary> Converts a <see cref="NamedSyntax"/> node into a <see cref="SymbolName"/> tagged with a uniform <paramref name="syntaxContext"/>. </summary>
+    public static SymbolName GetSymbolName(NamedSyntax name, SyntaxContextId syntaxContext = default) => name switch
+    {
+        SimpleName simpleName => new SymbolName(new SymbolPart(simpleName.Name, 0, syntaxContext)),
+        GenericName genericName => new SymbolName(new SymbolPart(genericName.Name, genericName.GenericParameters.Count, syntaxContext)),
+        QualifiedName qualifiedName => GetQualifiedName(qualifiedName, syntaxContext),
+        ScopeQualifiedName scopeQualifiedName => GetSymbolName(scopeQualifiedName.MemberName, syntaxContext),
+        TupleName => new SymbolName(new SymbolPart(string.Empty, 0, syntaxContext)),
         _ => throw new ArgumentOutOfRangeException(nameof(name))
     };
 
-    private static SymbolName GetQualifiedName(QualifiedName qualifiedName, HygieneId hygiene = default)
+    /// <summary> Converts a single non-qualified <see cref="NamedSyntax"/> component into a <see cref="SymbolPart"/>. </summary>
+    private static SymbolPart GetSymbolPart(NamedSyntax name, SyntaxContextId syntaxContext = default) => name switch
+    {
+        SimpleName simpleName => new SymbolPart(simpleName.Name, 0, syntaxContext),
+        GenericName genericName => new SymbolPart(genericName.Name, genericName.GenericParameters.Count, syntaxContext),
+        TupleName => new SymbolPart(string.Empty, 0, syntaxContext),
+        _ => throw new ArgumentOutOfRangeException(nameof(name))
+    };
+
+    /// <summary> Converts a <see cref="QualifiedName"/> into a <see cref="SymbolName"/> tagged with a uniform <paramref name="syntaxContext"/>. </summary>
+    private static SymbolName GetQualifiedName(QualifiedName qualifiedName, SyntaxContextId syntaxContext = default)
     {
         var parts = new SymbolPart[qualifiedName.Parts.Count];
 
         for (int i = 0; i < parts.Length; i++)
-            parts[i] = GetSymbolPart(qualifiedName.Parts[i], hygiene);
+            parts[i] = GetSymbolPart(qualifiedName.Parts[i], syntaxContext);
 
         return new SymbolName(parts);
     }
 
+    /// <summary> Extracts a <see cref="SymbolName"/> from a <see cref="TypeSyntax"/> node while preserving per-part macro hygiene contexts. </summary>
+    public SymbolName GetScopedSymbolName(TypeSyntax typeSyntax)
+    {
+        var parts = new List<SymbolPart>();
+        AddScopedTypeNameParts(typeSyntax, parts);
+        return new SymbolName([.. parts]);
+    }
+
+    /// <summary> Recursively appends <see cref="SymbolPart"/> segments from <paramref name="type"/> into <paramref name="parts"/> with per-node syntax contexts. </summary>
+    private void AddScopedTypeNameParts(TypeSyntax type, List<SymbolPart> parts)
+    {
+        switch (type)
+        {
+            case SimpleType simple:
+                parts.Add(new SymbolPart(simple.Name, 0, GetSyntaxContext(simple)));
+                break;
+
+            case GenericType generic:
+                parts.Add(new SymbolPart(generic.Name, generic.GenericArguments.Count, GetSyntaxContext(generic)));
+                break;
+
+            case QualifiedType qualified:
+                AddScopedTypeNameParts(qualified.Left, parts);
+                AddScopedTypeNameParts(qualified.Right, parts);
+                break;
+
+            case ScopeQualifiedType scopeQualified:
+                AddScopedTypeNameParts(scopeQualified.MemberType, parts);
+                break;
+
+            case ConformanceQualifiedType confQualified:
+                AddScopedTypeNameParts(confQualified.TargetType, parts);
+                break;
+
+            case ModifiedType modified:
+                AddScopedTypeNameParts(modified.Type, parts);
+                break;
+
+            case PrefixModifiedType prefixModified:
+                AddScopedTypeNameParts(prefixModified.Type, parts);
+                break;
+
+            case GroupedType grouped:
+                AddScopedTypeNameParts(grouped.InnerType, parts);
+                break;
+
+            case DerivedGenericArgumentSyntax derivedArg:
+                AddScopedTypeNameParts(derivedArg.TargetType, parts);
+                break;
+
+            case NamedExpressionGenericArgument named:
+                parts.Add(GetScopedSymbolPart(named.Expression.Identifier));
+                break;
+
+            default:
+                AddTypeNameParts(type, parts);
+                break;
+        }
+    }
+
+    /// <summary> Recursively appends <see cref="SymbolPart"/> segments from <paramref name="type"/> into <paramref name="parts"/> without hygiene context lookups. </summary>
     private static void AddTypeNameParts(TypeSyntax type, List<SymbolPart> parts)
     {
         switch (type)
@@ -3181,8 +1562,124 @@ internal sealed class ResolutionContext
                 AddTypeNameParts(derivedArg.TargetType, parts);
                 break;
 
+            case ConstLiteralType constLit:
+                parts.Add(new SymbolPart(constLit.LiteralKeyword));
+                break;
+
             default:
                 throw new ArgumentOutOfRangeException(nameof(type), $"Unhandled type syntax: {type.GetType().FullName}");
         }
+    }
+
+    /// <summary> Records a secondary reference from <paramref name="node"/> to the discovered intrinsic type named <paramref name="intrinsicName"/>. </summary>
+    internal void RecordIntrinsicTypeReference(SyntaxNode? node, string intrinsicName)
+    {
+        if (node is null || !DiscoveredIntrinsics.TryGet(intrinsicName, out var handle))
+            return;
+
+        var unwrapped = UnwrapAlias(handle);
+        if (unwrapped != default)
+            ResolvedTree.AddSecondaryReference(node, unwrapped);
+    }
+
+    /// <summary> Records a secondary intrinsic type reference (such as <c>Reference</c> or <c>Pointer</c>) for a method receiver declarator. </summary>
+    internal void RecordReceiverIntrinsicReference(SyntaxNode? declarator, ReceiverKind receiverKind)
+    {
+        string? intrinsicName = receiverKind switch
+        {
+            ReceiverKind.Reference or ReceiverKind.Alias => KnownIntrinsics.Reference,
+            ReceiverKind.MutReference or ReceiverKind.MutAlias => KnownIntrinsics.MutableReference,
+            ReceiverKind.Pointer => KnownIntrinsics.Pointer,
+            ReceiverKind.MutPointer => KnownIntrinsics.MutablePointer,
+            _ => null
+        };
+        if (intrinsicName is not null)
+            RecordIntrinsicTypeReference(declarator, intrinsicName);
+    }
+
+    /// <summary>
+    /// Returns <c>true</c> for symbols that exist exclusively at compile time and must be
+    /// omitted from runtime metadata, RTTI tables, and machine code emission.
+    /// </summary>
+    public bool IsCompileTimeOnlySymbol(Symbol? symbol)
+    {
+        switch (symbol)
+        {
+            case null:
+                return false;
+            case MacroSymbol:
+            case ProcMacroSymbol:
+                return true;
+            case TypeSymbol ts:
+                return ts.Flags.HasFlag(TypeFlags.ConstOnly);
+            case NestedTypeSymbol nts:
+                return nts.Flags.HasFlag(TypeFlags.ConstOnly);
+            case AttributeSymbol attr:
+                return attr.Flags.HasFlag(AttributeFlags.Const);
+            case NestedAttributeSymbol nattr:
+                return nattr.Flags.HasFlag(AttributeFlags.Const);
+            case FieldSymbol fs:
+                return fs.Flags.HasFlag(VariableFlags.Const);
+            case FunctionSymbol fn:
+                return fn.Flags.HasFlag(FunctionFlags.ConstOnly) ||
+                       fn.IntrinsicConstSignature is not null ||
+                       SignatureUsesConstType(fn.Parameters, fn.ReturnType);
+            case MethodSymbol method:
+                return method.Flags.HasFlag(FunctionFlags.ConstOnly) ||
+                       method.IntrinsicConstSignature is not null ||
+                       (!method.Flags.HasFlag(FunctionFlags.Static) && method.Parent is { } ph && GetSymbol(ph) is TypeSymbol pts && pts.Flags.HasFlag(TypeFlags.ConstOnly)) ||
+                       SignatureUsesConstType(method.Parameters, method.ReturnType);
+            default:
+                return false;
+        }
+    }
+
+    /// <summary> Enumerates all non-compile-time-only type symbols declared in this context. </summary>
+    public IEnumerable<TypeSymbol> GetRuntimeTypes() =>
+        TypeSymbols.Where(t => !IsCompileTimeOnlySymbol(t));
+
+    /// <summary> Enumerates all non-compile-time-only function symbols declared in this context. </summary>
+    public IEnumerable<FunctionSymbol> GetRuntimeFunctions() =>
+        FunctionSymbols.Where(f => !IsCompileTimeOnlySymbol(f));
+
+    /// <summary> Returns <see langword="true"/> if any parameter type or return type references a <c>const</c>-only type. </summary>
+    private bool SignatureUsesConstType(IReadOnlyList<SymbolHandle> parameters, TypeRef returnType)
+    {
+        if (TypeUsesConstType(returnType))
+            return true;
+        foreach (var ph in parameters)
+        {
+            if (GetParameterSymbol(ph) is { } ps && TypeUsesConstType(ps.Type))
+                return true;
+        }
+        return false;
+    }
+
+    /// <summary> Recursively checks whether <paramref name="type"/> references a <c>const</c>-only type symbol. </summary>
+    private bool TypeUsesConstType(TypeRef type)
+    {
+        if (type.IsError || type.IsUnresolved || type.IsLiteral)
+            return false;
+
+        if (type.Handle is { } h)
+        {
+            var sym = GetSymbol(UnwrapAlias(h));
+            if ((sym is TypeSymbol ts && ts.Flags.HasFlag(TypeFlags.ConstOnly)) ||
+                (sym is NestedTypeSymbol nts && nts.Flags.HasFlag(TypeFlags.ConstOnly)))
+                return true;
+        }
+
+        return type.SpecialType switch
+        {
+            PointerSemanticType p => TypeUsesConstType(p.ElementType),
+            ReferenceSemanticType r => TypeUsesConstType(r.ElementType),
+            SliceSemanticType s => TypeUsesConstType(s.ElementType),
+            ArraySemanticType a => TypeUsesConstType(a.ElementType),
+            OptionalSemanticType o => TypeUsesConstType(o.ElementType),
+            GenericSemanticType g => (GetSymbol(UnwrapAlias(g.TargetHandle)) is TypeSymbol gts && gts.Flags.HasFlag(TypeFlags.ConstOnly)) ||
+                                     g.TypeArguments.Any(TypeUsesConstType),
+            TupleSemanticType tup => tup.Elements.Any(e => TypeUsesConstType(e.Type)),
+            _ => false
+        };
     }
 }

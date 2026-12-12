@@ -22,6 +22,16 @@ internal sealed class ParameterSymbol : Symbol
     public bool IsReceiver => ReceiverKind != ReceiverKind.None;
     public bool IsAlias { get; internal set; }
 
+    /// <summary>
+    /// Normalizes a safe <c>alias</c> parameter type (including <c>dyn</c>-wrapped aliases) into the corresponding
+    /// reference <see cref="TypeRef"/> while preserving any outer <c>dyn</c> wrapper.
+    /// </summary>
+    /// <param name="paramType">The resolved parameter type to inspect.</param>
+    /// <param name="hasMutModifier">Whether the parameter declaration itself carries a <c>mut</c> modifier.</param>
+    /// <returns>
+    /// The normalized reference type and <see langword="true"/> if <paramref name="paramType"/> is a safe alias;
+    /// otherwise the original <paramref name="paramType"/> and <see langword="false"/>.
+    /// </returns>
     internal static (TypeRef NormalizedType, bool IsAlias) NormalizeAliasParameterType(TypeRef paramType, bool hasMutModifier = false)
     {
         bool isDyn = paramType.SpecialType is DynSemanticType;
@@ -29,12 +39,13 @@ internal sealed class ParameterSymbol : Symbol
         var unwrapped = TypeRef.UnwrapDyn(paramType);
         if (unwrapped.SpecialType is AliasSemanticType { IsUnsafe: false } aliasParam)
         {
-            var refType = TypeRef.Reference(aliasParam.TargetType, isMutable: aliasParam.IsMutable || hasMutModifier);
+            var refType = TypeRef.Reference(aliasParam.TargetType, isMutable: aliasParam.IsMutable || hasMutModifier, lifetime: aliasParam.Lifetime);
             return (isDyn ? TypeRef.Dyn(refType, isExplicitDyn: isExplicitDyn) : refType, true);
         }
         return (paramType, false);
     }
 
+    /// <summary> Initializes a new parameter symbol with <see cref="SymbolKind.Parameter"/>. </summary>
     public ParameterSymbol(SymbolID id, Scope enclosingScope, SymbolPart name, SymbolHandle? containingSymbol, Parameter? syntax) : base(id, name, enclosingScope)
     {
         Kind = SymbolKind.Parameter;

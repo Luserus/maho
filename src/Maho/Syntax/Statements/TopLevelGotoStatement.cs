@@ -7,6 +7,7 @@ internal sealed class TopLevelGotoStatement : TopLevelStatement
     public Token Identifier { get; }
     public Token Semicolon { get; }
 
+    /// <summary> Creates a top-level <c>goto</c> statement targeting <paramref name="identifier"/>. </summary>
     public TopLevelGotoStatement(Token keyword, Token identifier, Token semicolon)
     {
         Keyword = keyword;

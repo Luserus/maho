@@ -11,6 +11,10 @@ internal sealed class PropertySymbol : Symbol
     public FunctionFlags Flags { get; internal set; }
     public SymbolHandle? BackingField { get; internal set; }
     public string? IntrinsicSignature { get; internal set; }
+    public string? IntrinsicConstSignature { get; internal set; }
+
+    public SymbolHandle? GetterReceiver { get; internal set; }
+    public SymbolHandle? SetterReceiver { get; internal set; }
 
     public FunctionFlags GetterFlags { get; internal set; }
     public FunctionFlags SetterFlags { get; internal set; }
@@ -31,6 +35,7 @@ internal sealed class PropertySymbol : Symbol
 
     public MemberPropertyDeclaration? Syntax { get; }
 
+    /// <summary> Initializes a new property symbol with <see cref="SymbolKind.Property"/> and empty accessor member lists. </summary>
     public PropertySymbol(SymbolID id, Scope enclosingScope, SymbolPart name, SymbolHandle? parent, bool hasBacking,
                         MemberPropertyDeclaration? syntax) : base(id, name, enclosingScope)
     {

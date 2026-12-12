@@ -6,7 +6,7 @@ internal sealed class TupleExpression : Expression
     /// <summary> Opening parenthesis token. </summary>
     public Token OpenParen { get; }
     /// <summary> Element expressions in the tuple. </summary>
-    public SeparatedSyntaxList<Expression> Arguments { get; }
+    public SeparatedSyntaxList<Expression> Arguments { get; internal set; }
     /// <summary> Closing parenthesis token. </summary>
     public Token CloseParen { get; }
 

@@ -7,12 +7,13 @@ internal sealed class MatchExpression : Expression
 {
     public Token MatchKeyword { get; }
     public Token OpenParen { get; }
-    public Expression Expression { get; }
+    public Expression Expression { get; internal set; }
     public Token CloseParen { get; }
     public Token OpenBrace { get; }
     public IReadOnlyList<MatchArm> Arms { get; }
     public Token CloseBrace { get; }
 
+    /// <summary> Creates one pattern-matching expression node. </summary>
     public MatchExpression(
         Token matchKeyword,
         Token openParen,

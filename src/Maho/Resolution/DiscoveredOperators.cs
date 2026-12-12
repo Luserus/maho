@@ -39,6 +39,80 @@ internal sealed class DiscoveredOperators
     /// <summary>The symbol handle of the <c>[IntrinsicProperty]</c> attribute.</summary>
     public AttributeSymbol? IntrinsicPropertyAttribute { get; internal set; }
 
+    /// <summary>The symbol handle of the <c>[IntrinsicMacro]</c> attribute.</summary>
+    public AttributeSymbol? IntrinsicMacroAttribute { get; internal set; }
+
+    /// <summary>The symbol handle of the <c>[DeriveHelper]</c> attribute.</summary>
+    public AttributeSymbol? DeriveHelperAttribute { get; internal set; }
+
+    /// <summary>The symbol handle of the <c>[IntrinsicConstFunc]</c> attribute.</summary>
+    public AttributeSymbol? IntrinsicConstFuncAttribute { get; internal set; }
+
+    /// <summary>The symbol handle of the <c>[IntrinsicConstProperty]</c> attribute.</summary>
+    public AttributeSymbol? IntrinsicConstPropertyAttribute { get; internal set; }
+
+    private readonly Dictionary<SymbolHandle, string> constFunctions = [];
+    private readonly Dictionary<SymbolHandle, Const.ConstIntrinsicContract> boundConstContracts = [];
+    private readonly Dictionary<SymbolHandle, IntrinsicPropertyKind> intrinsicProperties = [];
+    private readonly Dictionary<SymbolHandle, IntrinsicFunctionKind> intrinsicFunctions = [];
+    private readonly Dictionary<SymbolHandle, IntrinsicMacroKind> intrinsicMacros = [];
+
+    /// <summary>Registers the intrinsic signature string for a compile-time const intrinsic function.</summary>
+    public void RegisterConstFunc(SymbolHandle handle, string signature) =>
+        constFunctions[handle] = signature;
+
+    /// <summary>
+    /// Registers a compile-time const intrinsic function signature together with its bound contract.
+    /// </summary>
+    /// <param name="handle">The symbol handle of the intrinsic const function.</param>
+    /// <param name="signature">The intrinsic signature string from <c>[IntrinsicConstFunc]</c>.</param>
+    /// <param name="contract">The resolved const intrinsic contract.</param>
+    public void BindConstFunc(SymbolHandle handle, string signature, Const.ConstIntrinsicContract contract)
+    {
+        constFunctions[handle] = signature;
+        boundConstContracts[handle] = contract;
+    }
+
+    /// <summary>Registers a classified built-in intrinsic property kind by symbol handle.</summary>
+    public void RegisterIntrinsicProperty(SymbolHandle handle, IntrinsicPropertyKind kind) =>
+        intrinsicProperties[handle] = kind;
+
+    /// <summary>Attempts to retrieve the classified intrinsic property kind for <paramref name="handle"/>.</summary>
+    public bool TryGetIntrinsicPropertyKind(SymbolHandle handle, out IntrinsicPropertyKind kind) =>
+        intrinsicProperties.TryGetValue(handle, out kind);
+
+    /// <summary>Registers a classified built-in intrinsic function kind by symbol handle.</summary>
+    public void RegisterIntrinsicFunction(SymbolHandle handle, IntrinsicFunctionKind kind) =>
+        intrinsicFunctions[handle] = kind;
+
+    /// <summary>Attempts to retrieve the classified intrinsic function kind for <paramref name="handle"/>.</summary>
+    public bool TryGetIntrinsicFunctionKind(SymbolHandle handle, out IntrinsicFunctionKind kind) =>
+        intrinsicFunctions.TryGetValue(handle, out kind);
+
+    /// <summary>Registers a classified intrinsic macro kind by symbol handle.</summary>
+    public void RegisterIntrinsicMacro(SymbolHandle handle, IntrinsicMacroKind kind) =>
+        intrinsicMacros[handle] = kind;
+
+    /// <summary>Attempts to retrieve the classified intrinsic macro kind for <paramref name="handle"/>.</summary>
+    public bool TryGetIntrinsicMacroKind(SymbolHandle handle, out IntrinsicMacroKind kind) =>
+        intrinsicMacros.TryGetValue(handle, out kind);
+
+    /// <summary>Attempts to retrieve the registered const intrinsic signature for the given symbol handle.</summary>
+    public bool TryGetConstFuncSignature(SymbolHandle handle, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out string? signature) =>
+        constFunctions.TryGetValue(handle, out signature);
+
+    /// <summary>Determines whether <paramref name="handle"/> has a registered const intrinsic contract.</summary>
+    public bool HasBoundConstContract(SymbolHandle handle) =>
+        boundConstContracts.ContainsKey(handle);
+
+    /// <summary>Attempts to retrieve the bound const intrinsic contract for the given symbol handle.</summary>
+    public bool TryGetBoundConstContract(SymbolHandle handle, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out Const.ConstIntrinsicContract? contract) =>
+        boundConstContracts.TryGetValue(handle, out contract);
+
+    internal IEnumerable<KeyValuePair<SymbolHandle, IntrinsicPropertyKind>> AllIntrinsicProperties => intrinsicProperties;
+    internal IEnumerable<KeyValuePair<SymbolHandle, IntrinsicFunctionKind>> AllIntrinsicFunctions => intrinsicFunctions;
+    internal IEnumerable<KeyValuePair<SymbolHandle, IntrinsicMacroKind>> AllIntrinsicMacros => intrinsicMacros;
+
     private readonly Dictionary<OperatorKind, List<DiscoveredOperatorMethod>> operatorsByKind = [];
 
     /// <summary>
@@ -114,11 +188,30 @@ internal sealed class DiscoveredOperators
         {
             OperatorFunctionAttribute = OperatorFunctionAttribute,
             IntrinsicFunctionAttribute = IntrinsicFunctionAttribute,
-            IntrinsicPropertyAttribute = IntrinsicPropertyAttribute
+            IntrinsicPropertyAttribute = IntrinsicPropertyAttribute,
+            IntrinsicMacroAttribute = IntrinsicMacroAttribute,
+            DeriveHelperAttribute = DeriveHelperAttribute,
+            IntrinsicConstFuncAttribute = IntrinsicConstFuncAttribute,
+            IntrinsicConstPropertyAttribute = IntrinsicConstPropertyAttribute
         };
 
         foreach (var (key, value) in operatorsByKind)
             clone.operatorsByKind[key] = [.. value];
+
+        foreach (var (key, value) in constFunctions)
+            clone.constFunctions[key] = value;
+
+        foreach (var (key, value) in boundConstContracts)
+            clone.boundConstContracts[key] = value;
+
+        foreach (var (key, value) in intrinsicProperties)
+            clone.intrinsicProperties[key] = value;
+
+        foreach (var (key, value) in intrinsicFunctions)
+            clone.intrinsicFunctions[key] = value;
+
+        foreach (var (key, value) in intrinsicMacros)
+            clone.intrinsicMacros[key] = value;
 
         return clone;
     }

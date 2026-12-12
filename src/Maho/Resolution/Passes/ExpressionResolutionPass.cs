@@ -34,6 +34,11 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
 
     private TypeRef voidType = TypeRef.EmptyTuple;
     private TypeRef boolType = TypeRef.Unresolved;
+    private int constValueDepth;
+
+    /// <summary>Checks whether the specified type handle refers to a <c>const</c>-only type.</summary>
+    private bool IsConstTypeOwner(SymbolHandle? typeHandle) =>
+        typeHandle is { } h && context.GetTypeSymbol(h)?.Flags.HasFlag(TypeFlags.ConstOnly) == true;
 
     /// <summary>Tracks visited function bodies to avoid redundant evaluation across multiple traversal passes.</summary>
     private readonly HashSet<FunctionBody> visitedBodies = [];
@@ -65,8 +70,11 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
     /// <summary>Tracks return expression types encountered in lambda block bodies.</summary>
     private readonly Stack<List<TypeRef>> lambdaReturnTypes = new();
 
-    /// <summary>Tracks the current property accessor kind being resolved (get/set), if any.</summary>
+    /// <summary>Tracks current property accessor kind being resolved (get/set), if any.</summary>
     private PropertyAccessorKind? currentAccessorKind;
+
+    /// <summary>Tracks active LHS expressions of simple <c>=</c> assignments so property getter receiver checks skip write-only targets.</summary>
+    private readonly HashSet<Expression> simpleAssignmentLhsTargets = [];
 
     /// <summary>Tracks uninitialized top-level locals already assigned once (top-level statements bypass Ownership passes).</summary>
     private readonly HashSet<SymbolHandle> assignedTopLevelLocals = [];
@@ -124,7 +132,22 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
             if (function.Syntax is { } syntax && visitedBodies.Add(syntax.Body))
             {
                 var scope = context.GetSyntaxScope(syntax.Body, GetOwnedScope(function));
-                ResolveFunctionBody(syntax.Body, scope, ResolutionContext.GetHandle(function), function.ReturnType);
+                if (function.Flags.HasFlag(FunctionFlags.Const)) constValueDepth++;
+                try { ResolveFunctionBody(syntax.Body, scope, ResolutionContext.GetHandle(function), function.ReturnType); }
+                finally { if (function.Flags.HasFlag(FunctionFlags.Const)) constValueDepth--; }
+            }
+        }
+
+        // 4b. Resolve procedural macro bodies
+        foreach (var procMacro in context.ProcMacroSymbols.ToArray())
+        {
+            context.CurrentTreeFilePath = context.GetSymbolTreeFilePath(ResolutionContext.GetHandle(procMacro));
+            if (procMacro.Syntax.Body is { } body && visitedBodies.Add(body))
+            {
+                var scope = context.GetSyntaxScope(body, GetOwnedScope(procMacro));
+                constValueDepth++;
+                try { ResolveFunctionBody(body, scope, ResolutionContext.GetHandle(procMacro), procMacro.ReturnType); }
+                finally { constValueDepth--; }
             }
         }
 
@@ -135,15 +158,24 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
             if (method.Syntax is { } syntax && visitedBodies.Add(syntax.Body))
             {
                 var scope = context.GetSyntaxScope(syntax.Body, GetOwnedScope(method));
-                if (syntax.Signature.BaseClause is { } baseClause)
+                bool isConstMethod = method.Flags.HasFlag(FunctionFlags.Const) || IsConstTypeOwner(method.Parent);
+                if (isConstMethod) constValueDepth++;
+                try
                 {
-                    foreach (var init in baseClause.Initializers)
+                    if (syntax.Signature.BaseClause is { } baseClause)
                     {
-                        foreach (var arg in init.Arguments)
-                            ResolveExpression(arg, scope, ResolutionContext.GetHandle(method));
+                        foreach (var init in baseClause.Initializers)
+                        {
+                            foreach (var arg in init.Arguments)
+                                ResolveExpression(arg, scope, ResolutionContext.GetHandle(method));
+                        }
                     }
+                    ResolveFunctionBody(syntax.Body, scope, ResolutionContext.GetHandle(method), method.ReturnType);
                 }
-                ResolveFunctionBody(syntax.Body, scope, ResolutionContext.GetHandle(method), method.ReturnType);
+                finally
+                {
+                    if (isConstMethod) constValueDepth--;
+                }
             }
         }
 
@@ -153,6 +185,7 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
             context.CurrentTreeFilePath = context.GetSymbolTreeFilePath(ResolutionContext.GetHandle(property));
             if (property.Syntax is { } syntax)
             {
+                bool isConstOwner = property.Flags.HasFlag(FunctionFlags.Const) || IsConstTypeOwner(property.Parent);
                 foreach (var accessor in syntax.Body.Accessors)
                 {
                     if (visitedBodies.Add(accessor.Body))
@@ -160,7 +193,11 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
                         var scope = context.GetSyntaxScope(accessor.Body, property.EnclosingScope);
                         var expectedReturn = accessor.Kind is PropertyAccessorKind.Get ? property.Type : voidType;
                         currentAccessorKind = accessor.Kind;
-                        ResolveFunctionBody(accessor.Body, scope, ResolutionContext.GetHandle(property), expectedReturn);
+                        var accFlags = accessor.Modifiers.Count > 0 ? property.Flags : (accessor.Kind == PropertyAccessorKind.Get ? property.GetterFlags : property.SetterFlags);
+                        bool isConstAccessor = isConstOwner || accFlags.HasFlag(FunctionFlags.Const);
+                        if (isConstAccessor) constValueDepth++;
+                        try { ResolveFunctionBody(accessor.Body, scope, ResolutionContext.GetHandle(property), expectedReturn); }
+                        finally { if (isConstAccessor) constValueDepth--; }
                         currentAccessorKind = null;
                     }
                 }
@@ -335,7 +372,8 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
                 // If expression statement evaluates to an uncollapsed literal:
                 // - If it is the final expression of a typed function, collapse to expectedReturnType.
                 // - Otherwise, because its result is discarded with no target lvalue, collapse to default intrinsic.
-                if (t.IsLiteral || ContainsUncollapsedLiteral(t))
+                if ((t.IsLiteral || ContainsUncollapsedLiteral(t)) &&
+                    (constValueDepth == 0 || (exprStmt.IsFinalExpression && !expectedReturnType.IsInferred && !expectedReturnType.IsUnresolved && !expectedReturnType.IsError && !expectedReturnType.IsLiteral)))
                 {
                     bool hasExplicitReturn = exprStmt.IsFinalExpression && !expectedReturnType.IsInferred && !expectedReturnType.IsUnresolved && !expectedReturnType.IsError;
                     var targetType = hasExplicitReturn
@@ -445,8 +483,7 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
                             source: returnStmt.GetSource());
                     }
                 }
-                else if (!expectedReturnType.IsAssignableFrom(returnedType, context) &&
-                         !TryResolveImplicitCast(returnedType, expectedReturnType, out _))
+                else if (!IsAssignableOrImplicitCast(expectedReturnType, returnedType, expr))
                 {
                     if (TypeRef.IsNonContiguousSplitBase(expectedReturnType, returnedType, context, out var splitBaseName))
                     {
@@ -526,6 +563,13 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
         }
     }
 
+    /// <summary>
+    /// Resolves a local <c>throw</c> statement, validating the thrown expression type against <see cref="KnownIntrinsics.Throwable"/>
+    /// or ensuring a bare rethrow appears inside a <c>catch</c> block.
+    /// </summary>
+    /// <param name="throwStmt">The local throw statement syntax node.</param>
+    /// <param name="scope">The current lexical scope.</param>
+    /// <param name="containingFunction">Handle to the enclosing function or method symbol.</param>
     private void ResolveThrowStatement(LocalThrowStatement throwStmt, Scope scope, SymbolHandle containingFunction)
     {
         if (throwStmt.Statement.Expression is { } expr)
@@ -543,6 +587,12 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
         }
     }
 
+    /// <summary>
+    /// Resolves a top-level <c>throw</c> statement, validating the thrown expression type or reporting bare throws outside <c>catch</c>.
+    /// </summary>
+    /// <param name="throwStmt">The top-level throw statement syntax node.</param>
+    /// <param name="scope">The current lexical scope.</param>
+    /// <param name="main">Handle to the synthetic top-level main function.</param>
     private void ResolveTopLevelThrowStatement(TopLevelThrowStatement throwStmt, Scope scope, SymbolHandle main)
     {
         if (throwStmt.Statement.Expression is { } expr)
@@ -560,19 +610,26 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
         }
     }
 
+    /// <summary>
+    /// Validates that a thrown value is not a reference, pointer, or alias indirection and is assignable to <see cref="KnownIntrinsics.Throwable"/>.
+    /// </summary>
+    /// <param name="thrownType">The resolved type of the thrown expression.</param>
+    /// <param name="span">The source span used for error reporting.</param>
+    /// <param name="scope">The current lexical scope.</param>
+    /// <param name="source">The source text containing the throw statement.</param>
     private void ValidateThrownType(TypeRef thrownType, TextSpan span, Scope scope, SourceText? source)
     {
         if (thrownType.Kind == TypeRefKind.Error)
             return;
 
         bool isRefOrPointer = TypeRef.UnwrapDyn(thrownType).SpecialType is ReferenceSemanticType or PointerSemanticType or AliasSemanticType;
-        if (!isRefOrPointer && context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Reference, out var refHandle) && thrownType.Handle == refHandle)
+        if (!isRefOrPointer && context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Reference, out var refHandle) && thrownType.Handle == refHandle)
             isRefOrPointer = true;
-        if (!isRefOrPointer && context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.MutableReference, out var mutRefHandle) && thrownType.Handle == mutRefHandle)
+        if (!isRefOrPointer && context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.MutableReference, out var mutRefHandle) && thrownType.Handle == mutRefHandle)
             isRefOrPointer = true;
-        if (!isRefOrPointer && context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Pointer, out var ptrHandle) && thrownType.Handle == ptrHandle)
+        if (!isRefOrPointer && context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Pointer, out var ptrHandle) && thrownType.Handle == ptrHandle)
             isRefOrPointer = true;
-        if (!isRefOrPointer && context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.MutablePointer, out var mutPtrHandle) && thrownType.Handle == mutPtrHandle)
+        if (!isRefOrPointer && context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.MutablePointer, out var mutPtrHandle) && thrownType.Handle == mutPtrHandle)
             isRefOrPointer = true;
 
         if (isRefOrPointer)
@@ -581,7 +638,7 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
             return;
         }
 
-        if (context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Throwable, out var throwableHandle))
+        if (context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Throwable, out var throwableHandle))
         {
             var throwableType = TypeRef.Resolved(throwableHandle);
             if (!throwableType.IsAssignableFrom(thrownType, context))
@@ -621,7 +678,7 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
             {
                 CompileTimeLiteralKind.Int => hInt32 is { } h ? TypeRef.Resolved(h) : TypeRef.Inferred,
                 CompileTimeLiteralKind.Float => hFloat64 is { } h ? TypeRef.Resolved(h) : TypeRef.Inferred,
-                CompileTimeLiteralKind.Str => hStr is { } h ? TypeRef.Reference(TypeRef.Resolved(h)) : TypeRef.Inferred,
+                CompileTimeLiteralKind.Str => hStr is { } h ? TypeRef.Reference(TypeRef.Resolved(h), lifetime: LifetimeRef.Static) : TypeRef.Inferred,
                 CompileTimeLiteralKind.Char => hChar is { } h ? TypeRef.Resolved(h) : TypeRef.Inferred,
                 _ => TypeRef.Inferred
             };
@@ -630,21 +687,21 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
         if (type.SpecialType is ArraySemanticType arr && ContainsUncollapsedLiteral(arr.ElementType))
         {
             var collapsedElem = CollapseLiteralToDefault(arr.ElementType);
-            context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Array, out var arrH);
+            context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Array, out var arrH);
             return TypeRef.Array(collapsedElem, [.. arr.Sizes], arrH != default ? arrH : null);
         }
 
         if (type.SpecialType is SliceSemanticType sl && ContainsUncollapsedLiteral(sl.ElementType))
         {
             var collapsedElem = CollapseLiteralToDefault(sl.ElementType);
-            context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Slice, out var sliceH);
+            context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Slice, out var sliceH);
             return TypeRef.Slice(collapsedElem, sl.Dimension, sliceH != default ? sliceH : null);
         }
 
         if (type.SpecialType is OptionalSemanticType opt && ContainsUncollapsedLiteral(opt.ElementType))
         {
             var collapsedElem = CollapseLiteralToDefault(opt.ElementType);
-            context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Optional, out var optH);
+            context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Optional, out var optH);
             return TypeRef.Optional(collapsedElem, optH != default ? optH : null);
         }
 
@@ -772,7 +829,7 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
                     if (ContainsUncollapsedLiteral(initType))
                     {
                         var collapsed = CollapseExpression(initExpr, st, scope, containingFunction);
-                        if (collapsed.IsError || (!st.IsAssignableFrom(collapsed, context) && !TryResolveImplicitCast(collapsed, st, out _)))
+                        if (collapsed.IsError || !IsAssignableOrImplicitCast(st, collapsed, initExpr))
                         {
                             context.Diagnostics.ReportAssignmentTypeMismatch(
                                 initExpr.GetSpan() ?? default,
@@ -796,8 +853,7 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
                         }
 
                         // Type check explicit variable initialization: check assignability or implicit conversion
-                        if (!st.IsAssignableFrom(initType, context) &&
-                            !TryResolveImplicitCast(initType, st, out _))
+                        if (!IsAssignableOrImplicitCast(st, initType, initExpr))
                         {
                             if (TypeRef.IsNonContiguousSplitBase(st, initType, context, out var splitBaseName))
                             {
@@ -884,6 +940,10 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
         _ => null
     };
 
+    /// <summary>
+    /// Resolves a top-level or member constant's initializer expression, collapsing literals or checking assignability against its declared type.
+    /// </summary>
+    /// <param name="constant">The constant symbol to resolve.</param>
     private void ResolveConstant(ConstantSymbol constant)
     {
         if (constant.Syntax is not { } syntax)
@@ -912,6 +972,12 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
         }
     }
 
+    /// <summary>
+    /// Resolves a local constant declaration's value expression and binds or type-checks the declared <see cref="ConstantSymbol"/>.
+    /// </summary>
+    /// <param name="declaration">The constant declaration syntax node.</param>
+    /// <param name="scope">The current lexical scope.</param>
+    /// <param name="containingFunction">Handle to the enclosing function or method symbol.</param>
     private void ResolveConstantDeclaration(ConstantDeclaration declaration, Scope scope, SymbolHandle containingFunction)
     {
         var valType = ResolveExpression(declaration.Value, scope, containingFunction);
@@ -943,17 +1009,50 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
         }
     }
 
+    /// <summary>
+    /// Validates and records an interface conformance conversion from <paramref name="srcType"/> to <paramref name="destType"/> at <paramref name="syntaxNode"/>.
+    /// </summary>
+    /// <param name="srcType">The source expression type.</param>
+    /// <param name="destType">The target type or interface.</param>
+    /// <param name="syntaxNode">The syntax node where the conversion occurs.</param>
+    /// <param name="scope">The current lexical scope.</param>
+    /// <param name="containingFunction">Handle to the enclosing function or method symbol.</param>
+    /// <param name="explicitModuleQualifier">Optional module qualifier token disambiguating the conformance.</param>
+    /// <returns>The resolved <see cref="InterfaceConformance"/> if found and valid; otherwise <see langword="null"/>.</returns>
     internal InterfaceConformance? ValidateConformanceConversion(
         TypeRef srcType,
         TypeRef destType,
         SyntaxNode syntaxNode,
         Scope scope,
         SymbolHandle containingFunction,
-        Token? explicitModuleQualifier = null)
+        Token? explicitModuleQualifier = null) =>
+        ValidateConformanceConversion(srcType, destType, syntaxNode, scope, containingFunction, explicitModuleQualifier, out _);
+
+    /// <summary>
+    /// Validates and records an interface conformance conversion from <paramref name="srcType"/> to <paramref name="destType"/>,
+    /// emitting diagnostics if the conformance is inaccessible or ambiguous and returning the lookup status.
+    /// </summary>
+    /// <param name="srcType">The source expression type.</param>
+    /// <param name="destType">The target type or interface.</param>
+    /// <param name="syntaxNode">The syntax node where the conversion occurs.</param>
+    /// <param name="scope">The current lexical scope.</param>
+    /// <param name="containingFunction">Handle to the enclosing function or method symbol.</param>
+    /// <param name="explicitModuleQualifier">Optional module qualifier token disambiguating the conformance.</param>
+    /// <param name="lookupStatus">Receives the conformance lookup outcome.</param>
+    /// <returns>The resolved <see cref="InterfaceConformance"/> if found and valid; otherwise <see langword="null"/>.</returns>
+    internal InterfaceConformance? ValidateConformanceConversion(
+        TypeRef srcType,
+        TypeRef destType,
+        SyntaxNode syntaxNode,
+        Scope scope,
+        SymbolHandle containingFunction,
+        Token? explicitModuleQualifier,
+        out ResolutionContext.ConformanceLookupStatus lookupStatus)
     {
         if (srcType.IsError || destType.IsError || srcType.IsUnresolved || destType.IsUnresolved ||
             srcType.IsInferred || destType.IsInferred)
         {
+            lookupStatus = ResolutionContext.ConformanceLookupStatus.NotApplicable;
             return null;
         }
 
@@ -964,6 +1063,7 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
             explicitModuleQualifier,
             scope,
             containingFunction);
+        lookupStatus = lookup.Status;
 
         switch (lookup.Status)
         {
@@ -1002,6 +1102,12 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
         }
     }
 
+    /// <summary>
+    /// Peels matching indirection wrappers (aliases, references, and pointers) from a source/destination type pair when the destination wraps an interface or <c>dyn</c> type.
+    /// </summary>
+    /// <param name="srcType">The source type.</param>
+    /// <param name="destType">The destination type.</param>
+    /// <returns>The peeled source and destination types ready for conformance lookup.</returns>
     private (TypeRef Src, TypeRef Dest) PeelDynIndirectionPair(TypeRef srcType, TypeRef destType)
     {
         bool IsInterfaceOrDyn(TypeRef tr) =>
@@ -1054,6 +1160,12 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
         return (s, d);
     }
 
+    /// <summary>
+    /// Computes the effective <see cref="Accessibility"/> of the enclosing function, method, or property as the minimum of its own and its owner's visibility.
+    /// </summary>
+    /// <param name="containingFunction">Handle to the enclosing callable or property.</param>
+    /// <param name="visibility">Receives the computed effective accessibility.</param>
+    /// <returns><see langword="true"/> if the containing symbol was recognized and visibility computed; otherwise <see langword="false"/>.</returns>
     private bool TryGetCallableEffectiveVisibility(SymbolHandle containingFunction, out Accessibility visibility)
     {
         visibility = Accessibility.Public;
@@ -1099,6 +1211,7 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
         return true;
     }
 
+    /// <summary>Strips surrounding <see cref="ParenthesizedExpression"/> wrappers from an expression.</summary>
     private static Expression UnwrapParentheses(Expression expr)
     {
         while (expr is ParenthesizedExpression paren)

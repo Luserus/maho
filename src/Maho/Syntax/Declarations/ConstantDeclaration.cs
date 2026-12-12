@@ -7,14 +7,15 @@ namespace Maho.Syntax;
 /// </summary>
 internal sealed class ConstantDeclaration : SyntaxNode
 {
-    public IReadOnlyList<AttributeListSyntax> Attributes { get; }
+    public IReadOnlyList<AttributeListSyntax> Attributes { get; internal set; }
     public IReadOnlyList<Token> Modifiers { get; }
     public Token ConstKeyword { get; }
     public TypeSyntax? Type { get; }
     public NamedSyntax Identifier { get; }
     public Token EqualsToken { get; }
-    public Expression Value { get; }
+    public Expression Value { get; internal set; }
 
+    /// <summary> Initializes a new <see cref="ConstantDeclaration"/> syntax node from its parsed tokens, optional type, identifier, and value expression. </summary>
     public ConstantDeclaration(
         IReadOnlyList<AttributeListSyntax> attributes,
         IReadOnlyList<Token> modifiers,

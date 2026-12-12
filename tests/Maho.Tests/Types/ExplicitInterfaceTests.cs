@@ -21,7 +21,7 @@ public class ExplicitInterfaceTests
         public struct uint8 { [IntrinsicFunction("UInt8.<u8>")] public literal u8(int v); }
 
         [IntrinsicType("NUInt")]
-        public struct nuint { [IntrinsicFunction("NUInt.<nuint>")] public literal nuint(int v); }
+        public struct nuint { [IntrinsicFunction("NUInt.<nu>")] public literal nu(int v); }
 
         [IntrinsicType("Int8")]
         public struct int8 { [IntrinsicFunction("Int8.<i8>")] public literal i8(int v); }
@@ -49,8 +49,8 @@ public class ExplicitInterfaceTests
         public struct Str
         {
             uint8[] data;
-            [IntrinsicFunction("Str.<str>")]
-            public literal str(str v) -> Str&;
+            [IntrinsicFunction("Str.<s>")]
+            public literal s(str v) -> Str&'static;
         }
         intrinsic attribute IntrinsicFunction(Str& signature);
 
@@ -233,19 +233,19 @@ public class ExplicitInterfaceTests
             public interface Add<T>
             {
                 [OperatorFunction("Addition")]
-                func Add(int32 left, int32 right) -> int32;
+                func Add(this, int32 right) -> int32;
             }
 
             public struct Int32 : Add<Int32>
             {
-                func Add.Add(int32 left, int32 right) -> int32 { return left; }
+                func Add.Add(this, int32 right) -> int32 { return right; }
             }
 
             public struct Host
             {
-                public func Test() -> ()
+                public func Test(Int32 a) -> ()
                 {
-                    <Int32 as Add<Int32>>.Add(1, 2);
+                    <Int32 as Add<Int32>>.Add(a, 2);
                 }
             }
             """);
@@ -274,12 +274,12 @@ public class ExplicitInterfaceTests
             public interface Add
             {
                 [OperatorFunction("Addition")]
-                func Add(int32 left, int32 right) -> int32;
+                func Add(this, int32 right) -> int32;
             }
 
             public struct Int32 : Add
             {
-                func Add.Add(int32 left, int32 right) -> int32 { return left; }
+                func Add.Add(this, int32 right) -> int32 { return right; }
             }
 
             public struct Host
@@ -315,19 +315,19 @@ public class ExplicitInterfaceTests
             public interface Add
             {
                 [OperatorFunction("Addition")]
-                func Add(int32 left, int32 right) -> int32;
+                func Add(this, int32 right) -> int32;
             }
 
             public struct Int32 : Add
             {
-                func Add.Add(int32 left, int32 right) -> int32 { return left; }
+                func Add.Add(this, int32 right) -> int32 { return right; }
             }
 
             public struct Host
             {
-                public func Test() -> ()
+                public func Test(Int32 a) -> ()
                 {
-                    <Int32 as Add>.Add(1, 2);
+                    <Int32 as Add>.Add(a, 2);
                 }
             }
             """);
@@ -358,23 +358,23 @@ public class ExplicitInterfaceTests
             public interface Add
             {
                 [OperatorFunction("Addition")]
-                func Add(int32 left, int32 right) -> int32;
+                func Add(this, int32 right) -> int32;
             }
 
             public struct Int32 : Add
             {
                 // Explicit interface implementation (priority 1)
-                func Add.Add(int32 left, int32 right) -> int32 { return left; }
+                func Add.Add(this, int32 right) -> int32 { return right; }
 
                 // Ordinary method with same name (priority 2)
-                public func Add(int32 left, int32 right) -> int32 { return right; }
+                public func Add(this, int32 right) -> int32 { return right; }
             }
 
             public struct Host
             {
-                public func Test() -> ()
+                public func Test(Int32 a) -> ()
                 {
-                    <Int32 as Add>.Add(1, 2);
+                    <Int32 as Add>.Add(a, 2);
                 }
             }
             """);
@@ -405,20 +405,20 @@ public class ExplicitInterfaceTests
             public interface Add
             {
                 [OperatorFunction("Addition")]
-                func Add(int32 left, int32 right) -> int32;
+                func Add(this, int32 right) -> int32;
             }
 
             public struct Int32 : Add
             {
                 // Ordinary method only (no explicit Add.Add)
-                public func Add(int32 left, int32 right) -> int32 { return left; }
+                public func Add(this, int32 right) -> int32 { return right; }
             }
 
             public struct Host
             {
-                public func Test() -> ()
+                public func Test(Int32 a) -> ()
                 {
-                    <Int32 as Add>.Add(1, 2);
+                    <Int32 as Add>.Add(a, 2);
                 }
             }
             """);
@@ -449,10 +449,10 @@ public class ExplicitInterfaceTests
             public interface Rot<T>
             {
                 [OperatorFunction("RotateLeft")]
-                func RotL(int32 val, int32 count) -> int32;
+                func RotL(this, int32 count) -> int32;
 
                 [OperatorFunction("RotateRight")]
-                func RotR(int32 val, int32 count) -> int32;
+                func RotR(this, int32 count) -> int32;
             }
 
             public interface Mut<T>
@@ -517,20 +517,20 @@ public class ExplicitInterfaceTests
                 public interface Add
                 {
                     [OperatorFunction("Addition")]
-                    func Add(int32 a, int32 b) -> int32;
+                    func Add(this, int32 b) -> int32;
                 }
             }
 
             public struct Int32 : Ops.Add
             {
-                func Ops.Add.Add(int32 a, int32 b) -> int32 { return a; }
+                func Ops.Add.Add(this, int32 b) -> int32 { return b; }
             }
 
             public struct Host
             {
-                public func Test() -> ()
+                public func Test(Int32 a) -> ()
                 {
-                    <Int32 as Ops.Add>.Add(1, 2);
+                    <Int32 as Ops.Add>.Add(a, 2);
                 }
             }
             """);
@@ -608,5 +608,106 @@ public class ExplicitInterfaceTests
             """);
 
         Assert.Equal(2, hiddenDirectCalls.Diagnostics.Count(d => d.Code == "MH2014"));
+    }
+
+    [Fact]
+    public void ExplicitInterfaceMember_WithoutImplementingInterface_ReportsMH0557()
+    {
+        var unimplementedCases = Compilation.FromSource($$"""
+            {{StandardPrelude}}
+
+            public interface Printable
+            {
+                func Print(this&) -> int32;
+                int32 Tag { get; }
+            }
+
+            public noninherit interface CopyMarker
+            {
+                func Clone(this&) -> CopyMarker;
+            }
+
+            public struct BaseCopy : CopyMarker
+            {
+                func CopyMarker.Clone(this&) -> CopyMarker { return new BaseCopy { }; }
+            }
+
+            namespace RightNs
+            {
+                public interface Tagged
+                {
+                    func GetId(this&) -> int32;
+                }
+            }
+
+            namespace WrongNs
+            {
+                public interface Tagged
+                {
+                    func GetId(this&) -> int32;
+                }
+            }
+
+            // 1. Struct does not implement Printable at all
+            public struct UnrelatedStruct
+            {
+                func Printable.Print(this&) -> int32 { return 1; }
+                int32 Printable.Tag { get { return 2; } }
+            }
+
+            // 2. Extension does not implement Printable and target struct does not implement Printable
+            public extension UnrelatedStruct
+            {
+                func Printable.Print(this&) -> int32 { return 3; }
+            }
+
+            // 3. Derived struct does not inherit noninherit CopyMarker from BaseCopy
+            public struct DerivedWithoutCopy : BaseCopy
+            {
+                func CopyMarker.Clone(this&) -> CopyMarker { return new BaseCopy { }; }
+            }
+
+            // 4. Wrong namespace qualifier on explicit interface implementation
+            public struct MismatchedNs : RightNs.Tagged
+            {
+                func RightNs.Tagged.GetId(this&) -> int32 { return 10; }
+                func WrongNs.Tagged.GetId(this&) -> int32 { return 20; }
+            }
+            """);
+
+        Assert.True(unimplementedCases.HasErrors);
+        Assert.Equal(5, unimplementedCases.Diagnostics.Count(d => d.Code == "MH0557"));
+
+        var validCases = Compilation.FromSource($$"""
+            {{StandardPrelude}}
+
+            public interface Printable
+            {
+                func Print(this&) -> int32;
+                int32 Tag { get; }
+            }
+
+            public unsealed struct BasePrintable : Printable
+            {
+                func Printable.Print(this&) -> int32 { return 1; }
+                int32 Printable.Tag { get { return 10; } }
+            }
+
+            public struct DerivedPrintable : BasePrintable
+            {
+                func Printable.Print(this&) -> int32 { return 2; }
+                int32 Printable.Tag { get { return 20; } }
+            }
+
+            public struct ExtTarget;
+
+            public extension ExtTarget : Printable
+            {
+                func Printable.Print(this&) -> int32 { return 3; }
+                int32 Printable.Tag { get { return 30; } }
+            }
+            """);
+
+        Assert.False(validCases.HasErrors, string.Join("\n", validCases.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
     }
 }

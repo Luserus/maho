@@ -116,7 +116,7 @@ internal sealed partial class ExpressionResolutionPass
     /// <returns><see langword="true"/> if an operator overload was found and bound; otherwise <see langword="false"/>.</returns>
     private bool TryResolveOneLiteralBinary(
         OperatorKind kind,
-        BinaryExpression binary,
+        SyntaxNode syntax,
         Expression literalExpr,
         TypeRef literalType,
         TypeRef concreteType,
@@ -159,7 +159,7 @@ internal sealed partial class ExpressionResolutionPass
                     if (concParam.IsAssignableFrom(concreteType, context) && IsLiteralCompatibleWith(literalType, litParam))
                     {
                         CollapseExpression(literalExpr, litParam, scope, containingFunction);
-                        context.ResolvedTree.AddReference(binary, ResolutionContext.GetHandle(method));
+                        context.ResolvedTree.AddReference(syntax, ResolutionContext.GetHandle(method));
                         result = SubstituteIfNeeded(method.ReturnType, candidateScope.TypeArgs);
                         return true;
                     }
@@ -225,19 +225,7 @@ internal sealed partial class ExpressionResolutionPass
         if (!context.DiscoveredOperators.TryGetOperators(kind, out var candidates))
             return false;
 
-        var candidateScopes = new List<OperatorCandidateScope>();
-        var seenOwners = new HashSet<SymbolHandle>();
-        void CollectScopes(TypeRef operand)
-        {
-            foreach (var s in GetOperatorCandidateScopes(operand))
-            {
-                var ownerH = ResolutionContext.GetHandle(s.Owner);
-                if (seenOwners.Add(ownerH))
-                    candidateScopes.Add(s);
-            }
-        }
-        CollectScopes(lhs);
-        CollectScopes(rhs);
+        var candidateScopes = GetOperatorCandidateScopes(lhs).ToList();
 
         foreach (var candidate in candidates)
         {
@@ -359,7 +347,7 @@ internal sealed partial class ExpressionResolutionPass
             bool isMutableBorrow = !isOperandReadOnlyAlias &&
                 !IsImmutableBorrowOperand(unary.Operand, scope, containingFunction) &&
                 expectedExpressionTypes.TryGetValue(unary, out var expectedAddrType) &&
-                TypeRef.UnwrapDyn(expectedAddrType).SpecialType is ReferenceSemanticType { IsMutable: true };
+                TypeRef.UnwrapDyn(expectedAddrType).SpecialType is ReferenceSemanticType { IsMutable: true } or PointerSemanticType { IsMutable: true };
 
             if (isMutableBorrow && TryResolveAddressOfOperator(OperatorKind.AddressOfMut, operand, unary, out var mutAddrResult))
                 return wasDyn ? TypeRef.Dyn(mutAddrResult, isExplicitDyn: true) : mutAddrResult;
@@ -380,11 +368,12 @@ internal sealed partial class ExpressionResolutionPass
 
         if (opKind == OperatorKind.Dereference)
         {
-            if (TryResolveUnaryOverload(OperatorKind.Dereference, operand, unary, out var derefResult))
+            if (TryResolveUnaryOverload(OperatorKind.Dereference, operand, unary, out var derefResult) ||
+                TryResolveUnaryOperatorViaConformances(OperatorKind.Dereference, operand, unary, out derefResult))
             {
                 if (TypeRef.UnwrapDyn(derefResult).SpecialType is ReferenceSemanticType derefRef)
                 {
-                    var localAlias = TypeRef.Alias(derefRef.ElementType, isMutable: derefRef.IsMutable);
+                    var localAlias = TypeRef.Alias(derefRef.ElementType, isMutable: derefRef.IsMutable, lifetime: derefRef.Lifetime);
                     return derefResult.SpecialType is DynSemanticType || wasDyn ? TypeRef.Dyn(localAlias, isExplicitDyn: true) : localAlias;
                 }
                 return wasDyn ? TypeRef.Dyn(derefResult, isExplicitDyn: true) : derefResult;
@@ -392,7 +381,7 @@ internal sealed partial class ExpressionResolutionPass
 
             if (operand.SpecialType is ReferenceSemanticType refType)
             {
-                var alias = TypeRef.Alias(refType.ElementType, isMutable: refType.IsMutable);
+                var alias = TypeRef.Alias(refType.ElementType, isMutable: refType.IsMutable, lifetime: refType.Lifetime);
                 return wasDyn ? TypeRef.Dyn(alias, isExplicitDyn: true) : alias;
             }
             if (operand.SpecialType is PointerSemanticType ptrType)
@@ -436,8 +425,7 @@ internal sealed partial class ExpressionResolutionPass
                     var enclosingReturn = GetEnclosingFunctionReturnType(containingFunction);
                     if (enclosingReturn is { IsError: false, IsUnresolved: false } encRet)
                     {
-                        if (!encRet.IsAssignableFrom(failType, context) &&
-                            !TryResolveImplicitCast(failType, encRet, out _))
+                        if (!IsAssignableOrImplicitCast(encRet, failType, unary))
                         {
                             context.Diagnostics.ReportReturnTypeMismatch(
                                 unary.OperatorToken.Span,
@@ -516,6 +504,15 @@ internal sealed partial class ExpressionResolutionPass
         return TryResolveUnaryOperatorViaConformances(addrKind, operand, unary, out result, allowImplicitValueReceiver: true);
     }
 
+    /// <summary>
+    /// Attempts to find and bind a user-defined unary operator overload in the owned or extension scopes of <paramref name="operand"/>.
+    /// </summary>
+    /// <param name="kind">The unary operator kind.</param>
+    /// <param name="operand">The operand semantic type.</param>
+    /// <param name="syntax">The syntax node at which to record the matched operator reference.</param>
+    /// <param name="result">Receives the instantiated return type of the matched operator.</param>
+    /// <param name="allowImplicitValueReceiver">Whether mutable-receiver and extension value-receiver checks may be relaxed (e.g. for address-of).</param>
+    /// <returns><see langword="true"/> if a matching unary operator overload was found; otherwise <see langword="false"/>.</returns>
     private bool TryResolveUnaryOverload(
         OperatorKind kind,
         TypeRef operand,
@@ -564,6 +561,14 @@ internal sealed partial class ExpressionResolutionPass
                             if (requiresMut && !allowImplicitValueReceiver && !IsOperandMutableForReceiver(operand))
                                 continue;
 
+                            if (p.Syntax.Declarator.ReceiverKind == ReceiverKind.Value &&
+                                !allowImplicitValueReceiver &&
+                                candidateScope.Owner is ExtensionSymbol &&
+                                !SubstituteIfNeeded(p.Type, candidateScope.TypeArgs).IsAssignableFrom(operand, context))
+                            {
+                                continue;
+                            }
+
                             context.ResolvedTree.AddReference(syntax, ResolutionContext.GetHandle(method));
                             result = SubstituteIfNeeded(method.ReturnType, candidateScope.TypeArgs);
                             return true;
@@ -598,7 +603,21 @@ internal sealed partial class ExpressionResolutionPass
     /// <returns>The resolved type of the assignment (the LHS type), or <see cref="TypeRef.Error"/> on failure.</returns>
     private TypeRef ResolveAssignment(AssignmentExpression assignment, Scope scope, SymbolHandle containingFunction)
     {
-        var lhs = ResolveExpression(assignment.LhsExpression, scope, containingFunction);
+        bool isSimpleAssign = assignment.EqualsOperator.Kind == TokenKind.Equals;
+        TypeRef lhs;
+        if (isSimpleAssign)
+        {
+            simpleAssignmentLhsTargets.Add(assignment.LhsExpression);
+            try { lhs = ResolveExpression(assignment.LhsExpression, scope, containingFunction); }
+            finally { simpleAssignmentLhsTargets.Remove(assignment.LhsExpression); }
+        }
+        else
+        {
+            lhs = ResolveExpression(assignment.LhsExpression, scope, containingFunction);
+        }
+        if (assignment.LhsExpression is MemberAccessExpression lhsMemberAccess)
+            TryUpgradeArrowHopsToMutable(lhsMemberAccess, scope, containingFunction, out _);
+
         var targetType = lhs;
         if (TypeRef.UnwrapDyn(lhs).SpecialType is AliasSemanticType lhsAlias)
         {
@@ -704,8 +723,7 @@ internal sealed partial class ExpressionResolutionPass
                             {
                                 CollapseExpression(lhsElemExpr, rhsElemType, scope, containingFunction);
                             }
-                            else if (!lhsElemType.IsAssignableFrom(rhsElemType, context) &&
-                                     !TryResolveImplicitCast(rhsElemType, lhsElemType, out _))
+                            else if (!IsAssignableOrImplicitCast(lhsElemType, rhsElemType, lhsElemExpr))
                             {
                                 context.Diagnostics.ReportAssignmentTypeMismatch(
                                     lhsElemExpr.GetSpan() ?? default,
@@ -730,8 +748,7 @@ internal sealed partial class ExpressionResolutionPass
             }
 
             // 3. Verify type compatibility: assignability or registered implicit conversion operator
-            if (!targetType.IsAssignableFrom(rhs, context) &&
-                !TryResolveImplicitCast(rhs, targetType, out _) &&
+            if (!IsAssignableOrImplicitCast(targetType, rhs, assignment.RhsExpression) &&
                 !targetType.IsError && !targetType.IsUnresolved && !targetType.IsInferred &&
                 !rhs.IsError && !rhs.IsUnresolved && !rhs.IsInferred &&
                 assignment.RhsExpression is not CollectionExpression)
@@ -763,17 +780,42 @@ internal sealed partial class ExpressionResolutionPass
             return targetType;
         }
 
-        // Compound assignments (+=, -=, etc.) return LHS type
+        // Compound assignments (+=, -=, etc.) return LHS type and record underlying operator usage
         if (lhs.IsLiteral && !rhs.IsLiteral && !rhs.IsError && !rhs.IsUnresolved && !rhs.IsInferred)
         {
             if (IsLiteralCompatibleWith(lhs, rhs))
             {
                 var collapsed = CollapseExpression(assignment.LhsExpression, rhs, scope, containingFunction);
-                return collapsed.IsError ? TypeRef.Error : rhs;
+                if (collapsed.IsError)
+                    return TypeRef.Error;
+                targetType = rhs;
             }
         }
 
-        return lhs;
+        var compoundOp = opToken switch
+        {
+            TokenKind.PlusEquals => OperatorKind.Addition,
+            TokenKind.MinusEquals => OperatorKind.Subtraction,
+            TokenKind.AsteriskEquals => OperatorKind.Multiplication,
+            TokenKind.ForwardSlashEquals => OperatorKind.Division,
+            TokenKind.PercentageEquals => OperatorKind.Remainder,
+            _ => OperatorKind.None
+        };
+
+        if (compoundOp != OperatorKind.None && !targetType.IsError && !targetType.IsUnresolved && !rhs.IsError && !rhs.IsUnresolved)
+        {
+            if (rhs.IsLiteral && !targetType.IsLiteral)
+            {
+                TryResolveOneLiteralBinary(compoundOp, assignment, assignment.RhsExpression, rhs, targetType, isLhsLiteral: false, scope, containingFunction, out _);
+            }
+            else if (!targetType.IsLiteral && !rhs.IsLiteral)
+            {
+                if (!TryResolveOperatorOverload(compoundOp, targetType, rhs, assignment, out _))
+                    TryResolveBinaryOperatorViaConformances(compoundOp, targetType, rhs, assignment, out _);
+            }
+        }
+
+        return lhs.IsLiteral && !rhs.IsLiteral && !rhs.IsError && !rhs.IsUnresolved && !rhs.IsInferred ? targetType : lhs;
     }
 
     private enum PlaceWritability
@@ -789,11 +831,15 @@ internal sealed partial class ExpressionResolutionPass
         string? Reason = null)
     {
         public bool IsWritable => Status == PlaceWritability.Writable;
+        /// <summary>Creates a writable place-writability result.</summary>
         public static PlaceWritabilityResult Writable() => new(PlaceWritability.Writable);
+        /// <summary>Creates a result indicating the expression is not an L-value.</summary>
         public static PlaceWritabilityResult NotAnLValue() => new(PlaceWritability.NotAnLValue);
+        /// <summary>Creates an immutable-place result describing the target and reason.</summary>
         public static PlaceWritabilityResult Immutable(string target, string reason) => new(PlaceWritability.Immutable, target, reason);
     }
 
+    /// <summary>Reports either an immutable-target or non-L-value assignment diagnostic based on <paramref name="result"/>.</summary>
     private void ReportInvalidAssignmentTarget(PlaceWritabilityResult result, Maho.Text.TextSpan span, Maho.Text.SourceText? source)
     {
         if (result.Status == PlaceWritability.Immutable)
@@ -824,6 +870,7 @@ internal sealed partial class ExpressionResolutionPass
         return EvaluatePlaceWritabilityResult(expr, resolvedType, scope, containingFunction, allowUninitLocal, isAssignmentTarget: true).IsWritable;
     }
 
+    /// <summary>Returns whether <paramref name="expr"/> evaluates to a writable storage location under the given mutability rules.</summary>
     private bool EvaluatePlaceWritability(
         Expression expr,
         TypeRef resolvedType,
@@ -835,6 +882,17 @@ internal sealed partial class ExpressionResolutionPass
         return EvaluatePlaceWritabilityResult(expr, resolvedType, scope, containingFunction, allowUninitLocal, isAssignmentTarget).IsWritable;
     }
 
+    /// <summary>
+    /// Evaluates whether <paramref name="expr"/> denotes a writable place and returns a detailed <see cref="PlaceWritabilityResult"/>
+    /// covering aliases, tuples, dereferences, indexers, member projections, locals, parameters, fields, globals, and temporaries.
+    /// </summary>
+    /// <param name="expr">The place expression to check.</param>
+    /// <param name="resolvedType">The resolved type of <paramref name="expr"/>.</param>
+    /// <param name="scope">Optional current lexical scope.</param>
+    /// <param name="containingFunction">Handle to the enclosing function or method symbol.</param>
+    /// <param name="allowUninitLocal">Whether an uninitialized immutable local variable may be written once.</param>
+    /// <param name="isAssignmentTarget">Whether the check is for direct assignment rather than borrowing/mutation through an expression.</param>
+    /// <returns>A <see cref="PlaceWritabilityResult"/> describing writability or the exact immutability/non-L-value reason.</returns>
     private PlaceWritabilityResult EvaluatePlaceWritabilityResult(
         Expression expr,
         TypeRef resolvedType,
@@ -914,19 +972,46 @@ internal sealed partial class ExpressionResolutionPass
                             : PlaceWritabilityResult.Immutable($"static field '{fieldSym.Name.Text}'", $"'{fieldSym.Name.Text}' was not declared 'mut'");
                     }
                 }
+
+                if (mH.Kind == SymbolKind.Property && context.GetPropertySymbol(mH) is { } memberProp)
+                {
+                    if (memberProp.Flags.HasFlag(FunctionFlags.Static))
+                        return PlaceWritabilityResult.Writable();
+
+                    if (isAssignmentTarget &&
+                        memberProp.SetterReceiver is { } srH &&
+                        context.GetParameterSymbol(srH) is { IsReceiver: true } setRecv &&
+                        !IsMutableReceiverKind(setRecv.ReceiverKind))
+                    {
+                        return PlaceWritabilityResult.Writable();
+                    }
+                }
             }
 
-            if (member.Dot.Kind == TokenKind.MinusGreaterThan)
+            if (context.ResolvedTree.TryGetArrowTargetType(member, out var recordedArrowTarget) ||
+                member.Dot.Kind == TokenKind.MinusGreaterThan)
             {
-                var recvArrowType = context.GetExpressionType(member.Expression) ?? TypeRef.Unresolved;
-                bool isMutArrow = TryResolveIndirectMemberAccessOperator(recvArrowType, out var arrowRet)
-                    ? IsTypeMutableIndirection(arrowRet)
-                    : IsTypeMutableIndirection(recvArrowType);
+                bool hasRecordedArrow = context.ResolvedTree.TryGetArrowTargetType(member, out _);
+                bool isMutArrow;
+                if (hasRecordedArrow)
+                {
+                    TryUpgradeArrowHopsToMutable(member, scope, containingFunction, out var upgradedArrowTarget);
+                    isMutArrow = IsTypeMutableIndirection(upgradedArrowTarget != default ? upgradedArrowTarget : recordedArrowTarget);
+                }
+                else
+                {
+                    var recvArrowType = context.GetExpressionType(member.Expression) ?? TypeRef.Unresolved;
+                    isMutArrow = TryResolveIndirectMemberAccessOperator(recvArrowType, out var arrowRet)
+                        ? IsTypeMutableIndirection(arrowRet)
+                        : IsTypeMutableIndirection(recvArrowType);
+                }
                 if (isMutArrow)
                     return PlaceWritabilityResult.Writable();
                 string reason = member.Expression is NamedExpression { Identifier.MatchingKind: MatchingKeywordKind.This }
                     ? "'this' is immutable 'this&'"
-                    : "receiver is an immutable reference";
+                    : hasRecordedArrow
+                        ? "receiver is not mutable or does not provide mutable arrow access"
+                        : "receiver is an immutable reference";
                 return PlaceWritabilityResult.Immutable($"field '{member.Identifier.Value}'", reason);
             }
 
@@ -1075,9 +1160,17 @@ internal sealed partial class ExpressionResolutionPass
 
                 if (h.Kind == SymbolKind.Property && context.GetPropertySymbol(h) is { } prop && !prop.Flags.HasFlag(FunctionFlags.Static))
                 {
+                    if (isAssignmentTarget &&
+                        prop.SetterReceiver is { } srH &&
+                        context.GetParameterSymbol(srH) is { IsReceiver: true } setRecv &&
+                        !IsMutableReceiverKind(setRecv.ReceiverKind))
+                    {
+                        return PlaceWritabilityResult.Writable();
+                    }
+
                     return IsCurrentInstanceThisMutable(containingFunction)
                         ? PlaceWritabilityResult.Writable()
-                        : PlaceWritabilityResult.Immutable($"property '{prop.Name.Text}'", "'this' is immutable 'this&'");
+                        : PlaceWritabilityResult.Immutable($"property '{prop.Name.Text}'", GetImmutableReceiverReason(containingFunction));
                 }
 
                 return PlaceWritabilityResult.NotAnLValue();
@@ -1093,14 +1186,17 @@ internal sealed partial class ExpressionResolutionPass
         return PlaceWritabilityResult.NotAnLValue();
     }
 
+    /// <summary>Checks whether <paramref name="type"/> (unwrapping <c>dyn</c>) is a mutable reference, pointer, or alias.</summary>
     private static bool IsTypeMutableIndirection(TypeRef type) =>
         TypeRef.UnwrapDyn(type).SpecialType is ReferenceSemanticType { IsMutable: true }
             or PointerSemanticType { IsMutable: true }
             or AliasSemanticType { IsMutable: true };
 
+    /// <summary>Checks whether a receiver parameter kind permits mutation of <c>this</c>.</summary>
     internal static bool IsMutableReceiverKind(ReceiverKind kind) =>
         kind is ReceiverKind.MutReference or ReceiverKind.MutPointer or ReceiverKind.MutAlias or ReceiverKind.MutUnsafeAlias;
 
+    /// <summary>Checks whether the <c>this</c> receiver parameter permits mutation (mutable indirection or <c>mut</c> value receiver).</summary>
     private static bool IsThisReceiverMutable(ParameterSymbol thisParam) =>
         thisParam.ReceiverKind switch
         {
@@ -1109,17 +1205,25 @@ internal sealed partial class ExpressionResolutionPass
             _ => false
         };
 
+    /// <summary>Returns the human-readable diagnostic reason explaining why <c>this</c> is immutable in <paramref name="containingFunction"/>.</summary>
     private string GetImmutableReceiverReason(SymbolHandle containingFunction)
     {
-        if (context.GetSymbol(containingFunction) is MethodSymbol m &&
-            m.Parameters.Count > 0 &&
-            context.GetParameterSymbol(m.Parameters[0]) is { IsReceiver: true, ReceiverKind: ReceiverKind.Alias })
+        ParameterSymbol? recvParam = context.GetSymbol(containingFunction) switch
         {
+            MethodSymbol m when m.Parameters.Count > 0 => context.GetParameterSymbol(m.Parameters[0]),
+            PropertySymbol p => (currentAccessorKind == PropertyAccessorKind.Set ? p.SetterReceiver : p.GetterReceiver) is { } rh
+                ? context.GetParameterSymbol(rh)
+                : null,
+            _ => null
+        };
+
+        if (recvParam is { IsReceiver: true, ReceiverKind: ReceiverKind.Alias })
             return "'this' is immutable '&this'";
-        }
+
         return "'this' is immutable 'this&'";
     }
 
+    /// <summary>Checks whether <c>this</c> is mutable inside the enclosing method (always <see langword="true"/> in <c>Construct</c>) or property accessor.</summary>
     private bool IsCurrentInstanceThisMutable(SymbolHandle containingFunction)
     {
         var sym = context.GetSymbol(containingFunction);
@@ -1130,11 +1234,17 @@ internal sealed partial class ExpressionResolutionPass
             if (m.Name.Text == "Construct")
                 return true;
         }
-        if (sym is PropertySymbol)
+        if (sym is PropertySymbol p)
+        {
+            var recvHandle = currentAccessorKind == PropertyAccessorKind.Set ? p.SetterReceiver : p.GetterReceiver;
+            if (recvHandle is { } rh && context.GetParameterSymbol(rh) is { IsReceiver: true } rp)
+                return IsThisReceiverMutable(rp);
             return currentAccessorKind == PropertyAccessorKind.Set;
+        }
         return false;
     }
 
+    /// <summary>Resolves a <see cref="LocalVariableSymbol"/> by <paramref name="handle"/> from the context, enclosing callable locals, or lexical scope chain.</summary>
     private LocalVariableSymbol? ResolveLocalSymbolByHandle(SymbolHandle handle, Scope? scope, SymbolHandle containingFunction)
     {
         if (context.GetSymbol(handle) is LocalVariableSymbol directLocal)
@@ -1161,6 +1271,7 @@ internal sealed partial class ExpressionResolutionPass
         return null;
     }
 
+    /// <summary>Checks whether <paramref name="localSym"/> is declared outside the innermost active lambda scope.</summary>
     private bool IsCapturedOuterLocal(LocalVariableSymbol localSym, Scope currentScope)
     {
         if (activeLambdaScopes.Count == 0)
@@ -1177,6 +1288,7 @@ internal sealed partial class ExpressionResolutionPass
         return true;
     }
 
+    /// <summary>Checks whether <paramref name="expr"/> produces an owned temporary value eligible for non-assignment receiver checks.</summary>
     private static bool IsOwnedTemporaryExpression(Expression expr) =>
         expr is CallExpression or ConstructorCallExpression or ObjectInitializerExpression
             or BinaryExpression or UnaryExpression or AsExpression or MatchExpression;
@@ -1215,6 +1327,14 @@ internal sealed partial class ExpressionResolutionPass
         }
     }
 
+    /// <summary>
+    /// Resolves the unwrapped type symbol handle for an operator <paramref name="operand"/>, mapping structural special types
+    /// (references, pointers, optionals, arrays, slices, tuples, and functions) to their intrinsic handles and extracting generic arguments.
+    /// </summary>
+    /// <param name="operand">The operand semantic type.</param>
+    /// <param name="concreteOperand">Receives the operand type after unwrapping <c>dyn</c> and aliases.</param>
+    /// <param name="specialTypeArgs">Receives extracted generic parameter substitutions, or <see langword="null"/> if none apply.</param>
+    /// <returns>The unwrapped target <see cref="SymbolHandle"/>, or <see langword="null"/> if none exists.</returns>
     private SymbolHandle? TryResolveOperatorOperandHandle(
         TypeRef operand,
         out TypeRef concreteOperand,
@@ -1239,13 +1359,13 @@ internal sealed partial class ExpressionResolutionPass
                 if (context.DiscoveredIntrinsics.TryGet(req, out var ptrH))
                     opHandle = context.UnwrapAlias(ptrH);
             }
-            else if (concreteOperand.Kind == TypeRefKind.Optional && context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Optional, out var hOpt))
+            else if (concreteOperand.Kind == TypeRefKind.Optional && context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Optional, out var hOpt))
                 opHandle = context.UnwrapAlias(hOpt);
-            else if (concreteOperand.Kind == TypeRefKind.Array && context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Array, out var hArr))
+            else if (concreteOperand.Kind == TypeRefKind.Array && context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Array, out var hArr))
                 opHandle = context.UnwrapAlias(hArr);
-            else if (concreteOperand.Kind == TypeRefKind.Slice && context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Slice, out var hSlice))
+            else if (concreteOperand.Kind == TypeRefKind.Slice && context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Slice, out var hSlice))
                 opHandle = context.UnwrapAlias(hSlice);
-            else if (concreteOperand.Kind == TypeRefKind.Tuple && context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Tuple, out var hTup))
+            else if (concreteOperand.Kind == TypeRefKind.Tuple && context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Tuple, out var hTup))
                 opHandle = context.UnwrapAlias(hTup);
             else if (concreteOperand.Kind == TypeRefKind.Function)
             {
@@ -1284,6 +1404,14 @@ internal sealed partial class ExpressionResolutionPass
         return opHandle;
     }
 
+    /// <summary>
+    /// Checks whether <paramref name="method"/> corresponds to the operator interface method <paramref name="candidate"/> on <paramref name="ifaceSym"/>.
+    /// </summary>
+    /// <param name="method">The candidate method symbol.</param>
+    /// <param name="ifaceSym">The operator interface type symbol.</param>
+    /// <param name="candidate">The discovered operator method descriptor.</param>
+    /// <param name="ownerBaseTypes">The base types implemented by the owner type or extension.</param>
+    /// <returns><see langword="true"/> if <paramref name="method"/> implements the operator candidate; otherwise <see langword="false"/>.</returns>
     private bool IsOperatorCandidateMethod(
         MethodSymbol method,
         TypeSymbol ifaceSym,
@@ -1291,16 +1419,18 @@ internal sealed partial class ExpressionResolutionPass
         IReadOnlyList<TypeRef> ownerBaseTypes)
     {
         if (method.Flags.HasFlag(FunctionFlags.InterfaceScoped))
-            return method.ExplicitInterfaceName is { } ein && (ein.Last.Equals(ifaceSym.Name) || ein.Last.Text == ifaceSym.Name.Text);
+            return method.ExplicitInterfaceName is { } ein && ein.Last.MatchesName(ifaceSym.Name);
 
         return ownerBaseTypes.Any(b => b.Handle == candidate.InterfaceHandle) &&
                context.GetMethodSymbol(candidate.MethodHandle) is { } opMethod &&
-               method.Name.Text == opMethod.Name.Text;
+               method.Name.MatchesName(opMethod.Name);
     }
 
+    /// <summary>Applies <paramref name="typeArgs"/> substitutions to <paramref name="type"/> when <paramref name="typeArgs"/> is non-null.</summary>
     private TypeRef SubstituteIfNeeded(TypeRef type, Dictionary<SymbolHandle, TypeRef>? typeArgs) =>
         typeArgs is not null ? SubstituteTypeRef(type, typeArgs) : type;
 
+    /// <summary>Checks whether <paramref name="operand"/> represents a mutable reference, pointer, or alias indirection.</summary>
     private bool IsOperandMutableForReceiver(TypeRef operand)
     {
         if (operand.SpecialType is ReferenceSemanticType rSem)
@@ -1309,9 +1439,9 @@ internal sealed partial class ExpressionResolutionPass
             return pSem.IsMutable;
         if (operand.SpecialType is AliasSemanticType aSem)
             return aSem.IsMutable;
-        if (context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.MutablePointer, out var mpH) && operand.Handle == mpH)
+        if (context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.MutablePointer, out var mpH) && operand.Handle == mpH)
             return true;
-        if (context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.MutableReference, out var mrH) && operand.Handle == mrH)
+        if (context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.MutableReference, out var mrH) && operand.Handle == mrH)
             return true;
         return false;
     }

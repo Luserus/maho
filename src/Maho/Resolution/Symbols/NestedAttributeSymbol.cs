@@ -14,6 +14,7 @@ internal abstract class NestedAttributeSymbol : Symbol
 
     public AttributeSignature? Syntax { get; }
 
+    /// <summary> Initializes a new nested attribute symbol with <see cref="SymbolKind.NestedAttribute"/>. </summary>
     protected NestedAttributeSymbol(SymbolID id, SymbolPart name, Scope enclosingScope, SymbolHandle? parent, AttributeSignature? syntax) : base(id, name, enclosingScope)
     {
         Kind = SymbolKind.NestedAttribute;

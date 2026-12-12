@@ -10,13 +10,13 @@ public sealed partial class MacroTests
         var compilation = Compilation.FromSource($$"""
             {{MacroPrelude}}
 
-            public macro $`macro` => 100;
+            public macro $@macro => 100;
 
             public struct Host
             {
                 public func Test() -> int32
                 {
-                    return $`macro`;
+                    return $@macro;
                 }
             }
             """);
@@ -40,7 +40,7 @@ public sealed partial class MacroTests
             namespace Sample
             {
                 public macro $sq {
-                    (@x: expr) => @x * @x;
+                    ($x: expr) => $x * $x;
                 }
 
                 public struct Calculator
@@ -117,7 +117,7 @@ public sealed partial class MacroTests
                 public func Test() -> int32
                 {
                     macro $local_add {
-                        (@a: expr, @b: expr) => @a + @b;
+                        ($a: expr, $b: expr) => $a + $b;
                     }
 
                     return $local_add(10, 20);
@@ -142,9 +142,9 @@ public sealed partial class MacroTests
             {{MacroPrelude}}
 
             public macro $compute {
-                (@a: expr, @b: expr) => {
-                    var x = @a * 2;
-                    var y = @b * 3;
+                ($a: expr, $b: expr) => {
+                    var x = $a * 2;
+                    var y = $b * 3;
                     x + y
                 };
             }
@@ -178,9 +178,9 @@ public sealed partial class MacroTests
             {{MacroPrelude}}
 
             public macro $declare_variables {
-                (@a: ident, @b: ident) => {
-                    int32 @a = 10;
-                    int32 @b = 20;
+                ($a: ident, $b: ident) => {
+                    int32 $a = 10;
+                    int32 $b = 20;
                 };
             }
 
@@ -215,8 +215,8 @@ public sealed partial class MacroTests
     {
         var compilation = Compilation.FromSource("""
             public macro $DefineType {
-                (@name: ident) => {
-                    public struct @name {
+                ($name: ident) => {
+                    public struct $name {
                         public UnknownType val;
                     }
                 }
@@ -239,9 +239,9 @@ public sealed partial class MacroTests
     {
         var compilation = Compilation.FromSource("""
             public macro $WrapStruct {
-                (@name: ident, @body: tokens) => {
-                    public struct @name {
-                        @body
+                ($name: ident, $body: tokens) => {
+                    public struct $name {
+                        $body
                     }
                 }
             }
@@ -263,8 +263,8 @@ public sealed partial class MacroTests
     {
         var compilation = Compilation.FromSource("""
             public macro $ApplyModifier {
-                (@mod: token, @name: ident) => {
-                    @mod struct @name;
+                ($mod: token, $name: ident) => {
+                    $mod struct $name;
                 }
             }
 
@@ -283,7 +283,7 @@ public sealed partial class MacroTests
     {
         var compilation = Compilation.FromSource("""
             public macro $TakesSingle {
-                (@tok: token) => {
+                ($tok: token) => {
                     public struct Ok;
                 }
             }
@@ -300,9 +300,9 @@ public sealed partial class MacroTests
     {
         var compilation = Compilation.FromSource("""
             public macro $Chain {
-                (@fields: tokens...) => {
+                ($fields: tokens...) => {
                     public struct Entity {
-                        $(public @fields;)...
+                        $(public $fields;)...
                     }
                 }
             }
@@ -321,14 +321,18 @@ public sealed partial class MacroTests
     }
 
     [Fact]
-    public void Macro_TokenConcatenation_GluesIdentifiers()
+    public void Macro_Concat_GluesIdentifiers()
     {
         var compilation = Compilation.FromSource($$"""
             {{MacroPrelude}}
 
+            intrinsic attribute IntrinsicMacro(Str& name);
+            [IntrinsicMacro("Concat")]
+            public macro $Concat;
+
             public macro $MakeMethod {
-                (@prefix: ident, @suffix: ident) => {
-                    public func @prefix##@suffix() -> () {}
+                ($prefix: ident, $suffix: ident) => {
+                    public func $Concat($prefix, $suffix)() -> () {}
                 }
             }
 
@@ -346,12 +350,18 @@ public sealed partial class MacroTests
     }
 
     [Fact]
-    public void Macro_TokenConcatenation_ChainedAndWithNumbers()
+    public void Macro_Concat_ChainedAndWithNumbers()
     {
-        var compilation = Compilation.FromSource("""
+        var compilation = Compilation.FromSource($$"""
+            {{MacroPrelude}}
+
+            intrinsic attribute IntrinsicMacro(Str& name);
+            [IntrinsicMacro("Concat")]
+            public macro $Concat;
+
             public macro $MakeType {
-                (@name: ident, @bits: token) => {
-                    public struct @name##_##@bits;
+                ($name: ident, $bits: token) => {
+                    public struct $Concat($name, _, $bits);
                 }
             }
 
@@ -364,32 +374,18 @@ public sealed partial class MacroTests
     }
 
     [Fact]
-    public void Macro_TokenConcatenation_TriviaBetweenHashes_DoesNotConcatenate()
+    public void Macro_Concat_InvalidPasting_ReportsDiagnostic()
     {
-        var compilation = Compilation.FromSource("""
-            public macro $NaiveHashes {
-                (@name: ident) => {
-                    public void Foo # # @name() {}
-                }
-            }
+        var compilation = Compilation.FromSource($$"""
+            {{MacroPrelude}}
 
-            public struct Host
-            {
-                $NaiveHashes(Bar);
-            }
-            """);
+            intrinsic attribute IntrinsicMacro(Str& name);
+            [IntrinsicMacro("Concat")]
+            public macro $Concat;
 
-        Assert.True(compilation.HasErrors);
-        Assert.DoesNotContain(compilation.Diagnostics, d => d.Code == "MH0230");
-    }
-
-    [Fact]
-    public void Macro_TokenConcatenation_InvalidPasting_ReportsDiagnostic()
-    {
-        var compilation = Compilation.FromSource("""
             public macro $BadPaste {
-                (@a: token, @b: token) => {
-                    public void @a##@b() {}
+                ($a: token, $b: token) => {
+                    public void $Concat($a, $b)() {}
                 }
             }
 
@@ -404,14 +400,18 @@ public sealed partial class MacroTests
     }
 
     [Fact]
-    public void Macro_TokenConcatenation_SuffixedLiteral_Succeeds()
+    public void Macro_Concat_SuffixedLiteral_Succeeds()
     {
         var compilation = Compilation.FromSource($$"""
             {{MacroPrelude}}
 
+            intrinsic attribute IntrinsicMacro(Str& name);
+            [IntrinsicMacro("Concat")]
+            public macro $Concat;
+
             public macro $MakeSuffixed {
-                (@num: token, @suf: token) => {
-                    var x = @num##@suf;
+                ($num: token, $suf: token) => {
+                    var x = $Concat($num, $suf);
                 }
             }
 
@@ -432,9 +432,9 @@ public sealed partial class MacroTests
     {
         var compilation = Compilation.FromSource("""
             public macro $DefineIntrinsic {
-                (@name: ident) => {
-                    [IntrinsicType(nameof(@name))]
-                    public struct @name;
+                ($name: ident) => {
+                    [IntrinsicType(nameof($name))]
+                    public struct $name;
                 }
             }
 
@@ -483,12 +483,21 @@ public sealed partial class MacroTests
     [Fact]
     public void Macro_AttributeOnType_ExpandsAndDecoratesType()
     {
-        var compilation = Compilation.FromSource("""
-            public macro $DeriveHelper {
-                (@target: tokens) => {
-                    @target
+        var compilation = Compilation.FromSource($$"""
+            {{MacroPrelude}}
+
+            intrinsic const attribute IntrinsicConstType(Str& name);
+            intrinsic attribute IntrinsicMacro(Str& name);
+            [IntrinsicConstType("TokenStream")]
+            public constonly struct TokenStream;
+            [IntrinsicMacro("Quote")]
+            public macro $Quote;
+
+            public procmacro attribute $DeriveHelper(TokenStream args, TokenStream target) -> TokenStream {
+                return $Quote {
+                    $target
                     public struct Helper;
-                }
+                };
             }
 
             [$DeriveHelper]
@@ -497,7 +506,7 @@ public sealed partial class MacroTests
 
         Assert.False(compilation.HasErrors, string.Join("\n", compilation.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
         var structs = compilation.SyntaxTrees[0].Root.Members.OfType<TopLevelTypeDeclaration>().ToList();
-        Assert.Equal(2, structs.Count);
+        Assert.Equal(3, structs.Count(s => s.Type.Name.ToString() is "Entity" or "Helper" or "TokenStream"));
         Assert.Contains(structs, s => s.Type.Name.ToString() == "Entity");
         Assert.Contains(structs, s => s.Type.Name.ToString() == "Helper");
     }
@@ -505,12 +514,23 @@ public sealed partial class MacroTests
     [Fact]
     public void Macro_AttributeWithArguments_PassesArgsAndTarget()
     {
-        var compilation = Compilation.FromSource("""
-            public macro $AddSuffix {
-                (@suf: ident, @target: tokens) => {
-                    public struct Tag_##@suf;
-                    @target
-                }
+        var compilation = Compilation.FromSource($$"""
+            {{MacroPrelude}}
+
+            intrinsic const attribute IntrinsicConstType(Str& name);
+            intrinsic attribute IntrinsicMacro(Str& name);
+            [IntrinsicConstType("TokenStream")]
+            public constonly struct TokenStream;
+            [IntrinsicMacro("Concat")]
+            public macro $Concat;
+            [IntrinsicMacro("Quote")]
+            public macro $Quote;
+
+            public procmacro attribute $AddSuffix(TokenStream suf, TokenStream target) -> TokenStream {
+                return $Quote {
+                    public struct $Concat(Tag_, $suf);
+                    $target
+                };
             }
 
             [$AddSuffix(Special)]
@@ -519,7 +539,6 @@ public sealed partial class MacroTests
 
         Assert.False(compilation.HasErrors, string.Join("\n", compilation.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
         var structs = compilation.SyntaxTrees[0].Root.Members.OfType<TopLevelTypeDeclaration>().ToList();
-        Assert.Equal(2, structs.Count);
         Assert.Contains(structs, s => s.Type.Name.ToString() == "Tag_Special");
         Assert.Contains(structs, s => s.Type.Name.ToString() == "Original");
     }
@@ -527,15 +546,22 @@ public sealed partial class MacroTests
     [Fact]
     public void Macro_AttributeOnMember_ExpandsInsideTypeBody()
     {
-        var compilation = Compilation.FromSource("""
-            public macro $DuplicateField {
-                (@target: tokens) => {
-                    @target
-                    public int32 Backup;
-                }
-            }
+        var compilation = Compilation.FromSource($$"""
+            {{MacroPrelude}}
 
-            public struct int32;
+            intrinsic const attribute IntrinsicConstType(Str& name);
+            intrinsic attribute IntrinsicMacro(Str& name);
+            [IntrinsicConstType("TokenStream")]
+            public constonly struct TokenStream;
+            [IntrinsicMacro("Quote")]
+            public macro $Quote;
+
+            public procmacro attribute $DuplicateField(TokenStream args, TokenStream target) -> TokenStream {
+                return $Quote {
+                    $target
+                    public int32 Backup;
+                };
+            }
 
             public struct Container {
                 [$DuplicateField]
@@ -571,6 +597,223 @@ public sealed partial class MacroTests
             """);
 
         Assert.False(compilation.HasErrors, string.Join("\n", compilation.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
+    }
+
+    [Fact]
+    public void UnifiedDollar_MacroParamAndNestedMacroInvocation_CoexistWithoutAmbiguity()
+    {
+        var compilation = Compilation.FromSource($$"""
+            {{MacroPrelude}}
+
+            public macro $sq {
+                ($x: expr) => $x * $x;
+            }
+
+            public macro $sum_sq {
+                ($a: expr, $b: expr) => $sq($a) + $sq($b);
+            }
+
+            public macro $dispatch {
+                ($m: ident, $v: expr) => $$m($v);
+            }
+
+            public struct Host
+            {
+                public func Test() -> int32
+                {
+                    return $sum_sq(3, 4) + $dispatch(sq, 5);
+                }
+            }
+            """);
+
+        Assert.False(compilation.HasErrors, string.Join("\n", compilation.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
+        var host = Assert.Single(compilation.SyntaxTrees[0].Root.Members.OfType<TopLevelTypeDeclaration>(), t => t.Type.Name.ToString() == "Host");
+        var body = Assert.IsType<TypeBlockBody>(host.Type.Body);
+        var method = Assert.Single(body.Members.OfType<MemberFunctionDeclaration>());
+        var funcBody = Assert.IsType<FunctionBlockBody>(method.Function.Body);
+        var ret = Assert.Single(funcBody.Locals.OfType<LocalReturnStatement>());
+        Assert.IsType<BinaryExpression>(ret.Statement.Expression);
+    }
+
+    [Fact]
+    public void MacroHygiene_DefSiteHelper_ResolvesWithoutCallerImportAndResistsShadowing()
+    {
+        var compilation = Compilation.FromSource($$"""
+            {{MacroPrelude}}
+
+            namespace DefLib
+            {
+                internal func InternalHelper(int32 v) -> int32
+                {
+                    return v + 10;
+                }
+
+                public macro $use_helper {
+                    ($x: expr) => InternalHelper($x);
+                }
+            }
+
+            namespace CallerApp
+            {
+                public struct App
+                {
+                    public func Run() -> int32
+                    {
+                        int32 InternalHelper = 999;
+                        return $use_helper(5) + InternalHelper;
+                    }
+                }
+            }
+            """);
+
+        Assert.False(compilation.HasErrors, string.Join("\n", compilation.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
+    }
+
+    [Fact]
+    public void MacroHygiene_NonVarBinders_IsolatedFromCaller()
+    {
+        var compilation = Compilation.FromSource($$"""
+            {{MacroPrelude}}
+
+            [IntrinsicType("Bool")]
+            public struct bool { }
+
+            public macro $with_binders {
+                ($x: expr) => {
+                    const int32 K = 1;
+                    func localFn() -> int32 { return K; }
+                    struct LocalBox { public int32 val; }
+                    int32 r = localFn() + $x;
+                    done:
+                    if (false)
+                        goto done;
+                }
+            }
+
+            public struct Host
+            {
+                public func Test() -> int32
+                {
+                    const int32 K = 2;
+                    func localFn() -> int32 { return K; }
+                    struct LocalBox { public int32 other; }
+                    done:
+                    $with_binders(1);
+                    int32 r = localFn();
+                    if (false)
+                        goto done;
+                    return r;
+                }
+            }
+            """);
+
+        Assert.False(compilation.HasErrors, string.Join("\n", compilation.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
+
+        var constants = compilation.Context!.ConstantSymbols.Where(c => c.Name.Text == "K").ToList();
+        Assert.Equal(2, constants.Count);
+        Assert.Single(constants, c => c.IsMacroGenerated);
+        Assert.Single(constants, c => !c.IsMacroGenerated);
+
+        var localFns = compilation.Context.MethodSymbols.Where(f => f.Name.Text == "localFn").ToList();
+        Assert.Equal(2, localFns.Count);
+        Assert.Single(localFns, f => f.IsMacroGenerated);
+
+        var localTypes = compilation.Context.NestedTypeSymbols.Where(t => t.Name.Text == "LocalBox").ToList();
+        Assert.Equal(2, localTypes.Count);
+        Assert.Single(localTypes, t => t.IsMacroGenerated);
+
+        var labels = compilation.Context.LabelSymbols.Where(l => l.Name.Text == "done").ToList();
+        Assert.Equal(2, labels.Count);
+        Assert.Single(labels, l => l.IsMacroGenerated);
+    }
+
+    [Fact]
+    public void MacroHygiene_LambdaAndPatternAndCatch_IsolatedFromCaller()
+    {
+        var compilation = Compilation.FromSource($$"""
+            {{MacroPrelude}}
+
+            [IntrinsicType("Bool")]
+            public struct bool { }
+
+            [IntrinsicType("Enum")]
+            public struct Enum : ValType { }
+
+            public enum Opt {
+                Some(int32 val),
+                None
+            }
+
+            public macro $with_closures_and_match {
+                ($opt: expr) => {
+                    var fn = (int32 item) -> int32 => item + 1;
+                    int32 captured = match ($opt) {
+                        Opt.Some(item) => fn(item),
+                        _ => 0
+                    };
+                }
+            }
+
+            public struct Host
+            {
+                public func Test(Opt input) -> int32
+                {
+                    int32 item = 100;
+                    $with_closures_and_match(input);
+                    return item;
+                }
+            }
+            """);
+
+        Assert.False(compilation.HasErrors, string.Join("\n", compilation.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
+        var paramsOrLocals = compilation.Context!.ParameterSymbols.Where(p => p.Name.Text == "item").ToList();
+        Assert.Contains(paramsOrLocals, p => p.IsMacroGenerated);
+        var callerItem = Assert.Single(compilation.Context.LocalVariableSymbols, v => v.Name.Text == "item" && !v.IsMacroGenerated);
+        Assert.True(callerItem.SyntaxContext.IsRoot);
+    }
+
+    [Fact]
+    public void MacroHygiene_Concat_TemplateOnlyOpaqueVsParamExposed()
+    {
+        var compilation = Compilation.FromSource($$"""
+            {{MacroPrelude}}
+
+            intrinsic attribute IntrinsicMacro(Str& name);
+            [IntrinsicMacro("Concat")]
+            public macro $Concat;
+
+            public macro $private_concat {
+                () => {
+                    int32 $Concat(_priv_, tmp) = 1;
+                }
+            }
+
+            public macro $exposed_concat {
+                ($suf: ident) => {
+                    int32 $Concat(pub_, $suf) = 2;
+                }
+            }
+
+            public struct Host
+            {
+                public func Test() -> int32
+                {
+                    int32 _priv_tmp = 10;
+                    $private_concat();
+                    $exposed_concat(val);
+                    return _priv_tmp + pub_val;
+                }
+            }
+            """);
+
+        Assert.False(compilation.HasErrors, string.Join("\n", compilation.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
+        var privSyms = compilation.Context!.LocalVariableSymbols.Where(v => v.Name.Text == "_priv_tmp").ToList();
+        Assert.Equal(2, privSyms.Count);
+        Assert.Single(privSyms, v => !v.IsMacroGenerated);
+        Assert.Single(privSyms, v => v.IsMacroGenerated);
+
+        var pubSym = Assert.Single(compilation.Context.LocalVariableSymbols, v => v.Name.Text == "pub_val");
+        Assert.False(pubSym.IsMacroGenerated);
     }
 }
 

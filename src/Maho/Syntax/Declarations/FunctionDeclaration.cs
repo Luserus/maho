@@ -8,7 +8,7 @@ internal sealed class FunctionDeclaration : SyntaxNode
     /// <summary>Classifies this function as a constructor or ordinary function.</summary>
     public SpecialFunctionKind SpecialKind { get; }
     /// <summary> Attributes attached to the function declaration. </summary>
-    public IReadOnlyList<AttributeListSyntax> Attributes { get; }
+    public IReadOnlyList<AttributeListSyntax> Attributes { get; internal set; }
     /// <summary> Signature portion of the declaration. </summary>
     public FunctionSignature Signature { get; }
     /// <summary> Body portion of the declaration. </summary>

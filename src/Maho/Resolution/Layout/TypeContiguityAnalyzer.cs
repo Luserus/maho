@@ -14,6 +14,7 @@ internal static class TypeContiguityAnalyzer
 {
     private static readonly Dictionary<SymbolHandle, List<SymbolHandle>> fieldSequenceCache = [];
 
+    /// <summary>Clears the cached linearized field sequences across compilation runs.</summary>
     public static void ClearCache() => fieldSequenceCache.Clear();
 
     /// <summary>
@@ -130,9 +131,18 @@ internal static class TypeContiguityAnalyzer
         return true;
     }
 
+    /// <summary>
+    /// Returns the <see cref="BaseContiguity"/> classification indicating whether <paramref name="baseHandle"/>
+    /// forms a contiguous sub-slice inside <paramref name="derivedHandle"/>.
+    /// </summary>
+    /// <param name="derivedHandle">The handle of the derived type.</param>
+    /// <param name="baseHandle">The handle of the base type.</param>
+    /// <param name="context">The resolution context used to unwrap aliases and inspect type scopes.</param>
+    /// <returns><see cref="BaseContiguity.Contiguous"/> if contiguous; otherwise <see cref="BaseContiguity.Split"/>.</returns>
     public static BaseContiguity GetContiguity(SymbolHandle derivedHandle, SymbolHandle baseHandle, ResolutionContext context) =>
         IsBaseContiguous(derivedHandle, baseHandle, context) ? BaseContiguity.Contiguous : BaseContiguity.Split;
 
+    /// <summary>Collects the non-static instance field handles declared directly on the specified type.</summary>
     private static List<SymbolHandle> GetOwnInstanceFields(SymbolHandle typeHandle, ResolutionContext context)
     {
         var result = new List<SymbolHandle>();

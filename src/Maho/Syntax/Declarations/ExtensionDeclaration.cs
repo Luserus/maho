@@ -6,7 +6,7 @@ namespace Maho.Syntax;
 internal sealed class ExtensionDeclaration : SyntaxNode
 {
     /// <summary> Attributes attached to the extension declaration. </summary>
-    public IReadOnlyList<AttributeListSyntax> Attributes { get; }
+    public IReadOnlyList<AttributeListSyntax> Attributes { get; internal set; }
     /// <summary> Declaration modifiers (e.g. public, internal). </summary>
     public IReadOnlyList<Token> Modifiers { get; }
     /// <summary> The 'extension' keyword token. </summary>
@@ -23,6 +23,7 @@ internal sealed class ExtensionDeclaration : SyntaxNode
     /// <summary> Members declared inside the extension body. </summary>
     public TypeBody Body { get; }
 
+    /// <summary> Initializes a new <see cref="ExtensionDeclaration"/> syntax node from its parsed modifiers, generic parameters, target type, base clause, constraints, and body. </summary>
     public ExtensionDeclaration(
         IReadOnlyList<AttributeListSyntax> attributes,
         IReadOnlyList<Token> modifiers,

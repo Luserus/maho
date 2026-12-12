@@ -20,6 +20,10 @@ internal sealed class DynSemanticType : SemanticType
     public override bool IsResolved => TargetType.IsResolved && ComposedTypes.All(t => t.IsResolved);
     public override bool IsError => TargetType.IsError || ComposedTypes.Any(t => t.IsError);
 
+    /// <summary>Initializes a dynamic existential semantic type.</summary>
+    /// <param name="targetType">The primary interface or target type.</param>
+    /// <param name="composedTypes">Optional additional composed interface types for <c>dyn (A + B)</c>.</param>
+    /// <param name="isExplicitDyn">Whether the type was written with an explicit <c>dyn</c> modifier.</param>
     public DynSemanticType(TypeRef targetType, IReadOnlyList<TypeRef>? composedTypes = null, bool isExplicitDyn = false)
     {
         TargetType = targetType;
@@ -27,6 +31,7 @@ internal sealed class DynSemanticType : SemanticType
         IsExplicitDyn = isExplicitDyn;
     }
 
+    /// <summary>Determines whether another <see cref="SemanticType"/> has the same target and composed types (ignoring <see cref="IsExplicitDyn"/>).</summary>
     public override bool Equals(SemanticType? other)
     {
         if (other is not DynSemanticType dyn)
@@ -47,6 +52,7 @@ internal sealed class DynSemanticType : SemanticType
         return true;
     }
 
+    /// <inheritdoc/>
     public override int GetHashCode()
     {
         var hash = new HashCode();
@@ -57,6 +63,7 @@ internal sealed class DynSemanticType : SemanticType
         return hash.ToHashCode();
     }
 
+    /// <inheritdoc/>
     public override string ToString()
     {
         if (ComposedTypes.Count == 0)
@@ -64,6 +71,7 @@ internal sealed class DynSemanticType : SemanticType
         return $"dyn ({TargetType} + {string.Join(" + ", ComposedTypes)})";
     }
 
+    /// <inheritdoc/>
     public override string ToDisplayString(ResolutionContext? context = null)
     {
         if (ComposedTypes.Count == 0)

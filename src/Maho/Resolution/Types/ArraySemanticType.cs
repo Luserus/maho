@@ -17,17 +17,28 @@ internal sealed class ArraySemanticType : SemanticType
     public override bool IsResolved => ElementType.IsResolved;
     public override bool IsError => ElementType.IsError;
 
+    /// <summary>
+    /// Initializes a multi-dimensional <see cref="ArraySemanticType"/> with the given element type and dimension sizes.
+    /// </summary>
+    /// <param name="elementType">The array element type.</param>
+    /// <param name="sizes">The size expressions for each dimension.</param>
     public ArraySemanticType(TypeRef elementType, IReadOnlyList<Expression> sizes)
     {
         ElementType = elementType;
         Sizes = sizes ?? throw new ArgumentNullException(nameof(sizes));
     }
 
+    /// <summary>
+    /// Initializes a single-dimensional <see cref="ArraySemanticType"/> with the given element type and size expression.
+    /// </summary>
+    /// <param name="elementType">The array element type.</param>
+    /// <param name="size">The array length expression.</param>
     public ArraySemanticType(TypeRef elementType, Expression size)
         : this(elementType, new[] { size ?? throw new ArgumentNullException(nameof(size)) })
     {
     }
 
+    /// <summary>Determines structural equality with <paramref name="other"/> by comparing element types and dimension size expressions.</summary>
     public override bool Equals(SemanticType? other)
     {
         if (other is not ArraySemanticType array)
@@ -46,10 +57,10 @@ internal sealed class ArraySemanticType : SemanticType
             if (sA == sB || Nullable.Equals(sA.GetSpan(), sB.GetSpan()))
                 continue;
 
-            if (sA is LiteralExpression litA && sB is LiteralExpression litB && litA.Literal.Value == litB.Literal.Value)
+            if (sA is LiteralExpression litA && sB is LiteralExpression litB && litA.Literal.Matches(litB.Literal))
                 continue;
 
-            if (sA is IdentifierNameExpression idA && sB is IdentifierNameExpression idB && idA.Identifier.Value == idB.Identifier.Value)
+            if (sA is IdentifierNameExpression idA && sB is IdentifierNameExpression idB && idA.Identifier.Matches(idB.Identifier))
                 continue;
 
             return false;
@@ -58,8 +69,10 @@ internal sealed class ArraySemanticType : SemanticType
         return true;
     }
 
+    /// <summary>Computes a hash code from the kind, element type, and number of dimensions.</summary>
     public override int GetHashCode() => HashCode.Combine(Kind, ElementType, Sizes.Count);
 
+    /// <summary>Formats a single array dimension size expression as source text or <c>"..."</c> when unavailable.</summary>
     internal static string FormatSize(Expression size) => size switch
     {
         LiteralExpression lit => lit.Literal.Value,
@@ -68,10 +81,13 @@ internal sealed class ArraySemanticType : SemanticType
         _ => "..."
     };
 
+    /// <summary>Formats all dimension size expressions joined by <c>", "</c>.</summary>
     public string FormatSizes() => string.Join(", ", Sizes.Select(FormatSize));
 
+    /// <summary>Returns a debug string representation of this array semantic type.</summary>
     public override string ToString() => $"{ElementType}[{string.Join(", ", Sizes)}]";
 
+    /// <summary>Formats this array type in <c>T[size1, ...]</c> syntax using <paramref name="context"/>.</summary>
     public override string ToDisplayString(ResolutionContext? context = null) =>
         $"{ElementType.ToDisplayString(context)}[{FormatSizes()}]";
 }

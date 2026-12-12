@@ -9,6 +9,7 @@ internal sealed class LocalMacroInvocationDeclaration : LocalDeclaration
     /// <summary> The optional terminating semicolon token. </summary>
     public Token? Semicolon { get; }
 
+    /// <summary> Initializes a new <see cref="LocalMacroInvocationDeclaration"/> node from a macro invocation expression and optional semicolon. </summary>
     public LocalMacroInvocationDeclaration(MacroInvocationExpression invocation, Token? semicolon)
     {
         Invocation = invocation;

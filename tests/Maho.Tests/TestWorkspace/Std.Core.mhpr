@@ -1,0 +1,3 @@
+Sources: {
+    SourceFiles: [ "Std.Core.mh", "Test.mh" ]
+}

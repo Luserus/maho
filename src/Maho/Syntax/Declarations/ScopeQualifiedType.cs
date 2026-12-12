@@ -12,6 +12,7 @@ internal sealed class ScopeQualifiedType : TypeSyntax
     /// <summary> Member type path resolved inside the target module. </summary>
     public TypeSyntax MemberType { get; }
 
+    /// <summary> Creates one scope-qualified type node. </summary>
     public ScopeQualifiedType(Token qualifier, Token colonColonToken, TypeSyntax memberType)
     {
         Qualifier = qualifier;

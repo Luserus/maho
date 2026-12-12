@@ -18,6 +18,10 @@ internal sealed class FunctionSemanticType : SemanticType
     public override bool IsResolved => ReturnType.IsResolved && ParameterTypes.All(p => p.IsResolved);
     public override bool IsError => ReturnType.IsError || ParameterTypes.Any(p => p.IsError);
 
+    /// <summary>Initializes a function pointer or bound delegate semantic type.</summary>
+    /// <param name="returnType">The function or delegate return type.</param>
+    /// <param name="parameterTypes">The ordered parameter types (including receiver type for delegates).</param>
+    /// <param name="isDelegate">Whether this type represents a bound instance method delegate rather than a bare function pointer.</param>
     public FunctionSemanticType(TypeRef returnType, IReadOnlyList<TypeRef> parameterTypes, bool isDelegate = false)
     {
         ReturnType = returnType;
@@ -25,6 +29,7 @@ internal sealed class FunctionSemanticType : SemanticType
         IsDelegate = isDelegate;
     }
 
+    /// <inheritdoc/>
     public override bool Equals(SemanticType? other)
     {
         if (other is not FunctionSemanticType fn || IsDelegate != fn.IsDelegate)
@@ -42,6 +47,7 @@ internal sealed class FunctionSemanticType : SemanticType
         return true;
     }
 
+    /// <inheritdoc/>
     public override int GetHashCode()
     {
         var hash = new HashCode();
@@ -53,14 +59,17 @@ internal sealed class FunctionSemanticType : SemanticType
         return hash.ToHashCode();
     }
 
+    /// <inheritdoc/>
     public override string ToString() => IsDelegate
         ? FormatDelegate(ReturnType.ToString(), ParameterTypes.Select(p => p.ToString()))
         : $"func({string.Join(", ", ParameterTypes)}) -> {ReturnType}";
 
+    /// <inheritdoc/>
     public override string ToDisplayString(ResolutionContext? context = null) => IsDelegate
         ? FormatDelegate(ReturnType.ToDisplayString(context), ParameterTypes.Select(p => p.ToDisplayString(context)))
         : $"func({string.Join(", ", ParameterTypes.Select(p => p.ToDisplayString(context)))}) -> {ReturnType.ToDisplayString(context)}";
 
+    /// <summary>Formats a delegate type signature as <c>Delegate&lt;ReturnType, ...&gt;</c>.</summary>
     private static string FormatDelegate(string returnStr, IEnumerable<string> paramStrs)
     {
         var args = string.Join(", ", paramStrs);

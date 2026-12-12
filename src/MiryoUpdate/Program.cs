@@ -12,6 +12,7 @@ internal static class Program
     private const string AnsiReset = "\u001b[0m";
     private const string AnsiRed = "\u001b[31;1m";
 
+    /// <summary> Determines whether ANSI color formatting should be used for error output. </summary>
     private static bool ShouldUseColors(string? colorMode) => colorMode switch
     {
         "never" or "false" or "off" => false,
@@ -21,8 +22,13 @@ internal static class Program
         _ => Environment.GetEnvironmentVariable("NO_COLOR") == null
     };
 
+    /// <summary> Formats an error label with ANSI red styling when color output is enabled. </summary>
     private static string FormatError(string text, bool useColors) => useColors ? $"{AnsiRed}{text}{AnsiReset}" : text;
 
+    /// <summary>
+    /// Entry point for the Miryo updater helper; waits for the parent <c>miryo</c> process to exit via pipe,
+    /// replaces the target binary with the staged binary, updates the bin manifest, and removes the staged file.
+    /// </summary>
     private static int Main(string[] args)
     {
         string? pipeHandle = null;
@@ -156,6 +162,11 @@ public sealed record BinManifest(
 {
     private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
 
+    /// <summary>
+    /// Loads a <see cref="BinManifest"/> from <paramref name="path"/>, returning defaults if missing or invalid.
+    /// </summary>
+    /// <param name="path">Path to the binary manifest JSON file.</param>
+    /// <returns>The deserialized manifest or a default instance.</returns>
     public static BinManifest Load(string path)
     {
         if (!File.Exists(path))
@@ -165,6 +176,10 @@ public sealed record BinManifest(
             ?? new BinManifest("1.0.0", "miryo", "miryo-update", "stable");
     }
 
+    /// <summary>
+    /// Saves this binary manifest as indented JSON to <paramref name="path"/>, creating parent directories if needed.
+    /// </summary>
+    /// <param name="path">Destination file path.</param>
     public void Save(string path)
     {
         string? dir = Path.GetDirectoryName(path);

@@ -23,6 +23,15 @@ internal sealed class ExpansionOrigin : SyntaxNode
     /// <summary> The enclosing macro expansion, if this was expanded during a nested macro expansion. </summary>
     public ExpansionOrigin? Parent { get; }
 
+    /// <summary>
+    /// Initializes a new <see cref="ExpansionOrigin"/> with a named macro, invocation site, optional definition site, and optional parent expansion.
+    /// </summary>
+    /// <param name="macroName">The name of the macro that produced the node.</param>
+    /// <param name="invocationSpan">The source span of the macro invocation site.</param>
+    /// <param name="invocationSource">The source text containing the invocation site.</param>
+    /// <param name="definitionSpan">Optional source span of the macro definition site.</param>
+    /// <param name="definitionSource">Optional source text containing the macro definition.</param>
+    /// <param name="parent">Optional enclosing expansion if expanded during a nested macro invocation.</param>
     public ExpansionOrigin(
         NamedSyntax macroName,
         TextSpan invocationSpan,
@@ -39,6 +48,15 @@ internal sealed class ExpansionOrigin : SyntaxNode
         Parent = parent;
     }
 
+    /// <summary>
+    /// Initializes a new <see cref="ExpansionOrigin"/> from a macro name token, invocation site, optional definition site, and optional parent expansion.
+    /// </summary>
+    /// <param name="macroNameToken">The identifier token naming the macro.</param>
+    /// <param name="invocationSpan">The source span of the macro invocation site.</param>
+    /// <param name="invocationSource">The source text containing the invocation site.</param>
+    /// <param name="definitionSpan">Optional source span of the macro definition site.</param>
+    /// <param name="definitionSource">Optional source text containing the macro definition.</param>
+    /// <param name="parent">Optional enclosing expansion if expanded during a nested macro invocation.</param>
     public ExpansionOrigin(
         Token macroNameToken,
         TextSpan invocationSpan,
@@ -50,6 +68,13 @@ internal sealed class ExpansionOrigin : SyntaxNode
     {
     }
 
+    /// <summary>
+    /// Initializes a new <see cref="ExpansionOrigin"/> with a named macro, invocation site, and parent expansion.
+    /// </summary>
+    /// <param name="macroName">The name of the macro that produced the node.</param>
+    /// <param name="invocationSpan">The source span of the macro invocation site.</param>
+    /// <param name="invocationSource">The source text containing the invocation site.</param>
+    /// <param name="parent">Optional enclosing expansion if expanded during a nested macro invocation.</param>
     public ExpansionOrigin(
         NamedSyntax macroName,
         TextSpan invocationSpan,
@@ -59,6 +84,13 @@ internal sealed class ExpansionOrigin : SyntaxNode
     {
     }
 
+    /// <summary>
+    /// Initializes a new <see cref="ExpansionOrigin"/> from a macro name token, invocation site, and parent expansion.
+    /// </summary>
+    /// <param name="macroNameToken">The identifier token naming the macro.</param>
+    /// <param name="invocationSpan">The source span of the macro invocation site.</param>
+    /// <param name="invocationSource">The source text containing the invocation site.</param>
+    /// <param name="parent">Optional enclosing expansion if expanded during a nested macro invocation.</param>
     public ExpansionOrigin(
         Token macroNameToken,
         TextSpan invocationSpan,
@@ -68,5 +100,6 @@ internal sealed class ExpansionOrigin : SyntaxNode
     {
     }
 
+    /// <summary> Returns the macro name text, or an empty string if unavailable. </summary>
     public override string ToString() => MacroName.ToString() ?? string.Empty;
 }

@@ -27,8 +27,31 @@ public sealed class InterfaceValidationTests
         [IntrinsicType("Slice")] public struct Slice<T, D : int = 1>;
         [IntrinsicType("Metadata")] public struct Metadata<T> where T : Layout;
 
+        public interface Arrow<TReturn>
+        {
+            [OperatorFunction("IndirectMemberAccess")]
+            func Arrow(this&) -> TReturn;
+        }
+
         [IntrinsicType("Reference")]
-        public struct Reference<T> where T : Layout { NUInt raw; Metadata<T> metadata; }
+        public struct Reference<T> : Arrow<T&> where T : Layout
+        {
+            NUInt raw;
+            Metadata<T> metadata;
+
+            [IntrinsicFunction("Reference.Arrow()")]
+            func Arrow.Arrow(this&) -> T&;
+        }
+
+        [IntrinsicType("MutableReference")]
+        public struct MutableReference<T> : Arrow<T mut&> where T : Layout
+        {
+            NUInt raw;
+            Metadata<T> metadata;
+
+            [IntrinsicFunction("MutableReference.Arrow()")]
+            func Arrow.Arrow(this&) -> T mut&;
+        }
 
         [IntrinsicType("Str")]
         public struct Str { UInt8[] data; }

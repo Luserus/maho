@@ -68,6 +68,9 @@ internal sealed class Diagnostic
         Source = source;
     }
 
+    /// <summary>
+    /// Captures a bad-token lexer diagnostic using the raw found token text and source span.
+    /// </summary>
     public Diagnostic(string diagnosticCode, DiagnosticText foundText, TextSpan span, DiagnosticKind kind, SourceText? source = null)
     {
         DiagnosticCode = diagnosticCode;
@@ -78,6 +81,9 @@ internal sealed class Diagnostic
         Source = source ?? foundText.Source;
     }
 
+    /// <summary>
+    /// Captures an expectation diagnostic formatted as <c>expected &lt;expectedText&gt; [context], found &lt;foundText&gt;</c>.
+    /// </summary>
     public Diagnostic(string diagnosticCode, string expectedText, DiagnosticText foundText, TextSpan span, DiagnosticKind kind, string? context = null, SourceText? source = null)
     {
         DiagnosticCode = diagnosticCode;
@@ -90,6 +96,9 @@ internal sealed class Diagnostic
         Source = source ?? foundText.Source;
     }
 
+    /// <summary>
+    /// Returns a copy of this diagnostic with the specified macro expansion provenance attached.
+    /// </summary>
     internal Diagnostic WithExpansionOrigin(ExpansionOrigin origin) => MessageKind switch
     {
         DiagnosticMessageKind.Fixed => new Diagnostic(DiagnosticCode, message ?? string.Empty, Span, Kind, ExpectedText, Source)
@@ -122,6 +131,7 @@ internal sealed class Diagnostic
         _ => this
     };
 
+    /// <summary> Formats an expectation diagnostic message from the expected fragment, optional context, and found token. </summary>
     private static string CreateExpectedMessage(string expected, DiagnosticText found, string? context)
     {
         if (string.IsNullOrWhiteSpace(context))
@@ -130,6 +140,7 @@ internal sealed class Diagnostic
         return $"expected {expected} {context}, found {FormatTokenText(found)}";
     }
 
+    /// <summary> Formats raw found token text for display, quoting non-EOF/non-missing tokens. </summary>
     private static string FormatTokenText(DiagnosticText tokenText)
     {
         string materialized = tokenText.Materialize();

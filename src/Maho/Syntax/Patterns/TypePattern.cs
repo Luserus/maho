@@ -6,6 +6,7 @@ internal sealed class TypePattern : PatternSyntax
     public TypeSyntax Type { get; }
     public NamedSyntax? Variable { get; }
 
+    /// <summary> Creates a type pattern matching <paramref name="type"/> and optionally binding <paramref name="variable"/>. </summary>
     public TypePattern(TypeSyntax type, NamedSyntax? variable = null)
     {
         Type = type;

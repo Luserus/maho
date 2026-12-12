@@ -12,6 +12,7 @@ internal readonly struct DiagnosticText
     private readonly TextSpan span;
     private readonly string? literal;
 
+    /// <summary> Initializes a <see cref="DiagnosticText"/> backed by a source span or literal text. </summary>
     private DiagnosticText(DiagnosticTextKind kind, SourceText? source, TextSpan span, string? literal)
     {
         Kind = kind;
@@ -27,14 +28,17 @@ internal readonly struct DiagnosticText
     /// </summary>
     public SourceText? Source => source;
 
+    /// <summary> Creates deferred diagnostic text referencing <paramref name="span"/> in <paramref name="source"/>. </summary>
     public static DiagnosticText SourceSpan(SourceText source, TextSpan span) => new(DiagnosticTextKind.SourceSpan, source, span, literal: null);
 
+    /// <summary> Creates deferred diagnostic text wrapping a preformatted string literal. </summary>
     public static DiagnosticText Literal(string text) => new(DiagnosticTextKind.Literal, source: null, default, text);
 
     public static DiagnosticText EndOfFile { get; } = new(DiagnosticTextKind.EndOfFile, source: null, default, literal: null);
 
     public static DiagnosticText MissingToken { get; } = new(DiagnosticTextKind.MissingToken, source: null, default, literal: null);
 
+    /// <summary> Materializes the deferred text into its display string representation. </summary>
     public string Materialize() => Kind switch
     {
         DiagnosticTextKind.SourceSpan => source!.ToString(span),

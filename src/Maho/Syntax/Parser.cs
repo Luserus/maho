@@ -149,26 +149,41 @@ internal sealed partial class Parser
     };
 
     private static readonly OperatorTrieNode operatorTrie;
-    private readonly DiagnosticsManager diagnostics;
-    private readonly SourceText text;
-    /// <summary> The tokens to parse. </summary>
-    private List<Token> tokens = null!;
-    /// <summary> Current index of Token being read from the token list. </summary>
+    private DiagnosticsManager diagnostics;
+    private SourceText text;
+    /// <summary> Backing token array for the active stream. </summary>
+    private Token[] tokenBuffer = [];
+    /// <summary> Start offset of the active slice within <see cref="tokenBuffer"/>. </summary>
+    private int tokenStart;
+    /// <summary> Number of tokens in the active slice. </summary>
+    private int tokenLength;
+    /// <summary> Sentinel end token returned when <see cref="TokenAt"/> reads at or past <see cref="tokenLength"/>. </summary>
+    private Token eofSentinel = null!;
+    /// <summary> Current index of Token being read from the token stream. </summary>
     private int current;
-    /// <summary> Current Token being read from the token list. </summary>
-    private Token CurrentToken => tokens[current];
+    /// <summary> Current Token being read from the token stream. </summary>
+    private Token CurrentToken => TokenAt(current);
     /// <summary> Most recently consumed token, or the first token before any consumption has happened. </summary>
-    private Token PreviousToken => current > 0 ? tokens[current - 1] : tokens[0];
+    private Token PreviousToken => current > 0 ? TokenAt(current - 1) : TokenAt(0);
+
+    /// <summary> Returns the token at <paramref name="index"/> within the active stream slice, or <see cref="eofSentinel"/> past the end. </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private Token TokenAt(int index) =>
+        (uint)index < (uint)tokenLength
+            ? tokenBuffer[tokenStart + index]
+            : eofSentinel;
 
     /// <summary> Parsed root produced by the last successful call to <see cref="Parse"/>. </summary>
     public CompilationUnit Root { get; private set; } = null!;
 
     /// <summary> Indicates whether the current token is one of the ordinary declaration modifiers recognized by the grammar. </summary>
     private bool IsCurrentTokenRegularModifier => CurrentToken.MatchingKind is MatchingKeywordKind.Public or MatchingKeywordKind.Private or MatchingKeywordKind.Internal or MatchingKeywordKind.Extern or
-                                                   MatchingKeywordKind.Protected or MatchingKeywordKind.Unsealed or MatchingKeywordKind.Closed or MatchingKeywordKind.Virtual or MatchingKeywordKind.Override or MatchingKeywordKind.Static or MatchingKeywordKind.Partial or
-                                                   MatchingKeywordKind.Unsafe or MatchingKeywordKind.Mut or MatchingKeywordKind.Ext ||
+                                                   MatchingKeywordKind.Protected or MatchingKeywordKind.Unsealed or MatchingKeywordKind.Closed or MatchingKeywordKind.Virtual or MatchingKeywordKind.Override or MatchingKeywordKind.NonInherit or MatchingKeywordKind.Static or MatchingKeywordKind.Partial or
+                                                   MatchingKeywordKind.Unsafe or MatchingKeywordKind.UnsafeOnly or MatchingKeywordKind.Mut or MatchingKeywordKind.Ext ||
                                                    (CurrentToken.MatchingKind is MatchingKeywordKind.Global && !LooksLikeColonColonAt(1)) ||
-                                                   (CurrentToken.MatchingKind is MatchingKeywordKind.Untagged && IsUntaggedDeclarationModifierAt(current));
+                                                   (CurrentToken.MatchingKind is MatchingKeywordKind.Untagged && IsUntaggedDeclarationModifierAt(current)) ||
+                                                   (CurrentToken.MatchingKind is MatchingKeywordKind.Const && IsConstDeclarationModifierAt(current)) ||
+                                                   (CurrentToken.MatchingKind is MatchingKeywordKind.ConstOnly && IsConstOnlyDeclarationModifierAt(current));
     /// <summary> Indicates whether the current token is the contextual <c>intrinsic</c> modifier for an attribute declaration. </summary>
     private bool IsCurrentTokenIntrinsicAttributeModifier => CurrentToken.MatchingKind is MatchingKeywordKind.Intrinsic && IsIntrinsicAttributeModifierAt(current);
     /// <summary> Indicates whether the current token is one of the declaration modifiers recognized by the grammar. </summary>
@@ -191,7 +206,7 @@ internal sealed partial class Parser
         and not MatchingKeywordKind.Func
         and not MatchingKeywordKind.Struct and not MatchingKeywordKind.Class
         and not MatchingKeywordKind.Enum and not MatchingKeywordKind.Union and not MatchingKeywordKind.Interface
-        and not MatchingKeywordKind.Macro and not MatchingKeywordKind.Attribute
+        and not MatchingKeywordKind.Macro and not MatchingKeywordKind.ProcMacro and not MatchingKeywordKind.Attribute
         and not MatchingKeywordKind.Dyn and not MatchingKeywordKind.Untagged
         and not MatchingKeywordKind.Mut and not MatchingKeywordKind.Ext and not MatchingKeywordKind.Extension;
 
@@ -212,39 +227,44 @@ internal sealed partial class Parser
         and not MatchingKeywordKind.Func
         and not MatchingKeywordKind.Struct and not MatchingKeywordKind.Class
         and not MatchingKeywordKind.Enum and not MatchingKeywordKind.Union and not MatchingKeywordKind.Interface
-        and not MatchingKeywordKind.Macro and not MatchingKeywordKind.Attribute;
+        and not MatchingKeywordKind.Macro and not MatchingKeywordKind.ProcMacro and not MatchingKeywordKind.Attribute;
 
     /// <summary> Tests whether <c>untagged</c> at a given token index is acting as a declaration modifier rather than a type modifier. </summary>
     private bool IsUntaggedDeclarationModifierAt(int tokenIndex)
     {
-        if (tokenIndex < 0 || tokenIndex >= tokens.Count || tokens[tokenIndex].MatchingKind is not MatchingKeywordKind.Untagged)
+        if (tokenIndex < 0 || tokenIndex >= tokenLength || TokenAt(tokenIndex).MatchingKind is not MatchingKeywordKind.Untagged)
             return false;
 
         int probe = tokenIndex + 1;
 
-        while (probe < tokens.Count)
+        while (probe < tokenLength)
         {
-            var tok = tokens[probe];
+            var tok = TokenAt(probe);
             MatchingKeywordKind kind = tok.MatchingKind;
 
             // Declaration starts that untagged could modify
             if (kind is MatchingKeywordKind.Struct or MatchingKeywordKind.Class or MatchingKeywordKind.Enum or MatchingKeywordKind.Union or MatchingKeywordKind.Interface or
-                MatchingKeywordKind.Func or MatchingKeywordKind.Attribute or MatchingKeywordKind.Macro or MatchingKeywordKind.Literal)
+                MatchingKeywordKind.Func or MatchingKeywordKind.Attribute or MatchingKeywordKind.Macro or MatchingKeywordKind.ProcMacro or MatchingKeywordKind.Literal)
                 return true;
 
-            // Receiver parameter starts: this, &this, *this, mut &this, mut *this
+            // Receiver parameter starts: this, &this, &'a this, *this, mut &this, mut &'a this, mut *this
             if (kind is MatchingKeywordKind.This)
                 return true;
-            if (tok.Kind is TokenKind.Ampersand or TokenKind.Asterisk && probe + 1 < tokens.Count && tokens[probe + 1].MatchingKind is MatchingKeywordKind.This)
+            if (tok.Kind is TokenKind.Ampersand && probe + 1 < tokenLength &&
+                (TokenAt(probe + 1).MatchingKind is MatchingKeywordKind.This ||
+                 (TokenAt(probe + 1).Kind is TokenKind.Lifetime && probe + 2 < tokenLength && TokenAt(probe + 2).MatchingKind is MatchingKeywordKind.This)))
                 return true;
-            if (kind is MatchingKeywordKind.Mut && probe + 2 < tokens.Count &&
-                (tokens[probe + 1].Kind is TokenKind.Ampersand or TokenKind.Asterisk) &&
-                tokens[probe + 2].MatchingKind is MatchingKeywordKind.This)
+            if (tok.Kind is TokenKind.Asterisk && probe + 1 < tokenLength && TokenAt(probe + 1).MatchingKind is MatchingKeywordKind.This)
+                return true;
+            if (kind is MatchingKeywordKind.Mut && probe + 2 < tokenLength &&
+                (TokenAt(probe + 1).Kind is TokenKind.Ampersand or TokenKind.Asterisk) &&
+                (TokenAt(probe + 2).MatchingKind is MatchingKeywordKind.This ||
+                 (TokenAt(probe + 1).Kind is TokenKind.Ampersand && TokenAt(probe + 2).Kind is TokenKind.Lifetime && probe + 3 < tokenLength && TokenAt(probe + 3).MatchingKind is MatchingKeywordKind.This)))
                 return true;
 
             // Other modifiers that might follow untagged in a modifier list
-            if (kind is MatchingKeywordKind.Public or MatchingKeywordKind.Private or MatchingKeywordKind.Internal or MatchingKeywordKind.Extern or MatchingKeywordKind.Unsafe or
-                MatchingKeywordKind.Protected or MatchingKeywordKind.Unsealed or MatchingKeywordKind.Closed or MatchingKeywordKind.Static or MatchingKeywordKind.Const or MatchingKeywordKind.Partial or MatchingKeywordKind.Mut)
+            if (kind is MatchingKeywordKind.Public or MatchingKeywordKind.Private or MatchingKeywordKind.Internal or MatchingKeywordKind.Extern or MatchingKeywordKind.Unsafe or MatchingKeywordKind.UnsafeOnly or
+                MatchingKeywordKind.Protected or MatchingKeywordKind.Unsealed or MatchingKeywordKind.Closed or MatchingKeywordKind.NonInherit or MatchingKeywordKind.Static or MatchingKeywordKind.Const or MatchingKeywordKind.ConstOnly or MatchingKeywordKind.Partial or MatchingKeywordKind.Mut)
             {
                 probe++;
                 continue;
@@ -259,20 +279,20 @@ internal sealed partial class Parser
     /// <summary> Tests whether <c>intrinsic</c> at a given token index is acting as an attribute-only modifier. </summary>
     private bool IsIntrinsicAttributeModifierAt(int tokenIndex)
     {
-        if (tokenIndex < 0 || tokenIndex >= tokens.Count || tokens[tokenIndex].MatchingKind is not MatchingKeywordKind.Intrinsic)
+        if (tokenIndex < 0 || tokenIndex >= tokenLength || TokenAt(tokenIndex).MatchingKind is not MatchingKeywordKind.Intrinsic)
             return false;
 
         int probe = tokenIndex + 1;
 
-        while (probe < tokens.Count)
+        while (probe < tokenLength)
         {
-            MatchingKeywordKind kind = tokens[probe].MatchingKind;
+            MatchingKeywordKind kind = TokenAt(probe).MatchingKind;
 
             if (kind is MatchingKeywordKind.Attribute)
                 return true;
 
-            if (kind is MatchingKeywordKind.Intrinsic or MatchingKeywordKind.Public or MatchingKeywordKind.Private or MatchingKeywordKind.Internal or MatchingKeywordKind.Extern or MatchingKeywordKind.Unsafe or
-                MatchingKeywordKind.Protected or MatchingKeywordKind.Unsealed or MatchingKeywordKind.Closed or MatchingKeywordKind.Static or MatchingKeywordKind.Const or MatchingKeywordKind.Partial)
+            if (kind is MatchingKeywordKind.Intrinsic or MatchingKeywordKind.Public or MatchingKeywordKind.Private or MatchingKeywordKind.Internal or MatchingKeywordKind.Extern or MatchingKeywordKind.Unsafe or MatchingKeywordKind.UnsafeOnly or
+                MatchingKeywordKind.Protected or MatchingKeywordKind.Unsealed or MatchingKeywordKind.Closed or MatchingKeywordKind.NonInherit or MatchingKeywordKind.Static or MatchingKeywordKind.Const or MatchingKeywordKind.ConstOnly or MatchingKeywordKind.Partial)
             {
                 probe++;
                 continue;
@@ -282,6 +302,75 @@ internal sealed partial class Parser
         }
 
         return false;
+    }
+
+    /// <summary> Tests whether <c>const</c> at <paramref name="tokenIndex"/> acts as a declaration modifier. </summary>
+    private bool IsConstDeclarationModifierAt(int tokenIndex) =>
+        IsLeadingModifierBeforeDeclarationAt(tokenIndex, MatchingKeywordKind.Const, includeOperator: false);
+
+    /// <summary> Tests whether <c>constonly</c> at <paramref name="tokenIndex"/> acts as a declaration modifier. </summary>
+    private bool IsConstOnlyDeclarationModifierAt(int tokenIndex) =>
+        IsLeadingModifierBeforeDeclarationAt(tokenIndex, MatchingKeywordKind.ConstOnly, includeOperator: true);
+
+    /// <summary> Tests whether a leading keyword modifier at <paramref name="tokenIndex"/> precedes a compatible declaration. </summary>
+    private bool IsLeadingModifierBeforeDeclarationAt(int tokenIndex, MatchingKeywordKind expectedKind, bool includeOperator)
+    {
+        if (tokenIndex < 0 || tokenIndex >= tokenLength || TokenAt(tokenIndex).MatchingKind != expectedKind)
+            return false;
+
+        int probe = tokenIndex + 1;
+        while (probe < tokenLength)
+        {
+            MatchingKeywordKind kind = TokenAt(probe).MatchingKind;
+
+            if (kind is MatchingKeywordKind.Struct or MatchingKeywordKind.Class or MatchingKeywordKind.Enum or
+                MatchingKeywordKind.Union or MatchingKeywordKind.Interface or MatchingKeywordKind.Attribute or
+                MatchingKeywordKind.Extension or MatchingKeywordKind.Literal or MatchingKeywordKind.Macro or MatchingKeywordKind.ProcMacro ||
+                kind is MatchingKeywordKind.Get or MatchingKeywordKind.Set ||
+                (includeOperator && kind is MatchingKeywordKind.Operator))
+            {
+                return true;
+            }
+
+            if (kind is MatchingKeywordKind.Func && probe + 1 < tokenLength && TokenAt(probe + 1).Kind is not TokenKind.LeftParen)
+                return true;
+
+            if (kind is MatchingKeywordKind.Const or MatchingKeywordKind.ConstOnly or MatchingKeywordKind.Public or MatchingKeywordKind.Private or
+                MatchingKeywordKind.Internal or MatchingKeywordKind.Extern or MatchingKeywordKind.Intrinsic or
+                MatchingKeywordKind.Unsafe or MatchingKeywordKind.UnsafeOnly or MatchingKeywordKind.Protected or
+                MatchingKeywordKind.Unsealed or MatchingKeywordKind.Closed or MatchingKeywordKind.Virtual or
+                MatchingKeywordKind.Override or MatchingKeywordKind.NonInherit or MatchingKeywordKind.Static or
+                MatchingKeywordKind.Partial or MatchingKeywordKind.Ext or MatchingKeywordKind.Global or
+                MatchingKeywordKind.Untagged)
+            {
+                probe++;
+                continue;
+            }
+
+            return LooksLikePropertyAfterModifiersAt(probe);
+        }
+
+        return false;
+    }
+
+    /// <summary> Speculatively tests whether tokens starting at <paramref name="probe"/> form a property header (<c>Type Ident {</c>). </summary>
+    private bool LooksLikePropertyAfterModifiersAt(int probe)
+    {
+        int savedLookahead = lookaheadCurrent;
+        try
+        {
+            lookaheadCurrent = probe;
+            var (_, typeSuccess, _) = LookaheadParseTypeSyntax();
+            if (!typeSuccess)
+                return false;
+
+            var (_, nameSuccess) = LookaheadParseNamedSyntax();
+            return nameSuccess && LookaheadCurrentToken.Kind is TokenKind.LeftBrace;
+        }
+        finally
+        {
+            lookaheadCurrent = savedLookahead;
+        }
     }
 
     /// <summary> Controls whether statement parsing should allow a trailing expression result. </summary>
@@ -302,9 +391,42 @@ internal sealed partial class Parser
     /// <summary> Builds the shared operator trie once for the parser type. </summary>
     static Parser() => operatorTrie = BuildOperatorTrie();
 
-    private readonly bool allowImplicitTopLevel;
+    private bool allowImplicitTopLevel;
     private bool containsMacroSyntax;
     private bool inReceiverFunction;
+    private bool inConstType;
+
+    /// <summary> Checks whether a matching keyword kind represents a literal type keyword (<c>int</c>, <c>float</c>, <c>str</c>, or <c>char</c>). </summary>
+    private static bool IsLiteralTypeKeyword(MatchingKeywordKind kind) =>
+        kind is MatchingKeywordKind.Int or MatchingKeywordKind.Float or MatchingKeywordKind.Str or MatchingKeywordKind.Char;
+
+    /// <summary> Checks whether the modifier list contains a <c>static</c> modifier. </summary>
+    private static bool HasStaticModifier(IReadOnlyList<Token> modifiers)
+    {
+        for (int i = 0; i < modifiers.Count; i++)
+        {
+            if (modifiers[i].MatchingKind is MatchingKeywordKind.Static)
+                return true;
+        }
+        return false;
+    }
+
+    /// <summary> Checks whether the modifier list contains a <c>const</c> or <c>constonly</c> modifier. </summary>
+    private static bool HasConstModifier(IReadOnlyList<Token> modifiers)
+    {
+        for (int i = 0; i < modifiers.Count; i++)
+        {
+            if (modifiers[i].MatchingKind is MatchingKeywordKind.Const or MatchingKeywordKind.ConstOnly)
+                return true;
+        }
+        return false;
+    }
+
+    /// <summary> Checks whether the current token starts a <c>const</c> literal field declaration rather than a constant assignment. </summary>
+    private bool IsConstLiteralFieldStart() =>
+        CurrentToken.MatchingKind is MatchingKeywordKind.Const &&
+        IsLiteralTypeKeyword(Peek().MatchingKind) &&
+        Peek(2).Kind is not TokenKind.Equals;
 
     /// <summary> Creates a parser over one token stream and shared diagnostics sink. </summary>
     public Parser(SourceText text, DiagnosticsManager diagnostics, bool allowImplicitTopLevel = false)
@@ -314,14 +436,31 @@ internal sealed partial class Parser
         this.allowImplicitTopLevel = allowImplicitTopLevel;
     }
 
-    /// <summary> Parses the tokens into Syntax Tree. This method is in Work-In-Progress and will me modified later to return the Syntax Tree. </summary>
-    /// <param name="tokens"> The tokens to parse. </param>
-    public CompilationUnit Parse(List<Token> tokens)
+    /// <summary> Rebinds this parser instance to a new source buffer and diagnostics manager for pooled fragment parsing. </summary>
+    internal void Reset(SourceText text, DiagnosticsManager diagnostics, bool allowImplicitTopLevel = false)
     {
-        this.tokens = FilterTokens(tokens);
-        current = default;
+        this.text = text;
+        this.diagnostics = diagnostics;
+        this.allowImplicitTopLevel = allowImplicitTopLevel;
+        tokenBuffer = [];
+        tokenStart = 0;
+        tokenLength = 0;
+        eofSentinel = null!;
+        current = 0;
+        lookaheadCurrent = 0;
         containsMacroSyntax = false;
         inReceiverFunction = false;
+        inConstType = false;
+    }
+
+    /// <summary> Parses the token stream into a compilation unit syntax tree. </summary>
+    /// <param name="tokens"> The token stream to parse. </param>
+    public CompilationUnit Parse(TokenStream tokens)
+    {
+        SetInput(tokens);
+        containsMacroSyntax = false;
+        inReceiverFunction = false;
+        inConstType = false;
 
         var compilationUnit = ParseCompilationUnit();
         Root = compilationUnit;
@@ -329,47 +468,40 @@ internal sealed partial class Parser
         return compilationUnit;
     }
 
-    /// <summary> Removes bad tokens that the parser should treat only through diagnostics, not syntax structure. </summary>
-    /// <param name="sourceTokens">Raw token stream emitted by the lexer.</param>
-    /// <returns>Filtered token list safe for parser traversal.</returns>
-    private static List<Token> FilterTokens(List<Token> sourceTokens)
+    /// <summary> Binds the active parser cursors directly onto a cleaned <see cref="TokenStream"/> slice without copying. </summary>
+    private void SetInput(TokenStream stream)
     {
-        List<Token> filtered = new List<Token>(sourceTokens.Count);
+        var clean = stream.WithoutBadTokens();
+        clean.DeconstructRaw(out tokenBuffer, out tokenStart, out tokenLength, out var flags);
+        current = 0;
+        lookaheadCurrent = 0;
 
-        foreach (var token in sourceTokens)
+        if ((flags & TokenStreamFlags.EndsWithEndToken) != 0 && tokenLength > 0)
         {
-            if (token.Kind is TokenKind.BadToken)
-                continue;
-
-            filtered.Add(token);
+            eofSentinel = tokenBuffer[tokenStart + tokenLength - 1];
         }
-
-        return filtered;
+        else if (tokenLength > 0)
+        {
+            var last = tokenBuffer[tokenStart + tokenLength - 1];
+            eofSentinel = new Token(last.Source ?? text, new TextSpan(last.Span.End, 0), TokenKind.EndToken, [], []);
+        }
+        else
+        {
+            eofSentinel = new Token(text, new TextSpan(text.Length, 0), TokenKind.EndToken, [], []);
+        }
     }
 
-    private static List<Token> EnsureEndToken(List<Token> sourceTokens, SourceText text)
+    /// <summary> Parses a standalone token slice as a single expression. </summary>
+    internal Expression ParseExpressionSnippet(TokenStream tokens)
     {
-        var filtered = FilterTokens(sourceTokens);
-        if (filtered.Count == 0 || filtered[^1].Kind is not TokenKind.EndToken)
-        {
-            var endSource = filtered.Count > 0 ? (filtered[^1].Source ?? text) : text;
-            var endSpan = filtered.Count > 0 ? new TextSpan(filtered[^1].Span.End, 0) : new TextSpan(endSource.Length, 0);
-            filtered.Add(new Token(endSource, endSpan, TokenKind.EndToken, [], []));
-        }
-        return filtered;
-    }
-
-    internal Expression ParseExpressionSnippet(List<Token> tokens)
-    {
-        this.tokens = EnsureEndToken(tokens, text);
-        current = default;
+        SetInput(tokens);
         return ParseExpression();
     }
 
-    internal BlockExpression ParseBlockExpressionSnippet(List<Token> tokens)
+    /// <summary> Parses a standalone token slice into a synthetic <see cref="BlockExpression"/>, allowing a trailing expression without a semicolon. </summary>
+    internal BlockExpression ParseBlockExpressionSnippet(TokenStream tokens)
     {
-        this.tokens = EnsureEndToken(tokens, text);
-        current = default;
+        SetInput(tokens);
         var locals = new List<Local>();
         Expression? finalExpression = null;
 
@@ -393,10 +525,10 @@ internal sealed partial class Parser
         return new BlockExpression(openBrace, locals, finalExpression, closeBrace);
     }
 
-    internal List<Local> ParseStatementsSnippet(List<Token> tokens)
+    /// <summary> Parses a standalone token slice into a list of local statements and declarations. </summary>
+    internal List<Local> ParseStatementsSnippet(TokenStream tokens)
     {
-        this.tokens = EnsureEndToken(tokens, text);
-        current = default;
+        SetInput(tokens);
         List<Local> locals = [];
         while (CurrentToken.Kind is not TokenKind.EndToken)
         {
@@ -408,10 +540,10 @@ internal sealed partial class Parser
         return locals;
     }
 
-    internal List<Member> ParseMembersSnippet(List<Token> tokens)
+    /// <summary> Parses a standalone token slice into a list of type member declarations. </summary>
+    internal List<Member> ParseMembersSnippet(TokenStream tokens)
     {
-        this.tokens = EnsureEndToken(tokens, text);
-        current = default;
+        SetInput(tokens);
         List<Member> members = [];
         while (CurrentToken.Kind is not TokenKind.EndToken)
         {
@@ -422,10 +554,10 @@ internal sealed partial class Parser
         return members;
     }
 
-    internal List<TopLevel> ParseTopLevelsSnippet(List<Token> tokens)
+    /// <summary> Parses a standalone token slice into a list of top-level items. </summary>
+    internal List<TopLevel> ParseTopLevelsSnippet(TokenStream tokens)
     {
-        this.tokens = EnsureEndToken(tokens, text);
-        current = default;
+        SetInput(tokens);
         List<TopLevel> topLevels = [];
         while (CurrentToken.Kind is not TokenKind.EndToken)
         {
@@ -434,6 +566,56 @@ internal sealed partial class Parser
             RecoverTopLevelIfStalled(start);
         }
         return topLevels;
+    }
+
+    /// <summary>
+    /// Attempts to parse a macro fragment of the specified <paramref name="kind"/> from <paramref name="slice"/>.
+    /// </summary>
+    /// <param name="kind">Macro parameter fragment kind to parse.</param>
+    /// <param name="slice">Candidate token slice to parse from index 0.</param>
+    /// <returns>Whether parsing succeeded without diagnostics and the number of tokens consumed.</returns>
+    internal (bool Success, int ConsumedCount) TryParseMacroFragment(MacroParameterKind kind, TokenStream slice)
+    {
+        if (slice.Count == 0)
+            return (false, 0);
+
+        SetInput(slice);
+
+        switch (kind)
+        {
+            case MacroParameterKind.Expression:
+                _ = ParseExpression();
+                break;
+            case MacroParameterKind.Type:
+                _ = ParseTypeSyntax();
+                break;
+            case MacroParameterKind.Statement:
+                _ = ParseLocal(StatementParseMode.AllowFinalExpression);
+                break;
+            case MacroParameterKind.Block:
+                if (CurrentToken.Kind is not TokenKind.LeftBrace)
+                    return (false, 0);
+                _ = ParseBlockExpression();
+                break;
+            case MacroParameterKind.Pattern:
+                _ = ParsePattern();
+                break;
+            case MacroParameterKind.Path:
+                if (CurrentToken.Kind is not TokenKind.Identifier)
+                    return (false, 0);
+                _ = ParseNamedSyntax(allowQualified: true, allowGenericName: true);
+                break;
+            case MacroParameterKind.Attribute:
+                if (CurrentToken.Kind is not TokenKind.LeftBracket)
+                    return (false, 0);
+                _ = ParseAttributeList();
+                break;
+            default:
+                return (false, 0);
+        }
+
+        int consumed = Math.Min(current, tokenLength);
+        return (diagnostics.Diagnostics.Count == 0 && consumed > 0, consumed);
     }
 
     /// <summary> Recognizes token kinds that can stand in for literal expressions during parsing. </summary>
@@ -506,11 +688,11 @@ internal sealed partial class Parser
         }
         else if (CurrentToken.MatchingKind is MatchingKeywordKind.Namespace)
             return ParseNamespaceDeclaration(topLevelStatementsEnabled);
-        else if (CurrentToken.MatchingKind is MatchingKeywordKind.Macro)
+        else if (CurrentToken.MatchingKind is MatchingKeywordKind.Macro or MatchingKeywordKind.ProcMacro)
             return ParseTopLevelDeclaration(topLevelStatementsEnabled);
         else if (CurrentToken.Kind is TokenKind.Dollar)
             return ParseTopLevelMacroInvocationDeclaration();
-        else if (CurrentToken.MatchingKind is MatchingKeywordKind.Global or MatchingKeywordKind.Const && Peek().Kind is TokenKind.LeftBrace)
+        else if (CurrentToken.MatchingKind is MatchingKeywordKind.Global && Peek().Kind is TokenKind.LeftBrace)
         {
             var attachedKeyword = Consume();
             return ParseTopLevelBlock(attachedKeyword, topLevelStatementsEnabled);
@@ -550,12 +732,7 @@ internal sealed partial class Parser
         if (CurrentToken.Kind is TokenKind.Dollar)
             return ParseMemberMacroInvocationDeclaration();
 
-        if (CurrentToken.MatchingKind is MatchingKeywordKind.Const && Peek().Kind is TokenKind.LeftBrace)
-        {
-            var attachedKeyword = Consume();
-            return ParseMemberBlockDeclaration(attachedKeyword);
-        }
-        else if (CurrentToken.Kind is TokenKind.LeftBrace)
+        if (CurrentToken.Kind is TokenKind.LeftBrace)
             return ParseMemberBlockDeclaration(null);
 
         IReadOnlyList<AttributeListSyntax> attributes;
@@ -577,6 +754,8 @@ internal sealed partial class Parser
             return new MemberFunctionDeclaration(ParseLiteralFunctionDeclaration(attributes, modifiers));
         else if (CurrentToken.MatchingKind is MatchingKeywordKind.Macro)
             return new MemberMacroDeclaration(ParseMacroDeclaration(attributes, modifiers));
+        else if (CurrentToken.MatchingKind is MatchingKeywordKind.ProcMacro)
+            return new MemberProcMacroDeclaration(ParseProcMacroDeclaration(attributes, modifiers));
         else if (CurrentToken.Kind is TokenKind.Dollar)
             return ParseMemberMacroInvocationDeclaration();
         else if (CurrentToken.MatchingKind is MatchingKeywordKind.Attribute)
@@ -585,7 +764,8 @@ internal sealed partial class Parser
             return ParseMemberTypeDeclaration(attributes, modifiers);
         else if (CurrentToken.MatchingKind is MatchingKeywordKind.Func && Peek().Kind is not TokenKind.LeftParen)
             return new MemberFunctionDeclaration(ParseFunction(attributes, modifiers));
-        else if (CurrentToken.MatchingKind is MatchingKeywordKind.Const && Peek().Kind is not TokenKind.LeftBrace)
+        else if (CurrentToken.MatchingKind is MatchingKeywordKind.Const && Peek().Kind is not TokenKind.LeftBrace &&
+                 !(inConstType && !HasStaticModifier(modifiers) && IsConstLiteralFieldStart()))
             return ParseMemberConstantDeclaration(attributes, modifiers);
         else
             return ParseMemberFieldOrPropertyDeclaration(attributes, modifiers);
@@ -609,6 +789,9 @@ internal sealed partial class Parser
 
         if (CurrentToken.MatchingKind is MatchingKeywordKind.Macro)
             return ParseLocalMacroDeclaration([], []);
+
+        if (CurrentToken.MatchingKind is MatchingKeywordKind.ProcMacro)
+            return ParseLocalProcMacroDeclaration([], []);
 
         if (CurrentToken.MatchingKind is MatchingKeywordKind.If or MatchingKeywordKind.While or MatchingKeywordKind.Return or MatchingKeywordKind.Goto)
             return ParseLocalStatement(parseMode);
@@ -640,17 +823,23 @@ internal sealed partial class Parser
         return new SeparatedSyntaxList<TypeSyntax>(nodesAndSeparators);
     }
 
-    /// <summary> Checks whether the current token starts a contextual <c>derived Type</c> generic argument. </summary>
+    /// <summary> Checks whether the current token starts a contextual <c>derive Type</c> generic argument. </summary>
     private bool IsDerivedGenericArgumentStart() =>
-        CurrentToken.MatchingKind is MatchingKeywordKind.Derived &&
+        CurrentToken.MatchingKind is MatchingKeywordKind.Derive &&
         Peek().Kind is not (TokenKind.Comma or TokenKind.GreaterThanSign or TokenKind.RightParen or TokenKind.Colon or TokenKind.ColonColon or TokenKind.Dot or TokenKind.LessThanSign or TokenKind.EndToken) &&
         Peek().MatchingKind is not MatchingKeywordKind.As;
 
-    /// <summary>Parses either a type argument, a <c>derived Type</c> base-clause argument, a <c>Type as Interface</c> conformance argument, or a compile-time expression argument.</summary>
+    /// <summary>Parses either a type argument, a <c>derive Type</c> base-clause argument, a <c>Type as Interface</c> conformance argument, or a compile-time expression argument.</summary>
     private TypeSyntax ParseGenericArgument()
     {
         if (IsLiteralTokenKind(CurrentToken.Kind))
             return new LiteralGenericArgument(new LiteralExpression(Consume()));
+
+        if (CurrentToken.MatchingKind is MatchingKeywordKind.Const && Peek().Kind is TokenKind.LeftBrace)
+            return new ConstGenericArgument(ParseConstExpression());
+
+        if (CurrentToken.Kind is TokenKind.Lifetime)
+            return new LifetimeTypeSyntax(Consume());
 
         if (CurrentToken.Kind is TokenKind.Identifier && Peek().Kind is TokenKind.Comma or TokenKind.GreaterThanSign)
             return new NamedExpressionGenericArgument(new IdentifierNameExpression(Consume()));
@@ -680,6 +869,28 @@ internal sealed partial class Parser
         return (lessThan, genericArguments, greaterThan);
     }
 
+    /// <summary> Advances one step through the operator trie using the leading source character of <paramref name="token"/>. </summary>
+    private static bool TryStepOperatorTrie(Token token, SourceText fallbackText, OperatorTrieNode currentNode, out OperatorTrieNode nextNode)
+    {
+        nextNode = null!;
+        if (token.Span.Length == 0 ||
+            token.Kind is TokenKind.LeftParen or TokenKind.RightParen or TokenKind.LeftBracket or TokenKind.RightBracket
+                or TokenKind.LeftBrace or TokenKind.RightBrace or TokenKind.Semicolon or TokenKind.Comma
+                or TokenKind.Identifier or TokenKind.Integer or TokenKind.Float or TokenKind.String or TokenKind.Char
+                or TokenKind.SuffixedInteger or TokenKind.SuffixedFloat or TokenKind.SuffixedString or TokenKind.SuffixedChar
+                or TokenKind.MissingToken or TokenKind.BadToken)
+        {
+            return false;
+        }
+
+        var tokenSource = token.Source ?? fallbackText;
+        if ((uint)token.Span.Start >= (uint)tokenSource.Length || !currentNode.Next.TryGetValue(tokenSource[token.Span.Start], out var matched))
+            return false;
+
+        nextNode = matched;
+        return true;
+    }
+
     /// <summary> Returns the length and combined form of combined operator token types. </summary>
     /// <returns> The length and TokenKind of the combined operators. </returns>
     private (TokenKind Kind, int Length) GetCombinedOperatorData()
@@ -706,7 +917,7 @@ internal sealed partial class Parser
                                           token.LeadingTrivia.Length > 0))
                 break; // trivia or source boundary between operator characters
 
-            if ((uint)token.Span.Start >= (uint)tokenSource.Length || !node.Next.TryGetValue(tokenSource[token.Span.Start], out node))
+            if (!TryStepOperatorTrie(token, text, node, out node))
                 break; // no further match
 
             length = i + 1;
@@ -741,6 +952,7 @@ internal sealed partial class Parser
         return new Token(first.Source ?? text, new TextSpan(first.Span.Start, last.Span.End - first.Span.Start), kind, first.LeadingTrivia, last.TrailingTrivia);
     }
 
+    /// <summary> Parses a top-level statement, reporting a diagnostic when top-level statements are not enabled by a pragma. </summary>
     private TopLevelStatement ParseTopLevelStatementWithValidation(bool topLevelStatementsEnabled)
     {
         if (!topLevelStatementsEnabled)
@@ -753,7 +965,7 @@ internal sealed partial class Parser
     /// <param name="offset"> Offset by which to peek ahead. By default, it is 1. </param>
     /// <returns> Token at the index peeked. Returns last token from the list if the offset added to current index exceeds the token list count. </returns>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private Token Peek(int offset = 1) => current + offset < tokens.Count ? tokens[current + offset] : tokens[^1];
+    private Token Peek(int offset = 1) => TokenAt(current + offset);
 
     /// <summary> Consumes the current token and moves the current index ahead by 1. </summary>
     /// <returns> The token consumed. </returns>

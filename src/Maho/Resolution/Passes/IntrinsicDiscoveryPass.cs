@@ -35,16 +35,155 @@ internal sealed partial class IntrinsicDiscoveryPass : ResolutionPass
         // 2. Discover & retroactively verify IntrinsicType attribute
         var candidateAttr = DiscoverAndValidateIntrinsicAttribute();
 
-        // 3. Discover all types applying IntrinsicType
+        // 3. Discover all types applying IntrinsicType and IntrinsicConstType
         DiscoverAndValidateIntrinsicTypes(candidateAttr);
+        DiscoverAndValidateIntrinsicConstTypes();
 
         // 4. Discover and validate operator functions on interfaces
         DiscoverAndValidateOperatorFunctions();
 
-        // 5. Discover and validate intrinsic functions and properties
+        // 5. Discover and validate intrinsic functions, const functions, properties, and macro attributes
         DiscoverAndValidateIntrinsicFunctions();
+        DiscoverAndValidateIntrinsicConstFunctions();
         DiscoverAndValidateIntrinsicProperties();
+        DiscoverAndValidateIntrinsicConstProperties();
+        DiscoverAndValidateIntrinsicMacros();
     }
+
+    /// <summary>
+    /// Pre-expansion discovery pass locating compiler-recognized macro and helper attributes
+    /// (<c>IntrinsicMacro</c>, <c>DeriveHelper</c>) across current and referenced syntax trees
+    /// without requiring declarations when compilations omit them.
+    /// </summary>
+    internal static void DiscoverMacroAndAttributeIntrinsics(
+        ResolutionContext context,
+        HashSet<string> intrinsicMacroAttrNames,
+        HashSet<string> deriveHelperAttrNames)
+    {
+        if (context.DiscoveredOperators.IntrinsicMacroAttribute is { } discMacroAttr)
+            intrinsicMacroAttrNames.Add(discMacroAttr.Name.Text);
+
+        if (context.DiscoveredOperators.DeriveHelperAttribute is { } discDeriveAttr)
+            deriveHelperAttrNames.Add(discDeriveAttr.Name.Text);
+
+        foreach (var project in context.ReferencedProjects)
+        {
+            if (project.DiscoveredOperators.IntrinsicMacroAttribute is { } projMacroAttr)
+                intrinsicMacroAttrNames.Add(projMacroAttr.Name.Text);
+
+            if (project.DiscoveredOperators.DeriveHelperAttribute is { } projDeriveAttr)
+                deriveHelperAttrNames.Add(projDeriveAttr.Name.Text);
+
+            foreach (var tree in project.SyntaxTrees)
+                CollectAttributeIntrinsicsFromTopLevels(tree.Root.Members, intrinsicMacroAttrNames, deriveHelperAttrNames);
+        }
+
+        foreach (var tree in context.SyntaxTrees)
+            CollectAttributeIntrinsicsFromTopLevels(tree.Root.Members, intrinsicMacroAttrNames, deriveHelperAttrNames);
+    }
+
+    /// <summary>Recursively scans top-level declarations for intrinsic macro/attribute declarations.</summary>
+    private static void CollectAttributeIntrinsicsFromTopLevels(
+        IEnumerable<Syntax.TopLevel> members,
+        HashSet<string> intrinsicMacroAttrNames,
+        HashSet<string> deriveHelperAttrNames)
+    {
+        foreach (var member in members)
+        {
+            switch (member)
+            {
+                case Syntax.TopLevelAttributeDeclaration attrDecl:
+                    TryRecordRequiredMacroOrHelperAttribute(attrDecl.Attribute, intrinsicMacroAttrNames, deriveHelperAttrNames);
+                    break;
+                case Syntax.TopLevelBlockDeclaration block:
+                    CollectAttributeIntrinsicsFromTopLevels(block.Members, intrinsicMacroAttrNames, deriveHelperAttrNames);
+                    break;
+                case Syntax.NamespaceDeclaration ns when ns.Body is Syntax.NamespaceBlockBody nsBody:
+                    CollectAttributeIntrinsicsFromTopLevels(nsBody.Members, intrinsicMacroAttrNames, deriveHelperAttrNames);
+                    break;
+                case Syntax.TopLevelTypeDeclaration typeDecl when typeDecl.Type.Body is Syntax.TypeBlockBody body:
+                    CollectAttributeIntrinsicsFromMembers(body.Members, intrinsicMacroAttrNames, deriveHelperAttrNames);
+                    break;
+                case Syntax.TopLevelFunctionDeclaration funcDecl when funcDecl.Function.Body is Syntax.FunctionBlockBody funcBody:
+                    CollectAttributeIntrinsicsFromLocals(funcBody.Locals, intrinsicMacroAttrNames, deriveHelperAttrNames);
+                    break;
+            }
+        }
+    }
+
+    /// <summary>Recursively scans type member declarations for intrinsic macro/attribute declarations.</summary>
+    private static void CollectAttributeIntrinsicsFromMembers(
+        IEnumerable<Syntax.Member> members,
+        HashSet<string> intrinsicMacroAttrNames,
+        HashSet<string> deriveHelperAttrNames)
+    {
+        foreach (var member in members)
+        {
+            switch (member)
+            {
+                case Syntax.MemberAttributeDeclaration attrDecl:
+                    TryRecordRequiredMacroOrHelperAttribute(attrDecl.Attribute, intrinsicMacroAttrNames, deriveHelperAttrNames);
+                    break;
+                case Syntax.MemberTypeDeclaration innerType when innerType.Type.Body is Syntax.TypeBlockBody innerBody:
+                    CollectAttributeIntrinsicsFromMembers(innerBody.Members, intrinsicMacroAttrNames, deriveHelperAttrNames);
+                    break;
+                case Syntax.MemberFunctionDeclaration methodDecl when methodDecl.Function.Body is Syntax.FunctionBlockBody methodBody:
+                    CollectAttributeIntrinsicsFromLocals(methodBody.Locals, intrinsicMacroAttrNames, deriveHelperAttrNames);
+                    break;
+            }
+        }
+    }
+
+    /// <summary>Recursively scans local declarations and nested blocks for intrinsic macro/attribute declarations.</summary>
+    private static void CollectAttributeIntrinsicsFromLocals(
+        IEnumerable<Syntax.Local> locals,
+        HashSet<string> intrinsicMacroAttrNames,
+        HashSet<string> deriveHelperAttrNames)
+    {
+        foreach (var local in locals)
+        {
+            switch (local)
+            {
+                case Syntax.LocalAttributeDeclaration attrDecl:
+                    TryRecordRequiredMacroOrHelperAttribute(attrDecl.Attribute, intrinsicMacroAttrNames, deriveHelperAttrNames);
+                    break;
+                case Syntax.LocalExpressionStatement exprStmt when exprStmt.Expression is Syntax.BlockExpression block:
+                    CollectAttributeIntrinsicsFromLocals(block.Locals, intrinsicMacroAttrNames, deriveHelperAttrNames);
+                    break;
+                case Syntax.LocalExpressionStatement constStmt when constStmt.Expression is Syntax.ConstExpression constExpr:
+                    CollectAttributeIntrinsicsFromLocals(constExpr.Body.Locals, intrinsicMacroAttrNames, deriveHelperAttrNames);
+                    break;
+                case Syntax.LocalFunctionDeclaration localFunc when localFunc.Function.Body is Syntax.FunctionBlockBody funcBody:
+                    CollectAttributeIntrinsicsFromLocals(funcBody.Locals, intrinsicMacroAttrNames, deriveHelperAttrNames);
+                    break;
+                case Syntax.LocalTypeDeclaration localType when localType.Type.Body is Syntax.TypeBlockBody typeBody:
+                    CollectAttributeIntrinsicsFromMembers(typeBody.Members, intrinsicMacroAttrNames, deriveHelperAttrNames);
+                    break;
+            }
+        }
+    }
+
+    /// <summary>Records recognized macro-system attribute names from <paramref name="sig"/> when marked <c>intrinsic</c> or matching known names.</summary>
+    private static void TryRecordRequiredMacroOrHelperAttribute(
+        Syntax.AttributeSignature sig,
+        HashSet<string> intrinsicMacroAttrNames,
+        HashSet<string> deriveHelperAttrNames)
+    {
+        bool hasIntrinsicMod = sig.Modifiers.Any(static m => m.MatchingKind is Syntax.MatchingKeywordKind.Intrinsic);
+        string name = GetTrailingAttributeName(sig.Name);
+        if (name == KnownIntrinsics.IntrinsicMacroAttribute && (hasIntrinsicMod || (sig.Parameters?.Parameters.Count ?? 0) == 1))
+            intrinsicMacroAttrNames.Add(name);
+        else if (name == KnownIntrinsics.DeriveHelperAttribute && hasIntrinsicMod)
+            deriveHelperAttrNames.Add(name);
+    }
+
+    /// <summary>Extracts the unqualified trailing segment name of an attribute name syntax node.</summary>
+    private static string GetTrailingAttributeName(Syntax.NamedSyntax name) => name switch
+    {
+        Syntax.QualifiedName q when q.Parts.Count > 0 => GetTrailingAttributeName(q.Parts[^1]),
+        Syntax.ScopeQualifiedName sq => GetTrailingAttributeName(sq.MemberName),
+        _ => name.ToString() ?? string.Empty
+    };
 
     /// <summary>
     /// Imports intrinsic attributes, types, and operator registrations from referenced external projects.
@@ -55,6 +194,9 @@ internal sealed partial class IntrinsicDiscoveryPass : ResolutionPass
         {
             if (context.DiscoveredIntrinsics.IntrinsicTypeAttribute is null && project.DiscoveredIntrinsics.IntrinsicTypeAttribute is not null)
                 context.DiscoveredIntrinsics.IntrinsicTypeAttribute = project.DiscoveredIntrinsics.IntrinsicTypeAttribute;
+
+            if (context.DiscoveredIntrinsics.IntrinsicConstTypeAttribute is null && project.DiscoveredIntrinsics.IntrinsicConstTypeAttribute is not null)
+                context.DiscoveredIntrinsics.IntrinsicConstTypeAttribute = project.DiscoveredIntrinsics.IntrinsicConstTypeAttribute;
 
             foreach (var (name, handle) in project.DiscoveredIntrinsics.All)
             {
@@ -73,6 +215,23 @@ internal sealed partial class IntrinsicDiscoveryPass : ResolutionPass
                 context.DiscoveredIntrinsics.Register(name, handle, span, source);
             }
 
+            foreach (var (name, handle) in project.DiscoveredIntrinsics.AllConst)
+            {
+                project.DiscoveredIntrinsics.TryGetConstDeclarationInfo(name, out var span, out var source);
+
+                if (context.DiscoveredIntrinsics.TryGetConst(name, out var existingHandle))
+                {
+                    if (existingHandle != handle)
+                    {
+                        context.DiscoveredIntrinsics.TryGetConstDeclarationInfo(name, out var existingSpan, out var existingSource);
+                        context.Diagnostics.ReportDuplicateIntrinsicType(name, span, existingSpan, source, existingSource);
+                    }
+                    continue;
+                }
+
+                context.DiscoveredIntrinsics.RegisterConst(name, handle, span, source);
+            }
+
             if (context.DiscoveredOperators.OperatorFunctionAttribute is null && project.DiscoveredOperators.OperatorFunctionAttribute is not null)
                 context.DiscoveredOperators.OperatorFunctionAttribute = project.DiscoveredOperators.OperatorFunctionAttribute;
 
@@ -82,14 +241,72 @@ internal sealed partial class IntrinsicDiscoveryPass : ResolutionPass
             if (context.DiscoveredOperators.IntrinsicPropertyAttribute is null && project.DiscoveredOperators.IntrinsicPropertyAttribute is not null)
                 context.DiscoveredOperators.IntrinsicPropertyAttribute = project.DiscoveredOperators.IntrinsicPropertyAttribute;
 
+            if (context.DiscoveredOperators.IntrinsicMacroAttribute is null && project.DiscoveredOperators.IntrinsicMacroAttribute is not null)
+                context.DiscoveredOperators.IntrinsicMacroAttribute = project.DiscoveredOperators.IntrinsicMacroAttribute;
+
+            if (context.DiscoveredOperators.DeriveHelperAttribute is null && project.DiscoveredOperators.DeriveHelperAttribute is not null)
+                context.DiscoveredOperators.DeriveHelperAttribute = project.DiscoveredOperators.DeriveHelperAttribute;
+
+            if (context.DiscoveredOperators.IntrinsicConstFuncAttribute is null && project.DiscoveredOperators.IntrinsicConstFuncAttribute is not null)
+                context.DiscoveredOperators.IntrinsicConstFuncAttribute = project.DiscoveredOperators.IntrinsicConstFuncAttribute;
+
+            if (context.DiscoveredOperators.IntrinsicConstPropertyAttribute is null && project.DiscoveredOperators.IntrinsicConstPropertyAttribute is not null)
+                context.DiscoveredOperators.IntrinsicConstPropertyAttribute = project.DiscoveredOperators.IntrinsicConstPropertyAttribute;
+
+            foreach (var fn in project.FunctionSymbols)
+            {
+                if (fn.IntrinsicConstSignature is { } sig)
+                {
+                    var handle = ResolutionContext.GetHandle(fn);
+                    if (project.DiscoveredOperators.TryGetBoundConstContract(handle, out var contract))
+                        context.DiscoveredOperators.BindConstFunc(handle, sig, contract);
+                    else
+                        context.DiscoveredOperators.RegisterConstFunc(handle, sig);
+                }
+            }
+            foreach (var m in project.MethodSymbols)
+            {
+                if (m.IntrinsicConstSignature is { } sig)
+                {
+                    var handle = ResolutionContext.GetHandle(m);
+                    if (project.DiscoveredOperators.TryGetBoundConstContract(handle, out var contract))
+                        context.DiscoveredOperators.BindConstFunc(handle, sig, contract);
+                    else
+                        context.DiscoveredOperators.RegisterConstFunc(handle, sig);
+                }
+            }
+            foreach (var p in project.PropertySymbols)
+            {
+                if (p.IntrinsicConstSignature is { } sig)
+                {
+                    var handle = ResolutionContext.GetHandle(p);
+                    if (project.DiscoveredOperators.TryGetBoundConstContract(handle, out var contract))
+                        context.DiscoveredOperators.BindConstFunc(handle, sig, contract);
+                    else
+                        context.DiscoveredOperators.RegisterConstFunc(handle, sig);
+                }
+            }
+
             foreach (var (opKind, list) in project.DiscoveredOperators.AllByKind)
             {
                 foreach (var op in list)
                     context.DiscoveredOperators.Register(op.Kind, op.InterfaceHandle, op.MethodHandle, op.Span, op.Source);
             }
+
+            foreach (var (h, propKind) in project.DiscoveredOperators.AllIntrinsicProperties)
+                context.DiscoveredOperators.RegisterIntrinsicProperty(h, propKind);
+
+            foreach (var (h, fnKind) in project.DiscoveredOperators.AllIntrinsicFunctions)
+                context.DiscoveredOperators.RegisterIntrinsicFunction(h, fnKind);
+
+            foreach (var (h, macroKind) in project.DiscoveredOperators.AllIntrinsicMacros)
+                context.DiscoveredOperators.RegisterIntrinsicMacro(h, macroKind);
         }
     }
 
+    /// <summary>
+    /// Discovers compiler-recognized intrinsic attributes and retroactively verifies that their single parameter has type <c>Str&amp;</c>.
+    /// </summary>
     private AttributeSymbol? DiscoverAndValidateIntrinsicAttribute()
     {
         AttributeSymbol? candidateAttr = null;
@@ -108,7 +325,12 @@ internal sealed partial class IntrinsicDiscoveryPass : ResolutionPass
                 attr.Name.Text != KnownIntrinsics.IntrinsicTypeAttribute &&
                 attr.Name.Text != KnownIntrinsics.OperatorFunctionAttribute &&
                 attr.Name.Text != KnownIntrinsics.IntrinsicFunctionAttribute &&
-                attr.Name.Text != KnownIntrinsics.IntrinsicPropertyAttribute)
+                attr.Name.Text != KnownIntrinsics.IntrinsicPropertyAttribute &&
+                attr.Name.Text != KnownIntrinsics.IntrinsicMacroAttribute &&
+                attr.Name.Text != KnownIntrinsics.DeriveHelperAttribute &&
+                attr.Name.Text != KnownIntrinsics.IntrinsicConstTypeAttribute &&
+                attr.Name.Text != KnownIntrinsics.IntrinsicConstFuncAttribute &&
+                attr.Name.Text != KnownIntrinsics.IntrinsicConstPropertyAttribute)
             {
                 var span = attr.Syntax?.Name.GetSpan() ?? default;
                 context.Diagnostics.ReportUnknownIntrinsicAttribute(span, attr.Name.Text, attr.Syntax?.GetSource());
@@ -129,6 +351,43 @@ internal sealed partial class IntrinsicDiscoveryPass : ResolutionPass
             {
                 if (HasSingleAttributeParameter(attr, KnownIntrinsics.IntrinsicPropertyAttribute, isMarkedIntrinsic))
                     context.DiscoveredOperators.IntrinsicPropertyAttribute = attr;
+            }
+            else if (attr.Name.Text == KnownIntrinsics.IntrinsicMacroAttribute)
+            {
+                if (HasSingleAttributeParameter(attr, KnownIntrinsics.IntrinsicMacroAttribute, isMarkedIntrinsic))
+                    context.DiscoveredOperators.IntrinsicMacroAttribute = attr;
+            }
+            else if (attr.Name.Text == KnownIntrinsics.DeriveHelperAttribute)
+            {
+                int paramCount = attr.Syntax?.Parameters?.Parameters.Count ?? 0;
+                if (paramCount > 0 && isMarkedIntrinsic)
+                {
+                    var span = attr.Syntax?.GetSpan() ?? default;
+                    context.Diagnostics.ReportInvalidIntrinsicAttributeSignature(
+                        span,
+                        "must not declare parameters; derive helper names are supplied directly at application sites",
+                        attr.Syntax?.GetSource(),
+                        KnownIntrinsics.DeriveHelperAttribute);
+                }
+                else
+                {
+                    context.DiscoveredOperators.DeriveHelperAttribute = attr;
+                }
+            }
+            else if (attr.Name.Text == KnownIntrinsics.IntrinsicConstTypeAttribute)
+            {
+                if (HasSingleAttributeParameter(attr, KnownIntrinsics.IntrinsicConstTypeAttribute, isMarkedIntrinsic))
+                    context.DiscoveredIntrinsics.IntrinsicConstTypeAttribute = attr;
+            }
+            else if (attr.Name.Text == KnownIntrinsics.IntrinsicConstFuncAttribute)
+            {
+                if (HasSingleAttributeParameter(attr, KnownIntrinsics.IntrinsicConstFuncAttribute, isMarkedIntrinsic))
+                    context.DiscoveredOperators.IntrinsicConstFuncAttribute = attr;
+            }
+            else if (attr.Name.Text == KnownIntrinsics.IntrinsicConstPropertyAttribute)
+            {
+                if (HasSingleAttributeParameter(attr, KnownIntrinsics.IntrinsicConstPropertyAttribute, isMarkedIntrinsic))
+                    context.DiscoveredOperators.IntrinsicConstPropertyAttribute = attr;
             }
             else if (attr.Name.Text == KnownIntrinsics.IntrinsicTypeAttribute)
             {
@@ -224,11 +483,18 @@ internal sealed partial class IntrinsicDiscoveryPass : ResolutionPass
         ValidateStrIntrinsicAttribute(context.DiscoveredOperators.OperatorFunctionAttribute, KnownIntrinsics.OperatorFunctionAttribute, candidateStrHandle);
         ValidateStrIntrinsicAttribute(context.DiscoveredOperators.IntrinsicFunctionAttribute, KnownIntrinsics.IntrinsicFunctionAttribute, candidateStrHandle);
         ValidateStrIntrinsicAttribute(context.DiscoveredOperators.IntrinsicPropertyAttribute, KnownIntrinsics.IntrinsicPropertyAttribute, candidateStrHandle);
+        ValidateStrIntrinsicAttribute(context.DiscoveredOperators.IntrinsicMacroAttribute, KnownIntrinsics.IntrinsicMacroAttribute, candidateStrHandle);
+        ValidateStrIntrinsicAttribute(context.DiscoveredIntrinsics.IntrinsicConstTypeAttribute, KnownIntrinsics.IntrinsicConstTypeAttribute, candidateStrHandle);
+        ValidateStrIntrinsicAttribute(context.DiscoveredOperators.IntrinsicConstFuncAttribute, KnownIntrinsics.IntrinsicConstFuncAttribute, candidateStrHandle);
+        ValidateStrIntrinsicAttribute(context.DiscoveredOperators.IntrinsicConstPropertyAttribute, KnownIntrinsics.IntrinsicConstPropertyAttribute, candidateStrHandle);
 
         context.DiscoveredIntrinsics.IntrinsicTypeAttribute = candidateAttr;
         return candidateAttr;
     }
 
+    /// <summary>
+    /// Verifies that <paramref name="attr"/> declares a single parameter, reporting a diagnostic if marked intrinsic or non-empty with a mismatched arity.
+    /// </summary>
     private bool HasSingleAttributeParameter(AttributeSymbol attr, string attributeName, bool isMarkedIntrinsic)
     {
         int paramCount = attr.Syntax?.Parameters?.Parameters.Count ?? 0;
@@ -248,6 +514,9 @@ internal sealed partial class IntrinsicDiscoveryPass : ResolutionPass
         return false;
     }
 
+    /// <summary>
+    /// Verifies that an intrinsic attribute's single parameter resolves to <c>Str&amp;</c> matching <paramref name="strHandle"/>.
+    /// </summary>
     private void ValidateStrIntrinsicAttribute(AttributeSymbol? attr, string attributeName, SymbolHandle strHandle)
     {
         if (attr is null)
@@ -277,6 +546,9 @@ internal sealed partial class IntrinsicDiscoveryPass : ResolutionPass
         }
     }
 
+    /// <summary>
+    /// Collects all types annotated with <c>[IntrinsicType]</c>, reports unknown or duplicate intrinsics, and validates each intrinsic group in topological dependency order.
+    /// </summary>
     private void DiscoverAndValidateIntrinsicTypes(AttributeSymbol? intrinsicAttr)
     {
         if (intrinsicAttr is null)
@@ -365,5 +637,52 @@ internal sealed partial class IntrinsicDiscoveryPass : ResolutionPass
 
         // Group 6: Optional
         ValidateOptional(typesByIntrinsic);
+    }
+
+    /// <summary>
+    /// Discovers types marked with <c>[IntrinsicConstType]</c>, ensures they are declared <c>constonly</c>, and registers them.
+    /// </summary>
+    private void DiscoverAndValidateIntrinsicConstTypes()
+    {
+        var constTypeAttr = context.DiscoveredIntrinsics.IntrinsicConstTypeAttribute;
+        if (constTypeAttr is null)
+            return;
+
+        var applications = CollectIntrinsicApplications(constTypeAttr, KnownIntrinsics.IntrinsicConstTypeAttribute);
+        foreach (var app in applications)
+        {
+            if (!KnownIntrinsics.AllKnownConstTypes.Contains(app.IntrinsicLiteral))
+            {
+                context.Diagnostics.ReportUnknownIntrinsicType(app.ArgumentSpan, app.IntrinsicLiteral, app.Source);
+                continue;
+            }
+
+            bool isConstType = app.Symbol switch
+            {
+                TypeSymbol ts => ts.Flags.HasFlag(TypeFlags.ConstOnly),
+                NestedTypeSymbol nts => nts.Flags.HasFlag(TypeFlags.ConstOnly),
+                _ => false
+            };
+
+            if (!isConstType)
+            {
+                context.Diagnostics.ReportInvalidIntrinsicAttributeSignature(
+                    app.Span,
+                    $"type '{app.Symbol.Name.Text}' marked with [{KnownIntrinsics.IntrinsicConstTypeAttribute}] must be declared 'constonly'",
+                    app.Source,
+                    KnownIntrinsics.IntrinsicConstTypeAttribute);
+                continue;
+            }
+
+            var handle = ResolutionContext.GetHandle(app.Symbol);
+            if (context.DiscoveredIntrinsics.TryGetConst(app.IntrinsicLiteral, out var existingHandle) && existingHandle != handle)
+            {
+                context.DiscoveredIntrinsics.TryGetConstDeclarationInfo(app.IntrinsicLiteral, out var existingSpan, out var existingSource);
+                context.Diagnostics.ReportDuplicateIntrinsicType(app.IntrinsicLiteral, app.Span, existingSpan, app.Source, existingSource);
+                continue;
+            }
+
+            context.DiscoveredIntrinsics.RegisterConst(app.IntrinsicLiteral, handle, app.Span, app.Source);
+        }
     }
 }

@@ -1,0 +1,726 @@
+using System.Collections.Generic;
+using Maho.Syntax;
+using Maho.Text;
+
+namespace Maho.Resolution.Passes;
+
+/// <summary>
+/// Pass 10 of semantic resolution: Safety Analysis for <c>unsafeonly</c> operations and <c>unsafe</c> contexts.
+/// <para>
+/// Enforces that functions, methods, property accessors, operators, and generic/dyn interface conformances
+/// marked <c>unsafeonly</c> are only used inside an active <c>unsafe</c> context (<c>unsafe { ... }</c>,
+/// <c>unsafe</c>/<c>unsafeonly</c> callables, or <c>unsafe</c> types). Holding or moving values such as raw
+/// pointers remains safe.
+/// </para>
+/// </summary>
+internal sealed class SafetyAnalysisPass : ResolutionPass
+{
+    private ResolutionContext context = null!;
+    private SourceText? currentSource;
+    private int unsafeDepth;
+    private readonly HashSet<(int Start, int Length, SymbolHandle Target)> reportedSites = [];
+
+    /// <summary>
+    /// Validates that <c>unsafeonly</c> operations and interface conformances only appear inside active <c>unsafe</c> contexts across the compilation.
+    /// </summary>
+    /// <param name="context">The shared compilation resolution context.</param>
+    public override void Resolve(ResolutionContext context)
+    {
+        this.context = context;
+        unsafeDepth = 0;
+        reportedSites.Clear();
+
+        // 1. Top-level statements
+        foreach (var tree in context.SyntaxTrees)
+        {
+            if (tree.Root is CompilationUnit unit && unit.EnablesTopLevelStatements)
+            {
+                currentSource = tree.SourceText;
+                unsafeDepth = 0;
+                CheckTopLevelStatements(unit.Members);
+            }
+        }
+
+        // 2. Constants
+        foreach (var constant in context.ConstantSymbols)
+        {
+            if (constant.Syntax is { } syntax)
+            {
+                currentSource = syntax.GetSource();
+                unsafeDepth = (HasUnsafeModifier(syntax.Modifiers) || IsContainingTypeUnsafe(constant.Parent)) ? 1 : 0;
+                CheckExpression(syntax.Value, isAssignmentLhs: false);
+            }
+        }
+
+        // 3. Global variables
+        foreach (var global in context.GlobalVariableSymbols)
+        {
+            if (global.Syntax is { } syntax)
+            {
+                currentSource = syntax.GetSource();
+                unsafeDepth = HasUnsafeModifier(syntax.Modifiers) ? 1 : 0;
+                if (syntax.Declarator.Initializer?.Initializer is { } initExpr)
+                    CheckExpression(initExpr, isAssignmentLhs: false);
+            }
+        }
+
+        // 4. Fields
+        foreach (var field in context.FieldSymbols)
+        {
+            if (field.Syntax is { } syntax)
+            {
+                currentSource = syntax.GetSource();
+                unsafeDepth = (HasUnsafeModifier(syntax.Modifiers) || IsContainingTypeUnsafe(field.Parent)) ? 1 : 0;
+                if (syntax.Declarator.Initializer?.Initializer is { } initExpr)
+                    CheckExpression(initExpr, isAssignmentLhs: false);
+            }
+        }
+
+        // 5. Functions (includes local functions)
+        foreach (var fn in context.FunctionSymbols)
+        {
+            if (fn.Syntax is { Body: { } body } syntax && body is not FunctionEmptyBody)
+            {
+                currentSource = syntax.GetSource();
+                unsafeDepth = (fn.Flags.HasFlag(FunctionFlags.Unsafe) || fn.Flags.HasFlag(FunctionFlags.UnsafeOnly)) ? 1 : 0;
+                CheckFunctionBody(body);
+            }
+        }
+
+        // 6. Methods
+        foreach (var method in context.MethodSymbols)
+        {
+            if (method.Syntax is { } syntax)
+            {
+                currentSource = syntax.GetSource();
+                bool typeUnsafe = IsParentUnsafe(method.Parent);
+                unsafeDepth = (typeUnsafe || method.Flags.HasFlag(FunctionFlags.Unsafe) || method.Flags.HasFlag(FunctionFlags.UnsafeOnly)) ? 1 : 0;
+
+                if (syntax.Signature.BaseClause is { } baseClause)
+                {
+                    foreach (var init in baseClause.Initializers)
+                    {
+                        foreach (var arg in init.Arguments)
+                            CheckExpression(arg, isAssignmentLhs: false);
+                    }
+                }
+
+                if (syntax.Body is { } body && body is not FunctionEmptyBody)
+                    CheckFunctionBody(body);
+            }
+        }
+
+        // 7. Property accessors
+        foreach (var prop in context.PropertySymbols)
+        {
+            if (prop.Syntax is { } syntax)
+            {
+                currentSource = syntax.GetSource();
+                bool propOrTypeUnsafe = IsParentUnsafe(prop.Parent)
+                    || prop.Flags.HasFlag(FunctionFlags.Unsafe)
+                    || prop.Flags.HasFlag(FunctionFlags.UnsafeOnly);
+
+                foreach (var acc in syntax.Body.Accessors)
+                {
+                    if (acc.Body is null || acc.Body is FunctionEmptyBody)
+                        continue;
+
+                    var accFlags = acc.Kind == PropertyAccessorKind.Get ? prop.GetterFlags : prop.SetterFlags;
+                    unsafeDepth = (propOrTypeUnsafe || accFlags.HasFlag(FunctionFlags.Unsafe) || accFlags.HasFlag(FunctionFlags.UnsafeOnly)) ? 1 : 0;
+                    CheckFunctionBody(acc.Body);
+                }
+            }
+        }
+
+        unsafeDepth = 0;
+        currentSource = null;
+    }
+
+    /// <summary>
+    /// Returns whether the enclosing parent symbol (or an extension's target type) is declared <c>unsafe</c>.
+    /// </summary>
+    private bool IsParentUnsafe(SymbolHandle? parentHandle)
+    {
+        if (parentHandle is not { } ph)
+            return false;
+
+        var sym = context.GetSymbol(ph);
+        if (sym is ExtensionSymbol ext)
+        {
+            bool extUnsafe = ext.Syntax is not null && HasUnsafeModifier(ext.Syntax.Modifiers);
+            return extUnsafe || IsContainingTypeUnsafe(ext.TargetTypeHandle);
+        }
+
+        return IsContainingTypeUnsafe(ph);
+    }
+
+    /// <summary>
+    /// Returns whether <paramref name="typeHandle"/> refers to an <c>unsafe</c> type, nested type, or extension.
+    /// </summary>
+    private bool IsContainingTypeUnsafe(SymbolHandle? typeHandle)
+    {
+        if (typeHandle is not { } th)
+            return false;
+
+        return context.GetSymbol(th) switch
+        {
+            TypeSymbol ts => ts.Flags.HasFlag(TypeFlags.Unsafe),
+            NestedTypeSymbol nts => nts.Flags.HasFlag(TypeFlags.Unsafe),
+            ExtensionSymbol ext => ext.Syntax is not null && HasUnsafeModifier(ext.Syntax.Modifiers),
+            _ => false
+        };
+    }
+
+    /// <summary>
+    /// Returns whether <paramref name="modifiers"/> contains an <c>unsafe</c> or <c>unsafeonly</c> keyword.
+    /// </summary>
+    private static bool HasUnsafeModifier(IReadOnlyList<Token> modifiers)
+    {
+        for (int i = 0; i < modifiers.Count; i++)
+        {
+            if (modifiers[i].MatchingKind is MatchingKeywordKind.Unsafe or MatchingKeywordKind.UnsafeOnly)
+                return true;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// Checks top-level executable statements for <c>unsafeonly</c> operations.
+    /// </summary>
+    private void CheckTopLevelStatements(IReadOnlyList<TopLevel> members)
+    {
+        foreach (var member in members)
+        {
+            switch (member)
+            {
+                case TopLevelExpressionStatement exprStmt:
+                    CheckExpression(exprStmt.Expression, isAssignmentLhs: false);
+                    break;
+                case TopLevelVariableDeclaration varStmt:
+                    if (varStmt.Declaration.Declarator.Initializer?.Initializer is { } initExpr)
+                        CheckExpression(initExpr, isAssignmentLhs: false);
+                    break;
+                case TopLevelReturnStatement retStmt when retStmt.Statement.Expression is { } retExpr:
+                    CheckExpression(retExpr, isAssignmentLhs: false);
+                    break;
+                case TopLevelThrowStatement throwStmt when throwStmt.Statement.Expression is { } throwExpr:
+                    CheckExpression(throwExpr, isAssignmentLhs: false);
+                    break;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Checks a function or method body for <c>unsafeonly</c> operations.
+    /// </summary>
+    private void CheckFunctionBody(FunctionBody body)
+    {
+        switch (body)
+        {
+            case FunctionBlockBody block:
+                CheckLocals(block.Locals);
+                break;
+            case FunctionLambdaBody lambda:
+                CheckLocals([lambda.Statement]);
+                break;
+        }
+    }
+
+    /// <summary>
+    /// Checks local statements in a block for <c>unsafeonly</c> operations and interface conformances.
+    /// </summary>
+    private void CheckLocals(IReadOnlyList<Local> locals)
+    {
+        foreach (var local in locals)
+        {
+            switch (local)
+            {
+                case LocalExpressionStatement exprStmt:
+                    CheckExpression(exprStmt.Expression, isAssignmentLhs: false);
+                    break;
+                case LocalVariableDeclarationStatement varStmt:
+                    CheckConformanceAtNode(varStmt.Declaration);
+                    if (varStmt.Declaration.Declarator.Initializer?.Initializer is { } initExpr)
+                        CheckExpression(initExpr, isAssignmentLhs: false);
+                    break;
+                case LocalConstantDeclaration constStmt:
+                    CheckConformanceAtNode(constStmt.Declaration);
+                    CheckExpression(constStmt.Declaration.Value, isAssignmentLhs: false);
+                    break;
+                case LocalReturnStatement retStmt when retStmt.Statement.Expression is { } retExpr:
+                    CheckExpression(retExpr, isAssignmentLhs: false);
+                    break;
+                case LocalThrowStatement throwStmt when throwStmt.Statement.Expression is { } throwExpr:
+                    CheckExpression(throwExpr, isAssignmentLhs: false);
+                    break;
+                case LocalYieldStatement yieldStmt:
+                    CheckExpression(yieldStmt.Expression, isAssignmentLhs: false);
+                    break;
+                // Local functions and local types have their own symbols checked independently
+                case LocalFunctionDeclaration:
+                case LocalTypeDeclaration:
+                    break;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Recursively traverses <paramref name="expr"/> to verify <c>unsafeonly</c> calls, operators, dereferences, and conformances, tracking nested <c>unsafe</c> blocks and lambda boundaries.
+    /// </summary>
+    private void CheckExpression(Expression? expr, bool isAssignmentLhs)
+    {
+        if (expr is null)
+            return;
+
+        CheckConformanceAtNode(expr);
+
+        switch (expr)
+        {
+            case ConstExpression constExpr:
+                CheckExpression(constExpr.Body, isAssignmentLhs: false);
+                break;
+
+            case BlockExpression block:
+            {
+                bool entersUnsafe = HasUnsafeModifier(block.Modifiers);
+                if (entersUnsafe) unsafeDepth++;
+                try
+                {
+                    CheckLocals(block.Locals);
+                    if (block.FinalExpression is not null)
+                        CheckExpression(block.FinalExpression, isAssignmentLhs: false);
+                }
+                finally
+                {
+                    if (entersUnsafe) unsafeDepth--;
+                }
+                break;
+            }
+
+            case LambdaExpression lambda:
+            {
+                // Closures do not inherit an enclosing unsafe context so they cannot smuggle unsafe operations out to safe callers.
+                int savedDepth = unsafeDepth;
+                unsafeDepth = 0;
+                try
+                {
+                    CheckExpression(lambda.Body, isAssignmentLhs: false);
+                }
+                finally
+                {
+                    unsafeDepth = savedDepth;
+                }
+                break;
+            }
+
+            case CallExpression call:
+            {
+                bool handledViaCallee = false;
+                if (context.ResolvedTree.TryGetReference(call, out var callTargetHandle))
+                {
+                    if (context.ResolvedTree.TryGetReference(call.Callee, out var calleeRef) && calleeRef == callTargetHandle)
+                        handledViaCallee = true;
+
+                    if (!handledViaCallee && context.GetSymbol(callTargetHandle) is { } targetSym)
+                        CheckCallableUnsafeOnly(targetSym, call.GetSpan() ?? default, isAssignmentLhs: false, isOperator: false);
+                }
+
+                CheckExpression(call.Callee, isAssignmentLhs: false);
+                foreach (var arg in call.Arguments)
+                    CheckExpression(arg, isAssignmentLhs: false);
+                break;
+            }
+
+            case MemberAccessExpression access:
+            {
+                if (context.ResolvedTree.TryGetArrowOperatorHops(access, out var arrowHops))
+                {
+                    foreach (var hop in arrowHops)
+                    {
+                        if (context.GetSymbol(hop.OperatorHandle) is { } arrowSym)
+                            CheckCallableUnsafeOnly(arrowSym, access.Dot.Span, isAssignmentLhs: false, isOperator: true);
+                    }
+                }
+                else if (context.ResolvedTree.TryGetArrowOperatorReference(access, out var arrowHandle) &&
+                         context.GetSymbol(arrowHandle) is { } arrowSym)
+                {
+                    CheckCallableUnsafeOnly(arrowSym, access.Dot.Span, isAssignmentLhs: false, isOperator: true);
+                }
+
+                if (context.ResolvedTree.TryGetReference(access, out var memberHandle) &&
+                    context.GetSymbol(memberHandle) is { } memberSym)
+                {
+                    CheckCallableUnsafeOnly(memberSym, access.Identifier.Span, isAssignmentLhs, isOperator: false);
+                }
+
+                if (access.GenericArguments is { Count: > 0 } memberGenArgs)
+                    CheckTypeSyntaxConformances(memberGenArgs);
+
+                CheckExpression(access.Expression, isAssignmentLhs: false);
+                break;
+            }
+
+            case UnaryExpression unary:
+            {
+                if (context.ResolvedTree.TryGetReference(unary, out var unaryOpHandle) &&
+                    context.GetSymbol(unaryOpHandle) is { } unaryOpSym)
+                {
+                    CheckCallableUnsafeOnly(unaryOpSym, unary.OperatorToken.Span, isAssignmentLhs: false, isOperator: true);
+                }
+                else if (unary.OperatorToken.Kind == TokenKind.Asterisk &&
+                         context.GetExpressionType(unary.Operand)?.SpecialType is PointerSemanticType)
+                {
+                    // Built-in pointer dereference fallback when no explicit Deref operator overload was bound
+                    if (unsafeDepth == 0)
+                    {
+                        context.Diagnostics.ReportUnsafeOnlyRequiresUnsafeContext(
+                            unary.OperatorToken.Span,
+                            "operator",
+                            "dereference '*'",
+                            unary.GetSource() ?? currentSource);
+                    }
+                }
+
+                CheckExpression(unary.Operand, isAssignmentLhs: false);
+                break;
+            }
+
+            case BinaryExpression binary:
+            {
+                if (context.ResolvedTree.TryGetReference(binary, out var binOpHandle) &&
+                    context.GetSymbol(binOpHandle) is { } binOpSym)
+                {
+                    CheckCallableUnsafeOnly(binOpSym, binary.OperatorToken.Span, isAssignmentLhs: false, isOperator: true);
+                }
+
+                bool lhsAssign = binary.OperatorToken.Kind == TokenKind.Equals;
+                CheckExpression(binary.LeftExpression, isAssignmentLhs: lhsAssign);
+                CheckExpression(binary.RightExpression, isAssignmentLhs: false);
+                break;
+            }
+
+            case AssignmentExpression assign:
+                CheckExpression(assign.LhsExpression, isAssignmentLhs: true);
+                CheckExpression(assign.RhsExpression, isAssignmentLhs: false);
+                break;
+
+            case IndexExpression index:
+            {
+                if (context.ResolvedTree.TryGetReference(index, out var idxHandle) &&
+                    context.GetSymbol(idxHandle) is { } idxSym)
+                {
+                    CheckCallableUnsafeOnly(idxSym, index.GetSpan() ?? default, isAssignmentLhs: false, isOperator: true);
+                }
+
+                CheckExpression(index.Expression, isAssignmentLhs: false);
+                foreach (var arg in index.Arguments)
+                    CheckExpression(arg, isAssignmentLhs: false);
+                break;
+            }
+
+            case AsExpression asExpr:
+            {
+                if (context.ResolvedTree.TryGetReference(asExpr, out var castHandle) &&
+                    context.GetSymbol(castHandle) is { } castSym)
+                {
+                    CheckCallableUnsafeOnly(castSym, asExpr.AsKeyword.Span, isAssignmentLhs: false, isOperator: true);
+                }
+
+                CheckExpression(asExpr.Expression, isAssignmentLhs: false);
+                break;
+            }
+
+            case LiteralExpression lit:
+                if (context.ResolvedTree.TryGetReference(lit, out var litOpHandle) &&
+                    context.GetSymbol(litOpHandle) is { } litOpSym)
+                {
+                    CheckCallableUnsafeOnly(litOpSym, lit.GetSpan() ?? default, isAssignmentLhs: false, isOperator: false);
+                }
+                break;
+
+            case GenericNameExpression genericName:
+                if (context.ResolvedTree.TryGetReference(genericName, out var genHandle) &&
+                    context.GetSymbol(genHandle) is { } genSym)
+                {
+                    CheckCallableUnsafeOnly(genSym, genericName.GetSpan() ?? default, isAssignmentLhs, isOperator: false);
+                }
+                CheckTypeSyntaxConformances(genericName.GenericArguments);
+                break;
+
+            case NamedExpression named:
+                if (context.ResolvedTree.TryGetReference(named, out var namedHandle) &&
+                    context.GetSymbol(namedHandle) is { } namedSym)
+                {
+                    CheckCallableUnsafeOnly(namedSym, named.GetSpan() ?? default, isAssignmentLhs, isOperator: false);
+                }
+                break;
+
+            case ScopeResolutionExpression scopeExpr:
+                if (context.ResolvedTree.TryGetReference(scopeExpr, out var scopeHandle) &&
+                    context.GetSymbol(scopeHandle) is { } scopeSym)
+                {
+                    CheckCallableUnsafeOnly(scopeSym, scopeExpr.GetSpan() ?? default, isAssignmentLhs, isOperator: false);
+                }
+                if (scopeExpr.Member is GenericNameExpression scopedGen)
+                    CheckTypeSyntaxConformances(scopedGen.GenericArguments);
+                break;
+
+            case ParenthesizedExpression paren:
+                CheckExpression(paren.Expression, isAssignmentLhs);
+                break;
+
+            case IfExpression ifExpr:
+                if (ifExpr.Declaration?.Declarator.Initializer?.Initializer is { } ifInit)
+                    CheckExpression(ifInit, isAssignmentLhs: false);
+                CheckExpression(ifExpr.Condition, isAssignmentLhs: false);
+                CheckExpression(ifExpr.ThenExpression, isAssignmentLhs: false);
+                if (ifExpr.ElseExpression is { } elseExpr)
+                    CheckExpression(elseExpr.Expression, isAssignmentLhs: false);
+                break;
+
+            case WhileExpression whileExpr:
+                if (whileExpr.Declaration?.Declarator.Initializer?.Initializer is { } whileInit)
+                    CheckExpression(whileInit, isAssignmentLhs: false);
+                CheckExpression(whileExpr.Condition, isAssignmentLhs: false);
+                CheckExpression(whileExpr.Body, isAssignmentLhs: false);
+                break;
+
+            case ForExpression forExpr:
+                CheckExpression(forExpr.VariableExpression, isAssignmentLhs: false);
+                CheckExpression(forExpr.Collection, isAssignmentLhs: false);
+                CheckExpression(forExpr.Body, isAssignmentLhs: false);
+                break;
+
+            case MatchExpression matchExpr:
+                CheckExpression(matchExpr.Expression, isAssignmentLhs: false);
+                foreach (var arm in matchExpr.Arms)
+                    CheckExpression(arm.Expression, isAssignmentLhs: false);
+                break;
+
+            case TryExpression tryExpr:
+                CheckExpression(tryExpr.TryBlock, isAssignmentLhs: false);
+                foreach (var catchClause in tryExpr.CatchClauses)
+                    CheckExpression(catchClause.Block, isAssignmentLhs: false);
+                if (tryExpr.FinallyClause is { } finallyClause)
+                    CheckExpression(finallyClause.Block, isAssignmentLhs: false);
+                break;
+
+            case TupleExpression tupleExpr:
+                foreach (var elem in tupleExpr.Arguments)
+                    CheckExpression(elem, isAssignmentLhs: false);
+                break;
+
+            case ArrayCreationExpression arrExpr:
+                if (context.ResolvedTree.TryGetAllocationOperatorReference(arrExpr, out var arrAllocHandle) &&
+                    context.GetSymbol(arrAllocHandle) is { } arrAllocSym)
+                {
+                    CheckCallableUnsafeOnly(arrAllocSym, arrExpr.GetSpan() ?? default, isAssignmentLhs: false, isOperator: true);
+                }
+                if (arrExpr.AllocationArguments is { } arrAllocArgs)
+                {
+                    foreach (var a in arrAllocArgs)
+                        CheckExpression(a, isAssignmentLhs: false);
+                }
+                foreach (var dim in arrExpr.Sizes)
+                    CheckExpression(dim, isAssignmentLhs: false);
+                if (arrExpr.Initializer is { } arrInit)
+                {
+                    foreach (var elem in arrInit.Expressions)
+                        CheckExpression(elem, isAssignmentLhs: false);
+                }
+                if (arrExpr.WithClause is { } arrWithClause)
+                {
+                    foreach (var entry in arrWithClause.Initializer.Expressions)
+                        CheckExpression(entry is AssignmentExpression a ? a.RhsExpression : entry, isAssignmentLhs: false);
+                }
+                break;
+
+            case CollectionExpression colExpr:
+                foreach (var item in colExpr.Expressions)
+                    CheckExpression(item, isAssignmentLhs: false);
+                break;
+
+            case ObjectInitializerExpression objInit:
+                if (context.ResolvedTree.TryGetAllocationOperatorReference(objInit, out var initAllocHandle) &&
+                    context.GetSymbol(initAllocHandle) is { } initAllocSym)
+                {
+                    CheckCallableUnsafeOnly(initAllocSym, objInit.GetSpan() ?? default, isAssignmentLhs: false, isOperator: true);
+                }
+                if (objInit.AllocationArguments is { } initAllocArgs)
+                {
+                    foreach (var a in initAllocArgs)
+                        CheckExpression(a, isAssignmentLhs: false);
+                }
+                foreach (var entry in objInit.Initializer.Expressions)
+                {
+                    if (entry is AssignmentExpression entryAssign && entryAssign.EqualsOperator.Kind == TokenKind.Equals)
+                        CheckExpression(entryAssign.RhsExpression, isAssignmentLhs: false);
+                    else
+                        CheckExpression(entry, isAssignmentLhs: false);
+                }
+                break;
+
+            case ConstructorCallExpression ctorCall:
+                if (context.ResolvedTree.TryGetAllocationOperatorReference(ctorCall, out var ctorAllocHandle) &&
+                    context.GetSymbol(ctorAllocHandle) is { } ctorAllocSym)
+                {
+                    CheckCallableUnsafeOnly(ctorAllocSym, ctorCall.GetSpan() ?? default, isAssignmentLhs: false, isOperator: true);
+                }
+                if (context.ResolvedTree.TryGetReference(ctorCall, out var ctorHandle) &&
+                    context.GetSymbol(ctorHandle) is { } ctorSym)
+                {
+                    CheckCallableUnsafeOnly(ctorSym, ctorCall.GetSpan() ?? default, isAssignmentLhs: false, isOperator: false);
+                }
+                if (ctorCall.AllocationArguments is { } ctorAllocArgs)
+                {
+                    foreach (var a in ctorAllocArgs)
+                        CheckExpression(a, isAssignmentLhs: false);
+                }
+                foreach (var arg in ctorCall.Arguments)
+                    CheckExpression(arg, isAssignmentLhs: false);
+                if (ctorCall.WithClause is { } withClause)
+                {
+                    foreach (var entry in withClause.Initializer.Expressions)
+                        CheckExpression(entry is AssignmentExpression a ? a.RhsExpression : entry, isAssignmentLhs: false);
+                }
+                break;
+
+            case VariantCreationExpression variantExpr:
+                foreach (var entry in variantExpr.Initializer.Expressions)
+                    CheckExpression(entry is AssignmentExpression a ? a.RhsExpression : entry, isAssignmentLhs: false);
+                break;
+
+            case NamedArgumentExpression namedArg:
+                CheckExpression(namedArg.Value, isAssignmentLhs);
+                break;
+
+            case NameofExpression:
+            case DefaultExpression:
+            case TypeExpression:
+            case TypeAsExpression:
+                break;
+        }
+    }
+
+    /// <summary>
+    /// Checks type arguments and nested type syntax nodes for <c>unsafeonly</c> interface conformance implementations when outside an <c>unsafe</c> context.
+    /// </summary>
+    private void CheckTypeSyntaxConformances(IEnumerable<TypeSyntax> typeSyntaxes)
+    {
+        if (unsafeDepth > 0)
+            return;
+
+        foreach (var ts in typeSyntaxes)
+        {
+            CheckConformanceAtNode(ts);
+            switch (ts)
+            {
+                case GenericType genericType:
+                    CheckTypeSyntaxConformances(genericType.GenericArguments);
+                    break;
+                case ScopeQualifiedType scopeQual:
+                    CheckTypeSyntaxConformances([scopeQual.MemberType]);
+                    break;
+                case QualifiedType qualType:
+                    CheckTypeSyntaxConformances([qualType.Left, qualType.Right]);
+                    break;
+                case GroupedType grouped:
+                    CheckTypeSyntaxConformances([grouped.InnerType]);
+                    break;
+                case ModifiedType modified:
+                    CheckTypeSyntaxConformances([modified.Type]);
+                    break;
+                case PrefixModifiedType prefixMod:
+                    CheckTypeSyntaxConformances([prefixMod.Type]);
+                    break;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Reports a diagnostic if a conformance attached to <paramref name="node"/> uses an <c>unsafeonly</c> implementation outside an <c>unsafe</c> context.
+    /// </summary>
+    private void CheckConformanceAtNode(SyntaxNode node)
+    {
+        if (unsafeDepth > 0)
+            return;
+
+        if (!context.ResolvedTree.TryGetConformance(node, out var conformance) || conformance is null)
+            return;
+
+        foreach (var implHandle in conformance.MethodMap.Values)
+        {
+            if (context.GetSymbol(implHandle) is MethodSymbol implMethod &&
+                implMethod.Flags.HasFlag(FunctionFlags.UnsafeOnly))
+            {
+                var span = node.GetSpan() ?? default;
+                if (!reportedSites.Add((span.Start, span.Length, implHandle)))
+                    return;
+
+                context.Diagnostics.ReportUnsafeOnlyRequiresUnsafeContext(
+                    span,
+                    "interface conformance member",
+                    implMethod.Name.Text,
+                    node.GetSource() ?? currentSource,
+                    implMethod.Syntax?.Signature.Identifier.GetSpan(),
+                    implMethod.Syntax?.GetSource());
+                return;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Checks whether <paramref name="target"/> (function, method, or accessed property) is <c>unsafeonly</c> and reports a diagnostic if called outside an <c>unsafe</c> context.
+    /// </summary>
+    private void CheckCallableUnsafeOnly(Symbol target, TextSpan span, bool isAssignmentLhs, bool isOperator)
+    {
+        if (unsafeDepth > 0)
+            return;
+
+        switch (target)
+        {
+            case FunctionSymbol fn when fn.Flags.HasFlag(FunctionFlags.UnsafeOnly):
+                ReportUnsafeOnlySite(target, fn.Name.Text, span, isOperator ? "operator" : "function", fn.Syntax?.Signature.Identifier.GetSpan(), fn.Syntax?.GetSource());
+                break;
+
+            case MethodSymbol method when method.Flags.HasFlag(FunctionFlags.UnsafeOnly):
+                ReportUnsafeOnlySite(target, method.Name.Text, span, isOperator ? "operator" : "method", method.Syntax?.Signature.Identifier.GetSpan(), method.Syntax?.GetSource());
+                break;
+
+            case PropertySymbol prop:
+            {
+                var accFlags = isAssignmentLhs ? prop.SetterFlags : prop.GetterFlags;
+                if (prop.Flags.HasFlag(FunctionFlags.UnsafeOnly) || accFlags.HasFlag(FunctionFlags.UnsafeOnly))
+                {
+                    string accName = isAssignmentLhs ? $"{prop.Name.Text}.set" : $"{prop.Name.Text}.get";
+                    ReportUnsafeOnlySite(target, accName, span, "property accessor", prop.Syntax?.Identifier.GetSpan(), prop.Syntax?.GetSource());
+                }
+                break;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Deduplicates and reports an <c>unsafeonly</c>-outside-unsafe-context diagnostic for <paramref name="target"/>.
+    /// </summary>
+    private void ReportUnsafeOnlySite(
+        Symbol target,
+        string displayName,
+        TextSpan span,
+        string kind,
+        TextSpan? declSpan,
+        SourceText? declSource)
+    {
+        var handle = ResolutionContext.GetHandle(target);
+        if (!reportedSites.Add((span.Start, span.Length, handle)))
+            return;
+
+        context.Diagnostics.ReportUnsafeOnlyRequiresUnsafeContext(
+            span,
+            kind,
+            displayName,
+            currentSource,
+            declSpan,
+            declSource);
+    }
+}

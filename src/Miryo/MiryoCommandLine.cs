@@ -7,7 +7,6 @@ using System.Linq;
 using System.Reflection;
 using System.Text;
 using System.Text.Json;
-using System.Threading;
 using System.Threading.Tasks;
 using Maho.Server;
 using Miryo.Build;
@@ -18,7 +17,7 @@ namespace Miryo;
 /// <summary>
 /// CLI driver for Miryo, the Maho project system and build driver.
 /// </summary>
-public static class MiryoCommandLine
+public static partial class MiryoCommandLine
 {
     public static string VersionString
     {
@@ -39,6 +38,9 @@ public static class MiryoCommandLine
 
     public static string ToolchainVersion => Miryo.Toolchain.MahoPaths.NormalizeVersion(VersionString);
 
+    /// <summary> Executes the Miryo CLI using standard console streams after configuring UTF-8 output. </summary>
+    /// <param name="args">Command-line arguments passed to Miryo.</param>
+    /// <returns>The process exit code.</returns>
     public static int Run(string[] args)
     {
         try
@@ -51,6 +53,11 @@ public static class MiryoCommandLine
         return Run(args, Console.Out, Console.Error);
     }
 
+    /// <summary> Parses CLI arguments and dispatches the requested Miryo command. </summary>
+    /// <param name="args">Command-line arguments passed to Miryo.</param>
+    /// <param name="stdout">Writer for standard output.</param>
+    /// <param name="stderr">Writer for standard error diagnostics.</param>
+    /// <returns>The process exit code.</returns>
     public static int Run(string[] args, TextWriter stdout, TextWriter stderr)
     {
         if (args.Length == 0)
@@ -59,7 +66,18 @@ public static class MiryoCommandLine
             return 0;
         }
 
-        var toolchain = new LocalToolchainManager();
+        string? explicitConfigPath = ExtractOptionValue(args, "--config");
+        MiryoConfiguration? preloadedConfig = null;
+        if (!string.IsNullOrWhiteSpace(explicitConfigPath))
+        {
+            try { preloadedConfig = MiryoConfiguration.Load(explicitConfigPath); } catch { }
+        }
+        else
+        {
+            try { preloadedConfig = MiryoConfiguration.Load(null); } catch { }
+        }
+
+        var toolchain = new LocalToolchainManager(config: preloadedConfig);
         var invocation = MiryoInvocation.Parse(args, defaultVersion: toolchain.ActiveVersion);
 
         switch (invocation.Command)
@@ -96,11 +114,14 @@ public static class MiryoCommandLine
             case "new":
                 return ExecuteNew(invocation.Arguments, stdout, stderr, invocation);
 
+            case "workspace":
+                return ExecuteWorkspace(invocation.Arguments, stdout, stderr, invocation);
+
             case "clean":
                 return ExecuteClean(invocation.Arguments, stdout, stderr, invocation);
 
             case "compiler-server":
-                return ExecuteCompilerServer(invocation.Arguments, stdout, stderr, invocation);
+                return ExecuteCompilerServer(invocation.Arguments, stdout, stderr, invocation, toolchain);
 
             default:
                 bool useColors = ShouldUseColors(invocation.ColorMode);
@@ -117,10 +138,28 @@ public static class MiryoCommandLine
         }
     }
 
+    /// <summary> Extracts the value of a named CLI option from <paramref name="args"/> in <c>--opt val</c> or <c>--opt=val</c> form. </summary>
+    private static string? ExtractOptionValue(string[] args, string optionName)
+    {
+        for (int i = 0; i < args.Length; i++)
+        {
+            if (args[i] == optionName && i + 1 < args.Length && !args[i + 1].StartsWith('-'))
+                return args[i + 1];
+            if (args[i].StartsWith(optionName + "=", StringComparison.OrdinalIgnoreCase))
+                return args[i][(optionName.Length + 1)..];
+        }
+        return null;
+    }
+
+    /// <summary> Executes the <c>miryo new</c> command to scaffold a new binary, library, or workspace. </summary>
     private static int ExecuteNew(string[] args, TextWriter stdout, TextWriter stderr, MiryoInvocation? invocation = null)
     {
-        string? projectName = null;
-        bool isLib = false;
+        string? sub = null;
+        string? itemName = null;
+        bool isRoot = false;
+        bool addGitignore = false;
+        string? explicitPath = null;
+        string? templatePack = null;
         string? configPath = null;
         string? colorMode = invocation?.ColorMode;
         bool useColors = ShouldUseColors(colorMode);
@@ -131,11 +170,31 @@ public static class MiryoCommandLine
 
             switch (arg)
             {
-                case "--lib":
-                    isLib = true;
-                    break;
                 case "--bin":
-                    isLib = false;
+                case "--lib":
+                    stderr.WriteLine($"{FormatError("error", useColors)}: options '--bin' and '--lib' have been removed. Use 'miryo new bin <Name>' or 'miryo new lib <Name>'.");
+                    return 1;
+                case "--root":
+                    isRoot = true;
+                    break;
+                case "--add-gitignore":
+                    addGitignore = true;
+                    break;
+                case "--path" or "-p":
+                    if (i + 1 >= args.Length || args[i + 1].StartsWith('-'))
+                    {
+                        stderr.WriteLine($"{FormatError("error", useColors)}: the {arg} option requires a directory path.");
+                        return 1;
+                    }
+                    explicitPath = args[++i];
+                    break;
+                case "--template":
+                    if (i + 1 >= args.Length || args[i + 1].StartsWith('-'))
+                    {
+                        stderr.WriteLine($"{FormatError("error", useColors)}: the --template option requires a template name.");
+                        return 1;
+                    }
+                    templatePack = args[++i];
                     break;
                 case "--config":
                     if (i + 1 >= args.Length || args[i + 1].StartsWith('-'))
@@ -165,30 +224,62 @@ public static class MiryoCommandLine
                         stderr.WriteLine($"{FormatError("error", useColors)}: unknown option '{arg}' for 'miryo new'.");
                         return 1;
                     }
-                    if (projectName is not null)
+                    if (sub is null)
                     {
-                        stderr.WriteLine($"{FormatError("error", useColors)}: only one project name can be specified for 'miryo new'.");
+                        string lower = arg.ToLowerInvariant();
+                        if (lower is "bin" or "executable" or "lib" or "library" or "workspace")
+                        {
+                            sub = lower switch
+                            {
+                                "executable" => "bin",
+                                "library" => "lib",
+                                _ => lower
+                            };
+                        }
+                        else
+                        {
+                            stderr.WriteLine($"{FormatError("error", useColors)}: expected subcommand 'bin', 'lib', or 'workspace' for 'miryo new', got '{arg}'.");
+                            PrintNewUsage(stderr);
+                            return 1;
+                        }
+                    }
+                    else if (itemName is null)
+                    {
+                        itemName = arg;
+                    }
+                    else
+                    {
+                        stderr.WriteLine($"{FormatError("error", useColors)}: unexpected extra argument '{arg}' for 'miryo new'.");
                         return 1;
                     }
-                    projectName = arg;
                     break;
             }
         }
 
-        if (string.IsNullOrWhiteSpace(projectName))
+        if (sub is null)
         {
-            stderr.WriteLine($"{FormatError("error", useColors)}: missing project name. Usage: miryo new <ProjectName> [--bin|--lib]");
+            stderr.WriteLine($"{FormatError("error", useColors)}: missing subcommand. Usage: miryo new <bin|lib|workspace> <Name> [options]");
             return 1;
         }
 
-        // Validate project name contains valid identifier characters
-        if (!char.IsLetter(projectName[0]) && projectName[0] != '_')
+        if (sub == "workspace")
+            return CreateNewWorkspace(itemName, isRoot, addGitignore, explicitPath, templatePack, configPath, invocation, useColors, stdout, stderr);
+
+        if (string.IsNullOrWhiteSpace(itemName))
         {
-            stderr.WriteLine($"{FormatError("error", useColors)}: invalid project name '{projectName}'. Project name must start with a letter or underscore.");
+            stderr.WriteLine($"{FormatError("error", useColors)}: missing project name. Usage: miryo new {sub} <ProjectName> [options]");
             return 1;
         }
 
-        string targetDir = Path.GetFullPath(Path.Combine(Directory.GetCurrentDirectory(), projectName));
+        if (!char.IsLetter(itemName[0]) && itemName[0] != '_')
+        {
+            stderr.WriteLine($"{FormatError("error", useColors)}: invalid project name '{itemName}'. Project name must start with a letter or underscore.");
+            return 1;
+        }
+
+        bool isLib = sub == "lib";
+        string baseDir = explicitPath is not null ? Path.GetFullPath(explicitPath) : Directory.GetCurrentDirectory();
+        string targetDir = Path.Combine(baseDir, itemName);
 
         if (Directory.Exists(targetDir) && Directory.EnumerateFileSystemEntries(targetDir).Any())
         {
@@ -204,1615 +295,436 @@ public static class MiryoCommandLine
             if (!config.IsLoadedFromDisk && !string.IsNullOrWhiteSpace(config.LoadWarning))
                 stdout.WriteLine(config.LoadWarning);
 
-            var templateVars = new Dictionary<string, string>
+            var templateVars = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
             {
-                ["project_name"] = projectName
+                ["project_name"] = itemName,
+                ["module_name"] = NormalizeModuleNameForTemplate(itemName),
+                ["artifact_name"] = ToKebabCase(itemName)
             };
 
             string templateKey = isLib ? "lib_template" : "bin_template";
-            string projectFileContent = config.GetTemplate(templateKey, templateVars);
+            string projectFileContent = config.GetTemplate(templateKey, templateVars, templatePack);
 
-            string projectFilePath = Path.Combine(targetDir, $"{projectName}.mhpr");
+            string projectFilePath = Path.Combine(targetDir, $"{itemName}.mhpr");
             File.WriteAllText(projectFilePath, projectFileContent);
 
             string sourcePathKey = isLib ? "lib_source_path" : "bin_source_path";
             string sourceContentKey = isLib ? "lib_source" : "bin_source";
 
-            string relSourcePath = config.GetTemplate(sourcePathKey, templateVars);
-            string sourceContent = config.GetTemplate(sourceContentKey, templateVars);
+            string relSourcePath = config.GetTemplate(sourcePathKey, templateVars, templatePack);
+            string sourceContent = config.GetTemplate(sourceContentKey, templateVars, templatePack);
 
             string fullSourcePath = Path.Combine(targetDir, relSourcePath);
             string? sourceDir = Path.GetDirectoryName(fullSourcePath);
             if (!string.IsNullOrEmpty(sourceDir))
-            {
                 Directory.CreateDirectory(sourceDir);
-            }
             File.WriteAllText(fullSourcePath, sourceContent);
 
-            string gitignoreContent = config.GetTemplate("gitignore", templateVars);
-            if (!string.IsNullOrEmpty(gitignoreContent))
-                File.WriteAllText(Path.Combine(targetDir, ".gitignore"), gitignoreContent);
+            // Avoid creating redundant .gitignore inside workspaces unless explicitly requested
+            bool insideWorkspace = HasAncestorWorkspace(targetDir);
+            if (addGitignore || !insideWorkspace)
+            {
+                string gitignoreContent = config.GetTemplate("gitignore", templateVars, templatePack);
+                if (!string.IsNullOrEmpty(gitignoreContent))
+                    File.WriteAllText(Path.Combine(targetDir, ".gitignore"), gitignoreContent);
+            }
 
-            stdout.WriteLine($"Created Maho {(isLib ? "library" : "application")} project '{projectName}' successfully.");
+            if (!string.IsNullOrWhiteSpace(templatePack))
+                WriteExtraTemplateFiles(config, $"templates.{templatePack}.files", targetDir, templateVars);
+
+            stdout.WriteLine($"Created Maho {(isLib ? "library" : "application")} project '{itemName}' successfully.");
             return 0;
         }
         catch (Exception ex)
         {
-            stderr.WriteLine($"{FormatError("error", useColors)}: failed to create project '{projectName}': {ex.Message}");
+            stderr.WriteLine($"{FormatError("error", useColors)}: failed to create project '{itemName}': {ex.Message}");
             return 1;
         }
     }
 
-    private static int ExecuteBuild(
-        string[] args,
+    /// <summary>
+    /// Scaffolds a new <c>.mrws</c> workspace (optionally marked <c>Root: true</c>), rejecting root
+    /// workspaces nested inside an existing enclosing workspace.
+    /// </summary>
+    private static int CreateNewWorkspace(
+        string? workspaceName,
+        bool isRoot,
+        bool addGitignore,
+        string? explicitPath,
+        string? templatePack,
+        string? configPath,
+        MiryoInvocation? invocation,
+        bool useColors,
         TextWriter stdout,
-        TextWriter stderr,
-        bool checkOnly = false,
-        MiryoInvocation? invocation = null,
-        IToolchainManager? toolchain = null)
+        TextWriter stderr)
     {
+        string cwd = Directory.GetCurrentDirectory();
+        string targetDir;
+        string effectiveName;
+
+        if (isRoot)
+        {
+            // --root makes CWD the root workspace unless a path is explicitly provided
+            targetDir = explicitPath is not null ? Path.GetFullPath(explicitPath) : cwd;
+            effectiveName = !string.IsNullOrWhiteSpace(workspaceName)
+                ? workspaceName!
+                : new DirectoryInfo(targetDir).Name;
+        }
+        else
+        {
+            if (string.IsNullOrWhiteSpace(workspaceName))
+            {
+                stderr.WriteLine($"{FormatError("error", useColors)}: missing workspace name. Usage: miryo new workspace <Name> [--root] [--path <dir>]");
+                return 1;
+            }
+
+            effectiveName = workspaceName;
+            string baseDir = explicitPath is not null ? Path.GetFullPath(explicitPath) : cwd;
+            targetDir = Path.Combine(baseDir, effectiveName);
+        }
+
+        if (!char.IsLetter(effectiveName[0]) && effectiveName[0] != '_')
+        {
+            stderr.WriteLine($"{FormatError("error", useColors)}: invalid workspace name '{effectiveName}'. Workspace name must start with a letter or underscore.");
+            return 1;
+        }
+
+        string wsFilePath = Path.Combine(targetDir, $"{effectiveName}.mrws");
+        if (File.Exists(wsFilePath))
+        {
+            stderr.WriteLine($"{FormatError("error", useColors)}: workspace file '{wsFilePath}' already exists.");
+            return 1;
+        }
+
+        if (isRoot && TryFindEnclosingWorkspace(targetDir, null, out string? enclosingPath, out string? enclosingName))
+        {
+            stderr.WriteLine($"{FormatError("error", useColors)}: cannot create root workspace '{effectiveName}' inside existing workspace '{enclosingName}' ({enclosingPath}).");
+            return 1;
+        }
+
+        try
+        {
+            Directory.CreateDirectory(targetDir);
+
+            MiryoConfiguration config = MiryoConfiguration.Load(configPath);
+            if (!config.IsLoadedFromDisk && !string.IsNullOrWhiteSpace(config.LoadWarning))
+                stdout.WriteLine(config.LoadWarning);
+
+            var templateVars = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["workspace_name"] = effectiveName,
+                ["toolchain_version"] = invocation?.TargetVersion ?? config.GetString("toolchain", "default_version") ?? "0.2"
+            };
+
+            string templateKey = isRoot ? "workspace_root_template" : "workspace_template";
+            string wsContent = config.GetTemplate(templateKey, templateVars, templatePack);
+            File.WriteAllText(wsFilePath, wsContent);
+
+            if (isRoot || addGitignore)
+            {
+                string gitignorePath = Path.Combine(targetDir, ".gitignore");
+                if (!File.Exists(gitignorePath))
+                {
+                    string gitignoreContent = config.GetTemplate("gitignore", templateVars, templatePack);
+                    if (!string.IsNullOrEmpty(gitignoreContent))
+                        File.WriteAllText(gitignorePath, gitignoreContent);
+                }
+            }
+
+            if (isRoot)
+                WriteExtraTemplateFiles(config, "templates.root_extra_files", targetDir, templateVars);
+
+            stdout.WriteLine($"Created Maho {(isRoot ? "root " : string.Empty)}workspace '{effectiveName}' at '{targetDir}'.");
+            return 0;
+        }
+        catch (Exception ex)
+        {
+            stderr.WriteLine($"{FormatError("error", useColors)}: failed to create workspace '{effectiveName}': {ex.Message}");
+            return 1;
+        }
+    }
+
+    /// <summary> Executes the <c>miryo workspace</c> management command (currently <c>setroot</c>). </summary>
+    private static int ExecuteWorkspace(string[] args, TextWriter stdout, TextWriter stderr, MiryoInvocation? invocation = null)
+    {
+        string? sub = null;
         string? targetPath = null;
+        bool addGitignore = false;
         string? configPath = null;
-        bool noProject = false;
-        bool stopAtIl = false;
-        string? outputDir = null;
-        string? colorMode = null;
-        bool buildAll = false;
-        var targetProjects = new List<string>();
-        var excludedProjects = new List<string>();
+        string? colorMode = invocation?.ColorMode;
         bool useColors = ShouldUseColors(colorMode);
 
         for (int i = 0; i < args.Length; i++)
         {
             string arg = args[i];
-
             switch (arg)
             {
+                case "--add-gitignore":
+                    addGitignore = true;
+                    break;
                 case "--config":
                     if (i + 1 >= args.Length || args[i + 1].StartsWith('-'))
                     {
                         stderr.WriteLine($"{FormatError("error", useColors)}: the --config option requires a configuration file path.");
                         return 1;
                     }
-
                     configPath = args[++i];
-                    break;
-                case "-np" or "--no-project" or "--allow-no-project":
-                    noProject = true;
-                    break;
-                case "--stop-at-il" or "--emit-il":
-                    stopAtIl = true;
-                    break;
-                case "--check":
-                    checkOnly = true;
-                    break;
-                case "-p" or "--project":
-                    if (i + 1 >= args.Length || args[i + 1].StartsWith('-'))
-                    {
-                        stderr.WriteLine($"{FormatError("error", useColors)}: the -p/--project option requires a project name.");
-                        return 1;
-                    }
-
-                    string projArg = args[++i];
-                    foreach (var p in projArg.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
-                        targetProjects.Add(p);
-                    break;
-                case string p when p.StartsWith("--project=", StringComparison.OrdinalIgnoreCase):
-                    string pVal = p[(p.IndexOf('=') + 1)..];
-                    foreach (var proj in pVal.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
-                        targetProjects.Add(proj);
-                    break;
-                case "--all":
-                    buildAll = true;
-                    break;
-                case "--exclude":
-                    if (i + 1 >= args.Length || args[i + 1].StartsWith('-'))
-                    {
-                        stderr.WriteLine($"{FormatError("error", useColors)}: the --exclude option requires a project name.");
-                        return 1;
-                    }
-
-                    string exclArg = args[++i];
-                    foreach (var p in exclArg.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
-                        excludedProjects.Add(p);
-                    break;
-                case string e when e.StartsWith("--exclude=", StringComparison.OrdinalIgnoreCase):
-                    string eVal = e[(e.IndexOf('=') + 1)..];
-                    foreach (var proj in eVal.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
-                        excludedProjects.Add(proj);
                     break;
                 case "--color":
                     if (i + 1 < args.Length && !args[i + 1].StartsWith('-'))
                         colorMode = args[++i].ToLowerInvariant();
                     else
                         colorMode = "always";
-
                     useColors = ShouldUseColors(colorMode);
                     break;
                 case string c when c.StartsWith("--color=", StringComparison.OrdinalIgnoreCase):
                     colorMode = c[(c.IndexOf('=') + 1)..].ToLowerInvariant();
                     useColors = ShouldUseColors(colorMode);
                     break;
-                case "-o" or "--output":
-                    if (i + 1 >= args.Length || args[i + 1].StartsWith('-'))
-                    {
-                        stderr.WriteLine($"{FormatError("error", useColors)}: the -o/--output option requires a destination path.");
-                        return 1;
-                    }
-
-                    outputDir = args[++i];
-                    break;
                 case "-h" or "--help":
-                    PrintBuildUsage(stdout);
+                    PrintWorkspaceUsage(stdout);
                     return 0;
                 default:
                     if (arg.StartsWith('-'))
                     {
-                        stderr.WriteLine($"{FormatError("error", useColors)}: unknown option '{arg}' for 'miryo build'.");
+                        stderr.WriteLine($"{FormatError("error", useColors)}: unknown option '{arg}' for 'miryo workspace'.");
                         return 1;
                     }
-                    if (targetPath is not null)
+                    if (sub is null)
+                        sub = arg.ToLowerInvariant();
+                    else if (targetPath is null)
+                        targetPath = arg;
+                    else
                     {
-                        stderr.WriteLine($"{FormatError("error", useColors)}: only one target directory or project file can be specified.");
+                        stderr.WriteLine($"{FormatError("error", useColors)}: unexpected argument '{arg}' for 'miryo workspace'.");
                         return 1;
                     }
-
-                    targetPath = arg;
                     break;
             }
         }
 
-        targetPath ??= Directory.GetCurrentDirectory();
-        string fullTargetPath = Path.GetFullPath(targetPath);
-        var buildTimer = Stopwatch.StartNew();
-
-        MiryoConfiguration config;
-        try
+        if (sub != "setroot")
         {
-            config = MiryoConfiguration.Load(configPath);
-        }
-        catch (Exception ex)
-        {
-            stderr.WriteLine($"{FormatError("error", useColors)}: failed to load configuration: {ex.Message}");
+            stderr.WriteLine($"{FormatError("error", useColors)}: unknown workspace command '{sub ?? string.Empty}'. Usage: miryo workspace setroot [path] [--add-gitignore]");
             return 1;
         }
 
-        toolchain ??= new LocalToolchainManager();
+        string resolvedTarget = Path.GetFullPath(targetPath ?? Directory.GetCurrentDirectory());
+        string? wsFile = null;
 
-        if (!noProject)
+        if (File.Exists(resolvedTarget) && string.Equals(Path.GetExtension(resolvedTarget), ".mrws", StringComparison.OrdinalIgnoreCase))
         {
-            var wsOrProj = MiryoBuildSystem.FindWorkspaceOrProject(fullTargetPath);
-            if (wsOrProj is { IsWorkspace: true } wsInfo)
-            {
-                return ExecuteWorkspaceBuild(
-                    wsInfo.FilePath,
-                    targetProjects,
-                    buildAll,
-                    excludedProjects,
-                    outputDir,
-                    checkOnly,
-                    stopAtIl,
-                    colorMode,
-                    config,
-                    toolchain,
-                    invocation,
-                    stdout,
-                    stderr);
-            }
-
-            if (targetProjects.Count > 0 || buildAll || excludedProjects.Count > 0)
-            {
-                stderr.WriteLine($"{FormatError("error", useColors)}: options -p/--project, --all, and --exclude can only be used when building a workspace.");
-                return 1;
-            }
+            wsFile = resolvedTarget;
         }
-        string targetVersion = invocation?.TargetVersion ?? toolchain.ActiveVersion;
-        string? mahocPath = toolchain.FindTool("mahoc", targetVersion) ?? config.FindTool("mahoc");
-
-        if (mahocPath is null)
+        else if (Directory.Exists(resolvedTarget))
         {
-            stderr.WriteLine($"{FormatError("error", useColors)}: Could not locate 'mahoc' compiler executable.");
-            stderr.WriteLine($"searched candidates: {string.Join(", ", config.GetToolCandidates("mahoc"))}");
-            stderr.WriteLine("ensure 'mahoc' is built in bin/maho/ or configure its path in miryo.config.");
+            wsFile = MiryoBuildSystem.FindWorkspaceFile(resolvedTarget);
+        }
 
+        if (wsFile is null)
+        {
+            stderr.WriteLine($"{FormatError("error", useColors)}: no workspace file ('.mrws') found at '{resolvedTarget}'.");
             return 1;
         }
 
-        var mahocArgs = new List<string>();
-        string displayProjectName = Path.GetFileNameWithoutExtension(fullTargetPath);
+        string wsDir = Path.GetDirectoryName(wsFile)!;
+        var parsedWs = MahoProjectFileParser.ParseWorkspace(File.ReadAllText(wsFile));
+        string wsName = parsedWs.Name ?? Path.GetFileNameWithoutExtension(wsFile);
 
-        if (!noProject && Directory.Exists(fullTargetPath))
+        if (TryFindEnclosingWorkspace(wsDir, wsFile, out string? parentWsPath, out string? parentWsName))
         {
-            string? foundProject = MiryoBuildSystem.FindProjectFile(fullTargetPath);
-
-            if (foundProject is not null)
-                displayProjectName = Path.GetFileNameWithoutExtension(foundProject);
+            stderr.WriteLine($"{FormatError("error", useColors)}: cannot set workspace '{wsName}' as root because it is nested by enclosing workspace '{parentWsName}' ({parentWsPath}).");
+            return 1;
         }
 
-        string[]? explicitSourcePaths = null;
-        useColors = ShouldUseColors(colorMode);
+        string updatedContent = SetWorkspaceRootProperty(File.ReadAllText(wsFile));
+        File.WriteAllText(wsFile, updatedContent);
 
-        mahocArgs.Add("--color");
-        mahocArgs.Add(useColors ? "always" : "never");
-
-        if (checkOnly)
-            mahocArgs.Add("--check");
-        else if (stopAtIl)
-            mahocArgs.Add("--emit-il");
-
-        if (outputDir is not null)
+        if (addGitignore)
         {
-            mahocArgs.Add("-o");
-            mahocArgs.Add(outputDir);
-        }
-
-        stdout.WriteLine($"Building '{displayProjectName}'");
-        stdout.WriteLine($"From: {fullTargetPath}");
-        stdout.WriteLine();
-        StartPipelineStage(stdout, "Analyzing project configuration...");
-        var configurationTimer = Stopwatch.StartNew();
-
-        if (noProject)
-        {
-            if (File.Exists(fullTargetPath) || Directory.Exists(fullTargetPath))
-                mahocArgs.Add(fullTargetPath);
-            else
+            string gitignorePath = Path.Combine(wsDir, ".gitignore");
+            if (!File.Exists(gitignorePath))
             {
-                configurationTimer.Stop();
-                CompletePipelineStage(stdout, success: false, configurationTimer.Elapsed, useColors);
-                stdout.Flush();
-                stderr.WriteLine();
-                stderr.WriteLine("project:");
-                stderr.WriteLine($"{FormatError("error", useColors)}: input path not found: {fullTargetPath}");
-                stderr.Flush();
-                stdout.WriteLine();
-                stdout.WriteLine($"build {FormatFailed("failed", useColors)} in {FormatElapsed(buildTimer.Elapsed)}");
-                stdout.WriteLine();
-                stdout.WriteLine("errors: 1, warnings: 0");
-                stdout.Flush();
-                return 1;
-            }
-        }
-        else
-        {
-            string projectFilePath;
-
-            if (File.Exists(fullTargetPath) && string.Equals(Path.GetExtension(fullTargetPath), ".mhpr", StringComparison.OrdinalIgnoreCase))
-                projectFilePath = fullTargetPath;
-            else if (Directory.Exists(fullTargetPath))
-            {
-                string? found = MiryoBuildSystem.FindProjectFile(fullTargetPath);
-
-                if (found is null)
+                var config = MiryoConfiguration.Load(configPath);
+                string gitignoreContent = config.GetTemplate("gitignore", new Dictionary<string, string>
                 {
-                    configurationTimer.Stop();
-                    CompletePipelineStage(stdout, success: false, configurationTimer.Elapsed, useColors);
-                    stdout.Flush();
-                    stderr.WriteLine();
-                    stderr.WriteLine("project:");
-                    stderr.WriteLine($"{FormatError("error", useColors)}: no project file ('.mhpr') found in '{fullTargetPath}'. Use --no-project to compile without a project file.");
-                    stderr.Flush();
-                    stdout.WriteLine();
-                    stdout.WriteLine($"build {FormatFailed("failed", useColors)} in {FormatElapsed(buildTimer.Elapsed)}");
-                    stdout.WriteLine();
-                    stdout.WriteLine("errors: 1, warnings: 0");
-                    stdout.Flush();
-                    return 1;
+                    ["workspace_name"] = wsName
+                });
+                if (!string.IsNullOrEmpty(gitignoreContent))
+                {
+                    File.WriteAllText(gitignorePath, gitignoreContent);
+                    stdout.WriteLine($"Created '.gitignore' in '{wsDir}'.");
                 }
-
-                projectFilePath = found;
             }
-            else
+        }
+
+        stdout.WriteLine($"Workspace '{wsName}' ({wsFile}) marked as root.");
+        return 0;
+    }
+
+    /// <summary> Updates or inserts <c>Root: true</c> in a <c>.mrws</c> workspace file text. </summary>
+    private static string SetWorkspaceRootProperty(string content)
+    {
+        var lines = content.Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n').ToList();
+        for (int i = 0; i < lines.Count; i++)
+        {
+            string trimmed = lines[i].TrimStart();
+            if (trimmed.StartsWith("Root", StringComparison.Ordinal) &&
+                trimmed.Length > 4 &&
+                (trimmed[4] == ':' || char.IsWhiteSpace(trimmed[4])))
             {
-                configurationTimer.Stop();
-                CompletePipelineStage(stdout, success: false, configurationTimer.Elapsed, useColors);
-                stdout.Flush();
-                stderr.WriteLine();
-                stderr.WriteLine("project:");
-                stderr.WriteLine($"{FormatError("error", useColors)}: input path not found: {fullTargetPath}");
-                stderr.Flush();
-                stdout.WriteLine();
-                stdout.WriteLine($"build {FormatFailed("failed", useColors)} in {FormatElapsed(buildTimer.Elapsed)}");
-                stdout.WriteLine();
-                stdout.WriteLine("errors: 1, warnings: 0");
-                stdout.Flush();
-
-                return 1;
-            }
-
-            MahoProject project;
-            try
-            {
-                project = MiryoBuildSystem.LoadProject(projectFilePath);
-            }
-            catch (Exception ex)
-            {
-                configurationTimer.Stop();
-                CompletePipelineStage(stdout, success: false, configurationTimer.Elapsed, useColors);
-                stdout.Flush();
-                stderr.WriteLine();
-                stderr.WriteLine("project:");
-                stderr.WriteLine($"{FormatError("error", useColors)}: failed to load project '{projectFilePath}': {ex.Message}");
-                stderr.Flush();
-                stdout.WriteLine();
-                stdout.WriteLine($"build {FormatFailed("failed", useColors)} in {FormatElapsed(buildTimer.Elapsed)}");
-                stdout.WriteLine();
-                stdout.WriteLine("errors: 1, warnings: 0");
-                stdout.Flush();
-
-                return 1;
-            }
-
-            // If there are referenced projects, build them first
-            foreach (string refSpec in project.Configuration.ProjectsReferenced)
-            {
-                MiryoBuildSystem.ParseReferenceSpec(refSpec, out _, out string refProj);
-                string refPath = Path.IsPathRooted(refProj)
-                    ? refProj
-                    : Path.GetFullPath(Path.Combine(project.ProjectDirectory, refProj));
-
-                if (!File.Exists(refPath) && !Directory.Exists(refPath))
+                int colon = trimmed.IndexOf(':');
+                if (colon > 0)
                 {
-                    configurationTimer.Stop();
-                    CompletePipelineStage(stdout, success: false, configurationTimer.Elapsed, useColors);
-                    stdout.Flush();
-                    stderr.WriteLine();
-                    stderr.WriteLine("project:");
-                    stderr.WriteLine($"{FormatError("error", useColors)}: referenced project not found: {refPath}");
-                    stderr.Flush();
-                    stdout.WriteLine();
-                    stdout.WriteLine($"build {FormatFailed("failed", useColors)} in {FormatElapsed(buildTimer.Elapsed)}");
-                    stdout.WriteLine();
-                    stdout.WriteLine("errors: 1, warnings: 0");
-                    stdout.Flush();
-
-                    return 1;
+                    string indent = lines[i][..(lines[i].Length - trimmed.Length)];
+                    lines[i] = $"{indent}Root: true";
+                    return string.Join(Environment.NewLine, lines);
                 }
+            }
+        }
 
-                var refArgs = new List<string> { refPath };
+        int insertIndex = 0;
+        for (int i = 0; i < lines.Count; i++)
+        {
+            string trimmed = lines[i].TrimStart();
+            if (trimmed.StartsWith("Name", StringComparison.Ordinal) && trimmed.Contains(':'))
+            {
+                insertIndex = i + 1;
+                break;
+            }
+        }
 
-                if (colorMode is not null)
+        lines.Insert(insertIndex, "Root: true");
+        return string.Join(Environment.NewLine, lines);
+    }
+
+    /// <summary> Returns whether <paramref name="directoryPath"/> or any ancestor directory contains a <c>.mrws</c> file. </summary>
+    private static bool HasAncestorWorkspace(string directoryPath)
+    {
+        string? current = Path.GetFullPath(directoryPath);
+        while (!string.IsNullOrWhiteSpace(current))
+        {
+            if (MiryoBuildSystem.FindWorkspaceFile(current) is not null)
+                return true;
+            current = Path.GetDirectoryName(current);
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// Searches parent directories for an enclosing workspace whose members directly or transitively
+    /// include <paramref name="targetDir"/> or <paramref name="targetWsFile"/>.
+    /// </summary>
+    private static bool TryFindEnclosingWorkspace(string targetDir, string? targetWsFile, out string? parentWsPath, out string? parentWsName)
+    {
+        string? parentDir = Path.GetDirectoryName(Path.GetFullPath(targetDir));
+        while (!string.IsNullOrWhiteSpace(parentDir))
+        {
+            string[] wsFiles = Directory.GetFiles(parentDir, "*.mrws");
+            foreach (string candidateWs in wsFiles)
+            {
+                try
                 {
-                    refArgs.Add("--color");
-                    refArgs.Add(colorMode);
-                }
-
-                int refExit = ExecuteBuild([.. refArgs], stdout, stderr, checkOnly, invocation, toolchain);
-
-                if (refExit != 0)
-                    return refExit;
-            }
-
-            if (project.EntryFile is not null)
-            {
-                mahocArgs.Add("--entry");
-                mahocArgs.Add(project.EntryFile);
-            }
-
-            mahocArgs.Add($"--implicit-toplevel={(project.ImplicitTopLevel ? "true" : "false")}");
-
-            if (project.GlobalUnsafeEnabled)
-                mahocArgs.Add("--unsafe");
-
-            foreach (var (aliasName, target) in project.GlobalAliases)
-            {
-                mahocArgs.Add("--alias");
-                mahocArgs.Add($"{aliasName}={target}");
-            }
-
-            foreach (string refSpec in project.ProjectsReferenced)
-            {
-                MiryoBuildSystem.ParseReferenceSpec(refSpec, out string? refAlias, out string referencedProject);
-                string referencePath = Path.IsPathRooted(referencedProject)
-                    ? referencedProject
-                    : Path.GetFullPath(Path.Combine(project.ProjectDirectory, referencedProject));
-                mahocArgs.Add("--reference-project");
-                mahocArgs.Add(refAlias is not null ? $"{refAlias}={referencePath}" : referencePath);
-            }
-
-            mahocArgs.Add("--project-name");
-            mahocArgs.Add(project.ProjectName);
-            mahocArgs.Add("--module-name");
-            mahocArgs.Add(project.ModuleName);
-            mahocArgs.Add("--project-directory");
-            mahocArgs.Add(project.ProjectDirectory);
-            mahocArgs.Add("--source-paths-stdin");
-            explicitSourcePaths = [.. project.SourceFiles];
-        }
-
-        // Both tools and compiler packages are configurable. The compiler is
-        // a directory rather than a PATH command because its exact version is
-        // part of the selected build toolchain.
-        string? serverPath = config.FindTool("mahoc_server");
-
-        if (serverPath is not null)
-        {
-            mahocArgs.Add("--server-path");
-            mahocArgs.Add(serverPath);
-        }
-
-        string? compilerPackagePath = config.FindDirectory("mahoc_compiler");
-
-        if (compilerPackagePath is not null)
-        {
-            mahocArgs.Add("--compiler-package");
-            mahocArgs.Add(compilerPackagePath);
-        }
-
-        configurationTimer.Stop();
-        CompletePipelineStage(stdout, success: true, configurationTimer.Elapsed, useColors);
-
-        StartPipelineStage(stdout, "Executing core compile...");
-        var compileTimer = Stopwatch.StartNew();
-
-        try
-        {
-            var psi = MiryoConfiguration.CreateProcessStartInfo(mahocPath, mahocArgs);
-            psi.RedirectStandardInput = explicitSourcePaths is not null;
-            psi.RedirectStandardOutput = true;
-            psi.RedirectStandardError = true;
-
-            string resultPipeName = $"miryo-result-{Guid.NewGuid():N}";
-            psi.ArgumentList.Add("--result-pipe");
-            psi.ArgumentList.Add(resultPipeName);
-
-            using var resultPipe = new NamedPipeServerStream(resultPipeName, PipeDirection.In, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
-            using var process = Process.Start(psi);
-
-            if (process is null)
-            {
-                compileTimer.Stop();
-                CompletePipelineStage(stdout, success: false, compileTimer.Elapsed, useColors);
-                stdout.Flush();
-                stderr.WriteLine();
-                stderr.WriteLine("compiler:");
-                stderr.WriteLine($"{FormatError("error", useColors)}: failed to launch 'mahoc' process.");
-                stderr.Flush();
-                stdout.WriteLine();
-                stdout.WriteLine($"build {FormatFailed("failed", useColors)} in {FormatElapsed(buildTimer.Elapsed)}");
-                stdout.WriteLine();
-                stdout.WriteLine("errors: 1, warnings: 0");
-                stdout.Flush();
-                return 1;
-            }
-
-            if (explicitSourcePaths is not null)
-            {
-                foreach (string sourcePath in explicitSourcePaths)
-                    process.StandardInput.WriteLine(sourcePath);
-
-                process.StandardInput.Close();
-            }
-
-            var outputTask = process.StandardOutput.ReadToEndAsync();
-            var diagnosticsTask = process.StandardError.ReadToEndAsync();
-            using var pipeTimeout = new System.Threading.CancellationTokenSource(TimeSpan.FromMinutes(5));
-            Task pipeConnection = resultPipe.WaitForConnectionAsync(pipeTimeout.Token);
-            Task processExit = process.WaitForExitAsync();
-
-            if (Task.WhenAny(pipeConnection, processExit).GetAwaiter().GetResult() == processExit)
-            {
-                string compilerDiagnostics = diagnosticsTask.GetAwaiter().GetResult();
-                throw new InvalidDataException($"{FormatError("error", useColors)}: mahoc exited before writing its result pipe (exit code {process.ExitCode}). {compilerDiagnostics}".TrimEnd());
-            }
-
-            pipeConnection.GetAwaiter().GetResult();
-            using var resultReader = new StreamReader(resultPipe, Encoding.UTF8, leaveOpen: true);
-            string resultJson = resultReader.ReadToEnd();
-            process.WaitForExit();
-
-            compileTimer.Stop();
-            string compilerOutput = outputTask.GetAwaiter().GetResult();
-            string diagnostics = diagnosticsTask.GetAwaiter().GetResult();
-
-            long elapsedTicks = compileTimer.Elapsed.Ticks;
-            bool hasErrors = process.ExitCode != 0;
-            int errorCount = hasErrors ? 1 : 0;
-            int warningCount = 0;
-            bool laterStagesNotImplemented = false;
-
-            if (!string.IsNullOrWhiteSpace(resultJson))
-            {
-                using JsonDocument result = JsonDocument.Parse(resultJson);
-                var root = result.RootElement;
-
-                if (root.TryGetProperty("elapsedTicks", out JsonElement ticks))
-                    elapsedTicks = ticks.GetInt64();
-
-                if (root.TryGetProperty("hasErrors", out JsonElement errors))
-                    hasErrors = errors.GetBoolean();
-
-                if (root.TryGetProperty("errorCount", out JsonElement ec))
-                    errorCount = ec.GetInt32();
-                else if (hasErrors)
-                    errorCount = Math.Max(1, errorCount);
-
-                if (root.TryGetProperty("warningCount", out JsonElement wc))
-                    warningCount = wc.GetInt32();
-
-                laterStagesNotImplemented = root.TryGetProperty("pipelineError", out JsonElement pipeline) &&
-                    pipeline.ValueKind == JsonValueKind.String &&
-                    pipeline.GetString()?.Contains("lowering and code-generation", StringComparison.OrdinalIgnoreCase) == true;
-            }
-
-            TimeSpan compileElapsed = TimeSpan.FromTicks(elapsedTicks);
-            CompletePipelineStage(stdout, success: !hasErrors, compileElapsed, useColors);
-
-            if (!string.IsNullOrEmpty(compilerOutput))
-            {
-                stdout.Write(compilerOutput);
-                stdout.Flush();
-            }
-
-            if (!string.IsNullOrWhiteSpace(diagnostics))
-            {
-                stdout.Flush();
-                stderr.WriteLine();
-                stderr.WriteLine("compiler:");
-                stderr.WriteLine(diagnostics.TrimEnd());
-                stderr.Flush();
-            }
-
-            if (laterStagesNotImplemented)
-                stdout.WriteLine($"build {FormatFailed("failed", useColors)} due to later stages not being implemented");
-
-            bool buildSuccessful = process.ExitCode == 0 && !laterStagesNotImplemented;
-            stdout.WriteLine();
-            stdout.WriteLine($"build {FormatStatus(buildSuccessful, useColors)} in {FormatElapsed(buildTimer.Elapsed)}");
-            stdout.WriteLine();
-            stdout.WriteLine($"errors: {errorCount}, warnings: {warningCount}");
-            stdout.Flush();
-
-            return buildSuccessful ? 0 : 1;
-        }
-        catch (Exception ex)
-        {
-            compileTimer.Stop();
-            CompletePipelineStage(stdout, success: false, compileTimer.Elapsed, useColors);
-            stdout.Flush();
-            stderr.WriteLine();
-            stderr.WriteLine("compiler:");
-            stderr.WriteLine($"{FormatError("error", useColors)}: failed launching compiler: {ex.Message}");
-            stderr.Flush();
-            stdout.WriteLine();
-            stdout.WriteLine($"build {FormatFailed("failed", useColors)} in {FormatElapsed(buildTimer.Elapsed)}");
-            stdout.WriteLine();
-            stdout.WriteLine("errors: 1, warnings: 0");
-            stdout.Flush();
-
-            return 1;
-        }
-    }
-
-    private static string ToKebabCase(string value)
-    {
-        var result = new StringBuilder(value.Length + 8);
-
-        for (int i = 0; i < value.Length; i++)
-        {
-            if (i > 0 && char.IsUpper(value[i]) && (char.IsLower(value[i - 1]) || char.IsDigit(value[i - 1])))
-                result.Append('-');
-
-            result.Append(char.ToLowerInvariant(value[i]));
-        }
-
-        return result.ToString();
-    }
-
-    private static string FormatElapsed(TimeSpan elapsed)
-    {
-        if (elapsed.TotalSeconds >= 1)
-            return $"{elapsed.TotalSeconds:0.##}\u00A0s";
-        if (elapsed.TotalMilliseconds >= 1)
-            return $"{elapsed.TotalMilliseconds:0.##}\u00A0ms";
-        if (elapsed.TotalMicroseconds >= 1)
-            return $"{elapsed.TotalMicroseconds:0.##}\u00A0µs";
-
-        return $"{elapsed.Ticks * 100:n0}\u00A0ns";
-    }
-
-    private static string? ExtractColorMode(string[] args)
-    {
-        for (int i = 0; i < args.Length; i++)
-        {
-            if (args[i] == "--color" && i + 1 < args.Length && !args[i + 1].StartsWith('-'))
-                return args[i + 1].ToLowerInvariant();
-            if (args[i] == "--color")
-                return "always";
-            if (args[i].StartsWith("--color=", StringComparison.OrdinalIgnoreCase))
-                return args[i][(args[i].IndexOf('=') + 1)..].ToLowerInvariant();
-        }
-        return null;
-    }
-
-    private static int ExecuteWorkspaceBuild(
-        string workspaceFilePath,
-        List<string> targetProjects,
-        bool buildAll,
-        List<string> excludedProjects,
-        string? outputDir,
-        bool checkOnly,
-        bool stopAtIl,
-        string? colorMode,
-        MiryoConfiguration config,
-        IToolchainManager toolchain,
-        MiryoInvocation? invocation,
-        TextWriter stdout,
-        TextWriter stderr)
-    {
-        bool useColors = ShouldUseColors(colorMode);
-        var workspaceTimer = Stopwatch.StartNew();
-
-        MiryoWorkspace workspace;
-        try
-        {
-            workspace = MiryoBuildSystem.LoadWorkspace(workspaceFilePath, outputDir);
-        }
-        catch (Exception ex)
-        {
-            stderr.WriteLine($"{FormatError("error", useColors)}: failed to load workspace '{workspaceFilePath}': {ex.Message}");
-            return 1;
-        }
-
-        string targetVersion = invocation?.TargetVersion ?? toolchain.ActiveVersion;
-        string? mahocPath = toolchain.FindTool("mahoc", targetVersion) ?? config.FindTool("mahoc");
-
-        if (mahocPath is null)
-        {
-            stderr.WriteLine($"{FormatError("error", useColors)}: Could not locate 'mahoc' compiler executable.");
-            stderr.WriteLine($"searched candidates: {string.Join(", ", config.GetToolCandidates("mahoc"))}");
-            stderr.WriteLine("ensure 'mahoc' is built in bin/maho/ or configure its path in miryo.config.");
-            return 1;
-        }
-
-        string? serverPath = config.FindTool("mahoc_server");
-        string? compilerPackagePath = config.FindDirectory("mahoc_compiler");
-
-        stdout.WriteLine($"Building workspace '{workspace.Name}' ({workspace.Projects.Count} projects)");
-        stdout.WriteLine($"From: {workspace.WorkspaceFilePath}");
-        stdout.WriteLine();
-
-        // Validate explicit target projects exist
-        var missingTargets = new List<string>();
-        foreach (var name in targetProjects)
-        {
-            if (workspace.DependencyGraph.FindProject(name) is null)
-                missingTargets.Add(name);
-        }
-
-        if (missingTargets.Count > 0)
-        {
-            string available = string.Join(", ", workspace.Projects.Select(p => p.ProjectName));
-            stderr.WriteLine($"{FormatError("error", useColors)}: project{(missingTargets.Count == 1 ? string.Empty : "s")} '{string.Join("', '", missingTargets)}' not found in workspace '{workspace.Name}'. Available projects: {available}");
-            return 1;
-        }
-
-        // Determine targets to build
-        List<string> targets;
-        if (targetProjects.Count > 0)
-        {
-            targets = targetProjects;
-        }
-        else if (buildAll)
-        {
-            targets = workspace.Projects.Select(p => p.ProjectName).ToList();
-        }
-        else if (workspace.Configuration.Default.Length > 0)
-        {
-            targets = workspace.Configuration.Default.ToList();
-        }
-        else
-        {
-            targets = workspace.Projects.Select(p => p.ProjectName).ToList();
-        }
-
-        // Apply CLI exclusions
-        var excludedSet = new HashSet<string>(excludedProjects, StringComparer.OrdinalIgnoreCase);
-
-        IReadOnlyList<IReadOnlyList<MahoProject>> tiers;
-        try
-        {
-            tiers = workspace.DependencyGraph.GetExecutionPlan(targets);
-        }
-        catch (Exception ex)
-        {
-            stderr.WriteLine($"{FormatError("error", useColors)}: {ex.Message}");
-            return 1;
-        }
-
-        // Filter out excluded projects from tiers
-        if (excludedSet.Count > 0)
-        {
-            tiers = tiers
-                .Select(tier => (IReadOnlyList<MahoProject>)tier.Where(p => !excludedSet.Contains(p.ProjectName)).ToList())
-                .Where(tier => tier.Count > 0)
-                .ToList();
-        }
-
-        var plan = new List<(MahoProject Project, int TierIndex)>();
-        for (int t = 0; t < tiers.Count; t++)
-        {
-            foreach (var proj in tiers[t])
-            {
-                plan.Add((proj, t));
-            }
-        }
-
-        int totalPlanCount = plan.Count;
-        int totalWorkspaceProjects = workspace.Projects.Count;
-        int skippedCount = totalWorkspaceProjects - totalPlanCount;
-        int succeededCount = 0;
-        int failedCount = 0;
-        int totalErrors = 0;
-        int totalWarnings = 0;
-
-        var failedProjects = new HashSet<MahoProject>();
-        var projectDiagnostics = new List<(MahoProject Project, string Diagnostics, int Errors, int Warnings)>();
-
-        for (int i = 0; i < plan.Count; i++)
-        {
-            int step = i + 1;
-            var (project, tierIdx) = plan[i];
-
-            // Check if any transitive dependency failed
-            var deps = workspace.DependencyGraph.GetTransitiveDependencies(project);
-            var failedDep = deps.FirstOrDefault(d => failedProjects.Contains(d));
-            if (failedDep != null)
-            {
-                stdout.WriteLine($"[{step}/{totalPlanCount}] Skipping '{project.ProjectName}' (Tier {tierIdx}) due to failure in '{failedDep.ProjectName}'");
-                stdout.WriteLine();
-                skippedCount++;
-                failedProjects.Add(project);
-                continue;
-            }
-
-            stdout.WriteLine($"[{step}/{totalPlanCount}] Building '{project.ProjectName}' (Tier {tierIdx})...");
-            StartPipelineStage(stdout, "Analyzing project configuration...");
-            var configTimer = Stopwatch.StartNew();
-            bool configValid = true;
-            string? configError = null;
-
-            if (!Directory.Exists(project.ProjectDirectory))
-            {
-                configValid = false;
-                configError = $"Project directory not found: {project.ProjectDirectory}";
-            }
-            else
-            {
-                foreach (var file in project.SourceFiles)
-                {
-                    if (!File.Exists(file))
+                    var cfg = MahoProjectFileParser.ParseWorkspace(File.ReadAllText(candidateWs));
+                    var members = MiryoWorkspaceLoader.ResolveMemberPaths(parentDir, cfg.Members, cfg.Exclude);
+                    foreach (string memberPath in members)
                     {
-                        configValid = false;
-                        configError = $"Source file not found: {file}";
-                        break;
+                        string fullMember = Path.GetFullPath(memberPath);
+                        if ((targetWsFile is not null && string.Equals(fullMember, Path.GetFullPath(targetWsFile), StringComparison.OrdinalIgnoreCase)) ||
+                            string.Equals(fullMember, Path.GetFullPath(targetDir), StringComparison.OrdinalIgnoreCase))
+                        {
+                            parentWsPath = candidateWs;
+                            parentWsName = cfg.Name ?? Path.GetFileNameWithoutExtension(candidateWs);
+                            return true;
+                        }
+                    }
+
+                    // Also check recursive load in case a nested sub-workspace indirectly references targetWsFile
+                    if (targetWsFile is not null)
+                    {
+                        var loaded = MiryoWorkspaceLoader.Load(candidateWs);
+                        if (ContainsWorkspaceFile(loaded, Path.GetFullPath(targetWsFile)))
+                        {
+                            parentWsPath = candidateWs;
+                            parentWsName = loaded.Name;
+                            return true;
+                        }
                     }
                 }
+                catch
+                {
+                }
             }
 
-            configTimer.Stop();
-            CompletePipelineStage(stdout, success: configValid, configTimer.Elapsed, useColors);
+            parentDir = Path.GetDirectoryName(parentDir);
+        }
 
-            if (!configValid)
+        parentWsPath = null;
+        parentWsName = null;
+        return false;
+    }
+
+    /// <summary> Recursively checks whether <paramref name="workspace"/> contains a child workspace matching <paramref name="canonicalTargetWsFile"/>. </summary>
+    private static bool ContainsWorkspaceFile(MiryoWorkspace workspace, string canonicalTargetWsFile)
+    {
+        foreach (var child in workspace.ChildWorkspaces)
+        {
+            if (string.Equals(Path.GetFullPath(child.WorkspaceFilePath), canonicalTargetWsFile, StringComparison.OrdinalIgnoreCase) ||
+                ContainsWorkspaceFile(child, canonicalTargetWsFile))
+                return true;
+        }
+        return false;
+    }
+
+    /// <summary> Writes any configured extra template files into <paramref name="targetDir"/> without overwriting existing files. </summary>
+    private static void WriteExtraTemplateFiles(
+        MiryoConfiguration config,
+        string sectionName,
+        string targetDir,
+        IReadOnlyDictionary<string, string> vars)
+    {
+        var extras = config.GetTemplateExtraFiles(sectionName, vars);
+        foreach (var (relPath, content) in extras)
+        {
+            string fullPath = Path.GetFullPath(Path.Combine(targetDir, relPath));
+            string? parent = Path.GetDirectoryName(fullPath);
+            if (!string.IsNullOrEmpty(parent))
+                Directory.CreateDirectory(parent);
+            if (!File.Exists(fullPath))
+                File.WriteAllText(fullPath, content);
+        }
+    }
+
+    /// <summary> Normalizes a raw project name into a PascalCase module identifier for template substitution. </summary>
+    private static string NormalizeModuleNameForTemplate(string rawName)
+    {
+        var sb = new StringBuilder(rawName.Length);
+        bool cap = true;
+        foreach (char c in rawName)
+        {
+            if (char.IsLetterOrDigit(c) || c == '_')
             {
-                stdout.WriteLine($"Errors: {FormatFailed("1", useColors)}, Warnings: 0");
-                stdout.WriteLine();
-                failedCount++;
-                totalErrors++;
-                failedProjects.Add(project);
-                projectDiagnostics.Add((project, $"error: {configError}", 1, 0));
-                continue;
-            }
-
-            StartPipelineStage(stdout, "Executing core compile...");
-            var compileResult = CompileProject(
-                mahocPath,
-                project,
-                workspace.TargetDirectory,
-                checkOnly,
-                stopAtIl,
-                useColors,
-                serverPath,
-                compilerPackagePath);
-
-            CompletePipelineStage(stdout, success: compileResult.Success, compileResult.CompileElapsed, useColors);
-
-            string errorText = compileResult.ErrorCount > 0 ? FormatFailed(compileResult.ErrorCount.ToString(), useColors) : "0";
-            string warnText = compileResult.WarningCount > 0 ? (useColors ? $"{AnsiYellow}{compileResult.WarningCount}{AnsiReset}" : compileResult.WarningCount.ToString()) : "0";
-            stdout.WriteLine($"Errors: {errorText}, Warnings: {warnText}");
-            stdout.WriteLine();
-
-            totalErrors += compileResult.ErrorCount;
-            totalWarnings += compileResult.WarningCount;
-
-            if (!compileResult.Success)
-            {
-                failedCount++;
-                failedProjects.Add(project);
+                sb.Append(cap ? char.ToUpperInvariant(c) : c);
+                cap = false;
             }
             else
             {
-                succeededCount++;
-            }
-
-            if (!string.IsNullOrWhiteSpace(compileResult.Diagnostics))
-            {
-                projectDiagnostics.Add((project, compileResult.Diagnostics, compileResult.ErrorCount, compileResult.WarningCount));
+                cap = true;
             }
         }
-
-        if (projectDiagnostics.Count > 0)
-        {
-            stdout.Flush();
-            foreach (var (proj, diags, errCount, warnCount) in projectDiagnostics)
-            {
-                stderr.WriteLine();
-                string header = errCount > 0
-                    ? $"compiler errors in '{proj.ProjectFilePath}':"
-                    : $"compiler warnings in '{proj.ProjectFilePath}':";
-                stderr.WriteLine(header);
-                stderr.WriteLine(diags.TrimEnd());
-            }
-            stderr.Flush();
-        }
-
-        bool allSuccess = failedCount == 0;
-        string statusText = allSuccess ? "succeeded" : "failed";
-        string statusFormatted = allSuccess ? FormatSuccess(statusText, useColors) : FormatFailed(statusText, useColors);
-
-        stdout.WriteLine();
-        stdout.WriteLine($"workspace build {statusFormatted} in {FormatElapsed(workspaceTimer.Elapsed)}");
-        stdout.WriteLine();
-        stdout.WriteLine($"succeeded: {succeededCount}, skipped: {skippedCount}, failed: {failedCount}");
-        stdout.WriteLine($"errors: {totalErrors}, warnings: {totalWarnings}");
-        stdout.Flush();
-
-        return allSuccess ? 0 : 1;
+        if (sb.Length == 0) return "App";
+        if (char.IsDigit(sb[0])) sb.Insert(0, '_');
+        return sb.ToString();
     }
 
-    private sealed class ProjectCompilationResult
-    {
-        public bool Success { get; init; }
-        public TimeSpan CompileElapsed { get; init; }
-        public int ExitCode { get; init; }
-        public int ErrorCount { get; init; }
-        public int WarningCount { get; init; }
-        public string Output { get; init; } = "";
-        public string Diagnostics { get; init; } = "";
-        public bool LaterStagesNotImplemented { get; init; }
-    }
 
-    private static ProjectCompilationResult CompileProject(
-        string mahocPath,
-        MahoProject project,
-        string outputDir,
-        bool checkOnly,
-        bool stopAtIl,
-        bool useColors,
-        string? serverPath,
-        string? compilerPackagePath)
-    {
-        var mahocArgs = new List<string>
-        {
-            "--color",
-            useColors ? "always" : "never"
-        };
-
-        if (checkOnly)
-            mahocArgs.Add("--check");
-        else if (stopAtIl)
-            mahocArgs.Add("--emit-il");
-
-        mahocArgs.Add("-o");
-        mahocArgs.Add(outputDir);
-
-        if (project.EntryFile is not null)
-        {
-            mahocArgs.Add("--entry");
-            mahocArgs.Add(project.EntryFile);
-        }
-
-        mahocArgs.Add($"--implicit-toplevel={(project.ImplicitTopLevel ? "true" : "false")}");
-
-        if (project.GlobalUnsafeEnabled)
-            mahocArgs.Add("--unsafe");
-
-        foreach (var (aliasName, target) in project.GlobalAliases)
-        {
-            mahocArgs.Add("--alias");
-            mahocArgs.Add($"{aliasName}={target}");
-        }
-
-        foreach (string refSpec in project.ProjectsReferenced)
-        {
-            MiryoBuildSystem.ParseReferenceSpec(refSpec, out string? refAlias, out string referencedProject);
-            string referencePath = Path.IsPathRooted(referencedProject)
-                ? referencedProject
-                : Path.GetFullPath(Path.Combine(project.ProjectDirectory, referencedProject));
-            mahocArgs.Add("--reference-project");
-            mahocArgs.Add(refAlias is not null ? $"{refAlias}={referencePath}" : referencePath);
-        }
-
-        mahocArgs.Add("--project-name");
-        mahocArgs.Add(project.ProjectName);
-        mahocArgs.Add("--module-name");
-        mahocArgs.Add(project.ModuleName);
-        mahocArgs.Add("--project-directory");
-        mahocArgs.Add(project.ProjectDirectory);
-        mahocArgs.Add("--source-paths-stdin");
-
-        if (serverPath is not null)
-        {
-            mahocArgs.Add("--server-path");
-            mahocArgs.Add(serverPath);
-        }
-
-        if (compilerPackagePath is not null)
-        {
-            mahocArgs.Add("--compiler-package");
-            mahocArgs.Add(compilerPackagePath);
-        }
-
-        var psi = MiryoConfiguration.CreateProcessStartInfo(mahocPath, mahocArgs);
-        psi.RedirectStandardInput = true;
-        psi.RedirectStandardOutput = true;
-        psi.RedirectStandardError = true;
-
-        string resultPipeName = $"miryo-result-{Guid.NewGuid():N}";
-        psi.ArgumentList.Add("--result-pipe");
-        psi.ArgumentList.Add(resultPipeName);
-
-        var compileTimer = Stopwatch.StartNew();
-
-        using var resultPipe = new NamedPipeServerStream(resultPipeName, PipeDirection.In, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
-        using var process = Process.Start(psi);
-
-        if (process is null)
-        {
-            compileTimer.Stop();
-            return new ProjectCompilationResult
-            {
-                Success = false,
-                CompileElapsed = compileTimer.Elapsed,
-                ExitCode = 1,
-                ErrorCount = 1,
-                Diagnostics = "error: failed to launch 'mahoc' process."
-            };
-        }
-
-        foreach (string sourcePath in project.SourceFiles)
-            process.StandardInput.WriteLine(sourcePath);
-        process.StandardInput.Close();
-
-        var outputTask = process.StandardOutput.ReadToEndAsync();
-        var diagnosticsTask = process.StandardError.ReadToEndAsync();
-        using var pipeTimeout = new System.Threading.CancellationTokenSource(TimeSpan.FromMinutes(5));
-        Task pipeConnection = resultPipe.WaitForConnectionAsync(pipeTimeout.Token);
-        Task processExit = process.WaitForExitAsync();
-
-        if (Task.WhenAny(pipeConnection, processExit).GetAwaiter().GetResult() == processExit)
-        {
-            string compilerDiagnostics = diagnosticsTask.GetAwaiter().GetResult();
-            return new ProjectCompilationResult
-            {
-                Success = false,
-                CompileElapsed = compileTimer.Elapsed,
-                ExitCode = process.ExitCode != 0 ? process.ExitCode : 1,
-                ErrorCount = 1,
-                Diagnostics = $"error: mahoc exited before writing its result pipe (exit code {process.ExitCode}). {compilerDiagnostics}".TrimEnd()
-            };
-        }
-
-        pipeConnection.GetAwaiter().GetResult();
-        using var resultReader = new StreamReader(resultPipe, Encoding.UTF8, leaveOpen: true);
-        string resultJson = resultReader.ReadToEnd();
-        process.WaitForExit();
-
-        compileTimer.Stop();
-        string compilerOutput = outputTask.GetAwaiter().GetResult();
-        string diagnostics = diagnosticsTask.GetAwaiter().GetResult();
-
-        long elapsedTicks = compileTimer.Elapsed.Ticks;
-        bool hasErrors = process.ExitCode != 0;
-        int errorCount = hasErrors ? 1 : 0;
-        int warningCount = 0;
-        bool laterStagesNotImplemented = false;
-
-        if (!string.IsNullOrWhiteSpace(resultJson))
-        {
-            using JsonDocument result = JsonDocument.Parse(resultJson);
-            var root = result.RootElement;
-
-            if (root.TryGetProperty("elapsedTicks", out JsonElement ticks))
-                elapsedTicks = ticks.GetInt64();
-
-            if (root.TryGetProperty("hasErrors", out JsonElement errors))
-                hasErrors = errors.GetBoolean();
-
-            if (root.TryGetProperty("errorCount", out JsonElement ec))
-                errorCount = ec.GetInt32();
-            else if (hasErrors)
-                errorCount = Math.Max(1, errorCount);
-
-            if (root.TryGetProperty("warningCount", out JsonElement wc))
-                warningCount = wc.GetInt32();
-
-            laterStagesNotImplemented = root.TryGetProperty("pipelineError", out JsonElement pipeline) &&
-                pipeline.ValueKind == JsonValueKind.String &&
-                pipeline.GetString()?.Contains("lowering and code-generation", StringComparison.OrdinalIgnoreCase) == true;
-        }
-
-        return new ProjectCompilationResult
-        {
-            Success = !hasErrors && process.ExitCode == 0,
-            CompileElapsed = TimeSpan.FromTicks(elapsedTicks),
-            ExitCode = process.ExitCode,
-            ErrorCount = errorCount,
-            WarningCount = warningCount,
-            Output = compilerOutput,
-            Diagnostics = diagnostics,
-            LaterStagesNotImplemented = laterStagesNotImplemented
-        };
-    }
-
-    private static int ExecuteCompile(MiryoInvocation invocation, IToolchainManager toolchain, TextWriter stdout, TextWriter stderr)
-    {
-        string? colorMode = invocation.ColorMode ?? ExtractColorMode(invocation.Arguments);
-        bool useColors = ShouldUseColors(colorMode);
-        string? mahocPath = toolchain.FindTool("mahoc", invocation.TargetVersion);
-
-        if (mahocPath is null)
-        {
-            stderr.WriteLine($"{FormatError("error", useColors)}: could not locate 'mahoc' compiler executable for version {invocation.TargetVersion}.");
-            return 1;
-        }
-
-        var psi = MiryoConfiguration.CreateProcessStartInfo(mahocPath, invocation.Arguments);
-        psi.RedirectStandardOutput = false;
-        psi.RedirectStandardError = false;
-
-        using var process = Process.Start(psi);
-
-        if (process is null)
-        {
-            stderr.WriteLine($"{FormatError("error", useColors)}: failed to start mahoc process.");
-            return 1;
-        }
-
-        process.WaitForExit();
-        return process.ExitCode;
-    }
-
-    private static int ExecuteRun(
+    /// <summary> Executes the <c>miryo compiler-server</c> command by delegating to <c>server-manager</c>. </summary>
+    private static int ExecuteCompilerServer(
         string[] args,
         TextWriter stdout,
         TextWriter stderr,
         MiryoInvocation? invocation = null,
         IToolchainManager? toolchain = null)
-    {
-        // Split args before and after "--"
-        string[] buildArgs;
-        string[] runtimeArgs;
-
-        int dashDashIdx = Array.IndexOf(args, "--");
-
-        if (dashDashIdx >= 0)
-        {
-            buildArgs = args[..dashDashIdx];
-            runtimeArgs = args[(dashDashIdx + 1)..];
-        }
-        else
-        {
-            buildArgs = args;
-            runtimeArgs = [];
-        }
-
-        string? colorMode = invocation?.ColorMode ?? ExtractColorMode(args);
-        bool useColors = ShouldUseColors(colorMode);
-
-        string? targetPath = null;
-        string? projectArg = null;
-
-        for (int i = 0; i < buildArgs.Length; i++)
-        {
-            if ((buildArgs[i] == "-p" || buildArgs[i] == "--project") && i + 1 < buildArgs.Length)
-            {
-                projectArg = buildArgs[i + 1];
-                i++;
-            }
-            else if (buildArgs[i].StartsWith("--project=", StringComparison.OrdinalIgnoreCase))
-            {
-                projectArg = buildArgs[i][(buildArgs[i].IndexOf('=') + 1)..];
-            }
-            else if (!buildArgs[i].StartsWith('-') && targetPath is null)
-            {
-                targetPath = buildArgs[i];
-            }
-        }
-
-        targetPath ??= Directory.GetCurrentDirectory();
-        if (Directory.Exists(targetPath) || File.Exists(targetPath))
-        {
-            var wsOrProj = MiryoBuildSystem.FindWorkspaceOrProject(targetPath);
-            if (wsOrProj is { IsWorkspace: true } wsInfo)
-            {
-                MiryoWorkspace ws;
-                try
-                {
-                    ws = MiryoBuildSystem.LoadWorkspace(wsInfo.FilePath);
-                }
-                catch (Exception ex)
-                {
-                    stderr.WriteLine($"{FormatError("error", useColors)}: failed to load workspace '{wsInfo.FilePath}': {ex.Message}");
-                    return 1;
-                }
-
-                if (string.IsNullOrWhiteSpace(projectArg))
-                {
-                    if (ws.Configuration.Default.Length == 1)
-                    {
-                        projectArg = ws.Configuration.Default[0];
-                    }
-                    else if (ws.Projects.Count == 1)
-                    {
-                        projectArg = ws.Projects[0].ProjectName;
-                    }
-                    else
-                    {
-                        stderr.WriteLine($"{FormatError("error", useColors)}: workspace '{ws.Name}' contains multiple projects. Specify which project to run using '-p <project_name>'.");
-                        return 1;
-                    }
-
-                    buildArgs = [.. buildArgs, "-p", projectArg];
-                }
-            }
-        }
-
-        int buildExit = ExecuteBuild(buildArgs, stdout, stderr, checkOnly: false, invocation: invocation, toolchain: toolchain);
-
-        if (buildExit != 0)
-            return buildExit;
-
-        stderr.WriteLine($"{FormatError("error", useColors)}: run {FormatFailed("failed", useColors)}: Native code execution pipeline not implemented yet.");
-
-        return 1;
-    }
-
-    private static int ExecuteTest(MiryoInvocation invocation, IToolchainManager toolchain, TextWriter stdout, TextWriter stderr)
-    {
-        stdout.WriteLine($"Running tests with toolchain v{invocation.TargetVersion}...");
-        return ExecuteBuild(invocation.Arguments, stdout, stderr, checkOnly: true, invocation: invocation, toolchain: toolchain);
-    }
-
-    private static int ExecuteLs(MiryoInvocation invocation, IToolchainManager toolchain, TextWriter stdout, TextWriter stderr)
-    {
-        string? colorMode = invocation.ColorMode ?? ExtractColorMode(invocation.Arguments);
-        bool useColors = ShouldUseColors(colorMode);
-        string mahoHome = (toolchain as LocalToolchainManager)?.MahoHome ?? MahoPaths.GetMahoHome();
-
-        bool stdio = false;
-        bool jsonOutput = false;
-        bool showHelp = false;
-        var positional = new List<string>();
-
-        for (int i = 0; i < invocation.Arguments.Length; i++)
-        {
-            string arg = invocation.Arguments[i];
-            switch (arg)
-            {
-                case "--stdio":
-                    stdio = true;
-                    break;
-                case "--json":
-                    jsonOutput = true;
-                    break;
-                case "-h" or "--help" or "help":
-                    showHelp = true;
-                    break;
-                case "--color" when i + 1 < invocation.Arguments.Length && !invocation.Arguments[i + 1].StartsWith('-'):
-                    i++;
-                    break;
-                case string c when c.StartsWith("--color=", StringComparison.OrdinalIgnoreCase):
-                    break;
-                case "--config" when i + 1 < invocation.Arguments.Length:
-                    i++;
-                    break;
-                default:
-                    if (arg.StartsWith('-'))
-                    {
-                        stderr.WriteLine($"{FormatError("error", useColors)}: unknown option '{arg}' for 'miryo ls'.");
-                        return 1;
-                    }
-                    positional.Add(arg);
-                    break;
-            }
-        }
-
-        if (showHelp)
-        {
-            PrintLsUsage(stdout);
-            return 0;
-        }
-
-        if (stdio || (positional.Count == 0 && Console.IsInputRedirected))
-            return RunLspStdioSession(invocation.TargetVersion, mahoHome);
-
-        if (positional.Count == 0)
-        {
-            PrintLsUsage(stdout);
-            return 0;
-        }
-
-        return ExecuteOneShotLsQuery(invocation.TargetVersion, mahoHome, positional, jsonOutput, useColors, stdout, stderr);
-    }
-
-    private static int RunLspStdioSession(string targetVersion, string mahoHome)
-    {
-        var watchedDirs = new Dictionary<string, FileSystemWatcher>(StringComparer.OrdinalIgnoreCase);
-        var watcherLock = new object();
-        LspStdioHost? host = null;
-
-        void EnsureDirectoryWatched(string dir)
-        {
-            if (string.IsNullOrWhiteSpace(dir) || !Directory.Exists(dir))
-                return;
-
-            string fullDir = Path.GetFullPath(dir);
-            lock (watcherLock)
-            {
-                if (watchedDirs.ContainsKey(fullDir))
-                    return;
-
-                try
-                {
-                    var watcher = new FileSystemWatcher(fullDir)
-                    {
-                        IncludeSubdirectories = true,
-                        NotifyFilter = NotifyFilters.FileName | NotifyFilters.LastWrite | NotifyFilters.DirectoryName,
-                        EnableRaisingEvents = true
-                    };
-
-                    void OnFsChanged(object sender, FileSystemEventArgs e)
-                    {
-                        string ext = Path.GetExtension(e.FullPath);
-                        if (!string.Equals(ext, ".mh", StringComparison.OrdinalIgnoreCase) &&
-                            !string.Equals(ext, ".mhpr", StringComparison.OrdinalIgnoreCase) &&
-                            !string.Equals(ext, ".mrws", StringComparison.OrdinalIgnoreCase))
-                            return;
-
-                        if (host is { } activeHost)
-                            _ = Task.Run(() => activeHost.NotifyProjectChangedAsync());
-                    }
-
-                    watcher.Changed += OnFsChanged;
-                    watcher.Created += OnFsChanged;
-                    watcher.Deleted += OnFsChanged;
-                    watcher.Renamed += (s, e) => OnFsChanged(s, e);
-                    watchedDirs[fullDir] = watcher;
-                }
-                catch { }
-            }
-        }
-
-        CompilerProjectContext? ResolveWithWatch(string filePath)
-        {
-            var ctx = ResolveProjectContextForFile(filePath, targetVersion);
-            if (ctx is not null)
-                EnsureDirectoryWatched(ctx.RootDirectory);
-            else if (Path.GetDirectoryName(filePath) is { } dir)
-                EnsureDirectoryWatched(dir);
-            return ctx;
-        }
-
-        host = new LspStdioHost(
-            targetVersion,
-            mahoHome,
-            ResolveWithWatch,
-            Console.OpenStandardInput(),
-            Console.OpenStandardOutput());
-
-        try
-        {
-            return host.RunAsync().GetAwaiter().GetResult();
-        }
-        finally
-        {
-            lock (watcherLock)
-            {
-                foreach (var w in watchedDirs.Values)
-                    w.Dispose();
-                watchedDirs.Clear();
-            }
-        }
-    }
-
-    private static int ExecuteOneShotLsQuery(
-        string targetVersion,
-        string mahoHome,
-        List<string> positional,
-        bool jsonOutput,
-        bool useColors,
-        TextWriter stdout,
-        TextWriter stderr)
-    {
-        string sub = positional[0].ToLowerInvariant();
-        string? lspMethod = sub switch
-        {
-            "semantic-tokens" or "tokens" => "textDocument/semanticTokens",
-            "hover" => "textDocument/hover",
-            "definition" or "def" => "textDocument/definition",
-            "references" or "refs" => "textDocument/references",
-            "symbols" or "document-symbols" => "textDocument/documentSymbol",
-            "completion" or "completions" => "textDocument/completion",
-            "signature" or "signature-help" => "textDocument/signatureHelp",
-            "diagnostics" or "check" => "tooling/analyze",
-            _ => null
-        };
-
-        if (lspMethod is null)
-        {
-            stderr.WriteLine($"{FormatError("error", useColors)}: unknown ls subcommand '{positional[0]}'.");
-            PrintLsUsage(stderr);
-            return 1;
-        }
-
-        if (positional.Count < 2)
-        {
-            stderr.WriteLine($"{FormatError("error", useColors)}: '{positional[0]}' requires a <file> argument.");
-            return 1;
-        }
-
-        string filePath = Path.GetFullPath(positional[1]);
-        if (!File.Exists(filePath))
-        {
-            stderr.WriteLine($"{FormatError("error", useColors)}: source file not found: {filePath}");
-            return 1;
-        }
-
-        int line = 1;
-        int col = 1;
-        if (positional.Count >= 4)
-        {
-            if (!int.TryParse(positional[2], out line) || line < 1 ||
-                !int.TryParse(positional[3], out col) || col < 1)
-            {
-                stderr.WriteLine($"{FormatError("error", useColors)}: line and column must be positive 1-based integers.");
-                return 1;
-            }
-        }
-
-        var ctx = ResolveProjectContextForFile(filePath, targetVersion);
-        string rootDir = ctx?.RootDirectory ?? (Path.GetDirectoryName(filePath) ?? Directory.GetCurrentDirectory());
-        string projName = ctx?.ProjectName ?? Path.GetFileNameWithoutExtension(filePath);
-        string modName = ctx?.ModuleName ?? projName;
-        string[] sourcePaths = ctx?.SourcePaths ?? [filePath];
-        var compOpts = ctx?.Options ?? new CompilerOptions
-        {
-            EntryFile = filePath,
-            ImplicitTopLevel = true,
-            RootDirectory = rootDir
-        };
-
-        var request = new CompilerToolingRequest(
-            CompilerProtocol.Version,
-            lspMethod,
-            filePath,
-            line,
-            col,
-            projName,
-            modName,
-            rootDir,
-            sourcePaths,
-            compOpts,
-            CheckOnly: true);
-
-        CompilerToolingResponse response = CompilerServerClient.QueryTooling(ctx?.TargetVersion ?? targetVersion, request, mahoHome);
-
-        if (!response.Success)
-        {
-            stderr.WriteLine($"{FormatError("error", useColors)}: {response.Error ?? "tooling query failed."}");
-            return 1;
-        }
-
-        var serializeOptions = new JsonSerializerOptions(JsonSerializerDefaults.Web) { WriteIndented = true };
-        if (lspMethod == "tooling/analyze")
-        {
-            stdout.WriteLine(JsonSerializer.Serialize(response.Files ?? [], serializeOptions));
-            return 0;
-        }
-
-        if (jsonOutput || response.Result is not null)
-        {
-            stdout.WriteLine(response.Result is { } elem
-                ? JsonSerializer.Serialize(elem, serializeOptions)
-                : "null");
-            return 0;
-        }
-
-        stdout.WriteLine("null");
-        return 0;
-    }
-
-    public static CompilerProjectContext? ResolveProjectContextForFile(string filePath, string defaultVersion)
-    {
-        try
-        {
-            string fullPath = Path.GetFullPath(filePath);
-            string? dir = File.Exists(fullPath) ? Path.GetDirectoryName(fullPath) : fullPath;
-
-            while (!string.IsNullOrWhiteSpace(dir))
-            {
-                string? projFile = null;
-                try { projFile = MiryoBuildSystem.FindProjectFile(dir); }
-                catch { }
-
-                if (projFile is not null)
-                {
-                    var proj = MiryoBuildSystem.LoadProject(projFile);
-                    var options = new CompilerOptions
-                    {
-                        EntryFile = proj.EntryFile,
-                        ImplicitTopLevel = proj.ImplicitTopLevel,
-                        RootDirectory = proj.ProjectDirectory,
-                        ReferencedProjects = proj.ProjectsReferenced,
-                        GlobalAliases = proj.GlobalAliases,
-                        ProjectFilePath = proj.ProjectFilePath
-                    };
-
-                    return new CompilerProjectContext(
-                        defaultVersion,
-                        proj.ProjectName,
-                        proj.ModuleName,
-                        proj.ProjectDirectory,
-                        proj.SourceFiles.ToArray(),
-                        options);
-                }
-
-                dir = Path.GetDirectoryName(dir);
-            }
-        }
-        catch { }
-
-        return null;
-    }
-
-    private static void PrintLsUsage(TextWriter writer)
-    {
-        writer.WriteLine("Usage: miryo ls [--stdio | <query> <file> [line column]] [options]");
-        writer.WriteLine();
-        writer.WriteLine("Modes:");
-        writer.WriteLine("  --stdio                          Run LSP 3.17 JSON-RPC 2.0 server over stdin/stdout (routed through maho-server)");
-        writer.WriteLine("  semantic-tokens <file>           Emit semantic highlighting tokens for <file>");
-        writer.WriteLine("  hover <file> <line> <col>        Inspect symbol hover details at 1-based position");
-        writer.WriteLine("  definition <file> <line> <col>   Resolve go-to-definition location");
-        writer.WriteLine("  references <file> <line> <col>   Find all symbol references across the project");
-        writer.WriteLine("  symbols <file>                   List hierarchical document outline symbols");
-        writer.WriteLine("  completion <file> <line> <col>   List completions at position");
-        writer.WriteLine("  signature <file> <line> <col>    Inspect call signature help at position");
-        writer.WriteLine("  diagnostics <file>               Emit project diagnostics as JSON");
-        writer.WriteLine();
-        writer.WriteLine("Options:");
-        writer.WriteLine("  --json                           Force JSON formatted output");
-        writer.WriteLine("  --color <mode>                   Control ANSI colored output (auto, always, never)");
-        writer.WriteLine("  -h, --help                       Show this help text");
-    }
-
-    private static int ExecuteTool(MiryoInvocation invocation, IToolchainManager toolchain, TextWriter stdout, TextWriter stderr)
-    {
-        string? colorMode = invocation.ColorMode;
-        string? sub = null;
-
-        for (int i = 0; i < invocation.Arguments.Length; i++)
-        {
-            string arg = invocation.Arguments[i];
-
-            if (arg == "--color" && i + 1 < invocation.Arguments.Length && !invocation.Arguments[i + 1].StartsWith('-'))
-                colorMode = invocation.Arguments[++i].ToLowerInvariant();
-            else if (arg == "--color")
-                colorMode = "always";
-            else if (arg.StartsWith("--color=", StringComparison.OrdinalIgnoreCase))
-                colorMode = arg[(arg.IndexOf('=') + 1)..].ToLowerInvariant();
-            else if (!arg.StartsWith('-') && sub is null)
-                sub = arg.ToLowerInvariant();
-        }
-
-        bool useColors = ShouldUseColors(colorMode);
-        sub ??= "list";
-
-        switch (sub)
-        {
-            case "list":
-                stdout.WriteLine($"Active toolchain: v{toolchain.ActiveVersion}");
-                stdout.WriteLine("Installed versions:");
-
-                foreach (string v in toolchain.InstalledVersions)
-                {
-                    string marker = v == toolchain.ActiveVersion ? " (active)" : "";
-                    stdout.WriteLine($"  - v{v}{marker}");
-                }
-
-                return 0;
-
-            case "shims" or "update-shims":
-                toolchain.UpdateShims(invocation.TargetVersion);
-                stdout.WriteLine($"Updated shims for v{invocation.TargetVersion}.");
-
-                return 0;
-
-            default:
-                stderr.WriteLine($"{FormatError("error", useColors)}: unknown tool command '{sub}'. Expected 'list' or 'update-shims'.");
-                return 1;
-        }
-    }
-
-    private static int ExecuteUpdate(MiryoInvocation invocation, IToolchainManager toolchain, TextWriter stdout, TextWriter stderr)
-    {
-        string currentExe = Environment.ProcessPath ?? Path.Combine(AppContext.BaseDirectory, "miryo");
-        string binDir = Path.GetDirectoryName(Path.GetFullPath(currentExe))!;
-        string updaterName = OperatingSystem.IsWindows() ? "miryo-update.exe" : "miryo-update";
-        string updaterPath = Path.Combine(binDir, updaterName);
-
-        if (!File.Exists(updaterPath))
-            updaterPath = Path.Combine(AppContext.BaseDirectory, updaterName);
-
-        string? stagedPath = null;
-        string? colorMode = invocation.ColorMode;
-
-        for (int i = 0; i < invocation.Arguments.Length; i++)
-        {
-            string arg = invocation.Arguments[i];
-
-            if (arg == "--source" && i + 1 < invocation.Arguments.Length)
-                stagedPath = invocation.Arguments[++i];
-            else if (arg == "--color" && i + 1 < invocation.Arguments.Length && !invocation.Arguments[i + 1].StartsWith('-'))
-                colorMode = invocation.Arguments[++i].ToLowerInvariant();
-            else if (arg == "--color")
-                colorMode = "always";
-            else if (arg.StartsWith("--color=", StringComparison.OrdinalIgnoreCase))
-                colorMode = arg[(arg.IndexOf('=') + 1)..].ToLowerInvariant();
-        }
-
-        bool useColors = ShouldUseColors(colorMode);
-
-        if (stagedPath is null || !File.Exists(stagedPath) || !File.Exists(updaterPath))
-        {
-            stdout.WriteLine($"miryo is up to date (version {VersionString}).");
-            return 0;
-        }
-
-        stdout.WriteLine("Applying miryo update...");
-        using var pipeServer = new AnonymousPipeServerStream(PipeDirection.Out, HandleInheritability.Inheritable);
-        string clientHandle = pipeServer.GetClientHandleAsString();
-
-        var psi = new ProcessStartInfo(updaterPath)
-        {
-            UseShellExecute = false
-        };
-        psi.ArgumentList.Add("--pipe-handle");
-        psi.ArgumentList.Add(clientHandle);
-        psi.ArgumentList.Add("--target");
-        psi.ArgumentList.Add(currentExe);
-        psi.ArgumentList.Add("--source");
-        psi.ArgumentList.Add(stagedPath);
-        psi.ArgumentList.Add("--version");
-        psi.ArgumentList.Add(invocation.TargetVersion);
-        psi.ArgumentList.Add("--color");
-        psi.ArgumentList.Add(useColors ? "always" : "never");
-
-        using var updateProc = Process.Start(psi);
-        if (updateProc is null)
-        {
-            stderr.WriteLine($"{FormatError("error", useColors)}: failed to start miryo-update process.");
-            return 1;
-        }
-
-        pipeServer.DisposeLocalCopyOfClientHandle();
-        stdout.WriteLine("Spawning miryo-update and exiting to apply update.");
-
-        return 0;
-    }
-
-    private static int ExecuteCompilerServer(string[] args, TextWriter stdout, TextWriter stderr, MiryoInvocation? invocation = null)
     {
         string? colorMode = invocation?.ColorMode;
         string? sub = null;
@@ -1838,37 +750,24 @@ public static class MiryoCommandLine
             return 1;
         }
 
-        string? serverManager = MahoPaths.FindServerManager();
+        string? serverManager = toolchain?.FindTool("server-manager") ?? MahoPaths.FindServerManager();
         if (serverManager is null)
         {
             stderr.WriteLine($"{FormatError("error", useColors)}: could not locate 'server-manager' executable in server directory.");
             return 1;
         }
 
-        var startInfo = new ProcessStartInfo
-        {
-            UseShellExecute = false,
-            CreateNoWindow = true,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true
-        };
-
-        if (serverManager.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))
-        {
-            startInfo.FileName = "dotnet";
-            startInfo.ArgumentList.Add(serverManager);
-        }
-        else
-        {
-            startInfo.FileName = serverManager;
-        }
-
-        startInfo.ArgumentList.Add("shutdown");
+        var smArgs = new List<string> { "shutdown" };
         if (!string.IsNullOrEmpty(colorMode))
         {
-            startInfo.ArgumentList.Add("--color");
-            startInfo.ArgumentList.Add(colorMode);
+            smArgs.Add("--color");
+            smArgs.Add(colorMode);
         }
+
+        var startInfo = MiryoConfiguration.CreateProcessStartInfo(serverManager, smArgs);
+        startInfo.CreateNoWindow = true;
+        startInfo.RedirectStandardOutput = true;
+        startInfo.RedirectStandardError = true;
 
         using Process? process = Process.Start(startInfo);
 
@@ -1890,6 +789,7 @@ public static class MiryoCommandLine
         return process.ExitCode;
     }
 
+    /// <summary> Executes the <c>miryo clean</c> command to delete <c>target</c>, <c>bin</c>, and <c>obj</c> artifact directories. </summary>
     private static int ExecuteClean(string[] args, TextWriter stdout, TextWriter stderr, MiryoInvocation? invocation = null)
     {
         string? targetDir = null;
@@ -1997,6 +897,7 @@ public static class MiryoCommandLine
         return 0;
     }
 
+    /// <summary> Writes top-level CLI usage information for Miryo to <paramref name="writer"/>. </summary>
     private static void PrintUsage(TextWriter writer)
     {
         writer.WriteLine(VersionString);
@@ -2005,54 +906,107 @@ public static class MiryoCommandLine
         writer.WriteLine("Usage: miryo [props] <command> [options]");
         writer.WriteLine();
         writer.WriteLine("Commands:");
-        writer.WriteLine("  new <name>       Create a new Maho project scaffolding (--bin or --lib)");
-        writer.WriteLine("  build [path]     Compile the project, workspace, or directory");
-        writer.WriteLine("  compile [flags]  Directly invoke the compiler (mahoc)");
-        writer.WriteLine("  run [path]       Build and execute the program");
-        writer.WriteLine("  test [path]      Run test suite for project or directory");
-        writer.WriteLine("  ls [options]     Start LSP (--stdio) or query language server via maho-server");
-        writer.WriteLine("  tool [sub]       Manage toolchain tools and shims (list, update-shims)");
-        writer.WriteLine("  update [options] Self-update miryo toolchain manager");
-        writer.WriteLine("  clean [path]     Remove build artifact directories (target/, bin/, obj/)");
-        writer.WriteLine("  compiler-server shutdown  Stop all compiler daemons owned by this user");
+        writer.WriteLine("  new <bin|lib|workspace>  Create a new Maho application, library, or workspace");
+        writer.WriteLine("  workspace <subcommand>   Manage workspaces (setroot)");
+        writer.WriteLine("  build [path]             Compile the project, workspace, or directory");
+        writer.WriteLine("  compile [flags]          Directly invoke the compiler (mahoc)");
+        writer.WriteLine("  run [path]               Build and execute the program");
+        writer.WriteLine("  test [path]              Run test suite for project or directory");
+        writer.WriteLine("  ls [options]             Start LSP (--stdio) or query language server via maho-server");
+        writer.WriteLine("  tool [sub]               Manage toolchain components (list, install, update, uninstall, use, doctor)");
+        writer.WriteLine("  update [options]         Self-update miryo toolchain manager");
+        writer.WriteLine("  clean [path]             Remove build artifact directories (target/, bin/, obj/)");
+        writer.WriteLine("  compiler-server shutdown Stop all compiler daemons owned by this user");
         writer.WriteLine();
         writer.WriteLine("Properties:");
-        writer.WriteLine("  [v: <version>]   Specify target major.minor toolchain version (e.g. [v: 1.0])");
+        writer.WriteLine("  [v: <version>]           Specify target major.minor toolchain version (e.g. [v: 0.2])");
         writer.WriteLine();
         writer.WriteLine("General Options:");
-        writer.WriteLine("  --config <path>  Specify toolchain configuration file (default: miryo.config)");
-        writer.WriteLine("  --color <mode>   Control ANSI colored output (auto, always, never)");
-        writer.WriteLine("  -v, --version    Show Miryo version");
-        writer.WriteLine("  -h, --help       Show this help message");
+        writer.WriteLine("  --config <path>          Specify manager configuration file (default: miryo.config)");
+        writer.WriteLine("  --color <mode>           Control ANSI colored output (auto, always, never)");
+        writer.WriteLine("  -v, --version            Show Miryo version");
+        writer.WriteLine("  -h, --help               Show this help message");
     }
 
+    /// <summary> Writes CLI usage information for <c>miryo new</c> to <paramref name="writer"/>. </summary>
     private static void PrintNewUsage(TextWriter writer)
     {
-        writer.WriteLine("Usage: miryo new <ProjectName> [options]");
+        writer.WriteLine("Usage: miryo new <bin|lib|workspace> [Name] [options]");
+        writer.WriteLine();
+        writer.WriteLine("Subcommands:");
+        writer.WriteLine("  bin <Name>               Create a new executable application project");
+        writer.WriteLine("  lib <Name>               Create a new library project");
+        writer.WriteLine("  workspace [<Name>]       Create a new workspace (--root initializes in CWD with root files)");
         writer.WriteLine();
         writer.WriteLine("Options:");
-        writer.WriteLine("  --bin            Create an application project (default)");
-        writer.WriteLine("  --lib            Create a library project");
-        writer.WriteLine("  --config <path>  Specify configuration file for project templates");
-        writer.WriteLine("  --color <mode>   Control ANSI colored output (auto, always, never)");
-        writer.WriteLine("  -h, --help       Show this help text");
+        writer.WriteLine("  --root                   (workspace) Mark as root workspace at CWD (or --path) and add .gitignore");
+        writer.WriteLine("  --path <dir>             Create project or workspace under <dir>");
+        writer.WriteLine("  --add-gitignore          Generate .gitignore even inside a workspace or non-root project");
+        writer.WriteLine("  --template <name>        Use a named template pack from miryo.config ([templates.<name>])");
+        writer.WriteLine("  --config <path>          Specify configuration file for project templates");
+        writer.WriteLine("  --color <mode>           Control ANSI colored output (auto, always, never)");
+        writer.WriteLine("  -h, --help               Show this help text");
     }
 
+    /// <summary> Writes CLI usage information for <c>miryo workspace</c> to <paramref name="writer"/>. </summary>
+    private static void PrintWorkspaceUsage(TextWriter writer)
+    {
+        writer.WriteLine("Usage: miryo workspace <subcommand> [options]");
+        writer.WriteLine();
+        writer.WriteLine("Subcommands:");
+        writer.WriteLine("  setroot [path]           Mark an existing workspace as root (fails if nested by another workspace)");
+        writer.WriteLine();
+        writer.WriteLine("Options:");
+        writer.WriteLine("  --add-gitignore          Create .gitignore in workspace directory if it does not exist");
+        writer.WriteLine("  --config <path>          Specify configuration file for templates");
+        writer.WriteLine("  --color <mode>           Control ANSI colored output (auto, always, never)");
+        writer.WriteLine("  -h, --help               Show this help text");
+    }
+
+    /// <summary> Writes CLI usage information for <c>miryo tool</c> to <paramref name="writer"/>. </summary>
+    private static void PrintToolUsage(TextWriter writer)
+    {
+        writer.WriteLine("Usage: miryo tool <subcommand> [options]");
+        writer.WriteLine();
+        writer.WriteLine("Subcommands:");
+        writer.WriteLine("  list [--available]       List installed toolchain versions or available repository packages");
+        writer.WriteLine("  install <comp|all>       Install a single component (mahoc, compiler, etc.) or full 'all' bundle");
+        writer.WriteLine("  update [comp|all]        Update installed component(s) or full bundle from repository");
+        writer.WriteLine("  uninstall <comp|all>     Remove installed component(s) for a version");
+        writer.WriteLine("  use <version>            Switch active toolchain version and update shims");
+        writer.WriteLine("  doctor                   Inspect and verify toolchain paths and external tools");
+        writer.WriteLine("  update-shims             Regenerate shims for the active or target version");
+        writer.WriteLine();
+        writer.WriteLine("Options:");
+        writer.WriteLine("  --from, --repo <src>     Repository URL or local path (default from miryo.config)");
+        writer.WriteLine("  --to, --dest <dir>       Destination directory for toolchain installation");
+        writer.WriteLine("  --version <ver>          Target package or toolchain version");
+        writer.WriteLine("  --platform <rid>         Target platform RID (e.g. linux-x64, win-x64)");
+        writer.WriteLine("  --build-from-source      Force building from toolchain.build.json source manifest");
+        writer.WriteLine("  --no-deps                Skip installing component dependencies");
+        writer.WriteLine("  --config <path>          Specify manager configuration file");
+        writer.WriteLine("  --color <mode>           Control ANSI colored output (auto, always, never)");
+        writer.WriteLine("  -h, --help               Show this help text");
+    }
+
+    /// <summary> Writes CLI usage information for <c>miryo build</c> to <paramref name="writer"/>. </summary>
     private static void PrintBuildUsage(TextWriter writer)
     {
         writer.WriteLine("Usage: miryo build [path] [options]");
         writer.WriteLine();
         writer.WriteLine("Options:");
-        writer.WriteLine("  -p, --project <name>  Build only the specified project and its dependencies");
-        writer.WriteLine("  --all                 Build all projects in the workspace");
-        writer.WriteLine("  --exclude <name>      Exclude specific projects from being built");
-        writer.WriteLine("  -np, --no-project     Compile directory source files without requiring a .mhpr file");
-        writer.WriteLine("  --stop-at-il          Compile up to Maho Intermediate Language (IL) and halt");
-        writer.WriteLine("  --check               Verify syntax and semantics without code generation");
-        writer.WriteLine("  -o, --output <dir>    Set output directory destination");
-        writer.WriteLine("  --color <mode>        Control ANSI colored diagnostics (auto, always, never)");
-        writer.WriteLine("  --config <path>       Specify toolchain configuration file (default: miryo.config)");
-        writer.WriteLine("  -h, --help            Show this help text");
+        writer.WriteLine("  -p, --project <name>    Build only the specified project and its dependencies");
+        writer.WriteLine("  -w, --workspace <name>  Build all projects within a specific nested workspace");
+        writer.WriteLine("  --profile <name>        Apply a named profile from .mrws Profiles");
+        writer.WriteLine("  --all                   Build all projects in the workspace");
+        writer.WriteLine("  --exclude <name>        Exclude specific projects from being built");
+        writer.WriteLine("  -np, --no-project       Compile directory source files without requiring a .mhpr file");
+        writer.WriteLine("  --stop-at-il            Compile up to Maho Intermediate Language (IL) and halt");
+        writer.WriteLine("  --check                 Verify syntax and semantics without code generation");
+        writer.WriteLine("  -o, --output <dir>      Set output directory destination");
+        writer.WriteLine("  --color <mode>          Control ANSI colored diagnostics (auto, always, never)");
+        writer.WriteLine("  --config <path>         Specify toolchain configuration file (default: miryo.config)");
+        writer.WriteLine("  -h, --help              Show this help text");
     }
 
     private const string AnsiReset = "\u001b[0m";
@@ -2060,6 +1014,7 @@ public static class MiryoCommandLine
     private const string AnsiGreen = "\u001b[32;1m";
     private const string AnsiYellow = "\u001b[33;1m";
 
+    /// <summary> Determines whether ANSI color formatting is enabled based on <paramref name="colorMode"/>, stream redirection, and <c>NO_COLOR</c>. </summary>
     private static bool ShouldUseColors(string? colorMode) => colorMode switch
     {
         "never" or "false" or "off" => false,
@@ -2069,16 +1024,21 @@ public static class MiryoCommandLine
         _ => Environment.GetEnvironmentVariable("NO_COLOR") == null
     };
 
+    /// <summary> Wraps <paramref name="text"/> in ANSI green formatting when <paramref name="useColors"/> is enabled. </summary>
     private static string FormatSuccess(string text, bool useColors) => useColors ? $"{AnsiGreen}{text}{AnsiReset}" : text;
+    /// <summary> Wraps <paramref name="text"/> in ANSI red formatting when <paramref name="useColors"/> is enabled. </summary>
     private static string FormatFailed(string text, bool useColors) => useColors ? $"{AnsiRed}{text}{AnsiReset}" : text;
+    /// <summary> Wraps an error label in ANSI red formatting when <paramref name="useColors"/> is enabled. </summary>
     private static string FormatError(string text, bool useColors) => useColors ? $"{AnsiRed}{text}{AnsiReset}" : text;
 
+    /// <summary> Formats a <c>succeeded</c> or <c>failed</c> status label with optional ANSI color. </summary>
     private static string FormatStatus(bool success, bool useColors)
     {
         string text = success ? "succeeded" : "failed";
         return success ? FormatSuccess(text, useColors) : FormatFailed(text, useColors);
     }
 
+    /// <summary> Writes a padded pipeline stage label to <paramref name="writer"/> without a trailing newline. </summary>
     private static void StartPipelineStage(TextWriter writer, string stage)
     {
         const int ColumnWidth = 42;
@@ -2087,6 +1047,7 @@ public static class MiryoCommandLine
         writer.Flush();
     }
 
+    /// <summary> Completes the current pipeline stage line with its colored status and formatted elapsed duration. </summary>
     private static void CompletePipelineStage(TextWriter writer, bool success, TimeSpan elapsed, bool useColors)
     {
         string status = success

@@ -273,11 +273,11 @@ public sealed class ModifierValidationTests
 
             public struct Impl : IService
             {
-                private int32 raw;
+                private int32 val;
 
                 public func IService.Run(this&) -> () { }
                 internal func IService.Helper(this&) -> () { }
-                public int32 IService.Value { protected get { return this.raw; } }
+                public int32 IService.Value { protected get { return this.val; } }
             }
             """);
 
@@ -296,10 +296,10 @@ public sealed class ModifierValidationTests
 
             public struct Impl : IService
             {
-                private int32 raw;
+                private int32 val;
 
                 public func Run(this&) -> () { }
-                public int32 Value { public get { return this.raw; } }
+                public int32 Value { public get { return this.val; } }
             }
             """);
 

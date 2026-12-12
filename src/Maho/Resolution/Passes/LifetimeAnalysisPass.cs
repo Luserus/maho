@@ -43,9 +43,32 @@ internal sealed class LifetimeAnalysisPass : ResolutionPass
             AnalyzeLambdaBody(context, entry.Lambda, entry.Scope, entry.ContainingFunction);
         }
 
-        // Property accessors need synthetic receiver/value storage roots.  Those are not yet
-        // symbols in the resolved model, so they intentionally wait for the receiver lowering
-        // slice rather than being analysed with guessed identities.
+        foreach (var prop in context.PropertySymbols)
+        {
+            if (prop.Flags.HasFlag(FunctionFlags.Intrinsic) || prop.Syntax?.Body is not { } propBody)
+                continue;
+
+            var propScope = context.GetSyntaxScope(prop.Syntax, prop.EnclosingScope);
+            foreach (var acc in propBody.Accessors)
+            {
+                if (acc.Body is not null && acc.Body is not FunctionEmptyBody)
+                {
+                    var accScope = context.GetSyntaxScope(acc.Body, propScope);
+                    var accBody = new OwnershipLowerer(context).LowerPropertyAccessor(prop, acc, accScope);
+                    AnalyzeOwnershipBody(context, accBody, storeFactsFor: null);
+                }
+            }
+        }
+
+        foreach (var global in context.GlobalVariableSymbols)
+        {
+            if (global.Syntax?.Declarator.Initializer?.Initializer is { } initExpr)
+            {
+                var globalScope = context.GetSyntaxScope(global.Syntax, global.EnclosingScope);
+                var globalBody = new OwnershipLowerer(context).LowerGlobalInitializer(global, initExpr, globalScope);
+                AnalyzeOwnershipBody(context, globalBody, storeFactsFor: null);
+            }
+        }
     }
 
     /// <summary>
@@ -63,12 +86,18 @@ internal sealed class LifetimeAnalysisPass : ResolutionPass
         AnalyzeOwnershipBody(context, body, containingSymbol);
     }
 
+    /// <summary>
+    /// Lowers a lambda expression into an ownership body and runs ownership analyses without persisting move facts.
+    /// </summary>
     private static void AnalyzeLambdaBody(ResolutionContext context, LambdaExpression lambda, Scope scope, SymbolHandle containingFunction)
     {
         var body = new OwnershipLowerer(context).LowerLambda(lambda, scope, containingFunction);
         AnalyzeOwnershipBody(context, body, storeFactsFor: null);
     }
 
+    /// <summary>
+    /// Runs move, borrow, borrow-escape, and drop-elaboration analyses on an ownership body, optionally caching move facts on <paramref name="storeFactsFor"/>.
+    /// </summary>
     private static void AnalyzeOwnershipBody(ResolutionContext context, Ownership.OwnershipBody body, SymbolHandle? storeFactsFor)
     {
         var facts = new MoveAnalysis(context, body).Analyze();

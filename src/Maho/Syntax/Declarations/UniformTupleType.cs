@@ -15,6 +15,7 @@ internal sealed class UniformTupleType : TypeSyntax
     /// <summary> Closing parenthesis token. </summary>
     public Token CloseParen { get; }
 
+    /// <summary> Creates one uniform tuple type node. </summary>
     public UniformTupleType(TypeSyntax elementType, Token openParen, SeparatedSyntaxList<SimpleName> elements, Token closeParen)
     {
         ElementType = elementType;

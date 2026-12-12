@@ -7,6 +7,7 @@ internal sealed class TemporaryStorageSymbol : Symbol
 {
     public TypeRef Type { get; }
 
+    /// <summary>Initializes a new synthetic temporary storage variable symbol with the given <paramref name="type"/>.</summary>
     public TemporaryStorageSymbol(SymbolID id, Scope enclosingScope, TypeRef type)
         : base(id, new SymbolPart("$temp"), enclosingScope)
     {
