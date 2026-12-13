@@ -1221,30 +1221,6 @@ internal sealed partial class DeclarationResolutionPass
                string.Equals(System.IO.Path.GetFileName(path), entryOption, System.StringComparison.OrdinalIgnoreCase);
     }
 
-    /// <summary>Validates that <c>This</c> generic parameters are declared only on interfaces or methods.</summary>
-    private void ValidateThisGenericParameters()
-    {
-        foreach (var gp in context.GenericParameterSymbols)
-        {
-            if (gp.ParameterKind is not GenericParameterKind.This)
-                continue;
-
-            bool validOwner = gp.GenericSymbol switch
-            {
-                TypeSymbol ts => ts.TypeKind == TypeKind.Interface,
-                NestedTypeSymbol nts => nts.TypeKind == TypeKind.Interface,
-                MethodSymbol => true,
-                _ => false
-            };
-
-            if (!validOwner)
-            {
-                var span = gp.Syntax?.ValueKindToken?.Span ?? gp.Syntax?.GetSpan() ?? default;
-                context.Diagnostics.ReportInvalidThisGenericParameterPlacement(span, gp.Name.Text, gp.Syntax?.GetSource());
-            }
-        }
-    }
-
     /// <summary>
     /// Validates that every explicit default type on a generic parameter satisfies <c>Sized</c>/<c>Unsized</c>
     /// requirements and all declared generic constraints.
@@ -1253,11 +1229,11 @@ internal sealed partial class DeclarationResolutionPass
     {
         foreach (var gp in context.GenericParameterSymbols)
         {
-            if (gp.DefaultType is not { } def || !def.IsResolved)
+            if (gp.DefaultType is not { } def || !def.IsResolved || def.ContainsSelf())
                 continue;
 
             var span = gp.Syntax?.DefaultType?.GetSpan() ?? gp.Syntax?.GetSpan() ?? default;
-            if (gp.ParameterKind is GenericParameterKind.Type or GenericParameterKind.This && gp.RequiresSized(context) && !def.IsSized(context))
+            if (gp.ParameterKind == GenericParameterKind.Type && gp.RequiresSized(context) && !def.IsSized(context))
             {
                 context.Diagnostics.ReportGenericConstraintNotSized(
                     span,
@@ -1268,7 +1244,7 @@ internal sealed partial class DeclarationResolutionPass
                     gp.Syntax?.GetSource());
             }
 
-            if (gp.ParameterKind is GenericParameterKind.Type or GenericParameterKind.This && gp.RequiresUnsized(context) && !def.IsKnownUnsized(context))
+            if (gp.ParameterKind == GenericParameterKind.Type && gp.RequiresUnsized(context) && !def.IsKnownUnsized(context))
             {
                 context.Diagnostics.ReportGenericConstraintNotSized(
                     span,
@@ -1576,6 +1552,19 @@ internal sealed partial class DeclarationResolutionPass
         if (type.SpecialType is GenericSemanticType gen)
         {
             foreach (var arg in gen.TypeArguments)
+            {
+                if (arg.SpecialType is LifetimeSemanticType lt && !IsGroundedLiteralLifetime(lt.Lifetime, declaredLtParams))
+                    return true;
+                if (HasUngroundedLiteralBorrowLifetime(arg, declaredLtParams))
+                    return true;
+            }
+        }
+
+        if (type.SpecialType is ProjectionSemanticType proj)
+        {
+            if (HasUngroundedLiteralBorrowLifetime(proj.ReceiverType, declaredLtParams))
+                return true;
+            foreach (var arg in proj.TypeArguments)
             {
                 if (arg.SpecialType is LifetimeSemanticType lt && !IsGroundedLiteralLifetime(lt.Lifetime, declaredLtParams))
                     return true;

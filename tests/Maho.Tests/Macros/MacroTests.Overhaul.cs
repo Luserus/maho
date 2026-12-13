@@ -179,6 +179,7 @@ public sealed partial class MacroTests
         Assert.False(libCompilation.HasErrors, string.Join("\n", libCompilation.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
 
         var okApp = Compilation.FromSource($$"""
+            extern alias LibAlias;
             using LibMacros;
 
             namespace LocalNs
@@ -192,20 +193,22 @@ public sealed partial class MacroTests
             public func Main() -> int32
             {
                 let a: int32 = $pubAdd(1, 2);
-                let b: int32 = $MacroLib::LibMacros.pubAdd(3, 4);
+                let b: int32 = $LibAlias::LibMacros.pubAdd(3, 4);
                 let c: int32 = $LocalNs.localMul(2, 5);
                 return a + b + c;
             }
-            """, "App.mh", referencedCompilations: [libCompilation]);
+            """, "App.mh", options: new CompilationOptions { ReferencedAliases = ["global,LibAlias"] }, referencedCompilations: [libCompilation]);
 
         Assert.False(okApp.HasErrors, string.Join("\n", okApp.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
 
         var badAccess = Compilation.FromSource($$"""
+            extern alias LibAlias;
+
             public func Main() -> int32
             {
-                return $MacroLib::LibMacros.internalOnly(1i32);
+                return $LibAlias::LibMacros.internalOnly(1i32);
             }
-            """, "BadApp.mh", referencedCompilations: [libCompilation]);
+            """, "BadApp.mh", options: new CompilationOptions { ReferencedAliases = ["LibAlias"] }, referencedCompilations: [libCompilation]);
 
         Assert.True(badAccess.HasErrors);
         Assert.Contains(badAccess.Diagnostics, d => d.Code == "MH0605");

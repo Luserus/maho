@@ -424,20 +424,6 @@ internal sealed class OwnershipTypeClassifier
             NestedTypeSymbol nts => nts.GenericParameters,
             _ => []
         };
-        TypeKind? kind = sym switch
-        {
-            TypeSymbol ts => ts.TypeKind,
-            NestedTypeSymbol nts => nts.TypeKind,
-            _ => null
-        };
-        if (kind == TypeKind.Interface)
-        {
-            foreach (var gpH in genParams)
-            {
-                if (context.GetGenericParameterSymbol(gpH) is { ParameterKind: GenericParameterKind.This })
-                    return TypeRef.Resolved(gpH);
-            }
-        }
 
         return genParams.Count > 0
             ? TypeRef.Generic(parentHandle, sym?.Name.Text ?? string.Empty, [.. genParams.Select(TypeRef.Resolved)])

@@ -25,18 +25,21 @@ public sealed partial class SemanticModel
             NestedTypeSymbol nt => $"{nt.TypeKind.ToString().ToLowerInvariant()} {ResolutionContext.GetQualifiedSymbolName(nt, ctx, includeModule: true)}{FormatGenericParameterList(nt.GenericParameters)}{FormatWhereClauses(nt.GenericParameters)}",
             GlobalVariableSymbol g => $"(global) {FormatVariableDeclaration(g.Flags, g.Type, ResolutionContext.GetQualifiedSymbolName(g, ctx, includeModule: true))}",
             LocalVariableSymbol lv => $"(local) {FormatVariableDeclaration(lv.Flags, lv.Type, lv.Name.Text)}",
-            ConstantSymbol c => $"(constant) {FormatHoverType(c.Type)} {ResolutionContext.GetQualifiedSymbolName(c, ctx, includeModule: true)}",
+            ConstantSymbol c => $"(constant) {ResolutionContext.GetQualifiedSymbolName(c, ctx, includeModule: true)}: {FormatHoverType(c.Type)}",
             FieldSymbol fld => $"(field) {FormatVariableDeclaration(fld.Flags, fld.Type, ResolutionContext.GetQualifiedSymbolName(fld, ctx, includeModule: true))}",
             ParameterSymbol p => $"(parameter) {FormatParameterDeclaration(p, includeReceiverType: true)}",
-            PropertySymbol prop => $"(property) {FormatHoverType(prop.Type)} {ResolutionContext.GetQualifiedSymbolName(prop, ctx, includeModule: true)}",
+            PropertySymbol prop => $"(property) {ResolutionContext.GetQualifiedSymbolName(prop, ctx, includeModule: true)}: {FormatHoverType(prop.Type)}",
             EnumVariantSymbol ev => $"(variant) {ResolutionContext.GetQualifiedSymbolName(ev, ctx, includeModule: true)}",
+            UnionVariantSymbol uv => $"(variant) {(uv.ContainingType != default ? $"{ResolutionContext.GetQualifiedSymbolName(uv.ContainingType, ctx, includeModule: true)}.{uv.Name.Text}" : uv.Name.Text)}: {FormatHoverType(uv.Type)}",
             MacroSymbol macro => $"(macro) ${macro.Name.Text}",
             ProcMacroSymbol pm => FormatProcMacroSignature(pm),
             GenericParameterSymbol gp => FormatGenericParameterHover(gp),
             AttributeSymbol attr => $"attribute {ResolutionContext.GetQualifiedSymbolName(attr, ctx, includeModule: true)}",
             NestedAttributeSymbol nattr => $"attribute {ResolutionContext.GetQualifiedSymbolName(nattr, ctx, includeModule: true)}",
             ExtensionSymbol ext => $"extension{FormatGenericParameterList(ext.GenericParameters)} {FormatHoverType(ext.TargetTypeRef)}{FormatWhereClauses(ext.GenericParameters)}",
-            AliasSymbol a => $"alias {ResolutionContext.GetAliasDeclarationQualifiedName(a, ctx, includeModule: true)}{FormatGenericParameterList(a.GenericParameters)}{FormatWhereClauses(a.GenericParameters)} = {FormatHoverType(a.Target)}",
+            AliasSymbol a => a.IsAbstractAssociatedType
+                ? $"alias {ResolutionContext.GetAliasDeclarationQualifiedName(a, ctx, includeModule: true)}{FormatGenericParameterList(a.GenericParameters)}{(a.AssociatedBounds.Count > 0 ? $" : {string.Join(", ", a.AssociatedBounds.Select(b => FormatHoverType(b)))}" : "")}{FormatWhereClauses(a.GenericParameters)}"
+                : $"alias {ResolutionContext.GetAliasDeclarationQualifiedName(a, ctx, includeModule: true)}{FormatGenericParameterList(a.GenericParameters)}{FormatWhereClauses(a.GenericParameters)} = {FormatHoverType(a.Target)}",
             LabelSymbol lbl => $"(label) {lbl.Name.Text}",
             _ => symbol.Name.Text
         };
@@ -71,7 +74,7 @@ public sealed partial class SemanticModel
             ? $"<{string.Join(", ", gps.Select(gp => gp.Identifier.Value))}>"
             : "";
         string paramPart = string.Join(", ", pm.Parameters.Select(p =>
-            $"{p.Declarator.Type} {GetNameText(p.Declarator.Identifier)}"));
+            $"{GetNameText(p.Declarator.Identifier)}: {p.Declarator.Type}"));
         return $"procmacro{kindPart} {prefix}{pm.Name.Value}{genPart}({paramPart}) -> {pm.ReturnType}";
     }
 
@@ -175,8 +178,6 @@ public sealed partial class SemanticModel
     private string FormatGenericParameterSignature(GenericParameterSymbol gp)
     {
         var sb = new System.Text.StringBuilder();
-        if (gp.ParameterKind == GenericParameterKind.This)
-            sb.Append("this ");
         sb.Append(gp.Name.Text);
         if (gp.ParameterKind == GenericParameterKind.Integer)
             sb.Append(" : int");
@@ -188,9 +189,7 @@ public sealed partial class SemanticModel
             sb.Append(" : char");
         if (gp.IsVariadic)
             sb.Append("...");
-        if (gp.HasSelfDefault)
-            sb.Append(" = this");
-        else if (gp.DefaultType is { } dt && !dt.IsError && !dt.IsUnresolved)
+        if (gp.DefaultType is { } dt && !dt.IsError && !dt.IsUnresolved)
             sb.Append(" = ").Append(FormatHoverType(dt));
         return sb.ToString();
     }
@@ -235,7 +234,7 @@ public sealed partial class SemanticModel
             : string.Empty;
     }
 
-    /// <summary> Formats a variable or field declaration with <c>static</c>/<c>mut</c> modifiers, qualified type, and name. </summary>
+    /// <summary> Formats a variable or field declaration with <c>static</c>/<c>mut</c> modifiers, name, and qualified type (<c>name: Type</c>). </summary>
     private string FormatVariableDeclaration(VariableFlags flags, TypeRef type, string name)
     {
         var prefix = new List<string>();
@@ -244,7 +243,7 @@ public sealed partial class SemanticModel
         if (flags.HasFlag(VariableFlags.Mut) && type.SpecialType is not AliasSemanticType { IsMutable: true })
             prefix.Add("mut");
         string modifiers = prefix.Count > 0 ? string.Join(" ", prefix) + " " : string.Empty;
-        return $"{modifiers}{FormatHoverType(type)} {name}";
+        return $"{modifiers}{name}: {FormatHoverType(type)}";
     }
 
     /// <summary> Formats a comma-separated parameter list from the given parameter symbol handles. </summary>
@@ -260,7 +259,7 @@ public sealed partial class SemanticModel
         if (p.IsReceiver)
         {
             if (includeReceiverType)
-                return $"{FormatHoverType(p.Type)} this";
+                return $"this: {FormatHoverType(p.Type)}";
 
             return p.ReceiverKind switch
             {
@@ -277,7 +276,7 @@ public sealed partial class SemanticModel
             };
         }
 
-        return $"{FormatHoverType(p.Type)} {p.Name.Text}";
+        return $"{p.Name.Text}: {FormatHoverType(p.Type)}";
     }
 
     /// <summary> Returns the fully module-qualified type string for a symbol, or <see langword="null"/> if not typed. </summary>
@@ -545,7 +544,7 @@ public sealed partial class SemanticModel
                         var ad = topAlias.Alias;
                         var span = ad.GetSpan() ?? default;
                         var nameSpan = ad.Name.GetSpan() ?? span;
-                        AddDocumentSymbol(results, GetNameText(ad.Name), "type", span, nameSpan, ad.Target.ToString());
+                        AddDocumentSymbol(results, GetNameText(ad.Name), "type", span, nameSpan, ad.Target?.ToString());
                         break;
                     }
                 case TopLevelExtensionDeclaration topExt:

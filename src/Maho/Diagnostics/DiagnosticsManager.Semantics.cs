@@ -478,23 +478,23 @@ internal sealed partial class DiagnosticsManager
     {
         string betweenText = FormatBetweenClause(candidates);
         string msg = betweenText.Length > 0
-            ? $"ambiguous reference '{moduleName}::{memberName}' matches multiple imported modules named '{moduleName}' {betweenText}; assign an alias to the compiler reference and import it with 'extern using <Alias>;'"
-            : $"ambiguous reference '{moduleName}::{memberName}' matches multiple imported modules named '{moduleName}'; assign an alias to the compiler reference and import it with 'extern using <Alias>;'";
+            ? $"ambiguous reference '{moduleName}::{memberName}' matches multiple imported modules named '{moduleName}' {betweenText}; assign an alias to the compiler reference and import it with 'extern alias <Alias>;'"
+            : $"ambiguous reference '{moduleName}::{memberName}' matches multiple imported modules named '{moduleName}'; assign an alias to the compiler reference and import it with 'extern alias <Alias>;'";
         var builder = BuildError("MH0575", msg, span, source)
             .WithPrimaryLabel(span, betweenText.Length > 0 ? $"ambiguous {betweenText}" : $"multiple imported '{moduleName}' modules export '{memberName}'", source);
         AddCandidateLabels(builder, candidates);
-        builder.WithHelp($"pass an alias when referencing the project and add 'extern using <Alias>;' then use '<Alias>::{memberName}'")
+        builder.WithHelp($"pass an alias when referencing the project and add 'extern alias <Alias>;' then use '<Alias>::{memberName}'")
             .Report();
     }
 
-    /// <summary> Reports an <c>extern using</c> directive referencing an undefined compiler module alias. </summary>
+    /// <summary> Reports an <c>extern alias</c> directive referencing an undefined compiler module alias. </summary>
     public void ReportUndefinedExternModuleAlias(
         TextSpan span,
         string aliasName,
         SourceText? source = null) =>
         BuildError("MH0576", $"extern module alias '{aliasName}' is not defined by the compilation references", span, source)
             .WithPrimaryLabel(span, $"'{aliasName}' is not a known compiler module alias", source)
-            .WithHelp($"pass '--reference-project {aliasName}=<path>' (or alias it in .mhpr ProjectsReferenced) before using 'extern using {aliasName};'")
+            .WithHelp($"pass '--reference-project {aliasName}=<path>' (or alias it in .mhpr ProjectsReferenced) before using 'extern alias {aliasName};'")
             .Report();
 
     /// <summary> Reports conflicting interface conformances on the same type definition, base clause, or module. </summary>
@@ -580,50 +580,99 @@ internal sealed partial class DiagnosticsManager
             .WithHelp(help)
             .Report();
 
-    /// <summary> Reports an invalid declaration site for a <c>: this</c> generic parameter. </summary>
-    public void ReportInvalidThisGenericParameterPlacement(
-        TextSpan span,
-        string paramName,
-        SourceText? source = null) =>
-        BuildError("MH0584", $"': this' generic parameter '{paramName}' can only be declared on an interface or method", span, source)
-            .WithPrimaryLabel(span, $"invalid ': this' generic parameter on non-interface type or standalone function", source)
-            .WithHelp("move ': this' onto an interface or method generic parameter list, or use a regular type parameter")
-            .Report();
-
-    /// <summary> Reports a type argument that does not strictly match the implementing or constrained <c>this</c> type. </summary>
-    public void ReportThisGenericArgumentMismatch(
-        TextSpan span,
-        string paramName,
-        string targetName,
-        string expectedType,
-        string actualType,
-        SourceText? source = null) =>
-        BuildError("MH0585", $"type argument '{actualType}' for 'this' parameter '{paramName}' on '{targetName}' must exactly match '{expectedType}'", span, source)
-            .WithPrimaryLabel(span, $"expected '{expectedType}', got '{actualType}'", source)
-            .WithHelp($"pass '{expectedType}' for '{paramName}' (exact type identity is required, not a base type or unrelated type)")
-            .Report();
-
-    /// <summary> Reports an unparameterized reference to a <c>: this</c> generic interface outside a base clause or generic constraint. </summary>
-    public void ReportMissingExplicitThisTypeArgument(
-        TextSpan span,
-        string ifaceName,
-        string paramName,
-        SourceText? source = null) =>
-        BuildError("MH0586", $"interface '{ifaceName}' requires an explicit type argument for 'this' parameter '{paramName}'", span, source)
-            .WithPrimaryLabel(span, $"missing concrete type argument for '{paramName}'", source)
-            .WithHelp($"specify the concrete type explicitly, e.g. '{ifaceName}<MyType>'")
-            .Report();
-
-    /// <summary> Reports calling a generic method with a <c>: this</c> type parameter on a type-erased <c>dyn</c> receiver. </summary>
-    public void ReportDynThisGenericMethodCallNotAllowed(
+    /// <summary> Reports calling a method whose signature uses <c>self</c> on a type-erased <c>dyn</c> receiver. </summary>
+    public void ReportDynSelfMethodCallNotAllowed(
         TextSpan span,
         string methodName,
         string ifaceName,
         SourceText? source = null) =>
-        BuildError("MH0587", $"cannot call method '{methodName}' requiring a ': this' generic parameter on type-erased 'dyn {ifaceName}'", span, source)
-            .WithPrimaryLabel(span, $"concrete type for ': this' parameter is only known in runtime metadata", source)
-            .WithHelp($"declare the ': this' parameter on interface '{ifaceName}<T : this>' or call '{methodName}' on a statically known type")
+        BuildError("MH0587", $"cannot call method '{methodName}' referencing 'self' on type-erased 'dyn {ifaceName}'", span, source)
+            .WithPrimaryLabel(span, $"'self' makes '{methodName}' not dispatchable through 'dyn {ifaceName}'", source)
+            .WithHelp($"call '{methodName}' on a statically known implementing type instead of type-erased 'dyn {ifaceName}'")
             .Report();
+
+    /// <summary> Reports an invalid use of the <c>self</c> keyword outside a type, extension, or interface context. </summary>
+    public void ReportInvalidSelfTypeUsage(
+        TextSpan span,
+        string contextDescription,
+        SourceText? source = null) =>
+        BuildError("MH0613", $"'self' cannot be used {contextDescription}", span, source)
+            .WithPrimaryLabel(span, $"'self' has no enclosing type or interface {contextDescription}", source)
+            .WithHelp("use 'self' only inside a struct, class, enum, union, interface, or extension declaration")
+            .Report();
+
+    /// <summary> Reports an abstract associated <c>alias</c> without <c>= Target</c> outside an interface declaration. </summary>
+    public void ReportAbstractAliasOutsideInterface(
+        TextSpan span,
+        string aliasName,
+        SourceText? source = null) =>
+        BuildError("MH0614", $"alias '{aliasName}' must specify a target type '= <Type>'", span, source)
+            .WithPrimaryLabel(span, "abstract 'alias' without '= <Type>' is only allowed in an interface", source)
+            .WithHelp($"add '= <Type>' to alias '{aliasName}' or move it inside an 'interface' declaration")
+            .Report();
+
+    /// <summary> Reports an associated type implementation violating a bound declared on the interface's associated type. </summary>
+    public void ReportAssociatedTypeBoundViolation(
+        TextSpan span,
+        string ownerName,
+        string assocName,
+        string targetType,
+        string requiredBound,
+        SourceText? source = null,
+        TextSpan? ifaceSpan = null,
+        SourceText? ifaceSource = null)
+    {
+        var builder = BuildError("MH0615", $"associated type '{ownerName}.{assocName}' ('{targetType}') does not satisfy bound '{requiredBound}'", span, source)
+            .WithPrimaryLabel(span, $"'{targetType}' does not satisfy '{requiredBound}'", source);
+        if (ifaceSpan is { } ispan && ifaceSource is not null)
+            builder.WithSecondaryLabel(ispan, $"bound '{requiredBound}' declared here", ifaceSource);
+        builder.Report();
+    }
+
+    /// <summary> Reports an associated type implementation whose generic signature or constraints do not match the interface declaration. </summary>
+    public void ReportAssociatedTypeSignatureMismatch(
+        TextSpan span,
+        string ownerName,
+        string ifaceName,
+        string assocName,
+        string detail,
+        SourceText? source = null,
+        TextSpan? ifaceSpan = null,
+        SourceText? ifaceSource = null)
+    {
+        var builder = BuildError("MH0616", $"associated type '{ownerName}.{assocName}' does not match '{ifaceName}.{assocName}': {detail}", span, source)
+            .WithPrimaryLabel(span, detail, source);
+        if (ifaceSpan is { } ispan && ifaceSource is not null)
+            builder.WithSecondaryLabel(ispan, $"'{ifaceName}.{assocName}' declared here", ifaceSource);
+        builder.Report();
+    }
+
+    /// <summary> Reports an ambiguous associated type projection across multiple interface bounds. </summary>
+    public void ReportAmbiguousAssociatedType(
+        TextSpan span,
+        string targetName,
+        string assocName,
+        IReadOnlyList<string> candidateInterfaces,
+        SourceText? source = null) =>
+        BuildError("MH0617", $"associated type '{assocName}' on '{targetName}' is ambiguous across multiple interfaces ({string.Join(", ", candidateInterfaces)})", span, source)
+            .WithPrimaryLabel(span, $"ambiguous associated type '{assocName}'", source)
+            .WithHelp($"disambiguate with '({targetName} as {(candidateInterfaces.Count > 0 ? candidateInterfaces[0] : "Interface")}).{assocName}'")
+            .Report();
+
+    /// <summary> Reports an invalid or unresolved associated type projection. </summary>
+    public void ReportInvalidAssociatedTypeProjection(
+        TextSpan span,
+        string message,
+        string label,
+        SourceText? source = null,
+        string? help = null)
+    {
+        var builder = BuildError("MH0618", message, span, source)
+            .WithPrimaryLabel(span, label, source);
+        if (!string.IsNullOrEmpty(help))
+            builder.WithHelp(help);
+        builder.Report();
+    }
 
     /// <summary> Reports <c>new</c> creation when allocation arguments or type arguments do not match any user operator and no compiler fallback applies. </summary>
     public void ReportNoMatchingAllocationOperator(

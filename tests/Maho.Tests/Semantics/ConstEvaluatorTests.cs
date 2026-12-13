@@ -132,6 +132,8 @@ public sealed class ConstEvaluatorTests
         Assert.False(libCompilation.HasErrors, string.Join("\n", libCompilation.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
 
         var appCompilation = Compilation.FromSource("""
+            extern alias ProcMacroLib;
+
             public procmacro $inner(input: TokenStream) -> TokenStream
             {
                 return $Quote { ($input + 1) };
@@ -149,7 +151,7 @@ public sealed class ConstEvaluatorTests
                 let b: int32 = $outer(4);
                 return a + b;
             }
-            """, "App.mh", referencedCompilations: [libCompilation]);
+            """, "App.mh", options: new CompilationOptions { ReferencedAliases = ["global,ProcMacroLib"] }, referencedCompilations: [libCompilation]);
 
         Assert.False(appCompilation.HasErrors, string.Join("\n", appCompilation.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
 

@@ -127,7 +127,7 @@ internal sealed class SemanticTokenClassifier
 
             case ExternUsingDirective extUsing:
                 AddToken(extUsing.ExternKeyword, "keyword", priority: 110);
-                AddToken(extUsing.UsingKeyword, "keyword", priority: 110);
+                AddToken(extUsing.AliasKeyword, "keyword", priority: 110);
                 EmitNamedAs(extUsing.AliasName, "namespace", modifiers: null, priority: 105);
                 return;
 
@@ -319,12 +319,18 @@ internal sealed class SemanticTokenClassifier
                 return;
 
             case AliasDeclaration alias:
+                ClassifyAttributeLists(alias.Attributes);
+                ClassifyModifierTokens(alias.Modifiers);
                 AddToken(alias.Keyword, "keyword", priority: 110);
                 EmitDeclarationNamed(alias.Name, "type", ["declaration"]);
+                if (alias.Bounds is not null)
+                    CollectAstDeclarationsAndKeywords(alias.Bounds);
                 foreach (var c in alias.Constraints)
                     CollectAstDeclarationsAndKeywords(c);
-                AddToken(alias.EqualsToken, "operator", priority: 100);
-                CollectAstDeclarationsAndKeywords(alias.Target);
+                if (alias.EqualsToken is { } eqTok)
+                    AddToken(eqTok, "operator", priority: 100);
+                if (alias.Target is { } aliasTarget)
+                    CollectAstDeclarationsAndKeywords(aliasTarget);
                 return;
 
             case ExtensionDeclaration ext:
@@ -510,6 +516,10 @@ internal sealed class SemanticTokenClassifier
                     AddToken(st.Name, "keyword", priority: 110);
                 return;
 
+            case SelfType selfType:
+                AddToken(selfType.Keyword, "keyword", priority: 110);
+                return;
+
             case FunctionTypeSyntax fts:
                 AddToken(fts.FuncKeyword, "keyword", priority: 110);
                 foreach (var pt in fts.ParameterTypes)
@@ -563,11 +573,6 @@ internal sealed class SemanticTokenClassifier
                 AddToken(tcc.GenericParameter.Name, "typeParameter", priority: 105);
                 foreach (var c in tcc.Constraints)
                     CollectAstDeclarationsAndKeywords(c);
-                return;
-
-            case DerivedGenericArgumentSyntax derived:
-                AddToken(derived.DerivedKeyword, "keyword", priority: 110);
-                CollectAstDeclarationsAndKeywords(derived.TargetType);
                 return;
 
             case ConformanceQualifiedType conf:
@@ -635,6 +640,10 @@ internal sealed class SemanticTokenClassifier
                 AddToken(defExpr.DefaultKeyword, "keyword", priority: 110);
                 if (defExpr.ExplicitType is not null)
                     CollectAstDeclarationsAndKeywords(defExpr.ExplicitType);
+                return;
+
+            case SelfExpression selfExpr:
+                AddToken(selfExpr.Keyword, "keyword", priority: 110);
                 return;
 
             case IfExpression ifExpr:
@@ -1064,7 +1073,6 @@ internal sealed class SemanticTokenClassifier
     {
         var name = qualifier.Value;
         if (context.GlobalNamespace.Next.ContainsKey(new SymbolPart(qualifier)) ||
-            context.ModulesByName.ContainsKey(name) ||
             context.ExternAliasesByName.ContainsKey(name))
         {
             return "namespace";

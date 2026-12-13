@@ -328,7 +328,7 @@ public sealed partial class ExpressionResolutionTests
 
             public struct Arena;
 
-            public interface New<TArg, TTarget : this = this>
+            public interface New<TArg, TTarget = self>
             {
                 [OperatorFunction("New")]
                 func New(arg: TArg) -> TTarget;

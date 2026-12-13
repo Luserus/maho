@@ -172,7 +172,7 @@ public sealed partial class IntrinsicDiscoveryTests
                 [IntrinsicType("Int64")] public struct Int64;
                 [IntrinsicType("NUInt")] public struct NUInt;
 
-                using usize = NUInt;
+                alias usize = NUInt;
 
                 [IntrinsicType("Slice")]
                 public struct Slice<T, D : int = 1>;

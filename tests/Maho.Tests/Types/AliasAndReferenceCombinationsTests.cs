@@ -122,13 +122,13 @@ public sealed class AliasAndReferenceCombinationsTests
         }
 
         [IntrinsicType("ValueType")]
-        public unsealed struct ValType : AddressOf<(derive ValType)&>, AddressOfMut<(derive ValType) mut&>
+        public unsealed struct ValType : AddressOf<self&>, AddressOfMut<self mut&>
         {
             [IntrinsicFunction("ValueType.AddressOf()")]
-            func AddressOf.AddressOf(this&) -> ValType&;
+            func AddressOf.AddressOf(this&) -> self&;
 
             [IntrinsicFunction("ValueType.AddressOfMut()")]
-            func AddressOfMut.AddressOf(this mut&) -> ValType mut&;
+            func AddressOfMut.AddressOf(this mut&) -> self mut&;
         }
 
         [IntrinsicType("Struct")]
@@ -674,7 +674,7 @@ public sealed class AliasAndReferenceCombinationsTests
     public void LocalsOnlyAliases_RejectedOutsideLocals_MH0592_AndAsExtensionTarget_MH0593()
     {
         var nonLocalSource = Prelude + """
-            public using BadAlias = &Point;
+            public alias BadAlias = &Point;
             public let badGlobal: &Point = default;
 
             public struct BadHolder<T>
@@ -731,10 +731,10 @@ public sealed class AliasAndReferenceCombinationsTests
     {
         const string opsPrelude = Prelude + """
             [IntrinsicType("Transfer")] public interface Transfer;
-            [IntrinsicType("Move")] public interface Move<T : this = this> : Transfer
+            [IntrinsicType("Move")] public interface Move : Transfer
             {
                 [OperatorFunction("Move")]
-                func Move(this mut&, src: T mut&) -> () {}
+                func Move(this mut&, src: self mut&) -> () {}
             }
 
             public interface Addition<TResult, TRight>
@@ -858,11 +858,12 @@ public sealed class AliasAndReferenceCombinationsTests
             """);
         Assert.Equal(2, badNonValType.Diagnostics.Count(d => d.Code == "MH2002"));
 
-        var badUnparenthesizedDerived = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var selfDerivedComp = Compilation.FromSource(CompilerTestBed.FullPrelude + """
             public interface IWrap<T>;
-            public unsealed struct Node : IWrap<derive Node&>;
+            public unsealed struct Node : IWrap<self&>;
+            public struct ChildNode : Node;
             """);
-        Assert.Contains(badUnparenthesizedDerived.Diagnostics, d => d.Code == "MH0595");
+        Assert.False(selfDerivedComp.HasErrors);
     }
 
     [Fact]

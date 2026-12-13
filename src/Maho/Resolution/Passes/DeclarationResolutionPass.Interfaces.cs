@@ -61,6 +61,7 @@ internal sealed partial class DeclarationResolutionPass
                 ValidateConformanceMembers(
                     targetSym,
                     conf.OwnerHandle,
+                    conf.TargetType,
                     extSym.Scope,
                     conf,
                     ifaceHandle,
@@ -149,6 +150,7 @@ internal sealed partial class DeclarationResolutionPass
             ValidateConformanceMembers(
                 typeSymbol,
                 typeHandle,
+                rootSelf,
                 extensionScope: null,
                 matchingConf,
                 ifaceHandle,
@@ -181,6 +183,7 @@ internal sealed partial class DeclarationResolutionPass
     private void ValidateConformanceMembers(
         Symbol typeSymbol,
         SymbolHandle ownerHandle,
+        TypeRef ownerSelfType,
         Scope? extensionScope,
         InterfaceConformance? conformance,
         SymbolHandle ifaceHandle,
@@ -195,6 +198,39 @@ internal sealed partial class DeclarationResolutionPass
 
         var ifaceScope = GetOwnedScope(ifaceSym);
 
+        // 0. Validate Associated Types (must run before Methods/Properties so projections normalize against AssociatedTypeMap)
+        foreach (var sym in ifaceScope.Symbols.Values)
+        {
+            if (sym is not AliasSymbol ifaceAlias)
+                continue;
+
+            var ifaceAliasHandle = ResolutionContext.GetHandle(ifaceAlias);
+            if (TryFindImplementingAssociatedType(typeSymbol, ownerHandle, ownerSelfType, extensionScope, ifaceSym, ifaceAlias, typeArgs, typeSpan, typeSource, ownerName, out var implAlias))
+            {
+                if (conformance is not null && implAlias is not null)
+                    conformance.AssociatedTypeMap[ifaceAliasHandle] = ResolutionContext.GetHandle(implAlias);
+                continue;
+            }
+
+            if (ifaceAlias.IsAbstractAssociatedType)
+            {
+                var ifaceMemberSpan = ifaceAlias.Syntax?.Name.GetSpan() ?? ifaceAlias.Syntax?.GetSpan() ?? default;
+                var ifaceMemberSource = ifaceAlias.Syntax?.GetSource();
+                context.Diagnostics.ReportUnimplementedInterfaceMember(
+                    typeSpan,
+                    ownerName,
+                    ifaceSym.Name.ToString(),
+                    $"alias {ifaceAlias.Name.Text}",
+                    typeSource,
+                    ifaceMemberSpan,
+                    ifaceMemberSource);
+            }
+            else if (conformance is not null)
+            {
+                conformance.AssociatedTypeMap[ifaceAliasHandle] = ifaceAliasHandle;
+            }
+        }
+
         // 1. Validate Methods
         foreach (var sym in ifaceScope.Symbols.Values)
         {
@@ -204,7 +240,7 @@ internal sealed partial class DeclarationResolutionPass
                 bool hasDefault = ifaceMethod.Flags.HasFlag(FunctionFlags.Intrinsic) ||
                                   (ifaceMethod.Syntax?.Body is not null && ifaceMethod.Syntax.Body is not FunctionEmptyBody);
 
-                if (IsInterfaceMethodImplemented(typeSymbol, ownerHandle, extensionScope, ifaceSym, ifaceMethod, typeArgs, conformance?.InheritedFromTypeHandle, out var implementingMethod, out var selfReturnNeedsOverride))
+                if (IsInterfaceMethodImplemented(typeSymbol, ownerHandle, ownerSelfType, extensionScope, ifaceSym, ifaceMethod, typeArgs, conformance?.InheritedFromTypeHandle, out var implementingMethod, out var selfReturnNeedsOverride))
                 {
                     if (implementingMethod is not null)
                     {
@@ -312,7 +348,7 @@ internal sealed partial class DeclarationResolutionPass
                 if (!requiresGetter && !requiresSetter)
                     continue;
 
-                var (isImplemented, detail) = CheckInterfacePropertyImplemented(typeSymbol, ownerHandle, extensionScope, ifaceSym, ifaceProp, typeArgs, requiresGetter, requiresSetter, out var matchedProp);
+                var (isImplemented, detail) = CheckInterfacePropertyImplemented(typeSymbol, ownerHandle, ownerSelfType, extensionScope, ifaceSym, ifaceProp, typeArgs, requiresGetter, requiresSetter, out var matchedProp);
                 if (!isImplemented)
                 {
                     var ifaceMemberSpan = ifaceProp.Syntax?.Identifier.GetSpan() ??
@@ -395,6 +431,7 @@ internal sealed partial class DeclarationResolutionPass
     private bool IsInterfaceMethodImplemented(
         Symbol typeSymbol,
         SymbolHandle ownerHandle,
+        TypeRef ownerSelfType,
         Scope? extensionScope,
         TypeSymbol ifaceSym,
         MethodSymbol ifaceMethod,
@@ -409,14 +446,14 @@ internal sealed partial class DeclarationResolutionPass
         var candidateScopes = BuildCandidateImplementationScopes(typeSymbol, ownerHandle, extensionScope, ifaceHandle);
 
         bool isStatic = ifaceMethod.Flags.HasFlag(FunctionFlags.Static);
-        var expectedReturn = ifaceMethod.ReturnType.Substitute(typeArgs);
+        var expectedReturn = ifaceMethod.ReturnType.Substitute(typeArgs, ownerSelfType, context);
 
         var expectedParamTypes = new List<TypeRef>();
         foreach (var ph in ifaceMethod.Parameters)
         {
             if (context.GetParameterSymbol(ph) is { } paramSym)
             {
-                var subst = paramSym.Type.Substitute(typeArgs);
+                var subst = paramSym.Type.Substitute(typeArgs, ownerSelfType, context);
                 bool isVariadicParam = paramSym.Syntax?.Declarator.Type is ModifiedType m && m.Modifier is VariadicTypeModifier;
                 bool isVariadicGeneric = ifaceSym.GenericParameters.Count > 0 &&
                     (context.GetSymbol(ifaceSym.GenericParameters[^1]) as GenericParameterSymbol)?.IsVariadic == true &&
@@ -604,6 +641,7 @@ internal sealed partial class DeclarationResolutionPass
     private (bool IsImplemented, string? Detail) CheckInterfacePropertyImplemented(
         Symbol typeSymbol,
         SymbolHandle ownerHandle,
+        TypeRef ownerSelfType,
         Scope? extensionScope,
         TypeSymbol ifaceSym,
         PropertySymbol ifaceProp,
@@ -615,7 +653,7 @@ internal sealed partial class DeclarationResolutionPass
         var ifaceHandle = ResolutionContext.GetHandle(ifaceSym);
         var candidateScopes = BuildCandidateImplementationScopes(typeSymbol, ownerHandle, extensionScope, ifaceHandle);
 
-        var expectedType = ifaceProp.Type.Substitute(typeArgs);
+        var expectedType = ifaceProp.Type.Substitute(typeArgs, ownerSelfType, context);
         matchedProp = null;
 
         foreach (var scope in candidateScopes)
@@ -773,13 +811,14 @@ internal sealed partial class DeclarationResolutionPass
             {
                 for (int i = 0; i < genericParams.Count; i++)
                 {
-                    var subArg = gen.TypeArguments[i].Substitute(parentTypeArgs);
+                    var subArg = gen.TypeArguments[i].Substitute(parentTypeArgs, rootSelfTarget, context);
                     if (rootSelfTarget is { } rst &&
-                        context.GetGenericParameterSymbol(genericParams[i]) is { HasSelfDefault: true } &&
+                        context.GetGenericParameterSymbol(genericParams[i]) is { DefaultType: { } dt } &&
+                        dt.ContainsSelf() &&
                         subArg.Handle is { } argH &&
                         context.GetSymbol(context.UnwrapAlias(argH)) is TypeSymbol { TypeKind: TypeKind.Interface } or NestedTypeSymbol { TypeKind: TypeKind.Interface })
                     {
-                        subArg = rst;
+                        subArg = dt.SubstituteSelf(rst, context);
                     }
                     currentTypeArgs[genericParams[i]] = subArg;
                 }
@@ -788,8 +827,8 @@ internal sealed partial class DeclarationResolutionPass
             {
                 int fixedCount = genericParams.Count - 1;
                 for (int i = 0; i < fixedCount; i++)
-                    currentTypeArgs[genericParams[i]] = gen.TypeArguments[i].Substitute(parentTypeArgs);
-                var variadicArgs = gen.TypeArguments.Skip(fixedCount).Select(a => a.Substitute(parentTypeArgs)).ToList();
+                    currentTypeArgs[genericParams[i]] = gen.TypeArguments[i].Substitute(parentTypeArgs, rootSelfTarget, context);
+                var variadicArgs = gen.TypeArguments.Skip(fixedCount).Select(a => a.Substitute(parentTypeArgs, rootSelfTarget, context)).ToList();
                 context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Tuple, out var tupH);
                 currentTypeArgs[genericParams[^1]] = TypeRef.Tuple(variadicArgs.Select(a => new TupleElement(a, null)).ToList(), tupH != default ? tupH : null);
             }
@@ -1138,5 +1177,194 @@ internal sealed partial class DeclarationResolutionPass
         }
 
         return chain;
+    }
+
+    /// <summary>
+    /// Searches candidate scopes for an associated <see cref="AliasSymbol"/> implementing <paramref name="ifaceAlias"/>,
+    /// validating generic arity/kinds, lifetime/self bounds, and required trait/sizedness bounds.
+    /// </summary>
+    private bool TryFindImplementingAssociatedType(
+        Symbol typeSymbol,
+        SymbolHandle ownerHandle,
+        TypeRef ownerSelfType,
+        Scope? extensionScope,
+        TypeSymbol ifaceSym,
+        AliasSymbol ifaceAlias,
+        Dictionary<SymbolHandle, TypeRef> typeArgs,
+        TextSpan typeSpan,
+        SourceText? typeSource,
+        string ownerName,
+        out AliasSymbol? implementingAlias)
+    {
+        implementingAlias = null;
+        var ifaceHandle = ResolutionContext.GetHandle(ifaceSym);
+        var candidateScopes = BuildCandidateImplementationScopes(typeSymbol, ownerHandle, extensionScope, ifaceHandle);
+
+        AliasSymbol? found = null;
+        foreach (var scope in candidateScopes)
+        {
+            AliasSymbol? arityMismatchCand = null;
+            IEnumerable<Symbol> candidates = scope.SymbolsByName.TryGetValue(ifaceAlias.Name, out var list)
+                ? list
+                : scope.Symbols.Values;
+
+            foreach (var sym in candidates)
+            {
+                if (sym is not AliasSymbol aliasCand || aliasCand.IsAbstractAssociatedType ||
+                    !aliasCand.Name.MatchesName(ifaceAlias.Name))
+                    continue;
+
+                bool qualMatch = (aliasCand.Flags & (ulong)FunctionFlags.InterfaceScoped) == 0 ||
+                    (aliasCand.ExplicitInterfaceName is { } expIface && ExplicitInterfaceNameMatches(expIface, ifaceHandle));
+                if (!qualMatch)
+                    continue;
+
+                if (aliasCand.Name.Arity == ifaceAlias.Name.Arity)
+                {
+                    found = aliasCand;
+                    break;
+                }
+                arityMismatchCand ??= aliasCand;
+            }
+
+            if (found is not null)
+                break;
+
+            if (arityMismatchCand is not null)
+            {
+                found = arityMismatchCand;
+                break;
+            }
+        }
+
+        if (found is null)
+            return false;
+
+        implementingAlias = found;
+        var ifaceSpan = ifaceAlias.Syntax?.Name.GetSpan() ?? ifaceAlias.Syntax?.GetSpan();
+        var ifaceSource = ifaceAlias.Syntax?.GetSource();
+        var implSpan = found.Syntax?.Name.GetSpan() ?? found.Syntax?.GetSpan() ?? typeSpan;
+        var implSource = found.Syntax?.GetSource() ?? typeSource;
+
+        if (found.GenericParameters.Count != ifaceAlias.GenericParameters.Count)
+        {
+            context.Diagnostics.ReportAssociatedTypeSignatureMismatch(
+                implSpan,
+                ownerName,
+                ifaceSym.Name.Text,
+                ifaceAlias.Name.Text,
+                $"expected {ifaceAlias.GenericParameters.Count} generic parameter(s), found {found.GenericParameters.Count}",
+                implSource,
+                ifaceSpan,
+                ifaceSource);
+            return true;
+        }
+
+        var aliasParamSubst = new Dictionary<SymbolHandle, TypeRef>(ifaceAlias.GenericParameters.Count);
+        for (int i = 0; i < ifaceAlias.GenericParameters.Count; i++)
+        {
+            var ifaceGp = context.GetGenericParameterSymbol(ifaceAlias.GenericParameters[i]);
+            var implGp = context.GetGenericParameterSymbol(found.GenericParameters[i]);
+            if (ifaceGp?.ParameterKind != implGp?.ParameterKind)
+            {
+                context.Diagnostics.ReportAssociatedTypeSignatureMismatch(
+                    implSpan,
+                    ownerName,
+                    ifaceSym.Name.Text,
+                    ifaceAlias.Name.Text,
+                    $"generic parameter '{implGp?.Name.Text}' kind does not match '{ifaceGp?.Name.Text}'",
+                    implSource,
+                    ifaceSpan,
+                    ifaceSource);
+                return true;
+            }
+            aliasParamSubst[found.GenericParameters[i]] = ifaceGp?.ParameterKind == GenericParameterKind.Lifetime
+                ? TypeRef.Lifetime(LifetimeRef.Param(ifaceAlias.GenericParameters[i]))
+                : TypeRef.Resolved(ifaceAlias.GenericParameters[i]);
+        }
+
+        if (ifaceAlias.GenericParameters.Count > 0 &&
+            !AreLifetimeBoundsNoStricter(ifaceAlias.GenericParameters, found.GenericParameters, aliasParamSubst, out var ltDetail))
+        {
+            context.Diagnostics.ReportAssociatedTypeSignatureMismatch(
+                implSpan,
+                ownerName,
+                ifaceSym.Name.Text,
+                ifaceAlias.Name.Text,
+                ltDetail ?? "implementing associated type imposes stricter lifetime bounds",
+                implSource,
+                ifaceSpan,
+                ifaceSource);
+            return true;
+        }
+
+        // Verify associated type bounds (: Sized, : Trait) against the concrete target
+        var targetType = found.Target;
+        if (!targetType.IsError && !targetType.IsUnresolved)
+        {
+            var combinedSubs = new Dictionary<SymbolHandle, TypeRef>(typeArgs);
+            foreach (var (k, v) in aliasParamSubst)
+                combinedSubs[k] = v;
+
+            foreach (var bound in ifaceAlias.AssociatedBounds)
+            {
+                var effBound = bound.Substitute(combinedSubs, ownerSelfType, context);
+                if (effBound.IsError || effBound.IsUnresolved)
+                    continue;
+
+                if (effBound.Handle is { } bh)
+                {
+                    var ub = context.UnwrapAlias(bh);
+                    if (context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Sized, out var sizedH) && ub == sizedH)
+                    {
+                        if (!targetType.IsSized(context))
+                        {
+                            context.Diagnostics.ReportAssociatedTypeBoundViolation(
+                                implSpan,
+                                ownerName,
+                                ifaceAlias.Name.Text,
+                                targetType.ToDisplayString(context),
+                                effBound.ToDisplayString(context),
+                                implSource,
+                                ifaceSpan,
+                                ifaceSource);
+                        }
+                        continue;
+                    }
+                    if (context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Unsized, out var unsizedH) && ub == unsizedH)
+                    {
+                        if (!targetType.IsKnownUnsized(context))
+                        {
+                            context.Diagnostics.ReportAssociatedTypeBoundViolation(
+                                implSpan,
+                                ownerName,
+                                ifaceAlias.Name.Text,
+                                targetType.ToDisplayString(context),
+                                effBound.ToDisplayString(context),
+                                implSource,
+                                ifaceSpan,
+                                ifaceSource);
+                        }
+                        continue;
+                    }
+                }
+
+                var check = context.CheckGenericConstraint(targetType, effBound, found.EnclosingScope, containingFunction: default);
+                if (check.Status != ResolutionContext.GenericConstraintCheckStatus.Satisfied)
+                {
+                    context.Diagnostics.ReportAssociatedTypeBoundViolation(
+                        implSpan,
+                        ownerName,
+                        ifaceAlias.Name.Text,
+                        targetType.ToDisplayString(context),
+                        effBound.ToDisplayString(context),
+                        implSource,
+                        ifaceSpan,
+                        ifaceSource);
+                }
+            }
+        }
+
+        return true;
     }
 }

@@ -49,7 +49,7 @@ public struct LinkedList<T> : Destructor where T : Sized
 }
 
 // Iterator for LinkedList<T>. Walks the chain of nodes via references.
-public struct ListIterator<T> : Iterator<T> where T : Sized, Copy<T>
+public struct ListIterator<T> : Iterator<T> where T : Sized, Copy
 {
     public current: Box<ListNode<T>>?&;
 

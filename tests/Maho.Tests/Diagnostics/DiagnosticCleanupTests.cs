@@ -84,8 +84,8 @@ public sealed class DiagnosticCleanupTests
     {
         var compilation = Compilation.FromSource(StdPrelude + """
             using Std;
-            using MyInt = Std.Int32;
-            using MyLong = Std.Int64;
+            alias MyInt = Std.Int32;
+            alias MyLong = Std.Int64;
 
             public func Test() -> ()
             {

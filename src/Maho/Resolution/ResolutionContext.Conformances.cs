@@ -349,6 +349,16 @@ internal sealed partial class ResolutionContext
 
         for (var cur = scope; cur is not null; cur = cur.Parent)
         {
+            if (cur.OwnerSymbol is { } directOwner && GetSymbol(directOwner) is { } directSym)
+            {
+                if (directSym is ExtensionSymbol or TypeSymbol or NestedTypeSymbol)
+                    return directOwner;
+                if (directSym is MethodSymbol m && m.Parent is { } mp)
+                    return mp;
+                if (directSym is PropertySymbol p && p.Parent is { } pp)
+                    return pp;
+            }
+
             if (cur.Parent is { } parentScope)
             {
                 foreach (var (assoc, childScope) in parentScope.ChildScopes)
@@ -376,6 +386,59 @@ internal sealed partial class ResolutionContext
         }
 
         return null;
+    }
+
+    /// <summary>Constructs the canonical self <see cref="TypeRef"/> for a type symbol, including its generic parameters if any.</summary>
+    internal static TypeRef BuildOwnerSelfTypeRef(SymbolHandle handle, string name, IReadOnlyList<SymbolHandle> genericParams) =>
+        genericParams.Count == 0
+            ? TypeRef.Resolved(handle)
+            : TypeRef.Generic(handle, name, [.. genericParams.Select(TypeRef.Resolved)]);
+
+    /// <summary>
+    /// Resolves the <c>self</c> type keyword in <paramref name="scope"/> (and optional <paramref name="containingFunction"/>),
+    /// returning <see cref="TypeRef.Self"/> inside interfaces, the enclosing type/extension target inside types and extensions,
+    /// or <see cref="TypeRef.Error"/> when no enclosing type exists.
+    /// </summary>
+    internal TypeRef ResolveEnclosingSelfType(
+        Scope scope,
+        SymbolHandle containingFunction,
+        out SymbolHandle ownerHandle,
+        out bool isInterface)
+    {
+        if (GetEnclosingOwnerHandle(containingFunction, scope) is not { } rawH ||
+            GetSymbol(rawH) is not { } sym)
+        {
+            ownerHandle = default;
+            isInterface = false;
+            return TypeRef.Error;
+        }
+
+        ownerHandle = rawH;
+        switch (sym)
+        {
+            case ExtensionSymbol ext:
+                isInterface = false;
+                return ext.TargetTypeRef.IsError || ext.TargetTypeRef.IsUnresolved
+                    ? TypeRef.Error
+                    : ext.TargetTypeRef;
+
+            case TypeSymbol ts:
+                isInterface = ts.TypeKind == TypeKind.Interface;
+                return isInterface
+                    ? TypeRef.Self(rawH)
+                    : BuildOwnerSelfTypeRef(rawH, ts.Name.Text, ts.GenericParameters);
+
+            case NestedTypeSymbol nts:
+                isInterface = nts.TypeKind == TypeKind.Interface;
+                return isInterface
+                    ? TypeRef.Self(rawH)
+                    : BuildOwnerSelfTypeRef(rawH, nts.Name.Text, nts.GenericParameters);
+
+            default:
+                ownerHandle = default;
+                isInterface = false;
+                return TypeRef.Error;
+        }
     }
 
     /// <summary>
@@ -1120,6 +1183,29 @@ internal sealed partial class ResolutionContext
                 return new(GenericConstraintCheckStatus.Unsatisfied);
         }
 
+        // Handle associated type projection bounds (e.g. T.Item : SomeTrait)
+        if (argType.SpecialType is ProjectionSemanticType projArg)
+        {
+            if (TryNormalizeAssociatedTypeProjection(projArg, out var normalizedProj))
+                return CheckGenericConstraint(normalizedProj, effectiveConstraint, scope, containingFunction);
+
+            if (GetAliasSymbol(projArg.AssociatedTypeHandle) is { } assocSym &&
+                effectiveConstraint.Handle is { } reqBoundH &&
+                GetSymbol(UnwrapAlias(reqBoundH)) is TypeSymbol reqTs &&
+                reqTs.TypeKind == TypeKind.Interface)
+            {
+                var uReqBound = UnwrapAlias(reqBoundH);
+                foreach (var ab in assocSym.AssociatedBounds)
+                {
+                    if (ab.Handle is { } abH &&
+                        (UnwrapAlias(abH) == uReqBound || TypeRef.IsSubtypeOf(UnwrapAlias(abH), uReqBound, this)))
+                    {
+                        return new(GenericConstraintCheckStatus.Satisfied);
+                    }
+                }
+            }
+        }
+
         // NotApplicable: generic parameter argument, or non-interface / base-type constraint (e.g. where T : BaseStruct).
         var unwrappedArg = UnwrapAlias(argType);
         var unwrappedConstraint = UnwrapAlias(effectiveConstraint);
@@ -1142,28 +1228,32 @@ internal sealed partial class ResolutionContext
             return new(GenericConstraintCheckStatus.Unsatisfied);
         }
 
-        if (unwrappedConstraint.Handle is { } reqBaseH && unwrappedArg.Handle is { } concreteArgH)
+        if (unwrappedConstraint.Handle is { } reqBaseH)
         {
-            var uArgH = UnwrapAlias(concreteArgH);
-            var uReqH = UnwrapAlias(reqBaseH);
-            if (uArgH == uReqH)
+            var concreteArgH = unwrappedArg.Handle ?? ResolveTargetHandleForConformance(unwrappedArg);
+            if (concreteArgH != default)
             {
-                if (unwrappedConstraint.SpecialType is GenericSemanticType reqGen)
+                var uArgH = UnwrapAlias(concreteArgH);
+                var uReqH = UnwrapAlias(reqBaseH);
+                if (uArgH == uReqH)
                 {
-                    if (unwrappedArg.SpecialType is GenericSemanticType argGen &&
-                        AreGenericArgListsEqualForConformance(argGen.TypeArguments, reqGen.TypeArguments))
+                    if (unwrappedConstraint.SpecialType is GenericSemanticType reqGen)
                     {
-                        return new(GenericConstraintCheckStatus.Satisfied);
+                        if (unwrappedArg.SpecialType is GenericSemanticType argGen &&
+                            AreGenericArgListsEqualForConformance(argGen.TypeArguments, reqGen.TypeArguments))
+                        {
+                            return new(GenericConstraintCheckStatus.Satisfied);
+                        }
+                        return new(GenericConstraintCheckStatus.Unsatisfied);
                     }
-                    return new(GenericConstraintCheckStatus.Unsatisfied);
+                    return new(GenericConstraintCheckStatus.Satisfied);
                 }
-                return new(GenericConstraintCheckStatus.Satisfied);
+
+                if (TypeRef.IsSubtypeOf(uArgH, uReqH, this, superGen: unwrappedConstraint.SpecialType as GenericSemanticType))
+                    return new(GenericConstraintCheckStatus.Satisfied);
+
+                return new(GenericConstraintCheckStatus.Unsatisfied);
             }
-
-            if (TypeRef.IsSubtypeOf(uArgH, uReqH, this, superGen: unwrappedConstraint.SpecialType as GenericSemanticType))
-                return new(GenericConstraintCheckStatus.Satisfied);
-
-            return new(GenericConstraintCheckStatus.Unsatisfied);
         }
 
         if (effectiveConstraint.IsAssignableFrom(argType, this))
@@ -1216,20 +1306,22 @@ internal sealed partial class ResolutionContext
 
         var effectiveIfaceType = ifaceUnwrapped;
         if (effectiveIfaceType.SpecialType is not GenericSemanticType &&
-            GetTypeSymbol(ifaceH) is { GenericParameters.Count: > 0 } ifaceTs &&
-            ifaceTs.GenericParameters[0] is { } p0H &&
-            GetGenericParameterSymbol(p0H) is { HasSelfDefault: true })
+            GetTypeSymbol(ifaceH) is { GenericParameters.Count: > 0 } ifaceTs)
         {
             var args = new List<TypeRef>(ifaceTs.GenericParameters.Count);
+            bool allDefaults = true;
             for (int i = 0; i < ifaceTs.GenericParameters.Count; i++)
             {
                 var gpi = GetGenericParameterSymbol(ifaceTs.GenericParameters[i]);
-                if (gpi?.HasSelfDefault == true)
-                    args.Add(unwrappedSource);
-                else if (gpi?.DefaultType is { } def)
-                    args.Add(def);
+                if (gpi?.DefaultType is { IsResolved: true } def)
+                    args.Add(def.ContainsSelf() ? def.SubstituteSelf(unwrappedSource, this) : def);
+                else
+                {
+                    allDefaults = false;
+                    break;
+                }
             }
-            if (args.Count == ifaceTs.GenericParameters.Count)
+            if (allDefaults && args.Count == ifaceTs.GenericParameters.Count)
                 effectiveIfaceType = TypeRef.Generic(ifaceH, ifaceTs.Name.Text, args);
         }
 
@@ -1246,4 +1338,419 @@ internal sealed partial class ResolutionContext
             syntax: null);
     }
 
+    /// <summary> Determines whether an abstract associated type's bounds allow <c>Sized</c> (true unless explicitly <c>Unsized</c> or <c>Layout</c>). </summary>
+    internal bool AreAssociatedBoundsSized(AliasSymbol assoc)
+    {
+        if (DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Sized, out var sizedH))
+        {
+            foreach (var b in assoc.AssociatedBounds)
+            {
+                if (b.Handle is { } bh && (UnwrapAlias(bh) == sizedH || TypeRef.IsSubtypeOf(UnwrapAlias(bh), sizedH, this)))
+                    return true;
+            }
+        }
+        bool hasLayoutOrUnsized = false;
+        foreach (var b in assoc.AssociatedBounds)
+        {
+            if (b.Handle is { } bh)
+            {
+                var ub = UnwrapAlias(bh);
+                if (DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Unsized, out var unsizedH) && ub == unsizedH)
+                    return false;
+                if (DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Layout, out var layoutH) && ub == layoutH)
+                    hasLayoutOrUnsized = true;
+            }
+        }
+        return !hasLayoutOrUnsized;
+    }
+
+    /// <summary>
+    /// Searches an interface and its base interfaces for an associated <see cref="AliasSymbol"/> matching <paramref name="name"/> and <paramref name="genericArity"/>.
+    /// </summary>
+    internal bool FindAssociatedTypeInInterface(
+        SymbolHandle ifaceHandle,
+        string name,
+        int genericArity,
+        out SymbolHandle declaringIfaceHandle,
+        out AliasSymbol? assocSymbol)
+    {
+        var visited = new HashSet<SymbolHandle>();
+        var queue = new Queue<SymbolHandle>();
+        ifaceHandle = UnwrapAlias(ifaceHandle);
+        if (visited.Add(ifaceHandle))
+            queue.Enqueue(ifaceHandle);
+
+        while (queue.Count > 0)
+        {
+            var curH = queue.Dequeue();
+            var curSym = GetTypeSymbol(curH);
+            if (curSym is null)
+                continue;
+
+            if (curSym.EnclosingScope.GetChildScope(curH) is { } curScope)
+            {
+                if (curScope.SymbolsByName.TryGetValue(new SymbolPart(name, genericArity), out var hits))
+                {
+                    foreach (var hit in hits)
+                    {
+                        if (hit is AliasSymbol aliasHit)
+                        {
+                            declaringIfaceHandle = curH;
+                            assocSymbol = aliasHit;
+                            return true;
+                        }
+                    }
+                }
+                if (genericArity != 0 && curScope.SymbolsByName.TryGetValue(new SymbolPart(name, 0), out var arityMismatchHits))
+                {
+                    foreach (var hit in arityMismatchHits)
+                    {
+                        if (hit is AliasSymbol aliasHit)
+                        {
+                            declaringIfaceHandle = curH;
+                            assocSymbol = aliasHit;
+                            return true;
+                        }
+                    }
+                }
+            }
+
+            foreach (var bt in curSym.BaseTypes)
+            {
+                if (bt.Handle is { } bh && visited.Add(UnwrapAlias(bh)))
+                    queue.Enqueue(UnwrapAlias(bh));
+            }
+        }
+
+        declaringIfaceHandle = default;
+        assocSymbol = null;
+        return false;
+    }
+
+    /// <summary>
+    /// Normalizes a <see cref="ProjectionSemanticType"/> when its receiver is a concrete conforming type,
+    /// returning the substituted RHS <see cref="TypeRef"/> of the matching associated <see cref="AliasSymbol"/>.
+    /// </summary>
+    internal bool TryNormalizeAssociatedTypeProjection(
+        ProjectionSemanticType proj,
+        out TypeRef normalized,
+        HashSet<SymbolHandle>? activeNormalization = null)
+    {
+        normalized = default;
+        var receiver = TypeRef.UnwrapDyn(TypeRef.UnwrapConformance(proj.ReceiverType));
+        if (receiver.IsError || receiver.IsUnresolved || receiver.SpecialType is SelfSemanticType)
+            return false;
+
+        if (receiver.Handle is { Kind: SymbolKind.GenericParameter })
+            return false;
+
+        if (receiver.Handle is not { } recvRawH)
+            return false;
+
+        var targetHandle = UnwrapAlias(recvRawH);
+        var declaringIfaceH = UnwrapAlias(proj.InterfaceHandle);
+
+        AliasSymbol? implAlias = null;
+        var confs = new List<InterfaceConformance>();
+        CollectConformancesForTarget(targetHandle, confs);
+        foreach (var conf in confs)
+        {
+            if (conf.AssociatedTypeMap.TryGetValue(proj.AssociatedTypeHandle, out var mappedAliasH) &&
+                GetAliasSymbol(mappedAliasH) is { } mappedAlias)
+            {
+                implAlias = mappedAlias;
+                break;
+            }
+        }
+
+        if (implAlias is null)
+        {
+            var ifaceAlias = GetAliasSymbol(proj.AssociatedTypeHandle);
+            if (ifaceAlias is not null)
+            {
+                var receiverSym = GetTypeSymbol(targetHandle);
+                var receiverScope = receiverSym?.EnclosingScope.GetChildScope(targetHandle);
+                implAlias = FindMatchingMemberAliasInScope(receiverScope, ifaceAlias, declaringIfaceH);
+                if (implAlias is null)
+                {
+                    foreach (var ext in ExtensionSymbols)
+                    {
+                        if (ext.TargetTypeHandle is { } eth && UnwrapAlias(eth) == targetHandle &&
+                            FindMatchingMemberAliasInScope(ext.Scope, ifaceAlias, declaringIfaceH) is { } extAlias)
+                        {
+                            implAlias = extAlias;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
+        if (implAlias is null || implAlias.Target.IsUnresolved || implAlias.Target.IsError)
+            return false;
+
+        var implHandle = GetHandle(implAlias);
+        activeNormalization ??= [];
+        if (!activeNormalization.Add(implHandle))
+            return false;
+
+        try
+        {
+            var subs = new Dictionary<SymbolHandle, TypeRef>();
+            if (receiver.SpecialType is GenericSemanticType genRecv &&
+                GetSymbol(targetHandle) is { } targetSym)
+            {
+                IReadOnlyList<SymbolHandle> targetGps = targetSym switch
+                {
+                    TypeSymbol ts => ts.GenericParameters,
+                    NestedTypeSymbol nts => nts.GenericParameters,
+                    _ => []
+                };
+                for (int i = 0; i < targetGps.Count && i < genRecv.TypeArguments.Count; i++)
+                    subs[targetGps[i]] = genRecv.TypeArguments[i];
+            }
+
+            for (int i = 0; i < implAlias.GenericParameters.Count && i < proj.TypeArguments.Count; i++)
+                subs[implAlias.GenericParameters[i]] = proj.TypeArguments[i];
+
+            normalized = implAlias.Target.Substitute(subs, receiver, this);
+            return !normalized.IsUnresolved;
+        }
+        finally
+        {
+            activeNormalization.Remove(implHandle);
+        }
+    }
+
+    private AliasSymbol? FindMatchingMemberAliasInScope(Scope? scope, AliasSymbol ifaceAlias, SymbolHandle declaringIfaceH)
+    {
+        if (scope is null)
+            return null;
+
+        if (!scope.SymbolsByName.TryGetValue(ifaceAlias.Name, out var list))
+            return null;
+
+        var ifaceSym = GetTypeSymbol(declaringIfaceH);
+        foreach (var sym in list)
+        {
+            if (sym is not AliasSymbol cand || cand.IsAbstractAssociatedType)
+                continue;
+            if (cand.ExplicitInterfaceName is { } expName)
+            {
+                if (ifaceSym is not null && expName.Last.MatchesName(ifaceSym.Name))
+                    return cand;
+            }
+            else
+            {
+                return cand;
+            }
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// Resolves a dotted associated type projection (e.g. <c>self.Item&lt;'a&gt;</c>, <c>T.Item&lt;'a&gt;</c>,
+    /// <c>(T as Iface).Item&lt;'a&gt;</c>, or <c>Lines.Item&lt;'a&gt;</c>).
+    /// </summary>
+    internal bool TryResolveAssociatedTypeProjection(
+        QualifiedType qualified,
+        Scope scope,
+        Func<TypeSyntax, Scope, bool, TypeRef> resolveTypeFn,
+        bool reportDiagnostics,
+        out TypeRef resolvedType)
+    {
+        resolvedType = default;
+
+        bool forceProjection = qualified.Left is SelfType or GroupedType or ConformanceQualifiedType;
+        if (!forceProjection)
+        {
+            var scopedName = GetScopedSymbolName(qualified);
+            var directHits = scope.ResolveType(scopedName);
+            if (directHits.Count > 0 && directHits[0] is not AliasSymbol { IsAbstractAssociatedType: true })
+                return false;
+        }
+
+        // Flatten qualified segments into head segments + rightmost member segment
+        var segments = new List<TypeSyntax>();
+        TypeSyntax cur = qualified;
+        while (cur is QualifiedType q)
+        {
+            segments.Add(q.Left);
+            cur = q.Right;
+        }
+        segments.Add(cur);
+        if (segments.Count < 2)
+            return false;
+
+        TypeSyntax prefixSyntax = segments[segments.Count - 2];
+        for (int i = segments.Count - 3; i >= 0; i--)
+            prefixSyntax = new QualifiedType(segments[i], qualified.Dot, prefixSyntax);
+
+        TypeSyntax memberSyntax = segments[^1];
+        string? assocName = memberSyntax switch
+        {
+            SimpleType st => st.Name.Value,
+            GenericType gt => gt.Name.Value,
+            _ => null
+        };
+        if (string.IsNullOrEmpty(assocName))
+            return false;
+
+        var leftType = resolveTypeFn(prefixSyntax, scope, false);
+        if (leftType.IsError || leftType.IsUnresolved)
+        {
+            if (forceProjection && reportDiagnostics)
+                _ = resolveTypeFn(prefixSyntax, scope, true);
+            return forceProjection;
+        }
+
+        var resolvedArgs = new List<TypeRef>();
+        if (memberSyntax is GenericType genMember)
+        {
+            resolvedArgs.Capacity = genMember.GenericArguments.Count;
+            foreach (var argSyntax in genMember.GenericArguments)
+                resolvedArgs.Add(resolveTypeFn(argSyntax, scope, reportDiagnostics));
+        }
+
+        TypeRef rawReceiver = TypeRef.UnwrapDyn(leftType);
+        SymbolHandle ifaceH = default;
+        TypeRef? ifaceType = null;
+        AliasSymbol? foundAssoc = null;
+
+        if (rawReceiver.SpecialType is ConformanceSemanticType confRecv)
+        {
+            rawReceiver = confRecv.TargetType;
+            ifaceType = confRecv.InterfaceType;
+            if (confRecv.Conformance.InterfaceHandle != default)
+                FindAssociatedTypeInInterface(confRecv.Conformance.InterfaceHandle, assocName, resolvedArgs.Count, out ifaceH, out foundAssoc);
+        }
+        else if (rawReceiver.SpecialType is SelfSemanticType selfRecv)
+        {
+            if (selfRecv.InterfaceHandle != default)
+                FindAssociatedTypeInInterface(selfRecv.InterfaceHandle, assocName, resolvedArgs.Count, out ifaceH, out foundAssoc);
+        }
+        else if (rawReceiver.Handle is { Kind: SymbolKind.GenericParameter } gpH &&
+                 GetGenericParameterSymbol(gpH) is { } gpSym)
+        {
+            var candidates = new List<(SymbolHandle IfaceH, TypeRef IfaceType, AliasSymbol Assoc)>();
+            var seenAssocHandles = new HashSet<SymbolHandle>();
+            foreach (var c in gpSym.Constraints)
+            {
+                if (c.Handle is { } ch &&
+                    FindAssociatedTypeInInterface(ch, assocName, resolvedArgs.Count, out var candIfaceH, out var candAssoc) &&
+                    candAssoc is not null &&
+                    seenAssocHandles.Add(GetHandle(candAssoc)))
+                {
+                    candidates.Add((candIfaceH, c, candAssoc));
+                }
+            }
+
+            if (candidates.Count == 1)
+            {
+                (ifaceH, ifaceType, foundAssoc) = candidates[0];
+            }
+            else if (candidates.Count > 1)
+            {
+                if (reportDiagnostics)
+                {
+                    var candNames = candidates.Select(c => GetTypeSymbol(c.IfaceH)?.Name.Text ?? c.IfaceH.ToString()).ToList();
+                    Diagnostics.ReportAmbiguousAssociatedType(
+                        memberSyntax.GetSpan() ?? qualified.GetSpan() ?? default,
+                        gpSym.Name.Text,
+                        assocName,
+                        candNames,
+                        qualified.GetSource());
+                }
+                resolvedType = TypeRef.Error;
+                return true;
+            }
+        }
+        else if (rawReceiver.Handle is { } concH)
+        {
+            var uConcH = UnwrapAlias(concH);
+            if (GetTypeSymbol(uConcH) is { TypeKind: TypeKind.Interface })
+            {
+                FindAssociatedTypeInInterface(uConcH, assocName, resolvedArgs.Count, out ifaceH, out foundAssoc);
+            }
+            else
+            {
+                var confs = new List<InterfaceConformance>();
+                CollectConformancesForTarget(uConcH, confs);
+                var candidates = new List<(SymbolHandle IfaceH, TypeRef IfaceType, AliasSymbol Assoc)>();
+                var seenAssoc = new HashSet<SymbolHandle>();
+                foreach (var conf in confs)
+                {
+                    if (FindAssociatedTypeInInterface(conf.InterfaceHandle, assocName, resolvedArgs.Count, out var candIfaceH, out var candAssoc) &&
+                        candAssoc is not null &&
+                        seenAssoc.Add(GetHandle(candAssoc)))
+                    {
+                        candidates.Add((candIfaceH, conf.InterfaceType, candAssoc));
+                    }
+                }
+                if (candidates.Count == 1)
+                    (ifaceH, ifaceType, foundAssoc) = candidates[0];
+                else if (candidates.Count > 1)
+                {
+                    if (reportDiagnostics)
+                    {
+                        var candNames = candidates.Select(c => GetTypeSymbol(c.IfaceH)?.Name.Text ?? c.IfaceH.ToString()).ToList();
+                        Diagnostics.ReportAmbiguousAssociatedType(
+                            memberSyntax.GetSpan() ?? qualified.GetSpan() ?? default,
+                            rawReceiver.ToDisplayString(this),
+                            assocName,
+                            candNames,
+                            qualified.GetSource());
+                    }
+                    resolvedType = TypeRef.Error;
+                    return true;
+                }
+            }
+        }
+
+        if (foundAssoc is null || ifaceH == default)
+        {
+            if (forceProjection || rawReceiver.Handle is { Kind: SymbolKind.GenericParameter })
+            {
+                if (reportDiagnostics)
+                {
+                    Diagnostics.ReportInvalidAssociatedTypeProjection(
+                        memberSyntax.GetSpan() ?? qualified.GetSpan() ?? default,
+                        $"type '{rawReceiver.ToDisplayString(this)}' does not have an associated type named '{assocName}'",
+                        $"unknown associated type '{assocName}'",
+                        qualified.GetSource());
+                }
+                resolvedType = TypeRef.Error;
+                return true;
+            }
+            return false;
+        }
+
+        if (foundAssoc.GenericParameters.Count != resolvedArgs.Count)
+        {
+            if (reportDiagnostics)
+            {
+                Diagnostics.ReportInvalidAssociatedTypeProjection(
+                    memberSyntax.GetSpan() ?? qualified.GetSpan() ?? default,
+                    $"associated type '{assocName}' expects {foundAssoc.GenericParameters.Count} generic argument(s), found {resolvedArgs.Count}",
+                    $"expected {foundAssoc.GenericParameters.Count} argument(s)",
+                    qualified.GetSource());
+            }
+            resolvedType = TypeRef.Error;
+            return true;
+        }
+
+        var assocHandle = GetHandle(foundAssoc);
+        ResolvedTree.AddReference(qualified, assocHandle);
+        ResolvedTree.AddReference(memberSyntax, assocHandle);
+
+        var projType = new ProjectionSemanticType(rawReceiver, ifaceH, ifaceType, assocHandle, resolvedArgs);
+        if (TryNormalizeAssociatedTypeProjection(projType, out var normalized))
+        {
+            resolvedType = normalized;
+            return true;
+        }
+
+        resolvedType = TypeRef.Projection(rawReceiver, ifaceH, ifaceType, assocHandle, resolvedArgs);
+        return true;
+    }
 }

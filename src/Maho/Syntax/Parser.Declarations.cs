@@ -28,6 +28,8 @@ internal sealed partial class Parser
             return new TopLevelExtensionDeclaration(ParseExtensionDeclaration(attributes, modifiers));
         else if (IsCurrentTokenTypeDeclarationStart)
             return ParseTopLevelTypeDeclaration(attributes, modifiers);
+        else if (IsAliasDeclarationStart())
+            return ParseTopLevelAliasDeclaration(attributes, modifiers);
         else if (CurrentToken.MatchingKind is MatchingKeywordKind.Func && Peek().Kind is not TokenKind.LeftParen)
             return new TopLevelFunctionDeclaration(ParseFunction(attributes, modifiers));
         else if (CurrentToken.MatchingKind is MatchingKeywordKind.Const && Peek().Kind is not TokenKind.LeftBrace && Peek().MatchingKind is not (MatchingKeywordKind.If or MatchingKeywordKind.For))
@@ -46,29 +48,46 @@ internal sealed partial class Parser
         return new NamespaceDeclaration(keyword, name, body);
     }
 
-    /// <summary> Parses a <c>type</c> alias declaration with optional generic constraints. </summary>
-    private AliasDeclaration ParseAliasDeclaration()
+    /// <summary> Parses a type alias or associated type declaration with optional attributes, modifiers, and generic constraints. </summary>
+    private AliasDeclaration ParseAliasDeclaration(IReadOnlyList<AttributeListSyntax>? attributes = null, IReadOnlyList<Token>? modifiers = null)
     {
         Token keyword = Consume();
         NamedSyntax name = ParseNamedSyntax(allowQualified: true, allowGenericName: true);
+        TypeBaseClause? bounds = CurrentToken.Kind is TokenKind.Colon && !LooksLikeColonColonAt(0)
+            ? ParseTypeBaseClause()
+            : null;
         List<TypeConstraintClause> constraints = [];
 
         while (CurrentToken.MatchingKind is MatchingKeywordKind.Where)
             constraints.Add(ParseTypeConstraintClause());
 
-        Token equals = ExpectToken(TokenKind.Equals, "'='", "after the alias name or constraints");
-        TypeSyntax target = ParseTypeSyntax();
+        Token? equals = null;
+        TypeSyntax? target = null;
+        if (CurrentToken.Kind is TokenKind.Equals)
+        {
+            equals = Consume();
+            target = ParseTypeSyntax();
+        }
+        else if (bounds is null && constraints.Count == 0 && CurrentToken.Kind is not TokenKind.Semicolon)
+        {
+            equals = ExpectToken(TokenKind.Equals, "'='", "after the alias name or constraints");
+            target = ParseTypeSyntax();
+        }
+
         Token semicolon = ExpectToken(TokenKind.Semicolon, "';'", "after the alias target", MissingTokenAnchor.AfterPrevious);
 
-        return new AliasDeclaration(keyword, name, constraints, equals, target, semicolon);
+        return new AliasDeclaration(keyword, name, constraints, equals, target, semicolon, attributes, modifiers, bounds);
     }
 
     /// <summary> Parses a top-level alias declaration. </summary>
-    private TopLevelAliasDeclaration ParseTopLevelAliasDeclaration() => new(ParseAliasDeclaration());
+    private TopLevelAliasDeclaration ParseTopLevelAliasDeclaration(IReadOnlyList<AttributeListSyntax>? attributes = null, IReadOnlyList<Token>? modifiers = null) =>
+        new(ParseAliasDeclaration(attributes, modifiers));
     /// <summary> Parses a member alias declaration inside a type or extension. </summary>
-    private MemberAliasDeclaration ParseMemberAliasDeclaration() => new(ParseAliasDeclaration());
+    private MemberAliasDeclaration ParseMemberAliasDeclaration(IReadOnlyList<AttributeListSyntax>? attributes = null, IReadOnlyList<Token>? modifiers = null) =>
+        new(ParseAliasDeclaration(attributes, modifiers));
     /// <summary> Parses a local alias declaration inside a block or function body. </summary>
-    private LocalAliasDeclaration ParseLocalAliasDeclaration() => new(ParseAliasDeclaration());
+    private LocalAliasDeclaration ParseLocalAliasDeclaration(IReadOnlyList<AttributeListSyntax>? attributes = null, IReadOnlyList<Token>? modifiers = null) =>
+        new(ParseAliasDeclaration(attributes, modifiers));
 
     /// <summary> Parses either a semicolon-terminated or braced namespace body. </summary>
     private NamespaceBody ParseNamespaceBody(bool topLevelStatementsEnabled)
@@ -826,6 +845,8 @@ internal sealed partial class Parser
             return ParseLocalProcMacroDeclaration(attributes, modifiers);
         else if (IsCurrentTokenTypeDeclarationStart)
             return ParseLocalTypeDeclaration(attributes, modifiers);
+        else if (IsAliasDeclarationStart())
+            return ParseLocalAliasDeclaration(attributes, modifiers);
         else if (CurrentToken.MatchingKind is MatchingKeywordKind.Func && Peek().Kind is not TokenKind.LeftParen)
             return new LocalFunctionDeclaration(ParseFunction(attributes, modifiers));
         else if (CurrentToken.MatchingKind is MatchingKeywordKind.Const && Peek().Kind is not TokenKind.LeftBrace && Peek().MatchingKind is not (MatchingKeywordKind.If or MatchingKeywordKind.For))
@@ -1512,7 +1533,16 @@ internal sealed partial class Parser
         }
 
         if (CurrentToken.Kind is TokenKind.LeftParen)
-            return ParseParenthesizedType();
+        {
+            var parenType = ParseParenthesizedType();
+            while (CurrentToken.Kind is TokenKind.Dot && !(Peek(1).Kind is TokenKind.Dot && Peek(2).Kind is TokenKind.Dot))
+            {
+                var dot = Consume();
+                var member = ParseQualifiedNamedType(allowSelf: false);
+                parenType = new QualifiedType(parenType, dot, member);
+            }
+            return parenType;
+        }
 
         if ((CurrentToken.MatchingKind is MatchingKeywordKind.Global ||
             (CurrentToken.Kind is TokenKind.Identifier && CanBeTypeIdentifier(CurrentToken.MatchingKind))) &&
@@ -1520,7 +1550,7 @@ internal sealed partial class Parser
         {
             var qualifier = Consume();
             var colonColon = ConsumeColonColon();
-            var member = ParseQualifiedNamedType();
+            var member = ParseQualifiedNamedType(allowSelf: false);
             return new ScopeQualifiedType(qualifier, colonColon, member);
         }
 
@@ -1528,14 +1558,14 @@ internal sealed partial class Parser
     }
 
     /// <summary> Parses a dot-qualified named type. </summary>
-    private TypeSyntax ParseQualifiedNamedType()
+    private TypeSyntax ParseQualifiedNamedType(bool allowSelf = true)
     {
-        var baseType = ParsePrimaryNamedTypeSegment();
+        var baseType = ParsePrimaryNamedTypeSegment(allowSelf);
 
         if (CurrentToken.Kind is TokenKind.Dot && !(Peek(1).Kind is TokenKind.Dot && Peek(2).Kind is TokenKind.Dot))
         {
             var dot = Consume();
-            var next = ParseQualifiedNamedType();
+            var next = ParseQualifiedNamedType(allowSelf: false);
             return new QualifiedType(baseType, dot, next);
         }
 
@@ -1543,8 +1573,11 @@ internal sealed partial class Parser
     }
 
     /// <summary> Parses a single simple or generic type segment, recovering if no valid type identifier is present. </summary>
-    private TypeSyntax ParsePrimaryNamedTypeSegment()
+    private TypeSyntax ParsePrimaryNamedTypeSegment(bool allowSelf = true)
     {
+        if (allowSelf && CurrentToken.MatchingKind is MatchingKeywordKind.Self)
+            return new SelfType(Consume());
+
         if (CurrentToken.Kind is not TokenKind.Identifier || !CanBeTypeIdentifier(CurrentToken.MatchingKind))
         {
             diagnostics.ReportExpectedType(CurrentToken.Span, GetTokenDisplay(CurrentToken), "for the type name");
@@ -1578,10 +1611,7 @@ internal sealed partial class Parser
             firstColon = Consume();
         }
 
-        Token? firstDerivedKeyword = IsDerivedGenericArgumentStart() ? Consume() : null;
         var firstType = ParseTypeSyntax();
-        if (firstDerivedKeyword is { } fdk)
-            firstType = new DerivedGenericArgumentSyntax(fdk, firstType);
 
         if (firstName is null && CurrentToken.Kind is TokenKind.VerticalBar)
         {
@@ -1601,6 +1631,13 @@ internal sealed partial class Parser
 
             var closeParen = ExpectToken(TokenKind.RightParen, "')'", "to close the union type");
             return new UnionType(openParen, new SeparatedSyntaxList<TypeSyntax>(nodesAndSeparators), closeParen);
+        }
+
+        if (firstName is null && CurrentToken.MatchingKind is MatchingKeywordKind.As)
+        {
+            var asKw = Consume();
+            var ifaceType = ParseTypeSyntax();
+            firstType = new ConformanceQualifiedType(firstType, asKw, ifaceType);
         }
 
         if (firstName is null && CurrentToken.Kind is not TokenKind.Comma)
@@ -1975,10 +2012,18 @@ internal sealed partial class Parser
                     MatchingKeywordKind.Str => GenericParameterKind.Str,
                     MatchingKeywordKind.Char => GenericParameterKind.Char,
                     MatchingKeywordKind.Const => GenericParameterKind.Constant,
-                    MatchingKeywordKind.This => GenericParameterKind.This,
                     MatchingKeywordKind.Any => GenericParameterKind.Any,
                     _ => GenericParameterKind.Type
                 };
+
+                if (valueKindToken.Kind is not TokenKind.MissingToken && kind is GenericParameterKind.Type)
+                {
+                    diagnostics.ReportExpectedToken(
+                        valueKindToken.Span,
+                        "'int', 'float', 'str', 'char', 'const', or 'any'",
+                        GetTokenDisplay(valueKindToken),
+                        "after ':' in generic parameter (use 'where T : Interface' for interface constraints)");
+                }
 
                 if (kind is GenericParameterKind.Constant)
                 {
@@ -1998,12 +2043,10 @@ internal sealed partial class Parser
             if (CurrentToken.Kind is TokenKind.Equals)
             {
                 equals = Consume();
-                if (kind is not GenericParameterKind.Type && kind is not GenericParameterKind.This && IsLiteralTokenKind(CurrentToken.Kind))
+                if (kind is not GenericParameterKind.Type && IsLiteralTokenKind(CurrentToken.Kind))
                     defaultType = new LiteralGenericArgument(new LiteralExpression(Consume()));
-                else if (kind is not GenericParameterKind.Type && kind is not GenericParameterKind.This && CurrentToken.MatchingKind is MatchingKeywordKind.Const && Peek().Kind is TokenKind.LeftBrace)
+                else if (kind is not GenericParameterKind.Type && CurrentToken.MatchingKind is MatchingKeywordKind.Const && Peek().Kind is TokenKind.LeftBrace)
                     defaultType = new ConstGenericArgument(ParseConstExpression());
-                else if (kind is GenericParameterKind.This or GenericParameterKind.Type && CurrentToken.MatchingKind is MatchingKeywordKind.This)
-                    defaultType = new SimpleType(Consume());
                 else
                     defaultType = ParseTypeSyntax();
             }

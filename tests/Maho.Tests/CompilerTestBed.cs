@@ -28,17 +28,17 @@ internal static class CompilerTestBed
         public interface Transfer;
 
         [IntrinsicType("Move")]
-        public unsealed noninherit interface Move<T : this = this> : Transfer
+        public unsealed noninherit interface Move : Transfer
         {
             [OperatorFunction("Move")]
-            func Move(this mut&, src: T mut&) -> ();
+            func Move(this mut&, src: self mut&) -> ();
         }
 
         [IntrinsicType("Copy")]
-        public unsealed noninherit interface Copy<T : this = this> : Transfer
+        public unsealed noninherit interface Copy : Transfer
         {
             [OperatorFunction("Copy")]
-            func Copy(this mut&, src: T&) -> ();
+            func Copy(this mut&, src: self&) -> ();
         }
 
         public unsealed noninherit interface Destructor : Move
@@ -277,13 +277,13 @@ internal static class CompilerTestBed
         }
 
         [IntrinsicType("ValueType")]
-        public struct ValType : AddressOf<(derive ValType)&>, AddressOfMut<(derive ValType) mut&>
+        public struct ValType : AddressOf<self&>, AddressOfMut<self mut&>
         {
             [IntrinsicFunction("ValueType.AddressOf()")]
-            func AddressOf.AddressOf(this&) -> ValType&;
+            func AddressOf.AddressOf(this&) -> self&;
 
             [IntrinsicFunction("ValueType.AddressOfMut()")]
-            func AddressOfMut.AddressOf(this mut&) -> ValType mut&;
+            func AddressOfMut.AddressOf(this mut&) -> self mut&;
         }
 
         [IntrinsicType("Struct")]

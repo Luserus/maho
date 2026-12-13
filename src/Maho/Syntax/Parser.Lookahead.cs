@@ -62,12 +62,6 @@ internal sealed partial class Parser
         return result;
     }
 
-    /// <summary> Checks whether the lookahead cursor starts a contextual <c>derive Type</c> generic argument. </summary>
-    private bool LookaheadIsDerivedGenericArgumentStart() =>
-        LookaheadCurrentToken.MatchingKind is MatchingKeywordKind.Derive &&
-        LookaheadPeek().Kind is not (TokenKind.Comma or TokenKind.GreaterThanSign or TokenKind.RightParen or TokenKind.Colon or TokenKind.ColonColon or TokenKind.Dot or TokenKind.LessThanSign or TokenKind.EndToken) &&
-        LookaheadPeek().MatchingKind is not MatchingKeywordKind.As;
-
     /// <summary> Checks whether the upcoming tokens form a plausible generic type-argument clause. </summary>
     private (bool Success, LookaheadResultContext Context) LooksLikeGenericArguments(bool fromLookahead = false)
     {
@@ -84,9 +78,6 @@ internal sealed partial class Parser
                 LookaheadConsume();
             else
             {
-                if (LookaheadIsDerivedGenericArgumentStart())
-                    LookaheadConsume();
-
                 var (_, success, _) = LookaheadParseTypeSyntax();
 
                 if (!success)
@@ -145,9 +136,6 @@ internal sealed partial class Parser
                 LookaheadConsume();
             else
             {
-                if (LookaheadIsDerivedGenericArgumentStart())
-                    LookaheadConsume();
-
                 var (_, success, _) = LookaheadParseTypeSyntax();
                 if (!success)
                 {
@@ -521,18 +509,16 @@ internal sealed partial class Parser
             }
             else if (LookaheadCurrentToken.Kind is TokenKind.Lifetime)
                 nodesAndSeparators.Add(new LifetimeTypeSyntax(LookaheadConsume()));
-            else if (LookaheadCurrentToken.Kind is TokenKind.Identifier && LookaheadPeek().Kind is TokenKind.Comma or TokenKind.GreaterThanSign)
+            else if (LookaheadCurrentToken.Kind is TokenKind.Identifier &&
+                     LookaheadCurrentToken.MatchingKind is not MatchingKeywordKind.Self &&
+                     LookaheadPeek().Kind is TokenKind.Comma or TokenKind.GreaterThanSign)
                 nodesAndSeparators.Add(new NamedExpressionGenericArgument(new IdentifierNameExpression(LookaheadConsume())));
             else
             {
-                Token? derivedKeyword = LookaheadIsDerivedGenericArgumentStart() ? LookaheadConsume() : null;
                 var (type, success, _) = LookaheadParseTypeSyntax();
 
                 if (!success)
                     return (new SeparatedSyntaxList<TypeSyntax>(nodesAndSeparators), false);
-
-                if (derivedKeyword is { } dk)
-                    type = new DerivedGenericArgumentSyntax(dk, type);
 
                 if (LookaheadCurrentToken.MatchingKind is MatchingKeywordKind.As)
                 {
@@ -727,7 +713,20 @@ internal sealed partial class Parser
         }
 
         if (LookaheadCurrentToken.Kind is TokenKind.LeftParen)
-            return LookaheadParseTupleType();
+        {
+            var (parenType, parenOk) = LookaheadParseTupleType();
+            if (!parenOk)
+                return (parenType, false);
+            while (LookaheadCurrentToken.Kind is TokenKind.Dot && !(LookaheadPeek(1).Kind is TokenKind.Dot && LookaheadPeek(2).Kind is TokenKind.Dot))
+            {
+                var dot = LookaheadConsume();
+                var (member, memberOk) = LookaheadParseQualifiedNamedType(allowSelf: false);
+                parenType = new QualifiedType(parenType, dot, member);
+                if (!memberOk)
+                    return (parenType, false);
+            }
+            return (parenType, true);
+        }
 
         if ((LookaheadCurrentToken.MatchingKind is MatchingKeywordKind.Global ||
             (LookaheadCurrentToken.Kind is TokenKind.Identifier && CanBeTypeIdentifier(LookaheadCurrentToken.MatchingKind))) &&
@@ -735,7 +734,7 @@ internal sealed partial class Parser
         {
             var qualifier = LookaheadConsume();
             var colonColon = LookaheadConsumeColonColon();
-            var (member, success) = LookaheadParseQualifiedNamedType();
+            var (member, success) = LookaheadParseQualifiedNamedType(allowSelf: false);
             return (new ScopeQualifiedType(qualifier, colonColon, member), success);
         }
 
@@ -743,16 +742,16 @@ internal sealed partial class Parser
     }
 
     /// <summary> Speculatively parses a dot-qualified type name or uniform tuple type. </summary>
-    private (TypeSyntax Type, bool Success) LookaheadParseQualifiedNamedType()
+    private (TypeSyntax Type, bool Success) LookaheadParseQualifiedNamedType(bool allowSelf = true)
     {
-        var (baseType, success) = LookaheadParsePrimaryNamedTypeSegment();
+        var (baseType, success) = LookaheadParsePrimaryNamedTypeSegment(allowSelf);
         if (!success)
             return (baseType, false);
 
         if (LookaheadCurrentToken.Kind is TokenKind.Dot && !(LookaheadPeek(1).Kind is TokenKind.Dot && LookaheadPeek(2).Kind is TokenKind.Dot))
         {
             var dot = LookaheadConsume();
-            var (next, nextSuccess) = LookaheadParseQualifiedNamedType();
+            var (next, nextSuccess) = LookaheadParseQualifiedNamedType(allowSelf: false);
             return (new QualifiedType(baseType, dot, next), nextSuccess);
         }
 
@@ -760,8 +759,11 @@ internal sealed partial class Parser
     }
 
     /// <summary> Speculatively parses one identifier/generic segment of a type name. </summary>
-    private (TypeSyntax Type, bool Success) LookaheadParsePrimaryNamedTypeSegment()
+    private (TypeSyntax Type, bool Success) LookaheadParsePrimaryNamedTypeSegment(bool allowSelf = true)
     {
+        if (allowSelf && LookaheadCurrentToken.MatchingKind is MatchingKeywordKind.Self)
+            return (new SelfType(LookaheadConsume()), true);
+
         if (LookaheadCurrentToken.Kind is not TokenKind.Identifier || !CanBeTypeIdentifier(LookaheadCurrentToken.MatchingKind))
             return (new SimpleType(LookaheadCurrentToken), false);
 
@@ -816,15 +818,24 @@ internal sealed partial class Parser
                 colonToken = LookaheadConsume();
             }
 
-            Token? elemDerivedKeyword = LookaheadIsDerivedGenericArgumentStart() ? LookaheadConsume() : null;
             var (elemType, success, _) = LookaheadParseTypeSyntax();
-            if (elemDerivedKeyword is { } edk && success)
-                elemType = new DerivedGenericArgumentSyntax(edk, elemType);
 
             if (!success)
             {
                 lookaheadCurrent = saved;
                 return (new TupleType(openParen, new SeparatedSyntaxList<TupleTypeElement>([]), new Token(text, new TextSpan(LookaheadCurrentToken.Span.Start, 0), TokenKind.MissingToken, [], [])), false);
+            }
+
+            if (name is null && LookaheadCurrentToken.MatchingKind is MatchingKeywordKind.As)
+            {
+                var asKw = LookaheadConsume();
+                var (ifaceType, ifaceOk, _) = LookaheadParseTypeSyntax();
+                if (!ifaceOk)
+                {
+                    lookaheadCurrent = saved;
+                    return (new TupleType(openParen, new SeparatedSyntaxList<TupleTypeElement>([]), new Token(text, new TextSpan(LookaheadCurrentToken.Span.Start, 0), TokenKind.MissingToken, [], [])), false);
+                }
+                elemType = new ConformanceQualifiedType(elemType, asKw, ifaceType);
             }
 
             if (name is null && LookaheadCurrentToken.Kind is TokenKind.VerticalBar)
@@ -1308,7 +1319,6 @@ internal sealed partial class Parser
                     MatchingKeywordKind.Str => GenericParameterKind.Str,
                     MatchingKeywordKind.Char => GenericParameterKind.Char,
                     MatchingKeywordKind.Const => GenericParameterKind.Constant,
-                    MatchingKeywordKind.This => GenericParameterKind.This,
                     MatchingKeywordKind.Any => GenericParameterKind.Any,
                     _ => GenericParameterKind.Type
                 };
@@ -1328,7 +1338,7 @@ internal sealed partial class Parser
             if (LookaheadCurrentToken.Kind is TokenKind.Equals)
             {
                 equals = LookaheadConsume();
-                if (kind is not GenericParameterKind.Type && kind is not GenericParameterKind.This &&
+                if (kind is not GenericParameterKind.Type &&
                     LookaheadCurrentToken.MatchingKind is MatchingKeywordKind.Const && LookaheadPeek().Kind is TokenKind.LeftBrace)
                 {
                     var constKw = LookaheadConsume();
@@ -1343,13 +1353,9 @@ internal sealed partial class Parser
                     var emptyBlock = new BlockExpression(openBrace, [], null, new Token(openBrace.Source, default, TokenKind.RightBrace, [], []));
                     defaultType = new ConstGenericArgument(new ConstExpression(constKw, emptyBlock));
                 }
-                else if (kind is not GenericParameterKind.Type && kind is not GenericParameterKind.This && IsLiteralTokenKind(LookaheadCurrentToken.Kind))
+                else if (kind is not GenericParameterKind.Type && IsLiteralTokenKind(LookaheadCurrentToken.Kind))
                 {
                     defaultType = new LiteralGenericArgument(new LiteralExpression(LookaheadConsume()));
-                }
-                else if (kind is GenericParameterKind.This or GenericParameterKind.Type && LookaheadCurrentToken.MatchingKind is MatchingKeywordKind.This)
-                {
-                    defaultType = new SimpleType(LookaheadConsume());
                 }
                 else
                 {

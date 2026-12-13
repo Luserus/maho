@@ -977,6 +977,8 @@ public sealed partial class SemanticModel
         IdentifierNameExpression id => id.Identifier.Span,
         GenericNameExpression gen => gen.Identifier.Span,
         SimpleType st => st.Name.Span,
+        SelfType selfT => selfT.Keyword.Span,
+        SelfExpression selfE => selfE.Keyword.Span,
         GenericType gt => gt.Name.Span,
         AttributeApplication attr => attr.Name.GetSpan(),
         EnumVariantPattern evp => evp.Name.GetSpan(),

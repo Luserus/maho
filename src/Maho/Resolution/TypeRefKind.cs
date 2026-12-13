@@ -40,5 +40,9 @@ internal enum TypeRefKind : byte
     /// <summary>Lifetime argument (<c>'a</c>, <c>'static</c>).</summary>
     Lifetime,
     /// <summary>Variadic pack element index type (<c>TElements...[N]</c>).</summary>
-    PackIndex
+    PackIndex,
+    /// <summary>Implementing/enclosing <c>self</c> type inside an interface signature.</summary>
+    Self,
+    /// <summary>Associated type projection (<c>T.Item</c>, <c>self.Item&lt;'a&gt;</c>, or <c>(T as Iface).Item</c>).</summary>
+    AssociatedTypeProjection
 }

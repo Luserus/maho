@@ -202,7 +202,7 @@ internal sealed partial class Parser
         and not MatchingKeywordKind.Throw
         and not MatchingKeywordKind.Try and not MatchingKeywordKind.Catch and not MatchingKeywordKind.Finally
         and not MatchingKeywordKind.True and not MatchingKeywordKind.False
-        and not MatchingKeywordKind.Null and not MatchingKeywordKind.Default and not MatchingKeywordKind.This
+        and not MatchingKeywordKind.Null and not MatchingKeywordKind.Default and not MatchingKeywordKind.This and not MatchingKeywordKind.Self
         and not MatchingKeywordKind.Func
         and not MatchingKeywordKind.Struct and not MatchingKeywordKind.Class
         and not MatchingKeywordKind.Enum and not MatchingKeywordKind.Union and not MatchingKeywordKind.Interface
@@ -224,7 +224,7 @@ internal sealed partial class Parser
         and not MatchingKeywordKind.Throw
         and not MatchingKeywordKind.Try and not MatchingKeywordKind.Catch and not MatchingKeywordKind.Finally
         and not MatchingKeywordKind.True and not MatchingKeywordKind.False
-        and not MatchingKeywordKind.Null and not MatchingKeywordKind.Default
+        and not MatchingKeywordKind.Null and not MatchingKeywordKind.Default and not MatchingKeywordKind.Self
         and not MatchingKeywordKind.Func
         and not MatchingKeywordKind.Struct and not MatchingKeywordKind.Class
         and not MatchingKeywordKind.Enum and not MatchingKeywordKind.Union and not MatchingKeywordKind.Interface
@@ -671,18 +671,22 @@ internal sealed partial class Parser
         return root;
     }
 
+    /// <summary> Checks whether the current token sequence begins a contextual <c>alias</c> declaration. </summary>
+    private bool IsAliasDeclarationStart() =>
+        CurrentToken.MatchingKind is MatchingKeywordKind.Alias &&
+        Peek().Kind is TokenKind.Identifier &&
+        CanBeDeclaredIdentifier(Peek().MatchingKind);
+
     /// <summary> Parses the next top-level construct based on the current token's grammar role. </summary>
     private TopLevel ParseTopLevel(bool topLevelStatementsEnabled)
     {
         if (IsExternUsingDirective())
             return new TopLevelExternUsingDirective(ParseExternUsingDirective());
 
-        if (CurrentToken.MatchingKind is MatchingKeywordKind.Using)
-        {
-            if (IsUsingDirective())
-                return new TopLevelUsingDirective(ParseUsingDirective());
-            return ParseTopLevelAliasDeclaration();
-        }
+        if (IsUsingDirective())
+            return new TopLevelUsingDirective(ParseUsingDirective());
+        else if (IsAliasDeclarationStart())
+            return ParseTopLevelDeclaration(topLevelStatementsEnabled);
         else if (CurrentToken.MatchingKind is MatchingKeywordKind.Namespace)
             return ParseNamespaceDeclaration(topLevelStatementsEnabled);
         else if (CurrentToken.MatchingKind is MatchingKeywordKind.Macro or MatchingKeywordKind.ProcMacro)
@@ -714,12 +718,8 @@ internal sealed partial class Parser
         if (IsExternUsingDirective())
             return new MemberExternUsingDirective(ParseExternUsingDirective());
 
-        if (CurrentToken.MatchingKind is MatchingKeywordKind.Using)
-        {
-            if (IsUsingDirective())
-                return new MemberUsingDirective(ParseUsingDirective());
-            return ParseMemberAliasDeclaration();
-        }
+        if (IsUsingDirective())
+            return new MemberUsingDirective(ParseUsingDirective());
 
         if (CurrentToken.Kind is TokenKind.Dollar)
             return ParseMemberMacroInvocationDeclaration();
@@ -754,6 +754,8 @@ internal sealed partial class Parser
             return ParseMemberAttributeDeclaration(attributes, modifiers);
         else if (IsCurrentTokenTypeDeclarationStart)
             return ParseMemberTypeDeclaration(attributes, modifiers);
+        else if (IsAliasDeclarationStart())
+            return ParseMemberAliasDeclaration(attributes, modifiers);
         else if (CurrentToken.MatchingKind is MatchingKeywordKind.Func && Peek().Kind is not TokenKind.LeftParen)
             return new MemberFunctionDeclaration(ParseFunction(attributes, modifiers));
         else if (CurrentToken.MatchingKind is MatchingKeywordKind.Const && Peek().Kind is not TokenKind.LeftBrace)
@@ -768,12 +770,8 @@ internal sealed partial class Parser
         if (IsExternUsingDirective())
             return new LocalExternUsingDirective(ParseExternUsingDirective());
 
-        if (CurrentToken.MatchingKind is MatchingKeywordKind.Using)
-        {
-            if (IsUsingDirective())
-                return new LocalUsingDirective(ParseUsingDirective());
-            return ParseLocalAliasDeclaration();
-        }
+        if (IsUsingDirective())
+            return new LocalUsingDirective(ParseUsingDirective());
 
         if (CurrentToken.Kind is TokenKind.Dollar)
             return ParseLocalMacroInvocationDeclaration();
@@ -788,6 +786,7 @@ internal sealed partial class Parser
             return ParseLocalStatement(parseMode);
 
         if (LooksLikeAttributeListInStatement() || IsCurrentTokenModifier || IsCurrentTokenTypeDeclarationStart ||
+            IsAliasDeclarationStart() ||
             CurrentToken.MatchingKind is MatchingKeywordKind.Let or MatchingKeywordKind.Attribute or MatchingKeywordKind.Literal ||
             (CurrentToken.MatchingKind is MatchingKeywordKind.Func && Peek().Kind is not TokenKind.LeftParen) ||
             (CurrentToken.MatchingKind is MatchingKeywordKind.Const && Peek().Kind is not TokenKind.LeftBrace && Peek().MatchingKind is not (MatchingKeywordKind.If or MatchingKeywordKind.For)))
@@ -814,13 +813,7 @@ internal sealed partial class Parser
         return new SeparatedSyntaxList<TypeSyntax>(nodesAndSeparators);
     }
 
-    /// <summary> Checks whether the current token starts a contextual <c>derive Type</c> generic argument. </summary>
-    private bool IsDerivedGenericArgumentStart() =>
-        CurrentToken.MatchingKind is MatchingKeywordKind.Derive &&
-        Peek().Kind is not (TokenKind.Comma or TokenKind.GreaterThanSign or TokenKind.RightParen or TokenKind.Colon or TokenKind.ColonColon or TokenKind.Dot or TokenKind.LessThanSign or TokenKind.EndToken) &&
-        Peek().MatchingKind is not MatchingKeywordKind.As;
-
-    /// <summary>Parses either a type argument, a <c>derive Type</c> base-clause argument, a <c>Type as Interface</c> conformance argument, or a compile-time expression argument.</summary>
+    /// <summary>Parses either a type argument, a <c>Type as Interface</c> conformance argument, or a compile-time expression argument.</summary>
     private TypeSyntax ParseGenericArgument()
     {
         if (IsLiteralTokenKind(CurrentToken.Kind))
@@ -832,13 +825,12 @@ internal sealed partial class Parser
         if (CurrentToken.Kind is TokenKind.Lifetime)
             return new LifetimeTypeSyntax(Consume());
 
-        if (CurrentToken.Kind is TokenKind.Identifier && Peek().Kind is TokenKind.Comma or TokenKind.GreaterThanSign)
+        if (CurrentToken.Kind is TokenKind.Identifier &&
+            CurrentToken.MatchingKind is not MatchingKeywordKind.Self &&
+            Peek().Kind is TokenKind.Comma or TokenKind.GreaterThanSign)
             return new NamedExpressionGenericArgument(new IdentifierNameExpression(Consume()));
 
-        Token? derivedKeyword = IsDerivedGenericArgumentStart() ? Consume() : null;
         var type = ParseTypeSyntax();
-        if (derivedKeyword is { } dk)
-            type = new DerivedGenericArgumentSyntax(dk, type);
 
         if (CurrentToken.MatchingKind is MatchingKeywordKind.As)
         {

@@ -500,7 +500,7 @@ public sealed class SysIntrinsicTests
                 let mut customAlloc: FreeListAllocator = new FreeListAllocator();
                 GlobalAllocator.SetInstance::<FreeListAllocator>(&customAlloc);
 
-                let viaProp: Allocator mut& = GlobalAllocator.Instance;
+                let viaProp: Allocator& = GlobalAllocator.Instance;
                 GlobalAllocator.Instance = viaProp;
 
                 let mut emptyStr: String = new String();
@@ -532,5 +532,79 @@ public sealed class SysIntrinsicTests
             }
             """);
         Assert.True(legacyNewErr.HasErrors);
+    }
+
+    [Fact]
+    public void ContainerGenericAllocator_DefaultsCustomStatelessAndStatefulRef_WorkCleanly()
+    {
+        string stdCore = File.ReadAllText(GetTestFile("Std.Core.mh"));
+
+        var valid = Compilation.FromSource($$"""
+            {{stdCore}}
+
+            public struct CustomPageAlloc : Constructor<>, Allocator
+            {
+                func Constructor.Init(this mut&) -> () { }
+
+                public func Allocate(this&, size: NUInt, alignment: NUInt) -> ValType mut*
+                {
+                    let ga: GlobalAllocator = new GlobalAllocator();
+                    return ga.Allocate(size, alignment);
+                }
+
+                public func Deallocate(this&, ptr: ValType*, size: NUInt, alignment: NUInt) -> ()
+                {
+                    let ga: GlobalAllocator = new GlobalAllocator();
+                    ga.Deallocate(ptr, size, alignment);
+                }
+            }
+
+            public func MakeZero() -> Int32 { return 0; }
+
+            public func ExerciseAllocators() -> NUInt
+            {
+                // 1. Default GlobalAllocator (with expression-level default padding)
+                let bDef: Box<Int32> = Box::<Int32>.Emplace(MakeZero);
+                let bArr: Box<Int32[]> = Box::<Int32[]>.Alloc(2);
+                let mut lDef: List<Int32> = List::<Int32>.WithCapacity(4);
+                lDef.Push(*bDef);
+                let mut dDef: Dict<Int32, Int32> = Dict::<Int32, Int32>.WithCapacity(4);
+                dDef.Insert(1, 2);
+
+                // 2. Custom stateless allocator (no Constructor arg required)
+                let bStateless: Box<Int32, CustomPageAlloc> = new Box<Int32, CustomPageAlloc>(42);
+                let mut lStateless: List<Int32, CustomPageAlloc> = List::<Int32, CustomPageAlloc>.WithCapacity(2);
+                lStateless.Push(*bStateless);
+
+                // 3. Shared stateful FreeListAllocator& across multiple containers simultaneously
+                let arena: FreeListAllocator = new FreeListAllocator();
+                let bArena: Box<Int32, FreeListAllocator&> = Box::<Int32, FreeListAllocator&>.NewIn(9, &arena);
+                let mut lArena: List<Int32, FreeListAllocator&> = List::<Int32, FreeListAllocator&>.WithCapacityIn(4, &arena);
+                lArena.Push(*bArena);
+                let mut dArena: Dict<Int32, Int32, FreeListAllocator&> = Dict::<Int32, Int32, FreeListAllocator&>.WithCapacityIn(4, &arena);
+                dArena.Insert(10, 20);
+
+                // 4. String backed by List<UInt8>
+                let mut text: String = new String("hi");
+                text.PushStr("!");
+
+                return bArr->Length + lDef.Len + dDef.Len + lStateless.Len + lArena.Len + dArena.Len + text.Len;
+            }
+            """);
+
+        Assert.False(
+            valid.HasErrors,
+            string.Join("\n", valid.Diagnostics.Select(d => $"{d.Code} L{d.Span.StartLocation.Line}: {d.Message}")));
+
+        var invalidAllocType = Compilation.FromSource($$"""
+            {{stdCore}}
+
+            public func BadAllocArg() -> ()
+            {
+                let badBox: Box<Int32, Int32> = default;
+            }
+            """);
+
+        Assert.Contains(invalidAllocType.Diagnostics, d => d.Code == "MH0590");
     }
 }

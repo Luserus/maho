@@ -373,35 +373,35 @@ public class ToolingQueryTests : IDisposable
         var (immutLine, immutCol) = PosOf("positiveCount: int32 = 1");
         var immutHover = model.GetHover(immutLine, immutCol);
         Assert.NotNull(immutHover);
-        Assert.Equal("(local) int32 positiveCount", immutHover!.DisplayString);
+        Assert.Equal("(local) positiveCount: int32", immutHover!.DisplayString);
 
         var (mutLine, mutCol) = PosOf("mutCount: int32 = 2");
         var mutHover = model.GetHover(mutLine, mutCol);
         Assert.NotNull(mutHover);
-        Assert.Equal("(local) mut int32 mutCount", mutHover!.DisplayString);
+        Assert.Equal("(local) mut mutCount: int32", mutHover!.DisplayString);
 
         var (paramLine, paramCol) = PosOf("return n;");
         var paramHover = model.GetHover(paramLine, paramCol + "return ".Length);
         Assert.NotNull(paramHover);
-        Assert.Equal("(parameter) int32 n", paramHover!.DisplayString);
+        Assert.Equal("(parameter) n: int32", paramHover!.DisplayString);
 
         var (fnLine, fnCol) = PosOf("DoubleIt(positiveCount");
         var fnHover = model.GetHover(fnLine, fnCol);
         Assert.NotNull(fnHover);
-        Assert.Equal("func DoubleIt(int32 n) -> int32", fnHover!.DisplayString);
+        Assert.Equal("func DoubleIt(n: int32) -> int32", fnHover!.DisplayString);
         Assert.Equal("Function<int32, int32>", fnHover.QualifiedType);
 
         var (closureLine, closureCol) = PosOf("closureFn(");
         var closureHover = model.GetHover(closureLine, closureCol);
         Assert.NotNull(closureHover);
-        Assert.Equal("(local) func(int32) -> int32 closureFn", closureHover!.DisplayString);
+        Assert.Equal("(local) closureFn: func(int32) -> int32", closureHover!.DisplayString);
         Assert.Equal("Function<int32, int32>", closureHover.QualifiedType);
 
         var (capLine, capCol) = PosOf("captureFn(");
         var capHover = model.GetHover(capLine, capCol);
         Assert.NotNull(capHover);
         Assert.DoesNotContain("__Closure_", capHover!.DisplayString);
-        Assert.Contains("(local) closure(int32) -> int32", capHover.DisplayString);
+        Assert.Contains("(local) captureFn: closure(int32) -> int32", capHover.DisplayString);
     }
 
     [Fact]
@@ -530,12 +530,12 @@ public class ToolingQueryTests : IDisposable
         var (patNodeLine, patNodeCol) = PosOf("Some(node)", "Some(".Length);
         var patNodeHover = model.GetHover(patNodeLine, patNodeCol);
         Assert.NotNull(patNodeHover);
-        Assert.Equal("(local) Box<ListNode<T>> node", patNodeHover!.DisplayString);
+        Assert.Equal("(local) node: Box<ListNode<T>>", patNodeHover!.DisplayString);
 
         var (useNodeLine, useNodeCol) = PosOf("Some(node) => node->value", "Some(node) => ".Length);
         var useNodeHover = model.GetHover(useNodeLine, useNodeCol);
         Assert.NotNull(useNodeHover);
-        Assert.Equal("(local) Box<ListNode<T>> node", useNodeHover!.DisplayString);
+        Assert.Equal("(local) node: Box<ListNode<T>>", useNodeHover!.DisplayString);
 
         var useNodeDef = model.FindDefinition(useNodeLine, useNodeCol);
         Assert.NotNull(useNodeDef);
@@ -544,7 +544,7 @@ public class ToolingQueryTests : IDisposable
         var (valLine, valCol) = PosOf("Some(node) => node->value", "Some(node) => node->".Length);
         var valHover = model.GetHover(valLine, valCol);
         Assert.NotNull(valHover);
-        Assert.Equal("(field) T ListNode.value", valHover!.DisplayString);
+        Assert.Equal("(field) ListNode.value: T", valHover!.DisplayString);
 
         // In the broken None arm, undeclared 'node' must report MH2017 without cascading MH2014 and without falling back to Next
         var badNodeDiag = Assert.Single(comp.Diagnostics, d => d.Code == "MH2017");
@@ -610,28 +610,28 @@ public class ToolingQueryTests : IDisposable
         var (iLine, iCol) = PosOf("i: int32 = 0");
         var iHover = model.GetHover(iLine, iCol);
         Assert.NotNull(iHover);
-        Assert.Equal("(local) Std.int32 i", iHover!.DisplayString);
+        Assert.Equal("(local) i: Std.int32", iHover!.DisplayString);
 
         var (optLine, optCol) = PosOf("optCopy: int32? = maybe");
         var optHover = model.GetHover(optLine, optCol);
         Assert.NotNull(optHover);
-        Assert.Equal("(local) Std.Optional<Std.int32> optCopy", optHover!.DisplayString);
+        Assert.Equal("(local) optCopy: Std.Optional<Std.int32>", optHover!.DisplayString);
 
         var (slLine, slCol) = PosOf("slCopy: int32[]& = items");
         var slHover = model.GetHover(slLine, slCol);
         Assert.NotNull(slHover);
-        Assert.Equal("(local) Std.Reference<Std.Slice<Std.int32>> slCopy", slHover!.DisplayString);
+        Assert.Equal("(local) slCopy: Std.Reference<Std.Slice<Std.int32>>", slHover!.DisplayString);
 
         var (arrLine, arrCol) = PosOf("arrCopy: int32[3] = [1");
         var arrHover = model.GetHover(arrLine, arrCol);
         Assert.NotNull(arrHover);
-        Assert.Equal("(local) Std.Array<Std.int32, 3> arrCopy", arrHover!.DisplayString);
+        Assert.Equal("(local) arrCopy: Std.Array<Std.int32, 3>", arrHover!.DisplayString);
 
         var (fnLine, fnCol) = PosOf("Process(");
         var fnHover = model.GetHover(fnLine, fnCol);
         Assert.NotNull(fnHover);
         Assert.Equal(
-            "func Math.Process(Std.Optional<Std.int32> maybe, Std.Reference<Std.Slice<Std.int32>> items) -> Std.Optional<Std.int32>",
+            "func Math.Process(maybe: Std.Optional<Std.int32>, items: Std.Reference<Std.Slice<Std.int32>>) -> Std.Optional<Std.int32>",
             fnHover!.DisplayString);
         Assert.Equal(
             "Std.Function<Std.Optional<Std.int32>, Std.Optional<Std.int32>, Std.Reference<Std.Slice<Std.int32>>>",
@@ -1157,7 +1157,7 @@ public class ToolingQueryTests : IDisposable
                 func Format(this&) -> int32;
             }
 
-            public struct Table<K, V = int32> where K : Sized where V : Sized, Copy<V>
+            public struct Table<K, V = int32> where K : Sized where V : Sized, Copy
             {
                 public key: K;
                 public val: V;
@@ -1168,12 +1168,12 @@ public class ToolingQueryTests : IDisposable
                 }
             }
 
-            public extension<K, V> Table<K, V> where K : Printable where V : Sized, Copy<V>
+            public extension<K, V> Table<K, V> where K : Printable where V : Sized, Copy
             {
                 public func Tag(this&) -> int32 { return 1; }
             }
 
-            using IntTable<K> where K : Sized = Table<K, int32>;
+            alias IntTable<K> where K : Sized = Table<K, int32>;
 
             public func Compare<T>(value: T) -> int32 where T : Printable
             {
@@ -1188,19 +1188,19 @@ public class ToolingQueryTests : IDisposable
         var (stL, stC) = PosAfter(code, "struct Tab");
         var stHover = model.GetHover(stL, stC);
         Assert.NotNull(stHover);
-        Assert.Equal("struct Table<K, V = int32> where K : Sized where V : Sized, Copy<V>", stHover!.DisplayString);
+        Assert.Equal("struct Table<K, V = int32> where K : Sized where V : Sized, Copy", stHover!.DisplayString);
 
         var (mL, mC) = PosAfter(code, "func Mer");
         var mHover = model.GetHover(mL, mC);
         Assert.NotNull(mHover);
-        Assert.Equal("func Table.Merge<U>(this&, U item) -> int32 where U : Printable", mHover!.DisplayString);
+        Assert.Equal("func Table.Merge<U>(this&, item: U) -> int32 where U : Printable", mHover!.DisplayString);
 
         var (extL, extC) = PosAfter(code, "extension<K, V> Table<K, V>");
         var extHover = model.GetHover(extL, extC - "<K, V> Table<K, V>".Length - 1);
         Assert.NotNull(extHover);
-        Assert.Equal("extension<K, V> Table<K, V> where K : Printable where V : Sized, Copy<V>", extHover!.DisplayString);
+        Assert.Equal("extension<K, V> Table<K, V> where K : Printable where V : Sized, Copy", extHover!.DisplayString);
 
-        var (alL, alC) = PosAfter(code, "using IntTab");
+        var (alL, alC) = PosAfter(code, "alias IntTab");
         var alHover = model.GetHover(alL, alC);
         Assert.NotNull(alHover);
         Assert.Equal("alias IntTable<K> where K : Sized = Table<K, int32>", alHover!.DisplayString);
@@ -1208,7 +1208,7 @@ public class ToolingQueryTests : IDisposable
         var (fnL, fnC) = PosAfter(code, "func Comp");
         var fnHover = model.GetHover(fnL, fnC);
         Assert.NotNull(fnHover);
-        Assert.Equal("func Compare<T>(T value) -> int32 where T : Printable", fnHover!.DisplayString);
+        Assert.Equal("func Compare<T>(value: T) -> int32 where T : Printable", fnHover!.DisplayString);
 
         var (tpL, tpC) = PosAfter(code, "Compare<");
         var tpHover = model.GetHover(tpL, tpC);
@@ -1291,6 +1291,8 @@ public class ToolingQueryTests : IDisposable
         Assert.False(depComp.HasErrors);
 
         string appCode = """
+            extern alias ExtMod;
+
             namespace Demo
             {
                 public struct LocalBox {}
@@ -1304,7 +1306,6 @@ public class ToolingQueryTests : IDisposable
                 let closureFn = (x: int32) => x;
                 let a = global::Demo.Helper();
                 let b = global::ExtNs.ExtType.Ping();
-                let c = AppMod::Demo.Helper();
                 let d = ExtMod::ExtNs.ExtType.Ping();
                 return a;
             }
@@ -1316,14 +1317,15 @@ public class ToolingQueryTests : IDisposable
             new CompilationOptions
             {
                 ModuleName = "AppMod",
-                RootDirectory = "/tmp"
+                RootDirectory = "/tmp",
+                ReferencedAliases = ["global,ExtMod"]
             },
             referencedCompilations: [depComp]);
         Assert.False(appComp.HasErrors, string.Join("; ", appComp.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
 
         var model = appComp.GetSemanticModel(appComp.SyntaxTrees[0])!;
 
-        // 1. global:: qualifier (covering all referenced compilations), current module name, and same-module namespace hover
+        // 1. global:: qualifier (covering current + unaliased/global referenced compilations) and same-module namespace hover
         var (gLine, gCol) = PosAfter(appCode, "let a = glob");
         var gHover = model.GetHover(gLine, gCol);
         Assert.Equal("global", gHover?.DisplayString);
@@ -1332,12 +1334,9 @@ public class ToolingQueryTests : IDisposable
         var nsHover = model.GetHover(nsLine, nsCol);
         Assert.Equal("namespace Demo", nsHover?.DisplayString);
 
-        var (selfModLine, selfModCol) = PosAfter(appCode, "let c = AppM");
-        Assert.Equal("module AppMod", model.GetHover(selfModLine, selfModCol)?.DisplayString);
-
-        // 2. Referenced module shows ExtMod:: prefix while same-module symbol omits AppMod::
+        // 2. Extern alias hover shows target internal ModuleName; referenced module shows ExtMod:: prefix while same-module symbol omits AppMod::
         var (extLine, extCol) = PosAfter(appCode, "let d = ExtM");
-        Assert.Equal("module ExtMod", model.GetHover(extLine, extCol)?.DisplayString);
+        Assert.Equal("extern ExtMod -> module ExtMod", model.GetHover(extLine, extCol)?.DisplayString);
 
         var (extTypeLine, extTypeCol) = PosAfter(appCode, "ExtMod::ExtNs.ExtTy");
         Assert.Equal("struct ExtMod::ExtNs.ExtType", model.GetHover(extTypeLine, extTypeCol)?.DisplayString);
@@ -1345,40 +1344,38 @@ public class ToolingQueryTests : IDisposable
         var (helperLine, helperCol) = PosAfter(appCode, "global::Demo.Help");
         Assert.Equal("func Demo.Helper() -> ExtMod::int32", model.GetHover(helperLine, helperCol)?.DisplayString);
 
-        var (selfHelperLine, selfHelperCol) = PosAfter(appCode, "AppMod::Demo.Help");
-        Assert.Equal("func Demo.Helper() -> ExtMod::int32", model.GetHover(selfHelperLine, selfHelperCol)?.DisplayString);
-
-        // 3. Completion suggests 'global', 'AppMod', and 'ExtMod', keeps distinct type kinds, and hides __Closure_
+        // 3. Completion suggests 'global' and active extern aliases (not raw internal ModuleName), keeps distinct type kinds, and hides __Closure_
         var (compLine, compCol) = PosAfter(appCode, "let a = ");
         var items = model.GetCompletions(compLine, compCol);
         Assert.Contains(items, i => i.Label == "global");
-        Assert.Contains(items, i => i.Label == "AppMod" && i.Kind == "module");
+        Assert.DoesNotContain(items, i => i.Label == "AppMod" && i.Kind == "module");
         Assert.Contains(items, i => i.Label == "ExtMod" && i.Kind == "module");
         Assert.DoesNotContain(items, i => i.Label.StartsWith("__Closure_", StringComparison.Ordinal));
         Assert.Contains(items, i => i.Label == "LocalBox" && i.Kind == "struct");
         Assert.Contains(items, i => i.Label == "LocalColor" && i.Kind == "enum");
         Assert.Contains(items, i => i.Label == "LocalTrait" && i.Kind == "interface");
 
-        // 4. global:: completion suggests root namespaces from both current and referenced modules
+        // 4. global:: completion suggests root namespaces from both current and global-referenced modules
         var (gCompLine, gCompCol) = PosAfter(appCode, "let a = global::");
         var gItems = model.GetCompletions(gCompLine, gCompCol);
         Assert.Contains(gItems, i => i.Label == "Demo" && i.Kind == "namespace");
         Assert.Contains(gItems, i => i.Label == "ExtNs" && i.Kind == "namespace");
 
         // 5. Unresolved module qualifier or unresolved member must report compiler errors instead of silently compiling
-        string badCode = appCode.Replace("let c = AppMod::Demo.Helper();", "let c = UnknownMod::Demo.Helper();");
+        string badCode = appCode.Replace("let b = global::ExtNs.ExtType.Ping();", "let b = AppMod::Demo.Helper();");
         var badComp = Compilation.FromSource(
             badCode,
             "bad.mh",
             new CompilationOptions
             {
                 ModuleName = "AppMod",
-                RootDirectory = "/tmp"
+                RootDirectory = "/tmp",
+                ReferencedAliases = ["global,ExtMod"]
             },
             referencedCompilations: [depComp]);
         Assert.True(badComp.HasErrors);
 
-        string badMemberCode = appCode.Replace("let c = AppMod::Demo.Helper();", "let c = AppMod::MissingFn();");
+        string badMemberCode = appCode.Replace("let d = ExtMod::ExtNs.ExtType.Ping();", "let d = global::MissingFn();");
         var badMemberComp = Compilation.FromSource(
             badMemberCode,
             "bad_member.mh",
@@ -1416,7 +1413,7 @@ public class ToolingQueryTests : IDisposable
         var model = comp.GetSemanticModel(comp.SyntaxTrees[0])!;
 
         var (arrLine, arrCol) = PosAfter(code, "let arr = [1");
-        Assert.Equal("(local) Array<int32, 3> arr", model.GetHover(arrLine, arrCol - " = [1".Length)?.DisplayString);
+        Assert.Equal("(local) arr: Array<int32, 3>", model.GetHover(arrLine, arrCol - " = [1".Length)?.DisplayString);
 
         var (litLine, litCol) = PosAfter(code, "A => 1");
         Assert.Equal("int32", model.GetHover(litLine, litCol)?.DisplayString);
@@ -1436,7 +1433,7 @@ public class ToolingQueryTests : IDisposable
     public void GetHover_SyntaxTypes_ShowResolvedTypesInsteadOfEnclosingDeclarations()
     {
         string code = CompilerTestBed.FullPrelude + """
-            public using EmptyAlias = ();
+            public alias EmptyAlias = ();
 
             public struct TypeHoverHost
             {
@@ -1534,10 +1531,10 @@ public class ToolingQueryTests : IDisposable
         Assert.Contains("func TypeHoverHost.MethodRet(", model.GetHover(fnNameL, fnNameC)?.DisplayString);
 
         var (thisL, thisC) = PosIn(code, "MethodRet(this&", "MethodRet(".Length);
-        Assert.Equal("(parameter) Reference<TypeHoverHost> this", model.GetHover(thisL, thisC)?.DisplayString);
+        Assert.Equal("(parameter) this: Reference<TypeHoverHost>", model.GetHover(thisL, thisC)?.DisplayString);
 
         var (varL, varC) = PosIn(code, "inferred = 42", 1);
-        Assert.Equal("(local) int32 inferred", model.GetHover(varL, varC)?.DisplayString);
+        Assert.Equal("(local) inferred: int32", model.GetHover(varL, varC)?.DisplayString);
     }
 
     [Fact]

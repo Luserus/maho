@@ -82,7 +82,7 @@ internal sealed partial class SymbolDiscoveryPass : ResolutionPass
     {
         foreach (var (aliasName, target) in globalAliases)
         {
-            string aliasSource = $"using {aliasName} = {target};";
+            string aliasSource = $"alias {aliasName} = {target};";
             var text = new SourceText(aliasSource, context.Options?.ProjectFilePath ?? "<global-aliases>");
             var dm = new DiagnosticsManager(text);
             var lexer = new Lexer(text, dm);
@@ -392,6 +392,15 @@ internal sealed partial class SymbolDiscoveryPass : ResolutionPass
     {
         var aliasScope = context.CreateScope(enclosingScope);
         var symbol = context.CreateAliasSymbol(enclosingScope, context.GetScopedSymbolName(declaration.Name).Last, containingType, declaration);
+        symbol.IsAbstractAssociatedType = declaration.Target is null;
+        if (declaration.Name is QualifiedName qual && qual.Parts.Count >= 2)
+        {
+            symbol.Flags |= (ulong)FunctionFlags.InterfaceScoped;
+            var ifaceParts = new SymbolPart[qual.Parts.Count - 1];
+            for (int i = 0; i < ifaceParts.Length; i++)
+                ifaceParts[i] = ResolutionContext.GetSymbolName(qual.Parts[i]).Last;
+            symbol.ExplicitInterfaceName = new SymbolName(ifaceParts);
+        }
         ResolutionContext.BindChildScope(enclosingScope, symbol, aliasScope);
         context.RegisterSyntaxScope(declaration, aliasScope);
         symbol.GenericParameters = ResolveGenericParameters(declaration.Name, aliasScope, symbol);

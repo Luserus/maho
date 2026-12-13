@@ -99,6 +99,18 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
             ResolveExtension(extension);
         }
 
+        // Re-resolve aliases declared inside extensions now that extension TargetTypeRef is known (supports 'self').
+        foreach (var alias in context.AliasSymbols)
+        {
+            if (alias.ContainingSymbol is { Kind: SymbolKind.Extension } &&
+                alias.Target.IsUnresolved &&
+                alias.Syntax?.Target is not null)
+            {
+                context.CurrentTreeFilePath = context.GetSymbolTreeFilePath(ResolutionContext.GetHandle(alias));
+                ResolveAlias(alias);
+            }
+        }
+
         foreach (var method in context.MethodSymbols)
         {
             context.CurrentTreeFilePath = context.GetSymbolTreeFilePath(ResolutionContext.GetHandle(method));
@@ -240,10 +252,10 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
         CheckDuplicateProperties();
         ValidateModuleConformanceUniqueness();
         SynthesizeDerivedConformances();
+        FlushDeferredGenericConstraintChecks();
         ValidateInterfaceImplementations();
         ValidateModifiers();
         ValidateMethodOverrides();
-        ValidateThisGenericParameters();
         ValidateGenericParameterDefaults();
         ValidateMainEntryPoints();
     }
@@ -361,65 +373,13 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
             PopulateProductMembers(symbol);
     }
 
-    /// <summary>
-    /// Validates that any <c>This</c> generic parameter on <paramref name="ifaceHandle"/> is instantiated
-    /// with <paramref name="targetSelfType"/> or an enclosing interface <c>This</c> parameter.
-    /// </summary>
-    private void ValidateThisArgumentsOnTarget(
-        TypeRef ifaceRef,
-        SymbolHandle ifaceHandle,
-        TypeRef targetSelfType,
-        IReadOnlyList<SymbolHandle>? ownerInterfaceParams,
-        TextSpan span,
-        SourceText? source)
-    {
-        if (ifaceRef.SpecialType is not GenericSemanticType gst)
-            return;
-
-        var ifaceGps = GetGenericParameters(ifaceHandle);
-        if (ifaceGps.Count == 0)
-            return;
-
-        string targetName = ResolutionContext.GetTargetDisplayName(context, ifaceHandle);
-        for (int i = 0; i < ifaceGps.Count && i < gst.TypeArguments.Count; i++)
-        {
-            if (context.GetGenericParameterSymbol(ifaceGps[i]) is not { ParameterKind: GenericParameterKind.This } gp)
-                continue;
-
-            var arg = gst.TypeArguments[i];
-            if (arg.IsError || arg.IsUnresolved)
-                continue;
-
-            if (arg.Equals(targetSelfType))
-                continue;
-
-            if (ownerInterfaceParams is not null &&
-                arg.Handle is { } argH &&
-                ownerInterfaceParams.Contains(argH) &&
-                context.GetGenericParameterSymbol(argH) is { ParameterKind: GenericParameterKind.This })
-            {
-                continue;
-            }
-
-            context.Diagnostics.ReportThisGenericArgumentMismatch(
-                span,
-                gp.Name.Text,
-                targetName,
-                targetSelfType.ToDisplayString(context),
-                arg.ToDisplayString(context),
-                source);
-        }
-    }
-
     /// <summary>Constructs the self <see cref="TypeRef"/> for a type symbol, including generic parameters when present.</summary>
     private TypeRef BuildSelfTypeRef(SymbolHandle handle, string name, IReadOnlyList<SymbolHandle> genericParams) =>
-        genericParams.Count == 0
-            ? TypeRef.Resolved(handle)
-            : TypeRef.Generic(handle, name, [.. genericParams.Select(TypeRef.Resolved)]);
+        ResolutionContext.BuildOwnerSelfTypeRef(handle, name, genericParams);
 
     /// <summary>
-    /// Resolves a type or extension base clause, validating sealed/closed inheritance, <c>derived</c> arguments,
-    /// <c>This</c> arguments, duplicate interfaces, and registering interface conformances.
+    /// Resolves a type or extension base clause, validating sealed/closed inheritance, duplicate interfaces,
+    /// extracting <c>self</c>-rebindable interface templates, and registering interface conformances.
     /// </summary>
     private List<TypeRef> ResolveBaseTypes(
         TypeBaseClause? baseClause,
@@ -446,19 +406,7 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
         for (int i = 0; i < baseClause.BaseTypes.Count; i++)
         {
             var item = baseClause.BaseTypes[i];
-            bool hasDerivedSyntax = ContainsDerivedGenericArgument(item.Type);
-            TypeRef baseRef;
-            activeDerivedBaseContext = (!isExtension && !isOwnerInterface && hasDerivedSyntax)
-                ? (context.UnwrapAlias(ownerHandle), ownerTargetType)
-                : null;
-            try
-            {
-                baseRef = ResolveType(item.Type, scope, isTraitBoundContext: true, implicitThisTarget: ownerTargetType, isConformanceOrConstraintContext: true);
-            }
-            finally
-            {
-                activeDerivedBaseContext = null;
-            }
+            var baseRef = ResolveType(item.Type, scope, isTraitBoundContext: true, implicitThisTarget: ownerTargetType, isConformanceOrConstraintContext: true);
             result.Add(baseRef);
 
             if (baseRef.IsError || baseRef.Handle is not { } rawBaseH)
@@ -494,26 +442,8 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
             }
 
             bool isInterface = isTypeSym && baseKind == TypeKind.Interface;
-
             if (!isInterface)
-            {
-                if (!isExtension && !isOwnerInterface && hasDerivedSyntax)
-                {
-                    context.Diagnostics.ReportInheritanceOrOverrideError(
-                        item.Type.GetSpan() ?? default,
-                        "'derive' generic type argument can only be used inside a base interface's generic arguments",
-                        item.GetSource());
-                }
                 continue;
-            }
-
-            ValidateThisArgumentsOnTarget(
-                baseRef,
-                unwrappedBaseH,
-                ownerTargetType,
-                isOwnerInterface ? GetGenericParameters(ownerHandle) : null,
-                item.Type.GetSpan() ?? default,
-                item.GetSource());
 
             // Clarification #1: A single type or extension definition cannot implement the same interface twice
             // in its base list (even with different visibilities).
@@ -549,8 +479,8 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
                 _ => Accessibility.Public
             };
 
-            TypeRef? derivedTemplate = (!isExtension && !isOwnerInterface && hasDerivedSyntax)
-                ? BuildDerivedInterfaceTemplate(item.Type, baseRef, context.UnwrapAlias(ownerHandle))
+            TypeRef? derivedTemplate = (!isExtension && !isOwnerInterface)
+                ? BuildSelfDerivedInterfaceTemplate(item.Type, baseRef, unwrappedOwnerH, unwrappedBaseH)
                 : null;
 
             context.RegisterConformance(
@@ -1113,8 +1043,36 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
                 scope.UsingNamespaces.Add(childNs);
         }
 
-        ResolveTypeConstraints(symbol.Syntax.Constraints, symbol.GenericParameters, scope);
+        ResolveTypeConstraints(symbol.Syntax.Constraints, symbol.GenericParameters, scope, symbol.SelfOutlivesLifetimes);
         ResolveGenericParameterDeclarations(symbol.Syntax.Name, symbol.GenericParameters, scope);
+
+        bool isOwnedByInterface = symbol.ContainingSymbol is { } csH &&
+            context.GetTypeSymbol(csH) is { TypeKind: TypeKind.Interface };
+
+        if (symbol.Syntax.Bounds is { } boundsClause)
+        {
+            symbol.AssociatedBounds.Clear();
+            foreach (var baseItem in boundsClause.BaseTypes)
+                symbol.AssociatedBounds.Add(ResolveType(baseItem.Type, scope, isTraitBoundContext: true, isConformanceOrConstraintContext: true));
+        }
+
+        if (symbol.Syntax.Target is null)
+        {
+            symbol.IsAbstractAssociatedType = true;
+            if (!isOwnedByInterface)
+            {
+                context.Diagnostics.ReportAbstractAliasOutsideInterface(
+                    symbol.Syntax.Keyword.Span,
+                    symbol.Name.Text,
+                    symbol.Syntax.GetSource());
+                symbol.Target = TypeRef.Error;
+                return;
+            }
+            symbol.HasCompatibleConstraints = true;
+            symbol.Target = TypeRef.Unresolved;
+            return;
+        }
+
         var target = ResolveType(symbol.Syntax.Target, scope, reportDiagnostics: !symbol.IsGlobalAlias);
 
         symbol.HasCompatibleConstraints = target.IsResolved &&
@@ -1150,7 +1108,7 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
                 context.GetGenericParameterSymbol(targetParameters[index]) is not { } parameter)
                 return false;
 
-            if (parameter.ParameterKind is not (GenericParameterKind.Type or GenericParameterKind.This) || targetArguments[index] is LiteralGenericArgument)
+            if (parameter.ParameterKind != GenericParameterKind.Type || targetArguments[index] is LiteralGenericArgument)
                 continue;
 
             var argType = resolvedArgs[index];
@@ -1291,13 +1249,6 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
             case SymbolKind.GenericParameter:
                 if (context.GetGenericParameterSymbol(candidate) is { } gp)
                 {
-                    if (gp.ParameterKind == GenericParameterKind.This &&
-                        gp.GenericSymbol is TypeSymbol { TypeKind: TypeKind.Interface } or NestedTypeSymbol { TypeKind: TypeKind.Interface })
-                    {
-                        var ownerIfaceH = ResolutionContext.GetHandle(gp.GenericSymbol);
-                        if (SatisfiesConstraint(context, ownerIfaceH, required, visited, isInheritedTypeAncestor))
-                            return true;
-                    }
                     foreach (var constraint in gp.Constraints)
                     {
                         if (constraint.IsResolved && constraint.Handle is { } constraintHandle)

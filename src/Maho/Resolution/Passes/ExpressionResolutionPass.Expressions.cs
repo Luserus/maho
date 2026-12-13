@@ -135,6 +135,10 @@ internal sealed partial class ExpressionResolutionPass
                 result = ResolveDefaultExpression(defaultExpr, scope);
                 break;
 
+            case SelfExpression selfExpr:
+                result = ResolveSelfExpression(selfExpr, scope, containingFunction);
+                break;
+
             case TypeAsExpression typeAs:
                 result = ResolveTypeAs(typeAs, scope, containingFunction);
                 break;
@@ -994,10 +998,21 @@ internal sealed partial class ExpressionResolutionPass
         SyntaxNode? fallbackSyntax = null,
         IReadOnlyDictionary<SymbolHandle, TypeRef>? outerSubst = null)
     {
+        IReadOnlyList<SymbolHandle> genericParams = sym switch
+        {
+            TypeSymbol ts => ts.GenericParameters,
+            NestedTypeSymbol nts => nts.GenericParameters,
+            FunctionSymbol fn => fn.GenericParameters,
+            MethodSymbol ms => ms.GenericParameters,
+            _ => []
+        };
+
+        var effectiveArgs = PadDefaultGenericArguments(genericParams, resolvedArgs);
+
         context.ValidateGenericTypeArgumentConformances(
             symHandle,
             argSyntaxes,
-            resolvedArgs,
+            effectiveArgs,
             scope,
             containingFunction,
             reportDiagnostics: true,
@@ -1006,45 +1021,16 @@ internal sealed partial class ExpressionResolutionPass
 
         if (sym is TypeSymbol or NestedTypeSymbol)
         {
-            if (resolvedArgs.Count == 0)
+            if (effectiveArgs.Count == 0)
                 return symbolType;
-            return TypeRef.Generic(symHandle, sym.Name.Text, [.. resolvedArgs]);
+            return TypeRef.Generic(symHandle, sym.Name.Text, [.. effectiveArgs]);
         }
-
-        IReadOnlyList<SymbolHandle> genericParams = sym switch
-        {
-            FunctionSymbol fn => fn.GenericParameters,
-            MethodSymbol ms => ms.GenericParameters,
-            _ => []
-        };
 
         if (argSyntaxes.Count > 0 && genericParams.Count > 0)
         {
             ValidateExplicitCallableGenericArguments(sym, genericParams, argSyntaxes, resolvedArgs, fallbackSyntax);
         }
-        if (sym is MethodSymbol methodSym && methodSym.Parent is { } parentH)
-        {
-            TypeRef expectedSelf = context.GetSymbol(parentH) is ExtensionSymbol ext ? ext.TargetTypeRef : TypeRef.Resolved(parentH);
-            int limit = Math.Min(genericParams.Count, resolvedArgs.Count);
-            for (int i = 0; i < limit; i++)
-            {
-                if (context.GetGenericParameterSymbol(genericParams[i]) is { ParameterKind: GenericParameterKind.This } gp)
-                {
-                    var arg = resolvedArgs[i];
-                    if (!arg.IsError && !arg.IsUnresolved && !arg.Equals(expectedSelf))
-                    {
-                        context.Diagnostics.ReportThisGenericArgumentMismatch(
-                            i < argSyntaxes.Count ? (argSyntaxes[i].GetSpan() ?? default) : default,
-                            gp.Name.Text,
-                            methodSym.Name.Text,
-                            expectedSelf.ToDisplayString(context),
-                            arg.ToDisplayString(context),
-                            i < argSyntaxes.Count ? argSyntaxes[i].GetSource() : null);
-                    }
-                }
-            }
-        }
-        if (genericParams.Count == 0 || resolvedArgs.Count == 0)
+        if (genericParams.Count == 0 || effectiveArgs.Count == 0)
             return symbolType;
 
         var subs = new Dictionary<SymbolHandle, TypeRef>(genericParams.Count);
@@ -1075,20 +1061,61 @@ internal sealed partial class ExpressionResolutionPass
                 context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Tuple, out var tupH);
                 subs[genericParams[varParamIdx]] = TypeRef.Tuple(variadicArgs, tupH != default ? tupH : null);
             }
+
+            // Fill trailing defaulted parameters that were omitted at the call/reference site.
+            for (int i = 0; i < genericParams.Count; i++)
+            {
+                var gpH = genericParams[i];
+                if (!subs.ContainsKey(gpH) &&
+                    context.GetGenericParameterSymbol(gpH) is { ParameterKind: not GenericParameterKind.Lifetime, DefaultType: { IsResolved: true } def })
+                {
+                    subs[gpH] = def;
+                }
+            }
         }
-        else if (ResolutionContext.BuildGenericSubstitutionForVariadic(context, genericParams, resolvedArgs) is { } varSubst)
+        else if (ResolutionContext.BuildGenericSubstitutionForVariadic(context, genericParams, effectiveArgs) is { } varSubst)
         {
             foreach (var kv in varSubst)
                 subs[kv.Key] = kv.Value;
         }
         else
         {
-            int count = Math.Min(genericParams.Count, resolvedArgs.Count);
+            int count = Math.Min(genericParams.Count, effectiveArgs.Count);
             for (int i = 0; i < count; i++)
-                subs[genericParams[i]] = resolvedArgs[i];
+                subs[genericParams[i]] = effectiveArgs[i];
         }
 
         return symbolType.Substitute(subs);
+    }
+
+    /// <summary>
+    /// Appends resolved trailing <see cref="GenericParameterSymbol.DefaultType"/> arguments when fewer explicit type arguments
+    /// were supplied than <paramref name="genericParams"/> declares (excluding variadic signatures).
+    /// </summary>
+    private IReadOnlyList<TypeRef> PadDefaultGenericArguments(
+        IReadOnlyList<SymbolHandle> genericParams,
+        IReadOnlyList<TypeRef> resolvedArgs)
+    {
+        if (resolvedArgs.Count == 0 || resolvedArgs.Count >= genericParams.Count)
+            return resolvedArgs;
+
+        if ((context.GetSymbol(genericParams[^1]) as GenericParameterSymbol)?.IsVariadic == true)
+            return resolvedArgs;
+
+        List<TypeRef>? padded = null;
+        for (int i = resolvedArgs.Count; i < genericParams.Count; i++)
+        {
+            if (context.GetGenericParameterSymbol(genericParams[i]) is { DefaultType: { IsResolved: true } def })
+            {
+                padded ??= [.. resolvedArgs];
+                padded.Add(def);
+            }
+            else
+            {
+                break;
+            }
+        }
+        return padded ?? resolvedArgs;
     }
 
     /// <summary>
@@ -1185,7 +1212,7 @@ internal sealed partial class ExpressionResolutionPass
             {
                 if (gp.IsVariadic)
                     hasVariadic = true;
-                else if (gp.Syntax?.DefaultType is null && gp.ParameterKind is not GenericParameterKind.This and not GenericParameterKind.Lifetime)
+                else if (gp.Syntax?.DefaultType is null && gp.ParameterKind != GenericParameterKind.Lifetime)
                     minRequired++;
             }
         }

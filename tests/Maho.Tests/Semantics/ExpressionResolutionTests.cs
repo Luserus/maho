@@ -157,13 +157,13 @@ public sealed partial class ExpressionResolutionTests
         }
 
         [IntrinsicType("ValueType")]
-        public unsealed struct ValType : AddressOf<(derive ValType)&>, AddressOfMut<(derive ValType) mut&>
+        public unsealed struct ValType : AddressOf<self&>, AddressOfMut<self mut&>
         {
             [IntrinsicFunction("ValueType.AddressOf()")]
-            func AddressOf.AddressOf(this&) -> ValType&;
+            func AddressOf.AddressOf(this&) -> self&;
 
             [IntrinsicFunction("ValueType.AddressOfMut()")]
-            func AddressOfMut.AddressOf(this mut&) -> ValType mut&;
+            func AddressOfMut.AddressOf(this mut&) -> self mut&;
         }
 
         [IntrinsicType("Struct")]

@@ -164,7 +164,7 @@ internal sealed partial class ExpressionResolutionPass
         }
 
         // Check if access.Expression is a TypeSymbol (static access / enum variant)
-        bool isStaticAccessOnType = access.Expression is TypeAsExpression or TypeExpression;
+        bool isStaticAccessOnType = access.Expression is TypeAsExpression or TypeExpression or SelfExpression;
         if (!isStaticAccessOnType)
         {
             if (access.Expression is NamedExpression namedExpr && namedExpr.Identifier.MatchingKind is not MatchingKeywordKind.This)
@@ -621,6 +621,19 @@ internal sealed partial class ExpressionResolutionPass
                             subst[ifaceTs.GenericParameters[i]] = ifaceGst.TypeArguments[i];
                     }
 
+                    var unwrappedConfTarget = explicitConf.TargetType;
+                    while (unwrappedConfTarget.SpecialType is ReferenceSemanticType or AliasSemanticType or ConformanceSemanticType or DynSemanticType)
+                    {
+                        unwrappedConfTarget = unwrappedConfTarget.SpecialType switch
+                        {
+                            ReferenceSemanticType rf => rf.ElementType,
+                            AliasSemanticType al => al.TargetType,
+                            ConformanceSemanticType ct => ct.TargetType,
+                            DynSemanticType dy => dy.TargetType,
+                            _ => unwrappedConfTarget
+                        };
+                    }
+
                     var targetMemberOwnerH = targetMember switch
                     {
                         MethodSymbol tm when tm.Parent is { } mp => context.UnwrapAlias(mp),
@@ -632,31 +645,10 @@ internal sealed partial class ExpressionResolutionPass
                     {
                         foreach (var kv in CollectBaseTypeSubstitutionsForMember(explicitConf.InterfaceType, targetMemberOwnerH))
                             subst[kv.Key] = kv.Value;
-
-                        if (context.GetSymbol(targetMemberOwnerH) is TypeSymbol ownerIfaceTs)
-                        {
-                            var unwrappedConfTarget = explicitConf.TargetType;
-                            while (unwrappedConfTarget.SpecialType is ReferenceSemanticType or AliasSemanticType or ConformanceSemanticType or DynSemanticType)
-                            {
-                                unwrappedConfTarget = unwrappedConfTarget.SpecialType switch
-                                {
-                                    ReferenceSemanticType rf => rf.ElementType,
-                                    AliasSemanticType al => al.TargetType,
-                                    ConformanceSemanticType ct => ct.TargetType,
-                                    DynSemanticType dy => dy.TargetType,
-                                    _ => unwrappedConfTarget
-                                };
-                            }
-                            foreach (var gpH in ownerIfaceTs.GenericParameters)
-                            {
-                                if (context.GetGenericParameterSymbol(gpH) is { ParameterKind: GenericParameterKind.This })
-                                    subst[gpH] = unwrappedConfTarget;
-                            }
-                        }
                     }
 
-                    if (subst.Count > 0)
-                        retType = SubstituteTypeRef(retType, subst);
+                    if (subst.Count > 0 || retType.ContainsSelfOrProjection())
+                        retType = retType.Substitute(subst, unwrappedConfTarget, context);
                     if (access.GenericArguments is { Count: > 0 } expGenArgs)
                     {
                         var resolvedArgs = new List<TypeRef>(expGenArgs.Count);
@@ -785,17 +777,22 @@ internal sealed partial class ExpressionResolutionPass
                         receiverType.Handle is { Kind: not SymbolKind.GenericParameter } rH &&
                         TypeRef.IsInterfaceHandle(context.UnwrapAlias(rH), context);
 
-                    if (isExistentialIfaceReceiver &&
-                        method.GenericParameters.Any(gpH => context.GetGenericParameterSymbol(gpH)?.ParameterKind == GenericParameterKind.This))
+                    if (isExistentialIfaceReceiver)
                     {
-                        var ifaceSym = context.GetSymbol(context.UnwrapAlias(receiverType.Handle!.Value));
-                        context.Diagnostics.ReportDynThisGenericMethodCallNotAllowed(
-                            access.Identifier.Span,
-                            memberName,
-                            ifaceSym?.Name.Text ?? receiverType.ToDisplayString(context),
-                            access.GetSource());
-                        resolvedType = TypeRef.Error;
-                        return true;
+                        bool sigUsesSelf = method.ReturnType.ContainsSelfOrProjection() ||
+                            method.Parameters.Skip(method.Flags.HasFlag(FunctionFlags.Static) ? 0 : 1)
+                                .Any(pH => context.GetParameterSymbol(pH)?.Type.ContainsSelfOrProjection() == true);
+                        if (sigUsesSelf)
+                        {
+                            var ifaceSym = context.GetSymbol(context.UnwrapAlias(receiverType.Handle!.Value));
+                            context.Diagnostics.ReportDynSelfMethodCallNotAllowed(
+                                access.Identifier.Span,
+                                memberName,
+                                ifaceSym?.Name.Text ?? receiverType.ToDisplayString(context),
+                                access.GetSource());
+                            resolvedType = TypeRef.Error;
+                            return true;
+                        }
                     }
 
                     bool isMethodStatic = method.Flags.HasFlag(FunctionFlags.Static);
@@ -910,20 +907,22 @@ internal sealed partial class ExpressionResolutionPass
                 };
                 if (recvSubst is { Count: > 0 })
                 {
-                    memberResultType = SubstituteTypeRef(memberResultType, recvSubst);
+                    memberResultType = memberResultType.Substitute(recvSubst, receiverType, context);
                 }
                 else if (context.GetGenericParameterSymbol(recvHandle.Value) is { } gpRecv)
                 {
                     var subst = BuildConstraintMemberSubstitutions(gpRecv);
-                    if (subst.Count > 0)
-                        memberResultType = SubstituteTypeRef(memberResultType, subst);
+                    memberResultType = memberResultType.Substitute(subst, receiverType, context);
                 }
                 else if (memberParentHandle != default &&
                          context.UnwrapAlias(recvHandle.Value) != memberParentHandle)
                 {
                     var inheritedSubst = CollectBaseTypeSubstitutionsForMember(receiverType, memberParentHandle);
-                    if (inheritedSubst.Count > 0)
-                        memberResultType = SubstituteTypeRef(memberResultType, inheritedSubst);
+                    memberResultType = memberResultType.Substitute(inheritedSubst, receiverType, context);
+                }
+                else if (memberResultType.ContainsSelfOrProjection())
+                {
+                    memberResultType = memberResultType.SubstituteSelf(receiverType, context);
                 }
 
                 var specType = ApplyInheritedMethodReceiverDeduction(
@@ -1970,11 +1969,6 @@ internal sealed partial class ExpressionResolutionPass
                 }
             }
 
-            if (gpSym.ParameterKind == GenericParameterKind.This &&
-                gpSym.GenericSymbol is TypeSymbol { TypeKind: TypeKind.Interface } or NestedTypeSymbol { TypeKind: TypeKind.Interface })
-            {
-                AddInterfaceAndLinearBases(ResolutionContext.GetHandle(gpSym.GenericSymbol));
-            }
             foreach (var c in gpSym.Constraints)
             {
                 if (c.Handle is { } ch)

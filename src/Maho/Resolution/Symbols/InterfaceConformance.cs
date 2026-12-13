@@ -33,6 +33,12 @@ internal sealed class InterfaceConformance
     public Dictionary<SymbolHandle, SymbolHandle> MethodMap { get; } = [];
 
     /// <summary>
+    /// Maps each interface associated type <see cref="AliasSymbol"/> handle to the concrete
+    /// implementing <see cref="AliasSymbol"/> handle resolved for this conformance.
+    /// </summary>
+    public Dictionary<SymbolHandle, SymbolHandle> AssociatedTypeMap { get; } = [];
+
+    /// <summary>
     /// Initializes a new <see cref="InterfaceConformance"/> record binding a target type to an implemented interface.
     /// </summary>
     /// <param name="serialId">The deterministic declaration-order serial identifier.</param>

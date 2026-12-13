@@ -5,7 +5,7 @@ namespace Maho.Tests;
 public sealed class ThisGenericParameterAndDefaultsTests
 {
     [Fact]
-    public void ThisGeneric_InvalidPlacementOnStructAndFunction_ReportsMH0584()
+    public void RemovedThisGenericSyntax_ReportsParseError()
     {
         var compilation = Compilation.FromSource(CompilerTestBed.FullPrelude + """
             public struct BadStruct<T : this>
@@ -19,68 +19,49 @@ public sealed class ThisGenericParameterAndDefaultsTests
             """);
 
         Assert.True(compilation.HasErrors);
-        Assert.Equal(2, compilation.Diagnostics.Count(d => d.Code == "MH0584"));
     }
 
     [Fact]
-    public void ThisGeneric_ExactTypeEnforcement_AcceptsSelf_RejectsBaseOrUnrelated_MH0585()
+    public void SelfReturnOnInterface_DerivedZeroFieldReusesBase_WhileUnrelatedReturnErrors()
     {
         var valid = Compilation.FromSource(CompilerTestBed.FullPrelude + """
-            public interface Clonable<T : this>
+            public interface Clonable
             {
-                func Clone(this&) -> T;
+                func Clone(this&) -> self;
             }
 
-            public struct Base : Clonable<Base>
+            public unsealed struct Base : Clonable
             {
                 public id: int32;
-                public func Clone(this&) -> Base { return new Base { id = this->id }; }
+                public func Clone(this&) -> self { return new Base { id = this->id }; }
             }
+
+            public struct Derived : Base;
             """);
 
         Assert.False(valid.HasErrors, string.Join("\n", valid.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
 
-        var wrongDerivedBaseArg = Compilation.FromSource(CompilerTestBed.FullPrelude + """
-            public interface Clonable<T : this>
-            {
-                func Clone(this&) -> T;
-            }
-
-            public struct Base : Clonable<Base>
-            {
-                public id: int32;
-                public func Clone(this&) -> Base { return new Base { id = this->id }; }
-            }
-
-            public struct Derived : Base, Clonable<Base>
-            {
-                public func Clone(this&) -> Base { return new Base { id = 1 }; }
-            }
-            """);
-
-        Assert.Contains(wrongDerivedBaseArg.Diagnostics, d => d.Code == "MH0585");
-
         var unrelated = Compilation.FromSource(CompilerTestBed.FullPrelude + """
-            public interface Clonable<T : this>
+            public interface Clonable
             {
-                func Clone(this&) -> T;
+                func Clone(this&) -> self;
             }
 
             public struct Cat { public age: int32; }
-            public struct Dog : Clonable<Cat>
+            public struct Dog : Clonable
             {
                 public func Clone(this&) -> Cat { return new Cat { age = 3 }; }
             }
             """);
 
-        Assert.Contains(unrelated.Diagnostics, d => d.Code == "MH0585");
+        Assert.True(unrelated.HasErrors);
     }
 
     [Fact]
-    public void ThisGeneric_DefaultSelf_AllowsShorthand_WhileWithoutDefaultRequiresExplicit_MH0586()
+    public void SelfDefaultTypeArg_AllowsShorthand_WhileWithoutDefaultRequiresExplicit_MH0545()
     {
         var shorthand = Compilation.FromSource(CompilerTestBed.FullPrelude + """
-            public interface Eq<T : this = this>
+            public interface Eq<T = self>
             {
                 func Same(this&, other: T&) -> bool;
             }
@@ -88,7 +69,7 @@ public sealed class ThisGenericParameterAndDefaultsTests
             public struct Point : Eq
             {
                 public x: int32;
-                public func Same(this&, other: Point&) -> bool { return true; }
+                public func Same(this&, other: self&) -> bool { return true; }
             }
 
             public func Check<U>(a: U, b: U&) -> bool where U : Eq
@@ -106,7 +87,7 @@ public sealed class ThisGenericParameterAndDefaultsTests
         Assert.False(shorthand.HasErrors, string.Join("\n", shorthand.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
 
         var missingExplicit = Compilation.FromSource(CompilerTestBed.FullPrelude + """
-            public interface Eq<T : this>
+            public interface Eq<T>
             {
                 func Same(this&, other: T&) -> bool;
             }
@@ -118,14 +99,14 @@ public sealed class ThisGenericParameterAndDefaultsTests
             }
             """);
 
-        Assert.Contains(missingExplicit.Diagnostics, d => d.Code == "MH0586");
+        Assert.Contains(missingExplicit.Diagnostics, d => d.Code is "MH0500" or "MH0545");
     }
 
     [Fact]
-    public void ThisGeneric_InterfaceExistentialWithConcreteArg_Succeeds_WhileInterfaceMethodThisParam_ReportsMH0587()
+    public void SelfDefaultInterfaceExistentialWithConcreteArg_Succeeds_WhileInterfaceMethodSelfParam_ReportsMH0587()
     {
         var okDyn = Compilation.FromSource(CompilerTestBed.FullPrelude + """
-            public interface Eq<T : this = this>
+            public interface Eq<T = self>
             {
                 func Same(this&, other: T&) -> bool;
             }
@@ -133,7 +114,7 @@ public sealed class ThisGenericParameterAndDefaultsTests
             public struct Point : Eq
             {
                 public x: int32;
-                public func Same(this&, other: Point&) -> bool { return true; }
+                public func Same(this&, other: self&) -> bool { return true; }
             }
 
             public func CompareWithDyn(item: Eq<Point>&, other: Point&) -> bool
@@ -147,43 +128,22 @@ public sealed class ThisGenericParameterAndDefaultsTests
         var badDynMethod = Compilation.FromSource(CompilerTestBed.FullPrelude + """
             public interface Comparable
             {
-                func Cmp<T : this>(this&, other: T&) -> bool;
+                func Cmp(this&, other: self&) -> bool;
             }
 
             public struct Point : Comparable
             {
                 public x: int32;
-                public func Cmp<T : this>(this&, other: T&) -> bool { return true; }
+                public func Cmp(this&, other: self&) -> bool { return true; }
             }
 
             public func BadCall(item: Comparable&, other: Point&) -> bool
             {
-                return item->Cmp::<Point>(&other);
+                return item->Cmp(&other);
             }
             """);
 
         Assert.Contains(badDynMethod.Diagnostics, d => d.Code == "MH0587");
-    }
-
-    [Fact]
-    public void ThisGeneric_MethodLevelMismatch_ReportsMH0585()
-    {
-        var compilation = Compilation.FromSource(CompilerTestBed.FullPrelude + """
-            public struct Item
-            {
-                public v: int32;
-                public func Check<T : this>(this&, other: T&) -> bool { return true; }
-            }
-
-            public func Run() -> bool
-            {
-                let it: Item = new Item { v = 1 };
-                let num: int32 = 2;
-                return it.Check::<int32>(&num);
-            }
-            """);
-
-        Assert.Contains(compilation.Diagnostics, d => d.Code == "MH0585");
     }
 
     [Fact]
@@ -301,5 +261,53 @@ public sealed class ThisGenericParameterAndDefaultsTests
             """);
 
         Assert.Contains(compilation.Diagnostics, d => d.Code == "MH0550");
+    }
+
+    [Fact]
+    public void ExpressionLevelGenericDefaultArguments_ArePaddedOnTypeAndFunctionCalls()
+    {
+        var compilation = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+            public struct DefaultTag;
+
+            public interface ITagged
+            {
+                func TagValue() -> int32;
+            }
+
+            public extension DefaultTag : ITagged
+            {
+                func ITagged.TagValue() -> int32 { return 77; }
+            }
+
+            public struct Pair<T, A = DefaultTag> where A : ITagged
+            {
+                public item: T;
+
+                public func Tag() -> int32
+                {
+                    return A.TagValue();
+                }
+
+                public func Make(v: T) -> Pair<T, A>
+                {
+                    return new Pair<T, A> { item = v };
+                }
+            }
+
+            public func ReadTag<T, A = DefaultTag>(v: T) -> int32 where A : ITagged
+            {
+                return A.TagValue();
+            }
+
+            public func Run() -> int32
+            {
+                let p: Pair<int32> = Pair::<int32>.Make(10);
+                let r1: int32 = Pair::<int32>.Tag();
+                let r2: int32 = ReadTag::<int32>(5);
+                return r2;
+            }
+            """);
+
+        Assert.False(compilation.HasErrors, string.Join("\n", compilation.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
     }
 }

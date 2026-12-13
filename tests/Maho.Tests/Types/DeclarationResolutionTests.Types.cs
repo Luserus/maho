@@ -15,9 +15,9 @@ public sealed partial class DeclarationResolutionTests
                 public struct NestedType;
             }
 
-            using DirectGlobalAlias = GlobalType;
-            using ChainedGlobalAlias = DirectGlobalAlias;
-            using BrokenAlias = UnknownType;
+            alias DirectGlobalAlias = GlobalType;
+            alias ChainedGlobalAlias = DirectGlobalAlias;
+            alias BrokenAlias = UnknownType;
 
             public let globalVar: GlobalType;
             public let nestedVar: Container.NestedType;
@@ -384,7 +384,7 @@ public sealed partial class DeclarationResolutionTests
     {
         var (_, diagnostics, _, root) = CompilerTestBed.Parse("""
             public struct Int32;
-            using IntPtr = Int32*;
+            alias IntPtr = Int32*;
             public let ptr: IntPtr;
             """);
 

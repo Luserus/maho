@@ -37,17 +37,17 @@ interface Unsized : Layout;
 interface Transfer;
 
 [IntrinsicType("Move")]
-unsealed noninherit interface Move<T : this = this> : Transfer
+unsealed noninherit interface Move : Transfer
 {
     [OperatorFunction("Move")]
-    func Move(this mut&, src: T mut&) -> ();
+    func Move(this mut&, src: self mut&) -> ();
 }
 
 [IntrinsicType("Copy")]
-unsealed noninherit interface Copy<T : this = this> : Transfer
+unsealed noninherit interface Copy : Transfer
 {
     [OperatorFunction("Copy")]
-    func Copy(this mut&, src: T&) -> ();
+    func Copy(this mut&, src: self&) -> ();
 }
 
 unsealed noninherit interface Destructor : Move
@@ -117,13 +117,13 @@ unsealed interface AddressOfMut<TReturn>
 }
 
 [IntrinsicType("ValueType")]
-struct ValType : AddressOf<(derive ValType)&>, AddressOfMut<(derive ValType) mut&>
+struct ValType : AddressOf<self&>, AddressOfMut<self mut&>
 {
     [IntrinsicFunction("ValueType.AddressOf()")]
-    func AddressOf.AddressOf(this&) -> ValType&;
+    func AddressOf.AddressOf(this&) -> self&;
 
     [IntrinsicFunction("ValueType.AddressOfMut()")]
-    func AddressOfMut.AddressOf(this mut&) -> ValType mut&;
+    func AddressOfMut.AddressOf(this mut&) -> self mut&;
 }
 
 [IntrinsicType("Struct")]
@@ -1871,12 +1871,12 @@ public struct OutOfMemoryException : Throwable
     public requestedBytes: NUInt;
 }
 
-unsealed interface Allocator
+public unsealed interface Allocator
 {
-    func Allocate(this mut&, size: NUInt, alignment: NUInt) -> ValType mut*;
-    func Deallocate(this mut&, ptr: ValType*, size: NUInt, alignment: NUInt) -> ();
+    func Allocate(this&, size: NUInt, alignment: NUInt) -> ValType mut*;
+    func Deallocate(this&, ptr: ValType*, size: NUInt, alignment: NUInt) -> ();
 
-    func Reallocate(this mut&, ptr: ValType mut*, oldSize: NUInt, newSize: NUInt, alignment: NUInt) -> ValType mut*
+    func Reallocate(this&, ptr: ValType mut*, oldSize: NUInt, newSize: NUInt, alignment: NUInt) -> ValType mut*
     {
         if (ptr.address == 0)
             return this->Allocate(newSize, alignment);
@@ -1898,45 +1898,99 @@ unsealed interface Allocator
     }
 }
 
-// Library heap allocation layer implemented over GlobalAllocator, Metadata, and Slice
-public unsafeonly func AllocUninit<TVal>() -> TVal mut* where TVal : Sized
+public extension<'a, TAlloc> TAlloc&'a : Allocator where TAlloc : Allocator
+{
+    func Allocator.Allocate(this&, size: NUInt, alignment: NUInt) -> ValType mut*
+    {
+        let r: TAlloc& = *this;
+        return r->Allocate(size, alignment);
+    }
+
+    func Allocator.Deallocate(this&, ptr: ValType*, size: NUInt, alignment: NUInt) -> ()
+    {
+        let r: TAlloc& = *this;
+        r->Deallocate(ptr, size, alignment);
+    }
+
+    func Allocator.Reallocate(this&, ptr: ValType mut*, oldSize: NUInt, newSize: NUInt, alignment: NUInt) -> ValType mut*
+    {
+        let r: TAlloc& = *this;
+        return r->Reallocate(ptr, oldSize, newSize, alignment);
+    }
+}
+
+public struct MutCell<T> : Constructor<T> where T : Sized
+{
+    internal mut value: T;
+
+    func Constructor.Init(this mut&, value: T) -> ()
+    {
+        this->value = value;
+    }
+
+    public unsafeonly func AsCellMutPtr(this&) -> MutCell<T> mut*
+    {
+        return PtrFromAddressMut::<MutCell<T>>((this as MutCell<T>*).address);
+    }
+}
+
+// Library heap allocation layer implemented over Allocator, Metadata, and Slice
+public unsafeonly func AllocUninitIn<TVal, A>(alloc: A&) -> TVal mut* where TVal : Sized where A : Allocator
 {
     let bytes: NUInt = Metadata<TVal>.SizeOf();
-    let raw: ValType mut* = GlobalAllocator.Allocate(bytes, Metadata<TVal>.AlignOf());
+    let raw: ValType mut* = alloc->Allocate(bytes, Metadata<TVal>.AlignOf());
     if (bytes > 0 && raw.address == 0)
         throw new OutOfMemoryException { requestedBytes = bytes };
     return PtrFromAddressMut::<TVal>(raw.address);
 }
 
-public unsafeonly func AllocSlice<TVal>(len: NUInt) -> TVal[] mut& where TVal : Sized
+public unsafeonly func AllocUninit<TVal>() -> TVal mut* where TVal : Sized
+{
+    let ga: GlobalAllocator = new GlobalAllocator();
+    return AllocUninitIn::<TVal, GlobalAllocator>(&ga);
+}
+
+public unsafeonly func AllocSliceIn<TVal, A>(alloc: A&, len: NUInt) -> TVal[] mut&'static where TVal : Sized where A : Allocator
 {
     let bytes: NUInt = Metadata<TVal>.SizeOf() * len;
     if (bytes == 0)
         return Slice<TVal>.FromRawPartsMut(PtrFromAddressMut::<TVal>(0), len);
-    let raw: ValType mut* = GlobalAllocator.Allocate(bytes, Metadata<TVal>.AlignOf());
+    let raw: ValType mut* = alloc->Allocate(bytes, Metadata<TVal>.AlignOf());
     if (raw.address == 0)
         throw new OutOfMemoryException { requestedBytes = bytes };
     return Slice<TVal>.FromRawPartsMut(PtrFromAddressMut<TVal>(raw.address), len);
 }
 
-internal func EmptyMutSlice<TVal>() -> TVal[] mut& where TVal : Sized
+public unsafeonly func AllocSlice<TVal>(len: NUInt) -> TVal[] mut& where TVal : Sized
+{
+    let ga: GlobalAllocator = new GlobalAllocator();
+    return AllocSliceIn::<TVal, GlobalAllocator>(&ga, len);
+}
+
+internal func EmptyMutSlice<TVal>() -> TVal[] mut&'static where TVal : Sized
 {
     unsafe { return Slice<TVal>.FromRawPartsMut(PtrFromAddressMut::<TVal>(0), 0); }
 }
 
-public func AllocCheckedSlice<TVal>(len: NUInt) -> TVal[] mut& where TVal : Sized
+public func AllocCheckedSliceIn<TVal, A>(alloc: A&, len: NUInt) -> TVal[] mut&'static where TVal : Sized where A : Allocator
 {
     if (len == 0)
         return EmptyMutSlice::<TVal>();
 
     let bytes: NUInt = Metadata<TVal>.SizeOf() * len;
-    let raw: ValType mut* = GlobalAllocator.Allocate(bytes, Metadata<TVal>.AlignOf());
+    let raw: ValType mut* = alloc->Allocate(bytes, Metadata<TVal>.AlignOf());
     if (bytes > 0 && raw.address == 0)
         throw new OutOfMemoryException { requestedBytes = bytes };
     unsafe { return Slice<TVal>.FromRawPartsMut(PtrFromAddressMut::<TVal>(raw.address), len); }
 }
 
-internal func ReallocCheckedSlice<TVal>(buf: TVal[] mut&, copyCount: NUInt, newLen: NUInt) -> TVal[] mut& where TVal : Sized
+public func AllocCheckedSlice<TVal>(len: NUInt) -> TVal[] mut& where TVal : Sized
+{
+    let ga: GlobalAllocator = new GlobalAllocator();
+    return AllocCheckedSliceIn::<TVal, GlobalAllocator>(&ga, len);
+}
+
+internal func ReallocCheckedSliceIn<TVal, A>(alloc: A&, buf: TVal[] mut&, copyCount: NUInt, newLen: NUInt) -> TVal[] mut&'static where TVal : Sized where A : Allocator
 {
     let elemSize: NUInt = Metadata<TVal>.SizeOf();
     let align: NUInt = Metadata<TVal>.AlignOf();
@@ -1948,11 +2002,11 @@ internal func ReallocCheckedSlice<TVal>(buf: TVal[] mut&, copyCount: NUInt, newL
         if (newLen == 0)
         {
             if (oldPtr.address != 0 && oldBytes > 0)
-                GlobalAllocator.Free(oldPtr as ValType*, oldBytes, align);
+                alloc->Deallocate(oldPtr as ValType*, oldBytes, align);
             return Slice<TVal>.FromRawPartsMut(PtrFromAddressMut::<TVal>(0), 0);
         }
 
-        let nextRaw: ValType mut* = GlobalAllocator.Allocate(newBytes, align);
+        let nextRaw: ValType mut* = alloc->Allocate(newBytes, align);
         if (newBytes > 0 && nextRaw.address == 0)
             throw new OutOfMemoryException { requestedBytes = newBytes };
 
@@ -1964,13 +2018,19 @@ internal func ReallocCheckedSlice<TVal>(buf: TVal[] mut&, copyCount: NUInt, newL
             MemoryCopy(nextRaw, oldPtr as ValType*, moveCount * elemSize);
         }
         if (oldPtr.address != 0 && oldBytes > 0)
-            GlobalAllocator.Free(oldPtr as ValType*, oldBytes, align);
+            alloc->Deallocate(oldPtr as ValType*, oldBytes, align);
 
         return Slice<TVal>.FromRawPartsMut(PtrFromAddressMut::<TVal>(nextRaw.address), newLen);
     }
 }
 
-internal func FreeCheckedSlice<TVal>(buf: TVal[] mut&) -> () where TVal : Sized
+internal func ReallocCheckedSlice<TVal>(buf: TVal[] mut&, copyCount: NUInt, newLen: NUInt) -> TVal[] mut& where TVal : Sized
+{
+    let ga: GlobalAllocator = new GlobalAllocator();
+    return ReallocCheckedSliceIn::<TVal, GlobalAllocator>(&ga, buf, copyCount, newLen);
+}
+
+internal func FreeCheckedSliceIn<TVal, A>(alloc: A&, buf: TVal[] mut&) -> () where TVal : Sized where A : Allocator
 {
     let len: NUInt = buf->Length;
     if (len == 0)
@@ -1981,8 +2041,14 @@ internal func FreeCheckedSlice<TVal>(buf: TVal[] mut&) -> () where TVal : Sized
     {
         let ptr: TVal* = buf as TVal*;
         if (ptr.address != 0 && bytes > 0)
-            GlobalAllocator.Free(ptr as ValType*, bytes, Metadata<TVal>.AlignOf());
+            alloc->Deallocate(ptr as ValType*, bytes, Metadata<TVal>.AlignOf());
     }
+}
+
+internal func FreeCheckedSlice<TVal>(buf: TVal[] mut&) -> () where TVal : Sized
+{
+    let ga: GlobalAllocator = new GlobalAllocator();
+    FreeCheckedSliceIn::<TVal, GlobalAllocator>(&ga, buf);
 }
 
 internal func Subslice<TVal>(buf: TVal[]&, start: NUInt, len: NUInt) -> TVal[]& where TVal : Sized
@@ -2076,33 +2142,45 @@ internal func SliceFillBytes(dst: UInt8[] mut&, value: UInt8) -> ()
     }
 }
 
+internal struct PageHeapState
+{
+    internal mut pageSize: NUInt;
+    internal mut currentSlab: ValType mut*;
+    internal mut slabUsed: NUInt;
+    internal mut slabCapacity: NUInt;
+}
+
 public struct PageHeapAllocator : Constructor<>, Allocator
 {
-    internal pageSize: NUInt;
-    internal currentSlab: ValType mut*;
-    internal slabUsed: NUInt;
-    internal slabCapacity: NUInt;
+    internal state: MutCell<PageHeapState>;
 
     func Constructor.Init(this mut&) -> ()
     {
-        this->pageSize = 0;
-        this->currentSlab = unsafe { PtrFromAddressMut::<ValType>(0) };
-        this->slabUsed = 0;
-        this->slabCapacity = 0;
-    }
-
-    func EnsurePageSize(this mut&) -> NUInt
-    {
-        if (this->pageSize == 0)
+        this->state = new MutCell<PageHeapState>(new PageHeapState
         {
-            unsafe { this->pageSize = SysPageSize(); }
-            if (this->pageSize == 0)
-                this->pageSize = 4096;
-        }
-        return this->pageSize;
+            pageSize = 0,
+            currentSlab = unsafe { PtrFromAddressMut::<ValType>(0) },
+            slabUsed = 0,
+            slabCapacity = 0
+        });
     }
 
-    public func Allocate(this mut&, size: NUInt, alignment: NUInt) -> ValType mut*
+    func EnsurePageSize(this&) -> NUInt
+    {
+        unsafe
+        {
+            let cell: MutCell<PageHeapState> mut* = this->state.AsCellMutPtr();
+            if (cell->value.pageSize == 0)
+            {
+                cell->value.pageSize = SysPageSize();
+                if (cell->value.pageSize == 0)
+                    cell->value.pageSize = 4096;
+            }
+            return cell->value.pageSize;
+        }
+    }
+
+    public func Allocate(this&, size: NUInt, alignment: NUInt) -> ValType mut*
     {
         let mut align: NUInt = alignment;
         if (align == 0)
@@ -2113,32 +2191,30 @@ public struct PageHeapAllocator : Constructor<>, Allocator
             reqSize = 1;
 
         let pg: NUInt = this->EnsurePageSize();
-        let alignedStart: NUInt = ((this->slabUsed + align) - 1) & ~(align - 1);
-
-        if (this->currentSlab.address != 0 && (alignedStart + reqSize) <= this->slabCapacity)
-        {
-            unsafe
-            {
-                let res: ValType mut* = PtrByteOffsetMut(this->currentSlab, alignedStart);
-                this->slabUsed = alignedStart + reqSize;
-                return res;
-            }
-        }
-
-        let mapSize: NUInt = ((reqSize + pg) - 1) & ~(pg - 1);
         unsafe
         {
+            let cell: MutCell<PageHeapState> mut* = this->state.AsCellMutPtr();
+            let alignedStart: NUInt = ((cell->value.slabUsed + align) - 1) & ~(align - 1);
+
+            if (cell->value.currentSlab.address != 0 && (alignedStart + reqSize) <= cell->value.slabCapacity)
+            {
+                let res: ValType mut* = PtrByteOffsetMut(cell->value.currentSlab, alignedStart);
+                cell->value.slabUsed = alignedStart + reqSize;
+                return res;
+            }
+
+            let mapSize: NUInt = ((reqSize + pg) - 1) & ~(pg - 1);
             let mut mapped: ValType mut* = PtrFromAddressMut::<ValType>(0); // TODO: Use null pointer.
-            let err: SysError = SysVirtualAlloc(PtrFromAddressMut::<ValType>(0), mapSize, MemProt.ReadWrite, (&mapped) as (ValType mut*) mut*);
+            let err: SysError = SysVirtualAlloc(PtrFromAddressMut::<ValType>(0), mapSize, MemProt.ReadWrite, mapped as (ValType mut*) mut*);
             return match (err)
             {
                 Ok =>
                 {
                     if (reqSize <= (mapSize / 2))
                     {
-                        this->currentSlab = mapped;
-                        this->slabUsed = reqSize;
-                        this->slabCapacity = mapSize;
+                        cell->value.currentSlab = mapped;
+                        cell->value.slabUsed = reqSize;
+                        cell->value.slabCapacity = mapSize;
                     }
                     mapped
                 },
@@ -2147,7 +2223,7 @@ public struct PageHeapAllocator : Constructor<>, Allocator
         }
     }
 
-    public func Deallocate(this mut&, ptr: ValType*, size: NUInt, alignment: NUInt) -> ()
+    public func Deallocate(this&, ptr: ValType*, size: NUInt, alignment: NUInt) -> ()
     {
         if (ptr.address == 0)
             return;
@@ -2163,7 +2239,7 @@ public struct PageHeapAllocator : Constructor<>, Allocator
         }
     }
 
-    public func Reallocate(this mut&, ptr: ValType mut*, oldSize: NUInt, newSize: NUInt, alignment: NUInt) -> ValType mut*
+    public func Reallocate(this&, ptr: ValType mut*, oldSize: NUInt, newSize: NUInt, alignment: NUInt) -> ValType mut*
     {
         if (ptr.address == 0)
             return this->Allocate(newSize, alignment);
@@ -2185,104 +2261,112 @@ public struct PageHeapAllocator : Constructor<>, Allocator
     }
 }
 
-struct GlobalAllocator
+public struct GlobalAllocator : Constructor<>, Allocator
 {
     internal static mut defaultAllocator: PageHeapAllocator = new PageHeapAllocator
     {
-        pageSize = 0,
-        currentSlab = unsafe { PtrFromAddressMut::<ValType>(0) },
-        slabUsed = 0,
-        slabCapacity = 0
+        state = new MutCell<PageHeapState>
+        {
+            value = new PageHeapState
+            {
+                pageSize = 0,
+                currentSlab = unsafe { PtrFromAddressMut::<ValType>(0) },
+                slabUsed = 0,
+                slabCapacity = 0
+            }
+        }
     };
 
-    internal static mut instanceStorage: Allocator mut& = &GlobalAllocator.defaultAllocator;
-    internal static mut instancePtr: ValType mut* = GlobalAllocator.DefaultInstancePtr();
-    internal static mut allocateFn: Function<ValType mut*, ValType mut*, NUInt, NUInt> = GlobalAllocator.DefaultAllocateThunk;
-    internal static mut deallocateFn: Function<(), ValType mut*, ValType*, NUInt, NUInt> = GlobalAllocator.DefaultDeallocateThunk;
-    internal static mut reallocateFn: Function<ValType mut*, ValType mut*, ValType mut*, NUInt, NUInt, NUInt> = GlobalAllocator.DefaultReallocateThunk;
+    internal static mut instanceStorage: Allocator& = &GlobalAllocator.defaultAllocator;
+    internal static mut instancePtr: ValType* = GlobalAllocator.DefaultInstancePtr();
+    internal static mut allocateFn: Function<ValType mut*, ValType*, NUInt, NUInt> = GlobalAllocator.DefaultAllocateThunk;
+    internal static mut deallocateFn: Function<(), ValType*, ValType*, NUInt, NUInt> = GlobalAllocator.DefaultDeallocateThunk;
+    internal static mut reallocateFn: Function<ValType mut*, ValType*, ValType mut*, NUInt, NUInt, NUInt> = GlobalAllocator.DefaultReallocateThunk;
 
-    internal func DefaultInstancePtr() -> ValType mut*
+    func Constructor.Init(this mut&) -> () { }
+
+    internal func DefaultInstancePtr() -> ValType*
     {
-        return (&GlobalAllocator.defaultAllocator) as ValType mut*;
+        return (&GlobalAllocator.defaultAllocator) as ValType*;
     }
 
-    internal func DefaultAllocateThunk(ctx: ValType mut*, size: NUInt, alignment: NUInt) -> ValType mut*
+    internal func DefaultAllocateThunk(ctx: ValType*, size: NUInt, alignment: NUInt) -> ValType mut*
     {
-        unsafe { return (ctx as PageHeapAllocator mut*)->Allocate(size, alignment); }
+        unsafe { return (ctx as PageHeapAllocator*)->Allocate(size, alignment); }
     }
 
-    internal func DefaultDeallocateThunk(ctx: ValType mut*, ptr: ValType*, size: NUInt, alignment: NUInt) -> ()
+    internal func DefaultDeallocateThunk(ctx: ValType*, ptr: ValType*, size: NUInt, alignment: NUInt) -> ()
     {
-        unsafe { (ctx as PageHeapAllocator mut*)->Deallocate(ptr, size, alignment); }
+        unsafe { (ctx as PageHeapAllocator*)->Deallocate(ptr, size, alignment); }
     }
 
-    internal func DefaultReallocateThunk(ctx: ValType mut*, ptr: ValType mut*, oldSize: NUInt, newSize: NUInt, alignment: NUInt) -> ValType mut*
+    internal func DefaultReallocateThunk(ctx: ValType*, ptr: ValType mut*, oldSize: NUInt, newSize: NUInt, alignment: NUInt) -> ValType mut*
     {
-        unsafe { return (ctx as PageHeapAllocator mut*)->Reallocate(ptr, oldSize, newSize, alignment); }
+        unsafe { return (ctx as PageHeapAllocator*)->Reallocate(ptr, oldSize, newSize, alignment); }
     }
 
-    internal func DynAllocateThunk(ctx: ValType mut*, size: NUInt, alignment: NUInt) -> ValType mut*
+    internal func DynAllocateThunk(ctx: ValType*, size: NUInt, alignment: NUInt) -> ValType mut*
     {
         return GlobalAllocator.instanceStorage->Allocate(size, alignment);
     }
 
-    internal func DynDeallocateThunk(ctx: ValType mut*, ptr: ValType*, size: NUInt, alignment: NUInt) -> ()
+    internal func DynDeallocateThunk(ctx: ValType*, ptr: ValType*, size: NUInt, alignment: NUInt) -> ()
     {
         GlobalAllocator.instanceStorage->Deallocate(ptr, size, alignment);
     }
 
-    internal func DynReallocateThunk(ctx: ValType mut*, ptr: ValType mut*, oldSize: NUInt, newSize: NUInt, alignment: NUInt) -> ValType mut*
+    internal func DynReallocateThunk(ctx: ValType*, ptr: ValType mut*, oldSize: NUInt, newSize: NUInt, alignment: NUInt) -> ValType mut*
     {
         return GlobalAllocator.instanceStorage->Reallocate(ptr, oldSize, newSize, alignment);
     }
 
-    internal func ConcreteAllocateThunk<TAlloc>(ctx: ValType mut*, size: NUInt, alignment: NUInt) -> ValType mut* where TAlloc : Allocator
+    internal func ConcreteAllocateThunk<TAlloc>(ctx: ValType*, size: NUInt, alignment: NUInt) -> ValType mut* where TAlloc : Allocator
     {
-        unsafe { return (ctx as TAlloc mut*)->Allocate(size, alignment); }
+        unsafe { return (ctx as TAlloc*)->Allocate(size, alignment); }
     }
 
-    internal func ConcreteDeallocateThunk<TAlloc>(ctx: ValType mut*, ptr: ValType*, size: NUInt, alignment: NUInt) -> () where TAlloc : Allocator
+    internal func ConcreteDeallocateThunk<TAlloc>(ctx: ValType*, ptr: ValType*, size: NUInt, alignment: NUInt) -> () where TAlloc : Allocator
     {
-        unsafe { (ctx as TAlloc mut*)->Deallocate(ptr, size, alignment); }
+        unsafe { (ctx as TAlloc*)->Deallocate(ptr, size, alignment); }
     }
 
-    internal func ConcreteReallocateThunk<TAlloc>(ctx: ValType mut*, ptr: ValType mut*, oldSize: NUInt, newSize: NUInt, alignment: NUInt) -> ValType mut* where TAlloc : Allocator
+    internal func ConcreteReallocateThunk<TAlloc>(ctx: ValType*, ptr: ValType mut*, oldSize: NUInt, newSize: NUInt, alignment: NUInt) -> ValType mut* where TAlloc : Allocator
     {
-        unsafe { return (ctx as TAlloc mut*)->Reallocate(ptr, oldSize, newSize, alignment); }
+        unsafe { return (ctx as TAlloc*)->Reallocate(ptr, oldSize, newSize, alignment); }
     }
 
-    public static Instance: Allocator mut& {
+    public static Instance: Allocator& {
         get { return GlobalAllocator.instanceStorage; }
         set
         {
             GlobalAllocator.instanceStorage = value;
-            unsafe { GlobalAllocator.instancePtr = PtrFromAddressMut::<ValType>(0); }
+            unsafe { GlobalAllocator.instancePtr = PtrFromAddress::<ValType>(0); }
             GlobalAllocator.allocateFn = GlobalAllocator.DynAllocateThunk;
             GlobalAllocator.deallocateFn = GlobalAllocator.DynDeallocateThunk;
             GlobalAllocator.reallocateFn = GlobalAllocator.DynReallocateThunk;
         }
     }
 
-    public func SetInstance<TAlloc>(alloc: TAlloc mut&) -> () where TAlloc : Allocator
+    public func SetInstance<TAlloc>(alloc: TAlloc&) -> () where TAlloc : Allocator
     {
         GlobalAllocator.instanceStorage = alloc;
-        GlobalAllocator.instancePtr = alloc as ValType mut*;
+        GlobalAllocator.instancePtr = alloc as ValType*;
         GlobalAllocator.allocateFn = GlobalAllocator.ConcreteAllocateThunk::<TAlloc>;
         GlobalAllocator.deallocateFn = GlobalAllocator.ConcreteDeallocateThunk::<TAlloc>;
         GlobalAllocator.reallocateFn = GlobalAllocator.ConcreteReallocateThunk::<TAlloc>;
     }
 
-    internal func Allocate(size: NUInt, alignment: NUInt) -> ValType mut*
+    public func Allocate(this&, size: NUInt, alignment: NUInt) -> ValType mut*
     {
         return GlobalAllocator.allocateFn(GlobalAllocator.instancePtr, size, alignment);
     }
 
-    internal func Free(ptr: ValType*, size: NUInt, alignment: NUInt) -> ()
+    public func Deallocate(this&, ptr: ValType*, size: NUInt, alignment: NUInt) -> ()
     {
         GlobalAllocator.deallocateFn(GlobalAllocator.instancePtr, ptr, size, alignment);
     }
 
-    internal func Reallocate(ptr: ValType mut*, oldSize: NUInt, newSize: NUInt, alignment: NUInt) -> ValType mut*
+    public func Reallocate(this&, ptr: ValType mut*, oldSize: NUInt, newSize: NUInt, alignment: NUInt) -> ValType mut*
     {
         return GlobalAllocator.reallocateFn(GlobalAllocator.instancePtr, ptr, oldSize, newSize, alignment);
     }
@@ -2297,12 +2381,12 @@ internal struct FreeBlockHeader
 public struct FreeListAllocator : Constructor<>, Allocator
 {
     internal backing: PageHeapAllocator;
-    internal head: FreeBlockHeader mut*;
+    internal head: MutCell<FreeBlockHeader mut*>;
 
     func Constructor.Init(this mut&) -> ()
     {
         this->backing = new PageHeapAllocator();
-        this->head = unsafe { PtrFromAddressMut::<FreeBlockHeader>(0) };
+        this->head = unsafe { new MutCell<FreeBlockHeader mut*>(PtrFromAddressMut::<FreeBlockHeader>(0)) };
     }
 
     func AlignUp(value: NUInt, alignment: NUInt) -> NUInt
@@ -2311,7 +2395,7 @@ public struct FreeListAllocator : Constructor<>, Allocator
         return (value + mask) & ~mask;
     }
 
-    public func Allocate(this mut&, size: NUInt, alignment: NUInt) -> ValType mut*
+    public func Allocate(this&, size: NUInt, alignment: NUInt) -> ValType mut*
     {
         let mut align: NUInt = alignment;
         let hdrAlign: NUInt = Metadata<FreeBlockHeader>.AlignOf();
@@ -2326,8 +2410,9 @@ public struct FreeListAllocator : Constructor<>, Allocator
 
         unsafe
         {
+            let headCell: MutCell<FreeBlockHeader mut*> mut* = this->head.AsCellMutPtr();
             let mut prev: FreeBlockHeader mut* = PtrFromAddressMut::<FreeBlockHeader>(0);
-            let mut cur: FreeBlockHeader mut* = this->head;
+            let mut cur: FreeBlockHeader mut* = headCell->value;
             while (cur.address != 0)
             {
                 let baseAddr: NUInt = cur.address;
@@ -2346,7 +2431,7 @@ public struct FreeListAllocator : Constructor<>, Allocator
                         split->next = nextNode;
                         if (prev.address == 0)
                         {
-                            this->head = split;
+                            headCell->value = split;
                         }
                         else
                         {
@@ -2357,7 +2442,7 @@ public struct FreeListAllocator : Constructor<>, Allocator
                     {
                         if (prev.address == 0)
                         {
-                            this->head = nextNode;
+                            headCell->value = nextNode;
                         }
                         else
                         {
@@ -2375,7 +2460,7 @@ public struct FreeListAllocator : Constructor<>, Allocator
         return this->backing.Allocate(reqSize, align);
     }
 
-    public func Deallocate(this mut&, ptr: ValType*, size: NUInt, alignment: NUInt) -> ()
+    public func Deallocate(this&, ptr: ValType*, size: NUInt, alignment: NUInt) -> ()
     {
         if (ptr.address == 0)
             return;
@@ -2387,12 +2472,13 @@ public struct FreeListAllocator : Constructor<>, Allocator
 
         unsafe
         {
+            let headCell: MutCell<FreeBlockHeader mut*> mut* = this->head.AsCellMutPtr();
             let node: FreeBlockHeader mut* = PtrFromAddressMut::<FreeBlockHeader>(ptr.address);
             node->size = size;
             node->next = PtrFromAddressMut::<FreeBlockHeader>(0);
 
             let mut prev: FreeBlockHeader mut* = PtrFromAddressMut::<FreeBlockHeader>(0);
-            let mut cur: FreeBlockHeader mut* = this->head;
+            let mut cur: FreeBlockHeader mut* = headCell->value;
             while (cur.address != 0 && cur.address < node.address)
             {
                 prev = cur;
@@ -2402,7 +2488,7 @@ public struct FreeListAllocator : Constructor<>, Allocator
             node->next = cur;
             if (prev.address == 0)
             {
-                this->head = node;
+                headCell->value = node;
             }
             else
             {
@@ -2423,7 +2509,7 @@ public struct FreeListAllocator : Constructor<>, Allocator
         }
     }
 
-    public func Reallocate(this mut&, ptr: ValType mut*, oldSize: NUInt, newSize: NUInt, alignment: NUInt) -> ValType mut*
+    public func Reallocate(this&, ptr: ValType mut*, oldSize: NUInt, newSize: NUInt, alignment: NUInt) -> ValType mut*
     {
         if (ptr.address == 0)
             return this->Allocate(newSize, alignment);
@@ -2445,13 +2531,14 @@ public struct FreeListAllocator : Constructor<>, Allocator
     }
 }
 
-struct Box<T> : Destructor, Arrow<T&>, ArrowMut<T mut&>, Deref<T&>, OwningDeref<T mut&> where T : Layout
+public struct Box<T, A = GlobalAllocator> : Destructor, Arrow<T&>, ArrowMut<T mut&>, Deref<T&>, OwningDeref<T mut&> where T : Layout where A : Allocator, ValType
 {
-    pointer: T mut&;
+    internal pointer: T mut&;
+    internal alloc: A;
 
     func Destructor.Drop(this mut&) -> ()
     {
-        GlobalAllocator.Free(this->pointer as ValType*, this->pointer.metadata.Size(), this->pointer.metadata.Align());
+        this->alloc.Deallocate(this->pointer as ValType*, this->pointer.metadata.Size(), this->pointer.metadata.Align());
     }
 
     func Arrow.Arrow(this&) -> T&
@@ -2475,31 +2562,69 @@ struct Box<T> : Destructor, Arrow<T&>, ArrowMut<T mut&>, Deref<T&>, OwningDeref<
     }
 }
 
-public extension<T> Box<T> : Constructor<T> where T : Sized
+public extension<T, A> Box<T, A> : Constructor<T> where T : Sized where A : Allocator, Constructor<>, ValType
 {
     func Constructor.Init(this mut&, value: T) -> ()
     {
         unsafe
         {
-            let raw: T mut* = AllocUninit::<T>();
+            let allocInst: A = new A();
+            let raw: T mut* = AllocUninitIn::<T, A>(&allocInst);
             WriteUninit::<T>(raw, value);
             this->pointer = raw as T mut&;
+            this->alloc = allocInst;
         }
     }
 
-    public func Emplace<F>(init: F) -> Box<T> where F : CallableOnce<T>
+    public func Emplace<F>(init: F) -> Box<T, A> where F : CallableOnce<T>
     {
-        return new Box<T>(init());
+        return new Box<T, A>(init());
     }
 }
 
-public extension<T> Box<T[]> where T : Sized
+public extension<T, A> Box<T, A> : Constructor<T, A> where T : Sized where A : Allocator, ValType
 {
-    public func Alloc(len: NUInt) -> Box<T[]>
+    func Constructor.Init(this mut&, value: T, alloc: A) -> ()
     {
         unsafe
         {
-            return new Box<T[]> { pointer = AllocSlice::<T>(len) };
+            let raw: T mut* = AllocUninitIn::<T, A>(&alloc);
+            WriteUninit::<T>(raw, value);
+            this->pointer = raw as T mut&;
+            this->alloc = alloc;
+        }
+    }
+
+    public func NewIn(value: T, alloc: A) -> Box<T, A>
+    {
+        return new Box<T, A>(value, alloc);
+    }
+
+    public func EmplaceIn<F>(init: F, alloc: A) -> Box<T, A> where F : CallableOnce<T>
+    {
+        return new Box<T, A>(init(), alloc);
+    }
+}
+
+public extension<T, A> Box<T[], A> where T : Sized where A : Allocator, Constructor<>, ValType
+{
+    public func Alloc(len: NUInt) -> Box<T[], A>
+    {
+        unsafe
+        {
+            let allocInst: A = new A();
+            return new Box<T[], A> { pointer = AllocSliceIn::<T, A>(&allocInst, len), alloc = allocInst };
+        }
+    }
+}
+
+public extension<T, A> Box<T[], A> where T : Sized where A : Allocator, ValType
+{
+    public func AllocIn(len: NUInt, alloc: A) -> Box<T[], A>
+    {
+        unsafe
+        {
+            return new Box<T[], A> { pointer = AllocSliceIn::<T, A>(&alloc, len), alloc = alloc };
         }
     }
 }
@@ -3329,29 +3454,15 @@ public struct Console
     }
 }
 
-public struct List<T> : Constructor<>, Destructor, IndexerGetter<NUInt, T&> where T : Sized
+public struct List<T, A = GlobalAllocator> : Destructor, IndexerGetter<NUInt, T&> where T : ValType, Sized where A : Allocator, ValType
 {
     internal mut data: T[] mut&;
     internal mut length: NUInt;
+    internal alloc: A;
 
     public Len: NUInt { get { return this->length; } }
     public Capacity: NUInt { get { return this->data->Length; } }
     public IsEmpty: Bool { get { return this->length == 0; } }
-
-    func Constructor.Init(this mut&) -> ()
-    {
-        this->data = EmptyMutSlice::<T>();
-        this->length = 0;
-    }
-
-    public func WithCapacity(cap: NUInt) -> List<T>
-    {
-        return new List<T>
-        {
-            data = AllocCheckedSlice::<T>(cap),
-            length = 0
-        };
-    }
 
     public func Reserve(this mut&, minCapacity: NUInt) -> ()
     {
@@ -3367,7 +3478,7 @@ public struct List<T> : Constructor<>, Destructor, IndexerGetter<NUInt, T&> wher
             newCap = newCap * 2;
         }
 
-        this->data = ReallocCheckedSlice::<T>(this->data, this->length, newCap);
+        this->data = ReallocCheckedSliceIn::<T, A>(&this->alloc, this->data, this->length, newCap);
     }
 
     public func Push(this mut&, item: T) -> ()
@@ -3417,68 +3528,116 @@ public struct List<T> : Constructor<>, Destructor, IndexerGetter<NUInt, T&> wher
     func Destructor.Drop(this mut&) -> ()
     {
         this->Clear();
-        FreeCheckedSlice::<T>(this->data);
+        FreeCheckedSliceIn::<T, A>(&this->alloc, this->data);
         this->data = EmptyMutSlice::<T>();
     }
 }
 
-public struct String : Constructor<>, Constructor<Str&>, Destructor, IndexerGetter<NUInt, UInt8>, Equality<Bool, String&>, Inequality<Bool, String&>, Hashable, Equatable<String>
+public extension<T, A> List<T, A> : Constructor<> where T : ValType, Sized where A : Allocator, Constructor<>, ValType
 {
-    internal mut data: UInt8[] mut&;
-    internal mut byteLen: NUInt;
+    func Constructor.Init(this mut&) -> ()
+    {
+        this->data = EmptyMutSlice::<T>();
+        this->length = 0;
+        this->alloc = new A();
+    }
 
-    public Len: NUInt { get { return this->byteLen; } }
-    public Capacity: NUInt { get { return this->data->Length; } }
-    public IsEmpty: Bool { get { return this->byteLen == 0; } }
+    public func WithCapacity(cap: NUInt) -> List<T, A>
+    {
+        let allocInst: A = new A();
+        return new List<T, A>
+        {
+            data = AllocCheckedSliceIn::<T, A>(&allocInst, cap),
+            length = 0,
+            alloc = allocInst
+        };
+    }
+}
+
+public extension<T, A> List<T, A> : Constructor<A> where T : ValType, Sized where A : Allocator, ValType
+{
+    func Constructor.Init(this mut&, alloc: A) -> ()
+    {
+        this->data = EmptyMutSlice::<T>();
+        this->length = 0;
+        this->alloc = alloc;
+    }
+
+    public func NewIn(alloc: A) -> List<T, A>
+    {
+        return new List<T, A>(alloc);
+    }
+
+    public func WithCapacityIn(cap: NUInt, alloc: A) -> List<T, A>
+    {
+        let buf: T[] mut& = AllocCheckedSliceIn::<T, A>(&alloc, cap);
+        return new List<T, A>
+        {
+            data = buf,
+            length = 0,
+            alloc = alloc
+        };
+    }
+}
+
+public extension<T, A> List<T, A> where T : ValType, Sized, Copy where A : Allocator, ValType
+{
+    public func PushSliceCopy(this mut&, items: T[]&) -> ()
+    {
+        let addLen: NUInt = items->Length;
+        if (addLen == 0)
+            return;
+
+        this->Reserve(this->length + addLen);
+        let elemSize: NUInt = Metadata<T>.SizeOf();
+        if (elemSize > 0)
+        {
+            unsafe
+            {
+                let dstBase: T mut* = this->data as T mut*;
+                let srcBase: T* = items as T*;
+                MemoryCopy(
+                    PtrFromAddressMut::<ValType>(dstBase.address + (this->length * elemSize)),
+                    srcBase as ValType*,
+                    addLen * elemSize);
+            }
+        }
+        this->length = this->length + addLen;
+    }
+}
+
+public struct String : Constructor<>, Constructor<Str&>, IndexerGetter<NUInt, UInt8>, Equality<Bool, String&>, Inequality<Bool, String&>, Hashable, Equatable<String>
+{
+    internal mut bytes: List<UInt8>;
+
+    public Len: NUInt { get { return this->bytes.Len; } }
+    public Capacity: NUInt { get { return this->bytes.Capacity; } }
+    public IsEmpty: Bool { get { return this->bytes.IsEmpty; } }
 
     func Constructor.Init(this mut&) -> ()
     {
-        this->data = EmptyMutSlice::<UInt8>();
-        this->byteLen = 0;
+        this->bytes = new List<UInt8>();
     }
 
     func Constructor.Init(this mut&, text: Str&) -> ()
     {
-        this->data = EmptyMutSlice::<UInt8>();
-        this->byteLen = 0;
+        this->bytes = new List<UInt8>();
         this->PushStr(text);
     }
 
     public func Reserve(this mut&, minCapacity: NUInt) -> ()
     {
-        let cap: NUInt = this->data->Length;
-        if (minCapacity <= cap)
-            return;
-
-        let mut newCap: NUInt = cap;
-        if (newCap == 0)
-            newCap = 16;
-        while (newCap < minCapacity)
-        {
-            newCap = newCap * 2;
-        }
-
-        this->data = ReallocCheckedSlice::<UInt8>(this->data, this->byteLen, newCap);
+        this->bytes.Reserve(minCapacity);
     }
 
     public func PushByte(this mut&, b: UInt8) -> ()
     {
-        if (this->byteLen >= this->data->Length)
-            this->Reserve(this->byteLen + 1);
-
-        SliceWriteUninit::<UInt8>(this->data, this->byteLen, b);
-        this->byteLen = this->byteLen + 1;
+        this->bytes.Push(b);
     }
 
     public func PushBytes(this mut&, bytes: UInt8[]&) -> ()
     {
-        let addLen: NUInt = bytes->Length;
-        if (addLen == 0)
-            return;
-
-        this->Reserve(this->byteLen + addLen);
-        SliceCopyBytes(this->data, this->byteLen, bytes);
-        this->byteLen = this->byteLen + addLen;
+        this->bytes.PushSliceCopy(bytes);
     }
 
     public func PushStr(this mut&, text: Str&) -> ()
@@ -3627,14 +3786,14 @@ public struct String : Constructor<>, Constructor<Str&>, Destructor, IndexerGett
 
     public func AsBytes(this&) -> UInt8[]&
     {
-        return Subslice::<UInt8>(this->data, 0, this->byteLen);
+        return this->bytes.AsSlice();
     }
 
     public func EqualsBytes(this&, other: UInt8[]&) -> Bool
     {
-        if (this->byteLen != other->Length)
+        if (this->bytes.Len != other->Length)
             return false;
-        return SliceCompareBytes(this->AsBytes(), other, this->byteLen) == 0;
+        return SliceCompareBytes(this->AsBytes(), other, this->bytes.Len) == 0;
     }
 
     public func EqualsStr(this&, other: Str&) -> Bool
@@ -3645,14 +3804,14 @@ public struct String : Constructor<>, Constructor<Str&>, Destructor, IndexerGett
     public func StartsWith(this&, prefix: Str&) -> Bool
     {
         let pBytes: UInt8[]& = prefix as UInt8[]&;
-        if (pBytes->Length > this->byteLen)
+        if (pBytes->Length > this->bytes.Len)
             return false;
         return SliceCompareBytes(this->AsBytes(), pBytes, pBytes->Length) == 0;
     }
 
     func IndexerGetter.Get(this&, index: NUInt) -> UInt8
     {
-        return *SliceBorrowAt::<UInt8>(this->data, index);
+        return *this->bytes[index];
     }
 
     func Equality.Equality(this, rhs: String&) -> Bool
@@ -3686,14 +3845,7 @@ public struct String : Constructor<>, Constructor<Str&>, Destructor, IndexerGett
 
     public func Clear(this mut&) -> ()
     {
-        this->byteLen = 0;
-    }
-
-    func Destructor.Drop(this mut&) -> ()
-    {
-        FreeCheckedSlice::<UInt8>(this->data);
-        this->data = EmptyMutSlice::<UInt8>();
-        this->byteLen = 0;
+        this->bytes.Clear();
     }
 }
 
@@ -3742,7 +3894,7 @@ public extension Int32
     }
 }
 
-public struct Dict<K, V> : Constructor<>, Destructor where K : Hashable, Equatable<K>, Sized where V : Sized
+public struct Dict<K, V, A = GlobalAllocator> : Destructor where K : Hashable, Equatable<K>, ValType, Sized where V : ValType, Sized where A : Allocator, ValType
 {
     internal mut states: UInt8[] mut&;
     internal mut hashes: UInt64[] mut&;
@@ -3750,27 +3902,10 @@ public struct Dict<K, V> : Constructor<>, Destructor where K : Hashable, Equatab
     internal mut values: V[] mut&;
     internal mut count: NUInt;
     internal mut occupiedAndTombstones: NUInt;
+    internal alloc: A;
 
     public Len: NUInt { get { return this->count; } }
     public IsEmpty: Bool { get { return this->count == 0; } }
-
-    func Constructor.Init(this mut&) -> ()
-    {
-        this->states = EmptyMutSlice::<UInt8>();
-        this->hashes = EmptyMutSlice::<UInt64>();
-        this->keys = EmptyMutSlice::<K>();
-        this->values = EmptyMutSlice::<V>();
-        this->count = 0;
-        this->occupiedAndTombstones = 0;
-    }
-
-    public func WithCapacity(cap: NUInt) -> Dict<K, V>
-    {
-        let mut d: Dict<K, V> = new Dict<K, V>();
-        if (cap > 0)
-            d.Rehash(cap);
-        return d;
-    }
 
     func Rehash(this mut&, requestedCap: NUInt) -> ()
     {
@@ -3781,11 +3916,11 @@ public struct Dict<K, V> : Constructor<>, Destructor where K : Hashable, Equatab
         }
 
         let mask: NUInt = newCap - 1;
-        let newStates: UInt8[] mut& = AllocCheckedSlice::<UInt8>(newCap);
+        let newStates: UInt8[] mut& = AllocCheckedSliceIn::<UInt8, A>(&this->alloc, newCap);
         SliceFillBytes(newStates, 0u8);
-        let newHashes: UInt64[] mut& = AllocCheckedSlice::<UInt64>(newCap);
-        let newKeys: K[] mut& = AllocCheckedSlice::<K>(newCap);
-        let newValues: V[] mut& = AllocCheckedSlice::<V>(newCap);
+        let newHashes: UInt64[] mut& = AllocCheckedSliceIn::<UInt64, A>(&this->alloc, newCap);
+        let newKeys: K[] mut& = AllocCheckedSliceIn::<K, A>(&this->alloc, newCap);
+        let newValues: V[] mut& = AllocCheckedSliceIn::<V, A>(&this->alloc, newCap);
 
         let oldCap: NUInt = this->states->Length;
         let mut movedCount: NUInt = 0;
@@ -3813,10 +3948,10 @@ public struct Dict<K, V> : Constructor<>, Destructor where K : Hashable, Equatab
                 }
                 oi = oi + 1;
             }
-            FreeCheckedSlice::<UInt8>(this->states);
-            FreeCheckedSlice::<UInt64>(this->hashes);
-            FreeCheckedSlice::<K>(this->keys);
-            FreeCheckedSlice::<V>(this->values);
+            FreeCheckedSliceIn::<UInt8, A>(&this->alloc, this->states);
+            FreeCheckedSliceIn::<UInt64, A>(&this->alloc, this->hashes);
+            FreeCheckedSliceIn::<K, A>(&this->alloc, this->keys);
+            FreeCheckedSliceIn::<V, A>(&this->alloc, this->values);
         }
 
         this->states = newStates;
@@ -4013,14 +4148,63 @@ public struct Dict<K, V> : Constructor<>, Destructor where K : Hashable, Equatab
     func Destructor.Drop(this mut&) -> ()
     {
         this->Clear();
-        FreeCheckedSlice::<UInt8>(this->states);
-        FreeCheckedSlice::<UInt64>(this->hashes);
-        FreeCheckedSlice::<K>(this->keys);
-        FreeCheckedSlice::<V>(this->values);
+        FreeCheckedSliceIn::<UInt8, A>(&this->alloc, this->states);
+        FreeCheckedSliceIn::<UInt64, A>(&this->alloc, this->hashes);
+        FreeCheckedSliceIn::<K, A>(&this->alloc, this->keys);
+        FreeCheckedSliceIn::<V, A>(&this->alloc, this->values);
         this->states = EmptyMutSlice::<UInt8>();
         this->hashes = EmptyMutSlice::<UInt64>();
         this->keys = EmptyMutSlice::<K>();
         this->values = EmptyMutSlice::<V>();
+    }
+}
+
+public extension<K, V, A> Dict<K, V, A> : Constructor<> where K : Hashable, Equatable<K>, ValType, Sized where V : ValType, Sized where A : Allocator, Constructor<>, ValType
+{
+    func Constructor.Init(this mut&) -> ()
+    {
+        this->states = EmptyMutSlice::<UInt8>();
+        this->hashes = EmptyMutSlice::<UInt64>();
+        this->keys = EmptyMutSlice::<K>();
+        this->values = EmptyMutSlice::<V>();
+        this->count = 0;
+        this->occupiedAndTombstones = 0;
+        this->alloc = new A();
+    }
+
+    public func WithCapacity(cap: NUInt) -> Dict<K, V, A>
+    {
+        let mut d: Dict<K, V, A> = new Dict<K, V, A>();
+        if (cap > 0)
+            d.Rehash(cap);
+        return d;
+    }
+}
+
+public extension<K, V, A> Dict<K, V, A> : Constructor<A> where K : Hashable, Equatable<K>, ValType, Sized where V : ValType, Sized where A : Allocator, ValType
+{
+    func Constructor.Init(this mut&, alloc: A) -> ()
+    {
+        this->states = EmptyMutSlice::<UInt8>();
+        this->hashes = EmptyMutSlice::<UInt64>();
+        this->keys = EmptyMutSlice::<K>();
+        this->values = EmptyMutSlice::<V>();
+        this->count = 0;
+        this->occupiedAndTombstones = 0;
+        this->alloc = alloc;
+    }
+
+    public func NewIn(alloc: A) -> Dict<K, V, A>
+    {
+        return new Dict<K, V, A>(alloc);
+    }
+
+    public func WithCapacityIn(cap: NUInt, alloc: A) -> Dict<K, V, A>
+    {
+        let mut d: Dict<K, V, A> = new Dict<K, V, A>(alloc);
+        if (cap > 0)
+            d.Rehash(cap);
+        return d;
     }
 }
 

@@ -114,9 +114,9 @@ public sealed partial class ParserTests
     public void Parse_AliasDeclarations_PreserveTargetSpecializationAndConstraints()
     {
         var (_, diagnostics, _, root) = CompilerTestBed.Parse("""
-            using Simple = Namespace.Type;
-            using Specialized = Namespace.Type<Int32>;
-            using Generic<T> where T : Constraint = Namespace.Type<T, Int32>;
+            alias Simple = Namespace.Type;
+            alias Specialized = Namespace.Type<Int32>;
+            alias Generic<T> where T : Constraint = Namespace.Type<T, Int32>;
             """);
 
         Assert.Empty(diagnostics.Diagnostics);
@@ -202,8 +202,8 @@ public sealed partial class ParserTests
     {
         var (_, diagnostics, _, root) = CompilerTestBed.Parse("""
             using Std;
-            using MyInt = Std.Int32;
-            using GenericBox<T> = Std.Box<T>;
+            alias MyInt = Std.Int32;
+            alias GenericBox<T> = Std.Box<T>;
             """);
 
         Assert.Empty(diagnostics.Diagnostics);
@@ -271,7 +271,7 @@ public sealed partial class ParserTests
             public struct MyClass
             {
                 using Std.Math;
-                using Num = Std.Int32;
+                alias Num = Std.Int32;
 
                 public value: Num;
             }
@@ -298,7 +298,7 @@ public sealed partial class ParserTests
             {
                 {
                     using Std.Collections;
-                    using IntList = Std.List;
+                    alias IntList = Std.List;
 
                     let items: IntList;
                 }
@@ -558,7 +558,7 @@ public sealed partial class ParserTests
             global
             {
                 using Std;
-                using MyInt = Std.Int32;
+                alias MyInt = Std.Int32;
                 let x: int = 1;
             }
             """);

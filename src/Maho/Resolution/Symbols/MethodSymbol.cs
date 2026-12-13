@@ -30,6 +30,9 @@ internal abstract class MethodSymbol : Symbol
     /// <summary> Gets or sets the literal suffix extracted once during intrinsic discovery (e.g. <c>i32</c> from <c>"Int32.&lt;i32&gt;"</c>). </summary>
     public string? LiteralSuffix { get; internal set; }
 
+    /// <summary> Lifetimes that the enclosing <c>self</c> type must outlive (<c>where self : 'a</c>). </summary>
+    public List<LifetimeRef> SelfOutlivesLifetimes { get; } = [];
+
     public FunctionDeclaration? Syntax { get; }
 
     public LocalVariableSymbol this[int index] => LocalVariables[index];

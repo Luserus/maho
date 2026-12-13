@@ -11,8 +11,9 @@ internal sealed partial class DeclarationResolutionPass
     /// Resets and resolves type and lifetime constraints from <c>where</c> clauses on generic parameters,
     /// recording explicit layout/sizedness flags and validating <c>This</c> generic arguments.
     /// </summary>
-    private void ResolveTypeConstraints(IReadOnlyList<TypeConstraintClause> clauses, IReadOnlyList<SymbolHandle> parameters, Scope scope)
+    private void ResolveTypeConstraints(IReadOnlyList<TypeConstraintClause> clauses, IReadOnlyList<SymbolHandle> parameters, Scope scope, List<LifetimeRef>? selfOutlives = null)
     {
+        selfOutlives?.Clear();
         foreach (var (Kind, ID) in parameters)
         {
             if (Kind is SymbolKind.GenericParameter)
@@ -28,13 +29,35 @@ internal sealed partial class DeclarationResolutionPass
 
         foreach (var clause in clauses)
         {
+            if (selfOutlives is not null &&
+                clause.GenericParameter.Name.MatchingKind is MatchingKeywordKind.Self)
+            {
+                foreach (var constraint in clause.Constraints)
+                {
+                    if (constraint is LifetimeConstraint selfLt)
+                    {
+                        var lt = context.ResolveLifetimeToken(selfLt.Lifetime, scope, selfLt);
+                        if (!lt.IsNone)
+                            selfOutlives.Add(lt);
+                    }
+                    else
+                    {
+                        context.Diagnostics.ReportInvalidWhereConstraintTarget(
+                            constraint.GetSpan() ?? clause.GetSpan() ?? default,
+                            "self",
+                            clause.GetSource());
+                    }
+                }
+                continue;
+            }
+
             var parameter = FindGenericParameter(parameters, context.GetScopedSymbolName(clause.GenericParameter).Last);
             if (parameter is null)
                 continue;
 
             context.ResolvedTree.AddReference(clause.GenericParameter, ResolutionContext.GetHandle(parameter));
 
-            if (parameter.ParameterKind is not (GenericParameterKind.Type or GenericParameterKind.This or GenericParameterKind.Lifetime))
+            if (parameter.ParameterKind is not (GenericParameterKind.Type or GenericParameterKind.Lifetime))
             {
                 context.Diagnostics.ReportInvalidWhereConstraintTarget(
                     clause.GetSpan() ?? clause.GenericParameter.GetSpan() ?? default,
@@ -67,14 +90,6 @@ internal sealed partial class DeclarationResolutionPass
                             parameter.HasExplicitSized = true;
                         if (context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Unsized, out var unsizedH) && unwrapped == unsizedH)
                             parameter.HasExplicitUnsized = true;
-
-                        ValidateThisArgumentsOnTarget(
-                            resolved,
-                            unwrapped,
-                            paramSelfRef,
-                            null,
-                            typeConstraint.Type.GetSpan() ?? default,
-                            typeConstraint.GetSource());
                     }
                 }
                 else if (constraint is LifetimeConstraint ltConstraint)
@@ -140,15 +155,8 @@ internal sealed partial class DeclarationResolutionPass
             }
             if (paramSyntax.DefaultType is { } defaultTypeSyntax)
             {
-                if (defaultTypeSyntax is SimpleType { Name.MatchingKind: MatchingKeywordKind.This })
-                {
-                    context.GenericParameterSymbols[handle.ID].HasSelfDefault = true;
-                }
-                else
-                {
-                    var defType = ResolveType(defaultTypeSyntax, scope);
-                    context.GenericParameterSymbols[handle.ID].DefaultType = defType;
-                }
+                var defType = ResolveType(defaultTypeSyntax, scope);
+                context.GenericParameterSymbols[handle.ID].DefaultType = defType;
             }
         }
     }
@@ -234,38 +242,27 @@ internal sealed partial class DeclarationResolutionPass
             return ResolveType(grouped.InnerType, scope, reportDiagnostics, allowInference, isUntaggedContext, isTraitBoundContext, isDynTargetContext, implicitThisTarget, isConformanceOrConstraintContext, allowAlias);
         }
 
-        if (syntax is DerivedGenericArgumentSyntax derivedArg)
-        {
-            if (activeDerivedBaseContext is not { } derivedCtx)
-            {
-                if (reportDiagnostics)
-                {
-                    context.Diagnostics.ReportInheritanceOrOverrideError(
-                        derivedArg.GetSpan() ?? derivedArg.DerivedKeyword.Span,
-                        "'derive' generic type argument is only allowed in a base interface's generic arguments on a struct, class, enum, or union",
-                        derivedArg.GetSource());
-                }
-
-                return ResolveType(derivedArg.TargetType, scope, reportDiagnostics, allowInference, isUntaggedContext, isTraitBoundContext, isDynTargetContext, implicitThisTarget, isConformanceOrConstraintContext, allowAlias);
-            }
-
-            var resolvedInner = ResolveType(derivedArg.TargetType, scope, reportDiagnostics, isConformanceOrConstraintContext: true);
-            if (!resolvedInner.IsError && !resolvedInner.IsUnresolved && !IsTypeEquivalent(resolvedInner, derivedCtx.OwnerSelf))
-            {
-                if (reportDiagnostics)
-                {
-                    context.Diagnostics.ReportInheritanceOrOverrideError(
-                        derivedArg.GetSpan() ?? default,
-                        $"'derive' type argument '{resolvedInner.ToDisplayString(context)}' must match declaring type '{derivedCtx.OwnerSelf.ToDisplayString(context)}'",
-                        derivedArg.GetSource());
-                }
-            }
-
-            return derivedCtx.OwnerSelf;
-        }
-
         if (syntax is LifetimeTypeSyntax ltArg)
             return TypeRef.Lifetime(context.ResolveLifetimeToken(ltArg.Lifetime, scope, ltArg, reportDiagnostics));
+
+        if (syntax is SelfType selfTypeSyntax)
+        {
+            var resolvedSelf = context.ResolveEnclosingSelfType(scope, default, out var ownerH, out _);
+            if (resolvedSelf.IsError)
+            {
+                if (reportDiagnostics)
+                {
+                    context.Diagnostics.ReportInvalidSelfTypeUsage(
+                        selfTypeSyntax.Keyword.Span,
+                        "outside a type, extension, or interface declaration",
+                        selfTypeSyntax.GetSource());
+                }
+                return TypeRef.Error;
+            }
+            if (ownerH != default)
+                context.ResolvedTree.AddReference(selfTypeSyntax, ownerH);
+            return resolvedSelf;
+        }
 
         if (syntax is ConstGenericArgument)
             return TypeRef.Inferred;
@@ -525,6 +522,16 @@ internal sealed partial class DeclarationResolutionPass
 
         if (syntax is QualifiedType qualified)
         {
+            if (context.TryResolveAssociatedTypeProjection(
+                qualified,
+                scope,
+                (ts, sc, rep) => ResolveType(ts, sc, rep, allowInference: false, isUntaggedContext, isTraitBoundContext, isDynTargetContext, implicitThisTarget, isConformanceOrConstraintContext, allowAlias),
+                reportDiagnostics,
+                out var projected))
+            {
+                return projected;
+            }
+
             if (qualified.Right is GenericType qualifiedGeneric)
             {
                 TypeRef target = ResolveTypeName(syntax, scope, reportDiagnostics);
@@ -602,17 +609,30 @@ internal sealed partial class DeclarationResolutionPass
             for (int i = typeArgs.Count; i < genericParams.Count; i++)
             {
                 var gp = context.GetGenericParameterSymbol(genericParams[i]);
-                if (gp?.HasSelfDefault == true && implicitThisTarget is { } selfDef)
-                    typeArgs.Add(selfDef);
-                else if (gp?.DefaultType is { } def && def.IsResolved)
-                    typeArgs.Add(def);
+                if (gp?.DefaultType is { IsResolved: true } def)
+                {
+                    typeArgs.Add(implicitThisTarget is { } selfDef && def.ContainsSelf()
+                        ? def.SubstituteSelf(selfDef, context)
+                        : def);
+                }
                 else
+                {
                     break;
+                }
             }
         }
 
         if (genericParams.Count == 0 || typeArgs.Count > 0)
-            context.ValidateGenericTypeArgumentConformances(targetH, genericArguments.ToList(), typeArgs, scope, default, reportDiagnostics, isConformanceOrConstraintContext);
+        {
+            if (deferGenericConstraintChecks && reportDiagnostics)
+            {
+                deferredGenericConstraintChecks.Add((targetH, genericArguments.ToList(), typeArgs, scope, isConformanceOrConstraintContext));
+            }
+            else
+            {
+                context.ValidateGenericTypeArgumentConformances(targetH, genericArguments.ToList(), typeArgs, scope, default, reportDiagnostics, isConformanceOrConstraintContext);
+            }
+        }
 
         return InstantiateSpecialOrGenericType(targetH, targetName, typeArgs, genericArguments);
     }
@@ -637,40 +657,46 @@ internal sealed partial class DeclarationResolutionPass
             var gps = GetGenericParameters(handle);
             if (gps.Count > 0)
             {
-                bool allThis = true;
                 bool hasAnySelfDefault = false;
-                bool allHaveSelfOrExplicitDefault = true;
+                bool allHaveDefaults = true;
                 foreach (var gpH in gps)
                 {
                     var gp = context.GetGenericParameterSymbol(gpH);
-                    if (gp is not { ParameterKind: GenericParameterKind.This })
-                        allThis = false;
-                    if (gp?.HasSelfDefault == true)
-                        hasAnySelfDefault = true;
-                    else if (gp?.DefaultType is not { IsResolved: true })
-                        allHaveSelfOrExplicitDefault = false;
-                }
-
-                if (hasAnySelfDefault && allHaveSelfOrExplicitDefault && implicitThisTarget is { } selfTarget)
-                {
-                    var args = new List<TypeRef>(gps.Count);
-                    foreach (var gpH in gps)
+                    if (gp?.DefaultType is not { IsResolved: true } def)
                     {
-                        var gp = context.GetGenericParameterSymbol(gpH)!;
-                        args.Add(gp.HasSelfDefault ? selfTarget : gp.DefaultType!.Value);
+                        allHaveDefaults = false;
+                        break;
                     }
-                    return TypeRef.Generic(handle, context.GetSymbol(handle)?.Name.Text ?? result.ToDisplayString(context), args);
+                    if (def.ContainsSelf())
+                        hasAnySelfDefault = true;
                 }
 
-                if (allThis)
+                if (allHaveDefaults)
                 {
+                    if (!hasAnySelfDefault || implicitThisTarget is not null)
+                    {
+                        var args = new List<TypeRef>(gps.Count);
+                        foreach (var gpH in gps)
+                        {
+                            var def = context.GetGenericParameterSymbol(gpH)!.DefaultType!.Value;
+                            args.Add(implicitThisTarget is { } selfTarget && def.ContainsSelf()
+                                ? def.SubstituteSelf(selfTarget, context)
+                                : def);
+                        }
+                        return TypeRef.Generic(handle, context.GetSymbol(handle)?.Name.Text ?? result.ToDisplayString(context), args);
+                    }
+
                     if (reportDiagnostics)
                     {
-                        var firstGp = context.GetGenericParameterSymbol(gps[0])!;
-                        context.Diagnostics.ReportMissingExplicitThisTypeArgument(
+                        var firstSelfGp = gps
+                            .Select(context.GetGenericParameterSymbol)
+                            .FirstOrDefault(g => g?.DefaultType is { } d && d.ContainsSelf())
+                            ?? context.GetGenericParameterSymbol(gps[0])!;
+                        context.Diagnostics.ReportMissingGenericArguments(
                             syntax.GetSpan() ?? default,
                             context.GetSymbol(handle)?.Name.Text ?? result.ToDisplayString(context),
-                            firstGp.Name.Text,
+                            firstSelfGp.Name.Text,
+                            isLiteralParam: false,
                             syntax.GetSource());
                     }
                     return TypeRef.Error;
@@ -685,6 +711,30 @@ internal sealed partial class DeclarationResolutionPass
     /// Instantiates specialized semantic <see cref="TypeRef"/> forms for built-in intrinsics
     /// (<c>Slice</c>, <c>Array</c>, <c>Delegate</c>, <c>Tuple</c>) or returns a general generic <see cref="TypeRef"/>.
     /// </summary>
+    private readonly List<(SymbolHandle TargetHandle, IReadOnlyList<TypeSyntax> ArgSyntaxes, List<TypeRef> TypeArgs, Scope Scope, bool IsConformanceOrConstraintContext)> deferredGenericConstraintChecks = [];
+    private bool deferGenericConstraintChecks = true;
+
+    /// <summary>
+    /// Validates all deferred generic type argument conformance checks after base linearization,
+    /// implicit transfer conformances, and derived conformances have been populated.
+    /// </summary>
+    private void FlushDeferredGenericConstraintChecks()
+    {
+        deferGenericConstraintChecks = false;
+        foreach (var (targetH, argSyntaxes, typeArgs, scope, isConfOrConstraintCtx) in deferredGenericConstraintChecks)
+        {
+            context.ValidateGenericTypeArgumentConformances(
+                targetH,
+                argSyntaxes,
+                typeArgs,
+                scope,
+                default,
+                reportDiagnostics: true,
+                isConfOrConstraintCtx);
+        }
+        deferredGenericConstraintChecks.Clear();
+    }
+
     private TypeRef InstantiateSpecialOrGenericType(SymbolHandle targetH, string targetName, IReadOnlyList<TypeRef> typeArgs, SeparatedSyntaxList<TypeSyntax> argSyntaxes)
     {
         var unwrapped = context.UnwrapAlias(targetH);
@@ -1006,10 +1056,7 @@ internal sealed partial class DeclarationResolutionPass
                 case ConstGenericArgument constArg:
                     ResolveExpression(constArg.Expression, scope, default);
                     break;
-                case DerivedGenericArgumentSyntax derivedArg:
-                    ResolveType(derivedArg.TargetType, scope, reportDiagnostics: false);
-                    break;
-                case NamedExpressionGenericArgument named when parameter?.ParameterKind is GenericParameterKind.Type or GenericParameterKind.This:
+                case NamedExpressionGenericArgument named when parameter?.ParameterKind is GenericParameterKind.Type:
                     ResolveNamedArgumentAsType(named.Expression, scope);
                     break;
                 case NamedExpressionGenericArgument named:

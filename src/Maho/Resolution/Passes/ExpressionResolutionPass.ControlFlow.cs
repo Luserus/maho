@@ -1580,13 +1580,6 @@ internal sealed partial class ExpressionResolutionPass
             }
         }
 
-        for (int i = 0; i < ifaceSym.GenericParameters.Count; i++)
-        {
-            var gpH = ifaceSym.GenericParameters[i];
-            if (!result.ContainsKey(gpH) && context.GetGenericParameterSymbol(gpH)?.ParameterKind == GenericParameterKind.This)
-                result[gpH] = concreteType;
-        }
-
         return result;
     }
 
@@ -1663,7 +1656,13 @@ internal sealed partial class ExpressionResolutionPass
             return true;
 
         if (type.Handle is { } h)
-            return TypeRef.IsSubtypeOf(context.UnwrapAlias(h), valTypeH, context);
+        {
+            var unwrapped = context.UnwrapAlias(h);
+            if (TypeRef.IsSubtypeOf(unwrapped, valTypeH, context))
+                return true;
+            if (context.GetGenericParameterSymbol(unwrapped) is { } gp)
+                return gp.Constraints.Any(c => IsDerivedFromValueType(c, valTypeH));
+        }
 
         return false;
     }
@@ -1926,6 +1925,31 @@ internal sealed partial class ExpressionResolutionPass
 
         context.Diagnostics.ReportCannotInferType(defaultExpr.DefaultKeyword.Span, "default", defaultExpr.GetSource());
         return TypeRef.Error;
+    }
+
+    /// <summary> Resolves the <c>self</c> type keyword when used in an expression position (e.g. <c>self.Make()</c> or <c>self.a = val</c>). </summary>
+    private TypeRef ResolveSelfExpression(SelfExpression selfExpr, Scope scope, SymbolHandle containingFunction)
+    {
+        var resolvedSelf = context.ResolveEnclosingSelfType(scope, containingFunction, out var ownerH, out bool isInterface);
+        if (resolvedSelf.IsError)
+        {
+            context.Diagnostics.ReportInvalidSelfTypeUsage(
+                selfExpr.Keyword.Span,
+                "outside a type or extension declaration",
+                selfExpr.GetSource());
+            return TypeRef.Error;
+        }
+        if (isInterface)
+        {
+            context.Diagnostics.ReportInvalidSelfTypeUsage(
+                selfExpr.Keyword.Span,
+                "as a value or static receiver inside an interface",
+                selfExpr.GetSource());
+            return TypeRef.Error;
+        }
+        if (ownerH != default)
+            context.ResolvedTree.AddReference(selfExpr, ownerH);
+        return resolvedSelf;
     }
 
     /// <summary>
@@ -2272,10 +2296,10 @@ internal sealed partial class ExpressionResolutionPass
                 context.ResolvedTree.AddReference(namedGenArg.Expression, h);
                 context.ResolvedTree.AddReference(namedGenArg, h);
                 var res = TypeRef.Resolved(h);
-                if (HasUninstantiatedThisGenericParameter(h, isTraitBoundContext, out var missingParamName))
+                if (HasUninstantiatedSelfDefaultGenericParameter(h, isTraitBoundContext, out var missingParamName))
                 {
                     if (reportDiagnostics)
-                        context.Diagnostics.ReportMissingExplicitThisTypeArgument(namedGenArg.GetSpan() ?? default, context.GetSymbol(h)?.Name.Text ?? res.ToDisplayString(context), missingParamName, namedGenArg.GetSource());
+                        context.Diagnostics.ReportMissingGenericArguments(namedGenArg.GetSpan() ?? default, context.GetSymbol(h)?.Name.Text ?? res.ToDisplayString(context), missingParamName, isLiteralParam: false, namedGenArg.GetSource());
                     return TypeRef.Error;
                 }
                 return res;
@@ -2295,20 +2319,27 @@ internal sealed partial class ExpressionResolutionPass
             return TypeRef.Unresolved;
         }
 
-        if (syntax is DerivedGenericArgumentSyntax derivedArg)
-        {
-            if (reportDiagnostics)
-            {
-                context.Diagnostics.ReportInheritanceOrOverrideError(
-                    derivedArg.GetSpan() ?? derivedArg.DerivedKeyword.Span,
-                    "'derive' generic type argument is only allowed in a base interface's generic arguments on a struct, class, enum, or union",
-                    derivedArg.GetSource());
-            }
-            return ResolveTypeSyntax(derivedArg.TargetType, scope, reportDiagnostics, isTraitBoundContext, isDynTargetContext, allowAlias);
-        }
-
         if (syntax is LifetimeTypeSyntax ltArg)
             return TypeRef.Lifetime(context.ResolveLifetimeToken(ltArg.Lifetime, scope, ltArg, reportDiagnostics));
+
+        if (syntax is SelfType selfTypeSyntax)
+        {
+            var resolvedSelf = context.ResolveEnclosingSelfType(scope, default, out var ownerH, out _);
+            if (resolvedSelf.IsError)
+            {
+                if (reportDiagnostics)
+                {
+                    context.Diagnostics.ReportInvalidSelfTypeUsage(
+                        selfTypeSyntax.Keyword.Span,
+                        "outside a type, extension, or interface declaration",
+                        selfTypeSyntax.GetSource());
+                }
+                return TypeRef.Error;
+            }
+            if (ownerH != default)
+                context.ResolvedTree.AddReference(selfTypeSyntax, ownerH);
+            return resolvedSelf;
+        }
 
         if (syntax is LiteralGenericArgument litArg)
         {
@@ -2533,7 +2564,20 @@ internal sealed partial class ExpressionResolutionPass
             return ResolveNamedTypeSyntax(generic, generic.Name.Value, generic.GenericArguments, scope, reportDiagnostics: reportDiagnostics, isTraitBoundContext: isTraitBoundContext, isDynTargetContext: isDynTargetContext);
         }
 
-        if (syntax is QualifiedType qualified && qualified.Right is GenericType qualifiedGeneric)
+        if (syntax is QualifiedType qualified)
+        {
+            if (context.TryResolveAssociatedTypeProjection(
+                qualified,
+                scope,
+                (ts, sc, rep) => ResolveTypeSyntax(ts, sc, rep, isTraitBoundContext, isDynTargetContext, allowAlias),
+                reportDiagnostics,
+                out var projected))
+            {
+                return projected;
+            }
+        }
+
+        if (syntax is QualifiedType qualified2 && qualified2.Right is GenericType qualifiedGeneric)
         {
             return ResolveNamedTypeSyntax(syntax, qualifiedGeneric.Name.Value, qualifiedGeneric.GenericArguments, scope, qualifiedGeneric, reportDiagnostics, isTraitBoundContext, isDynTargetContext);
         }
@@ -2545,10 +2589,10 @@ internal sealed partial class ExpressionResolutionPass
             var handle = ResolutionContext.GetHandle(syms[0]);
             context.ResolvedTree.AddReference(syntax, handle);
             var res = TypeRef.Resolved(handle);
-            if (HasUninstantiatedThisGenericParameter(handle, isTraitBoundContext, out var missingParamName))
+            if (HasUninstantiatedSelfDefaultGenericParameter(handle, isTraitBoundContext, out var missingParamName))
             {
                 if (reportDiagnostics)
-                    context.Diagnostics.ReportMissingExplicitThisTypeArgument(syntax.GetSpan() ?? default, context.GetSymbol(handle)?.Name.Text ?? res.ToDisplayString(context), missingParamName, syntax.GetSource());
+                    context.Diagnostics.ReportMissingGenericArguments(syntax.GetSpan() ?? default, context.GetSymbol(handle)?.Name.Text ?? res.ToDisplayString(context), missingParamName, isLiteralParam: false, syntax.GetSource());
                 return TypeRef.Error;
             }
             return res;
@@ -2816,15 +2860,15 @@ internal sealed partial class ExpressionResolutionPass
     };
 
     /// <summary>
-    /// Checks whether <paramref name="handle"/> declares an explicit <c>this</c> generic parameter that was not instantiated and lacks an applicable <c>self</c> default.
+    /// Checks whether <paramref name="handle"/> declares an explicit <c>= self</c>-defaulted generic parameter
+    /// referenced bare outside a trait-bound or conformance context.
     /// </summary>
-    /// <param name="handle">The type symbol handle to inspect.</param>
-    /// <param name="allowSelfDefault">Whether a <c>this = self</c> default satisfies the requirement in the current context.</param>
-    /// <param name="paramName">Receives the uninstantiated parameter name if found.</param>
-    /// <returns><see langword="true"/> if an uninstantiated <c>this</c> generic parameter requires an explicit argument; otherwise <see langword="false"/>.</returns>
-    private bool HasUninstantiatedThisGenericParameter(SymbolHandle handle, bool allowSelfDefault, out string paramName)
+    private bool HasUninstantiatedSelfDefaultGenericParameter(SymbolHandle handle, bool allowSelfDefault, out string paramName)
     {
         paramName = string.Empty;
+        if (allowSelfDefault)
+            return false;
+
         IReadOnlyList<SymbolHandle> gps = context.GetSymbol(handle) switch
         {
             TypeSymbol ts => ts.GenericParameters,
@@ -2835,10 +2879,8 @@ internal sealed partial class ExpressionResolutionPass
             return false;
         foreach (var gpH in gps)
         {
-            if (context.GetGenericParameterSymbol(gpH) is { ParameterKind: GenericParameterKind.This } gp)
+            if (context.GetGenericParameterSymbol(gpH) is { DefaultType: { } dt } gp && dt.ContainsSelf())
             {
-                if (allowSelfDefault && gp.HasSelfDefault)
-                    continue;
                 paramName = gp.Name.Text;
                 return true;
             }

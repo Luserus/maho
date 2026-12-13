@@ -18,7 +18,7 @@ public sealed class ScopedConformanceAndModuleResolutionTests
             public v: int32;
         }
 
-        public struct Holder<T : Bar>
+        public struct Holder<T> where T : Bar
         {
             public tag: int32;
         }
@@ -277,7 +277,7 @@ public sealed class ScopedConformanceAndModuleResolutionTests
     {
         var baseTypes = Compilation.FromSource(SharedIfaceModule + """
             public func TakeBar(b: Bar&) -> int32 { return b->Baz(); }
-            public func Pick<T : Bar>(item: T&) -> int32 { return 1; }
+            public func Pick<T>(item: T&) -> int32 where T : Bar { return 1; }
             """,
             "Core.mh",
             new CompilationOptions { ModuleName = "Core" });
@@ -354,6 +354,9 @@ public sealed class ScopedConformanceAndModuleResolutionTests
         Assert.Contains(modCAmbiguous.Diagnostics, d => d.Code == "MH0567");
 
         var modCDisambig = Compilation.FromSource("""
+            extern alias ModPubA;
+            extern alias ModPubB;
+
             public struct PairHolders
             {
                 public first: Holder<Foo as ModPubA::Bar>;
@@ -370,7 +373,11 @@ public sealed class ScopedConformanceAndModuleResolutionTests
             }
             """,
             "ModC.mh",
-            new CompilationOptions { ModuleName = "ModC" },
+            new CompilationOptions
+            {
+                ModuleName = "ModC",
+                ReferencedAliases = ["global", "global,ModPubA", "global,ModPubB"]
+            },
             referencedCompilations: [baseTypes, modPubA, modPubB]);
 
         Assert.False(modCDisambig.HasErrors, string.Join("\n", modCDisambig.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
@@ -423,7 +430,7 @@ public sealed class ScopedConformanceAndModuleResolutionTests
             new CompilationOptions { ModuleName = "SameMod" },
             referencedCompilations: [stdMod]);
 
-        var clash = Compilation.FromSource("""
+        var noImplicitModuleQual = Compilation.FromSource("""
             public func Test() -> int32
             {
                 return SameMod::Shared();
@@ -433,12 +440,11 @@ public sealed class ScopedConformanceAndModuleResolutionTests
             new CompilationOptions { ModuleName = "Consumer" },
             referencedCompilations: [stdMod, modDupOne, modDupTwo]);
 
-        Assert.True(clash.HasErrors);
-        Assert.Contains(clash.Diagnostics, d => d.Code == "MH0575");
+        Assert.True(noImplicitModuleQual.HasErrors);
 
         var aliased = Compilation.FromSource("""
-            extern using LibOne;
-            extern using LibTwo;
+            extern alias LibOne;
+            extern alias LibTwo;
 
             public struct SameMod
             {
@@ -451,8 +457,8 @@ public sealed class ScopedConformanceAndModuleResolutionTests
             {
                 let local: SameMod = new SameMod { localField = 3 };
                 let LocalHelper: int32 = 1;
-                let a: int32 = SameMod::OnlyOne();
-                let b: int32 = SameMod::OnlyTwo();
+                let a: int32 = LibOne::OnlyOne();
+                let b: int32 = LibTwo::OnlyTwo();
                 let s1: int32 = LibOne::Shared();
                 let s2: int32 = LibTwo::Shared();
                 let g: int32 = global::LocalHelper();
@@ -467,15 +473,89 @@ public sealed class ScopedConformanceAndModuleResolutionTests
             },
             referencedCompilations: [stdMod, modDupOne, modDupTwo]);
 
-        Assert.False(aliased.HasErrors);
+        Assert.False(aliased.HasErrors, string.Join("\n", aliased.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
 
-        var badExternUsing = Compilation.FromSource(CompilerTestBed.FullPrelude + """
-            extern using NonExistent;
+        var isolatedCheck = Compilation.FromSource("""
+            public func Test() -> int32
+            {
+                return global::Shared();
+            }
+            """,
+            "Isolated.mh",
+            new CompilationOptions
+            {
+                ModuleName = "Isolated",
+                ReferencedAliases = [null, "LibOne", "LibTwo"]
+            },
+            referencedCompilations: [stdMod, modDupOne, modDupTwo]);
+
+        Assert.True(isolatedCheck.HasErrors);
+
+        var badExternAlias = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+            extern alias NonExistent;
             public func Test() -> () {}
             """);
 
-        Assert.True(badExternUsing.HasErrors);
-        Assert.Contains(badExternUsing.Diagnostics, d => d.Code == "MH0576");
+        Assert.True(badExternAlias.HasErrors);
+        Assert.Contains(badExternAlias.Diagnostics, d => d.Code == "MH0576");
+    }
+
+    [Fact]
+    public void OptionA_AliasedProject_IsolatesCollidingNamespacesAndMacros_AndAllowsUsingAliasNs()
+    {
+        var stdMod = Compilation.FromSource(CompilerTestBed.FullPrelude,
+            "Std.mh",
+            new CompilationOptions { ModuleName = "Std" });
+
+        var v1 = Compilation.FromSource("""
+            namespace SharedNs
+            {
+                public struct Item { public v: int32; }
+                public macro $Tag { () => 1; }
+            }
+            """,
+            "V1.mh",
+            new CompilationOptions { ModuleName = "Colliding" },
+            referencedCompilations: [stdMod]);
+        Assert.False(v1.HasErrors);
+
+        var v2 = Compilation.FromSource("""
+            namespace SharedNs
+            {
+                public struct Item { public v: int32; }
+                public macro $Tag { () => 2; }
+            }
+            """,
+            "V2.mh",
+            new CompilationOptions { ModuleName = "Colliding" },
+            referencedCompilations: [stdMod]);
+        Assert.False(v2.HasErrors);
+
+        var app = Compilation.FromSource("""
+            extern alias V2;
+
+            namespace ConsumerV1
+            {
+                using SharedNs;
+                public func ReadV1() -> Item { return new Item { v = $Tag() }; }
+            }
+
+            namespace ConsumerV2
+            {
+                using V2::SharedNs;
+                public func ReadV2() -> Item { return new Item { v = $Tag() }; }
+                public func DirectV2() -> V2::SharedNs.Item { return new V2::SharedNs.Item { v = $V2::SharedNs.Tag() }; }
+            }
+            """,
+            "App.mh",
+            new CompilationOptions
+            {
+                ModuleName = "App",
+                ReferencedAliases = [null, null, "V2"]
+            },
+            referencedCompilations: [stdMod, v1, v2]);
+
+        Assert.False(app.HasErrors, string.Join("\n", app.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
     }
 
     [Fact]

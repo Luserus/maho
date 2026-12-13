@@ -370,7 +370,7 @@ public sealed class SourceTruthIterationAllocationAndTransferTests
             }
 
             public struct Pool { public id: int32; }
-            public interface NewInPool<T : this = this>
+            public interface NewInPool<T = self>
             {
                 [OperatorFunction("New")]
                 func New(p: Pool) -> Box<T>;

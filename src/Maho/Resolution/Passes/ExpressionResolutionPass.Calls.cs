@@ -345,9 +345,15 @@ internal sealed partial class ExpressionResolutionPass
                 continue;
             }
 
+            if (context.GetGenericParameterSymbol(gpH) is { DefaultType: { IsResolved: true } def })
+            {
+                inferredSubs[gpH] = def;
+                inferredArgs.Add(def);
+                continue;
+            }
+
             inferredArgs.Add(TypeRef.Unresolved);
             if (!reportedMissingGeneric && context.GetGenericParameterSymbol(gpH) is { } missingGp &&
-                missingGp.ParameterKind != GenericParameterKind.This &&
                 missingGp.Syntax?.DefaultType is null)
             {
                 bool isLitParam = GetExpectedLiteralKindName(missingGp.ParameterKind) is not null;
@@ -385,8 +391,8 @@ internal sealed partial class ExpressionResolutionPass
         }
         else if (inferredSubs.Count > 0)
         {
-            effectiveReturnType = SubstituteTypeRef(effectiveReturnType, inferredSubs);
-            effectiveParamTypes = effectiveParamTypes.Select(p => SubstituteTypeRef(p, inferredSubs)).ToList();
+            effectiveReturnType = SubstituteTypeRef(effectiveReturnType, inferredSubs, context);
+            effectiveParamTypes = effectiveParamTypes.Select(p => SubstituteTypeRef(p, inferredSubs, context)).ToList();
         }
 
         return [.. argResults];

@@ -19,5 +19,7 @@ internal enum SemanticTypeKind : byte
     Conformance,
     DerivedSelf,
     Lifetime,
-    PackIndex
+    PackIndex,
+    Self,
+    Projection
 }

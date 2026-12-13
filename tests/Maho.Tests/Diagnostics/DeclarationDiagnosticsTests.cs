@@ -75,7 +75,7 @@ public sealed class DeclarationDiagnosticsTests
             {
                 public struct Target;
                 public struct Item;
-                using Item = Target;
+                alias Item = Target;
             }
             """);
 

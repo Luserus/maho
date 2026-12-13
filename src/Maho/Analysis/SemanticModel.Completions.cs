@@ -106,7 +106,9 @@ public sealed partial class SemanticModel
         if (!isStaticAccess)
             ownerType = NormalizeIndirectIntrinsicType(context, ownerType);
 
-        var handle = context.GetType(ownerType);
+        var handle = ownerType.Handle is { Kind: SymbolKind.GenericParameter } gpH
+            ? gpH
+            : context.GetType(ownerType);
         if (!handle.HasValue)
             return false;
 
@@ -140,7 +142,9 @@ public sealed partial class SemanticModel
         };
         foreach (var baseType in baseTypes)
         {
-            if (baseType.Handle is { } bh && TypeRef.IsInterfaceHandle(context.UnwrapAlias(bh), context))
+            if (baseType.Handle is { } bh &&
+                TypeRef.IsInterfaceHandle(context.UnwrapAlias(bh), context) &&
+                unwrappedH.Kind != SymbolKind.GenericParameter)
                 continue;
             var subBase = typeArgs.Count > 0 ? baseType.Substitute(typeArgs) : baseType;
             if (TryResolveMemberTypeOn(subBase, isStaticAccess, memberName, currentType, currentExtension, out memberSymbol, out memberType, out memberIsStatic, visitedTypes, visitedDerefTypes, derefDepth))
@@ -270,9 +274,24 @@ public sealed partial class SemanticModel
 
         if (chain.Count == 1)
         {
+            if (chain[0] == "self")
+            {
+                var selfType = context.ResolveEnclosingSelfType(cursorScope, default, out _, out _);
+                if (!selfType.IsError && !selfType.IsUnresolved)
+                {
+                    typeRef = selfType;
+                    return true;
+                }
+            }
+
             var part = new SymbolPart(chain[0]);
             foreach (var sym in cursorScope.GetTypeSymbols(part))
             {
+                if (sym is GenericParameterSymbol)
+                {
+                    typeRef = TypeRef.Resolved(ResolutionContext.GetHandle(sym));
+                    return true;
+                }
                 if (sym is TypeSymbol or NestedTypeSymbol or AliasSymbol &&
                     VisibilityAnalysisPass.IsSymbolAccessibleFrom(context, sym, currentType, currentExtension))
                 {
@@ -435,7 +454,11 @@ public sealed partial class SemanticModel
         if (!isStaticAccess && !isExplicitInterfaceAccess)
             type = NormalizeIndirectIntrinsicType(context, type);
 
-        var handle = context.GetType(type);
+        SymbolHandle? handle = type.SpecialType is SelfSemanticType selfSem && selfSem.InterfaceHandle != default
+            ? selfSem.InterfaceHandle
+            : type.Handle is { Kind: SymbolKind.GenericParameter } gpH
+                ? gpH
+                : context.GetType(type);
         if (!handle.HasValue)
             return;
 
@@ -653,7 +676,7 @@ public sealed partial class SemanticModel
             return;
         }
 
-        if (isStaticAccess && sym is ConstantSymbol or NestedTypeSymbol or EnumVariantSymbol)
+        if (isStaticAccess && sym is ConstantSymbol or NestedTypeSymbol or EnumVariantSymbol or AliasSymbol)
         {
             if (!VisibilityAnalysisPass.IsSymbolAccessibleFrom(context, sym, currentType, currentExtension))
                 return;
@@ -842,19 +865,13 @@ public sealed partial class SemanticModel
             }
         }
 
-        if (!string.IsNullOrEmpty(context.ModuleName) && seen.Add(context.ModuleName))
-            results.Add(new CompletionItemInfo(context.ModuleName, "module", $"module {context.ModuleName}"));
-
-        foreach (var aliasName in context.ExternAliasesByName.Keys)
+        for (Scope? s = cursorScope; s is not null; s = s.Parent)
         {
-            if (seen.Add(aliasName))
-                results.Add(new CompletionItemInfo(aliasName, "module", $"extern {aliasName}"));
-        }
-
-        foreach (var modName in context.ModulesByName.Keys)
-        {
-            if (seen.Add(modName))
-                results.Add(new CompletionItemInfo(modName, "module", $"module {modName}"));
+            foreach (var aliasName in s.ExternModuleAliases.Keys)
+            {
+                if (seen.Add(aliasName))
+                    results.Add(new CompletionItemInfo(aliasName, "module", $"extern {aliasName}"));
+            }
         }
 
         // Local type / generic parameters in enclosing scopes (e.g. generic function type parameters <T>)
@@ -871,28 +888,19 @@ public sealed partial class SemanticModel
         }
     }
 
-    /// <summary> Returns the root module and all referenced module contexts available for completion lookup. </summary>
+    /// <summary> Returns the root module and all global-visible referenced module contexts available for completion lookup. </summary>
     private static IEnumerable<ResolutionContext> GetAllSearchModules(ResolutionContext root) =>
-        root.GetAllModules();
+        root.GetGlobalModules();
 
-    /// <summary> Resolves a <c>::</c> qualifier (<c>global</c>, extern alias, or module name) to matching module contexts. </summary>
+    /// <summary> Resolves a <c>::</c> qualifier (<c>global</c> or active <c>extern alias</c>) to matching module contexts. </summary>
     private static IEnumerable<ResolutionContext> ResolveCompletionModuleTargets(ResolutionContext context, string qualifier)
     {
         if (string.Equals(qualifier, "global", StringComparison.Ordinal))
-            return context.GetAllModules();
+            return context.GetGlobalModules();
 
         var matches = new List<ResolutionContext>();
         if (context.ExternAliasesByName.TryGetValue(qualifier, out var extMod))
-        {
             matches.Add(extMod.SourceContext);
-            return matches;
-        }
-
-        if (!string.IsNullOrEmpty(context.ModuleName) && string.Equals(qualifier, context.ModuleName, StringComparison.Ordinal))
-            matches.Add(context);
-
-        if (context.ModulesByName.TryGetValue(qualifier, out var namedMods))
-            matches.AddRange(namedMods.Select(m => m.SourceContext));
 
         return matches;
     }
@@ -912,12 +920,31 @@ public sealed partial class SemanticModel
 
         if (SyntaxTree.Root is CompilationUnit unit)
         {
+            var activeAliases = new HashSet<string>(
+                unit.ExternUsings.Select(eu => eu.AliasName.ToString() ?? ""),
+                StringComparer.Ordinal);
             foreach (var usingDir in unit.Usings)
             {
-                var parts = ExtractNameParts(usingDir.Namespace);
+                if (usingDir.Namespace is ScopeQualifiedName sqnUsing)
+                {
+                    var parts = ExtractNameParts(sqnUsing.MemberName);
+                    IEnumerable<ResolutionContext> targets = sqnUsing.Qualifier.MatchingKind == MatchingKeywordKind.Global
+                        ? searchMods
+                        : activeAliases.Contains(sqnUsing.Qualifier.Value)
+                            ? ResolveCompletionModuleTargets(context, sqnUsing.Qualifier.Value)
+                            : [];
+                    foreach (var mod in targets)
+                    {
+                        if (WalkNamespaceNode(mod.GlobalNamespace, parts) is { } usedNs && yieldSet.Add(usedNs))
+                            yield return usedNs;
+                    }
+                    continue;
+                }
+
+                var plainParts = ExtractNameParts(usingDir.Namespace);
                 foreach (var mod in searchMods)
                 {
-                    if (WalkNamespaceNode(mod.GlobalNamespace, parts) is { } usedNs && yieldSet.Add(usedNs))
+                    if (WalkNamespaceNode(mod.GlobalNamespace, plainParts) is { } usedNs && yieldSet.Add(usedNs))
                         yield return usedNs;
                 }
             }
@@ -950,14 +977,14 @@ public sealed partial class SemanticModel
     private static void AddCompletionKeywords(bool inTypePosition, List<CompletionItemInfo> results, HashSet<string> seen)
     {
         string[] keywords = inTypePosition
-            ? ["mut", "dyn", "derive", "func", "global"]
+            ? ["mut", "dyn", "derive", "func", "global", "self"]
             : [
                 "func", "struct", "class", "interface", "enum", "union", "extension", "alias", "const",
                 "macro", "procmacro",
-                "if", "else", "match", "return", "yield", "let", "mut", "var", "global",
-                "while", "for", "in", "break", "continue", "using", "namespace",
-                "new", "as", "where", "public", "private", "internal", "protected", "static",
-                "true", "false", "null"
+                "if", "else", "match", "return", "yield", "let", "mut", "global", "self",
+                "while", "for", "in", "using", "namespace",
+                "new", "as", "where", "public", "private", "internal", "protected",
+                "true", "false", "null", "default"
             ];
 
         foreach (var kw in keywords)
@@ -1007,7 +1034,11 @@ public sealed partial class SemanticModel
                 results.Add(new CompletionItemInfo(label, TypeKindToCompletionKind(nt.TypeKind), ResolutionContext.GetQualifiedSymbolName(nt, context, includeModule: true), doc));
                 break;
             case AliasSymbol a:
-                results.Add(new CompletionItemInfo(label, "struct", a.Target.ToDisplayString(context), doc));
+                results.Add(new CompletionItemInfo(
+                    label,
+                    "type",
+                    a.IsAbstractAssociatedType ? $"alias {a.Name.Text}" : a.Target.ToDisplayString(context),
+                    doc));
                 break;
             case GenericParameterSymbol gp:
                 results.Add(new CompletionItemInfo(label, "typeParameter", label, doc));
@@ -1301,11 +1332,6 @@ public sealed partial class SemanticModel
                 return new HoverInfo(qSpan, "global", null, null);
             if (context.ExternAliasesByName.TryGetValue(q.Value, out var extMod))
                 return new HoverInfo(qSpan, $"extern {q.Value} -> module {extMod.SourceContext.ModuleName}", null, null);
-            if ((!string.IsNullOrEmpty(context.ModuleName) && string.Equals(q.Value, context.ModuleName, StringComparison.Ordinal)) ||
-                (context.ModulesByName.TryGetValue(q.Value, out var namedMods) && namedMods.Count > 0))
-            {
-                return new HoverInfo(qSpan, $"module {q.Value}", null, null);
-            }
             return null;
         }
 

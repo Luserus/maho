@@ -12,7 +12,6 @@ internal sealed class GenericParameterSymbol : Symbol
     public Parameter? LiteralParameterSyntax { get; internal set; }
     public TypeRef ConstantType { get; internal set; } = TypeRef.Unresolved;
     public TypeRef? DefaultType { get; internal set; }
-    public bool HasSelfDefault { get; internal set; }
 
     public bool HasExplicitLayout { get; internal set; }
     public bool HasExplicitSized { get; internal set; }

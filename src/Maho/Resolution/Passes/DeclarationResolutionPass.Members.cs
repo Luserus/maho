@@ -58,6 +58,10 @@ internal sealed partial class DeclarationResolutionPass
         var scope = GetOwnedScope(symbol);
         symbol.Attributes = ResolveAttributes(symbol.Syntax.Attributes, symbol.EnclosingScope);
 
+        ResolveTypeConstraints(symbol.Syntax.Signature.Constraints, symbol.GenericParameters, scope);
+        ResolveGenericParameterDeclarations(symbol.Syntax.Signature.Identifier, symbol.GenericParameters, scope);
+        RecordLiteralGenericParameterTypes(symbol.GenericParameters);
+
         if (symbol.SpecialKind is SpecialFunctionKind.Literal)
         {
             symbol.Flags |= FunctionFlags.Static | FunctionFlags.Literal;
@@ -84,10 +88,6 @@ internal sealed partial class DeclarationResolutionPass
             symbol.ReturnType = ResolveType(symbol.Syntax.Signature.ReturnType, scope, allowInference: false);
             CheckNoAnyGenericParameterInType(symbol.ReturnType, symbol.Syntax.Signature.ReturnType, "as a return type");
         }
-
-        ResolveTypeConstraints(symbol.Syntax.Signature.Constraints, symbol.GenericParameters, scope);
-        ResolveGenericParameterDeclarations(symbol.Syntax.Signature.Identifier, symbol.GenericParameters, scope);
-        RecordLiteralGenericParameterTypes(symbol.GenericParameters);
 
         foreach (var handle in symbol.Parameters)
         {
@@ -420,6 +420,10 @@ internal sealed partial class DeclarationResolutionPass
         var scope = GetOwnedScope(symbol);
         symbol.Attributes = ResolveAttributes(symbol.Syntax.Attributes, symbol.EnclosingScope);
 
+        ResolveTypeConstraints(symbol.Syntax.Signature.Constraints, symbol.GenericParameters, scope, symbol.SelfOutlivesLifetimes);
+        ResolveGenericParameterDeclarations(symbol.Syntax.Signature.Identifier, symbol.GenericParameters, scope);
+        RecordLiteralGenericParameterTypes(symbol.GenericParameters);
+
         if (symbol.SpecialKind is SpecialFunctionKind.Literal)
         {
             symbol.Flags |= FunctionFlags.Static | FunctionFlags.Literal;
@@ -445,10 +449,6 @@ internal sealed partial class DeclarationResolutionPass
             symbol.ReturnType = ResolveType(symbol.Syntax.Signature.ReturnType, scope, allowInference: false);
             CheckNoAnyGenericParameterInType(symbol.ReturnType, symbol.Syntax.Signature.ReturnType, "as a return type");
         }
-
-        ResolveTypeConstraints(symbol.Syntax.Signature.Constraints, symbol.GenericParameters, scope);
-        ResolveGenericParameterDeclarations(symbol.Syntax.Signature.Identifier, symbol.GenericParameters, scope);
-        RecordLiteralGenericParameterTypes(symbol.GenericParameters);
 
         foreach (var handle in symbol.Parameters)
         {
@@ -620,27 +620,7 @@ internal sealed partial class DeclarationResolutionPass
                 NestedTypeSymbol nts => nts.GenericParameters,
                 _ => null
             };
-            bool isInterfaceWithThisGp = false;
-            TypeKind parentKind = parentSym switch
-            {
-                TypeSymbol tsKind => tsKind.TypeKind,
-                NestedTypeSymbol ntsKind => ntsKind.TypeKind,
-                _ => TypeKind.Struct
-            };
-            if (parentKind == TypeKind.Interface && genParams is not null)
-            {
-                foreach (var gpH in genParams)
-                {
-                    if (context.GetGenericParameterSymbol(gpH) is { ParameterKind: GenericParameterKind.This })
-                    {
-                        baseType = TypeRef.Resolved(gpH);
-                        isInterfaceWithThisGp = true;
-                        break;
-                    }
-                }
-            }
-
-            if (!isInterfaceWithThisGp && genParams is not null && genParams.Count > 0)
+            if (genParams is not null && genParams.Count > 0)
                 baseType = TypeRef.Generic(parentHandle.Value, parentSym?.Name.Text ?? "", genParams.Select(ToGenericArgTypeRef).ToList());
         }
 

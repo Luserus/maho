@@ -403,7 +403,7 @@ public sealed class InheritanceOwnershipAndSlicingTests
             }
 
             public struct BadDefault<T = Unrelated> where T : OpenBase;
-            using BadAlias = BoxedOpen<Unrelated>;
+            alias BadAlias = BoxedOpen<Unrelated>;
 
             public func TestCalls(cr: ChildRes, u: Unrelated) -> ()
             {

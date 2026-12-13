@@ -221,10 +221,10 @@ public sealed class UnsizedTypesAndConstraintsTests
             }
 
             [IntrinsicType("ValueType")]
-            public unsealed struct ValType : AddressOf<(derive ValType)&>, AddressOfMut<(derive ValType) mut&>
+            public unsealed struct ValType : AddressOf<self&>, AddressOfMut<self mut&>
             {
-                [IntrinsicFunction("ValueType.AddressOf()")] func AddressOf.AddressOf(this&) -> ValType&;
-                [IntrinsicFunction("ValueType.AddressOfMut()")] func AddressOfMut.AddressOf(this mut&) -> ValType mut&;
+                [IntrinsicFunction("ValueType.AddressOf()")] func AddressOf.AddressOf(this&) -> self&;
+                [IntrinsicFunction("ValueType.AddressOfMut()")] func AddressOfMut.AddressOf(this mut&) -> self mut&;
             }
             [IntrinsicType("Struct")] public unsealed struct Struct : ValType;
 

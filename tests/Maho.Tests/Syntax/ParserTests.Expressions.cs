@@ -366,7 +366,7 @@ public sealed partial class ParserTests
             public let topOther: int;
             let topPointer: PointerCandidate *;
             let topReference: ReferenceCandidate &;
-            using TopAlias = Extra.Nested;
+            alias TopAlias = Extra.Nested;
             using Extra;
 
             namespace Extra
@@ -377,14 +377,14 @@ public sealed partial class ParserTests
             public struct Box<T> : BaseBox<T>, Extra.Nested where T: Extra.Nested, Constraint<T>
             {
                 using Extra;
-                using MemberAlias = Extra.Nested;
+                alias MemberAlias = Extra.Nested;
                 public Value: T;
                 public struct Nested;
 
                 public static func Transform<TInput>(items: int[], pointer: int*, maybe: int?, reference: int&, groupedSliceParam: (&int)[], aliasParam: &int, unsafeAliasParam: *int, untaggedParam: untagged int, nested: Extra.Nested, input: TInput) -> int where TInput: Extra.Nested
                 {
                     using Extra;
-                    using LocalAlias = Extra.Nested;
+                    alias LocalAlias = Extra.Nested;
                     public struct LocalBox<TLocal> : Scoped where TLocal: Extra.Nested;
                     public static func LocalFunc<TLocal>(input: TLocal) -> int where TLocal: Extra.Nested
                     {
@@ -1391,7 +1391,7 @@ public sealed partial class ParserTests
     public void Parse_ScopeResolution_TypesExpressionsDirectivesAndConformanceArgs()
     {
         var (_, diagnostics, _, root) = CompilerTestBed.Parse("""
-            extern using Disamb;
+            extern alias Disamb;
             using ModA::Collections.Generic;
             using global::LocalNs;
 

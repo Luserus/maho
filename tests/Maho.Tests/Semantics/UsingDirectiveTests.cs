@@ -182,7 +182,7 @@ public sealed class UsingDirectiveTests
             }
 
             using Std;
-            using Text = Std.String;
+            alias Text = Std.String;
 
             public struct Doc
             {
@@ -211,7 +211,7 @@ public sealed class UsingDirectiveTests
             public struct Container
             {
                 using Helper;
-                using DataAlias = HelperData;
+                alias DataAlias = HelperData;
 
                 public fieldA: DataAlias;
                 public fieldB: HelperData;
@@ -254,7 +254,7 @@ public sealed class UsingDirectiveTests
                 public func Process() -> ()
                 {
                     using Helper;
-                    using LocalData = HelperData;
+                    alias LocalData = HelperData;
 
                     let x: LocalData;
                     let y: HelperData;
@@ -298,7 +298,7 @@ public sealed class UsingDirectiveTests
                 {
                     {
                         using Helper;
-                        using BlockData = HelperData;
+                        alias BlockData = HelperData;
 
                         let inside: BlockData;
                     }

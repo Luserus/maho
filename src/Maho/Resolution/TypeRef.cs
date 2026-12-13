@@ -18,10 +18,10 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
     public bool IsResolved => Kind switch
     {
         TypeRefKind.Resolved => SpecialType is null || SpecialType.IsResolved,
-        TypeRefKind.Literal or TypeRefKind.Never or TypeRefKind.Lifetime => true,
+        TypeRefKind.Literal or TypeRefKind.Never or TypeRefKind.Lifetime or TypeRefKind.Self => true,
         TypeRefKind.Pointer or TypeRefKind.Reference or TypeRefKind.Slice or
         TypeRefKind.Array or TypeRefKind.Optional or TypeRefKind.Tuple or
-        TypeRefKind.Union or TypeRefKind.Untagged or TypeRefKind.Dyn or TypeRefKind.Function or TypeRefKind.Alias or TypeRefKind.PackIndex => SpecialType is not null && SpecialType.IsResolved,
+        TypeRefKind.Union or TypeRefKind.Untagged or TypeRefKind.Dyn or TypeRefKind.Function or TypeRefKind.Alias or TypeRefKind.PackIndex or TypeRefKind.AssociatedTypeProjection => SpecialType is not null && SpecialType.IsResolved,
         _ => false
     };
 
@@ -31,7 +31,7 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
         TypeRefKind.Resolved => SpecialType is not null && !SpecialType.IsResolved && !SpecialType.IsError,
         TypeRefKind.Pointer or TypeRefKind.Reference or TypeRefKind.Slice or
         TypeRefKind.Array or TypeRefKind.Optional or TypeRefKind.Tuple or
-        TypeRefKind.Union or TypeRefKind.Untagged or TypeRefKind.Dyn or TypeRefKind.Function or TypeRefKind.Alias or TypeRefKind.PackIndex => SpecialType is not null && !SpecialType.IsResolved && !SpecialType.IsError,
+        TypeRefKind.Union or TypeRefKind.Untagged or TypeRefKind.Dyn or TypeRefKind.Function or TypeRefKind.Alias or TypeRefKind.PackIndex or TypeRefKind.AssociatedTypeProjection => SpecialType is not null && !SpecialType.IsResolved && !SpecialType.IsError,
         _ => false
     };
 
@@ -106,6 +106,28 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
 
                 case GenericSemanticType gen:
                     return IsNamedTypeSized(context.UnwrapAlias(gen.TargetHandle), gen, context, visited);
+
+                case SelfSemanticType selfSem:
+                    if (selfSem.InterfaceHandle != default)
+                    {
+                        if (context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Sized, out var sizedH) &&
+                            IsSubtypeOf(selfSem.InterfaceHandle, sizedH, context))
+                            return true;
+                        if (context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Unsized, out var unsizedH) &&
+                            IsSubtypeOf(selfSem.InterfaceHandle, unsizedH, context))
+                            return false;
+                        if (context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Layout, out var layoutH) &&
+                            IsSubtypeOf(selfSem.InterfaceHandle, layoutH, context))
+                            return false;
+                    }
+                    return true;
+
+                case ProjectionSemanticType proj:
+                    if (context.TryNormalizeAssociatedTypeProjection(proj, out var normProj))
+                        return normProj.IsSized(context, visited);
+                    if (context.GetAliasSymbol(proj.AssociatedTypeHandle) is { } assocSym)
+                        return context.AreAssociatedBoundsSized(assocSym);
+                    return true;
             }
         }
 
@@ -446,6 +468,62 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
     internal static TypeRef DerivedSelf(SymbolHandle baseTypeHandle) =>
         new TypeRef(TypeRefKind.Resolved, null, new DerivedSelfSemanticType(baseTypeHandle));
 
+    /// <summary>Creates an interface <c>self</c> placeholder <see cref="TypeRef"/> optionally bound to <paramref name="interfaceHandle"/>.</summary>
+    internal static TypeRef Self(SymbolHandle interfaceHandle = default) =>
+        new TypeRef(TypeRefKind.Self, null, new SelfSemanticType(interfaceHandle));
+
+    /// <summary>Creates an associated type projection <see cref="TypeRef"/> (e.g. <c>self.Item&lt;'a&gt;</c> or <c>T.Item</c>).</summary>
+    internal static TypeRef Projection(
+        TypeRef receiverType,
+        SymbolHandle interfaceHandle,
+        TypeRef? interfaceType,
+        SymbolHandle associatedTypeHandle,
+        IReadOnlyList<TypeRef> typeArguments) =>
+        new(TypeRefKind.AssociatedTypeProjection, null, new ProjectionSemanticType(receiverType, interfaceHandle, interfaceType, associatedTypeHandle, typeArguments));
+
+    /// <summary>Returns <see langword="true"/> if this type or any nested component references <see cref="SelfSemanticType"/> or an unpinned associated type projection.</summary>
+    internal bool ContainsSelfOrProjection() => SpecialType switch
+    {
+        SelfSemanticType or ProjectionSemanticType => true,
+        PointerSemanticType p => p.ElementType.ContainsSelfOrProjection(),
+        ReferenceSemanticType r => r.ElementType.ContainsSelfOrProjection(),
+        AliasSemanticType al => al.TargetType.ContainsSelfOrProjection(),
+        SliceSemanticType s => s.ElementType.ContainsSelfOrProjection(),
+        ArraySemanticType a => a.ElementType.ContainsSelfOrProjection(),
+        OptionalSemanticType o => o.ElementType.ContainsSelfOrProjection(),
+        TupleSemanticType t => t.Elements.Any(e => e.Type.ContainsSelfOrProjection()),
+        UnionSemanticType u => u.Variants.Any(v => v.ContainsSelfOrProjection()),
+        UntaggedSemanticType ut => ut.InnerType.ContainsSelfOrProjection(),
+        DynSemanticType d => d.TargetType.ContainsSelfOrProjection(),
+        ConformanceSemanticType c => c.TargetType.ContainsSelfOrProjection() || c.InterfaceType.ContainsSelfOrProjection(),
+        FunctionSemanticType f => f.ReturnType.ContainsSelfOrProjection() || f.ParameterTypes.Any(p => p.ContainsSelfOrProjection()),
+        GenericSemanticType g => g.TypeArguments.Any(a => a.ContainsSelfOrProjection()),
+        PackIndexSemanticType pi => pi.PackType.ContainsSelfOrProjection(),
+        _ => false
+    };
+
+    /// <summary>Returns <see langword="true"/> if this type or any nested component references <see cref="SelfSemanticType"/>.</summary>
+    internal bool ContainsSelf() => SpecialType switch
+    {
+        SelfSemanticType => true,
+        PointerSemanticType p => p.ElementType.ContainsSelf(),
+        ReferenceSemanticType r => r.ElementType.ContainsSelf(),
+        AliasSemanticType al => al.TargetType.ContainsSelf(),
+        SliceSemanticType s => s.ElementType.ContainsSelf(),
+        ArraySemanticType a => a.ElementType.ContainsSelf(),
+        OptionalSemanticType o => o.ElementType.ContainsSelf(),
+        TupleSemanticType t => t.Elements.Any(e => e.Type.ContainsSelf()),
+        UnionSemanticType u => u.Variants.Any(v => v.ContainsSelf()),
+        UntaggedSemanticType ut => ut.InnerType.ContainsSelf(),
+        DynSemanticType d => d.TargetType.ContainsSelf(),
+        ConformanceSemanticType c => c.TargetType.ContainsSelf() || c.InterfaceType.ContainsSelf(),
+        FunctionSemanticType f => f.ReturnType.ContainsSelf() || f.ParameterTypes.Any(p => p.ContainsSelf()),
+        GenericSemanticType g => g.TypeArguments.Any(a => a.ContainsSelf()),
+        PackIndexSemanticType pi => pi.PackType.ContainsSelf(),
+        ProjectionSemanticType pj => pj.ReceiverType.ContainsSelf() || pj.TypeArguments.Any(a => a.ContainsSelf()),
+        _ => false
+    };
+
     public bool IsFunction => Kind == TypeRefKind.Function;
     public FunctionSemanticType? AsFunction => SpecialType as FunctionSemanticType;
 
@@ -535,6 +613,12 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
     /// </summary>
     private bool IsAssignableFromCore(TypeRef source, ResolutionContext context, bool allowConcreteSubtypeUpcast)
     {
+        if (SpecialType is ProjectionSemanticType tProj && context.TryNormalizeAssociatedTypeProjection(tProj, out var normTarget))
+            return normTarget.IsAssignableFromCore(source, context, allowConcreteSubtypeUpcast);
+
+        if (source.SpecialType is ProjectionSemanticType sProj && context.TryNormalizeAssociatedTypeProjection(sProj, out var normSource))
+            return IsAssignableFromCore(normSource, context, allowConcreteSubtypeUpcast);
+
         if (Equals(source))
             return AreStructuralLifetimesAssignable(this, source, invariant: false, context);
 
@@ -1124,6 +1208,18 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
             return true;
         }
 
+        if (target.SpecialType is ProjectionSemanticType tProj && source.SpecialType is ProjectionSemanticType sProj && tProj.TypeArguments.Count == sProj.TypeArguments.Count)
+        {
+            if (!AreStructuralLifetimesAssignable(tProj.ReceiverType, sProj.ReceiverType, invariant, context))
+                return false;
+            for (int i = 0; i < tProj.TypeArguments.Count; i++)
+            {
+                if (!AreStructuralLifetimesAssignable(tProj.TypeArguments[i], sProj.TypeArguments[i], invariant: true, context))
+                    return false;
+            }
+            return true;
+        }
+
         return true;
     }
 
@@ -1287,18 +1383,33 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
     }
 
     /// <summary>
+    /// <summary>
     /// Recursively substitutes generic type and lifetime parameters in this <see cref="TypeRef"/>
-    /// using the mappings in <paramref name="typeArgs"/>.
+    /// using the mappings in <paramref name="typeArgs"/>, optionally replacing <c>self</c> with <paramref name="selfReplacement"/>
+    /// and normalizing associated type projections via <paramref name="context"/>.
     /// </summary>
-    public TypeRef Substitute(Dictionary<SymbolHandle, TypeRef> typeArgs)
+    public TypeRef Substitute(Dictionary<SymbolHandle, TypeRef> typeArgs, TypeRef? selfReplacement = null, ResolutionContext? context = null)
     {
-        if (typeArgs.Count == 0)
+        if (typeArgs.Count == 0 && selfReplacement is null && context is null)
             return this;
 
         return TransformTypeRef(
-            leaf => leaf.Handle is { } h && typeArgs.TryGetValue(h, out var substituted) ? substituted : null,
-            typeArgs);
+            leaf =>
+            {
+                if (selfReplacement is { } sr && leaf.SpecialType is SelfSemanticType)
+                    return sr;
+                return leaf.Handle is { } h && typeArgs.TryGetValue(h, out var substituted) ? substituted : null;
+            },
+            typeArgs,
+            context);
     }
+
+    /// <summary>Replaces all <see cref="SelfSemanticType"/> occurrences with <paramref name="replacement"/>.</summary>
+    internal TypeRef SubstituteSelf(TypeRef replacement, ResolutionContext? context = null) =>
+        TransformTypeRef(
+            leaf => leaf.SpecialType is SelfSemanticType ? replacement : null,
+            tupleFlattenArgs: null,
+            context);
 
     /// <summary>Replaces <see cref="DerivedSelfSemanticType"/> placeholders originating from <paramref name="originBaseHandle"/> with <paramref name="replacement"/>.</summary>
     internal TypeRef SubstituteDerivedSelf(SymbolHandle originBaseHandle, TypeRef replacement) =>
@@ -1306,25 +1417,27 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
             leaf => leaf.SpecialType is DerivedSelfSemanticType derived && derived.BaseTypeHandle == originBaseHandle
                 ? replacement
                 : null,
-            tupleFlattenArgs: null);
+            tupleFlattenArgs: null,
+            context: null);
 
     /// <summary>Recursively transforms this <see cref="TypeRef"/> by applying <paramref name="mapLeaf"/> and optionally flattening tuple substitutions.</summary>
     private TypeRef TransformTypeRef(
         Func<TypeRef, TypeRef?> mapLeaf,
-        Dictionary<SymbolHandle, TypeRef>? tupleFlattenArgs)
+        Dictionary<SymbolHandle, TypeRef>? tupleFlattenArgs,
+        ResolutionContext? context = null)
     {
         if (mapLeaf(this) is { } direct)
             return direct;
 
         if (SpecialType is OptionalSemanticType o)
-            return Optional(o.ElementType.TransformTypeRef(mapLeaf, tupleFlattenArgs), Handle);
+            return Optional(o.ElementType.TransformTypeRef(mapLeaf, tupleFlattenArgs, context), Handle);
 
         if (SpecialType is UnionSemanticType u)
-            return Union([.. u.Variants.Select(v => v.TransformTypeRef(mapLeaf, tupleFlattenArgs))], u.IsUntagged);
+            return Union([.. u.Variants.Select(v => v.TransformTypeRef(mapLeaf, tupleFlattenArgs, context))], u.IsUntagged);
 
         if (SpecialType is PointerSemanticType p)
         {
-            var elem = p.ElementType.TransformTypeRef(mapLeaf, tupleFlattenArgs);
+            var elem = p.ElementType.TransformTypeRef(mapLeaf, tupleFlattenArgs, context);
             return elem.SpecialType is DynSemanticType d
                 ? Dyn(Pointer(d.TargetType, p.IsMutable), d.IsExplicitDyn)
                 : Pointer(elem, p.IsMutable);
@@ -1332,7 +1445,7 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
 
         if (SpecialType is ReferenceSemanticType r)
         {
-            var elem = r.ElementType.TransformTypeRef(mapLeaf, tupleFlattenArgs);
+            var elem = r.ElementType.TransformTypeRef(mapLeaf, tupleFlattenArgs, context);
             var lt = SubstituteLifetime(r.Lifetime, tupleFlattenArgs);
             return elem.SpecialType is DynSemanticType d
                 ? Dyn(Reference(d.TargetType, r.IsMutable, lt), d.IsExplicitDyn)
@@ -1341,7 +1454,7 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
 
         if (SpecialType is AliasSemanticType al)
         {
-            var target = al.TargetType.TransformTypeRef(mapLeaf, tupleFlattenArgs);
+            var target = al.TargetType.TransformTypeRef(mapLeaf, tupleFlattenArgs, context);
             var lt = SubstituteLifetime(al.Lifetime, tupleFlattenArgs);
             return target.SpecialType is DynSemanticType d
                 ? Dyn(Alias(d.TargetType, al.IsMutable, al.IsUnsafe, lt), d.IsExplicitDyn)
@@ -1352,23 +1465,23 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
             return Lifetime(SubstituteLifetime(ltSem.Lifetime, tupleFlattenArgs));
 
         if (SpecialType is SliceSemanticType s)
-            return Slice(s.ElementType.TransformTypeRef(mapLeaf, tupleFlattenArgs), s.Dimension, Handle);
+            return Slice(s.ElementType.TransformTypeRef(mapLeaf, tupleFlattenArgs, context), s.Dimension, Handle);
 
         if (SpecialType is ArraySemanticType a)
-            return Array(a.ElementType.TransformTypeRef(mapLeaf, tupleFlattenArgs), a.Sizes, Handle);
+            return Array(a.ElementType.TransformTypeRef(mapLeaf, tupleFlattenArgs, context), a.Sizes, Handle);
 
         if (SpecialType is DynSemanticType dyn)
-            return Dyn(dyn.TargetType.TransformTypeRef(mapLeaf, tupleFlattenArgs), dyn.IsExplicitDyn);
+            return Dyn(dyn.TargetType.TransformTypeRef(mapLeaf, tupleFlattenArgs, context), dyn.IsExplicitDyn);
 
         if (SpecialType is ConformanceSemanticType conf)
-            return Conformance(conf.TargetType.TransformTypeRef(mapLeaf, tupleFlattenArgs), conf.Conformance);
+            return Conformance(conf.TargetType.TransformTypeRef(mapLeaf, tupleFlattenArgs, context), conf.Conformance);
 
         if (SpecialType is TupleSemanticType t)
         {
             var newElements = new List<TupleElement>();
             foreach (var elem in t.Elements)
             {
-                var sub = elem.Type.TransformTypeRef(mapLeaf, tupleFlattenArgs);
+                var sub = elem.Type.TransformTypeRef(mapLeaf, tupleFlattenArgs, context);
                 if (tupleFlattenArgs is not null &&
                     sub.SpecialType is TupleSemanticType subTuple &&
                     elem.Type.Handle is { } eh &&
@@ -1385,19 +1498,30 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
         }
 
         if (SpecialType is UntaggedSemanticType untagged)
-            return Untagged(untagged.InnerType.TransformTypeRef(mapLeaf, tupleFlattenArgs));
+            return Untagged(untagged.InnerType.TransformTypeRef(mapLeaf, tupleFlattenArgs, context));
 
         if (SpecialType is GenericSemanticType gen)
         {
-            var newArgs = gen.TypeArguments.Select(arg => arg.TransformTypeRef(mapLeaf, tupleFlattenArgs)).ToList();
+            var newArgs = gen.TypeArguments.Select(arg => arg.TransformTypeRef(mapLeaf, tupleFlattenArgs, context)).ToList();
             return Generic(gen.TargetHandle, gen.TargetName, newArgs);
         }
 
         if (SpecialType is FunctionSemanticType fn)
             return new TypeRef(TypeRefKind.Function, null, new FunctionSemanticType(
-                fn.ReturnType.TransformTypeRef(mapLeaf, tupleFlattenArgs),
-                [.. fn.ParameterTypes.Select(pt => pt.TransformTypeRef(mapLeaf, tupleFlattenArgs))],
+                fn.ReturnType.TransformTypeRef(mapLeaf, tupleFlattenArgs, context),
+                [.. fn.ParameterTypes.Select(pt => pt.TransformTypeRef(mapLeaf, tupleFlattenArgs, context))],
                 fn.IsDelegate));
+
+        if (SpecialType is ProjectionSemanticType proj)
+        {
+            var newRecv = proj.ReceiverType.TransformTypeRef(mapLeaf, tupleFlattenArgs, context);
+            var newIfaceType = proj.InterfaceType?.TransformTypeRef(mapLeaf, tupleFlattenArgs, context);
+            var newArgs = proj.TypeArguments.Select(arg => arg.TransformTypeRef(mapLeaf, tupleFlattenArgs, context)).ToList();
+            var rebuilt = new ProjectionSemanticType(newRecv, proj.InterfaceHandle, newIfaceType, proj.AssociatedTypeHandle, newArgs);
+            if (context is not null && context.TryNormalizeAssociatedTypeProjection(rebuilt, out var normalized))
+                return normalized;
+            return Projection(newRecv, proj.InterfaceHandle, newIfaceType, proj.AssociatedTypeHandle, newArgs);
+        }
 
         if (SpecialType is PackIndexSemanticType packIdx)
         {
@@ -1449,7 +1573,7 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
         TypeRefKind.Literal => SpecialType?.ToString() ?? "<literal>",
         TypeRefKind.Pointer or TypeRefKind.Reference or TypeRefKind.Slice or
         TypeRefKind.Array or TypeRefKind.Optional or TypeRefKind.Tuple or
-        TypeRefKind.Union or TypeRefKind.Untagged or TypeRefKind.Dyn or TypeRefKind.Function or TypeRefKind.Alias or TypeRefKind.Lifetime or TypeRefKind.PackIndex => SpecialType?.ToString() ?? Kind.ToString(),
+        TypeRefKind.Union or TypeRefKind.Untagged or TypeRefKind.Dyn or TypeRefKind.Function or TypeRefKind.Alias or TypeRefKind.Lifetime or TypeRefKind.PackIndex or TypeRefKind.Self or TypeRefKind.AssociatedTypeProjection => SpecialType?.ToString() ?? Kind.ToString(),
         _ => "<unresolved>"
     };
 

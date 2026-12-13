@@ -323,6 +323,7 @@ internal sealed partial class Parser
                 MatchingKeywordKind.Unsafe when Peek().Kind is TokenKind.LeftBrace => ParseModifiedBlockExpression(),
                 MatchingKeywordKind.Nameof when Peek().Kind is TokenKind.LeftParen => ParseNameofExpression(),
                 MatchingKeywordKind.Default => ParseDefaultExpression(),
+                MatchingKeywordKind.Self => new SelfExpression(Consume()),
                 MatchingKeywordKind.True or MatchingKeywordKind.False or MatchingKeywordKind.Null => ParseLiteralExpression(),
                 _ => ParsePrimaryIdentifierOrScopedExpression()
             },

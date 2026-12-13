@@ -13,6 +13,14 @@ internal sealed class AliasSymbol : Symbol
     public TypeRef Target { get; internal set; } = TypeRef.Unresolved;
     public bool HasCompatibleConstraints { get; internal set; } = true;
     public bool IsGlobalAlias { get; internal set; }
+    /// <summary> Whether this alias is an abstract associated type declaration inside an interface (<c>alias Item;</c>). </summary>
+    public bool IsAbstractAssociatedType { get; internal set; }
+    /// <summary> Optional explicit interface qualification when implementing an associated type (<c>alias Iface.Item = ...;</c>). </summary>
+    public SymbolName? ExplicitInterfaceName { get; internal set; }
+    /// <summary> Trait or sizedness bounds declared on an abstract associated type (<c>alias Item : Sized, Copy;</c>). </summary>
+    public List<TypeRef> AssociatedBounds { get; internal set; } = [];
+    /// <summary> Lifetimes that the enclosing <c>self</c> type must outlive (<c>where self : 'a</c>). </summary>
+    public List<LifetimeRef> SelfOutlivesLifetimes { get; } = [];
 
     public AliasDeclaration? Syntax { get; }
 

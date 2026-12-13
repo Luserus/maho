@@ -331,7 +331,6 @@ internal sealed partial class ExpressionResolutionPass
             {
                 if (!genericSubst.ContainsKey(gpH) &&
                     context.GetGenericParameterSymbol(gpH) is { } gpSym &&
-                    gpSym.ParameterKind != GenericParameterKind.This &&
                     gpSym.Syntax?.DefaultType is null &&
                     GetExpectedLiteralKindName(gpSym.ParameterKind) is not null)
                 {
@@ -600,7 +599,7 @@ internal sealed partial class ExpressionResolutionPass
             if (context.GetGenericParameterSymbol(gpH) is { } gp)
             {
                 if (gp.IsVariadic) hasVariadic = true;
-                else if (gp.Syntax?.DefaultType is null && gp.ParameterKind is not GenericParameterKind.This and not GenericParameterKind.Lifetime) minRequired++;
+                else if (gp.Syntax?.DefaultType is null && gp.ParameterKind != GenericParameterKind.Lifetime) minRequired++;
             }
         }
         return explicitCount >= minRequired && (hasVariadic || explicitCount <= gpHandles.Count);

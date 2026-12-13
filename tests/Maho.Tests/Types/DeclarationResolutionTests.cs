@@ -77,11 +77,11 @@ public sealed partial class DeclarationResolutionTests
                 public struct Generic<T> where T : Constraint;
             }
 
-            using Direct = Namespace.Plain;
-            using Specialized = Namespace.Generic<Namespace.Int32>;
-            using Projected<T> where T : Namespace.Constraint = Namespace.Generic<T>;
-            using Invalid<T> = Namespace.Generic<T>;
-            using Mixed<T> = Namespace.Type<T, Namespace.Int32>;
+            alias Direct = Namespace.Plain;
+            alias Specialized = Namespace.Generic<Namespace.Int32>;
+            alias Projected<T> where T : Namespace.Constraint = Namespace.Generic<T>;
+            alias Invalid<T> = Namespace.Generic<T>;
+            alias Mixed<T> = Namespace.Type<T, Namespace.Int32>;
 
             public let direct: Direct;
             public let specialized: Specialized;
@@ -92,15 +92,15 @@ public sealed partial class DeclarationResolutionTests
         Assert.Empty(diagnostics.Diagnostics);
 
         ResolutionContext context = new Resolver().Resolve(SyntaxTree.CreateSingleRoot(root));
-        AliasSymbol direct = Assert.Single(context.AliasSymbols, symbol => symbol.Name.ToString() == "Direct");
-        AliasSymbol specialized = Assert.Single(context.AliasSymbols, symbol => symbol.Name.ToString() == "Specialized");
-        AliasSymbol projected = Assert.Single(context.AliasSymbols, symbol => symbol.Name.ToString() == "Projected");
-        AliasSymbol invalid = Assert.Single(context.AliasSymbols, symbol => symbol.Name.ToString() == "Invalid");
-        AliasSymbol mixed = Assert.Single(context.AliasSymbols, symbol => symbol.Name.ToString() == "Mixed");
-        TypeSymbol plain = Assert.Single(context.TypeSymbols, symbol => symbol.Name.ToString() == "Plain");
-        TypeSymbol type = Assert.Single(context.TypeSymbols, symbol => symbol.Name.ToString() == "Type");
-        TypeSymbol generic = Assert.Single(context.TypeSymbols, symbol => symbol.Name.ToString() == "Generic");
-        TypeSymbol constraint = Assert.Single(context.TypeSymbols, symbol => symbol.Name.ToString() == "Constraint");
+        AliasSymbol direct = Assert.Single(context.AliasSymbols, static symbol => symbol.Name.ToString() == "Direct");
+        AliasSymbol specialized = Assert.Single(context.AliasSymbols, static symbol => symbol.Name.ToString() == "Specialized");
+        AliasSymbol projected = Assert.Single(context.AliasSymbols, static symbol => symbol.Name.ToString() == "Projected");
+        AliasSymbol invalid = Assert.Single(context.AliasSymbols, static symbol => symbol.Name.ToString() == "Invalid");
+        AliasSymbol mixed = Assert.Single(context.AliasSymbols, static symbol => symbol.Name.ToString() == "Mixed");
+        TypeSymbol plain = Assert.Single(context.TypeSymbols, static symbol => symbol.Name.ToString() == "Plain");
+        TypeSymbol type = Assert.Single(context.TypeSymbols, static symbol => symbol.Name.ToString() == "Type");
+        TypeSymbol generic = Assert.Single(context.TypeSymbols, static symbol => symbol.Name.ToString() == "Generic");
+        TypeSymbol constraint = Assert.Single(context.TypeSymbols, static symbol => symbol.Name.ToString() == "Constraint");
 
         Assert.Equal(TypeRef.Resolved(ResolutionContext.GetHandle(plain)), direct.Target);
         Assert.Equal(TypeRef.Resolved(ResolutionContext.GetHandle(generic)), specialized.Target);
@@ -114,18 +114,18 @@ public sealed partial class DeclarationResolutionTests
         Assert.Equal(TypeRef.Resolved(ResolutionContext.GetHandle(type)), mixed.Target);
         Assert.Single(mixed.GenericParameters);
 
-        Assert.Equal(TypeRef.Resolved(ResolutionContext.GetHandle(direct)), Assert.Single(context.GlobalVariableSymbols, symbol => symbol.Name.ToString() == "direct").Type);
-        Assert.Equal(TypeRef.Resolved(ResolutionContext.GetHandle(specialized)), Assert.Single(context.GlobalVariableSymbols, symbol => symbol.Name.ToString() == "specialized").Type);
-        Assert.Equal(TypeRef.Resolved(ResolutionContext.GetHandle(projected)), Assert.Single(context.GlobalVariableSymbols, symbol => symbol.Name.ToString() == "projected").Type);
-        Assert.Equal(TypeRef.Resolved(ResolutionContext.GetHandle(mixed)), Assert.Single(context.GlobalVariableSymbols, symbol => symbol.Name.ToString() == "mixed").Type);
+        Assert.Equal(TypeRef.Resolved(ResolutionContext.GetHandle(direct)), Assert.Single(context.GlobalVariableSymbols, static symbol => symbol.Name.ToString() == "direct").Type);
+        Assert.Equal(TypeRef.Resolved(ResolutionContext.GetHandle(specialized)), Assert.Single(context.GlobalVariableSymbols, static symbol => symbol.Name.ToString() == "specialized").Type);
+        Assert.Equal(TypeRef.Resolved(ResolutionContext.GetHandle(projected)), Assert.Single(context.GlobalVariableSymbols, static symbol => symbol.Name.ToString() == "projected").Type);
+        Assert.Equal(TypeRef.Resolved(ResolutionContext.GetHandle(mixed)), Assert.Single(context.GlobalVariableSymbols, static symbol => symbol.Name.ToString() == "mixed").Type);
 
         TopLevelAliasDeclaration directSyntax = Assert.IsType<TopLevelAliasDeclaration>(root.Members[1]);
         TopLevelAliasDeclaration specializedSyntax = Assert.IsType<TopLevelAliasDeclaration>(root.Members[2]);
         TopLevelAliasDeclaration projectedSyntax = Assert.IsType<TopLevelAliasDeclaration>(root.Members[3]);
-        AssertReference(context, directSyntax.Alias.Target, ResolutionContext.GetHandle(plain));
+        AssertReference(context, directSyntax.Alias.Target!, ResolutionContext.GetHandle(plain));
         GenericType specializedTarget = Assert.IsType<GenericType>(Assert.IsType<QualifiedType>(specializedSyntax.Alias.Target).Right);
         AssertReference(context, specializedTarget, ResolutionContext.GetHandle(generic));
-        AssertReference(context, Assert.Single(specializedTarget.GenericArguments), ResolutionContext.GetHandle(Assert.Single(context.TypeSymbols, symbol => symbol.Name.ToString() == "Int32")));
+        AssertReference(context, Assert.Single(specializedTarget.GenericArguments), ResolutionContext.GetHandle(Assert.Single(context.TypeSymbols, static symbol => symbol.Name.ToString() == "Int32")));
         GenericType projectedTarget = Assert.IsType<GenericType>(Assert.IsType<QualifiedType>(projectedSyntax.Alias.Target).Right);
         AssertReference(context, Assert.IsType<NamedExpressionGenericArgument>(Assert.Single(projectedTarget.GenericArguments)).Expression, ResolutionContext.GetHandle(projectedParameter));
 
@@ -133,7 +133,7 @@ public sealed partial class DeclarationResolutionTests
         GenericType mixedTarget = Assert.IsType<GenericType>(Assert.IsType<QualifiedType>(mixedSyntax.Alias.Target).Right);
         AssertReference(context, mixedTarget, ResolutionContext.GetHandle(type));
         AssertReference(context, Assert.IsType<NamedExpressionGenericArgument>(mixedTarget.GenericArguments[0]).Expression, ResolutionContext.GetHandle(context.GenericParameterSymbols[mixed.GenericParameters[0].ID]));
-        AssertReference(context, mixedTarget.GenericArguments[1], ResolutionContext.GetHandle(Assert.Single(context.TypeSymbols, symbol => symbol.Name.ToString() == "Int32")));
+        AssertReference(context, mixedTarget.GenericArguments[1], ResolutionContext.GetHandle(Assert.Single(context.TypeSymbols, static symbol => symbol.Name.ToString() == "Int32")));
     }
 
     [Fact]
@@ -154,9 +154,9 @@ public sealed partial class DeclarationResolutionTests
         Assert.Empty(diagnostics.Diagnostics);
 
         ResolutionContext context = new Resolver().Resolve(SyntaxTree.CreateSingleRoot(root));
-        FunctionSymbol function = Assert.Single(context.FunctionSymbols, symbol => symbol.Name.ToString() == "Loop");
-        FunctionSymbol identity = Assert.Single(context.FunctionSymbols, symbol => symbol.Name.ToString() == "Identity");
-        ParameterSymbol parameter = Assert.Single(context.ParameterSymbols, symbol => symbol.Name.ToString() == "parameter");
+        FunctionSymbol function = Assert.Single(context.FunctionSymbols, static symbol => symbol.Name.ToString() == "Loop");
+        FunctionSymbol identity = Assert.Single(context.FunctionSymbols, static symbol => symbol.Name.ToString() == "Identity");
+        ParameterSymbol parameter = Assert.Single(context.ParameterSymbols, static symbol => symbol.Name.ToString() == "parameter");
         LocalVariableSymbol local = Assert.Single(context.LocalVariableSymbols);
         LabelSymbol label = Assert.Single(context.LabelSymbols);
         TopLevelFunctionDeclaration declaration = Assert.IsType<TopLevelFunctionDeclaration>(root.Members[2]);
@@ -184,8 +184,8 @@ public sealed partial class DeclarationResolutionTests
         Assert.Empty(diagnostics.Diagnostics);
 
         ResolutionContext context = new Resolver().Resolve(SyntaxTree.CreateSingleRoot(root));
-        Assert.False(context.Diagnostics.HasErrors, string.Join("\n", context.Diagnostics.Diagnostics.Select(d => $"{d.DiagnosticCode}: {d.ToString()}")));
-        TypeSymbol example = Assert.Single(context.TypeSymbols, symbol => symbol.Name.ToString() == "Example");
+        Assert.False(context.Diagnostics.HasErrors, string.Join("\n", context.Diagnostics.Diagnostics.Select(static d => $"{d.DiagnosticCode}: {d.ToString()}")));
+        TypeSymbol example = Assert.Single(context.TypeSymbols, static symbol => symbol.Name.ToString() == "Example");
         Assert.Equal(5, example.GenericParameters.Count);
 
         GenericParameterSymbol type = context.GenericParameterSymbols[example.GenericParameters[0].ID];
@@ -193,8 +193,8 @@ public sealed partial class DeclarationResolutionTests
         GenericParameterSymbol floating = context.GenericParameterSymbols[example.GenericParameters[2].ID];
         GenericParameterSymbol constant = context.GenericParameterSymbols[example.GenericParameters[3].ID];
         GenericParameterSymbol variadic = context.GenericParameterSymbols[example.GenericParameters[4].ID];
-        TypeSymbol layout = Assert.Single(context.TypeSymbols, symbol => symbol.Name.ToString() == "Layout");
-        TypeSymbol int32 = Assert.Single(context.TypeSymbols, symbol => symbol.Name.ToString() == "Int32");
+        TypeSymbol layout = Assert.Single(context.TypeSymbols, static symbol => symbol.Name.ToString() == "Layout");
+        TypeSymbol int32 = Assert.Single(context.TypeSymbols, static symbol => symbol.Name.ToString() == "Int32");
 
         Assert.Equal(GenericParameterKind.Type, type.ParameterKind);
         Assert.Equal(GenericParameterKind.Integer, integer.ParameterKind);
@@ -225,7 +225,7 @@ public sealed partial class DeclarationResolutionTests
             """);
 
         Assert.True(compilation.HasErrors);
-        Assert.Contains(compilation.Diagnostics, d => d.Code == "MH0598");
+        Assert.Contains(compilation.Diagnostics, static d => d.Code == "MH0598");
     }
 
     [Fact]
@@ -242,11 +242,11 @@ public sealed partial class DeclarationResolutionTests
         Assert.Empty(diagnostics.Diagnostics);
 
         ResolutionContext context = new Resolver().Resolve(SyntaxTree.CreateSingleRoot(root));
-        TypeSymbol int32 = Assert.Single(context.TypeSymbols, symbol => symbol.Name.ToString() == "Int32");
-        TypeSymbol myType = Assert.Single(context.TypeSymbols, symbol => symbol.Name.ToString() == "MyType");
-        GlobalVariableSymbol value = Assert.Single(context.GlobalVariableSymbols, symbol => symbol.Name.ToString() == "value");
-        GlobalVariableSymbol count = Assert.Single(context.GlobalVariableSymbols, symbol => symbol.Name.ToString() == "count");
-        GlobalVariableSymbol namedValue = Assert.Single(context.GlobalVariableSymbols, symbol => symbol.Name.ToString() == "namedValue");
+        TypeSymbol int32 = Assert.Single(context.TypeSymbols, static symbol => symbol.Name.ToString() == "Int32");
+        TypeSymbol myType = Assert.Single(context.TypeSymbols, static symbol => symbol.Name.ToString() == "MyType");
+        GlobalVariableSymbol value = Assert.Single(context.GlobalVariableSymbols, static symbol => symbol.Name.ToString() == "value");
+        GlobalVariableSymbol count = Assert.Single(context.GlobalVariableSymbols, static symbol => symbol.Name.ToString() == "count");
+        GlobalVariableSymbol namedValue = Assert.Single(context.GlobalVariableSymbols, static symbol => symbol.Name.ToString() == "namedValue");
         TopLevelVariableDeclaration declaration = Assert.IsType<TopLevelVariableDeclaration>(root.Members[3]);
         TopLevelVariableDeclaration namedDeclaration = Assert.IsType<TopLevelVariableDeclaration>(root.Members[4]);
         GenericType type = Assert.IsType<GenericType>(declaration.Declaration.Type);
@@ -287,8 +287,8 @@ public sealed partial class DeclarationResolutionTests
 
         ResolutionContext context = new Resolver().Resolve(SyntaxTree.CreateSingleRoot(root));
 
-        Assert.Equal(["firstGlobal", "secondGlobal"], context.GlobalVariableSymbols.Select(symbol => symbol.Name.ToString()).Order());
-        Assert.Equal(["firstField", "secondField"], context.FieldSymbols.Select(symbol => symbol.Name.ToString()).Order());
+        Assert.Equal(["firstGlobal", "secondGlobal"], context.GlobalVariableSymbols.Select(static symbol => symbol.Name.ToString()).Order());
+        Assert.Equal(["firstField", "secondField"], context.FieldSymbols.Select(static symbol => symbol.Name.ToString()).Order());
         var method = Assert.Single(context.MethodSymbols);
         Assert.Equal(2, method.LocalVariables.Count);
         Assert.Equal("firstLocal", method[0].Name.ToString());
@@ -343,7 +343,7 @@ public sealed partial class DeclarationResolutionTests
                 }
             }
             public struct Generic<T> where T : UnknownConstraint;
-            using BrokenAlias = UnknownTarget;
+            alias BrokenAlias = UnknownTarget;
             """);
 
         ResolutionContext context = new Resolver().Resolve(SyntaxTree.CreateSingleRoot(root));
@@ -352,10 +352,10 @@ public sealed partial class DeclarationResolutionTests
         Assert.Equal(TypeRef.Error, Assert.Single(context.FieldSymbols).Type);
         Assert.Equal(TypeRef.Error, Assert.Single(context.PropertySymbols).Type);
         Assert.Equal(TypeRef.Error, Assert.Single(context.MethodSymbols).ReturnType);
-        Assert.Equal(TypeRef.Error, Assert.Single(context.ParameterSymbols, p => !p.IsReceiver).Type);
+        Assert.Equal(TypeRef.Error, Assert.Single(context.ParameterSymbols, static p => !p.IsReceiver).Type);
         Assert.Equal(TypeRef.Error, Assert.Single(context.LocalVariableSymbols).Type);
 
-        TypeSymbol container = Assert.Single(context.TypeSymbols, s => s.Name.ToString() == "Container");
+        TypeSymbol container = Assert.Single(context.TypeSymbols, static s => s.Name.ToString() == "Container");
         Assert.Equal(TypeRef.Error, Assert.Single(container.BaseTypes));
 
         GenericParameterSymbol genericParam = Assert.Single(context.GenericParameterSymbols);
@@ -435,14 +435,14 @@ public sealed partial class DeclarationResolutionTests
             public struct GenericBase<T>;
             public struct Int32;
 
-            using BaseAlias = Base;
-            using SecondaryAlias = Secondary;
-            using ConcreteAlias = GenericBase<Int32>;
+            alias BaseAlias = Base;
+            alias SecondaryAlias = Secondary;
+            alias ConcreteAlias = GenericBase<Int32>;
 
             public struct Derived : BaseAlias;
             public struct MultiDerived : BaseAlias, SecondaryAlias;
             public struct GenericDerived : ConcreteAlias;
-            using ChainedAlias = BaseAlias;
+            alias ChainedAlias = BaseAlias;
             public struct ChainedDerived : ChainedAlias;
             public struct Outer
             {
@@ -454,21 +454,21 @@ public sealed partial class DeclarationResolutionTests
 
         ResolutionContext context = new Resolver().Resolve(SyntaxTree.CreateSingleRoot(root));
 
-        AliasSymbol baseAlias = Assert.Single(context.AliasSymbols, s => s.Name.ToString() == "BaseAlias");
-        AliasSymbol secondaryAlias = Assert.Single(context.AliasSymbols, s => s.Name.ToString() == "SecondaryAlias");
-        AliasSymbol concreteAlias = Assert.Single(context.AliasSymbols, s => s.Name.ToString() == "ConcreteAlias");
-        AliasSymbol chainedAlias = Assert.Single(context.AliasSymbols, s => s.Name.ToString() == "ChainedAlias");
+        AliasSymbol baseAlias = Assert.Single(context.AliasSymbols, static s => s.Name.ToString() == "BaseAlias");
+        AliasSymbol secondaryAlias = Assert.Single(context.AliasSymbols, static s => s.Name.ToString() == "SecondaryAlias");
+        AliasSymbol concreteAlias = Assert.Single(context.AliasSymbols, static s => s.Name.ToString() == "ConcreteAlias");
+        AliasSymbol chainedAlias = Assert.Single(context.AliasSymbols, static s => s.Name.ToString() == "ChainedAlias");
 
         var baseAliasHandle = ResolutionContext.GetHandle(baseAlias);
         var secondaryAliasHandle = ResolutionContext.GetHandle(secondaryAlias);
         var concreteAliasHandle = ResolutionContext.GetHandle(concreteAlias);
         var chainedAliasHandle = ResolutionContext.GetHandle(chainedAlias);
 
-        TypeSymbol derived = Assert.Single(context.TypeSymbols, s => s.Name.ToString() == "Derived");
-        TypeSymbol multiDerived = Assert.Single(context.TypeSymbols, s => s.Name.ToString() == "MultiDerived");
-        TypeSymbol genericDerived = Assert.Single(context.TypeSymbols, s => s.Name.ToString() == "GenericDerived");
-        TypeSymbol chainedDerived = Assert.Single(context.TypeSymbols, s => s.Name.ToString() == "ChainedDerived");
-        NestedTypeSymbol nested = Assert.Single(context.NestedTypeSymbols, s => s.Name.ToString() == "Nested");
+        TypeSymbol derived = Assert.Single(context.TypeSymbols, static s => s.Name.ToString() == "Derived");
+        TypeSymbol multiDerived = Assert.Single(context.TypeSymbols, static s => s.Name.ToString() == "MultiDerived");
+        TypeSymbol genericDerived = Assert.Single(context.TypeSymbols, static s => s.Name.ToString() == "GenericDerived");
+        TypeSymbol chainedDerived = Assert.Single(context.TypeSymbols, static s => s.Name.ToString() == "ChainedDerived");
+        NestedTypeSymbol nested = Assert.Single(context.NestedTypeSymbols, static s => s.Name.ToString() == "Nested");
 
         // Verify TypeRef resolution for base types
         Assert.Equal(TypeRef.Resolved(baseAliasHandle), Assert.Single(derived.BaseTypes));
@@ -509,8 +509,8 @@ public sealed partial class DeclarationResolutionTests
         var (_, diagnostics, _, root) = CompilerTestBed.Parse("""
             public struct Constraint;
             public struct SecondaryConstraint;
-            using ConstraintAlias = Constraint;
-            using SecondaryAlias = SecondaryConstraint;
+            alias ConstraintAlias = Constraint;
+            alias SecondaryAlias = SecondaryConstraint;
 
             public struct GenericType<T> where T : ConstraintAlias;
             public struct MultiConstraintType<T> where T : ConstraintAlias, SecondaryAlias;
@@ -522,40 +522,40 @@ public sealed partial class DeclarationResolutionTests
 
             public func Function<T>() -> () where T : ConstraintAlias { }
 
-            using Projected<T> where T : ConstraintAlias = GenericType<T>;
+            alias Projected<T> where T : ConstraintAlias = GenericType<T>;
             """);
 
         Assert.Empty(diagnostics.Diagnostics);
 
         ResolutionContext context = new Resolver().Resolve(SyntaxTree.CreateSingleRoot(root));
 
-        AliasSymbol constraintAlias = Assert.Single(context.AliasSymbols, s => s.Name.ToString() == "ConstraintAlias");
-        AliasSymbol secondaryAlias = Assert.Single(context.AliasSymbols, s => s.Name.ToString() == "SecondaryAlias");
-        AliasSymbol projected = Assert.Single(context.AliasSymbols, s => s.Name.ToString() == "Projected");
+        AliasSymbol constraintAlias = Assert.Single(context.AliasSymbols, static s => s.Name.ToString() == "ConstraintAlias");
+        AliasSymbol secondaryAlias = Assert.Single(context.AliasSymbols, static s => s.Name.ToString() == "SecondaryAlias");
+        AliasSymbol projected = Assert.Single(context.AliasSymbols, static s => s.Name.ToString() == "Projected");
 
         var constraintAliasHandle = ResolutionContext.GetHandle(constraintAlias);
         var secondaryAliasHandle = ResolutionContext.GetHandle(secondaryAlias);
 
         // Type generic parameter constraint
-        TypeSymbol genericType = Assert.Single(context.TypeSymbols, s => s.Name.ToString() == "GenericType");
+        TypeSymbol genericType = Assert.Single(context.TypeSymbols, static s => s.Name.ToString() == "GenericType");
         GenericParameterSymbol typeParam = context.GenericParameterSymbols[genericType.GenericParameters[0].ID];
         Assert.Equal(TypeRef.Resolved(constraintAliasHandle), Assert.Single(typeParam.Constraints));
         Assert.True(typeParam.Constraints[0].IsResolved);
 
         // Multi constraint generic parameter
-        TypeSymbol multiConstraintType = Assert.Single(context.TypeSymbols, s => s.Name.ToString() == "MultiConstraintType");
+        TypeSymbol multiConstraintType = Assert.Single(context.TypeSymbols, static s => s.Name.ToString() == "MultiConstraintType");
         GenericParameterSymbol multiParam = context.GenericParameterSymbols[multiConstraintType.GenericParameters[0].ID];
         Assert.Equal(2, multiParam.Constraints.Count);
         Assert.Equal(TypeRef.Resolved(constraintAliasHandle), multiParam.Constraints[0]);
         Assert.Equal(TypeRef.Resolved(secondaryAliasHandle), multiParam.Constraints[1]);
 
         // Method generic parameter constraint
-        MethodSymbol method = Assert.Single(context.MethodSymbols, s => s.Name.ToString() == "Method");
+        MethodSymbol method = Assert.Single(context.MethodSymbols, static s => s.Name.ToString() == "Method");
         GenericParameterSymbol methodParam = context.GenericParameterSymbols[method.GenericParameters[0].ID];
         Assert.Equal(TypeRef.Resolved(constraintAliasHandle), Assert.Single(methodParam.Constraints));
 
         // Function generic parameter constraint
-        FunctionSymbol function = Assert.Single(context.FunctionSymbols, s => s.Name.ToString() == "Function");
+        FunctionSymbol function = Assert.Single(context.FunctionSymbols, static s => s.Name.ToString() == "Function");
         GenericParameterSymbol funcParam = context.GenericParameterSymbols[function.GenericParameters[0].ID];
         Assert.Equal(TypeRef.Resolved(constraintAliasHandle), Assert.Single(funcParam.Constraints));
 
@@ -590,40 +590,40 @@ public sealed partial class DeclarationResolutionTests
         var (_, diagnostics, _, root) = CompilerTestBed.Parse("""
             public struct Base;
             public struct Unrelated;
-            using BaseAlias = Base;
+            alias BaseAlias = Base;
 
             public struct DerivedDirect : Base;
             public struct DerivedViaAlias : BaseAlias;
 
             public struct Generic<T> where T : Base;
 
-            using ValidDirect = Generic<DerivedDirect>;
-            using ValidViaAlias = Generic<DerivedViaAlias>;
-            using ValidAliasArg = Generic<BaseAlias>;
-            using Invalid = Generic<Unrelated>;
+            alias ValidDirect = Generic<DerivedDirect>;
+            alias ValidViaAlias = Generic<DerivedViaAlias>;
+            alias ValidAliasArg = Generic<BaseAlias>;
+            alias Invalid = Generic<Unrelated>;
 
             public struct GrandBase;
-            using GrandAlias = GrandBase;
+            alias GrandAlias = GrandBase;
             public struct Middle : GrandAlias;
-            using MiddleAlias = Middle;
+            alias MiddleAlias = Middle;
             public struct Leaf : MiddleAlias;
 
             public struct GrandChecker<T> where T : GrandBase;
-            using ValidLeaf = GrandChecker<Leaf>;
+            alias ValidLeaf = GrandChecker<Leaf>;
             """);
 
         Assert.Empty(diagnostics.Diagnostics);
 
         ResolutionContext context = new Resolver().Resolve(SyntaxTree.CreateSingleRoot(root));
 
-        TypeSymbol generic = Assert.Single(context.TypeSymbols, s => s.Name.ToString() == "Generic");
-        TypeSymbol grandChecker = Assert.Single(context.TypeSymbols, s => s.Name.ToString() == "GrandChecker");
+        TypeSymbol generic = Assert.Single(context.TypeSymbols, static s => s.Name.ToString() == "Generic");
+        TypeSymbol grandChecker = Assert.Single(context.TypeSymbols, static s => s.Name.ToString() == "GrandChecker");
 
-        AliasSymbol validDirect = Assert.Single(context.AliasSymbols, s => s.Name.ToString() == "ValidDirect");
-        AliasSymbol validViaAlias = Assert.Single(context.AliasSymbols, s => s.Name.ToString() == "ValidViaAlias");
-        AliasSymbol validAliasArg = Assert.Single(context.AliasSymbols, s => s.Name.ToString() == "ValidAliasArg");
-        AliasSymbol invalid = Assert.Single(context.AliasSymbols, s => s.Name.ToString() == "Invalid");
-        AliasSymbol validLeaf = Assert.Single(context.AliasSymbols, s => s.Name.ToString() == "ValidLeaf");
+        AliasSymbol validDirect = Assert.Single(context.AliasSymbols, static s => s.Name.ToString() == "ValidDirect");
+        AliasSymbol validViaAlias = Assert.Single(context.AliasSymbols, static s => s.Name.ToString() == "ValidViaAlias");
+        AliasSymbol validAliasArg = Assert.Single(context.AliasSymbols, static s => s.Name.ToString() == "ValidAliasArg");
+        AliasSymbol invalid = Assert.Single(context.AliasSymbols, static s => s.Name.ToString() == "Invalid");
+        AliasSymbol validLeaf = Assert.Single(context.AliasSymbols, static s => s.Name.ToString() == "ValidLeaf");
 
         Assert.True(validDirect.HasCompatibleConstraints);
         Assert.Equal(TypeRef.Resolved(ResolutionContext.GetHandle(generic)), validDirect.Target);
@@ -646,26 +646,26 @@ public sealed partial class DeclarationResolutionTests
     {
         var (_, diagnostics, _, root) = CompilerTestBed.Parse("""
             public struct Base;
-            using BaseAlias = Base;
+            alias BaseAlias = Base;
             public struct DerivedDirect : Base;
             public struct DerivedViaAlias : BaseAlias;
 
             public struct GenericRequiringAlias<T> where T : BaseAlias;
 
-            using SpecAlias = GenericRequiringAlias<BaseAlias>;
-            using SpecViaAlias = GenericRequiringAlias<DerivedViaAlias>;
-            using SpecDirect = GenericRequiringAlias<Base>;
-            using SpecDerivedDirect = GenericRequiringAlias<DerivedDirect>;
+            alias SpecAlias = GenericRequiringAlias<BaseAlias>;
+            alias SpecViaAlias = GenericRequiringAlias<DerivedViaAlias>;
+            alias SpecDirect = GenericRequiringAlias<Base>;
+            alias SpecDerivedDirect = GenericRequiringAlias<DerivedDirect>;
             """);
 
         Assert.Empty(diagnostics.Diagnostics);
 
         ResolutionContext context = new Resolver().Resolve(SyntaxTree.CreateSingleRoot(root));
 
-        AliasSymbol specAlias = Assert.Single(context.AliasSymbols, s => s.Name.ToString() == "SpecAlias");
-        AliasSymbol specViaAlias = Assert.Single(context.AliasSymbols, s => s.Name.ToString() == "SpecViaAlias");
-        AliasSymbol specDirect = Assert.Single(context.AliasSymbols, s => s.Name.ToString() == "SpecDirect");
-        AliasSymbol specDerivedDirect = Assert.Single(context.AliasSymbols, s => s.Name.ToString() == "SpecDerivedDirect");
+        AliasSymbol specAlias = Assert.Single(context.AliasSymbols, static s => s.Name.ToString() == "SpecAlias");
+        AliasSymbol specViaAlias = Assert.Single(context.AliasSymbols, static s => s.Name.ToString() == "SpecViaAlias");
+        AliasSymbol specDirect = Assert.Single(context.AliasSymbols, static s => s.Name.ToString() == "SpecDirect");
+        AliasSymbol specDerivedDirect = Assert.Single(context.AliasSymbols, static s => s.Name.ToString() == "SpecDerivedDirect");
 
         Assert.True(specAlias.HasCompatibleConstraints);
         Assert.True(specViaAlias.HasCompatibleConstraints);

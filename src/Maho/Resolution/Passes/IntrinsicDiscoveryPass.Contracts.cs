@@ -165,9 +165,9 @@ internal sealed partial class IntrinsicDiscoveryPass
                 continue;
             }
 
-            if (GetGenericParameterCount(symbol) > 1)
+            if (GetGenericParameterCount(symbol) > 0)
             {
-                context.Diagnostics.ReportIntrinsicAbiMismatch(span, symbol.Name.Text, name, "can have at most 1 ': this' generic parameter", source);
+                context.Diagnostics.ReportIntrinsicAbiMismatch(span, symbol.Name.Text, name, "cannot have generic parameters", source);
                 continue;
             }
 
@@ -999,7 +999,7 @@ internal sealed partial class IntrinsicDiscoveryPass
     /// </summary>
     private void EnsureAliasResolved(AliasSymbol alias)
     {
-        if (alias.Target.IsResolved || alias.Syntax is null)
+        if (alias.Target.IsResolved || alias.Syntax?.Target is null)
             return;
 
         var targetHandle = ResolveTypeSymbol(alias.Syntax.Target, alias.EnclosingScope);

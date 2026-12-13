@@ -1543,8 +1543,21 @@ internal sealed class OwnershipLowerer
         if (retLifetimes.Count == 0)
             return false;
 
-        IReadOnlyList<ParameterSymbol> parameters = GetCallParameters(callExpr);
-        bool isBoundMethodCall = calleeSym is MethodSymbol &&
+        IReadOnlyList<SymbolHandle> declaredParamHandles = calleeSym switch
+        {
+            FunctionSymbol fn => fn.Parameters,
+            MethodSymbol m => m.Parameters,
+            _ => []
+        };
+        var parameters = new List<ParameterSymbol>(declaredParamHandles.Count);
+        foreach (var h in declaredParamHandles)
+        {
+            if (context.GetParameterSymbol(h) is { } paramSym)
+                parameters.Add(paramSym);
+        }
+
+        bool isBoundMethodCall = calleeSym is MethodSymbol mSym &&
+            !mSym.Flags.HasFlag(FunctionFlags.Static) &&
             callExpr.Callee is MemberAccessExpression &&
             !context.ResolvedTree.IsUnboundTypeMethodCall(callExpr) &&
             parameters.Count > 0 &&
@@ -1557,10 +1570,10 @@ internal sealed class OwnershipLowerer
             if (IsParameterLinkedToReturn(parameters[0].Type, retLifetimes))
             {
                 Expression recvExpr = memberAccess.Expression;
-                while (recvExpr is ParenthesizedExpression rp)
-                    recvExpr = rp.Expression;
-                if (recvExpr is UnaryExpression { OperatorToken.Kind: TokenKind.Ampersand } addrRecv)
-                    recvExpr = addrRecv.Operand;
+                while (recvExpr is ParenthesizedExpression or UnaryExpression { OperatorToken.Kind: TokenKind.Ampersand })
+                {
+                    recvExpr = recvExpr is ParenthesizedExpression rp ? rp.Expression : ((UnaryExpression)recvExpr).Operand;
+                }
 
                 if (TryGetPlace(recvExpr, scope, out var recvPlace))
                 {
@@ -1592,6 +1605,12 @@ internal sealed class OwnershipLowerer
         if (context.ResolvedTree.TryGetReference(callExpr.Callee, out var directH) && context.GetSymbol(directH) is { } directSym)
         {
             calleeSym = directSym;
+            return true;
+        }
+
+        if (context.ResolvedTree.TryGetReference(callExpr, out var callH) && context.GetSymbol(callH) is { } callSym)
+        {
+            calleeSym = callSym;
             return true;
         }
 

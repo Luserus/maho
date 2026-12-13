@@ -57,7 +57,7 @@ public sealed class DerivedInterfaceAndOverrideTests
                 func Add(this, rhs: TRight) -> TResult;
             }
 
-            public unsealed struct Base : IAdd<derive Base, derive Base>
+            public unsealed struct Base : IAdd<self, self>
             {
                 public val: int32;
 
@@ -104,7 +104,7 @@ public sealed class DerivedInterfaceAndOverrideTests
                 func Mix(this&, a: TFirst, b: TSecond&) -> int32;
             }
 
-            public unsealed struct Base : IMix<Base, derive Base>
+            public unsealed struct Base : IMix<Base, self>
             {
                 public v: int32;
 
@@ -143,7 +143,7 @@ public sealed class DerivedInterfaceAndOverrideTests
                 func Eq(this&, other: TRhs&) -> bool;
             }
 
-            public unsealed struct Base : IEq<derive Base>
+            public unsealed struct Base : IEq<self>
             {
                 public id: int32;
 
@@ -181,7 +181,7 @@ public sealed class DerivedInterfaceAndOverrideTests
                 func Clone(this&) -> TSelf;
             }
 
-            public unsealed struct Base : ICloneable<derive Base>
+            public unsealed struct Base : ICloneable<self>
             {
                 public id: int32;
 
@@ -210,7 +210,7 @@ public sealed class DerivedInterfaceAndOverrideTests
                 func Clone(this&) -> TSelf;
             }
 
-            public unsealed struct Base : ICloneable<derive Base>
+            public unsealed struct Base : ICloneable<self>
             {
                 public id: int32;
 
@@ -241,7 +241,7 @@ public sealed class DerivedInterfaceAndOverrideTests
                 unsafe func Clone(this&) -> TSelf*;
             }
 
-            public unsealed struct Base : ICloneable<derive Base>
+            public unsealed struct Base : ICloneable<self>
             {
                 public id: int32;
 
@@ -312,53 +312,84 @@ public sealed class DerivedInterfaceAndOverrideTests
     }
 
     [Fact]
-    public void DerivedMarker_InvalidPlacementOrMismatchedTarget_ReportsMH0595()
+    public void SelfInBaseClause_DefaultedAndNonGenericInterfaces_RebindOnDerivedTypes()
     {
-        var mismatchedTarget = Compilation.FromSource(Prelude + """
-            public interface IEq<TRhs> { func Eq(this&, r: TRhs&) -> bool; }
-            public struct Other;
-            public unsealed struct Base : IEq<derive Other>
+        var defaultedEq = Compilation.FromSource(Prelude + """
+            public interface IEq<TRhs = self>
             {
+                func Eq(this&, r: TRhs&) -> bool;
+            }
+            public unsealed struct Base : IEq
+            {
+                public id: int32;
                 public func Eq(this&, r: Base&) -> bool { return true; }
             }
+            public struct Child : Base
+            {
+                public extra: int32;
+            }
             """);
-        Assert.Contains(mismatchedTarget.Diagnostics, d => d.Code == "MH0595");
+        Assert.False(defaultedEq.HasErrors, string.Join("\n", defaultedEq.Diagnostics));
+        var ctx = defaultedEq.Context!;
+        var childSym = Assert.Single(ctx.TypeSymbols, t => t.Name.Text == "Child");
+        var eqSym = Assert.Single(ctx.TypeSymbols, t => t.Name.Text == "IEq");
+        var confs = new List<InterfaceConformance>();
+        ctx.CollectConformancesForTarget(ResolutionContext.GetHandle(childSym), confs);
+        var childEq = Assert.Single(confs, c => c.InterfaceHandle == ResolutionContext.GetHandle(eqSym));
+        var gen = Assert.IsType<GenericSemanticType>(childEq.InterfaceType.SpecialType);
+        Assert.Equal(ResolutionContext.GetHandle(childSym), Assert.Single(gen.TypeArguments).Handle);
 
-        var inLocalAndField = Compilation.FromSource(Prelude + """
-            public interface IBox<T>;
-            public struct Holder : IBox<Holder>
+        var nonGenericSelfMissingOverride = Compilation.FromSource(Prelude + """
+            public interface IClone
             {
-                public field: IBox<derive Holder>;
+                func Clone(this&) -> self;
             }
-            public func BadLocal() -> Unit
+            public unsealed struct Base : IClone
             {
-                let local: IBox<derive Holder>;
-                return ();
+                public id: int32;
+                public virtual func Clone(this&) -> self { return new Base { id = this->id }; }
+            }
+            public struct FieldChild : Base
+            {
+                public extra: int32;
             }
             """);
-        Assert.Contains(inLocalAndField.Diagnostics, d => d.Code == "MH0595");
+        Assert.Contains(nonGenericSelfMissingOverride.Diagnostics, d => d.Code == "MH0594");
+
+        var nonGenericSelfWithOverride = Compilation.FromSource(Prelude + """
+            public interface IClone
+            {
+                func Clone(this&) -> self;
+            }
+            public unsealed struct Base : IClone
+            {
+                public id: int32;
+                public func Clone(this&) -> self { return new Base { id = this->id }; }
+            }
+            public struct EmptyChild : Base;
+            public struct FieldChild : Base
+            {
+                public extra: int32;
+                func IClone.Clone(this&) -> self { return new FieldChild { id = this->id, extra = this->extra }; }
+            }
+            """);
+        Assert.False(nonGenericSelfWithOverride.HasErrors, string.Join("\n", nonGenericSelfWithOverride.Diagnostics));
 
         var inExtension = Compilation.FromSource(Prelude + """
             public interface IEq<TRhs>;
             public struct Target;
-            public extension Target : IEq<derive Target> { }
+            public extension Target : IEq<self> { }
             """);
-        Assert.Contains(inExtension.Diagnostics, d => d.Code == "MH0595");
+        Assert.False(inExtension.HasErrors, string.Join("\n", inExtension.Diagnostics));
 
-        var inNonInterfaceBase = Compilation.FromSource(Prelude + """
-            public unsealed struct GenBase<T>;
-            public struct Child : GenBase<derive Child>;
-            """);
-        Assert.Contains(inNonInterfaceBase.Diagnostics, d => d.Code == "MH0595");
-
-        var legacyDerivedKeyword = Compilation.FromSource(Prelude + """
+        var removedDeriveSyntax = Compilation.FromSource(Prelude + """
             public interface IEq<TRhs> { func Eq(this&, r: TRhs&) -> bool; }
-            public unsealed struct Base : IEq<derived Base>
+            public unsealed struct Base : IEq<derive Base>
             {
                 public func Eq(this&, r: Base&) -> bool { return true; }
             }
             """);
-        Assert.True(legacyDerivedKeyword.HasErrors);
+        Assert.True(removedDeriveSyntax.HasErrors);
     }
 
     [Fact]
@@ -399,7 +430,7 @@ public sealed class DerivedInterfaceAndOverrideTests
                 func Eq(this&, other: TRhs&) -> bool;
             }
 
-            public unsealed struct Boxed<T> : IEq<derive Boxed<T>>
+            public unsealed struct Boxed<T> : IEq<self>
             {
                 public item: T;
 

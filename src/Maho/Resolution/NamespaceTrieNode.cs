@@ -46,7 +46,7 @@ internal sealed class NamespaceTrieNode
                 {
                     foreach (var sym in symbols)
                     {
-                        if (sym is TypeSymbol ts && ts.Syntax?.Name is GenericName gn && gn.GenericParameters is { Count: > 0 } gp)
+                        if (Scope.GetGenericParameterSyntaxList(sym) is { Count: > 0 } gp)
                         {
                             if (gp[^1].IsVariadic && keyPart.Arity >= gp.Count - 1)
                                 return FilterBySyntaxContext(symbols, name.SyntaxContext, syntaxContexts);
@@ -79,21 +79,21 @@ internal sealed class NamespaceTrieNode
 
                 foreach (var sym in symbols)
                 {
-                    if (sym is TypeSymbol ts && ts.Syntax?.Name is GenericName gn && gn.GenericParameters is { Count: > 0 } gp)
+                    if (Scope.GetGenericParameterSyntaxList(sym) is { Count: > 0 } gp)
                     {
                         if (gp[^1].IsVariadic && gp.Count == 1)
                             return FilterBySyntaxContext(symbols, name.SyntaxContext, syntaxContexts);
 
-                        bool allThis = true;
+                        bool allDefaults = true;
                         for (int p = 0; p < gp.Count; p++)
                         {
-                            if (gp[p].Kind is not GenericParameterKind.This)
+                            if (gp[p].DefaultType is null)
                             {
-                                allThis = false;
+                                allDefaults = false;
                                 break;
                             }
                         }
-                        if (allThis)
+                        if (allDefaults)
                             return FilterBySyntaxContext(symbols, name.SyntaxContext, syntaxContexts);
                     }
                 }

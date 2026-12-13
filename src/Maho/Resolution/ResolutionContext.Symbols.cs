@@ -1124,7 +1124,12 @@ internal sealed partial class ResolutionContext
     public static SymbolHandle GetHandle(Symbol symbol) => new(symbol.Kind, symbol.ID, symbol.ProjectId);
 
     /// <summary>Binds <paramref name="child"/> as the child scope owned by <paramref name="owner"/> inside <paramref name="parent"/>.</summary>
-    public static void BindChildScope(Scope parent, Symbol owner, Scope child) => parent.ChildScopes[GetHandle(owner)] = child;
+    public static void BindChildScope(Scope parent, Symbol owner, Scope child)
+    {
+        var handle = GetHandle(owner);
+        parent.ChildScopes[handle] = child;
+        child.OwnerSymbol = handle;
+    }
 
     /// <summary>Associates <paramref name="scope"/> with <paramref name="syntax"/> in <see cref="SyntaxScopes"/>.</summary>
     public void RegisterSyntaxScope(SyntaxNode syntax, Scope scope) => SyntaxScopes[syntax] = scope;
@@ -1309,7 +1314,9 @@ internal sealed partial class ResolutionContext
 
     /// <summary>Returns the namespace- (and optionally module-) qualified name of an <see cref="AliasSymbol"/> declaration.</summary>
     public static string GetAliasDeclarationQualifiedName(AliasSymbol alias, ResolutionContext? context, bool includeModule = true) =>
-        FormatNamespaceQualifiedMember(alias.ContainingNamespace, alias.Name.Text, alias, context, includeModule);
+        alias.ContainingSymbol is { } parentH && context?.GetSymbol(parentH) is TypeSymbol or NestedTypeSymbol
+            ? $"{GetQualifiedSymbolName(parentH, context, includeModule)}.{alias.Name.Text}"
+            : FormatNamespaceQualifiedMember(alias.ContainingNamespace, alias.Name.Text, alias, context, includeModule);
 
     /// <summary>Resolves <paramref name="handle"/> in <paramref name="context"/> and returns its qualified display name.</summary>
     public static string GetQualifiedSymbolName(SymbolHandle handle, ResolutionContext? context, bool includeModule = false)

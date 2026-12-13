@@ -222,9 +222,9 @@ public sealed class SemanticTokensTests
         var tree = compilation.GetSyntaxTree(stdCorePath)!;
         var model = compilation.GetSemanticModel(tree)!;
 
-        // Line 540: internal func Free(ptr: ValType*, size: NUInt, alignment: NUInt) -> ()
+        // public func Deallocate(this&, ptr: ValType*, size: NUInt, alignment: NUInt) -> ()
         string[] lines = tree.SourceText.ToString().Split('\n');
-        int freeLine = Array.FindIndex(lines, l => l.Contains("internal func Free(ptr: ValType*")) + 1;
+        int freeLine = Array.FindIndex(lines, l => l.Contains("public func Deallocate(this&, ptr: ValType*")) + 1;
         Assert.True(freeLine > 0);
         int valTypeStartCol = lines[freeLine - 1].IndexOf("ValType", StringComparison.Ordinal) + 1;
         int nuintCol = lines[freeLine - 1].IndexOf("NUInt", StringComparison.Ordinal) + 1;

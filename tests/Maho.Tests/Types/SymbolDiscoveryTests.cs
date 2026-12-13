@@ -136,7 +136,7 @@ public sealed class SymbolDiscoveryTests
                 public struct TopLevelType<Z>;
             }
 
-            using ExampleAlias = Example.Outer<int>;
+            alias ExampleAlias = Example.Outer<int>;
             """);
 
         Assert.Empty(diagnostics.Diagnostics);
@@ -167,40 +167,40 @@ public sealed class SymbolDiscoveryTests
 
             namespace RootNs
             {
-                using NsAlias = Target;
-                using GenericNsAlias<T> = Target;
+                alias NsAlias = Target;
+                alias GenericNsAlias<T> = Target;
 
                 public struct Container<C>
                 {
-                    using MemberAlias = Target;
-                    using GenericMemberAlias<M> = Target;
+                    alias MemberAlias = Target;
+                    alias GenericMemberAlias<M> = Target;
 
                     {
-                        using MemberBlockAlias = Target;
+                        alias MemberBlockAlias = Target;
                     }
 
                     public func Method<U>() -> ()
                     {
-                        using LocalAlias = Target;
-                        using GenericLocalAlias<L> = Target;
+                        alias LocalAlias = Target;
+                        alias GenericLocalAlias<L> = Target;
 
                         {
-                            using InnerBlockAlias = Target;
+                            alias InnerBlockAlias = Target;
                         }
                     }
                 }
             }
 
-            using TopAlias = Target;
-            using GenericTopAlias<T> where T : Constraint = Target;
+            alias TopAlias = Target;
+            alias GenericTopAlias<T> where T : Constraint = Target;
 
             global
             {
-                using GlobalBlockAlias = Target;
+                alias GlobalBlockAlias = Target;
             }
 
             {
-                using ScopedBlockAlias = Target;
+                alias ScopedBlockAlias = Target;
             }
             """);
 

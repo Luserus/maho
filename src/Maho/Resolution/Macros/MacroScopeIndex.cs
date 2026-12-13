@@ -19,6 +19,8 @@ internal interface IScopedMacroEntry
     MacroAccessibility Accessibility { get; }
     SourceText Source { get; }
     bool IsExternalProject { get; }
+    int ProjectId { get; }
+    bool IsGlobalVisible { get; }
     string? ProjectName { get; }
 }
 
@@ -28,6 +30,8 @@ internal sealed record MacroEntry(
     MacroAccessibility Accessibility,
     SourceText Source,
     bool IsExternalProject,
+    int ProjectId,
+    bool IsGlobalVisible,
     string? ProjectName) : IScopedMacroEntry;
 
 internal sealed record ProcMacroEntry(
@@ -36,15 +40,20 @@ internal sealed record ProcMacroEntry(
     MacroAccessibility Accessibility,
     SourceText Source,
     bool IsExternalProject,
+    int ProjectId,
+    bool IsGlobalVisible,
     string? ProjectName) : IScopedMacroEntry;
+
+internal readonly record struct MacroUsingImport(string NamespacePath, int? TargetProjectId);
 
 internal sealed class MacroLookupScope
 {
     public string NamespacePath { get; }
-    public IReadOnlyList<string> UsingNamespaces { get; }
-    public IReadOnlyList<(string ProjectName, string AliasName)> ExternUsings { get; }
+    public IReadOnlyList<MacroUsingImport> UsingNamespaces { get; }
+    public IReadOnlyList<(int ProjectId, string AliasName)> ExternUsings { get; }
     public IReadOnlyList<IReadOnlyDictionary<string, MacroDeclaration>> LocalScopes { get; }
     public IReadOnlyList<IReadOnlyDictionary<(ProcMacroKind Kind, string Name), ProcMacroDeclaration>> LocalProcScopes { get; }
+    public IReadOnlyDictionary<string, ModuleSymbol>? ExternAliasesByName { get; }
     public SourceText Source { get; }
 
     /// <summary>
@@ -52,29 +61,32 @@ internal sealed class MacroLookupScope
     /// </summary>
     /// <param name="namespacePath">The enclosing dot-separated namespace path.</param>
     /// <param name="usingNamespaces">Active <c>using</c> namespace imports.</param>
-    /// <param name="externUsings">Active <c>extern using</c> project names and aliases.</param>
+    /// <param name="externUsings">Active <c>extern alias</c> project ids and aliases.</param>
     /// <param name="localScopes">Stack of local declarative macro scopes, innermost last.</param>
     /// <param name="source">The source text where the lookup originates.</param>
     /// <param name="localProcScopes">Optional stack of local procedural macro scopes, innermost last.</param>
+    /// <param name="externAliasesByName">Optional compilation-wide extern alias bindings.</param>
     public MacroLookupScope(
         string namespacePath,
-        IReadOnlyList<string> usingNamespaces,
-        IReadOnlyList<(string ProjectName, string AliasName)> externUsings,
+        IReadOnlyList<MacroUsingImport> usingNamespaces,
+        IReadOnlyList<(int ProjectId, string AliasName)> externUsings,
         IReadOnlyList<IReadOnlyDictionary<string, MacroDeclaration>> localScopes,
         SourceText source,
-        IReadOnlyList<IReadOnlyDictionary<(ProcMacroKind Kind, string Name), ProcMacroDeclaration>>? localProcScopes = null)
+        IReadOnlyList<IReadOnlyDictionary<(ProcMacroKind Kind, string Name), ProcMacroDeclaration>>? localProcScopes = null,
+        IReadOnlyDictionary<string, ModuleSymbol>? externAliasesByName = null)
     {
         NamespacePath = namespacePath;
         UsingNamespaces = usingNamespaces;
         ExternUsings = externUsings;
         LocalScopes = localScopes;
         LocalProcScopes = localProcScopes ?? [];
+        ExternAliasesByName = externAliasesByName;
         Source = source;
     }
 
     /// <summary>Creates an empty lookup scope with no namespace, imports, or local scopes.</summary>
     public static MacroLookupScope Empty(SourceText source) =>
-        new("", [], [], [], source, []);
+        new("", [], [], [], source, [], null);
 }
 
 internal enum MacroLookupStatus : byte
@@ -100,10 +112,12 @@ internal sealed class MacroScopeIndex
     /// <param name="unit">The compilation unit to traverse.</param>
     /// <param name="source">The source text defining the compilation unit.</param>
     /// <param name="isExternalProject">Whether the compilation unit belongs to a referenced external project.</param>
+    /// <param name="projectId">Owning project identifier.</param>
+    /// <param name="isGlobalVisible">Whether the project is exposed in global/unqualified lookup.</param>
     /// <param name="projectName">The external project name, if <paramref name="isExternalProject"/> is true.</param>
-    public void AddCompilationUnit(CompilationUnit unit, SourceText source, bool isExternalProject, string? projectName)
+    public void AddCompilationUnit(CompilationUnit unit, SourceText source, bool isExternalProject, int projectId, bool isGlobalVisible, string? projectName)
     {
-        IndexTopLevels(unit.Members, "", source, isExternalProject, projectName);
+        IndexTopLevels(unit.Members, "", source, isExternalProject, projectId, isGlobalVisible, projectName);
     }
 
     /// <summary>
@@ -114,6 +128,8 @@ internal sealed class MacroScopeIndex
         string currentNs,
         SourceText source,
         bool isExternalProject,
+        int projectId,
+        bool isGlobalVisible,
         string? projectName)
     {
         foreach (var member in members)
@@ -121,21 +137,22 @@ internal sealed class MacroScopeIndex
             switch (member)
             {
                 case TopLevelMacroDeclaration macroDecl:
-                    Register(macroDecl.Macro, currentNs, source, isExternalProject, projectName, isTopLevel: true);
+                    Register(macroDecl.Macro, currentNs, source, isExternalProject, projectId, isGlobalVisible, projectName, isTopLevel: true);
                     break;
                 case TopLevelProcMacroDeclaration procDecl:
-                    RegisterProcMacro(procDecl.ProcMacro, currentNs, source, isExternalProject, projectName, isTopLevel: true);
+                    RegisterProcMacro(procDecl.ProcMacro, currentNs, source, isExternalProject, projectId, isGlobalVisible, projectName, isTopLevel: true);
                     break;
                 case TopLevelLiteralMacroDeclaration litDecl:
-                    literalMacros[(litDecl.LiteralMacro.LiteralKind, litDecl.LiteralMacro.Suffix.Value)] = litDecl.LiteralMacro;
+                    if (!isExternalProject || isGlobalVisible)
+                        literalMacros[(litDecl.LiteralMacro.LiteralKind, litDecl.LiteralMacro.Suffix.Value)] = litDecl.LiteralMacro;
                     break;
                 case TopLevelBlockDeclaration block:
-                    IndexTopLevels(block.Members, currentNs, source, isExternalProject, projectName);
+                    IndexTopLevels(block.Members, currentNs, source, isExternalProject, projectId, isGlobalVisible, projectName);
                     break;
                 case NamespaceDeclaration ns when ns.Body is NamespaceBlockBody nsBody:
                 {
                     string nextNs = CombineNamespace(currentNs, ns.Name.ToString() ?? "");
-                    IndexTopLevels(nsBody.Members, nextNs, source, isExternalProject, projectName);
+                    IndexTopLevels(nsBody.Members, nextNs, source, isExternalProject, projectId, isGlobalVisible, projectName);
                     break;
                 }
                 case NamespaceDeclaration nsEmpty when nsEmpty.Body is NamespaceEmptyBody:
@@ -148,22 +165,18 @@ internal sealed class MacroScopeIndex
     /// <summary>
     /// Registers a declarative macro declaration under its resolved accessibility and namespace path.
     /// </summary>
-    /// <param name="declaration">The declarative macro syntax node.</param>
-    /// <param name="namespacePath">The enclosing dot-separated namespace path.</param>
-    /// <param name="source">The source text defining the macro.</param>
-    /// <param name="isExternalProject">Whether the macro belongs to a referenced external project.</param>
-    /// <param name="projectName">The external project name, if external.</param>
-    /// <param name="isTopLevel">True if declared at namespace or compilation-unit level; false inside a block.</param>
     public void Register(
         MacroDeclaration declaration,
         string namespacePath,
         SourceText source,
         bool isExternalProject,
+        int projectId,
+        bool isGlobalVisible,
         string? projectName,
         bool isTopLevel)
     {
         var acc = ResolveMacroAccessibility(declaration.Modifiers, isTopLevel);
-        var entry = new MacroEntry(declaration, namespacePath, acc, source, isExternalProject, projectName);
+        var entry = new MacroEntry(declaration, namespacePath, acc, source, isExternalProject, projectId, isGlobalVisible, projectName);
         if (!byName.TryGetValue(declaration.Name.Value, out var list))
         {
             list = [];
@@ -175,22 +188,18 @@ internal sealed class MacroScopeIndex
     /// <summary>
     /// Registers a procedural macro declaration keyed by its kind and name under its resolved accessibility.
     /// </summary>
-    /// <param name="declaration">The procedural macro syntax node.</param>
-    /// <param name="namespacePath">The enclosing dot-separated namespace path.</param>
-    /// <param name="source">The source text defining the macro.</param>
-    /// <param name="isExternalProject">Whether the macro belongs to a referenced external project.</param>
-    /// <param name="projectName">The external project name, if external.</param>
-    /// <param name="isTopLevel">True if declared at namespace or compilation-unit level; false inside a block.</param>
     public void RegisterProcMacro(
         ProcMacroDeclaration declaration,
         string namespacePath,
         SourceText source,
         bool isExternalProject,
+        int projectId,
+        bool isGlobalVisible,
         string? projectName,
         bool isTopLevel)
     {
         var acc = ResolveMacroAccessibility(declaration.Modifiers, isTopLevel);
-        var entry = new ProcMacroEntry(declaration, namespacePath, acc, source, isExternalProject, projectName);
+        var entry = new ProcMacroEntry(declaration, namespacePath, acc, source, isExternalProject, projectId, isGlobalVisible, projectName);
         var key = (declaration.MacroKind, declaration.Name.Value);
         if (!procByKey.TryGetValue(key, out var list))
         {
@@ -226,7 +235,7 @@ internal sealed class MacroScopeIndex
                 {
                     return (
                         MacroLookupStatus.Found,
-                        new MacroEntry(localDecl, lookupScope.NamespacePath, MacroAccessibility.Private, localDecl.Name.Source ?? lookupScope.Source, false, null),
+                        new MacroEntry(localDecl, lookupScope.NamespacePath, MacroAccessibility.Private, localDecl.Name.Source ?? lookupScope.Source, false, 0, true, null),
                         null);
                 }
             }
@@ -266,7 +275,7 @@ internal sealed class MacroScopeIndex
                 {
                     return (
                         MacroLookupStatus.Found,
-                        new ProcMacroEntry(localDecl, lookupScope.NamespacePath, MacroAccessibility.Private, localDecl.Name.Source ?? lookupScope.Source, false, null),
+                        new ProcMacroEntry(localDecl, lookupScope.NamespacePath, MacroAccessibility.Private, localDecl.Name.Source ?? lookupScope.Source, false, 0, true, null),
                         null);
                 }
             }
@@ -286,7 +295,7 @@ internal sealed class MacroScopeIndex
         NamedSyntax name,
         MacroLookupScope lookupScope) where TEntry : class, IScopedMacroEntry
     {
-        // Scope-qualified invocation: Mod::Ns.macro or global::Ns.macro
+        // Scope-qualified invocation: Alias::Ns.macro or global::Ns.macro
         if (name is ScopeQualifiedName sqn)
         {
             string qualifier = sqn.Qualifier.Value;
@@ -298,32 +307,32 @@ internal sealed class MacroScopeIndex
             {
                 foreach (var c in candidates)
                 {
-                    if (c.IsExternalProject || !string.Equals(c.NamespacePath, memberNs, StringComparison.Ordinal))
+                    if ((c.IsExternalProject && !c.IsGlobalVisible) || !string.Equals(c.NamespacePath, memberNs, StringComparison.Ordinal))
                         continue;
                     if (IsAccessible(c, lookupScope))
-                        return (MacroLookupStatus.Found, c, null);
+                        return (MacroLookupStatus.Found, c, c.IsExternalProject ? c.ProjectName : null);
                     sawInaccessible = true;
+                    deniedProject ??= c.ProjectName;
                 }
-                return sawInaccessible ? (MacroLookupStatus.Inaccessible, null, null) : (MacroLookupStatus.NotFound, null, null);
+                return sawInaccessible ? (MacroLookupStatus.Inaccessible, null, deniedProject) : (MacroLookupStatus.NotFound, null, null);
             }
 
-            string? resolvedProject = null;
-            foreach (var (projName, aliasName) in lookupScope.ExternUsings)
+            int? targetProjectId = null;
+            for (int i = lookupScope.ExternUsings.Count - 1; i >= 0; i--)
             {
-                if (string.Equals(aliasName, qualifier, StringComparison.Ordinal) ||
-                    string.Equals(projName, qualifier, StringComparison.Ordinal))
+                var (projId, aliasName) = lookupScope.ExternUsings[i];
+                if (string.Equals(aliasName, qualifier, StringComparison.Ordinal))
                 {
-                    resolvedProject = projName;
+                    targetProjectId = projId;
                     break;
                 }
             }
-            resolvedProject ??= qualifier;
+            if (targetProjectId is null)
+                return (MacroLookupStatus.NotFound, null, null);
 
             foreach (var c in candidates)
             {
-                if (!c.IsExternalProject)
-                    continue;
-                if (!string.Equals(c.ProjectName, resolvedProject, StringComparison.Ordinal))
+                if (!c.IsExternalProject || c.ProjectId != targetProjectId.Value)
                     continue;
                 if (!string.Equals(c.NamespacePath, memberNs, StringComparison.Ordinal))
                     continue;
@@ -347,7 +356,7 @@ internal sealed class MacroScopeIndex
             {
                 foreach (var c in candidates)
                 {
-                    if (!string.Equals(c.NamespacePath, nsToCheck, StringComparison.Ordinal))
+                    if ((c.IsExternalProject && !c.IsGlobalVisible) || !string.Equals(c.NamespacePath, nsToCheck, StringComparison.Ordinal))
                         continue;
                     if (IsAccessible(c, lookupScope))
                         return (MacroLookupStatus.Found, c, c.ProjectName);
@@ -383,13 +392,23 @@ internal sealed class MacroScopeIndex
             nsProbe = lastDot >= 0 ? nsProbe[..lastDot] : "";
         }
 
-        // b) Active `using Ns;` namespaces
-        foreach (string importedNs in lookupScope.UsingNamespaces)
+        // b) Active `using Ns;` and `using Alias::Ns;` namespaces
+        foreach (var imp in lookupScope.UsingNamespaces)
         {
             foreach (var c in candidates)
             {
-                if (!string.Equals(c.NamespacePath, importedNs, StringComparison.Ordinal))
+                if (!string.Equals(c.NamespacePath, imp.NamespacePath, StringComparison.Ordinal))
                     continue;
+                if (imp.TargetProjectId is { } targetId)
+                {
+                    if (!c.IsExternalProject || c.ProjectId != targetId)
+                        continue;
+                }
+                else if (c.IsExternalProject && !c.IsGlobalVisible)
+                {
+                    continue;
+                }
+
                 if (IsAccessible(c, lookupScope))
                     return (MacroLookupStatus.Found, c, c.ProjectName);
                 sawInacc = true;
@@ -397,10 +416,10 @@ internal sealed class MacroScopeIndex
             }
         }
 
-        // c) Global namespace of referenced projects (`extern using` imported)
+        // c) Global namespace of global-visible referenced projects
         foreach (var c in candidates)
         {
-            if (c.IsExternalProject && c.NamespacePath.Length == 0)
+            if (c.IsExternalProject && c.IsGlobalVisible && c.NamespacePath.Length == 0)
             {
                 if (c.Accessibility == MacroAccessibility.Public)
                     return (MacroLookupStatus.Found, c, c.ProjectName);

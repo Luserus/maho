@@ -1072,8 +1072,8 @@ internal sealed partial class ExpressionResolutionPass
     }
 
     /// <summary>Substitutes generic parameters in <paramref name="type"/> using <paramref name="typeArgs"/>.</summary>
-    private static TypeRef SubstituteTypeRef(TypeRef type, Dictionary<SymbolHandle, TypeRef> typeArgs) =>
-        type.Substitute(typeArgs);
+    private static TypeRef SubstituteTypeRef(TypeRef type, Dictionary<SymbolHandle, TypeRef> typeArgs, ResolutionContext? context = null) =>
+        type.Substitute(typeArgs, context: context);
 
     /// <summary>Returns the declared return type of <paramref name="containingFunction"/> if it is a function or method; otherwise <see langword="null"/>.</summary>
     private TypeRef? GetEnclosingFunctionReturnType(SymbolHandle containingFunction)

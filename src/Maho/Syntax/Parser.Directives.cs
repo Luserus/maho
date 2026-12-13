@@ -4,52 +4,23 @@ namespace Maho.Syntax;
 
 internal sealed partial class Parser
 {
-    /// <summary>
-    /// Looks ahead from a <c>using</c> keyword to distinguish a directive from a <c>using</c> declaration or statement.
-    /// </summary>
-    private bool IsUsingDirective()
-    {
-        if (CurrentToken.MatchingKind is not MatchingKeywordKind.Using)
-            return false;
+    /// <summary> Returns whether the parser is positioned at a <c>using</c> namespace import directive. </summary>
+    private bool IsUsingDirective() =>
+        CurrentToken.MatchingKind is MatchingKeywordKind.Using;
 
-        int offset = 1;
-        int angleBracketDepth = 0;
-
-        while (true)
-        {
-            var token = Peek(offset);
-            if (token.Kind is TokenKind.EndToken or TokenKind.Semicolon)
-                break;
-
-            if (token.Kind is TokenKind.LessThanSign)
-                angleBracketDepth++;
-            else if (token.Kind is TokenKind.GreaterThanSign)
-                angleBracketDepth--;
-            else if (angleBracketDepth == 0)
-            {
-                if (token.Kind is TokenKind.Equals || token.MatchingKind is MatchingKeywordKind.Where)
-                    return false;
-            }
-
-            offset++;
-        }
-
-        return true;
-    }
-
-    /// <summary> Returns whether the parser is positioned at an <c>extern using</c> directive. </summary>
+    /// <summary> Returns whether the parser is positioned at an <c>extern alias</c> directive. </summary>
     private bool IsExternUsingDirective() =>
         CurrentToken.MatchingKind is MatchingKeywordKind.Extern &&
-        Peek().MatchingKind is MatchingKeywordKind.Using;
+        Peek().MatchingKind is MatchingKeywordKind.Alias;
 
-    /// <summary> Parses an <c>extern using &lt;alias&gt;;</c> directive. </summary>
+    /// <summary> Parses an <c>extern alias &lt;alias&gt;;</c> directive. </summary>
     private ExternUsingDirective ParseExternUsingDirective()
     {
         Token externKeyword = Consume();
-        Token usingKeyword = Consume();
+        Token aliasKeyword = Consume();
         NamedSyntax aliasName = ParseNamedSyntax(allowQualified: false, allowGenericName: false);
         Token semicolon = ExpectToken(TokenKind.Semicolon, "';'", "after the extern module alias", MissingTokenAnchor.AfterPrevious);
-        return new ExternUsingDirective(externKeyword, usingKeyword, aliasName, semicolon);
+        return new ExternUsingDirective(externKeyword, aliasKeyword, aliasName, semicolon);
     }
 
     /// <summary> Parses a <c>using &lt;name&gt;;</c> namespace directive. </summary>
