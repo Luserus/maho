@@ -26,7 +26,7 @@ internal sealed partial class ResolutionContext
         SymbolID id = isSink ? new SymbolID(sinkID--) : typeID++;
         TypeSymbol symbol;
 
-        if (typeKind is TypeKind.Struct or TypeKind.Class or TypeKind.Interface)
+        if (typeKind is TypeKind.Struct or TypeKind.Class or TypeKind.Trait)
             symbol = new ProductTypeSymbol(id, enclosingScope, name, typeKind, containingNamespace, syntax);
         else
             symbol = new SumTypeSymbol(id, enclosingScope, name, typeKind, containingNamespace, syntax);
@@ -51,7 +51,7 @@ internal sealed partial class ResolutionContext
         SymbolID id = isSink ? new SymbolID(sinkID--) : nestedTypeID++;
         MemberTypeSymbol symbol;
 
-        if (typeKind is TypeKind.Struct or TypeKind.Class or TypeKind.Interface)
+        if (typeKind is TypeKind.Struct or TypeKind.Class or TypeKind.Trait)
             symbol = new MemberProductTypeSymbol(id, enclosingScope, name, typeKind, parent, syntax);
         else
             symbol = new MemberSumTypeSymbol(id, enclosingScope, name, typeKind, parent, syntax);
@@ -76,7 +76,7 @@ internal sealed partial class ResolutionContext
         SymbolID id = isSink ? new SymbolID(sinkID--) : nestedTypeID++;
         LocalTypeSymbol symbol;
 
-        if (typeKind is TypeKind.Struct or TypeKind.Class or TypeKind.Interface)
+        if (typeKind is TypeKind.Struct or TypeKind.Class or TypeKind.Trait)
             symbol = new LocalProductTypeSymbol(id, enclosingScope, name, typeKind, parent, syntax);
         else
             symbol = new LocalSumTypeSymbol(id, enclosingScope, name, typeKind, parent, syntax);

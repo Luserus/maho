@@ -6,11 +6,11 @@ public sealed partial class MacroTests
 {
     private const string MacroPrelude = """
         [IntrinsicType("Layout")]
-        public interface Layout;
+        public trait Layout;
         [IntrinsicType("Sized")]
-        public interface Sized : Layout;
+        public trait Sized : Layout;
         [IntrinsicType("Unsized")]
-        public interface Unsized : Layout;
+        public trait Unsized : Layout;
 
         intrinsic attribute IntrinsicType(name: Str&);
 
@@ -70,20 +70,17 @@ public sealed partial class MacroTests
             metadata: Metadata<T>;
         }
 
-        [IntrinsicType("ValueType")]
-        public struct ValType;
-
         [IntrinsicType("Struct")]
-        public struct Struct : ValType;
+        public struct Struct;
 
-        public interface Callable<TReturn, TParams...>
+        public trait Callable<TReturn, TParams...>
         {
             [OperatorFunction("Callable")]
             func Invoke(this&, args: TParams) -> TReturn;
         }
 
         [IntrinsicType("Function")]
-        public struct Function<TReturn, TParams...> : ValType, Callable<TReturn, TParams...>
+        public struct Function<TReturn, TParams...> : Callable<TReturn, TParams...>
         {
             codeAddress: nuint;
             [IntrinsicFunction("Function.Invoke(TParams...)")]
@@ -91,13 +88,13 @@ public sealed partial class MacroTests
         }
 
 
-        public interface Add<T>
+        public trait Add<T>
         {
             [OperatorFunction("Addition")]
             func Add(this, right: int32) -> int32;
         }
 
-        public interface Mul<T>
+        public trait Mul<T>
         {
             [OperatorFunction("Multiplication")]
             func Mul(this, right: int32) -> int32;

@@ -26,6 +26,9 @@ public sealed class MiryoWorkspaceSharedConfiguration
     /// <summary> Default implicit top-level setting for member projects. </summary>
     public bool? ImplicitTopLevel { get; init; }
 
+    /// <summary> Default allow-managed setting for member projects. </summary>
+    public bool? AllowManaged { get; init; }
+
     /// <summary> Default project-wide unsafe permission for member projects that do not explicitly set it. </summary>
     public bool? GlobalUnsafeEnabled { get; init; }
 

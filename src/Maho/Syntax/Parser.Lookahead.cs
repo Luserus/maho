@@ -649,6 +649,12 @@ internal sealed partial class Parser
             {
                 prefixModifiers.Add(new DynTypeModifier(LookaheadConsume()));
             }
+            else if (LookaheadCurrentToken.MatchingKind is MatchingKeywordKind.Ref && LookaheadIsRefTypeModifierStart())
+            {
+                var refTok = LookaheadConsume();
+                Token? mutTok = LookaheadCurrentToken.MatchingKind is MatchingKeywordKind.Mut ? LookaheadConsume() : null;
+                prefixModifiers.Add(new ManagedReferenceTypeModifier(refTok, mutTok));
+            }
             else
             {
                 break;
@@ -674,6 +680,14 @@ internal sealed partial class Parser
         }
 
         return (type, true, LookaheadResultContext.Success);
+    }
+
+    /// <summary> Lookahead check for whether <c>ref [mut] T</c> starts a managed reference type. </summary>
+    private bool LookaheadIsRefTypeModifierStart()
+    {
+        var next = LookaheadPeek();
+        var after = next.MatchingKind is MatchingKeywordKind.Mut ? LookaheadPeek(2) : next;
+        return after.Kind is TokenKind.Identifier or TokenKind.LeftParen or TokenKind.Ampersand or TokenKind.Asterisk;
     }
 
     /// <summary> Checks whether a <c>::</c> scope operator appears at <paramref name="offset"/> from the lookahead cursor. </summary>

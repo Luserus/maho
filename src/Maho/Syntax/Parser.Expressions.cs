@@ -30,10 +30,29 @@ internal sealed partial class Parser
             var right = ParseExpectedExpression(anchor: MissingTokenAnchor.AfterPrevious, minBindingPower: rbp);
             left = new UnaryExpression(opToken, right, UnaryPosition.Prefix, mutToken);
         }
+        else if (CurrentToken.MatchingKind is MatchingKeywordKind.Ref && CanStartRefUnaryExpression())
+        {
+            var refToken = Consume();
+            Token? mutToken = CurrentToken.MatchingKind is MatchingKeywordKind.Mut ? Consume() : null;
+            int rbp = operatorTable.TryGetValue(TokenKind.Ampersand, out var ampEntry) ? ampEntry.PrefixBindingPower : 14;
+            var right = ParseExpectedExpression(anchor: MissingTokenAnchor.AfterPrevious, minBindingPower: rbp);
+            left = new UnaryExpression(refToken, right, UnaryPosition.Prefix, mutToken);
+        }
         else
             left = ParsePrimaryExpression();
 
         return ParseExpressionContinuation(left, minBindingPower);
+    }
+
+    /// <summary> Returns whether <c>ref</c> at the current expression position starts a prefix <c>ref [mut] expr</c> unary operation. </summary>
+    private bool CanStartRefUnaryExpression()
+    {
+        var next = Peek();
+        var target = next.MatchingKind is MatchingKeywordKind.Mut ? Peek(2) : next;
+        return target.Kind is TokenKind.Identifier or TokenKind.LeftParen or TokenKind.LeftBracket or
+            TokenKind.Integer or TokenKind.Float or TokenKind.String or TokenKind.Char or
+            TokenKind.Ampersand or TokenKind.Asterisk or TokenKind.Minus or TokenKind.Plus or
+            TokenKind.ExclamationMark or TokenKind.Tilde or TokenKind.PlusPlus or TokenKind.MinusMinus;
     }
 
     /// <summary> Continues a parsed expression with postfix and infix operators. </summary>
@@ -358,7 +377,7 @@ internal sealed partial class Parser
         return new DefaultExpression(keyword);
     }
 
-    /// <summary> Parses a <c>&lt;Type&gt;</c> or <c>&lt;Type as Interface&gt;</c> type expression. </summary>
+    /// <summary> Parses a <c>&lt;Type&gt;</c> or <c>&lt;Type as Trait&gt;</c> type expression. </summary>
     private Expression ParseTypeOrTypeAsExpression()
     {
         var lessThan = Consume();
@@ -366,9 +385,9 @@ internal sealed partial class Parser
         if (CurrentToken.MatchingKind is MatchingKeywordKind.As)
         {
             var asKeyword = Consume();
-            var interfaceType = ParseTypeSyntax();
-            var greaterThan = ExpectToken(TokenKind.GreaterThanSign, "'>'", "to close '<Type as Interface>' expression");
-            return new TypeAsExpression(lessThan, targetType, asKeyword, interfaceType, greaterThan);
+            var traitType = ParseTypeSyntax();
+            var greaterThan = ExpectToken(TokenKind.GreaterThanSign, "'>'", "to close '<Type as Trait>' expression");
+            return new TypeAsExpression(lessThan, targetType, asKeyword, traitType, greaterThan);
         }
 
         var closeGreaterThan = ExpectToken(TokenKind.GreaterThanSign, "'>'", "to close '<Type>' expression");

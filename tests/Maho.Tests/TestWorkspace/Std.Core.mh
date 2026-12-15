@@ -25,112 +25,129 @@ public attribute Link(library: Str&);
 public attribute CallingConvention(abi: Str&);
 
 [IntrinsicType("Layout")]
-interface Layout;
+trait Layout;
 
 [IntrinsicType("Sized")]
-interface Sized : Layout;
+trait Sized : Layout;
 
 [IntrinsicType("Unsized")]
-interface Unsized : Layout;
+trait Unsized : Layout;
+
+[IntrinsicType("Managed")]
+trait Managed : Layout;
+
+[IntrinsicType("Unmanaged")]
+trait Unmanaged : Layout;
 
 [IntrinsicType("Transfer")]
-interface Transfer;
+trait Transfer;
 
 [IntrinsicType("Move")]
-unsealed noninherit interface Move : Transfer
+unsealed noninherit trait Move : Transfer
 {
     [OperatorFunction("Move")]
     func Move(this mut&, src: self mut&) -> ();
 }
 
 [IntrinsicType("Copy")]
-unsealed noninherit interface Copy : Transfer
+unsealed noninherit trait Copy : Transfer
 {
     [OperatorFunction("Copy")]
     func Copy(this mut&, src: self&) -> ();
 }
 
-unsealed noninherit interface Destructor : Move
+unsealed noninherit trait Destructor : Move
 {
     [OperatorFunction("Destructor")]
     func Drop(this mut&) -> ();
 }
 
-unsealed interface OwningDeref<TReturn>
+unsealed noninherit managed trait Finalizer
+{
+    [OperatorFunction("Finalizer")]
+    func Finalize(ref mut this) -> ();
+}
+
+unsealed trait OwningDeref<TReturn>
 {
     [OperatorFunction("OwningDeref")]
     func OwningDeref(this mut&) -> TReturn;
 }
 
-unsealed interface ExplicitCast<TTarget>
+unsealed trait ExplicitCast<TTarget>
 {
     [OperatorFunction("ExplicitCast")]
     func Cast(this&) -> TTarget;
 }
 
-unsealed interface IndexerGetter<TIndex, TReturn>
+unsealed trait IndexerGetter<TIndex, TReturn>
 {
     [OperatorFunction("IndexerGetter")]
     func Get(this&, index: TIndex) -> TReturn;
 }
 
-public unsealed interface GenericGet<TReturn, TKeys... : any>
+public unsealed trait GenericGet<TReturn, TKeys... : any>
 {
     [OperatorFunction("GenericGet")]
     func Get(this&) -> TReturn;
 }
 
-public unsealed interface GenericGetMut<TReturn, TKeys... : any>
+public unsealed trait GenericGetMut<TReturn, TKeys... : any>
 {
     [OperatorFunction("GenericGetMut")]
     func Get(this mut&) -> TReturn;
 }
 
-public unsealed interface GenericSet<TValue, TKeys... : any>
+public unsealed trait GenericSet<TValue, TKeys... : any>
 {
     [OperatorFunction("GenericSet")]
     func Set(this mut&, value: TValue);
 }
 
-unsealed interface Iterator<TItem>
+unsealed trait Iterator<TItem>
 {
     [OperatorFunction("Iterator")]
     func Next(this mut&) -> TItem;
 }
 
-unsealed interface Iterable<TItem, TIterator>
+unsealed trait Iterable<TItem, TIterator>
 {
     [OperatorFunction("Iterable")]
     func Iterate(this&) -> TIterator;
 }
 
-unsealed interface AddressOf<TReturn>
+unsealed trait AddressOf<TReturn>
 {
     [OperatorFunction("AddressOf")]
     func AddressOf(this&) -> TReturn;
 }
 
-unsealed interface AddressOfMut<TReturn>
+unsealed trait AddressOfMut<TReturn>
 {
     [OperatorFunction("AddressOfMut")]
     func AddressOf(this mut&) -> TReturn;
 }
 
-[IntrinsicType("ValueType")]
-struct ValType : AddressOf<self&>, AddressOfMut<self mut&>
-{
-    [IntrinsicFunction("ValueType.AddressOf()")]
-    func AddressOf.AddressOf(this&) -> self&;
+[IntrinsicType("Object")]
+unsealed class Object;
 
-    [IntrinsicFunction("ValueType.AddressOfMut()")]
-    func AddressOfMut.AddressOf(this mut&) -> self mut&;
-}
+[IntrinsicType("Class")]
+unsealed class Class : Object;
 
 [IntrinsicType("Struct")]
-struct Struct : ValType;
+struct Struct : Object;
+
+extension<T> T : AddressOf<T&>, AddressOfMut<T mut&> where T : Layout, Struct, Unmanaged
+{
+    [IntrinsicFunction("Struct.AddressOf()")]
+    func AddressOf.AddressOf(this&) -> T&;
+
+    [IntrinsicFunction("Struct.AddressOfMut()")]
+    func AddressOfMut.AddressOf(this mut&) -> T mut&;
+}
 
 [IntrinsicType("Enum")]
-struct Enum : ValType;
+struct Enum;
 
 
 [IntrinsicType("Never")]
@@ -139,12 +156,12 @@ struct Never;
 [IntrinsicType("Bool")]
 struct Bool;
 
-public interface Hashable
+public trait Hashable
 {
     func Hash(this&) -> UInt64;
 }
 
-public interface Equatable<TOther> where TOther : Layout
+public trait Equatable<TOther> where TOther : Layout
 {
     func Equals(this&, other: TOther&) -> Bool;
 }
@@ -1173,7 +1190,7 @@ struct Float128 : Addition<Float128, Float128>,
 }
 
 [IntrinsicType("Metadata")]
-struct Metadata<T> : ValType where T : Layout
+struct Metadata<T> where T : Layout
 {
     [IntrinsicFunction("Metadata.Size()")]
     internal func Size(this&) -> NUInt;
@@ -1188,26 +1205,26 @@ struct Metadata<T> : ValType where T : Layout
     public func AlignOf() -> NUInt;
 }
 
-unsealed interface Deref<TReturn>
+unsealed trait Deref<TReturn>
 {
     [OperatorFunction("Dereference")]
     func Deref(this&) -> TReturn;
 }
 
-unsealed interface Arrow<TReturn>
+unsealed trait Arrow<TReturn>
 {
     [OperatorFunction("IndirectMemberAccess")]
     func Arrow(this&) -> TReturn;
 }
 
-unsealed interface ArrowMut<TReturn>
+unsealed trait ArrowMut<TReturn>
 {
     [OperatorFunction("IndirectMemberAccessMut")]
     func ArrowMut(this mut&) -> TReturn;
 }
 
 [IntrinsicType("Reference")]
-struct Reference<T> : ValType, Arrow<T&>, Deref<T&>, ExplicitCast<ValType*>, ExplicitCast<T*> where T : Layout
+struct Reference<T> : Arrow<T&>, Deref<T&>, ExplicitCast<Struct*>, ExplicitCast<T*> where T : Layout, Unmanaged
 {
     internal address: NUInt;
     internal metadata: Metadata<T>;
@@ -1215,8 +1232,8 @@ struct Reference<T> : ValType, Arrow<T&>, Deref<T&>, ExplicitCast<ValType*>, Exp
     [IntrinsicFunction("Reference.Deref()")]
     func Deref.Deref(this&) -> T&;
 
-    [IntrinsicFunction("Reference.Cast<ValType*>()")]
-    func ExplicitCast.Cast(this&) -> ValType*;
+    [IntrinsicFunction("Reference.Cast<Struct*>()")]
+    func ExplicitCast.Cast(this&) -> Struct*;
 
     [IntrinsicFunction("Reference.Cast<T*>()")]
     func ExplicitCast.Cast(this&) -> T*;
@@ -1226,7 +1243,7 @@ struct Reference<T> : ValType, Arrow<T&>, Deref<T&>, ExplicitCast<ValType*>, Exp
 }
 
 [IntrinsicType("MutableReference")]
-struct MutableReference<T> : ValType, Arrow<T mut&>, Deref<T mut&>, ExplicitCast<ValType*>, ExplicitCast<ValType mut*>, ExplicitCast<T*>, ExplicitCast<T mut*> where T : Layout
+struct MutableReference<T> : Arrow<T mut&>, Deref<T mut&>, ExplicitCast<Struct*>, ExplicitCast<Struct mut*>, ExplicitCast<T*>, ExplicitCast<T mut*> where T : Layout, Unmanaged
 {
     internal address: NUInt;
     internal metadata: Metadata<T>;
@@ -1234,11 +1251,11 @@ struct MutableReference<T> : ValType, Arrow<T mut&>, Deref<T mut&>, ExplicitCast
     [IntrinsicFunction("MutableReference.Deref()")]
     func Deref.Deref(this&) -> T mut&;
 
-    [IntrinsicFunction("MutableReference.Cast<ValType*>()")]
-    func ExplicitCast.Cast(this&) -> ValType*;
+    [IntrinsicFunction("MutableReference.Cast<Struct*>()")]
+    func ExplicitCast.Cast(this&) -> Struct*;
 
-    [IntrinsicFunction("MutableReference.Cast<ValType mut*>()")]
-    func ExplicitCast.Cast(this&) -> ValType mut*;
+    [IntrinsicFunction("MutableReference.Cast<Struct mut*>()")]
+    func ExplicitCast.Cast(this&) -> Struct mut*;
 
     [IntrinsicFunction("MutableReference.Cast<T*>()")]
     func ExplicitCast.Cast(this&) -> T*;
@@ -1250,43 +1267,61 @@ struct MutableReference<T> : ValType, Arrow<T mut&>, Deref<T mut&>, ExplicitCast
     func Arrow.Arrow(this&) -> T mut&;
 }
 
+[IntrinsicType("ManagedReference")]
+managed struct ManagedReference<T> where T : Object
+{
+    internal address: NUInt;
+}
+
+[IntrinsicType("MutableManagedReference")]
+managed struct MutableManagedReference<T> where T : Object
+{
+    internal address: NUInt;
+}
+
 [IntrinsicType("Pointer")]
-struct Pointer<T> : ValType, Arrow<T&>, Deref<T&>, ExplicitCast<ValType*>, ExplicitCast<T&> where T : Layout
+struct Pointer<T> : Arrow<T*>, Deref<T*>, ExplicitCast<Struct*> where T : Layout
 {
     internal address: NUInt;
     internal metadata: Metadata<T>;
 
     [IntrinsicFunction("Pointer.Deref()")]
-    unsafeonly func Deref.Deref(this&) -> T&;
+    unsafeonly func Deref.Deref(this&) -> T*;
 
     [IntrinsicFunction("Pointer.Arrow()")]
-    unsafeonly func Arrow.Arrow(this&) -> T&;
+    unsafeonly func Arrow.Arrow(this&) -> T*;
 
-    [IntrinsicFunction("Pointer.Cast<ValType*>()")]
-    func ExplicitCast.Cast(this&) -> ValType*;
+    [IntrinsicFunction("Pointer.Cast<Struct*>()")]
+    func ExplicitCast.Cast(this&) -> Struct*;
+}
 
+public extension<T> Pointer<T> : ExplicitCast<T&> where T : Layout, Unmanaged
+{
     [IntrinsicFunction("Pointer.Cast<T&>()")]
     unsafeonly func ExplicitCast.Cast(this&) -> T&;
 }
 
 [IntrinsicType("MutablePointer")]
-struct MutablePointer<T> : ValType, Arrow<T mut&>, Deref<T mut&>, ExplicitCast<ValType*>, ExplicitCast<ValType mut*>, ExplicitCast<T mut&> where T : Layout
+struct MutablePointer<T> : Arrow<T mut*>, Deref<T mut*>, ExplicitCast<Struct*>, ExplicitCast<Struct mut*> where T : Layout
 {
     internal address: NUInt;
     internal metadata: Metadata<T>;
 
     [IntrinsicFunction("MutablePointer.Deref()")]
-    unsafeonly func Deref.Deref(this&) -> T mut&;
+    unsafeonly func Deref.Deref(this&) -> T mut*;
 
     [IntrinsicFunction("MutablePointer.Arrow()")]
-    unsafeonly func Arrow.Arrow(this&) -> T mut&;
+    unsafeonly func Arrow.Arrow(this&) -> T mut*;
 
-    [IntrinsicFunction("MutablePointer.Cast<ValType*>()")]
-    func ExplicitCast.Cast(this&) -> ValType*;
+    [IntrinsicFunction("MutablePointer.Cast<Struct*>()")]
+    func ExplicitCast.Cast(this&) -> Struct*;
 
-    [IntrinsicFunction("MutablePointer.Cast<ValType mut*>()")]
-    func ExplicitCast.Cast(this&) -> ValType mut*;
+    [IntrinsicFunction("MutablePointer.Cast<Struct mut*>()")]
+    func ExplicitCast.Cast(this&) -> Struct mut*;
+}
 
+public extension<T> MutablePointer<T> : ExplicitCast<T mut&> where T : Layout, Unmanaged
+{
     [IntrinsicFunction("MutablePointer.Cast<T mut&>()")]
     unsafeonly func ExplicitCast.Cast(this&) -> T mut&;
 }
@@ -1305,25 +1340,25 @@ public unsafeonly func PtrFromAddress<TVal>(address: NUInt) -> TVal*;
 public unsafeonly func PtrFromAddressMut<TVal>(address: NUInt) -> TVal mut*;
 
 [IntrinsicFunction("Ptr.ByteOffset")]
-public unsafeonly func PtrByteOffset(ptr: ValType*, bytes: NUInt) -> ValType*;
+public unsafeonly func PtrByteOffset(ptr: Struct*, bytes: NUInt) -> Struct*;
 
 [IntrinsicFunction("Ptr.ByteOffsetMut")]
-public unsafeonly func PtrByteOffsetMut(ptr: ValType mut*, bytes: NUInt) -> ValType mut*;
+public unsafeonly func PtrByteOffsetMut(ptr: Struct mut*, bytes: NUInt) -> Struct mut*;
 
 [IntrinsicFunction("Ptr.Read")]
 public unsafeonly func PtrRead<TVal>(src: TVal*) -> TVal;
 
 [IntrinsicFunction("Memory.Copy")]
-public unsafeonly func MemoryCopy(dst: ValType mut*, src: ValType*, bytes: NUInt) -> ();
+public unsafeonly func MemoryCopy(dst: Struct mut*, src: Struct*, bytes: NUInt) -> ();
 
 [IntrinsicFunction("Memory.Move")]
-public unsafeonly func MemoryMove(dst: ValType mut*, src: ValType*, bytes: NUInt) -> ();
+public unsafeonly func MemoryMove(dst: Struct mut*, src: Struct*, bytes: NUInt) -> ();
 
 [IntrinsicFunction("Memory.Set")]
-public unsafeonly func MemorySet(dst: ValType mut*, value: UInt8, bytes: NUInt) -> ();
+public unsafeonly func MemorySet(dst: Struct mut*, value: UInt8, bytes: NUInt) -> ();
 
 [IntrinsicFunction("Memory.Compare")]
-public unsafeonly func MemoryCompare(lhs: ValType*, rhs: ValType*, bytes: NUInt) -> Int32;
+public unsafeonly func MemoryCompare(lhs: Struct*, rhs: Struct*, bytes: NUInt) -> Int32;
 
 public enum MemoryOrder with UInt32
 {
@@ -1376,7 +1411,7 @@ struct SliceIterator<T, D : int = 1> : Iterator<T>
 }
 
 [IntrinsicType("Slice")]
-struct Slice<T, D : int = 1> : ValType, Iterable<T, SliceIterator<T, D>>, ExplicitCast<T*>, ExplicitCast<T mut*>
+struct Slice<T, D : int = 1> : Iterable<T, SliceIterator<T, D>>, ExplicitCast<T*>, ExplicitCast<T mut*>
 {
     [IntrinsicProperty("Slice.Length")]
     public Length: NUInt { get; }
@@ -1400,7 +1435,7 @@ struct Slice<T, D : int = 1> : ValType, Iterable<T, SliceIterator<T, D>>, Explic
 }
 
 [IntrinsicType("Array")]
-struct Array<T, N : int, D : int = 1> : ValType, Iterable<T, SliceIterator<T, D>>, ExplicitCast<T[]&>
+struct Array<T, N : int, D : int = 1> : Iterable<T, SliceIterator<T, D>>, ExplicitCast<T[]&>
 {
     [IntrinsicFunction("Array.Cast<T[]&>()")]
     func ExplicitCast.Cast(this&) -> T[]&;
@@ -1452,13 +1487,13 @@ struct Str : IndexerGetter<NUInt, UInt8>, ExplicitCast<UInt8[]&>, Hashable, Equa
 
         unsafe
         {
-            return MemoryCompare((lhs as UInt8*) as ValType*, (rhs as UInt8*) as ValType*, lhs->Length) == 0;
+            return MemoryCompare((lhs as UInt8*) as Struct*, (rhs as UInt8*) as Struct*, lhs->Length) == 0;
         }
     }
 }
 
 [IntrinsicType("Tuple")]
-public struct Tuple<TElements...> : ValType
+public struct Tuple<TElements...>
 {
     public item...: TElements...;
 }
@@ -1470,26 +1505,26 @@ public extension<TElements..., N : int> Tuple<TElements...> : GenericGet<TElemen
     func GenericSet.Set(this mut&, value: TElements...[N]) { this.item...[N] = value; }
 }
 
-unsealed interface Callable<TReturn, TArgs...>
+unsealed trait Callable<TReturn, TArgs...>
 {
     [OperatorFunction("Callable")]
     func Invoke(this&, args: TArgs...) -> TReturn;
 }
 
-unsealed interface CallableMut<TReturn, TArgs...>
+unsealed trait CallableMut<TReturn, TArgs...>
 {
     [OperatorFunction("CallableMut")]
     func Invoke(this mut&, args: TArgs...) -> TReturn;
 }
 
-unsealed interface CallableOnce<TReturn, TArgs...>
+unsealed trait CallableOnce<TReturn, TArgs...>
 {
     [OperatorFunction("CallableOnce")]
     func Invoke(this, args: TArgs...) -> TReturn;
 }
 
 [IntrinsicType("Function")]
-struct Function<TReturn, TArgs...> : ValType, Callable<TReturn, TArgs...>, CallableMut<TReturn, TArgs...>, CallableOnce<TReturn, TArgs...>
+struct Function<TReturn, TArgs...> : Callable<TReturn, TArgs...>, CallableMut<TReturn, TArgs...>, CallableOnce<TReturn, TArgs...>
 {
     address: NUInt;
 
@@ -1509,7 +1544,7 @@ struct Function<TReturn, TArgs...> : ValType, Callable<TReturn, TArgs...>, Calla
 }
 
 [IntrinsicType("Delegate")]
-struct Delegate<TReturn, TArgs...> : ValType, Callable<TReturn, TArgs...>, CallableMut<TReturn, TArgs...>, CallableOnce<TReturn, TArgs...>
+struct Delegate<TReturn, TArgs...> : Callable<TReturn, TArgs...>, CallableMut<TReturn, TArgs...>, CallableOnce<TReturn, TArgs...>
 {
     address: NUInt;
 
@@ -1535,136 +1570,148 @@ enum Optional<T>
     None;
 }
 
-unsealed interface Addition<TResult, TRight>
+unsealed trait Addition<TResult, TRight>
 {
     [OperatorFunction("Addition")]
     func Add(this, rhs: TRight) -> TResult;
 }
 
-unsealed interface Subtraction<TResult, TRight>
+unsealed trait Subtraction<TResult, TRight>
 {
     [OperatorFunction("Subtraction")]
     func Subtract(this, rhs: TRight) -> TResult;
 }
 
-unsealed interface Multiplication<TResult, TRight>
+unsealed trait Multiplication<TResult, TRight>
 {
     [OperatorFunction("Multiplication")]
     func Multiply(this, rhs: TRight) -> TResult;
 }
 
-unsealed interface Division<TResult, TRight>
+unsealed trait Division<TResult, TRight>
 {
     [OperatorFunction("Division")]
     func Divide(this, rhs: TRight) -> TResult;
 }
 
-unsealed interface Remainder<TResult, TRight>
+unsealed trait Remainder<TResult, TRight>
 {
     [OperatorFunction("Remainder")]
     func Remainder(this, rhs: TRight) -> TResult;
 }
 
-unsealed interface BitwiseAnd<TResult, TRight>
+unsealed trait BitwiseAnd<TResult, TRight>
 {
     [OperatorFunction("BitwiseAnd")]
     func BitwiseAnd(this, rhs: TRight) -> TResult;
 }
 
-unsealed interface BitwiseOr<TResult, TRight>
+unsealed trait BitwiseOr<TResult, TRight>
 {
     [OperatorFunction("BitwiseOr")]
     func BitwiseOr(this, rhs: TRight) -> TResult;
 }
 
-unsealed interface BitwiseXor<TResult, TRight>
+unsealed trait BitwiseXor<TResult, TRight>
 {
     [OperatorFunction("BitwiseXor")]
     func BitwiseXor(this, rhs: TRight) -> TResult;
 }
 
-unsealed interface LeftShift<TResult, TRight>
+unsealed trait LeftShift<TResult, TRight>
 {
     [OperatorFunction("LeftShift")]
     func LeftShift(this, rhs: TRight) -> TResult;
 }
 
-unsealed interface RightShift<TResult, TRight>
+unsealed trait RightShift<TResult, TRight>
 {
     [OperatorFunction("RightShift")]
     func RightShift(this, rhs: TRight) -> TResult;
 }
 
-unsealed interface Equality<TResult = Bool, TRight>
+unsealed trait Equality<TResult = Bool, TRight>
 {
     [OperatorFunction("Equality")]
     func Equality(this, rhs: TRight) -> TResult;
 }
 
-unsealed interface Inequality<TResult = Bool, TRight>
+unsealed trait Inequality<TResult = Bool, TRight>
 {
     [OperatorFunction("Inequality")]
     func Inequality(this, rhs: TRight) -> TResult;
 }
 
-unsealed interface LessThan<TResult = Bool, TRight>
+unsealed trait LessThan<TResult = Bool, TRight>
 {
     [OperatorFunction("LessThan")]
     func LessThan(this, rhs: TRight) -> TResult;
 }
 
-unsealed interface LessThanOrEqual<TResult = Bool, TRight>
+unsealed trait LessThanOrEqual<TResult = Bool, TRight>
 {
     [OperatorFunction("LessThanOrEqual")]
     func LessThanOrEqual(this, rhs: TRight) -> TResult;
 }
 
-unsealed interface GreaterThan<TResult = Bool, TRight>
+unsealed trait GreaterThan<TResult = Bool, TRight>
 {
     [OperatorFunction("GreaterThan")]
     func GreaterThan(this, rhs: TRight) -> TResult;
 }
 
-unsealed interface GreaterThanOrEqual<TResult = Bool, TRight>
+unsealed trait GreaterThanOrEqual<TResult = Bool, TRight>
 {
     [OperatorFunction("GreaterThanOrEqual")]
     func GreaterThanOrEqual(this, rhs: TRight) -> TResult;
 }
 
-unsealed interface UnaryNegation<TResult>
+unsealed trait UnaryNegation<TResult>
 {
     [OperatorFunction("UnaryNegation")]
     func Negate(this) -> TResult;
 }
 
-unsealed interface UnaryPositive<TResult>
+unsealed trait UnaryPositive<TResult>
 {
     [OperatorFunction("UnaryPositive")]
     func Positive(this) -> TResult;
 }
 
-unsealed interface BitwiseNot<TResult>
+unsealed trait BitwiseNot<TResult>
 {
     [OperatorFunction("BitwiseNot")]
     func BitwiseNot(this) -> TResult;
 }
 
-unsealed interface Unwrap<T>
+unsealed trait Unwrap<T>
 {
     [OperatorFunction("Unwrap")]
     func Unwrap(this) -> T;
 }
 
-unsealed interface Try<TReturn, TFail>
+unsealed trait Try<TReturn, TFail>
 {
     [OperatorFunction("Try")]
     func Try(this) -> (TReturn | TFail);
 }
 
-unsealed interface Constructor<TParams...>
+unsealed noninherit trait Constructor<TParams...>
 {
     [OperatorFunction("Constructor")]
     func Init(this mut&, params: TParams...) -> ();
+}
+
+public unsealed noninherit managed trait ManagedNew<TArgs...>
+{
+    [OperatorFunction("ManagedNew")]
+    func New(args: TArgs...) -> self;
+}
+
+public unsealed noninherit managed trait ManagedConstructor<TParams...>
+{
+    [OperatorFunction("ManagedConstructor")]
+    func Init(ref mut this, params: TParams...) -> ();
 }
 
 [IntrinsicType("Int32")]
@@ -1864,35 +1911,35 @@ struct Int32 : Addition<Int32, Int32>,
 }
 
 [IntrinsicType("Throwable")]
-unsealed interface Throwable;
+unsealed trait Throwable;
 
 public struct OutOfMemoryException : Throwable
 {
     public requestedBytes: NUInt;
 }
 
-public unsealed interface Allocator
+public unsealed trait Allocator
 {
-    func Allocate(this&, size: NUInt, alignment: NUInt) -> ValType mut*;
-    func Deallocate(this&, ptr: ValType*, size: NUInt, alignment: NUInt) -> ();
+    func Allocate(this&, size: NUInt, alignment: NUInt) -> Struct mut*;
+    func Deallocate(this&, ptr: Struct*, size: NUInt, alignment: NUInt) -> ();
 
-    func Reallocate(this&, ptr: ValType mut*, oldSize: NUInt, newSize: NUInt, alignment: NUInt) -> ValType mut*
+    func Reallocate(this&, ptr: Struct mut*, oldSize: NUInt, newSize: NUInt, alignment: NUInt) -> Struct mut*
     {
         if (ptr.address == 0)
             return this->Allocate(newSize, alignment);
         if (newSize == 0)
         {
-            this->Deallocate(ptr as ValType*, oldSize, alignment);
-            unsafe { return PtrFromAddressMut::<ValType>(0); }
+            this->Deallocate(ptr as Struct*, oldSize, alignment);
+            unsafe { return PtrFromAddressMut::<Struct>(0); }
         }
         if (newSize <= oldSize)
             return ptr;
 
-        let next: ValType mut* = this->Allocate(newSize, alignment);
+        let next: Struct mut* = this->Allocate(newSize, alignment);
         if (next.address != 0 && oldSize > 0)
         {
-            unsafe { MemoryCopy(next, ptr as ValType*, oldSize); }
-            this->Deallocate(ptr as ValType*, oldSize, alignment);
+            unsafe { MemoryCopy(next, ptr as Struct*, oldSize); }
+            this->Deallocate(ptr as Struct*, oldSize, alignment);
         }
         return next;
     }
@@ -1900,19 +1947,19 @@ public unsealed interface Allocator
 
 public extension<'a, TAlloc> TAlloc&'a : Allocator where TAlloc : Allocator
 {
-    func Allocator.Allocate(this&, size: NUInt, alignment: NUInt) -> ValType mut*
+    func Allocator.Allocate(this&, size: NUInt, alignment: NUInt) -> Struct mut*
     {
         let r: TAlloc& = *this;
         return r->Allocate(size, alignment);
     }
 
-    func Allocator.Deallocate(this&, ptr: ValType*, size: NUInt, alignment: NUInt) -> ()
+    func Allocator.Deallocate(this&, ptr: Struct*, size: NUInt, alignment: NUInt) -> ()
     {
         let r: TAlloc& = *this;
         r->Deallocate(ptr, size, alignment);
     }
 
-    func Allocator.Reallocate(this&, ptr: ValType mut*, oldSize: NUInt, newSize: NUInt, alignment: NUInt) -> ValType mut*
+    func Allocator.Reallocate(this&, ptr: Struct mut*, oldSize: NUInt, newSize: NUInt, alignment: NUInt) -> Struct mut*
     {
         let r: TAlloc& = *this;
         return r->Reallocate(ptr, oldSize, newSize, alignment);
@@ -1938,7 +1985,7 @@ public struct MutCell<T> : Constructor<T> where T : Sized
 public unsafeonly func AllocUninitIn<TVal, A>(alloc: A&) -> TVal mut* where TVal : Sized where A : Allocator
 {
     let bytes: NUInt = Metadata<TVal>.SizeOf();
-    let raw: ValType mut* = alloc->Allocate(bytes, Metadata<TVal>.AlignOf());
+    let raw: Struct mut* = alloc->Allocate(bytes, Metadata<TVal>.AlignOf());
     if (bytes > 0 && raw.address == 0)
         throw new OutOfMemoryException { requestedBytes = bytes };
     return PtrFromAddressMut::<TVal>(raw.address);
@@ -1955,7 +2002,7 @@ public unsafeonly func AllocSliceIn<TVal, A>(alloc: A&, len: NUInt) -> TVal[] mu
     let bytes: NUInt = Metadata<TVal>.SizeOf() * len;
     if (bytes == 0)
         return Slice<TVal>.FromRawPartsMut(PtrFromAddressMut::<TVal>(0), len);
-    let raw: ValType mut* = alloc->Allocate(bytes, Metadata<TVal>.AlignOf());
+    let raw: Struct mut* = alloc->Allocate(bytes, Metadata<TVal>.AlignOf());
     if (raw.address == 0)
         throw new OutOfMemoryException { requestedBytes = bytes };
     return Slice<TVal>.FromRawPartsMut(PtrFromAddressMut<TVal>(raw.address), len);
@@ -1978,7 +2025,7 @@ public func AllocCheckedSliceIn<TVal, A>(alloc: A&, len: NUInt) -> TVal[] mut&'s
         return EmptyMutSlice::<TVal>();
 
     let bytes: NUInt = Metadata<TVal>.SizeOf() * len;
-    let raw: ValType mut* = alloc->Allocate(bytes, Metadata<TVal>.AlignOf());
+    let raw: Struct mut* = alloc->Allocate(bytes, Metadata<TVal>.AlignOf());
     if (bytes > 0 && raw.address == 0)
         throw new OutOfMemoryException { requestedBytes = bytes };
     unsafe { return Slice<TVal>.FromRawPartsMut(PtrFromAddressMut::<TVal>(raw.address), len); }
@@ -2002,11 +2049,11 @@ internal func ReallocCheckedSliceIn<TVal, A>(alloc: A&, buf: TVal[] mut&, copyCo
         if (newLen == 0)
         {
             if (oldPtr.address != 0 && oldBytes > 0)
-                alloc->Deallocate(oldPtr as ValType*, oldBytes, align);
+                alloc->Deallocate(oldPtr as Struct*, oldBytes, align);
             return Slice<TVal>.FromRawPartsMut(PtrFromAddressMut::<TVal>(0), 0);
         }
 
-        let nextRaw: ValType mut* = alloc->Allocate(newBytes, align);
+        let nextRaw: Struct mut* = alloc->Allocate(newBytes, align);
         if (newBytes > 0 && nextRaw.address == 0)
             throw new OutOfMemoryException { requestedBytes = newBytes };
 
@@ -2015,10 +2062,10 @@ internal func ReallocCheckedSliceIn<TVal, A>(alloc: A&, buf: TVal[] mut&, copyCo
             let mut moveCount: NUInt = copyCount;
             if (moveCount > newLen)
                 moveCount = newLen;
-            MemoryCopy(nextRaw, oldPtr as ValType*, moveCount * elemSize);
+            MemoryCopy(nextRaw, oldPtr as Struct*, moveCount * elemSize);
         }
         if (oldPtr.address != 0 && oldBytes > 0)
-            alloc->Deallocate(oldPtr as ValType*, oldBytes, align);
+            alloc->Deallocate(oldPtr as Struct*, oldBytes, align);
 
         return Slice<TVal>.FromRawPartsMut(PtrFromAddressMut::<TVal>(nextRaw.address), newLen);
     }
@@ -2041,7 +2088,7 @@ internal func FreeCheckedSliceIn<TVal, A>(alloc: A&, buf: TVal[] mut&) -> () whe
     {
         let ptr: TVal* = buf as TVal*;
         if (ptr.address != 0 && bytes > 0)
-            alloc->Deallocate(ptr as ValType*, bytes, Metadata<TVal>.AlignOf());
+            alloc->Deallocate(ptr as Struct*, bytes, Metadata<TVal>.AlignOf());
     }
 }
 
@@ -2115,7 +2162,7 @@ internal func SliceCopyBytes(dst: UInt8[] mut&, dstOffset: NUInt, src: UInt8[]&)
     {
         let dstPtr: UInt8 mut* = dst as UInt8 mut*;
         let srcPtr: UInt8* = src as UInt8*;
-        MemoryCopy(PtrFromAddressMut::<ValType>(dstPtr.address + dstOffset), srcPtr as ValType*, len);
+        MemoryCopy(PtrFromAddressMut::<Struct>(dstPtr.address + dstOffset), srcPtr as Struct*, len);
     }
 }
 
@@ -2126,7 +2173,7 @@ internal func SliceCompareBytes(lhs: UInt8[]&, rhs: UInt8[]&, len: NUInt) -> Int
 
     unsafe
     {
-        return MemoryCompare((lhs as UInt8*) as ValType*, (rhs as UInt8*) as ValType*, len);
+        return MemoryCompare((lhs as UInt8*) as Struct*, (rhs as UInt8*) as Struct*, len);
     }
 }
 
@@ -2138,14 +2185,14 @@ internal func SliceFillBytes(dst: UInt8[] mut&, value: UInt8) -> ()
 
     unsafe
     {
-        MemorySet((dst as UInt8 mut*) as ValType mut*, value, len);
+        MemorySet((dst as UInt8 mut*) as Struct mut*, value, len);
     }
 }
 
 internal struct PageHeapState
 {
     internal mut pageSize: NUInt;
-    internal mut currentSlab: ValType mut*;
+    internal mut currentSlab: Struct mut*;
     internal mut slabUsed: NUInt;
     internal mut slabCapacity: NUInt;
 }
@@ -2159,7 +2206,7 @@ public struct PageHeapAllocator : Constructor<>, Allocator
         this->state = new MutCell<PageHeapState>(new PageHeapState
         {
             pageSize = 0,
-            currentSlab = unsafe { PtrFromAddressMut::<ValType>(0) },
+            currentSlab = unsafe { PtrFromAddressMut::<Struct>(0) },
             slabUsed = 0,
             slabCapacity = 0
         });
@@ -2180,7 +2227,7 @@ public struct PageHeapAllocator : Constructor<>, Allocator
         }
     }
 
-    public func Allocate(this&, size: NUInt, alignment: NUInt) -> ValType mut*
+    public func Allocate(this&, size: NUInt, alignment: NUInt) -> Struct mut*
     {
         let mut align: NUInt = alignment;
         if (align == 0)
@@ -2198,14 +2245,14 @@ public struct PageHeapAllocator : Constructor<>, Allocator
 
             if (cell->value.currentSlab.address != 0 && (alignedStart + reqSize) <= cell->value.slabCapacity)
             {
-                let res: ValType mut* = PtrByteOffsetMut(cell->value.currentSlab, alignedStart);
+                let res: Struct mut* = PtrByteOffsetMut(cell->value.currentSlab, alignedStart);
                 cell->value.slabUsed = alignedStart + reqSize;
                 return res;
             }
 
             let mapSize: NUInt = ((reqSize + pg) - 1) & ~(pg - 1);
-            let mut mapped: ValType mut* = PtrFromAddressMut::<ValType>(0); // TODO: Use null pointer.
-            let err: SysError = SysVirtualAlloc(PtrFromAddressMut::<ValType>(0), mapSize, MemProt.ReadWrite, mapped as (ValType mut*) mut*);
+            let mut mapped: Struct mut* = PtrFromAddressMut::<Struct>(0); // TODO: Use null pointer.
+            let err: SysError = SysVirtualAlloc(PtrFromAddressMut::<Struct>(0), mapSize, MemProt.ReadWrite, mapped as (Struct mut*) mut*);
             return match (err)
             {
                 Ok =>
@@ -2218,12 +2265,12 @@ public struct PageHeapAllocator : Constructor<>, Allocator
                     }
                     mapped
                 },
-                _ => PtrFromAddressMut::<ValType>(0)
+                _ => PtrFromAddressMut::<Struct>(0)
             };
         }
     }
 
-    public func Deallocate(this&, ptr: ValType*, size: NUInt, alignment: NUInt) -> ()
+    public func Deallocate(this&, ptr: Struct*, size: NUInt, alignment: NUInt) -> ()
     {
         if (ptr.address == 0)
             return;
@@ -2234,28 +2281,28 @@ public struct PageHeapAllocator : Constructor<>, Allocator
             let mapSize: NUInt = ((size + pg) - 1) & ~(pg - 1);
             unsafe
             {
-                SysVirtualFree(PtrFromAddressMut::<ValType>(ptr.address), mapSize);
+                SysVirtualFree(PtrFromAddressMut::<Struct>(ptr.address), mapSize);
             }
         }
     }
 
-    public func Reallocate(this&, ptr: ValType mut*, oldSize: NUInt, newSize: NUInt, alignment: NUInt) -> ValType mut*
+    public func Reallocate(this&, ptr: Struct mut*, oldSize: NUInt, newSize: NUInt, alignment: NUInt) -> Struct mut*
     {
         if (ptr.address == 0)
             return this->Allocate(newSize, alignment);
         if (newSize == 0)
         {
-            this->Deallocate(ptr as ValType*, oldSize, alignment);
-            unsafe { return PtrFromAddressMut::<ValType>(0); }
+            this->Deallocate(ptr as Struct*, oldSize, alignment);
+            unsafe { return PtrFromAddressMut::<Struct>(0); }
         }
         if (newSize <= oldSize)
             return ptr;
 
-        let next: ValType mut* = this->Allocate(newSize, alignment);
+        let next: Struct mut* = this->Allocate(newSize, alignment);
         if (next.address != 0 && oldSize > 0)
         {
-            unsafe { MemoryCopy(next, ptr as ValType*, oldSize); }
-            this->Deallocate(ptr as ValType*, oldSize, alignment);
+            unsafe { MemoryCopy(next, ptr as Struct*, oldSize); }
+            this->Deallocate(ptr as Struct*, oldSize, alignment);
         }
         return next;
     }
@@ -2270,7 +2317,7 @@ public struct GlobalAllocator : Constructor<>, Allocator
             value = new PageHeapState
             {
                 pageSize = 0,
-                currentSlab = unsafe { PtrFromAddressMut::<ValType>(0) },
+                currentSlab = unsafe { PtrFromAddressMut::<Struct>(0) },
                 slabUsed = 0,
                 slabCapacity = 0
             }
@@ -2278,59 +2325,59 @@ public struct GlobalAllocator : Constructor<>, Allocator
     };
 
     internal static mut instanceStorage: Allocator& = &GlobalAllocator.defaultAllocator;
-    internal static mut instancePtr: ValType* = GlobalAllocator.DefaultInstancePtr();
-    internal static mut allocateFn: Function<ValType mut*, ValType*, NUInt, NUInt> = GlobalAllocator.DefaultAllocateThunk;
-    internal static mut deallocateFn: Function<(), ValType*, ValType*, NUInt, NUInt> = GlobalAllocator.DefaultDeallocateThunk;
-    internal static mut reallocateFn: Function<ValType mut*, ValType*, ValType mut*, NUInt, NUInt, NUInt> = GlobalAllocator.DefaultReallocateThunk;
+    internal static mut instancePtr: Struct* = GlobalAllocator.DefaultInstancePtr();
+    internal static mut allocateFn: Function<Struct mut*, Struct*, NUInt, NUInt> = GlobalAllocator.DefaultAllocateThunk;
+    internal static mut deallocateFn: Function<(), Struct*, Struct*, NUInt, NUInt> = GlobalAllocator.DefaultDeallocateThunk;
+    internal static mut reallocateFn: Function<Struct mut*, Struct*, Struct mut*, NUInt, NUInt, NUInt> = GlobalAllocator.DefaultReallocateThunk;
 
     func Constructor.Init(this mut&) -> () { }
 
-    internal func DefaultInstancePtr() -> ValType*
+    internal func DefaultInstancePtr() -> Struct*
     {
-        return (&GlobalAllocator.defaultAllocator) as ValType*;
+        return (&GlobalAllocator.defaultAllocator) as Struct*;
     }
 
-    internal func DefaultAllocateThunk(ctx: ValType*, size: NUInt, alignment: NUInt) -> ValType mut*
+    internal func DefaultAllocateThunk(ctx: Struct*, size: NUInt, alignment: NUInt) -> Struct mut*
     {
         unsafe { return (ctx as PageHeapAllocator*)->Allocate(size, alignment); }
     }
 
-    internal func DefaultDeallocateThunk(ctx: ValType*, ptr: ValType*, size: NUInt, alignment: NUInt) -> ()
+    internal func DefaultDeallocateThunk(ctx: Struct*, ptr: Struct*, size: NUInt, alignment: NUInt) -> ()
     {
         unsafe { (ctx as PageHeapAllocator*)->Deallocate(ptr, size, alignment); }
     }
 
-    internal func DefaultReallocateThunk(ctx: ValType*, ptr: ValType mut*, oldSize: NUInt, newSize: NUInt, alignment: NUInt) -> ValType mut*
+    internal func DefaultReallocateThunk(ctx: Struct*, ptr: Struct mut*, oldSize: NUInt, newSize: NUInt, alignment: NUInt) -> Struct mut*
     {
         unsafe { return (ctx as PageHeapAllocator*)->Reallocate(ptr, oldSize, newSize, alignment); }
     }
 
-    internal func DynAllocateThunk(ctx: ValType*, size: NUInt, alignment: NUInt) -> ValType mut*
+    internal func DynAllocateThunk(ctx: Struct*, size: NUInt, alignment: NUInt) -> Struct mut*
     {
         return GlobalAllocator.instanceStorage->Allocate(size, alignment);
     }
 
-    internal func DynDeallocateThunk(ctx: ValType*, ptr: ValType*, size: NUInt, alignment: NUInt) -> ()
+    internal func DynDeallocateThunk(ctx: Struct*, ptr: Struct*, size: NUInt, alignment: NUInt) -> ()
     {
         GlobalAllocator.instanceStorage->Deallocate(ptr, size, alignment);
     }
 
-    internal func DynReallocateThunk(ctx: ValType*, ptr: ValType mut*, oldSize: NUInt, newSize: NUInt, alignment: NUInt) -> ValType mut*
+    internal func DynReallocateThunk(ctx: Struct*, ptr: Struct mut*, oldSize: NUInt, newSize: NUInt, alignment: NUInt) -> Struct mut*
     {
         return GlobalAllocator.instanceStorage->Reallocate(ptr, oldSize, newSize, alignment);
     }
 
-    internal func ConcreteAllocateThunk<TAlloc>(ctx: ValType*, size: NUInt, alignment: NUInt) -> ValType mut* where TAlloc : Allocator
+    internal func ConcreteAllocateThunk<TAlloc>(ctx: Struct*, size: NUInt, alignment: NUInt) -> Struct mut* where TAlloc : Allocator
     {
         unsafe { return (ctx as TAlloc*)->Allocate(size, alignment); }
     }
 
-    internal func ConcreteDeallocateThunk<TAlloc>(ctx: ValType*, ptr: ValType*, size: NUInt, alignment: NUInt) -> () where TAlloc : Allocator
+    internal func ConcreteDeallocateThunk<TAlloc>(ctx: Struct*, ptr: Struct*, size: NUInt, alignment: NUInt) -> () where TAlloc : Allocator
     {
         unsafe { (ctx as TAlloc*)->Deallocate(ptr, size, alignment); }
     }
 
-    internal func ConcreteReallocateThunk<TAlloc>(ctx: ValType*, ptr: ValType mut*, oldSize: NUInt, newSize: NUInt, alignment: NUInt) -> ValType mut* where TAlloc : Allocator
+    internal func ConcreteReallocateThunk<TAlloc>(ctx: Struct*, ptr: Struct mut*, oldSize: NUInt, newSize: NUInt, alignment: NUInt) -> Struct mut* where TAlloc : Allocator
     {
         unsafe { return (ctx as TAlloc*)->Reallocate(ptr, oldSize, newSize, alignment); }
     }
@@ -2340,7 +2387,7 @@ public struct GlobalAllocator : Constructor<>, Allocator
         set
         {
             GlobalAllocator.instanceStorage = value;
-            unsafe { GlobalAllocator.instancePtr = PtrFromAddress::<ValType>(0); }
+            unsafe { GlobalAllocator.instancePtr = PtrFromAddress::<Struct>(0); }
             GlobalAllocator.allocateFn = GlobalAllocator.DynAllocateThunk;
             GlobalAllocator.deallocateFn = GlobalAllocator.DynDeallocateThunk;
             GlobalAllocator.reallocateFn = GlobalAllocator.DynReallocateThunk;
@@ -2350,23 +2397,23 @@ public struct GlobalAllocator : Constructor<>, Allocator
     public func SetInstance<TAlloc>(alloc: TAlloc&) -> () where TAlloc : Allocator
     {
         GlobalAllocator.instanceStorage = alloc;
-        GlobalAllocator.instancePtr = alloc as ValType*;
+        GlobalAllocator.instancePtr = alloc as Struct*;
         GlobalAllocator.allocateFn = GlobalAllocator.ConcreteAllocateThunk::<TAlloc>;
         GlobalAllocator.deallocateFn = GlobalAllocator.ConcreteDeallocateThunk::<TAlloc>;
         GlobalAllocator.reallocateFn = GlobalAllocator.ConcreteReallocateThunk::<TAlloc>;
     }
 
-    public func Allocate(this&, size: NUInt, alignment: NUInt) -> ValType mut*
+    public func Allocate(this&, size: NUInt, alignment: NUInt) -> Struct mut*
     {
         return GlobalAllocator.allocateFn(GlobalAllocator.instancePtr, size, alignment);
     }
 
-    public func Deallocate(this&, ptr: ValType*, size: NUInt, alignment: NUInt) -> ()
+    public func Deallocate(this&, ptr: Struct*, size: NUInt, alignment: NUInt) -> ()
     {
         GlobalAllocator.deallocateFn(GlobalAllocator.instancePtr, ptr, size, alignment);
     }
 
-    public func Reallocate(this&, ptr: ValType mut*, oldSize: NUInt, newSize: NUInt, alignment: NUInt) -> ValType mut*
+    public func Reallocate(this&, ptr: Struct mut*, oldSize: NUInt, newSize: NUInt, alignment: NUInt) -> Struct mut*
     {
         return GlobalAllocator.reallocateFn(GlobalAllocator.instancePtr, ptr, oldSize, newSize, alignment);
     }
@@ -2395,7 +2442,7 @@ public struct FreeListAllocator : Constructor<>, Allocator
         return (value + mask) & ~mask;
     }
 
-    public func Allocate(this&, size: NUInt, alignment: NUInt) -> ValType mut*
+    public func Allocate(this&, size: NUInt, alignment: NUInt) -> Struct mut*
     {
         let mut align: NUInt = alignment;
         let hdrAlign: NUInt = Metadata<FreeBlockHeader>.AlignOf();
@@ -2450,7 +2497,7 @@ public struct FreeListAllocator : Constructor<>, Allocator
                         }
                     }
 
-                    return PtrFromAddressMut::<ValType>(alignedAddr);
+                    return PtrFromAddressMut::<Struct>(alignedAddr);
                 }
                 prev = cur;
                 cur = cur->next;
@@ -2460,7 +2507,7 @@ public struct FreeListAllocator : Constructor<>, Allocator
         return this->backing.Allocate(reqSize, align);
     }
 
-    public func Deallocate(this&, ptr: ValType*, size: NUInt, alignment: NUInt) -> ()
+    public func Deallocate(this&, ptr: Struct*, size: NUInt, alignment: NUInt) -> ()
     {
         if (ptr.address == 0)
             return;
@@ -2509,36 +2556,36 @@ public struct FreeListAllocator : Constructor<>, Allocator
         }
     }
 
-    public func Reallocate(this&, ptr: ValType mut*, oldSize: NUInt, newSize: NUInt, alignment: NUInt) -> ValType mut*
+    public func Reallocate(this&, ptr: Struct mut*, oldSize: NUInt, newSize: NUInt, alignment: NUInt) -> Struct mut*
     {
         if (ptr.address == 0)
             return this->Allocate(newSize, alignment);
         if (newSize == 0)
         {
-            this->Deallocate(ptr as ValType*, oldSize, alignment);
-            unsafe { return PtrFromAddressMut::<ValType>(0); }
+            this->Deallocate(ptr as Struct*, oldSize, alignment);
+            unsafe { return PtrFromAddressMut::<Struct>(0); }
         }
         if (newSize <= oldSize)
             return ptr;
 
-        let next: ValType mut* = this->Allocate(newSize, alignment);
+        let next: Struct mut* = this->Allocate(newSize, alignment);
         if (next.address != 0 && oldSize > 0)
         {
-            unsafe { MemoryCopy(next, ptr as ValType*, oldSize); }
-            this->Deallocate(ptr as ValType*, oldSize, alignment);
+            unsafe { MemoryCopy(next, ptr as Struct*, oldSize); }
+            this->Deallocate(ptr as Struct*, oldSize, alignment);
         }
         return next;
     }
 }
 
-public struct Box<T, A = GlobalAllocator> : Destructor, Arrow<T&>, ArrowMut<T mut&>, Deref<T&>, OwningDeref<T mut&> where T : Layout where A : Allocator, ValType
+public struct Box<T, A = GlobalAllocator> : Destructor, Arrow<T&>, ArrowMut<T mut&>, Deref<T&>, OwningDeref<T mut&> where T : Layout, Unmanaged where A : Allocator, Struct
 {
     internal pointer: T mut&;
     internal alloc: A;
 
     func Destructor.Drop(this mut&) -> ()
     {
-        this->alloc.Deallocate(this->pointer as ValType*, this->pointer.metadata.Size(), this->pointer.metadata.Align());
+        this->alloc.Deallocate(this->pointer as Struct*, this->pointer.metadata.Size(), this->pointer.metadata.Align());
     }
 
     func Arrow.Arrow(this&) -> T&
@@ -2562,7 +2609,7 @@ public struct Box<T, A = GlobalAllocator> : Destructor, Arrow<T&>, ArrowMut<T mu
     }
 }
 
-public extension<T, A> Box<T, A> : Constructor<T> where T : Sized where A : Allocator, Constructor<>, ValType
+public extension<T, A> Box<T, A> : Constructor<T> where T : Sized where A : Allocator, Constructor<>, Struct
 {
     func Constructor.Init(this mut&, value: T) -> ()
     {
@@ -2582,7 +2629,7 @@ public extension<T, A> Box<T, A> : Constructor<T> where T : Sized where A : Allo
     }
 }
 
-public extension<T, A> Box<T, A> : Constructor<T, A> where T : Sized where A : Allocator, ValType
+public extension<T, A> Box<T, A> : Constructor<T, A> where T : Sized where A : Allocator, Struct
 {
     func Constructor.Init(this mut&, value: T, alloc: A) -> ()
     {
@@ -2606,7 +2653,7 @@ public extension<T, A> Box<T, A> : Constructor<T, A> where T : Sized where A : A
     }
 }
 
-public extension<T, A> Box<T[], A> where T : Sized where A : Allocator, Constructor<>, ValType
+public extension<T, A> Box<T[], A> where T : Sized where A : Allocator, Constructor<>, Struct
 {
     public func Alloc(len: NUInt) -> Box<T[], A>
     {
@@ -2618,7 +2665,7 @@ public extension<T, A> Box<T[], A> where T : Sized where A : Allocator, Construc
     }
 }
 
-public extension<T, A> Box<T[], A> where T : Sized where A : Allocator, ValType
+public extension<T, A> Box<T[], A> where T : Sized where A : Allocator, Struct
 {
     public func AllocIn(len: NUInt, alloc: A) -> Box<T[], A>
     {
@@ -2629,10 +2676,16 @@ public extension<T, A> Box<T[], A> where T : Sized where A : Allocator, ValType
     }
 }
 
-unsealed noninherit interface StaticConstructor
+unsealed noninherit trait StaticConstructor
 {
     [OperatorFunction("StaticConstructor")]
     func Init() -> ();
+}
+
+public unsealed noninherit managed trait ManagedStaticConstructor
+{
+    [OperatorFunction("ManagedStaticConstructor")]
+    func StaticInit() -> ();
 }
 
 public enum SysError with UInt32
@@ -2727,22 +2780,22 @@ public unsafeonly func SysAbort() -> Never;
 public unsafeonly func SysStdHandle(kind: StreamKind, outHandle: NUInt mut*) -> SysError;
 
 [IntrinsicFunction("Sys.Write")]
-public unsafeonly func SysWrite(handle: NUInt, buf: ValType*, len: NUInt, outWritten: NUInt mut*) -> SysError;
+public unsafeonly func SysWrite(handle: NUInt, buf: Struct*, len: NUInt, outWritten: NUInt mut*) -> SysError;
 
 [IntrinsicFunction("Sys.Read")]
-public unsafeonly func SysRead(handle: NUInt, buf: ValType mut*, len: NUInt, outRead: NUInt mut*) -> SysError;
+public unsafeonly func SysRead(handle: NUInt, buf: Struct mut*, len: NUInt, outRead: NUInt mut*) -> SysError;
 
 [IntrinsicFunction("Sys.PageSize")]
 public unsafeonly func SysPageSize() -> NUInt;
 
 [IntrinsicFunction("Sys.VirtualAlloc")]
-public unsafeonly func SysVirtualAlloc(hintAddr: ValType mut*, size: NUInt, prot: MemProt, outAddr: (ValType mut*) mut*) -> SysError;
+public unsafeonly func SysVirtualAlloc(hintAddr: Struct mut*, size: NUInt, prot: MemProt, outAddr: (Struct mut*) mut*) -> SysError;
 
 [IntrinsicFunction("Sys.VirtualFree")]
-public unsafeonly func SysVirtualFree(addr: ValType mut*, size: NUInt) -> SysError;
+public unsafeonly func SysVirtualFree(addr: Struct mut*, size: NUInt) -> SysError;
 
 [IntrinsicFunction("Sys.VirtualProtect")]
-public unsafeonly func SysVirtualProtect(addr: ValType mut*, size: NUInt, prot: MemProt) -> SysError;
+public unsafeonly func SysVirtualProtect(addr: Struct mut*, size: NUInt, prot: MemProt) -> SysError;
 
 // Tier 2: Filesystem Handle and Path I/O
 [IntrinsicFunction("Sys.Open")]
@@ -2774,7 +2827,7 @@ public unsafeonly func SysMonotonicNanos(outNanos: UInt64 mut*) -> SysError;
 public unsafeonly func SysRealtimeEpochNanos(outSeconds: UInt64 mut*, outNanos: UInt32 mut*) -> SysError;
 
 [IntrinsicFunction("Sys.RandomBytes")]
-public unsafeonly func SysRandomBytes(buf: ValType mut*, len: NUInt) -> SysError;
+public unsafeonly func SysRandomBytes(buf: Struct mut*, len: NUInt) -> SysError;
 
 [IntrinsicFunction("Sys.ArgCount")]
 public unsafeonly func SysArgCount() -> NUInt;
@@ -2895,7 +2948,7 @@ public unsafeonly func SysIsTerminal(handle: NUInt, outIsTty: Bool mut*) -> SysE
 
 // Tier 6: Concurrency Primitives
 [IntrinsicFunction("Sys.ThreadSpawn")]
-public unsafeonly func SysThreadSpawn(entry: Function<ValType mut*, ValType mut*>, arg: ValType mut*, outThreadHandle: NUInt mut*) -> SysError;
+public unsafeonly func SysThreadSpawn(entry: Function<Struct mut*, Struct mut*>, arg: Struct mut*, outThreadHandle: NUInt mut*) -> SysError;
 
 [IntrinsicFunction("Sys.ThreadJoin")]
 public unsafeonly func SysThreadJoin(threadHandle: NUInt) -> SysError;
@@ -2923,10 +2976,10 @@ public unsafeonly func SysSocketAccept(socketHandle: NUInt, outClientHandle: NUI
 public unsafeonly func SysSocketConnect(socketHandle: NUInt, addrUtf8: UInt8*, addrLen: NUInt, port: UInt16) -> SysError;
 
 [IntrinsicFunction("Sys.SocketSend")]
-public unsafeonly func SysSocketSend(socketHandle: NUInt, buf: ValType*, len: NUInt, outSent: NUInt mut*) -> SysError;
+public unsafeonly func SysSocketSend(socketHandle: NUInt, buf: Struct*, len: NUInt, outSent: NUInt mut*) -> SysError;
 
 [IntrinsicFunction("Sys.SocketRecv")]
-public unsafeonly func SysSocketRecv(socketHandle: NUInt, buf: ValType mut*, len: NUInt, outRecv: NUInt mut*) -> SysError;
+public unsafeonly func SysSocketRecv(socketHandle: NUInt, buf: Struct mut*, len: NUInt, outRecv: NUInt mut*) -> SysError;
 
 [IntrinsicFunction("Sys.SocketClose")]
 public unsafeonly func SysSocketClose(socketHandle: NUInt) -> SysError;
@@ -2964,18 +3017,18 @@ public struct IoError
     public kind: SysError;
 }
 
-public unsealed interface Reader
+public unsealed trait Reader
 {
     func Read(this mut&, buf: UInt8[] mut&) -> Result<NUInt, IoError>;
 }
 
-public unsealed interface Writer
+public unsealed trait Writer
 {
     func Write(this mut&, data: UInt8[]&) -> Result<NUInt, IoError>;
     func Flush(this mut&) -> Result<(), IoError>;
 }
 
-public unsealed interface Seeker
+public unsealed trait Seeker
 {
     func Seek(this mut&, offset: Int64, whence: SeekWhence) -> Result<UInt64, IoError>;
 }
@@ -3029,7 +3082,7 @@ public struct StreamReader : Reader, Seeker, Destructor
                 {
                     let mut count: NUInt = 0;
                     let rawPtr: UInt8 mut* = buf as UInt8 mut*;
-                    let err: SysError = SysRead(h, rawPtr as ValType mut*, buf->Length, (&count) as NUInt mut*);
+                    let err: SysError = SysRead(h, rawPtr as Struct mut*, buf->Length, (&count) as NUInt mut*);
                     match (err)
                     {
                         Ok => Result<NUInt, IoError>.Ok(count),
@@ -3150,7 +3203,7 @@ public struct StreamWriter : Writer, Seeker, Destructor
                 {
                     let mut count: NUInt = 0;
                     let rawPtr: UInt8* = data as UInt8*;
-                    let err: SysError = SysWrite(h, rawPtr as ValType*, data->Length, (&count) as NUInt mut*);
+                    let err: SysError = SysWrite(h, rawPtr as Struct*, data->Length, (&count) as NUInt mut*);
                     match (err)
                     {
                         Ok => Result<NUInt, IoError>.Ok(count),
@@ -3174,11 +3227,11 @@ public struct StreamWriter : Writer, Seeker, Destructor
                 let mut writeErr: SysError = SysError.Ok;
                 unsafe
                 {
-                    let basePtr: ValType* = (data as UInt8*) as ValType*;
+                    let basePtr: Struct* = (data as UInt8*) as Struct*;
                     while (total < data->Length && !done)
                     {
                         let mut stepWritten: NUInt = 0;
-                        let curPtr: ValType* = PtrByteOffset(basePtr, total);
+                        let curPtr: Struct* = PtrByteOffset(basePtr, total);
                         let remaining: NUInt = data->Length - total;
                         let err: SysError = SysWrite(h, curPtr, remaining, (&stepWritten) as NUInt mut*);
                         match (err)
@@ -3454,7 +3507,7 @@ public struct Console
     }
 }
 
-public struct List<T, A = GlobalAllocator> : Destructor, IndexerGetter<NUInt, T&> where T : ValType, Sized where A : Allocator, ValType
+public struct List<T, A = GlobalAllocator> : Destructor, IndexerGetter<NUInt, T&> where T : Struct, Sized where A : Allocator, Struct
 {
     internal mut data: T[] mut&;
     internal mut length: NUInt;
@@ -3533,7 +3586,7 @@ public struct List<T, A = GlobalAllocator> : Destructor, IndexerGetter<NUInt, T&
     }
 }
 
-public extension<T, A> List<T, A> : Constructor<> where T : ValType, Sized where A : Allocator, Constructor<>, ValType
+public extension<T, A> List<T, A> : Constructor<> where T : Struct, Sized where A : Allocator, Constructor<>, Struct
 {
     func Constructor.Init(this mut&) -> ()
     {
@@ -3554,7 +3607,7 @@ public extension<T, A> List<T, A> : Constructor<> where T : ValType, Sized where
     }
 }
 
-public extension<T, A> List<T, A> : Constructor<A> where T : ValType, Sized where A : Allocator, ValType
+public extension<T, A> List<T, A> : Constructor<A> where T : Struct, Sized where A : Allocator, Struct
 {
     func Constructor.Init(this mut&, alloc: A) -> ()
     {
@@ -3580,7 +3633,7 @@ public extension<T, A> List<T, A> : Constructor<A> where T : ValType, Sized wher
     }
 }
 
-public extension<T, A> List<T, A> where T : ValType, Sized, Copy where A : Allocator, ValType
+public extension<T, A> List<T, A> where T : Struct, Sized, Copy where A : Allocator, Struct
 {
     public func PushSliceCopy(this mut&, items: T[]&) -> ()
     {
@@ -3597,8 +3650,8 @@ public extension<T, A> List<T, A> where T : ValType, Sized, Copy where A : Alloc
                 let dstBase: T mut* = this->data as T mut*;
                 let srcBase: T* = items as T*;
                 MemoryCopy(
-                    PtrFromAddressMut::<ValType>(dstBase.address + (this->length * elemSize)),
-                    srcBase as ValType*,
+                    PtrFromAddressMut::<Struct>(dstBase.address + (this->length * elemSize)),
+                    srcBase as Struct*,
                     addLen * elemSize);
             }
         }
@@ -3894,7 +3947,7 @@ public extension Int32
     }
 }
 
-public struct Dict<K, V, A = GlobalAllocator> : Destructor where K : Hashable, Equatable<K>, ValType, Sized where V : ValType, Sized where A : Allocator, ValType
+public struct Dict<K, V, A = GlobalAllocator> : Destructor where K : Hashable, Equatable<K>, Struct, Sized where V : Struct, Sized where A : Allocator, Struct
 {
     internal mut states: UInt8[] mut&;
     internal mut hashes: UInt64[] mut&;
@@ -4159,7 +4212,7 @@ public struct Dict<K, V, A = GlobalAllocator> : Destructor where K : Hashable, E
     }
 }
 
-public extension<K, V, A> Dict<K, V, A> : Constructor<> where K : Hashable, Equatable<K>, ValType, Sized where V : ValType, Sized where A : Allocator, Constructor<>, ValType
+public extension<K, V, A> Dict<K, V, A> : Constructor<> where K : Hashable, Equatable<K>, Struct, Sized where V : Struct, Sized where A : Allocator, Constructor<>, Struct
 {
     func Constructor.Init(this mut&) -> ()
     {
@@ -4181,7 +4234,7 @@ public extension<K, V, A> Dict<K, V, A> : Constructor<> where K : Hashable, Equa
     }
 }
 
-public extension<K, V, A> Dict<K, V, A> : Constructor<A> where K : Hashable, Equatable<K>, ValType, Sized where V : ValType, Sized where A : Allocator, ValType
+public extension<K, V, A> Dict<K, V, A> : Constructor<A> where K : Hashable, Equatable<K>, Struct, Sized where V : Struct, Sized where A : Allocator, Struct
 {
     func Constructor.Init(this mut&, alloc: A) -> ()
     {
@@ -4366,10 +4419,10 @@ public constonly struct MacroSpan : Equality<Bool, MacroSpan>, Inequality<Bool, 
 }
 
 [IntrinsicConstType("MacroIdent")]
-public constonly struct MacroIdent : Equality<Bool, MacroIdent>, Inequality<Bool, MacroIdent>
+public constonly struct MacroIdent : Equality<Bool, MacroIdent>, Inequality<Bool, MacroIdent>, Constructor<Str&, MacroSpan>
 {
     [IntrinsicConstFunc("MacroIdent.Constructor(Str&, MacroSpan)")]
-    public constonly func Construct(this mut&, name: Str&, span: MacroSpan) -> ();
+    constonly func Constructor.Init(this mut&, name: Str&, span: MacroSpan) -> ();
 
     [IntrinsicConstProperty("MacroIdent.Span")]
     public constonly Span: MacroSpan { get; }
@@ -4431,10 +4484,10 @@ public constonly struct TokenTree
 }
 
 [IntrinsicConstType("TokenStream")]
-public constonly struct TokenStream : Addition<TokenStream, TokenStream>, IndexerGetter<Int32, TokenTree>
+public constonly struct TokenStream : Addition<TokenStream, TokenStream>, IndexerGetter<Int32, TokenTree>, Constructor<>
 {
     [IntrinsicConstFunc("TokenStream.Constructor()")]
-    public constonly func Construct(this mut&) -> ();
+    constonly func Constructor.Init(this mut&) -> ();
 
     [IntrinsicConstFunc("TokenStream.Empty()")]
     public constonly func Empty() -> TokenStream;

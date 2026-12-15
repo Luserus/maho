@@ -22,6 +22,7 @@ public sealed class MahoProject
     public IReadOnlyList<string> SourceFiles { get; }
     public string? EntryFile { get; }
     public bool ImplicitTopLevel { get; }
+    public bool AllowManaged { get; }
     public bool GlobalUnsafeEnabled { get; }
     public bool WarningsAsErrors { get; }
     public string? Version { get; }
@@ -66,7 +67,8 @@ public sealed class MahoProject
         IReadOnlyList<string>? compilerArgs = null,
         IReadOnlyList<ProjectReferenceEntry>? references = null,
         string? owningWorkspaceName = null,
-        string? owningWorkspaceBreadcrumb = null)
+        string? owningWorkspaceBreadcrumb = null,
+        bool allowManaged = true)
     {
         ProjectName = !string.IsNullOrWhiteSpace(configuration.Name) ? configuration.Name! : projectName;
         ModuleName = NormalizeModuleIdentifier(moduleName ?? configuration.ModuleName ?? ProjectName);
@@ -79,6 +81,7 @@ public sealed class MahoProject
         SourceFiles = sourceFiles;
         EntryFile = entryFile;
         ImplicitTopLevel = implicitTopLevel;
+        AllowManaged = allowManaged;
         GlobalUnsafeEnabled = globalUnsafeEnabled;
         WarningsAsErrors = warningsAsErrors;
         Version = version ?? configuration.Version;
@@ -396,7 +399,8 @@ public static class MiryoBuildSystem
             binDirectory: resolvedBin,
             defines: config.Defines,
             compilerArgs: config.CompilerArgs,
-            references: config.References);
+            references: config.References,
+            allowManaged: config.AllowManaged ?? true);
     }
 }
 

@@ -145,7 +145,7 @@ internal sealed class SemanticTokenClassifier
                 {
                     TypeKind.Struct => "struct",
                     TypeKind.Class => "class",
-                    TypeKind.Interface => "interface",
+                    TypeKind.Trait => "interface",
                     TypeKind.Enum => "enum",
                     TypeKind.Union => "type",
                     _ => "type"
@@ -551,6 +551,11 @@ internal sealed class SemanticTokenClassifier
                 AddLifetimeToken(safeMod.Lifetime, priority: 110);
                 return;
 
+            case ManagedReferenceTypeModifier managedRefMod:
+                AddToken(managedRefMod.RefToken, "keyword", priority: 110);
+                AddToken(managedRefMod.MutToken, "modifier", priority: 110);
+                return;
+
             case LifetimeTypeSyntax lts:
                 AddLifetimeToken(lts.Lifetime, priority: 105);
                 return;
@@ -578,7 +583,7 @@ internal sealed class SemanticTokenClassifier
             case ConformanceQualifiedType conf:
                 CollectAstDeclarationsAndKeywords(conf.TargetType);
                 AddToken(conf.AsKeyword, "keyword", ControlKeywordModifiers, priority: 110);
-                CollectAstDeclarationsAndKeywords(conf.InterfaceType);
+                CollectAstDeclarationsAndKeywords(conf.TraitType);
                 return;
 
             case AsExpression asExpr:
@@ -597,7 +602,7 @@ internal sealed class SemanticTokenClassifier
             case TypeAsExpression typeAs:
                 CollectAstDeclarationsAndKeywords(typeAs.TargetType);
                 AddToken(typeAs.AsKeyword, "keyword", ControlKeywordModifiers, priority: 110);
-                CollectAstDeclarationsAndKeywords(typeAs.InterfaceType);
+                CollectAstDeclarationsAndKeywords(typeAs.TraitType);
                 return;
 
             case TypeExpression typeExpr:
@@ -1151,7 +1156,7 @@ internal sealed class SemanticTokenClassifier
     {
         Resolution.TypeKind.Struct => "struct",
         Resolution.TypeKind.Class => "class",
-        Resolution.TypeKind.Interface => "interface",
+        Resolution.TypeKind.Trait => "interface",
         Resolution.TypeKind.Enum => "enum",
         _ => "type"
     };
@@ -1439,7 +1444,7 @@ internal sealed class SemanticTokenClassifier
         MatchingKeywordKind.Public or MatchingKeywordKind.Private or MatchingKeywordKind.Internal or MatchingKeywordKind.Protected or
         MatchingKeywordKind.Unsealed or MatchingKeywordKind.Closed or MatchingKeywordKind.Virtual or MatchingKeywordKind.Override or MatchingKeywordKind.NonInherit or MatchingKeywordKind.Static or
         MatchingKeywordKind.Partial or MatchingKeywordKind.Unsafe or MatchingKeywordKind.UnsafeOnly or MatchingKeywordKind.Mut or MatchingKeywordKind.Dyn or
-        MatchingKeywordKind.Untagged or MatchingKeywordKind.Extern or MatchingKeywordKind.Intrinsic or MatchingKeywordKind.Global or
+        MatchingKeywordKind.Untagged or MatchingKeywordKind.Managed or MatchingKeywordKind.Extern or MatchingKeywordKind.Intrinsic or MatchingKeywordKind.Global or
         MatchingKeywordKind.Const or MatchingKeywordKind.ConstOnly => ("modifier", null),
 
         MatchingKeywordKind.If or MatchingKeywordKind.Else or MatchingKeywordKind.While or MatchingKeywordKind.For or
@@ -1450,10 +1455,10 @@ internal sealed class SemanticTokenClassifier
 
         MatchingKeywordKind.Using or MatchingKeywordKind.Namespace or MatchingKeywordKind.Attribute or
         MatchingKeywordKind.Struct or MatchingKeywordKind.Class or MatchingKeywordKind.Enum or MatchingKeywordKind.Union or
-        MatchingKeywordKind.Interface or MatchingKeywordKind.New or MatchingKeywordKind.Macro or MatchingKeywordKind.ProcMacro or MatchingKeywordKind.Nameof or
+        MatchingKeywordKind.Trait or MatchingKeywordKind.New or MatchingKeywordKind.Macro or MatchingKeywordKind.ProcMacro or MatchingKeywordKind.Nameof or
         MatchingKeywordKind.Operator or MatchingKeywordKind.Prefix or MatchingKeywordKind.Postfix or MatchingKeywordKind.Literal or
         MatchingKeywordKind.True or MatchingKeywordKind.False or MatchingKeywordKind.Null or MatchingKeywordKind.Default or
-        MatchingKeywordKind.This or MatchingKeywordKind.Func or MatchingKeywordKind.Let or MatchingKeywordKind.Get or
+        MatchingKeywordKind.This or MatchingKeywordKind.Func or MatchingKeywordKind.Let or MatchingKeywordKind.Ref or MatchingKeywordKind.Get or
         MatchingKeywordKind.Set or MatchingKeywordKind.Ext or MatchingKeywordKind.Extension or
         MatchingKeywordKind.Derive or MatchingKeywordKind.Int or MatchingKeywordKind.Float or
         MatchingKeywordKind.Str => ("keyword", null),

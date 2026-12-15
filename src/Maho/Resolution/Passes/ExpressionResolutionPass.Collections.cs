@@ -94,7 +94,7 @@ internal sealed partial class ExpressionResolutionPass
 
                 foreach (var cand in withCandidates)
                 {
-                    if (baseTypes.Any(b => b.Handle == cand.InterfaceHandle))
+                    if (baseTypes.Any(b => b.Handle == cand.TraitHandle))
                     {
                         hasCollectionWith = true;
                         break;
@@ -129,7 +129,7 @@ internal sealed partial class ExpressionResolutionPass
 
             foreach (var cand in addCandidates)
             {
-                var match = baseTypes.FirstOrDefault(b => b.Handle == cand.InterfaceHandle);
+                var match = baseTypes.FirstOrDefault(b => b.Handle == cand.TraitHandle);
                 if (match.Handle.HasValue)
                 {
                     if (match.SpecialType is GenericSemanticType gst)

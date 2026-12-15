@@ -59,7 +59,7 @@ internal sealed class ControlFlowAnalysisPass : ResolutionPass
             if (method.Flags.HasFlag(FunctionFlags.Intrinsic))
                 continue;
 
-            if (method.Parent is { } parentHandle && context.GetTypeSymbol(parentHandle) is { TypeKind: TypeKind.Interface })
+            if (method.Parent is { } parentHandle && context.GetTypeSymbol(parentHandle) is { TypeKind: TypeKind.Trait })
                 continue;
 
             if (method.Syntax is { } methodDecl && methodDecl.Body is not FunctionEmptyBody && methodDecl.Body is { } body)

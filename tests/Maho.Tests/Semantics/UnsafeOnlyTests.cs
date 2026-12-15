@@ -10,10 +10,10 @@ public sealed class UnsafeOnlyTests
         int idx = CompilerTestBed.FullPrelude.IndexOf(ptrMarker, System.StringComparison.Ordinal);
         string prefix = CompilerTestBed.FullPrelude[..idx];
         string suffix = CompilerTestBed.FullPrelude[idx..]
-            .Replace("func Deref.Deref(this&) -> T&;", "unsafeonly func Deref.Deref(this&) -> T&;")
-            .Replace("func Arrow.Arrow(this&) -> T&;", "unsafeonly func Arrow.Arrow(this&) -> T&;")
-            .Replace("func Deref.Deref(this&) -> T mut&;", "unsafeonly func Deref.Deref(this&) -> T mut&;")
-            .Replace("func Arrow.Arrow(this&) -> T mut&;", "unsafeonly func Arrow.Arrow(this&) -> T mut&;")
+            .Replace("func Deref.Deref(this&) -> T*;", "unsafeonly func Deref.Deref(this&) -> T*;")
+            .Replace("func Arrow.Arrow(this&) -> T*;", "unsafeonly func Arrow.Arrow(this&) -> T*;")
+            .Replace("func Deref.Deref(this&) -> T mut*;", "unsafeonly func Deref.Deref(this&) -> T mut*;")
+            .Replace("func Arrow.Arrow(this&) -> T mut*;", "unsafeonly func Arrow.Arrow(this&) -> T mut*;")
             .Replace(
                 "return (*GlobalAllocator.instance).Allocate(size, alignment);",
                 "unsafe { return (*GlobalAllocator.instance).Allocate(size, alignment); }")
@@ -38,7 +38,7 @@ public sealed class UnsafeOnlyTests
                 }
             }
 
-                public unsealed interface IReader
+                public unsealed trait IReader
             {
                 func ReadVal(this&) -> int32;
             }
@@ -186,7 +186,7 @@ public sealed class UnsafeOnlyTests
     }
 
     [Fact]
-    public void InterfaceImpl_CanSpecifyUnsafeOnly_WithoutForcingSafeImpls()
+    public void TraitImpl_CanSpecifyUnsafeOnly_WithoutForcingSafeImpls()
     {
         var ok = Compilation.FromSource($$"""
             {{DerefPrelude}}

@@ -247,7 +247,7 @@ public sealed partial class MacroTests
         var compilation = Compilation.FromSource($$"""
             {{ConstantFoldingTests.ConstantFoldingPrelude}}
 
-            public interface Neg<T> { [OperatorFunction("UnaryNegation")] func Neg(this) -> T; }
+            public trait Neg<T> { [OperatorFunction("UnaryNegation")] func Neg(this) -> T; }
             public extension int32 : Neg<int32>
             {
                 func Neg.Neg(this) -> int32 { return 0 - this; }

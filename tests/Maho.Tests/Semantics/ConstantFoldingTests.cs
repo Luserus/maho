@@ -5,25 +5,22 @@ namespace Maho.Tests;
 public sealed class ConstantFoldingTests
 {
     internal const string ConstantFoldingPrelude = """
-        [IntrinsicType("Layout")] public interface Layout;
-        [IntrinsicType("Sized")] public interface Sized : Layout;
-        [IntrinsicType("Unsized")] public interface Unsized : Layout;
+        [IntrinsicType("Layout")] public trait Layout;
+        [IntrinsicType("Sized")] public trait Sized : Layout;
+        [IntrinsicType("Unsized")] public trait Unsized : Layout;
 
         intrinsic attribute IntrinsicType(name: Str&);
         intrinsic attribute IntrinsicFunction(signature: Str&);
         intrinsic attribute OperatorFunction(name: Str&);
 
-        [IntrinsicType("ValueType")]
-        public struct ValType;
-
         [IntrinsicType("Struct")]
-        public struct Struct : ValType;
+        public struct Struct;
 
         [IntrinsicType("Enum")]
-        public struct Enum : ValType;
+        public struct Enum;
 
 
-        public interface Deref<TReturn>
+        public trait Deref<TReturn>
         {
             [OperatorFunction("Dereference")]
             func Deref(this&) -> TReturn;
@@ -72,9 +69,9 @@ public sealed class ConstantFoldingTests
             func Deref.Deref(this&) -> T&;
         }
 
-        public interface LogicalAnd<T> { [OperatorFunction("LogicalAnd")] func And(this, r: bool) -> bool; }
-        public interface LogicalOr<T> { [OperatorFunction("LogicalOr")] func Or(this, r: bool) -> bool; }
-        public interface LogicalNot<T> { [OperatorFunction("LogicalNot")] func Not(this) -> bool; }
+        public trait LogicalAnd<T> { [OperatorFunction("LogicalAnd")] func And(this, r: bool) -> bool; }
+        public trait LogicalOr<T> { [OperatorFunction("LogicalOr")] func Or(this, r: bool) -> bool; }
+        public trait LogicalNot<T> { [OperatorFunction("LogicalNot")] func Not(this) -> bool; }
 
         [IntrinsicType("Bool")]
         public struct bool : LogicalAnd<bool>, LogicalOr<bool>, LogicalNot<bool>
@@ -84,17 +81,17 @@ public sealed class ConstantFoldingTests
             [IntrinsicFunction("Bool.LogicalNot(Bool)")] func LogicalNot.Not(this) -> bool;
         }
 
-        public interface Add<T> { [OperatorFunction("Addition")] func Add(this, r: T) -> T; }
-        public interface Sub<T> { [OperatorFunction("Subtraction")] func Sub(this, r: T) -> T; }
-        public interface Mul<T> { [OperatorFunction("Multiplication")] func Mul(this, r: T) -> T; }
-        public interface Div<T> { [OperatorFunction("Division")] func Div(this, r: T) -> T; }
-        public interface Rem<T> { [OperatorFunction("Remainder")] func Rem(this, r: T) -> T; }
-        public interface Eq<T> { [OperatorFunction("Equality")] func Eq(this, r: T) -> bool; }
-        public interface Neq<T> { [OperatorFunction("Inequality")] func Neq(this, r: T) -> bool; }
-        public interface Lt<T> { [OperatorFunction("LessThan")] func Lt(this, r: T) -> bool; }
-        public interface Le<T> { [OperatorFunction("LessThanOrEqual")] func Le(this, r: T) -> bool; }
-        public interface Gt<T> { [OperatorFunction("GreaterThan")] func Gt(this, r: T) -> bool; }
-        public interface Ge<T> { [OperatorFunction("GreaterThanOrEqual")] func Ge(this, r: T) -> bool; }
+        public trait Add<T> { [OperatorFunction("Addition")] func Add(this, r: T) -> T; }
+        public trait Sub<T> { [OperatorFunction("Subtraction")] func Sub(this, r: T) -> T; }
+        public trait Mul<T> { [OperatorFunction("Multiplication")] func Mul(this, r: T) -> T; }
+        public trait Div<T> { [OperatorFunction("Division")] func Div(this, r: T) -> T; }
+        public trait Rem<T> { [OperatorFunction("Remainder")] func Rem(this, r: T) -> T; }
+        public trait Eq<T> { [OperatorFunction("Equality")] func Eq(this, r: T) -> bool; }
+        public trait Neq<T> { [OperatorFunction("Inequality")] func Neq(this, r: T) -> bool; }
+        public trait Lt<T> { [OperatorFunction("LessThan")] func Lt(this, r: T) -> bool; }
+        public trait Le<T> { [OperatorFunction("LessThanOrEqual")] func Le(this, r: T) -> bool; }
+        public trait Gt<T> { [OperatorFunction("GreaterThan")] func Gt(this, r: T) -> bool; }
+        public trait Ge<T> { [OperatorFunction("GreaterThanOrEqual")] func Ge(this, r: T) -> bool; }
 
         [IntrinsicType("Str")]
         public struct Str
@@ -109,14 +106,14 @@ public sealed class ConstantFoldingTests
             func Eq.Eq(this, r: Str&) -> bool { return true; }
         }
 
-        public interface Callable<TReturn, TParams...>
+        public trait Callable<TReturn, TParams...>
         {
             [OperatorFunction("Callable")]
             func Invoke(this&, args: TParams) -> TReturn;
         }
 
         [IntrinsicType("Function")]
-        public struct Function<TReturn, TParams...> : ValType, Callable<TReturn, TParams...>
+        public struct Function<TReturn, TParams...> : Callable<TReturn, TParams...>
         {
             public codeAddress: nuint;
             [IntrinsicFunction("Function.Invoke(TParams...)")]

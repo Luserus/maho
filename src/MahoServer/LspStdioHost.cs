@@ -485,6 +485,7 @@ public sealed class LspStdioHost
             {
                 EntryFile = fullPath,
                 ImplicitTopLevel = true,
+                AllowManaged = true,
                 RootDirectory = dir
             },
             WatchPaths: [fullPath, dir]);
@@ -932,7 +933,7 @@ public sealed class LspStdioHost
             "property" => 7,
             "field" => 8,
             "enum" => 10,
-            "interface" => 11,
+            "trait" or "interface" => 11,
             "function" or "macro" => 12,
             "variable" => 13,
             "constant" => 14,
@@ -967,7 +968,7 @@ public sealed class LspStdioHost
                 "field" => 5,
                 "variable" => 6,
                 "class" => 7,
-                "interface" => 8,
+                "trait" or "interface" => 8,
                 "namespace" or "module" => 9,
                 "property" => 10,
                 "enum" => 13,

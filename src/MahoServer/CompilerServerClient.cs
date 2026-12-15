@@ -143,7 +143,7 @@ public sealed class CompilerWatchSubscription : IAsyncDisposable, IDisposable
 }
 
 /// <summary>
-/// Client interface for interacting with versioned compiler server daemons.
+/// Client trait for interacting with versioned compiler server daemons.
 /// Tools like mahoc, maho-ls, and miryo use this to delegate compilation to the appropriate daemon.
 /// </summary>
 public static class CompilerServerClient

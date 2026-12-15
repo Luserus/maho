@@ -17,6 +17,7 @@ public static class MiryoWorkspaceLoader
         string? TargetDirectory,
         string? BinDirectory,
         bool? ImplicitTopLevel,
+        bool? AllowManaged,
         bool? GlobalUnsafeEnabled,
         bool? WarningsAsErrors,
         string? Optimization,
@@ -174,6 +175,7 @@ public static class MiryoWorkspaceLoader
         var mergedCompilerArgs = MergeList(context.CompilerArgs, cfg.CompilerArgs);
 
         bool effectiveImplicitTopLevel = cfg.ImplicitTopLevel ?? context.ImplicitTopLevel ?? false;
+        bool effectiveAllowManaged = cfg.AllowManaged ?? context.AllowManaged ?? true;
         bool effectiveUnsafe = cfg.GlobalUnsafeEnabled ?? context.GlobalUnsafeEnabled ?? false;
         bool effectiveWarningsAsErrors = cfg.WarningsAsErrors ?? context.WarningsAsErrors ?? false;
         string? effectiveVersion = cfg.Version ?? context.Version;
@@ -207,7 +209,8 @@ public static class MiryoWorkspaceLoader
             compilerArgs: mergedCompilerArgs,
             references: project.References,
             owningWorkspaceName: owningWorkspaceName,
-            owningWorkspaceBreadcrumb: owningBreadcrumb);
+            owningWorkspaceBreadcrumb: owningBreadcrumb,
+            allowManaged: effectiveAllowManaged);
     }
 
     /// <summary>
@@ -262,6 +265,7 @@ public static class MiryoWorkspaceLoader
             TargetDirectory: resolvedTarget,
             BinDirectory: resolvedBin,
             ImplicitTopLevel: profile?.ImplicitTopLevel ?? shared?.ImplicitTopLevel ?? parent?.ImplicitTopLevel,
+            AllowManaged: profile?.AllowManaged ?? shared?.AllowManaged ?? parent?.AllowManaged,
             GlobalUnsafeEnabled: profile?.GlobalUnsafeEnabled ?? shared?.GlobalUnsafeEnabled ?? parent?.GlobalUnsafeEnabled,
             WarningsAsErrors: profile?.WarningsAsErrors ?? shared?.WarningsAsErrors ?? parent?.WarningsAsErrors,
             Optimization: profile?.Optimization ?? shared?.Optimization ?? parent?.Optimization,

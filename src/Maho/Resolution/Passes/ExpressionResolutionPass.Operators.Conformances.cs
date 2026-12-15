@@ -19,7 +19,7 @@ internal sealed partial class ExpressionResolutionPass
     {
         resultType = TypeRef.Unresolved;
 
-        if (!context.DiscoveredOperators.TryGetOperators(opKind, out var candidates) || candidates.Count == 0)
+        if (!TryGetOperatorsForType(opKind, lhs, out var candidates) || candidates.Count == 0)
             return false;
 
         if (TryResolveOperatorOperandHandle(lhs, out var concreteLhs, out var specialTypeArgs) is not { } unwrappedH)
@@ -28,7 +28,7 @@ internal sealed partial class ExpressionResolutionPass
         if (context.GetGenericParameterSymbol(unwrappedH) is { } gpSym)
             return TryMatchBinaryConstraints(candidates, gpSym.Constraints, concreteLhs, lhs, rhs, syntax, out resultType);
 
-        var confs = new List<InterfaceConformance>();
+        var confs = new List<TraitConformance>();
         context.CollectConformancesForTarget(unwrappedH, confs);
         if (confs.Count > 1)
             confs = confs.OrderBy(c => c.InheritedFromTypeHandle is not null).ToList();
@@ -37,7 +37,7 @@ internal sealed partial class ExpressionResolutionPass
     }
 
     /// <summary>
-    /// Matches a binary operator against a generic parameter's declared <paramref name="constraints"/> and records the interface method reference.
+    /// Matches a binary operator against a generic parameter's declared <paramref name="constraints"/> and records the trait method reference.
     /// </summary>
     /// <param name="candidates">Discovered operator method descriptors for the binary operator kind.</param>
     /// <param name="constraints">The generic parameter's constraint types.</param>
@@ -62,17 +62,17 @@ internal sealed partial class ExpressionResolutionPass
                 ifaceMethod.Parameters.Count != 2)
                 continue;
 
-            var ifaceSym = context.GetTypeSymbol(candidate.InterfaceHandle);
+            var ifaceSym = context.GetTypeSymbol(candidate.TraitHandle);
             if (ifaceSym is null)
                 continue;
 
             foreach (var constraint in constraints)
             {
-                if (constraint.Handle is not { } cH || context.UnwrapAlias(cH) != candidate.InterfaceHandle)
+                if (constraint.Handle is not { } cH || context.UnwrapAlias(cH) != candidate.TraitHandle)
                     continue;
 
-                var typeArgs = BuildInterfaceSubstitutionMap(ifaceSym, constraint);
-                if (MatchesBinaryInterfaceSignature(ifaceMethod, typeArgs, selfType, lhs, rhs, out var resolvedRet, out var lhsCast, out var rhsCast))
+                var typeArgs = BuildTraitSubstitutionMap(ifaceSym, constraint);
+                if (MatchesBinaryTraitSignature(ifaceMethod, typeArgs, selfType, lhs, rhs, out var resolvedRet, out var lhsCast, out var rhsCast))
                 {
                     context.ResolvedTree.AddReference(syntax, candidate.MethodHandle);
                     RecordBinaryOperandCasts(syntax, lhsCast, rhsCast);
@@ -90,7 +90,7 @@ internal sealed partial class ExpressionResolutionPass
     /// Matches a binary operator against registered <paramref name="conformances"/> on the operand type, recording the target implementation method and any operand casts.
     /// </summary>
     /// <param name="candidates">Discovered operator method descriptors for the binary operator kind.</param>
-    /// <param name="conformances">Collected interface conformances for the operand type.</param>
+    /// <param name="conformances">Collected trait conformances for the operand type.</param>
     /// <param name="operandType">The unwrapped concrete operand type.</param>
     /// <param name="specialTypeArgs">Optional generic arguments extracted from structural special types.</param>
     /// <param name="lhs">The left operand type.</param>
@@ -100,7 +100,7 @@ internal sealed partial class ExpressionResolutionPass
     /// <returns><see langword="true"/> if a matching conformance operator was found; otherwise <see langword="false"/>.</returns>
     private bool TryMatchBinaryConformances(
         IReadOnlyList<DiscoveredOperatorMethod> candidates,
-        IReadOnlyList<InterfaceConformance> conformances,
+        IReadOnlyList<TraitConformance> conformances,
         TypeRef operandType,
         Dictionary<SymbolHandle, TypeRef>? specialTypeArgs,
         TypeRef lhs,
@@ -114,18 +114,18 @@ internal sealed partial class ExpressionResolutionPass
                 ifaceMethod.Parameters.Count != 2)
                 continue;
 
-            var ifaceSym = context.GetTypeSymbol(candidate.InterfaceHandle);
+            var ifaceSym = context.GetTypeSymbol(candidate.TraitHandle);
             if (ifaceSym is null)
                 continue;
 
             foreach (var conf in conformances)
             {
-                if (conf.InterfaceHandle != candidate.InterfaceHandle)
+                if (conf.TraitHandle != candidate.TraitHandle)
                     continue;
 
                 var instantiatedIfaceType = InstantiateConformanceTypes(conf, operandType, specialTypeArgs, out var selfType);
-                var typeArgs = BuildInterfaceSubstitutionMap(ifaceSym, instantiatedIfaceType);
-                if (MatchesBinaryInterfaceSignature(ifaceMethod, typeArgs, selfType, lhs, rhs, out var resolvedRet, out var lhsCast, out var rhsCast))
+                var typeArgs = BuildTraitSubstitutionMap(ifaceSym, instantiatedIfaceType);
+                if (MatchesBinaryTraitSignature(ifaceMethod, typeArgs, selfType, lhs, rhs, out var resolvedRet, out var lhsCast, out var rhsCast))
                 {
                     var targetMethodHandle = conf.MethodMap.TryGetValue(candidate.MethodHandle, out var mappedH)
                         ? mappedH
@@ -143,7 +143,7 @@ internal sealed partial class ExpressionResolutionPass
     }
 
     /// <summary>Builds a mapping from <paramref name="ifaceSym"/>'s generic parameters to the type arguments of <paramref name="ifaceType"/>.</summary>
-    private Dictionary<SymbolHandle, TypeRef> BuildInterfaceSubstitutionMap(TypeSymbol ifaceSym, TypeRef ifaceType)
+    private Dictionary<SymbolHandle, TypeRef> BuildTraitSubstitutionMap(TypeSymbol ifaceSym, TypeRef ifaceType)
     {
         var map = new Dictionary<SymbolHandle, TypeRef>();
         if (ifaceType.SpecialType is GenericSemanticType gst &&
@@ -175,8 +175,8 @@ internal sealed partial class ExpressionResolutionPass
     /// Checks whether <paramref name="ifaceMethod"/>'s substituted binary parameter types accept <paramref name="lhs"/> and <paramref name="rhs"/>
     /// (directly or via implicit casts) and computes its substituted <paramref name="returnType"/>.
     /// </summary>
-    /// <param name="ifaceMethod">The interface operator method symbol.</param>
-    /// <param name="typeArgs">Interface generic parameter substitutions.</param>
+    /// <param name="ifaceMethod">The trait operator method symbol.</param>
+    /// <param name="typeArgs">Trait generic parameter substitutions.</param>
     /// <param name="selfType">The concrete implementing <c>this</c> type.</param>
     /// <param name="lhs">The actual left operand type.</param>
     /// <param name="rhs">The actual right operand type.</param>
@@ -184,7 +184,7 @@ internal sealed partial class ExpressionResolutionPass
     /// <param name="lhsCastMethod">Receives any implicit cast needed for the left operand.</param>
     /// <param name="rhsCastMethod">Receives any implicit cast needed for the right operand.</param>
     /// <returns><see langword="true"/> if both operands match; otherwise <see langword="false"/>.</returns>
-    private bool MatchesBinaryInterfaceSignature(
+    private bool MatchesBinaryTraitSignature(
         MethodSymbol ifaceMethod,
         Dictionary<SymbolHandle, TypeRef> typeArgs,
         TypeRef selfType,
@@ -243,7 +243,7 @@ internal sealed partial class ExpressionResolutionPass
     {
         resultType = TypeRef.Unresolved;
 
-        if (!context.DiscoveredOperators.TryGetOperators(opKind, out var candidates) || candidates.Count == 0)
+        if (!TryGetOperatorsForType(opKind, operand, out var candidates) || candidates.Count == 0)
             return false;
 
         if (TryResolveOperatorOperandHandle(operand, out var concreteOperand, out var specialTypeArgs) is not { } unwrappedH)
@@ -256,7 +256,7 @@ internal sealed partial class ExpressionResolutionPass
             return false;
         }
 
-        var confs = new List<InterfaceConformance>();
+        var confs = new List<TraitConformance>();
         context.CollectConformancesForTarget(unwrappedH, confs);
         if (confs.Count > 1)
             confs = confs.OrderBy(c => c.InheritedFromTypeHandle is not null).ToList();
@@ -296,7 +296,7 @@ internal sealed partial class ExpressionResolutionPass
                 ifaceMethod.Parameters.Count != 1)
                 continue;
 
-            var ifaceSym = context.GetTypeSymbol(candidate.InterfaceHandle);
+            var ifaceSym = context.GetTypeSymbol(candidate.TraitHandle);
             if (ifaceSym is null)
                 continue;
 
@@ -306,10 +306,10 @@ internal sealed partial class ExpressionResolutionPass
                     continue;
 
                 var unwrappedCH = context.UnwrapAlias(cH);
-                if (unwrappedCH == candidate.InterfaceHandle)
+                if (unwrappedCH == candidate.TraitHandle)
                 {
-                    var typeArgs = BuildInterfaceSubstitutionMap(ifaceSym, constraint);
-                    if (MatchesUnaryInterfaceSignature(ifaceMethod, typeArgs, operand, out var resolvedRet, out var castMethod, allowImplicitValueReceiver, selfType: strippedOperand))
+                    var typeArgs = BuildTraitSubstitutionMap(ifaceSym, constraint);
+                    if (MatchesUnaryTraitSignature(ifaceMethod, typeArgs, operand, out var resolvedRet, out var castMethod, allowImplicitValueReceiver, selfType: strippedOperand))
                     {
                         context.ResolvedTree.AddReference(unary, candidate.MethodHandle);
                         if (castMethod is not null)
@@ -321,14 +321,14 @@ internal sealed partial class ExpressionResolutionPass
                 }
 
                 // Support base-type constraints (e.g., where T : ValType / Struct / Enum) inheriting derived operator conformances
-                var baseConfs = new List<InterfaceConformance>();
+                var baseConfs = new List<TraitConformance>();
                 context.CollectConformancesForTarget(unwrappedCH, baseConfs);
                 foreach (var conf in baseConfs.OrderBy(c => c.InheritedFromTypeHandle is not null))
                 {
-                    if (conf.InterfaceHandle != candidate.InterfaceHandle)
+                    if (conf.TraitHandle != candidate.TraitHandle)
                         continue;
 
-                    var instantiatedIfaceType = conf.InterfaceType;
+                    var instantiatedIfaceType = conf.TraitType;
                     if (constraint.SpecialType is GenericSemanticType cGen &&
                         conf.TargetType.Handle is { } ctH)
                     {
@@ -342,11 +342,11 @@ internal sealed partial class ExpressionResolutionPass
                         }
                     }
 
-                    if (conf.DerivedInterfaceTemplate is not null || conf.InheritedFromTypeHandle is not null)
+                    if (conf.DerivedTraitTemplate is not null || conf.InheritedFromTypeHandle is not null)
                         instantiatedIfaceType = ReplaceSelfTargetType(instantiatedIfaceType, conf.TargetType, strippedOperand);
 
-                    var typeArgs = BuildInterfaceSubstitutionMap(ifaceSym, instantiatedIfaceType);
-                    if (MatchesUnaryInterfaceSignature(ifaceMethod, typeArgs, operand, out var resolvedRet, out var castMethod, allowImplicitValueReceiver, selfType: strippedOperand))
+                    var typeArgs = BuildTraitSubstitutionMap(ifaceSym, instantiatedIfaceType);
+                    if (MatchesUnaryTraitSignature(ifaceMethod, typeArgs, operand, out var resolvedRet, out var castMethod, allowImplicitValueReceiver, selfType: strippedOperand))
                     {
                         var targetMethodHandle = conf.MethodMap.TryGetValue(candidate.MethodHandle, out var mappedH)
                             ? mappedH
@@ -369,7 +369,7 @@ internal sealed partial class ExpressionResolutionPass
     /// Matches a unary operator against registered <paramref name="conformances"/> on the operand type, recording the target implementation method and any operand cast.
     /// </summary>
     /// <param name="candidates">Discovered operator method descriptors for the unary operator kind.</param>
-    /// <param name="conformances">Collected interface conformances for the operand type.</param>
+    /// <param name="conformances">Collected trait conformances for the operand type.</param>
     /// <param name="operandType">The unwrapped concrete operand type.</param>
     /// <param name="specialTypeArgs">Optional generic arguments extracted from structural special types.</param>
     /// <param name="operand">The original unary operand type.</param>
@@ -379,7 +379,7 @@ internal sealed partial class ExpressionResolutionPass
     /// <returns><see langword="true"/> if a matching conformance operator was found; otherwise <see langword="false"/>.</returns>
     private bool TryMatchUnaryConformances(
         IReadOnlyList<DiscoveredOperatorMethod> candidates,
-        IReadOnlyList<InterfaceConformance> conformances,
+        IReadOnlyList<TraitConformance> conformances,
         TypeRef operandType,
         Dictionary<SymbolHandle, TypeRef>? specialTypeArgs,
         TypeRef operand,
@@ -393,18 +393,18 @@ internal sealed partial class ExpressionResolutionPass
                 ifaceMethod.Parameters.Count != 1)
                 continue;
 
-            var ifaceSym = context.GetTypeSymbol(candidate.InterfaceHandle);
+            var ifaceSym = context.GetTypeSymbol(candidate.TraitHandle);
             if (ifaceSym is null)
                 continue;
 
             foreach (var conf in conformances)
             {
-                if (conf.InterfaceHandle != candidate.InterfaceHandle)
+                if (conf.TraitHandle != candidate.TraitHandle)
                     continue;
 
                 var instantiatedIfaceType = InstantiateConformanceTypes(conf, operandType, specialTypeArgs, out var selfType);
-                var typeArgs = BuildInterfaceSubstitutionMap(ifaceSym, instantiatedIfaceType);
-                if (MatchesUnaryInterfaceSignature(ifaceMethod, typeArgs, operand, out var resolvedRet, out var castMethod, allowImplicitValueReceiver, selfType))
+                var typeArgs = BuildTraitSubstitutionMap(ifaceSym, instantiatedIfaceType);
+                if (MatchesUnaryTraitSignature(ifaceMethod, typeArgs, operand, out var resolvedRet, out var castMethod, allowImplicitValueReceiver, selfType))
                 {
                     var targetMethodHandle = conf.MethodMap.TryGetValue(candidate.MethodHandle, out var mappedH)
                         ? mappedH
@@ -423,20 +423,20 @@ internal sealed partial class ExpressionResolutionPass
     }
 
     /// <summary>
-    /// Instantiates a conformance's interface type and target <paramref name="selfType"/> with generic arguments derived from <paramref name="operandType"/>.
+    /// Instantiates a conformance's trait type and target <paramref name="selfType"/> with generic arguments derived from <paramref name="operandType"/>.
     /// </summary>
-    /// <param name="conf">The interface conformance record.</param>
+    /// <param name="conf">The trait conformance record.</param>
     /// <param name="operandType">The concrete operand type.</param>
     /// <param name="specialTypeArgs">Optional generic arguments extracted from structural special types.</param>
     /// <param name="selfType">Receives the instantiated concrete target type.</param>
-    /// <returns>The instantiated interface <see cref="TypeRef"/>.</returns>
+    /// <returns>The instantiated trait <see cref="TypeRef"/>.</returns>
     private TypeRef InstantiateConformanceTypes(
-        InterfaceConformance conf,
+        TraitConformance conf,
         TypeRef operandType,
         Dictionary<SymbolHandle, TypeRef>? specialTypeArgs,
         out TypeRef selfType)
     {
-        var instantiatedIfaceType = conf.InterfaceType;
+        var instantiatedIfaceType = conf.TraitType;
         selfType = conf.TargetType;
 
         if (specialTypeArgs is { Count: > 0 })
@@ -504,18 +504,18 @@ internal sealed partial class ExpressionResolutionPass
     }
 
     /// <summary>
-    /// Checks whether a unary interface operator method accepts <paramref name="operand"/> (respecting receiver mutability or parameter compatibility)
+    /// Checks whether a unary trait operator method accepts <paramref name="operand"/> (respecting receiver mutability or parameter compatibility)
     /// and computes its substituted <paramref name="returnType"/>.
     /// </summary>
-    /// <param name="ifaceMethod">The interface unary operator method symbol.</param>
-    /// <param name="typeArgs">Interface generic parameter substitutions.</param>
+    /// <param name="ifaceMethod">The trait unary operator method symbol.</param>
+    /// <param name="typeArgs">Trait generic parameter substitutions.</param>
     /// <param name="operand">The actual operand type.</param>
     /// <param name="returnType">Receives the substituted return type on match.</param>
     /// <param name="castMethod">Receives any implicit cast needed for the operand.</param>
     /// <param name="allowImplicitValueReceiver">Whether mutable-receiver checks may be bypassed.</param>
     /// <param name="selfType">Optional instantiated concrete <c>this</c> type.</param>
     /// <returns><see langword="true"/> if the operand matches; otherwise <see langword="false"/>.</returns>
-    private bool MatchesUnaryInterfaceSignature(
+    private bool MatchesUnaryTraitSignature(
         MethodSymbol ifaceMethod,
         Dictionary<SymbolHandle, TypeRef> typeArgs,
         TypeRef operand,
@@ -530,7 +530,7 @@ internal sealed partial class ExpressionResolutionPass
         var p0Sym = context.GetParameterSymbol(ifaceMethod.Parameters[0]);
         if (p0Sym?.IsReceiver == true)
         {
-            bool requiresMut = p0Sym.ReceiverKind is ReceiverKind.MutAlias or ReceiverKind.MutReference or ReceiverKind.MutPointer or ReceiverKind.MutUnsafeAlias;
+            bool requiresMut = IsMutableReceiverKind(p0Sym.ReceiverKind);
             if (requiresMut && !allowImplicitValueReceiver && !IsOperandMutableForReceiver(operand))
                 return false;
 

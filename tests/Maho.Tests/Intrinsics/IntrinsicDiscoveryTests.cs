@@ -8,19 +8,16 @@ public sealed partial class IntrinsicDiscoveryTests
         intrinsic attribute IntrinsicType(name: Str&);
 
         [IntrinsicType("Layout")]
-        public interface Layout;
+        public trait Layout;
 
         [IntrinsicType("Sized")]
-        public interface Sized : Layout;
+        public trait Sized : Layout;
 
         [IntrinsicType("Unsized")]
-        public interface Unsized : Layout;
-
-        [IntrinsicType("ValueType")]
-        public struct ValType;
+        public trait Unsized : Layout;
 
         [IntrinsicType("Struct")]
-        public struct Struct : ValType;
+        public struct Struct;
 
         [IntrinsicType("UInt8")]
         public struct UInt8;
@@ -69,14 +66,14 @@ public sealed partial class IntrinsicDiscoveryTests
         intrinsic attribute OperatorFunction(name: Str&);
 
 
-        public interface Callable<TReturn, TParams...>
+        public trait Callable<TReturn, TParams...>
         {
             [OperatorFunction("Callable")]
             func Invoke(this&, args: TParams) -> TReturn;
         }
 
         [IntrinsicType("Function")]
-        public struct Function<TReturn, TParams...> : ValType, Callable<TReturn, TParams...>
+        public struct Function<TReturn, TParams...> : Callable<TReturn, TParams...>
         {
             codeAddress: NUInt;
             [IntrinsicFunction("Function.Invoke(TParams...)")]
@@ -166,8 +163,8 @@ public sealed partial class IntrinsicDiscoveryTests
         var compilation = Compilation.FromSource("""
             intrinsic attribute IntrinsicType(name: Int32);
 
-            [IntrinsicType("ValueType")] public struct ValType;
-            [IntrinsicType("Struct")] public struct Struct : ValType;
+            [IntrinsicType("Struct")]
+            public struct Struct;
             [IntrinsicType("UInt8")] public struct UInt8;
             [IntrinsicType("Int32")] public struct Int32;
             [IntrinsicType("Slice")] public struct Slice<T, D : int = 1>;
@@ -265,9 +262,9 @@ public sealed partial class IntrinsicDiscoveryTests
     public void AbiMismatch_PointerWithoutNUIntField_EmitsMH0020()
     {
         var compilation = Compilation.FromSource("""
-            [IntrinsicType("Layout")] public interface Layout;
-            [IntrinsicType("Sized")] public interface Sized : Layout;
-            [IntrinsicType("Unsized")] public interface Unsized : Layout;
+            [IntrinsicType("Layout")] public trait Layout;
+            [IntrinsicType("Sized")] public trait Sized : Layout;
+            [IntrinsicType("Unsized")] public trait Unsized : Layout;
             intrinsic attribute IntrinsicType(name: Str&);
             [IntrinsicType("UInt8")] public struct UInt8;
             [IntrinsicType("Int8")] public struct Int8;
@@ -297,9 +294,9 @@ public sealed partial class IntrinsicDiscoveryTests
     public void AbiMismatch_PointerWithoutNUIntDeclared_EmitsMH0020()
     {
         var compilation = Compilation.FromSource("""
-            [IntrinsicType("Layout")] public interface Layout;
-            [IntrinsicType("Sized")] public interface Sized : Layout;
-            [IntrinsicType("Unsized")] public interface Unsized : Layout;
+            [IntrinsicType("Layout")] public trait Layout;
+            [IntrinsicType("Sized")] public trait Sized : Layout;
+            [IntrinsicType("Unsized")] public trait Unsized : Layout;
             intrinsic attribute IntrinsicType(name: Str&);
             [IntrinsicType("UInt8")] public struct UInt8;
             [IntrinsicType("Int8")] public struct Int8;
@@ -327,9 +324,9 @@ public sealed partial class IntrinsicDiscoveryTests
     public void AbiMismatch_PointerWrongGenericCount_EmitsMH0020()
     {
         var compilation = Compilation.FromSource("""
-            [IntrinsicType("Layout")] public interface Layout;
-            [IntrinsicType("Sized")] public interface Sized : Layout;
-            [IntrinsicType("Unsized")] public interface Unsized : Layout;
+            [IntrinsicType("Layout")] public trait Layout;
+            [IntrinsicType("Sized")] public trait Sized : Layout;
+            [IntrinsicType("Unsized")] public trait Unsized : Layout;
             intrinsic attribute IntrinsicType(name: Str&);
             [IntrinsicType("UInt8")] public struct UInt8;
             [IntrinsicType("Int8")] public struct Int8;
@@ -359,9 +356,9 @@ public sealed partial class IntrinsicDiscoveryTests
     public void AbiMismatch_PointerWrongFieldCount_EmitsMH0020()
     {
         var compilation = Compilation.FromSource("""
-            [IntrinsicType("Layout")] public interface Layout;
-            [IntrinsicType("Sized")] public interface Sized : Layout;
-            [IntrinsicType("Unsized")] public interface Unsized : Layout;
+            [IntrinsicType("Layout")] public trait Layout;
+            [IntrinsicType("Sized")] public trait Sized : Layout;
+            [IntrinsicType("Unsized")] public trait Unsized : Layout;
             intrinsic attribute IntrinsicType(name: Str&);
             [IntrinsicType("UInt8")] public struct UInt8;
             [IntrinsicType("Int8")] public struct Int8;
@@ -392,9 +389,9 @@ public sealed partial class IntrinsicDiscoveryTests
     public void AbiMismatch_ReferenceRequiresNUIntField_EmitsMH0020()
     {
         var compilation = Compilation.FromSource("""
-            [IntrinsicType("Layout")] public interface Layout;
-            [IntrinsicType("Sized")] public interface Sized : Layout;
-            [IntrinsicType("Unsized")] public interface Unsized : Layout;
+            [IntrinsicType("Layout")] public trait Layout;
+            [IntrinsicType("Sized")] public trait Sized : Layout;
+            [IntrinsicType("Unsized")] public trait Unsized : Layout;
             intrinsic attribute IntrinsicType(name: Str&);
             [IntrinsicType("UInt8")] public struct UInt8;
             [IntrinsicType("Int8")] public struct Int8;

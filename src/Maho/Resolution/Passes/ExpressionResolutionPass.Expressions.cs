@@ -657,8 +657,8 @@ internal sealed partial class ExpressionResolutionPass
         }
         var accessibleSyms = syms.Where(static s =>
             s is not MacroSymbol &&
-            (s is MethodSymbol m ? !m.Flags.HasFlag(FunctionFlags.InterfaceScoped) :
-             s is PropertySymbol p ? !p.Flags.HasFlag(FunctionFlags.InterfaceScoped) : true)).ToList();
+            (s is MethodSymbol m ? !m.Flags.HasFlag(FunctionFlags.TraitScoped) :
+             s is PropertySymbol p ? !p.Flags.HasFlag(FunctionFlags.TraitScoped) : true)).ToList();
 
         Symbol? sym = null;
         if (accessibleSyms.Count == 1)
@@ -811,7 +811,7 @@ internal sealed partial class ExpressionResolutionPass
         var containingSym = context.GetSymbol(containingFunction);
         SymbolHandle? rawThisOwner = containingSym switch
         {
-            MethodSymbol m when !m.Flags.HasFlag(FunctionFlags.Static) || m.Name.Text == "Construct" => m.Parent,
+            MethodSymbol m when !m.Flags.HasFlag(FunctionFlags.Static) || ResolutionContext.IsConstructorMethod(context, m) => m.Parent,
             PropertySymbol p when !p.Flags.HasFlag(FunctionFlags.Static) => p.Parent,
             _ => null
         };

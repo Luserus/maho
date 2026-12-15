@@ -222,11 +222,11 @@ public sealed class SemanticTokensTests
         var tree = compilation.GetSyntaxTree(stdCorePath)!;
         var model = compilation.GetSemanticModel(tree)!;
 
-        // public func Deallocate(this&, ptr: ValType*, size: NUInt, alignment: NUInt) -> ()
+        // public func Deallocate(this&, ptr: Struct*, size: NUInt, alignment: NUInt) -> ()
         string[] lines = tree.SourceText.ToString().Split('\n');
-        int freeLine = Array.FindIndex(lines, l => l.Contains("public func Deallocate(this&, ptr: ValType*")) + 1;
+        int freeLine = Array.FindIndex(lines, l => l.Contains("public func Deallocate(this&, ptr: Struct*")) + 1;
         Assert.True(freeLine > 0);
-        int valTypeStartCol = lines[freeLine - 1].IndexOf("ValType", StringComparison.Ordinal) + 1;
+        int valTypeStartCol = lines[freeLine - 1].IndexOf("Struct", StringComparison.Ordinal) + 1;
         int nuintCol = lines[freeLine - 1].IndexOf("NUInt", StringComparison.Ordinal) + 1;
 
         var defStart = model.FindDefinition(freeLine, valTypeStartCol);
@@ -236,8 +236,8 @@ public sealed class SemanticTokensTests
         Assert.NotNull(defStart);
         Assert.NotNull(defMid);
         Assert.NotNull(defNuint);
-        Assert.Equal("ValType", defStart!.SymbolName);
-        Assert.Equal("ValType", defMid!.SymbolName);
+        Assert.Equal("Struct", defStart!.SymbolName);
+        Assert.Equal("Struct", defMid!.SymbolName);
         Assert.Equal("NUInt", defNuint!.SymbolName);
     }
 

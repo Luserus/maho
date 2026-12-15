@@ -55,11 +55,11 @@ public sealed class UnsizedTypesAndConstraintsTests
     public void Attribute_WithBareUnsizedStrParameter_ReportsMH0541AndMH0580()
     {
         var intrinsicBadSource = """
-            [IntrinsicType("ValueType")] public struct ValType;
-            [IntrinsicType("Struct")] public struct Struct : ValType;
-            [IntrinsicType("Layout")] public interface Layout;
-            [IntrinsicType("Sized")] public interface Sized : Layout;
-            [IntrinsicType("Unsized")] public interface Unsized : Layout;
+            [IntrinsicType("Struct")]
+            public struct Struct;
+            [IntrinsicType("Layout")] public trait Layout;
+            [IntrinsicType("Sized")] public trait Sized : Layout;
+            [IntrinsicType("Unsized")] public trait Unsized : Layout;
             [IntrinsicType("UInt8")] public struct uint8;
             [IntrinsicType("Slice")] public struct Slice<T, D : int = 1>;
             [IntrinsicType("Str")] public struct Str { public data: uint8[]; [IntrinsicFunction("Str.<s>")] public literal s(v: str) -> Str&'static; }
@@ -83,8 +83,8 @@ public sealed class UnsizedTypesAndConstraintsTests
     public void PostfixBeforePrefix_And_GroupedType_Precedence_AndStatementDisambiguation()
     {
         var source = Prelude + """
-            public interface MulOp { [OperatorFunction("Multiplication")] func Mul(this, r: Num) -> Num; }
-            public interface BitAndOp { [OperatorFunction("BitwiseAnd")] func BitAnd(this, r: Num) -> Num; }
+            public trait MulOp { [OperatorFunction("Multiplication")] func Mul(this, r: Num) -> Num; }
+            public trait BitAndOp { [OperatorFunction("BitwiseAnd")] func BitAnd(this, r: Num) -> Num; }
 
             public struct Num : MulOp, BitAndOp
             {
@@ -93,7 +93,7 @@ public sealed class UnsizedTypesAndConstraintsTests
                 func BitAndOp.BitAnd(this, r: Num) -> Num { return this; }
             }
 
-            public interface IGreetable
+            public trait IGreetable
             {
                 func Greet(this&) -> int32;
             }
@@ -200,52 +200,52 @@ public sealed class UnsizedTypesAndConstraintsTests
             intrinsic attribute IntrinsicFunction(signature: Str&);
             intrinsic attribute OperatorFunction(name: Str&);
 
-            [IntrinsicType("Layout")] public interface Layout;
-            [IntrinsicType("Sized")] public interface Sized : Layout;
-            [IntrinsicType("Unsized")] public interface Unsized : Layout;
+            [IntrinsicType("Layout")] public trait Layout;
+            [IntrinsicType("Sized")] public trait Sized : Layout;
+            [IntrinsicType("Unsized")] public trait Unsized : Layout;
 
             [IntrinsicType("UInt8")] public struct uint8 { [IntrinsicFunction("UInt8.<u8>")] public literal u8(v: int); }
             [IntrinsicType("Int32")] public struct int32 { [IntrinsicFunction("Int32.<i32>")] public literal i32(v: int); }
             [IntrinsicType("NUInt")] public struct nuint { [IntrinsicFunction("NUInt.<nu>")] public literal nu(v: int); }
 
-            public interface AddressOf<TReturn>
+            public trait AddressOf<TReturn>
             {
                 [OperatorFunction("AddressOf")]
                 func AddressOf(this&) -> TReturn;
             }
 
-            public interface AddressOfMut<TReturn>
+            public trait AddressOfMut<TReturn>
             {
                 [OperatorFunction("AddressOfMut")]
                 func AddressOf(this mut&) -> TReturn;
             }
 
-            [IntrinsicType("ValueType")]
-            public unsealed struct ValType : AddressOf<self&>, AddressOfMut<self mut&>
+            [IntrinsicType("Struct")]
+            public unsealed struct Struct : AddressOf<self&>, AddressOfMut<self mut&>
             {
-                [IntrinsicFunction("ValueType.AddressOf()")] func AddressOf.AddressOf(this&) -> self&;
-                [IntrinsicFunction("ValueType.AddressOfMut()")] func AddressOfMut.AddressOf(this mut&) -> self mut&;
+                [IntrinsicFunction("Struct.AddressOf()")] func AddressOf.AddressOf(this&) -> self&;
+                [IntrinsicFunction("Struct.AddressOfMut()")] func AddressOfMut.AddressOf(this mut&) -> self mut&;
             }
-            [IntrinsicType("Struct")] public unsealed struct Struct : ValType;
+
 
             [IntrinsicType("Slice")] public struct Slice<T, D : int = 1>;
             [IntrinsicType("Str")] public struct Str { public data: uint8[]; [IntrinsicFunction("Str.<s>")] public literal s(v: str) -> Str&'static; }
             [IntrinsicType("Metadata")] public struct Metadata<T> where T : Layout;
 
-            public interface Deref<TReturn>
+            public trait Deref<TReturn>
             {
                 [OperatorFunction("Dereference")]
                 func Deref(this&) -> TReturn;
             }
 
-            public interface Arrow<TReturn>
+            public trait Arrow<TReturn>
             {
                 [OperatorFunction("IndirectMemberAccess")]
                 func Arrow(this&) -> TReturn;
             }
 
             [IntrinsicType("Reference")]
-            public struct Reference<T> : ValType, Arrow<T&>, Deref<T&> where T : Layout
+            public struct Reference<T> : Arrow<T&>, Deref<T&> where T : Layout
             {
                 public raw: nuint;
                 public metadata: Metadata<T>;
@@ -254,7 +254,7 @@ public sealed class UnsizedTypesAndConstraintsTests
             }
 
             [IntrinsicType("MutableReference")]
-            public struct MutableReference<T> : ValType, Arrow<T mut&>, Deref<T mut&> where T : Layout
+            public struct MutableReference<T> : Arrow<T mut&>, Deref<T mut&> where T : Layout
             {
                 public raw: nuint;
                 public metadata: Metadata<T>;
@@ -263,7 +263,7 @@ public sealed class UnsizedTypesAndConstraintsTests
             }
 
             [IntrinsicType("Pointer")]
-            public struct Pointer<T> : ValType, Arrow<T&>, Deref<T&> where T : Layout
+            public struct Pointer<T> : Arrow<T&>, Deref<T&> where T : Layout
             {
                 public addr: nuint;
                 public metadata: Metadata<T>;
@@ -272,7 +272,7 @@ public sealed class UnsizedTypesAndConstraintsTests
             }
 
             [IntrinsicType("MutablePointer")]
-            public struct MutablePointer<T> : ValType, Arrow<T mut&>, Deref<T mut&> where T : Layout
+            public struct MutablePointer<T> : Arrow<T mut&>, Deref<T mut&> where T : Layout
             {
                 public addr: nuint;
                 public metadata: Metadata<T>;
@@ -280,11 +280,11 @@ public sealed class UnsizedTypesAndConstraintsTests
                 [IntrinsicFunction("MutablePointer.Arrow()")] func Arrow.Arrow(this&) -> T mut&;
             }
 
-            public interface Allocator { func Allocate(this mut&, size: nuint, alignment: nuint) -> ValType*; }
+            public trait Allocator { func Allocate(this mut&, size: nuint, alignment: nuint) -> Struct*; }
             public struct GlobalAllocator
             {
                 public static mut instance: Allocator mut*;
-                public func Allocate(size: nuint, alignment: nuint) -> ValType* { return default; }
+                public func Allocate(size: nuint, alignment: nuint) -> Struct* { return default; }
             }
 
             public struct Box<T> : Arrow<T&>, Deref<T&> where T : Layout
@@ -294,14 +294,14 @@ public sealed class UnsizedTypesAndConstraintsTests
                 func Deref.Deref(this&) -> T& { return this->pointer; }
             }
 
-            public interface Callable<TReturn, TParams...>
+            public trait Callable<TReturn, TParams...>
             {
                 [OperatorFunction("Callable")]
                 func Invoke(this&, args: TParams) -> TReturn;
             }
 
             [IntrinsicType("Function")]
-            public struct Function<TReturn, TParams...> : ValType, Callable<TReturn, TParams...>
+            public struct Function<TReturn, TParams...> : Callable<TReturn, TParams...>
             {
                 public codeAddress: nuint;
                 [IntrinsicFunction("Function.Invoke(TParams...)")] func Callable.Invoke(this&, args: TParams) -> TReturn;
@@ -310,7 +310,7 @@ public sealed class UnsizedTypesAndConstraintsTests
             """;
 
         var validSource = dynContractPrelude + """
-            public interface IGreetable
+            public trait IGreetable
             {
                 func Greet(this&) -> int32;
             }
@@ -350,7 +350,7 @@ public sealed class UnsizedTypesAndConstraintsTests
         foreach (var decl in invalidTypes)
         {
             var invalidSource = dynContractPrelude + $$"""
-                public interface IGreetable
+                public trait IGreetable
                 {
                     func Greet(this&) -> int32;
                 }
@@ -382,7 +382,7 @@ public sealed class UnsizedTypesAndConstraintsTests
         foreach (var localStmt in invalidLocalDynAliases)
         {
             var invalidSource = dynContractPrelude + $$"""
-                public interface IGreetable { func Greet(this&) -> int32; }
+                public trait IGreetable { func Greet(this&) -> int32; }
                 public struct StructPoint { public v: int32; }
                 public func Test(g: IGreetable&, pt: StructPoint) -> ()
                 {
@@ -495,10 +495,10 @@ public sealed class UnsizedTypesAndConstraintsTests
     }
 
     [Fact]
-    public void BareInterface_RejectedOutsideConstraintsAndDyn_WhileConstraintAndConformanceAllowed()
+    public void BareTrait_RejectedOutsideConstraintsAndDyn_WhileConstraintAndConformanceAllowed()
     {
         var source = Prelude + """
-            public interface IRun
+            public trait IRun
             {
                 func Run(this&) -> int32;
             }
@@ -579,7 +579,7 @@ public sealed class UnsizedTypesAndConstraintsTests
         Assert.False(validComp.HasErrors, string.Join("\n", validComp.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
 
         var invalidSource = Prelude + """
-            public interface SizedOnly : Sized
+            public trait SizedOnly : Sized
             {
                 func SizeTag(this&) -> int32;
             }

@@ -4,11 +4,11 @@ public sealed class DeconstructTests
 {
     private const string Prelude = """
         [IntrinsicType("Layout")]
-        public interface Layout;
+        public trait Layout;
         [IntrinsicType("Sized")]
-        public interface Sized : Layout;
+        public trait Sized : Layout;
         [IntrinsicType("Unsized")]
-        public interface Unsized : Layout;
+        public trait Unsized : Layout;
 
         intrinsic attribute IntrinsicType(name: Str&);
         intrinsic attribute IntrinsicFunction(signature: Str&);
@@ -33,7 +33,7 @@ public sealed class DeconstructTests
         [IntrinsicType("Metadata")]
         public struct Metadata<T> where T : Layout;
 
-        public interface Arrow<TReturn>
+        public trait Arrow<TReturn>
         {
             [OperatorFunction("IndirectMemberAccess")]
             func Arrow(this&) -> TReturn;
@@ -66,20 +66,17 @@ public sealed class DeconstructTests
             metadata: Metadata<T>;
         }
 
-        [IntrinsicType("ValueType")]
-        public struct ValType;
-
         [IntrinsicType("Struct")]
-        public struct Struct : ValType;
+        public struct Struct;
 
-        public interface Callable<TReturn, TParams...>
+        public trait Callable<TReturn, TParams...>
         {
             [OperatorFunction("Callable")]
             func Invoke(this&, args: TParams) -> TReturn;
         }
 
         [IntrinsicType("Function")]
-        public struct Function<TReturn, TParams...> : ValType, Callable<TReturn, TParams...>
+        public struct Function<TReturn, TParams...> : Callable<TReturn, TParams...>
         {
             codeAddress: nuint;
             [IntrinsicFunction("Function.Invoke(TParams...)")]
@@ -87,14 +84,14 @@ public sealed class DeconstructTests
         }
 
 
-        public interface Deconstruct<T...>
+        public trait Deconstruct<T...>
         {
             [OperatorFunction("Deconstruct")]
             func Deconstruct(this&) -> (T...);
         }
 
         [IntrinsicType("Tuple")]
-        public struct Tuple<T...> : ValType, Deconstruct<T...>
+        public struct Tuple<T...> : Deconstruct<T...>
         {
             [IntrinsicFunction("Tuple.Deconstruct()")]
             func Deconstruct.Deconstruct(this&) -> (T...);

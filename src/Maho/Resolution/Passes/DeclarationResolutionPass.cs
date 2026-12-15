@@ -11,7 +11,7 @@ namespace Maho.Resolution;
 /// <para>
 /// Resolves declaration-owned references and signatures after all declarations have been discovered:
 /// <list type="bullet">
-/// <item><description>Resolves base types, interface implementations, and sum type constituents.</description></item>
+/// <item><description>Resolves base types, trait implementations, and sum type constituents.</description></item>
 /// <item><description>Resolves field and global variable declared types.</description></item>
 /// <item><description>Resolves parameter types, return types, and generic parameter constraints on functions and methods.</description></item>
 /// <item><description>Resolves attributes applied to types, functions, parameters, and variables.</description></item>
@@ -245,15 +245,16 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
         LinearizeAndDeduplicateAllBases();
         ValidateAllLifecycleOperatorCombinations();
         SynthesizeImplicitTransferConformances();
-        ValidateConstructorBaseInitializers();
         ValidateTypeLayoutsAndSizedness();
+        ValidateAllowManagedBoundaries();
         CheckDuplicateAndPartialFunctions();
         CheckDuplicateVariables();
         CheckDuplicateProperties();
         ValidateModuleConformanceUniqueness();
         SynthesizeDerivedConformances();
         FlushDeferredGenericConstraintChecks();
-        ValidateInterfaceImplementations();
+        ValidateTraitImplementations();
+        ValidateConstructorBaseInitializers();
         ValidateModifiers();
         ValidateMethodOverrides();
         ValidateGenericParameterDefaults();
@@ -378,8 +379,8 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
         ResolutionContext.BuildOwnerSelfTypeRef(handle, name, genericParams);
 
     /// <summary>
-    /// Resolves a type or extension base clause, validating sealed/closed inheritance, duplicate interfaces,
-    /// extracting <c>self</c>-rebindable interface templates, and registering interface conformances.
+    /// Resolves a type or extension base clause, validating sealed/closed inheritance, duplicate traits,
+    /// extracting <c>self</c>-rebindable trait templates, and registering trait conformances.
     /// </summary>
     private List<TypeRef> ResolveBaseTypes(
         TypeBaseClause? baseClause,
@@ -393,15 +394,18 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
             return [];
 
         var result = new List<TypeRef>(baseClause.BaseTypes.Count);
-        var seenInterfacesInClause = new List<(SymbolHandle IfaceH, TypeRef InterfaceType)>();
+        var seenTraitsInClause = new List<(SymbolHandle IfaceH, TypeRef TraitType)>();
         var unwrappedOwnerH = context.UnwrapAlias(ownerHandle);
         bool isOwnerIntrinsic = !isExtension && context.DiscoveredIntrinsics.IsIntrinsicType(unwrappedOwnerH);
-        bool isOwnerInterface = !isExtension && context.GetSymbol(ownerHandle) switch
-        {
-            TypeSymbol ots => ots.TypeKind == TypeKind.Interface,
-            NestedTypeSymbol onts => onts.TypeKind == TypeKind.Interface,
-            _ => false
-        };
+        (bool isOwnerTypeSym, TypeKind ownerKind) = !isExtension
+            ? context.GetSymbol(ownerHandle) switch
+            {
+                TypeSymbol ots => (true, ots.TypeKind),
+                NestedTypeSymbol onts => (true, onts.TypeKind),
+                _ => (false, TypeKind.Struct)
+            }
+            : (false, TypeKind.Struct);
+        bool isOwnerTrait = isOwnerTypeSym && ownerKind == TypeKind.Trait;
 
         for (int i = 0; i < baseClause.BaseTypes.Count; i++)
         {
@@ -419,6 +423,42 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
                 NestedTypeSymbol nts => (true, nts.TypeKind, nts.Flags, nts.Name.Text, nts.Syntax?.Name.GetSpan(), nts.Syntax?.GetSource()),
                 _ => (false, TypeKind.Struct, TypeFlags.None, "", (TextSpan?)null, (SourceText?)null)
             };
+
+            if (!isExtension && isOwnerTypeSym && !isOwnerTrait && isTypeSym && baseKind != TypeKind.Trait)
+            {
+                if (ownerKind == TypeKind.Class && baseKind != TypeKind.Class)
+                {
+                    context.Diagnostics.ReportInvalidCrossKindInheritance(
+                        item.Type.GetSpan() ?? default,
+                        ownerName,
+                        "class",
+                        baseDisplayName,
+                        baseKind.ToString().ToLowerInvariant(),
+                        item.GetSource());
+                    continue;
+                }
+
+                if (ownerKind != TypeKind.Class && baseKind == TypeKind.Class)
+                {
+                    bool isStructToObjectIntrinsic =
+                        context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Struct, out var structIntrH) &&
+                        unwrappedOwnerH == structIntrH &&
+                        context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Object, out var objIntrH) &&
+                        unwrappedBaseH == objIntrH;
+
+                    if (!isStructToObjectIntrinsic)
+                    {
+                        context.Diagnostics.ReportInvalidCrossKindInheritance(
+                            item.Type.GetSpan() ?? default,
+                            ownerName,
+                            ownerKind.ToString().ToLowerInvariant(),
+                            baseDisplayName,
+                            "class",
+                            item.GetSource());
+                        continue;
+                    }
+                }
+            }
 
             if (isTypeSym && !isOwnerIntrinsic)
             {
@@ -441,14 +481,48 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
                 }
             }
 
-            bool isInterface = isTypeSym && baseKind == TypeKind.Interface;
-            if (!isInterface)
+            bool isTrait = isTypeSym && baseKind == TypeKind.Trait;
+            if (!isTrait)
                 continue;
 
-            // Clarification #1: A single type or extension definition cannot implement the same interface twice
+            bool isMarkerTrait = context.IsBuiltInLayoutTrait(unwrappedBaseH) ||
+                (context.DiscoveredIntrinsics.TryGetKind(unwrappedBaseH, out var markerKind) &&
+                 markerKind is IntrinsicTypeKind.Managed or IntrinsicTypeKind.Unmanaged or IntrinsicTypeKind.Transfer);
+
+            if (!isMarkerTrait)
+            {
+                bool ownerIsManaged = !isExtension
+                    ? IsManagedHandle(context, unwrappedOwnerH)
+                    : IsManagedType(context, ownerTargetType);
+                bool baseIsManagedTrait = baseFlags.HasFlag(TypeFlags.Managed);
+
+                if (ownerIsManaged && !baseIsManagedTrait)
+                {
+                    context.Diagnostics.ReportManagedTraitSegregationError(
+                        item.Type.GetSpan() ?? default,
+                        $"managed type '{ownerName}' cannot implement unmanaged trait '{baseDisplayName}'",
+                        $"unmanaged trait '{baseDisplayName}' cannot be implemented by a managed type",
+                        $"declare '{baseDisplayName}' as a 'managed trait' (or use its managed trait counterpart)",
+                        item.GetSource());
+                    continue;
+                }
+
+                if (!isExtension && isOwnerTrait && !ownerIsManaged && baseIsManagedTrait)
+                {
+                    context.Diagnostics.ReportManagedTraitSegregationError(
+                        item.Type.GetSpan() ?? default,
+                        $"unmanaged trait '{ownerName}' cannot inherit from managed trait '{baseDisplayName}'",
+                        $"cannot inherit managed trait '{baseDisplayName}'",
+                        $"mark '{ownerName}' as 'managed trait' or remove '{baseDisplayName}'",
+                        item.GetSource());
+                    continue;
+                }
+            }
+
+            // Clarification #1: A single type or extension definition cannot implement the same trait twice
             // in its base list (even with different visibilities).
             bool duplicateInClause = false;
-            foreach (var (prevH, prevType) in seenInterfacesInClause)
+            foreach (var (prevH, prevType) in seenTraitsInClause)
             {
                 if (prevH == unwrappedBaseH && prevType.Equals(baseRef))
                 {
@@ -459,16 +533,16 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
 
             if (duplicateInClause)
             {
-                context.Diagnostics.ReportConflictingInterfaceConformance(
+                context.Diagnostics.ReportConflictingTraitConformance(
                     item.GetSpan() ?? default,
                     ownerName,
                     baseRef.ToDisplayString(context),
-                    "an interface cannot appear more than once in the same base list",
+                    "an trait cannot appear more than once in the same base list",
                     item.GetSource());
                 continue;
             }
 
-            seenInterfacesInClause.Add((unwrappedBaseH, baseRef));
+            seenTraitsInClause.Add((unwrappedBaseH, baseRef));
 
             Accessibility acc = item.VisibilityModifier?.MatchingKind switch
             {
@@ -479,8 +553,8 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
                 _ => Accessibility.Public
             };
 
-            TypeRef? derivedTemplate = (!isExtension && !isOwnerInterface)
-                ? BuildSelfDerivedInterfaceTemplate(item.Type, baseRef, unwrappedOwnerH, unwrappedBaseH)
+            TypeRef? derivedTemplate = (!isExtension && !isOwnerTrait)
+                ? BuildSelfDerivedTraitTemplate(item.Type, baseRef, unwrappedOwnerH, unwrappedBaseH)
                 : null;
 
             context.RegisterConformance(
@@ -499,13 +573,13 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
 
     /// <summary>
     /// Validates that at most one non-private conformance exists within the current module
-    /// for each target type and interface instantiation pair.
+    /// for each target type and trait instantiation pair.
     /// </summary>
     private void ValidateModuleConformanceUniqueness()
     {
         // Clarification #2 & #3: Within a single module, at most one non-private implementation of a given
-        // (targetType, interface) may exist; multiple separate 'private' extensions are allowed.
-        var nonPrivateByKey = new Dictionary<(SymbolHandle TargetH, SymbolHandle IfaceH), List<InterfaceConformance>>();
+        // (targetType, trait) may exist; multiple separate 'private' extensions are allowed.
+        var nonPrivateByKey = new Dictionary<(SymbolHandle TargetH, SymbolHandle IfaceH), List<TraitConformance>>();
 
         foreach (var conf in context.Conformances)
         {
@@ -516,7 +590,7 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
                 continue;
 
             var targetH = context.UnwrapAlias(rawTargetH);
-            var key = (targetH, conf.InterfaceHandle);
+            var key = (targetH, conf.TraitHandle);
             if (!nonPrivateByKey.TryGetValue(key, out var list))
             {
                 list = [];
@@ -530,11 +604,11 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
             if (list.Count <= 1)
                 continue;
 
-            // Group further by exact interface instantiation so Foo : Bar<int32>, Bar<Str> remains distinct.
-            var seen = new List<InterfaceConformance>();
+            // Group further by exact trait instantiation so Foo : Bar<int32>, Bar<Str> remains distinct.
+            var seen = new List<TraitConformance>();
             foreach (var conf in list)
             {
-                bool matchesExisting = seen.Any(prev => prev.InterfaceType.Equals(conf.InterfaceType));
+                bool matchesExisting = seen.Any(prev => prev.TraitType.Equals(conf.TraitType));
                 if (!matchesExisting)
                 {
                     seen.Add(conf);
@@ -543,80 +617,87 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
 
                 var span = conf.Syntax?.GetSpan() ?? default;
                 var source = conf.Syntax?.GetSource();
-                context.Diagnostics.ReportConflictingInterfaceConformance(
+                context.Diagnostics.ReportConflictingTraitConformance(
                     span,
                     conf.TargetType.ToDisplayString(context),
-                    conf.InterfaceType.ToDisplayString(context),
+                    conf.TraitType.ToDisplayString(context),
                     $"multiple non-private implementations visible within module '{context.ModuleName}'",
                     source);
             }
         }
     }
 
-    /// <summary>Applies implicit <c>Struct</c> or <c>Enum</c> base types to a top-level type symbol when applicable.</summary>
+    /// <summary>Applies implicit base types (<c>Struct</c>, <c>Enum</c>, <c>Class</c>, <c>Object</c>) to a top-level type symbol when applicable.</summary>
     private void ApplyImplicitBases(TypeSymbol symbol, TypeDeclaration? syntax)
     {
-        if (symbol.TypeKind == TypeKind.Struct)
+        var handle = ResolutionContext.GetHandle(symbol);
+        switch (symbol.TypeKind)
         {
-            var handle = ResolutionContext.GetHandle(symbol);
-            ApplyImplicitStructBasesCore(handle, symbol.Name.Text, symbol.BaseTypes, syntax, b => symbol.BaseTypes = b);
-        }
-        else if (symbol.TypeKind == TypeKind.Enum)
-        {
-            var handle = ResolutionContext.GetHandle(symbol);
-            ApplyImplicitEnumBasesCore(handle, symbol.Name.Text, symbol.BaseTypes, syntax, b => symbol.BaseTypes = b);
+            case TypeKind.Struct:
+                ApplyImplicitStructBasesCore(handle, symbol.Name.Text, symbol.BaseTypes, syntax, b => symbol.BaseTypes = b);
+                break;
+            case TypeKind.Enum:
+                ApplyImplicitEnumBasesCore(handle, symbol.Name.Text, symbol.BaseTypes, syntax, b => symbol.BaseTypes = b);
+                break;
+            case TypeKind.Union:
+                ApplyImplicitUnionBasesCore(symbol.BaseTypes, b => symbol.BaseTypes = b);
+                break;
+            case TypeKind.Class:
+                ApplyImplicitClassBasesCore(handle, symbol.BaseTypes, b => symbol.BaseTypes = b);
+                break;
         }
     }
 
-    /// <summary>Applies implicit <c>Struct</c> or <c>Enum</c> base types to a nested type symbol when applicable.</summary>
+    /// <summary>Applies implicit base types to a nested type symbol when applicable.</summary>
     private void ApplyImplicitBases(NestedTypeSymbol symbol, TypeDeclaration? syntax)
     {
-        if (symbol.TypeKind == TypeKind.Struct)
+        var handle = ResolutionContext.GetHandle(symbol);
+        switch (symbol.TypeKind)
         {
-            var handle = ResolutionContext.GetHandle(symbol);
-            ApplyImplicitStructBasesCore(handle, symbol.Name.Text, symbol.BaseTypes, syntax, b => symbol.BaseTypes = b);
-        }
-        else if (symbol.TypeKind == TypeKind.Enum)
-        {
-            var handle = ResolutionContext.GetHandle(symbol);
-            ApplyImplicitEnumBasesCore(handle, symbol.Name.Text, symbol.BaseTypes, syntax, b => symbol.BaseTypes = b);
+            case TypeKind.Struct:
+                ApplyImplicitStructBasesCore(handle, symbol.Name.Text, symbol.BaseTypes, syntax, b => symbol.BaseTypes = b);
+                break;
+            case TypeKind.Enum:
+                ApplyImplicitEnumBasesCore(handle, symbol.Name.Text, symbol.BaseTypes, syntax, b => symbol.BaseTypes = b);
+                break;
+            case TypeKind.Union:
+                ApplyImplicitUnionBasesCore(symbol.BaseTypes, b => symbol.BaseTypes = b);
+                break;
+            case TypeKind.Class:
+                ApplyImplicitClassBasesCore(handle, symbol.BaseTypes, b => symbol.BaseTypes = b);
+                break;
         }
     }
 
     /// <summary>
     /// Implements implicit deriving rules for structs:
     /// <list type="bullet">
-    ///   <item><description><c>ValType</c> has no base type.</description></item>
-    ///   <item><description><c>Struct</c>, <c>Array</c>, <c>Enum</c>, <c>Function</c>, <c>Delegate</c>, <c>Unit</c>, and <c>Tuple</c> derive directly from <c>ValType</c>.</description></item>
-    ///   <item><description>All other structs (user structs and numeric intrinsics) implicitly derive from <c>Struct</c> (and transitively from <c>ValType</c>).</description></item>
+    ///   <item><description><c>Struct</c> implicitly derives <c>Object</c> when <c>Object</c> is declared.</description></item>
+    ///   <item><description>All other structs (excluding <c>Never</c>) implicitly derive from <c>Struct</c>.</description></item>
     /// </list>
     /// </summary>
     private void ApplyImplicitStructBasesCore(SymbolHandle handle, string typeName, IReadOnlyList<TypeRef> existingBases, TypeDeclaration? syntax, Action<List<TypeRef>> setBaseTypes)
     {
-        bool isValueType = context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.ValueType, out var valTypeH) && handle == valTypeH;
-        bool isNever = context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Never, out var neverH) && handle == neverH;
         bool isStruct = context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Struct, out var structH) && handle == structH;
-        bool isSlice = context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Slice, out var sliceH) && handle == sliceH;
-        bool isArray = context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Array, out var arrayH) && handle == arrayH;
-        bool isMetadata = context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Metadata, out var metaH) && handle == metaH;
-        bool isEnum = context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Enum, out var enumH) && handle == enumH;
-        bool isFunction = context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Function, out var fnH) && handle == fnH;
-        bool isDelegate = context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Delegate, out var delH) && handle == delH;
-        bool isTuple = context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Tuple, out var tupleH) && handle == tupleH;
-        bool isPointer = context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Pointer, out var ptrH) && handle == ptrH;
-        bool isMutPointer = context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.MutablePointer, out var mutPtrH) && handle == mutPtrH;
-        bool isReference = context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Reference, out var refH) && handle == refH;
-        bool isMutReference = context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.MutableReference, out var mutRefH) && handle == mutRefH;
+        bool isObjectDeclared = context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Object, out var objH);
 
-        if (isValueType || isNever || isStruct || isSlice || isArray || isMetadata || isEnum || isFunction || isDelegate || isTuple || isPointer || isMutPointer || isReference || isMutReference)
+        if (isStruct)
+        {
+            if (isObjectDeclared && objH != default && !existingBases.Any(b => b.Handle == objH))
+            {
+                var updated = InsertImplicitStructOrEnumBase(existingBases, TypeRef.Resolved(objH));
+                setBaseTypes(updated);
+            }
+            return;
+        }
+
+        bool isNever = context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Never, out var neverH) && handle == neverH;
+        if (isNever)
             return;
 
-        // All other structs (user structs and intrinsics like integers, floats, etc.) derive from Struct
+        // All other structs derive from Struct
         if (structH != default)
         {
-            if (valTypeH != default && existingBases.Any(b => b.Handle == valTypeH))
-                return;
-
             var structRef = TypeRef.Resolved(structH);
             if (!existingBases.Any(b => b.Handle == structH))
             {
@@ -631,23 +712,23 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
         }
     }
 
-    /// <summary>Inserts an implicit <c>Struct</c> or <c>Enum</c> base immediately after any explicit non-interface bases.</summary>
+    /// <summary>Inserts an implicit <c>Struct</c> or <c>Enum</c> base immediately after any explicit non-trait bases.</summary>
     private List<TypeRef> InsertImplicitStructOrEnumBase(IReadOnlyList<TypeRef> existingBases, TypeRef implicitBaseRef)
     {
-        int lastNonInterfaceIndex = -1;
+        int lastNonTraitIndex = -1;
         for (int i = 0; i < existingBases.Count; i++)
         {
             if (existingBases[i].Handle is { } baseH)
             {
                 var baseSym = context.GetSymbol(context.UnwrapAlias(baseH));
-                if (baseSym is not null && !IsInterfaceSymbol(baseSym))
-                    lastNonInterfaceIndex = i;
+                if (baseSym is not null && !IsTraitSymbol(baseSym))
+                    lastNonTraitIndex = i;
             }
         }
 
         var updated = new List<TypeRef>(existingBases.Count + 1);
         updated.AddRange(existingBases);
-        updated.Insert(lastNonInterfaceIndex + 1, implicitBaseRef);
+        updated.Insert(lastNonTraitIndex + 1, implicitBaseRef);
         return updated;
     }
 
@@ -656,10 +737,9 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
     /// </summary>
     private void ApplyImplicitEnumBasesCore(SymbolHandle handle, string typeName, IReadOnlyList<TypeRef> existingBases, TypeDeclaration? syntax, Action<List<TypeRef>> setBaseTypes)
     {
-        bool isValueType = context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.ValueType, out var valTypeH) && handle == valTypeH;
         bool isEnum = context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Enum, out var enumH) && handle == enumH;
 
-        if (isValueType || isEnum)
+        if (isEnum)
             return;
 
         if (enumH != default)
@@ -678,15 +758,57 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
         }
     }
 
+    /// <summary>Implicitly derives user union declarations from <c>Struct</c> when declared.</summary>
+    private void ApplyImplicitUnionBasesCore(IReadOnlyList<TypeRef> existingBases, Action<List<TypeRef>> setBaseTypes)
+    {
+        if (!context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Struct, out var structH) || structH == default)
+            return;
+
+        if (!existingBases.Any(b => b.Handle == structH))
+            setBaseTypes(InsertImplicitStructOrEnumBase(existingBases, TypeRef.Resolved(structH)));
+    }
+
+    /// <summary>Implicitly derives <c>Class</c> from <c>Object</c> and user classes without an explicit class base from <c>Class</c>.</summary>
+    private void ApplyImplicitClassBasesCore(SymbolHandle handle, IReadOnlyList<TypeRef> existingBases, Action<List<TypeRef>> setBaseTypes)
+    {
+        context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Object, out var objectH);
+        context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Class, out var classRootH);
+
+        if (handle == objectH)
+            return;
+
+        if (handle == classRootH)
+        {
+            if (objectH != default && !existingBases.Any(b => b.Handle == objectH))
+                setBaseTypes(InsertImplicitStructOrEnumBase(existingBases, TypeRef.Resolved(objectH)));
+            return;
+        }
+
+        bool hasExplicitClassBase = existingBases.Any(b =>
+        {
+            if (b.Handle is not { } bh)
+                return false;
+            var ub = context.UnwrapAlias(bh);
+            return context.GetSymbol(ub) is TypeSymbol { TypeKind: TypeKind.Class } or NestedTypeSymbol { TypeKind: TypeKind.Class };
+        });
+
+        if (hasExplicitClassBase)
+            return;
+
+        var targetBaseH = classRootH != default ? classRootH : objectH;
+        if (targetBaseH != default && !existingBases.Any(b => b.Handle == targetBaseH))
+            setBaseTypes(InsertImplicitStructOrEnumBase(existingBases, TypeRef.Resolved(targetBaseH)));
+    }
+
     /// <summary>
     /// Validates lifecycle operator exclusivity rules (Destructor NAND Copy MH0561 and Copy NAND Move MH0562)
-    /// across direct interface declarations, linearized ancestor bases, fields, and extensions.
+    /// across direct trait declarations, linearized ancestor bases, fields, and extensions.
     /// </summary>
     private void ValidateAllLifecycleOperatorCombinations()
     {
         foreach (var type in context.TypeSymbols)
         {
-            if (type.Syntax is { } syn && type.TypeKind != TypeKind.Interface)
+            if (type.Syntax is { } syn && type.TypeKind is not (TypeKind.Trait or TypeKind.Class))
             {
                 ValidateTypeLifecycleCombinations(
                     type.BaseTypes,
@@ -700,7 +822,7 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
 
         foreach (var type in context.NestedTypeSymbols)
         {
-            if (type.Syntax is { } syn && type.TypeKind != TypeKind.Interface)
+            if (type.Syntax is { } syn && type.TypeKind is not (TypeKind.Trait or TypeKind.Class))
             {
                 ValidateTypeLifecycleCombinations(
                     type.BaseTypes,
@@ -732,18 +854,18 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
         bool declaresCopy = false;
         bool declaresMove = false;
 
-        var directInterfaces = new List<SymbolHandle>();
+        var directTraits = new List<SymbolHandle>();
         var seenIface = new HashSet<SymbolHandle>();
-        void CollectDirectInterfaces(TypeRef bt)
+        void CollectDirectTraits(TypeRef bt)
         {
             if (!bt.IsResolved || bt.Handle is not { } bh)
                 return;
             var ubh = context.UnwrapAlias(bh);
-            if (context.GetSymbol(ubh) is not (TypeSymbol { TypeKind: TypeKind.Interface } or NestedTypeSymbol { TypeKind: TypeKind.Interface }))
+            if (context.GetSymbol(ubh) is not (TypeSymbol { TypeKind: TypeKind.Trait } or NestedTypeSymbol { TypeKind: TypeKind.Trait }))
                 return;
             if (!seenIface.Add(ubh))
                 return;
-            directInterfaces.Add(ubh);
+            directTraits.Add(ubh);
             IReadOnlyList<TypeRef> next = context.GetSymbol(ubh) switch
             {
                 TypeSymbol ts => ts.BaseTypes,
@@ -751,11 +873,11 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
                 _ => []
             };
             foreach (var nb in next)
-                CollectDirectInterfaces(nb);
+                CollectDirectTraits(nb);
         }
 
         foreach (var baseType in directBases)
-            CollectDirectInterfaces(baseType);
+            CollectDirectTraits(baseType);
 
         // Also check direct conformances (e.g., extensions implementing Copy on this type)
         var unwrappedTypeH = context.UnwrapAlias(typeHandle);
@@ -765,27 +887,27 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
                 continue;
             if (conf.TargetType.Handle is { } cth && context.UnwrapAlias(cth) == unwrappedTypeH)
             {
-                var cih = context.UnwrapAlias(conf.InterfaceHandle);
-                if (HasOperatorOnInterface(cih, OperatorKind.Destructor))
+                var cih = context.UnwrapAlias(conf.TraitHandle);
+                if (HasOperatorOnTrait(cih, OperatorKind.Destructor) || HasOperatorOnTrait(cih, OperatorKind.Finalizer))
                     declaresDestructor = true;
-                else if (HasOperatorOnInterface(cih, OperatorKind.Move) || (moveIntrinsicH != default && cih == moveIntrinsicH))
+                else if (HasOperatorOnTrait(cih, OperatorKind.Move) || (moveIntrinsicH != default && cih == moveIntrinsicH))
                     declaresMove = true;
-                if (HasOperatorOnInterface(cih, OperatorKind.Copy) || (copyIntrinsicH != default && cih == copyIntrinsicH))
+                if (HasOperatorOnTrait(cih, OperatorKind.Copy) || (copyIntrinsicH != default && cih == copyIntrinsicH))
                     declaresCopy = true;
             }
         }
 
-        foreach (var ifaceH in directInterfaces)
+        foreach (var ifaceH in directTraits)
         {
-            if (HasOperatorOnInterface(ifaceH, OperatorKind.Destructor))
+            if (HasOperatorOnTrait(ifaceH, OperatorKind.Destructor) || HasOperatorOnTrait(ifaceH, OperatorKind.Finalizer))
                 declaresDestructor = true;
-            else if (HasOperatorOnInterface(ifaceH, OperatorKind.Move) || (moveIntrinsicH != default && ifaceH == moveIntrinsicH))
+            else if (HasOperatorOnTrait(ifaceH, OperatorKind.Move) || (moveIntrinsicH != default && ifaceH == moveIntrinsicH))
                 declaresMove = true;
-            if (HasOperatorOnInterface(ifaceH, OperatorKind.Copy) || (copyIntrinsicH != default && ifaceH == copyIntrinsicH))
+            if (HasOperatorOnTrait(ifaceH, OperatorKind.Copy) || (copyIntrinsicH != default && ifaceH == copyIntrinsicH))
                 declaresCopy = true;
         }
 
-        if (HasOperatorOnType(typeHandle, OperatorKind.Destructor))
+        if (HasOperatorOnType(typeHandle, OperatorKind.Destructor) || HasOperatorOnType(typeHandle, OperatorKind.Finalizer))
             declaresDestructor = true;
         if (HasOperatorOnType(typeHandle, OperatorKind.Copy))
             declaresCopy = true;
@@ -813,10 +935,10 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
         {
             var ubh = context.UnwrapAlias(bh);
             var bSym = context.GetSymbol(ubh);
-            if (bSym is TypeSymbol { TypeKind: TypeKind.Interface } or NestedTypeSymbol { TypeKind: TypeKind.Interface })
+            if (bSym is TypeSymbol { TypeKind: TypeKind.Trait } or NestedTypeSymbol { TypeKind: TypeKind.Trait })
                 continue;
             if (context.DiscoveredIntrinsics.TryGetKind(ubh, out var intrKind) &&
-                intrKind is IntrinsicTypeKind.ValueType or IntrinsicTypeKind.Struct or IntrinsicTypeKind.Enum)
+                intrKind is IntrinsicTypeKind.Struct or IntrinsicTypeKind.Enum)
                 continue;
 
             if (classifier.Classify(TypeRef.Resolved(ubh)) == Ownership.OwnershipKind.Move)
@@ -853,19 +975,19 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
 
         void TrySynthesizeForType(Symbol sym, SymbolHandle typeHandle, TypeKind kind, IReadOnlyList<SymbolHandle> gps)
         {
-            if (kind == TypeKind.Interface || sym.Name.IsWildcard)
+            if (kind == TypeKind.Trait || sym.Name.IsWildcard)
                 return;
 
             var unwrapped = context.UnwrapAlias(typeHandle);
             if (context.DiscoveredIntrinsics.TryGetKind(unwrapped, out var intrKind) &&
-                intrKind is IntrinsicTypeKind.Never or IntrinsicTypeKind.ValueType or IntrinsicTypeKind.Struct or IntrinsicTypeKind.Enum)
+                intrKind is IntrinsicTypeKind.Never or IntrinsicTypeKind.Struct or IntrinsicTypeKind.Enum)
                 return;
 
             var selfRef = BuildSelfTypeRef(unwrapped, sym.Name.Text, gps);
-            var ownConfs = new List<InterfaceConformance>();
+            var ownConfs = new List<TraitConformance>();
             context.CollectConformancesForTarget(unwrapped, ownConfs);
-            bool hasExplicitCopy = ownConfs.Any(c => !c.IsExtension && context.UnwrapAlias(c.InterfaceHandle) == copyH);
-            bool hasExplicitMove = ownConfs.Any(c => !c.IsExtension && context.UnwrapAlias(c.InterfaceHandle) == moveH);
+            bool hasExplicitCopy = ownConfs.Any(c => !c.IsExtension && context.UnwrapAlias(c.TraitHandle) == copyH);
+            bool hasExplicitMove = ownConfs.Any(c => !c.IsExtension && context.UnwrapAlias(c.TraitHandle) == moveH);
 
             bool hasUnconditionalMove = classifier.HasExplicitLifecycle(selfRef);
             if (gps.Count > 0 && !hasUnconditionalMove)
@@ -907,7 +1029,7 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
     }
 
     /// <summary>
-    /// Validates that <c>Function</c> and <c>Delegate</c> types implement the <c>Callable</c> operator interface.
+    /// Validates that <c>Function</c> and <c>Delegate</c> types implement the <c>Callable</c> operator trait.
     /// </summary>
     private void ValidateCallableImplementation(IReadOnlyList<TypeRef> baseTypes, SymbolHandle typeHandle, string typeName, TextSpan span, SourceText? source)
     {
@@ -919,7 +1041,7 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
         bool implementsCallable = false;
         foreach (var baseType in baseTypes)
         {
-            if (baseType.Handle is { } ifaceHandle && HasOperatorOnInterface(ifaceHandle, OperatorKind.Callable))
+            if (baseType.Handle is { } ifaceHandle && HasOperatorOnTrait(ifaceHandle, OperatorKind.Callable))
             {
                 implementsCallable = true;
                 break;
@@ -929,29 +1051,29 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
         if (!implementsCallable)
         {
             string intrinsicKind = isDelegate ? KnownIntrinsics.Delegate : KnownIntrinsics.Function;
-            context.Diagnostics.ReportIntrinsicAbiMismatch(span, typeName, intrinsicKind, "must implement an operator interface marked with [OperatorFunction(\"Callable\")]", source);
+            context.Diagnostics.ReportIntrinsicAbiMismatch(span, typeName, intrinsicKind, "must implement an operator trait marked with [OperatorFunction(\"Callable\")]", source);
         }
     }
 
-    /// <summary>Determines whether <paramref name="ifaceHandle"/> is registered as an operator interface for <paramref name="opKind"/>.</summary>
-    private bool HasOperatorOnInterface(SymbolHandle ifaceHandle, OperatorKind opKind)
+    /// <summary>Determines whether <paramref name="ifaceHandle"/> is registered as an operator trait for <paramref name="opKind"/>.</summary>
+    private bool HasOperatorOnTrait(SymbolHandle ifaceHandle, OperatorKind opKind)
     {
         var list = context.DiscoveredOperators.GetOperators(opKind);
         foreach (var op in list)
         {
-            if (op.InterfaceHandle == ifaceHandle)
+            if (op.TraitHandle == ifaceHandle)
                 return true;
         }
         return false;
     }
 
-    /// <summary>Determines whether <paramref name="typeHandle"/> directly matches a registered operator interface for <paramref name="opKind"/>.</summary>
+    /// <summary>Determines whether <paramref name="typeHandle"/> directly matches a registered operator trait for <paramref name="opKind"/>.</summary>
     private bool HasOperatorOnType(SymbolHandle typeHandle, OperatorKind opKind)
     {
         var list = context.DiscoveredOperators.GetOperators(opKind);
         foreach (var op in list)
         {
-            if (op.InterfaceHandle == typeHandle)
+            if (op.TraitHandle == typeHandle)
                 return true;
         }
         return false;
@@ -1046,8 +1168,8 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
         ResolveTypeConstraints(symbol.Syntax.Constraints, symbol.GenericParameters, scope, symbol.SelfOutlivesLifetimes);
         ResolveGenericParameterDeclarations(symbol.Syntax.Name, symbol.GenericParameters, scope);
 
-        bool isOwnedByInterface = symbol.ContainingSymbol is { } csH &&
-            context.GetTypeSymbol(csH) is { TypeKind: TypeKind.Interface };
+        bool isOwnedByTrait = symbol.ContainingSymbol is { } csH &&
+            context.GetTypeSymbol(csH) is { TypeKind: TypeKind.Trait };
 
         if (symbol.Syntax.Bounds is { } boundsClause)
         {
@@ -1059,9 +1181,9 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
         if (symbol.Syntax.Target is null)
         {
             symbol.IsAbstractAssociatedType = true;
-            if (!isOwnedByInterface)
+            if (!isOwnedByTrait)
             {
-                context.Diagnostics.ReportAbstractAliasOutsideInterface(
+                context.Diagnostics.ReportAbstractAliasOutsideTrait(
                     symbol.Syntax.Keyword.Span,
                     symbol.Name.Text,
                     symbol.Syntax.GetSource());
@@ -1081,7 +1203,7 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
         symbol.Target = symbol.HasCompatibleConstraints ? target : (symbol.IsGlobalAlias && !target.IsResolved ? TypeRef.Unresolved : TypeRef.Error);
     }
 
-    /// <summary>Checks whether generic arguments supplied to an alias target satisfy the target declaration's sizedness and interface constraints.</summary>
+    /// <summary>Checks whether generic arguments supplied to an alias target satisfy the target declaration's sizedness and trait constraints.</summary>
     private bool AliasConstraintsAreCompatible(SymbolHandle target, TypeSyntax targetSyntax, Scope scope)
     {
         var targetParameters = GetGenericParameters(target);
@@ -1176,24 +1298,45 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
 
         var unwrappedCandidate = candidate.Kind == SymbolKind.GenericParameter ? candidate : context.UnwrapAlias(candidate);
         var unwrappedRequired = required.Kind == SymbolKind.GenericParameter ? required : context.UnwrapAlias(required);
-        if (isInheritedTypeAncestor && context.IsNonInheritInterface(unwrappedRequired))
+        if (isInheritedTypeAncestor && context.IsNonInheritTrait(unwrappedRequired))
             return false;
 
         if (context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Layout, out var layoutH) && unwrappedRequired == layoutH)
             return true;
 
-        if (!visited.Add(candidate))
-            return false;
+        if (context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Unmanaged, out var unmanagedH) && unwrappedRequired == unmanagedH)
+        {
+            if (unwrappedCandidate.Kind == SymbolKind.GenericParameter)
+                return context.GetGenericParameterSymbol(unwrappedCandidate)?.RequiresUnmanaged(context) == true;
+            return !IsManagedHandle(context, unwrappedCandidate);
+        }
+
+        if (context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Managed, out var managedH) && unwrappedRequired == managedH)
+        {
+            if (unwrappedCandidate.Kind == SymbolKind.GenericParameter)
+                return context.GetGenericParameterSymbol(unwrappedCandidate)?.RequiresManaged(context) == true;
+            return IsManagedHandle(context, unwrappedCandidate);
+        }
 
         var candidateSym = context.GetSymbol(unwrappedCandidate);
-        bool candidateIsInterface = candidateSym is TypeSymbol { TypeKind: TypeKind.Interface }
-            or NestedTypeSymbol { TypeKind: TypeKind.Interface };
+        bool candidateIsTrait = candidateSym is TypeSymbol { TypeKind: TypeKind.Trait }
+            or NestedTypeSymbol { TypeKind: TypeKind.Trait };
+
+        if (context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Object, out var objectH) && unwrappedRequired == objectH)
+        {
+            if (unwrappedCandidate.Kind == SymbolKind.GenericParameter)
+                return context.GetGenericParameterSymbol(unwrappedCandidate)?.RequiresSized(context) ?? true;
+            return !candidateIsTrait || IsManagedHandle(context, unwrappedCandidate);
+        }
+
+        if (!visited.Add(candidate))
+            return false;
 
         if (context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Sized, out var sizedH) && unwrappedRequired == sizedH)
         {
             if (unwrappedCandidate.Kind == SymbolKind.GenericParameter)
                 return context.GetGenericParameterSymbol(unwrappedCandidate)?.RequiresSized(context) ?? true;
-            if (!candidateIsInterface)
+            if (!candidateIsTrait)
                 return TypeRef.Resolved(unwrappedCandidate).IsSized(context);
         }
 
@@ -1207,7 +1350,7 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
                 if (gpUnsized.HasExplicitUnsized)
                     return true;
             }
-            else if (!candidateIsInterface)
+            else if (!candidateIsTrait)
             {
                 return TypeRef.Resolved(unwrappedCandidate).IsKnownUnsized(context);
             }
@@ -1215,13 +1358,13 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
 
         if (context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Transfer, out var transferH) && unwrappedRequired == transferH)
         {
-            if (unwrappedCandidate.Kind == SymbolKind.GenericParameter || !candidateIsInterface)
+            if (unwrappedCandidate.Kind == SymbolKind.GenericParameter || !candidateIsTrait)
                 return true;
         }
 
         if (context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Copy, out var copyH) && unwrappedRequired == copyH)
         {
-            if (!candidateIsInterface && unwrappedCandidate.Kind != SymbolKind.GenericParameter)
+            if (!candidateIsTrait && unwrappedCandidate.Kind != SymbolKind.GenericParameter)
             {
                 if (!isInheritedTypeAncestor || context.IsSealedConcreteType(unwrappedCandidate))
                     return new Ownership.OwnershipTypeClassifier(context).Classify(TypeRef.Resolved(unwrappedCandidate)) == Ownership.OwnershipKind.Copy;
@@ -1236,7 +1379,7 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
                 if (context.GetGenericParameterSymbol(unwrappedCandidate)?.RequiresCopy(context) == true)
                     return false;
             }
-            else if (!candidateIsInterface)
+            else if (!candidateIsTrait)
             {
                 if (!isInheritedTypeAncestor || context.IsSealedConcreteType(unwrappedCandidate))
                     return new Ownership.OwnershipTypeClassifier(context).Classify(TypeRef.Resolved(unwrappedCandidate)) == Ownership.OwnershipKind.Move;
@@ -1254,9 +1397,9 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
                         if (constraint.IsResolved && constraint.Handle is { } constraintHandle)
                         {
                             var uc = context.UnwrapAlias(constraintHandle);
-                            bool constraintIsNonInterfaceType = uc.Kind != SymbolKind.GenericParameter &&
-                                context.GetSymbol(uc) is TypeSymbol { TypeKind: not TypeKind.Interface } or NestedTypeSymbol { TypeKind: not TypeKind.Interface };
-                            bool nextInherited = isInheritedTypeAncestor || (constraintIsNonInterfaceType && !context.IsSealedConcreteType(uc));
+                            bool constraintIsNonTraitType = uc.Kind != SymbolKind.GenericParameter &&
+                                context.GetSymbol(uc) is TypeSymbol { TypeKind: not TypeKind.Trait } or NestedTypeSymbol { TypeKind: not TypeKind.Trait };
+                            bool nextInherited = isInheritedTypeAncestor || (constraintIsNonTraitType && !context.IsSealedConcreteType(uc));
                             if (SatisfiesConstraint(context, constraintHandle, required, visited, nextInherited))
                                 return true;
                         }
@@ -1271,8 +1414,8 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
                             if (baseType.IsResolved && baseType.Handle is { } baseHandle)
                             {
                                 var ub = context.UnwrapAlias(baseHandle);
-                                bool baseIsNonInterface = context.GetSymbol(ub) is TypeSymbol { TypeKind: not TypeKind.Interface } or NestedTypeSymbol { TypeKind: not TypeKind.Interface };
-                                if (SatisfiesConstraint(context, baseHandle, required, visited, isInheritedTypeAncestor || baseIsNonInterface))
+                                bool baseIsNonTrait = context.GetSymbol(ub) is TypeSymbol { TypeKind: not TypeKind.Trait } or NestedTypeSymbol { TypeKind: not TypeKind.Trait };
+                                if (SatisfiesConstraint(context, baseHandle, required, visited, isInheritedTypeAncestor || baseIsNonTrait))
                                     return true;
                             }
                         }
@@ -1288,8 +1431,8 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
                             if (baseType.IsResolved && baseType.Handle is { } baseHandle)
                             {
                                 var ub = context.UnwrapAlias(baseHandle);
-                                bool baseIsNonInterface = context.GetSymbol(ub) is TypeSymbol { TypeKind: not TypeKind.Interface } or NestedTypeSymbol { TypeKind: not TypeKind.Interface };
-                                if (SatisfiesConstraint(context, baseHandle, required, visited, isInheritedTypeAncestor || baseIsNonInterface))
+                                bool baseIsNonTrait = context.GetSymbol(ub) is TypeSymbol { TypeKind: not TypeKind.Trait } or NestedTypeSymbol { TypeKind: not TypeKind.Trait };
+                                if (SatisfiesConstraint(context, baseHandle, required, visited, isInheritedTypeAncestor || baseIsNonTrait))
                                     return true;
                             }
                         }
@@ -1344,7 +1487,183 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
         return false;
     }
 
-    /// <summary>Resolves type constraints, target type, and implemented interface bases for an extension symbol.</summary>
+    /// <summary>
+    /// Evaluates whether <paramref name="requiredHandle"/> is the <c>Managed</c> or <c>Unmanaged</c> category marker trait.
+    /// </summary>
+    internal static bool TrySatisfiesCategoryMarkerConstraint(
+        ResolutionContext context,
+        TypeRef argType,
+        SymbolHandle requiredHandle,
+        out bool satisfied)
+    {
+        var unwrappedRequired = context.UnwrapAlias(requiredHandle);
+
+        if (context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Unmanaged, out var unmanagedH) && unwrappedRequired == unmanagedH)
+        {
+            satisfied = !IsManagedType(context, argType);
+            return true;
+        }
+
+        if (context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Managed, out var managedH) && unwrappedRequired == managedH)
+        {
+            satisfied = IsManagedType(context, argType);
+            return true;
+        }
+
+        satisfied = false;
+        return false;
+    }
+
+    /// <summary> Returns whether <paramref name="type"/> is GC-managed (<c>class</c>, <c>managed</c> aggregate/trait, <c>ManagedReference</c>, or managed tuple/array). </summary>
+    internal static bool IsManagedType(ResolutionContext context, TypeRef type, HashSet<SymbolHandle>? visited = null)
+    {
+        if (type.IsError || type.IsUnresolved || type.IsInferred || type.IsLiteral)
+            return false;
+
+        if (type.SpecialType is AliasSemanticType aliasSem)
+            return IsManagedType(context, aliasSem.TargetType, visited);
+
+        if (type.SpecialType is PointerSemanticType or ReferenceSemanticType or FunctionSemanticType)
+            return false;
+
+        if (type.SpecialType is TupleSemanticType tup)
+            return tup.Elements.Any(e => IsManagedType(context, e.Type, visited));
+
+        if (type.SpecialType is ArraySemanticType arr)
+            return IsManagedType(context, arr.ElementType, visited);
+
+        if (type.SpecialType is SliceSemanticType slice)
+            return IsManagedType(context, slice.ElementType, visited);
+
+        if (type.SpecialType is GenericSemanticType gen)
+        {
+            if (IsManagedHandle(context, gen.TargetHandle, visited))
+                return true;
+
+            if (context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.ManagedReference, out var mrefH) && context.UnwrapAlias(gen.TargetHandle) == mrefH)
+                return true;
+            if (context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.MutableManagedReference, out var mmrefH) && context.UnwrapAlias(gen.TargetHandle) == mmrefH)
+                return true;
+
+            return false;
+        }
+
+        if (type.SpecialType is DynSemanticType dynSem)
+            return IsManagedType(context, dynSem.TargetType, visited);
+
+        return type.Handle is { } h && IsManagedHandle(context, h, visited);
+    }
+
+    /// <summary> Returns whether <paramref name="handle"/> identifies a GC-managed type or managed-constrained generic parameter. </summary>
+    internal static bool IsManagedHandle(ResolutionContext context, SymbolHandle handle, HashSet<SymbolHandle>? visited = null)
+    {
+        var unwrapped = context.UnwrapAlias(handle);
+        visited ??= [];
+        if (!visited.Add(unwrapped))
+            return false;
+
+        return context.GetSymbol(unwrapped) switch
+        {
+            TypeSymbol ts => ts.TypeKind == TypeKind.Class || ts.Flags.HasFlag(TypeFlags.Managed),
+            NestedTypeSymbol nts => nts.TypeKind == TypeKind.Class || nts.Flags.HasFlag(TypeFlags.Managed),
+            GenericParameterSymbol gp => gp.RequiresManaged(context),
+            _ => false
+        };
+    }
+
+    /// <summary> Returns whether a constraint target relaxes the default <c>Struct + Unmanaged</c> bound on generic parameters. </summary>
+    internal static bool ConstraintRelaxesUnmanagedDefault(ResolutionContext context, SymbolHandle constraintHandle)
+    {
+        var unwrapped = context.UnwrapAlias(constraintHandle);
+        if (context.DiscoveredIntrinsics.TryGetKind(unwrapped, out var kind) &&
+            kind is IntrinsicTypeKind.Layout or IntrinsicTypeKind.Unsized or IntrinsicTypeKind.Object or IntrinsicTypeKind.Class or IntrinsicTypeKind.Managed)
+        {
+            return true;
+        }
+
+        return context.GetSymbol(unwrapped) switch
+        {
+            TypeSymbol ts => ts.TypeKind == TypeKind.Class || ts.Flags.HasFlag(TypeFlags.Managed),
+            NestedTypeSymbol nts => nts.TypeKind == TypeKind.Class || nts.Flags.HasFlag(TypeFlags.Managed),
+            GenericParameterSymbol gp => gp.RequiresManaged(context) || gp.HasExplicitObject || gp.HasExplicitClass,
+            _ => false
+        };
+    }
+
+    /// <summary> Returns whether an explicit constraint handle binds directly to <c>Managed</c>, <c>Class</c>, a <c>class</c>, or a <c>managed trait</c>. </summary>
+    internal static bool IsManagedConstraintTarget(ResolutionContext context, SymbolHandle constraintHandle)
+    {
+        var unwrapped = context.UnwrapAlias(constraintHandle);
+        if (context.DiscoveredIntrinsics.TryGetKind(unwrapped, out var kind) &&
+            kind is IntrinsicTypeKind.Managed or IntrinsicTypeKind.Class)
+        {
+            return true;
+        }
+
+        return context.GetSymbol(unwrapped) switch
+        {
+            TypeSymbol ts => ts.TypeKind == TypeKind.Class || ts.Flags.HasFlag(TypeFlags.Managed),
+            NestedTypeSymbol nts => nts.TypeKind == TypeKind.Class || nts.Flags.HasFlag(TypeFlags.Managed),
+            _ => false
+        };
+    }
+
+    /// <summary> Returns whether <paramref name="argType"/> satisfies a <c>Struct</c> category bound (value type, primitive, tuple, pointer, reference, or value-constrained generic parameter). </summary>
+    internal static bool IsStructTypeArgument(ResolutionContext context, TypeRef argType)
+    {
+        if (argType.IsError || argType.IsUnresolved || argType.IsInferred || argType.IsLiteral)
+            return true;
+
+        if (argType.SpecialType is AliasSemanticType aliasSem)
+            return IsStructTypeArgument(context, aliasSem.TargetType);
+
+        if (argType.SpecialType is DynSemanticType)
+            return false;
+
+        if (argType.SpecialType is TupleSemanticType or ArraySemanticType or SliceSemanticType or PointerSemanticType or ReferenceSemanticType or FunctionSemanticType)
+            return true;
+
+        if (argType.Handle is not { } h)
+            return true;
+
+        var unwrapped = context.UnwrapAlias(h);
+        return context.GetSymbol(unwrapped) switch
+        {
+            TypeSymbol ts => ts.TypeKind is not (TypeKind.Class or TypeKind.Trait),
+            NestedTypeSymbol nts => nts.TypeKind is not (TypeKind.Class or TypeKind.Trait),
+            GenericParameterSymbol gp => gp.RequiresStruct(context) || (context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Struct, out var structH) && gp.Constraints.Any(c => c.Handle is { } ch && SatisfiesConstraint(context, ch, structH, []))),
+            _ => true
+        };
+    }
+
+    /// <summary> Returns whether <paramref name="argType"/> satisfies a <c>Class</c> category bound (class type excluding <c>Object</c>, or <c>Class</c>-constrained generic parameter). </summary>
+    internal static bool IsClassTypeArgument(ResolutionContext context, TypeRef argType)
+    {
+        if (argType.IsError || argType.IsUnresolved || argType.IsInferred || argType.IsLiteral)
+            return true;
+
+        if (argType.SpecialType is AliasSemanticType aliasSem)
+            return IsClassTypeArgument(context, aliasSem.TargetType);
+
+        if (argType.Handle is not { } h)
+            return false;
+
+        var unwrapped = context.UnwrapAlias(h);
+        if (context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Object, out var objH) && unwrapped == objH)
+            return false;
+
+        return context.GetSymbol(unwrapped) switch
+        {
+            TypeSymbol ts => ts.TypeKind == TypeKind.Class,
+            NestedTypeSymbol nts => nts.TypeKind == TypeKind.Class,
+            GenericParameterSymbol gp => gp.HasExplicitClass ||
+                (context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Class, out var classH) &&
+                 gp.Constraints.Any(c => c.Handle is { } ch && SatisfiesConstraint(context, ch, classH, []))),
+            _ => false
+        };
+    }
+
+    /// <summary>Resolves type constraints, target type, and implemented trait bases for an extension symbol.</summary>
     private void ResolveExtension(ExtensionSymbol ext)
     {
         if (ext.Syntax is null)
@@ -1374,7 +1693,7 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
             {
                 if (b.Handle is { } bHandle && context.GetSymbol(bHandle) is TypeSymbol bTypeSym)
                 {
-                    if (bTypeSym.TypeKind != TypeKind.Interface)
+                    if (bTypeSym.TypeKind != TypeKind.Trait)
                     {
                         var span = ext.Syntax.Base.GetSpan() ?? default;
                         context.Diagnostics.ReportExtensionCannotSpecifyBaseStruct(span, bTypeSym.Name.Text, ext.Syntax.GetSource());
@@ -1382,7 +1701,7 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
                     }
                 }
 
-                ext.BaseInterfaces.Add(b);
+                ext.BaseTraits.Add(b);
             }
         }
     }

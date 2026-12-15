@@ -11,11 +11,11 @@ public sealed class AliasAndReferenceCombinationsTests
         intrinsic attribute OperatorFunction(name: Str&);
 
         [IntrinsicType("Layout")]
-        public interface Layout;
+        public trait Layout;
         [IntrinsicType("Sized")]
-        public interface Sized : Layout;
+        public trait Sized : Layout;
         [IntrinsicType("Unsized")]
-        public interface Unsized : Layout;
+        public trait Unsized : Layout;
 
         [IntrinsicType("UInt8")]
         public struct uint8 { [IntrinsicFunction("UInt8.<u8>")] public literal u8(v: int); }
@@ -31,13 +31,13 @@ public sealed class AliasAndReferenceCombinationsTests
         [IntrinsicType("Metadata")]
         public struct Metadata<T> where T : Layout;
 
-        public interface Arrow<TReturn>
+        public trait Arrow<TReturn>
         {
             [OperatorFunction("IndirectMemberAccess")]
             func Arrow(this&) -> TReturn;
         }
 
-        public interface Deref<TReturn>
+        public trait Deref<TReturn>
         {
             [OperatorFunction("Dereference")]
             func Deref(this&) -> TReturn;
@@ -58,7 +58,7 @@ public sealed class AliasAndReferenceCombinationsTests
         }
 
         [IntrinsicType("Reference")]
-        public struct Reference<T> : ValType, Arrow<T&>, Deref<T&> where T : Layout
+        public struct Reference<T> : Arrow<T&>, Deref<T&> where T : Layout
         {
             raw: nuint;
             metadata: Metadata<T>;
@@ -71,7 +71,7 @@ public sealed class AliasAndReferenceCombinationsTests
         }
 
         [IntrinsicType("MutableReference")]
-        public struct MutableReference<T> : ValType, Arrow<T mut&>, Deref<T mut&> where T : Layout
+        public struct MutableReference<T> : Arrow<T mut&>, Deref<T mut&> where T : Layout
         {
             raw: nuint;
             metadata: Metadata<T>;
@@ -84,7 +84,7 @@ public sealed class AliasAndReferenceCombinationsTests
         }
 
         [IntrinsicType("Pointer")]
-        public struct Pointer<T> : ValType, Arrow<T&>, Deref<T&> where T : Layout
+        public struct Pointer<T> : Arrow<T&>, Deref<T&> where T : Layout
         {
             addr: nuint;
             metadata: Metadata<T>;
@@ -97,7 +97,7 @@ public sealed class AliasAndReferenceCombinationsTests
         }
 
         [IntrinsicType("MutablePointer")]
-        public struct MutablePointer<T> : ValType, Arrow<T mut&>, Deref<T mut&> where T : Layout
+        public struct MutablePointer<T> : Arrow<T mut&>, Deref<T mut&> where T : Layout
         {
             addr: nuint;
             metadata: Metadata<T>;
@@ -109,39 +109,36 @@ public sealed class AliasAndReferenceCombinationsTests
             func Arrow.Arrow(this&) -> T mut&;
         }
 
-        public interface AddressOf<TReturn>
+        public trait AddressOf<TReturn>
         {
             [OperatorFunction("AddressOf")]
             func AddressOf(this&) -> TReturn;
         }
 
-        public interface AddressOfMut<TReturn>
+        public trait AddressOfMut<TReturn>
         {
             [OperatorFunction("AddressOfMut")]
             func AddressOf(this mut&) -> TReturn;
         }
 
-        [IntrinsicType("ValueType")]
-        public unsealed struct ValType : AddressOf<self&>, AddressOfMut<self mut&>
+        [IntrinsicType("Struct")]
+        public unsealed struct Struct : AddressOf<self&>, AddressOfMut<self mut&>
         {
-            [IntrinsicFunction("ValueType.AddressOf()")]
+            [IntrinsicFunction("Struct.AddressOf()")]
             func AddressOf.AddressOf(this&) -> self&;
 
-            [IntrinsicFunction("ValueType.AddressOfMut()")]
+            [IntrinsicFunction("Struct.AddressOfMut()")]
             func AddressOfMut.AddressOf(this mut&) -> self mut&;
         }
 
-        [IntrinsicType("Struct")]
-        public unsealed struct Struct : ValType;
-
-        public interface Callable<TReturn, TParams...>
+        public trait Callable<TReturn, TParams...>
         {
             [OperatorFunction("Callable")]
             func Invoke(this&, args: TParams) -> TReturn;
         }
 
         [IntrinsicType("Function")]
-        public struct Function<TReturn, TParams...> : ValType, Callable<TReturn, TParams...>
+        public struct Function<TReturn, TParams...> : Callable<TReturn, TParams...>
         {
             codeAddress: nuint;
             [IntrinsicFunction("Function.Invoke(TParams...)")]
@@ -294,7 +291,7 @@ public sealed class AliasAndReferenceCombinationsTests
     public void SevenSafeReceiverKinds_AndTwoUnsafeAliasReceiverDiagnostics_MH0592()
     {
         var validSource = Prelude + """
-            public interface IReader
+            public trait IReader
             {
                 func Read(this&) -> Int32;
                 func Write(this mut&, x: Int32) -> ();
@@ -384,7 +381,7 @@ public sealed class AliasAndReferenceCombinationsTests
     }
 
     [Fact]
-    public void Never_HasZeroBases_AndNoInheritedValueType()
+    public void Never_HasZeroBases_AndNoInheritedStruct()
     {
         var compilation = Compilation.FromSource(Prelude);
         Assert.False(compilation.HasErrors, string.Join("\n", compilation.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
@@ -392,10 +389,9 @@ public sealed class AliasAndReferenceCombinationsTests
         var neverSymbol = Assert.Single(compilation.Context.TypeSymbols, s => s.Name.ToString() == "Never");
         Assert.Empty(neverSymbol.BaseTypes);
 
-        var valTypeSymbol = Assert.Single(compilation.Context.TypeSymbols, s => s.Name.ToString() == "ValType");
         var structSymbol = Assert.Single(compilation.Context.TypeSymbols, s => s.Name.ToString() == "Struct");
-        var valTypeHandle = ResolutionContext.GetHandle(valTypeSymbol);
-        Assert.Contains(structSymbol.BaseTypes, b => b.Handle == valTypeHandle);
+        var structHandle = ResolutionContext.GetHandle(structSymbol);
+        Assert.DoesNotContain(neverSymbol.BaseTypes, b => b.Handle == structHandle);
     }
 
     [Fact]
@@ -433,7 +429,7 @@ public sealed class AliasAndReferenceCombinationsTests
     public void PrefixModifier_AliasesInGenericArguments_ReportMH0592()
     {
         var source = Prelude + """
-            public interface Getter<T>
+            public trait Getter<T>
             {
                 func Get() -> T;
             }
@@ -527,7 +523,7 @@ public sealed class AliasAndReferenceCombinationsTests
     {
         var source = Prelude + """
             [IntrinsicType("Enum")]
-            public struct Enum : ValType;
+            public struct Enum;
 
             [IntrinsicType("Optional")]
             public enum Optional<T>
@@ -561,7 +557,7 @@ public sealed class AliasAndReferenceCombinationsTests
     {
         var source = Prelude + """
             [IntrinsicType("Enum")]
-            public struct Enum : ValType;
+            public struct Enum;
 
             [IntrinsicType("Optional")]
             public enum Optional<T>
@@ -581,7 +577,7 @@ public sealed class AliasAndReferenceCombinationsTests
     }
 
     [Fact]
-    public void Deref_And_Arrow_Interfaces_With_Receiver_Parameters()
+    public void Deref_And_Arrow_Traits_With_Receiver_Parameters()
     {
         var source = Prelude + """
             public struct Item
@@ -602,10 +598,10 @@ public sealed class AliasAndReferenceCombinationsTests
     }
 
     [Fact]
-    public void Receiver_Kind_Mismatch_Between_Interface_And_Implementation_Reports_MH0550()
+    public void Receiver_Kind_Mismatch_Between_Trait_And_Implementation_Reports_MH0550()
     {
         var source = Prelude + """
-            public interface IFoo
+            public trait IFoo
             {
                 func Bar(this&) -> Int32;
             }
@@ -632,13 +628,13 @@ public sealed class AliasAndReferenceCombinationsTests
             [IntrinsicType("Bool")]
             public struct Bool;
 
-            public interface LessThanOrEqual<TResult, TRight>
+            public trait LessThanOrEqual<TResult, TRight>
             {
                 [OperatorFunction("LessThanOrEqual")]
                 func LessThanOrEqual(this, rhs: TRight) -> TResult;
             }
 
-            public interface GreaterThanOrEqual<TResult, TRight>
+            public trait GreaterThanOrEqual<TResult, TRight>
             {
                 [OperatorFunction("GreaterThanOrEqual")]
                 func GreaterThanOrEqual(this, rhs: TRight) -> TResult;
@@ -730,14 +726,14 @@ public sealed class AliasAndReferenceCombinationsTests
     public void ExtensionOnMoveReference_SupportsRefAddition_WhileAliasMaterializationOnMoveReportsMH1005()
     {
         const string opsPrelude = Prelude + """
-            [IntrinsicType("Transfer")] public interface Transfer;
-            [IntrinsicType("Move")] public interface Move : Transfer
+            [IntrinsicType("Transfer")] public trait Transfer;
+            [IntrinsicType("Move")] public trait Move : Transfer
             {
                 [OperatorFunction("Move")]
                 func Move(this mut&, src: self mut&) -> () {}
             }
 
-            public interface Addition<TResult, TRight>
+            public trait Addition<TResult, TRight>
             {
                 [OperatorFunction("Addition")]
                 func Add(this, rhs: TRight) -> TResult;
@@ -806,12 +802,12 @@ public sealed class AliasAndReferenceCombinationsTests
                 public second: int32;
             }
 
-            public func GenericValType<T>(mut value: T) -> T mut& where T : ValType
+            public func GenericValType<T>(mut value: T) -> T mut& where T : Struct, Unmanaged
             {
                 return &value;
             }
 
-            public func GenericStruct<T>(value: T) -> T& where T : Struct
+            public func GenericStruct<T>(value: T) -> T& where T : Struct, Unmanaged
             {
                 return &value;
             }
@@ -836,7 +832,7 @@ public sealed class AliasAndReferenceCombinationsTests
                 let rSliceAlias: int32[]& = &sliceAlias;
                 let rSliceRef: int32[]&& = &sliceRef;
                 let rPairRef: Pair&& = &rPair;
-                let pNum: int32* = &num as ValType* as int32*;
+                let pNum: int32* = &num as Struct* as int32*;
                 let rpNum: int32*& = &pNum;
                 let gMut: int32 mut& = GenericValType::<int32>(num);
                 let gPair: Pair& = GenericStruct::<Pair>(pair);
@@ -848,9 +844,9 @@ public sealed class AliasAndReferenceCombinationsTests
         Assert.False(validComp.HasErrors, string.Join("\n", validComp.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
 
         var badNonValType = Compilation.FromSource(CompilerTestBed.FullPrelude + """
-            public interface IPlain { func Ping(this&) -> (); }
+            public trait IPlain { func Ping(this&) -> (); }
             public func BadAddrUnconstrained<T>(x: T) -> T& { return &x; }
-            public func BadAddrInterface(p: IPlain&) -> IPlain&
+            public func BadAddrTrait(p: IPlain&) -> IPlain&
             {
                 let alias: &IPlain = *p;
                 return &alias;
@@ -859,7 +855,7 @@ public sealed class AliasAndReferenceCombinationsTests
         Assert.Equal(2, badNonValType.Diagnostics.Count(d => d.Code == "MH2002"));
 
         var selfDerivedComp = Compilation.FromSource(CompilerTestBed.FullPrelude + """
-            public interface IWrap<T>;
+            public trait IWrap<T>;
             public unsealed struct Node : IWrap<self&>;
             public struct ChildNode : Node;
             """);
@@ -870,7 +866,7 @@ public sealed class AliasAndReferenceCombinationsTests
     public void AliasParameters_ShareReferenceAbiAndSyntax_AndActAsDereferencedAliasesInBody()
     {
         var validSource = CompilerTestBed.FullPrelude + """
-            public interface Addition<TResult, TRight>
+            public trait Addition<TResult, TRight>
             {
                 [OperatorFunction("Addition")]
                 func Add(this, rhs: TRight) -> TResult;
@@ -881,7 +877,7 @@ public sealed class AliasAndReferenceCombinationsTests
                 func Addition.Add(this, rhs: int32) -> int32 { return this; }
             }
 
-            public interface IAdder
+            public trait IAdder
             {
                 func Combine(this&, a: int32&, b: int32 mut&) -> int32;
             }
@@ -957,7 +953,7 @@ public sealed class AliasAndReferenceCombinationsTests
         Assert.Equal("func(Pair mut&, int32) -> int32", mutateFn.Type.ToDisplayString(ctx));
 
         var invalidSource = CompilerTestBed.FullPrelude + """
-            public interface Addition<TResult, TRight>
+            public trait Addition<TResult, TRight>
             {
                 [OperatorFunction("Addition")]
                 func Add(this, rhs: TRight) -> TResult;

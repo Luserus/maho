@@ -1471,7 +1471,7 @@ public sealed partial class ParserTests
         var genHs = Assert.IsType<GenericType>(varHs.Declaration.Type);
         var confArg = Assert.IsType<ConformanceQualifiedType>(genHs.GenericArguments[0]);
         Assert.IsType<SimpleType>(confArg.TargetType);
-        Assert.IsType<ScopeQualifiedType>(confArg.InterfaceType);
+        Assert.IsType<ScopeQualifiedType>(confArg.TraitType);
 
         // (ob as ModA::Bar).Step()
         var varG = Assert.IsType<LocalVariableDeclarationStatement>(body.Locals[7]);

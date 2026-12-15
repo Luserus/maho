@@ -8,7 +8,7 @@ namespace Maho.Tests.Semantics;
 public sealed class ScopedConformanceAndModuleResolutionTests
 {
     private const string SharedIfaceModule = CompilerTestBed.FullPrelude + """
-        public unsealed interface Bar
+        public unsealed trait Bar
         {
             func Baz(this&) -> int32;
         }
@@ -28,7 +28,7 @@ public sealed class ScopedConformanceAndModuleResolutionTests
     public void DefaultBaseListVisibility_IsPublic_AcrossModules()
     {
         var modA = Compilation.FromSource(CompilerTestBed.FullPrelude + """
-            public interface Greetable
+            public trait Greetable
             {
                 func Greet(this&) -> int32;
             }
@@ -64,10 +64,10 @@ public sealed class ScopedConformanceAndModuleResolutionTests
     }
 
     [Fact]
-    public void SingleDefinitionDuplicateInterface_ReportsMH0565()
+    public void SingleDefinitionDuplicateTrait_ReportsMH0565()
     {
         var onStruct = Compilation.FromSource(CompilerTestBed.FullPrelude + """
-            public interface Bar { func Baz(this&) -> int32; }
+            public trait Bar { func Baz(this&) -> int32; }
 
             public struct Foo : private Bar, public Bar
             {
@@ -93,7 +93,7 @@ public sealed class ScopedConformanceAndModuleResolutionTests
     public void MultipleNonPrivateConformancesInSameModule_ReportMH0565()
     {
         var structAndExt = Compilation.FromSource(CompilerTestBed.FullPrelude + """
-            public interface Bar { func Baz(this&) -> int32; }
+            public trait Bar { func Baz(this&) -> int32; }
 
             public struct Foo : Bar
             {
@@ -152,7 +152,7 @@ public sealed class ScopedConformanceAndModuleResolutionTests
         var barSym = compilation.Context.TypeSymbols.Single(t => t.Name.Text == "Bar");
         var barHandle = ResolutionContext.GetHandle(barSym);
         var fooConfs = compilation.Context.Conformances
-            .Where(c => c.TargetType.ToDisplayString(compilation.Context) == "Foo" && c.InterfaceHandle == barHandle)
+            .Where(c => c.TargetType.ToDisplayString(compilation.Context) == "Foo" && c.TraitHandle == barHandle)
             .ToList();
         Assert.Equal(2, fooConfs.Count);
         Assert.NotSame(fooConfs[0], fooConfs[1]);
@@ -165,7 +165,7 @@ public sealed class ScopedConformanceAndModuleResolutionTests
     public void PrivateConformance_StrictlyBodyScoped_ShadowsOuterAndRejectsOutside_MH0566()
     {
         var shadowsOuter = Compilation.FromSource(CompilerTestBed.FullPrelude + """
-            public interface Bar { func Baz(this&) -> int32; }
+            public trait Bar { func Baz(this&) -> int32; }
 
             public struct Foo : Bar
             {
@@ -197,7 +197,7 @@ public sealed class ScopedConformanceAndModuleResolutionTests
         var barSym = shadowsOuter.Context.TypeSymbols.Single(t => t.Name.Text == "Bar");
         var barHandle = ResolutionContext.GetHandle(barSym);
         var fooConfs = shadowsOuter.Context.Conformances
-            .Where(c => c.TargetType.ToDisplayString(shadowsOuter.Context) == "Foo" && c.InterfaceHandle == barHandle)
+            .Where(c => c.TargetType.ToDisplayString(shadowsOuter.Context) == "Foo" && c.TraitHandle == barHandle)
             .ToList();
         Assert.Equal(2, fooConfs.Count);
         var publicConf = fooConfs.Single(c => c.Accessibility == Accessibility.Public);
@@ -227,10 +227,10 @@ public sealed class ScopedConformanceAndModuleResolutionTests
     }
 
     [Fact]
-    public void LowerVisibilityConformanceReturn_WithoutDyn_Succeeds_WhileDynOnInterface_ReportsMH0583()
+    public void LowerVisibilityConformanceReturn_WithoutDyn_Succeeds_WhileDynOnTrait_ReportsMH0583()
     {
         var validReturn = Compilation.FromSource(CompilerTestBed.FullPrelude + """
-            public interface Bar { func Baz(this&) -> int32; }
+            public trait Bar { func Baz(this&) -> int32; }
 
             public struct Foo : Bar
             {
@@ -249,8 +249,8 @@ public sealed class ScopedConformanceAndModuleResolutionTests
 
         Assert.False(validReturn.HasErrors, string.Join("\n", validReturn.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
 
-        var badDynOnInterface = Compilation.FromSource(CompilerTestBed.FullPrelude + """
-            public interface Bar { func Baz(this&) -> int32; }
+        var badDynOnTrait = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+            public trait Bar { func Baz(this&) -> int32; }
 
             public struct Foo : Bar
             {
@@ -268,8 +268,8 @@ public sealed class ScopedConformanceAndModuleResolutionTests
             }
             """);
 
-        Assert.True(badDynOnInterface.HasErrors);
-        Assert.Contains(badDynOnInterface.Diagnostics, d => d.Code == "MH0583");
+        Assert.True(badDynOnTrait.HasErrors);
+        Assert.Contains(badDynOnTrait.Diagnostics, d => d.Code == "MH0583");
     }
 
     [Fact]
@@ -573,7 +573,7 @@ public sealed class ScopedConformanceAndModuleResolutionTests
     }
 
     [Fact]
-    public void ClosedModifier_NonInterfaceInheritanceRules_EnforcedSameModuleAndCrossModule()
+    public void ClosedModifier_NonTraitInheritanceRules_EnforcedSameModuleAndCrossModule()
     {
         var libMod = Compilation.FromSource(CompilerTestBed.FullPrelude + """
             public struct SealedBase
@@ -651,20 +651,20 @@ public sealed class ScopedConformanceAndModuleResolutionTests
     }
 
     [Fact]
-    public void ClosedModifier_InterfaceDefaultsRedundantClosedAndCrossModule_BehaveAsSpecified()
+    public void ClosedModifier_TraitDefaultsRedundantClosedAndCrossModule_BehaveAsSpecified()
     {
         var libMod = Compilation.FromSource(CompilerTestBed.FullPrelude + """
-            public interface DefaultClosedIface
+            public trait DefaultClosedIface
             {
                 func Foo(this&) -> int32;
             }
 
-            public closed interface RedundantClosedIface
+            public closed trait RedundantClosedIface
             {
                 func Bar(this&) -> int32;
             }
 
-            public unsealed interface OpenIface
+            public unsealed trait OpenIface
             {
                 func Baz(this&) -> int32;
             }
@@ -689,12 +689,12 @@ public sealed class ScopedConformanceAndModuleResolutionTests
             "LibIfaceMod.mh",
             new CompilationOptions { ModuleName = "LibIfaceMod" });
 
-        // Redundant 'closed' on an interface must produce zero diagnostics (neither errors nor warnings).
+        // Redundant 'closed' on an trait must produce zero diagnostics (neither errors nor warnings).
         Assert.False(libMod.HasErrors, string.Join("\n", libMod.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
         Assert.Empty(libMod.Diagnostics);
 
         var crossModOpenOk = Compilation.FromSource("""
-            public interface SubOpen : OpenIface
+            public trait SubOpen : OpenIface
             {
                 func Extra(this&) -> int32;
             }
@@ -726,7 +726,7 @@ public sealed class ScopedConformanceAndModuleResolutionTests
                 func DefaultClosedIface.Foo(this&) -> int32 { return 1; }
             }
 
-            public interface BadSubIface : RedundantClosedIface;
+            public trait BadSubIface : RedundantClosedIface;
 
             public extension CrossExtTarget : DefaultClosedIface
             {
@@ -779,7 +779,7 @@ public sealed class ScopedConformanceAndModuleResolutionTests
         Assert.False(validConsumer.HasErrors, string.Join("\n", validConsumer.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
 
         var badExplicitIntrinsics = Compilation.FromSource("""
-            public struct BadVal : ValType;
+            public struct BadVal : Struct;
             public struct BadStruct : Struct;
             public struct BadEnum : Enum;
             public struct BadSized : Sized;

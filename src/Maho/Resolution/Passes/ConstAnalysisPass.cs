@@ -1247,13 +1247,13 @@ internal sealed class ConstAnalysisPass : ResolutionPass
         if (dtorOps.Count == 0)
             return false;
 
-        var dtorIfaceHandles = dtorOps.Select(static op => op.InterfaceHandle).ToHashSet();
+        var dtorIfaceHandles = dtorOps.Select(static op => op.TraitHandle).ToHashSet();
         var dtorMethodHandles = dtorOps.Select(static op => op.MethodHandle).ToHashSet();
 
         foreach (var conf in context.Conformances)
         {
             if (conf.TargetType.Handle is { } th && context.UnwrapAlias(th) == typeHandle &&
-                dtorIfaceHandles.Contains(context.UnwrapAlias(conf.InterfaceType.Handle ?? default)))
+                dtorIfaceHandles.Contains(context.UnwrapAlias(conf.TraitType.Handle ?? default)))
             {
                 foreach (var kv in conf.MethodMap)
                 {

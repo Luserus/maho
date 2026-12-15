@@ -9,11 +9,11 @@ public sealed class ForLoopAndIteratorTests
         intrinsic attribute OperatorFunction(name: Str&);
 
         [IntrinsicType("Layout")]
-        public interface Layout;
+        public trait Layout;
         [IntrinsicType("Sized")]
-        public interface Sized : Layout;
+        public trait Sized : Layout;
         [IntrinsicType("Unsized")]
-        public interface Unsized : Layout;
+        public trait Unsized : Layout;
 
         [IntrinsicType("UInt8")]
         public struct uint8 { [IntrinsicFunction("UInt8.<u8>")] public literal u8(v: int); }
@@ -31,20 +31,20 @@ public sealed class ForLoopAndIteratorTests
         [IntrinsicType("Metadata")]
         public struct Metadata<T> where T : Layout;
 
-        public interface Deref<TReturn>
+        public trait Deref<TReturn>
         {
             [OperatorFunction("Dereference")]
             func Deref(this&) -> TReturn;
         }
 
-        public interface Arrow<TReturn>
+        public trait Arrow<TReturn>
         {
             [OperatorFunction("IndirectMemberAccess")]
             func Arrow(this&) -> TReturn;
         }
 
         [IntrinsicType("Reference")]
-        public struct Reference<T> : ValType, Arrow<T&>, Deref<T&> where T : Layout
+        public struct Reference<T> : Arrow<T&>, Deref<T&> where T : Layout
         {
             public raw: nuint;
             public metadata: Metadata<T>;
@@ -57,7 +57,7 @@ public sealed class ForLoopAndIteratorTests
         }
 
         [IntrinsicType("MutableReference")]
-        public struct MutableReference<T> : ValType, Arrow<T mut&>, Deref<T mut&> where T : Layout
+        public struct MutableReference<T> : Arrow<T mut&>, Deref<T mut&> where T : Layout
         {
             public raw: nuint;
             public metadata: Metadata<T>;
@@ -101,39 +101,36 @@ public sealed class ForLoopAndIteratorTests
         }
 
         [IntrinsicType("Pointer")]
-        public struct Pointer<T> : ValType where T : Layout
+        public struct Pointer<T> where T : Layout
         {
             addr: nuint;
             metadata: Metadata<T>;
         }
 
-        public interface AddressOf<TReturn>
+        public trait AddressOf<TReturn>
         {
             [OperatorFunction("AddressOf")]
             func AddressOf(this&) -> TReturn;
         }
 
-        public interface AddressOfMut<TReturn>
+        public trait AddressOfMut<TReturn>
         {
             [OperatorFunction("AddressOfMut")]
             func AddressOf(this mut&) -> TReturn;
         }
 
-        [IntrinsicType("ValueType")]
-        public unsealed struct ValType : AddressOf<self&>, AddressOfMut<self mut&>
+        [IntrinsicType("Struct")]
+        public unsealed struct Struct : AddressOf<self&>, AddressOfMut<self mut&>
         {
-            [IntrinsicFunction("ValueType.AddressOf()")]
+            [IntrinsicFunction("Struct.AddressOf()")]
             func AddressOf.AddressOf(this&) -> self&;
 
-            [IntrinsicFunction("ValueType.AddressOfMut()")]
+            [IntrinsicFunction("Struct.AddressOfMut()")]
             func AddressOfMut.AddressOf(this mut&) -> self mut&;
         }
 
-        [IntrinsicType("Struct")]
-        public unsealed struct Struct : ValType;
-
         [IntrinsicType("Array")]
-        public struct Array<T, N : int, D : int = 1> : ValType, Iterable<T, SliceIterator<T, D>>
+        public struct Array<T, N : int, D : int = 1> : Iterable<T, SliceIterator<T, D>>
         {
             [IntrinsicFunction("Array.AsSlice()")]
             public func AsSlice(this&) -> T[]&;
@@ -144,14 +141,14 @@ public sealed class ForLoopAndIteratorTests
             }
         }
 
-        public interface Callable<TReturn, TParams...>
+        public trait Callable<TReturn, TParams...>
         {
             [OperatorFunction("Callable")]
             func Invoke(this&, args: TParams) -> TReturn;
         }
 
         [IntrinsicType("Function")]
-        public struct Function<TReturn, TParams...> : ValType, Callable<TReturn, TParams...>
+        public struct Function<TReturn, TParams...> : Callable<TReturn, TParams...>
         {
             codeAddress: nuint;
             [IntrinsicFunction("Function.Invoke(TParams...)")]
@@ -159,26 +156,26 @@ public sealed class ForLoopAndIteratorTests
         }
 
 
-        public interface Deconstruct<T...>
+        public trait Deconstruct<T...>
         {
             [OperatorFunction("Deconstruct")]
             func Deconstruct(this&) -> (T...);
         }
 
         [IntrinsicType("Tuple")]
-        public struct Tuple<T...> : ValType, Deconstruct<T...>
+        public struct Tuple<T...> : Deconstruct<T...>
         {
             [IntrinsicFunction("Tuple.Deconstruct()")]
             func Deconstruct.Deconstruct(this&) -> (T...);
         }
 
-        public interface Iterable<TItem, TIterator>
+        public trait Iterable<TItem, TIterator>
         {
             [OperatorFunction("Iterable")]
             func Iterate(this&) -> TIterator;
         }
 
-        public interface Iterator<TItem>
+        public trait Iterator<TItem>
         {
             [OperatorFunction("Iterator")]
             func Next(this mut&) -> TItem;

@@ -374,7 +374,7 @@ public sealed class ConstEvaluatorTests
         var okComp = Compilation.FromSource($$"""
             {{Prelude}}
 
-            public interface Neg<T> { [OperatorFunction("UnaryNegation")] func Neg(this) -> T; }
+            public trait Neg<T> { [OperatorFunction("UnaryNegation")] func Neg(this) -> T; }
 
             public struct Counter : Add<Counter>, Neg<Counter>
             {

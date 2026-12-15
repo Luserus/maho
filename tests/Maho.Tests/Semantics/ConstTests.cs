@@ -167,7 +167,7 @@ public sealed class ConstTests
             }
 
             public constonly enum MetaKind { A, B }
-            public constonly interface IMeta;
+            public constonly trait IMeta;
 
             public const func TopConstFn() -> int32 { return 42i32; }
 

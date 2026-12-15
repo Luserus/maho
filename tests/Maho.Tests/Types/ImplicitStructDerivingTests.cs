@@ -23,9 +23,9 @@ public sealed class ImplicitStructDerivingTests
     public void UserStruct_ImplicitlyDerivesFromStruct_WhenIntrinsicExists()
     {
         var compilation = Compilation.FromSource("""
-            [IntrinsicType("Layout")] public interface Layout;
-            [IntrinsicType("Sized")] public interface Sized : Layout;
-            [IntrinsicType("Unsized")] public interface Unsized : Layout;
+            [IntrinsicType("Layout")] public trait Layout;
+            [IntrinsicType("Sized")] public trait Sized : Layout;
+            [IntrinsicType("Unsized")] public trait Unsized : Layout;
 
             intrinsic attribute IntrinsicType(name: Str&);
 
@@ -38,11 +38,8 @@ public sealed class ImplicitStructDerivingTests
             [IntrinsicType("Reference")] public struct Reference<T> where T : Layout { raw: nuint; metadata: Metadata<T>; }
             [IntrinsicType("Str")] public struct Str { data: uint8[]; }
 
-            [IntrinsicType("ValueType")]
-            public struct ValType;
-
             [IntrinsicType("Struct")]
-            public struct Struct : ValType;
+            public struct Struct;
 
             public struct UserPoint;
             """);
@@ -50,11 +47,10 @@ public sealed class ImplicitStructDerivingTests
         Assert.False(compilation.HasErrors);
         var context = compilation.Context!;
 
-        Assert.True(context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.ValueType, out var hValType));
         Assert.True(context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Struct, out var hStruct));
 
         var structSym = Assert.Single(context.TypeSymbols, t => t.Name.ToString() == "Struct");
-        Assert.Contains(TypeRef.Resolved(hValType), structSym.BaseTypes);
+        Assert.Empty(structSym.BaseTypes);
 
         var userPointSym = Assert.Single(context.TypeSymbols, t => t.Name.ToString() == "UserPoint");
         Assert.Contains(TypeRef.Resolved(hStruct), userPointSym.BaseTypes);
@@ -62,12 +58,12 @@ public sealed class ImplicitStructDerivingTests
     }
 
     [Fact]
-    public void Hierarchy_Struct_DerivesFromValueType()
+    public void Hierarchy_Struct_DerivesFromObjectWhenDeclared()
     {
         var compilation = Compilation.FromSource("""
-            [IntrinsicType("Layout")] public interface Layout;
-            [IntrinsicType("Sized")] public interface Sized : Layout;
-            [IntrinsicType("Unsized")] public interface Unsized : Layout;
+            [IntrinsicType("Layout")] public trait Layout;
+            [IntrinsicType("Sized")] public trait Sized : Layout;
+            [IntrinsicType("Unsized")] public trait Unsized : Layout;
 
             intrinsic attribute IntrinsicType(name: Str&);
 
@@ -80,28 +76,28 @@ public sealed class ImplicitStructDerivingTests
             [IntrinsicType("Reference")] public struct Reference<T> where T : Layout { raw: nuint; metadata: Metadata<T>; }
             [IntrinsicType("Str")] public struct Str { data: uint8[]; }
 
-            [IntrinsicType("ValueType")]
-            public struct ValType;
+            [IntrinsicType("Object")]
+            public unsealed class Object;
 
             [IntrinsicType("Struct")]
-            public struct Struct : ValType;
+            public struct Struct;
             """);
 
         Assert.False(compilation.HasErrors);
         var context = compilation.Context!;
 
-        Assert.True(context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.ValueType, out var hValType));
+        Assert.True(context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Object, out var hObject));
         var structSym = Assert.Single(context.TypeSymbols, t => t.Name.ToString() == "Struct");
-        Assert.Contains(TypeRef.Resolved(hValType), structSym.BaseTypes);
+        Assert.Contains(TypeRef.Resolved(hObject), structSym.BaseTypes);
     }
 
     [Fact]
     public void Hierarchy_Enum_DerivesFromValType_AndUserEnumDerivesFromEnum()
     {
         var compilation = Compilation.FromSource("""
-            [IntrinsicType("Layout")] public interface Layout;
-            [IntrinsicType("Sized")] public interface Sized : Layout;
-            [IntrinsicType("Unsized")] public interface Unsized : Layout;
+            [IntrinsicType("Layout")] public trait Layout;
+            [IntrinsicType("Sized")] public trait Sized : Layout;
+            [IntrinsicType("Unsized")] public trait Unsized : Layout;
 
             intrinsic attribute IntrinsicType(name: Str&);
 
@@ -114,14 +110,11 @@ public sealed class ImplicitStructDerivingTests
             [IntrinsicType("Reference")] public struct Reference<T> where T : Layout { raw: nuint; metadata: Metadata<T>; }
             [IntrinsicType("Str")] public struct Str { data: uint8[]; }
 
-            [IntrinsicType("ValueType")]
-            public struct ValType;
-
             [IntrinsicType("Struct")]
-            public struct Struct : ValType;
+            public struct Struct;
 
             [IntrinsicType("Enum")]
-            public struct Enum : ValType;
+            public struct Enum;
 
             public enum Color
             {
@@ -134,7 +127,7 @@ public sealed class ImplicitStructDerivingTests
         Assert.False(compilation.HasErrors);
         var context = compilation.Context!;
 
-        Assert.True(context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.ValueType, out var hValType));
+        Assert.True(context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Struct, out var hValType));
         Assert.True(context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Enum, out var hEnum));
 
         var enumSym = Assert.Single(context.TypeSymbols, t => t.Name.ToString() == "Enum");

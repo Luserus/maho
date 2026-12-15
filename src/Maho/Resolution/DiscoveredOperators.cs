@@ -6,16 +6,16 @@ using Maho.Text;
 namespace Maho.Resolution;
 
 /// <summary>
-/// Represents a discovered operator method declaration found on an operator interface.
+/// Represents a discovered operator method declaration found on an operator trait.
 /// </summary>
 /// <param name="Kind">The operator classification kind.</param>
-/// <param name="InterfaceHandle">The handle of the enclosing operator interface.</param>
+/// <param name="TraitHandle">The handle of the enclosing operator trait.</param>
 /// <param name="MethodHandle">The handle of the operator method itself.</param>
 /// <param name="Span">Source text span of the operator declaration.</param>
 /// <param name="Source">Source text where the operator is declared.</param>
 internal readonly record struct DiscoveredOperatorMethod(
     OperatorKind Kind,
-    SymbolHandle InterfaceHandle,
+    SymbolHandle TraitHandle,
     SymbolHandle MethodHandle,
     TextSpan Span,
     SourceText? Source)
@@ -25,7 +25,7 @@ internal readonly record struct DiscoveredOperatorMethod(
 }
 
 /// <summary>
-/// Thread-safe registry that stores all discovered operator interface methods across the compilation.
+/// Thread-safe registry that stores all discovered operator trait methods across the compilation.
 /// Populated during <see cref="Passes.IntrinsicDiscoveryPass"/> and queried during expression resolution.
 /// </summary>
 internal sealed class DiscoveredOperators
@@ -118,7 +118,7 @@ internal sealed class DiscoveredOperators
     /// <summary>
     /// Registers a discovered operator method by its classified <see cref="OperatorKind"/>.
     /// </summary>
-    public void Register(OperatorKind kind, SymbolHandle interfaceHandle, SymbolHandle methodHandle, TextSpan span, SourceText? source)
+    public void Register(OperatorKind kind, SymbolHandle traitHandle, SymbolHandle methodHandle, TextSpan span, SourceText? source)
     {
         if (!operatorsByKind.TryGetValue(kind, out var list))
         {
@@ -126,16 +126,16 @@ internal sealed class DiscoveredOperators
             operatorsByKind[kind] = list;
         }
 
-        list.Add(new DiscoveredOperatorMethod(kind, interfaceHandle, methodHandle, span, source));
+        list.Add(new DiscoveredOperatorMethod(kind, traitHandle, methodHandle, span, source));
     }
 
     /// <summary>
     /// Registers a discovered operator method by its string name (e.g. "Addition", "Callable").
     /// </summary>
-    public void Register(string fullName, SymbolHandle interfaceHandle, SymbolHandle methodHandle, TextSpan span, SourceText? source)
+    public void Register(string fullName, SymbolHandle traitHandle, SymbolHandle methodHandle, TextSpan span, SourceText? source)
     {
         if (KnownIntrinsics.TryGetOperatorKind(fullName, out var kind))
-            Register(kind, interfaceHandle, methodHandle, span, source);
+            Register(kind, traitHandle, methodHandle, span, source);
     }
 
     /// <summary>

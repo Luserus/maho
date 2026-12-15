@@ -51,6 +51,9 @@ public sealed class MahoProjectConfiguration
     /// <summary> Whether implicit top-level statements are allowed for the project's entry file. </summary>
     public bool? ImplicitTopLevel { get; init; }
 
+    /// <summary> Whether managed types and GC runtime usage are permitted. </summary>
+    public bool? AllowManaged { get; init; }
+
     /// <summary> Whether compiler warnings are treated as errors. </summary>
     public bool? WarningsAsErrors { get; init; }
 

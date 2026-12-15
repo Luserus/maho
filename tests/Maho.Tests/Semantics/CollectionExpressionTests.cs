@@ -11,11 +11,11 @@ public sealed class CollectionExpressionTests
         intrinsic attribute OperatorFunction(name: Str&);
 
         [IntrinsicType("Layout")]
-        public interface Layout;
+        public trait Layout;
         [IntrinsicType("Sized")]
-        public interface Sized : Layout;
+        public trait Sized : Layout;
         [IntrinsicType("Unsized")]
-        public interface Unsized : Layout;
+        public trait Unsized : Layout;
 
         [IntrinsicType("UInt8")]
         public struct uint8 { [IntrinsicFunction("UInt8.<u8>")] public literal u8(v: int); }
@@ -58,23 +58,20 @@ public sealed class CollectionExpressionTests
             metadata: Metadata<T>;
         }
 
-        [IntrinsicType("ValueType")]
-        public struct ValType;
-
         [IntrinsicType("Struct")]
-        public struct Struct : ValType;
+        public struct Struct;
 
         [IntrinsicType("Array")]
-        public struct Array<T, N : int, D : int = 1> : ValType;
+        public struct Array<T, N : int, D : int = 1>;
 
-        public interface Callable<TReturn, TParams...>
+        public trait Callable<TReturn, TParams...>
         {
             [OperatorFunction("Callable")]
             func Invoke(this&, args: TParams) -> TReturn;
         }
 
         [IntrinsicType("Function")]
-        public struct Function<TReturn, TParams...> : ValType, Callable<TReturn, TParams...>
+        public struct Function<TReturn, TParams...> : Callable<TReturn, TParams...>
         {
             codeAddress: nuint;
             [IntrinsicFunction("Function.Invoke(TParams...)")]
@@ -112,11 +109,11 @@ public sealed class CollectionExpressionTests
             intrinsic attribute OperatorFunction(name: Str&);
 
             [IntrinsicType("Layout")]
-            public interface Layout;
+            public trait Layout;
             [IntrinsicType("Sized")]
-            public interface Sized : Layout;
+            public trait Sized : Layout;
             [IntrinsicType("Unsized")]
-            public interface Unsized : Layout;
+            public trait Unsized : Layout;
 
             [IntrinsicType("UInt8")]
             public struct uint8;
@@ -155,11 +152,8 @@ public sealed class CollectionExpressionTests
                 metadata: Metadata<T>;
             }
 
-            [IntrinsicType("ValueType")]
-            public struct ValType;
-
             [IntrinsicType("Struct")]
-            public struct Struct : ValType;
+            public struct Struct;
             """;
 
         var compilation = Compilation.FromSource(PreludeWithoutArray + """
@@ -252,7 +246,7 @@ public sealed class CollectionExpressionTests
     public void CollectionExpression_TargetTypedContract_Succeeds()
     {
         var compilation = Compilation.FromSource(Prelude + """
-            public interface Collection<TKey, TValue>
+            public trait Collection<TKey, TValue>
             {
                 [OperatorFunction("CollectionAdd")]
                 func Add(this mut&, key: TKey, value: TValue) -> ();
@@ -276,7 +270,7 @@ public sealed class CollectionExpressionTests
     public void CollectionExpression_MissingCollectionContract_ReportsMH0570()
     {
         var compilation = Compilation.FromSource(Prelude + """
-            public interface Collection<T>
+            public trait Collection<T>
             {
                 [OperatorFunction("CollectionAdd")]
                 func Add(this mut&, item: T) -> ();
@@ -298,7 +292,7 @@ public sealed class CollectionExpressionTests
     public void CollectionExpression_WithTrailer_WithoutCollectionWith_ReportsMH0569()
     {
         var compilation = Compilation.FromSource(Prelude + """
-            public interface Collection<T>
+            public trait Collection<T>
             {
                 [OperatorFunction("CollectionAdd")]
                 func Add(this mut&, item: T) -> ();
@@ -323,13 +317,13 @@ public sealed class CollectionExpressionTests
     public void CollectionExpression_WithTrailer_WithCollectionWith_Succeeds()
     {
         var compilation = Compilation.FromSource(Prelude + """
-            public interface Collection<T>
+            public trait Collection<T>
             {
                 [OperatorFunction("CollectionAdd")]
                 func Add(this mut&, item: T) -> ();
             }
 
-            public interface CollectionWith<TCount>
+            public trait CollectionWith<TCount>
             {
                 [OperatorFunction("CollectionWith")]
                 func With(this mut&, capacity: TCount) -> ();

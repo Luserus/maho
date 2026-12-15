@@ -389,7 +389,7 @@ internal sealed class VisibilityAnalysisPass : ResolutionPass
 
             case TypeAsExpression typeAs:
                 CheckTypeSyntaxAccessibility(typeAs.TargetType);
-                CheckTypeSyntaxAccessibility(typeAs.InterfaceType);
+                CheckTypeSyntaxAccessibility(typeAs.TraitType);
                 break;
 
             case NamedExpression named:
@@ -588,9 +588,9 @@ internal sealed class VisibilityAnalysisPass : ResolutionPass
             return IsFieldAccessibleFrom(context, field, currentType, currentExtension);
 
         if (targetSymbol is PropertySymbol prop &&
-            !prop.Flags.HasFlag(FunctionFlags.InterfaceScoped) &&
-            prop.ExplicitInterfaceName is null &&
-            !(prop.Parent is { } ph && context.GetSymbol(ph) is TypeSymbol { TypeKind: TypeKind.Interface } or NestedTypeSymbol { TypeKind: TypeKind.Interface }))
+            !prop.Flags.HasFlag(FunctionFlags.TraitScoped) &&
+            prop.ExplicitTraitName is null &&
+            !(prop.Parent is { } ph && context.GetSymbol(ph) is TypeSymbol { TypeKind: TypeKind.Trait } or NestedTypeSymbol { TypeKind: TypeKind.Trait }))
         {
             var getterAcc = GetFunctionAccessibility(prop.GetterFlags, isTopLevel: false);
             var setterAcc = GetFunctionAccessibility(prop.SetterFlags, isTopLevel: false);
@@ -830,36 +830,36 @@ internal sealed class VisibilityAnalysisPass : ResolutionPass
     }
 
     /// <summary>
-    /// Computes the declared <see cref="Accessibility"/> of <paramref name="symbol"/>, accounting for interface-scoped members and enum parent types.
+    /// Computes the declared <see cref="Accessibility"/> of <paramref name="symbol"/>, accounting for trait-scoped members and enum parent types.
     /// </summary>
     private static Accessibility GetAccessibility(Symbol symbol, ResolutionContext context)
     {
         if (symbol is MethodSymbol ms)
         {
-            if (ms.Flags.HasFlag(FunctionFlags.InterfaceScoped) || ms.ExplicitInterfaceName is not null)
-                return GetInterfaceScopedAccessibility(symbol, ms.Parent, context);
+            if (ms.Flags.HasFlag(FunctionFlags.TraitScoped) || ms.ExplicitTraitName is not null)
+                return GetTraitScopedAccessibility(symbol, ms.Parent, context);
 
             if (ms.Parent is { } ifaceH)
             {
                 var ifaceSym = context.GetSymbol(ifaceH);
-                if (ifaceSym is TypeSymbol { TypeKind: TypeKind.Interface } ts)
+                if (ifaceSym is TypeSymbol { TypeKind: TypeKind.Trait } ts)
                     return GetTypeAccessibility(ts.Flags, isTopLevel: true);
-                if (ifaceSym is NestedTypeSymbol { TypeKind: TypeKind.Interface } nts)
+                if (ifaceSym is NestedTypeSymbol { TypeKind: TypeKind.Trait } nts)
                     return GetTypeAccessibility(nts.Flags, isTopLevel: false);
             }
         }
 
         if (symbol is PropertySymbol ifaceProp)
         {
-            if (ifaceProp.Flags.HasFlag(FunctionFlags.InterfaceScoped) || ifaceProp.ExplicitInterfaceName is not null)
-                return GetInterfaceScopedAccessibility(symbol, ifaceProp.Parent, context);
+            if (ifaceProp.Flags.HasFlag(FunctionFlags.TraitScoped) || ifaceProp.ExplicitTraitName is not null)
+                return GetTraitScopedAccessibility(symbol, ifaceProp.Parent, context);
 
             if (ifaceProp.Parent is { } ifacePropH)
             {
                 var ifacePropSym = context.GetSymbol(ifacePropH);
-                if (ifacePropSym is TypeSymbol { TypeKind: TypeKind.Interface } ts)
+                if (ifacePropSym is TypeSymbol { TypeKind: TypeKind.Trait } ts)
                     return GetTypeAccessibility(ts.Flags, isTopLevel: true);
-                if (ifacePropSym is NestedTypeSymbol { TypeKind: TypeKind.Interface } nts)
+                if (ifacePropSym is NestedTypeSymbol { TypeKind: TypeKind.Trait } nts)
                     return GetTypeAccessibility(nts.Flags, isTopLevel: false);
             }
         }
@@ -884,9 +884,9 @@ internal sealed class VisibilityAnalysisPass : ResolutionPass
     }
 
     /// <summary>
-    /// Resolves the effective accessibility of an interface-scoped member from its conformance or parent type/extension.
+    /// Resolves the effective accessibility of an trait-scoped member from its conformance or parent type/extension.
     /// </summary>
-    private static Accessibility GetInterfaceScopedAccessibility(
+    private static Accessibility GetTraitScopedAccessibility(
         Symbol symbol,
         SymbolHandle? parentHandle,
         ResolutionContext context)

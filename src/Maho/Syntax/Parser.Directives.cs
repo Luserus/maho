@@ -56,18 +56,24 @@ internal sealed partial class Parser
                     continue;
                 }
 
-                if (pragma.Name.Value != "toplevel")
+                if (pragma.Name.Value == "toplevel")
                 {
-                    diagnostics.ReportExpectedToken(pragma.Name.Span, "'toplevel'", GetTokenDisplay(pragma.Name), "for the pragma name");
-                    continue;
+                    if (pragma.Value.Value == "enable")
+                        topLevelStatementsEnabled = true;
+                    else if (pragma.Value.Value == "disable")
+                        topLevelStatementsEnabled = false;
+                    else
+                        diagnostics.ReportExpectedToken(pragma.Value.Span, "'enable' or 'disable'", GetTokenDisplay(pragma.Value), "for '#pragma toplevel'");
                 }
-
-                if (pragma.Value.Value == "enable")
-                    topLevelStatementsEnabled = true;
-                else if (pragma.Value.Value == "disable")
-                    topLevelStatementsEnabled = false;
+                else if (pragma.Name.Value == "managed")
+                {
+                    if (pragma.Value.Value is not ("enable" or "disable" or "disabled"))
+                        diagnostics.ReportExpectedToken(pragma.Value.Span, "'enable' or 'disable'", GetTokenDisplay(pragma.Value), "for '#pragma managed'");
+                }
                 else
-                    diagnostics.ReportExpectedToken(pragma.Value.Span, "'enable' or 'disable'", GetTokenDisplay(pragma.Value), "for '#pragma toplevel'");
+                {
+                    diagnostics.ReportExpectedToken(pragma.Name.Span, "'toplevel' or 'managed'", GetTokenDisplay(pragma.Name), "for the pragma name");
+                }
             }
             else if (IsExternUsingDirective())
             {

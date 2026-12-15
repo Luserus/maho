@@ -97,7 +97,7 @@
           }
         },
         {
-          "match": "\\b(struct|class|interface|enum|union|attribute|namespace|alias)\\s+([A-Za-z_][A-Za-z0-9_]*)\\b",
+          "match": "\\b(struct|class|trait|interface|enum|union|attribute|namespace|alias)\\s+([A-Za-z_][A-Za-z0-9_]*)\\b",
           "captures": {
             "1": { "name": "keyword.declaration.maho" },
             "2": { "name": "entity.name.type.maho" }
@@ -113,7 +113,7 @@
         },
         {
           "name": "keyword.declaration.maho",
-          "match": "\\b(func|struct|class|enum|union|interface|namespace|using|macro|procmacro|literal|attribute|extension|ext|operator|prefix|postfix|var|get|set|closure|alias|const)\\b"
+          "match": "\\b(func|struct|class|enum|union|trait|interface|namespace|using|macro|procmacro|literal|attribute|extension|ext|operator|prefix|postfix|let|get|set|closure|alias|const|self)\\b"
         },
         {
           "match": "\\b(const)\\s+(int|float|str|char)\\b",
@@ -136,7 +136,7 @@
     },
     "modifiers": {
       "name": "storage.modifier.maho",
-      "match": "\\b(public|private|internal|protected|static|virtual|override|unsealed|closed|noninherit|partial|unsafe|unsafeonly|intrinsic|extern|const|constonly|mut|dyn|untagged|global|derived)\\b"
+      "match": "\\b(public|private|internal|protected|static|virtual|override|unsealed|closed|noninherit|partial|unsafe|unsafeonly|intrinsic|extern|const|constonly|mut|dyn|untagged|managed|ref|global|derive|derived)\\b"
     },
     "constants": {
       "patterns": [
@@ -168,11 +168,11 @@
       "patterns": [
         {
           "name": "entity.name.type.maho",
-          "match": "\\b(?:Int8|Int16|Int32|Int64|Int128|NInt|UInt8|UInt16|UInt32|UInt64|UInt128|NUInt|Float16|Float32|Float64|Float128|Bool|Char|Str|Never|ValType|ValueType|Struct|Enum|Tuple|Array|Slice|Pointer|MutablePointer|Reference|MutableReference|Metadata|Throwable|Box|Optional|Function|Delegate|Allocator|GlobalAllocator|Iterator|Iterable|Destructor|Arrow|Deref|OwningDeref|Callable|CallableMut|CallableOnce|Addition|Subtraction|Multiplication|Division|Remainder|Equality|Inequality|LessThan|LessThanOrEqual|GreaterThan|GreaterThanOrEqual|int8|int16|int32|int64|int128|nint|uint8|uint16|uint32|uint64|uint128|nuint|float16|float32|float64|float128|bool|char|string)\\b"
+          "match": "\\b(?:Int8|Int16|Int32|Int64|Int128|NInt|UInt8|UInt16|UInt32|UInt64|UInt128|NUInt|Float16|Float32|Float64|Float128|Bool|Char|Str|Never|Object|Class|Struct|Enum|Tuple|Array|Slice|Pointer|MutablePointer|Reference|MutableReference|ManagedReference|MutableManagedReference|Metadata|Throwable|Box|Optional|Function|Delegate|Allocator|GlobalAllocator|Iterator|Iterable|Destructor|Finalizer|Constructor|ManagedConstructor|ManagedNew|ManagedStaticConstructor|Arrow|Deref|OwningDeref|Callable|CallableMut|CallableOnce|Addition|Subtraction|Multiplication|Division|Remainder|Equality|Inequality|LessThan|LessThanOrEqual|GreaterThan|GreaterThanOrEqual|Layout|Sized|Unsized|Managed|Unmanaged|int8|int16|int32|int64|int128|nint|uint8|uint16|uint32|uint64|uint128|nuint|float16|float32|float64|float128|bool|char|string)\\b"
         },
         {
           "name": "entity.name.type.maho",
-          "match": "\\b(?!(?:int|float|str|this|var)\\b)[a-z_][A-Za-z0-9_]*\\b(?=(?:\\s*\\[[^\\]\\n]*\\]|\\s*[?*&]|\\s+mut\\s+[&*])*\\s+(?:mut\\s+)?[a-z_][A-Za-z0-9_]*\\b)"
+          "match": "\\b(?!(?:int|float|str|this|var|let|ref|mut|dyn|managed)\\b)[a-z_][A-Za-z0-9_]*\\b(?=(?:\\s*\\[[^\\]\\n]*\\]|\\s*[?*&]|\\s+mut\\s+[&*])*\\s+(?:mut\\s+)?[a-z_][A-Za-z0-9_]*\\b)"
         },
         {
           "name": "entity.name.type.maho",

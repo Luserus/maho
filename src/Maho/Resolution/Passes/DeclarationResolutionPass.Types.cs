@@ -23,6 +23,11 @@ internal sealed partial class DeclarationResolutionPass
                 gp.HasExplicitLayout = false;
                 gp.HasExplicitSized = false;
                 gp.HasExplicitUnsized = false;
+                gp.HasExplicitObject = false;
+                gp.HasExplicitClass = false;
+                gp.HasExplicitManaged = false;
+                gp.HasExplicitUnmanaged = false;
+                gp.HasExplicitStruct = false;
                 gp.OutlivesLifetimes.Clear();
             }
         }
@@ -90,6 +95,16 @@ internal sealed partial class DeclarationResolutionPass
                             parameter.HasExplicitSized = true;
                         if (context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Unsized, out var unsizedH) && unwrapped == unsizedH)
                             parameter.HasExplicitUnsized = true;
+                        if (context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Object, out var objectH) && unwrapped == objectH)
+                            parameter.HasExplicitObject = true;
+                        if (context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Class, out var classRootH) && unwrapped == classRootH)
+                            parameter.HasExplicitClass = true;
+                        if (context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Managed, out var managedH) && unwrapped == managedH)
+                            parameter.HasExplicitManaged = true;
+                        if (context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Unmanaged, out var unmanagedH) && unwrapped == unmanagedH)
+                            parameter.HasExplicitUnmanaged = true;
+                        if (context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Struct, out var structH) && unwrapped == structH)
+                            parameter.HasExplicitStruct = true;
                     }
                 }
                 else if (constraint is LifetimeConstraint ltConstraint)
@@ -254,7 +269,7 @@ internal sealed partial class DeclarationResolutionPass
                 {
                     context.Diagnostics.ReportInvalidSelfTypeUsage(
                         selfTypeSyntax.Keyword.Span,
-                        "outside a type, extension, or interface declaration",
+                        "outside a type, extension, or trait declaration",
                         selfTypeSyntax.GetSource());
                 }
                 return TypeRef.Error;
@@ -446,6 +461,18 @@ internal sealed partial class DeclarationResolutionPass
                 if (ReportInvalidDynIndirectionIfWrapped(prefixModified.Type, prefixModified, reportDiagnostics))
                     return TypeRef.Error;
                 var inner = ResolveType(prefixModified.Type, scope, reportDiagnostics, allowInference, isUntaggedContext, isDynTargetContext: isDynTargetContext);
+                if (reportDiagnostics && !inner.IsError && !inner.IsUnresolved && !inner.ContainsSelf() &&
+                    !SatisfiesUnmanagedForReference(context, inner))
+                {
+                    context.Diagnostics.ReportGenericConstraintTypeCategoryViolation(
+                        prefixModified.Type.GetSpan() ?? prefixModified.GetSpan() ?? default,
+                        inner.ToDisplayString(context),
+                        "T",
+                        safeMod.IsMutable ? KnownIntrinsics.MutableReference : KnownIntrinsics.Reference,
+                        KnownIntrinsics.Unmanaged,
+                        prefixModified.GetSource());
+                    return TypeRef.Error;
+                }
                 var safeLt = context.ResolveLifetimeToken(safeMod.Lifetime, scope, safeMod, reportDiagnostics);
                 context.RecordIntrinsicTypeReference(safeMod, safeMod.IsMutable ? KnownIntrinsics.MutableReference : KnownIntrinsics.Reference);
                 return TypeRef.Alias(inner, isMutable: safeMod.IsMutable, isUnsafe: false, lifetime: safeLt);
@@ -495,6 +522,25 @@ internal sealed partial class DeclarationResolutionPass
             {
                 var inner = ResolveType(prefixModified.Type, scope, reportDiagnostics, allowInference, isUntaggedContext, isDynTargetContext: true, allowAlias: allowAlias);
                 return TypeRef.CreateValidatedDynType(inner, prefixModified, context, reportDiagnostics);
+            }
+
+            if (prefixModified.Modifier is ManagedReferenceTypeModifier managedRefMod)
+            {
+                var inner = ResolveType(prefixModified.Type, scope, reportDiagnostics, allowInference, isUntaggedContext, isDynTargetContext: isDynTargetContext);
+                context.RecordIntrinsicTypeReference(managedRefMod, managedRefMod.IsMutable ? KnownIntrinsics.MutableManagedReference : KnownIntrinsics.ManagedReference);
+
+                if (reportDiagnostics && !inner.IsError && !inner.IsUnresolved && !inner.IsSized(context))
+                {
+                    context.Diagnostics.ReportGenericConstraintNotSized(
+                        prefixModified.Type.GetSpan() ?? prefixModified.GetSpan() ?? default,
+                        inner.ToDisplayString(context),
+                        "T",
+                        managedRefMod.IsMutable ? KnownIntrinsics.MutableManagedReference : KnownIntrinsics.ManagedReference,
+                        "Sized",
+                        prefixModified.GetSource());
+                }
+
+                return TypeRef.ManagedReference(inner, isMutable: managedRefMod.IsMutable);
             }
 
             return TypeRef.Error;
@@ -798,7 +844,7 @@ internal sealed partial class DeclarationResolutionPass
             if (reportDiagnostics)
             {
                 var innerName = innerDyn.Type.ToString() ?? "T";
-                context.Diagnostics.ReportInvalidInterfaceOrDynUsage(
+                context.Diagnostics.ReportInvalidTraitOrDynUsage(
                     outerSyntax.GetSpan() ?? default,
                     "indirection modifier cannot wrap 'dyn'; write 'dyn' outside the reference, alias, or pointer",
                     "apply 'dyn' outside '&' or '*'",
@@ -896,14 +942,14 @@ internal sealed partial class DeclarationResolutionPass
         _ => null
     };
 
-    /// <summary>Determines whether <paramref name="handle"/> (after unwrapping aliases) refers to an interface type symbol.</summary>
-    private static bool IsInterfaceSymbol(ResolutionContext context, SymbolHandle handle)
+    /// <summary>Determines whether <paramref name="handle"/> (after unwrapping aliases) refers to an trait type symbol.</summary>
+    private static bool IsTraitSymbol(ResolutionContext context, SymbolHandle handle)
     {
         var sym = context.GetSymbol(context.UnwrapAlias(handle));
         return sym switch
         {
-            TypeSymbol ts => ts.TypeKind == TypeKind.Interface,
-            NestedTypeSymbol nts => nts.TypeKind == TypeKind.Interface,
+            TypeSymbol ts => ts.TypeKind == TypeKind.Trait,
+            NestedTypeSymbol nts => nts.TypeKind == TypeKind.Trait,
             _ => false
         };
     }
@@ -1175,8 +1221,37 @@ internal sealed partial class DeclarationResolutionPass
             context.Diagnostics.ReportMissingIntrinsicForSyntax(span, isMutable ? "mutable reference type syntax" : "reference type syntax", requiredIntrinsic, modified.GetSource());
         }
 
+        if (reportDiagnostics && !innerType.IsError && !innerType.IsUnresolved && !innerType.ContainsSelf() &&
+            !SatisfiesUnmanagedForReference(context, innerType))
+        {
+            var span = modified.Type.GetSpan() ?? modified.GetSpan() ?? default;
+            context.Diagnostics.ReportGenericConstraintTypeCategoryViolation(
+                span,
+                innerType.ToDisplayString(context),
+                "T",
+                requiredIntrinsic,
+                KnownIntrinsics.Unmanaged,
+                modified.GetSource());
+            return TypeRef.Error;
+        }
+
         context.RecordIntrinsicTypeReference(modified.Modifier, requiredIntrinsic);
         return TypeRef.Reference(innerType, isMutable, lifetime);
+    }
+
+    private static bool SatisfiesUnmanagedForReference(ResolutionContext context, TypeRef type)
+    {
+        if (DeclarationResolutionPass.IsManagedType(context, type))
+            return false;
+
+        if (context.DiscoveredIntrinsics.Contains(KnownIntrinsics.Unmanaged) &&
+            type.Handle is { Kind: SymbolKind.GenericParameter } gpH &&
+            context.GetGenericParameterSymbol(gpH) is { } gp)
+        {
+            return gp.RequiresUnmanaged(context);
+        }
+
+        return true;
     }
 
     /// <summary>Resolves a slice type modifier, validating element sizedness and recording the <c>Slice</c> intrinsic reference.</summary>

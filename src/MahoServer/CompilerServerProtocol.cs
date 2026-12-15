@@ -26,6 +26,7 @@ public sealed record CompilerOptions
     public bool WarningsAsErrors { get; init; }
     public string? EntryFile { get; init; }
     public bool ImplicitTopLevel { get; init; }
+    public bool AllowManaged { get; init; } = true;
     public string? RootDirectory { get; init; }
     public IReadOnlyList<string> ReferencedProjects { get; init; } = [];
     public IReadOnlyDictionary<string, string> GlobalAliases { get; init; } = new Dictionary<string, string>();

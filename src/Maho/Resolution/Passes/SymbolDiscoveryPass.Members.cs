@@ -8,7 +8,7 @@ namespace Maho.Resolution;
 internal sealed partial class SymbolDiscoveryPass
 {
     /// <summary>
-    /// Discovers a member method symbol, binds its scope, flags, explicit interface name, generic parameters, parameters, and body.
+    /// Discovers a member method symbol, binds its scope, flags, explicit trait name, generic parameters, parameters, and body.
     /// </summary>
     private void ResolveMemberFunctionDeclaration(FunctionDeclaration declaration, Scope enclosingScope, SymbolHandle containingType)
     {
@@ -38,11 +38,11 @@ internal sealed partial class SymbolDiscoveryPass
 
         if (declaration.Signature.Identifier is QualifiedName qual && qual.Parts.Count >= 2)
         {
-            symbol.Flags |= FunctionFlags.InterfaceScoped;
+            symbol.Flags |= FunctionFlags.TraitScoped;
             var ifaceParts = new SymbolPart[qual.Parts.Count - 1];
             for (int i = 0; i < ifaceParts.Length; i++)
                 ifaceParts[i] = ResolutionContext.GetSymbolName(qual.Parts[i]).Last;
-            symbol.ExplicitInterfaceName = new SymbolName(ifaceParts);
+            symbol.ExplicitTraitName = new SymbolName(ifaceParts);
         }
 
         var genParams = ResolveGenericParameters(declaration.Signature.Identifier, functionScope, symbol);
@@ -83,7 +83,7 @@ internal sealed partial class SymbolDiscoveryPass
     }
 
     /// <summary>
-    /// Discovers a property symbol, resolves its flags, explicit interface qualification, and getter/setter accessor bodies.
+    /// Discovers a property symbol, resolves its flags, explicit trait qualification, and getter/setter accessor bodies.
     /// </summary>
     private void ResolvePropertyDeclaration(MemberPropertyDeclaration declaration, Scope enclosingScope, SymbolHandle? containingType = null)
     {
@@ -104,11 +104,11 @@ internal sealed partial class SymbolDiscoveryPass
 
         if (declaration.Identifier is QualifiedName qual && qual.Parts.Count >= 2)
         {
-            symbol.Flags |= FunctionFlags.InterfaceScoped;
+            symbol.Flags |= FunctionFlags.TraitScoped;
             var ifaceParts = new SymbolPart[qual.Parts.Count - 1];
             for (int i = 0; i < ifaceParts.Length; i++)
                 ifaceParts[i] = ResolutionContext.GetSymbolName(qual.Parts[i]).Last;
-            symbol.ExplicitInterfaceName = new SymbolName(ifaceParts);
+            symbol.ExplicitTraitName = new SymbolName(ifaceParts);
         }
 
         foreach (var accessor in declaration.Body.Accessors)
@@ -861,7 +861,7 @@ internal sealed partial class SymbolDiscoveryPass
         {
             Maho.TypeKind.Struct => TypeKind.Struct,
             Maho.TypeKind.Class => TypeKind.Class,
-            Maho.TypeKind.Interface => TypeKind.Interface,
+            Maho.TypeKind.Trait => TypeKind.Trait,
             Maho.TypeKind.Attribute => TypeKind.Attribute,
             Maho.TypeKind.Union => TypeKind.Union,
             Maho.TypeKind.Enum => TypeKind.Enum,
@@ -874,7 +874,9 @@ internal sealed partial class SymbolDiscoveryPass
     /// </summary>
     private static TypeFlags ResolveTypeFlags(IReadOnlyList<Token> modifiers, TypeKind typeKind)
     {
-        var flags = typeKind == TypeKind.Interface ? TypeFlags.Closed : TypeFlags.Sealed;
+        var flags = typeKind == TypeKind.Trait ? TypeFlags.Closed : TypeFlags.Sealed;
+        if (typeKind == TypeKind.Class)
+            flags |= TypeFlags.Managed;
 
         foreach (var mod in modifiers)
         {
@@ -903,6 +905,7 @@ internal sealed partial class SymbolDiscoveryPass
                 MatchingKeywordKind.NonInherit => TypeFlags.NonInherit,
                 MatchingKeywordKind.Const => TypeFlags.Const,
                 MatchingKeywordKind.ConstOnly => TypeFlags.Const | TypeFlags.ConstOnly,
+                MatchingKeywordKind.Managed => TypeFlags.Managed,
                 _ => TypeFlags.None
             };
         }

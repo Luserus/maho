@@ -16,7 +16,7 @@ internal sealed class ExtensionDeclaration : SyntaxNode
     public Token? GreaterThanToken { get; }
     /// <summary> Target type being extended. </summary>
     public TypeSyntax TargetType { get; }
-    /// <summary> Base interfaces implemented by this extension. </summary>
+    /// <summary> Base traits implemented by this extension. </summary>
     public TypeBaseClause? Base { get; }
     /// <summary> Constraints on extension generic parameters. </summary>
     public IReadOnlyList<TypeConstraintClause> Constraints { get; }

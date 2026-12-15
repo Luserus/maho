@@ -182,6 +182,7 @@ internal sealed partial class Parser
                                                    MatchingKeywordKind.Unsafe or MatchingKeywordKind.UnsafeOnly or MatchingKeywordKind.Mut or MatchingKeywordKind.Ext ||
                                                    (CurrentToken.MatchingKind is MatchingKeywordKind.Global && !LooksLikeColonColonAt(1)) ||
                                                    (CurrentToken.MatchingKind is MatchingKeywordKind.Untagged && IsUntaggedDeclarationModifierAt(current)) ||
+                                                   (CurrentToken.MatchingKind is MatchingKeywordKind.Managed && IsManagedDeclarationModifierAt(current)) ||
                                                    (CurrentToken.MatchingKind is MatchingKeywordKind.Const && IsConstDeclarationModifierAt(current)) ||
                                                    (CurrentToken.MatchingKind is MatchingKeywordKind.ConstOnly && IsConstOnlyDeclarationModifierAt(current));
     /// <summary> Indicates whether the current token is the contextual <c>intrinsic</c> modifier for an attribute declaration. </summary>
@@ -191,7 +192,7 @@ internal sealed partial class Parser
     /// <summary> Indicates whether the current token starts a bracketed attribute list. </summary>
     private bool IsCurrentTokenAttributeListStart => CurrentToken.Kind is TokenKind.LeftBracket;
     /// <summary> Indicates whether the current token can begin a type declaration. </summary>
-    private bool IsCurrentTokenTypeDeclarationStart => CurrentToken.MatchingKind is MatchingKeywordKind.Struct or MatchingKeywordKind.Class or MatchingKeywordKind.Enum or MatchingKeywordKind.Union or MatchingKeywordKind.Interface;
+    private bool IsCurrentTokenTypeDeclarationStart => CurrentToken.MatchingKind is MatchingKeywordKind.Struct or MatchingKeywordKind.Class or MatchingKeywordKind.Enum or MatchingKeywordKind.Union or MatchingKeywordKind.Trait;
     /// <summary> Indicates whether a matching keyword kind is permitted as a type identifier. </summary>
     private static bool CanBeTypeIdentifier(MatchingKeywordKind matchingKind) =>
         matchingKind is not MatchingKeywordKind.New
@@ -205,7 +206,7 @@ internal sealed partial class Parser
         and not MatchingKeywordKind.Null and not MatchingKeywordKind.Default and not MatchingKeywordKind.This and not MatchingKeywordKind.Self
         and not MatchingKeywordKind.Func
         and not MatchingKeywordKind.Struct and not MatchingKeywordKind.Class
-        and not MatchingKeywordKind.Enum and not MatchingKeywordKind.Union and not MatchingKeywordKind.Interface
+        and not MatchingKeywordKind.Enum and not MatchingKeywordKind.Union and not MatchingKeywordKind.Trait
         and not MatchingKeywordKind.Macro and not MatchingKeywordKind.ProcMacro and not MatchingKeywordKind.Attribute
         and not MatchingKeywordKind.Dyn and not MatchingKeywordKind.Untagged
         and not MatchingKeywordKind.Mut and not MatchingKeywordKind.Ext and not MatchingKeywordKind.Extension
@@ -227,7 +228,7 @@ internal sealed partial class Parser
         and not MatchingKeywordKind.Null and not MatchingKeywordKind.Default and not MatchingKeywordKind.Self
         and not MatchingKeywordKind.Func
         and not MatchingKeywordKind.Struct and not MatchingKeywordKind.Class
-        and not MatchingKeywordKind.Enum and not MatchingKeywordKind.Union and not MatchingKeywordKind.Interface
+        and not MatchingKeywordKind.Enum and not MatchingKeywordKind.Union and not MatchingKeywordKind.Trait
         and not MatchingKeywordKind.Macro and not MatchingKeywordKind.ProcMacro and not MatchingKeywordKind.Attribute
         and not MatchingKeywordKind.Let;
 
@@ -245,7 +246,7 @@ internal sealed partial class Parser
             MatchingKeywordKind kind = tok.MatchingKind;
 
             // Declaration starts that untagged could modify
-            if (kind is MatchingKeywordKind.Struct or MatchingKeywordKind.Class or MatchingKeywordKind.Enum or MatchingKeywordKind.Union or MatchingKeywordKind.Interface or
+            if (kind is MatchingKeywordKind.Struct or MatchingKeywordKind.Class or MatchingKeywordKind.Enum or MatchingKeywordKind.Union or MatchingKeywordKind.Trait or
                 MatchingKeywordKind.Func or MatchingKeywordKind.Attribute or MatchingKeywordKind.Macro or MatchingKeywordKind.ProcMacro or MatchingKeywordKind.Literal or MatchingKeywordKind.Let)
                 return true;
 
@@ -266,7 +267,7 @@ internal sealed partial class Parser
 
             // Other modifiers that might follow untagged in a modifier list
             if (kind is MatchingKeywordKind.Public or MatchingKeywordKind.Private or MatchingKeywordKind.Internal or MatchingKeywordKind.Extern or MatchingKeywordKind.Unsafe or MatchingKeywordKind.UnsafeOnly or
-                MatchingKeywordKind.Protected or MatchingKeywordKind.Unsealed or MatchingKeywordKind.Closed or MatchingKeywordKind.NonInherit or MatchingKeywordKind.Static or MatchingKeywordKind.Const or MatchingKeywordKind.ConstOnly or MatchingKeywordKind.Partial or MatchingKeywordKind.Mut)
+                MatchingKeywordKind.Protected or MatchingKeywordKind.Unsealed or MatchingKeywordKind.Closed or MatchingKeywordKind.NonInherit or MatchingKeywordKind.Static or MatchingKeywordKind.Const or MatchingKeywordKind.ConstOnly or MatchingKeywordKind.Partial or MatchingKeywordKind.Mut or MatchingKeywordKind.Managed)
             {
                 probe++;
                 continue;
@@ -314,6 +315,37 @@ internal sealed partial class Parser
     private bool IsConstOnlyDeclarationModifierAt(int tokenIndex) =>
         IsLeadingModifierBeforeDeclarationAt(tokenIndex, MatchingKeywordKind.ConstOnly, includeOperator: true);
 
+    /// <summary> Tests whether <c>managed</c> at <paramref name="tokenIndex"/> acts as a type declaration modifier. </summary>
+    private bool IsManagedDeclarationModifierAt(int tokenIndex)
+    {
+        if (tokenIndex < 0 || tokenIndex >= tokenLength || TokenAt(tokenIndex).MatchingKind is not MatchingKeywordKind.Managed)
+            return false;
+
+        int probe = tokenIndex + 1;
+        while (probe < tokenLength)
+        {
+            MatchingKeywordKind kind = TokenAt(probe).MatchingKind;
+
+            if (kind is MatchingKeywordKind.Struct or MatchingKeywordKind.Class or MatchingKeywordKind.Enum or
+                MatchingKeywordKind.Union or MatchingKeywordKind.Trait)
+                return true;
+
+            if (kind is MatchingKeywordKind.Public or MatchingKeywordKind.Private or MatchingKeywordKind.Internal or
+                MatchingKeywordKind.Protected or MatchingKeywordKind.Static or MatchingKeywordKind.Unsealed or
+                MatchingKeywordKind.Closed or MatchingKeywordKind.NonInherit or MatchingKeywordKind.Unsafe or
+                MatchingKeywordKind.UnsafeOnly or MatchingKeywordKind.Partial or MatchingKeywordKind.ConstOnly or
+                MatchingKeywordKind.Untagged or MatchingKeywordKind.Managed)
+            {
+                probe++;
+                continue;
+            }
+
+            return false;
+        }
+
+        return false;
+    }
+
     /// <summary> Tests whether a leading keyword modifier at <paramref name="tokenIndex"/> precedes a compatible declaration. </summary>
     private bool IsLeadingModifierBeforeDeclarationAt(int tokenIndex, MatchingKeywordKind expectedKind, bool includeOperator)
     {
@@ -326,7 +358,7 @@ internal sealed partial class Parser
             MatchingKeywordKind kind = TokenAt(probe).MatchingKind;
 
             if (kind is MatchingKeywordKind.Struct or MatchingKeywordKind.Class or MatchingKeywordKind.Enum or
-                MatchingKeywordKind.Union or MatchingKeywordKind.Interface or MatchingKeywordKind.Attribute or
+                MatchingKeywordKind.Union or MatchingKeywordKind.Trait or MatchingKeywordKind.Attribute or
                 MatchingKeywordKind.Extension or MatchingKeywordKind.Literal or MatchingKeywordKind.Macro or MatchingKeywordKind.ProcMacro ||
                 kind is MatchingKeywordKind.Get or MatchingKeywordKind.Set ||
                 (includeOperator && kind is MatchingKeywordKind.Operator))
@@ -343,7 +375,7 @@ internal sealed partial class Parser
                 MatchingKeywordKind.Unsealed or MatchingKeywordKind.Closed or MatchingKeywordKind.Virtual or
                 MatchingKeywordKind.Override or MatchingKeywordKind.NonInherit or MatchingKeywordKind.Static or
                 MatchingKeywordKind.Partial or MatchingKeywordKind.Ext or MatchingKeywordKind.Global or
-                MatchingKeywordKind.Untagged)
+                MatchingKeywordKind.Untagged or MatchingKeywordKind.Managed)
             {
                 probe++;
                 continue;
@@ -813,7 +845,7 @@ internal sealed partial class Parser
         return new SeparatedSyntaxList<TypeSyntax>(nodesAndSeparators);
     }
 
-    /// <summary>Parses either a type argument, a <c>Type as Interface</c> conformance argument, or a compile-time expression argument.</summary>
+    /// <summary>Parses either a type argument, a <c>Type as Trait</c> conformance argument, or a compile-time expression argument.</summary>
     private TypeSyntax ParseGenericArgument()
     {
         if (IsLiteralTokenKind(CurrentToken.Kind))
@@ -835,8 +867,8 @@ internal sealed partial class Parser
         if (CurrentToken.MatchingKind is MatchingKeywordKind.As)
         {
             var asKeyword = Consume();
-            var interfaceType = ParseTypeSyntax();
-            return new ConformanceQualifiedType(type, asKeyword, interfaceType);
+            var traitType = ParseTypeSyntax();
+            return new ConformanceQualifiedType(type, asKeyword, traitType);
         }
 
         return type;

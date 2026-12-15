@@ -21,8 +21,8 @@ public sealed partial class SemanticModel
             MethodSymbol m => FormatCallableHover(m, m.GenericParameters, m.Parameters, m.ReturnType, m.Flags.HasFlag(FunctionFlags.Literal)),
             TypeSymbol t => t.SynthesizedClosureSignature is { } sig
                 ? $"(closure) closure({string.Join(", ", sig.ParameterTypes.Select(FormatHoverType))}) -> {FormatHoverType(sig.ReturnType)}"
-                : $"{t.TypeKind.ToString().ToLowerInvariant()} {ResolutionContext.GetQualifiedSymbolName(t, ctx, includeModule: true)}{FormatGenericParameterList(t.GenericParameters)}{FormatWhereClauses(t.GenericParameters)}",
-            NestedTypeSymbol nt => $"{nt.TypeKind.ToString().ToLowerInvariant()} {ResolutionContext.GetQualifiedSymbolName(nt, ctx, includeModule: true)}{FormatGenericParameterList(nt.GenericParameters)}{FormatWhereClauses(nt.GenericParameters)}",
+                : $"{(t.TypeKind != Resolution.TypeKind.Class && t.Flags.HasFlag(TypeFlags.Managed) ? "managed " : "")}{t.TypeKind.ToString().ToLowerInvariant()} {ResolutionContext.GetQualifiedSymbolName(t, ctx, includeModule: true)}{FormatGenericParameterList(t.GenericParameters)}{FormatWhereClauses(t.GenericParameters)}",
+            NestedTypeSymbol nt => $"{(nt.TypeKind != Resolution.TypeKind.Class && nt.Flags.HasFlag(TypeFlags.Managed) ? "managed " : "")}{nt.TypeKind.ToString().ToLowerInvariant()} {ResolutionContext.GetQualifiedSymbolName(nt, ctx, includeModule: true)}{FormatGenericParameterList(nt.GenericParameters)}{FormatWhereClauses(nt.GenericParameters)}",
             GlobalVariableSymbol g => $"(global) {FormatVariableDeclaration(g.Flags, g.Type, ResolutionContext.GetQualifiedSymbolName(g, ctx, includeModule: true))}",
             LocalVariableSymbol lv => $"(local) {FormatVariableDeclaration(lv.Flags, lv.Type, lv.Name.Text)}",
             ConstantSymbol c => $"(constant) {ResolutionContext.GetQualifiedSymbolName(c, ctx, includeModule: true)}: {FormatHoverType(c.Type)}",
@@ -272,6 +272,8 @@ public sealed partial class SemanticModel
                 ReceiverKind.MutAlias => "mut &this",
                 ReceiverKind.UnsafeAlias => "*this",
                 ReceiverKind.MutUnsafeAlias => "mut *this",
+                ReceiverKind.ManagedReference => "ref this",
+                ReceiverKind.MutManagedReference => "ref mut this",
                 _ => "this"
             };
         }
@@ -1021,7 +1023,7 @@ public sealed partial class SemanticModel
     }
 
     /// <summary>
-    /// Resolves the receiver type, staticness, and explicit interface flag preceding a <c>.</c> or <c>-&gt;</c> operator,
+    /// Resolves the receiver type, staticness, and explicit trait flag preceding a <c>.</c> or <c>-&gt;</c> operator,
     /// using AST bindings first and lexical chain resolution as fallback for incomplete edits.
     /// </summary>
     private bool TryResolveMemberReceiverBefore(
@@ -1031,11 +1033,11 @@ public sealed partial class SemanticModel
         ExtensionSymbol? currentExtension,
         out TypeRef receiverType,
         out bool isStaticAccess,
-        out bool isExplicitInterfaceAccess)
+        out bool isExplicitTraitAccess)
     {
         receiverType = TypeRef.Unresolved;
         isStaticAccess = false;
-        isExplicitInterfaceAccess = false;
+        isExplicitTraitAccess = false;
 
         int probeOffset = opOffset - 1;
         while (probeOffset >= 0 && (SyntaxTree.SourceText[probeOffset] == ' ' || SyntaxTree.SourceText[probeOffset] == '\t'))
@@ -1062,7 +1064,7 @@ public sealed partial class SemanticModel
             {
                 receiverType = ifaceType;
                 isStaticAccess = false;
-                isExplicitInterfaceAccess = true;
+                isExplicitTraitAccess = true;
                 return true;
             }
 

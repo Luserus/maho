@@ -514,7 +514,7 @@ internal sealed partial class ExpressionResolutionPass
                         IsRootTarget(calMae.Expression) &&
                         context.ResolvedTree.TryGetReference(calMae, out var mH) &&
                         context.GetMethodSymbol(mH) is { Parameters.Count: > 0 } calleeMethod &&
-                        context.GetParameterSymbol(calleeMethod.Parameters[0]) is { ReceiverKind: ReceiverKind.MutAlias or ReceiverKind.MutReference })
+                        context.GetParameterSymbol(calleeMethod.Parameters[0]) is { ReceiverKind: ReceiverKind.MutAlias or ReceiverKind.MutReference or ReceiverKind.MutManagedReference })
                     {
                         return true;
                     }
@@ -1200,7 +1200,7 @@ internal sealed partial class ExpressionResolutionPass
     {
         foreach (var sym in memberScope.Symbols.Values)
         {
-            if (sym is not MethodSymbol m || m.Name.Text != "Construct")
+            if (sym is not MethodSymbol m || !ResolutionContext.IsConstructorMethod(context, m))
                 continue;
 
             bool hasReceiver = m.Parameters.Count > 0 &&
@@ -1293,13 +1293,14 @@ internal sealed partial class ExpressionResolutionPass
             boundAllocReturnType,
             creationNode,
             allocArgTypes,
-            allocTypeArgs);
+            allocTypeArgs,
+            containingFunction);
 
         ctorTargetType = targetType;
     }
 
     /// <summary>
-    /// Searches <paramref name="targetType"/>, its extensions, and default interface implementations for an <see cref="OperatorKind.New"/>
+    /// Searches <paramref name="targetType"/>, its extensions, and default trait implementations for an <see cref="OperatorKind.New"/>
     /// allocation operator matching the provided allocation arguments and generic type arguments.
     /// </summary>
     /// <param name="targetType">The type being allocated.</param>
@@ -1334,7 +1335,10 @@ internal sealed partial class ExpressionResolutionPass
         if (targetType.IsError || targetType.IsUnresolved || targetType.Handle is not { } rawTargetH)
             return null;
 
-        if (!context.DiscoveredOperators.TryGetOperators(OperatorKind.New, out var candidates))
+        var allocOpKind = DeclarationResolutionPass.IsManagedType(context, targetType)
+            ? OperatorKind.ManagedNew
+            : OperatorKind.New;
+        if (!context.DiscoveredOperators.TryGetOperators(allocOpKind, out var candidates))
             return null;
 
         var unwrappedH = context.UnwrapAlias(rawTargetH);
@@ -1355,20 +1359,20 @@ internal sealed partial class ExpressionResolutionPass
 
         foreach (var candidate in candidates)
         {
-            var ifaceSym = context.GetTypeSymbol(candidate.InterfaceHandle);
+            var ifaceSym = context.GetTypeSymbol(candidate.TraitHandle);
             if (ifaceSym is null)
                 continue;
 
-            bool targetImplementsIface = TypeRef.IsSubtypeOf(unwrappedH, candidate.InterfaceHandle, context) ||
+            bool targetImplementsIface = TypeRef.IsSubtypeOf(unwrappedH, candidate.TraitHandle, context) ||
                 context.Conformances.Any(c =>
                     c.TargetType.Handle is { } cth &&
                     context.UnwrapAlias(cth) == unwrappedH &&
-                    (c.InterfaceHandle == candidate.InterfaceHandle || TypeRef.IsSubtypeOf(c.InterfaceHandle, candidate.InterfaceHandle, context)));
+                    (c.TraitHandle == candidate.TraitHandle || TypeRef.IsSubtypeOf(c.TraitHandle, candidate.TraitHandle, context)));
 
             if (!targetImplementsIface)
                 continue;
 
-            var candSubs = BuildInterfaceSubstitutionMap(unwrappedH, targetType, candidate.InterfaceHandle, ifaceSym);
+            var candSubs = BuildTraitSubstitutionMap(unwrappedH, targetType, candidate.TraitHandle, ifaceSym);
 
             foreach (var candScope in candidateScopes)
             {
@@ -1377,8 +1381,8 @@ internal sealed partial class ExpressionResolutionPass
                     if (sym is not MethodSymbol method)
                         continue;
 
-                    bool isMatch = method.Flags.HasFlag(FunctionFlags.InterfaceScoped)
-                        ? method.ExplicitInterfaceName is { } ein && ein.Last.MatchesName(ifaceSym.Name)
+                    bool isMatch = method.Flags.HasFlag(FunctionFlags.TraitScoped)
+                        ? method.ExplicitTraitName is { } ein && ein.Last.MatchesName(ifaceSym.Name)
                         : context.GetMethodSymbol(candidate.MethodHandle) is { } opM &&
                           method.Name.MatchesName(opM.Name);
                     if (!isMatch)
@@ -1402,7 +1406,7 @@ internal sealed partial class ExpressionResolutionPass
                 }
             }
 
-            // Check default interface method conformance entry (e.g. Put<T : this = this>.Put() default body)
+            // Check default trait method conformance entry (e.g. Put<T : this = this>.Put() default body)
             if (context.GetMethodSymbol(candidate.MethodHandle) is { } ifaceOpMethod &&
                 (!ifaceOpMethod.Flags.HasFlag(FunctionFlags.Intrinsic) && ifaceOpMethod.Syntax?.Body is not null and not FunctionEmptyBody))
             {
@@ -1433,7 +1437,7 @@ internal sealed partial class ExpressionResolutionPass
     /// </summary>
     /// <param name="method">The candidate allocation operator method.</param>
     /// <param name="targetSubs">Generic substitutions for the target type.</param>
-    /// <param name="ifaceSubs">Generic substitutions for the allocation interface.</param>
+    /// <param name="ifaceSubs">Generic substitutions for the allocation trait.</param>
     /// <param name="allocArgsSyntax">Optional allocation argument syntax nodes.</param>
     /// <param name="allocTypeArgsSyntax">Optional allocation type argument syntax nodes.</param>
     /// <param name="allocArgTypes">Resolved allocation argument types.</param>
@@ -1535,10 +1539,10 @@ internal sealed partial class ExpressionResolutionPass
     /// </summary>
     /// <param name="concreteTypeHandle">The unwrapped handle of the implementing concrete type.</param>
     /// <param name="concreteType">The concrete semantic type.</param>
-    /// <param name="ifaceHandle">The handle of the interface.</param>
-    /// <param name="ifaceSym">The interface type symbol.</param>
-    /// <returns>A mapping from interface generic parameter handles to concrete <see cref="TypeRef"/> values.</returns>
-    private Dictionary<SymbolHandle, TypeRef> BuildInterfaceSubstitutionMap(
+    /// <param name="ifaceHandle">The handle of the trait.</param>
+    /// <param name="ifaceSym">The trait type symbol.</param>
+    /// <returns>A mapping from trait generic parameter handles to concrete <see cref="TypeRef"/> values.</returns>
+    private Dictionary<SymbolHandle, TypeRef> BuildTraitSubstitutionMap(
         SymbolHandle concreteTypeHandle,
         TypeRef concreteType,
         SymbolHandle ifaceHandle,
@@ -1570,7 +1574,7 @@ internal sealed partial class ExpressionResolutionPass
         foreach (var conf in context.Conformances)
         {
             if (conf.TargetType.Handle is { } cth && context.UnwrapAlias(cth) == concreteTypeHandle &&
-                conf.InterfaceHandle == ifaceHandle && conf.InterfaceType.SpecialType is GenericSemanticType cgst)
+                conf.TraitHandle == ifaceHandle && conf.TraitType.SpecialType is GenericSemanticType cgst)
             {
                 for (int i = 0; i < ifaceSym.GenericParameters.Count && i < cgst.TypeArguments.Count; i++)
                 {
@@ -1600,7 +1604,8 @@ internal sealed partial class ExpressionResolutionPass
         TypeRef boundAllocReturnType,
         Expression creationNode,
         List<TypeRef> allocArgTypes,
-        List<TypeRef> allocTypeArgs)
+        List<TypeRef> allocTypeArgs,
+        SymbolHandle containingFunction)
     {
         if (boundNewOperator is not null)
         {
@@ -1616,19 +1621,45 @@ internal sealed partial class ExpressionResolutionPass
                 creationNode.GetSpan() ?? default,
                 "new",
                 targetType.ToDisplayString(context),
-                KnownIntrinsics.OpNew,
+                DeclarationResolutionPass.IsManagedType(context, targetType)
+                    ? KnownIntrinsics.OpManagedNew
+                    : KnownIntrinsics.OpNew,
                 creationNode.GetSource());
             return TypeRef.Error;
         }
 
-        if (context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.ValueType, out var valTypeH) &&
-            !IsDerivedFromValueType(targetType, valTypeH))
+        bool isClassCreation = targetType.Handle is { } clsH && context.GetSymbol(context.UnwrapAlias(clsH)) switch
+        {
+            TypeSymbol ts => ts.TypeKind == TypeKind.Class,
+            NestedTypeSymbol nts => nts.TypeKind == TypeKind.Class,
+            _ => false
+        };
+
+        if (isClassCreation)
+        {
+            context.UsesManagedRuntime = true;
+            if (containingFunction != default)
+                context.MarkCallableUsesManaged(containingFunction);
+
+            if (!context.Options.AllowManaged && !IsInsideManagedOwnerCallable(containingFunction))
+            {
+                context.Diagnostics.ReportManagedRuntimeDisabled(
+                    creationNode.GetSpan() ?? default,
+                    $"allocating class instance '{targetType.ToDisplayString(context)}' with 'new'",
+                    creationNode.GetSource());
+            }
+
+            return targetType;
+        }
+
+        if (context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Struct, out var structH) &&
+            !IsDerivedFromStruct(targetType, structH))
         {
             context.Diagnostics.ReportObjectCreationNotSupported(
                 creationNode.GetSpan() ?? default,
                 "new",
                 targetType.ToDisplayString(context),
-                KnownIntrinsics.ValueType,
+                KnownIntrinsics.Struct,
                 KnownIntrinsics.OpNew,
                 creationNode.GetSource());
             return TypeRef.Error;
@@ -1647,8 +1678,8 @@ internal sealed partial class ExpressionResolutionPass
         return targetType;
     }
 
-    /// <summary>Checks whether <paramref name="type"/> is a built-in value-like structural type or derives from <paramref name="valTypeH"/>.</summary>
-    private bool IsDerivedFromValueType(TypeRef type, SymbolHandle valTypeH)
+    /// <summary>Checks whether <paramref name="type"/> is a built-in value-like structural type or derives from <paramref name="structH"/>.</summary>
+    private bool IsDerivedFromStruct(TypeRef type, SymbolHandle structH)
     {
         if (type.IsFunction ||
             type.Kind is TypeRefKind.Slice or TypeRefKind.Array or TypeRefKind.Tuple or
@@ -1658,10 +1689,10 @@ internal sealed partial class ExpressionResolutionPass
         if (type.Handle is { } h)
         {
             var unwrapped = context.UnwrapAlias(h);
-            if (TypeRef.IsSubtypeOf(unwrapped, valTypeH, context))
+            if (TypeRef.IsSubtypeOf(unwrapped, structH, context))
                 return true;
             if (context.GetGenericParameterSymbol(unwrapped) is { } gp)
-                return gp.Constraints.Any(c => IsDerivedFromValueType(c, valTypeH));
+                return gp.Constraints.Any(c => IsDerivedFromStruct(c, structH));
         }
 
         return false;
@@ -1930,7 +1961,7 @@ internal sealed partial class ExpressionResolutionPass
     /// <summary> Resolves the <c>self</c> type keyword when used in an expression position (e.g. <c>self.Make()</c> or <c>self.a = val</c>). </summary>
     private TypeRef ResolveSelfExpression(SelfExpression selfExpr, Scope scope, SymbolHandle containingFunction)
     {
-        var resolvedSelf = context.ResolveEnclosingSelfType(scope, containingFunction, out var ownerH, out bool isInterface);
+        var resolvedSelf = context.ResolveEnclosingSelfType(scope, containingFunction, out var ownerH, out bool isTrait);
         if (resolvedSelf.IsError)
         {
             context.Diagnostics.ReportInvalidSelfTypeUsage(
@@ -1939,11 +1970,11 @@ internal sealed partial class ExpressionResolutionPass
                 selfExpr.GetSource());
             return TypeRef.Error;
         }
-        if (isInterface)
+        if (isTrait)
         {
             context.Diagnostics.ReportInvalidSelfTypeUsage(
                 selfExpr.Keyword.Span,
-                "as a value or static receiver inside an interface",
+                "as a value or static receiver inside an trait",
                 selfExpr.GetSource());
             return TypeRef.Error;
         }
@@ -1960,19 +1991,19 @@ internal sealed partial class ExpressionResolutionPass
     /// <returns>The resolved target type.</returns>
     private TypeRef ResolveTypeAs(TypeAsExpression typeAs, Scope scope, SymbolHandle containingFunction)
     {
-        context.TryPrebindConformanceInterface(typeAs.InterfaceType, scope);
-        var moduleQualifier = ResolutionContext.ExtractModuleQualifier(typeAs.InterfaceType);
-        var ifaceType = ResolveTypeSyntax(typeAs.InterfaceType, scope, reportDiagnostics: false, isTraitBoundContext: true);
+        context.TryPrebindConformanceTrait(typeAs.TraitType, scope);
+        var moduleQualifier = ResolutionContext.ExtractModuleQualifier(typeAs.TraitType);
+        var ifaceType = ResolveTypeSyntax(typeAs.TraitType, scope, reportDiagnostics: false, isTraitBoundContext: true);
         var targetType = ResolveTypeSyntax(typeAs.TargetType, scope);
 
         if (ifaceType.IsError || ifaceType.IsUnresolved)
         {
-            ResolveTypeSyntax(typeAs.InterfaceType, scope, reportDiagnostics: true, isTraitBoundContext: true);
+            ResolveTypeSyntax(typeAs.TraitType, scope, reportDiagnostics: true, isTraitBoundContext: true);
             return targetType;
         }
 
         if (!targetType.IsError && !targetType.IsUnresolved &&
-            ifaceType.Handle is { } ih && IsInterfaceSymbol(context, ih))
+            ifaceType.Handle is { } ih && IsTraitSymbol(context, ih))
         {
             var conf = ValidateConformanceConversion(
                 targetType,
@@ -2019,14 +2050,14 @@ internal sealed partial class ExpressionResolutionPass
     /// <returns>The resolved target type.</returns>
     private TypeRef ResolveAs(AsExpression asExpr, Scope scope, SymbolHandle containingFunction)
     {
-        context.TryPrebindConformanceInterface(asExpr.Type, scope);
+        context.TryPrebindConformanceTrait(asExpr.Type, scope);
         var moduleQualifier = ResolutionContext.ExtractModuleQualifier(asExpr.Type);
 
         if (IsNonIndirectionTypeSyntax(asExpr.Type))
         {
             var probeTarget = ResolveTypeSyntax(asExpr.Type, scope, reportDiagnostics: false, isTraitBoundContext: true);
             if (!probeTarget.IsError && !probeTarget.IsUnresolved &&
-                probeTarget.Handle is { } ph && IsInterfaceSymbol(context, ph))
+                probeTarget.Handle is { } ph && IsTraitSymbol(context, ph))
             {
                 var ifaceExprType = ResolveExpression(asExpr.Expression, scope, containingFunction);
                 if (ifaceExprType.IsError || ifaceExprType.IsUnresolved || ifaceExprType.IsInferred)
@@ -2064,7 +2095,10 @@ internal sealed partial class ExpressionResolutionPass
                 }
 
                 if (probeTarget.IsAssignableFrom(ifaceExprType, context))
+                {
+                    CheckBoxingOrManagedBoundary(ifaceExprType, probeTarget, asExpr, containingFunction);
                     return probeTarget;
+                }
 
                 ReportInvalidAsCast(asExpr, ifaceExprType, probeTarget, scope);
                 return TypeRef.Error;
@@ -2137,7 +2171,10 @@ internal sealed partial class ExpressionResolutionPass
             return TypeRef.Error;
 
         if (IsBuiltInAsCastCompatible(exprType, targetType))
+        {
+            CheckBoxingOrManagedBoundary(exprType, targetType, asExpr, containingFunction);
             return targetType;
+        }
 
         ReportInvalidAsCast(asExpr, exprType, targetType, scope);
         return TypeRef.Error;
@@ -2270,7 +2307,7 @@ internal sealed partial class ExpressionResolutionPass
     /// <param name="syntax">The type syntax node to resolve.</param>
     /// <param name="scope">The current lexical scope.</param>
     /// <param name="reportDiagnostics">Whether to emit diagnostics on unresolved or invalid type syntax.</param>
-    /// <param name="isTraitBoundContext">Whether resolution occurs inside a trait/interface bound where <c>this</c> generic defaults apply.</param>
+    /// <param name="isTraitBoundContext">Whether resolution occurs inside a trait/trait bound where <c>this</c> generic defaults apply.</param>
     /// <param name="isDynTargetContext">Whether resolution occurs directly under a <c>dyn</c> modifier.</param>
     /// <param name="allowAlias">Specifies which alias type modifiers are permitted in the current declaration context.</param>
     /// <returns>The resolved semantic <see cref="TypeRef"/>.</returns>
@@ -2331,7 +2368,7 @@ internal sealed partial class ExpressionResolutionPass
                 {
                     context.Diagnostics.ReportInvalidSelfTypeUsage(
                         selfTypeSyntax.Keyword.Span,
-                        "outside a type, extension, or interface declaration",
+                        "outside a type, extension, or trait declaration",
                         selfTypeSyntax.GetSource());
                 }
                 return TypeRef.Error;
@@ -2629,7 +2666,7 @@ internal sealed partial class ExpressionResolutionPass
             if (reportDiagnostics)
             {
                 var innerName = innerDyn.Type.ToString() ?? "T";
-                context.Diagnostics.ReportInvalidInterfaceOrDynUsage(
+                context.Diagnostics.ReportInvalidTraitOrDynUsage(
                     outerSyntax.GetSpan() ?? default,
                     "indirection modifier cannot wrap 'dyn'; write 'dyn' outside the reference, alias, or pointer",
                     "apply 'dyn' outside '&' or '*'",
@@ -2888,14 +2925,14 @@ internal sealed partial class ExpressionResolutionPass
         return false;
     }
 
-    /// <summary>Checks whether the unwrapped symbol for <paramref name="handle"/> is an interface type.</summary>
-    private static bool IsInterfaceSymbol(ResolutionContext context, SymbolHandle handle)
+    /// <summary>Checks whether the unwrapped symbol for <paramref name="handle"/> is an trait type.</summary>
+    private static bool IsTraitSymbol(ResolutionContext context, SymbolHandle handle)
     {
         var sym = context.GetSymbol(context.UnwrapAlias(handle));
         return sym switch
         {
-            TypeSymbol ts => ts.TypeKind == TypeKind.Interface,
-            NestedTypeSymbol nts => nts.TypeKind == TypeKind.Interface,
+            TypeSymbol ts => ts.TypeKind == TypeKind.Trait,
+            NestedTypeSymbol nts => nts.TypeKind == TypeKind.Trait,
             _ => false
         };
     }

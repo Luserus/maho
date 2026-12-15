@@ -14,7 +14,7 @@ internal sealed class ResolvedTree
     private readonly Dictionary<MemberAccessExpression, List<ArrowHopInfo>> arrowOperatorHops = [];
     private readonly Dictionary<MemberAccessExpression, TypeRef> arrowTargetTypes = [];
     private readonly Dictionary<SyntaxNode, SymbolHandle> allocationOperatorReferences = [];
-    private readonly Dictionary<SyntaxNode, InterfaceConformance> conformances = [];
+    private readonly Dictionary<SyntaxNode, TraitConformance> conformances = [];
     private readonly Dictionary<TypeSyntax, TypeRef> resolvedTypes = [];
     private readonly Dictionary<MemberAccessExpression, int> tupleElementAccesses = [];
     private readonly Dictionary<PackIndexExpression, (FieldSymbol Field, int? ConcreteIndex, SymbolHandle? IndexParamHandle)> packIndexAccesses = [];
@@ -35,7 +35,7 @@ internal sealed class ResolvedTree
     public IReadOnlyDictionary<SyntaxNode, SymbolHandle> AllocationOperatorReferences => allocationOperatorReferences;
 
     /// <summary> Gets all syntax-to-conformance bindings registered in this tree. </summary>
-    public IReadOnlyDictionary<SyntaxNode, InterfaceConformance> Conformances => conformances;
+    public IReadOnlyDictionary<SyntaxNode, TraitConformance> Conformances => conformances;
 
     /// <summary> Gets all resolved type syntax annotations mapped to their semantic <see cref="TypeRef"/>. </summary>
     public IReadOnlyDictionary<TypeSyntax, TypeRef> ResolvedTypes => resolvedTypes;
@@ -158,11 +158,11 @@ internal sealed class ResolvedTree
     /// <summary> Attempts to retrieve the resolved symbol handle for a given AST node. </summary>
     public bool TryGetReference(SyntaxNode syntax, out SymbolHandle symbol) => references.TryGetValue(syntax, out symbol);
 
-    /// <summary> Associates an AST node (cast, call, return, or generic argument) with its selected interface conformance. </summary>
-    public void AddConformance(SyntaxNode syntax, InterfaceConformance conformance) => conformances[syntax] = conformance;
+    /// <summary> Associates an AST node (cast, call, return, or generic argument) with its selected trait conformance. </summary>
+    public void AddConformance(SyntaxNode syntax, TraitConformance conformance) => conformances[syntax] = conformance;
 
-    /// <summary> Attempts to retrieve the selected interface conformance for a given AST node. </summary>
-    public bool TryGetConformance(SyntaxNode syntax, out InterfaceConformance? conformance) => conformances.TryGetValue(syntax, out conformance);
+    /// <summary> Attempts to retrieve the selected trait conformance for a given AST node. </summary>
+    public bool TryGetConformance(SyntaxNode syntax, out TraitConformance? conformance) => conformances.TryGetValue(syntax, out conformance);
 
     /// <summary> Associates a resolved <see cref="TypeSyntax"/> node with its semantic <see cref="TypeRef"/>. </summary>
     public void AddResolvedType(TypeSyntax syntax, TypeRef type, bool overwrite = true)

@@ -6,11 +6,11 @@ public sealed class OptionalAndPostfixOperatorTests
 {
     private const string BasePrelude = """
         [IntrinsicType("Layout")]
-        public interface Layout;
+        public trait Layout;
         [IntrinsicType("Sized")]
-        public interface Sized : Layout;
+        public trait Sized : Layout;
         [IntrinsicType("Unsized")]
-        public interface Unsized : Layout;
+        public trait Unsized : Layout;
 
         intrinsic attribute IntrinsicType(name: Str&);
         intrinsic attribute IntrinsicFunction(signature: Str&);
@@ -55,23 +55,20 @@ public sealed class OptionalAndPostfixOperatorTests
             metadata: Metadata<T>;
         }
 
-        [IntrinsicType("ValueType")]
-        public struct ValType;
-
         [IntrinsicType("Struct")]
-        public struct Struct : ValType;
+        public struct Struct;
 
         [IntrinsicType("Enum")]
-        public struct Enum : ValType;
+        public struct Enum;
 
-        public interface Callable<TReturn, TParams...>
+        public trait Callable<TReturn, TParams...>
         {
             [OperatorFunction("Callable")]
             func Invoke(this&, args: TParams) -> TReturn;
         }
 
         [IntrinsicType("Function")]
-        public struct Function<TReturn, TParams...> : ValType, Callable<TReturn, TParams...>
+        public struct Function<TReturn, TParams...> : Callable<TReturn, TParams...>
         {
             codeAddress: nuint;
             [IntrinsicFunction("Function.Invoke(TParams...)")]
@@ -79,19 +76,19 @@ public sealed class OptionalAndPostfixOperatorTests
         }
 
 
-        public interface Unwrap<TReturn>
+        public trait Unwrap<TReturn>
         {
             [OperatorFunction("Unwrap")]
             func Unwrap(this&) -> TReturn;
         }
 
-        public interface Try<TReturn, TFail>
+        public trait Try<TReturn, TFail>
         {
             [OperatorFunction("Try")]
             func Try(this&) -> (TReturn | TFail);
         }
 
-        public interface Implicit<TFrom, TTo>
+        public trait Implicit<TFrom, TTo>
         {
             [OperatorFunction("ImplicitCast")]
             func Implicit(from: TFrom) -> TTo;

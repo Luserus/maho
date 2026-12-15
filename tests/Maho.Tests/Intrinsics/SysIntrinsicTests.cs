@@ -195,7 +195,7 @@ public sealed class SysIntrinsicTests
             public func SafeChecks(x: Int32 mut&, s: Str&) -> ()
             {
                 let p: Int32 mut* = x as Int32 mut*;
-                let vp: ValType mut* = p as ValType mut*;
+                let vp: Struct mut* = p as Struct mut*;
                 let bytes: UInt8[]& = s as UInt8[]&;
                 let b: Box<Int32> = new Box<Int32>(42i32);
             }
@@ -298,7 +298,7 @@ public sealed class SysIntrinsicTests
             {
                 [Link("LLVM")]
                 [CallingConvention("C")]
-                public extern unsafeonly func LLVMContextCreate() -> ValType mut*;
+                public extern unsafeonly func LLVMContextCreate() -> Struct mut*;
             }
 
             public func UseExterns() -> Float64
@@ -307,7 +307,7 @@ public sealed class SysIntrinsicTests
                 {
                     let bytes: UInt8[]& = "hello" as UInt8[]&;
                     let n: NUInt = c_strlen(bytes as UInt8*);
-                    let ctx: ValType mut* = NativeApi.LLVMContextCreate();
+                    let ctx: Struct mut* = NativeApi.LLVMContextCreate();
                 }
                 return c_sin(1.0f64);
             }
@@ -343,7 +343,7 @@ public sealed class SysIntrinsicTests
         var compilation = Compilation.FromSource($$"""
             {{stdCore}}
 
-            func ThreadWorker(arg: ValType mut*) -> ValType mut*
+            func ThreadWorker(arg: Struct mut*) -> Struct mut*
             {
                 return arg;
             }
@@ -367,7 +367,7 @@ public sealed class SysIntrinsicTests
 
                 unsafe
                 {
-                    MemorySet((&buf[0]) as ValType mut*, 0xABu8, 4);
+                    MemorySet((&buf[0]) as Struct mut*, 0xABu8, 4);
                     let swapped: Bool = AtomicCompareExchange::<UInt32>(
                         (&atomicSlot) as UInt32 mut*,
                         (&expected) as UInt32 mut*,
@@ -376,8 +376,8 @@ public sealed class SysIntrinsicTests
                         MemoryOrder.Relaxed);
 
                     let mut thr: NUInt = 0;
-                    let entry: Function<ValType mut*, ValType mut*> = ThreadWorker;
-                    let tErr: SysError = SysThreadSpawn(entry, PtrFromAddressMut::<ValType>(0), (&thr) as NUInt mut*);
+                    let entry: Function<Struct mut*, Struct mut*> = ThreadWorker;
+                    let tErr: SysError = SysThreadSpawn(entry, PtrFromAddressMut::<Struct>(0), (&thr) as NUInt mut*);
                     if (tErr == SysError.Ok)
                         SysThreadJoin(thr);
 
@@ -407,9 +407,9 @@ public sealed class SysIntrinsicTests
             public func ExerciseStdlib() -> Int32
             {
                 let mut alloc: FreeListAllocator = new FreeListAllocator();
-                let block: ValType mut* = alloc.Allocate(64, 8);
-                let grown: ValType mut* = alloc.Reallocate(block, 64, 128, 8);
-                alloc.Deallocate(grown as ValType*, 128, 8);
+                let block: Struct mut* = alloc.Allocate(64, 8);
+                let grown: Struct mut* = alloc.Reallocate(block, 64, 128, 8);
+                alloc.Deallocate(grown as Struct*, 128, 8);
 
                 let mut nums: List<Int32> = new List<Int32>();
                 nums.Push(10);
@@ -546,13 +546,13 @@ public sealed class SysIntrinsicTests
             {
                 func Constructor.Init(this mut&) -> () { }
 
-                public func Allocate(this&, size: NUInt, alignment: NUInt) -> ValType mut*
+                public func Allocate(this&, size: NUInt, alignment: NUInt) -> Struct mut*
                 {
                     let ga: GlobalAllocator = new GlobalAllocator();
                     return ga.Allocate(size, alignment);
                 }
 
-                public func Deallocate(this&, ptr: ValType*, size: NUInt, alignment: NUInt) -> ()
+                public func Deallocate(this&, ptr: Struct*, size: NUInt, alignment: NUInt) -> ()
                 {
                     let ga: GlobalAllocator = new GlobalAllocator();
                     ga.Deallocate(ptr, size, alignment);

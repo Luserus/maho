@@ -5,9 +5,9 @@ namespace Maho.Tests;
 public sealed class LambdaExpressionTests
 {
     private const string StdPrelude = """
-        [IntrinsicType("Layout")] public interface Layout;
-        [IntrinsicType("Sized")] public interface Sized : Layout;
-        [IntrinsicType("Unsized")] public interface Unsized : Layout;
+        [IntrinsicType("Layout")] public trait Layout;
+        [IntrinsicType("Sized")] public trait Sized : Layout;
+        [IntrinsicType("Unsized")] public trait Unsized : Layout;
 
         intrinsic attribute IntrinsicType(name: Str&);
 
@@ -49,32 +49,29 @@ public sealed class LambdaExpressionTests
             metadata: Metadata<T>;
         }
 
-        [IntrinsicType("ValueType")]
-        public struct ValType;
-
         [IntrinsicType("Struct")]
-        public struct Struct : ValType;
+        public struct Struct;
 
-        public interface Callable<TReturn, TParams...>
+        public trait Callable<TReturn, TParams...>
         {
             [OperatorFunction("Callable")]
             func Invoke(this&, args: TParams) -> TReturn;
         }
 
-        public interface CallableMut<TReturn, TParams...>
+        public trait CallableMut<TReturn, TParams...>
         {
             [OperatorFunction("CallableMut")]
             func Invoke(this mut&, args: TParams) -> TReturn;
         }
 
-        public interface CallableOnce<TReturn, TParams...>
+        public trait CallableOnce<TReturn, TParams...>
         {
             [OperatorFunction("CallableOnce")]
             func Invoke(this, args: TParams) -> TReturn;
         }
 
         [IntrinsicType("Function")]
-        public struct Function<TReturn, TParams...> : ValType, Callable<TReturn, TParams...>, CallableMut<TReturn, TParams...>, CallableOnce<TReturn, TParams...>
+        public struct Function<TReturn, TParams...> : Callable<TReturn, TParams...>, CallableMut<TReturn, TParams...>, CallableOnce<TReturn, TParams...>
         {
             codeAddress: nuint;
             [IntrinsicFunction("Function.Invoke(TParams...)")]

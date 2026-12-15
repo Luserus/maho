@@ -11,21 +11,21 @@ namespace Maho.Resolution;
 internal sealed class ProjectionSemanticType : SemanticType
 {
     public TypeRef ReceiverType { get; }
-    public SymbolHandle InterfaceHandle { get; }
-    public TypeRef? InterfaceType { get; }
+    public SymbolHandle TraitHandle { get; }
+    public TypeRef? TraitType { get; }
     public SymbolHandle AssociatedTypeHandle { get; }
     public IReadOnlyList<TypeRef> TypeArguments { get; }
 
     public ProjectionSemanticType(
         TypeRef receiverType,
-        SymbolHandle interfaceHandle,
-        TypeRef? interfaceType,
+        SymbolHandle traitHandle,
+        TypeRef? traitType,
         SymbolHandle associatedTypeHandle,
         IReadOnlyList<TypeRef> typeArguments)
     {
         ReceiverType = receiverType;
-        InterfaceHandle = interfaceHandle;
-        InterfaceType = interfaceType;
+        TraitHandle = traitHandle;
+        TraitType = traitType;
         AssociatedTypeHandle = associatedTypeHandle;
         TypeArguments = typeArguments;
     }
@@ -34,13 +34,13 @@ internal sealed class ProjectionSemanticType : SemanticType
     public override bool IsResolved =>
         ReceiverType.IsResolved &&
         AssociatedTypeHandle.Kind == SymbolKind.Alias &&
-        (InterfaceType is null || InterfaceType.Value.IsResolved) &&
+        (TraitType is null || TraitType.Value.IsResolved) &&
         TypeArguments.All(static a => a.IsResolved);
 
     public override bool IsError =>
         ReceiverType.IsError ||
         AssociatedTypeHandle.Kind != SymbolKind.Alias ||
-        (InterfaceType is { IsError: true }) ||
+        (TraitType is { IsError: true }) ||
         TypeArguments.Any(static a => a.IsError);
 
     /// <inheritdoc/>
@@ -48,7 +48,7 @@ internal sealed class ProjectionSemanticType : SemanticType
     {
         if (other is not ProjectionSemanticType p ||
             AssociatedTypeHandle != p.AssociatedTypeHandle ||
-            InterfaceHandle != p.InterfaceHandle ||
+            TraitHandle != p.TraitHandle ||
             !ReceiverType.Equals(p.ReceiverType) ||
             TypeArguments.Count != p.TypeArguments.Count)
         {
@@ -69,7 +69,7 @@ internal sealed class ProjectionSemanticType : SemanticType
         var hc = new HashCode();
         hc.Add(Kind);
         hc.Add(ReceiverType);
-        hc.Add(InterfaceHandle);
+        hc.Add(TraitHandle);
         hc.Add(AssociatedTypeHandle);
         foreach (var arg in TypeArguments)
             hc.Add(arg);

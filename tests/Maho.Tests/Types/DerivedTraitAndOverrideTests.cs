@@ -3,15 +3,15 @@ using Maho.Syntax;
 
 namespace Maho.Tests;
 
-public sealed class DerivedInterfaceAndOverrideTests
+public sealed class DerivedTraitAndOverrideTests
 {
     private const string Prelude = CompilerTestBed.FullPrelude;
 
     [Fact]
-    public void UnsealedType_DefaultInheritance_DoesNotRebindInterfaceGenericArgs()
+    public void UnsealedType_DefaultInheritance_DoesNotRebindTraitGenericArgs()
     {
         var compilation = Compilation.FromSource(Prelude + """
-            public interface IAdd<TResult, TRight>
+            public trait IAdd<TResult, TRight>
             {
                 [OperatorFunction("Addition")]
                 func Add(this, rhs: TRight) -> TResult;
@@ -42,16 +42,16 @@ public sealed class DerivedInterfaceAndOverrideTests
         var addSym = Assert.Single(ctx.TypeSymbols, t => t.Name.Text == "IAdd");
         var addHandle = ResolutionContext.GetHandle(addSym);
 
-        var childConfs = new List<InterfaceConformance>();
+        var childConfs = new List<TraitConformance>();
         ctx.CollectConformancesForTarget(childHandle, childConfs);
-        Assert.DoesNotContain(childConfs, c => c.InterfaceHandle == addHandle && c.InheritedFromTypeHandle is not null);
+        Assert.DoesNotContain(childConfs, c => c.TraitHandle == addHandle && c.InheritedFromTypeHandle is not null);
     }
 
     [Fact]
     public void DerivedMarker_ZeroFieldSubclass_SynthesizesReboundConformanceAndInheritsBaseMethod()
     {
         var compilation = Compilation.FromSource(Prelude + """
-            public interface IAdd<TResult, TRight>
+            public trait IAdd<TResult, TRight>
             {
                 [OperatorFunction("Addition")]
                 func Add(this, rhs: TRight) -> TResult;
@@ -87,11 +87,11 @@ public sealed class DerivedInterfaceAndOverrideTests
         var childSym = Assert.Single(ctx.TypeSymbols, t => t.Name.Text == "EmptyChild");
         var addSym = Assert.Single(ctx.TypeSymbols, t => t.Name.Text == "IAdd");
 
-        var childConfs = new List<InterfaceConformance>();
+        var childConfs = new List<TraitConformance>();
         ctx.CollectConformancesForTarget(ResolutionContext.GetHandle(childSym), childConfs);
-        var synth = Assert.Single(childConfs, c => c.InterfaceHandle == ResolutionContext.GetHandle(addSym));
+        var synth = Assert.Single(childConfs, c => c.TraitHandle == ResolutionContext.GetHandle(addSym));
         Assert.Equal(ResolutionContext.GetHandle(baseSym), synth.InheritedFromTypeHandle);
-        var gen = Assert.IsType<GenericSemanticType>(synth.InterfaceType.SpecialType);
+        var gen = Assert.IsType<GenericSemanticType>(synth.TraitType.SpecialType);
         Assert.All(gen.TypeArguments, arg => Assert.Equal(ResolutionContext.GetHandle(childSym), arg.Handle));
     }
 
@@ -99,7 +99,7 @@ public sealed class DerivedInterfaceAndOverrideTests
     public void DerivedMarker_PartialMarking_OnlyRebindsMarkedPositions()
     {
         var compilation = Compilation.FromSource(Prelude + """
-            public interface IMix<TFirst, TSecond>
+            public trait IMix<TFirst, TSecond>
             {
                 func Mix(this&, a: TFirst, b: TSecond&) -> int32;
             }
@@ -126,10 +126,10 @@ public sealed class DerivedInterfaceAndOverrideTests
         var childSym = Assert.Single(ctx.TypeSymbols, t => t.Name.Text == "Child");
         var mixSym = Assert.Single(ctx.TypeSymbols, t => t.Name.Text == "IMix");
 
-        var childConfs = new List<InterfaceConformance>();
+        var childConfs = new List<TraitConformance>();
         ctx.CollectConformancesForTarget(ResolutionContext.GetHandle(childSym), childConfs);
-        var synth = Assert.Single(childConfs, c => c.InterfaceHandle == ResolutionContext.GetHandle(mixSym));
-        var gen = Assert.IsType<GenericSemanticType>(synth.InterfaceType.SpecialType);
+        var synth = Assert.Single(childConfs, c => c.TraitHandle == ResolutionContext.GetHandle(mixSym));
+        var gen = Assert.IsType<GenericSemanticType>(synth.TraitType.SpecialType);
         Assert.Equal(ResolutionContext.GetHandle(baseSym), gen.TypeArguments[0].Handle);
         Assert.Equal(ResolutionContext.GetHandle(childSym), gen.TypeArguments[1].Handle);
     }
@@ -138,7 +138,7 @@ public sealed class DerivedInterfaceAndOverrideTests
     public void DerivedMarker_FieldAddingSubclass_AllowsContravariantRefInputsOnNonSelfReturn()
     {
         var compilation = Compilation.FromSource(Prelude + """
-            public interface IEq<TRhs>
+            public trait IEq<TRhs>
             {
                 func Eq(this&, other: TRhs&) -> bool;
             }
@@ -176,7 +176,7 @@ public sealed class DerivedInterfaceAndOverrideTests
     public void DerivedMarker_FieldAddingSubclass_WithoutOverrideOnSelfReturn_ReportsMH0594()
     {
         var compilation = Compilation.FromSource(Prelude + """
-            public interface ICloneable<TSelf>
+            public trait ICloneable<TSelf>
             {
                 func Clone(this&) -> TSelf;
             }
@@ -205,7 +205,7 @@ public sealed class DerivedInterfaceAndOverrideTests
     public void DerivedMarker_MultiLevel_IntermediateAddsFields_LeafWithoutOverride_ReportsMH0594()
     {
         var compilation = Compilation.FromSource(Prelude + """
-            public interface ICloneable<TSelf>
+            public trait ICloneable<TSelf>
             {
                 func Clone(this&) -> TSelf;
             }
@@ -236,7 +236,7 @@ public sealed class DerivedInterfaceAndOverrideTests
     public void DerivedMarker_FieldAddingSubclass_WithOverride_Succeeds()
     {
         var compilation = Compilation.FromSource(Prelude + """
-            public interface ICloneable<TSelf>
+            public trait ICloneable<TSelf>
             {
                 unsafe func Clone(this&) -> TSelf*;
             }
@@ -312,10 +312,10 @@ public sealed class DerivedInterfaceAndOverrideTests
     }
 
     [Fact]
-    public void SelfInBaseClause_DefaultedAndNonGenericInterfaces_RebindOnDerivedTypes()
+    public void SelfInBaseClause_DefaultedAndNonGenericTraits_RebindOnDerivedTypes()
     {
         var defaultedEq = Compilation.FromSource(Prelude + """
-            public interface IEq<TRhs = self>
+            public trait IEq<TRhs = self>
             {
                 func Eq(this&, r: TRhs&) -> bool;
             }
@@ -333,14 +333,14 @@ public sealed class DerivedInterfaceAndOverrideTests
         var ctx = defaultedEq.Context!;
         var childSym = Assert.Single(ctx.TypeSymbols, t => t.Name.Text == "Child");
         var eqSym = Assert.Single(ctx.TypeSymbols, t => t.Name.Text == "IEq");
-        var confs = new List<InterfaceConformance>();
+        var confs = new List<TraitConformance>();
         ctx.CollectConformancesForTarget(ResolutionContext.GetHandle(childSym), confs);
-        var childEq = Assert.Single(confs, c => c.InterfaceHandle == ResolutionContext.GetHandle(eqSym));
-        var gen = Assert.IsType<GenericSemanticType>(childEq.InterfaceType.SpecialType);
+        var childEq = Assert.Single(confs, c => c.TraitHandle == ResolutionContext.GetHandle(eqSym));
+        var gen = Assert.IsType<GenericSemanticType>(childEq.TraitType.SpecialType);
         Assert.Equal(ResolutionContext.GetHandle(childSym), Assert.Single(gen.TypeArguments).Handle);
 
         var nonGenericSelfMissingOverride = Compilation.FromSource(Prelude + """
-            public interface IClone
+            public trait IClone
             {
                 func Clone(this&) -> self;
             }
@@ -357,7 +357,7 @@ public sealed class DerivedInterfaceAndOverrideTests
         Assert.Contains(nonGenericSelfMissingOverride.Diagnostics, d => d.Code == "MH0594");
 
         var nonGenericSelfWithOverride = Compilation.FromSource(Prelude + """
-            public interface IClone
+            public trait IClone
             {
                 func Clone(this&) -> self;
             }
@@ -376,14 +376,14 @@ public sealed class DerivedInterfaceAndOverrideTests
         Assert.False(nonGenericSelfWithOverride.HasErrors, string.Join("\n", nonGenericSelfWithOverride.Diagnostics));
 
         var inExtension = Compilation.FromSource(Prelude + """
-            public interface IEq<TRhs>;
+            public trait IEq<TRhs>;
             public struct Target;
             public extension Target : IEq<self> { }
             """);
         Assert.False(inExtension.HasErrors, string.Join("\n", inExtension.Diagnostics));
 
         var removedDeriveSyntax = Compilation.FromSource(Prelude + """
-            public interface IEq<TRhs> { func Eq(this&, r: TRhs&) -> bool; }
+            public trait IEq<TRhs> { func Eq(this&, r: TRhs&) -> bool; }
             public unsealed struct Base : IEq<derive Base>
             {
                 public func Eq(this&, r: Base&) -> bool { return true; }
@@ -396,7 +396,7 @@ public sealed class DerivedInterfaceAndOverrideTests
     public void ContextualDerived_RemainsValidTypeAndVariableIdentifier()
     {
         var compilation = Compilation.FromSource(Prelude + """
-            public interface IWrap<T>;
+            public trait IWrap<T>;
             public struct derive : IWrap<derive>
             {
                 public val: int32;
@@ -425,7 +425,7 @@ public sealed class DerivedInterfaceAndOverrideTests
     public void DerivedMarker_GenericBaseWithConcreteInheritance_SubstitutesTypeArgsAndDerivedSelf()
     {
         var compilation = Compilation.FromSource(Prelude + """
-            public interface IEq<TRhs>
+            public trait IEq<TRhs>
             {
                 func Eq(this&, other: TRhs&) -> bool;
             }
@@ -456,10 +456,10 @@ public sealed class DerivedInterfaceAndOverrideTests
         var intBoxSym = Assert.Single(ctx.TypeSymbols, t => t.Name.Text == "IntBox");
         var eqSym = Assert.Single(ctx.TypeSymbols, t => t.Name.Text == "IEq");
 
-        var confs = new List<InterfaceConformance>();
+        var confs = new List<TraitConformance>();
         ctx.CollectConformancesForTarget(ResolutionContext.GetHandle(intBoxSym), confs);
-        var synth = Assert.Single(confs, c => c.InterfaceHandle == ResolutionContext.GetHandle(eqSym));
-        var gen = Assert.IsType<GenericSemanticType>(synth.InterfaceType.SpecialType);
+        var synth = Assert.Single(confs, c => c.TraitHandle == ResolutionContext.GetHandle(eqSym));
+        var gen = Assert.IsType<GenericSemanticType>(synth.TraitType.SpecialType);
         Assert.Equal(ResolutionContext.GetHandle(intBoxSym), Assert.Single(gen.TypeArguments).Handle);
     }
 }

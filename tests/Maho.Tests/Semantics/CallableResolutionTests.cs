@@ -4,11 +4,11 @@ public sealed class CallableResolutionTests
 {
     private const string Prelude = """
         [IntrinsicType("Layout")]
-        public interface Layout;
+        public trait Layout;
         [IntrinsicType("Sized")]
-        public interface Sized : Layout;
+        public trait Sized : Layout;
         [IntrinsicType("Unsized")]
-        public interface Unsized : Layout;
+        public trait Unsized : Layout;
 
         intrinsic attribute IntrinsicType(name: Str&);
         intrinsic attribute IntrinsicFunction(signature: Str&);
@@ -55,20 +55,17 @@ public sealed class CallableResolutionTests
             metadata: Metadata<T>;
         }
 
-        [IntrinsicType("ValueType")]
-        public struct ValType;
-
         [IntrinsicType("Struct")]
-        public struct Struct : ValType;
+        public struct Struct;
 
-        public interface Callable<TReturn, TParams...>
+        public trait Callable<TReturn, TParams...>
         {
             [OperatorFunction("Callable")]
             func Invoke(this&, args: TParams) -> TReturn;
         }
 
         [IntrinsicType("Function")]
-        public struct Function<TReturn, TParams...> : ValType, Callable<TReturn, TParams...>
+        public struct Function<TReturn, TParams...> : Callable<TReturn, TParams...>
         {
             codeAddress: nuint;
             [IntrinsicFunction("Function.Invoke(TParams...)")]
@@ -286,9 +283,9 @@ public sealed class CallableResolutionTests
 
         Assert.False(constrainedRefExtension.HasErrors, string.Join("\n", constrainedRefExtension.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
 
-        // 6. Non-callable generic constraints also do not treat T& as T unless T& itself implements the interface.
+        // 6. Non-callable generic constraints also do not treat T& as T unless T& itself implements the trait.
         var nonCallableConstraintRejected = Compilation.FromSource(CompilerTestBed.FullPrelude + """
-            public unsealed interface Tag
+            public unsealed trait Tag
             {
                 func Id(this&) -> int32;
             }

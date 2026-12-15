@@ -131,8 +131,8 @@ public sealed partial class MacroTests
             {{MacroPrelude}}
             {{ProcMacroPrelude}}
 
-            public interface Serialize;
-            public interface Eq;
+            public trait Serialize;
+            public trait Eq;
             public attribute Inline;
 
             [DeriveHelper(json)]

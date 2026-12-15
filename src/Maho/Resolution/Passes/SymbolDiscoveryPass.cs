@@ -10,7 +10,7 @@ namespace Maho.Resolution;
 /// Resolution Pass 1: Symbol Discovery.
 /// <para>
 /// Walks all compilation units in the project syntax trees to discover and declare top-level and nested symbols
-/// (namespaces, classes, structs, interfaces, enums, sum types, methods, fields, properties, functions, and macros).
+/// (namespaces, classes, structs, traits, enums, sum types, methods, fields, properties, functions, and macros).
 /// Constructs the lexical <see cref="Scope"/> hierarchy, populates symbol tables, and binds syntax nodes to their scopes.
 /// </para>
 /// </summary>
@@ -395,11 +395,11 @@ internal sealed partial class SymbolDiscoveryPass : ResolutionPass
         symbol.IsAbstractAssociatedType = declaration.Target is null;
         if (declaration.Name is QualifiedName qual && qual.Parts.Count >= 2)
         {
-            symbol.Flags |= (ulong)FunctionFlags.InterfaceScoped;
+            symbol.Flags |= (ulong)FunctionFlags.TraitScoped;
             var ifaceParts = new SymbolPart[qual.Parts.Count - 1];
             for (int i = 0; i < ifaceParts.Length; i++)
                 ifaceParts[i] = ResolutionContext.GetSymbolName(qual.Parts[i]).Last;
-            symbol.ExplicitInterfaceName = new SymbolName(ifaceParts);
+            symbol.ExplicitTraitName = new SymbolName(ifaceParts);
         }
         ResolutionContext.BindChildScope(enclosingScope, symbol, aliasScope);
         context.RegisterSyntaxScope(declaration, aliasScope);

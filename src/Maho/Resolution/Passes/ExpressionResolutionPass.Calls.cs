@@ -11,7 +11,7 @@ internal sealed partial class ExpressionResolutionPass
     /// Resolves the semantic type of a function, method, or callable operator invocation.
     /// <para>
     /// Handles member access receivers, functions/methods bound in the resolution tree,
-    /// and user-defined types implementing the <see cref="OperatorKind.Callable"/> operator interface.
+    /// and user-defined types implementing the <see cref="OperatorKind.Callable"/> operator trait.
     /// Emits <c>MH2009</c> if the callee expression is not callable.
     /// </para>
     /// </summary>
@@ -98,6 +98,20 @@ internal sealed partial class ExpressionResolutionPass
         Symbol? resolvedCalleeSym = context.ResolvedTree.TryGetReference(call.Callee, out calleeHandleEarly)
             ? context.GetSymbol(calleeHandleEarly)
             : null;
+
+        if (calleeHandleEarly != default && context.DoesCallableUseManaged(calleeHandleEarly))
+        {
+            context.UsesManagedRuntime = true;
+            if (containingFunction != default)
+                context.MarkCallableUsesManaged(containingFunction);
+            if (!context.Options.AllowManaged && !IsInsideManagedOwnerCallable(containingFunction))
+            {
+                context.Diagnostics.ReportManagedRuntimeDisabled(
+                    call.Callee.GetSpan() ?? call.GetSpan() ?? default,
+                    $"calling managed member '{resolvedCalleeSym?.Name.Text ?? "member"}'",
+                    call.GetSource());
+            }
+        }
 
         bool hasExplicitReceiverParam = resolvedCalleeSym is MethodSymbol mRecv &&
             !mRecv.Flags.HasFlag(FunctionFlags.Static) &&
@@ -627,7 +641,7 @@ internal sealed partial class ExpressionResolutionPass
                     continue;
                 foreach (var candidate in candidates)
                 {
-                    var reqIfaceH = context.UnwrapAlias(candidate.InterfaceHandle);
+                    var reqIfaceH = context.UnwrapAlias(candidate.TraitHandle);
                     foreach (var constraint in gpSym.Constraints)
                     {
                         if (constraint.Handle is { } cH &&
@@ -647,8 +661,8 @@ internal sealed partial class ExpressionResolutionPass
             return false;
         }
 
-        // 2. Direct interface / dyn callable (e.g., dyn Callable<int32, int32>& or CallableMut<int32> mut&)
-        if (typeSym is TypeSymbol { TypeKind: TypeKind.Interface } or NestedTypeSymbol { TypeKind: TypeKind.Interface })
+        // 2. Direct trait / dyn callable (e.g., dyn Callable<int32, int32>& or CallableMut<int32> mut&)
+        if (typeSym is TypeSymbol { TypeKind: TypeKind.Trait } or NestedTypeSymbol { TypeKind: TypeKind.Trait })
         {
             foreach (var kind in allowedKinds)
             {
@@ -656,7 +670,7 @@ internal sealed partial class ExpressionResolutionPass
                     continue;
                 foreach (var candidate in candidates)
                 {
-                    if (symHandle == context.UnwrapAlias(candidate.InterfaceHandle) &&
+                    if (symHandle == context.UnwrapAlias(candidate.TraitHandle) &&
                         TryExtractCallableExpectation(unwrapped, out var expParams, out var expRet) &&
                         expParams is not null &&
                         expRet is not null &&
@@ -706,7 +720,7 @@ internal sealed partial class ExpressionResolutionPass
 
             foreach (var candidate in candidates)
             {
-                var ifaceHandle = context.UnwrapAlias(candidate.InterfaceHandle);
+                var ifaceHandle = context.UnwrapAlias(candidate.TraitHandle);
                 var ifaceSym = context.GetTypeSymbol(ifaceHandle);
                 if (ifaceSym is null) continue;
 
@@ -716,9 +730,9 @@ internal sealed partial class ExpressionResolutionPass
                         continue;
 
                     bool isCandidate = false;
-                    if (method.Flags.HasFlag(FunctionFlags.InterfaceScoped))
+                    if (method.Flags.HasFlag(FunctionFlags.TraitScoped))
                     {
-                        if (method.ExplicitInterfaceName is { } ein && ein.Last.MatchesName(ifaceSym.Name))
+                        if (method.ExplicitTraitName is { } ein && ein.Last.MatchesName(ifaceSym.Name))
                             isCandidate = true;
                     }
                     else if (baseTypes.Any(b => b.Handle is { } bh && context.UnwrapAlias(bh) == ifaceHandle))
@@ -955,8 +969,8 @@ internal sealed partial class ExpressionResolutionPass
             if (sym is not MethodSymbol method)
                 continue;
 
-            int priority = method.Flags.HasFlag(FunctionFlags.InterfaceScoped)
-                ? method.ExplicitInterfaceName?.Last.Text switch
+            int priority = method.Flags.HasFlag(FunctionFlags.TraitScoped)
+                ? method.ExplicitTraitName?.Last.Text switch
                 {
                     "Callable" => 0,
                     "CallableMut" => 1,

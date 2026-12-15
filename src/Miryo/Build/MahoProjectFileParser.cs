@@ -167,6 +167,7 @@ public sealed class MahoProjectFileParser
         string? targetDirectory = null;
         string? binDirectory = null;
         bool? implicitTopLevel = null;
+        bool? allowManaged = null;
         bool? globalUnsafeEnabled = null;
         bool? warningsAsErrors = null;
         string? optimization = null;
@@ -212,6 +213,9 @@ public sealed class MahoProjectFileParser
                 case "AllowImplicitTopLevel":
                     implicitTopLevel = ParseBoolean($"for {key} in Shared");
                     break;
+                case "AllowManaged":
+                    allowManaged = ParseBoolean("for AllowManaged in Shared");
+                    break;
                 case "GlobalUnsafeEnabled":
                     globalUnsafeEnabled = ParseBoolean("for GlobalUnsafeEnabled in Shared");
                     break;
@@ -248,6 +252,7 @@ public sealed class MahoProjectFileParser
             TargetDirectory = targetDirectory,
             BinDirectory = binDirectory,
             ImplicitTopLevel = implicitTopLevel,
+            AllowManaged = allowManaged,
             GlobalUnsafeEnabled = globalUnsafeEnabled,
             WarningsAsErrors = warningsAsErrors,
             Optimization = optimization,
@@ -269,6 +274,7 @@ public sealed class MahoProjectFileParser
         string? entryFile = null;
         bool? globalUnsafeEnabled = null;
         bool? implicitTopLevel = null;
+        bool? allowManaged = null;
         bool? warningsAsErrors = null;
         string? optimization = null;
         string? targetDirectory = null;
@@ -324,6 +330,9 @@ public sealed class MahoProjectFileParser
                 case "AllowImplicitTopLevel":
                     implicitTopLevel = ParseBoolean($"for {propName}");
                     break;
+                case "AllowManaged":
+                    allowManaged = ParseBoolean("for AllowManaged");
+                    break;
                 case "WarningsAsErrors":
                     warningsAsErrors = ParseBoolean("for WarningsAsErrors");
                     break;
@@ -374,6 +383,7 @@ public sealed class MahoProjectFileParser
             EntryFile = entryFile,
             GlobalUnsafeEnabled = globalUnsafeEnabled,
             ImplicitTopLevel = implicitTopLevel,
+            AllowManaged = allowManaged,
             WarningsAsErrors = warningsAsErrors,
             Optimization = optimization,
             TargetDirectory = targetDirectory,

@@ -137,7 +137,7 @@ public sealed class ExceptionsStaticConstructorsAndEntryPointTests
         var compilation = Compilation.FromSource("""
             intrinsic attribute OperatorFunction(name: Str);
 
-            public interface BadStaticConstructor
+            public trait BadStaticConstructor
             {
                 [OperatorFunction("StaticConstructor")]
                 func Init(x: int32) -> ();
@@ -154,7 +154,7 @@ public sealed class ExceptionsStaticConstructorsAndEntryPointTests
         var compilation = Compilation.FromSource("""
             intrinsic attribute OperatorFunction(name: Str);
 
-            public interface BadStaticConstructor
+            public trait BadStaticConstructor
             {
                 [OperatorFunction("StaticConstructor")]
                 func Init(this&) -> ();

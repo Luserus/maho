@@ -263,6 +263,7 @@ public static class MahoServerDaemon
         WarningsAsErrors = opts.WarningsAsErrors,
         EntryFile = opts.EntryFile,
         ImplicitTopLevel = opts.ImplicitTopLevel,
+        AllowManaged = opts.AllowManaged,
         RootDirectory = opts.RootDirectory,
         ModuleName = string.IsNullOrWhiteSpace(moduleName) ? null : moduleName,
         ReferencedProjects = opts.ReferencedProjects,

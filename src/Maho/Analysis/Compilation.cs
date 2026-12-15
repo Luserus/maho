@@ -42,6 +42,9 @@ public sealed class Compilation
     /// <summary> Gets the project-wide semantic resolution context. </summary>
     internal ResolutionContext Context { get; }
 
+    /// <summary> Indicates whether this compilation uses any GC-managed runtime features. </summary>
+    public bool UsesManagedRuntime => Context.UsesManagedRuntime;
+
     /// <summary> Gets aggregated diagnostics reported across all phases of compilation. </summary>
     public IReadOnlyList<DiagnosticInfo> Diagnostics { get; }
 
@@ -319,6 +322,10 @@ public sealed class Compilation
         var unit = parser.Parse(lexer.Tokens);
         syntaxSw.Stop();
 
+        bool? managedPragma = PragmaDirective.GetManagedPragmaState(unit.Pragmas, out _);
+        if (managedPragma is { } effectiveManaged && options.AllowManaged != effectiveManaged)
+            options = options with { AllowManaged = effectiveManaged };
+
         var semSw = Stopwatch.StartNew();
         var syntaxTree = new SyntaxTree(unit, sourceText, diagnosticsManager, filePath, tokens: lexer.Tokens, allowImplicitTopLevel: options.ImplicitTopLevel);
         var resolver = new Resolver();
@@ -561,6 +568,34 @@ public sealed class Compilation
             unit.EnablesTopLevelStatements = enablesTopLevel;
         }
 
+        // Resolve compilation-wide '#pragma managed enable|disable' override (source takes precedence over config; conflicting files fail).
+        bool? effectiveManagedPragma = null;
+        TextSpan firstManagedPragmaSpan = default;
+        SourceText? firstManagedPragmaSource = null;
+
+        for (int i = 0; i < validRoots.Count; i++)
+        {
+            var pragmaState = PragmaDirective.GetManagedPragmaState(validRoots[i].Pragmas, out var directive);
+            if (pragmaState is null || directive is null)
+                continue;
+
+            var directiveSpan = new TextSpan(directive.HashToken.Span.Start, directive.Value.Span.End - directive.HashToken.Span.Start);
+            if (effectiveManagedPragma is null)
+            {
+                effectiveManagedPragma = pragmaState;
+                firstManagedPragmaSpan = directiveSpan;
+                firstManagedPragmaSource = validSourceTexts[i];
+            }
+            else if (effectiveManagedPragma != pragmaState)
+            {
+                validSyntaxDms[i].ReportConflictingManagedPragmas(
+                    directiveSpan,
+                    validSourceTexts[i],
+                    firstManagedPragmaSpan,
+                    firstManagedPragmaSource);
+            }
+        }
+
         if (effectiveEntryFile == null)
         {
             if (pathsList.Count == 1 && options.RootDirectory == null)
@@ -572,7 +607,8 @@ public sealed class Compilation
         var effectiveOptions = options with
         {
             EntryFile = effectiveEntryFile,
-            ImplicitTopLevel = options.ImplicitTopLevel || (pathsList.Count == 1 && options.RootDirectory == null)
+            ImplicitTopLevel = options.ImplicitTopLevel || (pathsList.Count == 1 && options.RootDirectory == null),
+            AllowManaged = effectiveManagedPragma ?? options.AllowManaged
         };
 
         var workingTrees = new SyntaxTree[validRoots.Count];

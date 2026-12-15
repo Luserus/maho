@@ -7,9 +7,9 @@ public sealed class DiagnosticCleanupTests
     private const string StdPrelude = """
         namespace Std
         {
-            [IntrinsicType("Layout")] public interface Layout;
-            [IntrinsicType("Sized")] public interface Sized : Layout;
-            [IntrinsicType("Unsized")] public interface Unsized : Layout;
+            [IntrinsicType("Layout")] public trait Layout;
+            [IntrinsicType("Sized")] public trait Sized : Layout;
+            [IntrinsicType("Unsized")] public trait Unsized : Layout;
 
             intrinsic attribute IntrinsicType(name: Str&);
             intrinsic attribute IntrinsicFunction(signature: Str&);
@@ -38,19 +38,19 @@ public sealed class DiagnosticCleanupTests
             [IntrinsicType("Pointer")]
             public struct Pointer<T> where T : Layout { addr: NUInt; metadata: Metadata<T>; }
 
-            [IntrinsicType("ValueType")] public struct ValType;
-            [IntrinsicType("Struct")] public struct Struct : ValType;
-            [IntrinsicType("Enum")] public struct Enum : ValType;
-            [IntrinsicType("Tuple")] public struct Tuple<T...> : ValType;
+            [IntrinsicType("Struct")]
+            public struct Struct;
+            [IntrinsicType("Enum")] public struct Enum;
+            [IntrinsicType("Tuple")] public struct Tuple<T...>;
 
-            public interface Callable<TReturn, TParams...>
+            public trait Callable<TReturn, TParams...>
             {
                 [OperatorFunction("Callable")]
                 func Invoke(this&, args: TParams) -> TReturn;
             }
 
             [IntrinsicType("Function")]
-            public struct Function<TReturn, TParams...> : ValType, Callable<TReturn, TParams...>
+            public struct Function<TReturn, TParams...> : Callable<TReturn, TParams...>
             {
                 codeAddress: NUInt;
                 [IntrinsicFunction("Function.Invoke(TParams...)")]
@@ -170,9 +170,9 @@ public sealed class DiagnosticCleanupTests
         var compilation = Compilation.FromSource("""
             namespace TestLib
             {
-                [IntrinsicType("Layout")] public interface Layout;
-                [IntrinsicType("Sized")] public interface Sized : Layout;
-                [IntrinsicType("Unsized")] public interface Unsized : Layout;
+                [IntrinsicType("Layout")] public trait Layout;
+                [IntrinsicType("Sized")] public trait Sized : Layout;
+                [IntrinsicType("Unsized")] public trait Unsized : Layout;
 
                 intrinsic attribute IntrinsicType(name: Str&);
                 intrinsic attribute IntrinsicFunction(signature: Str&);
@@ -186,19 +186,19 @@ public sealed class DiagnosticCleanupTests
                 [IntrinsicType("Reference")] public struct Reference<T> where T : Layout { raw: MyNUInt; metadata: Metadata<T>; }
                 [IntrinsicType("Str")] public struct Str { data: MyUInt8[]; }
                 [IntrinsicType("Pointer")] public struct Pointer<T> where T : Layout { addr: MyNUInt; metadata: Metadata<T>; }
-                [IntrinsicType("ValueType")] public struct ValType;
+                [IntrinsicType("Struct")] public struct Struct;
 
                 [IntrinsicType("Int32")] public struct MyInt32;
                 public struct MyUnit;
 
-                public interface Callable<TReturn, TParams...>
+                public trait Callable<TReturn, TParams...>
                 {
                     [OperatorFunction("Callable")]
                     func Invoke(this&, args: TParams) -> TReturn;
                 }
 
                 [IntrinsicType("Function")]
-                public struct MyFunction<TReturn, TParams...> : ValType, Callable<TReturn, TParams...>
+                public struct MyFunction<TReturn, TParams...> : Callable<TReturn, TParams...>
                 {
                     codeAddress: MyNUInt;
                     [IntrinsicFunction("MyFunction.Invoke(TParams...)")]
@@ -243,6 +243,6 @@ public sealed class DiagnosticCleanupTests
         Assert.True(compilation.HasErrors);
         var diag = Assert.Single(compilation.Diagnostics, d => d.Code == "MH2001");
         Assert.NotEmpty(diag.HelpMessages);
-        Assert.Contains("implement an operator interface marked with [OperatorFunction(\"Addition\")]", diag.HelpMessages[0].Message);
+        Assert.Contains("implement an operator trait marked with [OperatorFunction(\"Addition\")]", diag.HelpMessages[0].Message);
     }
 }

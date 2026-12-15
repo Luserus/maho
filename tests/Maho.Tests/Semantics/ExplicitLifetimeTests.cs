@@ -308,11 +308,11 @@ public sealed class ExplicitLifetimeTests
     }
 
     [Fact]
-    public void PhaseC_Interfaces_Overrides_Closures_Delegates_Properties_And_Const_EnforceLifetimes()
+    public void PhaseC_Traits_Overrides_Closures_Delegates_Properties_And_Const_EnforceLifetimes()
     {
-        // 1. Interface impl & virtual override cannot strengthen return/param/generic lifetimes
-        var interfaceMismatch = Compilation.FromSource(CompilerTestBed.FullPrelude + """
-            public interface StaticProducer
+        // 1. Trait impl & virtual override cannot strengthen return/param/generic lifetimes
+        var traitMismatch = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+            public trait StaticProducer
             {
                 func Produce<'a>(this&, fallback: Str&'a) -> Str&'static;
             }
@@ -322,17 +322,17 @@ public sealed class ExplicitLifetimeTests
                 public func Produce<'a>(this&, fallback: Str&'a) -> Str&'a => fallback;
             }
             """);
-        Assert.Contains(interfaceMismatch.Diagnostics, d => d.Code is "MH0550" or "MH0518" or "MH1009" or "MH2003");
+        Assert.Contains(traitMismatch.Diagnostics, d => d.Code is "MH0550" or "MH0518" or "MH1009" or "MH2003");
 
         var overrideStricter = Compilation.FromSource(CompilerTestBed.FullPrelude + """
             public unsealed class BaseHandler
             {
-                public virtual func Handle<'a>(this&, s: Str&'a) -> Str&'a => s;
+                public virtual func Handle<'a>(this, s: Str&'a) -> Str&'a => s;
             }
 
             public class BadDerived : BaseHandler
             {
-                public override func Handle<'a>(this&, s: Str&'a) -> Str&'a where 'a : 'static => s;
+                public override func Handle<'a>(this, s: Str&'a) -> Str&'a where 'a : 'static => s;
             }
             """);
         Assert.True(overrideStricter.HasErrors);

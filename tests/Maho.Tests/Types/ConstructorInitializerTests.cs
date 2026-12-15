@@ -4,11 +4,11 @@ public sealed class ConstructorInitializerTests
 {
     private const string Prelude = """
         [IntrinsicType("Layout")]
-        public interface Layout;
+        public trait Layout;
         [IntrinsicType("Sized")]
-        public interface Sized : Layout;
+        public trait Sized : Layout;
         [IntrinsicType("Unsized")]
-        public interface Unsized : Layout;
+        public trait Unsized : Layout;
 
         intrinsic attribute IntrinsicType(name: Str&);
         intrinsic attribute IntrinsicFunction(signature: Str&);
@@ -29,11 +29,30 @@ public sealed class ConstructorInitializerTests
         [IntrinsicType("Metadata")]
         public struct Metadata<T> where T : Layout;
 
+        public trait Arrow<TReturn>
+        {
+            [OperatorFunction("IndirectMemberAccess")]
+            func Arrow(this&) -> TReturn;
+        }
+
         [IntrinsicType("Reference")]
-        public struct Reference<T> where T : Layout
+        public struct Reference<T> : Arrow<T&> where T : Layout
         {
             raw: nuint;
             metadata: Metadata<T>;
+
+            [IntrinsicFunction("Reference.Arrow()")]
+            func Arrow.Arrow(this&) -> T&;
+        }
+
+        [IntrinsicType("MutableReference")]
+        public struct MutableReference<T> : Arrow<T mut&> where T : Layout
+        {
+            raw: nuint;
+            metadata: Metadata<T>;
+
+            [IntrinsicFunction("MutableReference.Arrow()")]
+            func Arrow.Arrow(this&) -> T mut&;
         }
 
         [IntrinsicType("Str")]
@@ -49,20 +68,23 @@ public sealed class ConstructorInitializerTests
             metadata: Metadata<T>;
         }
 
-        [IntrinsicType("ValueType")]
-        public struct ValType;
-
         [IntrinsicType("Struct")]
-        public struct Struct : ValType;
+        public struct Struct;
 
-        public interface Callable<TReturn, TParams...>
+        public unsealed noninherit trait Constructor<TParams...>
+        {
+            [OperatorFunction("Constructor")]
+            func Init(this mut&, params: TParams...) -> ();
+        }
+
+        public trait Callable<TReturn, TParams...>
         {
             [OperatorFunction("Callable")]
             func Invoke(this&, args: TParams) -> TReturn;
         }
 
         [IntrinsicType("Function")]
-        public struct Function<TReturn, TParams...> : ValType, Callable<TReturn, TParams...>
+        public struct Function<TReturn, TParams...> : Callable<TReturn, TParams...>
         {
             codeAddress: nuint;
             [IntrinsicFunction("Function.Invoke(TParams...)")]
@@ -109,18 +131,18 @@ public sealed class ConstructorInitializerTests
     public void BaseInitializer_OnConstructor_Succeeds()
     {
         var source = Prelude + """
-            public closed struct Base
+            public closed struct Base : Constructor<Int32>
             {
                 public x: Int32;
-                public func Construct(val: Int32)
+                func Constructor.Init(this mut&, val: Int32) -> ()
                 {
-                    x = val;
+                    this->x = val;
                 }
             }
 
-            public struct Derived : Base
+            public struct Derived : Base, Constructor<Int32>
             {
-                public func Construct(v: Int32) : Base(v)
+                func Constructor.Init(this mut&, v: Int32) -> () : Base(v)
                 {
                 }
             }
@@ -136,9 +158,9 @@ public sealed class ConstructorInitializerTests
         var source = Prelude + """
             public struct Other;
 
-            public struct Derived
+            public struct Derived : Constructor<>
             {
-                public func Construct() : Other()
+                func Constructor.Init(this mut&) -> () : Other()
                 {
                 }
             }
@@ -155,9 +177,9 @@ public sealed class ConstructorInitializerTests
         var source = Prelude + """
             public closed struct Base;
 
-            public struct Derived : Base
+            public struct Derived : Base, Constructor<>
             {
-                public func Construct() : Base(), Base()
+                func Constructor.Init(this mut&) -> () : Base(), Base()
                 {
                 }
             }
@@ -172,21 +194,21 @@ public sealed class ConstructorInitializerTests
     public void SharedBase_WithoutDefaultConstructor_RequiresExplicitInit_MH0551()
     {
         var source = Prelude + """
-            public closed struct Root
+            public closed struct Root : Constructor<Int32>
             {
                 public id: Int32;
-                public func Construct(i: Int32)
+                func Constructor.Init(this mut&, i: Int32) -> ()
                 {
-                    id = i;
+                    this->id = i;
                 }
             }
 
             public closed struct MiddleA : Root;
             public closed struct MiddleB : Root;
 
-            public struct Derived : MiddleA, MiddleB
+            public struct Derived : MiddleA, MiddleB, Constructor<>
             {
-                public func Construct()
+                func Constructor.Init(this mut&) -> ()
                 {
                 }
             }
@@ -201,21 +223,21 @@ public sealed class ConstructorInitializerTests
     public void Diamond_MostDerivedExplicitlyInitializesRoot_Succeeds()
     {
         var source = Prelude + """
-            public closed struct Root
+            public closed struct Root : Constructor<Int32>
             {
                 public id: Int32;
-                public func Construct(i: Int32)
+                func Constructor.Init(this mut&, i: Int32) -> ()
                 {
-                    id = i;
+                    this->id = i;
                 }
             }
 
             public closed struct MiddleA : Root;
             public closed struct MiddleB : Root;
 
-            public struct Derived : MiddleA, MiddleB
+            public struct Derived : MiddleA, MiddleB, Constructor<Int32>
             {
-                public func Construct(i: Int32) : Root(i)
+                func Constructor.Init(this mut&, i: Int32) -> () : Root(i)
                 {
                 }
             }

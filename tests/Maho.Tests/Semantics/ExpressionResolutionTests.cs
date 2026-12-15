@@ -7,11 +7,11 @@ public sealed partial class ExpressionResolutionTests
 {
     private const string Prelude = """
         [IntrinsicType("Layout")]
-        public interface Layout;
+        public trait Layout;
         [IntrinsicType("Sized")]
-        public interface Sized : Layout;
+        public trait Sized : Layout;
         [IntrinsicType("Unsized")]
-        public interface Unsized : Layout;
+        public trait Unsized : Layout;
 
         intrinsic attribute IntrinsicType(name: Str&);
 
@@ -56,23 +56,23 @@ public sealed partial class ExpressionResolutionTests
             [IntrinsicFunction("Int32.<i32>")] public literal i32(v: int);
         }
 
-        public interface Add<TRhs, TReturn> { [OperatorFunction("Addition")] func Add(this, r: TRhs) -> TReturn; }
-        public interface Sub<T> { [OperatorFunction("Subtraction")] func Sub(this, r: int32) -> int32; }
-        public interface Mul<T> { [OperatorFunction("Multiplication")] func Mul(this, r: int32) -> int32; }
-        public interface Div<T> { [OperatorFunction("Division")] func Div(this, r: int32) -> int32; }
-        public interface Rem<T> { [OperatorFunction("Remainder")] func Rem(this, r: int32) -> int32; }
-        public interface BitwiseAnd<T> { [OperatorFunction("BitwiseAnd")] func BitwiseAnd(this, r: int32) -> int32; }
-        public interface BitwiseOr<T> { [OperatorFunction("BitwiseOr")] func BitwiseOr(this, r: int32) -> int32; }
-        public interface BitwiseXor<T> { [OperatorFunction("BitwiseXor")] func BitwiseXor(this, r: int32) -> int32; }
-        public interface BitwiseNot<T> { [OperatorFunction("BitwiseNot")] func BitwiseNot(this) -> int32; }
-        public interface LeftShift<T> { [OperatorFunction("LeftShift")] func LeftShift(this, r: int32) -> int32; }
-        public interface RightShift<T> { [OperatorFunction("RightShift")] func RightShift(this, r: int32) -> int32; }
-        public interface Eq<T> { [OperatorFunction("Equality")] func Eq(this, r: int32) -> bool; }
-        public interface Neq<T> { [OperatorFunction("Inequality")] func Neq(this, r: int32) -> bool; }
-        public interface Lt<T> { [OperatorFunction("LessThan")] func Lt(this, r: int32) -> bool; }
-        public interface Le<T> { [OperatorFunction("LessThanOrEqual")] func Le(this, r: int32) -> bool; }
-        public interface Gt<T> { [OperatorFunction("GreaterThan")] func Gt(this, r: int32) -> bool; }
-        public interface Ge<T> { [OperatorFunction("GreaterThanOrEqual")] func Ge(this, r: int32) -> bool; }
+        public trait Add<TRhs, TReturn> { [OperatorFunction("Addition")] func Add(this, r: TRhs) -> TReturn; }
+        public trait Sub<T> { [OperatorFunction("Subtraction")] func Sub(this, r: int32) -> int32; }
+        public trait Mul<T> { [OperatorFunction("Multiplication")] func Mul(this, r: int32) -> int32; }
+        public trait Div<T> { [OperatorFunction("Division")] func Div(this, r: int32) -> int32; }
+        public trait Rem<T> { [OperatorFunction("Remainder")] func Rem(this, r: int32) -> int32; }
+        public trait BitwiseAnd<T> { [OperatorFunction("BitwiseAnd")] func BitwiseAnd(this, r: int32) -> int32; }
+        public trait BitwiseOr<T> { [OperatorFunction("BitwiseOr")] func BitwiseOr(this, r: int32) -> int32; }
+        public trait BitwiseXor<T> { [OperatorFunction("BitwiseXor")] func BitwiseXor(this, r: int32) -> int32; }
+        public trait BitwiseNot<T> { [OperatorFunction("BitwiseNot")] func BitwiseNot(this) -> int32; }
+        public trait LeftShift<T> { [OperatorFunction("LeftShift")] func LeftShift(this, r: int32) -> int32; }
+        public trait RightShift<T> { [OperatorFunction("RightShift")] func RightShift(this, r: int32) -> int32; }
+        public trait Eq<T> { [OperatorFunction("Equality")] func Eq(this, r: int32) -> bool; }
+        public trait Neq<T> { [OperatorFunction("Inequality")] func Neq(this, r: int32) -> bool; }
+        public trait Lt<T> { [OperatorFunction("LessThan")] func Lt(this, r: int32) -> bool; }
+        public trait Le<T> { [OperatorFunction("LessThanOrEqual")] func Le(this, r: int32) -> bool; }
+        public trait Gt<T> { [OperatorFunction("GreaterThan")] func Gt(this, r: int32) -> bool; }
+        public trait Ge<T> { [OperatorFunction("GreaterThanOrEqual")] func Ge(this, r: int32) -> bool; }
 
         [IntrinsicType("Int64")]
         public struct int64 { [IntrinsicFunction("Int64.<i64>")] public literal i64(v: int); }
@@ -98,20 +98,20 @@ public sealed partial class ExpressionResolutionTests
         [IntrinsicType("Metadata")]
         public struct Metadata<T> where T : Layout;
 
-        public interface Deref<TReturn>
+        public trait Deref<TReturn>
         {
             [OperatorFunction("Dereference")]
             func Deref(this&) -> TReturn;
         }
 
-        public interface Arrow<TReturn>
+        public trait Arrow<TReturn>
         {
             [OperatorFunction("IndirectMemberAccess")]
             func Arrow(this&) -> TReturn;
         }
 
         [IntrinsicType("Reference")]
-        public struct Reference<T> : ValType, Arrow<T&>, Deref<T&> where T : Layout
+        public struct Reference<T> : Arrow<T&>, Deref<T&> where T : Layout
         {
             raw: nuint;
             metadata: Metadata<T>;
@@ -120,7 +120,7 @@ public sealed partial class ExpressionResolutionTests
         }
 
         [IntrinsicType("MutableReference")]
-        public struct MutableReference<T> : ValType, Arrow<T mut&>, Deref<T mut&> where T : Layout
+        public struct MutableReference<T> : Arrow<T mut&>, Deref<T mut&> where T : Layout
         {
             raw: nuint;
             metadata: Metadata<T>;
@@ -138,51 +138,48 @@ public sealed partial class ExpressionResolutionTests
         intrinsic attribute IntrinsicFunction(signature: Str&);
 
         [IntrinsicType("Pointer")]
-        public struct Pointer<T> : ValType where T : Layout
+        public struct Pointer<T> where T : Layout
         {
             addr: nuint;
             metadata: Metadata<T>;
         }
 
-        public interface AddressOf<TReturn>
+        public trait AddressOf<TReturn>
         {
             [OperatorFunction("AddressOf")]
             func AddressOf(this&) -> TReturn;
         }
 
-        public interface AddressOfMut<TReturn>
+        public trait AddressOfMut<TReturn>
         {
             [OperatorFunction("AddressOfMut")]
             func AddressOf(this mut&) -> TReturn;
         }
 
-        [IntrinsicType("ValueType")]
-        public unsealed struct ValType : AddressOf<self&>, AddressOfMut<self mut&>
+        [IntrinsicType("Struct")]
+        public unsealed struct Struct : AddressOf<self&>, AddressOfMut<self mut&>
         {
-            [IntrinsicFunction("ValueType.AddressOf()")]
+            [IntrinsicFunction("Struct.AddressOf()")]
             func AddressOf.AddressOf(this&) -> self&;
 
-            [IntrinsicFunction("ValueType.AddressOfMut()")]
+            [IntrinsicFunction("Struct.AddressOfMut()")]
             func AddressOfMut.AddressOf(this mut&) -> self mut&;
         }
 
-        [IntrinsicType("Struct")]
-        public unsealed struct Struct : ValType;
-
-        public interface Deconstruct<T...>
+        public trait Deconstruct<T...>
         {
             [OperatorFunction("Deconstruct")]
             func Deconstruct(this&) -> Tuple<T...>;
         }
 
-        public interface DeconstructMut<T...>
+        public trait DeconstructMut<T...>
         {
             [OperatorFunction("DeconstructMut")]
             func Deconstruct(this mut&) -> Tuple<T...>;
         }
 
         [IntrinsicType("Tuple")]
-        public struct Tuple<T...> : ValType, Deconstruct<T...>, DeconstructMut<T...>
+        public struct Tuple<T...> : Deconstruct<T...>, DeconstructMut<T...>
         {
             [IntrinsicFunction("Tuple.Deconstruct()")]
             func Deconstruct.Deconstruct(this&) -> Tuple<T...>;
@@ -191,14 +188,14 @@ public sealed partial class ExpressionResolutionTests
             func DeconstructMut.Deconstruct(this mut&) -> Tuple<T...>;
         }
 
-        public interface Callable<TReturn, TParams...>
+        public trait Callable<TReturn, TParams...>
         {
             [OperatorFunction("Callable")]
             func Invoke(this&, args: TParams) -> TReturn;
         }
 
         [IntrinsicType("Function")]
-        public struct Function<TReturn, TParams...> : ValType, Callable<TReturn, TParams...>
+        public struct Function<TReturn, TParams...> : Callable<TReturn, TParams...>
         {
             codeAddress: nuint;
             [IntrinsicFunction("Function.Invoke(TParams...)")]
@@ -343,7 +340,7 @@ public sealed partial class ExpressionResolutionTests
     }
 
     [Fact]
-    public void OperatorOverload_ExplicitInterface_ResolvesCorrectly()
+    public void OperatorOverload_ExplicitTrait_ResolvesCorrectly()
     {
         var compilation = Compilation.FromSource($$"""
             {{Prelude}}
@@ -381,8 +378,8 @@ public sealed partial class ExpressionResolutionTests
 
         Assert.True(context.ResolvedTree.TryGetReference(bin, out var boundHandle));
         var boundMethod = Assert.IsAssignableFrom<MethodSymbol>(context.GetSymbol(boundHandle));
-        Assert.True(boundMethod.Flags.HasFlag(FunctionFlags.InterfaceScoped));
-        Assert.Equal("Add", boundMethod.ExplicitInterfaceName?.Last.Text);
+        Assert.True(boundMethod.Flags.HasFlag(FunctionFlags.TraitScoped));
+        Assert.Equal("Add", boundMethod.ExplicitTraitName?.Last.Text);
     }
 
     [Fact]
@@ -413,10 +410,10 @@ public sealed partial class ExpressionResolutionTests
     }
 
     [Fact]
-    public void AsCast_UnrelatedTypesAndMissingInterfaceConformance_ReportsMH2045()
+    public void AsCast_UnrelatedTypesAndMissingTraitConformance_ReportsMH2045()
     {
         var invalidComp = Compilation.FromSource(CompilerTestBed.FullPrelude + """
-            public interface IUnused
+            public trait IUnused
             {
                 func Ping(this&) -> int32;
             }
@@ -436,12 +433,12 @@ public sealed partial class ExpressionResolutionTests
                 return n as bool;
             }
 
-            public func BadBareInterface(p: Plain) -> IUnused
+            public func BadBareTrait(p: Plain) -> IUnused
             {
                 return p as IUnused;
             }
 
-            public func BadRefInterface(p: Plain&) -> IUnused&
+            public func BadRefTrait(p: Plain&) -> IUnused&
             {
                 return p as IUnused&;
             }
@@ -460,7 +457,7 @@ public sealed partial class ExpressionResolutionTests
     public void AsCast_ValidExplicitCast_MutBorrowToMutPtr_And_StringLiteral_Succeed()
     {
         var validComp = Compilation.FromSource(CompilerTestBed.FullPrelude + """
-            public interface ExplicitCastToSlice : ExplicitCast<uint8[]&>;
+            public trait ExplicitCastToSlice : ExplicitCast<uint8[]&>;
 
             public extension Str : ExplicitCast<uint8[]&>
             {
@@ -821,21 +818,21 @@ public sealed partial class ExpressionResolutionTests
         Assert.Contains(badNonLValueComp.Diagnostics, d => d.Code == "MH2009");
 
         var noAddrMutComp = Compilation.FromSource("""
-            [IntrinsicType("Layout")] public interface Layout;
-            [IntrinsicType("Sized")] public interface Sized : Layout;
-            [IntrinsicType("Unsized")] public interface Unsized : Layout;
+            [IntrinsicType("Layout")] public trait Layout;
+            [IntrinsicType("Sized")] public trait Sized : Layout;
+            [IntrinsicType("Unsized")] public trait Unsized : Layout;
             intrinsic attribute IntrinsicType(name: Str&);
             intrinsic attribute IntrinsicFunction(signature: Str&);
             intrinsic attribute OperatorFunction(name: Str&);
 
-            public interface AddressOf<TReturn>
+            public trait AddressOf<TReturn>
             {
                 [OperatorFunction("AddressOf")]
                 func AddressOf(this&) -> TReturn;
             }
 
-            [IntrinsicType("ValueType")] public unsealed struct ValType;
-            [IntrinsicType("Struct")] public unsealed struct Struct : ValType;
+            [IntrinsicType("Struct")]
+            public unsealed struct Struct;
             [IntrinsicType("UInt8")] public struct uint8;
             [IntrinsicType("NUInt")] public struct nuint;
             [IntrinsicType("Slice")] public struct Slice<T, D : int = 1>;

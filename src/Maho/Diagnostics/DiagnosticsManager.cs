@@ -122,7 +122,7 @@ internal sealed partial class DiagnosticsManager
         if (help is not null)
             builder.WithHelp(help);
         else if (!string.IsNullOrEmpty(opName))
-            builder.WithHelp($"implement an operator interface marked with [OperatorFunction(\"{opName}\")] to support '{op}' for '{lhsTypeName}' and '{rhsTypeName}'");
+            builder.WithHelp($"implement an operator trait marked with [OperatorFunction(\"{opName}\")] to support '{op}' for '{lhsTypeName}' and '{rhsTypeName}'");
 
         builder.Report();
     }
@@ -154,7 +154,7 @@ internal sealed partial class DiagnosticsManager
         if (help is not null)
             builder.WithHelp(help);
         else if (!string.IsNullOrEmpty(opName))
-            builder.WithHelp($"implement an operator interface marked with [OperatorFunction(\"{opName}\")] to support '{op}' for '{operandTypeName}'");
+            builder.WithHelp($"implement an operator trait marked with [OperatorFunction(\"{opName}\")] to support '{op}' for '{operandTypeName}'");
 
         builder.Report();
     }
@@ -546,15 +546,23 @@ internal sealed partial class DiagnosticsManager
             .WithPrimaryLabel(span, "duplicate static constructor", source)
             .Report();
 
+    /// <summary> Reports conflicting '#pragma managed' directives across compilation units. </summary>
+    public void ReportConflictingManagedPragmas(TextSpan span, SourceText? source, TextSpan firstSpan, SourceText? firstSource) =>
+        BuildError("MH0166", "conflicting '#pragma managed' directives across compilation units; '#pragma managed' applies to the entire compilation", span, source)
+            .WithPrimaryLabel(span, "conflicting '#pragma managed' directive here", source)
+            .WithSecondaryLabel(firstSpan, "previous '#pragma managed' directive defined here", firstSource)
+            .WithHelp("ensure all files agree on '#pragma managed enable' or '#pragma managed disable', or configure 'AllowManaged' in the project file")
+            .Report();
+
     /// <summary> Reports that an extension declares a stored field. </summary>
     public void ReportExtensionCannotDeclareFields(TextSpan span, SourceText? source = null) =>
         BuildError("MH0170", "extensions cannot declare stored fields", span, source)
             .WithPrimaryLabel(span, "extensions cannot declare stored fields", source)
             .Report();
 
-    /// <summary> Reports that an extension specifies a base struct or class instead of an interface. </summary>
+    /// <summary> Reports that an extension specifies a base struct or class instead of an trait. </summary>
     public void ReportExtensionCannotSpecifyBaseStruct(TextSpan span, string typeName, SourceText? source = null) =>
-        BuildError("MH0171", $"extensions cannot specify a base struct or class, only interfaces; found '{typeName}'", span, source)
+        BuildError("MH0171", $"extensions cannot specify a base struct or class, only traits; found '{typeName}'", span, source)
             .WithPrimaryLabel(span, "base struct or class not permitted on extension", source)
             .Report();
 
@@ -798,49 +806,49 @@ internal sealed partial class DiagnosticsManager
             .Report();
     }
 
-    /// <summary> Reports that a concrete type does not implement a required abstract interface member. </summary>
-    public void ReportUnimplementedInterfaceMember(
+    /// <summary> Reports that a concrete type does not implement a required abstract trait member. </summary>
+    public void ReportUnimplementedTraitMember(
         TextSpan span,
         string typeName,
-        string interfaceName,
+        string traitName,
         string memberName,
         SourceText? source = null,
-        TextSpan? interfaceMemberSpan = null,
-        SourceText? interfaceMemberSource = null,
+        TextSpan? traitMemberSpan = null,
+        SourceText? traitMemberSource = null,
         string? detail = null)
     {
         var msg = detail is null
-            ? $"type '{typeName}' does not implement interface member '{interfaceName}.{memberName}'"
-            : $"type '{typeName}' does not implement interface member '{interfaceName}.{memberName}': {detail}";
+            ? $"type '{typeName}' does not implement trait member '{traitName}.{memberName}'"
+            : $"type '{typeName}' does not implement trait member '{traitName}.{memberName}': {detail}";
 
         var builder = BuildError("MH0550", msg, span, source)
-            .WithPrimaryLabel(span, $"'{typeName}' does not implement interface member '{interfaceName}.{memberName}'", source);
+            .WithPrimaryLabel(span, $"'{typeName}' does not implement trait member '{traitName}.{memberName}'", source);
 
-        if (interfaceMemberSpan is { } memberSpan)
+        if (traitMemberSpan is { } memberSpan)
         {
-            builder.WithSecondaryLabel(memberSpan, $"interface member '{interfaceName}.{memberName}' declared here", interfaceMemberSource);
+            builder.WithSecondaryLabel(memberSpan, $"trait member '{traitName}.{memberName}' declared here", traitMemberSource);
         }
 
-        builder.WithHelp($"implement '{interfaceName}.{memberName}' on '{typeName}' or provide a default implementation in '{interfaceName}'")
+        builder.WithHelp($"implement '{traitName}.{memberName}' on '{typeName}' or provide a default implementation in '{traitName}'")
             .Report();
     }
 
-    /// <summary> Reports an explicit interface method or property declared on a type or extension that does not implement that interface. </summary>
-    public void ReportExplicitInterfaceNotImplemented(
+    /// <summary> Reports an explicit trait method or property declared on a type or extension that does not implement that trait. </summary>
+    public void ReportExplicitTraitNotImplemented(
         TextSpan span,
         string ownerName,
-        string interfaceName,
+        string traitName,
         string memberName,
         string memberKind,
         SourceText? source = null)
     {
         BuildError(
             "MH0557",
-            $"'{ownerName}' does not implement interface '{interfaceName}' for explicit {memberKind} '{interfaceName}.{memberName}'",
+            $"'{ownerName}' does not implement trait '{traitName}' for explicit {memberKind} '{traitName}.{memberName}'",
             span,
             source)
-            .WithPrimaryLabel(span, $"'{interfaceName}' is not implemented by '{ownerName}'", source)
-            .WithHelp($"implement '{interfaceName}' on '{ownerName}' or remove the '{interfaceName}.' qualifier")
+            .WithPrimaryLabel(span, $"'{traitName}' is not implemented by '{ownerName}'", source)
+            .WithHelp($"implement '{traitName}' on '{ownerName}' or remove the '{traitName}.' qualifier")
             .Report();
     }
 
@@ -990,13 +998,13 @@ internal sealed partial class DiagnosticsManager
         SourceText? redeclSource = null,
         SourceText? firstSource = null)
     {
-        var builder = BuildError("MH0563", $"duplicate operator function declaration for operator '{operatorName}'; only one interface operator function is allowed per operator", redeclSpan, redeclSource)
+        var builder = BuildError("MH0563", $"duplicate operator function declaration for operator '{operatorName}'; only one trait operator function is allowed per operator", redeclSpan, redeclSource)
             .WithPrimaryLabel(redeclSpan, $"duplicate declaration of operator function '{operatorName}' here", redeclSource);
 
         if (firstDeclSpan is { } firstSpan)
             builder.WithSecondaryLabel(firstSpan, $"previous declaration of operator function '{operatorName}' here", firstSource);
 
-        builder.WithHelp($"only one interface can declare an [OperatorFunction(\"{operatorName}\")] contract")
+        builder.WithHelp($"only one trait can declare an [OperatorFunction(\"{operatorName}\")] contract")
             .Report();
     }
 

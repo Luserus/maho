@@ -158,14 +158,14 @@ public sealed partial class IntrinsicDiscoveryTests
         var compilation = Compilation.FromSource("""
             namespace Std
             {
-                [IntrinsicType("Layout")] public interface Layout;
-                [IntrinsicType("Sized")] public interface Sized : Layout;
-                [IntrinsicType("Unsized")] public interface Unsized : Layout;
+                [IntrinsicType("Layout")] public trait Layout;
+                [IntrinsicType("Sized")] public trait Sized : Layout;
+                [IntrinsicType("Unsized")] public trait Unsized : Layout;
 
                 intrinsic attribute IntrinsicType(name: MyStr&);
 
-                [IntrinsicType("ValueType")] public struct ValType;
-                [IntrinsicType("Struct")] public struct Struct : ValType;
+                [IntrinsicType("Struct")]
+                public struct Struct;
 
                 [IntrinsicType("UInt8")] public struct UInt8;
                 [IntrinsicType("Int8")] public struct Int8;
@@ -313,37 +313,37 @@ public sealed partial class IntrinsicDiscoveryTests
         var compilation = Compilation.FromSource(IntrinsicBootstrapPrelude + """
             public attribute OperatorFunction(fullName: Str&);
 
-            public interface Add<TRhs, TResult>
+            public trait Add<TRhs, TResult>
             {
                 [OperatorFunction("Addition")]
                 func Add(this, right: TRhs) -> TResult;
             }
 
-            public interface Ctor<TArgs...>
+            public trait Ctor<TArgs...>
             {
                 [OperatorFunction("Constructor")]
                 func Construct(this mut&, args: TArgs...) -> ();
             }
 
-            public interface Dtor
+            public trait Dtor
             {
                 [OperatorFunction("Destructor")]
                 func Destroy(this mut&) -> ();
             }
 
-            public interface Index<TIndex, TResult>
+            public trait Index<TIndex, TResult>
             {
                 [OperatorFunction("IndexerGetter")]
                 func Get(this&, index: TIndex) -> TResult;
             }
 
-            public interface Deref<TResult>
+            public trait Deref<TResult>
             {
                 [OperatorFunction("IndirectMemberAccess")]
                 func Arrow(this&) -> TResult&;
             }
 
-            public interface Assign<TRhs>
+            public trait Assign<TRhs>
             {
                 [OperatorFunction("Assignment")]
                 func Assign(this mut&, value: TRhs) -> ();
@@ -371,7 +371,7 @@ public sealed partial class IntrinsicDiscoveryTests
         var compilation = Compilation.FromSource(IntrinsicBootstrapPrelude + """
             public attribute OperatorFunction(fullName: &Str);
 
-            public interface BadAdd<TRhs, TResult>
+            public trait BadAdd<TRhs, TResult>
             {
                 [OperatorFunction("Addition")]
                 func Add(this, right: TRhs, extra: TRhs) -> TResult;
@@ -388,7 +388,7 @@ public sealed partial class IntrinsicDiscoveryTests
         var compilation = Compilation.FromSource(IntrinsicBootstrapPrelude + """
             public attribute OperatorFunction(fullName: &Str);
 
-            public interface BadAdd<TLhs, TRhs, TResult>
+            public trait BadAdd<TLhs, TRhs, TResult>
             {
                 [OperatorFunction("Addition")]
                 func Add(left: TLhs, right: TRhs) -> TResult;
@@ -405,7 +405,7 @@ public sealed partial class IntrinsicDiscoveryTests
         var compilation = Compilation.FromSource(IntrinsicBootstrapPrelude + """
             public attribute OperatorFunction(fullName: &Str);
 
-            public interface BadAdd<TRhs, TResult>
+            public trait BadAdd<TRhs, TResult>
             {
                 [OperatorFunction("Addition")]
                 func Add(this&, right: TRhs) -> TResult;
@@ -422,13 +422,13 @@ public sealed partial class IntrinsicDiscoveryTests
         var compilation = Compilation.FromSource(IntrinsicBootstrapPrelude + """
             public attribute OperatorFunction(fullName: &Str);
 
-            public interface BadStaticNeg<T>
+            public trait BadStaticNeg<T>
             {
                 [OperatorFunction("UnaryNegation")]
                 func Negate(operand: T) -> T;
             }
 
-            public interface BadRefNeg<T>
+            public trait BadRefNeg<T>
             {
                 [OperatorFunction("UnaryNegation")]
                 func Negate(this&) -> T;
@@ -446,7 +446,7 @@ public sealed partial class IntrinsicDiscoveryTests
         var compilation = Compilation.FromSource(IntrinsicBootstrapPrelude + """
             public attribute OperatorFunction(fullName: &Str);
 
-            public interface BadDeref
+            public trait BadDeref
             {
                 [OperatorFunction("IndirectMemberAccess")]
                 func Arrow(&this) -> ();
@@ -463,7 +463,7 @@ public sealed partial class IntrinsicDiscoveryTests
         var compilation = Compilation.FromSource(IntrinsicBootstrapPrelude + """
             public attribute OperatorFunction(fullName: &Str);
 
-            public interface BadCtor
+            public trait BadCtor
             {
                 [OperatorFunction("Constructor")]
                 func Construct() -> ();
@@ -480,7 +480,7 @@ public sealed partial class IntrinsicDiscoveryTests
         var compilation = Compilation.FromSource(IntrinsicBootstrapPrelude + """
             public attribute OperatorFunction(fullName: &Str);
 
-            public interface BadIndex<TResult>
+            public trait BadIndex<TResult>
             {
                 [OperatorFunction("IndexerGetter")]
                 func Get(&this) -> TResult;
@@ -505,7 +505,7 @@ public sealed partial class IntrinsicDiscoveryTests
             """);
 
         Assert.True(compilation.HasErrors);
-        Assert.Contains(compilation.Diagnostics, d => d.Code == "MH0560" && d.Message.Contains("must be declared in an interface"));
+        Assert.Contains(compilation.Diagnostics, d => d.Code == "MH0560" && d.Message.Contains("must be declared in an trait"));
     }
 
     [Fact]
@@ -514,7 +514,7 @@ public sealed partial class IntrinsicDiscoveryTests
         var compilation = Compilation.FromSource(IntrinsicBootstrapPrelude + """
             public attribute OperatorFunction(fullName: &Str);
 
-            public interface BadOp
+            public trait BadOp
             {
                 [OperatorFunction("NotARealOperator")]
                 func DoSomething() -> ();
@@ -526,18 +526,18 @@ public sealed partial class IntrinsicDiscoveryTests
     }
 
     [Fact]
-    public void OperatorFunction_DuplicateAcrossInterfaces_ReportsMH0563()
+    public void OperatorFunction_DuplicateAcrossTraits_ReportsMH0563()
     {
         var compilation = Compilation.FromSource(IntrinsicBootstrapPrelude + """
             intrinsic attribute OperatorFunction(name: Str&);
 
-            public interface FirstCallable
+            public trait FirstCallable
             {
                 [OperatorFunction("Callable")]
                 func Invoke(this&) -> Int8;
             }
 
-            public interface SecondCallable
+            public trait SecondCallable
             {
                 [OperatorFunction("Callable")]
                 func Call(this&) -> Int8;
@@ -654,7 +654,7 @@ public sealed partial class IntrinsicDiscoveryTests
         var valid = Compilation.FromSource(IntrinsicBootstrapPrelude + """
             public attribute OperatorFunction(name: Str&);
 
-            public interface New<TTarget, TReturn>
+            public trait New<TTarget, TReturn>
             {
                 [OperatorFunction("New")]
                 func New() -> TReturn;
@@ -667,7 +667,7 @@ public sealed partial class IntrinsicDiscoveryTests
         var nonStatic = Compilation.FromSource(IntrinsicBootstrapPrelude + """
             public attribute OperatorFunction(name: Str&);
 
-            public interface BadNew<TTarget, TReturn>
+            public trait BadNew<TTarget, TReturn>
             {
                 [OperatorFunction("New")]
                 func New(this&) -> TReturn;
@@ -679,7 +679,7 @@ public sealed partial class IntrinsicDiscoveryTests
         var voidReturn = Compilation.FromSource(IntrinsicBootstrapPrelude + """
             public attribute OperatorFunction(name: Str&);
 
-            public interface BadNew<TTarget>
+            public trait BadNew<TTarget>
             {
                 [OperatorFunction("New")]
                 func New() -> ();
@@ -696,7 +696,7 @@ public sealed partial class IntrinsicDiscoveryTests
 
             public attribute OperatorFunction(name: Str&);
 
-            public interface RemovedOps<TTarget>
+            public trait RemovedOps<TTarget>
             {
                 [OperatorFunction("Put")]
                 func Put() -> TTarget;
@@ -716,13 +716,13 @@ public sealed partial class IntrinsicDiscoveryTests
 
             public attribute OperatorFunction(name: Str&);
 
-            public interface Copy<T>
+            public trait Copy<T>
             {
                 [OperatorFunction("Copy")]
                 func Copy(dest: T&, src: T&) -> ();
             }
 
-            public interface Move<T>
+            public trait Move<T>
             {
                 [OperatorFunction("Move")]
                 func Move(dest: T&, src: T&) -> ();
@@ -738,7 +738,7 @@ public sealed partial class IntrinsicDiscoveryTests
 
             public attribute OperatorFunction(name: Str&);
 
-            public interface BadCopy<T>
+            public trait BadCopy<T>
             {
                 [OperatorFunction("Copy")]
                 func Copy(dest: T&) -> ();
@@ -754,7 +754,7 @@ public sealed partial class IntrinsicDiscoveryTests
         var valid = Compilation.FromSource(IntrinsicBootstrapPrelude + """
             public attribute OperatorFunction(name: Str&);
 
-            public interface Callable<TReturn, TArg>
+            public trait Callable<TReturn, TArg>
             {
                 [OperatorFunction("Callable")]
                 func Call(this&, arg: TArg) -> TReturn;
@@ -772,13 +772,13 @@ public sealed partial class IntrinsicDiscoveryTests
 
             public attribute OperatorFunction(name: Str&);
 
-            public interface Destructor
+            public trait Destructor
             {
                 [OperatorFunction("Destructor")]
                 func Drop(this mut&) -> ();
             }
 
-            public interface Copy<T>
+            public trait Copy<T>
             {
                 [OperatorFunction("Copy")]
                 func Copy(dest: T&, src: T&) -> ();
@@ -802,13 +802,13 @@ public sealed partial class IntrinsicDiscoveryTests
 
             public attribute OperatorFunction(name: Str&);
 
-            public interface Copy<T>
+            public trait Copy<T>
             {
                 [OperatorFunction("Copy")]
                 func Copy(dest: T&, src: T&) -> ();
             }
 
-            public interface Move<T>
+            public trait Move<T>
             {
                 [OperatorFunction("Move")]
                 func Move(dest: T&, src: T&) -> ();
@@ -831,13 +831,13 @@ public sealed partial class IntrinsicDiscoveryTests
         var compilation = Compilation.FromSource(IntrinsicBootstrapPrelude + """
             intrinsic attribute OperatorFunction(name: Str&);
 
-            public interface CallableMut<TReturn, TParams...>
+            public trait CallableMut<TReturn, TParams...>
             {
                 [OperatorFunction("CallableMut")]
                 func Invoke(this mut&, args: TParams) -> TReturn;
             }
 
-            public interface CallableOnce<TReturn, TParams...>
+            public trait CallableOnce<TReturn, TParams...>
             {
                 [OperatorFunction("CallableOnce")]
                 func Invoke(this, args: TParams) -> TReturn;

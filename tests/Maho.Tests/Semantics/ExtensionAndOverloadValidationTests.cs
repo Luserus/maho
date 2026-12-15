@@ -62,7 +62,7 @@ public sealed class ExtensionAndOverloadValidationTests
         var compilation = Compilation.FromSource($$"""
             {{Prelude}}
 
-            public interface Printable { func Print(this&) -> (); }
+            public trait Printable { func Print(this&) -> (); }
 
             public struct Item : Printable
             {
@@ -92,7 +92,7 @@ public sealed class ExtensionAndOverloadValidationTests
         var compilation = Compilation.FromSource($$"""
             {{Prelude}}
 
-            public interface Printable { func Print(this&) -> (); }
+            public trait Printable { func Print(this&) -> (); }
 
             public struct Plain { }
 
@@ -160,12 +160,12 @@ public sealed class ExtensionAndOverloadValidationTests
     }
 
     [Fact]
-    public void ExtensionImplementsInterface_SatisfiesContract()
+    public void ExtensionImplementsTrait_SatisfiesContract()
     {
         var compilation = Compilation.FromSource($$"""
             {{Prelude}}
 
-            public interface Identifiable { func Id(this&) -> int32; }
+            public trait Identifiable { func Id(this&) -> int32; }
 
             public struct Entity { public id: int32; }
 

@@ -11,6 +11,8 @@ internal sealed class UnaryExpression : Expression
     public Expression Operand { get; internal set; }
     public UnaryPosition Position { get; }
     public bool IsMutableAddressOf => OperatorToken.Kind is TokenKind.Ampersand && MutToken is not null;
+    public bool IsManagedReference => OperatorToken.Kind is TokenKind.Identifier && OperatorToken.MatchingKind is MatchingKeywordKind.Ref;
+    public bool IsMutableManagedReference => IsManagedReference && MutToken is not null;
 
     /// <summary> Initializes the UnaryExpressionSyntax class. </summary>
     /// <param name="operatorToken"> The unary operator. </param>

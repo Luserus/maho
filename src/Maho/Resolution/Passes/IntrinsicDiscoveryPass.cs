@@ -13,7 +13,7 @@ namespace Maho.Resolution;
 /// 2. Discovering and validating compiler-recognized attribute declarations (<c>IntrinsicType</c>, <c>OperatorFunction</c>, <c>IntrinsicFunction</c>).
 /// 3. Discovering types decorated with <c>[IntrinsicType("...")]</c> and enforcing strict topological ABI layout contracts
 ///    (e.g., zero instance fields on primitive scalars; pointer/reference requiring <c>nuint</c> field; <c>Str</c> requiring <c>Int8&amp;</c> and <c>Int64</c> length).
-/// 4. Discovering and cataloging operator interfaces and their methods in <see cref="DiscoveredOperators"/>.
+/// 4. Discovering and cataloging operator traits and their methods in <see cref="DiscoveredOperators"/>.
 /// 5. Discovering compiler intrinsic functions.
 /// </para>
 /// </summary>
@@ -39,7 +39,7 @@ internal sealed partial class IntrinsicDiscoveryPass : ResolutionPass
         DiscoverAndValidateIntrinsicTypes(candidateAttr);
         DiscoverAndValidateIntrinsicConstTypes();
 
-        // 4. Discover and validate operator functions on interfaces
+        // 4. Discover and validate operator functions on traits
         DiscoverAndValidateOperatorFunctions();
 
         // 5. Discover and validate intrinsic functions, const functions, properties, and macro attributes
@@ -290,7 +290,7 @@ internal sealed partial class IntrinsicDiscoveryPass : ResolutionPass
             foreach (var (opKind, list) in project.DiscoveredOperators.AllByKind)
             {
                 foreach (var op in list)
-                    context.DiscoveredOperators.Register(op.Kind, op.InterfaceHandle, op.MethodHandle, op.Span, op.Source);
+                    context.DiscoveredOperators.Register(op.Kind, op.TraitHandle, op.MethodHandle, op.Span, op.Source);
             }
 
             foreach (var (h, propKind) in project.DiscoveredOperators.AllIntrinsicProperties)
@@ -602,9 +602,10 @@ internal sealed partial class IntrinsicDiscoveryPass : ResolutionPass
             }
         }
 
-        // Group 0: Layout / Sized / Unsized marker interfaces & Transfer / Move / Copy interfaces
-        ValidateLayoutInterfaces(typesByIntrinsic);
-        ValidateTransferInterfaces(typesByIntrinsic);
+        // Group 0: Layout / Sized / Unsized marker traits, Managed/Unmanaged & Object/Class hierarchy, & Transfer / Move / Copy traits
+        ValidateLayoutTraits(typesByIntrinsic);
+        ValidateManagedAndHierarchyIntrinsics(typesByIntrinsic);
+        ValidateTransferTraits(typesByIntrinsic);
 
         // Group 1: Zero-instance-field primitives
         foreach (var name in KnownIntrinsics.ZeroInstanceFieldPrimitives)
@@ -627,6 +628,11 @@ internal sealed partial class IntrinsicDiscoveryPass : ResolutionPass
         ValidatePointerLike(KnownIntrinsics.MutablePointer, typesByIntrinsic);
         ValidatePointerLike(KnownIntrinsics.Reference, typesByIntrinsic);
         ValidatePointerLike(KnownIntrinsics.MutableReference, typesByIntrinsic);
+        ValidatePointerLike(KnownIntrinsics.ManagedReference, typesByIntrinsic);
+        ValidatePointerLike(KnownIntrinsics.MutableManagedReference, typesByIntrinsic);
+
+        // Enforce that Object and Class exist whenever any class declaration exists in the compilation.
+        ValidateClassHierarchyIntrinsicsExist();
 
         // Group 4: Str (requires UInt8 and Slice)
         ValidateStr(typesByIntrinsic);

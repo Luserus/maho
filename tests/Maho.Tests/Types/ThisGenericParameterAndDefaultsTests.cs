@@ -22,10 +22,10 @@ public sealed class ThisGenericParameterAndDefaultsTests
     }
 
     [Fact]
-    public void SelfReturnOnInterface_DerivedZeroFieldReusesBase_WhileUnrelatedReturnErrors()
+    public void SelfReturnOnTrait_DerivedZeroFieldReusesBase_WhileUnrelatedReturnErrors()
     {
         var valid = Compilation.FromSource(CompilerTestBed.FullPrelude + """
-            public interface Clonable
+            public trait Clonable
             {
                 func Clone(this&) -> self;
             }
@@ -42,7 +42,7 @@ public sealed class ThisGenericParameterAndDefaultsTests
         Assert.False(valid.HasErrors, string.Join("\n", valid.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
 
         var unrelated = Compilation.FromSource(CompilerTestBed.FullPrelude + """
-            public interface Clonable
+            public trait Clonable
             {
                 func Clone(this&) -> self;
             }
@@ -61,7 +61,7 @@ public sealed class ThisGenericParameterAndDefaultsTests
     public void SelfDefaultTypeArg_AllowsShorthand_WhileWithoutDefaultRequiresExplicit_MH0545()
     {
         var shorthand = Compilation.FromSource(CompilerTestBed.FullPrelude + """
-            public interface Eq<T = self>
+            public trait Eq<T = self>
             {
                 func Same(this&, other: T&) -> bool;
             }
@@ -87,7 +87,7 @@ public sealed class ThisGenericParameterAndDefaultsTests
         Assert.False(shorthand.HasErrors, string.Join("\n", shorthand.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
 
         var missingExplicit = Compilation.FromSource(CompilerTestBed.FullPrelude + """
-            public interface Eq<T>
+            public trait Eq<T>
             {
                 func Same(this&, other: T&) -> bool;
             }
@@ -103,10 +103,10 @@ public sealed class ThisGenericParameterAndDefaultsTests
     }
 
     [Fact]
-    public void SelfDefaultInterfaceExistentialWithConcreteArg_Succeeds_WhileInterfaceMethodSelfParam_ReportsMH0587()
+    public void SelfDefaultTraitExistentialWithConcreteArg_Succeeds_WhileTraitMethodSelfParam_ReportsMH0587()
     {
         var okDyn = Compilation.FromSource(CompilerTestBed.FullPrelude + """
-            public interface Eq<T = self>
+            public trait Eq<T = self>
             {
                 func Same(this&, other: T&) -> bool;
             }
@@ -126,7 +126,7 @@ public sealed class ThisGenericParameterAndDefaultsTests
         Assert.False(okDyn.HasErrors, string.Join("\n", okDyn.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
 
         var badDynMethod = Compilation.FromSource(CompilerTestBed.FullPrelude + """
-            public interface Comparable
+            public trait Comparable
             {
                 func Cmp(this&, other: self&) -> bool;
             }
@@ -147,10 +147,10 @@ public sealed class ThisGenericParameterAndDefaultsTests
     }
 
     [Fact]
-    public void DefaultInterfaceMethod_InheritedWhenOmitted_AndOverridable_InConformanceMap()
+    public void DefaultTraitMethod_InheritedWhenOmitted_AndOverridable_InConformanceMap()
     {
         var compilation = Compilation.FromSource(CompilerTestBed.FullPrelude + """
-            public interface Logger
+            public trait Logger
             {
                 func Tag(this&) -> int32
                 {
@@ -190,7 +190,7 @@ public sealed class ThisGenericParameterAndDefaultsTests
         Assert.False(compilation.HasErrors, string.Join("\n", compilation.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
 
         var directCallHidden = Compilation.FromSource(CompilerTestBed.FullPrelude + """
-            public interface Logger
+            public trait Logger
             {
                 func Tag(this&) -> int32
                 {
@@ -229,26 +229,26 @@ public sealed class ThisGenericParameterAndDefaultsTests
         var ifaceMethod = Assert.Single(compilation.Context.MethodSymbols, m => m.Parent == ResolutionContext.GetHandle(loggerIface));
         var customMethod = Assert.Single(compilation.Context.MethodSymbols, m => m.Parent == ResolutionContext.GetHandle(customUser));
 
-        var defaultConf = Assert.Single(compilation.Context.Conformances, c => c.OwnerHandle == ResolutionContext.GetHandle(defaultUser) && c.InterfaceHandle == ResolutionContext.GetHandle(loggerIface));
-        var customConf = Assert.Single(compilation.Context.Conformances, c => c.OwnerHandle == ResolutionContext.GetHandle(customUser) && c.InterfaceHandle == ResolutionContext.GetHandle(loggerIface));
+        var defaultConf = Assert.Single(compilation.Context.Conformances, c => c.OwnerHandle == ResolutionContext.GetHandle(defaultUser) && c.TraitHandle == ResolutionContext.GetHandle(loggerIface));
+        var customConf = Assert.Single(compilation.Context.Conformances, c => c.OwnerHandle == ResolutionContext.GetHandle(customUser) && c.TraitHandle == ResolutionContext.GetHandle(loggerIface));
 
         Assert.Equal(ResolutionContext.GetHandle(ifaceMethod), defaultConf.MethodMap[ResolutionContext.GetHandle(ifaceMethod)]);
         Assert.Equal(ResolutionContext.GetHandle(customMethod), customConf.MethodMap[ResolutionContext.GetHandle(ifaceMethod)]);
     }
 
     [Fact]
-    public void IntrinsicType_MissingDeclaredInterfaceMethod_ReportsMH0550()
+    public void IntrinsicType_MissingDeclaredTraitMethod_ReportsMH0550()
     {
         var compilation = Compilation.FromSource("""
             intrinsic attribute IntrinsicType(name: Str&);
-            [IntrinsicType("Layout")] public interface Layout;
-            [IntrinsicType("Sized")] public interface Sized : Layout;
+            [IntrinsicType("Layout")] public trait Layout;
+            [IntrinsicType("Sized")] public trait Sized : Layout;
             [IntrinsicType("UInt8")] public struct uint8;
             [IntrinsicType("NUInt")] public struct nuint;
             [IntrinsicType("Int32")] public struct int32;
             [IntrinsicType("Slice")] public struct Slice<T, D : int = 1>;
 
-            public interface NeedsTag
+            public trait NeedsTag
             {
                 func Tag(this&) -> int32;
             }
@@ -269,7 +269,7 @@ public sealed class ThisGenericParameterAndDefaultsTests
         var compilation = Compilation.FromSource(CompilerTestBed.FullPrelude + """
             public struct DefaultTag;
 
-            public interface ITagged
+            public trait ITagged
             {
                 func TagValue() -> int32;
             }

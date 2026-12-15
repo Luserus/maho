@@ -3,15 +3,15 @@ using Maho.Syntax;
 
 namespace Maho.Tests;
 
-public class ExplicitInterfaceTests
+public class ExplicitTraitTests
 {
     private const string StandardPrelude = """
         [IntrinsicType("Layout")]
-        public interface Layout;
+        public trait Layout;
         [IntrinsicType("Sized")]
-        public interface Sized : Layout;
+        public trait Sized : Layout;
         [IntrinsicType("Unsized")]
-        public interface Unsized : Layout;
+        public trait Unsized : Layout;
 
         intrinsic attribute IntrinsicType(name: Str&);
 
@@ -61,20 +61,17 @@ public class ExplicitInterfaceTests
             metadata: Metadata<T>;
         }
 
-        [IntrinsicType("ValueType")]
-        public struct ValType;
-
         [IntrinsicType("Struct")]
-        public struct Struct : ValType;
+        public struct Struct;
 
-        public interface Callable<TReturn, TParams...>
+        public trait Callable<TReturn, TParams...>
         {
             [OperatorFunction("Callable")]
             func Invoke(this&, args: TParams) -> TReturn;
         }
 
         [IntrinsicType("Function")]
-        public struct Function<TReturn, TParams...> : ValType, Callable<TReturn, TParams...>
+        public struct Function<TReturn, TParams...> : Callable<TReturn, TParams...>
         {
             codeAddress: nuint;
             [IntrinsicFunction("Function.Invoke(TParams...)")]
@@ -87,21 +84,18 @@ public class ExplicitInterfaceTests
     {
         var compilation = Compilation.FromSource("""
             [IntrinsicType("Layout")]
-            public interface Layout;
+            public trait Layout;
             [IntrinsicType("Sized")]
-            public interface Sized : Layout;
+            public trait Sized : Layout;
             [IntrinsicType("Unsized")]
-            public interface Unsized : Layout;
+            public trait Unsized : Layout;
 
             intrinsic attribute IntrinsicType(name: Str&);
 
             intrinsic attribute OperatorFunction(name: Str&);
 
-            [IntrinsicType("ValueType")]
-            public struct ValType;
-
             [IntrinsicType("Struct")]
-            public struct Struct : ValType;
+            public struct Struct;
 
             [IntrinsicType("NUInt")]
             public struct nuint;
@@ -136,13 +130,13 @@ public class ExplicitInterfaceTests
 
             // Custom void type name: Unit
 
-            public interface Ctor<T>
+            public trait Ctor<T>
             {
                 [OperatorFunction("Constructor")]
                 func Construct(this&) -> ();
             }
 
-            public interface Dtor<T>
+            public trait Dtor<T>
             {
                 [OperatorFunction("Destructor")]
                 func Destruct(this mut&) -> ();
@@ -162,21 +156,18 @@ public class ExplicitInterfaceTests
     {
         var compilation = Compilation.FromSource("""
             [IntrinsicType("Layout")]
-            public interface Layout;
+            public trait Layout;
             [IntrinsicType("Sized")]
-            public interface Sized : Layout;
+            public trait Sized : Layout;
             [IntrinsicType("Unsized")]
-            public interface Unsized : Layout;
+            public trait Unsized : Layout;
 
             intrinsic attribute IntrinsicType(name: Str&);
 
             intrinsic attribute OperatorFunction(name: Str&);
 
-            [IntrinsicType("ValueType")]
-            public struct ValType;
-
             [IntrinsicType("Struct")]
-            public struct Struct : ValType;
+            public struct Struct;
 
 
             [IntrinsicType("NUInt")]
@@ -211,7 +202,7 @@ public class ExplicitInterfaceTests
                 data: uint8[];
             }
 
-            public interface Deref<TTarget>
+            public trait Deref<TTarget>
             {
                 [OperatorFunction("Dereference")]
                 func Deref(this&) -> MyRef<TTarget>;
@@ -230,7 +221,7 @@ public class ExplicitInterfaceTests
         var compilation = Compilation.FromSource($$"""
             {{StandardPrelude}}
 
-            public interface Add<T>
+            public trait Add<T>
             {
                 [OperatorFunction("Addition")]
                 func Add(this, right: int32) -> int32;
@@ -266,12 +257,12 @@ public class ExplicitInterfaceTests
     }
 
     [Fact]
-    public void ExplicitInterfaceMethod_InvisibleDirectlyOnType()
+    public void ExplicitTraitMethod_InvisibleDirectlyOnType()
     {
         var compilation = Compilation.FromSource($$"""
             {{StandardPrelude}}
 
-            public interface Add
+            public trait Add
             {
                 [OperatorFunction("Addition")]
                 func Add(this, right: int32) -> int32;
@@ -286,7 +277,7 @@ public class ExplicitInterfaceTests
             {
                 public func Test() -> ()
                 {
-                    // Int32.Add should NOT resolve because Add.Add is interface-scoped!
+                    // Int32.Add should NOT resolve because Add.Add is trait-scoped!
                     Int32.Add(1, 2);
                 }
             }
@@ -302,17 +293,17 @@ public class ExplicitInterfaceTests
         var call = Assert.IsType<CallExpression>(exprStmt.Expression);
         var memberAccess = Assert.IsType<MemberAccessExpression>(call.Callee);
 
-        // Member access to Int32.Add must not be bound to the interface-scoped method
+        // Member access to Int32.Add must not be bound to the trait-scoped method
         Assert.False(context.ResolvedTree.TryGetReference(memberAccess, out _));
     }
 
     [Fact]
-    public void ExplicitInterfaceMethod_ResolvesViaTypeAs()
+    public void ExplicitTraitMethod_ResolvesViaTypeAs()
     {
         var compilation = Compilation.FromSource($$"""
             {{StandardPrelude}}
 
-            public interface Add
+            public trait Add
             {
                 [OperatorFunction("Addition")]
                 func Add(this, right: int32) -> int32;
@@ -345,17 +336,17 @@ public class ExplicitInterfaceTests
 
         Assert.True(context.ResolvedTree.TryGetReference(memberAccess, out var boundHandle));
         var boundMethod = Assert.IsAssignableFrom<MethodSymbol>(context.GetSymbol(boundHandle));
-        Assert.True(boundMethod.Flags.HasFlag(FunctionFlags.InterfaceScoped));
-        Assert.Equal("Add", boundMethod.ExplicitInterfaceName?.Last.Text);
+        Assert.True(boundMethod.Flags.HasFlag(FunctionFlags.TraitScoped));
+        Assert.Equal("Add", boundMethod.ExplicitTraitName?.Last.Text);
     }
 
     [Fact]
-    public void ExplicitInterfaceMethod_TakesPriorityOverOrdinaryMethod_InTypeAs()
+    public void ExplicitTraitMethod_TakesPriorityOverOrdinaryMethod_InTypeAs()
     {
         var compilation = Compilation.FromSource($$"""
             {{StandardPrelude}}
 
-            public interface Add
+            public trait Add
             {
                 [OperatorFunction("Addition")]
                 func Add(this, right: int32) -> int32;
@@ -363,7 +354,7 @@ public class ExplicitInterfaceTests
 
             public struct Int32 : Add
             {
-                // Explicit interface implementation (priority 1)
+                // Explicit trait implementation (priority 1)
                 func Add.Add(this, right: int32) -> int32 { return right; }
 
                 // Ordinary method with same name (priority 2)
@@ -392,8 +383,8 @@ public class ExplicitInterfaceTests
 
         Assert.True(context.ResolvedTree.TryGetReference(memberAccess, out var boundHandle));
         var boundMethod = Assert.IsAssignableFrom<MethodSymbol>(context.GetSymbol(boundHandle));
-        // Priority 1 must select the explicit interface implementation!
-        Assert.True(boundMethod.Flags.HasFlag(FunctionFlags.InterfaceScoped));
+        // Priority 1 must select the explicit trait implementation!
+        Assert.True(boundMethod.Flags.HasFlag(FunctionFlags.TraitScoped));
     }
 
     [Fact]
@@ -402,7 +393,7 @@ public class ExplicitInterfaceTests
         var compilation = Compilation.FromSource($$"""
             {{StandardPrelude}}
 
-            public interface Add
+            public trait Add
             {
                 [OperatorFunction("Addition")]
                 func Add(this, right: int32) -> int32;
@@ -437,7 +428,7 @@ public class ExplicitInterfaceTests
         Assert.True(context.ResolvedTree.TryGetReference(memberAccess, out var boundHandle));
         var boundMethod = Assert.IsAssignableFrom<MethodSymbol>(context.GetSymbol(boundHandle));
         // Priority 2 falls back to ordinary method!
-        Assert.False(boundMethod.Flags.HasFlag(FunctionFlags.InterfaceScoped));
+        Assert.False(boundMethod.Flags.HasFlag(FunctionFlags.TraitScoped));
     }
 
     [Fact]
@@ -446,7 +437,7 @@ public class ExplicitInterfaceTests
         var compilation = Compilation.FromSource($$"""
             {{StandardPrelude}}
 
-            public interface Rot<T>
+            public trait Rot<T>
             {
                 [OperatorFunction("RotateLeft")]
                 func RotL(this, count: int32) -> int32;
@@ -455,7 +446,7 @@ public class ExplicitInterfaceTests
                 func RotR(this, count: int32) -> int32;
             }
 
-            public interface Mut<T>
+            public trait Mut<T>
             {
                 [OperatorFunction("PrefixIncrement")]
                 func Inc(this mut&) -> int32;
@@ -464,7 +455,7 @@ public class ExplicitInterfaceTests
                 func AddAssign(this mut&, rhs: int32) -> ();
             }
 
-            public interface Idx<T, TIdx>
+            public trait Idx<T, TIdx>
             {
                 [OperatorFunction("IndexerGetter")]
                 func Get(this&, index: int32) -> int32;
@@ -473,7 +464,7 @@ public class ExplicitInterfaceTests
                 func Set(this mut&, val: int32, index: int32) -> ();
             }
 
-            public interface Cast<TFrom, TTo>
+            public trait Cast<TFrom, TTo>
             {
                 [OperatorFunction("ImplicitCast")]
                 func ToInt64(val: int32) -> int64;
@@ -507,14 +498,14 @@ public class ExplicitInterfaceTests
     }
 
     [Fact]
-    public void QualifiedInterface_InTypeAs_ResolvesCorrectly()
+    public void QualifiedTrait_InTypeAs_ResolvesCorrectly()
     {
         var compilation = Compilation.FromSource($$"""
             {{StandardPrelude}}
 
             namespace Ops
             {
-                public interface Add
+                public trait Add
                 {
                     [OperatorFunction("Addition")]
                     func Add(this, b: int32) -> int32;
@@ -548,18 +539,18 @@ public class ExplicitInterfaceTests
 
         Assert.True(context.ResolvedTree.TryGetReference(memberAccess, out var boundHandle));
         var boundMethod = Assert.IsAssignableFrom<MethodSymbol>(context.GetSymbol(boundHandle));
-        Assert.True(boundMethod.Flags.HasFlag(FunctionFlags.InterfaceScoped));
+        Assert.True(boundMethod.Flags.HasFlag(FunctionFlags.TraitScoped));
         Assert.Equal("Add", boundMethod.Name.Text);
-        Assert.Equal("Add", boundMethod.ExplicitInterfaceName?.Last.Text);
+        Assert.Equal("Add", boundMethod.ExplicitTraitName?.Last.Text);
     }
 
     [Fact]
-    public void CoexistingOrdinaryAndExplicitInterfaceMethod_IsolatesDirectAndInterfaceCalls()
+    public void CoexistingOrdinaryAndExplicitTraitMethod_IsolatesDirectAndTraitCalls()
     {
         var compilation = Compilation.FromSource($$"""
             {{StandardPrelude}}
 
-            public interface IRender
+            public trait IRender
             {
                 func Draw(this&) -> int32;
                 func Tag(this&) -> int32 { return 7; }
@@ -587,7 +578,7 @@ public class ExplicitInterfaceTests
         var hiddenDirectCalls = Compilation.FromSource($$"""
             {{StandardPrelude}}
 
-            public interface IRender
+            public trait IRender
             {
                 func Draw(this&) -> int32;
                 func Tag(this&) -> int32 { return 7; }
@@ -611,18 +602,18 @@ public class ExplicitInterfaceTests
     }
 
     [Fact]
-    public void ExplicitInterfaceMember_WithoutImplementingInterface_ReportsMH0557()
+    public void ExplicitTraitMember_WithoutImplementingTrait_ReportsMH0557()
     {
         var unimplementedCases = Compilation.FromSource($$"""
             {{StandardPrelude}}
 
-            public interface Printable
+            public trait Printable
             {
                 func Print(this&) -> int32;
                 Tag: int32 { get; }
             }
 
-            public noninherit interface CopyMarker
+            public noninherit trait CopyMarker
             {
                 func Clone(this&) -> CopyMarker;
             }
@@ -634,7 +625,7 @@ public class ExplicitInterfaceTests
 
             namespace RightNs
             {
-                public interface Tagged
+                public trait Tagged
                 {
                     func GetId(this&) -> int32;
                 }
@@ -642,7 +633,7 @@ public class ExplicitInterfaceTests
 
             namespace WrongNs
             {
-                public interface Tagged
+                public trait Tagged
                 {
                     func GetId(this&) -> int32;
                 }
@@ -667,7 +658,7 @@ public class ExplicitInterfaceTests
                 func CopyMarker.Clone(this&) -> CopyMarker { return new BaseCopy { }; }
             }
 
-            // 4. Wrong namespace qualifier on explicit interface implementation
+            // 4. Wrong namespace qualifier on explicit trait implementation
             public struct MismatchedNs : RightNs.Tagged
             {
                 func RightNs.Tagged.GetId(this&) -> int32 { return 10; }
@@ -681,7 +672,7 @@ public class ExplicitInterfaceTests
         var validCases = Compilation.FromSource($$"""
             {{StandardPrelude}}
 
-            public interface Printable
+            public trait Printable
             {
                 func Print(this&) -> int32;
                 Tag: int32 { get; }

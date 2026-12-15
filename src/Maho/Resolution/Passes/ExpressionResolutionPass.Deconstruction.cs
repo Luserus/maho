@@ -50,12 +50,12 @@ internal sealed partial class ExpressionResolutionPass
 
             foreach (var cand in candidates)
             {
-                var match = baseTypes.FirstOrDefault(b => b.Handle == cand.InterfaceHandle);
+                var match = baseTypes.FirstOrDefault(b => b.Handle == cand.TraitHandle);
                 if (!match.Handle.HasValue)
                     continue;
 
                 // Match found!
-                var ifaceSym = context.GetTypeSymbol(cand.InterfaceHandle);
+                var ifaceSym = context.GetTypeSymbol(cand.TraitHandle);
                 var typeScope = sym switch
                 {
                     TypeSymbol ts => GetOwnedScope(ts),
@@ -70,7 +70,7 @@ internal sealed partial class ExpressionResolutionPass
                     {
                         if (s is MethodSymbol m)
                         {
-                            if (m.ExplicitInterfaceName is { } ein && ifaceSym is not null &&
+                            if (m.ExplicitTraitName is { } ein && ifaceSym is not null &&
                                 ein.Last.MatchesName(ifaceSym.Name))
                             {
                                 matchedMethod = m;

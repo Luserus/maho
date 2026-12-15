@@ -31,6 +31,14 @@ internal sealed partial class ResolutionContext
     public List<FieldSymbol> FieldSymbols { get; } = [];
     public List<ExtensionSymbol> ExtensionSymbols { get; } = [];
     public List<SymbolHandle> StaticConstructors { get; } = [];
+    public HashSet<SymbolHandle> ConstructorMethods { get; } = [];
+
+    /// <summary> Registers a resolved constructor implementing method (<see cref="OperatorKind.Constructor"/> or <see cref="OperatorKind.ManagedConstructor"/>). </summary>
+    internal void RegisterConstructorMethod(SymbolHandle methodHandle) => ConstructorMethods.Add(methodHandle);
+
+    /// <summary> Returns whether <paramref name="method"/> is a registered <c>Constructor</c> or <c>ManagedConstructor</c> method. </summary>
+    internal static bool IsConstructorMethod(ResolutionContext context, MethodSymbol method) =>
+        context.ConstructorMethods.Contains(GetHandle(method));
     public SymbolHandle? EntryPoint { get; internal set; }
     public List<ParameterSymbol> ParameterSymbols { get; } = [];
     private readonly List<LocalVariableSymbol> standaloneLocalVariables = [];
@@ -287,6 +295,23 @@ internal sealed partial class ResolutionContext
     /// <summary> Compilation options governing recursion limits and diagnostics. </summary>
     public CompilationOptions Options { get; }
 
+    /// <summary> Set to <see langword="true"/> when compilation reaches or instantiates managed runtime types, boxing, or GC refs. </summary>
+    public bool UsesManagedRuntime { get; internal set; }
+
+    /// <summary> Callables whose bodies or signatures perform managed allocations, boxing, or managed operations. </summary>
+    private readonly HashSet<SymbolHandle> managedCallables = [];
+
+    /// <summary> Records that <paramref name="callableHandle"/> performs managed allocations, boxing, or class operations. </summary>
+    internal void MarkCallableUsesManaged(SymbolHandle callableHandle)
+    {
+        if (callableHandle != default)
+            managedCallables.Add(callableHandle);
+    }
+
+    /// <summary> Returns whether <paramref name="callableHandle"/> was recorded as executing managed operations. </summary>
+    internal bool DoesCallableUseManaged(SymbolHandle callableHandle) =>
+        callableHandle != default && managedCallables.Contains(callableHandle);
+
     /// <summary> Canonical PascalCase module symbol identity for this compilation (internal metadata; not an implicit source qualifier). </summary>
     public string ModuleName { get; }
 
@@ -300,9 +325,9 @@ internal sealed partial class ResolutionContext
     /// <summary> Imported modules keyed by explicit compiler reference alias for <c>extern alias</c>. </summary>
     public Dictionary<string, ModuleSymbol> ExternAliasesByName { get; } = new(StringComparer.Ordinal);
 
-    /// <summary> Scoped interface conformances declared within this compilation module. </summary>
-    public List<InterfaceConformance> Conformances { get; } = [];
-    private readonly Dictionary<SymbolHandle, List<InterfaceConformance>> conformancesByTarget = [];
+    /// <summary> Scoped trait conformances declared within this compilation module. </summary>
+    public List<TraitConformance> Conformances { get; } = [];
+    private readonly Dictionary<SymbolHandle, List<TraitConformance>> conformancesByTarget = [];
     private int nextConformanceSerial;
 
     private static int nextProjectId = 1;
@@ -714,7 +739,7 @@ internal sealed partial class ResolutionContext
     }
 
     /// <summary> Returns <see langword="true"/> if <paramref name="handle"/> (after unwrapping aliases) refers to <c>Layout</c>, <c>Sized</c>, or <c>Unsized</c>. </summary>
-    internal bool IsBuiltInLayoutInterface(SymbolHandle handle)
+    internal bool IsBuiltInLayoutTrait(SymbolHandle handle)
     {
         handle = UnwrapAlias(handle);
         return (DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Layout, out var layoutH) && handle == layoutH) ||
@@ -727,7 +752,7 @@ internal sealed partial class ResolutionContext
         context.GetSymbol(targetHandle)?.Name.ToString() ?? "generic type";
 
     /// <summary>
-    /// Validates layout bounds (<c>Sized</c>/<c>Unsized</c>), <c>This</c> conformance, lifetime outlives bounds, and interface constraints for concrete or generic type arguments supplied to <paramref name="targetHandle"/>.
+    /// Validates layout bounds (<c>Sized</c>/<c>Unsized</c>), <c>This</c> conformance, lifetime outlives bounds, and trait constraints for concrete or generic type arguments supplied to <paramref name="targetHandle"/>.
     /// </summary>
     /// <param name="targetHandle">The generic type, function, method, or alias being instantiated.</param>
     /// <param name="argSyntaxes">The syntax nodes of the supplied type arguments.</param>
@@ -864,6 +889,82 @@ internal sealed partial class ResolutionContext
                 continue;
             }
 
+            if (gp.RequiresUnmanaged(this) && DeclarationResolutionPass.IsManagedType(this, argType))
+            {
+                if (reportDiagnostics)
+                {
+                    Diagnostics.ReportGenericConstraintTypeCategoryViolation(
+                        GetArgSpan(i),
+                        argType.ToDisplayString(this),
+                        gp.Name.ToString(),
+                        targetName,
+                        KnownIntrinsics.Unmanaged,
+                        GetArgSource(i));
+                }
+                continue;
+            }
+
+            if (gp.RequiresStruct(this) && !DeclarationResolutionPass.IsStructTypeArgument(this, argType))
+            {
+                if (reportDiagnostics)
+                {
+                    Diagnostics.ReportGenericConstraintTypeCategoryViolation(
+                        GetArgSpan(i),
+                        argType.ToDisplayString(this),
+                        gp.Name.ToString(),
+                        targetName,
+                        KnownIntrinsics.Struct,
+                        GetArgSource(i));
+                }
+                continue;
+            }
+
+            if (gp.RequiresManaged(this))
+            {
+                if (DeclarationResolutionPass.ContainsManagedReference(this, argType))
+                {
+                    if (reportDiagnostics)
+                    {
+                        Diagnostics.ReportByRefTypeCannotBeStoredInField(
+                            GetArgSpan(i),
+                            argType.ToDisplayString(this),
+                            $"in 'Managed'-constrained generic argument '{gp.Name}' of '{targetName}'",
+                            GetArgSource(i));
+                    }
+                    continue;
+                }
+
+                if (!DeclarationResolutionPass.IsManagedType(this, argType))
+                {
+                    if (reportDiagnostics)
+                    {
+                        Diagnostics.ReportGenericConstraintTypeCategoryViolation(
+                            GetArgSpan(i),
+                            argType.ToDisplayString(this),
+                            gp.Name.ToString(),
+                            targetName,
+                            KnownIntrinsics.Managed,
+                            GetArgSource(i));
+                    }
+                    continue;
+                }
+            }
+
+            if (gp.HasExplicitClass && !DeclarationResolutionPass.IsClassTypeArgument(this, argType))
+            {
+                if (reportDiagnostics)
+                {
+                    Diagnostics.ReportGenericConstraintTypeCategoryViolation(
+                        GetArgSpan(i),
+                        argType.ToDisplayString(this),
+                        gp.Name.ToString(),
+                        targetName,
+                        KnownIntrinsics.Class,
+                        GetArgSource(i));
+                }
+                continue;
+            }
+
             if (gp.Constraints.Count == 0 && gp.OutlivesLifetimes.Count == 0)
                 continue;
 
@@ -893,7 +994,7 @@ internal sealed partial class ResolutionContext
                 if (constraint.IsError || constraint.IsUnresolved)
                     continue;
 
-                if (constraint.Handle is { } ch && IsBuiltInLayoutInterface(ch))
+                if (constraint.Handle is { } ch && IsBuiltInLayoutTrait(ch))
                     continue;
 
                 var effectiveConstraint = genericArgSubst.Count > 0 ? constraint.Substitute(genericArgSubst) : constraint;
@@ -912,10 +1013,10 @@ internal sealed partial class ResolutionContext
                         break;
 
                     case GenericConstraintCheckStatus.Inaccessible when reportDiagnostics:
-                        Diagnostics.ReportInaccessibleInterfaceConformance(
+                        Diagnostics.ReportInaccessibleTraitConformance(
                             GetArgSpan(i),
                             TypeRef.UnwrapConformance(argType).ToDisplayString(this),
-                            check.Conformance!.InterfaceType.ToDisplayString(this),
+                            check.Conformance!.TraitType.ToDisplayString(this),
                             check.Conformance.Accessibility.ToString().ToLowerInvariant(),
                             GetArgSource(i));
                         break;
@@ -923,7 +1024,7 @@ internal sealed partial class ResolutionContext
                     case GenericConstraintCheckStatus.Ambiguous when reportDiagnostics:
                     {
                         var mods = check.AmbiguousCandidates!.Select(c => c.ModuleName).Distinct().ToList();
-                        Diagnostics.ReportAmbiguousInterfaceConformance(
+                        Diagnostics.ReportAmbiguousTraitConformance(
                             GetArgSpan(i),
                             TypeRef.UnwrapConformance(argType).ToDisplayString(this),
                             effectiveConstraint.ToDisplayString(this),
@@ -1590,6 +1691,8 @@ internal sealed partial class ResolutionContext
             ReceiverKind.MutReference or ReceiverKind.MutAlias => KnownIntrinsics.MutableReference,
             ReceiverKind.Pointer => KnownIntrinsics.Pointer,
             ReceiverKind.MutPointer => KnownIntrinsics.MutablePointer,
+            ReceiverKind.ManagedReference => KnownIntrinsics.ManagedReference,
+            ReceiverKind.MutManagedReference => KnownIntrinsics.MutableManagedReference,
             _ => null
         };
         if (intrinsicName is not null)

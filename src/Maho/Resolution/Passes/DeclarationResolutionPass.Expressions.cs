@@ -37,14 +37,14 @@ internal sealed partial class DeclarationResolutionPass
                 ResolveExpression(parenthesized.Expression, scope, containingSymbol);
                 break;
             case AsExpression asExpr:
-                context.TryPrebindConformanceInterface(asExpr.Type, scope);
+                context.TryPrebindConformanceTrait(asExpr.Type, scope);
                 ResolveType(asExpr.Type, scope, reportDiagnostics: !IsNonIndirectionTypeSyntax(asExpr.Type), isTraitBoundContext: IsNonIndirectionTypeSyntax(asExpr.Type));
                 ResolveExpression(asExpr.Expression, scope, containingSymbol);
                 break;
             case TypeAsExpression typeAs:
                 var resolvedTypeAsTarget = ResolveType(typeAs.TargetType, scope);
-                context.TryPrebindConformanceInterface(typeAs.InterfaceType, scope);
-                ResolveType(typeAs.InterfaceType, scope, isTraitBoundContext: true, implicitThisTarget: resolvedTypeAsTarget);
+                context.TryPrebindConformanceTrait(typeAs.TraitType, scope);
+                ResolveType(typeAs.TraitType, scope, isTraitBoundContext: true, implicitThisTarget: resolvedTypeAsTarget);
                 break;
             case TypeExpression typeExpr:
                 ResolveType(typeExpr.Type, scope);
@@ -307,7 +307,7 @@ internal sealed partial class DeclarationResolutionPass
     }
 
     /// <summary>
-    /// Resolves a member-access expression, eagerly binding explicit <c>Type as Interface</c> method lookups
+    /// Resolves a member-access expression, eagerly binding explicit <c>Type as Trait</c> method lookups
     /// and unambiguous static type member accesses.
     /// </summary>
     private void ResolveMemberAccess(MemberAccessExpression access, Scope scope, SymbolHandle containingSymbol)
@@ -317,17 +317,17 @@ internal sealed partial class DeclarationResolutionPass
         if (access.Expression is TypeAsExpression typeAs)
         {
             TypeSymbol? asTargetType = null;
-            TypeSymbol? asInterfaceType = null;
+            TypeSymbol? asTraitType = null;
 
             var targetRef = ResolveType(typeAs.TargetType, scope, reportDiagnostics: false);
             if (targetRef is { Handle: { } targetHandle } && context.GetTypeSymbol(targetHandle) is TypeSymbol ts)
                 asTargetType = ts;
 
-            var ifaceRef = ResolveType(typeAs.InterfaceType, scope, reportDiagnostics: false);
+            var ifaceRef = ResolveType(typeAs.TraitType, scope, reportDiagnostics: false);
             if (ifaceRef is { Handle: { } ifaceHandle } && context.GetTypeSymbol(ifaceHandle) is TypeSymbol isym)
-                asInterfaceType = isym;
+                asTraitType = isym;
 
-            if (asTargetType is not null && asInterfaceType is not null)
+            if (asTargetType is not null && asTraitType is not null)
             {
                 var targetScope = GetOwnedScope(asTargetType);
                 if (targetScope is not null)
@@ -337,12 +337,12 @@ internal sealed partial class DeclarationResolutionPass
 
                     var ifaceMatches = new List<MethodSymbol>();
 
-                    // Priority 1: interface-scoped method matching interface name
+                    // Priority 1: trait-scoped method matching trait name
                     foreach (var cand in candidates)
                     {
-                        if (cand is MethodSymbol m && m.Flags.HasFlag(FunctionFlags.InterfaceScoped))
+                        if (cand is MethodSymbol m && m.Flags.HasFlag(FunctionFlags.TraitScoped))
                         {
-                            if (m.ExplicitInterfaceName is { } ein && ein.Last.Equals(asInterfaceType.Name))
+                            if (m.ExplicitTraitName is { } ein && ein.Last.Equals(asTraitType.Name))
                                 ifaceMatches.Add(m);
                         }
                     }
@@ -352,7 +352,7 @@ internal sealed partial class DeclarationResolutionPass
                     {
                         foreach (var cand in candidates)
                         {
-                            if (cand is MethodSymbol m && !m.Flags.HasFlag(FunctionFlags.InterfaceScoped))
+                            if (cand is MethodSymbol m && !m.Flags.HasFlag(FunctionFlags.TraitScoped))
                                 ifaceMatches.Add(m);
                         }
                     }
@@ -379,9 +379,9 @@ internal sealed partial class DeclarationResolutionPass
                     var accessible = variantSyms.Where(cand =>
                     {
                         if (cand is MethodSymbol m)
-                            return !m.Flags.HasFlag(FunctionFlags.InterfaceScoped) && m.Flags.HasFlag(FunctionFlags.Static);
+                            return !m.Flags.HasFlag(FunctionFlags.TraitScoped) && m.Flags.HasFlag(FunctionFlags.Static);
                         if (cand is PropertySymbol p)
-                            return !p.Flags.HasFlag(FunctionFlags.InterfaceScoped) && p.Flags.HasFlag(FunctionFlags.Static);
+                            return !p.Flags.HasFlag(FunctionFlags.TraitScoped) && p.Flags.HasFlag(FunctionFlags.Static);
                         if (cand is FieldSymbol f)
                             return f.Flags.HasFlag(VariableFlags.Static);
                         return true;

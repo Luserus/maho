@@ -73,20 +73,20 @@ public sealed class SelfTypeKeywordTests
     }
 
     [Fact]
-    public void SelfType_InInterfaceMethodsConstraintsAndInheritance_SubstitutesImplementingType()
+    public void SelfType_InTraitMethodsConstraintsAndInheritance_SubstitutesImplementingType()
     {
         var compilation = Compilation.FromSource(CompilerTestBed.FullPrelude + """
-            public interface Eq
+            public trait Eq
             {
                 func Equals(this&, other: self&) -> bool;
             }
 
-            public interface Ordered : Eq
+            public trait Ordered : Eq
             {
                 func Compare(this&, other: self&) -> int32;
             }
 
-            public interface Clonable
+            public trait Clonable
             {
                 func Clone(this&) -> self;
             }
@@ -137,7 +137,7 @@ public sealed class SelfTypeKeywordTests
     public void SelfType_MismatchOnImplementation_DynDispatch_AndTopLevel_ReportErrors()
     {
         var mismatch = Compilation.FromSource(CompilerTestBed.FullPrelude + """
-            public interface Clonable
+            public trait Clonable
             {
                 func Clone(this&) -> self;
             }
@@ -155,7 +155,7 @@ public sealed class SelfTypeKeywordTests
         Assert.Contains(mismatch.Diagnostics, static d => d.Message.Contains("Clone"));
 
         var dynErr = Compilation.FromSource(CompilerTestBed.FullPrelude + """
-            public interface Clonable
+            public trait Clonable
             {
                 func Clone(this&) -> self;
             }
@@ -185,15 +185,15 @@ public sealed class SelfTypeKeywordTests
     }
 
     [Fact]
-    public void SelfType_InBaseClauseAndInheritedInterface_RebindsToSubclassType()
+    public void SelfType_InBaseClauseAndInheritedTrait_RebindsToSubclassType()
     {
         var compilation = Compilation.FromSource(CompilerTestBed.FullPrelude + """
-            public interface Factory
+            public trait Factory
             {
                 func MakeDefault() -> self;
             }
 
-            public interface Eq<T = self>
+            public trait Eq<T = self>
             {
                 func Same(this&, other: T&) -> bool;
             }

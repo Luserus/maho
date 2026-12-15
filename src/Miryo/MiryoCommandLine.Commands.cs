@@ -64,6 +64,7 @@ public static partial class MiryoCommandLine
         }
 
         mahocArgs.Add($"--implicit-toplevel={(project.ImplicitTopLevel ? "true" : "false")}");
+        mahocArgs.Add($"--allow-managed={(project.AllowManaged ? "true" : "false")}");
 
         if (project.WarningsAsErrors)
             mahocArgs.Add("--warnings-as-errors");
@@ -491,6 +492,7 @@ public static partial class MiryoCommandLine
         {
             EntryFile = filePath,
             ImplicitTopLevel = true,
+            AllowManaged = true,
             RootDirectory = rootDir
         };
 
@@ -559,6 +561,7 @@ public static partial class MiryoCommandLine
                     {
                         EntryFile = proj.EntryFile,
                         ImplicitTopLevel = proj.ImplicitTopLevel,
+                        AllowManaged = proj.AllowManaged,
                         RootDirectory = proj.ProjectDirectory,
                         ReferencedProjects = proj.ProjectsReferenced,
                         GlobalAliases = proj.GlobalAliases,

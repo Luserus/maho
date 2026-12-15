@@ -79,6 +79,7 @@ public static class CommandLine
         string? Pattern,
         string? EntryFile,
         bool? ImplicitTopLevel = null,
+        bool? AllowManaged = null,
         bool EmitIl = false,
         bool CheckOnly = false,
         bool NoRecurse = false,
@@ -324,6 +325,7 @@ public static class CommandLine
                 _ => DiagnosticFormat.Pretty
             },
             ImplicitTopLevel = cliOptions.ImplicitTopLevel ?? true,
+            AllowManaged = cliOptions.AllowManaged ?? true,
             EntryFile = resolvedEntry,
             RootDirectory = rootPath,
             ReferencedProjects = cliOptions.ReferencedProjects ?? [],
@@ -676,6 +678,7 @@ public static class CommandLine
         string? pattern = null;
         string? entryFile = null;
         bool? implicitTopLevel = null;
+        bool? allowManaged = null;
         bool emitIl = false;
         bool checkOnly = false;
         bool noRecurse = false;
@@ -943,6 +946,24 @@ public static class CommandLine
                     implicitTopLevel = true;
                     break;
 
+                case string arg when arg.StartsWith("--allow-managed=", StringComparison.OrdinalIgnoreCase):
+                    string managedStr = arg[(arg.IndexOf('=') + 1)..];
+                    if (bool.TryParse(managedStr, out bool parsedManaged))
+                    {
+                        allowManaged = parsedManaged;
+                    }
+                    else
+                    {
+                        options = default;
+                        errorMessage = $"Invalid value '{managedStr}' for --allow-managed. Expected 'true' or 'false'.";
+                        return false;
+                    }
+                    break;
+
+                case "--allow-managed":
+                    allowManaged = true;
+                    break;
+
                 case "--alias":
                 case "--global-alias":
                     if (index + 1 >= args.Length || (args[index + 1] != "-" && args[index + 1].StartsWith('-')))
@@ -1000,6 +1021,7 @@ public static class CommandLine
             pattern,
             entryFile,
             implicitTopLevel,
+            allowManaged,
             emitIl,
             checkOnly,
             noRecurse,
@@ -1176,6 +1198,7 @@ public static class CommandLine
         writer.WriteLine("  --color [auto|always|never]                                 Control ANSI colored diagnostics.");
         writer.WriteLine("  --diagnostic-paths (relative|project|full)                  Choose relative (CWD), project-relative, or full paths in diagnostics.");
         writer.WriteLine("  --implicit-toplevel[=true|false]                            Allow implicit top-level statements for entry files.");
+        writer.WriteLine("  --allow-managed[=true|false]                                Allow managed types and GC runtime usage (default: true).");
         writer.WriteLine("  -Werror, --warnings-as-errors                               Treat compiler warnings as errors.");
         writer.WriteLine("  -v, --version                                               Show compiler version.");
         writer.WriteLine("  -h, --help                                                  Show this help text.");

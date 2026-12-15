@@ -1152,7 +1152,7 @@ internal sealed class OwnershipLowerer
             if (opRecv.ReceiverKind == ReceiverKind.Value)
                 LowerValueForDestination(call.Callee, opRecv.Type, scope);
             else
-                EmitEphemeralBorrow(call.Callee, call.Callee, opRecv.ReceiverKind == ReceiverKind.MutReference, scope);
+                EmitEphemeralBorrow(call.Callee, call.Callee, opRecv.ReceiverKind is ReceiverKind.MutReference or ReceiverKind.MutManagedReference, scope);
         }
         else if (call.Callee is MemberAccessExpression member)
         {
@@ -1174,9 +1174,9 @@ internal sealed class OwnershipLowerer
                             : recvParam.Type;
                         LowerValueForDestination(member.Expression, concreteRecvType, scope);
                     }
-                    else if (recvParam.ReceiverKind is ReceiverKind.Reference or ReceiverKind.MutReference or ReceiverKind.Alias or ReceiverKind.MutAlias)
+                    else if (recvParam.ReceiverKind is ReceiverKind.Reference or ReceiverKind.MutReference or ReceiverKind.Alias or ReceiverKind.MutAlias or ReceiverKind.ManagedReference or ReceiverKind.MutManagedReference)
                     {
-                        bool isMut = recvParam.ReceiverKind is ReceiverKind.MutReference or ReceiverKind.MutAlias;
+                        bool isMut = recvParam.ReceiverKind is ReceiverKind.MutReference or ReceiverKind.MutAlias or ReceiverKind.MutManagedReference;
                         EmitEphemeralBorrow(member.Expression, member, isMut, scope);
                     }
                     else
@@ -1487,7 +1487,7 @@ internal sealed class OwnershipLowerer
                     recvExpr = addrRecv.Operand;
                 if (TryGetPlace(recvExpr, scope, out var recvPlace))
                 {
-                    bool isMutRecv = boundInfo.ReceiverKind is ReceiverKind.MutReference or ReceiverKind.MutAlias;
+                    bool isMutRecv = boundInfo.ReceiverKind is ReceiverKind.MutReference or ReceiverKind.MutAlias or ReceiverKind.MutManagedReference;
                     referents.Add((recvPlace, isMutRecv ? BorrowKind.Mutable : BorrowKind.Shared));
                     return true;
                 }
@@ -1577,7 +1577,7 @@ internal sealed class OwnershipLowerer
 
                 if (TryGetPlace(recvExpr, scope, out var recvPlace))
                 {
-                    bool mutRecv = parameters[0].ReceiverKind is ReceiverKind.MutReference or ReceiverKind.MutAlias;
+                    bool mutRecv = parameters[0].ReceiverKind is ReceiverKind.MutReference or ReceiverKind.MutAlias or ReceiverKind.MutManagedReference;
                     referents.Add((ResolveKnownReferent(recvPlace), mutRecv ? BorrowKind.Mutable : BorrowKind.Shared));
                 }
                 else
@@ -1745,7 +1745,8 @@ internal sealed class OwnershipLowerer
         if (!context.ResolvedTree.TryGetReference(ctor, out var handle))
             return [];
 
-        if (context.GetSymbol(handle) is MethodSymbol { Name.Text: "Construct" } ctorMethod)
+        if (context.GetSymbol(handle) is MethodSymbol ctorMethod &&
+            ResolutionContext.IsConstructorMethod(context, ctorMethod))
         {
             var list = ctorMethod.Parameters.Select(context.GetParameterSymbol).OfType<ParameterSymbol>().ToList();
             if (list.Count > 0 && list[0].IsReceiver)

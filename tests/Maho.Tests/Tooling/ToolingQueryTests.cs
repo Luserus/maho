@@ -730,10 +730,10 @@ public class ToolingQueryTests : IDisposable
     }
 
     [Fact]
-    public void GetCompletions_MemberAccess_ExcludesPrivateAndExplicitInterfaceMembers()
+    public void GetCompletions_MemberAccess_ExcludesPrivateAndExplicitTraitMembers()
     {
         string code = CompilerTestBed.FullPrelude + """
-            public interface Adder
+            public trait Adder
             {
                 func Add(this&, other: int32) -> int32;
             }
@@ -881,7 +881,7 @@ public class ToolingQueryTests : IDisposable
     public void GetCompletions_CrossModuleVisibility_HidesInternalAndPrivateMembers()
     {
         var modA = Compilation.FromSource(CompilerTestBed.FullPrelude + """
-            public interface NumberAdd
+            public trait NumberAdd
             {
                 func Add(this&, rhs: int32) -> int32;
             }
@@ -1152,7 +1152,7 @@ public class ToolingQueryTests : IDisposable
     public void GetHover_GenericDeclarationsAndTypeParams_IncludeWhereClauses()
     {
         string code = CompilerTestBed.FullPrelude + """
-            public interface Printable
+            public trait Printable
             {
                 func Format(this&) -> int32;
             }
@@ -1297,7 +1297,7 @@ public class ToolingQueryTests : IDisposable
             {
                 public struct LocalBox {}
                 public enum LocalColor { Red, Blue }
-                public interface LocalTrait { func Ping(this&) -> int32; }
+                public trait LocalTrait { func Ping(this&) -> int32; }
                 public func Helper() -> int32 { return 42; }
             }
 
@@ -1353,7 +1353,7 @@ public class ToolingQueryTests : IDisposable
         Assert.DoesNotContain(items, i => i.Label.StartsWith("__Closure_", StringComparison.Ordinal));
         Assert.Contains(items, i => i.Label == "LocalBox" && i.Kind == "struct");
         Assert.Contains(items, i => i.Label == "LocalColor" && i.Kind == "enum");
-        Assert.Contains(items, i => i.Label == "LocalTrait" && i.Kind == "interface");
+        Assert.Contains(items, i => i.Label == "LocalTrait" && i.Kind == "trait");
 
         // 4. global:: completion suggests root namespaces from both current and global-referenced modules
         var (gCompLine, gCompCol) = PosAfter(appCode, "let a = global::");
@@ -1683,19 +1683,19 @@ public class ToolingQueryTests : IDisposable
     public void GetCodeLenses_And_FindReferences_IncludeOperatorsSyntaxTypesAndImplicitCasts()
     {
         string appSrc = """
-            public interface MyAdd<TRight, TRet>
+            public trait MyAdd<TRight, TRet>
             {
                 [OperatorFunction("Addition")]
                 func Add(this, rhs: TRight) -> TRet;
             }
 
-            public interface MyImplicit<TFrom, TTo>
+            public trait MyImplicit<TFrom, TTo>
             {
                 [OperatorFunction("ImplicitCast")]
                 func Cast(value: TFrom) -> TTo;
             }
 
-            public interface HasDefault
+            public trait HasDefault
             {
                 func DefaultPing(this&) -> int32
                 {
@@ -1703,7 +1703,7 @@ public class ToolingQueryTests : IDisposable
                 }
             }
 
-            public interface DefaultNeg<TVal>
+            public trait DefaultNeg<TVal>
             {
                 [OperatorFunction("UnaryNegation")]
                 func Negate(this) -> TVal
@@ -1780,7 +1780,7 @@ public class ToolingQueryTests : IDisposable
         }
 
         // 1. Operator usage ('+' and '+=') increments BoxedInt.MyAdd.Add (including inside CallSelf: 'Peek() + x'),
-        //    NOT explicitly-implemented interface MyAdd.Add
+        //    NOT explicitly-implemented trait MyAdd.Add
         var implAddLens = Assert.Single(appLenses, l => l.Span.StartLocation.Line == LineOf(appSrc, "func MyAdd.Add"));
         Assert.Equal("2 references", implAddLens.Title);
         Assert.Contains(implAddLens.Locations, l => l.FilePath == appPath && l.Span.StartLocation.Line == LineOf(appSrc, "a + b;"));
@@ -1789,7 +1789,7 @@ public class ToolingQueryTests : IDisposable
         var ifaceAddLens = Assert.Single(appLenses, l => l.Span.StartLocation.Line == LineOf(appSrc, "func Add(this"));
         Assert.Equal("0 references", ifaceAddLens.Title);
 
-        // 1b. Default interface implementations ARE counted on the interface method when not overridden on BoxedInt
+        // 1b. Default trait implementations ARE counted on the trait method when not overridden on BoxedInt
         var defaultPingLens = Assert.Single(appLenses, l => l.Span.StartLocation.Line == LineOf(appSrc, "func DefaultPing(this&)"));
         Assert.Equal("1 reference", defaultPingLens.Title);
         Assert.Contains(defaultPingLens.Locations, l => l.FilePath == appPath && l.Span.StartLocation.Line == LineOf(appSrc, "(a as HasDefault).DefaultPing()"));
@@ -1798,7 +1798,7 @@ public class ToolingQueryTests : IDisposable
         Assert.Equal("1 reference", defaultNegLens.Title);
         Assert.Contains(defaultNegLens.Locations, l => l.FilePath == appPath && l.Span.StartLocation.Line == LineOf(appSrc, "-a;"));
 
-        // 2. Implicit cast usage increments BoxedInt.MyImplicit.Cast, NOT explicitly-implemented interface MyImplicit.Cast
+        // 2. Implicit cast usage increments BoxedInt.MyImplicit.Cast, NOT explicitly-implemented trait MyImplicit.Cast
         var implCastLens = Assert.Single(appLenses, l => l.Span.StartLocation.Line == LineOf(appSrc, "func MyImplicit.Cast"));
         Assert.Equal("3 references", implCastLens.Title);
         Assert.Contains(implCastLens.Locations, l => l.FilePath == appPath && l.Span.StartLocation.Line == LineOf(appSrc, "let mut a: BoxedInt = n;"));
@@ -1825,7 +1825,7 @@ public class ToolingQueryTests : IDisposable
         Assert.Contains(referenceStructLens.Locations, l => l.FilePath == appPath && l.Span.StartLocation.Line == LineOf(appSrc, "func Peek(this&)"));
 
         // 4. Free function calls increment Function.Callable.Invoke, while this->Method(), Method(),
-        //    interface default bound calls, and delegates increment Delegate.Callable.Invoke
+        //    trait default bound calls, and delegates increment Delegate.Callable.Invoke
         int fnInvokeLine = LineOf(CompilerTestBed.FullPrelude, "[IntrinsicFunction(\"Function.Invoke(TParams...)\")]") + 1;
         int delInvokeLine = LineOf(CompilerTestBed.FullPrelude, "[IntrinsicFunction(\"Delegate.Invoke(TParams...)\")]") + 1;
 

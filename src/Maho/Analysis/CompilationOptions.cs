@@ -78,6 +78,9 @@ public sealed record CompilationOptions
     /// <summary> Whether implicit top-level statements are allowed for the project's entry file. </summary>
     public bool ImplicitTopLevel { get; init; } = false;
 
+    /// <summary> Whether managed types (<c>class</c>, <c>managed</c>) and GC allocation/boxing are permitted. </summary>
+    public bool AllowManaged { get; init; } = true;
+
     /// <summary> Root directory used for resolving relative paths. </summary>
     public string? RootDirectory { get; init; }
 
@@ -192,6 +195,7 @@ public sealed record CompilationOptions
     {
         if (other is null) return true;
         if (ImplicitTopLevel != other.ImplicitTopLevel) return true;
+        if (AllowManaged != other.AllowManaged) return true;
         if (MacroRecursionLimit != other.MacroRecursionLimit) return true;
         if (TargetOS != other.TargetOS) return true;
         if (TargetArch != other.TargetArch) return true;

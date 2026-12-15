@@ -409,6 +409,7 @@ public static partial class MiryoCommandLine
             }
 
             mahocArgs.Add($"--implicit-toplevel={(project.ImplicitTopLevel ? "true" : "false")}");
+            mahocArgs.Add($"--allow-managed={(project.AllowManaged ? "true" : "false")}");
 
             if (project.WarningsAsErrors)
                 mahocArgs.Add("--warnings-as-errors");

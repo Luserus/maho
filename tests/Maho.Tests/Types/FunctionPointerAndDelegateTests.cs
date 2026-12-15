@@ -7,11 +7,11 @@ public sealed class FunctionPointerAndDelegateTests
 {
     private const string StdPrelude = """
         [IntrinsicType("Layout")]
-        public interface Layout;
+        public trait Layout;
         [IntrinsicType("Sized")]
-        public interface Sized : Layout;
+        public trait Sized : Layout;
         [IntrinsicType("Unsized")]
-        public interface Unsized : Layout;
+        public trait Unsized : Layout;
 
         intrinsic attribute IntrinsicType(name: Str&);
 
@@ -61,32 +61,29 @@ public sealed class FunctionPointerAndDelegateTests
             metadata: Metadata<T>;
         }
 
-        [IntrinsicType("ValueType")]
-        public struct ValType;
-
         [IntrinsicType("Struct")]
-        public struct Struct : ValType;
+        public struct Struct;
 
-        public interface Callable<TReturn, TParams...>
+        public trait Callable<TReturn, TParams...>
         {
             [OperatorFunction("Callable")]
             func Invoke(this&, args: TParams) -> TReturn;
         }
 
-        public interface CallableMut<TReturn, TParams...>
+        public trait CallableMut<TReturn, TParams...>
         {
             [OperatorFunction("CallableMut")]
             func Invoke(this mut&, args: TParams) -> TReturn;
         }
 
-        public interface CallableOnce<TReturn, TParams...>
+        public trait CallableOnce<TReturn, TParams...>
         {
             [OperatorFunction("CallableOnce")]
             func Invoke(this, args: TParams) -> TReturn;
         }
 
         [IntrinsicType("Function")]
-        public struct Function<TReturn, TParams...> : ValType, Callable<TReturn, TParams...>, CallableMut<TReturn, TParams...>, CallableOnce<TReturn, TParams...>
+        public struct Function<TReturn, TParams...> : Callable<TReturn, TParams...>, CallableMut<TReturn, TParams...>, CallableOnce<TReturn, TParams...>
         {
             public codeAddress: nuint;
             [IntrinsicFunction("Function.Invoke(TParams...)")]
@@ -98,7 +95,7 @@ public sealed class FunctionPointerAndDelegateTests
         }
 
         [IntrinsicType("Delegate")]
-        public struct Delegate<TReturn, TParams...> : ValType, Callable<TReturn, TParams...>, CallableMut<TReturn, TParams...>, CallableOnce<TReturn, TParams...>
+        public struct Delegate<TReturn, TParams...> : Callable<TReturn, TParams...>, CallableMut<TReturn, TParams...>, CallableOnce<TReturn, TParams...>
         {
             public codeAddress: nuint;
             [IntrinsicFunction("Delegate.Invoke(TParams...)")]
@@ -184,9 +181,9 @@ public sealed class FunctionPointerAndDelegateTests
     public void Resolve_FunctionType_WhenIntrinsicMissing_ReportsMH0021()
     {
         var compilation = Compilation.FromSource("""
-            [IntrinsicType("Layout")] public interface Layout;
-            [IntrinsicType("Sized")] public interface Sized : Layout;
-            [IntrinsicType("Unsized")] public interface Unsized : Layout;
+            [IntrinsicType("Layout")] public trait Layout;
+            [IntrinsicType("Sized")] public trait Sized : Layout;
+            [IntrinsicType("Unsized")] public trait Unsized : Layout;
             intrinsic attribute IntrinsicType(name: Str&);
             [IntrinsicType("UInt8")] public struct uint8;
             [IntrinsicType("Int8")] public struct int8;
@@ -259,7 +256,7 @@ public sealed class FunctionPointerAndDelegateTests
     }
 
     [Fact]
-    public void Invocation_CallableInterfaces_ResolveWithMatchingMutability()
+    public void Invocation_CallableTraits_ResolveWithMatchingMutability()
     {
         var valid = Compilation.FromSource(CompilerTestBed.FullPrelude + """
             public struct Host
@@ -312,9 +309,9 @@ public sealed class FunctionPointerAndDelegateTests
     public void Function_WithoutCallableImplementation_ReportsMH0020()
     {
         var compilation = Compilation.FromSource("""
-            [IntrinsicType("Layout")] public interface Layout;
-            [IntrinsicType("Sized")] public interface Sized : Layout;
-            [IntrinsicType("Unsized")] public interface Unsized : Layout;
+            [IntrinsicType("Layout")] public trait Layout;
+            [IntrinsicType("Sized")] public trait Sized : Layout;
+            [IntrinsicType("Unsized")] public trait Unsized : Layout;
             intrinsic attribute IntrinsicType(name: Str&);
 
             [IntrinsicType("UInt8")] public struct uint8;
@@ -325,10 +322,10 @@ public sealed class FunctionPointerAndDelegateTests
             [IntrinsicType("Reference")] public struct Reference<T> where T : Layout { raw: nuint; metadata: Metadata<T>; }
             [IntrinsicType("Str")] public struct Str { data: uint8[]; }
             [IntrinsicType("NUInt")] public struct nuint;
-            [IntrinsicType("ValueType")] public struct ValType;
+            [IntrinsicType("Struct")] public struct Struct;
 
             [IntrinsicType("Function")]
-            public struct Function<TReturn, TParams...> : ValType
+            public struct Function<TReturn, TParams...>
             {
                 codeAddress: nuint;
             }
@@ -342,9 +339,9 @@ public sealed class FunctionPointerAndDelegateTests
     public void StructMethod_WithSemicolonWithoutIntrinsicFunction_ReportsMH0124()
     {
         var compilation = Compilation.FromSource("""
-            [IntrinsicType("Layout")] public interface Layout;
-            [IntrinsicType("Sized")] public interface Sized : Layout;
-            [IntrinsicType("Unsized")] public interface Unsized : Layout;
+            [IntrinsicType("Layout")] public trait Layout;
+            [IntrinsicType("Sized")] public trait Sized : Layout;
+            [IntrinsicType("Unsized")] public trait Unsized : Layout;
             intrinsic attribute IntrinsicType(name: Str&);
 
             [IntrinsicType("UInt8")] public struct uint8;
@@ -355,8 +352,8 @@ public sealed class FunctionPointerAndDelegateTests
             [IntrinsicType("Reference")] public struct Reference<T> where T : Layout { raw: nuint; metadata: Metadata<T>; }
             [IntrinsicType("Str")] public struct Str { data: uint8[]; }
             [IntrinsicType("NUInt")] public struct nuint;
-            [IntrinsicType("ValueType")] public struct ValType;
-            [IntrinsicType("Struct")] public struct Struct : ValType;
+            [IntrinsicType("Struct")]
+            public struct Struct;
 
             public struct Sample
             {
@@ -372,9 +369,9 @@ public sealed class FunctionPointerAndDelegateTests
     public void Call_WithoutCallableInPrelude_ReportsMH0021()
     {
         var compilation = Compilation.FromSource("""
-            [IntrinsicType("Layout")] public interface Layout;
-            [IntrinsicType("Sized")] public interface Sized : Layout;
-            [IntrinsicType("Unsized")] public interface Unsized : Layout;
+            [IntrinsicType("Layout")] public trait Layout;
+            [IntrinsicType("Sized")] public trait Sized : Layout;
+            [IntrinsicType("Unsized")] public trait Unsized : Layout;
             intrinsic attribute IntrinsicType(name: Str&);
 
             [IntrinsicType("UInt8")] public struct uint8;
@@ -386,8 +383,8 @@ public sealed class FunctionPointerAndDelegateTests
             [IntrinsicType("Str")] public struct Str { data: uint8[]; }
             [IntrinsicType("NUInt")] public struct nuint;
             [IntrinsicType("Int32")] public struct int32;
-            [IntrinsicType("ValueType")] public struct ValType;
-            [IntrinsicType("Struct")] public struct Struct : ValType;
+            [IntrinsicType("Struct")]
+            public struct Struct;
 
             public struct Host
             {
@@ -624,9 +621,9 @@ public sealed class FunctionPointerAndDelegateTests
     public void FixedArrayCreation_MatchesArrayGenericType_AndConstructsViaArrayConstructors()
     {
         var valid = Compilation.FromSource(CompilerTestBed.FullPrelude + """
-            public extension<T, N : int> Array<T, N>
+            public extension<T, N : int> Array<T, N> : Constructor<>
             {
-                public func Construct(this mut&) -> () { }
+                func Constructor.Init(this mut&) -> () { }
             }
 
             public func MakeGeneric<N : int>() -> int32[N]

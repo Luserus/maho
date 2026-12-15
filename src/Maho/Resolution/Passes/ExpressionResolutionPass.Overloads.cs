@@ -57,27 +57,27 @@ internal sealed partial class ExpressionResolutionPass
         ResolutionContext.BuildAmbiguityCandidates(context, symbols, includeParamSignature);
 
     /// <summary>
-    /// Filters member lookup results to exclude interface-scoped methods and properties unless performing explicit interface access.
+    /// Filters member lookup results to exclude trait-scoped methods and properties unless performing explicit trait access.
     /// </summary>
     /// <param name="symbols">The raw candidate member symbols.</param>
-    /// <param name="isExplicitInterfaceAccess">Whether the access targets an explicit interface view.</param>
+    /// <param name="isExplicitTraitAccess">Whether the access targets an explicit trait view.</param>
     /// <returns>The accessible subset of <paramref name="symbols"/>.</returns>
-    private static List<Symbol> FilterAccessibleMembers(IReadOnlyList<Symbol> symbols, bool isExplicitInterfaceAccess)
+    private static List<Symbol> FilterAccessibleMembers(IReadOnlyList<Symbol> symbols, bool isExplicitTraitAccess)
     {
         var accessible = new List<Symbol>(symbols.Count);
         foreach (var cand in symbols)
         {
             if (cand is MethodSymbol m)
             {
-                if (isExplicitInterfaceAccess || !m.Flags.HasFlag(FunctionFlags.InterfaceScoped))
+                if (isExplicitTraitAccess || !m.Flags.HasFlag(FunctionFlags.TraitScoped))
                     accessible.Add(cand);
             }
             else if (cand is PropertySymbol p)
             {
-                if (isExplicitInterfaceAccess || !p.Flags.HasFlag(FunctionFlags.InterfaceScoped))
+                if (isExplicitTraitAccess || !p.Flags.HasFlag(FunctionFlags.TraitScoped))
                     accessible.Add(cand);
             }
-            else if (!isExplicitInterfaceAccess)
+            else if (!isExplicitTraitAccess)
             {
                 accessible.Add(cand);
             }

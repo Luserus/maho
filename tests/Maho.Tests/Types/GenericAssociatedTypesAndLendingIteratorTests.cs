@@ -5,7 +5,7 @@ namespace Maho.Tests;
 public sealed class GenericAssociatedTypesAndLendingIteratorTests
 {
     private const string Prelude = CompilerTestBed.FullPrelude + """
-        public interface Implicit<TFrom, TTo>
+        public trait Implicit<TFrom, TTo>
         {
             [OperatorFunction("ImplicitCast")]
             func Implicit(from: TFrom) -> TTo;
@@ -23,10 +23,10 @@ public sealed class GenericAssociatedTypesAndLendingIteratorTests
         """;
 
     [Fact]
-    public void AssociatedType_BasicAndExplicitInterfaceImpl_NormalizesOnConcreteAndGenericCode()
+    public void AssociatedType_BasicAndExplicitTraitImpl_NormalizesOnConcreteAndGenericCode()
     {
         var compilation = Compilation.FromSource(Prelude + """
-            public interface Iterator
+            public trait Iterator
             {
                 alias Item : Sized;
                 func Next(this mut&) -> (self.Item)?;
@@ -66,7 +66,7 @@ public sealed class GenericAssociatedTypesAndLendingIteratorTests
     public void LendingIterator_WithGatLifetime_AllowsSequentialNext_AndRejectsOverlappingMutableBorrow()
     {
         string sharedDecl = Prelude + """
-            public interface LendingIterator
+            public trait LendingIterator
             {
                 alias Item<'a> where self : 'a;
                 func Next<'a>(this mut&'a) -> (self.Item<'a>)?;
@@ -171,7 +171,7 @@ public sealed class GenericAssociatedTypesAndLendingIteratorTests
     public void AssociatedType_BoundsSizednessSignatureAndAmbiguity_ReportExpectedDiagnostics()
     {
         var missingImpl = Compilation.FromSource(Prelude + """
-            public interface Producer
+            public trait Producer
             {
                 alias Output;
                 func Produce(this&) -> self.Output;
@@ -187,7 +187,7 @@ public sealed class GenericAssociatedTypesAndLendingIteratorTests
         Assert.Contains(missingImpl.Diagnostics, static d => d.Message.Contains("Output"));
 
         var unsizedViolation = Compilation.FromSource(Prelude + """
-            public interface Producer
+            public trait Producer
             {
                 alias Output : Sized;
             }
@@ -201,7 +201,7 @@ public sealed class GenericAssociatedTypesAndLendingIteratorTests
         Assert.Contains(unsizedViolation.Diagnostics, static d => d.Code == "MH0615");
 
         var signatureMismatch = Compilation.FromSource(Prelude + """
-            public interface Lending
+            public trait Lending
             {
                 alias Item<'a>;
             }
@@ -214,18 +214,18 @@ public sealed class GenericAssociatedTypesAndLendingIteratorTests
 
         Assert.Contains(signatureMismatch.Diagnostics, static d => d.Code == "MH0616");
 
-        var abstractOutsideInterface = Compilation.FromSource(Prelude + """
+        var abstractOutsideTrait = Compilation.FromSource(Prelude + """
             public struct Container
             {
                 public alias MissingTarget;
             }
             """);
 
-        Assert.Contains(abstractOutsideInterface.Diagnostics, static d => d.Code == "MH0614");
+        Assert.Contains(abstractOutsideTrait.Diagnostics, static d => d.Code == "MH0614");
 
         var ambiguousProjection = Compilation.FromSource(Prelude + """
-            public interface Alpha { alias Item; }
-            public interface Beta { alias Item; }
+            public trait Alpha { alias Item; }
+            public trait Beta { alias Item; }
 
             public func Disambiguated<T>(x: (T as Alpha).Item) -> () where T : Alpha, Beta { }
             public func Ambiguous<T>(x: T.Item) -> () where T : Alpha, Beta { }
@@ -238,7 +238,7 @@ public sealed class GenericAssociatedTypesAndLendingIteratorTests
     public void AssociatedType_DynDispatchRejection_AndLspHoverCompletions_Work()
     {
         var dynRejected = Compilation.FromSource(Prelude + """
-            public interface Iterator
+            public trait Iterator
             {
                 alias Item;
                 func Next(this mut&) -> (self.Item)?;
@@ -259,7 +259,7 @@ public sealed class GenericAssociatedTypesAndLendingIteratorTests
         Assert.Contains(dynRejected.Diagnostics, static d => d.Code == "MH0587");
 
         string lspSource = Prelude + """
-            public interface LendingIterator
+            public trait LendingIterator
             {
                 alias Item<'a> where self : 'a;
                 func Next<'a>(this mut&'a) -> (self.Item<'a>)?;

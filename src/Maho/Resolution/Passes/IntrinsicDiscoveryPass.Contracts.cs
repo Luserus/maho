@@ -101,16 +101,16 @@ internal sealed partial class IntrinsicDiscoveryPass
     }
 
     /// <summary>
-    /// Validates and registers the <c>Layout</c>, <c>Sized</c>, and <c>Unsized</c> intrinsic marker interfaces.
+    /// Validates and registers the <c>Layout</c>, <c>Sized</c>, and <c>Unsized</c> intrinsic marker traits.
     /// </summary>
-    private void ValidateLayoutInterfaces(Dictionary<string, List<(Symbol Symbol, TextSpan Span, SourceText? Source)>> typesByIntrinsic)
+    private void ValidateLayoutTraits(Dictionary<string, List<(Symbol Symbol, TextSpan Span, SourceText? Source)>> typesByIntrinsic)
     {
         if (typesByIntrinsic.TryGetValue(KnownIntrinsics.Layout, out var layoutList) &&
             layoutList.Count == 1 &&
             !context.DiscoveredIntrinsics.Contains(KnownIntrinsics.Layout))
         {
             var entry = layoutList[0];
-            if (ValidateMarkerInterfaceContract(entry.Symbol, KnownIntrinsics.Layout, requireLayoutBase: false))
+            if (ValidateMarkerTraitContract(entry.Symbol, KnownIntrinsics.Layout, requireLayoutBase: false))
                 context.DiscoveredIntrinsics.Register(KnownIntrinsics.Layout, ResolutionContext.GetHandle(entry.Symbol), entry.Span, entry.Source);
         }
 
@@ -121,23 +121,163 @@ internal sealed partial class IntrinsicDiscoveryPass
                 !context.DiscoveredIntrinsics.Contains(name))
             {
                 var entry = list[0];
-                if (ValidateMarkerInterfaceContract(entry.Symbol, name, requireLayoutBase: true))
+                if (ValidateMarkerTraitContract(entry.Symbol, name, requireLayoutBase: true))
                     context.DiscoveredIntrinsics.Register(name, ResolutionContext.GetHandle(entry.Symbol), entry.Span, entry.Source);
             }
         }
     }
 
     /// <summary>
-    /// Validates and registers the <c>Transfer</c>, <c>Move</c>, and <c>Copy</c> intrinsic interfaces.
+    /// Validates and registers optional <c>Managed</c>, <c>Unmanaged</c>, <c>Object</c>, and <c>Class</c> intrinsics.
     /// </summary>
-    private void ValidateTransferInterfaces(Dictionary<string, List<(Symbol Symbol, TextSpan Span, SourceText? Source)>> typesByIntrinsic)
+    private void ValidateManagedAndHierarchyIntrinsics(Dictionary<string, List<(Symbol Symbol, TextSpan Span, SourceText? Source)>> typesByIntrinsic)
+    {
+        bool hasLayout = context.DiscoveredIntrinsics.Contains(KnownIntrinsics.Layout);
+
+        foreach (string name in (ReadOnlySpan<string>)[KnownIntrinsics.Managed, KnownIntrinsics.Unmanaged])
+        {
+            if (typesByIntrinsic.TryGetValue(name, out var list) &&
+                list.Count == 1 &&
+                !context.DiscoveredIntrinsics.Contains(name))
+            {
+                var entry = list[0];
+                if (ValidateMarkerTraitContract(entry.Symbol, name, requireLayoutBase: hasLayout))
+                    context.DiscoveredIntrinsics.Register(name, ResolutionContext.GetHandle(entry.Symbol), entry.Span, entry.Source);
+            }
+        }
+
+        if (typesByIntrinsic.TryGetValue(KnownIntrinsics.Object, out var objList) &&
+            objList.Count == 1 &&
+            !context.DiscoveredIntrinsics.Contains(KnownIntrinsics.Object))
+        {
+            var entry = objList[0];
+            if (ValidateClassRootContract(entry.Symbol, KnownIntrinsics.Object, requireObjectBase: false))
+                context.DiscoveredIntrinsics.Register(KnownIntrinsics.Object, ResolutionContext.GetHandle(entry.Symbol), entry.Span, entry.Source);
+        }
+
+        if (typesByIntrinsic.TryGetValue(KnownIntrinsics.Class, out var refList) &&
+            refList.Count == 1 &&
+            !context.DiscoveredIntrinsics.Contains(KnownIntrinsics.Class))
+        {
+            var entry = refList[0];
+            if (ValidateClassRootContract(entry.Symbol, KnownIntrinsics.Class, requireObjectBase: true))
+                context.DiscoveredIntrinsics.Register(KnownIntrinsics.Class, ResolutionContext.GetHandle(entry.Symbol), entry.Span, entry.Source);
+        }
+    }
+
+    /// <summary>
+    /// Validates the ABI contract for <c>Object</c> and <c>Class</c> intrinsic classes.
+    /// </summary>
+    private bool ValidateClassRootContract(Symbol symbol, string intrinsicName, bool requireObjectBase)
+    {
+        var syntax = GetSyntax(symbol);
+        var span = syntax?.Name.GetSpan() ?? default;
+        var source = syntax?.GetSource();
+
+        var (typeKind, flags) = symbol switch
+        {
+            TypeSymbol ts => (ts.TypeKind, ts.Flags),
+            NestedTypeSymbol nts => (nts.TypeKind, nts.Flags),
+            _ => (TypeKind.Struct, TypeFlags.None)
+        };
+
+        if (typeKind != TypeKind.Class)
+        {
+            context.Diagnostics.ReportIntrinsicAbiMismatch(span, symbol.Name.Text, intrinsicName, "must be declared as a 'class'", source);
+            return false;
+        }
+
+        if (GetGenericParameterCount(symbol) > 0)
+        {
+            context.Diagnostics.ReportIntrinsicAbiMismatch(span, symbol.Name.Text, intrinsicName, "cannot have generic parameters", source);
+            return false;
+        }
+
+        if (flags.HasFlag(TypeFlags.Sealed))
+        {
+            context.Diagnostics.ReportIntrinsicAbiMismatch(span, symbol.Name.Text, intrinsicName, "must be declared 'unsealed'", source);
+            return false;
+        }
+
+        if (requireObjectBase)
+        {
+            if (!context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Object, out var objHandle))
+            {
+                context.Diagnostics.ReportIntrinsicAbiMismatch(span, symbol.Name.Text, intrinsicName, $"requires intrinsic class '{KnownIntrinsics.Object}' to be declared first", source);
+                return false;
+            }
+
+            bool inheritsObject = syntax?.Base is { } baseList &&
+                baseList.BaseTypes.Any(b => ResolveTypeSymbol(b.Type, symbol.EnclosingScope) == objHandle);
+            if (!inheritsObject)
+            {
+                context.Diagnostics.ReportIntrinsicAbiMismatch(span, symbol.Name.Text, intrinsicName, $"must inherit from '{KnownIntrinsics.Object}'", source);
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// Ensures <c>Object</c> and <c>Class</c> are declared whenever any user <c>class</c> exists in the compilation.
+    /// </summary>
+    private void ValidateClassHierarchyIntrinsicsExist()
+    {
+        bool hasObject = context.DiscoveredIntrinsics.Contains(KnownIntrinsics.Object);
+        bool hasClassRoot = context.DiscoveredIntrinsics.Contains(KnownIntrinsics.Class);
+        if (hasObject && hasClassRoot)
+            return;
+
+        context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Object, out var objH);
+        context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Class, out var refH);
+
+        foreach (var ts in context.TypeSymbols)
+        {
+            if (ts.TypeKind != TypeKind.Class)
+                continue;
+
+            var handle = ResolutionContext.GetHandle(ts);
+            if (handle == objH || handle == refH)
+                continue;
+
+            var span = ts.Syntax?.Name.GetSpan() ?? default;
+            var source = ts.Syntax?.GetSource();
+            if (!hasObject)
+                context.Diagnostics.ReportMissingManagedRootIntrinsic(span, ts.Name.Text, KnownIntrinsics.Object, source);
+            if (!hasClassRoot)
+                context.Diagnostics.ReportMissingManagedRootIntrinsic(span, ts.Name.Text, KnownIntrinsics.Class, source);
+        }
+
+        foreach (var nts in context.NestedTypeSymbols)
+        {
+            if (nts.TypeKind != TypeKind.Class)
+                continue;
+
+            var handle = ResolutionContext.GetHandle(nts);
+            if (handle == objH || handle == refH)
+                continue;
+
+            var span = nts.Syntax?.Name.GetSpan() ?? default;
+            var source = nts.Syntax?.GetSource();
+            if (!hasObject)
+                context.Diagnostics.ReportMissingManagedRootIntrinsic(span, nts.Name.Text, KnownIntrinsics.Object, source);
+            if (!hasClassRoot)
+                context.Diagnostics.ReportMissingManagedRootIntrinsic(span, nts.Name.Text, KnownIntrinsics.Class, source);
+        }
+    }
+
+    /// <summary>
+    /// Validates and registers the <c>Transfer</c>, <c>Move</c>, and <c>Copy</c> intrinsic traits.
+    /// </summary>
+    private void ValidateTransferTraits(Dictionary<string, List<(Symbol Symbol, TextSpan Span, SourceText? Source)>> typesByIntrinsic)
     {
         if (typesByIntrinsic.TryGetValue(KnownIntrinsics.Transfer, out var transferList) &&
             transferList.Count == 1 &&
             !context.DiscoveredIntrinsics.Contains(KnownIntrinsics.Transfer))
         {
             var entry = transferList[0];
-            if (ValidateMarkerInterfaceContract(entry.Symbol, KnownIntrinsics.Transfer, requireLayoutBase: false))
+            if (ValidateMarkerTraitContract(entry.Symbol, KnownIntrinsics.Transfer, requireLayoutBase: false))
                 context.DiscoveredIntrinsics.Register(KnownIntrinsics.Transfer, ResolutionContext.GetHandle(entry.Symbol), entry.Span, entry.Source);
         }
 
@@ -159,9 +299,9 @@ internal sealed partial class IntrinsicDiscoveryPass
                 _ => TypeKind.Struct
             };
 
-            if (typeKind != TypeKind.Interface)
+            if (typeKind != TypeKind.Trait)
             {
-                context.Diagnostics.ReportIntrinsicAbiMismatch(span, symbol.Name.Text, name, "must be declared as an interface", source);
+                context.Diagnostics.ReportIntrinsicAbiMismatch(span, symbol.Name.Text, name, "must be declared as an trait", source);
                 continue;
             }
 
@@ -187,9 +327,9 @@ internal sealed partial class IntrinsicDiscoveryPass
     }
 
     /// <summary>
-    /// Validates that <paramref name="symbol"/> is a zero-member, non-generic interface, optionally inheriting from <c>Layout</c>.
+    /// Validates that <paramref name="symbol"/> is a zero-member, non-generic trait, optionally inheriting from <c>Layout</c>.
     /// </summary>
-    private bool ValidateMarkerInterfaceContract(Symbol symbol, string intrinsicName, bool requireLayoutBase)
+    private bool ValidateMarkerTraitContract(Symbol symbol, string intrinsicName, bool requireLayoutBase)
     {
         var syntax = GetSyntax(symbol);
         var span = syntax?.Name.GetSpan() ?? default;
@@ -202,9 +342,9 @@ internal sealed partial class IntrinsicDiscoveryPass
             _ => TypeKind.Struct
         };
 
-        if (typeKind != TypeKind.Interface)
+        if (typeKind != TypeKind.Trait)
         {
-            context.Diagnostics.ReportIntrinsicAbiMismatch(span, symbol.Name.Text, intrinsicName, "must be declared as an interface", source);
+            context.Diagnostics.ReportIntrinsicAbiMismatch(span, symbol.Name.Text, intrinsicName, "must be declared as an trait", source);
             return false;
         }
 
@@ -218,7 +358,7 @@ internal sealed partial class IntrinsicDiscoveryPass
         if (GetInstanceFields(symbol).Count > 0 ||
             (ownedScope is not null && ownedScope.Symbols.Values.Any(s => s is MethodSymbol or PropertySymbol)))
         {
-            context.Diagnostics.ReportIntrinsicAbiMismatch(span, symbol.Name.Text, intrinsicName, "marker interface must have zero members", source);
+            context.Diagnostics.ReportIntrinsicAbiMismatch(span, symbol.Name.Text, intrinsicName, "marker trait must have zero members", source);
             return false;
         }
 
@@ -226,7 +366,7 @@ internal sealed partial class IntrinsicDiscoveryPass
         {
             if (!context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Layout, out var layoutHandle))
             {
-                context.Diagnostics.ReportIntrinsicAbiMismatch(span, symbol.Name.Text, intrinsicName, $"requires intrinsic interface '{KnownIntrinsics.Layout}' to be declared first", source);
+                context.Diagnostics.ReportIntrinsicAbiMismatch(span, symbol.Name.Text, intrinsicName, $"requires intrinsic trait '{KnownIntrinsics.Layout}' to be declared first", source);
                 return false;
             }
 

@@ -10,11 +10,11 @@ public sealed class C3LinearizationTests
     {
         var compilation = Compilation.FromSource("""
             [IntrinsicType("Layout")]
-            public interface Layout;
+            public trait Layout;
             [IntrinsicType("Sized")]
-            public interface Sized : Layout;
+            public trait Sized : Layout;
             [IntrinsicType("Unsized")]
-            public interface Unsized : Layout;
+            public trait Unsized : Layout;
 
             intrinsic attribute IntrinsicType(name: Str&);
 
@@ -37,11 +37,8 @@ public sealed class C3LinearizationTests
             [IntrinsicType("Str")]
             public struct Str { data: uint8[]; }
 
-            [IntrinsicType("ValueType")]
-            public struct ValType;
-
             [IntrinsicType("Struct")]
-            public struct Struct : ValType;
+            public struct Struct;
 
             [IntrinsicType("Int32")]
             public struct Int32;

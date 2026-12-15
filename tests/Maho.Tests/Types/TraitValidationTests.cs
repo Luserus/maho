@@ -6,12 +6,12 @@ using Xunit;
 
 namespace Maho.Tests;
 
-public sealed class InterfaceValidationTests
+public sealed class TraitValidationTests
 {
     private const string StdPrelude = """
-        [IntrinsicType("Layout")] public interface Layout;
-        [IntrinsicType("Sized")] public interface Sized : Layout;
-        [IntrinsicType("Unsized")] public interface Unsized : Layout;
+        [IntrinsicType("Layout")] public trait Layout;
+        [IntrinsicType("Sized")] public trait Sized : Layout;
+        [IntrinsicType("Unsized")] public trait Unsized : Layout;
 
         intrinsic attribute IntrinsicType(name: Str&);
         intrinsic attribute IntrinsicFunction(signature: Str&);
@@ -27,7 +27,7 @@ public sealed class InterfaceValidationTests
         [IntrinsicType("Slice")] public struct Slice<T, D : int = 1>;
         [IntrinsicType("Metadata")] public struct Metadata<T> where T : Layout;
 
-        public interface Arrow<TReturn>
+        public trait Arrow<TReturn>
         {
             [OperatorFunction("IndirectMemberAccess")]
             func Arrow(this&) -> TReturn;
@@ -59,17 +59,17 @@ public sealed class InterfaceValidationTests
         [IntrinsicType("Pointer")]
         public struct Pointer<T> where T : Layout { addr: NUInt; metadata: Metadata<T>; }
 
-        [IntrinsicType("ValueType")] public struct ValType;
-        [IntrinsicType("Struct")] public struct Struct : ValType;
+        [IntrinsicType("Struct")]
+        public struct Struct;
 
-        public interface Callable<TReturn, TParams...>
+        public trait Callable<TReturn, TParams...>
         {
             [OperatorFunction("Callable")]
             func Invoke(this&, args: TParams) -> TReturn;
         }
 
         [IntrinsicType("Function")]
-        public struct Function<TReturn, TParams...> : ValType, Callable<TReturn, TParams...>
+        public struct Function<TReturn, TParams...> : Callable<TReturn, TParams...>
         {
             codeAddress: NUInt;
             [IntrinsicFunction("Function.Invoke(TParams...)")]
@@ -81,7 +81,7 @@ public sealed class InterfaceValidationTests
     public void UnimplementedAbstractMethod_EmitsMH0550()
     {
         var compilation = Compilation.FromSource("""
-            public interface IFoo
+            public trait IFoo
             {
                 func Bar();
             }
@@ -91,14 +91,14 @@ public sealed class InterfaceValidationTests
 
         Assert.True(compilation.HasErrors);
         var diag = Assert.Single(compilation.Diagnostics, d => d.Code == "MH0550");
-        Assert.Contains("'MyStruct' does not implement interface member 'IFoo.Bar'", diag.Message);
+        Assert.Contains("'MyStruct' does not implement trait member 'IFoo.Bar'", diag.Message);
     }
 
     [Fact]
     public void MultipleUnimplementedMethods_EmitsMH0550ForEach()
     {
         var compilation = Compilation.FromSource("""
-            public interface IFoo
+            public trait IFoo
             {
                 func First();
                 func Second();
@@ -115,12 +115,12 @@ public sealed class InterfaceValidationTests
     }
 
     [Fact]
-    public void DefaultInterfaceMethod_WithBlockOrLambda_DoesNotEmitMH0550()
+    public void DefaultTraitMethod_WithBlockOrLambda_DoesNotEmitMH0550()
     {
         var compilation = Compilation.FromSource("""
             public struct Int32;
 
-            public interface IFoo
+            public trait IFoo
             {
                 func MethodWithBlock()
                 {
@@ -137,10 +137,10 @@ public sealed class InterfaceValidationTests
     }
 
     [Fact]
-    public void ExplicitInterfaceMethod_SatisfiesInterface()
+    public void ExplicitTraitMethod_SatisfiesTrait()
     {
         var compilation = Compilation.FromSource("""
-            public interface IFoo
+            public trait IFoo
             {
                 func Bar();
             }
@@ -158,10 +158,10 @@ public sealed class InterfaceValidationTests
     }
 
     [Fact]
-    public void ImplicitPublicMethod_SatisfiesInterface()
+    public void ImplicitPublicMethod_SatisfiesTrait()
     {
         var compilation = Compilation.FromSource("""
-            public interface IFoo
+            public trait IFoo
             {
                 func Bar();
             }
@@ -185,7 +185,7 @@ public sealed class InterfaceValidationTests
             public struct Int32;
             public struct Str;
 
-            public interface IFoo
+            public trait IFoo
             {
                 func Bar(x: Int32) -> Int32;
             }
@@ -205,10 +205,10 @@ public sealed class InterfaceValidationTests
     }
 
     [Fact]
-    public void StaticInterfaceMethod_RequiresStaticImplementation()
+    public void StaticTraitMethod_RequiresStaticImplementation()
     {
         var compilation = Compilation.FromSource("""
-            public interface IFoo
+            public trait IFoo
             {
                 func Bar();
             }
@@ -236,12 +236,12 @@ public sealed class InterfaceValidationTests
     }
 
     [Fact]
-    public void GenericInterface_SubstitutedSignature_SatisfiesInterface()
+    public void GenericTrait_SubstitutedSignature_SatisfiesTrait()
     {
         var compilation = Compilation.FromSource("""
             public struct Int32;
 
-            public interface IFoo<T>
+            public trait IFoo<T>
             {
                 func Bar(x: T);
             }
@@ -259,13 +259,13 @@ public sealed class InterfaceValidationTests
     }
 
     [Fact]
-    public void GenericInterface_SubstitutedSignatureMismatch_EmitsMH0550()
+    public void GenericTrait_SubstitutedSignatureMismatch_EmitsMH0550()
     {
         var compilation = Compilation.FromSource("""
             public struct Int32;
             public struct Str;
 
-            public interface IFoo<T>
+            public trait IFoo<T>
             {
                 func Bar(x: T);
             }
@@ -284,15 +284,15 @@ public sealed class InterfaceValidationTests
     }
 
     [Fact]
-    public void TransitiveInterfaceInheritance_RequiresAllAbstractMembers()
+    public void TransitiveTraitInheritance_RequiresAllAbstractMembers()
     {
         var compilation = Compilation.FromSource("""
-            public interface IBase
+            public trait IBase
             {
                 func A();
             }
 
-            public interface IDerived : IBase
+            public trait IDerived : IBase
             {
                 func B();
             }
@@ -311,10 +311,10 @@ public sealed class InterfaceValidationTests
     }
 
     [Fact]
-    public void BaseStructImplementation_SatisfiesInterfaceOnDerived()
+    public void BaseStructImplementation_SatisfiesTraitOnDerived()
     {
         var compilation = Compilation.FromSource("""
-            public interface IFoo
+            public trait IFoo
             {
                 func Bar();
             }
@@ -334,15 +334,15 @@ public sealed class InterfaceValidationTests
     }
 
     [Fact]
-    public void InterfaceType_InheritingAnotherInterface_DoesNotRequireImplementingAbstractMembers()
+    public void TraitType_InheritingAnotherTrait_DoesNotRequireImplementingAbstractMembers()
     {
         var compilation = Compilation.FromSource("""
-            public interface IBase
+            public trait IBase
             {
                 func A();
             }
 
-            public interface IDerived : IBase
+            public trait IDerived : IBase
             {
                 func B();
             }
@@ -353,12 +353,12 @@ public sealed class InterfaceValidationTests
     }
 
     [Fact]
-    public void UnimplementedInterfaceProperty_EmitsMH0550()
+    public void UnimplementedTraitProperty_EmitsMH0550()
     {
         var compilation = Compilation.FromSource("""
             public struct Int32;
 
-            public interface IFoo
+            public trait IFoo
             {
                 public Value: Int32 { get; set; }
             }
@@ -368,16 +368,16 @@ public sealed class InterfaceValidationTests
 
         Assert.True(compilation.HasErrors);
         var diag = Assert.Single(compilation.Diagnostics, d => d.Code == "MH0550");
-        Assert.Contains("'MyStruct' does not implement interface member 'IFoo.Value'", diag.Message);
+        Assert.Contains("'MyStruct' does not implement trait member 'IFoo.Value'", diag.Message);
     }
 
     [Fact]
-    public void AutoProperty_SatisfiesInterfaceProperty()
+    public void AutoProperty_SatisfiesTraitProperty()
     {
         var compilation = Compilation.FromSource("""
             public struct Int32;
 
-            public interface IFoo
+            public trait IFoo
             {
                 public Value: Int32 { get; set; }
             }
@@ -393,12 +393,12 @@ public sealed class InterfaceValidationTests
     }
 
     [Fact]
-    public void CustomPropertyAccessors_SatisfiesInterfaceProperty()
+    public void CustomPropertyAccessors_SatisfiesTraitProperty()
     {
         var compilation = Compilation.FromSource("""
             public struct Int32;
 
-            public interface IFoo
+            public trait IFoo
             {
                 public Value: Int32 { get; set; }
             }
@@ -418,12 +418,12 @@ public sealed class InterfaceValidationTests
     }
 
     [Fact]
-    public void ExplicitInterfaceProperty_SatisfiesInterfaceProperty()
+    public void ExplicitTraitProperty_SatisfiesTraitProperty()
     {
         var compilation = Compilation.FromSource("""
             public struct Int32;
 
-            public interface IFoo
+            public trait IFoo
             {
                 public Value: Int32 { get; set; }
             }
@@ -448,7 +448,7 @@ public sealed class InterfaceValidationTests
         var compilation = Compilation.FromSource("""
             public struct Int32;
 
-            public interface IFoo
+            public trait IFoo
             {
                 public Value: Int32 { get; set; }
             }
@@ -465,12 +465,12 @@ public sealed class InterfaceValidationTests
     }
 
     [Fact]
-    public void ReadOnlyInterfaceProperty_SatisfiedByGetterOnly_OrGetSet()
+    public void ReadOnlyTraitProperty_SatisfiedByGetterOnly_OrGetSet()
     {
         var compilation = Compilation.FromSource("""
             public struct Int32;
 
-            public interface IFoo
+            public trait IFoo
             {
                 public Value: Int32 { get; }
             }
@@ -491,12 +491,12 @@ public sealed class InterfaceValidationTests
     }
 
     [Fact]
-    public void DefaultComputedInterfaceProperty_NotRequiredInImplementingType()
+    public void DefaultComputedTraitProperty_NotRequiredInImplementingType()
     {
         var compilation = Compilation.FromSource("""
             public struct Int32;
 
-            public interface IFoo
+            public trait IFoo
             {
                 public Value: Int32 { get => 42; }
             }

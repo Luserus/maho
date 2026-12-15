@@ -664,7 +664,7 @@ public sealed partial class SemanticModel
 
     /// <summary>
     /// LSP Completions: provides scoped, visibility-aware completion items at the given 1-based line and column.
-    /// Excludes explicit interface-scoped operator/interface members unless explicitly viewed as that interface.
+    /// Excludes explicit trait-scoped operator/trait members unless explicitly viewed as that trait.
     /// </summary>
     /// <param name="line">The 1-based line number.</param>
     /// <param name="column">The 1-based column number.</param>
@@ -708,7 +708,7 @@ public sealed partial class SemanticModel
                 if (TryResolveMemberReceiverBefore(opEnd - 1, cursorScope, currentType, currentExtension, out var arrowRecvType, out _, out _) &&
                     TryResolveArrowDerefTarget(context, arrowRecvType, out var targetType))
                 {
-                    AddTypeMemberCompletions(targetType, isStaticAccess: false, isExplicitInterfaceAccess: false, currentType, currentExtension, results, seen);
+                    AddTypeMemberCompletions(targetType, isStaticAccess: false, isExplicitTraitAccess: false, currentType, currentExtension, results, seen);
                 }
                 return results;
             }
@@ -1396,8 +1396,8 @@ public sealed partial class SemanticModel
 
     /// <summary> Returns whether <paramref name="method"/> represents a callable invocation method (<c>Invoke</c>, <c>Call</c>, or <c>Callable*</c>). </summary>
     private static bool IsCallableInvokeMethod(MethodSymbol method) =>
-        method.Flags.HasFlag(FunctionFlags.InterfaceScoped)
-            ? method.ExplicitInterfaceName?.Last.Text is "Callable" or "CallableMut" or "CallableOnce"
+        method.Flags.HasFlag(FunctionFlags.TraitScoped)
+            ? method.ExplicitTraitName?.Last.Text is "Callable" or "CallableMut" or "CallableOnce"
             : method.Name.Text is "Invoke" or "Call";
 
 }

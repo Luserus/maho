@@ -11,19 +11,19 @@ public sealed class SourceTruthIterationAllocationAndTransferTests
             intrinsic attribute IntrinsicType(name: Str&);
             intrinsic attribute OperatorFunction(name: Str&);
 
-            [IntrinsicType("Layout")] public interface Layout;
-            [IntrinsicType("Sized")] public interface Sized : Layout;
+            [IntrinsicType("Layout")] public trait Layout;
+            [IntrinsicType("Sized")] public trait Sized : Layout;
             [IntrinsicType("Int32")] public struct int32;
             [IntrinsicType("Slice")] public struct Slice<T, D : int = 1>;
             [IntrinsicType("Array")] public struct Array<T, N : int, D : int = 1>;
 
-            public interface Iterator<TItem>
+            public trait Iterator<TItem>
             {
                 [OperatorFunction("Iterator")]
                 func Next(this mut&) -> TItem;
             }
 
-            public interface Iterable<TItem, TIterator>
+            public trait Iterable<TItem, TIterator>
             {
                 [OperatorFunction("Iterable")]
                 func Iterate(this&) -> TIterator;
@@ -97,7 +97,7 @@ public sealed class SourceTruthIterationAllocationAndTransferTests
         var compilation = Compilation.FromSource("""
             public attribute OperatorFunction(name: &Str);
 
-            public interface BadDtor
+            public trait BadDtor
             {
                 [OperatorFunction("Destructor")]
                 func Drop(&this) -> ();
@@ -119,8 +119,8 @@ public sealed class SourceTruthIterationAllocationAndTransferTests
             public struct CustomAlloc : Allocator
             {
                 public id: int32;
-                public func Allocate(this mut&, size: nuint, alignment: nuint) -> ValType* { return default; }
-                public func Deallocate(this mut&, ptr: ValType*, size: nuint, alignment: nuint) -> () {}
+                public func Allocate(this mut&, size: nuint, alignment: nuint) -> Struct* { return default; }
+                public func Deallocate(this mut&, ptr: Struct*, size: nuint, alignment: nuint) -> () {}
             }
 
             public func CreateItems() -> ()
@@ -141,8 +141,8 @@ public sealed class SourceTruthIterationAllocationAndTransferTests
             public struct CustomAlloc : Allocator
             {
                 public id: int32;
-                public func Allocate(this mut&, size: nuint, alignment: nuint) -> ValType* { return default; }
-                public func Deallocate(this mut&, ptr: ValType*, size: nuint, alignment: nuint) -> () {}
+                public func Allocate(this mut&, size: nuint, alignment: nuint) -> Struct* { return default; }
+                public func Deallocate(this mut&, ptr: Struct*, size: nuint, alignment: nuint) -> () {}
             }
 
             public func BadAllocArgs() -> ()
@@ -156,14 +156,11 @@ public sealed class SourceTruthIterationAllocationAndTransferTests
         Assert.Equal(2, implicitAllocFallbackRejected.Diagnostics.Count(d => d.Code == "MH0591"));
 
         var missingValType = Compilation.FromSource(CompilerTestBed.FullPrelude + """
-            public class NonVal
-            {
-                public v: int32;
-            }
+            public trait NonVal;
 
             public func Bad() -> ()
             {
-                let a = new NonVal { v = 1 };
+                let a = new NonVal();
             }
             """);
 
@@ -171,8 +168,8 @@ public sealed class SourceTruthIterationAllocationAndTransferTests
 
         var twoArityReferenceRejected = Compilation.FromSource(
             CompilerTestBed.FullPrelude.Replace(
-                "public struct Reference<T> : ValType, Arrow<T&>, Deref<T&>, ExplicitCast<ValType*> where T : Layout",
-                "public struct Reference<T, A> : ValType, Arrow<T&>, Deref<T&>, ExplicitCast<ValType*> where T : Layout") + """
+                "public struct Reference<T> : Arrow<T&>, Deref<T&>, ExplicitCast<Struct*> where T : Layout",
+                "public struct Reference<T, A> : Arrow<T&>, Deref<T&>, ExplicitCast<Struct*> where T : Layout") + """
             public struct Item
             {
                 public v: int32;
@@ -232,7 +229,7 @@ public sealed class SourceTruthIterationAllocationAndTransferTests
     public void Assignment_DispatchesExplicitOperatorWhenImplemented_ElsePrimitiveCopyOrMove()
     {
         var compilation = Compilation.FromSource(CompilerTestBed.FullPrelude + """
-            public interface Assign<TRhs>
+            public trait Assign<TRhs>
             {
                 [OperatorFunction("Assignment")]
                 func Assign(this mut&, rhs: TRhs) -> ();
@@ -352,14 +349,14 @@ public sealed class SourceTruthIterationAllocationAndTransferTests
     public void Box_ValueConstruction_SliceAlloc_And_UnsizedCoercion_WorkAndEnforceBoxArity()
     {
         var validClean = Compilation.FromSource(CompilerTestBed.FullPrelude + """
-            public interface IWidget { func Score(this&) -> int32; }
+            public trait IWidget { func Score(this&) -> int32; }
 
-            public struct Widget : IWidget, Destructor
+            public struct Widget : IWidget, Destructor, Constructor<int32, int32>
             {
                 public x: int32;
                 public y: int32;
 
-                public func Construct(this mut&, x: int32, y: int32) -> ()
+                func Constructor.Init(this mut&, x: int32, y: int32) -> ()
                 {
                     this->x = x;
                     this->y = y;
@@ -370,7 +367,7 @@ public sealed class SourceTruthIterationAllocationAndTransferTests
             }
 
             public struct Pool { public id: int32; }
-            public interface NewInPool<T = self>
+            public trait NewInPool<T = self>
             {
                 [OperatorFunction("New")]
                 func New(p: Pool) -> Box<T>;
@@ -400,10 +397,10 @@ public sealed class SourceTruthIterationAllocationAndTransferTests
             intrinsic attribute IntrinsicType(name: Str&);
             intrinsic attribute IntrinsicFunction(signature: Str&);
             intrinsic attribute OperatorFunction(name: Str&);
-            [IntrinsicType("Layout")] public interface Layout;
-            [IntrinsicType("Sized")] public interface Sized : Layout;
-            [IntrinsicType("ValueType")] public struct ValType;
-            [IntrinsicType("Struct")] public struct Struct : ValType;
+            [IntrinsicType("Layout")] public trait Layout;
+            [IntrinsicType("Sized")] public trait Sized : Layout;
+            [IntrinsicType("Struct")]
+            public struct Struct;
             [IntrinsicType("UInt8")] public struct uint8;
             [IntrinsicType("Int32")] public struct int32;
             [IntrinsicType("NUInt")] public struct nuint;
@@ -426,8 +423,8 @@ public sealed class SourceTruthIterationAllocationAndTransferTests
             public struct CustomAlloc : Allocator
             {
                 public id: int32;
-                public func Allocate(this mut&, size: nuint, alignment: nuint) -> ValType* { return default; }
-                public func Deallocate(this mut&, ptr: ValType*, size: nuint, alignment: nuint) -> () {}
+                public func Allocate(this mut&, size: nuint, alignment: nuint) -> Struct* { return default; }
+                public func Deallocate(this mut&, ptr: Struct*, size: nuint, alignment: nuint) -> () {}
             }
             public struct Item { public v: int32; }
 

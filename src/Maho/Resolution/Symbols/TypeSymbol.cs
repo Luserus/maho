@@ -24,7 +24,7 @@ internal abstract class TypeSymbol : Symbol
     /// <param name="id">The unique symbol identifier.</param>
     /// <param name="enclosingScope">The lexical scope containing this type.</param>
     /// <param name="name">The type name and generic arity.</param>
-    /// <param name="typeKind">The classification of the type (struct, class, interface, enum, etc.).</param>
+    /// <param name="typeKind">The classification of the type (struct, class, trait, enum, etc.).</param>
     /// <param name="containingNamespace">The namespace node owning this type, or <c>null</c> if none.</param>
     /// <param name="syntax">The originating type declaration syntax node, or <c>null</c> for synthesized types.</param>
     public TypeSymbol(SymbolID id, Scope enclosingScope, SymbolPart name, TypeKind typeKind, NamespaceTrieNode? containingNamespace,

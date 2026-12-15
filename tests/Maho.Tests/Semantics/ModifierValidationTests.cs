@@ -161,14 +161,14 @@ public sealed class ModifierValidationTests
     }
 
     [Fact]
-    public void UntaggedModifier_DisallowedOnStructClassInterfaceEnum_ReportsMH0128()
+    public void UntaggedModifier_DisallowedOnStructClassTraitEnum_ReportsMH0128()
     {
         var compilation = Compilation.FromSource($$"""
             {{Prelude}}
 
             public untagged struct S;
             public untagged class C;
-            public untagged interface I;
+            public untagged trait I;
             public untagged enum E { A }
             """);
 
@@ -249,12 +249,12 @@ public sealed class ModifierValidationTests
     }
 
     [Fact]
-    public void InterfaceAndExplicitImplVisibilityModifiers_ReportMH0128_WhileSignatureImplAllowsThem()
+    public void TraitAndExplicitImplVisibilityModifiers_ReportMH0128_WhileSignatureImplAllowsThem()
     {
         var invalid = Compilation.FromSource($$"""
             {{Prelude}}
 
-            public interface IService
+            public trait IService
             {
                 public func Run(this&) -> ();
                 internal func Helper(this&) -> ();
@@ -278,7 +278,7 @@ public sealed class ModifierValidationTests
         var validSignatureImpl = Compilation.FromSource($$"""
             {{Prelude}}
 
-            public interface IService
+            public trait IService
             {
                 func Run(this&) -> ();
                 Value: int32 { get; }

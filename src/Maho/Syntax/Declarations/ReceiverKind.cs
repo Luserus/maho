@@ -33,5 +33,11 @@ internal enum ReceiverKind : byte
     Pointer,
 
     /// <summary>Passed as a mutable raw pointer wrapper (<c>this mut*</c>).</summary>
-    MutPointer
+    MutPointer,
+
+    /// <summary>Passed as a GC-aware shared managed reference (<c>ref this</c>).</summary>
+    ManagedReference,
+
+    /// <summary>Passed as a GC-aware mutable managed reference (<c>ref mut this</c>).</summary>
+    MutManagedReference
 }

@@ -12,9 +12,9 @@ public sealed class ScriptingTests
         {
             string scriptFile = Path.Combine(tempDir, "Script.mh");
             File.WriteAllText(scriptFile, """
-                [IntrinsicType("Layout")] interface Layout;
-                [IntrinsicType("Sized")] interface Sized : Layout;
-                [IntrinsicType("Unsized")] interface Unsized : Layout;
+                [IntrinsicType("Layout")] trait Layout;
+                [IntrinsicType("Sized")] trait Sized : Layout;
+                [IntrinsicType("Unsized")] trait Unsized : Layout;
                 attribute IntrinsicType(name: Str&);
                 [IntrinsicType("UInt8")] struct UInt8;
                 [IntrinsicType("Int8")] struct Int8;
@@ -26,8 +26,8 @@ public sealed class ScriptingTests
                 [IntrinsicType("Pointer")] struct Pointer<T> where T : Layout { p: NUInt; metadata: Metadata<T>; }
                 [IntrinsicType("Str")] struct Str { data: UInt8[]; }
                 [IntrinsicType("Int32")] struct Int32;
-                [IntrinsicType("ValueType")] struct ValType;
-                [IntrinsicType("Struct")] struct Struct : ValType;
+                [IntrinsicType("Struct")]
+                struct Struct;
 
                 let x = 10;
                 let y = 20;

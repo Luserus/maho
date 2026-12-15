@@ -12,7 +12,7 @@ public sealed partial class ExpressionResolutionTests
             {{Prelude}}
 
             [IntrinsicType("Enum")]
-            public struct Enum : ValType;
+            public struct Enum;
 
             public enum E
             {
@@ -328,18 +328,24 @@ public sealed partial class ExpressionResolutionTests
 
             public struct Arena;
 
-            public interface New<TArg, TTarget = self>
+            public trait New<TArg, TTarget = self>
             {
                 [OperatorFunction("New")]
                 func New(arg: TArg) -> TTarget;
             }
 
-            public struct Point : New<Arena, Point>
+            public unsealed noninherit trait Constructor<TParams...>
+            {
+                [OperatorFunction("Constructor")]
+                func Init(this mut&, params: TParams...) -> ();
+            }
+
+            public struct Point : New<Arena, Point>, Constructor<int32, int32>
             {
                 public X: int32;
                 public Y: int32;
 
-                public func Construct(this mut&, x: int32, y: int32) -> ()
+                func Constructor.Init(this mut&, x: int32, y: int32) -> ()
                 {
                     this->X = x;
                     this->Y = y;

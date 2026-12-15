@@ -9,10 +9,10 @@ public sealed class InheritanceOwnershipAndSlicingTests
     private const string Prelude = CompilerTestBed.FullPrelude;
 
     [Fact]
-    public void NonInheritModifier_ValidOnInterfacesAndRejectedOnStructsAndOutOfOrder()
+    public void NonInheritModifier_ValidOnTraitsAndRejectedOnStructsAndOutOfOrder()
     {
         var valid = Compilation.FromSource(Prelude + """
-            public unsealed noninherit interface ICtor<T>
+            public unsealed noninherit trait ICtor<T>
             {
                 func InitVal(this mut&, arg: T) -> ();
             }
@@ -30,26 +30,26 @@ public sealed class InheritanceOwnershipAndSlicingTests
         Assert.False(valid.HasErrors, string.Join("\n", valid.Diagnostics));
 
         var onStruct = Compilation.FromSource(Prelude + """
-            public noninherit struct NotAnInterface { public x: int32; }
+            public noninherit struct NotAnTrait { public x: int32; }
             """);
         Assert.Contains(onStruct.Diagnostics, d => d.Code is "MH0128" or "MH0129");
 
         var wrongOrder = Compilation.FromSource(Prelude + """
-            public noninherit unsealed interface BadOrder;
+            public noninherit unsealed trait BadOrder;
             """);
         Assert.Contains(wrongOrder.Diagnostics, d => d.Code == "MH0129");
     }
 
     [Fact]
-    public void NonInheritInterface_StopsConformancePropagationAcrossStructs_WhileNormalInterfacesInherit()
+    public void NonInheritTrait_StopsConformancePropagationAcrossStructs_WhileNormalTraitsInherit()
     {
         var rejected = Compilation.FromSource(Prelude + """
-            public unsealed noninherit interface ICtor<T>
+            public unsealed noninherit trait ICtor<T>
             {
                 func InitVal(this mut&, arg: T) -> ();
             }
 
-            public interface INormal
+            public trait INormal
             {
                 func Tag(this&) -> int32;
             }
@@ -86,7 +86,7 @@ public sealed class InheritanceOwnershipAndSlicingTests
 
         // Even when Derived declares `: Base, ICtor<int32>`, it cannot satisfy ICtor using Base's method
         var derivedDeclaresCtorWithoutImpl = Compilation.FromSource(Prelude + """
-            public unsealed noninherit interface ICtor<T>
+            public unsealed noninherit trait ICtor<T>
             {
                 func InitVal(this mut&, arg: T) -> ();
             }

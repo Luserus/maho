@@ -737,7 +737,7 @@ public sealed partial class MacroTests
             public struct bool { }
 
             [IntrinsicType("Enum")]
-            public struct Enum : ValType { }
+            public struct Enum { }
 
             public enum Opt {
                 Some(val: int32),

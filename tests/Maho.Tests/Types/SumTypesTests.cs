@@ -100,7 +100,7 @@ public sealed class SumTypesTests
     public void Enum_WithDiscriminantType_AndBaseClause()
     {
         var compilation = Compilation.FromSource(Prelude + """
-            public interface IDisplay;
+            public trait IDisplay;
             public enum Status with uint8 : IDisplay
             {
                 Ok = 0,

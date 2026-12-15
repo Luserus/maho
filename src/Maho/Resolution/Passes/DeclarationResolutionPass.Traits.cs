@@ -8,29 +8,29 @@ namespace Maho.Resolution;
 internal sealed partial class DeclarationResolutionPass
 {
     /// <summary>
-    /// Validates interface conformance obligations across all top-level types, nested types, and extensions.
+    /// Validates trait conformance obligations across all top-level types, nested types, and extensions.
     /// </summary>
-    private void ValidateInterfaceImplementations()
+    private void ValidateTraitImplementations()
     {
         var validatedTypes = new HashSet<SymbolHandle>();
 
         foreach (var type in context.TypeSymbols)
         {
-            ValidateTypeInterfaceImplementations(type, ResolutionContext.GetHandle(type), validatedTypes);
+            ValidateTypeTraitImplementations(type, ResolutionContext.GetHandle(type), validatedTypes);
         }
 
         foreach (var type in context.NestedTypeSymbols)
         {
-            ValidateTypeInterfaceImplementations(type, ResolutionContext.GetHandle(type), validatedTypes);
+            ValidateTypeTraitImplementations(type, ResolutionContext.GetHandle(type), validatedTypes);
         }
 
         ValidateExtensionConformances();
-        ValidateExplicitInterfaceDeclarations();
+        ValidateExplicitTraitDeclarations();
     }
 
     /// <summary>
-    /// Validates that every extension interface conformance satisfies all required methods and properties
-    /// of the implemented interface and its transitive base interfaces.
+    /// Validates that every extension trait conformance satisfies all required methods and properties
+    /// of the implemented trait and its transitive base traits.
     /// </summary>
     private void ValidateExtensionConformances()
     {
@@ -54,7 +54,7 @@ internal sealed partial class DeclarationResolutionPass
             var typeSource = extSym.Syntax?.GetSource();
 
             var implemented = new List<(SymbolHandle IfaceHandle, Dictionary<SymbolHandle, TypeRef> TypeArgs)>();
-            CollectInterfaceChain(conf.InterfaceType, [], [], implemented, conf.TargetType);
+            CollectTraitChain(conf.TraitType, [], [], implemented, conf.TargetType);
 
             foreach (var (ifaceHandle, typeArgs) in implemented)
             {
@@ -74,9 +74,9 @@ internal sealed partial class DeclarationResolutionPass
     }
 
     /// <summary>
-    /// Collects direct and transitive interface obligations for <paramref name="typeSymbol"/> and validates each member.
+    /// Collects direct and transitive trait obligations for <paramref name="typeSymbol"/> and validates each member.
     /// </summary>
-    private void ValidateTypeInterfaceImplementations(Symbol typeSymbol, SymbolHandle typeHandle, HashSet<SymbolHandle> validatedTypes)
+    private void ValidateTypeTraitImplementations(Symbol typeSymbol, SymbolHandle typeHandle, HashSet<SymbolHandle> validatedTypes)
     {
         typeHandle = context.UnwrapAlias(typeHandle);
         if (!validatedTypes.Add(typeHandle))
@@ -92,7 +92,7 @@ internal sealed partial class DeclarationResolutionPass
             _ => TypeKind.Struct
         };
 
-        if (typeKind == TypeKind.Interface)
+        if (typeKind == TypeKind.Trait)
             return;
 
         var rootSelf = typeSymbol switch
@@ -106,10 +106,10 @@ internal sealed partial class DeclarationResolutionPass
             .Where(c => !c.IsExtension && context.UnwrapAlias(c.OwnerHandle) == typeHandle)
             .ToList();
 
-        var obligations = new List<(SymbolHandle IfaceHandle, Dictionary<SymbolHandle, TypeRef> TypeArgs, InterfaceConformance? DirectConformance)>();
+        var obligations = new List<(SymbolHandle IfaceHandle, Dictionary<SymbolHandle, TypeRef> TypeArgs, TraitConformance? DirectConformance)>();
         var seenObligations = new List<(SymbolHandle IfaceHandle, Dictionary<SymbolHandle, TypeRef> TypeArgs)>();
 
-        void AddObligation(SymbolHandle ih, Dictionary<SymbolHandle, TypeRef> args, InterfaceConformance? directConf)
+        void AddObligation(SymbolHandle ih, Dictionary<SymbolHandle, TypeRef> args, TraitConformance? directConf)
         {
             for (int i = 0; i < seenObligations.Count; i++)
             {
@@ -123,15 +123,15 @@ internal sealed partial class DeclarationResolutionPass
         foreach (var conf in directConformances)
         {
             var chain = new List<(SymbolHandle IfaceHandle, Dictionary<SymbolHandle, TypeRef> TypeArgs)>();
-            CollectInterfaceChain(conf.InterfaceType, [], [], chain, rootSelf);
+            CollectTraitChain(conf.TraitType, [], [], chain, rootSelf);
             for (int i = 0; i < chain.Count; i++)
                 AddObligation(chain[i].IfaceHandle, chain[i].TypeArgs, i == 0 ? conf : null);
         }
 
-        // Also cover any transitive interfaces from base interfaces when no conformance was registered.
+        // Also cover any transitive traits from base traits when no conformance was registered.
         if (directConformances.Count == 0)
         {
-            foreach (var (ih, args) in GetImplementedInterfaces(typeSymbol, rootSelf))
+            foreach (var (ih, args) in GetImplementedTraits(typeSymbol, rootSelf))
                 AddObligation(ih, args, null);
         }
 
@@ -145,7 +145,7 @@ internal sealed partial class DeclarationResolutionPass
 
         foreach (var (ifaceHandle, typeArgs, directConf) in obligations)
         {
-            var matchingConf = directConf ?? directConformances.FirstOrDefault(c => c.InterfaceHandle == ifaceHandle);
+            var matchingConf = directConf ?? directConformances.FirstOrDefault(c => c.TraitHandle == ifaceHandle);
 
             ValidateConformanceMembers(
                 typeSymbol,
@@ -185,7 +185,7 @@ internal sealed partial class DeclarationResolutionPass
         SymbolHandle ownerHandle,
         TypeRef ownerSelfType,
         Scope? extensionScope,
-        InterfaceConformance? conformance,
+        TraitConformance? conformance,
         SymbolHandle ifaceHandle,
         Dictionary<SymbolHandle, TypeRef> typeArgs,
         string ownerName,
@@ -216,7 +216,7 @@ internal sealed partial class DeclarationResolutionPass
             {
                 var ifaceMemberSpan = ifaceAlias.Syntax?.Name.GetSpan() ?? ifaceAlias.Syntax?.GetSpan() ?? default;
                 var ifaceMemberSource = ifaceAlias.Syntax?.GetSource();
-                context.Diagnostics.ReportUnimplementedInterfaceMember(
+                context.Diagnostics.ReportUnimplementedTraitMember(
                     typeSpan,
                     ownerName,
                     ifaceSym.Name.ToString(),
@@ -240,18 +240,26 @@ internal sealed partial class DeclarationResolutionPass
                 bool hasDefault = ifaceMethod.Flags.HasFlag(FunctionFlags.Intrinsic) ||
                                   (ifaceMethod.Syntax?.Body is not null && ifaceMethod.Syntax.Body is not FunctionEmptyBody);
 
-                if (IsInterfaceMethodImplemented(typeSymbol, ownerHandle, ownerSelfType, extensionScope, ifaceSym, ifaceMethod, typeArgs, conformance?.InheritedFromTypeHandle, out var implementingMethod, out var selfReturnNeedsOverride))
+                if (IsTraitMethodImplemented(typeSymbol, ownerHandle, ownerSelfType, extensionScope, ifaceSym, ifaceMethod, typeArgs, conformance?.InheritedFromTypeHandle, out var implementingMethod, out var selfReturnNeedsOverride))
                 {
                     if (implementingMethod is not null)
                     {
+                        var implMethodHandle = ResolutionContext.GetHandle(implementingMethod);
                         if (conformance is not null)
-                            conformance.MethodMap[ifaceMethodHandle] = ResolutionContext.GetHandle(implementingMethod);
+                            conformance.MethodMap[ifaceMethodHandle] = implMethodHandle;
+
+                        if (HasOperatorOnTrait(ifaceHandle, OperatorKind.Constructor) ||
+                            HasOperatorOnTrait(ifaceHandle, OperatorKind.ManagedConstructor))
+                        {
+                            context.RegisterConstructorMethod(implMethodHandle);
+                        }
 
                         if (conformance is null || !conformance.IsExtension)
                         {
-                            if (HasOperatorOnInterface(ifaceHandle, OperatorKind.StaticConstructor))
+                            if (HasOperatorOnTrait(ifaceHandle, OperatorKind.StaticConstructor) ||
+                                HasOperatorOnTrait(ifaceHandle, OperatorKind.ManagedStaticConstructor))
                             {
-                                var mHandle = ResolutionContext.GetHandle(implementingMethod);
+                                var mHandle = implMethodHandle;
                                 if (context.StaticConstructors.Any(existing => context.GetMethodSymbol(existing)?.Parent == ownerHandle))
                                 {
                                     var span = implementingMethod.Syntax?.Signature.Identifier.GetSpan() ?? default;
@@ -280,7 +288,7 @@ internal sealed partial class DeclarationResolutionPass
                         baseOwnerName,
                         ifaceMethod.Name.ToString(),
                         baseRetDisplay,
-                        conformance?.InterfaceType.ToDisplayString(context) ?? ifaceSym.Name.ToString(),
+                        conformance?.TraitType.ToDisplayString(context) ?? ifaceSym.Name.ToString(),
                         typeSource,
                         baseMethodSpan,
                         baseMethodSource);
@@ -312,7 +320,7 @@ internal sealed partial class DeclarationResolutionPass
                                       ifaceMethod.Syntax?.GetSpan() ?? default;
                 var ifaceMemberSource = ifaceMethod.Syntax?.GetSource();
 
-                context.Diagnostics.ReportUnimplementedInterfaceMember(
+                context.Diagnostics.ReportUnimplementedTraitMember(
                     typeSpan,
                     ownerName,
                     ifaceSym.Name.ToString(),
@@ -348,14 +356,14 @@ internal sealed partial class DeclarationResolutionPass
                 if (!requiresGetter && !requiresSetter)
                     continue;
 
-                var (isImplemented, detail) = CheckInterfacePropertyImplemented(typeSymbol, ownerHandle, ownerSelfType, extensionScope, ifaceSym, ifaceProp, typeArgs, requiresGetter, requiresSetter, out var matchedProp);
+                var (isImplemented, detail) = CheckTraitPropertyImplemented(typeSymbol, ownerHandle, ownerSelfType, extensionScope, ifaceSym, ifaceProp, typeArgs, requiresGetter, requiresSetter, out var matchedProp);
                 if (!isImplemented)
                 {
                     var ifaceMemberSpan = ifaceProp.Syntax?.Identifier.GetSpan() ??
                                           ifaceProp.Syntax?.GetSpan() ?? default;
                     var ifaceMemberSource = ifaceProp.Syntax?.GetSource();
 
-                    context.Diagnostics.ReportUnimplementedInterfaceMember(
+                    context.Diagnostics.ReportUnimplementedTraitMember(
                         typeSpan,
                         ownerName,
                         ifaceSym.Name.ToString(),
@@ -375,7 +383,7 @@ internal sealed partial class DeclarationResolutionPass
 
     /// <summary>
     /// Collects candidate member scopes (extension scope, type scope, matching non-conflicting extensions,
-    /// and inheritable non-interface base scopes) to search for interface implementations.
+    /// and inheritable non-trait base scopes) to search for trait implementations.
     /// </summary>
     private List<Scope> BuildCandidateImplementationScopes(Symbol typeSymbol, SymbolHandle ownerHandle, Scope? extensionScope, SymbolHandle ifaceHandle)
     {
@@ -395,11 +403,11 @@ internal sealed partial class DeclarationResolutionPass
             if (extH == ownerHandle)
                 continue;
 
-            // Do not pull methods from extensions that declare their own separate conformance to this interface.
+            // Do not pull methods from extensions that declare their own separate conformance to this trait.
             bool extHasOwnConf = context.Conformances.Any(c =>
                 c.IsExtension &&
                 c.OwnerHandle == extH &&
-                c.InterfaceHandle == ifaceHandle);
+                c.TraitHandle == ifaceHandle);
             if (!extHasOwnConf)
                 candidateScopes.Add(ext.Scope);
         }
@@ -411,12 +419,12 @@ internal sealed partial class DeclarationResolutionPass
             _ => []
         };
 
-        if (!context.IsNonInheritInterface(ifaceHandle))
+        if (!context.IsNonInheritTrait(ifaceHandle))
         {
             foreach (var bh in bases.Skip(1))
             {
                 var baseSym = context.GetTypeSymbol(bh);
-                if (baseSym is not null && baseSym.TypeKind != TypeKind.Interface)
+                if (baseSym is not null && baseSym.TypeKind != TypeKind.Trait)
                     candidateScopes.Add(GetOwnedScope(baseSym));
             }
         }
@@ -426,9 +434,9 @@ internal sealed partial class DeclarationResolutionPass
 
     /// <summary>
     /// Searches candidate scopes for a method implementing <paramref name="ifaceMethod"/> under <paramref name="typeArgs"/>,
-    /// handling variadic generics, receiver ABI equivalence, explicit interface scoping, and derived-self compatibility.
+    /// handling variadic generics, receiver ABI equivalence, explicit trait scoping, and derived-self compatibility.
     /// </summary>
-    private bool IsInterfaceMethodImplemented(
+    private bool IsTraitMethodImplemented(
         Symbol typeSymbol,
         SymbolHandle ownerHandle,
         TypeRef ownerSelfType,
@@ -493,9 +501,9 @@ internal sealed partial class DeclarationResolutionPass
 
                 // Match name
                 bool nameMatches = false;
-                if (method.Flags.HasFlag(FunctionFlags.InterfaceScoped))
+                if (method.Flags.HasFlag(FunctionFlags.TraitScoped))
                 {
-                    if (method.ExplicitInterfaceName is { } ein &&
+                    if (method.ExplicitTraitName is { } ein &&
                         ein.Last.MatchesName(ifaceSym.Name) &&
                         method.Name.MatchesName(ifaceMethod.Name))
                     {
@@ -569,7 +577,7 @@ internal sealed partial class DeclarationResolutionPass
 
                 // Check parameter types (skipping receiver parameter if present)
                 int startIdx = ifaceHasReceiver ? 1 : 0;
-                // Check receiver lifetime compatibility (interface receiver has interface Self, so compare lifetimes rather than ElementType)
+                // Check receiver lifetime compatibility (trait receiver has trait Self, so compare lifetimes rather than ElementType)
                 if (ifaceHasReceiver && methodHasReceiver &&
                     context.GetParameterSymbol(ifaceMethod.Parameters[0]) is { } ifaceRecvP &&
                     context.GetParameterSymbol(method.Parameters[0]) is { } implRecvP)
@@ -638,7 +646,7 @@ internal sealed partial class DeclarationResolutionPass
     /// <summary>
     /// Searches candidate scopes for a property matching <paramref name="ifaceProp"/> and verifies required getter/setter accessors.
     /// </summary>
-    private (bool IsImplemented, string? Detail) CheckInterfacePropertyImplemented(
+    private (bool IsImplemented, string? Detail) CheckTraitPropertyImplemented(
         Symbol typeSymbol,
         SymbolHandle ownerHandle,
         TypeRef ownerSelfType,
@@ -664,9 +672,9 @@ internal sealed partial class DeclarationResolutionPass
                     continue;
 
                 bool nameMatches = false;
-                if (prop.Flags.HasFlag(FunctionFlags.InterfaceScoped))
+                if (prop.Flags.HasFlag(FunctionFlags.TraitScoped))
                 {
-                    if (prop.ExplicitInterfaceName is { } ein &&
+                    if (prop.ExplicitTraitName is { } ein &&
                         ein.Last.MatchesName(ifaceSym.Name) &&
                         prop.Name.MatchesName(ifaceProp.Name))
                     {
@@ -744,9 +752,9 @@ internal sealed partial class DeclarationResolutionPass
     }
 
     /// <summary>
-    /// Collects all interfaces implemented directly or transitively by <paramref name="typeSymbol"/> along with their type arguments.
+    /// Collects all traits implemented directly or transitively by <paramref name="typeSymbol"/> along with their type arguments.
     /// </summary>
-    private List<(SymbolHandle IfaceHandle, Dictionary<SymbolHandle, TypeRef> TypeArgs)> GetImplementedInterfaces(Symbol typeSymbol, TypeRef? rootSelfTarget = null)
+    private List<(SymbolHandle IfaceHandle, Dictionary<SymbolHandle, TypeRef> TypeArgs)> GetImplementedTraits(Symbol typeSymbol, TypeRef? rootSelfTarget = null)
     {
         var result = new List<(SymbolHandle, Dictionary<SymbolHandle, TypeRef>)>();
         var visited = new HashSet<SymbolHandle>();
@@ -759,22 +767,22 @@ internal sealed partial class DeclarationResolutionPass
         };
 
         foreach (var rb in rootBases)
-            CollectInterfaceChain(rb, [], visited, result, rootSelfTarget);
+            CollectTraitChain(rb, [], visited, result, rootSelfTarget);
 
         return result;
     }
 
     /// <summary>
-    /// Recursively walks an interface or base-type inheritance chain, propagating generic arguments
-    /// and collecting implemented interface obligations while respecting non-inherit interfaces.
+    /// Recursively walks an trait or base-type inheritance chain, propagating generic arguments
+    /// and collecting implemented trait obligations while respecting non-inherit traits.
     /// </summary>
-    private void CollectInterfaceChain(
+    private void CollectTraitChain(
         TypeRef typeRef,
         Dictionary<SymbolHandle, TypeRef> parentTypeArgs,
         HashSet<SymbolHandle> visited,
         List<(SymbolHandle IfaceHandle, Dictionary<SymbolHandle, TypeRef> TypeArgs)> result,
         TypeRef? rootSelfTarget = null,
-        bool inheritedFromNonInterface = false)
+        bool inheritedFromNonTrait = false)
     {
         if (typeRef.Handle is not { } h)
             return;
@@ -791,8 +799,23 @@ internal sealed partial class DeclarationResolutionPass
             _ => null
         };
 
-        if (ifaceKind == TypeKind.Interface && inheritedFromNonInterface && context.IsNonInheritInterface(unwrappedH))
+        if (ifaceKind == TypeKind.Trait && inheritedFromNonTrait && context.IsNonInheritTrait(unwrappedH))
             return;
+
+        bool traitIsManaged = sym switch
+        {
+            TypeSymbol tsTrait => tsTrait.Flags.HasFlag(TypeFlags.Managed),
+            NestedTypeSymbol ntsTrait => ntsTrait.Flags.HasFlag(TypeFlags.Managed),
+            _ => false
+        };
+        if (ifaceKind == TypeKind.Trait &&
+            inheritedFromNonTrait &&
+            rootSelfTarget?.Handle is { } rootOwnerH &&
+            DeclarationResolutionPass.IsManagedHandle(context, rootOwnerH) &&
+            !traitIsManaged)
+        {
+            return;
+        }
 
         IReadOnlyList<SymbolHandle> genericParams = sym switch
         {
@@ -816,7 +839,7 @@ internal sealed partial class DeclarationResolutionPass
                         context.GetGenericParameterSymbol(genericParams[i]) is { DefaultType: { } dt } &&
                         dt.ContainsSelf() &&
                         subArg.Handle is { } argH &&
-                        context.GetSymbol(context.UnwrapAlias(argH)) is TypeSymbol { TypeKind: TypeKind.Interface } or NestedTypeSymbol { TypeKind: TypeKind.Interface })
+                        context.GetSymbol(context.UnwrapAlias(argH)) is TypeSymbol { TypeKind: TypeKind.Trait } or NestedTypeSymbol { TypeKind: TypeKind.Trait })
                     {
                         subArg = dt.SubstituteSelf(rst, context);
                     }
@@ -834,7 +857,7 @@ internal sealed partial class DeclarationResolutionPass
             }
         }
 
-        if (ifaceKind == TypeKind.Interface)
+        if (ifaceKind == TypeKind.Trait)
             result.Add((unwrappedH, currentTypeArgs));
 
         IReadOnlyList<TypeRef> baseTypes = sym switch
@@ -844,14 +867,14 @@ internal sealed partial class DeclarationResolutionPass
             _ => []
         };
 
-        bool nextInherited = inheritedFromNonInterface || (ifaceKind != TypeKind.Interface);
+        bool nextInherited = inheritedFromNonTrait || (ifaceKind != TypeKind.Trait);
         foreach (var bt in baseTypes)
-            CollectInterfaceChain(bt, currentTypeArgs, visited, result, rootSelfTarget, nextInherited);
+            CollectTraitChain(bt, currentTypeArgs, visited, result, rootSelfTarget, nextInherited);
     }
 
     /// <summary>
     /// Verifies that lifetime parameters on an implementing or overriding method do not impose stricter outlives
-    /// bounds than the corresponding interface or base method signature.
+    /// bounds than the corresponding trait or base method signature.
     /// </summary>
     private bool AreLifetimeBoundsNoStricter(
         IReadOnlyList<SymbolHandle> contractGps,
@@ -890,7 +913,7 @@ internal sealed partial class DeclarationResolutionPass
             ? mlt.Lifetime
             : lt;
 
-    /// <summary>Verifies that an implementing method's receiver lifetime is at least as permissive as the interface method's receiver.</summary>
+    /// <summary>Verifies that an implementing method's receiver lifetime is at least as permissive as the trait method's receiver.</summary>
     private static bool AreReceiverLifetimesCompatible(TypeRef implRecv, TypeRef ifaceRecv, ResolutionContext context)
     {
         LifetimeRef? implLt = implRecv.SpecialType switch
@@ -932,20 +955,20 @@ internal sealed partial class DeclarationResolutionPass
     };
 
     /// <summary>
-    /// Validates that every explicit interface method or property (<c>Interface.Member</c>) belongs to a type
-    /// or extension that actually implements the referenced interface.
+    /// Validates that every explicit trait method or property (<c>Trait.Member</c>) belongs to a type
+    /// or extension that actually implements the referenced trait.
     /// </summary>
-    private void ValidateExplicitInterfaceDeclarations()
+    private void ValidateExplicitTraitDeclarations()
     {
         var implementedByOwnerCache = new Dictionary<SymbolHandle, HashSet<SymbolHandle>>();
 
         foreach (var method in context.MethodSymbols)
         {
-            if (method.ExplicitInterfaceName is not { } ein || method.Name.IsWildcard || method.EnclosingScope.IsSink)
+            if (method.ExplicitTraitName is not { } ein || method.Name.IsWildcard || method.EnclosingScope.IsSink)
                 continue;
 
             var span = method.Syntax?.Signature.Identifier.GetSpan() ?? method.Syntax?.GetSpan() ?? default;
-            ValidateExplicitInterfaceMemberOwner(
+            ValidateExplicitTraitMemberOwner(
                 method.Parent,
                 ein,
                 method.Name.Text,
@@ -957,11 +980,11 @@ internal sealed partial class DeclarationResolutionPass
 
         foreach (var prop in context.PropertySymbols)
         {
-            if (prop.ExplicitInterfaceName is not { } ein || prop.Name.IsWildcard || prop.EnclosingScope.IsSink)
+            if (prop.ExplicitTraitName is not { } ein || prop.Name.IsWildcard || prop.EnclosingScope.IsSink)
                 continue;
 
             var span = prop.Syntax?.Identifier.GetSpan() ?? prop.Syntax?.GetSpan() ?? default;
-            ValidateExplicitInterfaceMemberOwner(
+            ValidateExplicitTraitMemberOwner(
                 prop.Parent,
                 ein,
                 prop.Name.Text,
@@ -972,7 +995,7 @@ internal sealed partial class DeclarationResolutionPass
         }
     }
 
-    private void ValidateExplicitInterfaceMemberOwner(
+    private void ValidateExplicitTraitMemberOwner(
         SymbolHandle? parentHandle,
         SymbolName explicitIfaceName,
         string memberName,
@@ -988,10 +1011,10 @@ internal sealed partial class DeclarationResolutionPass
         if (parentSym is null)
             return;
 
-        var implemented = GetAvailableInterfacesForExplicitMember(rawParentH, parentSym, implementedByOwnerCache);
+        var implemented = GetAvailableTraitsForExplicitMember(rawParentH, parentSym, implementedByOwnerCache);
         foreach (var ifaceH in implemented)
         {
-            if (ExplicitInterfaceNameMatches(explicitIfaceName, ifaceH))
+            if (ExplicitTraitNameMatches(explicitIfaceName, ifaceH))
                 return;
         }
 
@@ -1000,7 +1023,7 @@ internal sealed partial class DeclarationResolutionPass
             : parentSym.Name.Text;
 
         string ifaceDisplayName = string.Join(".", explicitIfaceName.Parts.Select(p => p.Text));
-        context.Diagnostics.ReportExplicitInterfaceNotImplemented(
+        context.Diagnostics.ReportExplicitTraitNotImplemented(
             span,
             ownerDisplayName,
             ifaceDisplayName,
@@ -1009,7 +1032,7 @@ internal sealed partial class DeclarationResolutionPass
             source);
     }
 
-    private HashSet<SymbolHandle> GetAvailableInterfacesForExplicitMember(
+    private HashSet<SymbolHandle> GetAvailableTraitsForExplicitMember(
         SymbolHandle ownerHandle,
         Symbol ownerSym,
         Dictionary<SymbolHandle, HashSet<SymbolHandle>> cache)
@@ -1026,11 +1049,11 @@ internal sealed partial class DeclarationResolutionPass
             foreach (var conf in context.Conformances)
             {
                 if (conf.IsExtension && conf.OwnerHandle == ownerHandle)
-                    CollectInterfaceChain(conf.InterfaceType, [], extVisited, extChain, conf.TargetType);
+                    CollectTraitChain(conf.TraitType, [], extVisited, extChain, conf.TargetType);
             }
 
-            foreach (var baseIface in extSym.BaseInterfaces)
-                CollectInterfaceChain(baseIface, [], extVisited, extChain, extSym.TargetTypeRef);
+            foreach (var baseIface in extSym.BaseTraits)
+                CollectTraitChain(baseIface, [], extVisited, extChain, extSym.TargetTypeRef);
 
             foreach (var (ifaceH, _) in extChain)
                 result.Add(ifaceH);
@@ -1041,7 +1064,7 @@ internal sealed partial class DeclarationResolutionPass
                 var targetSym = (Symbol?)context.GetTypeSymbol(unwrappedTargetH) ?? context.GetNestedTypeSymbol(unwrappedTargetH);
                 if (targetSym is not null)
                 {
-                    foreach (var th in GetAvailableInterfacesForExplicitMember(unwrappedTargetH, targetSym, cache))
+                    foreach (var th in GetAvailableTraitsForExplicitMember(unwrappedTargetH, targetSym, cache))
                         result.Add(th);
                 }
             }
@@ -1065,10 +1088,10 @@ internal sealed partial class DeclarationResolutionPass
             foreach (var conf in context.Conformances)
             {
                 if (!conf.IsExtension && context.UnwrapAlias(conf.OwnerHandle) == partH)
-                    CollectInterfaceChain(conf.InterfaceType, [], visited, chain);
+                    CollectTraitChain(conf.TraitType, [], visited, chain);
             }
 
-            foreach (var (ifaceH, _) in GetImplementedInterfaces(part))
+            foreach (var (ifaceH, _) in GetImplementedTraits(part))
                 implemented.Add(ifaceH);
 
             foreach (var (ifaceH, _) in chain)
@@ -1112,7 +1135,7 @@ internal sealed partial class DeclarationResolutionPass
         return parts;
     }
 
-    private bool ExplicitInterfaceNameMatches(SymbolName explicitIfaceName, SymbolHandle ifaceHandle)
+    private bool ExplicitTraitNameMatches(SymbolName explicitIfaceName, SymbolHandle ifaceHandle)
     {
         var ifaceSym = (Symbol?)context.GetTypeSymbol(ifaceHandle) ?? context.GetNestedTypeSymbol(ifaceHandle);
         if (ifaceSym is null)
@@ -1214,8 +1237,8 @@ internal sealed partial class DeclarationResolutionPass
                     !aliasCand.Name.MatchesName(ifaceAlias.Name))
                     continue;
 
-                bool qualMatch = (aliasCand.Flags & (ulong)FunctionFlags.InterfaceScoped) == 0 ||
-                    (aliasCand.ExplicitInterfaceName is { } expIface && ExplicitInterfaceNameMatches(expIface, ifaceHandle));
+                bool qualMatch = (aliasCand.Flags & (ulong)FunctionFlags.TraitScoped) == 0 ||
+                    (aliasCand.ExplicitTraitName is { } expIface && ExplicitTraitNameMatches(expIface, ifaceHandle));
                 if (!qualMatch)
                     continue;
 

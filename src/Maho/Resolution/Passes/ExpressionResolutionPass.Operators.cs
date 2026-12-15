@@ -17,7 +17,7 @@ internal sealed partial class ExpressionResolutionPass
     ///    dispatches to <see cref="TryResolveOneLiteralBinary"/> to find an operator overload on the concrete type
     ///    and collapse the literal to the operator parameter's expected type.
     /// 4. Concrete operand operator overload lookup via <see cref="DiscoveredOperators"/>
-    ///    by inspecting explicit interface implementations (<c>&lt;T as Add&gt;::Add</c>) on either operand type.
+    ///    by inspecting explicit trait implementations (<c>&lt;T as Add&gt;::Add</c>) on either operand type.
     /// 5. Diagnostic reporting: emits <c>MH2001</c> if no compatible operator overload exists.
     /// </para>
     /// </summary>
@@ -99,7 +99,7 @@ internal sealed partial class ExpressionResolutionPass
     /// Attempts to resolve a binary operator where one operand is an unconstrained compile-time literal
     /// and the other is a concrete type.
     /// <para>
-    /// Searches candidate operator interface implementations registered on the concrete operand type.
+    /// Searches candidate operator trait implementations registered on the concrete operand type.
     /// If an operator method is found where the concrete parameter matches and the literal is compatible
     /// with the literal parameter, the literal operand is eagerly collapsed to the parameter type and bound.
     /// </para>
@@ -126,14 +126,14 @@ internal sealed partial class ExpressionResolutionPass
         out TypeRef result)
     {
         result = TypeRef.Unresolved;
-        if (!context.DiscoveredOperators.TryGetOperators(kind, out var candidates))
+        if (!TryGetOperatorsForType(kind, concreteType, out var candidates))
             return false;
 
         foreach (var candidateScope in GetOperatorCandidateScopes(concreteType))
         {
             foreach (var candidate in candidates)
             {
-                var ifaceSym = context.GetTypeSymbol(candidate.InterfaceHandle);
+                var ifaceSym = context.GetTypeSymbol(candidate.TraitHandle);
                 if (ifaceSym is null)
                     continue;
 
@@ -202,7 +202,7 @@ internal sealed partial class ExpressionResolutionPass
     /// <summary>
     /// Attempts to find a user-defined binary operator overload implemented on either operand type.
     /// <para>
-    /// In Maho, operators are declared as explicit interface implementations (<c>&lt;T as Add&gt;::Add</c>).
+    /// In Maho, operators are declared as explicit trait implementations (<c>&lt;T as Add&gt;::Add</c>).
     /// This method searches candidate operator methods registered in <see cref="DiscoveredOperators"/>
     /// that are implemented in the owned scope of either the LHS or RHS operand type.
     /// </para>
@@ -222,14 +222,14 @@ internal sealed partial class ExpressionResolutionPass
     {
         result = TypeRef.Unresolved;
 
-        if (!context.DiscoveredOperators.TryGetOperators(kind, out var candidates))
+        if (!TryGetOperatorsForType(kind, lhs, out var candidates))
             return false;
 
         var candidateScopes = GetOperatorCandidateScopes(lhs).ToList();
 
         foreach (var candidate in candidates)
         {
-            var ifaceSym = context.GetTypeSymbol(candidate.InterfaceHandle);
+            var ifaceSym = context.GetTypeSymbol(candidate.TraitHandle);
             if (ifaceSym is null)
                 continue;
 
@@ -306,16 +306,66 @@ internal sealed partial class ExpressionResolutionPass
         {
             operand = ResolveExpression(unary.Operand, scope, containingFunction);
         }
-        var opKind = GetUnaryOperatorKind(unary.OperatorToken.Kind, unary.Position);
-
-        if (opKind == OperatorKind.None)
-            return TypeRef.Error;
-
         bool wasDyn = operand.SpecialType is DynSemanticType;
         operand = TypeRef.UnwrapDyn(operand);
         bool isOperandReadOnlyAlias = operand.SpecialType is AliasSemanticType { IsMutable: false };
         if (operand.SpecialType is AliasSemanticType operandAlias)
             operand = operandAlias.TargetType;
+
+        if (unary.IsManagedReference)
+        {
+            var writability = EvaluatePlaceWritabilityResult(unary.Operand, operand, scope, containingFunction, allowUninitLocal: false, isAssignmentTarget: unary.IsMutableManagedReference);
+            if (!writability.IsWritable && (unary.IsMutableManagedReference || isOperandReadOnlyAlias))
+            {
+                ReportInvalidAssignmentTarget(writability, unary.Operand.GetSpan() ?? default, unary.Operand.GetSource());
+                return TypeRef.Error;
+            }
+
+            if (operand.IsLiteral)
+            {
+                operand = CollapseLiteralToDefault(operand);
+                context.SetExpressionType(unary.Operand, operand);
+            }
+
+            if (!operand.IsError && !operand.IsUnresolved && !operand.IsSized(context))
+            {
+                context.Diagnostics.ReportGenericConstraintNotSized(
+                    unary.Operand.GetSpan() ?? unary.OperatorToken.Span,
+                    operand.ToDisplayString(context),
+                    "T",
+                    unary.IsMutableManagedReference ? KnownIntrinsics.MutableManagedReference : KnownIntrinsics.ManagedReference,
+                    "Sized",
+                    unary.GetSource());
+                return TypeRef.Error;
+            }
+
+            bool isManagedTarget = DeclarationResolutionPass.IsManagedType(context, operand) ||
+                                   IsPlaceRootManaged(unary.Operand);
+            bool inManagedContext = DeclarationResolutionPass.IsOwnerHandleManaged(context, containingFunction != default ? context.GetSymbol(containingFunction) switch { MethodSymbol ms => ms.Parent, PropertySymbol ps => ps.Parent, _ => null } : null);
+
+            if (isManagedTarget)
+            {
+                context.UsesManagedRuntime = true;
+                if (containingFunction != default)
+                    context.MarkCallableUsesManaged(containingFunction);
+                if (!context.Options.AllowManaged && !inManagedContext)
+                    context.Diagnostics.ReportManagedRuntimeDisabled(unary.OperatorToken.Span, "'ref' to a managed value or heap field", unary.GetSource());
+            }
+            else if (!context.Options.AllowManaged && !inManagedContext && operand.Handle is not { Kind: SymbolKind.GenericParameter })
+            {
+                // Unmanaged local 'ref' collapses directly to Reference<T> when not passed as a heap-interior parameter.
+                bool expectsManagedRefParam = expectedExpressionTypes.TryGetValue(unary, out var expT) && expT.SpecialType is ManagedReferenceSemanticType;
+                if (!expectsManagedRefParam)
+                    return TypeRef.Reference(operand, isMutable: unary.IsMutableManagedReference);
+            }
+
+            return TypeRef.ManagedReference(operand, isMutable: unary.IsMutableManagedReference);
+        }
+
+        var opKind = GetUnaryOperatorKind(unary.OperatorToken.Kind, unary.Position);
+
+        if (opKind == OperatorKind.None)
+            return TypeRef.Error;
 
         // 1. Built-in language pointer/reference operations
         if (opKind == OperatorKind.AddressOf)
@@ -384,13 +434,25 @@ internal sealed partial class ExpressionResolutionPass
 
         if (opKind == OperatorKind.Dereference)
         {
+            if (TypeRef.UnwrapDyn(operand).SpecialType is ManagedReferenceSemanticType derefMref)
+            {
+                var localAlias = TypeRef.Alias(derefMref.ElementType, isMutable: derefMref.IsMutable, isUnsafe: false);
+                return wasDyn ? TypeRef.Dyn(localAlias, isExplicitDyn: true) : localAlias;
+            }
+
             if (TryResolveUnaryOverload(OperatorKind.Dereference, operand, unary, out var derefResult) ||
                 TryResolveUnaryOperatorViaConformances(OperatorKind.Dereference, operand, unary, out derefResult))
             {
-                if (TypeRef.UnwrapDyn(derefResult).SpecialType is ReferenceSemanticType derefRef)
+                var unwrappedDeref = TypeRef.UnwrapDyn(derefResult).SpecialType;
+                if (unwrappedDeref is ReferenceSemanticType derefRef)
                 {
                     var localAlias = TypeRef.Alias(derefRef.ElementType, isMutable: derefRef.IsMutable, lifetime: derefRef.Lifetime);
                     return derefResult.SpecialType is DynSemanticType || wasDyn ? TypeRef.Dyn(localAlias, isExplicitDyn: true) : localAlias;
+                }
+                if (unwrappedDeref is PointerSemanticType derefPtr)
+                {
+                    var unsafeAlias = TypeRef.Alias(derefPtr.ElementType, isMutable: derefPtr.IsMutable, isUnsafe: true);
+                    return derefResult.SpecialType is DynSemanticType || wasDyn ? TypeRef.Dyn(unsafeAlias, isExplicitDyn: true) : unsafeAlias;
                 }
                 return wasDyn ? TypeRef.Dyn(derefResult, isExplicitDyn: true) : derefResult;
             }
@@ -402,7 +464,7 @@ internal sealed partial class ExpressionResolutionPass
             }
             if (operand.SpecialType is PointerSemanticType ptrType)
             {
-                var alias = TypeRef.Alias(ptrType.ElementType, isMutable: ptrType.IsMutable);
+                var alias = TypeRef.Alias(ptrType.ElementType, isMutable: ptrType.IsMutable, isUnsafe: true);
                 return wasDyn ? TypeRef.Dyn(alias, isExplicitDyn: true) : alias;
             }
             return TypeRef.Error;
@@ -514,16 +576,27 @@ internal sealed partial class ExpressionResolutionPass
     /// <returns><see langword="true"/> if a matching unary operator was found; otherwise <see langword="false"/>.</returns>
     private bool TryResolveAddressOfOperator(OperatorKind addrKind, TypeRef operand, UnaryExpression unary, out TypeRef result)
     {
+        if (DeclarationResolutionPass.IsManagedType(context, operand) || IsPlaceRootManaged(unary.Operand))
+        {
+            result = TypeRef.Error;
+            return false;
+        }
+
         if (operand.SpecialType is PackIndexSemanticType)
         {
             result = TypeRef.Reference(operand, isMutable: addrKind == OperatorKind.AddressOfMut);
             return true;
         }
 
-        if (TryResolveUnaryOverload(addrKind, operand, unary, out result, allowImplicitValueReceiver: true))
+        if (TryResolveUnaryOverload(addrKind, operand, unary, out result, allowImplicitValueReceiver: true) ||
+            TryResolveUnaryOperatorViaConformances(addrKind, operand, unary, out result, allowImplicitValueReceiver: true))
+        {
+            if (result.SpecialType is ReferenceSemanticType rf && rf.Lifetime.Kind == LifetimeKind.Elided)
+                result = TypeRef.Reference(rf.ElementType, isMutable: rf.IsMutable, lifetime: LifetimeRef.None);
             return true;
+        }
 
-        return TryResolveUnaryOperatorViaConformances(addrKind, operand, unary, out result, allowImplicitValueReceiver: true);
+        return false;
     }
 
     /// <summary>
@@ -544,7 +617,7 @@ internal sealed partial class ExpressionResolutionPass
     {
         result = TypeRef.Unresolved;
 
-        if (!context.DiscoveredOperators.TryGetOperators(kind, out var candidates))
+        if (!TryGetOperatorsForType(kind, operand, out var candidates))
             return false;
 
         operand = TypeRef.UnwrapDyn(operand);
@@ -554,7 +627,7 @@ internal sealed partial class ExpressionResolutionPass
 
         foreach (var candidate in candidates)
         {
-            var ifaceSym = context.GetTypeSymbol(candidate.InterfaceHandle);
+            var ifaceSym = context.GetTypeSymbol(candidate.TraitHandle);
             if (ifaceSym is null)
                 continue;
 
@@ -579,7 +652,7 @@ internal sealed partial class ExpressionResolutionPass
                     {
                         if (p.Syntax?.Declarator.IsReceiver == true)
                         {
-                            bool requiresMut = p.Syntax.Declarator.ReceiverKind is ReceiverKind.MutAlias or ReceiverKind.MutReference or ReceiverKind.MutPointer or ReceiverKind.MutUnsafeAlias;
+                            bool requiresMut = IsMutableReceiverKind(p.Syntax.Declarator.ReceiverKind);
                             if (requiresMut && !allowImplicitValueReceiver && !IsOperandMutableForReceiver(operand))
                                 continue;
 
@@ -1236,7 +1309,7 @@ internal sealed partial class ExpressionResolutionPass
                             : PlaceWritabilityResult.Immutable($"parameter '{paramSym.Name.Text}'", $"'{paramSym.Name.Text}' was not declared 'mut &'");
                     }
                     if (!isAssignmentTarget &&
-                        TypeRef.UnwrapDyn(paramSym.Type).SpecialType is ReferenceSemanticType or PointerSemanticType)
+                        TypeRef.UnwrapDyn(paramSym.Type).SpecialType is ReferenceSemanticType or PointerSemanticType or ManagedReferenceSemanticType)
                     {
                         return IsTypeMutableIndirection(paramSym.Type)
                             ? PlaceWritabilityResult.Writable()
@@ -1258,7 +1331,7 @@ internal sealed partial class ExpressionResolutionPass
                             : PlaceWritabilityResult.Immutable($"variable '{localSym.Name.Text}'", $"'{localSym.Name.Text}' was not declared 'mut &'");
                     }
                     if (!isAssignmentTarget &&
-                        TypeRef.UnwrapDyn(localSym.Type).SpecialType is ReferenceSemanticType or PointerSemanticType)
+                        TypeRef.UnwrapDyn(localSym.Type).SpecialType is ReferenceSemanticType or PointerSemanticType or ManagedReferenceSemanticType)
                     {
                         return IsTypeMutableIndirection(localSym.Type)
                             ? PlaceWritabilityResult.Writable()
@@ -1319,17 +1392,18 @@ internal sealed partial class ExpressionResolutionPass
     private static bool IsTypeMutableIndirection(TypeRef type) =>
         TypeRef.UnwrapDyn(type).SpecialType is ReferenceSemanticType { IsMutable: true }
             or PointerSemanticType { IsMutable: true }
+            or ManagedReferenceSemanticType { IsMutable: true }
             or AliasSemanticType { IsMutable: true };
 
     /// <summary>Checks whether a receiver parameter kind permits mutation of <c>this</c>.</summary>
     internal static bool IsMutableReceiverKind(ReceiverKind kind) =>
-        kind is ReceiverKind.MutReference or ReceiverKind.MutPointer or ReceiverKind.MutAlias or ReceiverKind.MutUnsafeAlias;
+        kind is ReceiverKind.MutReference or ReceiverKind.MutPointer or ReceiverKind.MutAlias or ReceiverKind.MutUnsafeAlias or ReceiverKind.MutManagedReference;
 
     /// <summary>Checks whether the <c>this</c> receiver parameter permits mutation (mutable indirection or <c>mut</c> value receiver).</summary>
     private static bool IsThisReceiverMutable(ParameterSymbol thisParam) =>
         thisParam.ReceiverKind switch
         {
-            ReceiverKind.MutReference or ReceiverKind.MutPointer or ReceiverKind.MutAlias or ReceiverKind.MutUnsafeAlias => true,
+            ReceiverKind.MutReference or ReceiverKind.MutPointer or ReceiverKind.MutAlias or ReceiverKind.MutUnsafeAlias or ReceiverKind.MutManagedReference => true,
             ReceiverKind.Value => thisParam.Flags.HasFlag(VariableFlags.Mut),
             _ => false
         };
@@ -1348,6 +1422,8 @@ internal sealed partial class ExpressionResolutionPass
 
         if (recvParam is { IsReceiver: true, ReceiverKind: ReceiverKind.Alias })
             return "'this' is immutable '&this'";
+        if (recvParam is { IsReceiver: true, ReceiverKind: ReceiverKind.ManagedReference })
+            return "'this' is immutable 'ref this'";
 
         return "'this' is immutable 'this&'";
     }
@@ -1360,7 +1436,7 @@ internal sealed partial class ExpressionResolutionPass
         {
             if (m.Parameters.Count > 0 && context.GetParameterSymbol(m.Parameters[0]) is { IsReceiver: true } rp)
                 return IsThisReceiverMutable(rp);
-            if (m.Name.Text == "Construct")
+            if (ResolutionContext.IsConstructorMethod(context, m))
                 return true;
         }
         if (sym is PropertySymbol p)
@@ -1445,14 +1521,41 @@ internal sealed partial class ExpressionResolutionPass
             yield return new OperatorCandidateScope(operandTypeSym, GetOwnedScope(operandTypeSym), baseTypes, typeArgs);
         }
 
-        foreach (var ext in context.ExtensionSymbols)
+        foreach (var ext in GetAllVisibleExtensions())
         {
             if (ext.TargetTypeRef.IsError || ext.TargetTypeRef.IsUnresolved)
                 continue;
 
             var extSubs = new Dictionary<SymbolHandle, TypeRef>();
             if (TryUnifyExtensionTarget(ext.TargetTypeRef, concreteOperand, ext.GenericParameters, extSubs))
-                yield return new OperatorCandidateScope(ext, GetOwnedScope(ext), ext.BaseInterfaces, extSubs.Count > 0 ? extSubs : null);
+                yield return new OperatorCandidateScope(ext, GetOwnedScope(ext), ext.BaseTraits, extSubs.Count > 0 ? extSubs : null);
+        }
+    }
+
+    private IEnumerable<ExtensionSymbol> GetAllVisibleExtensions()
+    {
+        foreach (var ext in context.ExtensionSymbols)
+            yield return ext;
+
+        if (context.ReferencedProjects.Count == 0)
+            yield break;
+
+        var visited = new HashSet<int> { context.ProjectId };
+        var queue = new Queue<ResolutionContext>(context.ReferencedProjects);
+        while (queue.Count > 0)
+        {
+            var proj = queue.Dequeue();
+            if (!visited.Add(proj.ProjectId))
+                continue;
+
+            foreach (var ext in proj.ExtensionSymbols)
+            {
+                if (ext.Accessibility == Accessibility.Public)
+                    yield return ext;
+            }
+
+            foreach (var dep in proj.ReferencedProjects)
+                queue.Enqueue(dep);
         }
     }
 
@@ -1533,11 +1636,65 @@ internal sealed partial class ExpressionResolutionPass
         return opHandle;
     }
 
+    /// <summary> Resolves operator candidates, routing managed operand types to <c>Managed*</c> operator counterparts. </summary>
+    private bool TryGetOperatorsForType(
+        OperatorKind kind,
+        TypeRef operandType,
+        [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out IReadOnlyList<DiscoveredOperatorMethod>? candidates) =>
+        TryGetOperatorsForType(context, kind, operandType, out candidates);
+
+    /// <summary> Static overload routing managed operand types to <c>Managed*</c> operator counterparts. </summary>
+    private static bool TryGetOperatorsForType(
+        ResolutionContext context,
+        OperatorKind kind,
+        TypeRef operandType,
+        [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out IReadOnlyList<DiscoveredOperatorMethod>? candidates)
+    {
+        var unwrapped = TypeRef.UnwrapDyn(operandType);
+        if (unwrapped.SpecialType is AliasSemanticType aliasSem)
+            unwrapped = TypeRef.UnwrapDyn(aliasSem.TargetType);
+
+        if (DeclarationResolutionPass.IsManagedType(context, unwrapped) &&
+            KnownIntrinsics.TryGetManagedOperatorCounterpart(kind, out var managedKind))
+        {
+            return context.DiscoveredOperators.TryGetOperators(managedKind, out candidates);
+        }
+
+        return context.DiscoveredOperators.TryGetOperators(kind, out candidates);
+    }
+
+    /// <summary> Returns whether the root place of <paramref name="expr"/> traverses a <c>class</c>, <c>managed</c> aggregate, or <c>ManagedReference</c>. </summary>
+    private bool IsPlaceRootManaged(Expression expr)
+    {
+        Expression? cur = expr;
+        while (cur is not null)
+        {
+            if (cur is MemberAccessExpression mae)
+            {
+                if (context.GetExpressionType(mae.Expression) is { } recvT &&
+                    DeclarationResolutionPass.IsManagedType(context, TypeRef.UnwrapDyn(recvT)))
+                    return true;
+                cur = mae.Expression;
+                continue;
+            }
+            if (cur is IndexExpression idx)
+            {
+                if (context.GetExpressionType(idx.Expression) is { } tgtT &&
+                    DeclarationResolutionPass.IsManagedType(context, TypeRef.UnwrapDyn(tgtT)))
+                    return true;
+                cur = idx.Expression;
+                continue;
+            }
+            break;
+        }
+        return false;
+    }
+
     /// <summary>
-    /// Checks whether <paramref name="method"/> corresponds to the operator interface method <paramref name="candidate"/> on <paramref name="ifaceSym"/>.
+    /// Checks whether <paramref name="method"/> corresponds to the operator trait method <paramref name="candidate"/> on <paramref name="ifaceSym"/>.
     /// </summary>
     /// <param name="method">The candidate method symbol.</param>
-    /// <param name="ifaceSym">The operator interface type symbol.</param>
+    /// <param name="ifaceSym">The operator trait type symbol.</param>
     /// <param name="candidate">The discovered operator method descriptor.</param>
     /// <param name="ownerBaseTypes">The base types implemented by the owner type or extension.</param>
     /// <returns><see langword="true"/> if <paramref name="method"/> implements the operator candidate; otherwise <see langword="false"/>.</returns>
@@ -1547,10 +1704,10 @@ internal sealed partial class ExpressionResolutionPass
         DiscoveredOperatorMethod candidate,
         IReadOnlyList<TypeRef> ownerBaseTypes)
     {
-        if (method.Flags.HasFlag(FunctionFlags.InterfaceScoped))
-            return method.ExplicitInterfaceName is { } ein && ein.Last.MatchesName(ifaceSym.Name);
+        if (method.Flags.HasFlag(FunctionFlags.TraitScoped))
+            return method.ExplicitTraitName is { } ein && ein.Last.MatchesName(ifaceSym.Name);
 
-        return ownerBaseTypes.Any(b => b.Handle == candidate.InterfaceHandle) &&
+        return ownerBaseTypes.Any(b => b.Handle == candidate.TraitHandle) &&
                context.GetMethodSymbol(candidate.MethodHandle) is { } opMethod &&
                method.Name.MatchesName(opMethod.Name);
     }

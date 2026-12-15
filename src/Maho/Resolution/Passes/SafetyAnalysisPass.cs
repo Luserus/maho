@@ -7,7 +7,7 @@ namespace Maho.Resolution.Passes;
 /// <summary>
 /// Pass 10 of semantic resolution: Safety Analysis for <c>unsafeonly</c> operations and <c>unsafe</c> contexts.
 /// <para>
-/// Enforces that functions, methods, property accessors, operators, and generic/dyn interface conformances
+/// Enforces that functions, methods, property accessors, operators, and generic/dyn trait conformances
 /// marked <c>unsafeonly</c> are only used inside an active <c>unsafe</c> context (<c>unsafe { ... }</c>,
 /// <c>unsafe</c>/<c>unsafeonly</c> callables, or <c>unsafe</c> types). Holding or moving values such as raw
 /// pointers remains safe.
@@ -21,7 +21,7 @@ internal sealed class SafetyAnalysisPass : ResolutionPass
     private readonly HashSet<(int Start, int Length, SymbolHandle Target)> reportedSites = [];
 
     /// <summary>
-    /// Validates that <c>unsafeonly</c> operations and interface conformances only appear inside active <c>unsafe</c> contexts across the compilation.
+    /// Validates that <c>unsafeonly</c> operations and trait conformances only appear inside active <c>unsafe</c> contexts across the compilation.
     /// </summary>
     /// <param name="context">The shared compilation resolution context.</param>
     public override void Resolve(ResolutionContext context)
@@ -227,7 +227,7 @@ internal sealed class SafetyAnalysisPass : ResolutionPass
     }
 
     /// <summary>
-    /// Checks local statements in a block for <c>unsafeonly</c> operations and interface conformances.
+    /// Checks local statements in a block for <c>unsafeonly</c> operations and trait conformances.
     /// </summary>
     private void CheckLocals(IReadOnlyList<Local> locals)
     {
@@ -649,7 +649,7 @@ internal sealed class SafetyAnalysisPass : ResolutionPass
     }
 
     /// <summary>
-    /// Checks type arguments and nested type syntax nodes for <c>unsafeonly</c> interface conformance implementations when outside an <c>unsafe</c> context.
+    /// Checks type arguments and nested type syntax nodes for <c>unsafeonly</c> trait conformance implementations when outside an <c>unsafe</c> context.
     /// </summary>
     private void CheckTypeSyntaxConformances(IEnumerable<TypeSyntax> typeSyntaxes)
     {
@@ -705,7 +705,7 @@ internal sealed class SafetyAnalysisPass : ResolutionPass
 
                 context.Diagnostics.ReportUnsafeOnlyRequiresUnsafeContext(
                     span,
-                    "interface conformance member",
+                    "trait conformance member",
                     implMethod.Name.Text,
                     node.GetSource() ?? currentSource,
                     implMethod.Syntax?.Signature.Identifier.GetSpan(),

@@ -177,7 +177,7 @@ public sealed partial class DeclarationResolutionTests
     public void Resolve_RecordsCompileTimeAndVariadicGenericParameterMetadata()
     {
         var (_, diagnostics, _, root) = CompilerTestBed.Parse("""
-            namespace Std { public interface Layout; public struct Int32 : Layout; }
+            namespace Std { public trait Layout; public struct Int32 : Layout; }
             public struct Example<T, N: int, F: float, P: const Std.Int32, Rest...> where T : Std.Layout;
             """);
 

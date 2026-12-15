@@ -129,7 +129,7 @@ internal sealed partial class Parser
     }
 
     /// <summary>
-    /// Parses a class, struct, interface, enum, or union declaration, including bases, constraints, and body.
+    /// Parses a class, struct, trait, enum, or union declaration, including bases, constraints, and body.
     /// </summary>
     private TypeDeclaration ParseType(IReadOnlyList<AttributeListSyntax> attributes, IReadOnlyList<Token> modifiers)
     {
@@ -139,7 +139,7 @@ internal sealed partial class Parser
         {
             MatchingKeywordKind.Class => TypeKind.Class,
             MatchingKeywordKind.Struct => TypeKind.Struct,
-            MatchingKeywordKind.Interface => TypeKind.Interface,
+            MatchingKeywordKind.Trait => TypeKind.Trait,
             MatchingKeywordKind.Enum => TypeKind.Enum,
             MatchingKeywordKind.Union => TypeKind.Union,
             _ => throw new InvalidOperationException("Unhandeled case")
@@ -250,7 +250,7 @@ internal sealed partial class Parser
         return new AttributeApplication(dollarToken, name, openParen, arguments, closeParen);
     }
 
-    /// <summary> Parses a <c>: Base1, Base2</c> inheritance or interface implementation clause. </summary>
+    /// <summary> Parses a <c>: Base1, Base2</c> inheritance or trait implementation clause. </summary>
     private TypeBaseClause ParseTypeBaseClause()
     {
         var colon = Consume();
@@ -480,7 +480,7 @@ internal sealed partial class Parser
     private bool IsUnionMemberKeywordStart() =>
         CurrentToken.MatchingKind is MatchingKeywordKind.Func or MatchingKeywordKind.Let or
         MatchingKeywordKind.Const or MatchingKeywordKind.Struct or MatchingKeywordKind.Class or
-        MatchingKeywordKind.Enum or MatchingKeywordKind.Union or MatchingKeywordKind.Interface or
+        MatchingKeywordKind.Enum or MatchingKeywordKind.Union or MatchingKeywordKind.Trait or
         MatchingKeywordKind.Type or MatchingKeywordKind.Using or MatchingKeywordKind.Macro or
         MatchingKeywordKind.ProcMacro or MatchingKeywordKind.Literal or MatchingKeywordKind.Attribute;
 
@@ -1214,7 +1214,8 @@ internal sealed partial class Parser
     private bool IsReceiverParameterStart() =>
         (CurrentToken.MatchingKind is MatchingKeywordKind.This && !(Peek().Kind is TokenKind.Colon && !LooksLikeColonColonAt(1))) ||
         (CurrentToken.Kind is TokenKind.Ampersand && (Peek().MatchingKind is MatchingKeywordKind.This || (Peek().Kind is TokenKind.Lifetime && Peek(2).MatchingKind is MatchingKeywordKind.This))) ||
-        (CurrentToken.Kind is TokenKind.Asterisk && Peek().MatchingKind is MatchingKeywordKind.This);
+        (CurrentToken.Kind is TokenKind.Asterisk && Peek().MatchingKind is MatchingKeywordKind.This) ||
+        (CurrentToken.MatchingKind is MatchingKeywordKind.Ref && (Peek().MatchingKind is MatchingKeywordKind.This || (Peek().MatchingKind is MatchingKeywordKind.Mut && Peek(2).MatchingKind is MatchingKeywordKind.This)));
 
     /// <summary> Parses a single <c>this</c> receiver parameter with optional reference, pointer, alias, or lifetime modifiers. </summary>
     private Parameter ParseReceiverParameter(IReadOnlyList<AttributeListSyntax> attributes, IReadOnlyList<Token> modifiers)
@@ -1247,6 +1248,18 @@ internal sealed partial class Parser
             Consume();
             thisToken = ExpectToken(TokenKind.Identifier, "'this'", "for receiver parameter");
             receiverKind = hasMutModifier ? ReceiverKind.MutUnsafeAlias : ReceiverKind.UnsafeAlias;
+        }
+        else if (CurrentToken.MatchingKind is MatchingKeywordKind.Ref)
+        {
+            Consume();
+            bool hasInlineMut = false;
+            if (CurrentToken.MatchingKind is MatchingKeywordKind.Mut)
+            {
+                Consume();
+                hasInlineMut = true;
+            }
+            thisToken = ExpectToken(TokenKind.Identifier, "'this'", "for receiver parameter");
+            receiverKind = (hasMutModifier || hasInlineMut) ? ReceiverKind.MutManagedReference : ReceiverKind.ManagedReference;
         }
         else
         {
@@ -1346,7 +1359,7 @@ internal sealed partial class Parser
                 token.MatchingKind is MatchingKeywordKind.Public or MatchingKeywordKind.Private or
                     MatchingKeywordKind.Internal or MatchingKeywordKind.Protected or
                     MatchingKeywordKind.Struct or MatchingKeywordKind.Class or MatchingKeywordKind.Enum or
-                    MatchingKeywordKind.Union or MatchingKeywordKind.Interface or
+                    MatchingKeywordKind.Union or MatchingKeywordKind.Trait or
                     MatchingKeywordKind.Extension or MatchingKeywordKind.Ext or
                     MatchingKeywordKind.Namespace or MatchingKeywordKind.Using or
                     MatchingKeywordKind.Func or MatchingKeywordKind.Macro or MatchingKeywordKind.ProcMacro or MatchingKeywordKind.Operator)
@@ -1501,6 +1514,12 @@ internal sealed partial class Parser
             {
                 prefixModifiers.Add(new DynTypeModifier(Consume()));
             }
+            else if (CurrentToken.MatchingKind is MatchingKeywordKind.Ref && IsRefTypeModifierStart())
+            {
+                var refTok = Consume();
+                Token? mutTok = CurrentToken.MatchingKind is MatchingKeywordKind.Mut ? Consume() : null;
+                prefixModifiers.Add(new ManagedReferenceTypeModifier(refTok, mutTok));
+            }
             else
             {
                 break;
@@ -1520,6 +1539,14 @@ internal sealed partial class Parser
         }
 
         return type;
+    }
+
+    /// <summary> Returns whether <c>ref</c> at the current token begins a <c>ref [mut] T</c> managed reference type. </summary>
+    private bool IsRefTypeModifierStart()
+    {
+        var next = Peek();
+        var after = next.MatchingKind is MatchingKeywordKind.Mut ? Peek(2) : next;
+        return after.Kind is TokenKind.Identifier or TokenKind.LeftParen or TokenKind.Ampersand or TokenKind.Asterisk;
     }
 
     /// <summary> Parses a core type syntax without prefix or postfix type modifiers. </summary>
@@ -2022,7 +2049,7 @@ internal sealed partial class Parser
                         valueKindToken.Span,
                         "'int', 'float', 'str', 'char', 'const', or 'any'",
                         GetTokenDisplay(valueKindToken),
-                        "after ':' in generic parameter (use 'where T : Interface' for interface constraints)");
+                        "after ':' in generic parameter (use 'where T : Trait' for trait constraints)");
                 }
 
                 if (kind is GenericParameterKind.Constant)
