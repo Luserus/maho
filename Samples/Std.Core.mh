@@ -3112,7 +3112,7 @@ public struct StreamReader : Reader, Seeker, Destructor
                     }
                 }
             },
-            Err(e) => Result::<UInt64, IoError>.Err(e)
+            Err(e) => Result<UInt64, IoError>.Err(e)
         };
     }
 
@@ -3173,7 +3173,7 @@ public struct StreamWriter : Writer, Seeker, Destructor
     internal func EnsureHandle(this mut&) -> Result<NUInt, IoError>
     {
         if (this->isOpen)
-            return Result::<NUInt, IoError>.Ok(this->handle);
+            return Result<NUInt, IoError>.Ok(this->handle);
 
         unsafe
         {
@@ -3262,7 +3262,7 @@ public struct StreamWriter : Writer, Seeker, Destructor
                     _ => Result<(), IoError>.Err(new IoError { kind = writeErr })
                 }
             },
-            Err(e) => Result::<(), IoError>.Err(e)
+            Err(e) => Result<(), IoError>.Err(e)
         };
     }
 
@@ -3283,7 +3283,7 @@ public struct StreamWriter : Writer, Seeker, Destructor
                     }
                 }
             },
-            Err(e) => Result::<(), IoError>.Err(e)
+            Err(e) => Result<(), IoError>.Err(e)
         };
     }
 

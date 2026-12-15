@@ -371,7 +371,9 @@ internal sealed class Scope
                 List<Symbol>? imported = null;
                 for (int i = 0; i < current.ImportedScopes.Count; i++)
                 {
-                    var matches = FilterTypesOnly(current.ImportedScopes[i].GetSymbols(name), typesOnly);
+                    var matches = FilterTypesOnly(
+                        current.ImportedScopes[i].GetLocalSymbols(name, name.SyntaxContext, sameMacroOnly: false, excludeCallSiteLocals: true),
+                        typesOnly);
                     if (matches.Count != 0)
                     {
                         imported ??= [];
@@ -567,7 +569,7 @@ internal sealed class Scope
                 List<Symbol>? imported = null;
                 for (int i = 0; i < current.ImportedScopes.Count; i++)
                 {
-                    var matches = current.ImportedScopes[i].GetCallableSymbolsAnyArity(name, syntaxContext);
+                    var matches = current.ImportedScopes[i].GetLocalCallableSymbolsAnyArity(name, syntaxContext);
                     for (int j = 0; j < matches.Count; j++)
                     {
                         imported ??= [];

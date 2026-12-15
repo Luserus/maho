@@ -209,30 +209,46 @@ public static class MahoServerDaemon
 
                 string cacheKey = GetCacheKey(request.Options, request.ProjectName, request.SourcePaths);
                 long watchGen = WatchManager.UpdateAndGetCacheGeneration(cacheKey, request.WatchPaths);
+
+                var resolvedRefs = ResolveModuleReferences(
+                    request.Options.ModuleReferences,
+                    sourceOverrides: null,
+                    cacheKey: cacheKey);
+
                 Compilation? cachedComp = null;
-                if (CompilationCache.TryGetValue(cacheKey, out var cachedEntry) && cachedEntry.WatchGeneration == watchGen)
+                if (resolvedRefs.Errors.Count == 0 &&
+                    CompilationCache.TryGetValue(cacheKey, out var cachedEntry) &&
+                    cachedEntry.WatchGeneration == watchGen)
+                {
                     cachedComp = cachedEntry.Compilation;
+                }
+
+                compilationOptions = ApplyResolvedEdgeMetadata(compilationOptions, resolvedRefs);
 
                 var compilation = MahoCompiler.AnalyzeFiles(
                     request.SourcePaths,
                     request.RootDirectory,
                     compilationOptions,
                     request.ProjectName,
+                    referencedCompilations: resolvedRefs.Compilations,
                     cachedCompilation: cachedComp);
 
                 CompilationCache[cacheKey] = new CachedCompilationEntry(compilation, watchGen);
 
                 var filesList = BuildFileResults(compilation);
+                foreach (string errMsg in resolvedRefs.Errors)
+                    filesList.Add(new CompilerServerFileResult(request.SourcePaths.Length > 0 ? request.SourcePaths[0] : cacheKey, [], errMsg, false));
 
                 var response = new CompilerServerResponse(
                     request.ProjectName ?? compilation.ProjectName,
-                    filesList,
+                    filesList.ToArray(),
                     compilation.EntryFile,
-                    ReferenceEquals(compilation, cachedComp) ? 0 : compilation.Elapsed.Ticks,
-                    compilation.HasErrors,
-                    !request.CheckOnly && !compilation.HasErrors,
+                    ReferenceEquals(compilation, cachedComp) && resolvedRefs.Errors.Count == 0 ? 0 : compilation.Elapsed.Ticks,
+                    compilation.HasErrors || resolvedRefs.Errors.Count > 0,
+                    !request.CheckOnly && !compilation.HasErrors && resolvedRefs.Errors.Count == 0,
                     identity.Version,
-                    identity.Fingerprint);
+                    identity.Fingerprint,
+                    cacheKey);
 
                 writer.WriteLine(JsonSerializer.Serialize(response, JsonOptions));
             }
@@ -264,6 +280,12 @@ public static class MahoServerDaemon
         EntryFile = opts.EntryFile,
         ImplicitTopLevel = opts.ImplicitTopLevel,
         AllowManaged = opts.AllowManaged,
+        GlobalUnsafeEnabled = opts.GlobalUnsafeEnabled,
+        OutputType = opts.OutputType,
+        Optimization = opts.Optimization,
+        Defines = opts.Defines,
+        TargetOS = ParseTargetOS(opts.TargetOS),
+        TargetArch = ParseTargetArch(opts.TargetArch),
         RootDirectory = opts.RootDirectory,
         ModuleName = string.IsNullOrWhiteSpace(moduleName) ? null : moduleName,
         ReferencedProjects = opts.ReferencedProjects,
@@ -272,12 +294,239 @@ public static class MahoServerDaemon
         MacroRecursionLimit = opts.MacroRecursionLimit
     };
 
+    private static TargetOS ParseTargetOS(string? value) => value?.Trim().ToLowerInvariant() switch
+    {
+        "linux" => TargetOS.Linux,
+        "windows" or "win" => TargetOS.Windows,
+        "macos" or "darwin" or "osx" => TargetOS.MacOS,
+        _ => TargetOS.Host
+    };
+
+    private static TargetArch ParseTargetArch(string? value) => value?.Trim().ToLowerInvariant() switch
+    {
+        "x64" or "x86_64" or "amd64" => TargetArch.X64,
+        "arm64" or "aarch64" => TargetArch.Arm64,
+        _ => TargetArch.Host
+    };
+
+    private sealed record ResolvedReferencesResult(
+        IReadOnlyList<Compilation> Compilations,
+        IReadOnlyList<string?> Aliases,
+        IReadOnlyList<bool> Exports,
+        IReadOnlyList<string> Errors);
+
+    private static CompilationOptions ApplyResolvedEdgeMetadata(CompilationOptions options, ResolvedReferencesResult resolved) =>
+        resolved.Compilations.Count == 0
+            ? options
+            : options with
+            {
+                ReferencedAliases = resolved.Aliases,
+                ReferencedExports = resolved.Exports
+            };
+
+    /// <summary>
+    /// Resolves structured <see cref="CompilerModuleReference"/> entries into live <see cref="Compilation"/> instances
+    /// from <see cref="CompilationCache"/> or inline <see cref="CompilerModuleInput"/> graphs (with cycle and diamond guards).
+    /// </summary>
+    private static ResolvedReferencesResult ResolveModuleReferences(
+        IReadOnlyList<CompilerModuleReference> references,
+        IReadOnlyDictionary<string, string>? sourceOverrides,
+        string cacheKey)
+    {
+        if (references.Count == 0)
+            return new ResolvedReferencesResult([], [], [], []);
+
+        var compilations = new List<Compilation>(references.Count);
+        var aliases = new List<string?>(references.Count);
+        var exports = new List<bool>(references.Count);
+        var errors = new List<string>();
+        var visiting = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { cacheKey };
+        var compiledInGraph = new Dictionary<string, Compilation>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var refEntry in references)
+        {
+            var depComp = ResolveSingleModuleReference(refEntry, sourceOverrides, visiting, compiledInGraph, errors);
+            if (depComp is null)
+                continue;
+
+            compilations.Add(depComp);
+            aliases.Add(refEntry.Alias);
+            exports.Add(refEntry.Export);
+        }
+
+        return new ResolvedReferencesResult(compilations, aliases, exports, errors);
+    }
+
+    private static Compilation? ResolveSingleModuleReference(
+        CompilerModuleReference refEntry,
+        IReadOnlyDictionary<string, string>? sourceOverrides,
+        HashSet<string> visiting,
+        Dictionary<string, Compilation> compiledInGraph,
+        List<string> errors)
+    {
+        switch (refEntry.Kind)
+        {
+            case CompilerReferenceKind.CachedCompilation:
+            {
+                if (compiledInGraph.TryGetValue(refEntry.IdentifierOrPath, out var already))
+                    return already;
+
+                long currentGen = WatchManager.UpdateAndGetCacheGeneration(refEntry.IdentifierOrPath, null);
+                if (CompilationCache.TryGetValue(refEntry.IdentifierOrPath, out var cached) && cached.WatchGeneration == currentGen)
+                {
+                    compiledInGraph[refEntry.IdentifierOrPath] = cached.Compilation;
+                    return cached.Compilation;
+                }
+
+                if (refEntry.ModuleInput is not null)
+                    return ResolveModuleFromInputs(refEntry.ModuleInput, sourceOverrides, visiting, compiledInGraph, errors);
+
+                errors.Add($"Referenced compilation '{refEntry.IdentifierOrPath}' is missing or stale in maho-server cache.");
+                return null;
+            }
+            case CompilerReferenceKind.ModuleInputs:
+            {
+                if (refEntry.ModuleInput is null)
+                {
+                    errors.Add($"Module reference '{refEntry.IdentifierOrPath}' did not include module inputs.");
+                    return null;
+                }
+                return ResolveModuleFromInputs(refEntry.ModuleInput, sourceOverrides, visiting, compiledInGraph, errors);
+            }
+            case CompilerReferenceKind.ProtocolMetadata:
+            case CompilerReferenceKind.NativeMetadata:
+            {
+                string fullPath = Path.GetFullPath(refEntry.IdentifierOrPath);
+                if (compiledInGraph.TryGetValue(fullPath, out var existingMeta))
+                    return existingMeta;
+
+                string metaCacheKey = "meta:" + fullPath;
+                long metaGen = WatchManager.UpdateAndGetCacheGeneration(metaCacheKey, [fullPath]);
+                if (CompilationCache.TryGetValue(metaCacheKey, out var cachedMeta) && cachedMeta.WatchGeneration == metaGen)
+                {
+                    compiledInGraph[fullPath] = cachedMeta.Compilation;
+                    return cachedMeta.Compilation;
+                }
+
+                try
+                {
+                    var provider = Maho.Metadata.MetadataReaderRegistry.Default.Open(fullPath);
+                    var depSnapshot = compiledInGraph.Values.ToList();
+                    var metaComp = Compilation.FromMetadata(provider, depSnapshot);
+                    CompilationCache[metaCacheKey] = new CachedCompilationEntry(metaComp, metaGen);
+                    compiledInGraph[fullPath] = metaComp;
+                    return metaComp;
+                }
+                catch (Exception ex) when (ex is FileNotFoundException or NotSupportedException or InvalidDataException or System.Text.Json.JsonException)
+                {
+                    errors.Add(ex.Message);
+                    return null;
+                }
+            }
+            default:
+                return null;
+        }
+    }
+
+    private static Compilation? ResolveModuleFromInputs(
+        CompilerModuleInput input,
+        IReadOnlyDictionary<string, string>? sourceOverrides,
+        HashSet<string> visiting,
+        Dictionary<string, Compilation> compiledInGraph,
+        List<string> errors)
+    {
+        if (compiledInGraph.TryGetValue(input.CompilationKey, out var existing))
+            return existing;
+
+        if (!visiting.Add(input.CompilationKey))
+        {
+            errors.Add($"Cyclic module reference detected involving '{input.CompilationKey}'.");
+            return null;
+        }
+
+        try
+        {
+            var depComps = new List<Compilation>();
+            var depAliases = new List<string?>();
+            var depExports = new List<bool>();
+            foreach (var subRef in input.Options.ModuleReferences)
+            {
+                var subComp = ResolveSingleModuleReference(subRef, sourceOverrides, visiting, compiledInGraph, errors);
+                if (subComp is not null)
+                {
+                    depComps.Add(subComp);
+                    depAliases.Add(subRef.Alias);
+                    depExports.Add(subRef.Export);
+                }
+            }
+
+            Dictionary<string, string>? modOverrides = FilterOverridesForPaths(sourceOverrides, input.SourcePaths);
+            bool hasModOverrides = modOverrides is { Count: > 0 };
+            string activeKey = hasModOverrides ? "editor:" + input.CompilationKey : input.CompilationKey;
+
+            long watchGen = WatchManager.UpdateAndGetCacheGeneration(input.CompilationKey, input.WatchPaths);
+            Compilation? cachedComp = null;
+            if (CompilationCache.TryGetValue(activeKey, out var activeEntry) && activeEntry.WatchGeneration == watchGen)
+                cachedComp = activeEntry.Compilation;
+            else if (hasModOverrides && CompilationCache.TryGetValue(input.CompilationKey, out var diskEntry) && diskEntry.WatchGeneration == watchGen)
+                cachedComp = diskEntry.Compilation;
+
+            var compOpts = BuildCompilationOptions(input.Options, input.ModuleName);
+            if (depComps.Count > 0)
+            {
+                compOpts = compOpts with
+                {
+                    ReferencedAliases = depAliases,
+                    ReferencedExports = depExports
+                };
+            }
+
+            var comp = MahoCompiler.AnalyzeFiles(
+                input.SourcePaths,
+                input.RootDirectory,
+                compOpts,
+                input.ProjectName,
+                referencedCompilations: depComps,
+                cachedCompilation: cachedComp,
+                sourceOverrides: modOverrides);
+
+            CompilationCache[activeKey] = new CachedCompilationEntry(comp, watchGen);
+            compiledInGraph[input.CompilationKey] = comp;
+            return comp;
+        }
+        finally
+        {
+            visiting.Remove(input.CompilationKey);
+        }
+    }
+
+    private static Dictionary<string, string>? FilterOverridesForPaths(
+        IReadOnlyDictionary<string, string>? sourceOverrides,
+        string[] sourcePaths)
+    {
+        if (sourceOverrides is not { Count: > 0 } || sourcePaths.Length == 0)
+            return null;
+
+        var set = new HashSet<string>(sourcePaths.Select(Path.GetFullPath), StringComparer.OrdinalIgnoreCase);
+        Dictionary<string, string>? filtered = null;
+        foreach (var (k, v) in sourceOverrides)
+        {
+            string full = Path.GetFullPath(k);
+            if (set.Contains(full))
+            {
+                filtered ??= new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                filtered[full] = v;
+            }
+        }
+        return filtered;
+    }
+
     /// <summary>Computes the compilation cache key from project file, root directory, project name, or first source path.</summary>
     private static string GetCacheKey(CompilerOptions opts, string? projectName, string[] sourcePaths) =>
         opts.ProjectFilePath ?? opts.RootDirectory ?? projectName ?? (sourcePaths.Length > 0 ? sourcePaths[0] : "default");
 
     /// <summary>Collects per-file wire diagnostics and file-level analysis errors from <paramref name="compilation"/>.</summary>
-    private static CompilerServerFileResult[] BuildFileResults(Compilation compilation)
+    private static List<CompilerServerFileResult> BuildFileResults(Compilation compilation)
     {
         var filesList = compilation.SyntaxTrees.Select(tree => new CompilerServerFileResult(
             tree.FilePath,
@@ -288,7 +537,7 @@ public static class MahoServerDaemon
         foreach (var (path, (errorMsg, isInternal)) in compilation.FileErrors)
             filesList.Add(new CompilerServerFileResult(path, [], errorMsg, isInternal));
 
-        return filesList.ToArray();
+        return filesList;
     }
 
     /// <summary>
@@ -319,17 +568,28 @@ public static class MahoServerDaemon
             string activeKey = hasOverrides ? "editor:" + diskKey : diskKey;
 
             long watchGen = WatchManager.UpdateAndGetCacheGeneration(diskKey, req.WatchPaths);
+            var resolvedRefs = ResolveModuleReferences(
+                opts.ModuleReferences,
+                sourceOverrides: req.SourceOverrides,
+                cacheKey: diskKey);
+
             Compilation? cachedComp = null;
-            if (CompilationCache.TryGetValue(activeKey, out var activeEntry) && activeEntry.WatchGeneration == watchGen)
-                cachedComp = activeEntry.Compilation;
-            else if (hasOverrides && CompilationCache.TryGetValue(diskKey, out var diskEntry) && diskEntry.WatchGeneration == watchGen)
-                cachedComp = diskEntry.Compilation;
+            if (resolvedRefs.Errors.Count == 0)
+            {
+                if (CompilationCache.TryGetValue(activeKey, out var activeEntry) && activeEntry.WatchGeneration == watchGen)
+                    cachedComp = activeEntry.Compilation;
+                else if (hasOverrides && CompilationCache.TryGetValue(diskKey, out var diskEntry) && diskEntry.WatchGeneration == watchGen)
+                    cachedComp = diskEntry.Compilation;
+            }
+
+            compilationOptions = ApplyResolvedEdgeMetadata(compilationOptions, resolvedRefs);
 
             comp = MahoCompiler.AnalyzeFiles(
                 req.SourcePaths,
                 req.RootDirectory ?? opts.RootDirectory,
                 compilationOptions,
                 req.ProjectName,
+                referencedCompilations: resolvedRefs.Compilations,
                 cachedCompilation: cachedComp,
                 sourceOverrides: req.SourceOverrides);
 
@@ -378,7 +638,7 @@ public static class MahoServerDaemon
             ? null
             : JsonSerializer.SerializeToElement(result, JsonOptions);
 
-        var files = BuildFileResults(comp);
+        var files = BuildFileResults(comp).ToArray();
         writer.WriteLine(JsonSerializer.Serialize(new CompilerToolingResponse(true, resultElem, files), JsonOptions));
     }
 

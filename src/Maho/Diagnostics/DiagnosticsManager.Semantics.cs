@@ -501,7 +501,7 @@ internal sealed partial class DiagnosticsManager
         SourceText? source = null) =>
         BuildError("MH0576", $"extern module alias '{aliasName}' is not defined by the compilation references", span, source)
             .WithPrimaryLabel(span, $"'{aliasName}' is not a known compiler module alias", source)
-            .WithHelp($"pass '--reference-project {aliasName}=<path>' (or alias it in .mhpr ProjectsReferenced) before using 'extern alias {aliasName};'")
+            .WithHelp($"pass '--reference {aliasName}=<path>' (or configure Alias: \"{aliasName}\" in project References) before using 'extern alias {aliasName};'")
             .Report();
 
     /// <summary> Reports conflicting trait conformances on the same type definition, base clause, or module. </summary>

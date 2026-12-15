@@ -92,19 +92,27 @@ public static class CommandLine
         bool SourcePathsStdin = false,
         string? ServerPath = null,
         string? CompilerPackagePath = null,
-        IReadOnlyList<string>? WatchPaths = null);
+        IReadOnlyList<string>? WatchPaths = null,
+        bool GlobalUnsafeEnabled = false,
+        string? OutputType = null,
+        string? Optimization = null,
+        string? TargetOS = null,
+        string? TargetArch = null,
+        IReadOnlyList<string>? Defines = null,
+        IReadOnlyList<CompilerModuleReference>? ModuleReferences = null);
 
     // Terminal views contain protocol data only, so mahoc does not load a
     // particular compiler assembly merely to render its response.
     private sealed record CompilerBatchFileResult(string SourcePath, IReadOnlyList<DiagnosticInfo> Diagnostics, string? AnalysisError, bool IsInternalError);
 
-    private sealed class CompilerProjectAnalysisResult(string projectName, CompilerBatchFileResult[] files, string? entryFile, long elapsedTicks, bool hasErrors)
+    private sealed class CompilerProjectAnalysisResult(string projectName, CompilerBatchFileResult[] files, string? entryFile, long elapsedTicks, bool hasErrors, string? compilationKey = null)
     {
         public string ProjectName { get; } = projectName;
         public CompilerBatchFileResult[] Files { get; } = files;
         public string? EntryFile { get; } = entryFile;
         public TimeSpan Elapsed { get; } = TimeSpan.FromTicks(elapsedTicks);
         public bool HasErrors { get; } = hasErrors;
+        public string? CompilationKey { get; } = compilationKey;
     }
 
     private const string AnsiReset = "\u001b[0m";
@@ -326,9 +334,16 @@ public static class CommandLine
             },
             ImplicitTopLevel = cliOptions.ImplicitTopLevel ?? true,
             AllowManaged = cliOptions.AllowManaged ?? true,
+            GlobalUnsafeEnabled = cliOptions.GlobalUnsafeEnabled,
+            OutputType = cliOptions.OutputType,
+            Optimization = cliOptions.Optimization,
+            TargetOS = cliOptions.TargetOS,
+            TargetArch = cliOptions.TargetArch,
+            Defines = cliOptions.Defines ?? [],
             EntryFile = resolvedEntry,
             RootDirectory = rootPath,
             ReferencedProjects = cliOptions.ReferencedProjects ?? [],
+            ModuleReferences = cliOptions.ModuleReferences ?? [],
             GlobalAliases = cliOptions.GlobalAliases ?? new Dictionary<string, string>()
         };
 
@@ -365,7 +380,7 @@ public static class CommandLine
             file.Diagnostics,
             file.AnalysisError,
             file.IsInternalError)).ToArray();
-        return new CompilerProjectAnalysisResult(response.ProjectName, batch, response.EntryFile, response.ElapsedTicks, response.HasErrors);
+        return new CompilerProjectAnalysisResult(response.ProjectName, batch, response.EntryFile, response.ElapsedTicks, response.HasErrors, response.CompilationKey);
     }
 
     /// <summary>Converts an arbitrary project or module name into a valid PascalCase Maho identifier.</summary>
@@ -435,7 +450,8 @@ public static class CommandLine
             hasErrors = analysis.HasErrors,
             errorCount,
             warningCount,
-            pipelineError
+            pipelineError,
+            compilationKey = analysis.CompilationKey
         }, PipeJsonOptions));
     }
 
@@ -684,6 +700,13 @@ public static class CommandLine
         bool noRecurse = false;
         var globalAliases = new Dictionary<string, string>(StringComparer.Ordinal);
         var referencedProjects = new List<string>();
+        var moduleReferences = new List<CompilerModuleReference>();
+        var defines = new List<string>();
+        bool globalUnsafeEnabled = false;
+        string? outputType = null;
+        string? optimization = null;
+        string? targetOS = null;
+        string? targetArch = null;
         string? resultPipeName = null;
         string? projectName = null;
         string? moduleName = null;
@@ -887,6 +910,104 @@ public static class CommandLine
                     referencedProjects.Add(referenceProject!);
                     break;
 
+                case "--reference-compilation":
+                    if (!TryReadValue(args, ref index, argument, out string? compRefSpec, out errorMessage))
+                    {
+                        options = default;
+                        return false;
+                    }
+                    CompilerModuleReference.ParseSpec(compRefSpec!, out bool compExport, out string? compAlias, out string compKey);
+                    moduleReferences.Add(new CompilerModuleReference(CompilerReferenceKind.CachedCompilation, compKey, compAlias, compExport));
+                    break;
+
+                case "--reference-protocol":
+                    if (!TryReadValue(args, ref index, argument, out string? protoRefSpec, out errorMessage))
+                    {
+                        options = default;
+                        return false;
+                    }
+                    CompilerModuleReference.ParseSpec(protoRefSpec!, out bool protoExport, out string? protoAlias, out string protoPath);
+                    moduleReferences.Add(new CompilerModuleReference(CompilerReferenceKind.ProtocolMetadata, protoPath, protoAlias, protoExport));
+                    break;
+
+                case "--reference":
+                case "-r":
+                    if (!TryReadValue(args, ref index, argument, out string? metaRefSpec, out errorMessage))
+                    {
+                        options = default;
+                        return false;
+                    }
+                    CompilerModuleReference.ParseSpec(metaRefSpec!, out bool metaExport, out string? metaAlias, out string metaPath);
+                    moduleReferences.Add(new CompilerModuleReference(CompilerReferenceKind.NativeMetadata, metaPath, metaAlias, metaExport));
+                    break;
+
+                case "--define":
+                    if (!TryReadValue(args, ref index, argument, out string? defVal, out errorMessage))
+                    {
+                        options = default;
+                        return false;
+                    }
+                    defines.Add(defVal!);
+                    break;
+
+                case string arg when arg.StartsWith("--define=", StringComparison.OrdinalIgnoreCase):
+                    defines.Add(arg["--define=".Length..]);
+                    break;
+
+                case "--output-type":
+                    if (!TryReadValue(args, ref index, argument, out outputType, out errorMessage))
+                    {
+                        options = default;
+                        return false;
+                    }
+                    break;
+
+                case "--optimization":
+                    if (!TryReadValue(args, ref index, argument, out optimization, out errorMessage))
+                    {
+                        options = default;
+                        return false;
+                    }
+                    break;
+
+                case "-O0" or "-O1" or "-O2" or "-O3" or "-Os" or "-Oz":
+                    optimization = argument[1..];
+                    break;
+
+                case "--target-os":
+                    if (!TryReadValue(args, ref index, argument, out targetOS, out errorMessage))
+                    {
+                        options = default;
+                        return false;
+                    }
+                    break;
+
+                case "--target-arch":
+                    if (!TryReadValue(args, ref index, argument, out targetArch, out errorMessage))
+                    {
+                        options = default;
+                        return false;
+                    }
+                    break;
+
+                case "--global-unsafe":
+                    globalUnsafeEnabled = true;
+                    break;
+
+                case string arg when arg.StartsWith("--global-unsafe=", StringComparison.OrdinalIgnoreCase):
+                    string unsafeStr = arg[(arg.IndexOf('=') + 1)..];
+                    if (bool.TryParse(unsafeStr, out bool parsedUnsafe))
+                    {
+                        globalUnsafeEnabled = parsedUnsafe;
+                    }
+                    else
+                    {
+                        options = default;
+                        errorMessage = $"Invalid value '{unsafeStr}' for --global-unsafe. Expected 'true' or 'false'.";
+                        return false;
+                    }
+                    break;
+
                 case "--server-path":
                 case "--compiler-server-path":
                     if (!TryReadValue(args, ref index, argument, out serverPath, out errorMessage))
@@ -1034,7 +1155,14 @@ public static class CommandLine
             sourcePathsStdin,
             serverPath,
             compilerPackagePath,
-            watchPaths.Count > 0 ? watchPaths : null);
+            watchPaths.Count > 0 ? watchPaths : null,
+            globalUnsafeEnabled,
+            outputType,
+            optimization,
+            targetOS,
+            targetArch,
+            defines.Count > 0 ? defines : null,
+            moduleReferences.Count > 0 ? moduleReferences : null);
 
         errorMessage = null;
         return true;
@@ -1190,7 +1318,15 @@ public static class CommandLine
         writer.WriteLine("  --server-path <path>                                        Compiler server executable; defaults beside mahoc.");
         writer.WriteLine("  --compiler-package <path>                                   Compiler package directory or compiler.json manifest.");
         writer.WriteLine("  --shutdown-servers                                          Stop all compiler daemons owned by this user.");
-        writer.WriteLine("  --reference-project [Alias=]<path>                          Referenced project metadata/source path with optional extern alias.");
+        writer.WriteLine("  -r, --reference [export:][Alias=]<path>                    Native metadata symbol-table reference.");
+        writer.WriteLine("  --reference-protocol [export:][Alias=]<path>               Canonical compiler protocol metadata table reference.");
+        writer.WriteLine("  --reference-compilation [export:][Alias=]<key>              Upstream cached compilation key owned by maho-server.");
+        writer.WriteLine("  --define <KEY[=VAL]>                                        Define a conditional compilation symbol.");
+        writer.WriteLine("  --output-type <bin|lib>                                     Output artifact kind hint.");
+        writer.WriteLine("  --optimization <level>, -O0..-O3                            Optimization level hint.");
+        writer.WriteLine("  --target-os <os>                                            Optional target OS hint (linux|windows|macos|host).");
+        writer.WriteLine("  --target-arch <arch>                                        Optional target CPU architecture hint (x64|arm64|host).");
+        writer.WriteLine("  --global-unsafe[=true|false]                                Allow unsafe operations module-wide.");
         writer.WriteLine("  --entry <file>                                              Specify the explicit entry point source file.");
         writer.WriteLine("  --alias <name=target>                                       Define a global type alias (e.g. 'int32=Std.Int32').");
         writer.WriteLine("  --diagnostics [pretty|text|json] (-o|--output) <file|->     Write diagnostics to a file or stderr (default: pretty).");

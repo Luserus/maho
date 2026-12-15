@@ -436,9 +436,13 @@ public sealed class LspStdioHost
         try
         {
             var project = ResolveProject(filePath);
-            var overrides = BuildProjectOverrides(project.SourcePaths, filePath);
+            var overrides = BuildProjectOverrides(project, filePath);
             string[] watchPaths = CollectWatchPaths(project, filePath);
             _ = EnsureWatchRegisteredAsync(project.TargetVersion, watchPaths, ct);
+
+            var effectiveOptions = project.ModuleReferences is { Count: > 0 } && project.Options.ModuleReferences.Count == 0
+                ? project.Options with { ModuleReferences = project.ModuleReferences }
+                : project.Options;
 
             var request = new CompilerToolingRequest(
                 CompilerProtocol.Version,
@@ -450,7 +454,7 @@ public sealed class LspStdioHost
                 project.ModuleName,
                 project.RootDirectory,
                 project.SourcePaths,
-                project.Options,
+                effectiveOptions,
                 CheckOnly: true,
                 SourceOverrides: overrides,
                 WatchPaths: watchPaths);
@@ -505,7 +509,32 @@ public sealed class LspStdioHost
             paths.Add(project.RootDirectory);
         if (!string.IsNullOrWhiteSpace(focusFilePath))
             paths.Add(focusFilePath);
-        return [.. paths];
+        CollectReferenceWatchPaths(project.ModuleReferences ?? project.Options.ModuleReferences, paths, new HashSet<string>(StringComparer.OrdinalIgnoreCase));
+        return [.. paths.Distinct(StringComparer.OrdinalIgnoreCase)];
+    }
+
+    /// <summary> Collects watch paths from upstream module inputs recursively for LSP cache invalidation. </summary>
+    private static void CollectReferenceWatchPaths(
+        IReadOnlyList<CompilerModuleReference>? references,
+        List<string> destination,
+        HashSet<string> visitedKeys)
+    {
+        if (references is not { Count: > 0 })
+            return;
+
+        foreach (var r in references)
+        {
+            if (r.ModuleInput is not { } input || !visitedKeys.Add(input.CompilationKey))
+                continue;
+
+            if (input.WatchPaths is { Length: > 0 })
+                destination.AddRange(input.WatchPaths);
+            destination.AddRange(input.SourcePaths);
+            if (!string.IsNullOrWhiteSpace(input.RootDirectory))
+                destination.Add(input.RootDirectory);
+
+            CollectReferenceWatchPaths(input.Options.ModuleReferences, destination, visitedKeys);
+        }
     }
 
     /// <summary>Ensures a shared daemon watch subscription exists for <paramref name="targetVersion"/> and registers <paramref name="watchPaths"/>.</summary>
@@ -539,17 +568,18 @@ public sealed class LspStdioHost
         }
     }
 
-    /// <summary>Builds a map of unsaved open editor buffer overrides matching files in the current project or focus path.</summary>
-    private Dictionary<string, string>? BuildProjectOverrides(string[] sourcePaths, string focusPath)
+    /// <summary>Builds a map of unsaved open editor buffer overrides matching files in the current project, dependencies, or focus path.</summary>
+    private Dictionary<string, string>? BuildProjectOverrides(CompilerProjectContext project, string focusPath)
     {
         if (openDocuments.IsEmpty)
             return null;
 
         Dictionary<string, string>? map = null;
-        var pathSet = new HashSet<string>(sourcePaths.Select(Path.GetFullPath), StringComparer.OrdinalIgnoreCase)
+        var pathSet = new HashSet<string>(project.SourcePaths.Select(Path.GetFullPath), StringComparer.OrdinalIgnoreCase)
         {
             Path.GetFullPath(focusPath)
         };
+        CollectReferenceSourcePaths(project.ModuleReferences ?? project.Options.ModuleReferences, pathSet, new HashSet<string>(StringComparer.OrdinalIgnoreCase));
 
         foreach (var (docPath, text) in openDocuments)
         {
@@ -561,6 +591,27 @@ public sealed class LspStdioHost
         }
 
         return map;
+    }
+
+    /// <summary> Collects source paths from transitive referenced module inputs so unsaved dependency edits propagate cleanly. </summary>
+    private static void CollectReferenceSourcePaths(
+        IReadOnlyList<CompilerModuleReference>? references,
+        HashSet<string> pathSet,
+        HashSet<string> visitedKeys)
+    {
+        if (references is not { Count: > 0 })
+            return;
+
+        foreach (var r in references)
+        {
+            if (r.ModuleInput is not { } input || !visitedKeys.Add(input.CompilationKey))
+                continue;
+
+            foreach (string src in input.SourcePaths)
+                pathSet.Add(Path.GetFullPath(src));
+
+            CollectReferenceSourcePaths(input.Options.ModuleReferences, pathSet, visitedKeys);
+        }
     }
 
     /// <summary>Publishes <c>textDocument/publishDiagnostics</c> for each analyzed file, clears stale URIs, and refreshes CodeLens.</summary>

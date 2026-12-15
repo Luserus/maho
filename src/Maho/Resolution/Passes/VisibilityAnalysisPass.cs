@@ -150,6 +150,46 @@ internal sealed class VisibilityAnalysisPass : ResolutionPass
                     CheckExpression(initExpr, isAssignmentLhs: false);
             }
         }
+
+        // 7. Validate top-level executable statements
+        foreach (var tree in context.SyntaxTrees)
+        {
+            if (tree.Root is CompilationUnit unit && unit.EnablesTopLevelStatements)
+            {
+                currentType = null;
+                currentExtension = null;
+                currentCallable = null;
+                currentScope = context.GlobalScope;
+                currentSource = tree.SourceText;
+                CheckTopLevelStatements(unit.Members);
+            }
+        }
+    }
+
+    /// <summary> Checks top-level executable statements for accessibility violations. </summary>
+    private void CheckTopLevelStatements(IReadOnlyList<TopLevel> members)
+    {
+        foreach (var member in members)
+        {
+            switch (member)
+            {
+                case TopLevelExpressionStatement exprStmt:
+                    CheckExpression(exprStmt.Expression, isAssignmentLhs: false);
+                    break;
+                case TopLevelVariableDeclaration varStmt:
+                    if (varStmt.Declaration.Type is not null)
+                        CheckTypeSyntaxAccessibility(varStmt.Declaration.Type);
+                    if (varStmt.Declaration.Declarator.Initializer?.Initializer is { } initExpr)
+                        CheckExpression(initExpr, isAssignmentLhs: false);
+                    break;
+                case TopLevelReturnStatement retStmt when retStmt.Statement.Expression is { } retExpr:
+                    CheckExpression(retExpr, isAssignmentLhs: false);
+                    break;
+                case TopLevelThrowStatement throwStmt when throwStmt.Statement.Expression is { } throwExpr:
+                    CheckExpression(throwExpr, isAssignmentLhs: false);
+                    break;
+            }
+        }
     }
 
     /// <summary>
@@ -253,10 +293,11 @@ internal sealed class VisibilityAnalysisPass : ResolutionPass
                 break;
 
             case CallExpression call:
-                if (context.ResolvedTree.TryGetReference(call, out var callTargetHandle))
+                if ((context.ResolvedTree.TryGetReference(call, out var callTargetHandle) ||
+                     context.ResolvedTree.TryGetReference(call.Callee, out callTargetHandle)) &&
+                    context.GetSymbol(callTargetHandle) is { } targetCallable)
                 {
-                    if (context.GetSymbol(callTargetHandle) is { } targetCallable)
-                        CheckSymbolAccessibility(targetCallable, call.GetSpan() ?? default);
+                    CheckSymbolAccessibility(targetCallable, call.GetSpan() ?? default);
                 }
                 CheckExpression(call.Callee, isAssignmentLhs: false);
                 foreach (var arg in call.Arguments)
@@ -396,7 +437,7 @@ internal sealed class VisibilityAnalysisPass : ResolutionPass
                 if (context.ResolvedTree.TryGetReference(named, out var namedH))
                 {
                     var sym = context.GetSymbol(namedH);
-                    if (sym is FieldSymbol or GlobalVariableSymbol)
+                    if (sym is FieldSymbol or GlobalVariableSymbol or FunctionSymbol or ConstantSymbol)
                         CheckSymbolAccessibility(sym, named.GetSpan() ?? default);
                 }
                 break;
@@ -808,6 +849,8 @@ internal sealed class VisibilityAnalysisPass : ResolutionPass
     /// </summary>
     private static SymbolHandle? GetDeclaringTypeHandle(Symbol symbol) => symbol switch
     {
+        LocalFunctionSymbol => null,
+        LocalTypeSymbol => null,
         MethodSymbol m => m.Parent,
         FieldSymbol f => f.Parent,
         PropertySymbol p => p.Parent,

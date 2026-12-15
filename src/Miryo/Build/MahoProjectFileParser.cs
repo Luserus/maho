@@ -171,6 +171,9 @@ public sealed class MahoProjectFileParser
         bool? globalUnsafeEnabled = null;
         bool? warningsAsErrors = null;
         string? optimization = null;
+        string? targetOS = null;
+        string? targetArch = null;
+        ProjectReferenceEntry[] references = [];
         string[] defines = [];
         Dictionary<string, string> globalAliases = [];
         string[] compilerArgs = [];
@@ -234,6 +237,18 @@ public sealed class MahoProjectFileParser
                 case "CompilerArgs":
                     compilerArgs = ParseStringArray("for CompilerArgs in Shared");
                     break;
+                case "TargetOS":
+                    targetOS = ParseString("for TargetOS in Shared");
+                    break;
+                case "TargetArch":
+                    targetArch = ParseString("for TargetArch in Shared");
+                    break;
+                case "References":
+                case "ProjectsReferenced":
+                    if (references.Length > 0)
+                        throw Error("Shared project references cannot be specified more than once.");
+                    references = ParseReferencesArray($"for {key} in Shared");
+                    break;
                 default:
                     throw Error($"Unknown property '{key}' in Shared.");
             }
@@ -258,7 +273,10 @@ public sealed class MahoProjectFileParser
             Optimization = optimization,
             Defines = defines,
             GlobalAliases = globalAliases,
-            CompilerArgs = compilerArgs
+            CompilerArgs = compilerArgs,
+            TargetOS = targetOS,
+            TargetArch = targetArch,
+            References = references
         };
     }
 
@@ -277,6 +295,8 @@ public sealed class MahoProjectFileParser
         bool? allowManaged = null;
         bool? warningsAsErrors = null;
         string? optimization = null;
+        string? targetOS = null;
+        string? targetArch = null;
         string? targetDirectory = null;
         string? binDirectory = null;
         ProjectReferenceEntry[] references = [];
@@ -365,6 +385,12 @@ public sealed class MahoProjectFileParser
                 case "Sources":
                     sources = ParseSourcesConfiguration("for Sources");
                     break;
+                case "TargetOS":
+                    targetOS = ParseString("for TargetOS");
+                    break;
+                case "TargetArch":
+                    targetArch = ParseString("for TargetArch");
+                    break;
                 default:
                     throw Error($"Unknown project property '{propName}'.");
             }
@@ -386,6 +412,8 @@ public sealed class MahoProjectFileParser
             AllowManaged = allowManaged,
             WarningsAsErrors = warningsAsErrors,
             Optimization = optimization,
+            TargetOS = targetOS,
+            TargetArch = targetArch,
             TargetDirectory = targetDirectory,
             BinDirectory = binDirectory,
             References = references,
@@ -788,13 +816,39 @@ public sealed class MahoProjectFileParser
     private static bool CanStartIdentifier(char character) => char.IsLetter(character) || character is '_';
 
     /// <summary> Creates a <see cref="MahoProjectParseException"/> anchored at the current cursor offset. </summary>
-    private MahoProjectParseException Error(string message) => new(message, current);
+    private MahoProjectParseException Error(string message)
+    {
+        int line = 1;
+        int col = 1;
+        int limit = Math.Min(current, text.Length);
+        for (int i = 0; i < limit; i++)
+        {
+            if (text[i] == '\n')
+            {
+                line++;
+                col = 1;
+            }
+            else if (text[i] != '\r')
+            {
+                col++;
+            }
+        }
+        return new(message, current, line, col);
+    }
 }
 
 public sealed class MahoProjectParseException : Exception
 {
     public int Position { get; }
+    public int Line { get; }
+    public int Column { get; }
 
-    /// <summary> Initializes a parse exception with a diagnostic message and zero-based character position. </summary>
-    public MahoProjectParseException(string message, int position) : base($"{message} (at character {position}).") => Position = position;
+    /// <summary> Initializes a parse exception with a diagnostic message and source position. </summary>
+    public MahoProjectParseException(string message, int position, int line = 1, int column = 1)
+        : base($"{message} (line {line}, column {column}, at character {position}).")
+    {
+        Position = position;
+        Line = line;
+        Column = column;
+    }
 }

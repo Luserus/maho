@@ -271,6 +271,59 @@ public sealed class Compilation
     }
 
     /// <summary>
+    /// Hydrates a read-only <see cref="Compilation"/> from an external or protocol <see cref="Maho.Metadata.ISymbolMetadataProvider"/>.
+    /// </summary>
+    public static Compilation FromMetadata(
+        Maho.Metadata.ISymbolMetadataProvider provider,
+        IReadOnlyList<Compilation>? referencedCompilations = null,
+        CompilationOptions? options = null) =>
+        Maho.Metadata.MetadataContextBuilder.BuildCompilation(provider, referencedCompilations, options);
+
+    /// <summary>
+    /// Analyzes <paramref name="filePaths"/> using unified <see cref="MetadataOrProjectReference"/> inputs
+    /// (live <see cref="CompilationReference"/> and/or <see cref="SymbolMetadataReference"/>).
+    /// </summary>
+    public static Compilation FromReferences(
+        IEnumerable<string> filePaths,
+        IReadOnlyList<MetadataOrProjectReference> references,
+        string? projectName = null,
+        CompilationOptions? options = null,
+        Compilation? cachedCompilation = null,
+        IReadOnlyDictionary<string, string>? sourceOverrides = null)
+    {
+        ArgumentNullException.ThrowIfNull(references);
+        options ??= CompilationOptions.Default;
+
+        var resolvedComps = new List<Compilation>(references.Count);
+        var aliases = new List<string?>(references.Count);
+        var exports = new List<bool>(references.Count);
+
+        foreach (var reference in references)
+        {
+            Compilation depComp = reference switch
+            {
+                CompilationReference cr => cr.Compilation,
+                SymbolMetadataReference smr => FromMetadata(smr.MetadataProvider, resolvedComps),
+                _ => throw new NotSupportedException($"Unsupported reference type: {reference.GetType().Name}")
+            };
+
+            resolvedComps.Add(depComp);
+            aliases.Add(reference.AliasSpec);
+            exports.Add(reference.Export);
+        }
+
+        var effectiveOptions = references.Count > 0
+            ? options with
+            {
+                ReferencedAliases = aliases,
+                ReferencedExports = exports
+            }
+            : options;
+
+        return FromFiles(filePaths, projectName, effectiveOptions, resolvedComps, cachedCompilation, sourceOverrides);
+    }
+
+    /// <summary>
     /// Creates a compilation from a single in-memory source string, with optional cached compilation reuse.
     /// </summary>
     /// <param name="source">The in-memory source text string.</param>

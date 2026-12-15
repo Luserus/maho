@@ -232,6 +232,9 @@ public sealed partial class SemanticModel
 
         var defSyntax = GetSymbolDeclarationSyntax(symbol);
         var defSource = defSyntax?.GetSource();
+        if (defSyntax is null && !Compilation.Context.IsDeclaredInCurrentProject(ResolutionContext.GetHandle(symbol)))
+            return null;
+
         string defPath = defSource?.FilePath ?? SyntaxTree.FilePath;
         var defSpan = defSyntax?.GetSpan() ?? default;
         var nameSpan = GetSymbolNameSpan(symbol) ?? defSpan;

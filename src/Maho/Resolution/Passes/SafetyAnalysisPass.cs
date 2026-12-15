@@ -27,7 +27,8 @@ internal sealed class SafetyAnalysisPass : ResolutionPass
     public override void Resolve(ResolutionContext context)
     {
         this.context = context;
-        unsafeDepth = 0;
+        int baseUnsafe = context.Options.GlobalUnsafeEnabled ? 1 : 0;
+        unsafeDepth = baseUnsafe;
         reportedSites.Clear();
 
         // 1. Top-level statements
@@ -36,7 +37,7 @@ internal sealed class SafetyAnalysisPass : ResolutionPass
             if (tree.Root is CompilationUnit unit && unit.EnablesTopLevelStatements)
             {
                 currentSource = tree.SourceText;
-                unsafeDepth = 0;
+                unsafeDepth = baseUnsafe;
                 CheckTopLevelStatements(unit.Members);
             }
         }
@@ -47,7 +48,7 @@ internal sealed class SafetyAnalysisPass : ResolutionPass
             if (constant.Syntax is { } syntax)
             {
                 currentSource = syntax.GetSource();
-                unsafeDepth = (HasUnsafeModifier(syntax.Modifiers) || IsContainingTypeUnsafe(constant.Parent)) ? 1 : 0;
+                unsafeDepth = (baseUnsafe > 0 || HasUnsafeModifier(syntax.Modifiers) || IsContainingTypeUnsafe(constant.Parent)) ? 1 : 0;
                 CheckExpression(syntax.Value, isAssignmentLhs: false);
             }
         }
@@ -58,7 +59,7 @@ internal sealed class SafetyAnalysisPass : ResolutionPass
             if (global.Syntax is { } syntax)
             {
                 currentSource = syntax.GetSource();
-                unsafeDepth = HasUnsafeModifier(syntax.Modifiers) ? 1 : 0;
+                unsafeDepth = (baseUnsafe > 0 || HasUnsafeModifier(syntax.Modifiers)) ? 1 : 0;
                 if (syntax.Declarator.Initializer?.Initializer is { } initExpr)
                     CheckExpression(initExpr, isAssignmentLhs: false);
             }
@@ -70,7 +71,7 @@ internal sealed class SafetyAnalysisPass : ResolutionPass
             if (field.Syntax is { } syntax)
             {
                 currentSource = syntax.GetSource();
-                unsafeDepth = (HasUnsafeModifier(syntax.Modifiers) || IsContainingTypeUnsafe(field.Parent)) ? 1 : 0;
+                unsafeDepth = (baseUnsafe > 0 || HasUnsafeModifier(syntax.Modifiers) || IsContainingTypeUnsafe(field.Parent)) ? 1 : 0;
                 if (syntax.Declarator.Initializer?.Initializer is { } initExpr)
                     CheckExpression(initExpr, isAssignmentLhs: false);
             }
@@ -82,7 +83,7 @@ internal sealed class SafetyAnalysisPass : ResolutionPass
             if (fn.Syntax is { Body: { } body } syntax && body is not FunctionEmptyBody)
             {
                 currentSource = syntax.GetSource();
-                unsafeDepth = (fn.Flags.HasFlag(FunctionFlags.Unsafe) || fn.Flags.HasFlag(FunctionFlags.UnsafeOnly)) ? 1 : 0;
+                unsafeDepth = (baseUnsafe > 0 || fn.Flags.HasFlag(FunctionFlags.Unsafe) || fn.Flags.HasFlag(FunctionFlags.UnsafeOnly)) ? 1 : 0;
                 CheckFunctionBody(body);
             }
         }
@@ -94,7 +95,7 @@ internal sealed class SafetyAnalysisPass : ResolutionPass
             {
                 currentSource = syntax.GetSource();
                 bool typeUnsafe = IsParentUnsafe(method.Parent);
-                unsafeDepth = (typeUnsafe || method.Flags.HasFlag(FunctionFlags.Unsafe) || method.Flags.HasFlag(FunctionFlags.UnsafeOnly)) ? 1 : 0;
+                unsafeDepth = (baseUnsafe > 0 || typeUnsafe || method.Flags.HasFlag(FunctionFlags.Unsafe) || method.Flags.HasFlag(FunctionFlags.UnsafeOnly)) ? 1 : 0;
 
                 if (syntax.Signature.BaseClause is { } baseClause)
                 {
@@ -116,7 +117,8 @@ internal sealed class SafetyAnalysisPass : ResolutionPass
             if (prop.Syntax is { } syntax)
             {
                 currentSource = syntax.GetSource();
-                bool propOrTypeUnsafe = IsParentUnsafe(prop.Parent)
+                bool propOrTypeUnsafe = baseUnsafe > 0
+                    || IsParentUnsafe(prop.Parent)
                     || prop.Flags.HasFlag(FunctionFlags.Unsafe)
                     || prop.Flags.HasFlag(FunctionFlags.UnsafeOnly);
 

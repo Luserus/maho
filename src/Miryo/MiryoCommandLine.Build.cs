@@ -363,86 +363,95 @@ public static partial class MiryoCommandLine
                 mahocArgs.Add(project.TargetDirectory);
             }
 
-            // If there are referenced projects, build them first
-            foreach (var refEntry in project.References)
-            {
-                string refPath = Path.IsPathRooted(refEntry.Path)
-                    ? refEntry.Path
-                    : Path.GetFullPath(Path.Combine(project.ProjectDirectory, refEntry.Path));
+            var compiledKeysByProjectFile = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
-                if (!File.Exists(refPath) && !Directory.Exists(refPath))
+            // Build upstream dependencies in topological order and collect maho-server CompilationKeys
+            if (project.References.Count > 0 || project.ProjectsReferenced.Count > 0)
+            {
+                ProjectDependencyGraph graph;
+                try
+                {
+                    graph = ProjectDependencyGraph.BuildFromRoot(project);
+                }
+                catch (Exception ex)
                 {
                     configurationTimer.Stop();
                     CompletePipelineStage(stdout, success: false, configurationTimer.Elapsed, useColors);
                     stdout.Flush();
                     stderr.WriteLine();
                     stderr.WriteLine("project:");
-                    stderr.WriteLine($"{FormatError("error", useColors)}: referenced project not found: {refPath}");
+                    stderr.WriteLine($"{FormatError("error", useColors)}: {ex.Message}");
                     stderr.Flush();
                     stdout.WriteLine();
                     stdout.WriteLine($"build {FormatFailed("failed", useColors)} in {FormatElapsed(buildTimer.Elapsed)}");
                     stdout.WriteLine();
                     stdout.WriteLine("errors: 1, warnings: 0");
                     stdout.Flush();
-
                     return 1;
                 }
 
-                var refArgs = new List<string> { refPath };
-
-                if (colorMode is not null)
+                string canonicalRootPath = Path.GetFullPath(project.ProjectFilePath);
+                foreach (var tier in graph.Tiers)
                 {
-                    refArgs.Add("--color");
-                    refArgs.Add(colorMode);
+                    foreach (var depProj in tier)
+                    {
+                        string canonicalDepPath = Path.GetFullPath(depProj.ProjectFilePath);
+                        if (string.Equals(canonicalDepPath, canonicalRootPath, StringComparison.OrdinalIgnoreCase))
+                            continue;
+
+                        string depVersion = hasExplicitCliVersion
+                            ? invocation!.TargetVersion
+                            : (depProj.ToolchainVersion is not null ? MahoPaths.NormalizeVersion(depProj.ToolchainVersion) : baseVersion);
+                        var (depMahoc, depServer, depPackage) = ResolveCompilerToolchain(depVersion, config, effectiveToolchain);
+                        if (depMahoc is null)
+                        {
+                            configurationTimer.Stop();
+                            CompletePipelineStage(stdout, success: false, configurationTimer.Elapsed, useColors);
+                            stdout.Flush();
+                            stderr.WriteLine($"{FormatError("error", useColors)}: could not locate 'mahoc' compiler executable for dependency '{depProj.ProjectName}' (toolchain v{depVersion}).");
+                            stderr.Flush();
+                            return 1;
+                        }
+
+                        string depOutDir = depProj.TargetDirectory ?? outputDir ?? Path.Combine(depProj.ProjectDirectory, "target");
+                        var depResult = CompileProject(
+                            depMahoc,
+                            depProj,
+                            depOutDir,
+                            checkOnly,
+                            stopAtIl,
+                            useColors,
+                            depServer,
+                            depPackage,
+                            compiledKeysByProjectFile);
+
+                        if (!depResult.Success)
+                        {
+                            configurationTimer.Stop();
+                            CompletePipelineStage(stdout, success: false, configurationTimer.Elapsed, useColors);
+                            stdout.Flush();
+                            if (!string.IsNullOrWhiteSpace(depResult.Diagnostics))
+                            {
+                                stderr.WriteLine();
+                                stderr.WriteLine($"compiler errors in dependency '{depProj.ProjectFilePath}':");
+                                stderr.WriteLine(depResult.Diagnostics.TrimEnd());
+                                stderr.Flush();
+                            }
+                            stdout.WriteLine();
+                            stdout.WriteLine($"build {FormatFailed("failed", useColors)} in {FormatElapsed(buildTimer.Elapsed)}");
+                            stdout.WriteLine();
+                            stdout.WriteLine($"errors: {depResult.ErrorCount}, warnings: {depResult.WarningCount}");
+                            stdout.Flush();
+                            return 1;
+                        }
+
+                        compiledKeysByProjectFile[canonicalDepPath] = depResult.CompilationKey ?? canonicalDepPath;
+                    }
                 }
-
-                int refExit = ExecuteBuild([.. refArgs], stdout, stderr, checkOnly, invocation, effectiveToolchain);
-
-                if (refExit != 0)
-                    return refExit;
             }
 
-            if (project.EntryFile is not null)
-            {
-                mahocArgs.Add("--entry");
-                mahocArgs.Add(project.EntryFile);
-            }
+            AppendProjectCompilerArgs(mahocArgs, project, compiledKeysByProjectFile);
 
-            mahocArgs.Add($"--implicit-toplevel={(project.ImplicitTopLevel ? "true" : "false")}");
-            mahocArgs.Add($"--allow-managed={(project.AllowManaged ? "true" : "false")}");
-
-            if (project.WarningsAsErrors)
-                mahocArgs.Add("--warnings-as-errors");
-
-            foreach (var (aliasName, target) in project.GlobalAliases)
-            {
-                mahocArgs.Add("--alias");
-                mahocArgs.Add($"{aliasName}={target}");
-            }
-
-            foreach (var refEntry in project.References)
-            {
-                string referencePath = Path.IsPathRooted(refEntry.Path)
-                    ? refEntry.Path
-                    : Path.GetFullPath(Path.Combine(project.ProjectDirectory, refEntry.Path));
-                mahocArgs.Add("--reference-project");
-                mahocArgs.Add(refEntry.Alias is not null ? $"{refEntry.Alias}={referencePath}" : referencePath);
-            }
-
-            foreach (string extraArg in project.CompilerArgs)
-                mahocArgs.Add(extraArg);
-
-            mahocArgs.Add("--project-name");
-            mahocArgs.Add(project.ProjectName);
-            mahocArgs.Add("--module-name");
-            mahocArgs.Add(project.ModuleName);
-            mahocArgs.Add("--project-directory");
-            mahocArgs.Add(project.ProjectDirectory);
-            foreach (string watchPath in CollectProjectWatchPaths(project))
-            {
-                mahocArgs.Add("--watch");
-                mahocArgs.Add(watchPath);
-            }
             mahocArgs.Add("--source-paths-stdin");
             explicitSourcePaths = [.. project.SourceFiles];
         }
@@ -838,11 +847,14 @@ public static partial class MiryoCommandLine
 
         int totalPlanCount = plan.Count;
         int totalWorkspaceProjects = workspace.Projects.Count;
-        int skippedCount = totalWorkspaceProjects - totalPlanCount;
+        var workspaceMemberSet = new HashSet<MahoProject>(workspace.Projects);
+        int plannedMemberCount = plan.Count(x => workspaceMemberSet.Contains(x.Project));
+        int skippedCount = Math.Max(0, totalWorkspaceProjects - plannedMemberCount);
         int succeededCount = 0;
         int failedCount = 0;
         int totalErrors = 0;
         int totalWarnings = 0;
+        var compiledKeysByProjectFile = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
         var perWorkspaceStats = new Dictionary<string, (int Succeeded, int Skipped, int Failed)>(StringComparer.OrdinalIgnoreCase);
         void RecordWorkspaceStat(MahoProject proj, int succDelta, int skipDelta, int failDelta)
@@ -948,7 +960,8 @@ public static partial class MiryoCommandLine
                 stopAtIl,
                 useColors,
                 projServer,
-                projCompiler);
+                projCompiler,
+                compiledKeysByProjectFile);
 
             CompletePipelineStage(stdout, success: compileResult.Success, compileResult.CompileElapsed, useColors);
 
@@ -970,6 +983,8 @@ public static partial class MiryoCommandLine
             {
                 succeededCount++;
                 RecordWorkspaceStat(project, 1, 0, 0);
+                compiledKeysByProjectFile[Path.GetFullPath(project.ProjectFilePath)] =
+                    compileResult.CompilationKey ?? Path.GetFullPath(project.ProjectFilePath);
             }
 
             if (!string.IsNullOrWhiteSpace(compileResult.Diagnostics))

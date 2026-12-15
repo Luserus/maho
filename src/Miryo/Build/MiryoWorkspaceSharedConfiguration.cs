@@ -46,4 +46,13 @@ public sealed class MiryoWorkspaceSharedConfiguration
 
     /// <summary> Additional compiler arguments merged into member projects. </summary>
     public string[] CompilerArgs { get; init; } = [];
+
+    /// <summary> Optional target OS hint inherited by member projects. </summary>
+    public string? TargetOS { get; init; }
+
+    /// <summary> Optional target CPU architecture hint inherited by member projects. </summary>
+    public string? TargetArch { get; init; }
+
+    /// <summary> Shared project references inherited by member projects. </summary>
+    public ProjectReferenceEntry[] References { get; init; } = [];
 }

@@ -104,7 +104,7 @@ public sealed class MiryoWorkspace
             ? Path.GetFullPath(binDir)
             : Path.GetFullPath(Path.Combine(workspaceDirectory, binDir));
 
-        DependencyGraph = new ProjectDependencyGraph(projects);
+        DependencyGraph = new ProjectDependencyGraph(projects, resolveExternalReferences: true);
     }
 
     /// <summary> Finds a direct or nested child workspace by name. </summary>

@@ -18,6 +18,67 @@ public enum CompilerDiagnosticFormat : byte { Pretty, Short, Json }
 public enum CompilerDiagnosticSeverity : byte { Info, Warning, Error }
 public enum CompilerDiagnosticLabelStyle : byte { Primary, Secondary, Context }
 
+public enum CompilerReferenceKind : byte
+{
+    CachedCompilation,
+    ModuleInputs,
+    ProtocolMetadata,
+    NativeMetadata
+}
+
+/// <summary> Self-contained module compilation inputs supplied by a build system without exposing project files. </summary>
+public sealed record CompilerModuleInput(
+    string CompilationKey,
+    string ProjectName,
+    string ModuleName,
+    string RootDirectory,
+    string[] SourcePaths,
+    CompilerOptions Options,
+    string[]? WatchPaths = null);
+
+/// <summary> Reference edge passed to the compiler or daemon pointing to an upstream compilation, module input, or metadata table. </summary>
+public sealed record CompilerModuleReference(
+    CompilerReferenceKind Kind,
+    string IdentifierOrPath,
+    string? Alias = null,
+    bool Export = false,
+    CompilerModuleInput? ModuleInput = null)
+{
+    /// <summary> Formats a CLI reference spec preserving optional <c>export:</c> and <c>Alias=</c> qualifiers. </summary>
+    public string FormatSpec()
+    {
+        string body = string.IsNullOrWhiteSpace(Alias) ? IdentifierOrPath : $"{Alias}={IdentifierOrPath}";
+        return Export ? $"export:{body}" : body;
+    }
+
+    /// <summary> Parses a reference spec formatted as <c>[export:][Alias=]&lt;target&gt;</c>. </summary>
+    public static void ParseSpec(string spec, out bool export, out string? alias, out string target)
+    {
+        string remaining = spec.Trim();
+        export = false;
+        if (remaining.StartsWith("export:", StringComparison.OrdinalIgnoreCase))
+        {
+            export = true;
+            remaining = remaining["export:".Length..].Trim();
+        }
+
+        int eqIndex = remaining.IndexOf('=');
+        if (eqIndex > 0)
+        {
+            string candidate = remaining[..eqIndex].Trim();
+            if (candidate.Length > 0 && !candidate.Contains('/') && !candidate.Contains('\\'))
+            {
+                alias = candidate;
+                target = remaining[(eqIndex + 1)..].Trim();
+                return;
+            }
+        }
+
+        alias = null;
+        target = remaining;
+    }
+}
+
 public sealed record CompilerOptions
 {
     public CompilerDiagnosticColorMode ColorMode { get; init; } = CompilerDiagnosticColorMode.Auto;
@@ -27,8 +88,15 @@ public sealed record CompilerOptions
     public string? EntryFile { get; init; }
     public bool ImplicitTopLevel { get; init; }
     public bool AllowManaged { get; init; } = true;
+    public bool GlobalUnsafeEnabled { get; init; }
+    public string? OutputType { get; init; }
+    public string? Optimization { get; init; }
+    public string? TargetOS { get; init; }
+    public string? TargetArch { get; init; }
+    public IReadOnlyList<string> Defines { get; init; } = [];
     public string? RootDirectory { get; init; }
     public IReadOnlyList<string> ReferencedProjects { get; init; } = [];
+    public IReadOnlyList<CompilerModuleReference> ModuleReferences { get; init; } = [];
     public IReadOnlyDictionary<string, string> GlobalAliases { get; init; } = new Dictionary<string, string>();
     public string? ProjectFilePath { get; init; }
     public ulong MacroRecursionLimit { get; init; } = 128;
@@ -76,7 +144,8 @@ public sealed record CompilerServerFileResult(string SourcePath,
     IReadOnlyList<CompilerDiagnostic> Diagnostics, string? AnalysisError, bool IsInternalError);
 
 public sealed record CompilerServerResponse(string ProjectName, CompilerServerFileResult[] Files, string? EntryFile,
-    long ElapsedTicks, bool HasErrors, bool LaterStagesNotImplemented, string CompilerVersion, string CompilerFingerprint);
+    long ElapsedTicks, bool HasErrors, bool LaterStagesNotImplemented, string CompilerVersion, string CompilerFingerprint,
+    string? CompilationKey = null);
 
 /// <summary>Generic project/compilation input supplied by a higher-level orchestrator (such as Miryo) to the server router.</summary>
 public sealed record CompilerProjectContext(
@@ -87,7 +156,8 @@ public sealed record CompilerProjectContext(
     string[] SourcePaths,
     CompilerOptions Options,
     IReadOnlyList<string>? WatchedDirectories = null,
-    IReadOnlyList<string>? WatchPaths = null);
+    IReadOnlyList<string>? WatchPaths = null,
+    IReadOnlyList<CompilerModuleReference>? ModuleReferences = null);
 
 /// <summary>Tooling or LSP query routed to a versioned compiler daemon, optionally carrying unsaved buffer overrides.</summary>
 public sealed record CompilerToolingRequest(

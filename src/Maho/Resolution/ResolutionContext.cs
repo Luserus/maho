@@ -56,6 +56,7 @@ internal sealed partial class ResolutionContext
     public List<ProcMacroSymbol> ProcMacroSymbols { get; } = [];
     internal Macros.IProcMacroEvaluator? ProcMacroEvaluator { get; set; }
     internal bool IsPhase1Staging { get; init; }
+    internal bool IsMetadataOnly { get; init; }
     public HashSet<string> DeriveHelperAttributes { get; } = new(StringComparer.Ordinal);
     public List<EnumVariantSymbol> EnumVariantSymbols { get; } = [];
     public List<UnionVariantSymbol> UnionVariantSymbols { get; } = [];
@@ -318,6 +319,7 @@ internal sealed partial class ResolutionContext
     /// <summary> Direct referenced projects exposed in the global namespace (unaliased or explicitly aliased with <c>global</c>). </summary>
     internal IReadOnlyList<ResolutionContext> UnaliasedReferencedProjects => unaliasedReferencedProjects;
     private readonly List<ResolutionContext> unaliasedReferencedProjects = [];
+    private readonly List<ResolutionContext> exportedUnaliasedReferencedProjects = [];
 
     /// <summary> Imported modules grouped by canonical module name (internal metadata; not an implicit source qualifier). </summary>
     public Dictionary<string, List<ModuleSymbol>> ModulesByName { get; } = new(StringComparer.Ordinal);
@@ -459,7 +461,10 @@ internal sealed partial class ResolutionContext
         if (baseContext is not null)
         {
             if (referencedProjects is null)
+            {
                 unaliasedReferencedProjects.AddRange(baseContext.unaliasedReferencedProjects);
+                exportedUnaliasedReferencedProjects.AddRange(baseContext.exportedUnaliasedReferencedProjects);
+            }
             foreach (var (k, v) in baseContext.ModulesByName)
                 ModulesByName[k] = [.. v];
             foreach (var (k, v) in baseContext.ExternAliasesByName)
@@ -523,16 +528,16 @@ internal sealed partial class ResolutionContext
                 CompilationOptions.ParseProjectReferenceSpec(Options.ReferencedProjects[i], out aliasSpec, out _);
             }
 
+            bool isExported = Options.ReferencedExports is { Count: > 0 } && i < Options.ReferencedExports.Count && Options.ReferencedExports[i];
+
             var (includeInGlobal, customAliases) = ParseProjectAliases(aliasSpec);
             if (includeInGlobal)
             {
-                MergeNamespaceTrie(GlobalNamespace, project.GlobalNamespace);
-
-                if (!GlobalScope.ImportedScopes.Contains(project.GlobalScope))
-                    GlobalScope.ImportedScopes.Add(project.GlobalScope);
-
                 if (!unaliasedReferencedProjects.Contains(project))
                     unaliasedReferencedProjects.Add(project);
+
+                if (isExported && !exportedUnaliasedReferencedProjects.Contains(project))
+                    exportedUnaliasedReferencedProjects.Add(project);
             }
 
             var defaultSym = new ModuleSymbol(new SymbolID(i), GlobalScope, project.ModuleName, customAliases.FirstOrDefault(), project);
@@ -552,6 +557,21 @@ internal sealed partial class ResolutionContext
             }
 
             foreach (var dh in project.DeriveHelperAttributes)
+                DeriveHelperAttributes.Add(dh);
+        }
+
+        // Import global symbols and namespaces from direct unaliased references and transitively exported references
+        foreach (var visibleMod in GetGlobalModules())
+        {
+            if (ReferenceEquals(visibleMod, this))
+                continue;
+
+            MergeNamespaceTrieFiltered(GlobalNamespace, visibleMod.GlobalNamespace, visibleMod.ProjectId);
+
+            if (!GlobalScope.ImportedScopes.Contains(visibleMod.GlobalScope))
+                GlobalScope.ImportedScopes.Add(visibleMod.GlobalScope);
+
+            foreach (var dh in visibleMod.DeriveHelperAttributes)
                 DeriveHelperAttributes.Add(dh);
         }
     }
@@ -582,7 +602,10 @@ internal sealed partial class ResolutionContext
     internal static bool IsTypeSymbol(Symbol s) =>
         s is TypeSymbol or NestedTypeSymbol or GenericParameterSymbol or AliasSymbol;
 
-    /// <summary> Enumerates this context and all transitively global-visible referenced project contexts in breadth-first order without duplicates. </summary>
+    /// <summary>
+    /// Enumerates this context and global-visible referenced project contexts in breadth-first order without duplicates.
+    /// Direct unaliased references are always visited, while deeper dependencies are followed only across <c>Export: true</c> edges.
+    /// </summary>
     internal IEnumerable<ResolutionContext> GetGlobalModules()
     {
         var visited = new HashSet<int>();
@@ -594,7 +617,11 @@ internal sealed partial class ResolutionContext
         {
             var cur = queue.Dequeue();
             yield return cur;
-            foreach (var dep in cur.unaliasedReferencedProjects)
+            var edges = ReferenceEquals(cur, this)
+                ? cur.unaliasedReferencedProjects
+                : cur.exportedUnaliasedReferencedProjects;
+
+            foreach (var dep in edges)
             {
                 if (visited.Add(dep.ProjectId))
                     queue.Enqueue(dep);
@@ -1161,21 +1188,27 @@ internal sealed partial class ResolutionContext
         return matches;
     }
 
-    /// <summary> Recursively merges symbols and child namespace nodes from <paramref name="source"/> into <paramref name="target"/>. </summary>
-    private static void MergeNamespaceTrie(NamespaceTrieNode target, NamespaceTrieNode source)
+    /// <summary> Recursively merges symbols owned by <paramref name="ownerProjectId"/> and non-empty child namespaces from <paramref name="source"/> into <paramref name="target"/>. </summary>
+    private static void MergeNamespaceTrieFiltered(NamespaceTrieNode target, NamespaceTrieNode source, int ownerProjectId)
     {
         foreach (var symbol in source.Symbols)
-            target.RegisterSymbol(symbol);
+        {
+            if (symbol.ProjectId == ownerProjectId)
+                target.RegisterSymbol(symbol);
+        }
 
         foreach (var (key, value) in source.Next)
         {
+            if (!HasOwnedSymbolsInSubtree(value, ownerProjectId))
+                continue;
+
             if (!target.Next.TryGetValue(key, out var existing))
             {
                 existing = new NamespaceTrieNode { Name = key, Parent = target };
                 target.Next[key] = existing;
             }
 
-            MergeNamespaceTrie(existing, value);
+            MergeNamespaceTrieFiltered(existing, value, ownerProjectId);
         }
     }
 
