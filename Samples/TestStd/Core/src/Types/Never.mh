@@ -1,0 +1,4 @@
+namespace Std;
+
+[IntrinsicType("Never")]
+public struct Never;

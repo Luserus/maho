@@ -1,0 +1,17 @@
+namespace Std.Meta;
+
+using Std;
+
+[IntrinsicConstType("Target")]
+public constonly struct Target
+{
+    [IntrinsicConstFunc("Target.Os()")]
+    public constonly func Os() -> const str;
+
+    [IntrinsicConstFunc("Target.Arch()")]
+    public constonly func Arch() -> const str;
+
+    [IntrinsicConstFunc("Target.PointerWidth()")]
+    public constonly func PointerWidth() -> const int;
+}
+

@@ -334,9 +334,10 @@ public sealed class WorkspaceBuildTests
             Assert.Equal(0, exitCode);
             string output = swOut.ToString();
 
-            // Verify header
+            // Verify header (defaults to relative paths)
             Assert.Contains("Building workspace 'MahoSuite' (3 projects)", output);
-            Assert.Contains($"From: {wsFile}", output);
+            Assert.Contains($"From: {Path.GetFileName(wsFile)}", output);
+            Assert.DoesNotContain($"From: {wsFile}", output);
 
             // Verify tier indexed building
             Assert.Contains("[1/2] Building 'Lib' (Tier 0)...", output);

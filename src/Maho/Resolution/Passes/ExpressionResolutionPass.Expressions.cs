@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using Maho.Resolution.Passes;
 using Maho.Syntax;
 using Maho.Text;
 
@@ -226,11 +227,23 @@ internal sealed partial class ExpressionResolutionPass
             var litKind = GetCompileTimeLiteralKind(lit.Literal.Kind);
             bool sawMatchingSuffixName = false;
 
-            // Check for literal methods declared on types
-            foreach (var m in context.MethodSymbols)
+            // Search current project first (all visibilities), then visible referenced modules (public only).
+            IEnumerable<(ResolutionContext Module, bool ExternalOnlyPublic)> searchModules =
+                [(context, false), .. context.GetGlobalModules()
+                    .Where(m => !ReferenceEquals(m, context) && m.ProjectId != context.ProjectId)
+                    .Select(m => (m, true))];
+
+            foreach (var (mod, externalPublicOnly) in searchModules)
             {
-                if (m.Flags.HasFlag(FunctionFlags.Literal))
+                // Check for literal methods declared on types or extensions
+                foreach (var m in mod.MethodSymbols)
                 {
+                    if (!m.Flags.HasFlag(FunctionFlags.Literal))
+                        continue;
+
+                    if (externalPublicOnly && !IsExternalLiteralSymbolAccessible(mod, m))
+                        continue;
+
                     bool matches = m.Name.MatchesText(suffixSpan) ||
                                    (m.LiteralSuffix is { } ls && suffixSpan.SequenceEqual(ls.AsSpan()));
 
@@ -245,13 +258,16 @@ internal sealed partial class ExpressionResolutionPass
                         }
                     }
                 }
-            }
 
-            // Check for file-level literal functions
-            foreach (var fn in context.FunctionSymbols)
-            {
-                if (fn.Flags.HasFlag(FunctionFlags.Literal))
+                // Check for file-level literal functions
+                foreach (var fn in mod.FunctionSymbols)
                 {
+                    if (!fn.Flags.HasFlag(FunctionFlags.Literal))
+                        continue;
+
+                    if (externalPublicOnly && VisibilityAnalysisPass.GetAccessibility(fn, mod) != Accessibility.Public)
+                        continue;
+
                     bool matches = fn.Name.MatchesText(suffixSpan) ||
                                    (fn.LiteralSuffix is { } ls && suffixSpan.SequenceEqual(ls.AsSpan()));
 
@@ -279,6 +295,19 @@ internal sealed partial class ExpressionResolutionPass
 
         // 4. Unsuffixed literals yield uncollapsed compile-time literal types
         return TypeRef.Literal(GetCompileTimeLiteralKind(lit.Literal.Kind), lit.Literal.Value);
+    }
+
+    /// <summary>Returns whether an external literal method and its enclosing declaration are <see cref="Accessibility.Public"/>.</summary>
+    private static bool IsExternalLiteralSymbolAccessible(ResolutionContext mod, MethodSymbol method)
+    {
+        if (VisibilityAnalysisPass.GetAccessibility(method, mod) != Accessibility.Public)
+            return false;
+
+        if (method.Parent is not { } ph || ph == default)
+            return true;
+
+        return mod.GetSymbol(ph) is { } parentSym &&
+               VisibilityAnalysisPass.GetAccessibility(parentSym, mod) == Accessibility.Public;
     }
 
     /// <summary>Maps a literal token kind (suffixed or unsuffixed) to its <see cref="CompileTimeLiteralKind"/>.</summary>
@@ -377,7 +406,7 @@ internal sealed partial class ExpressionResolutionPass
             }
         }
 
-        foreach (var ext in context.ExtensionSymbols)
+        foreach (var ext in GetAllVisibleExtensions(context))
         {
             if (ext.TargetTypeRef.IsError || ext.TargetTypeRef.IsUnresolved)
                 continue;

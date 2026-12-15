@@ -1,0 +1,76 @@
+// Verification application exercising the modular TestStd standard library workspace.
+using Std;
+using Std.Meta;
+using Std.Runtime;
+using Std.Memory;
+using Std.Collections;
+using Std.Text;
+using Std.IO;
+using Std.Macros;
+
+public trait Measurable
+{
+    func Metric(this&) -> Int32;
+}
+
+public struct Rect : Measurable
+{
+    public width: Int32;
+    public height: Int32;
+
+    public func Area(this&) -> Int32
+    {
+        return this->width * this->height;
+    }
+
+    func Measurable.Metric(this&) -> Int32
+    {
+        return this->Area();
+    }
+}
+
+public func RunDemo() -> Int32
+{
+    let mut scores: Dict<String, Int32> = new Dict<String, Int32>();
+    let keyAlpha: String = String.FromStr("alpha");
+    let keyBeta: String = String.FromStr("beta");
+    scores.Insert(String.FromStr("alpha"), 10);
+    scores.Insert(String.FromStr("beta"), 20);
+
+    let mut nums: List<Int32> = new List<Int32>();
+    let v1: Int32 = match (scores.TryGet(&keyAlpha))
+    {
+        Some(valPtr) => *valPtr,
+        None => 0
+    };
+    let v2: Int32 = match (scores.TryGet(&keyBeta))
+    {
+        Some(valPtr) => *valPtr,
+        None => 0
+    };
+    nums.Push(v1);
+    nums.Push(v2);
+
+    let boxedRect: Box<Rect> = new Box<Rect>(new Rect { width = 6, height = 7 });
+    let pair: (Int32, Str&) = (boxedRect->Area(), "area");
+
+    let mut arena: FreeListAllocator = new FreeListAllocator();
+    let customBox: Box<Int32, FreeListAllocator> = new Box<Int32, FreeListAllocator>(pair<0>, arena);
+    let areaVal: Int32 = *customBox;
+
+    let mut sb: String = String.FromStr("TestStd metric=");
+    let formatted: String = areaVal.ToString();
+    sb.PushBytes(formatted.AsBytes());
+    Console.Out->Write(sb.AsBytes());
+    Console.WriteLine();
+
+    let sum: Int32 = *(nums[0]) + *(nums[1]) + areaVal;
+    return sum;
+}
+
+let exprText: Str& = $Stringify(RunDemo());
+let filePath: Str& = $File();
+let lineNum: Int32 = $Line();
+Console.WriteLine(filePath);
+Console.WriteLine(exprText);
+let finalResult: Int32 = RunDemo();

@@ -1,0 +1,6 @@
+Name: "Std.Runtime"
+OutputType: lib
+ImplicitTopLevel: false
+References: [
+    "../Core"
+]

@@ -137,6 +137,7 @@ public static partial class MiryoCommandLine
         bool checkOnly,
         bool stopAtIl,
         bool useColors,
+        bool useRelativePaths,
         string? serverPath,
         string? compilerPackagePath,
         IReadOnlyDictionary<string, string>? compiledKeysByProjectFile = null)
@@ -144,7 +145,9 @@ public static partial class MiryoCommandLine
         var mahocArgs = new List<string>
         {
             "--color",
-            useColors ? "always" : "never"
+            useColors ? "always" : "never",
+            "--diagnostic-paths",
+            useRelativePaths ? "relative" : "full"
         };
 
         if (checkOnly)
@@ -367,7 +370,7 @@ public static partial class MiryoCommandLine
                 }
                 catch (Exception ex)
                 {
-                    stderr.WriteLine($"{FormatError("error", useColors)}: failed to load workspace '{wsInfo.FilePath}': {ex.Message}");
+                    stderr.WriteLine($"{FormatError("error", useColors)}: failed to load workspace '{FormatDisplayPath(wsInfo.FilePath, invocation)}': {ex.Message}");
                     return 1;
                 }
 

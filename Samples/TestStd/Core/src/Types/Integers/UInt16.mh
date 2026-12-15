@@ -1,0 +1,59 @@
+namespace Std;
+
+[IntrinsicType("UInt16")]
+public struct UInt16 : Addition<UInt16, UInt16>,
+                Subtraction<UInt16, UInt16>,
+                Multiplication<UInt16, UInt16>,
+                Division<UInt16, UInt16>,
+                Remainder<UInt16, UInt16>,
+                BitwiseAnd<UInt16, UInt16>,
+                BitwiseOr<UInt16, UInt16>,
+                BitwiseXor<UInt16, UInt16>,
+                LeftShift<UInt16, UInt16>,
+                RightShift<UInt16, UInt16>,
+                Equality<Bool, UInt16>,
+                Inequality<Bool, UInt16>,
+                LessThan<Bool, UInt16>,
+                LessThanOrEqual<Bool, UInt16>,
+                GreaterThan<Bool, UInt16>,
+                GreaterThanOrEqual<Bool, UInt16>,
+                BitwiseNot<UInt16>
+{
+    [IntrinsicFunction("UInt16.Add(UInt16, UInt16)")]
+    func Addition.Add(this, rhs: UInt16) -> UInt16;
+    [IntrinsicFunction("UInt16.Subtract(UInt16, UInt16)")]
+    func Subtraction.Subtract(this, rhs: UInt16) -> UInt16;
+    [IntrinsicFunction("UInt16.Multiply(UInt16, UInt16)")]
+    func Multiplication.Multiply(this, rhs: UInt16) -> UInt16;
+    [IntrinsicFunction("UInt16.Divide(UInt16, UInt16)")]
+    func Division.Divide(this, rhs: UInt16) -> UInt16;
+    [IntrinsicFunction("UInt16.Remainder(UInt16, UInt16)")]
+    func Remainder.Remainder(this, rhs: UInt16) -> UInt16;
+    [IntrinsicFunction("UInt16.BitwiseAnd(UInt16, UInt16)")]
+    func BitwiseAnd.BitwiseAnd(this, rhs: UInt16) -> UInt16;
+    [IntrinsicFunction("UInt16.BitwiseOr(UInt16, UInt16)")]
+    func BitwiseOr.BitwiseOr(this, rhs: UInt16) -> UInt16;
+    [IntrinsicFunction("UInt16.BitwiseXor(UInt16, UInt16)")]
+    func BitwiseXor.BitwiseXor(this, rhs: UInt16) -> UInt16;
+    [IntrinsicFunction("UInt16.LeftShift(UInt16, UInt16)")]
+    func LeftShift.LeftShift(this, rhs: UInt16) -> UInt16;
+    [IntrinsicFunction("UInt16.RightShift(UInt16, UInt16)")]
+    func RightShift.RightShift(this, rhs: UInt16) -> UInt16;
+    [IntrinsicFunction("UInt16.Equality(UInt16, UInt16)")]
+    func Equality.Equality(this, rhs: UInt16) -> Bool;
+    [IntrinsicFunction("UInt16.Inequality(UInt16, UInt16)")]
+    func Inequality.Inequality(this, rhs: UInt16) -> Bool;
+    [IntrinsicFunction("UInt16.LessThan(UInt16, UInt16)")]
+    func LessThan.LessThan(this, rhs: UInt16) -> Bool;
+    [IntrinsicFunction("UInt16.LessThanOrEqual(UInt16, UInt16)")]
+    func LessThanOrEqual.LessThanOrEqual(this, rhs: UInt16) -> Bool;
+    [IntrinsicFunction("UInt16.GreaterThan(UInt16, UInt16)")]
+    func GreaterThan.GreaterThan(this, rhs: UInt16) -> Bool;
+    [IntrinsicFunction("UInt16.GreaterThanOrEqual(UInt16, UInt16)")]
+    func GreaterThanOrEqual.GreaterThanOrEqual(this, rhs: UInt16) -> Bool;
+    [IntrinsicFunction("UInt16.BitwiseNot(UInt16)")]
+    func BitwiseNot.BitwiseNot(this) -> UInt16;
+
+    [IntrinsicFunction("UInt16.<u16>")]
+    public literal u16(v: int);
+}

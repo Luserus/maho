@@ -20,16 +20,24 @@ internal sealed partial class ExpressionResolutionPass
     /// <param name="scope">The current lexical scope.</param>
     /// <param name="containingFunction">Handle to the enclosing function or method symbol.</param>
     /// <returns>The resolved type of the member, or <see cref="TypeRef.Error"/>/<see cref="TypeRef.Unresolved"/> on failure.</returns>
+    private readonly Dictionary<MemberAccessExpression, TypeRef> preResolvedMemberReceivers = [];
+
     private TypeRef ResolveMemberAccess(MemberAccessExpression access, Scope scope, SymbolHandle containingFunction, TypeRef? receiverTypeOverride = null)
     {
         if (context.ResolvedTree.TryGetReference(access, out var existingRef))
         {
+            if (context.GetExpressionType(access) is { IsUnresolved: false, IsError: false } cachedMemberType)
+            {
+                return cachedMemberType;
+            }
+
             var existingSym = context.GetSymbol(existingRef);
             if (existingSym is not null)
                 return GetTypeFromSymbol(existingSym);
         }
 
-        var receiverType = receiverTypeOverride ?? ResolveExpression(access.Expression, scope, containingFunction);
+        TypeRef? preResolvedReceiver = preResolvedMemberReceivers.Remove(access, out var preRecv) ? preRecv : null;
+        var receiverType = receiverTypeOverride ?? preResolvedReceiver ?? ResolveExpression(access.Expression, scope, containingFunction);
         var memberName = access.Identifier.Value;
 
         // Module-qualified namespace chain: ModA::Ns.Sub.Symbol or global::Ns.Symbol
@@ -1185,7 +1193,7 @@ internal sealed partial class ExpressionResolutionPass
     {
         List<(ExtensionSymbol Extension, Symbol Member, Dictionary<SymbolHandle, TypeRef> TypeArgs)> matching = [];
 
-        foreach (var ext in context.ExtensionSymbols)
+        foreach (var ext in GetAllVisibleExtensions())
         {
             if (ext.Accessibility == Accessibility.Internal && !context.IsDeclaredInCurrentProject(ResolutionContext.GetHandle(ext)))
                 continue;

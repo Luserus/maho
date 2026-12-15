@@ -16,6 +16,8 @@ public sealed class MiryoInvocation
     public string[] Arguments { get; }
     public string TargetVersion { get; }
     public string? ColorMode { get; }
+    public bool RelativePaths { get; }
+    public string? OptionError { get; }
 
     /// <summary>
     /// Initializes a new <see cref="MiryoInvocation"/> with parsed command metadata and arguments.
@@ -25,13 +27,24 @@ public sealed class MiryoInvocation
     /// <param name="arguments">Remaining positional and flag arguments.</param>
     /// <param name="targetVersion">Resolved toolchain version for the invocation.</param>
     /// <param name="colorMode">Optional color output mode specified via flag or property.</param>
-    public MiryoInvocation(string command, IReadOnlyDictionary<string, string> properties, string[] arguments, string targetVersion, string? colorMode = null)
+    /// <param name="relativePaths">Whether Miryo displays file paths relative to the current working directory (defaults to <see langword="true"/>).</param>
+    /// <param name="optionError">Optional option validation error message encountered during parsing.</param>
+    public MiryoInvocation(
+        string command,
+        IReadOnlyDictionary<string, string> properties,
+        string[] arguments,
+        string targetVersion,
+        string? colorMode = null,
+        bool relativePaths = true,
+        string? optionError = null)
     {
         Command = command;
         Properties = properties;
         Arguments = arguments;
         TargetVersion = targetVersion;
         ColorMode = colorMode;
+        RelativePaths = relativePaths;
+        OptionError = optionError;
     }
 
     /// <summary>
@@ -45,11 +58,20 @@ public sealed class MiryoInvocation
         var remaining = new List<string>();
         string? command = null;
         string? colorMode = null;
+        bool relativePaths = true;
+        string? optionError = null;
 
         int i = 0;
         while (i < args.Length)
         {
             string token = args[i];
+
+            if (token == "--")
+            {
+                while (i < args.Length)
+                    remaining.Add(args[i++]);
+                break;
+            }
 
             // Detect start of bracketed property expression: e.g. "[v: 1.0]" or "[v:" "1.0]"
             if (token.StartsWith('[') || (token == "["))
@@ -73,6 +95,39 @@ public sealed class MiryoInvocation
                 if (raw.EndsWith(']')) raw = raw[..^1];
 
                 ParseProperties(raw, properties);
+                continue;
+            }
+
+            if (token == "--relative-paths")
+            {
+                if (i + 1 < args.Length && TryParseBoolToken(args[i + 1], out bool parsedNext))
+                {
+                    relativePaths = parsedNext;
+                    i += 2;
+                }
+                else
+                {
+                    relativePaths = true;
+                    i++;
+                }
+                continue;
+            }
+
+            if (token.StartsWith("--relative-paths=", StringComparison.OrdinalIgnoreCase))
+            {
+                string rawBool = token[(token.IndexOf('=') + 1)..];
+                if (TryParseBoolToken(rawBool, out bool parsedEq))
+                    relativePaths = parsedEq;
+                else
+                    optionError ??= $"invalid value '{rawBool}' for --relative-paths. Expected 'true' or 'false'.";
+                i++;
+                continue;
+            }
+
+            if (token == "--full-paths")
+            {
+                relativePaths = false;
+                i++;
                 continue;
             }
 
@@ -122,6 +177,20 @@ public sealed class MiryoInvocation
         if (properties.TryGetValue("color", out string? propColor) && !string.IsNullOrWhiteSpace(propColor))
             colorMode ??= propColor.ToLowerInvariant();
 
+        string? propRelRaw = null;
+        if (properties.TryGetValue("relative_paths", out string? pRelUnder))
+            propRelRaw = pRelUnder;
+        else if (properties.TryGetValue("relative-paths", out string? pRelDash))
+            propRelRaw = pRelDash;
+
+        if (!string.IsNullOrWhiteSpace(propRelRaw))
+        {
+            if (TryParseBoolToken(propRelRaw, out bool parsedPropRel))
+                relativePaths = parsedPropRel;
+            else
+                optionError ??= $"invalid value '{propRelRaw}' for relative_paths. Expected 'true' or 'false'.";
+        }
+
         // Determine target version: explicit property takes precedence, followed by default, then fallback
         string version;
         if (properties.TryGetValue("v", out string? propV) && !string.IsNullOrWhiteSpace(propV))
@@ -133,7 +202,27 @@ public sealed class MiryoInvocation
         else
             version = "0.2";
 
-        return new MiryoInvocation(command.ToLowerInvariant(), properties, remaining.ToArray(), version, colorMode);
+        return new MiryoInvocation(command.ToLowerInvariant(), properties, remaining.ToArray(), version, colorMode, relativePaths, optionError);
+    }
+
+    private static bool TryParseBoolToken(string value, out bool result)
+    {
+        if (string.Equals(value, "true", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(value, "on", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(value, "yes", StringComparison.OrdinalIgnoreCase))
+        {
+            result = true;
+            return true;
+        }
+        if (string.Equals(value, "false", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(value, "off", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(value, "no", StringComparison.OrdinalIgnoreCase))
+        {
+            result = false;
+            return true;
+        }
+        result = false;
+        return false;
     }
 
     /// <summary> Parses comma- or semicolon-delimited <c>key: value</c> or <c>key=value</c> pairs into <paramref name="properties"/>. </summary>

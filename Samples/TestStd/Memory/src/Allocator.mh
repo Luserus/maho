@@ -1,0 +1,52 @@
+using Std;
+using Std.Runtime;
+
+namespace Std.Memory;
+
+public unsealed trait Allocator
+{
+    func Allocate(this&, size: NUInt, alignment: NUInt) -> Struct mut*;
+    func Deallocate(this&, ptr: Struct*, size: NUInt, alignment: NUInt) -> ();
+
+    func Reallocate(this&, ptr: Struct mut*, oldSize: NUInt, newSize: NUInt, alignment: NUInt) -> Struct mut*
+    {
+        if (ptr.address == 0)
+            return this->Allocate(newSize, alignment);
+        if (newSize == 0)
+        {
+            this->Deallocate(ptr as Struct*, oldSize, alignment);
+            unsafe { return PtrFromAddressMut::<Struct>(0); }
+        }
+        if (newSize <= oldSize)
+            return ptr;
+
+        let next: Struct mut* = this->Allocate(newSize, alignment);
+        if (next.address != 0 && oldSize > 0)
+        {
+            unsafe { MemoryCopy(next, ptr as Struct*, oldSize); }
+            this->Deallocate(ptr as Struct*, oldSize, alignment);
+        }
+        return next;
+    }
+}
+
+public extension<'a, TAlloc> TAlloc&'a : Allocator where TAlloc : Allocator
+{
+    func Allocator.Allocate(this&, size: NUInt, alignment: NUInt) -> Struct mut*
+    {
+        let r: TAlloc& = *this;
+        return r->Allocate(size, alignment);
+    }
+
+    func Allocator.Deallocate(this&, ptr: Struct*, size: NUInt, alignment: NUInt) -> ()
+    {
+        let r: TAlloc& = *this;
+        r->Deallocate(ptr, size, alignment);
+    }
+
+    func Allocator.Reallocate(this&, ptr: Struct mut*, oldSize: NUInt, newSize: NUInt, alignment: NUInt) -> Struct mut*
+    {
+        let r: TAlloc& = *this;
+        return r->Reallocate(ptr, oldSize, newSize, alignment);
+    }
+}

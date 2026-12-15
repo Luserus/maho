@@ -1,0 +1,8 @@
+namespace Std;
+
+[IntrinsicType("Optional")]
+public enum Optional<T>
+{
+    Some(value: T),
+    None;
+}

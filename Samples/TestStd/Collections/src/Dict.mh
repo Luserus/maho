@@ -1,0 +1,319 @@
+namespace Std.Collections;
+
+using Std;
+using Std.Runtime;
+using Std.Memory;
+
+public struct Dict<K, V, A = GlobalAllocator> : Destructor where K : Hashable, Equatable<K>, Struct, Sized where V : Struct, Sized where A : Allocator, Struct
+{
+    internal mut states: UInt8[] mut&;
+    internal mut hashes: UInt64[] mut&;
+    internal mut keys: K[] mut&;
+    internal mut values: V[] mut&;
+    internal mut count: NUInt;
+    internal mut occupiedAndTombstones: NUInt;
+    internal alloc: A;
+
+    public Len: NUInt { get { return this->count; } }
+    public IsEmpty: Bool { get { return this->count == 0; } }
+
+    func Rehash(this mut&, requestedCap: NUInt) -> ()
+    {
+        let mut newCap: NUInt = 8;
+        while (newCap < requestedCap)
+        {
+            newCap = newCap * 2;
+        }
+
+        let mask: NUInt = newCap - 1;
+        let newStates: UInt8[] mut& = AllocCheckedSliceIn::<UInt8, A>(&this->alloc, newCap);
+        SliceFillBytes(newStates, 0);
+        let newHashes: UInt64[] mut& = AllocCheckedSliceIn::<UInt64, A>(&this->alloc, newCap);
+        let newKeys: K[] mut& = AllocCheckedSliceIn::<K, A>(&this->alloc, newCap);
+        let newValues: V[] mut& = AllocCheckedSliceIn::<V, A>(&this->alloc, newCap);
+
+        let oldCap: NUInt = this->states->Length;
+        let mut movedCount: NUInt = 0;
+        if (oldCap > 0)
+        {
+            let mut oi: NUInt = 0;
+            while (oi < oldCap)
+            {
+                if (*SliceBorrowAt::<UInt8>(this->states, oi) == 1)
+                {
+                    let h: UInt64 = *SliceBorrowAt::<UInt64>(this->hashes, oi);
+                    let k: K = SliceReadMove::<K>(this->keys, oi);
+                    let v: V = SliceReadMove::<V>(this->values, oi);
+
+                    let mut dstIdx: NUInt = (h as NUInt) & mask;
+                    while (*SliceBorrowAt::<UInt8>(newStates, dstIdx) == 1)
+                    {
+                        dstIdx = (dstIdx + 1) & mask;
+                    }
+                    SliceWriteUninit::<UInt8>(newStates, dstIdx, 1);
+                    SliceWriteUninit::<UInt64>(newHashes, dstIdx, h);
+                    SliceWriteUninit::<K>(newKeys, dstIdx, k);
+                    SliceWriteUninit::<V>(newValues, dstIdx, v);
+                    movedCount = movedCount + 1;
+                }
+                oi = oi + 1;
+            }
+            FreeCheckedSliceIn::<UInt8, A>(&this->alloc, this->states);
+            FreeCheckedSliceIn::<UInt64, A>(&this->alloc, this->hashes);
+            FreeCheckedSliceIn::<K, A>(&this->alloc, this->keys);
+            FreeCheckedSliceIn::<V, A>(&this->alloc, this->values);
+        }
+
+        this->states = newStates;
+        this->hashes = newHashes;
+        this->keys = newKeys;
+        this->values = newValues;
+        this->count = movedCount;
+        this->occupiedAndTombstones = movedCount;
+    }
+
+    func FindSlot(this&, h: UInt64, key: K&) -> NUInt
+    {
+        let cap: NUInt = this->states->Length;
+        if (cap == 0)
+            return 0;
+
+        let mask: NUInt = cap - 1;
+        let mut idx: NUInt = (h as NUInt) & mask;
+        let mut probe: NUInt = 0;
+        let mut hasTombstone: Bool = false;
+        let mut firstTombstone: NUInt = 0;
+
+        while (probe < cap)
+        {
+            let st: UInt8 = *SliceBorrowAt::<UInt8>(this->states, idx);
+            if (st == 0)
+            {
+                if (hasTombstone)
+                {
+                    return firstTombstone;
+                }
+                return idx;
+            }
+            if (st == 1)
+            {
+                let slotHash: UInt64 = *SliceBorrowAt::<UInt64>(this->hashes, idx);
+                let slotKey: K& = SliceBorrowAt::<K>(this->keys, idx);
+                if (slotHash == h && slotKey->Equals(key))
+                {
+                    return idx;
+                }
+            }
+            if (st == 2 && !hasTombstone)
+            {
+                hasTombstone = true;
+                firstTombstone = idx;
+            }
+            idx = (idx + 1) & mask;
+            probe = probe + 1;
+        }
+
+        return firstTombstone;
+    }
+
+    public func Insert(this mut&, key: K, value: V) -> ()
+    {
+        let h: UInt64 = key.Hash();
+        let curCap: NUInt = this->states->Length;
+        if (curCap == 0 || ((this->occupiedAndTombstones + 1) * 4) >= (curCap * 3))
+        {
+            let mut nextCap: NUInt = 8;
+            if (curCap != 0)
+                nextCap = curCap * 2;
+            this->Rehash(nextCap);
+        }
+
+        let cap: NUInt = this->states->Length;
+        let mask: NUInt = cap - 1;
+        let mut idx: NUInt = (h as NUInt) & mask;
+        let mut probe: NUInt = 0;
+        let mut hasTombstone: Bool = false;
+        let mut firstTombstone: NUInt = 0;
+        let mut targetIdx: NUInt = 0;
+
+        while (probe < cap)
+        {
+            let st: UInt8 = *SliceBorrowAt::<UInt8>(this->states, idx);
+            if (st == 0)
+            {
+                if (hasTombstone)
+                {
+                    targetIdx = firstTombstone;
+                }
+                else
+                {
+                    targetIdx = idx;
+                }
+                probe = cap;
+            }
+            else
+            {
+                if (st == 1)
+                {
+                    let slotHash: UInt64 = *SliceBorrowAt::<UInt64>(this->hashes, idx);
+                    let slotKey: K& = SliceBorrowAt::<K>(this->keys, idx);
+                    if (slotHash == h && key.Equals(slotKey))
+                    {
+                        targetIdx = idx;
+                        probe = cap;
+                    }
+                }
+                else if (st == 2 && !hasTombstone)
+                {
+                    hasTombstone = true;
+                    firstTombstone = idx;
+                }
+                if (probe < cap)
+                {
+                    idx = (idx + 1) & mask;
+                    probe = probe + 1;
+                }
+            }
+        }
+
+        let existingState: UInt8 = *SliceBorrowAt::<UInt8>(this->states, targetIdx);
+        if (existingState == 1)
+        {
+            SliceDropAt::<V>(this->values, targetIdx);
+            SliceDropAt::<K>(this->keys, targetIdx);
+        }
+        else
+        {
+            if (existingState == 0)
+            {
+                this->occupiedAndTombstones = this->occupiedAndTombstones + 1;
+            }
+            SliceWriteUninit::<UInt8>(this->states, targetIdx, 1);
+            this->count = this->count + 1;
+        }
+        SliceWriteUninit::<UInt64>(this->hashes, targetIdx, h);
+        SliceWriteUninit::<K>(this->keys, targetIdx, key);
+        SliceWriteUninit::<V>(this->values, targetIdx, value);
+    }
+
+    public func ContainsKey(this&, key: K&) -> Bool
+    {
+        if (this->count == 0)
+            return false;
+
+        let h: UInt64 = key.Hash();
+        let idx: NUInt = this->FindSlot(h, key);
+        return *SliceBorrowAt::<UInt8>(this->states, idx) == 1;
+    }
+
+    public func TryGet(this&, key: K&) -> Optional<V&>
+    {
+        if (this->count == 0)
+            return Optional<V&>.None;
+
+        let h: UInt64 = key.Hash();
+        let idx: NUInt = this->FindSlot(h, key);
+        if (*SliceBorrowAt::<UInt8>(this->states, idx) == 1)
+            return Optional<V&>.Some(SliceBorrowAt::<V>(this->values, idx));
+        return Optional<V&>.None;
+    }
+
+    public func Remove(this mut&, key: K&) -> Optional<V>
+    {
+        if (this->count == 0)
+            return Optional<V>.None;
+
+        let h: UInt64 = key.Hash();
+        let idx: NUInt = this->FindSlot(h, key);
+        if (*SliceBorrowAt::<UInt8>(this->states, idx) != 1)
+            return Optional<V>.None;
+
+        SliceWriteUninit::<UInt8>(this->states, idx, 2);
+        this->count = this->count - 1;
+        SliceDropAt::<K>(this->keys, idx);
+        return Optional<V>.Some(SliceReadMove::<V>(this->values, idx));
+    }
+
+    public func Clear(this mut&) -> ()
+    {
+        let cap: NUInt = this->states->Length;
+        if (cap == 0)
+            return;
+
+        let mut i: NUInt = 0;
+        while (i < cap)
+        {
+            if (*SliceBorrowAt::<UInt8>(this->states, i) == 1)
+            {
+                SliceDropAt::<K>(this->keys, i);
+                SliceDropAt::<V>(this->values, i);
+            }
+            SliceWriteUninit::<UInt8>(this->states, i, 0);
+            i = i + 1;
+        }
+        this->count = 0;
+        this->occupiedAndTombstones = 0;
+    }
+
+    func Destructor.Drop(this mut&) -> ()
+    {
+        this->Clear();
+        FreeCheckedSliceIn::<UInt8, A>(&this->alloc, this->states);
+        FreeCheckedSliceIn::<UInt64, A>(&this->alloc, this->hashes);
+        FreeCheckedSliceIn::<K, A>(&this->alloc, this->keys);
+        FreeCheckedSliceIn::<V, A>(&this->alloc, this->values);
+        this->states = EmptyMutSlice::<UInt8>();
+        this->hashes = EmptyMutSlice::<UInt64>();
+        this->keys = EmptyMutSlice::<K>();
+        this->values = EmptyMutSlice::<V>();
+    }
+}
+
+public extension<K, V, A> Dict<K, V, A> : Constructor<> where K : Hashable, Equatable<K>, Struct, Sized where V : Struct, Sized where A : Allocator, Constructor<>, Struct
+{
+    func Constructor.Init(this mut&) -> ()
+    {
+        this->states = EmptyMutSlice::<UInt8>();
+        this->hashes = EmptyMutSlice::<UInt64>();
+        this->keys = EmptyMutSlice::<K>();
+        this->values = EmptyMutSlice::<V>();
+        this->count = 0;
+        this->occupiedAndTombstones = 0;
+        this->alloc = new A();
+    }
+
+    public func WithCapacity(cap: NUInt) -> Dict<K, V, A>
+    {
+        let mut d: Dict<K, V, A> = new Dict<K, V, A>();
+        if (cap > 0)
+            d.Rehash(cap);
+        return d;
+    }
+}
+
+public extension<K, V, A> Dict<K, V, A> : Constructor<A> where K : Hashable, Equatable<K>, Struct, Sized where V : Struct, Sized where A : Allocator, Struct
+{
+    func Constructor.Init(this mut&, alloc: A) -> ()
+    {
+        this->states = EmptyMutSlice::<UInt8>();
+        this->hashes = EmptyMutSlice::<UInt64>();
+        this->keys = EmptyMutSlice::<K>();
+        this->values = EmptyMutSlice::<V>();
+        this->count = 0;
+        this->occupiedAndTombstones = 0;
+        this->alloc = alloc;
+    }
+
+    public func NewIn(alloc: A) -> Dict<K, V, A>
+    {
+        return new Dict<K, V, A>(alloc);
+    }
+
+    public func WithCapacityIn(cap: NUInt, alloc: A) -> Dict<K, V, A>
+    {
+        let mut d: Dict<K, V, A> = new Dict<K, V, A>(alloc);
+        if (cap > 0)
+            d.Rehash(cap);
+        return d;
+    }
+}

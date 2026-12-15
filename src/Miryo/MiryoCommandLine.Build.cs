@@ -240,9 +240,12 @@ public static partial class MiryoCommandLine
 
         string[]? explicitSourcePaths = null;
         useColors = ShouldUseColors(colorMode);
+        bool useRelativePaths = invocation?.RelativePaths ?? true;
 
         mahocArgs.Add("--color");
         mahocArgs.Add(useColors ? "always" : "never");
+        mahocArgs.Add("--diagnostic-paths");
+        mahocArgs.Add(useRelativePaths ? "relative" : "full");
 
         if (checkOnly)
             mahocArgs.Add("--check");
@@ -256,7 +259,7 @@ public static partial class MiryoCommandLine
         }
 
         stdout.WriteLine($"Building '{displayProjectName}'");
-        stdout.WriteLine($"From: {fullTargetPath}");
+        stdout.WriteLine($"From: {FormatDisplayPath(fullTargetPath, useRelativePaths)}");
         stdout.WriteLine();
         StartPipelineStage(stdout, "Analyzing project configuration...");
         var configurationTimer = Stopwatch.StartNew();
@@ -274,7 +277,7 @@ public static partial class MiryoCommandLine
                 stdout.Flush();
                 stderr.WriteLine();
                 stderr.WriteLine("project:");
-                stderr.WriteLine($"{FormatError("error", useColors)}: input path not found: {fullTargetPath}");
+                stderr.WriteLine($"{FormatError("error", useColors)}: input path not found: {FormatDisplayPath(fullTargetPath, useRelativePaths)}");
                 stderr.Flush();
                 stdout.WriteLine();
                 stdout.WriteLine($"build {FormatFailed("failed", useColors)} in {FormatElapsed(buildTimer.Elapsed)}");
@@ -301,7 +304,7 @@ public static partial class MiryoCommandLine
                     stdout.Flush();
                     stderr.WriteLine();
                     stderr.WriteLine("project:");
-                    stderr.WriteLine($"{FormatError("error", useColors)}: no project file ('.mhpr') found in '{fullTargetPath}'. Use --no-project to compile without a project file.");
+                    stderr.WriteLine($"{FormatError("error", useColors)}: no project file ('.mhpr') found in '{FormatDisplayPath(fullTargetPath, useRelativePaths)}'. Use --no-project to compile without a project file.");
                     stderr.Flush();
                     stdout.WriteLine();
                     stdout.WriteLine($"build {FormatFailed("failed", useColors)} in {FormatElapsed(buildTimer.Elapsed)}");
@@ -320,7 +323,7 @@ public static partial class MiryoCommandLine
                 stdout.Flush();
                 stderr.WriteLine();
                 stderr.WriteLine("project:");
-                stderr.WriteLine($"{FormatError("error", useColors)}: input path not found: {fullTargetPath}");
+                stderr.WriteLine($"{FormatError("error", useColors)}: input path not found: {FormatDisplayPath(fullTargetPath, useRelativePaths)}");
                 stderr.Flush();
                 stdout.WriteLine();
                 stdout.WriteLine($"build {FormatFailed("failed", useColors)} in {FormatElapsed(buildTimer.Elapsed)}");
@@ -343,7 +346,7 @@ public static partial class MiryoCommandLine
                 stdout.Flush();
                 stderr.WriteLine();
                 stderr.WriteLine("project:");
-                stderr.WriteLine($"{FormatError("error", useColors)}: failed to load project '{projectFilePath}': {ex.Message}");
+                stderr.WriteLine($"{FormatError("error", useColors)}: failed to load project '{FormatDisplayPath(projectFilePath, useRelativePaths)}': {ex.Message}");
                 stderr.Flush();
                 stdout.WriteLine();
                 stdout.WriteLine($"build {FormatFailed("failed", useColors)} in {FormatElapsed(buildTimer.Elapsed)}");
@@ -421,6 +424,7 @@ public static partial class MiryoCommandLine
                             checkOnly,
                             stopAtIl,
                             useColors,
+                            useRelativePaths,
                             depServer,
                             depPackage,
                             compiledKeysByProjectFile);
@@ -433,7 +437,7 @@ public static partial class MiryoCommandLine
                             if (!string.IsNullOrWhiteSpace(depResult.Diagnostics))
                             {
                                 stderr.WriteLine();
-                                stderr.WriteLine($"compiler errors in dependency '{depProj.ProjectFilePath}':");
+                                stderr.WriteLine($"compiler errors in dependency '{FormatDisplayPath(depProj.ProjectFilePath, useRelativePaths)}':");
                                 stderr.WriteLine(depResult.Diagnostics.TrimEnd());
                                 stderr.Flush();
                             }
@@ -727,6 +731,7 @@ public static partial class MiryoCommandLine
         TextWriter stderr)
     {
         bool useColors = ShouldUseColors(colorMode);
+        bool useRelativePaths = invocation?.RelativePaths ?? true;
         var workspaceTimer = Stopwatch.StartNew();
 
         MiryoWorkspace workspace;
@@ -736,7 +741,7 @@ public static partial class MiryoCommandLine
         }
         catch (Exception ex)
         {
-            stderr.WriteLine($"{FormatError("error", useColors)}: failed to load workspace '{workspaceFilePath}': {ex.Message}");
+            stderr.WriteLine($"{FormatError("error", useColors)}: failed to load workspace '{FormatDisplayPath(workspaceFilePath, useRelativePaths)}': {ex.Message}");
             return 1;
         }
 
@@ -760,11 +765,11 @@ public static partial class MiryoCommandLine
             ? $"{workspace.ChildWorkspaces.Count} nested workspaces, {workspace.Projects.Count} projects"
             : $"{workspace.Projects.Count} projects";
         stdout.WriteLine($"Building workspace '{workspace.Name}'{rootTag} ({wsSummaryCount})");
-        stdout.WriteLine($"From: {workspace.WorkspaceFilePath}");
+        stdout.WriteLine($"From: {FormatDisplayPath(workspace.WorkspaceFilePath, useRelativePaths)}");
         if (workspace.ChildWorkspaces.Count > 0)
         {
-            stdout.WriteLine($"Target: {workspace.TargetDirectory}");
-            stdout.WriteLine($"Bin: {workspace.BinDirectory}");
+            stdout.WriteLine($"Target: {FormatDisplayPath(workspace.TargetDirectory, useRelativePaths)}");
+            stdout.WriteLine($"Bin: {FormatDisplayPath(workspace.BinDirectory, useRelativePaths)}");
             PrintWorkspaceTree(workspace, stdout);
         }
         stdout.WriteLine();
@@ -904,7 +909,7 @@ public static partial class MiryoCommandLine
             if (!Directory.Exists(project.ProjectDirectory))
             {
                 configValid = false;
-                configError = $"Project directory not found: {project.ProjectDirectory}";
+                configError = $"Project directory not found: {FormatDisplayPath(project.ProjectDirectory, useRelativePaths)}";
             }
             else
             {
@@ -959,6 +964,7 @@ public static partial class MiryoCommandLine
                 checkOnly,
                 stopAtIl,
                 useColors,
+                useRelativePaths,
                 projServer,
                 projCompiler,
                 compiledKeysByProjectFile);
@@ -1000,8 +1006,8 @@ public static partial class MiryoCommandLine
             {
                 stderr.WriteLine();
                 string header = errCount > 0
-                    ? $"compiler errors in '{proj.ProjectFilePath}':"
-                    : $"compiler warnings in '{proj.ProjectFilePath}':";
+                    ? $"compiler errors in '{FormatDisplayPath(proj.ProjectFilePath, useRelativePaths)}':"
+                    : $"compiler warnings in '{FormatDisplayPath(proj.ProjectFilePath, useRelativePaths)}':";
                 stderr.WriteLine(header);
                 stderr.WriteLine(diags.TrimEnd());
             }

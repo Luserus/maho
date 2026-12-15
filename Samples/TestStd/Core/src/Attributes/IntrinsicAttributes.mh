@@ -1,0 +1,17 @@
+namespace Std;
+
+public intrinsic attribute IntrinsicType(name: Str&);
+
+public intrinsic attribute IntrinsicFunction(name: Str&);
+
+public intrinsic attribute IntrinsicProperty(name: Str&);
+
+public intrinsic attribute OperatorFunction(name: Str&);
+
+
+public intrinsic attribute IntrinsicMacro(name: Str&);
+
+
+public attribute Link(library: Str&);
+
+public attribute CallingConvention(abi: Str&);

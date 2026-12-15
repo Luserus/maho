@@ -1,0 +1,59 @@
+namespace Std;
+
+[IntrinsicType("UInt128")]
+public struct UInt128 : Addition<UInt128, UInt128>,
+                 Subtraction<UInt128, UInt128>,
+                 Multiplication<UInt128, UInt128>,
+                 Division<UInt128, UInt128>,
+                 Remainder<UInt128, UInt128>,
+                 BitwiseAnd<UInt128, UInt128>,
+                 BitwiseOr<UInt128, UInt128>,
+                 BitwiseXor<UInt128, UInt128>,
+                 LeftShift<UInt128, UInt128>,
+                 RightShift<UInt128, UInt128>,
+                 Equality<Bool, UInt128>,
+                 Inequality<Bool, UInt128>,
+                 LessThan<Bool, UInt128>,
+                 LessThanOrEqual<Bool, UInt128>,
+                 GreaterThan<Bool, UInt128>,
+                 GreaterThanOrEqual<Bool, UInt128>,
+                 BitwiseNot<UInt128>
+{
+    [IntrinsicFunction("UInt128.Add(UInt128, UInt128)")]
+    func Addition.Add(this, rhs: UInt128) -> UInt128;
+    [IntrinsicFunction("UInt128.Subtract(UInt128, UInt128)")]
+    func Subtraction.Subtract(this, rhs: UInt128) -> UInt128;
+    [IntrinsicFunction("UInt128.Multiply(UInt128, UInt128)")]
+    func Multiplication.Multiply(this, rhs: UInt128) -> UInt128;
+    [IntrinsicFunction("UInt128.Divide(UInt128, UInt128)")]
+    func Division.Divide(this, rhs: UInt128) -> UInt128;
+    [IntrinsicFunction("UInt128.Remainder(UInt128, UInt128)")]
+    func Remainder.Remainder(this, rhs: UInt128) -> UInt128;
+    [IntrinsicFunction("UInt128.BitwiseAnd(UInt128, UInt128)")]
+    func BitwiseAnd.BitwiseAnd(this, rhs: UInt128) -> UInt128;
+    [IntrinsicFunction("UInt128.BitwiseOr(UInt128, UInt128)")]
+    func BitwiseOr.BitwiseOr(this, rhs: UInt128) -> UInt128;
+    [IntrinsicFunction("UInt128.BitwiseXor(UInt128, UInt128)")]
+    func BitwiseXor.BitwiseXor(this, rhs: UInt128) -> UInt128;
+    [IntrinsicFunction("UInt128.LeftShift(UInt128, UInt128)")]
+    func LeftShift.LeftShift(this, rhs: UInt128) -> UInt128;
+    [IntrinsicFunction("UInt128.RightShift(UInt128, UInt128)")]
+    func RightShift.RightShift(this, rhs: UInt128) -> UInt128;
+    [IntrinsicFunction("UInt128.Equality(UInt128, UInt128)")]
+    func Equality.Equality(this, rhs: UInt128) -> Bool;
+    [IntrinsicFunction("UInt128.Inequality(UInt128, UInt128)")]
+    func Inequality.Inequality(this, rhs: UInt128) -> Bool;
+    [IntrinsicFunction("UInt128.LessThan(UInt128, UInt128)")]
+    func LessThan.LessThan(this, rhs: UInt128) -> Bool;
+    [IntrinsicFunction("UInt128.LessThanOrEqual(UInt128, UInt128)")]
+    func LessThanOrEqual.LessThanOrEqual(this, rhs: UInt128) -> Bool;
+    [IntrinsicFunction("UInt128.GreaterThan(UInt128, UInt128)")]
+    func GreaterThan.GreaterThan(this, rhs: UInt128) -> Bool;
+    [IntrinsicFunction("UInt128.GreaterThanOrEqual(UInt128, UInt128)")]
+    func GreaterThanOrEqual.GreaterThanOrEqual(this, rhs: UInt128) -> Bool;
+    [IntrinsicFunction("UInt128.BitwiseNot(UInt128)")]
+    func BitwiseNot.BitwiseNot(this) -> UInt128;
+
+    [IntrinsicFunction("UInt128.<u128>")]
+    public literal u128(v: int);
+}

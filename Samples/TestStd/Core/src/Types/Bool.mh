@@ -1,0 +1,19 @@
+namespace Std;
+
+[IntrinsicType("Bool")]
+public struct Bool;
+
+public extension Bool
+{
+    [IntrinsicFunction("Bool.And")]
+    func And(a: Bool, b: Bool) -> Bool;
+
+    [IntrinsicFunction("Bool.Or")]
+    func Or(a: Bool, b: Bool) -> Bool;
+
+    [IntrinsicFunction("Bool.Xor")]
+    func Xor(a: Bool, b: Bool) -> Bool;
+
+    [IntrinsicFunction("Bool.Not")]
+    func Not(a: Bool) -> Bool;
+}

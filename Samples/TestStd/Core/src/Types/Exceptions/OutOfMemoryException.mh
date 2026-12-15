@@ -1,0 +1,6 @@
+namespace Std;
+
+public struct OutOfMemoryException : Throwable
+{
+    public requestedBytes: NUInt;
+}

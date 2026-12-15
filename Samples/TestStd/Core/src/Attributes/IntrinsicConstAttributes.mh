@@ -1,0 +1,10 @@
+namespace Std;
+
+public intrinsic const attribute IntrinsicConstType(name: Str&);
+
+public intrinsic const attribute IntrinsicConstFunc(name: Str&);
+
+public intrinsic const attribute IntrinsicConstProperty(name: Str&);
+
+
+public intrinsic const attribute DeriveHelper;

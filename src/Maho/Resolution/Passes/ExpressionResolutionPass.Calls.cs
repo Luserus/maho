@@ -23,6 +23,7 @@ internal sealed partial class ExpressionResolutionPass
     {
         // 1. If callee is member access on an uncollapsed literal receiver (e.g. 10.Abs() or 42.ToConstStr()),
         // resolve built-in const literal methods directly or return uncollapsed receiver type for retroactive propagation.
+        MemberAccessExpression? preResolvedLiteralCheckAccess = null;
         if (call.Callee is MemberAccessExpression access)
         {
             var recvType = ResolveExpression(access.Expression, scope, containingFunction);
@@ -63,6 +64,9 @@ internal sealed partial class ExpressionResolutionPass
 
                 return recvType;
             }
+
+            preResolvedLiteralCheckAccess = access;
+            preResolvedMemberReceivers[access] = recvType;
         }
 
         MemberAccessExpression? directMemberAccess = call.Callee as MemberAccessExpression;
@@ -78,6 +82,8 @@ internal sealed partial class ExpressionResolutionPass
         }
         finally
         {
+            if (preResolvedLiteralCheckAccess is not null)
+                preResolvedMemberReceivers.Remove(preResolvedLiteralCheckAccess);
             activeCallForCallee.Remove(call.Callee);
             directCallCallees.Remove(call.Callee);
             if (directMemberAccess is not null)

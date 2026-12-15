@@ -1,0 +1,47 @@
+namespace Std.Meta;
+
+using Std;
+
+[IntrinsicConstType("DiagnosticBuilder")]
+public constonly struct DiagnosticBuilder
+{
+    [IntrinsicConstFunc("DiagnosticBuilder.BuildError(Str&, Str&, MacroSpan)")]
+    public constonly func BuildError(code: Str&, message: Str&, span: MacroSpan) -> DiagnosticBuilder;
+
+    [IntrinsicConstFunc("DiagnosticBuilder.BuildWarning(Str&, Str&, MacroSpan)")]
+    public constonly func BuildWarning(code: Str&, message: Str&, span: MacroSpan) -> DiagnosticBuilder;
+
+    [IntrinsicConstFunc("DiagnosticBuilder.BuildInfo(Str&, Str&, MacroSpan)")]
+    public constonly func BuildInfo(code: Str&, message: Str&, span: MacroSpan) -> DiagnosticBuilder;
+
+    [IntrinsicConstFunc("DiagnosticBuilder.WithCode(Str&)")]
+    public constonly func WithCode(this, code: Str&) -> DiagnosticBuilder;
+
+    [IntrinsicConstFunc("DiagnosticBuilder.WithPrimaryLabel(MacroSpan, Str&)")]
+    public constonly func WithPrimaryLabel(this, span: MacroSpan, message: Str&) -> DiagnosticBuilder;
+
+    [IntrinsicConstFunc("DiagnosticBuilder.WithSecondaryLabel(MacroSpan, Str&)")]
+    public constonly func WithSecondaryLabel(this, span: MacroSpan, message: Str&) -> DiagnosticBuilder;
+
+    [IntrinsicConstFunc("DiagnosticBuilder.WithNote(Str&)")]
+    public constonly func WithNote(this, message: Str&) -> DiagnosticBuilder;
+
+    [IntrinsicConstFunc("DiagnosticBuilder.WithNoteAt(MacroSpan, Str&)")]
+    public constonly func WithNoteAt(this, span: MacroSpan, message: Str&) -> DiagnosticBuilder;
+
+    [IntrinsicConstFunc("DiagnosticBuilder.WithHelp(Str&)")]
+    public constonly func WithHelp(this, message: Str&) -> DiagnosticBuilder;
+
+    [IntrinsicConstFunc("DiagnosticBuilder.WithHelpAt(MacroSpan, Str&)")]
+    public constonly func WithHelpAt(this, span: MacroSpan, message: Str&) -> DiagnosticBuilder;
+
+    [IntrinsicConstFunc("DiagnosticBuilder.WithSuggestion(Str&, MacroSpan, Str&)")]
+    public constonly func WithSuggestion(this, description: Str&, span: MacroSpan, replacement: Str&) -> DiagnosticBuilder;
+
+    [IntrinsicConstFunc("DiagnosticBuilder.Emit()")]
+    public constonly func Emit(this&) -> ();
+
+    [IntrinsicConstFunc("DiagnosticBuilder.Report()")]
+    public constonly func Report(this&) -> ();
+}
+

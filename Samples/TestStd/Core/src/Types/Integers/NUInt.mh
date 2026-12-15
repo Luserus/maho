@@ -1,0 +1,103 @@
+namespace Std;
+
+[IntrinsicType("NUInt")]
+public struct NUInt : Addition<NUInt, NUInt>,
+               Subtraction<NUInt, NUInt>,
+               Multiplication<NUInt, NUInt>,
+               Division<NUInt, NUInt>,
+               Remainder<NUInt, NUInt>,
+               BitwiseAnd<NUInt, NUInt>,
+               BitwiseOr<NUInt, NUInt>,
+               BitwiseXor<NUInt, NUInt>,
+               LeftShift<NUInt, NUInt>,
+               RightShift<NUInt, NUInt>,
+               Equality<Bool, NUInt>,
+               Inequality<Bool, NUInt>,
+               LessThan<Bool, NUInt>,
+               LessThanOrEqual<Bool, NUInt>,
+               GreaterThan<Bool, NUInt>,
+               GreaterThanOrEqual<Bool, NUInt>,
+               BitwiseNot<NUInt>,
+               ExplicitCast<UInt8>,
+               ExplicitCast<Int32>,
+               ExplicitCast<UInt32>,
+               ExplicitCast<UInt64>,
+               Hashable,
+               Equatable<NUInt>
+{
+    [IntrinsicFunction("NUInt.Add(NUInt, NUInt)")]
+    func Addition.Add(this, rhs: NUInt) -> NUInt;
+
+    [IntrinsicFunction("NUInt.Subtract(NUInt, NUInt)")]
+    func Subtraction.Subtract(this, rhs: NUInt) -> NUInt;
+
+    [IntrinsicFunction("NUInt.Multiply(NUInt, NUInt)")]
+    func Multiplication.Multiply(this, rhs: NUInt) -> NUInt;
+
+    [IntrinsicFunction("NUInt.Divide(NUInt, NUInt)")]
+    func Division.Divide(this, rhs: NUInt) -> NUInt;
+
+    [IntrinsicFunction("NUInt.Remainder(NUInt, NUInt)")]
+    func Remainder.Remainder(this, rhs: NUInt) -> NUInt;
+
+    [IntrinsicFunction("NUInt.BitwiseAnd(NUInt, NUInt)")]
+    func BitwiseAnd.BitwiseAnd(this, rhs: NUInt) -> NUInt;
+
+    [IntrinsicFunction("NUInt.BitwiseOr(NUInt, NUInt)")]
+    func BitwiseOr.BitwiseOr(this, rhs: NUInt) -> NUInt;
+
+    [IntrinsicFunction("NUInt.BitwiseXor(NUInt, NUInt)")]
+    func BitwiseXor.BitwiseXor(this, rhs: NUInt) -> NUInt;
+
+    [IntrinsicFunction("NUInt.LeftShift(NUInt, NUInt)")]
+    func LeftShift.LeftShift(this, rhs: NUInt) -> NUInt;
+
+    [IntrinsicFunction("NUInt.RightShift(NUInt, NUInt)")]
+    func RightShift.RightShift(this, rhs: NUInt) -> NUInt;
+
+    [IntrinsicFunction("NUInt.Equality(NUInt, NUInt)")]
+    func Equality.Equality(this, rhs: NUInt) -> Bool;
+
+    [IntrinsicFunction("NUInt.Inequality(NUInt, NUInt)")]
+    func Inequality.Inequality(this, rhs: NUInt) -> Bool;
+
+    [IntrinsicFunction("NUInt.LessThan(NUInt, NUInt)")]
+    func LessThan.LessThan(this, rhs: NUInt) -> Bool;
+
+    [IntrinsicFunction("NUInt.LessThanOrEqual(NUInt, NUInt)")]
+    func LessThanOrEqual.LessThanOrEqual(this, rhs: NUInt) -> Bool;
+
+    [IntrinsicFunction("NUInt.GreaterThan(NUInt, NUInt)")]
+    func GreaterThan.GreaterThan(this, rhs: NUInt) -> Bool;
+
+    [IntrinsicFunction("NUInt.GreaterThanOrEqual(NUInt, NUInt)")]
+    func GreaterThanOrEqual.GreaterThanOrEqual(this, rhs: NUInt) -> Bool;
+
+    [IntrinsicFunction("NUInt.BitwiseNot(NUInt)")]
+    func BitwiseNot.BitwiseNot(this) -> NUInt;
+
+    [IntrinsicFunction("NUInt.Cast<UInt8>()")]
+    func ExplicitCast.Cast(this&) -> UInt8;
+
+    [IntrinsicFunction("NUInt.Cast<Int32>()")]
+    func ExplicitCast.Cast(this&) -> Int32;
+
+    [IntrinsicFunction("NUInt.Cast<UInt32>()")]
+    func ExplicitCast.Cast(this&) -> UInt32;
+
+    [IntrinsicFunction("NUInt.Cast<UInt64>()")]
+    func ExplicitCast.Cast(this&) -> UInt64;
+
+    func Hashable.Hash(this&) -> UInt64
+    {
+        return ((*this) as UInt64) * 11400714819323198485;
+    }
+
+    func Equatable.Equals(this&, other: NUInt&) -> Bool
+    {
+        return (*this) == (*other);
+    }
+
+    [IntrinsicFunction("NUInt.<nu>")]
+    public literal nu(v: int);
+}

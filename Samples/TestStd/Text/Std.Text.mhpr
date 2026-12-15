@@ -1,0 +1,9 @@
+Name: "Std.Text"
+OutputType: lib
+ImplicitTopLevel: false
+References: [
+    "../Core",
+    "../Runtime",
+    "../Memory",
+    "../Collections"
+]

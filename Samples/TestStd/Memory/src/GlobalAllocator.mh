@@ -1,0 +1,115 @@
+namespace Std.Memory;
+
+using Std;
+using Std.Runtime;
+
+public struct GlobalAllocator : Constructor<>, Allocator
+{
+    internal static mut defaultAllocator: PageHeapAllocator = new PageHeapAllocator
+    {
+        state = new MutCell<PageHeapState>
+        {
+            value = new PageHeapState
+            {
+                pageSize = 0,
+                currentSlab = unsafe { PtrFromAddressMut::<Struct>(0) },
+                slabUsed = 0,
+                slabCapacity = 0
+            }
+        }
+    };
+
+    internal static mut instanceStorage: Allocator& = &GlobalAllocator.defaultAllocator;
+    internal static mut instancePtr: Struct* = GlobalAllocator.DefaultInstancePtr();
+    internal static mut allocateFn: Function<Struct mut*, Struct*, NUInt, NUInt> = GlobalAllocator.DefaultAllocateThunk;
+    internal static mut deallocateFn: Function<(), Struct*, Struct*, NUInt, NUInt> = GlobalAllocator.DefaultDeallocateThunk;
+    internal static mut reallocateFn: Function<Struct mut*, Struct*, Struct mut*, NUInt, NUInt, NUInt> = GlobalAllocator.DefaultReallocateThunk;
+
+    func Constructor.Init(this mut&) -> () { }
+
+    internal func DefaultInstancePtr() -> Struct*
+    {
+        return (&GlobalAllocator.defaultAllocator) as Struct*;
+    }
+
+    internal func DefaultAllocateThunk(ctx: Struct*, size: NUInt, alignment: NUInt) -> Struct mut*
+    {
+        unsafe { return (ctx as PageHeapAllocator*)->Allocate(size, alignment); }
+    }
+
+    internal func DefaultDeallocateThunk(ctx: Struct*, ptr: Struct*, size: NUInt, alignment: NUInt) -> ()
+    {
+        unsafe { (ctx as PageHeapAllocator*)->Deallocate(ptr, size, alignment); }
+    }
+
+    internal func DefaultReallocateThunk(ctx: Struct*, ptr: Struct mut*, oldSize: NUInt, newSize: NUInt, alignment: NUInt) -> Struct mut*
+    {
+        unsafe { return (ctx as PageHeapAllocator*)->Reallocate(ptr, oldSize, newSize, alignment); }
+    }
+
+    internal func DynAllocateThunk(ctx: Struct*, size: NUInt, alignment: NUInt) -> Struct mut*
+    {
+        return GlobalAllocator.instanceStorage->Allocate(size, alignment);
+    }
+
+    internal func DynDeallocateThunk(ctx: Struct*, ptr: Struct*, size: NUInt, alignment: NUInt) -> ()
+    {
+        GlobalAllocator.instanceStorage->Deallocate(ptr, size, alignment);
+    }
+
+    internal func DynReallocateThunk(ctx: Struct*, ptr: Struct mut*, oldSize: NUInt, newSize: NUInt, alignment: NUInt) -> Struct mut*
+    {
+        return GlobalAllocator.instanceStorage->Reallocate(ptr, oldSize, newSize, alignment);
+    }
+
+    internal func ConcreteAllocateThunk<TAlloc>(ctx: Struct*, size: NUInt, alignment: NUInt) -> Struct mut* where TAlloc : Allocator
+    {
+        unsafe { return (ctx as TAlloc*)->Allocate(size, alignment); }
+    }
+
+    internal func ConcreteDeallocateThunk<TAlloc>(ctx: Struct*, ptr: Struct*, size: NUInt, alignment: NUInt) -> () where TAlloc : Allocator
+    {
+        unsafe { (ctx as TAlloc*)->Deallocate(ptr, size, alignment); }
+    }
+
+    internal func ConcreteReallocateThunk<TAlloc>(ctx: Struct*, ptr: Struct mut*, oldSize: NUInt, newSize: NUInt, alignment: NUInt) -> Struct mut* where TAlloc : Allocator
+    {
+        unsafe { return (ctx as TAlloc*)->Reallocate(ptr, oldSize, newSize, alignment); }
+    }
+
+    public static Instance: Allocator& {
+        get { return GlobalAllocator.instanceStorage; }
+        set
+        {
+            GlobalAllocator.instanceStorage = value;
+            unsafe { GlobalAllocator.instancePtr = PtrFromAddress::<Struct>(0); }
+            GlobalAllocator.allocateFn = GlobalAllocator.DynAllocateThunk;
+            GlobalAllocator.deallocateFn = GlobalAllocator.DynDeallocateThunk;
+            GlobalAllocator.reallocateFn = GlobalAllocator.DynReallocateThunk;
+        }
+    }
+
+    public func SetInstance<TAlloc>(alloc: TAlloc&) -> () where TAlloc : Allocator
+    {
+        GlobalAllocator.instanceStorage = alloc;
+        GlobalAllocator.instancePtr = alloc as Struct*;
+        GlobalAllocator.allocateFn = GlobalAllocator.ConcreteAllocateThunk::<TAlloc>;
+        GlobalAllocator.deallocateFn = GlobalAllocator.ConcreteDeallocateThunk::<TAlloc>;
+        GlobalAllocator.reallocateFn = GlobalAllocator.ConcreteReallocateThunk::<TAlloc>;
+    }
+
+    public func Allocate(this&, size: NUInt, alignment: NUInt) -> Struct mut*
+    {
+        return GlobalAllocator.allocateFn(GlobalAllocator.instancePtr, size, alignment);
+    }
+
+    public func Deallocate(this&, ptr: Struct*, size: NUInt, alignment: NUInt) -> ()
+    {
+        GlobalAllocator.deallocateFn(GlobalAllocator.instancePtr, ptr, size, alignment);
+    }
+
+    public func Reallocate(this&, ptr: Struct mut*, oldSize: NUInt, newSize: NUInt, alignment: NUInt) -> Struct mut*
+    {
+        return GlobalAllocator.reallocateFn(GlobalAllocator.instancePtr, ptr, oldSize, newSize, alignment);
+    }
+}

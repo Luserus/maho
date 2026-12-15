@@ -801,7 +801,9 @@ internal sealed partial class ExpressionResolutionPass
                 {
                     (GetOwnedScope(operandTypeSym), typeArgs),
                 };
-                foreach (var conf in context.Conformances)
+                var targetConfs = new List<TraitConformance>();
+                context.CollectConformancesForTarget(context.UnwrapAlias(opHandle), targetConfs);
+                foreach (var conf in targetConfs)
                 {
                     if (conf.TraitHandle != candidate.TraitHandle && !TypeRef.IsSubtypeOf(conf.TraitHandle, candidate.TraitHandle, context))
                         continue;

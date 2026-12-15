@@ -437,4 +437,147 @@ public sealed class ProjectReferencesAndMetadataTests
             Directory.Delete(tempDir, true);
         }
     }
+
+    [Fact]
+    public void ReferencedCompilations_GenericExtensionExplicitCastOnPointer_ResolvesCrossProject()
+    {
+        var stdComp = Compilation.FromSource(MinimalStdHeader + """
+
+            namespace Std;
+
+            public extension<T> Pointer<T> : ExplicitCast<T&> where T : Layout, Unmanaged
+            {
+                [IntrinsicFunction("Pointer.Cast<T&>()")]
+                unsafeonly func ExplicitCast.Cast(this&) -> T&;
+            }
+
+            public extension<T> MutablePointer<T> : ExplicitCast<T mut&> where T : Layout, Unmanaged
+            {
+                [IntrinsicFunction("MutablePointer.Cast<T mut&>()")]
+                unsafeonly func ExplicitCast.Cast(this&) -> T mut&;
+            }
+            """,
+            "Std.mh",
+            options: new CompilationOptions { ModuleName = "Std.Core" });
+        Assert.False(stdComp.HasErrors, string.Join("\n", stdComp.Diagnostics.Select(d => d.Message)));
+
+        var rtComp = Compilation.FromSource("""
+            namespace Std.Runtime;
+
+            using Std;
+
+            [IntrinsicFunction("Ptr.FromAddress")]
+            public unsafeonly func PtrFromAddress<TVal>(address: nuint) -> TVal*;
+
+            [IntrinsicFunction("Ptr.FromAddressMut")]
+            public unsafeonly func PtrFromAddressMut<TVal>(address: nuint) -> TVal mut*;
+            """,
+            "Runtime.mh",
+            options: new CompilationOptions { ModuleName = "Std.Runtime" },
+            referencedCompilations: [stdComp]);
+        Assert.False(rtComp.HasErrors, string.Join("\n", rtComp.Diagnostics.Select(d => d.Message)));
+
+        var memComp = Compilation.FromSource("""
+            namespace Std.Memory;
+
+            using Std;
+            using Std.Runtime;
+
+            public func BorrowFromPtr<TVal>(addr: nuint) -> TVal& where TVal : Sized
+            {
+                unsafe { return PtrFromAddress::<TVal>(addr) as TVal&; }
+            }
+
+            public func BorrowMutFromPtr<TVal>(addr: nuint) -> TVal mut& where TVal : Sized
+            {
+                unsafe { return PtrFromAddressMut::<TVal>(addr) as TVal mut&; }
+            }
+            """,
+            "Mem.mh",
+            options: new CompilationOptions { ModuleName = "Std.Memory" },
+            referencedCompilations: [stdComp, rtComp]);
+        Assert.False(memComp.HasErrors, string.Join("\n", memComp.Diagnostics.Select(d => d.Message)));
+    }
+
+    [Fact]
+    public void ReferencedCompilations_SuffixedLiteralsAndChainedGenericCalls_PreserveSubstitutions()
+    {
+        var coreComp = Compilation.FromSource(MinimalStdHeader + """
+
+            namespace Core;
+
+            public enum Opt<T>
+            {
+                Some(value: T),
+                None;
+            }
+
+            public struct Lookup<K, V> where K : Struct, Sized where V : Struct, Sized
+            {
+                public placeholder: int32;
+
+                public func Get(this&, key: K&) -> Opt<V>
+                {
+                    return Opt<V>.None;
+                }
+            }
+
+            public extension<K, V> Lookup<K, V> : Constructor<> where K : Struct, Sized where V : Struct, Sized
+            {
+                func Constructor.Init(this mut&) -> ()
+                {
+                    this->placeholder = 0;
+                }
+            }
+            """,
+            "Core.mh",
+            options: new CompilationOptions { ModuleName = "Core" });
+        Assert.False(coreComp.HasErrors, string.Join("\n", coreComp.Diagnostics.Select(d => d.Message)));
+
+        var appComp = Compilation.FromSource("""
+            using Core;
+
+            public struct Wrapper
+            {
+                public tag: uint8;
+            }
+
+            public func Run() -> uint8
+            {
+                let mut byteVal: uint8 = 42u8;
+                let count: int32 = 7i32;
+                let mut map: Lookup<int32, Wrapper> = new Lookup<int32, Wrapper>();
+                let res: Opt<Wrapper> = map.Get(&count);
+                let chained = match (map.Get(&count))
+                {
+                    Some(w) => w.tag,
+                    None => byteVal
+                };
+                return chained;
+            }
+            """,
+            "App.mh",
+            options: new CompilationOptions { ModuleName = "App" },
+            referencedCompilations: [coreComp]);
+        Assert.False(appComp.HasErrors, string.Join("\n", appComp.Diagnostics.Select(d => d.Message)));
+
+        // Chained unresolved member access on a generic call must preserve concrete type args in diagnostics (not raw K/V).
+        var chainedDiagComp = Compilation.FromSource("""
+            using Core;
+
+            public func RunBad() -> ()
+            {
+                let count: int32 = 7;
+                let mut map: Lookup<int32, int32> = new Lookup<int32, int32>();
+                let _bad = map.Get(&count).Missing();
+            }
+            """,
+            "BadChain.mh",
+            options: new CompilationOptions { ModuleName = "BadChain" },
+            referencedCompilations: [coreComp]);
+        Assert.Contains(chainedDiagComp.Diagnostics, d =>
+            d.Code == "MH2014" &&
+            !d.Message.Contains("<K>", StringComparison.Ordinal) &&
+            !d.Message.Contains("<V>", StringComparison.Ordinal));
+    }
 }

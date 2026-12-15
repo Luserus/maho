@@ -1,0 +1,7 @@
+Name: "Std.Meta"
+OutputType: lib
+ImplicitTopLevel: false
+References: [
+    "../Core"
+]
+

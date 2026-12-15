@@ -1,0 +1,48 @@
+namespace Std;
+
+[IntrinsicType("Pointer")]
+public struct Pointer<T> : Arrow<T*>, Deref<T*>, ExplicitCast<Struct*> where T : Layout
+{
+    public address: NUInt;
+    public metadata: Metadata<T>;
+
+    [IntrinsicFunction("Pointer.Deref()")]
+    unsafeonly func Deref.Deref(this&) -> T*;
+
+    [IntrinsicFunction("Pointer.Arrow()")]
+    unsafeonly func Arrow.Arrow(this&) -> T*;
+
+    [IntrinsicFunction("Pointer.Cast<Struct*>()")]
+    func ExplicitCast.Cast(this&) -> Struct*;
+}
+
+public extension<T> Pointer<T> : ExplicitCast<T&> where T : Layout, Unmanaged
+{
+    [IntrinsicFunction("Pointer.Cast<T&>()")]
+    unsafeonly func ExplicitCast.Cast(this&) -> T&;
+}
+
+[IntrinsicType("MutablePointer")]
+public struct MutablePointer<T> : Arrow<T mut*>, Deref<T mut*>, ExplicitCast<Struct*>, ExplicitCast<Struct mut*> where T : Layout
+{
+    public address: NUInt;
+    public metadata: Metadata<T>;
+
+    [IntrinsicFunction("MutablePointer.Deref()")]
+    unsafeonly func Deref.Deref(this&) -> T mut*;
+
+    [IntrinsicFunction("MutablePointer.Arrow()")]
+    unsafeonly func Arrow.Arrow(this&) -> T mut*;
+
+    [IntrinsicFunction("MutablePointer.Cast<Struct*>()")]
+    func ExplicitCast.Cast(this&) -> Struct*;
+
+    [IntrinsicFunction("MutablePointer.Cast<Struct mut*>()")]
+    func ExplicitCast.Cast(this&) -> Struct mut*;
+}
+
+public extension<T> MutablePointer<T> : ExplicitCast<T mut&> where T : Layout, Unmanaged
+{
+    [IntrinsicFunction("MutablePointer.Cast<T mut&>()")]
+    unsafeonly func ExplicitCast.Cast(this&) -> T mut&;
+}

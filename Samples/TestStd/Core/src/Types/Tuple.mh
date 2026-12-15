@@ -1,0 +1,14 @@
+namespace Std;
+
+[IntrinsicType("Tuple")]
+public struct Tuple<TElements...>
+{
+    public item...: TElements...;
+}
+
+public extension<TElements..., N : int> Tuple<TElements...> : GenericGet<TElements...[N]&, N>, GenericGetMut<TElements...[N] mut&, N>, GenericSet<TElements...[N], N>
+{
+    func GenericGet.Get(this&) -> TElements...[N]& { return &this.item...[N]; }
+    func GenericGetMut.Get(this mut&) -> TElements...[N] mut& { return &mut this.item...[N]; }
+    func GenericSet.Set(this mut&, value: TElements...[N]) { this.item...[N] = value; }
+}

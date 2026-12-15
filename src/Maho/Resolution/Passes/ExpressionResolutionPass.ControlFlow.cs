@@ -1163,7 +1163,7 @@ internal sealed partial class ExpressionResolutionPass
         if (TryBindConstructInScope(creationNode, ctorArgsSyntax, GetOwnedScope(targetSym), targetSubs, ctorArgTypes, scope, containingFunction))
             return;
 
-        foreach (var ext in context.ExtensionSymbols)
+        foreach (var ext in GetAllVisibleExtensions())
         {
             if (ext.Accessibility == Accessibility.Internal && !context.IsDeclaredInCurrentProject(ResolutionContext.GetHandle(ext)))
                 continue;

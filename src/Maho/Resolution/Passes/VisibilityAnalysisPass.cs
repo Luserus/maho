@@ -875,7 +875,7 @@ internal sealed class VisibilityAnalysisPass : ResolutionPass
     /// <summary>
     /// Computes the declared <see cref="Accessibility"/> of <paramref name="symbol"/>, accounting for trait-scoped members and enum parent types.
     /// </summary>
-    private static Accessibility GetAccessibility(Symbol symbol, ResolutionContext context)
+    internal static Accessibility GetAccessibility(Symbol symbol, ResolutionContext context)
     {
         if (symbol is MethodSymbol ms)
         {

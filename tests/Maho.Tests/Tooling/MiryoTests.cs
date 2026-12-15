@@ -706,4 +706,64 @@ public sealed class MiryoTests
             Directory.Delete(tempDir, true);
         }
     }
+
+    [Fact]
+    public void MiryoCommandLine_RelativePaths_DefaultsTrueAndRespectsExplicitToggle()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "Miryo_RelPaths_" + Guid.NewGuid().ToString("N"));
+        string projDir = Path.Combine(tempDir, "App");
+        Directory.CreateDirectory(projDir);
+        string originalCwd = Directory.GetCurrentDirectory();
+
+        try
+        {
+            Directory.SetCurrentDirectory(tempDir);
+
+            string projFile = Path.Combine(projDir, "App.mhpr");
+            File.WriteAllText(projFile, "Name: \"App\";\nEntryFile: \"Main.mh\";\nImplicitTopLevel: true;\n");
+            File.WriteAllText(Path.Combine(projDir, "Main.mh"), "let broken = UnknownSymbol;\n");
+
+            string mahocDll = Path.Combine(AppContext.BaseDirectory, "mahoc.dll");
+            string configFile = Path.Combine(tempDir, "miryo.config");
+            File.WriteAllText(configFile, $"""
+                [tools]
+                mahoc = ["{mahocDll}"]
+                """);
+
+            // Default behavior prints relative paths rather than exposing tempDir's full path prefix.
+            using var swOutRel = new StringWriter();
+            using var swErrRel = new StringWriter();
+            int relExit = MiryoCommandLine.Run(["build", "--check", "--color", "never", "--config", configFile, projDir], swOutRel, swErrRel);
+            Assert.Equal(1, relExit);
+            Assert.Contains("From: App", swOutRel.ToString());
+            Assert.DoesNotContain(tempDir, swOutRel.ToString());
+            Assert.DoesNotContain(tempDir, swErrRel.ToString());
+
+            // --relative-paths=false and --full-paths both switch to full paths cleanly.
+            using var swOutFull = new StringWriter();
+            using var swErrFull = new StringWriter();
+            int fullExit = MiryoCommandLine.Run(["build", "--check", "--relative-paths=false", "--color", "never", "--config", configFile, projDir], swOutFull, swErrFull);
+            Assert.Equal(1, fullExit);
+            Assert.Contains($"From: {projDir}", swOutFull.ToString());
+            Assert.Contains(tempDir, swErrFull.ToString());
+
+            using var swOutAlias = new StringWriter();
+            using var swErrAlias = new StringWriter();
+            int aliasExit = MiryoCommandLine.Run(["build", "--check", "--full-paths", "--color", "never", "--config", configFile, projDir], swOutAlias, swErrAlias);
+            Assert.Equal(1, aliasExit);
+            Assert.Contains($"From: {projDir}", swOutAlias.ToString());
+
+            // Invalid boolean rejects cleanly.
+            using var swOutBad = new StringWriter();
+            using var swErrBad = new StringWriter();
+            int badExit = MiryoCommandLine.Run(["build", "--relative-paths=maybe", projDir], swOutBad, swErrBad);
+            Assert.Equal(1, badExit);
+            Assert.Contains("--relative-paths", swErrBad.ToString());
+        }
+        finally
+        {
+            Directory.SetCurrentDirectory(originalCwd);
+            Directory.Delete(tempDir, true);
+        }
+    }
 }

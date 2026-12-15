@@ -1,0 +1,58 @@
+using Std;
+using Std.Meta;
+
+namespace Std.Macros;
+
+[IntrinsicMacro("Quote")]
+public macro $Quote;
+
+[IntrinsicMacro("QuoteSpanned")]
+public macro $QuoteSpanned;
+
+[IntrinsicMacro("Concat")]
+public macro $Concat;
+
+[IntrinsicMacro("File")]
+public macro $File;
+
+[IntrinsicMacro("Line")]
+public macro $Line;
+
+[IntrinsicMacro("Column")]
+public macro $Column;
+
+public procmacro $Stringify(input: TokenStream) -> TokenStream
+{
+    let mut outTokens: TokenStream = TokenStream.Empty();
+    outTokens.Push(TokenTree.LiteralStr(input.ToString(), MacroSpan.CallSite()));
+    return outTokens;
+}
+
+public procmacro $CompileError(input: TokenStream) -> TokenStream
+{
+    if (input.Len > 0)
+    {
+        MacroSpan.CallSite().Error(input[0].StringValue).Emit();
+    }
+    else
+    {
+        MacroSpan.CallSite().Error("compile error").Emit();
+    }
+    return TokenStream.Empty();
+}
+
+public procmacro $CompileWarning(input: TokenStream) -> TokenStream
+{
+    if (input.Len > 0)
+    {
+        MacroSpan.CallSite().Warning(input[0].StringValue).Emit();
+    }
+    else
+    {
+        MacroSpan.CallSite().Warning("compile warning").Emit();
+    }
+    return TokenStream.Empty();
+}
+
+[IntrinsicMacro("Derive")]
+public procmacro attribute $Derive(traits: TokenStream, item: TokenStream) -> TokenStream;

@@ -1459,7 +1459,7 @@ internal sealed partial class ResolutionContext
 
         if (sym is TypeSymbol typeSym)
         {
-            if (typeSym.ContainingNamespace == null || typeSym.ContainingNamespace == context?.GlobalNamespace)
+            if (typeSym.ContainingNamespace == null || typeSym.ContainingNamespace == context?.GlobalNamespace || typeSym.ContainingNamespace.Parent == null)
                 return typeSym.Name.Text;
 
             if (scope != null && IsNamespaceImported(scope, typeSym.ContainingNamespace))
@@ -1471,7 +1471,7 @@ internal sealed partial class ResolutionContext
 
         if (sym is FunctionSymbol fn)
         {
-            if (fn.ContainingNamespace == null || fn.ContainingNamespace == context?.GlobalNamespace)
+            if (fn.ContainingNamespace == null || fn.ContainingNamespace == context?.GlobalNamespace || fn.ContainingNamespace.Parent == null)
                 return fn.Name.Text;
 
             if (scope != null && IsNamespaceImported(scope, fn.ContainingNamespace))
@@ -1487,11 +1487,14 @@ internal sealed partial class ResolutionContext
     /// <summary> Returns <see langword="true"/> if <paramref name="targetNs"/> is imported via a <c>using</c> directive in <paramref name="scope"/> or any ancestor scope. </summary>
     public static bool IsNamespaceImported(Scope scope, NamespaceTrieNode targetNs)
     {
+        if (targetNs.Parent == null)
+            return true;
+
         for (var current = scope; current != null; current = current.Parent)
         {
             foreach (var usingNs in current.UsingNamespaces)
             {
-                if (usingNs == targetNs || usingNs.Name.Text == targetNs.Name.Text)
+                if (usingNs == targetNs || (usingNs.Parent != null && usingNs.Name.Text == targetNs.Name.Text))
                     return true;
             }
         }
@@ -1505,7 +1508,7 @@ internal sealed partial class ResolutionContext
         {
             foreach (var usingNs in current.UsingNamespaces)
             {
-                if (usingNs.Name.Text == nsName)
+                if (usingNs.Parent != null && usingNs.Name.Text == nsName)
                     return true;
             }
         }

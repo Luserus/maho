@@ -1532,7 +1532,9 @@ internal sealed partial class ExpressionResolutionPass
         }
     }
 
-    private IEnumerable<ExtensionSymbol> GetAllVisibleExtensions()
+    private IEnumerable<ExtensionSymbol> GetAllVisibleExtensions() => GetAllVisibleExtensions(context);
+
+    internal static IEnumerable<ExtensionSymbol> GetAllVisibleExtensions(ResolutionContext context)
     {
         foreach (var ext in context.ExtensionSymbols)
             yield return ext;

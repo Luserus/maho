@@ -1,0 +1,20 @@
+using Std;
+using Std.Runtime;
+
+namespace Std.Memory;
+
+
+public struct MutCell<T> : Constructor<T> where T : Sized
+{
+    internal mut value: T;
+
+    func Constructor.Init(this mut&, value: T) -> ()
+    {
+        this->value = value;
+    }
+
+    public unsafeonly func AsCellMutPtr(this&) -> MutCell<T> mut*
+    {
+        return PtrFromAddressMut::<MutCell<T>>((this as MutCell<T>*).address);
+    }
+}

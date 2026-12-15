@@ -1,0 +1,13 @@
+namespace Std;
+
+[IntrinsicType("Struct")]
+public struct Struct : Object;
+
+public extension<T> T : AddressOf<T&>, AddressOfMut<T mut&> where T : Layout, Struct, Unmanaged
+{
+    [IntrinsicFunction("Struct.AddressOf()")]
+    func AddressOf.AddressOf(this&) -> T&;
+
+    [IntrinsicFunction("Struct.AddressOfMut()")]
+    func AddressOfMut.AddressOf(this mut&) -> T mut&;
+}
