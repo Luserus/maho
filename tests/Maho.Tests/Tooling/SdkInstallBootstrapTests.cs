@@ -72,27 +72,43 @@ public sealed class SdkInstallBootstrapTests
     }
 
     [Theory]
-    [InlineData("/bin/bash", ".bashrc", "export MIRYO_HOME=", "export MAHO_HOME=")]
-    [InlineData("/bin/zsh", ".zshrc", "export MIRYO_HOME=", "export MAHO_HOME=")]
-    [InlineData("/usr/bin/fish", ".config/fish/config.fish", "set -gx MIRYO_HOME", "set -gx MAHO_HOME")]
+    [InlineData("/bin/bash", ".bashrc", "export MIRYO_HOME=\"$HOME/miryo\"", "export MAHO_HOME=\"$HOME/.maho\"", "export PATH=\"$PATH:$MIRYO_HOME\"", "export PATH=\"$PATH:$MAHO_HOME/shims\"")]
+    [InlineData("/bin/zsh", ".zshrc", "export MIRYO_HOME=\"$HOME/miryo\"", "export MAHO_HOME=\"$HOME/.maho\"", "export PATH=\"$PATH:$MIRYO_HOME\"", "export PATH=\"$PATH:$MAHO_HOME/shims\"")]
+    [InlineData("/usr/bin/fish", ".config/fish/config.fish", "set -gx MIRYO_HOME \"$HOME/miryo\"", "set -gx MAHO_HOME \"$HOME/.maho\"", "fish_add_path -g -a \"$MIRYO_HOME\"", "fish_add_path -g -a \"$MAHO_HOME/shims\"")]
     public void EnvironmentUpdater_ManagesSeparateMarkedBlocksIdempotentlyAndRemovesCleanly(
         string shell,
         string relativeProfile,
         string miryoToken,
-        string mahoToken)
+        string mahoToken,
+        string miryoPathToken,
+        string mahoPathToken)
     {
         string fakeHome = Path.Combine(Path.GetTempPath(), $"maho-env-{Guid.NewGuid():N}");
         Directory.CreateDirectory(fakeHome);
         try
         {
-            EnvironmentUpdater.ConfigureMiryoEnvironment("/opt/miryo", remove: false, homeDirOverride: fakeHome, shellOverride: shell, isWindowsOverride: false);
-            EnvironmentUpdater.ConfigureMiryoEnvironment("/opt/miryo", remove: false, homeDirOverride: fakeHome, shellOverride: shell, isWindowsOverride: false);
-            EnvironmentUpdater.ConfigureMahoSdkEnvironment("/opt/maho-sdk", remove: false, homeDirOverride: fakeHome, shellOverride: shell, isWindowsOverride: false);
+            string bashProfile = Path.Combine(fakeHome, ".profile");
+            if (shell.Contains("bash"))
+                File.WriteAllText(bashProfile, "if [ -f \"$HOME/.bashrc\" ]; then . \"$HOME/.bashrc\"; fi\n");
+
+            string miryoDir = Path.Combine(fakeHome, "miryo");
+            string mahoDir = Path.Combine(fakeHome, ".maho");
+            string miryoMsg = EnvironmentUpdater.ConfigureMiryoEnvironment(miryoDir, remove: false, homeDirOverride: fakeHome, shellOverride: shell, isWindowsOverride: false);
+            EnvironmentUpdater.ConfigureMiryoEnvironment(miryoDir, remove: false, homeDirOverride: fakeHome, shellOverride: shell, isWindowsOverride: false);
+            string mahoMsg = EnvironmentUpdater.ConfigureMahoSdkEnvironment(mahoDir, remove: false, homeDirOverride: fakeHome, shellOverride: shell, isWindowsOverride: false);
+
+            Assert.Contains("source ", miryoMsg);
+            Assert.Contains("source ", mahoMsg);
+
+            if (shell.Contains("bash"))
+                Assert.DoesNotContain("# >>> miryo initialize >>>", File.ReadAllText(bashProfile));
 
             string profilePath = Path.Combine(fakeHome, relativeProfile);
             string text = File.ReadAllText(profilePath);
             Assert.Contains(miryoToken, text);
             Assert.Contains(mahoToken, text);
+            Assert.Contains(miryoPathToken, text);
+            Assert.Contains(mahoPathToken, text);
             Assert.Single(text.Split("# >>> miryo initialize >>>", StringSplitOptions.None).Skip(1));
             Assert.Single(text.Split("# >>> maho sdk initialize >>>", StringSplitOptions.None).Skip(1));
 
