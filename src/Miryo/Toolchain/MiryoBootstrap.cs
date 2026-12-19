@@ -206,12 +206,12 @@ public static class EnvironmentUpdater
             return UpdateWindowsUserEnv(MiryoBootstrap.MiryoHomeEnvVar, fullDir, fullDir, remove);
 
         var targets = GetUnixShellProfiles(homeDirOverride, shellOverride);
-        string block = BuildUnixBlock(MiryoStartMarker, MiryoEndMarker, MiryoBootstrap.MiryoHomeEnvVar, fullDir, fullDir, shellOverride);
+        string block = BuildUnixBlock(MiryoStartMarker, MiryoEndMarker, MiryoBootstrap.MiryoHomeEnvVar, fullDir, fullDir, shellOverride, homeDirOverride);
         foreach (string profile in targets)
             UpdateMarkedBlock(profile, MiryoStartMarker, MiryoEndMarker, remove ? null : block);
 
         return targets.Count > 0
-            ? (remove ? $"Removed MIRYO_HOME/PATH entries from {string.Join(", ", targets)}." : $"Updated MIRYO_HOME and PATH in {string.Join(", ", targets)}.")
+            ? (remove ? $"Removed MIRYO_HOME/PATH entries from {string.Join(", ", targets)}." : $"Updated MIRYO_HOME and PATH in {string.Join(", ", targets)}. Run 'source {targets[0]}' or open a new terminal to apply changes.")
             : "No shell profile found to update.";
     }
 
@@ -230,12 +230,12 @@ public static class EnvironmentUpdater
             return UpdateWindowsUserEnv(MiryoBootstrap.MahoHomeEnvVar, fullSdk, shimsDir, remove);
 
         var targets = GetUnixShellProfiles(homeDirOverride, shellOverride);
-        string block = BuildUnixBlock(MahoStartMarker, MahoEndMarker, MiryoBootstrap.MahoHomeEnvVar, fullSdk, shimsDir, shellOverride);
+        string block = BuildUnixBlock(MahoStartMarker, MahoEndMarker, MiryoBootstrap.MahoHomeEnvVar, fullSdk, shimsDir, shellOverride, homeDirOverride);
         foreach (string profile in targets)
             UpdateMarkedBlock(profile, MahoStartMarker, MahoEndMarker, remove ? null : block);
 
         return targets.Count > 0
-            ? (remove ? $"Removed MAHO_HOME/PATH entries from {string.Join(", ", targets)}." : $"Updated MAHO_HOME and PATH in {string.Join(", ", targets)}.")
+            ? (remove ? $"Removed MAHO_HOME/PATH entries from {string.Join(", ", targets)}." : $"Updated MAHO_HOME and PATH in {string.Join(", ", targets)}. Run 'source {targets[0]}' or open a new terminal to apply changes.")
             : "No shell profile found to update.";
     }
 
@@ -266,7 +266,8 @@ public static class EnvironmentUpdater
             string bashrc = Path.Combine(home, ".bashrc");
             profiles.Add(bashrc);
             string profile = Path.Combine(home, ".profile");
-            if (File.Exists(profile))
+            // Avoid duplicating blocks in ~/.profile when it already sources ~/.bashrc (standard on Ubuntu/Debian/Mint).
+            if (File.Exists(profile) && !File.ReadAllText(profile).Contains(".bashrc", StringComparison.Ordinal))
                 profiles.Add(profile);
             return profiles;
         }
@@ -281,32 +282,69 @@ public static class EnvironmentUpdater
         if (OperatingSystem.IsWindows())
             return $"  setx {envVarName} \"{homeDir}\"\n  Add \"{pathDir}\" to your user PATH.";
 
+        string homeExpr = FormatHomeExpression(homeDir, homeDirOverride: null);
+        string pathExpr = FormatPathExpression(envVarName, homeDir, pathDir, homeDirOverride: null);
         string shell = (Environment.GetEnvironmentVariable("SHELL") ?? string.Empty).ToLowerInvariant();
         if (shell.Contains("fish"))
-            return $"  set -gx {envVarName} \"{homeDir}\"\n  fish_add_path \"{pathDir}\"";
+            return $"  set -gx {envVarName} \"{homeExpr}\"\n  fish_add_path -g -a \"{pathExpr}\"";
 
-        return $"  export {envVarName}=\"{homeDir}\"\n  export PATH=\"{pathDir}:$PATH\"";
+        return $"  export {envVarName}=\"{homeExpr}\"\n  export PATH=\"$PATH:{pathExpr}\"";
     }
 
-    private static string BuildUnixBlock(string startMarker, string endMarker, string envVar, string homeDir, string pathDir, string? shellOverride)
+    private static string BuildUnixBlock(string startMarker, string endMarker, string envVar, string homeDir, string pathDir, string? shellOverride, string? homeDirOverride = null)
     {
         string shell = (shellOverride ?? Environment.GetEnvironmentVariable("SHELL") ?? string.Empty).ToLowerInvariant();
+        string homeExpr = FormatHomeExpression(homeDir, homeDirOverride);
+        string pathExpr = FormatPathExpression(envVar, homeDir, pathDir, homeDirOverride);
         var sb = new StringBuilder();
         sb.AppendLine(startMarker);
         if (shell.Contains("fish"))
         {
-            sb.AppendLine($"set -gx {envVar} \"{pathEscape(homeDir)}\"");
-            sb.AppendLine($"fish_add_path -g \"{pathEscape(pathDir)}\"");
+            sb.AppendLine($"set -gx {envVar} \"{pathEscape(homeExpr)}\"");
+            sb.AppendLine($"fish_add_path -g -a \"{pathEscape(pathExpr)}\"");
         }
         else
         {
-            sb.AppendLine($"export {envVar}=\"{pathEscape(homeDir)}\"");
-            sb.AppendLine($"export PATH=\"{pathEscape(pathDir)}:$PATH\"");
+            sb.AppendLine($"export {envVar}=\"{pathEscape(homeExpr)}\"");
+            sb.AppendLine($"export PATH=\"$PATH:{pathEscape(pathExpr)}\"");
         }
         sb.Append(endMarker);
         return sb.ToString();
 
         static string pathEscape(string p) => p.Replace("\\", "\\\\").Replace("\"", "\\\"");
+    }
+
+    private static string FormatHomeExpression(string targetDir, string? homeDirOverride)
+    {
+        string userHome = (homeDirOverride ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)).TrimEnd('/', '\\');
+        string normTarget = targetDir.TrimEnd('/', '\\');
+        if (!string.IsNullOrEmpty(userHome))
+        {
+            if (string.Equals(normTarget, userHome, StringComparison.Ordinal))
+                return "$HOME";
+            if (normTarget.StartsWith(userHome + "/", StringComparison.Ordinal) ||
+                normTarget.StartsWith(userHome + "\\", StringComparison.Ordinal))
+            {
+                string suffix = normTarget[(userHome.Length + 1)..].Replace('\\', '/');
+                return $"$HOME/{suffix}";
+            }
+        }
+        return targetDir;
+    }
+
+    private static string FormatPathExpression(string envVar, string homeDir, string pathDir, string? homeDirOverride)
+    {
+        string normHome = homeDir.TrimEnd('/', '\\');
+        string normPath = pathDir.TrimEnd('/', '\\');
+        if (string.Equals(normHome, normPath, StringComparison.Ordinal))
+            return $"${envVar}";
+        if (normPath.StartsWith(normHome + Path.DirectorySeparatorChar, StringComparison.Ordinal) ||
+            normPath.StartsWith(normHome + "/", StringComparison.Ordinal))
+        {
+            string suffix = normPath[(normHome.Length + 1)..].Replace('\\', '/');
+            return $"${envVar}/{suffix}";
+        }
+        return FormatHomeExpression(pathDir, homeDirOverride);
     }
 
     private static void UpdateMarkedBlock(string profilePath, string startMarker, string endMarker, string? newBlock)
