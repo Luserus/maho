@@ -9,6 +9,9 @@
 .PARAMETER All
     Compiles for all major platforms (linux-x64, linux-arm64, win-x64, osx-x64, osx-arm64).
 
+.PARAMETER MiryoRelease
+    Builds publishable single-file miryo binaries for all major platforms plus release config, manifest, source tarball, and SHA256SUMS.txt into bin\release\.
+
 .PARAMETER Platform
     Compiles for a specific platform target (e.g. linux-arm64, win-x64, osx-arm64).
 
@@ -42,6 +45,8 @@
 param(
     [Alias("a")]
     [switch]$All,
+
+    [switch]$MiryoRelease,
 
     [Alias("p")]
     [string]$Platform,
@@ -292,6 +297,9 @@ $hostRid = Get-HostRid
 if ($All -and $Platform) {
     throw "Cannot specify both -All and -Platform"
 }
+if ($MiryoRelease -and ($All -or $Platform)) {
+    throw "Cannot combine -MiryoRelease with -All or -Platform"
+}
 
 $cliVer = (Select-String -Path $CliProject -Pattern "<Version>(.*?)</Version>").Matches.Groups[1].Value.Trim()
 if (-not $cliVer) { $cliVer = "0.2.0" }
@@ -302,7 +310,181 @@ if (-not (Test-Path $BinDir)) {
     New-Item -ItemType Directory -Path $BinDir -Force | Out-Null
 }
 
-if ($All) {
+if ($MiryoRelease) {
+    $platforms = @("linux-x64", "linux-arm64", "win-x64", "osx-x64", "osx-arm64")
+    $releaseDir = Join-Path $BinDir "release"
+    if (Test-Path $releaseDir) { Remove-Item -Recurse -Force $releaseDir }
+    New-Item -ItemType Directory -Path $releaseDir -Force | Out-Null
+
+    Write-Host "==> Building publishable miryo release assets ($cliVer) into $releaseDir..." -ForegroundColor Cyan
+
+    foreach ($rid in $platforms) {
+        Write-Host "  -> Publishing miryo for $rid..."
+        $tmpOut = Join-Path $BinDir ".miryo-release-tmp\$rid"
+        if (Test-Path $tmpOut) { Remove-Item -Recurse -Force $tmpOut }
+        New-Item -ItemType Directory -Path $tmpOut -Force | Out-Null
+        $ext = if ($rid.StartsWith("win-")) { ".exe" } else { "" }
+
+        if ($rid -eq $hostRid -and $SingleFile) {
+            dotnet publish "$MiryoProject" -c Release -r $rid -p:PublishAot=true -p:DebugType=None -p:GenerateDependencyFile=false -o "$tmpOut" --nologo -v q
+        }
+        else {
+            dotnet publish "$MiryoProject" -c Release -r $rid -p:PublishSingleFile=true --self-contained true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=None -p:GenerateDependencyFile=false -o "$tmpOut" --nologo -v q
+        }
+
+        Copy-Item -Force (Join-Path $tmpOut "miryo$ext") (Join-Path $releaseDir "miryo-$rid$ext")
+    }
+    Remove-Item -Recurse -Force (Join-Path $BinDir ".miryo-release-tmp") -ErrorAction SilentlyContinue
+
+    $releaseConfig = @"
+# Canonical release configuration for Miryo.
+# Published alongside GitHub Releases and downloaded automatically by ``miryo sdk install``
+# when no local miryo.config is present.
+
+[toolchain]
+default_version = "$layoutVersion"
+channel = "stable"
+verify_checksums = true
+allow_colocated_tool_binaries = false
+
+[repositories]
+default_url = "https://github.com/Luserus/maho/releases"
+github = "https://github.com/Luserus/maho/releases"
+
+[tools]
+mahoc = [
+    "{toolchain_root}/tools/{version}/mahoc{exe_ext}",
+    "{toolchain_root}/shims/mahoc{exe_ext}",
+    "mahoc"
+]
+mahoc_server = [
+    "{toolchain_root}/tools/{version}/maho-server{exe_ext}",
+    "{toolchain_root}/shims/maho-server{exe_ext}",
+    "maho-server"
+]
+mahoc_compiler = [
+    "{toolchain_root}/compiler/{version}"
+]
+server_manager = [
+    "{toolchain_root}/server/server-manager{exe_ext}",
+    "server-manager"
+]
+il2llvmir = ["./il2llvmir", "il2llvmir"]
+llvm_opt = ["opt", "/usr/bin/opt"]
+llvm_clang = ["clang", "/usr/bin/clang"]
+
+[build]
+default_target_dir = "target"
+default_bin_dir = "bin"
+use_compiler_server = true
+
+[templates]
+bin_template = "Name: `"{project_name}`"\nOutputType: bin\nEntryFile: `"src/Program.mh`"\nImplicitTopLevel: true\n"
+lib_template = "Name: `"{project_name}`"\nOutputType: lib\nEntryFile: `"src/Lib.mh`"\nImplicitTopLevel: false\n"
+bin_source_path = "src/Program.mh"
+bin_source = "println(`"Hello from {project_name}!`");\n"
+lib_source_path = "src/Lib.mh"
+lib_source = "public struct {module_name};\n"
+workspace_template = "Name: `"{workspace_name}`"\nVersion: `"0.1.0`"\nToolchainVersion: `"{toolchain_version}`"\n\nMembers: []\n"
+workspace_root_template = "Name: `"{workspace_name}`"\nRoot: true\nVersion: `"0.1.0`"\nToolchainVersion: `"{toolchain_version}`"\n\nMembers: []\nTargetDirectory: `"target`"\nBinDirectory: `"bin`"\n"
+gitignore = "target/\nbin/\nobj/\n"
+"@
+    Set-Content -Path (Join-Path $releaseDir "miryo.config") -Value $releaseConfig
+
+    $tarPath = Join-Path $releaseDir "maho-$cliVer-src.tar.gz"
+    git -C $RepoRoot archive --format=tar.gz --prefix="maho-$cliVer/" -o $tarPath HEAD
+    $srcSha = (Get-FileHash -Algorithm SHA256 $tarPath).Hash.ToLowerInvariant()
+
+    $manifestJson = @"
+{
+  "schemaVersion": 1,
+  "name": "maho-toolchain",
+  "version": "$cliVer",
+  "layoutVersion": "$layoutVersion",
+  "miryoVersion": "$cliVer",
+  "source": {
+    "type": "tarball",
+    "url": "https://github.com/Luserus/maho/releases/download/v$cliVer/maho-$cliVer-src.tar.gz",
+    "sha256": "$srcSha"
+  },
+  "components": {
+    "maho-compiler": {
+      "version": "$cliVer",
+      "checks": [{ "command": "dotnet", "args": ["--version"], "minVersion": "11.0" }],
+      "steps": [{ "command": "dotnet", "args": ["publish", "src/Maho/Maho.csproj", "-c", "{config}", "-o", "{stage}/maho/compiler/{layoutVersion}", "--nologo", "-v", "q"] }],
+      "installPath": "maho/compiler/{layoutVersion}",
+      "cleanupPatterns": ["*.pdb"],
+      "manifest": { "file": "manifest.json", "content": { "id": "maho-compiler", "version": "{version}", "layoutVersion": "{layoutVersion}", "assembly": "Maho.dll" } }
+    },
+    "mahoc": {
+      "version": "$cliVer",
+      "dependsOn": ["maho-compiler"],
+      "checks": [{ "command": "dotnet", "args": ["--version"], "minVersion": "11.0" }],
+      "steps": [{ "command": "dotnet", "args": ["publish", "src/MahoCli/MahoCli.csproj", "-c", "{config}", "-r", "{rid}", "-o", "{stage}/maho/tools/{layoutVersion}", "--nologo", "-v", "q"] }],
+      "installPath": "maho/tools/{layoutVersion}",
+      "cleanupPatterns": ["*.pdb"],
+      "shims": ["mahoc"]
+    },
+    "maho-server": {
+      "version": "$cliVer",
+      "dependsOn": ["maho-compiler"],
+      "checks": [{ "command": "dotnet", "args": ["--version"], "minVersion": "11.0" }],
+      "steps": [{ "command": "dotnet", "args": ["publish", "src/MahoServerHost/MahoServerHost.csproj", "-c", "{config}", "-r", "{rid}", "-o", "{stage}/maho/tools/{layoutVersion}", "--nologo", "-v", "q"] }],
+      "installPath": "maho/tools/{layoutVersion}",
+      "cleanupPatterns": ["*.pdb"],
+      "shims": ["maho-server"]
+    },
+    "server-manager": {
+      "version": "$cliVer",
+      "checks": [{ "command": "dotnet", "args": ["--version"], "minVersion": "11.0" }],
+      "steps": [{ "command": "dotnet", "args": ["publish", "src/MahoServerManager/MahoServerManager.csproj", "-c", "{config}", "-r", "{rid}", "-o", "{stage}/maho/server", "--nologo", "-v", "q"] }],
+      "installPath": "maho/server",
+      "cleanupPatterns": ["*.pdb"],
+      "manifest": { "file": "manifest.json", "content": { "id": "server-manager", "version": "{version}", "layoutVersion": "{layoutVersion}", "executable": "server-manager{exeExt}" } }
+    },
+    "miryo-update": {
+      "version": "$cliVer",
+      "checks": [{ "command": "dotnet", "args": ["--version"], "minVersion": "11.0" }],
+      "steps": [{ "command": "dotnet", "args": ["publish", "src/MiryoUpdate/MiryoUpdate.csproj", "-c", "{config}", "-r", "{rid}", "-o", "{stage}/miryo", "--nologo", "-v", "q"] }],
+      "installPath": "miryo",
+      "cleanupPatterns": ["*.pdb"]
+    },
+    "miryo": {
+      "version": "$cliVer",
+      "dependsOn": ["miryo-update"],
+      "checks": [{ "command": "dotnet", "args": ["--version"], "minVersion": "11.0" }],
+      "steps": [{ "command": "dotnet", "args": ["publish", "src/Miryo/Miryo.csproj", "-c", "{config}", "-r", "{rid}", "-o", "{stage}/miryo", "--nologo", "-v", "q"] }],
+      "installPath": "miryo",
+      "cleanupPatterns": ["*.pdb"]
+    }
+  },
+  "bundles": {
+    "sdk": {
+      "components": ["maho-compiler", "mahoc", "maho-server", "server-manager"],
+      "installPath": "maho",
+      "manifest": { "file": "manifest.json", "content": { "id": "maho-sdk", "version": "{version}", "layoutVersion": "{layoutVersion}", "platform": "{rid}" } }
+    },
+    "tools": { "components": ["mahoc", "maho-server", "server-manager"] },
+    "all": { "components": ["sdk", "miryo-update", "miryo"] }
+  }
+}
+"@
+    Set-Content -Path (Join-Path $releaseDir "toolchain.build.json") -Value $manifestJson
+
+    $sums = Get-ChildItem -File $releaseDir | Sort-Object Name | ForEach-Object {
+        $h = (Get-FileHash -Algorithm SHA256 $_.FullName).Hash.ToLowerInvariant()
+        "$h  $($_.Name)"
+    }
+    Set-Content -Path (Join-Path $releaseDir "SHA256SUMS.txt") -Value $sums
+
+    Write-Host ""
+    Write-Host "Release assets ready in $releaseDir." -ForegroundColor Green
+    if ($SingleFile) {
+        Write-Host "Note: NativeAOT (-SingleFile) was used for host ($hostRid); cross-OS targets used self-contained single-file."
+        Write-Host "      Use .github/workflows/release.yml to build NativeAOT binaries on every OS natively."
+    }
+}
+elseif ($All) {
     $platforms = @("linux-x64", "linux-arm64", "win-x64", "osx-x64", "osx-arm64")
 
     Write-Host "==> Building Maho toolchain for all major platforms..." -ForegroundColor Cyan

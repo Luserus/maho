@@ -111,8 +111,11 @@ public static partial class MiryoCommandLine
             case "ls":
                 return ExecuteLs(invocation, toolchain, stdout, stderr);
 
-            case "tool":
-                return ExecuteTool(invocation, toolchain, stdout, stderr);
+            case "sdk":
+                return ExecuteSdk(invocation, toolchain, stdout, stderr);
+
+            case "config":
+                return ExecuteConfig(invocation, stdout, stderr);
 
             case "update":
                 return ExecuteUpdate(invocation, toolchain, stdout, stderr);
@@ -922,7 +925,8 @@ public static partial class MiryoCommandLine
         writer.WriteLine("  run [path]               Build and execute the program");
         writer.WriteLine("  test [path]              Run test suite for project or directory");
         writer.WriteLine("  ls [options]             Start LSP (--stdio) or query language server via maho-server");
-        writer.WriteLine("  tool [sub]               Manage toolchain components (list, install, update, uninstall, use, doctor)");
+        writer.WriteLine("  sdk [sub]                Manage Maho SDK installation (install, list, update, uninstall, use, doctor)");
+        writer.WriteLine("  config refresh           Download or refresh miryo.config from the bootstrap URL");
         writer.WriteLine("  update [options]         Self-update miryo toolchain manager");
         writer.WriteLine("  clean [path]             Remove build artifact directories (target/, bin/, obj/)");
         writer.WriteLine("  compiler-server shutdown Stop all compiler daemons owned by this user");
@@ -974,27 +978,33 @@ public static partial class MiryoCommandLine
         writer.WriteLine("  -h, --help               Show this help text");
     }
 
-    /// <summary> Writes CLI usage information for <c>miryo tool</c> to <paramref name="writer"/>. </summary>
-    private static void PrintToolUsage(TextWriter writer)
+    /// <summary> Writes CLI usage information for <c>miryo sdk</c> to <paramref name="writer"/>. </summary>
+    private static void PrintSdkUsage(TextWriter writer)
     {
-        writer.WriteLine("Usage: miryo tool <subcommand> [options]");
+        writer.WriteLine("Usage: miryo sdk <subcommand> [options]");
         writer.WriteLine();
         writer.WriteLine("Subcommands:");
-        writer.WriteLine("  list [--available]       List installed toolchain versions or available repository packages");
-        writer.WriteLine("  install <comp|all>       Install a single component (mahoc, compiler, etc.) or full 'all' bundle");
-        writer.WriteLine("  update [comp|all]        Update installed component(s) or full bundle from repository");
-        writer.WriteLine("  uninstall <comp|all>     Remove installed component(s) for a version");
-        writer.WriteLine("  use <version>            Switch active toolchain version and update shims");
-        writer.WriteLine("  doctor                   Inspect and verify toolchain paths and external tools");
+        writer.WriteLine("  list [--available]       List installed SDK versions or available repository packages");
+        writer.WriteLine("  install [comp|sdk|all]   Interactively bootstrap config, install Maho SDK, and update PATH/env");
+        writer.WriteLine("  update [comp|sdk|all]    Update installed SDK component(s) or bundle from repository");
+        writer.WriteLine("  uninstall <comp|all>     Remove installed SDK component(s) (pass --remove-path to clean PATH/env)");
+        writer.WriteLine("  use <version>            Switch active SDK version and update shims");
+        writer.WriteLine("  doctor                   Inspect and verify Miryo, SDK paths, and external tools");
         writer.WriteLine("  update-shims             Regenerate shims for the active or target version");
         writer.WriteLine();
         writer.WriteLine("Options:");
         writer.WriteLine("  --from, --repo <src>     Repository URL or local path (default from miryo.config)");
-        writer.WriteLine("  --to, --dest <dir>       Destination directory for toolchain installation");
-        writer.WriteLine("  --version <ver>          Target package or toolchain version");
+        writer.WriteLine("  --config-url <url|path>  Override bootstrap URL used to download missing miryo.config");
+        writer.WriteLine("  --to, --dest <dir>       Target SDK directory (skips directory prompt)");
+        writer.WriteLine("  --version <ver>          Target package or SDK version");
         writer.WriteLine("  --platform <rid>         Target platform RID (e.g. linux-x64, win-x64)");
         writer.WriteLine("  --build-from-source      Force building from toolchain.build.json source manifest");
+        writer.WriteLine("  --modify-path            Automatically update PATH and MIRYO_HOME/MAHO_HOME without prompting");
+        writer.WriteLine("  --no-modify-path         Skip updating PATH and environment variables");
+        writer.WriteLine("  -y, --yes                Accept defaults non-interactively");
         writer.WriteLine("  --no-deps                Skip installing component dependencies");
+        writer.WriteLine("  --force                  Overwrite existing config/components");
+        writer.WriteLine("  --remove-path            With 'uninstall', remove MIRYO_HOME/MAHO_HOME/PATH entries");
         writer.WriteLine("  --config <path>          Specify manager configuration file");
         writer.WriteLine("  --color <mode>           Control ANSI colored output (auto, always, never)");
         writer.WriteLine("  -h, --help               Show this help text");

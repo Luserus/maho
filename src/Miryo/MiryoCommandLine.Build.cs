@@ -492,7 +492,7 @@ public static partial class MiryoCommandLine
             CompletePipelineStage(stdout, success: false, configurationTimer.Elapsed, useColors);
             stderr.WriteLine($"{FormatError("error", useColors)}: Could not locate 'mahoc' compiler executable for toolchain v{effectiveVersion}.");
             stderr.WriteLine($"searched candidates: {string.Join(", ", config.GetToolCandidates("mahoc"))}");
-            stderr.WriteLine("configure its path in miryo.config or install it with 'miryo tool install mahoc'.");
+            stderr.WriteLine("configure its path in miryo.config or install it with 'miryo sdk install'.");
             return 1;
         }
 
@@ -838,7 +838,7 @@ public static partial class MiryoCommandLine
         {
             stderr.WriteLine($"{FormatError("error", useColors)}: Could not locate 'mahoc' compiler executable for toolchain v{defaultVersion}.");
             stderr.WriteLine($"searched candidates: {string.Join(", ", config.GetToolCandidates("mahoc"))}");
-            stderr.WriteLine("configure its path in miryo.config or install it with 'miryo tool install mahoc'.");
+            stderr.WriteLine("configure its path in miryo.config or install it with 'miryo sdk install'.");
             return 1;
         }
 

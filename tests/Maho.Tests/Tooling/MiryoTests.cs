@@ -496,11 +496,11 @@ public sealed class MiryoTests
     {
         using var swOut = new StringWriter();
         using var swErr = new StringWriter();
-        int exitCode = MiryoCommandLine.Run(["tool", "invalid-sub", "--color", "never"], swOut, swErr);
+        int exitCode = MiryoCommandLine.Run(["sdk", "invalid-sub", "--color", "never"], swOut, swErr);
 
         Assert.Equal(1, exitCode);
         string errOutput = swErr.ToString();
-        Assert.StartsWith("error: unknown tool command 'invalid-sub'.", errOutput);
+        Assert.StartsWith("error: unknown sdk command 'invalid-sub'.", errOutput);
         Assert.DoesNotContain("\u001b[", errOutput, StringComparison.Ordinal);
     }
 
@@ -641,15 +641,18 @@ public sealed class MiryoTests
         {
             Directory.SetCurrentDirectory(tempDir);
 
-            // Built-in default repository URL matches https://github.com/Luserus/maho/releases
+            // No hardcoded repository URL or defaults in CreateDefault(); config comes from disk or bootstrap URL.
             var defaultCfg = MiryoConfiguration.CreateDefault();
-            Assert.Equal("https://github.com/Luserus/maho/releases", defaultCfg.ResolveRepositorySource());
+            Assert.Null(defaultCfg.ResolveRepositorySource());
 
             string cfgPath = Path.Combine(tempDir, "miryo.config");
             File.WriteAllText(cfgPath, """"
                 [repositories]
                 local = "./local-repo"
                 default = "local"
+
+                [tools]
+                mahoc = ["mahoc"]
 
                 [templates]
                 bin_template = """
@@ -658,7 +661,7 @@ public sealed class MiryoTests
                 """
                 """");
 
-            // Load layers ./miryo.config on top of defaults without losing built-in [tools]
+            // Load reads ./miryo.config cleanly with no hardcoded built-in defaults
             var loaded = MiryoConfiguration.Load();
             Assert.True(loaded.IsLoadedFromDisk);
             Assert.Equal(Path.Combine(tempDir, "local-repo"), loaded.ResolveRepositorySource());

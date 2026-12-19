@@ -317,7 +317,7 @@ bin_template = ""EntryFile : \""src/Program.mh\"";\n""
 
             // 1. Install single component via CLI
             int singleExit = MiryoCommandLine.Run(
-                ["tool", "install", "mahoc", "--from", repoRoot, "--to", destIndividual, "--no-deps", "--color", "never"],
+                ["sdk", "install", "mahoc", "--from", repoRoot, "--to", destIndividual, "--no-deps", "--color", "never"],
                 swOut,
                 swErr);
             Assert.Equal(0, singleExit);
@@ -326,7 +326,7 @@ bin_template = ""EntryFile : \""src/Program.mh\"";\n""
 
             // 2. Install entire 'all' package via CLI
             int allExit = MiryoCommandLine.Run(
-                ["tool", "install", "all", "--from", repoRoot, "--to", destAll, "--color", "never"],
+                ["sdk", "install", "all", "--from", repoRoot, "--to", destAll, "--color", "never"],
                 swOut,
                 swErr);
             Assert.Equal(0, allExit);
@@ -452,7 +452,7 @@ bin_template = ""EntryFile : \""src/Program.mh\"";\n""
 
             // 1. CLI --from repeated: install mahoc from repoB while pulling compiler & server dependencies from repoA
             int cliExit = MiryoCommandLine.Run(
-                ["tool", "install", "mahoc", "--from", repoB, "--from", repoA, "--to", destCli, "--color", "never"],
+                ["sdk", "install", "mahoc", "--from", repoB, "--from", repoA, "--to", destCli, "--color", "never"],
                 swOut,
                 swErr);
             Assert.Equal(0, cliExit);
@@ -462,7 +462,7 @@ bin_template = ""EntryFile : \""src/Program.mh\"";\n""
 
             // 2. Config-driven multi-repo install all (pulls across repoA + repoB + repoC)
             int allExit = MiryoCommandLine.Run(
-                ["tool", "install", "all", "--config", cfgPath, "--to", destAll, "--color", "never"],
+                ["sdk", "install", "all", "--config", cfgPath, "--to", destAll, "--color", "never"],
                 swOut,
                 swErr);
             Assert.Equal(0, allExit);
@@ -473,7 +473,7 @@ bin_template = ""EntryFile : \""src/Program.mh\"";\n""
             // 3. List available across all configured sources
             swOut.GetStringBuilder().Clear();
             int listExit = MiryoCommandLine.Run(
-                ["tool", "list", "--available", "--config", cfgPath, "--color", "never"],
+                ["sdk", "list", "--available", "--config", cfgPath, "--color", "never"],
                 swOut,
                 swErr);
             Assert.Equal(0, listExit);

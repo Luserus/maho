@@ -12,4 +12,8 @@
     <RootNamespace>Miryo</RootNamespace>
   </PropertyGroup>
 
+  <ItemGroup>
+    <InternalsVisibleTo Include="Maho.Tests" />
+  </ItemGroup>
+
 </Project>
