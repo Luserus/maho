@@ -80,7 +80,7 @@ All words lex as `identifier` tokens. The lexer additionally classifies the foll
 
 ```text
 control        if else while return goto
-declarations   using namespace attribute struct class enum union interface func delegate
+declarations   using namespace attribute struct class enum union trait func delegate
 accessors      get set
 construction   new put with
 modifiers      public private internal protected sealed virtual extern
@@ -230,7 +230,7 @@ This permits both `MyType<Int32, 100>` and `MyType<Int32, count>` without premat
 ```text
 type-declaration        ::= type-keyword declaration-name [ type-base-clause ]
                           { type-constraint-clause } type-body
-type-keyword            ::= "attribute" | "class" | "struct" | "interface"
+type-keyword            ::= "attribute" | "class" | "struct" | "trait"
                           | "enum" | "union"
 type-base-clause        ::= ":" type { "," type } [","]
 type-body               ::= ";" | "{" { member } "}"
@@ -384,12 +384,12 @@ Namespaces and type declarations retain their containing namespace. Functions, m
 
 Maho establishes an intrinsic type hierarchy with topological memory layout verification and implicit struct deriving:
 
-- **Root Value Type (`Std.ValType`)**: Marked with `[IntrinsicType("ValueType")]`. The base type of all value representations.
-- **Implicit Struct Deriving (`Std.Struct`)**: Marked with `[IntrinsicType("Struct")]`, deriving from `Std.ValType`. All user-declared structs implicitly inherit from `Std.Struct` (and transitively from `Std.ValType`).
-- **Unit (`Unit`)**: Marked with `[IntrinsicType("Unit")]`, deriving from `Std.ValType` as a compiler-known 0-layout type with zero instance fields.
-- **Function Pointers (`Std.Function`)**: Marked with `[IntrinsicType("Function")]`, deriving from `Std.ValType` and implementing `Callable`, `CallableMut`, and `CallableOnce`.
+- **Root Hierarchy (`Object`, `Struct : Object`, `Class : Object`)**: When classes are declared, `[IntrinsicType("Object")]` and `[IntrinsicType("Class")]` (with `Class : Object`) are required (`MH0619`). All structs implicitly derive from `Struct` (and `Struct : Object` is the sole intrinsic cross-kind inheritance exception; `MH0620`). In unmanaged-only compilations with no classes, `Object`/`Class` may be omitted.
+- **Managed vs. Unmanaged Isolation**: Value types default to unmanaged (`Unmanaged`); `managed struct`, `managed enum` (including payload-less), `managed union` (tagged only; `MH0622`), `managed trait`, and `class` are GC-tracked (`Managed`). `AllowManaged` defaults to `true` (static analysis omits the GC runtime if unused); `AllowManaged = false` or `#pragma managed disable` enforces unmanaged-only boundaries up front (`MH2047`). `ManagedReference` (`ref T`) is stack-only (`MH0625`).
+- **Unit (`Unit`)**: Marked with `[IntrinsicType("Unit")]`, deriving from `Struct` as a compiler-known 0-layout type with zero instance fields.
+- **Function Pointers (`Std.Function`)**: Marked with `[IntrinsicType("Function")]`, deriving from `Struct` and implementing `Callable`, `CallableMut`, and `CallableOnce`.
   - `Std.Function<TReturn, TParams...>` ABI: exactly 1 instance field: `nuint` (function code address).
-- **Lazy Intrinsic Requirement (`MH0240`)**: Compiler intrinsics are lazily required. Minimal compilations that do not use functions or structs do not fail intrinsic verification; `MH0240` is reported only when source code uses a syntactic construct whose backing intrinsic type was not declared.
+- **Lazy Intrinsic Requirement (`MH0021`)**: Compiler intrinsics are lazily required. Minimal compilations that do not use functions or structs do not fail intrinsic verification; `MH0021` is reported only when source code uses a syntactic construct whose backing intrinsic type was not declared.
 
 ### 6.3 Declaration-resolution pass (`DeclarationResolutionPass`)
 
@@ -424,7 +424,13 @@ The expression pass resolves types, operators, and control-flow invariants:
   - Capturing lambdas synthesize anonymous closure structs (`__Closure_N : Struct, Move`) implementing `Callable`, `CallableMut`, and/or `CallableOnce`.
   - Block bodies strictly require an explicit `return` statement; trailing expressions are rejected with `MH2016`.
   - Bidirectional contextual typing infers parameter types when assigned to typed variables or passed as function arguments; un-inferrable parameters emit `MH2015`.
-- **Operator Overload Resolution**: Operators resolve to explicit interface implementations on operand types (`MH2001`, `MH2002`).
+- **Operator Overload Resolution**: Operators resolve to explicit trait implementations on operand types (`MH2001`, `MH2002`).
+- **Finalized Frontend Directives & ABI Rules**:
+  - `global using` and `global alias` apply compilation-wide (must be top-level; `MH0162`).
+  - `[module: Attribute(...)]` attaches metadata to the entire module (`MH0163`).
+  - Instance fields follow binding mutability (`let` vs `let mut`); `readonly` marks instance fields always immutable.
+  - `[CallingConvention(CallingAbi.*)]` (`MH0628`) and `[Export]` (`MH0629`) enforce ABI boundaries: foreign ABIs (`C`, `StdCall`, `FastCall`, `SysV64`, `Win64`, `VectorCall`) forbid `this` receivers, generics, and managed parameter/return types on `extern`/`[Export]` declarations (raw `T*` pointers are allowed). `CallingAbi.Maho` permits managed types when `AllowManaged` is enabled.
+  - Generic methods on dynamically dispatched trait objects are rejected per call site (`MH0627`). Allocation operators (`New` / `ManagedNew`) forbid type generic parameters (lifetime generics are permitted).
 - **Branch Type Consistency (`MH2011`)**: Conditional `if-else` branches require exact type equality without implicit widening.
 
 ## 7. Worked accepted examples

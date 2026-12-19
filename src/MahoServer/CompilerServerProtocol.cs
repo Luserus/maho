@@ -9,15 +9,22 @@ namespace Maho.Server;
 /// <summary>Version of the stable client/server wire contract.</summary>
 public static class CompilerProtocol
 {
+    /// <summary>Current protocol schema version number.</summary>
     public const int Version = 1;
 }
 
+/// <summary>ANSI color output policy sent across the compiler wire protocol.</summary>
 public enum CompilerDiagnosticColorMode : byte { Auto, Always, Never }
+/// <summary>Path formatting mode applied to diagnostic source locations.</summary>
 public enum CompilerDiagnosticPathStyle : byte { Relative, ProjectRelative, Full }
+/// <summary>Diagnostic output format requested from the compiler driver.</summary>
 public enum CompilerDiagnosticFormat : byte { Pretty, Short, Json }
+/// <summary>Wire severity classification matching <c>DiagnosticSeverity</c>.</summary>
 public enum CompilerDiagnosticSeverity : byte { Info, Warning, Error, Hint }
+/// <summary>Label visual style attached to diagnostic source spans.</summary>
 public enum CompilerDiagnosticLabelStyle : byte { Primary, Secondary, Context }
 
+/// <summary>Kind of upstream module reference passed to the compiler or daemon.</summary>
 public enum CompilerReferenceKind : byte
 {
     CachedCompilation,
@@ -79,6 +86,7 @@ public sealed record CompilerModuleReference(
     }
 }
 
+/// <summary>Serializable compiler configuration options sent to <c>maho-server</c>.</summary>
 public sealed record CompilerOptions
 {
     public CompilerDiagnosticColorMode ColorMode { get; init; } = CompilerDiagnosticColorMode.Auto;
@@ -126,13 +134,21 @@ public sealed record CompilerProfileReport(
     bool CacheHit,
     CompilerStageTiming[] Stages);
 
+/// <summary>One-based line and column coordinates within a source file.</summary>
 public readonly record struct CompilerTextLocation(int Line, int Column);
+/// <summary>Absolute offset range paired with one-based start and end line/column locations.</summary>
 public readonly record struct CompilerTextSpan(int Start, int Length, int End, CompilerTextLocation StartLocation, CompilerTextLocation EndLocation);
+/// <summary>Annotated source span attached to a diagnostic.</summary>
 public readonly record struct CompilerDiagnosticLabel(CompilerTextSpan Span, string? Message, CompilerDiagnosticLabelStyle Style, string? FilePath = null);
+/// <summary>Informational note attached to a diagnostic.</summary>
 public readonly record struct CompilerDiagnosticNote(string Message, string? FilePath = null, CompilerTextSpan? Span = null);
+/// <summary>Actionable remediation help message attached to a diagnostic.</summary>
 public readonly record struct CompilerDiagnosticHelp(string Message, string? FilePath = null, CompilerTextSpan? Span = null);
+/// <summary>Single text replacement edit proposed as part of a diagnostic suggestion.</summary>
 public readonly record struct CompilerTextEdit(CompilerTextSpan Span, string NewText, string? FilePath = null);
+/// <summary>Grouped text edits describing a suggested fix for a diagnostic.</summary>
 public sealed record CompilerDiagnosticSuggestion(string Description, IReadOnlyList<CompilerTextEdit> Edits);
+/// <summary>Macro invocation traceback frame attached to diagnostics emitted during expansion.</summary>
 public sealed record CompilerMacroTrace(string MacroName, CompilerTextSpan InvocationSpan, string? InvocationFilePath, CompilerTextSpan? DefinitionSpan = null, string? DefinitionFilePath = null, CompilerMacroTrace? Parent = null);
 
 /// <summary>Diagnostics are wire DTOs so CLI and editor clients do not need to directly reference the compiler assembly.</summary>
@@ -154,6 +170,7 @@ public sealed record CompilerDiagnostic(
     public IReadOnlyList<CompilerDiagnosticSuggestion> Suggestions { get; init; } = Suggestions ?? [];
 }
 
+/// <summary>Compilation request sent from <c>mahoc</c> to a persistent <c>maho-server</c> daemon.</summary>
 public sealed record CompilerServerRequest(
     int ProtocolVersion,
     string ProjectName,
@@ -164,9 +181,11 @@ public sealed record CompilerServerRequest(
     bool CheckOnly,
     string[]? WatchPaths = null);
 
+/// <summary>Per-file analysis result payload carrying diagnostics and any fatal analysis error.</summary>
 public sealed record CompilerServerFileResult(string SourcePath,
     IReadOnlyList<CompilerDiagnostic> Diagnostics, string? AnalysisError, bool IsInternalError);
 
+/// <summary>Compilation response returned by <c>maho-server</c> with per-file diagnostics and optional profiling data.</summary>
 public sealed record CompilerServerResponse(string ProjectName, CompilerServerFileResult[] Files, string? EntryFile,
     long ElapsedTicks, bool HasErrors, bool LaterStagesNotImplemented, string CompilerVersion, string CompilerFingerprint,
     string? CompilationKey = null, CompilerProfileReport? Profile = null);
@@ -208,6 +227,7 @@ public sealed record CompilerToolingResponse(
 
 /// <summary>Control message carried over a compiler daemon pipe.</summary>
 public sealed record CompilerServerControlRequest(int ProtocolVersion, string Method);
+/// <summary>Response returned for a daemon control request such as ping or shutdown.</summary>
 public sealed record CompilerServerControlResponse(bool Success, string? Message = null);
 
 /// <summary>Watch subscription or update message sent by a client to register arbitrary watched files/directories on the daemon.</summary>
@@ -227,6 +247,7 @@ public sealed record CompilerWatchEvent(
 /// </summary>
 public sealed record CompilerServerRegistration(string PipeName, string CompilerVersion, string CompilerFingerprint);
 
+/// <summary>Manages per-user temporary registration files for live compiler daemon endpoints.</summary>
 public static class CompilerServerRegistry
 {
     private static string DirectoryPath

@@ -4,6 +4,7 @@ using System.Linq;
 
 namespace Maho.Resolution;
 
+/// <summary>Unqualified or dot-qualified sequence of <see cref="SymbolPart"/> name segments.</summary>
 internal readonly struct SymbolName : IEquatable<SymbolName>
 {
     private readonly SymbolPart[] parts;

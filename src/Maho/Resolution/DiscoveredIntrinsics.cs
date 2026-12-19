@@ -5,6 +5,7 @@ using Maho.Text;
 
 namespace Maho.Resolution;
 
+/// <summary>Registry of discovered <c>[IntrinsicType]</c> and <c>[IntrinsicConstType]</c> declarations indexed by name and enum kind.</summary>
 internal sealed class DiscoveredIntrinsics
 {
     public AttributeSymbol? IntrinsicTypeAttribute { get; internal set; }

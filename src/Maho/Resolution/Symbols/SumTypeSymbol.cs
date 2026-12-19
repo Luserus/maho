@@ -3,6 +3,7 @@ using Maho.Syntax;
 
 namespace Maho.Resolution;
 
+/// <summary>Symbol representing a tagged or untagged sum type (enum or union).</summary>
 internal sealed class SumTypeSymbol : TypeSymbol, ISumTypeSymbol
 {
     public bool IsUntagged { get; set; }

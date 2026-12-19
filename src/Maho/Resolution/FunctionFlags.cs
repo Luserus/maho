@@ -1,5 +1,6 @@
 namespace Maho.Resolution;
 
+/// <summary>Bitflags describing modifiers, visibility, safety, ABI, and lifecycle traits of a function or method symbol.</summary>
 [System.Flags]
 internal enum FunctionFlags : ulong
 {

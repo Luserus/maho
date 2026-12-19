@@ -3,6 +3,7 @@ using Maho.Syntax;
 
 namespace Maho.Resolution;
 
+/// <summary>Node in the hierarchical namespace trie storing child namespaces and declared symbols.</summary>
 internal sealed class NamespaceTrieNode
 {
     public SymbolPart Name { get; set; }

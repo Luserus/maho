@@ -3,6 +3,7 @@ using Maho.Syntax;
 
 namespace Maho.Resolution;
 
+/// <summary>Symbol representing a product or member-bearing type (struct, class, or trait).</summary>
 internal sealed class ProductTypeSymbol : TypeSymbol
 {
     public List<SymbolHandle> Fields { get; internal set; }

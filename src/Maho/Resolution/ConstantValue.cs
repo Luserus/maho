@@ -5,11 +5,13 @@ using System.Numerics;
 
 namespace Maho.Resolution;
 
+/// <summary>Represents a compile-time constant aggregate (struct fields or tuple/array elements).</summary>
 public sealed record ConstAggregateValue(
     string? TypeName,
     IReadOnlyDictionary<string, ConstantValue>? Fields = null,
     IReadOnlyList<ConstantValue>? Elements = null);
 
+/// <summary>Tagged representation of a compile-time constant value evaluated by <c>ConstAnalysisPass</c>.</summary>
 public readonly struct ConstantValue : IEquatable<ConstantValue>
 {
     public ConstantValueKind Kind { get; }

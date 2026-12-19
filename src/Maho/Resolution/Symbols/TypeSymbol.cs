@@ -3,6 +3,7 @@ using Maho.Syntax;
 
 namespace Maho.Resolution;
 
+/// <summary>Base symbol representing a discovered nominal type (struct, class, trait, enum, or union).</summary>
 internal abstract class TypeSymbol : Symbol
 {
     public TypeKind TypeKind { get; }
