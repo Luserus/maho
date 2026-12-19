@@ -27,10 +27,22 @@ public sealed record ToolchainRootManifest(
     public static ToolchainRootManifest Load(string path)
     {
         if (!File.Exists(path))
-            return new ToolchainRootManifest("0.2", ["0.2"], ["0.2"]);
-        string json = File.ReadAllText(path);
-        return JsonSerializer.Deserialize(json, MiryoManifestJsonContext.Default.ToolchainRootManifest)
-            ?? new ToolchainRootManifest("0.2", ["0.2"], ["0.2"]);
+            return new ToolchainRootManifest("0.2", [], []);
+        try
+        {
+            string json = File.ReadAllText(path);
+            var parsed = JsonSerializer.Deserialize(json, MiryoManifestJsonContext.Default.ToolchainRootManifest);
+            if (parsed is null)
+                return new ToolchainRootManifest("0.2", [], []);
+            return new ToolchainRootManifest(
+                string.IsNullOrWhiteSpace(parsed.ActiveCompilerVersion) ? "0.2" : parsed.ActiveCompilerVersion,
+                parsed.InstalledTools ?? [],
+                parsed.InstalledCompilers ?? []);
+        }
+        catch (JsonException)
+        {
+            return new ToolchainRootManifest("0.2", [], []);
+        }
     }
 
     /// <summary>

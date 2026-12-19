@@ -440,7 +440,7 @@ gitignore = "target/\nbin/\nobj/\n"
       "steps": [{ "command": "dotnet", "args": ["publish", "src/MahoServerManager/MahoServerManager.csproj", "-c", "{config}", "-r", "{rid}", "-o", "{stage}/maho/server", "--nologo", "-v", "q"] }],
       "installPath": "maho/server",
       "cleanupPatterns": ["*.pdb"],
-      "manifest": { "file": "manifest.json", "content": { "id": "server-manager", "version": "{version}", "layoutVersion": "{layoutVersion}", "executable": "server-manager{exeExt}" } }
+      "manifest": { "file": "server-manager.manifest.json", "content": { "id": "server-manager", "version": "{version}", "layoutVersion": "{layoutVersion}", "executable": "server-manager{exeExt}" } }
     },
     "miryo-update": {
       "version": "$cliVer",
