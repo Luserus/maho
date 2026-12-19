@@ -5,8 +5,8 @@ using Std.Runtime;
 
 internal struct FreeBlockHeader
 {
-    internal mut size: NUInt;
-    internal mut next: FreeBlockHeader mut*;
+    internal size: NUInt;
+    internal next: FreeBlockHeader mut*;
 }
 
 public struct FreeListAllocator : Constructor<>, Allocator

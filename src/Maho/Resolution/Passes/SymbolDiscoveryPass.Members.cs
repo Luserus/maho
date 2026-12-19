@@ -379,7 +379,13 @@ internal sealed partial class SymbolDiscoveryPass
                 ResolveExternUsingDirective(externDirective.Directive, scope);
                 break;
             case LocalUsingDirective directive:
-                ResolveUsingDirective(directive.Directive, scope);
+                if (directive.Directive.IsGlobal)
+                    context.Diagnostics.ReportGlobalDirectiveMustBeTopLevel(
+                        directive.Directive.GlobalKeyword?.Span ?? directive.Directive.GetSpan() ?? default,
+                        "using",
+                        directive.Directive.GetSource());
+                else
+                    ResolveUsingDirective(directive.Directive, scope);
                 break;
             case LocalAttributeDeclaration declaration:
                 RegisterLocalAttribute(containingSymbol, ResolveLocalAttributeDeclaration(declaration.Attribute, scope, containingMethod));
@@ -948,6 +954,7 @@ internal sealed partial class SymbolDiscoveryPass
             {
                 MatchingKeywordKind.Static => VariableFlags.Static,
                 MatchingKeywordKind.Const => VariableFlags.Const | VariableFlags.Static,
+                MatchingKeywordKind.Readonly => VariableFlags.Readonly,
                 MatchingKeywordKind.Mut => VariableFlags.Mut,
                 _ => VariableFlags.None
             };

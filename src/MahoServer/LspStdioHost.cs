@@ -5,7 +5,7 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using System.Text.Json;
-using System.Text.Json.Serialization;
+using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -28,6 +28,7 @@ public sealed class LspStdioHost
     private readonly ConcurrentDictionary<string, HashSet<string>> publishedUrisByProject = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, CancellationTokenSource> pendingDebounce = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, CompilerWatchSubscription> watchSubscriptions = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, CompilerProjectContext> projectContextCache = new(StringComparer.OrdinalIgnoreCase);
     private readonly SemaphoreSlim analyzeGate = new(1, 1);
     private readonly SemaphoreSlim watchGate = new(1, 1);
 
@@ -86,7 +87,7 @@ public sealed class LspStdioHost
 
                 if (hasId)
                 {
-                    object? responseResult = await HandleRequestAsync(method, paramsElem, cancellationToken).ConfigureAwait(false);
+                    JsonNode? responseResult = await HandleRequestAsync(method, paramsElem, cancellationToken).ConfigureAwait(false);
                     await SendResponseAsync(idClone, responseResult, cancellationToken).ConfigureAwait(false);
                 }
                 else
@@ -134,11 +135,11 @@ public sealed class LspStdioHost
         if (supportsSemanticTokensRefresh)
         {
             int reqId = Interlocked.Increment(ref serverRequestCounter);
-            await transport.WriteMessageAsync(new
+            await transport.WriteMessageAsync(new JsonObject
             {
-                jsonrpc = "2.0",
-                id = reqId,
-                method = "workspace/semanticTokens/refresh"
+                ["jsonrpc"] = "2.0",
+                ["id"] = reqId,
+                ["method"] = "workspace/semanticTokens/refresh"
             }, cancellationToken).ConfigureAwait(false);
         }
 
@@ -152,16 +153,16 @@ public sealed class LspStdioHost
             return Task.CompletedTask;
 
         int reqId = Interlocked.Increment(ref serverRequestCounter);
-        return transport.WriteMessageAsync(new
+        return transport.WriteMessageAsync(new JsonObject
         {
-            jsonrpc = "2.0",
-            id = reqId,
-            method = "workspace/codeLens/refresh"
+            ["jsonrpc"] = "2.0",
+            ["id"] = reqId,
+            ["method"] = "workspace/codeLens/refresh"
         }, cancellationToken);
     }
 
     /// <summary>Dispatches an incoming LSP JSON-RPC request and returns the serialized result payload.</summary>
-    private async Task<object?> HandleRequestAsync(string method, JsonElement @params, CancellationToken ct)
+    private async Task<JsonNode?> HandleRequestAsync(string method, JsonElement @params, CancellationToken ct)
     {
         switch (method)
         {
@@ -196,36 +197,36 @@ public sealed class LspStdioHost
                 }
                 _ = EnsureWatchRegisteredAsync(defaultVersion, initWatch, ct);
 
-                return new
+                return new JsonObject
                 {
-                    capabilities = new
+                    ["capabilities"] = new JsonObject
                     {
-                        positionEncoding = "utf-16",
-                        textDocumentSync = new
+                        ["positionEncoding"] = "utf-16",
+                        ["textDocumentSync"] = new JsonObject
                         {
-                            openClose = true,
-                            change = 2, // Incremental
-                            save = new { includeText = true }
+                            ["openClose"] = true,
+                            ["change"] = 2, // Incremental
+                            ["save"] = new JsonObject { ["includeText"] = true }
                         },
-                        semanticTokensProvider = new
+                        ["semanticTokensProvider"] = new JsonObject
                         {
-                            legend = new
+                            ["legend"] = new JsonObject
                             {
-                                tokenTypes = SemanticTokensEncoder.TokenTypes,
-                                tokenModifiers = SemanticTokensEncoder.TokenModifiers
+                                ["tokenTypes"] = ToJsonStringArray(SemanticTokensEncoder.TokenTypes),
+                                ["tokenModifiers"] = ToJsonStringArray(SemanticTokensEncoder.TokenModifiers)
                             },
-                            full = true,
-                            range = true
+                            ["full"] = true,
+                            ["range"] = true
                         },
-                        hoverProvider = true,
-                        definitionProvider = true,
-                        referencesProvider = true,
-                        documentSymbolProvider = true,
-                        codeLensProvider = new { resolveProvider = false },
-                        completionProvider = new { triggerCharacters = new[] { ".", ":", ">", "$" } },
-                        signatureHelpProvider = new { triggerCharacters = new[] { "(", "," } }
+                        ["hoverProvider"] = true,
+                        ["definitionProvider"] = true,
+                        ["referencesProvider"] = true,
+                        ["documentSymbolProvider"] = true,
+                        ["codeLensProvider"] = new JsonObject { ["resolveProvider"] = false },
+                        ["completionProvider"] = new JsonObject { ["triggerCharacters"] = ToJsonStringArray([".", ":", ">", "$"]) },
+                        ["signatureHelpProvider"] = new JsonObject { ["triggerCharacters"] = ToJsonStringArray(["(", ","]) }
                     },
-                    serverInfo = new { name = "miryo-ls (via MahoServer)", version = defaultVersion }
+                    ["serverInfo"] = new JsonObject { ["name"] = "miryo-ls (via MahoServer)", ["version"] = defaultVersion }
                 };
 
             case "shutdown":
@@ -235,15 +236,15 @@ public sealed class LspStdioHost
             case "textDocument/semanticTokens/full":
                 {
                     string? path = ExtractTextDocumentPath(@params);
-                    if (path is null) return new { data = Array.Empty<int>() };
+                    if (path is null) return new JsonObject { ["data"] = new JsonArray() };
                     var resp = await ExecuteToolingAsync("textDocument/semanticTokens", path, 1, 1, ct).ConfigureAwait(false);
-                    return new { data = SemanticTokensEncoder.Encode(resp?.Result) };
+                    return new JsonObject { ["data"] = ToJsonIntArray(SemanticTokensEncoder.Encode(resp?.Result)) };
                 }
 
             case "textDocument/semanticTokens/range":
                 {
                     string? path = ExtractTextDocumentPath(@params);
-                    if (path is null) return new { data = Array.Empty<int>() };
+                    if (path is null) return new JsonObject { ["data"] = new JsonArray() };
                     int startLine = 0, startChar = 0, endLine = int.MaxValue, endChar = int.MaxValue;
                     if (@params.TryGetProperty("range", out var range))
                     {
@@ -259,7 +260,7 @@ public sealed class LspStdioHost
                         }
                     }
                     var resp = await ExecuteToolingAsync("textDocument/semanticTokens", path, 1, 1, ct).ConfigureAwait(false);
-                    return new { data = SemanticTokensEncoder.Encode(resp?.Result, startLine, startChar, endLine, endChar) };
+                    return new JsonObject { ["data"] = ToJsonIntArray(SemanticTokensEncoder.Encode(resp?.Result, startLine, startChar, endLine, endChar)) };
                 }
 
             case "textDocument/hover":
@@ -281,7 +282,7 @@ public sealed class LspStdioHost
             case "textDocument/references":
                 {
                     if (!TryExtractPositionParams(@params, out string? path, out int line, out int col))
-                        return Array.Empty<object>();
+                        return new JsonArray();
                     var resp = await ExecuteToolingAsync("textDocument/references", path!, line, col, ct).ConfigureAwait(false);
                     return ConvertReferences(resp?.Result);
                 }
@@ -289,7 +290,7 @@ public sealed class LspStdioHost
             case "textDocument/documentSymbol":
                 {
                     string? path = ExtractTextDocumentPath(@params);
-                    if (path is null) return Array.Empty<object>();
+                    if (path is null) return new JsonArray();
                     var resp = await ExecuteToolingAsync("textDocument/documentSymbol", path, 1, 1, ct).ConfigureAwait(false);
                     return ConvertDocumentSymbols(resp?.Result);
                 }
@@ -297,7 +298,7 @@ public sealed class LspStdioHost
             case "textDocument/codeLens":
                 {
                     string? path = ExtractTextDocumentPath(@params);
-                    if (path is null) return Array.Empty<object>();
+                    if (path is null) return new JsonArray();
                     var resp = await ExecuteToolingAsync("textDocument/codeLens", path, 1, 1, ct).ConfigureAwait(false);
                     return ConvertCodeLenses(path, resp?.Result);
                 }
@@ -305,7 +306,7 @@ public sealed class LspStdioHost
             case "textDocument/completion":
                 {
                     if (!TryExtractPositionParams(@params, out string? path, out int line, out int col))
-                        return Array.Empty<object>();
+                        return new JsonArray();
                     var resp = await ExecuteToolingAsync("textDocument/completion", path!, line, col, ct).ConfigureAwait(false);
                     return ConvertCompletions(resp?.Result);
                 }
@@ -468,14 +469,20 @@ public sealed class LspStdioHost
         }
     }
 
-    /// <summary>Resolves the project context for <paramref name="filePath"/>, falling back to a single-file context if unresolved.</summary>
+    /// <summary>Resolves the project context for <paramref name="filePath"/>, caching resolved results until a config or directory change invalidates them.</summary>
     private CompilerProjectContext ResolveProject(string filePath)
     {
-        var resolved = projectResolver(filePath);
-        if (resolved is not null)
-            return resolved;
-
         string fullPath = Path.GetFullPath(filePath);
+        if (projectContextCache.TryGetValue(fullPath, out var cached))
+            return cached;
+
+        var resolved = projectResolver(fullPath);
+        if (resolved is not null)
+        {
+            projectContextCache[fullPath] = resolved;
+            return resolved;
+        }
+
         string dir = Path.GetDirectoryName(fullPath) ?? Directory.GetCurrentDirectory();
         string name = Path.GetFileNameWithoutExtension(fullPath);
 
@@ -493,6 +500,42 @@ public sealed class LspStdioHost
                 RootDirectory = dir
             },
             WatchPaths: [fullPath, dir]);
+    }
+
+    /// <summary>Invalidates cached project contexts affected by a file-watcher notification.</summary>
+    private void InvalidateProjectContextCache(string? changedPath)
+    {
+        if (string.IsNullOrWhiteSpace(changedPath))
+        {
+            projectContextCache.Clear();
+            return;
+        }
+
+        string fullChanged = Path.GetFullPath(changedPath);
+        string ext = Path.GetExtension(fullChanged);
+        if (ext.Equals(".mhpr", StringComparison.OrdinalIgnoreCase) ||
+            ext.Equals(".mrws", StringComparison.OrdinalIgnoreCase) ||
+            ext.Equals(".mhmeta", StringComparison.OrdinalIgnoreCase) ||
+            ext.Equals(".mhproto", StringComparison.OrdinalIgnoreCase))
+        {
+            // Project/workspace/metadata edits can affect transitive dependencies or compiler options.
+            projectContextCache.Clear();
+            return;
+        }
+
+        // Source-file edits inside an already-known file list do not change CompilerProjectContext;
+        // only evict if a file was added/deleted/renamed outside known SourcePaths.
+        foreach (var (key, ctx) in projectContextCache)
+        {
+            bool knownSource = ctx.SourcePaths.Any(p => string.Equals(Path.GetFullPath(p), fullChanged, StringComparison.OrdinalIgnoreCase));
+            if (knownSource && File.Exists(fullChanged))
+                continue;
+
+            bool underRoot = !string.IsNullOrWhiteSpace(ctx.RootDirectory) &&
+                             fullChanged.StartsWith(Path.GetFullPath(ctx.RootDirectory), StringComparison.OrdinalIgnoreCase);
+            if (underRoot || !File.Exists(fullChanged))
+                projectContextCache.TryRemove(key, out _);
+        }
     }
 
     /// <summary>Collects all watch paths, watched directories, project file, root directory, and focus file for daemon invalidation.</summary>
@@ -554,7 +597,11 @@ public sealed class LspStdioHost
             var sub = await CompilerServerClient.SubscribeWatchAsync(
                 normVersion,
                 watchPaths,
-                changedPath => { _ = Task.Run(() => NotifyProjectChangedAsync()); },
+                changedPath =>
+                {
+                    InvalidateProjectContextCache(changedPath);
+                    _ = Task.Run(() => NotifyProjectChangedAsync());
+                },
                 mahoHome,
                 ct).ConfigureAwait(false);
             watchSubscriptions[normVersion] = sub;
@@ -625,41 +672,45 @@ public sealed class LspStdioHost
             string uri = PathToUri(file.SourcePath);
             currentUris.Add(uri);
 
-            var diags = new List<object>(file.Diagnostics.Count);
+            var diags = new JsonArray();
             foreach (var d in file.Diagnostics)
             {
-                diags.Add(new
+                diags.Add((JsonNode)new JsonObject
                 {
-                    range = ToLspRange(d.Span),
-                    severity = d.Severity switch
+                    ["range"] = ToLspRange(d.Span),
+                    ["severity"] = d.Severity switch
                     {
                         CompilerDiagnosticSeverity.Error => 1,
                         CompilerDiagnosticSeverity.Warning => 2,
                         _ => 3
                     },
-                    code = d.Code,
-                    source = "maho",
-                    message = d.Message
+                    ["code"] = d.Code,
+                    ["source"] = "maho",
+                    ["message"] = d.Message
                 });
             }
 
             if (!string.IsNullOrWhiteSpace(file.AnalysisError))
             {
-                diags.Add(new
+                diags.Add((JsonNode)new JsonObject
                 {
-                    range = new { start = new { line = 0, character = 0 }, end = new { line = 0, character = 0 } },
-                    severity = 1,
-                    code = "MH9001",
-                    source = "maho",
-                    message = file.AnalysisError
+                    ["range"] = new JsonObject
+                    {
+                        ["start"] = new JsonObject { ["line"] = 0, ["character"] = 0 },
+                        ["end"] = new JsonObject { ["line"] = 0, ["character"] = 0 }
+                    },
+                    ["severity"] = 1,
+                    ["code"] = "MH9001",
+                    ["source"] = "maho",
+                    ["message"] = file.AnalysisError
                 });
             }
 
-            await transport.WriteMessageAsync(new
+            await transport.WriteMessageAsync(new JsonObject
             {
-                jsonrpc = "2.0",
-                method = "textDocument/publishDiagnostics",
-                @params = new { uri, diagnostics = diags }
+                ["jsonrpc"] = "2.0",
+                ["method"] = "textDocument/publishDiagnostics",
+                ["params"] = new JsonObject { ["uri"] = uri, ["diagnostics"] = diags }
             }, ct).ConfigureAwait(false);
         }
 
@@ -668,11 +719,11 @@ public sealed class LspStdioHost
         {
             if (!currentUris.Contains(staleUri))
             {
-                await transport.WriteMessageAsync(new
+                await transport.WriteMessageAsync(new JsonObject
                 {
-                    jsonrpc = "2.0",
-                    method = "textDocument/publishDiagnostics",
-                    @params = new { uri = staleUri, diagnostics = Array.Empty<object>() }
+                    ["jsonrpc"] = "2.0",
+                    ["method"] = "textDocument/publishDiagnostics",
+                    ["params"] = new JsonObject { ["uri"] = staleUri, ["diagnostics"] = new JsonArray() }
                 }, ct).ConfigureAwait(false);
             }
         }
@@ -680,14 +731,14 @@ public sealed class LspStdioHost
         await RequestCodeLensRefreshAsync(ct).ConfigureAwait(false);
     }
 
-    private sealed record JsonRpcResponse(
-        [property: JsonPropertyName("jsonrpc")] string Jsonrpc,
-        [property: JsonPropertyName("id")] JsonElement Id,
-        [property: JsonPropertyName("result"), JsonIgnore(Condition = JsonIgnoreCondition.Never)] object? Result);
-
     /// <summary>Sends a JSON-RPC 2.0 response message for request <paramref name="id"/>.</summary>
-    private Task SendResponseAsync(JsonElement id, object? result, CancellationToken ct) =>
-        transport.WriteMessageAsync(new JsonRpcResponse("2.0", id, result), ct);
+    private Task SendResponseAsync(JsonElement id, JsonNode? result, CancellationToken ct) =>
+        transport.WriteMessageAsync(new JsonObject
+        {
+            ["jsonrpc"] = "2.0",
+            ["id"] = JsonNode.Parse(id.GetRawText()),
+            ["result"] = result
+        }, ct);
 
     // --- LSP Mapping Helpers ---
 
@@ -788,24 +839,40 @@ public sealed class LspStdioHost
         return i;
     }
 
-    /// <summary>Converts a 1-based <see cref="CompilerTextSpan"/> into a 0-based LSP range object.</summary>
-    private static object ToLspRange(CompilerTextSpan span) => new
+    private static JsonArray ToJsonStringArray(IReadOnlyList<string> items)
     {
-        start = new { line = Math.Max(0, span.StartLocation.Line - 1), character = Math.Max(0, span.StartLocation.Column - 1) },
-        end = new { line = Math.Max(0, span.EndLocation.Line - 1), character = Math.Max(0, span.EndLocation.Column - 1) }
+        var arr = new JsonArray();
+        foreach (string item in items)
+            arr.Add((JsonNode)JsonValue.Create(item));
+        return arr;
+    }
+
+    private static JsonArray ToJsonIntArray(IReadOnlyList<int> items)
+    {
+        var arr = new JsonArray();
+        foreach (int item in items)
+            arr.Add((JsonNode)JsonValue.Create(item));
+        return arr;
+    }
+
+    /// <summary>Converts a 1-based <see cref="CompilerTextSpan"/> into a 0-based LSP range object.</summary>
+    private static JsonObject ToLspRange(CompilerTextSpan span) => new()
+    {
+        ["start"] = new JsonObject { ["line"] = Math.Max(0, span.StartLocation.Line - 1), ["character"] = Math.Max(0, span.StartLocation.Column - 1) },
+        ["end"] = new JsonObject { ["line"] = Math.Max(0, span.EndLocation.Line - 1), ["character"] = Math.Max(0, span.EndLocation.Column - 1) }
     };
 
     /// <summary>Converts a 1-based serialized span JSON element into a 0-based LSP range object.</summary>
-    private static object ToLspRange(JsonElement span)
+    private static JsonObject ToLspRange(JsonElement span)
     {
         int sl = span.GetProperty("startLocation").GetProperty("line").GetInt32();
         int sc = span.GetProperty("startLocation").GetProperty("column").GetInt32();
         int el = span.GetProperty("endLocation").GetProperty("line").GetInt32();
         int ec = span.GetProperty("endLocation").GetProperty("column").GetInt32();
-        return new
+        return new JsonObject
         {
-            start = new { line = Math.Max(0, sl - 1), character = Math.Max(0, sc - 1) },
-            end = new { line = Math.Max(0, el - 1), character = Math.Max(0, ec - 1) }
+            ["start"] = new JsonObject { ["line"] = Math.Max(0, sl - 1), ["character"] = Math.Max(0, sc - 1) },
+            ["end"] = new JsonObject { ["line"] = Math.Max(0, el - 1), ["character"] = Math.Max(0, ec - 1) }
         };
     }
 
@@ -831,7 +898,7 @@ public sealed class LspStdioHost
         );
 
     /// <summary>Converts a compiler hover JSON payload into an LSP Markdown hover object.</summary>
-    private static object? ConvertHover(JsonElement? elem)
+    private static JsonObject? ConvertHover(JsonElement? elem)
     {
         if (elem is not { ValueKind: JsonValueKind.Object } obj)
             return null;
@@ -853,16 +920,17 @@ public sealed class LspStdioHost
         if (!string.IsNullOrWhiteSpace(doc))
             sb.Append("\n\n").Append(doc);
 
-        object? range = obj.TryGetProperty("span", out var span) ? ToLspRange(span) : null;
-        return new
+        var res = new JsonObject
         {
-            contents = new { kind = "markdown", value = sb.ToString() },
-            range
+            ["contents"] = new JsonObject { ["kind"] = "markdown", ["value"] = sb.ToString() }
         };
+        if (obj.TryGetProperty("span", out var span))
+            res["range"] = ToLspRange(span);
+        return res;
     }
 
     /// <summary>Converts a compiler definition JSON payload into an LSP <c>Location</c> object.</summary>
-    private static object? ConvertDefinition(JsonElement? elem)
+    private static JsonObject? ConvertDefinition(JsonElement? elem)
     {
         if (elem is not { ValueKind: JsonValueKind.Object } obj ||
             !obj.TryGetProperty("filePath", out var fp) ||
@@ -870,36 +938,36 @@ public sealed class LspStdioHost
             return null;
 
         var spanProp = obj.TryGetProperty("selectionSpan", out var sel) ? sel : obj.GetProperty("span");
-        return new
+        return new JsonObject
         {
-            uri = PathToUri(path),
-            range = ToLspRange(spanProp)
+            ["uri"] = PathToUri(path),
+            ["range"] = ToLspRange(spanProp)
         };
     }
 
     /// <summary>Converts a compiler references JSON array into an array of LSP <c>Location</c> objects.</summary>
-    private static object[] ConvertReferences(JsonElement? elem)
+    private static JsonArray ConvertReferences(JsonElement? elem)
     {
+        var list = new JsonArray();
         if (elem is not { ValueKind: JsonValueKind.Array } arr)
-            return [];
+            return list;
 
-        var list = new List<object>(arr.GetArrayLength());
         foreach (var item in arr.EnumerateArray())
         {
             if (item.TryGetProperty("filePath", out var fp) && fp.GetString() is { } path && item.TryGetProperty("span", out var span))
-                list.Add(new { uri = PathToUri(path), range = ToLspRange(span) });
+                list.Add((JsonNode)new JsonObject { ["uri"] = PathToUri(path), ["range"] = ToLspRange(span) });
         }
-        return list.ToArray();
+        return list;
     }
 
     /// <summary>Converts a compiler CodeLens JSON array into LSP <c>CodeLens</c> items bound to <c>maho.showReferences</c>.</summary>
-    private static object[] ConvertCodeLenses(string documentPath, JsonElement? elem)
+    private static JsonArray ConvertCodeLenses(string documentPath, JsonElement? elem)
     {
+        var list = new JsonArray();
         if (elem is not { ValueKind: JsonValueKind.Array } arr)
-            return [];
+            return list;
 
         string docUri = PathToUri(documentPath);
-        var list = new List<object>(arr.GetArrayLength());
 
         foreach (var item in arr.EnumerateArray())
         {
@@ -910,61 +978,56 @@ public sealed class LspStdioHost
 
             var targetSpan = item.TryGetProperty("targetSpan", out var ts) ? ts : span;
             var targetStart = targetSpan.GetProperty("startLocation");
-            var targetPos = new
+            var targetPos = new JsonObject
             {
-                line = Math.Max(0, targetStart.GetProperty("line").GetInt32() - 1),
-                character = Math.Max(0, targetStart.GetProperty("column").GetInt32() - 1)
+                ["line"] = Math.Max(0, targetStart.GetProperty("line").GetInt32() - 1),
+                ["character"] = Math.Max(0, targetStart.GetProperty("column").GetInt32() - 1)
             };
 
-            object[] locations = item.TryGetProperty("locations", out var locs)
+            JsonArray locations = item.TryGetProperty("locations", out var locs)
                 ? ConvertReferences(locs)
-                : [];
+                : new JsonArray();
 
-            list.Add(new
+            list.Add((JsonNode)new JsonObject
             {
-                range = ToLspRange(span),
-                command = new
+                ["range"] = ToLspRange(span),
+                ["command"] = new JsonObject
                 {
-                    title,
-                    command = "maho.showReferences",
-                    arguments = new object[]
-                    {
-                        docUri,
-                        targetPos,
-                        locations
-                    }
+                    ["title"] = title,
+                    ["command"] = "maho.showReferences",
+                    ["arguments"] = new JsonArray { (JsonNode)JsonValue.Create(docUri), (JsonNode)targetPos, (JsonNode)locations }
                 }
             });
         }
 
-        return list.ToArray();
+        return list;
     }
 
     /// <summary>Converts a compiler document-symbol JSON array into LSP <c>DocumentSymbol</c> objects.</summary>
-    private static object[] ConvertDocumentSymbols(JsonElement? elem)
+    private static JsonArray ConvertDocumentSymbols(JsonElement? elem)
     {
+        var list = new JsonArray();
         if (elem is not { ValueKind: JsonValueKind.Array } arr)
-            return [];
+            return list;
 
-        var list = new List<object>(arr.GetArrayLength());
         foreach (var item in arr.EnumerateArray())
         {
             if (ConvertOneDocumentSymbol(item) is { } sym)
-                list.Add(sym);
+                list.Add((JsonNode)sym);
         }
-        return list.ToArray();
+        return list;
     }
 
     /// <summary>Converts a single compiler document-symbol JSON entry and its children into an LSP <c>DocumentSymbol</c>.</summary>
-    private static object? ConvertOneDocumentSymbol(JsonElement item)
+    private static JsonObject? ConvertOneDocumentSymbol(JsonElement item)
     {
         string name = item.TryGetProperty("name", out var n) ? (n.GetString() ?? string.Empty) : string.Empty;
-        object[]? children = item.TryGetProperty("children", out var ch) && ch.ValueKind == JsonValueKind.Array
+        JsonArray? children = item.TryGetProperty("children", out var ch) && ch.ValueKind == JsonValueKind.Array
             ? ConvertDocumentSymbols(ch)
             : null;
         if (string.IsNullOrWhiteSpace(name))
         {
-            if (children is not { Length: > 0 })
+            if (children is not { Count: > 0 })
                 return null;
             name = "<unnamed>";
         }
@@ -974,7 +1037,7 @@ public sealed class LspStdioHost
         var spanElem = item.GetProperty("span");
         var selElem = item.TryGetProperty("selectionSpan", out var sel) ? sel : spanElem;
         var range = ToLspRange(spanElem);
-        var selRange = IsSpanContainedIn(selElem, spanElem) ? ToLspRange(selElem) : range;
+        var selRange = IsSpanContainedIn(selElem, spanElem) ? ToLspRange(selElem) : range.DeepClone();
 
         int lspKind = kindStr switch
         {
@@ -993,16 +1056,26 @@ public sealed class LspStdioHost
             _ => 13
         };
 
-        return new { name, detail, kind = lspKind, range, selectionRange = selRange, children };
+        var obj = new JsonObject
+        {
+            ["name"] = name,
+            ["detail"] = detail,
+            ["kind"] = lspKind,
+            ["range"] = range,
+            ["selectionRange"] = selRange
+        };
+        if (children is not null)
+            obj["children"] = children;
+        return obj;
     }
 
     /// <summary>Converts a compiler completion JSON array into LSP <c>CompletionItem</c> objects.</summary>
-    private static object[] ConvertCompletions(JsonElement? elem)
+    private static JsonArray ConvertCompletions(JsonElement? elem)
     {
+        var list = new JsonArray();
         if (elem is not { ValueKind: JsonValueKind.Array } arr)
-            return [];
+            return list;
 
-        var list = new List<object>(arr.GetArrayLength());
         foreach (var item in arr.EnumerateArray())
         {
             string label = item.TryGetProperty("label", out var l) ? (l.GetString() ?? string.Empty) : string.Empty;
@@ -1031,38 +1104,45 @@ public sealed class LspStdioHost
                 _ => 6
             };
 
-            list.Add(new { label, kind = lspKind, detail, documentation, insertText });
+            list.Add((JsonNode)new JsonObject
+            {
+                ["label"] = label,
+                ["kind"] = lspKind,
+                ["detail"] = detail,
+                ["documentation"] = documentation,
+                ["insertText"] = insertText
+            });
         }
-        return list.ToArray();
+        return list;
     }
 
     /// <summary>Converts a compiler signature-help JSON payload into an LSP <c>SignatureHelp</c> object.</summary>
-    private static object? ConvertSignatureHelp(JsonElement? elem)
+    private static JsonObject? ConvertSignatureHelp(JsonElement? elem)
     {
         if (elem is not { ValueKind: JsonValueKind.Object } obj)
             return null;
 
-        var sigs = new List<object>();
+        var sigs = new JsonArray();
         if (obj.TryGetProperty("signatures", out var sigArr) && sigArr.ValueKind == JsonValueKind.Array)
         {
             foreach (var sig in sigArr.EnumerateArray())
             {
                 string label = sig.TryGetProperty("label", out var l) ? (l.GetString() ?? string.Empty) : string.Empty;
-                var paramList = new List<object>();
+                var paramList = new JsonArray();
                 if (sig.TryGetProperty("parameters", out var pArr) && pArr.ValueKind == JsonValueKind.Array)
                 {
                     foreach (var p in pArr.EnumerateArray())
                     {
-                        paramList.Add(new { label = p.TryGetProperty("label", out var pl) ? (pl.GetString() ?? string.Empty) : string.Empty });
+                        paramList.Add((JsonNode)new JsonObject { ["label"] = p.TryGetProperty("label", out var pl) ? (pl.GetString() ?? string.Empty) : string.Empty });
                     }
                 }
-                sigs.Add(new { label, parameters = paramList });
+                sigs.Add((JsonNode)new JsonObject { ["label"] = label, ["parameters"] = paramList });
             }
         }
 
         int activeSignature = obj.TryGetProperty("activeSignature", out var aSig) ? aSig.GetInt32() : 0;
         int activeParameter = obj.TryGetProperty("activeParameter", out var aPar) ? aPar.GetInt32() : 0;
-        return new { signatures = sigs, activeSignature, activeParameter };
+        return new JsonObject { ["signatures"] = sigs, ["activeSignature"] = activeSignature, ["activeParameter"] = activeParameter };
     }
 }
 

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.IO.Pipes;
 using System.Linq;
@@ -181,14 +182,14 @@ public static class MahoServerDaemon
                     if (string.Equals(method, "shutdown", StringComparison.OrdinalIgnoreCase))
                     {
                         var controlResponse = new CompilerServerControlResponse(true, "Shutdown requested.");
-                        writer.WriteLine(JsonSerializer.Serialize(controlResponse, JsonOptions));
+                        writer.WriteLine(JsonSerializer.Serialize(controlResponse, MahoServerJsonContext.Default.CompilerServerControlResponse));
                         shutdown.Cancel();
                         return;
                     }
 
                     if (string.Equals(method, "watch/subscribe", StringComparison.Ordinal))
                     {
-                        WatchManager.HandleSubscriptionAsync(reader, writer, line, JsonOptions, shutdown.Token).GetAwaiter().GetResult();
+                        WatchManager.HandleSubscriptionAsync(reader, writer, line, shutdown.Token).GetAwaiter().GetResult();
                         return;
                     }
 
@@ -200,20 +201,23 @@ public static class MahoServerDaemon
                     }
                 }
 
-                var request = JsonSerializer.Deserialize<CompilerServerRequest>(line, JsonOptions);
+                var request = JsonSerializer.Deserialize(line, MahoServerJsonContext.Default.CompilerServerRequest);
 
                 if (request is null)
                     return;
 
+                long serverStart = request.Options.Profile ? Stopwatch.GetTimestamp() : 0;
                 var compilationOptions = BuildCompilationOptions(request.Options, request.ModuleName);
 
                 string cacheKey = GetCacheKey(request.Options, request.ProjectName, request.SourcePaths);
                 long watchGen = WatchManager.UpdateAndGetCacheGeneration(cacheKey, request.WatchPaths);
 
+                long refStart = request.Options.Profile ? Stopwatch.GetTimestamp() : 0;
                 var resolvedRefs = ResolveModuleReferences(
                     request.Options.ModuleReferences,
                     sourceOverrides: null,
                     cacheKey: cacheKey);
+                long refResolutionTicks = request.Options.Profile ? Stopwatch.GetElapsedTime(refStart).Ticks : 0;
 
                 Compilation? cachedComp = null;
                 if (resolvedRefs.Errors.Count == 0 &&
@@ -239,18 +243,66 @@ public static class MahoServerDaemon
                 foreach (string errMsg in resolvedRefs.Errors)
                     filesList.Add(new CompilerServerFileResult(request.SourcePaths.Length > 0 ? request.SourcePaths[0] : cacheKey, [], errMsg, false));
 
+                bool cacheHit = ReferenceEquals(compilation, cachedComp) && resolvedRefs.Errors.Count == 0;
+                CompilerProfileReport? profileReport = null;
+                if (request.Options.Profile)
+                {
+                    long serverTotalTicks = Stopwatch.GetElapsedTime(serverStart).Ticks;
+                    if (cacheHit)
+                    {
+                        profileReport = new CompilerProfileReport(
+                            FileIOTicks: 0,
+                            LexingTicks: 0,
+                            ParsingTicks: 0,
+                            SyntaxTicks: 0,
+                            SemanticTicks: 0,
+                            LoweringTicks: 0,
+                            CodeGenTicks: 0,
+                            ServerTotalTicks: serverTotalTicks,
+                            RefResolutionTicks: refResolutionTicks,
+                            IpcConnectTicks: 0,
+                            IpcRoundTripTicks: 0,
+                            ResultPipeTicks: 0,
+                            CacheHit: true,
+                            Stages: []);
+                    }
+                    else
+                    {
+                        var timers = compilation.PhaseTimers;
+                        var stages = timers.Stages is { Count: > 0 }
+                            ? timers.Stages.Select(s => new CompilerStageTiming(s.Name, s.Elapsed.Ticks, s.Category)).ToArray()
+                            : [];
+                        profileReport = new CompilerProfileReport(
+                            FileIOTicks: (timers.FileIO ?? TimeSpan.Zero).Ticks,
+                            LexingTicks: (timers.Lexing ?? TimeSpan.Zero).Ticks,
+                            ParsingTicks: (timers.Parsing ?? TimeSpan.Zero).Ticks,
+                            SyntaxTicks: timers.Syntax.Ticks,
+                            SemanticTicks: timers.SemanticAnalysis.Ticks,
+                            LoweringTicks: timers.Lowering.Ticks,
+                            CodeGenTicks: (timers.CodeGen ?? TimeSpan.Zero).Ticks,
+                            ServerTotalTicks: serverTotalTicks,
+                            RefResolutionTicks: refResolutionTicks,
+                            IpcConnectTicks: 0,
+                            IpcRoundTripTicks: 0,
+                            ResultPipeTicks: 0,
+                            CacheHit: false,
+                            Stages: stages);
+                    }
+                }
+
                 var response = new CompilerServerResponse(
                     request.ProjectName ?? compilation.ProjectName,
                     filesList.ToArray(),
                     compilation.EntryFile,
-                    ReferenceEquals(compilation, cachedComp) && resolvedRefs.Errors.Count == 0 ? 0 : compilation.Elapsed.Ticks,
+                    cacheHit ? 0 : compilation.Elapsed.Ticks,
                     compilation.HasErrors || resolvedRefs.Errors.Count > 0,
                     !request.CheckOnly && !compilation.HasErrors && resolvedRefs.Errors.Count == 0,
                     identity.Version,
                     identity.Fingerprint,
-                    cacheKey);
+                    cacheKey,
+                    profileReport);
 
-                writer.WriteLine(JsonSerializer.Serialize(response, JsonOptions));
+                writer.WriteLine(JsonSerializer.Serialize(response, MahoServerJsonContext.Default.CompilerServerResponse));
             }
             catch (Exception ex)
             {
@@ -264,7 +316,7 @@ public static class MahoServerDaemon
                     identity.Version,
                     identity.Fingerprint);
 
-                writer.WriteLine(JsonSerializer.Serialize(errResponse, JsonOptions));
+                writer.WriteLine(JsonSerializer.Serialize(errResponse, MahoServerJsonContext.Default.CompilerServerResponse));
                 Console.Error.WriteLine($"{FormatError("error", useColors)}: connection error: {ex.Message}");
             }
         }
@@ -291,7 +343,8 @@ public static class MahoServerDaemon
         ReferencedProjects = opts.ReferencedProjects,
         GlobalAliases = opts.GlobalAliases,
         ProjectFilePath = opts.ProjectFilePath,
-        MacroRecursionLimit = opts.MacroRecursionLimit
+        MacroRecursionLimit = opts.MacroRecursionLimit,
+        Profile = opts.Profile
     };
 
     private static TargetOS ParseTargetOS(string? value) => value?.Trim().ToLowerInvariant() switch
@@ -546,10 +599,10 @@ public static class MahoServerDaemon
     /// </summary>
     private static void HandleToolingQuery(string rawJson, string method, StreamWriter writer)
     {
-        var req = JsonSerializer.Deserialize<CompilerToolingRequest>(rawJson, JsonOptions);
+        var req = JsonSerializer.Deserialize(rawJson, MahoServerJsonContext.Default.CompilerToolingRequest);
         if (req is null || string.IsNullOrWhiteSpace(req.FilePath))
         {
-            writer.WriteLine(JsonSerializer.Serialize(new CompilerToolingResponse(false, Error: "Invalid tooling request."), JsonOptions));
+            writer.WriteLine(JsonSerializer.Serialize(new CompilerToolingResponse(false, Error: "Invalid tooling request."), MahoServerJsonContext.Default.CompilerToolingResponse));
             return;
         }
 
@@ -616,30 +669,33 @@ public static class MahoServerDaemon
 
         if (comp is null)
         {
-            writer.WriteLine(JsonSerializer.Serialize(new CompilerToolingResponse(false, Error: "No active compilation found for file."), JsonOptions));
+            writer.WriteLine(JsonSerializer.Serialize(new CompilerToolingResponse(false, Error: "No active compilation found for file."), MahoServerJsonContext.Default.CompilerToolingResponse));
             return;
         }
 
-        object? result = method switch
+        JsonElement? resultElem = method switch
         {
-            "textDocument/definition" => comp.FindDefinition(filePath, line, column),
-            "textDocument/references" => comp.FindReferences(filePath, line, column),
-            "textDocument/hover" => comp.GetHover(filePath, line, column),
-            "textDocument/documentSymbol" => comp.GetDocumentSymbols(filePath),
-            "textDocument/codeLens" => comp.GetCodeLenses(filePath),
-            "textDocument/completion" => comp.GetCompletions(filePath, line, column),
-            "textDocument/signatureHelp" => comp.GetSignatureHelp(filePath, line, column),
-            "textDocument/semanticTokens" => comp.GetSemanticTokens(filePath),
-            "tooling/analyze" => null,
+            "textDocument/definition" when comp.FindDefinition(filePath, line, column) is { } def =>
+                JsonSerializer.SerializeToElement(def, MahoWebJsonContext.Default.DefinitionLocation),
+            "textDocument/references" =>
+                JsonSerializer.SerializeToElement(comp.FindReferences(filePath, line, column), MahoWebJsonContext.Default.IReadOnlyListReferenceLocation),
+            "textDocument/hover" when comp.GetHover(filePath, line, column) is { } hover =>
+                JsonSerializer.SerializeToElement(hover, MahoWebJsonContext.Default.HoverInfo),
+            "textDocument/documentSymbol" =>
+                JsonSerializer.SerializeToElement(comp.GetDocumentSymbols(filePath), MahoWebJsonContext.Default.IReadOnlyListDocumentSymbolInfo),
+            "textDocument/codeLens" =>
+                JsonSerializer.SerializeToElement(comp.GetCodeLenses(filePath), MahoWebJsonContext.Default.IReadOnlyListCodeLensInfo),
+            "textDocument/completion" =>
+                JsonSerializer.SerializeToElement(comp.GetCompletions(filePath, line, column), MahoWebJsonContext.Default.IReadOnlyListCompletionItemInfo),
+            "textDocument/signatureHelp" when comp.GetSignatureHelp(filePath, line, column) is { } sig =>
+                JsonSerializer.SerializeToElement(sig, MahoWebJsonContext.Default.SignatureHelpInfo),
+            "textDocument/semanticTokens" =>
+                JsonSerializer.SerializeToElement(comp.GetSemanticTokens(filePath), MahoWebJsonContext.Default.IReadOnlyListSemanticTokenInfo),
             _ => null
         };
 
-        JsonElement? resultElem = result is null
-            ? null
-            : JsonSerializer.SerializeToElement(result, JsonOptions);
-
         var files = BuildFileResults(comp).ToArray();
-        writer.WriteLine(JsonSerializer.Serialize(new CompilerToolingResponse(true, resultElem, files), JsonOptions));
+        writer.WriteLine(JsonSerializer.Serialize(new CompilerToolingResponse(true, resultElem, files), MahoServerJsonContext.Default.CompilerToolingResponse));
     }
 
     /// <summary>Parses daemon CLI options for pipe name, compiler version, idle timeout, and diagnostic color mode.</summary>

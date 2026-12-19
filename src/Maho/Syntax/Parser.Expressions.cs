@@ -795,7 +795,7 @@ internal sealed partial class Parser
         return new CollectionConstructorModifier(withKeyword, openParen, arguments, closeParen);
     }
 
-    /// <summary> Parses a <c>new</c> object, initializer, or array creation expression, including optional allocation generics and arguments. </summary>
+    /// <summary> Parses a <c>new</c> object, initializer, or array creation expression, including optional allocation arguments. </summary>
     private ObjectCreationExpression ParseObjectCreationExpression()
     {
         var keyword = Consume();
@@ -805,15 +805,6 @@ internal sealed partial class Parser
             MatchingKeywordKind.New => ObjectCreationKind.New,
             _ => throw new ArgumentOutOfRangeException(nameof(keyword), keyword.MatchingKind, "Unhandled object creation keyword.")
         };
-
-        Token? allocLessThan = null;
-        SeparatedSyntaxList<TypeSyntax>? allocTypeArguments = null;
-        Token? allocGreaterThan = null;
-
-        if (CurrentToken.Kind is TokenKind.LessThanSign && LooksLikeGenericArguments().Success)
-        {
-            (allocLessThan, allocTypeArguments, allocGreaterThan) = ParseGenerics();
-        }
 
         Token? allocOpenParen = null;
         SeparatedSyntaxList<Expression>? allocArguments = null;
@@ -845,7 +836,6 @@ internal sealed partial class Parser
 
                 return new ArrayCreationExpression(
                     keyword, kind, elementType, sliceModifier.LeftBracket, null, sliceModifier.RightBracket, initializer, withClause,
-                    allocationLessThan: allocLessThan, allocationTypeArguments: allocTypeArguments, allocationGreaterThan: allocGreaterThan,
                     allocationOpenParen: allocOpenParen, allocationArguments: allocArguments, allocationCloseParen: allocCloseParen);
             }
             else if (modified.Modifier is ArrayTypeModifier arrayModifier)
@@ -864,7 +854,6 @@ internal sealed partial class Parser
                 return new ArrayCreationExpression(
                     keyword, kind, elementType, arrayModifier.LeftBracket, arrayModifier.Size, arrayModifier.RightBracket, initializer, withClause,
                     sizes: arrayModifier.Sizes,
-                    allocationLessThan: allocLessThan, allocationTypeArguments: allocTypeArguments, allocationGreaterThan: allocGreaterThan,
                     allocationOpenParen: allocOpenParen, allocationArguments: allocArguments, allocationCloseParen: allocCloseParen);
             }
         }
@@ -874,9 +863,6 @@ internal sealed partial class Parser
             return new ObjectInitializerExpression(
                 keyword,
                 kind,
-                allocLessThan,
-                allocTypeArguments,
-                allocGreaterThan,
                 allocOpenParen,
                 allocArguments,
                 allocCloseParen,
@@ -896,9 +882,6 @@ internal sealed partial class Parser
         return new ConstructorCallExpression(
             keyword,
             kind,
-            allocLessThan,
-            allocTypeArguments,
-            allocGreaterThan,
             allocOpenParen,
             allocArguments,
             allocCloseParen,

@@ -10,7 +10,6 @@ using System.Net.Http.Headers;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.RegularExpressions;
-using Maho.Server;
 
 namespace Miryo.Toolchain;
 
@@ -367,7 +366,7 @@ public sealed class ToolchainRepository : IToolchainRepository
                 }
 
                 progress?.WriteLine($"Installing '{pkg.Id}' v{pkg.Version} ({rid}) from '{item.SourceUrlOrPath}'...");
-                try { CompilerServerClient.ShutdownServer(pkg.LayoutVersion); } catch { }
+                TryShutdownServerViaManager(pkg.LayoutVersion);
 
                 string targetDir = ResolveLayoutDestination(destRoot, destMahoRoot, artifact.Layout);
                 string componentStage = Path.Combine(stagingRoot, "pkg-" + pkg.Id);
@@ -463,7 +462,7 @@ public sealed class ToolchainRepository : IToolchainRepository
                     ["exeExt"] = OperatingSystem.IsWindows() ? ".exe" : string.Empty
                 };
 
-                try { CompilerServerClient.ShutdownServer(compLayoutVersion); } catch { }
+                TryShutdownServerViaManager(compLayoutVersion);
 
                 progress?.WriteLine($"Building component '{item.Id}' ({rid}) from '{item.SourceUrlOrPath}'...");
 
@@ -600,13 +599,13 @@ public sealed class ToolchainRepository : IToolchainRepository
 
                 if (!forceBuildFromSource && indexAssetUrl is not null)
                 {
-                    var idx = JsonSerializer.Deserialize<ToolchainRepositoryIndex>(DownloadString(indexAssetUrl), JsonOptions);
+                    var idx = JsonSerializer.Deserialize(DownloadString(indexAssetUrl), MiryoJsonContext.Default.ToolchainRepositoryIndex);
                     return new ResolvedSource(idx, null, null, GetUrlParent(indexAssetUrl), null, fallbackArchive, cleanupDirs);
                 }
 
                 if (buildManifestAssetUrl is not null)
                 {
-                    var bm = JsonSerializer.Deserialize<ToolchainBuildManifest>(DownloadString(buildManifestAssetUrl), JsonOptions);
+                    var bm = JsonSerializer.Deserialize(DownloadString(buildManifestAssetUrl), MiryoJsonContext.Default.ToolchainBuildManifest);
                     if (bm is not null && !string.IsNullOrWhiteSpace(tagName) && string.IsNullOrWhiteSpace(bm.Version))
                         bm = bm with { Version = tagName.TrimStart('v', 'V') };
                     return new ResolvedSource(null, bm, null, GetUrlParent(buildManifestAssetUrl), null, fallbackArchive, cleanupDirs);
@@ -627,7 +626,7 @@ public sealed class ToolchainRepository : IToolchainRepository
                 string manifestPath = Path.Combine(srcRoot, "toolchain.build.json");
                 if (File.Exists(manifestPath))
                 {
-                    var bm = JsonSerializer.Deserialize<ToolchainBuildManifest>(File.ReadAllText(manifestPath), JsonOptions);
+                    var bm = JsonSerializer.Deserialize(File.ReadAllText(manifestPath), MiryoJsonContext.Default.ToolchainBuildManifest);
                     return new ResolvedSource(null, bm, srcRoot, null, srcRoot, fallbackArchive, cleanupDirs);
                 }
             }
@@ -655,26 +654,26 @@ public sealed class ToolchainRepository : IToolchainRepository
 
             if (sourceUrlOrPath.EndsWith("toolchain.build.json", StringComparison.OrdinalIgnoreCase))
             {
-                var bm = JsonSerializer.Deserialize<ToolchainBuildManifest>(DownloadString(sourceUrlOrPath), JsonOptions);
+                var bm = JsonSerializer.Deserialize(DownloadString(sourceUrlOrPath), MiryoJsonContext.Default.ToolchainBuildManifest);
                 return new ResolvedSource(null, bm, null, GetUrlParent(sourceUrlOrPath), null, null, cleanupDirs);
             }
 
             if (sourceUrlOrPath.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
             {
-                var idx = JsonSerializer.Deserialize<ToolchainRepositoryIndex>(DownloadString(sourceUrlOrPath), JsonOptions);
+                var idx = JsonSerializer.Deserialize(DownloadString(sourceUrlOrPath), MiryoJsonContext.Default.ToolchainRepositoryIndex);
                 return new ResolvedSource(idx, null, null, GetUrlParent(sourceUrlOrPath), null, null, cleanupDirs);
             }
 
             // Probe <url>/index.json, then <url>/toolchain.build.json
             if (!forceBuildFromSource && TryDownloadString(CombineUrl(sourceUrlOrPath, "index.json"), out string? idxJson))
             {
-                var idx = JsonSerializer.Deserialize<ToolchainRepositoryIndex>(idxJson!, JsonOptions);
+                var idx = JsonSerializer.Deserialize(idxJson!, MiryoJsonContext.Default.ToolchainRepositoryIndex);
                 return new ResolvedSource(idx, null, null, sourceUrlOrPath.TrimEnd('/'), null, null, cleanupDirs);
             }
 
             if (TryDownloadString(CombineUrl(sourceUrlOrPath, "toolchain.build.json"), out string? bmJson))
             {
-                var bm = JsonSerializer.Deserialize<ToolchainBuildManifest>(bmJson!, JsonOptions);
+                var bm = JsonSerializer.Deserialize(bmJson!, MiryoJsonContext.Default.ToolchainBuildManifest);
                 return new ResolvedSource(null, bm, null, sourceUrlOrPath.TrimEnd('/'), null, null, cleanupDirs);
             }
 
@@ -690,7 +689,7 @@ public sealed class ToolchainRepository : IToolchainRepository
         {
             if (localPath.EndsWith("toolchain.build.json", StringComparison.OrdinalIgnoreCase))
             {
-                var bm = JsonSerializer.Deserialize<ToolchainBuildManifest>(File.ReadAllText(localPath), JsonOptions);
+                var bm = JsonSerializer.Deserialize(File.ReadAllText(localPath), MiryoJsonContext.Default.ToolchainBuildManifest);
                 string dir = Path.GetDirectoryName(localPath)!;
                 string? existingSrc = Directory.Exists(Path.Combine(dir, "src")) ? dir : null;
                 return new ResolvedSource(null, bm, dir, null, existingSrc, null, cleanupDirs);
@@ -698,7 +697,7 @@ public sealed class ToolchainRepository : IToolchainRepository
 
             if (localPath.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
             {
-                var idx = JsonSerializer.Deserialize<ToolchainRepositoryIndex>(File.ReadAllText(localPath), JsonOptions);
+                var idx = JsonSerializer.Deserialize(File.ReadAllText(localPath), MiryoJsonContext.Default.ToolchainRepositoryIndex);
                 return new ResolvedSource(idx, null, Path.GetDirectoryName(localPath)!, null, null, null, cleanupDirs);
             }
 
@@ -721,14 +720,14 @@ public sealed class ToolchainRepository : IToolchainRepository
         string indexPath = Path.Combine(dirPath, "index.json");
         if (!forceBuildFromSource && File.Exists(indexPath))
         {
-            var idx = JsonSerializer.Deserialize<ToolchainRepositoryIndex>(File.ReadAllText(indexPath), JsonOptions);
+            var idx = JsonSerializer.Deserialize(File.ReadAllText(indexPath), MiryoJsonContext.Default.ToolchainRepositoryIndex);
             return new ResolvedSource(idx, null, dirPath, null, null, null, cleanupDirs);
         }
 
         string buildManifestPath = Path.Combine(dirPath, "toolchain.build.json");
         if (File.Exists(buildManifestPath))
         {
-            var bm = JsonSerializer.Deserialize<ToolchainBuildManifest>(File.ReadAllText(buildManifestPath), JsonOptions);
+            var bm = JsonSerializer.Deserialize(File.ReadAllText(buildManifestPath), MiryoJsonContext.Default.ToolchainBuildManifest);
             string? srcRoot = Directory.Exists(Path.Combine(dirPath, "src")) ? dirPath : null;
             return new ResolvedSource(null, bm, dirPath, null, srcRoot, null, cleanupDirs);
         }
@@ -1130,7 +1129,7 @@ public sealed class ToolchainRepository : IToolchainRepository
         string rawJson = outputManifest.Content.GetRawText();
         string substituted = Substitute(rawJson, vars);
         using var doc = JsonDocument.Parse(substituted);
-        string formatted = JsonSerializer.Serialize(doc.RootElement, JsonOptions);
+        string formatted = JsonSerializer.Serialize(doc.RootElement, MiryoJsonContext.Default.JsonElement);
         File.WriteAllText(Path.Combine(targetDir, outputManifest.File), formatted);
     }
 
@@ -1419,6 +1418,25 @@ public sealed class ToolchainRepository : IToolchainRepository
     {
         int lastSlash = url.LastIndexOf('/');
         return lastSlash > 0 ? url[..lastSlash] : url;
+    }
+
+    /// <summary>Invokes <c>server-manager shutdown &lt;version&gt;</c> best-effort so Miryo does not link MahoServer.</summary>
+    private static void TryShutdownServerViaManager(string layoutVersion)
+    {
+        try
+        {
+            string? serverManager = MahoPaths.FindServerManager();
+            if (serverManager is null)
+                return;
+
+            var psi = MiryoConfiguration.CreateProcessStartInfo(serverManager, ["shutdown", layoutVersion]);
+            psi.CreateNoWindow = true;
+            psi.RedirectStandardOutput = true;
+            psi.RedirectStandardError = true;
+            using var proc = Process.Start(psi);
+            proc?.WaitForExit(5000);
+        }
+        catch { }
     }
 
     /// <summary> Best-effort recursive deletion of temporary staging directories. </summary>

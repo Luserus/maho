@@ -728,7 +728,7 @@ public sealed partial class ExpressionResolutionTests
             """);
 
         Assert.True(compilation.HasErrors);
-        var err = Assert.Single(compilation.Diagnostics);
+        var err = Assert.Single(compilation.Diagnostics, d => d.Severity == DiagnosticSeverity.Error);
         Assert.Equal("MH2003", err.Code);
     }
 

@@ -132,6 +132,9 @@ public sealed record CompilationOptions
     /// <summary> Target CPU architecture for lowering and runtime ABI selection. </summary>
     public TargetArch TargetArch { get; init; } = TargetArch.Host;
 
+    /// <summary> Enables opt-in stage-level compilation profiling (I/O, lexing, parsing, passes, and future codegen). </summary>
+    public bool Profile { get; init; } = false;
+
     /// <summary> Default options with user-friendly out-of-the-box settings. </summary>
     public static CompilationOptions Default => new();
 

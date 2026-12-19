@@ -1091,6 +1091,8 @@ internal sealed partial class ExpressionResolutionPass
                     }
                     if (valSym is FieldSymbol fs)
                     {
+                        if (fs.Flags.HasFlag(VariableFlags.Readonly) && !IsConstructorOfFieldOwner(fs, containingFunction))
+                            return PlaceWritabilityResult.Immutable($"readonly field '{fs.Name.Text}'", $"'{fs.Name.Text}' is declared 'readonly' and cannot be modified after initialization");
                         bool isMut = fs.Flags.HasFlag(VariableFlags.Static) ? fs.Flags.HasFlag(VariableFlags.Mut) : IsCurrentInstanceThisMutable(containingFunction);
                         return isMut ? PlaceWritabilityResult.Writable() : PlaceWritabilityResult.Immutable($"field '{fs.Name.Text}'", "cannot invoke mutable 'GenericSet' on immutable owner");
                     }
@@ -1172,6 +1174,22 @@ internal sealed partial class ExpressionResolutionPass
                         return fieldSym.Flags.HasFlag(VariableFlags.Mut)
                             ? PlaceWritabilityResult.Writable()
                             : PlaceWritabilityResult.Immutable($"static field '{fieldSym.Name.Text}'", $"'{fieldSym.Name.Text}' was not declared 'mut'");
+                    }
+                    if (fieldSym.Flags.HasFlag(VariableFlags.Readonly))
+                    {
+                        if (!isAssignmentTarget &&
+                            TypeRef.UnwrapDyn(fieldSym.Type).SpecialType is ReferenceSemanticType or PointerSemanticType or ManagedReferenceSemanticType)
+                        {
+                            return IsTypeMutableIndirection(fieldSym.Type)
+                                ? PlaceWritabilityResult.Writable()
+                                : PlaceWritabilityResult.Immutable($"readonly field '{fieldSym.Name.Text}'", $"'{fieldSym.Name.Text}' is an immutable reference");
+                        }
+                        if (!IsConstructorOfFieldOwner(fieldSym, containingFunction))
+                        {
+                            return PlaceWritabilityResult.Immutable(
+                                $"readonly field '{fieldSym.Name.Text}'",
+                                $"'{fieldSym.Name.Text}' is declared 'readonly' and cannot be modified after initialization");
+                        }
                     }
                 }
 
@@ -1277,6 +1295,22 @@ internal sealed partial class ExpressionResolutionPass
                         return fieldSym.Flags.HasFlag(VariableFlags.Mut)
                             ? PlaceWritabilityResult.Writable()
                             : PlaceWritabilityResult.Immutable($"static field '{fieldSym.Name.Text}'", $"'{fieldSym.Name.Text}' was not declared 'mut'");
+                    }
+                    if (fieldSym.Flags.HasFlag(VariableFlags.Readonly))
+                    {
+                        if (!isAssignmentTarget &&
+                            TypeRef.UnwrapDyn(fieldSym.Type).SpecialType is ReferenceSemanticType or PointerSemanticType or ManagedReferenceSemanticType)
+                        {
+                            return IsTypeMutableIndirection(fieldSym.Type)
+                                ? PlaceWritabilityResult.Writable()
+                                : PlaceWritabilityResult.Immutable($"readonly field '{fieldSym.Name.Text}'", $"'{fieldSym.Name.Text}' is an immutable reference");
+                        }
+                        if (!IsConstructorOfFieldOwner(fieldSym, containingFunction))
+                        {
+                            return PlaceWritabilityResult.Immutable(
+                                $"readonly field '{fieldSym.Name.Text}'",
+                                $"'{fieldSym.Name.Text}' is declared 'readonly' and cannot be modified after initialization");
+                        }
                     }
                     return IsCurrentInstanceThisMutable(containingFunction)
                         ? PlaceWritabilityResult.Writable()
@@ -1738,6 +1772,44 @@ internal sealed partial class ExpressionResolutionPass
     /// Returns whether taking the address of <paramref name="expr"/> traverses an immutable binding, field, alias,
     /// reference, or pointer projection and therefore cannot yield <c>T mut&amp;</c>.
     /// </summary>
+    /// <summary>Returns whether <paramref name="containingFunction"/> is a constructor (<c>Constructor</c>/<c>ManagedConstructor</c>) declared on the same type as <paramref name="fieldSym"/>.</summary>
+    private bool IsConstructorOfFieldOwner(FieldSymbol fieldSym, SymbolHandle containingFunction)
+    {
+        if (containingFunction == default || fieldSym.Parent is not { } fieldOwnerH)
+            return false;
+        if (context.GetMethodSymbol(containingFunction) is not { } method)
+            return false;
+        if (method.Parent is not { } methodOwnerH ||
+            context.UnwrapAlias(methodOwnerH) != context.UnwrapAlias(fieldOwnerH))
+            return false;
+
+        if (context.DiscoveredOperators.TryGetOperators(OperatorKind.Constructor, out var ctors) &&
+            IsMethodMatchingAnyOperator(method, ctors))
+            return true;
+        if (context.DiscoveredOperators.TryGetOperators(OperatorKind.ManagedConstructor, out var mCtors) &&
+            IsMethodMatchingAnyOperator(method, mCtors))
+            return true;
+
+        return false;
+    }
+
+    private bool IsMethodMatchingAnyOperator(MethodSymbol method, IReadOnlyList<DiscoveredOperatorMethod> candidates)
+    {
+        foreach (var candidate in candidates)
+        {
+            var traitSym = context.GetTypeSymbol(candidate.TraitHandle);
+            if (traitSym is null)
+                continue;
+
+            bool isMatch = method.Flags.HasFlag(FunctionFlags.TraitScoped)
+                ? method.ExplicitTraitName is { } ein && ein.Last.MatchesName(traitSym.Name)
+                : context.GetMethodSymbol(candidate.MethodHandle) is { } opM && method.Name.MatchesName(opM.Name);
+            if (isMatch)
+                return true;
+        }
+        return false;
+    }
+
     private bool IsImmutableBorrowOperand(Expression expr, Scope scope, SymbolHandle containingFunction)
     {
         while (expr is ParenthesizedExpression paren)

@@ -14,6 +14,8 @@ internal static class KnownIntrinsics
     public const string IntrinsicConstFuncAttribute = "IntrinsicConstFunc";
     public const string IntrinsicConstPropertyAttribute = "IntrinsicConstProperty";
     public const string DeriveHelperAttribute = "DeriveHelper";
+    public const string CallingConventionAttribute = "CallingConvention";
+    public const string ExportAttribute = "Export";
     public const string MacroDerive = "Derive";
 
     public static readonly HashSet<string> KnownIntrinsicMacroKinds = new(StringComparer.Ordinal)
@@ -1085,5 +1087,17 @@ internal enum IntrinsicMacroKind : byte
     Line,
     Column,
     Derive
+}
+
+/// <summary>Supported calling convention ABIs matching <c>CallingAbi : UInt32</c> discriminant integers.</summary>
+public enum CallingConventionKind : uint
+{
+    Maho = 0,
+    C = 1,
+    StdCall = 2,
+    FastCall = 3,
+    SysV64 = 4,
+    Win64 = 5,
+    VectorCall = 6
 }
 

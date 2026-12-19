@@ -7,7 +7,7 @@ using Std.Collections;
 
 public struct String : Constructor<>, Constructor<Str&>, IndexerGetter<NUInt, UInt8>, Equality<Bool, String&>, Inequality<Bool, String&>, Hashable, Equatable<String>
 {
-    internal mut bytes: List<UInt8>;
+    internal bytes: List<UInt8>;
 
     public Len: NUInt { get { return this->bytes.Len; } }
     public Capacity: NUInt { get { return this->bytes.Capacity; } }

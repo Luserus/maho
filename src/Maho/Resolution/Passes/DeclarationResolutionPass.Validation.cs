@@ -68,11 +68,29 @@ internal sealed partial class DeclarationResolutionPass
             CheckNestedTypeGroup(group);
         }
 
-        // 3. Types vs Aliases in same namespace
+        // 3. Types vs Aliases and duplicate Aliases in same namespace
+        var aliasesByKey = new Dictionary<(NamespaceTrieNode Ns, SymbolPart Name, int Arity), AliasSymbol>();
         foreach (var alias in context.AliasSymbols)
         {
             if (alias.ContainingNamespace != null)
             {
+                var key = (alias.ContainingNamespace, alias.Name, alias.GenericParameters.Count);
+                if (aliasesByKey.TryGetValue(key, out var firstAlias))
+                {
+                    var span = alias.Syntax?.Name.GetSpan() ?? alias.Syntax?.GetSpan() ?? default;
+                    var firstSpan = firstAlias.Syntax?.Name.GetSpan() ?? firstAlias.Syntax?.GetSpan() ?? default;
+                    context.Diagnostics.ReportDuplicateAliasDeclaration(
+                        alias.Name.ToString(),
+                        span,
+                        firstSpan,
+                        alias.Syntax?.GetSource(),
+                        firstAlias.Syntax?.GetSource());
+                }
+                else
+                {
+                    aliasesByKey[key] = alias;
+                }
+
                 var matchingTypes = alias.ContainingNamespace.GetSymbols(alias.Name);
 
                 foreach (var sym in matchingTypes)

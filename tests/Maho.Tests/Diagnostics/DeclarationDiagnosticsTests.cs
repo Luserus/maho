@@ -150,7 +150,7 @@ public sealed class DeclarationDiagnosticsTests
             """);
 
         Assert.False(compilation.HasErrors);
-        Assert.Empty(compilation.Diagnostics);
+        Assert.DoesNotContain(compilation.Diagnostics, d => d.Severity != DiagnosticSeverity.Info);
     }
 
     [Fact]
@@ -226,7 +226,7 @@ public sealed class DeclarationDiagnosticsTests
             """);
 
         Assert.False(compilation.HasErrors);
-        Assert.Empty(compilation.Diagnostics);
+        Assert.DoesNotContain(compilation.Diagnostics, d => d.Severity != DiagnosticSeverity.Info);
     }
 
     [Fact]

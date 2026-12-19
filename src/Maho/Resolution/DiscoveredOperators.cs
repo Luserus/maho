@@ -51,6 +51,12 @@ internal sealed class DiscoveredOperators
     /// <summary>The symbol handle of the <c>[IntrinsicConstProperty]</c> attribute.</summary>
     public AttributeSymbol? IntrinsicConstPropertyAttribute { get; internal set; }
 
+    /// <summary>The symbol handle of the <c>[CallingConvention]</c> intrinsic attribute.</summary>
+    public AttributeSymbol? CallingConventionAttribute { get; internal set; }
+
+    /// <summary>The symbol handle of the <c>[Export]</c> intrinsic attribute.</summary>
+    public AttributeSymbol? ExportAttribute { get; internal set; }
+
     private readonly Dictionary<SymbolHandle, string> constFunctions = [];
     private readonly Dictionary<SymbolHandle, Const.ConstIntrinsicContract> boundConstContracts = [];
     private readonly Dictionary<SymbolHandle, IntrinsicPropertyKind> intrinsicProperties = [];

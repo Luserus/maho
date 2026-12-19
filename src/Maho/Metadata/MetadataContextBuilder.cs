@@ -481,7 +481,6 @@ internal static class MetadataContextBuilder
         if (m.HasFlag(MetadataVariableModifiers.Static)) flags |= VariableFlags.Static;
         if (m.HasFlag(MetadataVariableModifiers.Readonly)) flags |= VariableFlags.Readonly;
         if (m.HasFlag(MetadataVariableModifiers.Const)) flags |= VariableFlags.Const;
-        if (m.HasFlag(MetadataVariableModifiers.Immut)) flags |= VariableFlags.Immut;
         if (m.HasFlag(MetadataVariableModifiers.Mut)) flags |= VariableFlags.Mut;
         return flags;
     }

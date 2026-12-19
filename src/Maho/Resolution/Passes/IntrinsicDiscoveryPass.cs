@@ -253,6 +253,12 @@ internal sealed partial class IntrinsicDiscoveryPass : ResolutionPass
             if (context.DiscoveredOperators.IntrinsicConstPropertyAttribute is null && project.DiscoveredOperators.IntrinsicConstPropertyAttribute is not null)
                 context.DiscoveredOperators.IntrinsicConstPropertyAttribute = project.DiscoveredOperators.IntrinsicConstPropertyAttribute;
 
+            if (context.DiscoveredOperators.CallingConventionAttribute is null && project.DiscoveredOperators.CallingConventionAttribute is not null)
+                context.DiscoveredOperators.CallingConventionAttribute = project.DiscoveredOperators.CallingConventionAttribute;
+
+            if (context.DiscoveredOperators.ExportAttribute is null && project.DiscoveredOperators.ExportAttribute is not null)
+                context.DiscoveredOperators.ExportAttribute = project.DiscoveredOperators.ExportAttribute;
+
             foreach (var fn in project.FunctionSymbols)
             {
                 if (fn.IntrinsicConstSignature is { } sig)
@@ -330,7 +336,9 @@ internal sealed partial class IntrinsicDiscoveryPass : ResolutionPass
                 attr.Name.Text != KnownIntrinsics.DeriveHelperAttribute &&
                 attr.Name.Text != KnownIntrinsics.IntrinsicConstTypeAttribute &&
                 attr.Name.Text != KnownIntrinsics.IntrinsicConstFuncAttribute &&
-                attr.Name.Text != KnownIntrinsics.IntrinsicConstPropertyAttribute)
+                attr.Name.Text != KnownIntrinsics.IntrinsicConstPropertyAttribute &&
+                attr.Name.Text != KnownIntrinsics.CallingConventionAttribute &&
+                attr.Name.Text != KnownIntrinsics.ExportAttribute)
             {
                 var span = attr.Syntax?.Name.GetSpan() ?? default;
                 context.Diagnostics.ReportUnknownIntrinsicAttribute(span, attr.Name.Text, attr.Syntax?.GetSource());
@@ -388,6 +396,28 @@ internal sealed partial class IntrinsicDiscoveryPass : ResolutionPass
             {
                 if (HasSingleAttributeParameter(attr, KnownIntrinsics.IntrinsicConstPropertyAttribute, isMarkedIntrinsic))
                     context.DiscoveredOperators.IntrinsicConstPropertyAttribute = attr;
+            }
+            else if (attr.Name.Text == KnownIntrinsics.CallingConventionAttribute)
+            {
+                if (HasSingleAttributeParameter(attr, KnownIntrinsics.CallingConventionAttribute, isMarkedIntrinsic))
+                    context.DiscoveredOperators.CallingConventionAttribute = attr;
+            }
+            else if (attr.Name.Text == KnownIntrinsics.ExportAttribute)
+            {
+                int paramCount = attr.Syntax?.Parameters?.Parameters.Count ?? 0;
+                if (paramCount > 0 && isMarkedIntrinsic)
+                {
+                    var span = attr.Syntax?.GetSpan() ?? default;
+                    context.Diagnostics.ReportInvalidIntrinsicAttributeSignature(
+                        span,
+                        "must not declare parameters",
+                        attr.Syntax?.GetSource(),
+                        KnownIntrinsics.ExportAttribute);
+                }
+                else
+                {
+                    context.DiscoveredOperators.ExportAttribute = attr;
+                }
             }
             else if (attr.Name.Text == KnownIntrinsics.IntrinsicTypeAttribute)
             {

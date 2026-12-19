@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Text.Json.Serialization;
 using Maho.Diagnostics;
 using Maho.Syntax;
 using Maho.Text;
@@ -37,6 +38,7 @@ public sealed record DiagnosticInfo(
     public IReadOnlyList<DiagnosticNoteInfo> Notes { get; init; } = Notes ?? [];
     public IReadOnlyList<DiagnosticHelpInfo> HelpMessages { get; init; } = HelpMessages ?? [];
     public IReadOnlyList<DiagnosticSuggestionInfo> Suggestions { get; init; } = Suggestions ?? [];
+    [JsonConverter(typeof(DiagnosticCustomDataConverter))]
     public IReadOnlyDictionary<string, object?> CustomData { get; init; } = CustomData ?? EmptyCustomData;
     public MacroExpansionTraceInfo? MacroTrace { get; init; } = MacroTrace;
 

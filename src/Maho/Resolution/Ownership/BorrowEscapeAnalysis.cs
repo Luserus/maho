@@ -18,12 +18,14 @@ internal sealed class BorrowEscapeAnalysis
     private readonly Dictionary<Expression, List<Place>> temporaryLoans = [];
     private readonly HashSet<Symbol> staticProvenanceLocals = [];
     private readonly Dictionary<SymbolHandle, Symbol> bodySymbolsByHandle = [];
+    private readonly OwnershipTypeClassifier ownership;
 
     /// <summary>Initializes borrow escape and lifetime constraint analysis for a lowered ownership body.</summary>
-    public BorrowEscapeAnalysis(ResolutionContext context, OwnershipBody body)
+    public BorrowEscapeAnalysis(ResolutionContext context, OwnershipBody body, OwnershipTypeClassifier? sharedOwnership = null)
     {
         this.context = context;
         this.body = body;
+        ownership = sharedOwnership ?? new OwnershipTypeClassifier(context);
     }
 
     /// <summary>
@@ -122,8 +124,7 @@ internal sealed class BorrowEscapeAnalysis
 
         if (unwrapped.Handle is { } handle)
         {
-            var classifier = new OwnershipTypeClassifier(context);
-            if (!classifier.RequiresDrop(unwrapped))
+            if (!ownership.RequiresDrop(unwrapped))
             {
                 visited ??= [];
                 var uH = context.UnwrapAlias(handle);

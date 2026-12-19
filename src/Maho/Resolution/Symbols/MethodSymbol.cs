@@ -32,6 +32,8 @@ internal abstract class MethodSymbol : Symbol
 
     /// <summary> Lifetimes that the enclosing <c>self</c> type must outlive (<c>where self : 'a</c>). </summary>
     public List<LifetimeRef> SelfOutlivesLifetimes { get; } = [];
+    /// <summary> Gets or sets the calling convention parsed from <c>[CallingConvention(CallingAbi.*)]</c>. </summary>
+    public CallingConventionKind CallingConvention { get; internal set; }
 
     public FunctionDeclaration? Syntax { get; }
 

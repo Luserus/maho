@@ -100,7 +100,31 @@ public sealed record CompilerOptions
     public IReadOnlyDictionary<string, string> GlobalAliases { get; init; } = new Dictionary<string, string>();
     public string? ProjectFilePath { get; init; }
     public ulong MacroRecursionLimit { get; init; } = 128;
+    public bool Profile { get; init; }
 }
+
+/// <summary>Client-side named-pipe timing measurements captured during one server exchange.</summary>
+public readonly record struct CompilerIpcTimings(long ConnectTicks, long RoundTripTicks);
+
+/// <summary>Wire DTO representing elapsed <see cref="TimeSpan"/> ticks for a single compiler stage or pass.</summary>
+public sealed record CompilerStageTiming(string Name, long ElapsedTicks, string Category);
+
+/// <summary>Wire DTO aggregating I/O, syntax, semantic, sub-stage, future codegen, and IPC timings.</summary>
+public sealed record CompilerProfileReport(
+    long FileIOTicks,
+    long LexingTicks,
+    long ParsingTicks,
+    long SyntaxTicks,
+    long SemanticTicks,
+    long LoweringTicks,
+    long CodeGenTicks,
+    long ServerTotalTicks,
+    long RefResolutionTicks,
+    long IpcConnectTicks,
+    long IpcRoundTripTicks,
+    long ResultPipeTicks,
+    bool CacheHit,
+    CompilerStageTiming[] Stages);
 
 public readonly record struct CompilerTextLocation(int Line, int Column);
 public readonly record struct CompilerTextSpan(int Start, int Length, int End, CompilerTextLocation StartLocation, CompilerTextLocation EndLocation);
@@ -145,7 +169,7 @@ public sealed record CompilerServerFileResult(string SourcePath,
 
 public sealed record CompilerServerResponse(string ProjectName, CompilerServerFileResult[] Files, string? EntryFile,
     long ElapsedTicks, bool HasErrors, bool LaterStagesNotImplemented, string CompilerVersion, string CompilerFingerprint,
-    string? CompilationKey = null);
+    string? CompilationKey = null, CompilerProfileReport? Profile = null);
 
 /// <summary>Generic project/compilation input supplied by a higher-level orchestrator (such as Miryo) to the server router.</summary>
 public sealed record CompilerProjectContext(
@@ -205,8 +229,6 @@ public sealed record CompilerServerRegistration(string PipeName, string Compiler
 
 public static class CompilerServerRegistry
 {
-    private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
-
     private static string DirectoryPath
     {
         get
@@ -220,8 +242,12 @@ public static class CompilerServerRegistry
     public static void Register(CompilerServerRegistration registration)
     {
         Directory.CreateDirectory(DirectoryPath);
-        File.WriteAllText(Path.Combine(DirectoryPath, registration.PipeName + ".json"), JsonSerializer.Serialize(registration, JsonOptions));
+        File.WriteAllText(Path.Combine(DirectoryPath, registration.PipeName + ".json"), JsonSerializer.Serialize(registration, MahoServerJsonContext.Default.CompilerServerRegistration));
     }
+
+    /// <summary>Returns whether a registration file currently exists for <paramref name="pipeName"/>.</summary>
+    public static bool IsRegistered(string pipeName) =>
+        File.Exists(Path.Combine(DirectoryPath, pipeName + ".json"));
 
     /// <summary>Removes the daemon registration file for <paramref name="pipeName"/> if it exists.</summary>
     public static void Unregister(string pipeName)
@@ -244,7 +270,7 @@ public static class CompilerServerRegistry
         {
             try
             {
-                var registration = JsonSerializer.Deserialize<CompilerServerRegistration>(File.ReadAllText(path), JsonOptions);
+                var registration = JsonSerializer.Deserialize(File.ReadAllText(path), MahoServerJsonContext.Default.CompilerServerRegistration);
 
                 if (registration is not null && !string.IsNullOrWhiteSpace(registration.PipeName))
                     registrations.Add(registration);

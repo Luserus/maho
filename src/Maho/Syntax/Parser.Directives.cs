@@ -4,9 +4,10 @@ namespace Maho.Syntax;
 
 internal sealed partial class Parser
 {
-    /// <summary> Returns whether the parser is positioned at a <c>using</c> namespace import directive. </summary>
+    /// <summary> Returns whether the parser is positioned at a <c>using</c> or <c>global using</c> namespace import directive. </summary>
     private bool IsUsingDirective() =>
-        CurrentToken.MatchingKind is MatchingKeywordKind.Using;
+        CurrentToken.MatchingKind is MatchingKeywordKind.Using ||
+        (CurrentToken.MatchingKind is MatchingKeywordKind.Global && Peek().MatchingKind is MatchingKeywordKind.Using);
 
     /// <summary> Returns whether the parser is positioned at an <c>extern alias</c> directive. </summary>
     private bool IsExternUsingDirective() =>
@@ -23,13 +24,14 @@ internal sealed partial class Parser
         return new ExternUsingDirective(externKeyword, aliasKeyword, aliasName, semicolon);
     }
 
-    /// <summary> Parses a <c>using &lt;name&gt;;</c> namespace directive. </summary>
+    /// <summary> Parses a <c>using &lt;name&gt;;</c> or <c>global using &lt;name&gt;;</c> namespace directive. </summary>
     private UsingDirective ParseUsingDirective()
     {
+        Token? globalKeyword = CurrentToken.MatchingKind is MatchingKeywordKind.Global ? Consume() : null;
         Token keyword = Consume();
         NamedSyntax name = ParseNamedSyntax(allowQualified: true, allowGenericName: false);
         Token semicolon = ExpectToken(TokenKind.Semicolon, "';'", "after the namespace name", MissingTokenAnchor.AfterPrevious);
-        return new UsingDirective(keyword, name, semicolon);
+        return new UsingDirective(keyword, name, semicolon, globalKeyword);
     }
 
     /// <summary>

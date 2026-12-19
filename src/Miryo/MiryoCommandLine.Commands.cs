@@ -8,7 +8,7 @@ using System.Reflection;
 using System.Text;
 using System.Text.Json;
 using System.Threading.Tasks;
-using Maho.Server;
+using Miryo.Protocol;
 using Miryo.Build;
 using Miryo.Toolchain;
 
@@ -17,6 +17,17 @@ namespace Miryo;
 
 public static partial class MiryoCommandLine
 {
+    private sealed record MiryoProjectTimings(
+        long ConfigTicks,
+        long ToolchainTicks,
+        long ArgBuildTicks,
+        long SpawnTicks,
+        long WaitForPipeTicks,
+        long PipeReadTicks,
+        long ExitWaitTicks,
+        long ParseResultTicks,
+        long WallTicks);
+
     private sealed class ProjectCompilationResult
     {
         public bool Success { get; init; }
@@ -28,6 +39,8 @@ public static partial class MiryoCommandLine
         public string Diagnostics { get; init; } = "";
         public bool LaterStagesNotImplemented { get; init; }
         public string? CompilationKey { get; init; }
+        public CompilerProfileReport? Profile { get; init; }
+        public MiryoProjectTimings? MiryoTimings { get; init; }
     }
 
     /// <summary>
@@ -37,7 +50,8 @@ public static partial class MiryoCommandLine
     private static void AppendProjectCompilerArgs(
         List<string> mahocArgs,
         MahoProject project,
-        IReadOnlyDictionary<string, string>? compiledKeysByProjectFile = null)
+        IReadOnlyDictionary<string, string>? compiledKeysByProjectFile = null,
+        IReadOnlyDictionary<string, MahoProject>? knownProjects = null)
     {
         if (project.EntryFile is not null)
         {
@@ -119,7 +133,7 @@ public static partial class MiryoCommandLine
         mahocArgs.Add(project.ModuleName);
         mahocArgs.Add("--project-directory");
         mahocArgs.Add(project.ProjectDirectory);
-        foreach (string watchPath in CollectProjectWatchPaths(project))
+        foreach (string watchPath in CollectProjectWatchPaths(project, knownProjects))
         {
             mahocArgs.Add("--watch");
             mahocArgs.Add(watchPath);
@@ -136,12 +150,17 @@ public static partial class MiryoCommandLine
         string outputDir,
         bool checkOnly,
         bool stopAtIl,
+        bool showTimings,
         bool useColors,
         bool useRelativePaths,
         string? serverPath,
         string? compilerPackagePath,
-        IReadOnlyDictionary<string, string>? compiledKeysByProjectFile = null)
+        IReadOnlyDictionary<string, string>? compiledKeysByProjectFile = null,
+        IReadOnlyDictionary<string, MahoProject>? knownProjects = null)
     {
+        var compileTimer = Stopwatch.StartNew();
+        long argBuildTicks = 0;
+
         var mahocArgs = new List<string>
         {
             "--color",
@@ -155,10 +174,13 @@ public static partial class MiryoCommandLine
         else if (stopAtIl)
             mahocArgs.Add("--emit-il");
 
+        if (showTimings)
+            mahocArgs.Add("--profile");
+
         mahocArgs.Add("-o");
         mahocArgs.Add(outputDir);
 
-        AppendProjectCompilerArgs(mahocArgs, project, compiledKeysByProjectFile);
+        AppendProjectCompilerArgs(mahocArgs, project, compiledKeysByProjectFile, knownProjects);
         mahocArgs.Add("--source-paths-stdin");
 
         if (serverPath is not null)
@@ -181,8 +203,9 @@ public static partial class MiryoCommandLine
         string resultPipeName = $"miryo-result-{Guid.NewGuid():N}";
         psi.ArgumentList.Add("--result-pipe");
         psi.ArgumentList.Add(resultPipeName);
+        argBuildTicks = compileTimer.Elapsed.Ticks;
 
-        var compileTimer = Stopwatch.StartNew();
+        var stepTimer = Stopwatch.StartNew();
 
         using var resultPipe = new NamedPipeServerStream(resultPipeName, PipeDirection.In, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
         using var process = Process.Start(psi);
@@ -203,7 +226,9 @@ public static partial class MiryoCommandLine
         foreach (string sourcePath in project.SourceFiles)
             process.StandardInput.WriteLine(sourcePath);
         process.StandardInput.Close();
+        long spawnTicks = stepTimer.Elapsed.Ticks;
 
+        stepTimer.Restart();
         var outputTask = process.StandardOutput.ReadToEndAsync();
         var diagnosticsTask = process.StandardError.ReadToEndAsync();
         using var pipeTimeout = new System.Threading.CancellationTokenSource(TimeSpan.FromMinutes(5));
@@ -222,22 +247,28 @@ public static partial class MiryoCommandLine
                 Diagnostics = $"error: mahoc exited before writing its result pipe (exit code {process.ExitCode}). {compilerDiagnostics}".TrimEnd()
             };
         }
+        long waitForPipeTicks = stepTimer.Elapsed.Ticks;
 
+        stepTimer.Restart();
         pipeConnection.GetAwaiter().GetResult();
         using var resultReader = new StreamReader(resultPipe, Encoding.UTF8, leaveOpen: true);
         string resultJson = resultReader.ReadToEnd();
-        process.WaitForExit();
+        long pipeReadTicks = stepTimer.Elapsed.Ticks;
 
-        compileTimer.Stop();
+        stepTimer.Restart();
+        process.WaitForExit();
         string compilerOutput = outputTask.GetAwaiter().GetResult();
         string diagnostics = diagnosticsTask.GetAwaiter().GetResult();
+        long exitWaitTicks = stepTimer.Elapsed.Ticks;
 
+        stepTimer.Restart();
         long elapsedTicks = compileTimer.Elapsed.Ticks;
         bool hasErrors = process.ExitCode != 0;
         int errorCount = hasErrors ? 1 : 0;
         int warningCount = 0;
         bool laterStagesNotImplemented = false;
         string? compilationKey = null;
+        CompilerProfileReport? profileReport = null;
 
         if (!string.IsNullOrWhiteSpace(resultJson))
         {
@@ -264,7 +295,29 @@ public static partial class MiryoCommandLine
             laterStagesNotImplemented = root.TryGetProperty("pipelineError", out JsonElement pipeline) &&
                 pipeline.ValueKind == JsonValueKind.String &&
                 pipeline.GetString()?.Contains("lowering and code-generation", StringComparison.OrdinalIgnoreCase) == true;
+
+            if (root.TryGetProperty("profile", out JsonElement profElem) && profElem.ValueKind == JsonValueKind.Object)
+            {
+                var parsed = JsonSerializer.Deserialize(profElem.GetRawText(), MiryoJsonContext.Default.CompilerProfileReport);
+                if (parsed is not null)
+                    profileReport = parsed with { ResultPipeTicks = pipeReadTicks };
+            }
         }
+        long parseResultTicks = stepTimer.Elapsed.Ticks;
+        compileTimer.Stop();
+
+        MiryoProjectTimings? miryoTimings = showTimings
+            ? new MiryoProjectTimings(
+                ConfigTicks: 0,
+                ToolchainTicks: 0,
+                ArgBuildTicks: argBuildTicks,
+                SpawnTicks: spawnTicks,
+                WaitForPipeTicks: waitForPipeTicks,
+                PipeReadTicks: pipeReadTicks,
+                ExitWaitTicks: exitWaitTicks,
+                ParseResultTicks: parseResultTicks,
+                WallTicks: compileTimer.Elapsed.Ticks)
+            : null;
 
         return new ProjectCompilationResult
         {
@@ -276,7 +329,9 @@ public static partial class MiryoCommandLine
             Output = compilerOutput,
             Diagnostics = diagnostics,
             LaterStagesNotImplemented = laterStagesNotImplemented,
-            CompilationKey = compilationKey
+            CompilationKey = compilationKey,
+            Profile = profileReport,
+            MiryoTimings = miryoTimings
         };
     }
 
@@ -475,19 +530,62 @@ public static partial class MiryoCommandLine
         return ExecuteOneShotLsQuery(invocation.TargetVersion, mahoHome, positional, jsonOutput, useColors, stdout, stderr);
     }
 
-    /// <summary> Runs the JSON-RPC 2.0 LSP stdio host over standard input and output. </summary>
+    /// <summary> Resolves a source file's project context and prints compact JSON to stdout for <c>server-manager lsp</c>. </summary>
+    private static int ExecuteResolveContext(string[] args, string defaultVersion, TextWriter stdout)
+    {
+        string? filePath = null;
+        string version = defaultVersion;
+        for (int i = 0; i < args.Length; i++)
+        {
+            if (args[i] == "--version" && i + 1 < args.Length)
+                version = args[++i];
+            else if (args[i].StartsWith("--version=", StringComparison.OrdinalIgnoreCase))
+                version = args[i][(args[i].IndexOf('=') + 1)..];
+            else if (!args[i].StartsWith('-') && filePath is null)
+                filePath = args[i];
+        }
+
+        if (string.IsNullOrWhiteSpace(filePath))
+            return 1;
+
+        var ctx = ResolveProjectContextForFile(filePath, version);
+        if (ctx is not null)
+            stdout.WriteLine(JsonSerializer.Serialize(ctx, Miryo.Toolchain.MiryoCompactJsonContext.Default.CompilerProjectContext));
+        return 0;
+    }
+
+    /// <summary> Runs the JSON-RPC 2.0 LSP stdio session through <c>server-manager</c>. </summary>
     private static int RunLspStdioSession(string targetVersion, string mahoHome)
     {
-        // Watching is centralized inside the shared maho-server daemon (via LspStdioHost's
-        // watch/subscribe connection) rather than spawning duplicate watchers per editor instance.
-        var host = new LspStdioHost(
-            targetVersion,
-            mahoHome,
-            filePath => ResolveProjectContextForFile(filePath, targetVersion),
-            Console.OpenStandardInput(),
-            Console.OpenStandardOutput());
+        string? serverManager = MahoPaths.FindServerManager();
+        if (serverManager is null)
+            return 1;
 
-        return host.RunAsync().GetAwaiter().GetResult();
+        var smArgs = new List<string> { "lsp", "--version", targetVersion };
+        if (!string.IsNullOrWhiteSpace(mahoHome))
+        {
+            smArgs.Add("--maho-home");
+            smArgs.Add(mahoHome);
+        }
+        if (!string.IsNullOrWhiteSpace(Environment.ProcessPath))
+        {
+            smArgs.Add("--context-cmd");
+            smArgs.Add(Environment.ProcessPath);
+        }
+
+        var psi = MiryoConfiguration.CreateProcessStartInfo(serverManager, smArgs);
+        psi.UseShellExecute = false;
+        psi.CreateNoWindow = true;
+        psi.RedirectStandardInput = false;
+        psi.RedirectStandardOutput = false;
+        psi.RedirectStandardError = false;
+
+        using var process = Process.Start(psi);
+        if (process is null)
+            return 1;
+
+        process.WaitForExit();
+        return process.ExitCode;
     }
 
     /// <summary>
@@ -576,25 +674,64 @@ public static partial class MiryoCommandLine
             CheckOnly: true,
             WatchPaths: ctx?.WatchPaths?.ToArray() ?? [filePath, rootDir]);
 
-        CompilerToolingResponse response = CompilerServerClient.QueryTooling(ctx?.TargetVersion ?? targetVersion, request, mahoHome);
-
-        if (!response.Success)
+        string queryVersion = ctx?.TargetVersion ?? targetVersion;
+        string? serverManager = MahoPaths.FindServerManager();
+        if (serverManager is null)
         {
-            stderr.WriteLine($"{FormatError("error", useColors)}: {response.Error ?? "tooling query failed."}");
+            stderr.WriteLine($"{FormatError("error", useColors)}: could not locate 'server-manager' executable in server directory.");
             return 1;
         }
 
-        var serializeOptions = new JsonSerializerOptions(JsonSerializerDefaults.Web) { WriteIndented = true };
+        var smArgs = new List<string> { "query", "--version", queryVersion };
+        if (!string.IsNullOrWhiteSpace(mahoHome))
+        {
+            smArgs.Add("--maho-home");
+            smArgs.Add(mahoHome);
+        }
+
+        var psi = MiryoConfiguration.CreateProcessStartInfo(serverManager, smArgs);
+        psi.UseShellExecute = false;
+        psi.CreateNoWindow = true;
+        psi.RedirectStandardInput = true;
+        psi.RedirectStandardOutput = true;
+        psi.RedirectStandardError = true;
+
+        using var proc = Process.Start(psi);
+        if (proc is null)
+        {
+            stderr.WriteLine($"{FormatError("error", useColors)}: failed to launch 'server-manager' for tooling query.");
+            return 1;
+        }
+
+        proc.StandardInput.WriteLine(JsonSerializer.Serialize(request, Miryo.Toolchain.MiryoCompactJsonContext.Default.CompilerToolingRequest));
+        proc.StandardInput.Close();
+        string respLine = proc.StandardOutput.ReadToEnd();
+        string errText = proc.StandardError.ReadToEnd();
+        proc.WaitForExit();
+
+        if (proc.ExitCode != 0 || string.IsNullOrWhiteSpace(respLine))
+        {
+            stderr.WriteLine($"{FormatError("error", useColors)}: {(!string.IsNullOrWhiteSpace(errText) ? errText.Trim() : "tooling query failed.")}");
+            return 1;
+        }
+
+        CompilerToolingResponse? response = JsonSerializer.Deserialize(respLine.Trim(), Miryo.Toolchain.MiryoCompactJsonContext.Default.CompilerToolingResponse);
+        if (response is null || !response.Success)
+        {
+            stderr.WriteLine($"{FormatError("error", useColors)}: {response?.Error ?? "tooling query failed."}");
+            return 1;
+        }
+
         if (lspMethod == "tooling/analyze")
         {
-            stdout.WriteLine(JsonSerializer.Serialize(response.Files ?? [], serializeOptions));
+            stdout.WriteLine(JsonSerializer.Serialize(response.Files ?? [], Miryo.Toolchain.MiryoJsonContext.Default.CompilerServerFileResultArray));
             return 0;
         }
 
         if (jsonOutput || response.Result is not null)
         {
             stdout.WriteLine(response.Result is { } elem
-                ? JsonSerializer.Serialize(elem, serializeOptions)
+                ? JsonSerializer.Serialize(elem, Miryo.Toolchain.MiryoJsonContext.Default.JsonElement)
                 : "null");
             return 0;
         }
@@ -727,10 +864,11 @@ public static partial class MiryoCommandLine
     }
 
     /// <summary> Collects the project file, project directory, and transitive referenced project files to watch for changes. </summary>
-    private static string[] CollectProjectWatchPaths(MahoProject project)
+    private static string[] CollectProjectWatchPaths(MahoProject project, IReadOnlyDictionary<string, MahoProject>? knownProjects = null)
     {
         var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var visitedProjects = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        Dictionary<string, MahoProject>? loadedCache = null;
         CollectRecursive(project);
         return [.. paths];
 
@@ -745,7 +883,23 @@ public static partial class MiryoCommandLine
             if (canonicalProj is not null)
                 paths.Add(canonicalProj);
             if (!string.IsNullOrWhiteSpace(current.ProjectDirectory))
-                paths.Add(Path.GetFullPath(current.ProjectDirectory));
+            {
+                string fullProjDir = Path.GetFullPath(current.ProjectDirectory);
+                paths.Add(fullProjDir);
+
+                // Include owning workspace .mrws files so Shared/Profiles edits invalidate cached builds and LSP contexts.
+                string? dir = fullProjDir;
+                while (!string.IsNullOrEmpty(dir) && Directory.Exists(dir))
+                {
+                    try
+                    {
+                        foreach (string wsFile in Directory.GetFiles(dir, "*.mrws", SearchOption.TopDirectoryOnly))
+                            paths.Add(Path.GetFullPath(wsFile));
+                    }
+                    catch { }
+                    dir = Path.GetDirectoryName(dir);
+                }
+            }
 
             foreach (string src in current.SourceFiles)
             {
@@ -761,9 +915,23 @@ public static partial class MiryoCommandLine
                 paths.Add(resolved);
                 if (File.Exists(resolved) && string.Equals(Path.GetExtension(resolved), ".mhpr", StringComparison.OrdinalIgnoreCase))
                 {
+                    if (knownProjects is not null && knownProjects.TryGetValue(resolved, out var knownDep))
+                    {
+                        CollectRecursive(knownDep);
+                        continue;
+                    }
+
+                    loadedCache ??= new Dictionary<string, MahoProject>(StringComparer.OrdinalIgnoreCase);
+                    if (loadedCache.TryGetValue(resolved, out var cachedDep))
+                    {
+                        CollectRecursive(cachedDep);
+                        continue;
+                    }
+
                     try
                     {
                         var depProj = MiryoBuildSystem.LoadProject(resolved);
+                        loadedCache[resolved] = depProj;
                         CollectRecursive(depProj);
                     }
                     catch

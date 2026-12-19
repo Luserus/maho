@@ -441,6 +441,19 @@ internal sealed partial class IntrinsicDiscoveryPass
                     context.Diagnostics.ReportInvalidOperatorFunctionSignature(sigSpan, fullName, "return type cannot be void", source);
                     return;
                 }
+                foreach (var gpH in method.GenericParameters)
+                {
+                    var gpSym = context.GetGenericParameterSymbol(gpH);
+                    if (gpSym is not null && gpSym.ParameterKind != GenericParameterKind.Lifetime)
+                    {
+                        context.Diagnostics.ReportInvalidOperatorFunctionSignature(
+                            sigSpan,
+                            fullName,
+                            $"cannot declare non-lifetime generic parameter '{gpSym.Name.Text}'",
+                            source);
+                        return;
+                    }
+                }
                 break;
 
             // Copy

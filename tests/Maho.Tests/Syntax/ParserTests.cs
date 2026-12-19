@@ -990,42 +990,20 @@ public sealed partial class ParserTests
         Assert.Equal("prop", Assert.IsType<IdentifierNameExpression>(assignment.LhsExpression).Identifier.Value);
     }
 
-    [Fact]
-    public void Parse_ConstructorCall_WithAllocationTypeArgumentsAndArguments_ParsesCorrectly()
+    [Theory]
+    [InlineData("let p = new<Arena>(pool) Point(10, 20);")]
+    [InlineData("let p = new<Arena> Point(10, 20);")]
+    [InlineData("let p = new<StackFrame>(offset) Point(10, 20);")]
+    public void Parse_ConstructorCall_WithAllocationTypeArguments_ReportsParseError(string statement)
     {
-        LocalVariableDeclarationStatement local = Assert.IsType<LocalVariableDeclarationStatement>(ParseSingleLocal("""
-            let p = new<Arena>(pool) Point(10, 20);
-            """, typeof(LocalVariableDeclarationStatement)));
-
-        ConstructorCallExpression constructor = Assert.IsType<ConstructorCallExpression>(local.Declaration.Declarator.Initializer?.Initializer);
-        Assert.Equal(ObjectCreationKind.New, constructor.Kind);
-        Assert.NotNull(constructor.AllocationTypeArguments);
-        Assert.Single(constructor.AllocationTypeArguments.Value);
-        NamedExpressionGenericArgument genericArg = Assert.IsType<NamedExpressionGenericArgument>(constructor.AllocationTypeArguments.Value[0]);
-        Assert.Equal("Arena", Assert.IsType<IdentifierNameExpression>(genericArg.Expression).Identifier.Value);
-        Assert.NotNull(constructor.AllocationArguments);
-        Assert.Single(constructor.AllocationArguments.Value);
-        Assert.Equal("pool", Assert.IsType<IdentifierNameExpression>(constructor.AllocationArguments.Value[0]).Identifier.Value);
-        Assert.Equal("Point", Assert.IsType<SimpleType>(constructor.Type).Name.Value);
-        Assert.Equal(2, constructor.Arguments.Count);
-    }
-
-    [Fact]
-    public void Parse_ConstructorCall_WithAllocationTypeArgumentsOnly_ParsesCorrectly()
-    {
-        LocalVariableDeclarationStatement local = Assert.IsType<LocalVariableDeclarationStatement>(ParseSingleLocal("""
-            let p = new<Arena> Point(10, 20);
-            """, typeof(LocalVariableDeclarationStatement)));
-
-        ConstructorCallExpression constructor = Assert.IsType<ConstructorCallExpression>(local.Declaration.Declarator.Initializer?.Initializer);
-        Assert.Equal(ObjectCreationKind.New, constructor.Kind);
-        Assert.NotNull(constructor.AllocationTypeArguments);
-        Assert.Single(constructor.AllocationTypeArguments.Value);
-        NamedExpressionGenericArgument genericArg = Assert.IsType<NamedExpressionGenericArgument>(constructor.AllocationTypeArguments.Value[0]);
-        Assert.Equal("Arena", Assert.IsType<IdentifierNameExpression>(genericArg.Expression).Identifier.Value);
-        Assert.Null(constructor.AllocationArguments);
-        Assert.Equal("Point", Assert.IsType<SimpleType>(constructor.Type).Name.Value);
-        Assert.Equal(2, constructor.Arguments.Count);
+        var source = $$"""
+            public func Main() -> ()
+            {
+                {{statement}}
+            }
+            """;
+        var (_, diagnostics, _, _) = CompilerTestBed.Parse(source);
+        Assert.NotEmpty(diagnostics.Diagnostics);
     }
 
     [Fact]
@@ -1037,30 +1015,9 @@ public sealed partial class ParserTests
 
         ConstructorCallExpression constructor = Assert.IsType<ConstructorCallExpression>(local.Declaration.Declarator.Initializer?.Initializer);
         Assert.Equal(ObjectCreationKind.New, constructor.Kind);
-        Assert.Null(constructor.AllocationTypeArguments);
         Assert.NotNull(constructor.AllocationArguments);
         Assert.Single(constructor.AllocationArguments.Value);
         Assert.Equal("pool", Assert.IsType<IdentifierNameExpression>(constructor.AllocationArguments.Value[0]).Identifier.Value);
-        Assert.Equal("Point", Assert.IsType<SimpleType>(constructor.Type).Name.Value);
-        Assert.Equal(2, constructor.Arguments.Count);
-    }
-
-    [Fact]
-    public void Parse_ConstructorCall_NewWithAllocationTypeArgumentsAndArguments_ParsesCorrectly()
-    {
-        LocalVariableDeclarationStatement local = Assert.IsType<LocalVariableDeclarationStatement>(ParseSingleLocal("""
-            let p = new<StackFrame>(offset) Point(10, 20);
-            """, typeof(LocalVariableDeclarationStatement)));
-
-        ConstructorCallExpression constructor = Assert.IsType<ConstructorCallExpression>(local.Declaration.Declarator.Initializer?.Initializer);
-        Assert.Equal(ObjectCreationKind.New, constructor.Kind);
-        Assert.NotNull(constructor.AllocationTypeArguments);
-        Assert.Single(constructor.AllocationTypeArguments.Value);
-        NamedExpressionGenericArgument genericArg = Assert.IsType<NamedExpressionGenericArgument>(constructor.AllocationTypeArguments.Value[0]);
-        Assert.Equal("StackFrame", Assert.IsType<IdentifierNameExpression>(genericArg.Expression).Identifier.Value);
-        Assert.NotNull(constructor.AllocationArguments);
-        Assert.Single(constructor.AllocationArguments.Value);
-        Assert.Equal("offset", Assert.IsType<IdentifierNameExpression>(constructor.AllocationArguments.Value[0]).Identifier.Value);
         Assert.Equal("Point", Assert.IsType<SimpleType>(constructor.Type).Name.Value);
         Assert.Equal(2, constructor.Arguments.Count);
     }

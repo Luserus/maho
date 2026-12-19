@@ -6,10 +6,10 @@ namespace Std.Memory;
 
 internal struct PageHeapState
 {
-    internal mut pageSize: NUInt;
-    internal mut currentSlab: Struct mut*;
-    internal mut slabUsed: NUInt;
-    internal mut slabCapacity: NUInt;
+    internal pageSize: NUInt;
+    internal currentSlab: Struct mut*;
+    internal slabUsed: NUInt;
+    internal slabCapacity: NUInt;
 }
 
 public struct PageHeapAllocator : Constructor<>, Allocator

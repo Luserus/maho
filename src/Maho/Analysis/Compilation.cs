@@ -366,13 +366,20 @@ public sealed class Compilation
         }
         var sourceText = new SourceText(source);
         var diagnosticsManager = new DiagnosticsManager(sourceText);
+        CompilationProfiler? profiler = options.Profile ? new CompilationProfiler() : null;
 
         var syntaxSw = Stopwatch.StartNew();
+        long lexStart = profiler is not null ? Stopwatch.GetTimestamp() : 0;
         var lexer = new Lexer(sourceText, diagnosticsManager);
         lexer.Lex();
+        if (profiler is not null)
+            profiler.AddLexTicks(Stopwatch.GetTimestamp() - lexStart);
 
+        long parseStart = profiler is not null ? Stopwatch.GetTimestamp() : 0;
         var parser = new Parser(sourceText, diagnosticsManager, options.ImplicitTopLevel);
         var unit = parser.Parse(lexer.Tokens);
+        if (profiler is not null)
+            profiler.AddParseTicks(Stopwatch.GetTimestamp() - parseStart);
         syntaxSw.Stop();
 
         bool? managedPragma = PragmaDirective.GetManagedPragmaState(unit.Pragmas, out _);
@@ -383,11 +390,13 @@ public sealed class Compilation
         var syntaxTree = new SyntaxTree(unit, sourceText, diagnosticsManager, filePath, tokens: lexer.Tokens, allowImplicitTopLevel: options.ImplicitTopLevel);
         var resolver = new Resolver();
         var refContexts = referencedCompilations?.Select(c => c.Context).OfType<ResolutionContext>().ToList();
-        var context = resolver.Resolve(syntaxTree, referencedProjects: refContexts, diagnostics: diagnosticsManager, options: options);
+        var context = resolver.Resolve(syntaxTree, referencedProjects: refContexts, diagnostics: diagnosticsManager, options: options, profiler: profiler);
         semSw.Stop();
 
         var projectedDiagnostics = ProjectDiagnostics(diagnosticsManager.Diagnostics, sourceText, filePath);
-        var phaseTimers = new CompilationPhaseTimers(syntaxSw.Elapsed, semSw.Elapsed, TimeSpan.Zero);
+        var phaseTimers = profiler is not null
+            ? profiler.BuildTimers(syntaxSw.Elapsed, semSw.Elapsed, TimeSpan.Zero)
+            : new CompilationPhaseTimers(syntaxSw.Elapsed, semSw.Elapsed, TimeSpan.Zero);
 
         return new Compilation(
             rawModuleBase,
@@ -498,6 +507,7 @@ public sealed class Compilation
                 cachedTreeMap[t.FilePath] = t;
         }
 
+        CompilationProfiler? profiler = options.Profile ? new CompilationProfiler() : null;
         var syntaxSw = Stopwatch.StartNew();
         Parallel.For(0, pathsList.Count, i =>
         {
@@ -517,9 +527,12 @@ public sealed class Compilation
                 // MacroExpansionPass always operates on an unexpanded AST without mutating cachedCompilation.
                 if (cachedTree.WasMacroExpanded || cachedTree.ContainsMacroSyntax)
                 {
+                    long rpStart = profiler is not null ? Stopwatch.GetTimestamp() : 0;
                     var tokens = cachedTree.Tokens;
                     roots[i] = ReparseUnexpandedRoot(cachedTree.SourceText, ref tokens, cachedTree.AllowImplicitTopLevel);
                     tokenLists[i] = tokens;
+                    if (profiler is not null)
+                        profiler.AddReparseTicks(Stopwatch.GetTimestamp() - rpStart);
                 }
                 else
                 {
@@ -532,9 +545,12 @@ public sealed class Compilation
                 lock (changedPaths) { changedPaths.Add(path); }
                 try
                 {
+                    long ioStart = profiler is not null ? Stopwatch.GetTimestamp() : 0;
                     var text = overrideText is not null
                         ? new SourceText(overrideText, path)
                         : new SourceText(new SourceFile(path));
+                    if (profiler is not null)
+                        profiler.AddFileIOTicks(Stopwatch.GetTimestamp() - ioStart);
                     sourceTexts[i] = text;
                     isOverrides[i] = overrideText is not null;
 
@@ -544,12 +560,18 @@ public sealed class Compilation
                     var dm = new DiagnosticsManager(text);
                     syntaxDms[i] = dm;
 
+                    long lexStart = profiler is not null ? Stopwatch.GetTimestamp() : 0;
                     var lexer = new Lexer(text, dm);
                     lexer.Lex();
                     tokenLists[i] = lexer.Tokens;
+                    if (profiler is not null)
+                        profiler.AddLexTicks(Stopwatch.GetTimestamp() - lexStart);
 
+                    long parseStart = profiler is not null ? Stopwatch.GetTimestamp() : 0;
                     var parser = new Parser(text, dm, allowImplicit);
                     roots[i] = parser.Parse(lexer.Tokens);
+                    if (profiler is not null)
+                        profiler.AddParseTicks(Stopwatch.GetTimestamp() - parseStart);
                 }
                 catch (Exception ex)
                 {
@@ -694,7 +716,7 @@ public sealed class Compilation
             .ToList();
 
         var resolutionDm = new DiagnosticsManager();
-        var context = resolver.ResolveIncremental(workingTrees, changedPaths, referencedContexts, cachedCompilation, diagnostics: resolutionDm, options: effectiveOptions);
+        var context = resolver.ResolveIncremental(workingTrees, changedPaths, referencedContexts, cachedCompilation, diagnostics: resolutionDm, options: effectiveOptions, profiler: profiler);
 
         var perFileResDiags = new List<Diagnostic>[validPaths.Count];
         for (int i = 0; i < validPaths.Count; i++)
@@ -789,7 +811,9 @@ public sealed class Compilation
         }
 
         var orderedProjected = DiagnosticInfo.OrderDiagnostics(allProjectedDiagnostics);
-        var phaseTimers = new CompilationPhaseTimers(syntaxSw.Elapsed, semSw.Elapsed, TimeSpan.Zero);
+        var phaseTimers = profiler is not null
+            ? profiler.BuildTimers(syntaxSw.Elapsed, semSw.Elapsed, TimeSpan.Zero)
+            : new CompilationPhaseTimers(syntaxSw.Elapsed, semSw.Elapsed, TimeSpan.Zero);
 
         return new Compilation(
             resolvedProjectName,

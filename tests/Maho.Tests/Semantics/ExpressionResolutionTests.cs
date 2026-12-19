@@ -960,7 +960,7 @@ public sealed partial class ExpressionResolutionTests
 
             public struct KeyedMap : GenericGet<int32, 10, "hello">, GenericSet<int32, 10, "hello">
             {
-                mut stored: int32;
+                stored: int32;
                 func GenericGet.Get(this&) -> int32 { return this.stored; }
                 func GenericSet.Set(this mut&, value: int32) { this.stored = value; }
             }

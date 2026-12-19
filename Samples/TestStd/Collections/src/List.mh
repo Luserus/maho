@@ -6,8 +6,8 @@ using Std.Memory;
 
 public struct List<T, A = GlobalAllocator> : Destructor, IndexerGetter<NUInt, T&> where T : Struct, Sized where A : Allocator, Struct
 {
-    internal mut data: T[] mut&;
-    internal mut length: NUInt;
+    internal data: T[] mut&;
+    internal length: NUInt;
     internal alloc: A;
 
     public Len: NUInt { get { return this->length; } }

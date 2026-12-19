@@ -440,7 +440,54 @@ public sealed class MahoCompilerTests
         Assert.NotNull(output.PhaseTimers);
         Assert.True(output.PhaseTimers.Syntax >= TimeSpan.Zero);
         Assert.True(output.PhaseTimers.SemanticAnalysis >= TimeSpan.Zero);
+        Assert.Null(output.PhaseTimers.Stages);
         Assert.Equal(output.PhaseTimers.Syntax + output.PhaseTimers.SemanticAnalysis + output.PhaseTimers.Lowering, output.PhaseTimers.Total);
         Assert.Equal(output.PhaseTimers.Total, output.Elapsed);
+    }
+
+    [Fact]
+    public void MahoCompiler_ProfileEnabled_CollectsIOAndStageTimings()
+    {
+        string tempDirectory = Path.Combine(Path.GetTempPath(), $"maho-profile-tests-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDirectory);
+
+        try
+        {
+            string sourcePath = Path.Combine(tempDirectory, "Main.mh");
+            File.WriteAllText(sourcePath, CompilerTestBed.FullPrelude + """
+                public struct Sample {
+                    x: Int32;
+                }
+
+                public func Main() -> Int32
+                {
+                    let s = new Sample { x = 42 };
+                    return s.x;
+                }
+                """);
+
+            var options = new CompilationOptions { Profile = true, RootDirectory = tempDirectory };
+            Compilation output = MahoCompiler.AnalyzeFiles([sourcePath], tempDirectory, options, "profile-test");
+
+            Assert.NotNull(output.PhaseTimers.FileIO);
+            Assert.NotNull(output.PhaseTimers.Lexing);
+            Assert.NotNull(output.PhaseTimers.Parsing);
+            Assert.NotNull(output.PhaseTimers.Stages);
+
+            var stages = output.PhaseTimers.Stages!;
+            Assert.Contains(stages, s => s.Name == "FileRead" && s.Category == "io");
+            Assert.Contains(stages, s => s.Name == "Lex" && s.Category == "syntax");
+            Assert.Contains(stages, s => s.Name == "Parse" && s.Category == "syntax");
+            Assert.Contains(stages, s => s.Name == "MacroExpansionPass" && s.Category == "semantic");
+            Assert.Contains(stages, s => s.Name == "DeclarationResolutionPass" && s.Category == "semantic");
+            Assert.Contains(stages, s => s.Name == "LifetimeAnalysisPass" && s.Category == "semantic");
+            Assert.Contains(stages, s => s.Name == "SafetyAnalysisPass" && s.Category == "semantic");
+            Assert.Contains(stages, s => s.Category == "decl" && s.Name.StartsWith("Decl.", StringComparison.Ordinal));
+            Assert.Contains(stages, s => s.Category == "ownership" && s.Name.StartsWith("Ownership.", StringComparison.Ordinal));
+        }
+        finally
+        {
+            Directory.Delete(tempDirectory, recursive: true);
+        }
     }
 }

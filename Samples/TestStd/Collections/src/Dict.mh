@@ -6,12 +6,12 @@ using Std.Memory;
 
 public struct Dict<K, V, A = GlobalAllocator> : Destructor where K : Hashable, Equatable<K>, Struct, Sized where V : Struct, Sized where A : Allocator, Struct
 {
-    internal mut states: UInt8[] mut&;
-    internal mut hashes: UInt64[] mut&;
-    internal mut keys: K[] mut&;
-    internal mut values: V[] mut&;
-    internal mut count: NUInt;
-    internal mut occupiedAndTombstones: NUInt;
+    internal states: UInt8[] mut&;
+    internal hashes: UInt64[] mut&;
+    internal keys: K[] mut&;
+    internal values: V[] mut&;
+    internal count: NUInt;
+    internal occupiedAndTombstones: NUInt;
     internal alloc: A;
 
     public Len: NUInt { get { return this->count; } }

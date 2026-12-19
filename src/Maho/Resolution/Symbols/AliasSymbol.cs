@@ -13,6 +13,8 @@ internal sealed class AliasSymbol : Symbol
     public TypeRef Target { get; internal set; } = TypeRef.Unresolved;
     public bool HasCompatibleConstraints { get; internal set; } = true;
     public bool IsGlobalAlias { get; internal set; }
+    /// <summary> Whether this alias was declared in source with <c>global alias</c> (compilation-wide scope, reports unresolved targets). </summary>
+    public bool IsSourceGlobalAlias { get; internal set; }
     /// <summary> Whether this alias is an abstract associated type declaration inside an trait (<c>alias Item;</c>). </summary>
     public bool IsAbstractAssociatedType { get; internal set; }
     /// <summary> Optional explicit trait qualification when implementing an associated type (<c>alias Iface.Item = ...;</c>). </summary>

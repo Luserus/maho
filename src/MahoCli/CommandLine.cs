@@ -6,6 +6,7 @@ using System.Reflection;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
 using System.IO.Pipes;
 using Maho.Server;
 using DiagnosticColorMode = Maho.Server.CompilerDiagnosticColorMode;
@@ -17,7 +18,7 @@ using DiagnosticSeverity = Maho.Server.CompilerDiagnosticSeverity;
 namespace Maho;
 
 /// <summary> Owns the terminal-facing compiler workflow and explicit debug/diagnostics routing. </summary>
-public static class CommandLine
+public static partial class CommandLine
 {
     public static string VersionString
     {
@@ -99,13 +100,14 @@ public static class CommandLine
         string? TargetOS = null,
         string? TargetArch = null,
         IReadOnlyList<string>? Defines = null,
-        IReadOnlyList<CompilerModuleReference>? ModuleReferences = null);
+        IReadOnlyList<CompilerModuleReference>? ModuleReferences = null,
+        bool Profile = false);
 
     // Terminal views contain protocol data only, so mahoc does not load a
     // particular compiler assembly merely to render its response.
     private sealed record CompilerBatchFileResult(string SourcePath, IReadOnlyList<DiagnosticInfo> Diagnostics, string? AnalysisError, bool IsInternalError);
 
-    private sealed class CompilerProjectAnalysisResult(string projectName, CompilerBatchFileResult[] files, string? entryFile, long elapsedTicks, bool hasErrors, string? compilationKey = null)
+    private sealed class CompilerProjectAnalysisResult(string projectName, CompilerBatchFileResult[] files, string? entryFile, long elapsedTicks, bool hasErrors, string? compilationKey = null, CompilerProfileReport? profile = null)
     {
         public string ProjectName { get; } = projectName;
         public CompilerBatchFileResult[] Files { get; } = files;
@@ -113,6 +115,7 @@ public static class CommandLine
         public TimeSpan Elapsed { get; } = TimeSpan.FromTicks(elapsedTicks);
         public bool HasErrors { get; } = hasErrors;
         public string? CompilationKey { get; } = compilationKey;
+        public CompilerProfileReport? Profile { get; } = profile;
     }
 
     private const string AnsiReset = "\u001b[0m";
@@ -244,6 +247,9 @@ public static class CommandLine
         if (options.DiagnosticsRequested || !string.IsNullOrEmpty(diagnosticsOutput))
             writeFailed |= !WriteOutput(options.DiagnosticsDestination, diagnosticsOutput, Console.Error, "diagnostics");
 
+        if (options.Profile && options.ResultPipeName is null && analysis.Profile is not null)
+            Console.Error.Write(RenderProfileReport(analysis.ProjectName, analysis.Profile));
+
         bool hasErrors = analysis.HasErrors ||
             (options.WarningsAsErrors && analysis.Files.Any(f => f.Diagnostics.Any(d => d.Severity == DiagnosticSeverity.Warning)));
 
@@ -344,7 +350,8 @@ public static class CommandLine
             RootDirectory = rootPath,
             ReferencedProjects = cliOptions.ReferencedProjects ?? [],
             ModuleReferences = cliOptions.ModuleReferences ?? [],
-            GlobalAliases = cliOptions.GlobalAliases ?? new Dictionary<string, string>()
+            GlobalAliases = cliOptions.GlobalAliases ?? new Dictionary<string, string>(),
+            Profile = cliOptions.Profile
         };
 
         string projectDirectory = cliOptions.ProjectDirectory ?? rootPath;
@@ -373,14 +380,22 @@ public static class CommandLine
             compOptions,
             cliOptions.CheckOnly,
             requestWatchPaths.Count > 0 ? [.. requestWatchPaths] : null);
-        CompilerServerResponse response = CompilerServerClient.Compile(ToolchainVersion, request);
+        CompilerServerResponse response = CompilerServerClient.Compile(ToolchainVersion, request, out CompilerIpcTimings ipcTimings);
+
+        CompilerProfileReport? profile = response.Profile is null
+            ? null
+            : response.Profile with
+            {
+                IpcConnectTicks = ipcTimings.ConnectTicks,
+                IpcRoundTripTicks = ipcTimings.RoundTripTicks
+            };
 
         var batch = response.Files.Select(file => new CompilerBatchFileResult(
             file.SourcePath,
             file.Diagnostics,
             file.AnalysisError,
             file.IsInternalError)).ToArray();
-        return new CompilerProjectAnalysisResult(response.ProjectName, batch, response.EntryFile, response.ElapsedTicks, response.HasErrors, response.CompilationKey);
+        return new CompilerProjectAnalysisResult(response.ProjectName, batch, response.EntryFile, response.ElapsedTicks, response.HasErrors, response.CompilationKey, profile);
     }
 
     /// <summary>Converts an arbitrary project or module name into a valid PascalCase Maho identifier.</summary>
@@ -410,7 +425,28 @@ public static class CommandLine
         return sb.ToString();
     }
 
-    private static readonly JsonSerializerOptions PipeJsonOptions = new(JsonSerializerDefaults.Web);
+    private sealed record PipeAnalysisSummary(
+        long ElapsedTicks,
+        bool HasErrors,
+        int ErrorCount,
+        int WarningCount,
+        string? PipelineError,
+        string? CompilationKey,
+        CompilerProfileReport? Profile = null);
+
+    [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
+    [JsonSerializable(typeof(PipeAnalysisSummary))]
+    [JsonSerializable(typeof(CompilerProfileReport))]
+    [JsonSerializable(typeof(CompilerStageTiming))]
+    [JsonSerializable(typeof(CompilerStageTiming[]))]
+    private partial class PipeSummaryJsonContext : JsonSerializerContext { }
+
+    [JsonSourceGenerationOptions(
+        PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
+        WriteIndented = true,
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
+    [JsonSerializable(typeof(IReadOnlyList<DiagnosticInfo>))]
+    private partial class DiagnosticsOutputJsonContext : JsonSerializerContext { }
 
     /// <summary>
     /// Writes a JSON summary of compilation timing, diagnostic counts, and pipeline status to the named result pipe.
@@ -444,15 +480,89 @@ public static class CommandLine
         if (pipelineError is not null)
             errorCount++;
 
-        writer.WriteLine(JsonSerializer.Serialize(new
+        writer.WriteLine(JsonSerializer.Serialize(
+            new PipeAnalysisSummary(
+                analysis.Elapsed.Ticks,
+                analysis.HasErrors,
+                errorCount,
+                warningCount,
+                pipelineError,
+                analysis.CompilationKey,
+                analysis.Profile),
+            PipeSummaryJsonContext.Default.PipeAnalysisSummary));
+    }
+
+    private static string FormatDuration(long timeSpanTicks)
+    {
+        TimeSpan elapsed = TimeSpan.FromTicks(timeSpanTicks);
+        if (elapsed.TotalSeconds >= 1)
+            return $"{elapsed.TotalSeconds:0.##} s";
+        if (elapsed.TotalMilliseconds >= 1)
+            return $"{elapsed.TotalMilliseconds:0.##} ms";
+        if (elapsed.TotalMicroseconds >= 1)
+            return $"{elapsed.TotalMicroseconds:0.##} µs";
+        return $"{elapsed.Ticks * 100:n0} ns";
+    }
+
+    private static string RenderProfileReport(string projectName, CompilerProfileReport profile)
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine($"timings for '{projectName}'{(profile.CacheHit ? " (cache hit)" : string.Empty)}:");
+
+        var headerRows = new List<(string Label, string Value, string? Note)>();
+        if (!profile.CacheHit)
         {
-            elapsedTicks = analysis.Elapsed.Ticks,
-            hasErrors = analysis.HasErrors,
-            errorCount,
-            warningCount,
-            pipelineError,
-            compilationKey = analysis.CompilationKey
-        }, PipeJsonOptions));
+            headerRows.Add(("io (sum)", FormatDuration(profile.FileIOTicks), null));
+            headerRows.Add(("lex (sum)", FormatDuration(profile.LexingTicks), null));
+            headerRows.Add(("parse (sum)", FormatDuration(profile.ParsingTicks), null));
+            headerRows.Add(("syntax (wall)", FormatDuration(profile.SyntaxTicks), null));
+            headerRows.Add(("semantic", FormatDuration(profile.SemanticTicks), null));
+            if (profile.LoweringTicks > 0 || profile.CodeGenTicks > 0)
+            {
+                headerRows.Add(("lowering", FormatDuration(profile.LoweringTicks), null));
+                headerRows.Add(("codegen", FormatDuration(profile.CodeGenTicks), null));
+            }
+        }
+        headerRows.Add(("server total", FormatDuration(profile.ServerTotalTicks), $"refs: {FormatDuration(profile.RefResolutionTicks)}"));
+        headerRows.Add(("ipc round-trip", FormatDuration(profile.IpcRoundTripTicks), $"connect: {FormatDuration(profile.IpcConnectTicks)}"));
+
+        var groups = new List<(string Label, CompilerStageTiming[] Stages)>();
+        if (!profile.CacheHit && profile.Stages.Length > 0)
+        {
+            AddStageGroup(groups, "macro / passes", profile.Stages, "macro", "semantic");
+            AddStageGroup(groups, "decl checks", profile.Stages, "decl");
+            AddStageGroup(groups, "ownership", profile.Stages, "ownership");
+            AddStageGroup(groups, "codegen", profile.Stages, "codegen");
+        }
+
+        int labelWidth = headerRows.Max(r => r.Label.Length);
+        foreach (var (_, stages) in groups)
+            labelWidth = Math.Max(labelWidth, stages.Max(s => s.Name.Length) + 2);
+
+        foreach (var (label, value, note) in headerRows)
+        {
+            string suffix = note is not null ? $"  ({note})" : string.Empty;
+            sb.AppendLine($"  {label.PadRight(labelWidth)} : {value,10}{suffix}");
+        }
+
+        foreach (var (groupLabel, stages) in groups)
+        {
+            sb.AppendLine($"  [{groupLabel}]");
+            foreach (var stage in stages)
+                sb.AppendLine($"    {stage.Name.PadRight(labelWidth - 2)} : {FormatDuration(stage.ElapsedTicks),10}");
+        }
+
+        return sb.ToString();
+    }
+
+    private static void AddStageGroup(List<(string Label, CompilerStageTiming[] Stages)> groups, string label, CompilerStageTiming[] stages, params string[] categories)
+    {
+        var matched = stages
+            .Where(s => s.ElapsedTicks > 0 && categories.Contains(s.Category, StringComparer.Ordinal))
+            .OrderByDescending(s => s.ElapsedTicks)
+            .ToArray();
+        if (matched.Length > 0)
+            groups.Add((label, matched));
     }
 
     /// <summary>Determines the base directory used when rendering project-relative diagnostic paths.</summary>
@@ -613,7 +723,7 @@ public static class CommandLine
             JsonObject fileOutput = new()
             {
                 ["filePath"] = file.SourcePath,
-                ["diagnostics"] = JsonSerializer.SerializeToNode(file.Diagnostics, JsonOptions)
+                ["diagnostics"] = JsonSerializer.SerializeToNode(file.Diagnostics, DiagnosticsOutputJsonContext.Default.IReadOnlyListCompilerDiagnostic)
             };
 
             if (file.AnalysisError is string analysisError)
@@ -697,6 +807,7 @@ public static class CommandLine
         bool? allowManaged = null;
         bool emitIl = false;
         bool checkOnly = false;
+        bool profile = false;
         bool noRecurse = false;
         var globalAliases = new Dictionary<string, string>(StringComparer.Ordinal);
         var referencedProjects = new List<string>();
@@ -859,6 +970,10 @@ public static class CommandLine
 
                 case "--check":
                     checkOnly = true;
+                    break;
+
+                case "--profile":
+                    profile = true;
                     break;
 
                 case "--no-recurse":
@@ -1162,7 +1277,8 @@ public static class CommandLine
             targetOS,
             targetArch,
             defines.Count > 0 ? defines : null,
-            moduleReferences.Count > 0 ? moduleReferences : null);
+            moduleReferences.Count > 0 ? moduleReferences : null,
+            profile);
 
         errorMessage = null;
         return true;
@@ -1308,6 +1424,7 @@ public static class CommandLine
         writer.WriteLine("Options:");
         writer.WriteLine("  --emit-il                                                   Compile and emit Maho Intermediate Language (IL).");
         writer.WriteLine("  --check                                                     Verify syntax and semantics without code generation.");
+        writer.WriteLine("  --profile                                                   Print detailed per-stage timing breakdown (I/O, lex, parse, passes, IPC).");
         writer.WriteLine("  --pattern <pattern>                                         File search pattern for directory inputs (default: '*.mh').");
         writer.WriteLine("  --no-recurse                                                Do not search subdirectories recursively when directory is passed.");
         writer.WriteLine("  --source-paths-stdin                                        Read explicit source paths, one per line, from standard input.");

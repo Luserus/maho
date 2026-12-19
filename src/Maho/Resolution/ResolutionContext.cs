@@ -372,6 +372,12 @@ internal sealed partial class ResolutionContext
         return symbol;
     }
 
+    /// <summary>Optional opt-in profiler collecting per-pass and sub-stage timings when <see cref="CompilationOptions.Profile"/> is enabled.</summary>
+    internal CompilationProfiler? Profiler { get; set; }
+
+    /// <summary>Module-level attributes collected from <c>[module: ...]</c> lists across all compilation units.</summary>
+    internal List<(AttributeApplication Application, Scope Scope)> ModuleAttributes { get; } = [];
+
     private int attributeID;
     private int nestedAttributeID;
     private int typeID;

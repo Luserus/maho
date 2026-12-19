@@ -15,6 +15,7 @@ internal sealed class MoveAnalysis
     private readonly OwnershipBody body;
     private readonly OwnershipTypeClassifier ownership;
     private readonly List<Place> allTrackedPlaces;
+    private readonly Dictionary<Symbol, List<Place>> placesByRoot = [];
     private readonly Dictionary<Place, TypeRef> placeTypes = [];
     private readonly SymbolHandle? callerType;
     private readonly ExtensionSymbol? callerExtension;
@@ -24,11 +25,11 @@ internal sealed class MoveAnalysis
     private readonly Dictionary<OwnershipBlock, HashSet<Place>> outgoingMoved = [];
 
     /// <summary>Initializes move and definite-initialization analysis for a lowered ownership body.</summary>
-    public MoveAnalysis(ResolutionContext context, OwnershipBody body)
+    public MoveAnalysis(ResolutionContext context, OwnershipBody body, OwnershipTypeClassifier? sharedOwnership = null)
     {
         this.context = context;
         this.body = body;
-        ownership = new OwnershipTypeClassifier(context);
+        ownership = sharedOwnership ?? new OwnershipTypeClassifier(context);
         VisibilityAnalysisPass.ResolveEnclosingContext(context, body.ContainingSymbol, out callerType, out callerExtension);
         allTrackedPlaces = DiscoverTrackedPlaces();
     }
@@ -82,10 +83,15 @@ internal sealed class MoveAnalysis
         foreach (var (root, type) in body.PlaceTypes)
         {
             var rootPlace = new Place(root);
+            int startIdx = result.Count;
             result.Add(rootPlace);
             placeTypes[rootPlace] = type;
             visited.Clear();
             CollectFieldPlaces(rootPlace, type, result, visited);
+            var rootPlaces = new List<Place>(result.Count - startIdx);
+            for (int i = startIdx; i < result.Count; i++)
+                rootPlaces.Add(result[i]);
+            placesByRoot[root] = rootPlaces;
         }
         return result;
     }
@@ -244,9 +250,8 @@ internal sealed class MoveAnalysis
             return true;
         }
 
-        var result = NewDefaultState();
+        Dictionary<Place, InitializationState>? result = null;
         var movedResult = new HashSet<Place>();
-        bool first = true;
         foreach (var predecessor in block.Predecessors)
         {
             if (!reachable.Contains(predecessor))
@@ -259,10 +264,9 @@ internal sealed class MoveAnalysis
             if (predMoved is not null)
                 movedResult.UnionWith(predMoved);
 
-            if (first)
+            if (result is null)
             {
                 result = CopyState(state);
-                first = false;
                 continue;
             }
 
@@ -270,9 +274,16 @@ internal sealed class MoveAnalysis
                 result[place] = Join(result.GetValueOrDefault(place), state.GetValueOrDefault(place));
         }
 
+        if (result is null)
+        {
+            init = NewDefaultState();
+            mayBeMoved = movedResult;
+            return false;
+        }
+
         init = result;
         mayBeMoved = movedResult;
-        return !first;
+        return true;
     }
 
     /// <summary>Applies all statements in a block sequentially to produce its outgoing initialization and moved sets.</summary>
@@ -322,8 +333,11 @@ internal sealed class MoveAnalysis
     {
         state[target] = IsPlaceAlwaysInitialized(target) ? InitializationState.Initialized : InitializationState.Uninitialized;
         mayBeMoved.Remove(target);
-        foreach (var place in allTrackedPlaces)
+        if (!placesByRoot.TryGetValue(target.Root, out var rootPlaces))
+            return;
+        for (int i = 0; i < rootPlaces.Count; i++)
         {
+            var place = rootPlaces[i];
             if (IsStrictDescendant(place, target))
             {
                 state[place] = IsPlaceAlwaysInitialized(place) ? InitializationState.Initialized : InitializationState.Uninitialized;
@@ -344,8 +358,11 @@ internal sealed class MoveAnalysis
         if (markMoved) mayBeMoved.Add(target);
         else mayBeMoved.Remove(target);
 
-        foreach (var place in allTrackedPlaces)
+        if (!placesByRoot.TryGetValue(target.Root, out var rootPlaces))
+            return;
+        for (int i = 0; i < rootPlaces.Count; i++)
         {
+            var place = rootPlaces[i];
             if (IsStrictDescendant(place, target))
             {
                 state[place] = newState;

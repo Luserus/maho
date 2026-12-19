@@ -45,10 +45,10 @@ internal sealed class OwnershipLowerer
     }
 
     /// <summary>Initializes an ownership lowerer bound to <paramref name="context"/>.</summary>
-    public OwnershipLowerer(ResolutionContext context)
+    public OwnershipLowerer(ResolutionContext context, OwnershipTypeClassifier? sharedOwnership = null)
     {
         this.context = context;
-        ownership = new OwnershipTypeClassifier(context);
+        ownership = sharedOwnership ?? new OwnershipTypeClassifier(context);
     }
 
     /// <summary>Allocates and registers a synthetic temporary storage root for materializing an rvalue borrow target.</summary>

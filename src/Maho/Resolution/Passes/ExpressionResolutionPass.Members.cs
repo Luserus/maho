@@ -829,24 +829,43 @@ internal sealed partial class ExpressionResolutionPass
                 if (member is MethodSymbol method)
                 {
                     bool isExistentialIfaceReceiver =
+                        !isStaticAccessOnType &&
                         receiverType.Handle is { Kind: not SymbolKind.GenericParameter } rH &&
                         TypeRef.IsTraitHandle(context.UnwrapAlias(rH), context);
 
                     if (isExistentialIfaceReceiver)
                     {
+                        var ifaceSym = context.GetSymbol(context.UnwrapAlias(receiverType.Handle!.Value));
+                        string ifaceName = ifaceSym?.Name.Text ?? receiverType.ToDisplayString(context);
+
                         bool sigUsesSelf = method.ReturnType.ContainsSelfOrProjection() ||
                             method.Parameters.Skip(method.Flags.HasFlag(FunctionFlags.Static) ? 0 : 1)
                                 .Any(pH => context.GetParameterSymbol(pH)?.Type.ContainsSelfOrProjection() == true);
                         if (sigUsesSelf)
                         {
-                            var ifaceSym = context.GetSymbol(context.UnwrapAlias(receiverType.Handle!.Value));
                             context.Diagnostics.ReportDynSelfMethodCallNotAllowed(
                                 access.Identifier.Span,
                                 memberName,
-                                ifaceSym?.Name.Text ?? receiverType.ToDisplayString(context),
+                                ifaceName,
                                 access.GetSource());
                             resolvedType = TypeRef.Error;
                             return true;
+                        }
+
+                        foreach (var gpH in method.GenericParameters)
+                        {
+                            var gpSym = context.GetGenericParameterSymbol(gpH);
+                            if (gpSym is not null && gpSym.ParameterKind != GenericParameterKind.Lifetime)
+                            {
+                                context.Diagnostics.ReportTraitGenericMethodCallNotAllowed(
+                                    access.Identifier.Span,
+                                    memberName,
+                                    ifaceName,
+                                    gpSym.Name.Text,
+                                    access.GetSource());
+                                resolvedType = TypeRef.Error;
+                                return true;
+                            }
                         }
                     }
 

@@ -73,7 +73,6 @@ public enum MetadataVariableModifiers : ulong
     Static    = 1UL << 4,
     Readonly  = 1UL << 5,
     Const     = 1UL << 6,
-    Immut     = 1UL << 7,
     Mut       = 1UL << 8
 }
 
@@ -119,7 +118,8 @@ public sealed record MetadataModuleHeader(
     string? Fingerprint = null,
     IReadOnlyList<MetadataDependencyRef>? Dependencies = null,
     IReadOnlyDictionary<string, string>? GlobalAliases = null,
-    IReadOnlyList<string>? DeriveHelperAttributes = null);
+    IReadOnlyList<string>? DeriveHelperAttributes = null,
+    IReadOnlyList<string>? ModuleAttributes = null);
 
 /// <summary> Describes a generic parameter in the canonical metadata protocol. </summary>
 public sealed record MetadataGenericParamDescriptor(
@@ -216,24 +216,16 @@ public sealed class CompilerMetadataTable
     public IReadOnlyList<MetadataAliasDescriptor> Aliases { get; init; } = [];
     public IReadOnlyList<MetadataTraitConformanceDescriptor> Conformances { get; init; } = [];
 
-    private static readonly JsonSerializerOptions ProtocolJsonOptions = new(JsonSerializerDefaults.Web)
-    {
-        Converters = { new JsonStringEnumConverter() }
-    };
-
     /// <summary> Serializes this protocol table to UTF-8 JSON for build-system interchange (<c>.mhproto</c>). </summary>
-    public string ToJson(bool indented = false)
-    {
-        var opts = indented
-            ? new JsonSerializerOptions(ProtocolJsonOptions) { WriteIndented = true }
-            : ProtocolJsonOptions;
-        return JsonSerializer.Serialize(this, opts);
-    }
+    public string ToJson(bool indented = false) =>
+        indented
+            ? JsonSerializer.Serialize(this, MetadataIndentedJsonContext.Default.CompilerMetadataTable)
+            : JsonSerializer.Serialize(this, MetadataJsonContext.Default.CompilerMetadataTable);
 
     /// <summary> Deserializes a canonical protocol table from UTF-8 JSON (<c>.mhproto</c>). </summary>
     public static CompilerMetadataTable FromJson(string json)
     {
-        var table = JsonSerializer.Deserialize<CompilerMetadataTable>(json, ProtocolJsonOptions)
+        var table = JsonSerializer.Deserialize(json, MetadataJsonContext.Default.CompilerMetadataTable)
             ?? throw new InvalidDataException("Invalid protocol metadata table: JSON root evaluated to null.");
         if (table.Header is null)
             throw new InvalidDataException("Invalid protocol metadata table: missing 'header'.");

@@ -36,6 +36,7 @@ internal enum MatchingKeywordKind : byte
     New,
     Const,
     ConstOnly,
+    Readonly,
     Where,
     With,
     Partial,

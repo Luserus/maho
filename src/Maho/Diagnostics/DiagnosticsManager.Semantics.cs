@@ -587,15 +587,27 @@ internal sealed partial class DiagnosticsManager
             .WithHelp(help)
             .Report();
 
-    /// <summary> Reports calling a method whose signature uses <c>self</c> on a type-erased <c>dyn</c> receiver. </summary>
+    /// <summary> Reports calling a method whose signature uses <c>self</c> on a type-erased trait receiver. </summary>
     public void ReportDynSelfMethodCallNotAllowed(
         TextSpan span,
         string methodName,
         string ifaceName,
         SourceText? source = null) =>
-        BuildError("MH0587", $"cannot call method '{methodName}' referencing 'self' on type-erased 'dyn {ifaceName}'", span, source)
-            .WithPrimaryLabel(span, $"'self' makes '{methodName}' not dispatchable through 'dyn {ifaceName}'", source)
-            .WithHelp($"call '{methodName}' on a statically known implementing type instead of type-erased 'dyn {ifaceName}'")
+        BuildError("MH0587", $"cannot call method '{methodName}' referencing 'self' on type-erased trait '{ifaceName}'", span, source)
+            .WithPrimaryLabel(span, $"'self' makes '{methodName}' not dispatchable through trait '{ifaceName}'", source)
+            .WithHelp($"call '{methodName}' on a statically known implementing type instead of type-erased '{ifaceName}'")
+            .Report();
+
+    /// <summary> Reports calling a method with non-lifetime generic parameters on a type-erased trait receiver. </summary>
+    public void ReportTraitGenericMethodCallNotAllowed(
+        TextSpan span,
+        string methodName,
+        string ifaceName,
+        string genericParamName,
+        SourceText? source = null) =>
+        BuildError("MH0627", $"cannot call generic method '{methodName}' with non-lifetime generic parameter '{genericParamName}' on type-erased trait '{ifaceName}'", span, source)
+            .WithPrimaryLabel(span, $"non-lifetime generic parameter '{genericParamName}' makes '{methodName}' not dispatchable through trait '{ifaceName}'", source)
+            .WithHelp($"call '{methodName}' through a statically known type or a generic constraint ('where T : {ifaceName}') instead of type-erased '{ifaceName}'")
             .Report();
 
     /// <summary> Reports an invalid use of the <c>self</c> keyword outside a type, extension, or trait context. </summary>
@@ -708,7 +720,7 @@ internal sealed partial class DiagnosticsManager
             .WithHelp($"add an explicit constraint such as 'where {paramName} : Object' or 'where {paramName} : Managed' if managed/reference types should be accepted")
             .Report();
 
-    /// <summary> Reports <c>new</c> creation when allocation arguments or type arguments do not match any user operator and no compiler fallback applies. </summary>
+    /// <summary> Reports <c>new</c> creation when allocation arguments do not match any user operator and no compiler fallback applies. </summary>
     public void ReportNoMatchingAllocationOperator(
         TextSpan span,
         string keyword,
@@ -1135,5 +1147,69 @@ internal sealed partial class DiagnosticsManager
         BuildError("MH2047", $"{operationDescription} is disallowed because managed runtime usage is disabled ('AllowManaged = false' / '#pragma managed disable')", span, source)
             .WithPrimaryLabel(span, "managed runtime is disabled here", source)
             .WithHelp("enable 'AllowManaged' or remove '#pragma managed disable', or confine managed logic inside class/managed declarations without calling it from unmanaged code")
+            .Report();
+
+    /// <summary> Reports a <c>global using</c> or <c>global alias</c> declared outside compilation-unit top level. </summary>
+    public void ReportGlobalDirectiveMustBeTopLevel(
+        TextSpan span,
+        string kind,
+        SourceText? source = null) =>
+        BuildError("MH0162", $"'global {kind}' is only allowed at the top level of a source file", span, source)
+            .WithPrimaryLabel(span, $"'global {kind}' cannot appear inside a namespace, type, function, or block", source)
+            .WithHelp($"move 'global {kind}' to the file root or remove the 'global' modifier")
+            .Report();
+
+    /// <summary> Reports invalid placement or invalid attribute kind for a <c>[module: ...]</c> attribute. </summary>
+    public void ReportModuleAttributePlacement(
+        TextSpan span,
+        string message,
+        SourceText? source = null) =>
+        BuildError("MH0163", message, span, source)
+            .WithPrimaryLabel(span, "invalid module attribute", source)
+            .Report();
+
+    /// <summary> Reports invalid usage or argument on <c>[CallingConvention(...)]</c>. </summary>
+    public void ReportInvalidCallingConvention(
+        TextSpan span,
+        string message,
+        SourceText? source = null) =>
+        BuildError("MH0628", message, span, source)
+            .WithPrimaryLabel(span, "invalid calling convention", source)
+            .Report();
+
+    /// <summary> Reports invalid usage or duplicate name on <c>[Export]</c>. </summary>
+    public void ReportInvalidExport(
+        TextSpan span,
+        string message,
+        SourceText? source = null) =>
+        BuildError("MH0629", message, span, source)
+            .WithPrimaryLabel(span, "invalid export declaration", source)
+            .Report();
+
+    /// <summary> Reports unreachable or dead code after an unconditional control transfer. </summary>
+    public void ReportUnreachableCode(TextSpan span, SourceText? source = null) =>
+        BuildWarning("MH3004", "unreachable code detected", span, source)
+            .WithPrimaryLabel(span, "this code will never execute", source)
+            .Report();
+
+    /// <summary> Reports a declared local variable that is never read. </summary>
+    public void ReportUnusedLocal(TextSpan span, string name, SourceText? source = null) =>
+        BuildWarning("MH3005", $"local variable '{name}' is never used", span, source)
+            .WithPrimaryLabel(span, $"'{name}' is never read", source)
+            .WithHelp($"remove '{name}' or prefix its name with '_' if intentionally unused")
+            .Report();
+
+    /// <summary> Reports an unused parameter that can be removed (Info severity). </summary>
+    public void ReportUnusedParameter(TextSpan span, string name, SourceText? source = null) =>
+        BuildInfo("MH4001", $"parameter '{name}' is never used and can be removed", span, source)
+            .WithPrimaryLabel(span, $"'{name}' is never referenced", source)
+            .WithHelp($"remove '{name}' or prefix its name with '_' if required by signature")
+            .Report();
+
+    /// <summary> Reports an unnecessary side-effect-free initialization that is overwritten before any read (Info severity). </summary>
+    public void ReportUnnecessaryInitialization(TextSpan span, string name, SourceText? source = null) =>
+        BuildInfo("MH4002", $"initial value assigned to '{name}' is never read before being overwritten; consider moving the assignment into its initializer", span, source)
+            .WithPrimaryLabel(span, $"initial value of '{name}' is overwritten before being read", source)
+            .WithHelp($"initialize '{name}' directly with the later value")
             .Report();
 }

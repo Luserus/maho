@@ -286,18 +286,18 @@ public sealed class SysIntrinsicTests
         var valid = Compilation.FromSource($$"""
             {{stdCore}}
 
-            [Link("c")]
-            [CallingConvention("C")]
+            [Import("c")]
+            [CallingConvention(CallingAbi.C)]
             public extern unsafeonly func c_strlen(s: UInt8*) -> NUInt;
 
-            [Link("m")]
-            [CallingConvention("C")]
+            [Import("m")]
+            [CallingConvention(CallingAbi.C)]
             public extern func c_sin(x: Float64) -> Float64;
 
             public struct NativeApi
             {
-                [Link("LLVM")]
-                [CallingConvention("C")]
+                [Import("LLVM")]
+                [CallingConvention(CallingAbi.C)]
                 public extern unsafeonly func LLVMContextCreate() -> Struct mut*;
             }
 
@@ -324,7 +324,7 @@ public sealed class SysIntrinsicTests
         var badExternWithBody = Compilation.FromSource($$"""
             {{stdCore}}
 
-            [Link("c")]
+            [Import("c")]
             public extern func BadExtern() -> Int32
             {
                 return 0;

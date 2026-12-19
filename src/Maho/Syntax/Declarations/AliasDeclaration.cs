@@ -14,6 +14,18 @@ internal sealed class AliasDeclaration : SyntaxNode
     public Token? EqualsToken { get; }
     public TypeSyntax? Target { get; }
     public Token Semicolon { get; }
+    public bool IsGlobal
+    {
+        get
+        {
+            foreach (var mod in Modifiers)
+            {
+                if (mod.MatchingKind is MatchingKeywordKind.Global)
+                    return true;
+            }
+            return false;
+        }
+    }
 
     /// <summary>Initializes a type alias or associated type declaration syntax node.</summary>
     public AliasDeclaration(

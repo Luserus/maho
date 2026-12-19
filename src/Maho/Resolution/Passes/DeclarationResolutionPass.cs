@@ -240,25 +240,55 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
 
         context.CurrentTreeFilePath = null;
 
-        CheckDuplicateTypeDeclarations();
-        CheckCyclicTypeHierarchies();
-        LinearizeAndDeduplicateAllBases();
-        ValidateAllLifecycleOperatorCombinations();
-        SynthesizeImplicitTransferConformances();
-        ValidateTypeLayoutsAndSizedness();
-        ValidateAllowManagedBoundaries();
-        CheckDuplicateAndPartialFunctions();
-        CheckDuplicateVariables();
-        CheckDuplicateProperties();
-        ValidateModuleConformanceUniqueness();
-        SynthesizeDerivedConformances();
-        FlushDeferredGenericConstraintChecks();
-        ValidateTraitImplementations();
-        ValidateConstructorBaseInitializers();
-        ValidateModifiers();
-        ValidateMethodOverrides();
-        ValidateGenericParameterDefaults();
-        ValidateMainEntryPoints();
+        var profiler = context.Profiler;
+        if (profiler is not null)
+        {
+            profiler.Measure("Decl.CheckDuplicateTypeDeclarations", "decl", CheckDuplicateTypeDeclarations);
+            profiler.Measure("Decl.CheckCyclicTypeHierarchies", "decl", CheckCyclicTypeHierarchies);
+            profiler.Measure("Decl.LinearizeAndDeduplicateAllBases", "decl", LinearizeAndDeduplicateAllBases);
+            profiler.Measure("Decl.ValidateAllLifecycleOperatorCombinations", "decl", ValidateAllLifecycleOperatorCombinations);
+            profiler.Measure("Decl.SynthesizeImplicitTransferConformances", "decl", SynthesizeImplicitTransferConformances);
+            profiler.Measure("Decl.ValidateTypeLayoutsAndSizedness", "decl", ValidateTypeLayoutsAndSizedness);
+            profiler.Measure("Decl.ValidateAllowManagedBoundaries", "decl", ValidateAllowManagedBoundaries);
+            profiler.Measure("Decl.CheckDuplicateAndPartialFunctions", "decl", CheckDuplicateAndPartialFunctions);
+            profiler.Measure("Decl.CheckDuplicateVariables", "decl", CheckDuplicateVariables);
+            profiler.Measure("Decl.CheckDuplicateProperties", "decl", CheckDuplicateProperties);
+            profiler.Measure("Decl.ValidateModuleConformanceUniqueness", "decl", ValidateModuleConformanceUniqueness);
+            profiler.Measure("Decl.SynthesizeDerivedConformances", "decl", SynthesizeDerivedConformances);
+            profiler.Measure("Decl.FlushDeferredGenericConstraintChecks", "decl", FlushDeferredGenericConstraintChecks);
+            profiler.Measure("Decl.ValidateTraitImplementations", "decl", ValidateTraitImplementations);
+            profiler.Measure("Decl.ValidateConstructorBaseInitializers", "decl", ValidateConstructorBaseInitializers);
+            profiler.Measure("Decl.ValidateModifiers", "decl", ValidateModifiers);
+            profiler.Measure("Decl.ValidateMethodOverrides", "decl", ValidateMethodOverrides);
+            profiler.Measure("Decl.ValidateGenericParameterDefaults", "decl", ValidateGenericParameterDefaults);
+            profiler.Measure("Decl.ValidateMainEntryPoints", "decl", ValidateMainEntryPoints);
+            profiler.Measure("Decl.ResolveAndValidateModuleAttributes", "decl", ResolveAndValidateModuleAttributes);
+            profiler.Measure("Decl.ValidateCallingConventionsAndExports", "decl", ValidateCallingConventionsAndExports);
+        }
+        else
+        {
+            CheckDuplicateTypeDeclarations();
+            CheckCyclicTypeHierarchies();
+            LinearizeAndDeduplicateAllBases();
+            ValidateAllLifecycleOperatorCombinations();
+            SynthesizeImplicitTransferConformances();
+            ValidateTypeLayoutsAndSizedness();
+            ValidateAllowManagedBoundaries();
+            CheckDuplicateAndPartialFunctions();
+            CheckDuplicateVariables();
+            CheckDuplicateProperties();
+            ValidateModuleConformanceUniqueness();
+            SynthesizeDerivedConformances();
+            FlushDeferredGenericConstraintChecks();
+            ValidateTraitImplementations();
+            ValidateConstructorBaseInitializers();
+            ValidateModifiers();
+            ValidateMethodOverrides();
+            ValidateGenericParameterDefaults();
+            ValidateMainEntryPoints();
+            ResolveAndValidateModuleAttributes();
+            ValidateCallingConventionsAndExports();
+        }
     }
 
     /// <summary>Resolves top-level statements in <paramref name="root"/> under its synthetic <c>Main</c> function scope.</summary>

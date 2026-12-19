@@ -32,6 +32,8 @@ internal sealed class FunctionSymbol : Symbol
     public string? LiteralSuffix { get; internal set; }
     /// <summary> Gets or sets the resolved syscall contract for <c>[IntrinsicFunction("Sys.*")]</c> functions. </summary>
     internal KnownIntrinsics.SysIntrinsicContract? SysContract { get; set; }
+    /// <summary> Gets or sets the calling convention parsed from <c>[CallingConvention(CallingAbi.*)]</c>. </summary>
+    public CallingConventionKind CallingConvention { get; internal set; }
 
     public FunctionDeclaration? Syntax { get; }
 

@@ -694,6 +694,31 @@ internal sealed class ControlFlowAnalysisPass : ResolutionPass
         {
             b.IsReachable = reachable.Contains(b.Id);
         }
+
+        // Emit MH3004 once per structurally unreachable block containing statements
+        // (constant-folded branches like `if (false)` are excluded to avoid false positives).
+        var structuralReachable = new HashSet<int> { cfg.Entry.Id };
+        var structQueue = new Queue<BasicBlock>();
+        structQueue.Enqueue(cfg.Entry);
+        while (structQueue.Count > 0)
+        {
+            var block = structQueue.Dequeue();
+            foreach (var succ in block.Successors)
+            {
+                if (structuralReachable.Add(succ.Id))
+                    structQueue.Enqueue(succ);
+            }
+        }
+
+        foreach (var block in cfg.Blocks)
+        {
+            if (block == cfg.Entry || block == cfg.Exit || structuralReachable.Contains(block.Id) || block.Instructions.Count == 0)
+                continue;
+
+            var first = block.Instructions[0];
+            if (first.GetSpan() is { } span && span.Length > 0)
+                context.Diagnostics.ReportUnreachableCode(span, first.GetSource());
+        }
     }
 
     /// <summary>

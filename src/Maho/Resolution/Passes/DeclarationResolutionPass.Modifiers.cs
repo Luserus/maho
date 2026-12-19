@@ -30,12 +30,12 @@ internal sealed partial class DeclarationResolutionPass
         MatchingKeywordKind.NonInherit => ModifierCategory.Inheritance,
         MatchingKeywordKind.Unsafe or MatchingKeywordKind.UnsafeOnly => ModifierCategory.Safety,
         MatchingKeywordKind.Partial => ModifierCategory.Partial,
-        MatchingKeywordKind.Const or MatchingKeywordKind.ConstOnly or MatchingKeywordKind.Mut => ModifierCategory.Mutability,
+        MatchingKeywordKind.Const or MatchingKeywordKind.ConstOnly or MatchingKeywordKind.Readonly or MatchingKeywordKind.Mut => ModifierCategory.Mutability,
         MatchingKeywordKind.Managed or MatchingKeywordKind.Untagged => ModifierCategory.Layout,
         _ => ModifierCategory.None
     };
 
-    private const string CanonicalOrderString = "[visibility] [extern|intrinsic] [static] [virtual|override|unsealed|closed] [noninherit] [unsafe|unsafeonly] [partial] [const|constonly|mut] [managed|untagged]";
+    private const string CanonicalOrderString = "[visibility] [extern|intrinsic] [static] [virtual|override|unsealed|closed] [noninherit] [unsafe|unsafeonly] [partial] [const|constonly|readonly|mut] [managed|untagged]";
 
     /// <summary>
     /// Validates modifier lists across all declared types, functions, methods, properties,
@@ -245,14 +245,54 @@ internal sealed partial class DeclarationResolutionPass
         {
             if (field.Syntax is not null)
             {
+                bool isStaticField = false;
+                for (int m = 0; m < field.Syntax.Modifiers.Count; m++)
+                {
+                    if (field.Syntax.Modifiers[m].MatchingKind == MatchingKeywordKind.Static)
+                    {
+                        isStaticField = true;
+                        break;
+                    }
+                }
+                HashSet<MatchingKeywordKind> allowedFieldMods =
+                [
+                    MatchingKeywordKind.Public,
+                    MatchingKeywordKind.Internal,
+                    MatchingKeywordKind.Protected,
+                    MatchingKeywordKind.Private,
+                    MatchingKeywordKind.Ext,
+                    MatchingKeywordKind.Static,
+                    MatchingKeywordKind.Const,
+                    MatchingKeywordKind.Unsafe
+                ];
+                if (isStaticField)
+                    allowedFieldMods.Add(MatchingKeywordKind.Mut);
+                else
+                    allowedFieldMods.Add(MatchingKeywordKind.Readonly);
+
                 ValidateModifierList(
                     field.Syntax.Modifiers,
-                    allowed: [MatchingKeywordKind.Public, MatchingKeywordKind.Internal, MatchingKeywordKind.Protected, MatchingKeywordKind.Private, MatchingKeywordKind.Ext, MatchingKeywordKind.Static, MatchingKeywordKind.Const, MatchingKeywordKind.Mut, MatchingKeywordKind.Unsafe],
-                    itemKind: "field",
+                    allowed: allowedFieldMods,
+                    itemKind: isStaticField ? "static field" : "instance field",
                     name: field.Name.Text,
                     span: field.Syntax.Declarator.Identifier.GetSpan() ?? default,
                     source: field.Syntax.GetSource(),
                     isField: true);
+            }
+        }
+
+        // 7a. Local variables (reject 'readonly' outside instance fields)
+        foreach (var local in context.LocalVariableSymbols)
+        {
+            if (local.Syntax is { Modifiers.Count: > 0 })
+            {
+                ValidateModifierList(
+                    local.Syntax.Modifiers,
+                    allowed: [MatchingKeywordKind.Mut, MatchingKeywordKind.Unsafe],
+                    itemKind: "local variable",
+                    name: local.Name.Text,
+                    span: local.Syntax.Declarator.Identifier.GetSpan() ?? default,
+                    source: local.Syntax.GetSource());
             }
         }
 
@@ -386,6 +426,7 @@ internal sealed partial class DeclarationResolutionPass
         Token? seenVisibilityAfterExt = null;
         Token? seenConst = null;
         Token? seenConstOnly = null;
+        Token? seenReadonly = null;
         Token? seenMut = null;
         Token? seenExtern = null;
         Token? seenPolymorphism = null;
@@ -450,6 +491,8 @@ internal sealed partial class DeclarationResolutionPass
             {
                 if (seenMut is not null)
                     context.Diagnostics.ReportConflictingModifiers(mod.Span, seenMut.Value, mod.Value, name, source);
+                else if (seenReadonly is not null)
+                    context.Diagnostics.ReportConflictingModifiers(mod.Span, seenReadonly.Value, mod.Value, name, source);
                 else if (seenExtern is not null)
                     context.Diagnostics.ReportConflictingModifiers(mod.Span, seenExtern.Value, mod.Value, name, source);
                 else if (seenConstOnly is not null)
@@ -461,6 +504,8 @@ internal sealed partial class DeclarationResolutionPass
             {
                 if (seenMut is not null)
                     context.Diagnostics.ReportConflictingModifiers(mod.Span, seenMut.Value, mod.Value, name, source);
+                else if (seenReadonly is not null)
+                    context.Diagnostics.ReportConflictingModifiers(mod.Span, seenReadonly.Value, mod.Value, name, source);
                 else if (seenExtern is not null)
                     context.Diagnostics.ReportConflictingModifiers(mod.Span, seenExtern.Value, mod.Value, name, source);
                 else if (seenConst is not null)
@@ -477,9 +522,22 @@ internal sealed partial class DeclarationResolutionPass
                 else
                     seenExtern = mod;
             }
+            else if (kind == MatchingKeywordKind.Readonly)
+            {
+                if (seenMut is not null)
+                    context.Diagnostics.ReportConflictingModifiers(mod.Span, seenMut.Value, mod.Value, name, source);
+                else if (seenConst is not null)
+                    context.Diagnostics.ReportConflictingModifiers(mod.Span, seenConst.Value, mod.Value, name, source);
+                else if (seenConstOnly is not null)
+                    context.Diagnostics.ReportConflictingModifiers(mod.Span, seenConstOnly.Value, mod.Value, name, source);
+                else
+                    seenReadonly = mod;
+            }
             else if (kind == MatchingKeywordKind.Mut)
             {
-                if (seenConst is not null)
+                if (seenReadonly is not null)
+                    context.Diagnostics.ReportConflictingModifiers(mod.Span, seenReadonly.Value, mod.Value, name, source);
+                else if (seenConst is not null)
                     context.Diagnostics.ReportConflictingModifiers(mod.Span, seenConst.Value, mod.Value, name, source);
                 else if (seenConstOnly is not null)
                     context.Diagnostics.ReportConflictingModifiers(mod.Span, seenConstOnly.Value, mod.Value, name, source);

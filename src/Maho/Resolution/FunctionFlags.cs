@@ -24,4 +24,5 @@ internal enum FunctionFlags : ulong
     Const       = 1UL << 16,
     ConstOnly   = 1UL << 17,
     Extern      = 1UL << 18,
+    Exported    = 1UL << 19,
 }

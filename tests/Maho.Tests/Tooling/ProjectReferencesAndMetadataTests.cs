@@ -580,4 +580,58 @@ public sealed class ProjectReferencesAndMetadataTests
             !d.Message.Contains("<K>", StringComparison.Ordinal) &&
             !d.Message.Contains("<V>", StringComparison.Ordinal));
     }
+
+    [Fact]
+    public void CrossProject_ExtensionAllocationOperator_ResolvesViaCollectedConformances()
+    {
+        var baseComp = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+            namespace Base;
+
+            public struct Pool { public seed: int32; }
+            public struct Item { public val: int32; }
+
+            public unsealed trait New<TArg, TTarget = self>
+            {
+                [OperatorFunction("New")]
+                func New(arg: TArg) -> TTarget;
+            }
+            """,
+            "Base.mh",
+            options: new CompilationOptions { ModuleName = "Base" });
+        Assert.False(baseComp.HasErrors, string.Join("\n", baseComp.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
+
+        var extComp = Compilation.FromSource("""
+            using Std;
+            using Base;
+
+            namespace Ext;
+
+            public extension Item : New<Pool, Item>
+            {
+                func New.New(pool: Pool) -> Item
+                {
+                    return new Item { val = pool.seed };
+                }
+            }
+            """,
+            "Ext.mh",
+            options: new CompilationOptions { ModuleName = "Ext" },
+            referencedCompilations: [baseComp]);
+        Assert.False(extComp.HasErrors, string.Join("\n", extComp.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
+
+        var appComp = Compilation.FromSource("""
+            using Std;
+            using Base;
+            using Ext;
+
+            public func Create(pool: Pool) -> Item
+            {
+                return new(pool) Item { val = 1 };
+            }
+            """,
+            "App.mh",
+            options: new CompilationOptions { ModuleName = "App" },
+            referencedCompilations: [baseComp, extComp]);
+        Assert.False(appComp.HasErrors, string.Join("\n", appComp.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
+    }
 }

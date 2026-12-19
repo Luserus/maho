@@ -1463,7 +1463,6 @@ internal sealed partial class ExpressionResolutionPass
         ResolveAllocationAndTarget(
             targetType,
             arrayCreation.AllocationArguments,
-            arrayCreation.AllocationTypeArguments,
             allocArgTypes,
             arrayCreation,
             scope,

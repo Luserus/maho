@@ -4,9 +4,9 @@ using Std.Runtime;
 namespace Std.Memory;
 
 
-public struct MutCell<T> : Constructor<T> where T : Sized
+public struct MutCell<T> : Constructor<T>
 {
-    internal mut value: T;
+    internal value: T;
 
     func Constructor.Init(this mut&, value: T) -> ()
     {

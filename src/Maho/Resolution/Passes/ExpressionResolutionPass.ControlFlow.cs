@@ -1125,7 +1125,6 @@ internal sealed partial class ExpressionResolutionPass
         ResolveAllocationAndTarget(
             targetType,
             constructorCall.AllocationArguments,
-            constructorCall.AllocationTypeArguments,
             allocArgTypes,
             constructorCall,
             scope,
@@ -1258,7 +1257,6 @@ internal sealed partial class ExpressionResolutionPass
     /// </summary>
     /// <param name="targetType">The syntactically specified target type.</param>
     /// <param name="allocArgsSyntax">Optional allocation argument syntax nodes.</param>
-    /// <param name="allocTypeArgsSyntax">Optional allocation generic argument syntax nodes.</param>
     /// <param name="allocArgTypes">Resolved types of the allocation arguments.</param>
     /// <param name="creationNode">The creation expression syntax node.</param>
     /// <param name="scope">The current lexical scope.</param>
@@ -1268,7 +1266,6 @@ internal sealed partial class ExpressionResolutionPass
     private void ResolveAllocationAndTarget(
         TypeRef targetType,
         SeparatedSyntaxList<Expression>? allocArgsSyntax,
-        SeparatedSyntaxList<TypeSyntax>? allocTypeArgsSyntax,
         List<TypeRef> allocArgTypes,
         Expression creationNode,
         Scope scope,
@@ -1279,9 +1276,7 @@ internal sealed partial class ExpressionResolutionPass
         MethodSymbol? boundNewOperator = ResolveAllocationOperator(
             targetType,
             allocArgsSyntax,
-            allocTypeArgsSyntax,
             allocArgTypes,
-            out var allocTypeArgs,
             out var boundAllocReturnType,
             creationNode,
             scope,
@@ -1293,7 +1288,6 @@ internal sealed partial class ExpressionResolutionPass
             boundAllocReturnType,
             creationNode,
             allocArgTypes,
-            allocTypeArgs,
             containingFunction);
 
         ctorTargetType = targetType;
@@ -1301,13 +1295,11 @@ internal sealed partial class ExpressionResolutionPass
 
     /// <summary>
     /// Searches <paramref name="targetType"/>, its extensions, and default trait implementations for an <see cref="OperatorKind.New"/>
-    /// allocation operator matching the provided allocation arguments and generic type arguments.
+    /// allocation operator matching the provided allocation arguments.
     /// </summary>
     /// <param name="targetType">The type being allocated.</param>
     /// <param name="allocArgsSyntax">Optional allocation argument syntax nodes.</param>
-    /// <param name="allocTypeArgsSyntax">Optional allocation type argument syntax nodes.</param>
     /// <param name="allocArgTypes">Resolved allocation argument types.</param>
-    /// <param name="allocTypeArgs">Receives the resolved allocation type arguments.</param>
     /// <param name="resolvedReturnType">Receives the instantiated return type of the matched operator.</param>
     /// <param name="creationNode">The creation expression syntax node.</param>
     /// <param name="scope">The current lexical scope.</param>
@@ -1316,21 +1308,13 @@ internal sealed partial class ExpressionResolutionPass
     private MethodSymbol? ResolveAllocationOperator(
         TypeRef targetType,
         SeparatedSyntaxList<Expression>? allocArgsSyntax,
-        SeparatedSyntaxList<TypeSyntax>? allocTypeArgsSyntax,
         List<TypeRef> allocArgTypes,
-        out List<TypeRef> allocTypeArgs,
         out TypeRef resolvedReturnType,
         Expression creationNode,
         Scope scope,
         SymbolHandle containingFunction)
     {
-        allocTypeArgs = [];
         resolvedReturnType = TypeRef.Unresolved;
-        if (allocTypeArgsSyntax is { } typeArgsSyntax)
-        {
-            foreach (var ta in typeArgsSyntax)
-                allocTypeArgs.Add(ResolveTypeSyntax(ta, scope));
-        }
 
         if (targetType.IsError || targetType.IsUnresolved || targetType.Handle is not { } rawTargetH)
             return null;
@@ -1348,13 +1332,12 @@ internal sealed partial class ExpressionResolutionPass
 
         var targetSubs = BuildGenericSubstitutionMap(targetType);
         var candidateScopes = new List<Scope> { GetOwnedScope(targetSym) };
-        foreach (var conf in context.Conformances)
+        var targetConformances = new List<TraitConformance>();
+        context.CollectConformancesForTarget(unwrappedH, targetConformances);
+        foreach (var conf in targetConformances)
         {
-            if (conf.TargetType.Handle is { } cth && context.UnwrapAlias(cth) == unwrappedH &&
-                context.GetSymbol(conf.OwnerHandle) is ExtensionSymbol ext)
-            {
+            if (context.GetSymbol(conf.OwnerHandle) is ExtensionSymbol ext)
                 candidateScopes.Add(GetOwnedScope(ext));
-            }
         }
 
         foreach (var candidate in candidates)
@@ -1364,10 +1347,8 @@ internal sealed partial class ExpressionResolutionPass
                 continue;
 
             bool targetImplementsIface = TypeRef.IsSubtypeOf(unwrappedH, candidate.TraitHandle, context) ||
-                context.Conformances.Any(c =>
-                    c.TargetType.Handle is { } cth &&
-                    context.UnwrapAlias(cth) == unwrappedH &&
-                    (c.TraitHandle == candidate.TraitHandle || TypeRef.IsSubtypeOf(c.TraitHandle, candidate.TraitHandle, context)));
+                targetConformances.Any(c =>
+                    c.TraitHandle == candidate.TraitHandle || TypeRef.IsSubtypeOf(c.TraitHandle, candidate.TraitHandle, context));
 
             if (!targetImplementsIface)
                 continue;
@@ -1393,9 +1374,7 @@ internal sealed partial class ExpressionResolutionPass
                         targetSubs,
                         candSubs,
                         allocArgsSyntax,
-                        allocTypeArgsSyntax,
                         allocArgTypes,
-                        allocTypeArgs,
                         creationNode,
                         scope,
                         containingFunction,
@@ -1415,9 +1394,7 @@ internal sealed partial class ExpressionResolutionPass
                     targetSubs,
                     candSubs,
                     allocArgsSyntax,
-                    allocTypeArgsSyntax,
                     allocArgTypes,
-                    allocTypeArgs,
                     creationNode,
                     scope,
                     containingFunction,
@@ -1432,16 +1409,14 @@ internal sealed partial class ExpressionResolutionPass
     }
 
     /// <summary>
-    /// Checks whether <paramref name="method"/> matches the allocation arity, generic type arguments, and allocation arguments,
+    /// Checks whether <paramref name="method"/> matches the allocation arity and allocation arguments,
     /// collapsing literals, recording implicit casts and references, and computing <paramref name="resolvedReturnType"/>.
     /// </summary>
     /// <param name="method">The candidate allocation operator method.</param>
     /// <param name="targetSubs">Generic substitutions for the target type.</param>
     /// <param name="ifaceSubs">Generic substitutions for the allocation trait.</param>
     /// <param name="allocArgsSyntax">Optional allocation argument syntax nodes.</param>
-    /// <param name="allocTypeArgsSyntax">Optional allocation type argument syntax nodes.</param>
     /// <param name="allocArgTypes">Resolved allocation argument types.</param>
-    /// <param name="allocTypeArgs">Resolved allocation type arguments.</param>
     /// <param name="creationNode">The creation expression syntax node.</param>
     /// <param name="scope">The current lexical scope.</param>
     /// <param name="containingFunction">Handle to the enclosing function or method symbol.</param>
@@ -1452,18 +1427,13 @@ internal sealed partial class ExpressionResolutionPass
         Dictionary<SymbolHandle, TypeRef> targetSubs,
         Dictionary<SymbolHandle, TypeRef> ifaceSubs,
         SeparatedSyntaxList<Expression>? allocArgsSyntax,
-        SeparatedSyntaxList<TypeSyntax>? allocTypeArgsSyntax,
         List<TypeRef> allocArgTypes,
-        List<TypeRef> allocTypeArgs,
         Expression creationNode,
         Scope scope,
         SymbolHandle containingFunction,
         out TypeRef resolvedReturnType)
     {
         resolvedReturnType = TypeRef.Unresolved;
-
-        if (allocTypeArgs.Count != method.GenericParameters.Count)
-            return false;
 
         bool hasReceiver = method.Parameters.Count > 0 &&
             context.GetParameterSymbol(method.Parameters[0])?.Syntax?.Declarator.IsReceiver == true;
@@ -1474,12 +1444,6 @@ internal sealed partial class ExpressionResolutionPass
         var mergedSubs = new Dictionary<SymbolHandle, TypeRef>(ifaceSubs);
         foreach (var kvp in targetSubs)
             mergedSubs[kvp.Key] = kvp.Value;
-
-        if (allocTypeArgs.Count > 0)
-        {
-            for (int g = 0; g < method.GenericParameters.Count; g++)
-                mergedSubs[method.GenericParameters[g]] = allocTypeArgs[g];
-        }
 
         List<(Expression Arg, MethodSymbol Cast)>? pendingAllocCasts = null;
         for (int i = 0; i < allocArgTypes.Count; i++)
@@ -1513,17 +1477,6 @@ internal sealed partial class ExpressionResolutionPass
         {
             foreach (var (argNode, allocCast) in pendingAllocCasts)
                 context.ResolvedTree.AddSecondaryReference(argNode, ResolutionContext.GetHandle(allocCast));
-        }
-
-        if (allocTypeArgsSyntax is { Count: > 0 } taSyn && method.GenericParameters.Count > 0)
-        {
-            context.ValidateGenericTypeArgumentConformances(
-                ResolutionContext.GetHandle(method),
-                [.. taSyn],
-                allocTypeArgs,
-                scope,
-                containingFunction,
-                reportDiagnostics: true);
         }
 
         var methodHandle = ResolutionContext.GetHandle(method);
@@ -1571,10 +1524,11 @@ internal sealed partial class ExpressionResolutionPass
             }
         }
 
-        foreach (var conf in context.Conformances)
+        var targetConformances = new List<TraitConformance>();
+        context.CollectConformancesForTarget(concreteTypeHandle, targetConformances);
+        foreach (var conf in targetConformances)
         {
-            if (conf.TargetType.Handle is { } cth && context.UnwrapAlias(cth) == concreteTypeHandle &&
-                conf.TraitHandle == ifaceHandle && conf.TraitType.SpecialType is GenericSemanticType cgst)
+            if (conf.TraitHandle == ifaceHandle && conf.TraitType.SpecialType is GenericSemanticType cgst)
             {
                 for (int i = 0; i < ifaceSym.GenericParameters.Count && i < cgst.TypeArguments.Count; i++)
                 {
@@ -1596,7 +1550,6 @@ internal sealed partial class ExpressionResolutionPass
     /// <param name="boundAllocReturnType">The instantiated return type of <paramref name="boundNewOperator"/>.</param>
     /// <param name="creationNode">The creation expression syntax node.</param>
     /// <param name="allocArgTypes">Resolved allocation argument types.</param>
-    /// <param name="allocTypeArgs">Resolved allocation type arguments.</param>
     /// <returns>The resolved creation expression type, or <see cref="TypeRef.Error"/> on invalid creation.</returns>
     private TypeRef ResolveObjectCreationReturnType(
         TypeRef targetType,
@@ -1604,7 +1557,6 @@ internal sealed partial class ExpressionResolutionPass
         TypeRef boundAllocReturnType,
         Expression creationNode,
         List<TypeRef> allocArgTypes,
-        List<TypeRef> allocTypeArgs,
         SymbolHandle containingFunction)
     {
         if (boundNewOperator is not null)
@@ -1615,7 +1567,7 @@ internal sealed partial class ExpressionResolutionPass
         if (targetType.IsError || targetType.IsUnresolved)
             return targetType;
 
-        if (allocArgTypes.Count > 0 || allocTypeArgs.Count > 0)
+        if (allocArgTypes.Count > 0)
         {
             context.Diagnostics.ReportNoMatchingAllocationOperator(
                 creationNode.GetSpan() ?? default,
@@ -1716,7 +1668,6 @@ internal sealed partial class ExpressionResolutionPass
         ResolveAllocationAndTarget(
             targetType,
             objInit.AllocationArguments,
-            objInit.AllocationTypeArguments,
             allocArgTypes,
             objInit,
             scope,

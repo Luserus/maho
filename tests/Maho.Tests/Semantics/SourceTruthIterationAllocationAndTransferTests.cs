@@ -148,12 +148,11 @@ public sealed class SourceTruthIterationAllocationAndTransferTests
             public func BadAllocArgs() -> ()
             {
                 let alloc: CustomAlloc = new CustomAlloc { id = 3 };
-                let b2 = new<CustomAlloc> Item { v = 2 };
                 let b3 = new(alloc) Item { v = 4 };
             }
             """);
 
-        Assert.Equal(2, implicitAllocFallbackRejected.Diagnostics.Count(d => d.Code == "MH0591"));
+        Assert.Single(implicitAllocFallbackRejected.Diagnostics, d => d.Code == "MH0591");
 
         var missingValType = Compilation.FromSource(CompilerTestBed.FullPrelude + """
             public trait NonVal;
@@ -430,7 +429,8 @@ public sealed class SourceTruthIterationAllocationAndTransferTests
 
             public func BadExplicitAlloc() -> ()
             {
-                let b = new<CustomAlloc> Item { v = 1 };
+                let alloc: CustomAlloc = new CustomAlloc { id = 1 };
+                let b = new(alloc) Item { v = 1 };
             }
             """);
 

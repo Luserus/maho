@@ -82,6 +82,21 @@ internal sealed class MacroExpansionPass : ResolutionPass
         ulong currentDepth = 0;
         bool anyExpanded;
 
+        var globalMacroUsings = new List<MacroUsingImport>();
+        foreach (var tree in context.SyntaxTrees)
+        {
+            List<(int ProjectId, string AliasName)>? fileExterns = null;
+            var seedScope = new MacroLookupScope("", [], [], [], tree.SourceText, externAliasesByName: context.ExternAliasesByName);
+            foreach (var eu in tree.Root.ExternUsings)
+                AddMacroExternAlias(eu, seedScope, ref fileExterns);
+            List<MacroUsingImport>? collected = globalMacroUsings;
+            foreach (var u in tree.Root.Usings)
+            {
+                if (u.IsGlobal)
+                    AddMacroUsingImport(u.Namespace, seedScope, fileExterns, ref collected);
+            }
+        }
+
         do
         {
             anyExpanded = false;
@@ -99,7 +114,7 @@ internal sealed class MacroExpansionPass : ResolutionPass
                 context.CurrentTreeFilePath = tree.FilePath;
                 var topScope = new MacroLookupScope(
                     "",
-                    [],
+                    globalMacroUsings,
                     [],
                     [],
                     sourceText,

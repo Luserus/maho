@@ -12,6 +12,18 @@ public intrinsic attribute OperatorFunction(name: Str&);
 public intrinsic attribute IntrinsicMacro(name: Str&);
 
 
-public attribute Link(library: Str&);
+public enum CallingAbi with UInt32 {
+    Maho = 0,
+    C = 1,
+    StdCall = 2,
+    FastCall = 3,
+    SysV64 = 4,
+    Win64 = 5,
+    VectorCall = 6
+}
 
-public attribute CallingConvention(abi: Str&);
+public attribute Import(library: Str&);
+
+public intrinsic attribute Export();
+
+public intrinsic attribute CallingConvention(abi: CallingAbi);

@@ -292,11 +292,16 @@ internal sealed partial class ExpressionResolutionPass
         ref List<TypeRef> effectiveParamTypes)
     {
         var inferredSubs = new Dictionary<SymbolHandle, TypeRef>();
-        if (GetTypeFromSymbol(resolvedCalleeSym).SpecialType is FunctionSemanticType rawFn)
+        FunctionSemanticType? rawFn = GetTypeFromSymbol(resolvedCalleeSym).SpecialType as FunctionSemanticType;
+        if (rawFn is not null)
             UnifyTypeForCallInference(TypeRef.Function(rawFn.ReturnType, rawFn.ParameterTypes), TypeRef.Function(fnType.ReturnType, fnType.ParameterTypes), inferredSubs);
 
-        if (expectedExpressionTypes.TryGetValue(call, out var expectedRet) && !expectedRet.IsLiteral && !expectedRet.IsInferred)
-            UnifyTypeForCallInference(effectiveReturnType, expectedRet, inferredSubs);
+        if (recvSkip == 1 && rawFn is not null && rawFn.ParameterTypes.Count > 0)
+        {
+            TypeRef? actualReceiverType = GetActualReceiverTypeForLifetimeInference(call, containingFunction);
+            if (actualReceiverType is { IsError: false, IsUnresolved: false } recvType)
+                UnifyReceiverLifetimesForCallInference(rawFn.ParameterTypes[0], recvType, inferredSubs);
+        }
 
         var genericParamSet = new HashSet<SymbolHandle>(callableGenericParams);
         var argResults = new TypeRef[call.Arguments.Count];
@@ -346,6 +351,10 @@ internal sealed partial class ExpressionResolutionPass
             if (i < effectiveParamTypes.Count && !argResults[i].IsError && !argResults[i].IsUnresolved)
                 UnifyTypeForCallInference(effectiveParamTypes[i], argResults[i], inferredSubs);
         }
+
+        // Use expected return type to infer any remaining unbound parameters (preferring receiver & argument bindings).
+        if (expectedExpressionTypes.TryGetValue(call, out var expectedRet) && !expectedRet.IsLiteral && !expectedRet.IsInferred)
+            UnifyTypeForCallInference(effectiveReturnType, expectedRet, inferredSubs);
 
         var inferredArgs = new List<TypeRef>(callableGenericParams.Count);
         bool reportedMissingGeneric = false;
@@ -535,14 +544,12 @@ internal sealed partial class ExpressionResolutionPass
 
         if (pattern.SpecialType is ReferenceSemanticType pr && unwrappedActual.SpecialType is ReferenceSemanticType ar)
         {
-            if (pr.Lifetime.Kind == LifetimeKind.Param && ar.Lifetime.Kind is LifetimeKind.Static or LifetimeKind.Param or LifetimeKind.Elided)
-                subs.TryAdd(pr.Lifetime.ParameterHandle, TypeRef.Lifetime(ar.Lifetime));
+            TryBindLifetimeForInference(pr.Lifetime, ar.Lifetime, subs);
             UnifyTypeForCallInference(pr.ElementType, ar.ElementType, subs);
         }
         else if (pattern.SpecialType is AliasSemanticType pal && unwrappedActual.SpecialType is AliasSemanticType aal && !pal.IsUnsafe && !aal.IsUnsafe)
         {
-            if (pal.Lifetime.Kind == LifetimeKind.Param && aal.Lifetime.Kind is LifetimeKind.Static or LifetimeKind.Param or LifetimeKind.Elided)
-                subs.TryAdd(pal.Lifetime.ParameterHandle, TypeRef.Lifetime(aal.Lifetime));
+            TryBindLifetimeForInference(pal.Lifetime, aal.Lifetime, subs);
             UnifyTypeForCallInference(pal.TargetType, aal.TargetType, subs);
         }
         else if (pattern.SpecialType is PointerSemanticType pp && unwrappedActual.SpecialType is PointerSemanticType ap)
@@ -579,6 +586,74 @@ internal sealed partial class ExpressionResolutionPass
         {
             for (int i = 0; i < pg.TypeArguments.Count; i++)
                 UnifyTypeForCallInference(pg.TypeArguments[i], ag.TypeArguments[i], subs);
+        }
+    }
+
+    /// <summary>Binds a generic lifetime parameter in <paramref name="subs"/> without introducing a self-mapping.</summary>
+    private static void TryBindLifetimeForInference(LifetimeRef patternLifetime, LifetimeRef actualLifetime, Dictionary<SymbolHandle, TypeRef> subs)
+    {
+        if (patternLifetime.Kind != LifetimeKind.Param)
+            return;
+        if (actualLifetime.Kind is not (LifetimeKind.Static or LifetimeKind.Param or LifetimeKind.Elided))
+            return;
+        if (actualLifetime.Kind == LifetimeKind.Param && actualLifetime.ParameterHandle == patternLifetime.ParameterHandle)
+            return;
+
+        subs.TryAdd(patternLifetime.ParameterHandle, TypeRef.Lifetime(actualLifetime));
+    }
+
+    /// <summary>Retrieves the resolved receiver expression type for unifying receiver lifetimes on a bound method call.</summary>
+    private TypeRef? GetActualReceiverTypeForLifetimeInference(CallExpression call, SymbolHandle containingFunction)
+    {
+        if (call.Callee is MemberAccessExpression maCall)
+        {
+            if (context.ResolvedTree.TryGetArrowTargetType(maCall, out var arrowTarget) &&
+                TypeRef.UnwrapDyn(arrowTarget).SpecialType is ReferenceSemanticType { Lifetime.Kind: LifetimeKind.Static or LifetimeKind.Param }
+                                                                or AliasSemanticType { Lifetime.Kind: LifetimeKind.Static or LifetimeKind.Param })
+                return arrowTarget;
+            if (context.GetExpressionType(maCall.Expression) is { } recvType)
+                return recvType;
+            return null;
+        }
+
+        if (call.Callee is NamedExpression &&
+            context.GetMethodSymbol(containingFunction) is { Parameters.Count: > 0 } enclosingMethod &&
+            context.GetParameterSymbol(enclosingMethod.Parameters[0]) is { IsReceiver: true } recvParam)
+        {
+            return recvParam.Type;
+        }
+
+        return null;
+    }
+
+    /// <summary>Unifies lifetime parameters from a method's receiver signature against the actual receiver expression type.</summary>
+    private static void UnifyReceiverLifetimesForCallInference(TypeRef pattern, TypeRef actual, Dictionary<SymbolHandle, TypeRef> subs)
+    {
+        if (actual.IsError || actual.IsUnresolved || actual.IsInferred)
+            return;
+
+        pattern = TypeRef.UnwrapConformance(TypeRef.UnwrapDyn(pattern));
+        actual = TypeRef.UnwrapConformance(TypeRef.UnwrapDyn(actual));
+
+        if (pattern.SpecialType is ReferenceSemanticType pr && actual.SpecialType is ReferenceSemanticType ar)
+        {
+            TryBindLifetimeForInference(pr.Lifetime, ar.Lifetime, subs);
+            UnifyReceiverLifetimesForCallInference(pr.ElementType, ar.ElementType, subs);
+        }
+        else if (pattern.SpecialType is AliasSemanticType pal && actual.SpecialType is AliasSemanticType aal && !pal.IsUnsafe && !aal.IsUnsafe)
+        {
+            TryBindLifetimeForInference(pal.Lifetime, aal.Lifetime, subs);
+            UnifyReceiverLifetimesForCallInference(pal.TargetType, aal.TargetType, subs);
+        }
+        else if (pattern.SpecialType is GenericSemanticType pg && actual.SpecialType is GenericSemanticType ag &&
+                 pg.TypeArguments.Count == ag.TypeArguments.Count)
+        {
+            for (int i = 0; i < pg.TypeArguments.Count; i++)
+                UnifyReceiverLifetimesForCallInference(pg.TypeArguments[i], ag.TypeArguments[i], subs);
+        }
+        else if (pattern.SpecialType is LifetimeSemanticType pl && actual.SpecialType is LifetimeSemanticType al)
+        {
+            TryBindLifetimeForInference(pl.Lifetime, al.Lifetime, subs);
         }
     }
 

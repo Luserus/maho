@@ -8,7 +8,6 @@ using System.Reflection;
 using System.Text;
 using System.Text.Json;
 using System.Threading.Tasks;
-using Maho.Server;
 using Miryo.Build;
 using Miryo.Toolchain;
 
@@ -129,6 +128,9 @@ public static partial class MiryoCommandLine
 
             case "compiler-server":
                 return ExecuteCompilerServer(invocation.Arguments, stdout, stderr, invocation, toolchain);
+
+            case "resolve-context":
+                return ExecuteResolveContext(invocation.Arguments, invocation.TargetVersion, stdout);
 
             default:
                 bool useColors = ShouldUseColors(invocation.ColorMode);
@@ -1012,6 +1014,7 @@ public static partial class MiryoCommandLine
         writer.WriteLine("  -np, --no-project       Compile directory source files without requiring a .mhpr file");
         writer.WriteLine("  --stop-at-il            Compile up to Maho Intermediate Language (IL) and halt");
         writer.WriteLine("  --check                 Verify syntax and semantics without code generation");
+        writer.WriteLine("  --timings               Print detailed per-stage timing breakdown (I/O, lex, parse, passes, IPC)");
         writer.WriteLine("  -o, --output <dir>      Set output directory destination");
         writer.WriteLine("  --color <mode>          Control ANSI colored diagnostics (auto, always, never)");
         writer.WriteLine("  --relative-paths[=bool] Print relative file paths in output and diagnostics (default: true)");

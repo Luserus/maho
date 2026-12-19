@@ -20,9 +20,21 @@ internal intrinsic attribute IntrinsicMacro(name: Str&);
 
 public intrinsic const attribute DeriveHelper;
 
-public attribute Link(library: Str&);
+public enum CallingAbi with UInt32 {
+    Maho = 0,
+    C = 1,
+    StdCall = 2,
+    FastCall = 3,
+    SysV64 = 4,
+    Win64 = 5,
+    VectorCall = 6
+}
 
-public attribute CallingConvention(abi: Str&);
+public attribute Import(library: Str&);
+
+public intrinsic attribute Export();
+
+public intrinsic attribute CallingConvention(abi: CallingAbi);
 
 [IntrinsicType("Layout")]
 trait Layout;
@@ -1968,7 +1980,7 @@ public extension<'a, TAlloc> TAlloc&'a : Allocator where TAlloc : Allocator
 
 public struct MutCell<T> : Constructor<T> where T : Sized
 {
-    internal mut value: T;
+    internal value: T;
 
     func Constructor.Init(this mut&, value: T) -> ()
     {
@@ -2191,10 +2203,10 @@ internal func SliceFillBytes(dst: UInt8[] mut&, value: UInt8) -> ()
 
 internal struct PageHeapState
 {
-    internal mut pageSize: NUInt;
-    internal mut currentSlab: Struct mut*;
-    internal mut slabUsed: NUInt;
-    internal mut slabCapacity: NUInt;
+    internal pageSize: NUInt;
+    internal currentSlab: Struct mut*;
+    internal slabUsed: NUInt;
+    internal slabCapacity: NUInt;
 }
 
 public struct PageHeapAllocator : Constructor<>, Allocator
@@ -2421,8 +2433,8 @@ public struct GlobalAllocator : Constructor<>, Allocator
 
 internal struct FreeBlockHeader
 {
-    internal mut size: NUInt;
-    internal mut next: FreeBlockHeader mut*;
+    internal size: NUInt;
+    internal next: FreeBlockHeader mut*;
 }
 
 public struct FreeListAllocator : Constructor<>, Allocator
@@ -3509,8 +3521,8 @@ public struct Console
 
 public struct List<T, A = GlobalAllocator> : Destructor, IndexerGetter<NUInt, T&> where T : Struct, Sized where A : Allocator, Struct
 {
-    internal mut data: T[] mut&;
-    internal mut length: NUInt;
+    internal data: T[] mut&;
+    internal length: NUInt;
     internal alloc: A;
 
     public Len: NUInt { get { return this->length; } }
@@ -3661,7 +3673,7 @@ public extension<T, A> List<T, A> where T : Struct, Sized, Copy where A : Alloca
 
 public struct String : Constructor<>, Constructor<Str&>, IndexerGetter<NUInt, UInt8>, Equality<Bool, String&>, Inequality<Bool, String&>, Hashable, Equatable<String>
 {
-    internal mut bytes: List<UInt8>;
+    internal bytes: List<UInt8>;
 
     public Len: NUInt { get { return this->bytes.Len; } }
     public Capacity: NUInt { get { return this->bytes.Capacity; } }
@@ -3949,12 +3961,12 @@ public extension Int32
 
 public struct Dict<K, V, A = GlobalAllocator> : Destructor where K : Hashable, Equatable<K>, Struct, Sized where V : Struct, Sized where A : Allocator, Struct
 {
-    internal mut states: UInt8[] mut&;
-    internal mut hashes: UInt64[] mut&;
-    internal mut keys: K[] mut&;
-    internal mut values: V[] mut&;
-    internal mut count: NUInt;
-    internal mut occupiedAndTombstones: NUInt;
+    internal states: UInt8[] mut&;
+    internal hashes: UInt64[] mut&;
+    internal keys: K[] mut&;
+    internal values: V[] mut&;
+    internal count: NUInt;
+    internal occupiedAndTombstones: NUInt;
     internal alloc: A;
 
     public Len: NUInt { get { return this->count; } }

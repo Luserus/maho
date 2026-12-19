@@ -63,6 +63,8 @@ internal sealed class SemanticTokenClassifier
     /// </summary>
     public IReadOnlyList<SemanticTokenInfo> Classify()
     {
+        if (tree.Root.ModuleAttributes.Count > 0)
+            ClassifyAttributeLists(tree.Root.ModuleAttributes);
         CollectAstDeclarationsAndKeywords(tree.Root);
         CollectResolvedNodeReferences();
         CollectMacroInvocationSites();
@@ -121,6 +123,8 @@ internal sealed class SemanticTokenClassifier
                 return;
 
             case UsingDirective usingDir:
+                if (usingDir.GlobalKeyword is { } globalKw)
+                    AddToken(globalKw, "keyword", priority: 110);
                 AddToken(usingDir.Keyword, "keyword", priority: 110);
                 EmitNamedAs(usingDir.Namespace, "namespace", modifiers: null, priority: 105);
                 return;
@@ -280,7 +284,7 @@ internal sealed class SemanticTokenClassifier
                     CollectAstDeclarationsAndKeywords(vd.Type);
                 bool isField = context.FieldSymbols.Any(f => ReferenceEquals(f.Syntax, vd));
                 bool isStaticVar = vd.Modifiers.Any(m => m.MatchingKind is MatchingKeywordKind.Static);
-                bool isReadonlyVar = vd.Modifiers.Any(m => m.MatchingKind is MatchingKeywordKind.Const);
+                bool isReadonlyVar = vd.Modifiers.Any(m => m.MatchingKind is MatchingKeywordKind.Const or MatchingKeywordKind.Readonly);
                 EmitDeclarationNamed(
                     vd.Declarator.Identifier,
                     isField ? "property" : "variable",
@@ -611,8 +615,6 @@ internal sealed class SemanticTokenClassifier
 
             case ObjectInitializerExpression objInit:
                 AddToken(objInit.Keyword, "keyword", priority: 110);
-                if (objInit.AllocationTypeArguments is { } allocTArgs)
-                    foreach (var ta in allocTArgs) CollectAstDeclarationsAndKeywords(ta);
                 if (objInit.AllocationArguments is { } allocArgs)
                     foreach (var aa in allocArgs) CollectAstDeclarationsAndKeywords(aa);
                 CollectAstDeclarationsAndKeywords(objInit.Type);
@@ -821,7 +823,11 @@ internal sealed class SemanticTokenClassifier
     private void ClassifyAttributeLists(IReadOnlyList<AttributeListSyntax> lists)
     {
         foreach (var list in lists)
+        {
+            if (list.TargetToken is { } target)
+                AddToken(target, "keyword", priority: 112);
             CollectAstDeclarationsAndKeywords(list);
+        }
     }
 
     /// <summary> Emits <c>modifier</c> semantic tokens for a list of declaration modifier tokens. </summary>
@@ -1120,6 +1126,7 @@ internal sealed class SemanticTokenClassifier
 
         List<string>? mods = null;
         if (handle.Kind == SymbolKind.Constant ||
+            (symbol is FieldSymbol roField && roField.Flags.HasFlag(VariableFlags.Readonly)) ||
             (symbol is LocalVariableSymbol lvs && lvs.Flags.HasFlag(VariableFlags.Const)) ||
             (symbol is GlobalVariableSymbol gvs && gvs.Flags.HasFlag(VariableFlags.Const)))
         {

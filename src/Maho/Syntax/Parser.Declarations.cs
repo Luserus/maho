@@ -208,10 +208,18 @@ internal sealed partial class Parser
         return attributes;
     }
 
-    /// <summary> Parses one bracketed attribute list. </summary>
+    /// <summary> Parses one bracketed attribute list with an optional <c>module:</c> target specifier. </summary>
     private AttributeListSyntax ParseAttributeList()
     {
         Token openBracket = Consume();
+        Token? targetToken = null;
+        Token? colonToken = null;
+        if (CurrentToken.Kind is TokenKind.Identifier && CurrentToken.Value == "module" && Peek().Kind is TokenKind.Colon)
+        {
+            targetToken = Consume();
+            colonToken = Consume();
+        }
+
         List<SyntaxNode> nodesAndSeparators = [];
 
         while (CurrentToken.Kind is not TokenKind.RightBracket and not TokenKind.EndToken)
@@ -225,7 +233,7 @@ internal sealed partial class Parser
         }
 
         Token closeBracket = ExpectToken(TokenKind.RightBracket, "']'", "to close the attribute list");
-        return new AttributeListSyntax(openBracket, new SeparatedSyntaxList<AttributeApplication>(nodesAndSeparators), closeBracket);
+        return new AttributeListSyntax(openBracket, new SeparatedSyntaxList<AttributeApplication>(nodesAndSeparators), closeBracket, targetToken, colonToken);
     }
 
     /// <summary> Parses one attribute application, including any constructor arguments. </summary>

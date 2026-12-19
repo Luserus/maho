@@ -507,6 +507,7 @@ internal sealed partial class Lexer
             8 when identifier.SequenceEqual("operator") => MatchingKeywordKind.Operator,
             8 when identifier.SequenceEqual("untagged") => MatchingKeywordKind.Untagged,
             8 when identifier.SequenceEqual("override") => MatchingKeywordKind.Override,
+            8 when identifier.SequenceEqual("readonly") => MatchingKeywordKind.Readonly,
             9 when identifier.SequenceEqual("intrinsic") => MatchingKeywordKind.Intrinsic,
             9 when identifier.SequenceEqual("attribute") => MatchingKeywordKind.Attribute,
             9 when identifier.SequenceEqual("protected") => MatchingKeywordKind.Protected,

@@ -13,7 +13,7 @@ namespace Maho.Resolution.Passes;
 /// pointers remains safe.
 /// </para>
 /// </summary>
-internal sealed class SafetyAnalysisPass : ResolutionPass
+internal sealed partial class SafetyAnalysisPass : ResolutionPass
 {
     private ResolutionContext context = null!;
     private SourceText? currentSource;
@@ -134,6 +134,7 @@ internal sealed class SafetyAnalysisPass : ResolutionPass
             }
         }
 
+        ReportUnusedAndRedundantDiagnostics();
         unsafeDepth = 0;
         currentSource = null;
     }

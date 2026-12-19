@@ -179,7 +179,7 @@ internal sealed partial class Parser
     /// <summary> Indicates whether the current token is one of the ordinary declaration modifiers recognized by the grammar. </summary>
     private bool IsCurrentTokenRegularModifier => CurrentToken.MatchingKind is MatchingKeywordKind.Public or MatchingKeywordKind.Private or MatchingKeywordKind.Internal or MatchingKeywordKind.Extern or
                                                    MatchingKeywordKind.Protected or MatchingKeywordKind.Unsealed or MatchingKeywordKind.Closed or MatchingKeywordKind.Virtual or MatchingKeywordKind.Override or MatchingKeywordKind.NonInherit or MatchingKeywordKind.Static or MatchingKeywordKind.Partial or
-                                                   MatchingKeywordKind.Unsafe or MatchingKeywordKind.UnsafeOnly or MatchingKeywordKind.Mut or MatchingKeywordKind.Ext ||
+                                                   MatchingKeywordKind.Unsafe or MatchingKeywordKind.UnsafeOnly or MatchingKeywordKind.Mut or MatchingKeywordKind.Readonly or MatchingKeywordKind.Ext ||
                                                    (CurrentToken.MatchingKind is MatchingKeywordKind.Global && !LooksLikeColonColonAt(1)) ||
                                                    (CurrentToken.MatchingKind is MatchingKeywordKind.Untagged && IsUntaggedDeclarationModifierAt(current)) ||
                                                    (CurrentToken.MatchingKind is MatchingKeywordKind.Managed && IsManagedDeclarationModifierAt(current)) ||
@@ -209,7 +209,7 @@ internal sealed partial class Parser
         and not MatchingKeywordKind.Enum and not MatchingKeywordKind.Union and not MatchingKeywordKind.Trait
         and not MatchingKeywordKind.Macro and not MatchingKeywordKind.ProcMacro and not MatchingKeywordKind.Attribute
         and not MatchingKeywordKind.Dyn and not MatchingKeywordKind.Untagged
-        and not MatchingKeywordKind.Mut and not MatchingKeywordKind.Ext and not MatchingKeywordKind.Extension
+        and not MatchingKeywordKind.Mut and not MatchingKeywordKind.Readonly and not MatchingKeywordKind.Ext and not MatchingKeywordKind.Extension
         and not MatchingKeywordKind.Let;
 
     /// <summary>
@@ -267,7 +267,7 @@ internal sealed partial class Parser
 
             // Other modifiers that might follow untagged in a modifier list
             if (kind is MatchingKeywordKind.Public or MatchingKeywordKind.Private or MatchingKeywordKind.Internal or MatchingKeywordKind.Extern or MatchingKeywordKind.Unsafe or MatchingKeywordKind.UnsafeOnly or
-                MatchingKeywordKind.Protected or MatchingKeywordKind.Unsealed or MatchingKeywordKind.Closed or MatchingKeywordKind.NonInherit or MatchingKeywordKind.Static or MatchingKeywordKind.Const or MatchingKeywordKind.ConstOnly or MatchingKeywordKind.Partial or MatchingKeywordKind.Mut or MatchingKeywordKind.Managed)
+                MatchingKeywordKind.Protected or MatchingKeywordKind.Unsealed or MatchingKeywordKind.Closed or MatchingKeywordKind.NonInherit or MatchingKeywordKind.Static or MatchingKeywordKind.Const or MatchingKeywordKind.ConstOnly or MatchingKeywordKind.Partial or MatchingKeywordKind.Mut or MatchingKeywordKind.Readonly or MatchingKeywordKind.Managed)
             {
                 probe++;
                 continue;
@@ -374,7 +374,7 @@ internal sealed partial class Parser
                 MatchingKeywordKind.Unsafe or MatchingKeywordKind.UnsafeOnly or MatchingKeywordKind.Protected or
                 MatchingKeywordKind.Unsealed or MatchingKeywordKind.Closed or MatchingKeywordKind.Virtual or
                 MatchingKeywordKind.Override or MatchingKeywordKind.NonInherit or MatchingKeywordKind.Static or
-                MatchingKeywordKind.Partial or MatchingKeywordKind.Ext or MatchingKeywordKind.Global or
+                MatchingKeywordKind.Partial or MatchingKeywordKind.Readonly or MatchingKeywordKind.Ext or MatchingKeywordKind.Global or
                 MatchingKeywordKind.Untagged or MatchingKeywordKind.Managed)
             {
                 probe++;
@@ -652,15 +652,32 @@ internal sealed partial class Parser
         kind is TokenKind.Integer or TokenKind.Float or TokenKind.Char or TokenKind.String
              or TokenKind.SuffixedInteger or TokenKind.SuffixedFloat or TokenKind.SuffixedChar or TokenKind.SuffixedString;
 
+    /// <summary> Returns whether the parser is positioned at a <c>[module: ...]</c> attribute list. </summary>
+    private bool IsModuleAttributeListStart() =>
+        CurrentToken.Kind is TokenKind.LeftBracket &&
+        Peek().Kind is TokenKind.Identifier &&
+        Peek().Value == "module" &&
+        Peek(2).Kind is TokenKind.Colon;
+
     /// <summary> Parses the full compilation unit until the synthetic end token is reached. </summary>
     private CompilationUnit ParseCompilationUnit()
     {
         var directives = new List<Directive>();
+        var moduleAttributes = new List<AttributeListSyntax>();
         bool topLevelStatementsEnabled = allowImplicitTopLevel;
         var topLevels = new List<TopLevel>();
 
         while (CurrentToken.Kind is not TokenKind.EndToken)
         {
+            if (IsModuleAttributeListStart())
+            {
+                var modAttr = ParseAttributeList();
+                moduleAttributes.Add(modAttr);
+                if (topLevels.Count > 0)
+                    diagnostics.ReportModuleAttributePlacement(modAttr.OpenBracket.Span, "module attributes must appear before any declarations");
+                continue;
+            }
+
             if (CurrentToken.Kind is TokenKind.Octothorpe || IsUsingDirective() || IsExternUsingDirective())
             {
                 var parsedDirectives = ParseDirectives(out bool enabled, topLevelStatementsEnabled);
@@ -677,7 +694,7 @@ internal sealed partial class Parser
 
         var eofToken = Consume();
 
-        return new CompilationUnit(directives, topLevels, eofToken, topLevelStatementsEnabled, containsMacroSyntax);
+        return new CompilationUnit(directives, topLevels, eofToken, topLevelStatementsEnabled, containsMacroSyntax, moduleAttributes);
     }
 
     /// <summary> Builds the operator trie used by combined-operator lookups. </summary>

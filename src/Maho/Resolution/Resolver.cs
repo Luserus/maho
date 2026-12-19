@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Diagnostics;
 using Maho.Diagnostics;
 using Maho.Resolution.Passes;
 using Maho.Syntax;
@@ -65,14 +66,18 @@ internal sealed class Resolver
         IReadOnlyList<ResolutionContext>? referencedProjects = null,
         ResolutionContext? baseContext = null,
         DiagnosticsManager? diagnostics = null,
-        CompilationOptions? options = null)
+        CompilationOptions? options = null,
+        CompilationProfiler? profiler = null)
     {
         var effectiveDiagnostics = diagnostics ?? baseContext?.Diagnostics ?? new DiagnosticsManager();
         var effectiveOptions = options ?? baseContext?.Options;
         var refs = referencedProjects ?? baseContext?.ReferencedProjects;
 
+        long macroStageStart = profiler is not null ? Stopwatch.GetTimestamp() : 0;
         var procEvaluator = Const.Phase1MacroStaging.PrepareEvaluator(syntaxTrees, refs, effectiveDiagnostics, effectiveOptions);
-        return ResolveCore(syntaxTrees, refs, baseContext, effectiveDiagnostics, effectiveOptions, procEvaluator, isPhase1Staging: false);
+        if (profiler is not null)
+            profiler.Record("Phase1MacroStaging", "macro", Stopwatch.GetTimestamp() - macroStageStart);
+        return ResolveCore(syntaxTrees, refs, baseContext, effectiveDiagnostics, effectiveOptions, procEvaluator, isPhase1Staging: false, profiler: profiler);
     }
 
     /// <summary>
@@ -93,7 +98,8 @@ internal sealed class Resolver
         DiagnosticsManager? diagnostics = null,
         CompilationOptions? options = null,
         Macros.IProcMacroEvaluator? procMacroEvaluator = null,
-        bool isPhase1Staging = false)
+        bool isPhase1Staging = false,
+        CompilationProfiler? profiler = null)
     {
         var context = new ResolutionContext(
             syntaxTrees,
@@ -108,12 +114,24 @@ internal sealed class Resolver
             baseContext: baseContext)
         {
             ProcMacroEvaluator = procMacroEvaluator,
-            IsPhase1Staging = isPhase1Staging
+            IsPhase1Staging = isPhase1Staging,
+            Profiler = profiler
         };
 
         var pipeline = isPhase1Staging ? phase1Passes : passes;
         foreach (var pass in pipeline)
-            pass.Resolve(context);
+        {
+            if (profiler is not null)
+            {
+                long start = Stopwatch.GetTimestamp();
+                pass.Resolve(context);
+                profiler.Record(pass.GetType().Name, "semantic", Stopwatch.GetTimestamp() - start);
+            }
+            else
+            {
+                pass.Resolve(context);
+            }
+        }
 
         return context;
     }
@@ -127,9 +145,10 @@ internal sealed class Resolver
         IReadOnlyList<ResolutionContext>? referencedProjects = null,
         Compilation? cachedCompilation = null,
         DiagnosticsManager? diagnostics = null,
-        CompilationOptions? options = null)
+        CompilationOptions? options = null,
+        CompilationProfiler? profiler = null)
     {
-        return Resolve(syntaxTrees, referencedProjects, diagnostics: diagnostics, options: options);
+        return Resolve(syntaxTrees, referencedProjects, diagnostics: diagnostics, options: options, profiler: profiler);
     }
 
     /// <summary>
@@ -146,6 +165,7 @@ internal sealed class Resolver
         IReadOnlyList<ResolutionContext>? referencedProjects = null,
         ResolutionContext? baseContext = null,
         DiagnosticsManager? diagnostics = null,
-        CompilationOptions? options = null) =>
-        Resolve([syntaxTree], referencedProjects, baseContext, diagnostics, options);
+        CompilationOptions? options = null,
+        CompilationProfiler? profiler = null) =>
+        Resolve([syntaxTree], referencedProjects, baseContext, diagnostics, options, profiler: profiler);
 }

@@ -15,12 +15,12 @@ internal sealed class DropElaborator
     private readonly OwnershipTypeClassifier ownership;
 
     /// <summary>Initializes drop elaboration using converged move-analysis facts.</summary>
-    public DropElaborator(ResolutionContext context, OwnershipFacts facts)
+    public DropElaborator(ResolutionContext context, OwnershipFacts facts, OwnershipTypeClassifier? sharedOwnership = null)
     {
         this.context = context;
         body = facts.Body;
         this.facts = facts;
-        ownership = new OwnershipTypeClassifier(context);
+        ownership = sharedOwnership ?? new OwnershipTypeClassifier(context);
     }
 
     /// <summary>

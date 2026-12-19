@@ -310,4 +310,94 @@ public sealed class ThisGenericParameterAndDefaultsTests
 
         Assert.False(compilation.HasErrors, string.Join("\n", compilation.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
     }
+
+    [Fact]
+    public void TraitGenericMethods_RejectedOnTypeErasedReceiver_AllowedOnLifetimeOnlyAndGenericBounds()
+    {
+        const string shared = """
+            public trait Codec
+            {
+                func Name(this&) -> int32;
+                func Encode<T>(this&, value: T&) -> () where T : Sized;
+                func WriteFixed<N : int>(this&, data: uint8[N]&) -> ();
+                func Borrow<'a>(this&'a) -> int32&'a;
+            }
+            """;
+
+        var badExplicitTypeArg = Compilation.FromSource(CompilerTestBed.FullPrelude + shared + """
+            public func Run(codec: Codec&, n: int32&) -> ()
+            {
+                codec->Encode::<int32>(n);
+            }
+            """);
+        Assert.Contains(badExplicitTypeArg.Diagnostics, d => d.Code == "MH0627");
+
+        var badInferredTypeArg = Compilation.FromSource(CompilerTestBed.FullPrelude + shared + """
+            public func Run(codec: Codec&, n: int32&) -> ()
+            {
+                codec->Encode(n);
+            }
+            """);
+        Assert.Contains(badInferredTypeArg.Diagnostics, d => d.Code == "MH0627");
+
+        var badConstGeneric = Compilation.FromSource(CompilerTestBed.FullPrelude + shared + """
+            public func Run(codec: Codec&, buf: uint8[4]&) -> ()
+            {
+                codec->WriteFixed::<4>(buf);
+            }
+            """);
+        Assert.Contains(badConstGeneric.Diagnostics, d => d.Code == "MH0627");
+
+        var okNonGenericAndLifetimeOnly = Compilation.FromSource(CompilerTestBed.FullPrelude + shared + """
+            public func RunDynamic<'a>(codec: Codec&'a) -> int32&'a
+            {
+                let _name: int32 = codec->Name();
+                let borrowed = codec->Borrow();
+                let _same = borrowed;
+                return codec->Borrow();
+            }
+
+            public func RunStatic<C>(codec: C&, n: int32&, buf: uint8[4]&) -> ()
+                where C : Codec
+            {
+                codec->Encode::<int32>(n);
+                codec->WriteFixed::<4>(buf);
+            }
+            """);
+        Assert.False(okNonGenericAndLifetimeOnly.HasErrors, string.Join("\n", okNonGenericAndLifetimeOnly.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
+    }
+
+    [Fact]
+    public void AllocationOperator_RejectsNonLifetimeGenericParameters_AllowsLifetimeOnly()
+    {
+        var badNewGeneric = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+            public trait New<TTarget = self>
+            {
+                [OperatorFunction("New")]
+                func New<A>(pool: A) -> TTarget;
+            }
+            """);
+        Assert.Contains(badNewGeneric.Diagnostics, d => d.Code == "MH0560" && d.Message.Contains("non-lifetime generic parameter 'A'"));
+
+        var badManagedNewGeneric = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+            public managed trait ManagedNew
+            {
+                [OperatorFunction("ManagedNew")]
+                func New<A>(pool: A) -> self;
+            }
+            """);
+        Assert.Contains(badManagedNewGeneric.Diagnostics, d => d.Code == "MH0560" && d.Message.Contains("non-lifetime generic parameter 'A'"));
+
+        var okLifetimeOnly = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+            public struct Pool { public id: int32; }
+            public struct RefItem<'a> { public pool: Pool&'a; }
+
+            public trait LifetimeNew
+            {
+                [OperatorFunction("New")]
+                func New<'a>(pool: Pool&'a) -> RefItem<'a>;
+            }
+            """);
+        Assert.DoesNotContain(okLifetimeOnly.Diagnostics, d => d.Code == "MH0560");
+    }
 }

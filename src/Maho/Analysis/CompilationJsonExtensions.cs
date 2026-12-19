@@ -11,21 +11,15 @@ namespace Maho;
 /// </summary>
 public static class CompilationJsonExtensions
 {
-    private static readonly JsonSerializerOptions DefaultJsonOptions = new()
-    {
-        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
-        WriteIndented = true,
-        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
-    };
-
     /// <summary>
     /// Serializes the <see cref="Compilation"/> into a JSON string.
     /// </summary>
     public static string ToJson(this Compilation compilation, JsonSerializerOptions? options = null)
     {
-        options ??= DefaultJsonOptions;
         var node = compilation.ToJsonNode();
-        return node.ToJsonString(options);
+        return options is null
+            ? node.ToJsonString(MahoJsonContext.Default.Options)
+            : node.ToJsonString(options);
     }
 
     /// <summary>
@@ -41,9 +35,9 @@ public static class CompilationJsonExtensions
             {
                 ["filePath"] = tree.FilePath,
                 ["hasErrors"] = tree.HasErrors,
-                ["diagnostics"] = JsonSerializer.SerializeToNode(tree.Diagnostics, DefaultJsonOptions)
+                ["diagnostics"] = JsonSerializer.SerializeToNode(tree.Diagnostics, MahoJsonContext.Default.IReadOnlyListDiagnosticInfo)
             };
-            filesArray.Add(fileObj);
+            filesArray.Add((JsonNode)fileObj);
         }
 
         foreach (var (path, (errorMsg, isInternal)) in compilation.FileErrors)
@@ -55,7 +49,7 @@ public static class CompilationJsonExtensions
                 ["analysisError"] = errorMsg,
                 ["isInternalError"] = isInternal
             };
-            filesArray.Add(errObj);
+            filesArray.Add((JsonNode)errObj);
         }
 
         return new JsonObject
@@ -65,7 +59,7 @@ public static class CompilationJsonExtensions
             ["hasErrors"] = compilation.HasErrors,
             ["elapsedTicks"] = compilation.Elapsed.Ticks,
             ["files"] = filesArray,
-            ["diagnostics"] = JsonSerializer.SerializeToNode(compilation.Diagnostics, DefaultJsonOptions)
+            ["diagnostics"] = JsonSerializer.SerializeToNode(compilation.Diagnostics, MahoJsonContext.Default.IReadOnlyListDiagnosticInfo)
         };
     }
 
@@ -74,10 +68,10 @@ public static class CompilationJsonExtensions
     /// </summary>
     public static string ToJson(this SyntaxTree syntaxTree, JsonSerializerOptions? options = null)
     {
-        options ??= DefaultJsonOptions;
         var node = syntaxTree.ToJsonNode();
-
-        return node.ToJsonString(options);
+        return options is null
+            ? node.ToJsonString(MahoJsonContext.Default.Options)
+            : node.ToJsonString(options);
     }
 
     /// <summary>
@@ -89,16 +83,13 @@ public static class CompilationJsonExtensions
         {
             ["filePath"] = syntaxTree.FilePath,
             ["hasErrors"] = syntaxTree.HasErrors,
-            ["diagnostics"] = JsonSerializer.SerializeToNode(syntaxTree.Diagnostics, DefaultJsonOptions)
+            ["diagnostics"] = JsonSerializer.SerializeToNode(syntaxTree.Diagnostics, MahoJsonContext.Default.IReadOnlyListDiagnosticInfo)
         };
     }
 
     /// <summary>
     /// Serializes a <see cref="DiagnosticInfo"/> into a JSON string.
     /// </summary>
-    public static string ToJson(this DiagnosticInfo diagnostic, JsonSerializerOptions? options = null)
-    {
-        options ??= DefaultJsonOptions;
-        return JsonSerializer.Serialize(diagnostic, options);
-    }
+    public static string ToJson(this DiagnosticInfo diagnostic, JsonSerializerOptions? options = null) =>
+        JsonSerializer.Serialize(diagnostic, MahoJsonContext.Default.DiagnosticInfo);
 }
