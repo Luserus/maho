@@ -12,7 +12,7 @@ public static class CompilerProtocol
 public enum CompilerDiagnosticColorMode : byte { Auto, Always, Never }
 public enum CompilerDiagnosticPathStyle : byte { Relative, ProjectRelative, Full }
 public enum CompilerDiagnosticFormat : byte { Pretty, Short, Json }
-public enum CompilerDiagnosticSeverity : byte { Info, Warning, Error }
+public enum CompilerDiagnosticSeverity : byte { Info, Warning, Error, Hint }
 public enum CompilerDiagnosticLabelStyle : byte { Primary, Secondary, Context }
 
 public enum CompilerReferenceKind : byte

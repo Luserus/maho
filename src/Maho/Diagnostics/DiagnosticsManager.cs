@@ -84,6 +84,10 @@ internal sealed partial class DiagnosticsManager
     public DiagnosticBuilder BuildInfo(string code, string message, TextSpan primarySpan, SourceText? source = null) =>
         new(this, code, message, DiagnosticKind.Info, primarySpan, source ?? defaultSource);
 
+    /// <summary> Creates a fluent <see cref="DiagnosticBuilder"/> for constructing a subtle editor hint diagnostic. </summary>
+    public DiagnosticBuilder BuildHint(string code, string message, TextSpan primarySpan, SourceText? source = null) =>
+        new(this, code, message, DiagnosticKind.Hint, primarySpan, source ?? defaultSource);
+
     /// <summary> Helper to suppress cascading diagnostics when types contain error or unresolved markers. </summary>
     private static bool IsErrorOrUnresolved(params string?[] typeNames)
     {

@@ -10,5 +10,8 @@ public enum DiagnosticSeverity : byte
     Warning,
 
     /// <summary> A failing problem that should contribute to an unsuccessful analysis result. </summary>
-    Error
+    Error,
+
+    /// <summary> A subtle editor hint (e.g. unused parameter or redundant initializer) faded in LSP and omitted from CLI text output. </summary>
+    Hint
 }

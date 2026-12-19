@@ -1199,16 +1199,16 @@ internal sealed partial class DiagnosticsManager
             .WithHelp($"remove '{name}' or prefix its name with '_' if intentionally unused")
             .Report();
 
-    /// <summary> Reports an unused parameter that can be removed (Info severity). </summary>
+    /// <summary> Reports an unused parameter that can be removed (Hint severity). </summary>
     public void ReportUnusedParameter(TextSpan span, string name, SourceText? source = null) =>
-        BuildInfo("MH4001", $"parameter '{name}' is never used and can be removed", span, source)
+        BuildHint("MH4001", $"parameter '{name}' is never used and can be removed", span, source)
             .WithPrimaryLabel(span, $"'{name}' is never referenced", source)
             .WithHelp($"remove '{name}' or prefix its name with '_' if required by signature")
             .Report();
 
-    /// <summary> Reports an unnecessary side-effect-free initialization that is overwritten before any read (Info severity). </summary>
+    /// <summary> Reports an unnecessary side-effect-free initialization that is overwritten before any read (Hint severity). </summary>
     public void ReportUnnecessaryInitialization(TextSpan span, string name, SourceText? source = null) =>
-        BuildInfo("MH4002", $"initial value assigned to '{name}' is never read before being overwritten; consider moving the assignment into its initializer", span, source)
+        BuildHint("MH4002", $"initial value assigned to '{name}' is never read before being overwritten; consider moving the assignment into its initializer", span, source)
             .WithPrimaryLabel(span, $"initial value of '{name}' is overwritten before being read", source)
             .WithHelp($"initialize '{name}' directly with the later value")
             .Report();

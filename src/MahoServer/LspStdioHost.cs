@@ -675,19 +675,23 @@ public sealed class LspStdioHost
             var diags = new JsonArray();
             foreach (var d in file.Diagnostics)
             {
-                diags.Add((JsonNode)new JsonObject
+                var lspDiag = new JsonObject
                 {
                     ["range"] = ToLspRange(d.Span),
                     ["severity"] = d.Severity switch
                     {
                         CompilerDiagnosticSeverity.Error => 1,
                         CompilerDiagnosticSeverity.Warning => 2,
+                        CompilerDiagnosticSeverity.Hint => 4,
                         _ => 3
                     },
                     ["code"] = d.Code,
                     ["source"] = "maho",
                     ["message"] = d.Message
-                });
+                };
+                if (d.Severity == CompilerDiagnosticSeverity.Hint)
+                    lspDiag["tags"] = new JsonArray { (JsonNode)JsonValue.Create(1) }; // DiagnosticTag.Unnecessary (faded text)
+                diags.Add((JsonNode)lspDiag);
             }
 
             if (!string.IsNullOrWhiteSpace(file.AnalysisError))

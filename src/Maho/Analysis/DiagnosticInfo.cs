@@ -179,6 +179,7 @@ public sealed record DiagnosticInfo(
     {
         DiagnosticKind.Error => DiagnosticSeverity.Error,
         DiagnosticKind.Warning => DiagnosticSeverity.Warning,
+        DiagnosticKind.Hint => DiagnosticSeverity.Hint,
         _ => DiagnosticSeverity.Info
     };
 

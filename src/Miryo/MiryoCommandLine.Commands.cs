@@ -35,6 +35,7 @@ public static partial class MiryoCommandLine
         public int ExitCode { get; init; }
         public int ErrorCount { get; init; }
         public int WarningCount { get; init; }
+        public int InfoCount { get; init; }
         public string Output { get; init; } = "";
         public string Diagnostics { get; init; } = "";
         public bool LaterStagesNotImplemented { get; init; }
@@ -266,6 +267,7 @@ public static partial class MiryoCommandLine
         bool hasErrors = process.ExitCode != 0;
         int errorCount = hasErrors ? 1 : 0;
         int warningCount = 0;
+        int infoCount = 0;
         bool laterStagesNotImplemented = false;
         string? compilationKey = null;
         CompilerProfileReport? profileReport = null;
@@ -288,6 +290,9 @@ public static partial class MiryoCommandLine
 
             if (root.TryGetProperty("warningCount", out JsonElement wc))
                 warningCount = wc.GetInt32();
+
+            if (root.TryGetProperty("infoCount", out JsonElement ic))
+                infoCount = ic.GetInt32();
 
             if (root.TryGetProperty("compilationKey", out JsonElement ck) && ck.ValueKind == JsonValueKind.String)
                 compilationKey = ck.GetString();
@@ -326,6 +331,7 @@ public static partial class MiryoCommandLine
             ExitCode = process.ExitCode,
             ErrorCount = errorCount,
             WarningCount = warningCount,
+            InfoCount = infoCount,
             Output = compilerOutput,
             Diagnostics = diagnostics,
             LaterStagesNotImplemented = laterStagesNotImplemented,

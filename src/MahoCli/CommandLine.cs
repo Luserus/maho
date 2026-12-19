@@ -432,7 +432,8 @@ public static partial class CommandLine
         int WarningCount,
         string? PipelineError,
         string? CompilationKey,
-        CompilerProfileReport? Profile = null);
+        CompilerProfileReport? Profile = null,
+        int InfoCount = 0);
 
     [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
     [JsonSerializable(typeof(PipeAnalysisSummary))]
@@ -462,6 +463,7 @@ public static partial class CommandLine
 
         int errorCount = 0;
         int warningCount = 0;
+        int infoCount = 0;
 
         foreach (CompilerBatchFileResult file in analysis.Files)
         {
@@ -471,6 +473,8 @@ public static partial class CommandLine
                     errorCount++;
                 else if (diagnostic.Severity == DiagnosticSeverity.Warning)
                     warningCount++;
+                else if (diagnostic.Severity == DiagnosticSeverity.Info)
+                    infoCount++;
             }
 
             if (file.AnalysisError is not null)
@@ -488,7 +492,8 @@ public static partial class CommandLine
                 warningCount,
                 pipelineError,
                 analysis.CompilationKey,
-                analysis.Profile),
+                analysis.Profile,
+                infoCount),
             PipeSummaryJsonContext.Default.PipeAnalysisSummary));
     }
 
@@ -616,6 +621,9 @@ public static partial class CommandLine
 
             foreach (DiagnosticInfo diagnostic in file.Diagnostics)
             {
+                if (diagnostic.Severity == DiagnosticSeverity.Hint)
+                    continue;
+
                 if (diagnostic.Severity == DiagnosticSeverity.Error || (warningsAsErrors && diagnostic.Severity == DiagnosticSeverity.Warning))
                     errorCount++;
                 else if (diagnostic.Severity == DiagnosticSeverity.Warning)
@@ -682,6 +690,9 @@ public static partial class CommandLine
         {
             foreach (DiagnosticInfo diagnostic in file.Diagnostics)
             {
+                if (diagnostic.Severity == DiagnosticSeverity.Hint)
+                    continue;
+
                 if (diagnostic.Severity == DiagnosticSeverity.Error || (warningsAsErrors && diagnostic.Severity == DiagnosticSeverity.Warning))
                     errorCount++;
                 else if (diagnostic.Severity == DiagnosticSeverity.Warning)

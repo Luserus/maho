@@ -183,8 +183,8 @@ public sealed class FinalFrontendFeaturesTests
         Assert.Contains(comp.Diagnostics, d => d.Code == "MH3004" && d.Severity == DiagnosticSeverity.Warning);
         Assert.Contains(comp.Diagnostics, d => d.Code == "MH3005" && d.Severity == DiagnosticSeverity.Warning && d.Message.Contains("unusedLocal"));
         Assert.DoesNotContain(comp.Diagnostics, d => d.Code == "MH3005" && d.Message.Contains("_ignoredLocal"));
-        Assert.Contains(comp.Diagnostics, d => d.Code == "MH4001" && d.Severity == DiagnosticSeverity.Info && d.Message.Contains("unusedParam"));
+        Assert.Contains(comp.Diagnostics, d => d.Code == "MH4001" && d.Severity == DiagnosticSeverity.Hint && d.Message.Contains("unusedParam"));
         Assert.DoesNotContain(comp.Diagnostics, d => d.Code == "MH4001" && d.Message.Contains("_ignoredParam"));
-        Assert.Contains(comp.Diagnostics, d => d.Code == "MH4002" && d.Severity == DiagnosticSeverity.Info && d.Message.Contains("overwritten"));
+        Assert.Contains(comp.Diagnostics, d => d.Code == "MH4002" && d.Severity == DiagnosticSeverity.Hint && d.Message.Contains("overwritten"));
     }
 }

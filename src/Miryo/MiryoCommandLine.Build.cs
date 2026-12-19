@@ -297,7 +297,7 @@ public static partial class MiryoCommandLine
                 stdout.WriteLine();
                 stdout.WriteLine($"build {FormatFailed("failed", useColors)} in {FormatElapsed(buildTimer.Elapsed)}");
                 stdout.WriteLine();
-                stdout.WriteLine("errors: 1, warnings: 0");
+                stdout.WriteLine("errors: 1, warnings: 0, info: 0");
                 stdout.Flush();
                 return 1;
             }
@@ -324,7 +324,7 @@ public static partial class MiryoCommandLine
                     stdout.WriteLine();
                     stdout.WriteLine($"build {FormatFailed("failed", useColors)} in {FormatElapsed(buildTimer.Elapsed)}");
                     stdout.WriteLine();
-                    stdout.WriteLine("errors: 1, warnings: 0");
+                    stdout.WriteLine("errors: 1, warnings: 0, info: 0");
                     stdout.Flush();
                     return 1;
                 }
@@ -343,7 +343,7 @@ public static partial class MiryoCommandLine
                 stdout.WriteLine();
                 stdout.WriteLine($"build {FormatFailed("failed", useColors)} in {FormatElapsed(buildTimer.Elapsed)}");
                 stdout.WriteLine();
-                stdout.WriteLine("errors: 1, warnings: 0");
+                stdout.WriteLine("errors: 1, warnings: 0, info: 0");
                 stdout.Flush();
 
                 return 1;
@@ -366,7 +366,7 @@ public static partial class MiryoCommandLine
                 stdout.WriteLine();
                 stdout.WriteLine($"build {FormatFailed("failed", useColors)} in {FormatElapsed(buildTimer.Elapsed)}");
                 stdout.WriteLine();
-                stdout.WriteLine("errors: 1, warnings: 0");
+                stdout.WriteLine("errors: 1, warnings: 0, info: 0");
                 stdout.Flush();
 
                 return 1;
@@ -406,7 +406,7 @@ public static partial class MiryoCommandLine
                     stdout.WriteLine();
                     stdout.WriteLine($"build {FormatFailed("failed", useColors)} in {FormatElapsed(buildTimer.Elapsed)}");
                     stdout.WriteLine();
-                    stdout.WriteLine("errors: 1, warnings: 0");
+                    stdout.WriteLine("errors: 1, warnings: 0, info: 0");
                     stdout.Flush();
                     return 1;
                 }
@@ -467,7 +467,7 @@ public static partial class MiryoCommandLine
                             stdout.WriteLine();
                             stdout.WriteLine($"build {FormatFailed("failed", useColors)} in {FormatElapsed(buildTimer.Elapsed)}");
                             stdout.WriteLine();
-                            stdout.WriteLine($"errors: {depResult.ErrorCount}, warnings: {depResult.WarningCount}");
+                            stdout.WriteLine($"errors: {depResult.ErrorCount}, warnings: {depResult.WarningCount}, info: {depResult.InfoCount}");
                             stdout.Flush();
                             return 1;
                         }
@@ -543,7 +543,7 @@ public static partial class MiryoCommandLine
                 stdout.WriteLine();
                 stdout.WriteLine($"build {FormatFailed("failed", useColors)} in {FormatElapsed(buildTimer.Elapsed)}");
                 stdout.WriteLine();
-                stdout.WriteLine("errors: 1, warnings: 0");
+                stdout.WriteLine("errors: 1, warnings: 0, info: 0");
                 stdout.Flush();
                 return 1;
             }
@@ -588,6 +588,7 @@ public static partial class MiryoCommandLine
             bool hasErrors = process.ExitCode != 0;
             int errorCount = hasErrors ? 1 : 0;
             int warningCount = 0;
+            int infoCount = 0;
             bool laterStagesNotImplemented = false;
             CompilerProfileReport? profileReport = null;
 
@@ -609,6 +610,9 @@ public static partial class MiryoCommandLine
 
                 if (root.TryGetProperty("warningCount", out JsonElement wc))
                     warningCount = wc.GetInt32();
+
+                if (root.TryGetProperty("infoCount", out JsonElement ic))
+                    infoCount = ic.GetInt32();
 
                 laterStagesNotImplemented = root.TryGetProperty("pipelineError", out JsonElement pipeline) &&
                     pipeline.ValueKind == JsonValueKind.String &&
@@ -676,7 +680,7 @@ public static partial class MiryoCommandLine
             stdout.WriteLine();
             stdout.WriteLine($"build {FormatStatus(buildSuccessful, useColors)} in {FormatElapsed(buildTimer.Elapsed)}");
             stdout.WriteLine();
-            stdout.WriteLine($"errors: {errorCount}, warnings: {warningCount}");
+            stdout.WriteLine($"errors: {errorCount}, warnings: {warningCount}, info: {infoCount}");
             stdout.Flush();
 
             return buildSuccessful ? 0 : 1;
@@ -693,7 +697,7 @@ public static partial class MiryoCommandLine
             stdout.WriteLine();
             stdout.WriteLine($"build {FormatFailed("failed", useColors)} in {FormatElapsed(buildTimer.Elapsed)}");
             stdout.WriteLine();
-            stdout.WriteLine("errors: 1, warnings: 0");
+            stdout.WriteLine("errors: 1, warnings: 0, info: 0");
             stdout.Flush();
 
             return 1;
@@ -938,6 +942,7 @@ public static partial class MiryoCommandLine
         int failedCount = 0;
         int totalErrors = 0;
         int totalWarnings = 0;
+        int totalInfos = 0;
         var compiledKeysByProjectFile = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var knownProjectsByFile = new Dictionary<string, MahoProject>(StringComparer.OrdinalIgnoreCase);
         foreach (var wp in workspace.Projects)
@@ -955,7 +960,7 @@ public static partial class MiryoCommandLine
         }
 
         var failedProjects = new HashSet<MahoProject>();
-        var projectDiagnostics = new List<(MahoProject Project, string Diagnostics, int Errors, int Warnings)>();
+        var projectDiagnostics = new List<(MahoProject Project, string Diagnostics, int Errors, int Warnings, int Infos)>();
         var collectedProfiles = showTimings ? new List<(CompilerProfileReport Profile, MiryoProjectTimings? Miryo)>() : null;
         long planningTicks = showTimings ? Stopwatch.GetElapsedTime(planningStart).Ticks : 0;
         long printTimingsTicks = 0;
@@ -1017,13 +1022,13 @@ public static partial class MiryoCommandLine
 
             if (!configValid)
             {
-                stdout.WriteLine($"Errors: {FormatFailed("1", useColors)}, Warnings: 0");
+                stdout.WriteLine($"Errors: {FormatFailed("1", useColors)}, Warnings: 0, Info: 0");
                 stdout.WriteLine();
                 failedCount++;
                 totalErrors++;
                 RecordWorkspaceStat(project, 0, 0, 1);
                 failedProjects.Add(project);
-                projectDiagnostics.Add((project, $"error: {configError}", 1, 0));
+                projectDiagnostics.Add((project, $"error: {configError}", 1, 0, 0));
                 continue;
             }
 
@@ -1036,13 +1041,13 @@ public static partial class MiryoCommandLine
 
             if (projMahoc is null)
             {
-                stdout.WriteLine($"Errors: {FormatFailed("1", useColors)}, Warnings: 0");
+                stdout.WriteLine($"Errors: {FormatFailed("1", useColors)}, Warnings: 0, Info: 0");
                 stdout.WriteLine();
                 failedCount++;
                 totalErrors++;
                 RecordWorkspaceStat(project, 0, 0, 1);
                 failedProjects.Add(project);
-                projectDiagnostics.Add((project, $"error: could not locate 'mahoc' for toolchain v{projToolchainVersion}", 1, 0));
+                projectDiagnostics.Add((project, $"error: could not locate 'mahoc' for toolchain v{projToolchainVersion}", 1, 0, 0));
                 continue;
             }
 
@@ -1081,11 +1086,13 @@ public static partial class MiryoCommandLine
 
             string errorText = compileResult.ErrorCount > 0 ? FormatFailed(compileResult.ErrorCount.ToString(), useColors) : "0";
             string warnText = compileResult.WarningCount > 0 ? (useColors ? $"{AnsiYellow}{compileResult.WarningCount}{AnsiReset}" : compileResult.WarningCount.ToString()) : "0";
-            stdout.WriteLine($"Errors: {errorText}, Warnings: {warnText}");
+            string infoText = compileResult.InfoCount > 0 ? (useColors ? $"{AnsiCyan}{compileResult.InfoCount}{AnsiReset}" : compileResult.InfoCount.ToString()) : "0";
+            stdout.WriteLine($"Errors: {errorText}, Warnings: {warnText}, Info: {infoText}");
             stdout.WriteLine();
 
             totalErrors += compileResult.ErrorCount;
             totalWarnings += compileResult.WarningCount;
+            totalInfos += compileResult.InfoCount;
 
             if (!compileResult.Success)
             {
@@ -1103,19 +1110,22 @@ public static partial class MiryoCommandLine
 
             if (!string.IsNullOrWhiteSpace(compileResult.Diagnostics))
             {
-                projectDiagnostics.Add((project, compileResult.Diagnostics, compileResult.ErrorCount, compileResult.WarningCount));
+                projectDiagnostics.Add((project, compileResult.Diagnostics, compileResult.ErrorCount, compileResult.WarningCount, compileResult.InfoCount));
             }
         }
 
         if (projectDiagnostics.Count > 0)
         {
             stdout.Flush();
-            foreach (var (proj, diags, errCount, warnCount) in projectDiagnostics)
+            foreach (var (proj, diags, errCount, warnCount, _) in projectDiagnostics)
             {
                 stderr.WriteLine();
+                string displayPath = FormatDisplayPath(proj.ProjectFilePath, useRelativePaths);
                 string header = errCount > 0
-                    ? $"compiler errors in '{FormatDisplayPath(proj.ProjectFilePath, useRelativePaths)}':"
-                    : $"compiler warnings in '{FormatDisplayPath(proj.ProjectFilePath, useRelativePaths)}':";
+                    ? $"compiler errors in '{displayPath}':"
+                    : warnCount > 0
+                        ? $"compiler warnings in '{displayPath}':"
+                        : $"compiler info in '{displayPath}':";
                 stderr.WriteLine(header);
                 stderr.WriteLine(diags.TrimEnd());
             }
@@ -1152,7 +1162,7 @@ public static partial class MiryoCommandLine
         stdout.WriteLine($"workspace build {statusFormatted} in {FormatElapsed(workspaceTimer.Elapsed)}");
         stdout.WriteLine();
         stdout.WriteLine($"succeeded: {succeededCount}, skipped: {skippedCount}, failed: {failedCount}");
-        stdout.WriteLine($"errors: {totalErrors}, warnings: {totalWarnings}");
+        stdout.WriteLine($"errors: {totalErrors}, warnings: {totalWarnings}, info: {totalInfos}");
         stdout.Flush();
 
         return allSuccess ? 0 : 1;

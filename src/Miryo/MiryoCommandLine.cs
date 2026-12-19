@@ -1054,6 +1054,7 @@ public static partial class MiryoCommandLine
     private const string AnsiRed = "\u001b[31;1m";
     private const string AnsiGreen = "\u001b[32;1m";
     private const string AnsiYellow = "\u001b[33;1m";
+    private const string AnsiCyan = "\u001b[36;1m";
 
     /// <summary> Determines whether ANSI color formatting is enabled based on <paramref name="colorMode"/>, stream redirection, and <c>NO_COLOR</c>. </summary>
     private static bool ShouldUseColors(string? colorMode) => colorMode switch
