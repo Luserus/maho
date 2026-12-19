@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using Maho.Resolution.Ownership;
 using Maho.Syntax;
 using Maho.Text;
 
@@ -19,6 +20,40 @@ internal sealed partial class SafetyAnalysisPass : ResolutionPass
     private SourceText? currentSource;
     private int unsafeDepth;
     private readonly HashSet<(int Start, int Length, SymbolHandle Target)> reportedSites = [];
+
+    /// <summary>
+    /// Incrementally checks <c>unsafeonly</c> rules and unused/redundant diagnostics (<c>MH3005</c>, <c>MH4001</c>, <c>MH4002</c>) for a single callable body.
+    /// </summary>
+    internal void CheckSingleBody(ResolutionContext ctx, Symbol callable, FunctionBlockBody body)
+    {
+        context = ctx;
+        currentSource = body.GetSource();
+        reportedSites.Clear();
+        int baseUnsafe = ctx.Options.GlobalUnsafeEnabled ? 1 : 0;
+
+        if (callable is FunctionSymbol fn)
+        {
+            unsafeDepth = (baseUnsafe > 0 || fn.Flags.HasFlag(FunctionFlags.Unsafe) || fn.Flags.HasFlag(FunctionFlags.UnsafeOnly)) ? 1 : 0;
+            CheckFunctionBody(body);
+            var ownership = new OwnershipTypeClassifier(ctx);
+            AnalyzeBodyUsage(fn.Parameters, fn.LocalVariables, body, checkParams: !fn.Flags.HasFlag(FunctionFlags.Exported), ownership);
+        }
+        else if (callable is MethodSymbol method)
+        {
+            unsafeDepth = (baseUnsafe > 0 || IsParentUnsafe(method.Parent) || method.Flags.HasFlag(FunctionFlags.Unsafe) || method.Flags.HasFlag(FunctionFlags.UnsafeOnly)) ? 1 : 0;
+            CheckFunctionBody(body);
+            bool isTraitOrOverride =
+                method.Flags.HasFlag(FunctionFlags.Override) ||
+                method.Flags.HasFlag(FunctionFlags.TraitScoped) ||
+                method.ExplicitTraitName is not null ||
+                (method.Parent is { } ph && ctx.GetTypeSymbol(ph) is { TypeKind: TypeKind.Trait });
+            var ownership = new OwnershipTypeClassifier(ctx);
+            AnalyzeBodyUsage(method.Parameters, method.LocalVariables, body, checkParams: !isTraitOrOverride, ownership);
+        }
+
+        unsafeDepth = 0;
+        currentSource = null;
+    }
 
     /// <summary>
     /// Validates that <c>unsafeonly</c> operations and trait conformances only appear inside active <c>unsafe</c> contexts across the compilation.

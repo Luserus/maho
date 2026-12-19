@@ -36,6 +36,23 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
     private TypeRef boolType = TypeRef.Unresolved;
     private int constValueDepth;
 
+    /// <summary>
+    /// Incrementally resolves expressions, types, and operator bindings for a single callable body.
+    /// </summary>
+    internal void ResolveSingleBody(ResolutionContext ctx, SymbolHandle callableHandle, FunctionBlockBody body, Scope bodyScope, TypeRef expectedReturnType)
+    {
+        context = ctx;
+        visitedBodies.Clear();
+        visitedDeclarations.Clear();
+        scopedNamespaceChains.Clear();
+        reportedUnresolvedNames.Clear();
+        uncollapsedLocals.Clear();
+        expectedExpressionTypes.Clear();
+        lambdaCapturedSymbols.Clear();
+        CacheIntrinsicHandles();
+        ResolveFunctionBody(body, bodyScope, callableHandle, expectedReturnType);
+    }
+
     /// <summary>Checks whether the specified type handle refers to a <c>const</c>-only type.</summary>
     private bool IsConstTypeOwner(SymbolHandle? typeHandle) =>
         typeHandle is { } h && context.GetTypeSymbol(h)?.Flags.HasFlag(TypeFlags.ConstOnly) == true;

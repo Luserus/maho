@@ -30,6 +30,19 @@ internal sealed class ControlFlowAnalysisPass : ResolutionPass
     private TypeRef boolType = TypeRef.Unresolved;
 
     /// <summary>
+    /// Incrementally rebuilds the CFG, reachability analysis (<c>MH3004</c>), and return/divergence check for a single callable body.
+    /// </summary>
+    internal void AnalyzeSingleBody(ResolutionContext ctx, SymbolHandle callableHandle, string name, TypeRef returnType, FunctionDeclaration decl, FunctionBlockBody body)
+    {
+        context = ctx;
+        CacheIntrinsicHandles();
+        var cfg = BuildCFG(body, callableHandle);
+        ctx.SetControlFlowGraph(callableHandle, cfg);
+        AnalyzeReachability(cfg, ctx);
+        VerifyReturnsAndDivergence(name, returnType, cfg, decl.Signature.Identifier.GetSpan() ?? default, decl.GetSource());
+    }
+
+    /// <summary>
     /// Executes Pass 6: builds CFGs, runs reachability analysis, and collapses unconstrained globals/fields.
     /// </summary>
     /// <param name="context">The active resolution context containing discovered symbols and ASTs.</param>

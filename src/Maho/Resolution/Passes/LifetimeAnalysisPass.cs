@@ -12,6 +12,15 @@ namespace Maho.Resolution.Passes;
 internal sealed class LifetimeAnalysisPass : ResolutionPass
 {
     /// <summary>
+    /// Incrementally runs ownership, move, borrow, escape, and drop analysis on a single callable body.
+    /// </summary>
+    internal static void AnalyzeSingleBody(ResolutionContext context, FunctionBlockBody body, Scope bodyScope, SymbolHandle callableHandle)
+    {
+        var sharedOwnership = new OwnershipTypeClassifier(context);
+        AnalyzeBody(context, body, bodyScope, callableHandle, sharedOwnership);
+    }
+
+    /// <summary>
     /// Runs ownership analysis after expression resolution has supplied types, symbols, call
     /// targets, receiver modes, and the ordinary control-flow diagnostics.
     /// </summary>

@@ -30,6 +30,27 @@ internal sealed class ConstAnalysisPass : ResolutionPass
     private readonly Stack<SyntaxNode> activeConstRootStack = new();
 
     /// <summary>
+    /// Incrementally validates <c>const</c> boundaries and folds compile-time subexpressions inside a single callable body.
+    /// </summary>
+    internal void CheckSingleBody(ResolutionContext ctx, Symbol callable, FunctionBlockBody body)
+    {
+        context = ctx;
+        ownership = new OwnershipTypeClassifier(ctx);
+        constContextDepth = 0;
+        constOnlyDepth = 0;
+        activeConstBlockScopes.Clear();
+        reportedSpans.Clear();
+        invalidConstNodes.Clear();
+        activeConstRootStack.Clear();
+        currentSource = body.GetSource();
+        currentFunction = callable as FunctionSymbol;
+        currentMethod = callable as MethodSymbol;
+        CheckFunctionBody(body);
+        currentFunction = null;
+        currentMethod = null;
+    }
+
+    /// <summary>
     /// Executes the merged pre-CFG compile-time <c>const</c> phase:
     /// (1) boundary validation, (2) constant folding &amp; <c>MahoConstEvaluator</c> evaluation
     /// (skipping expressions/bodies with boundary errors), and (3) post-fold reusable type validation.

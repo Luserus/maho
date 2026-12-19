@@ -56,6 +56,18 @@ internal sealed partial class DiagnosticsManager
             diagnostics.Add(diagnostic);
     }
 
+    /// <summary> Removes previously reported diagnostics originating from <paramref name="source"/> within <paramref name="span"/>. </summary>
+    public void RemoveInSpan(SourceText source, TextSpan span)
+    {
+        lock (gate)
+        {
+            diagnostics.RemoveAll(d =>
+                ReferenceEquals(d.Source, source) &&
+                d.Span.Start >= span.Start &&
+                d.Span.End <= span.End);
+        }
+    }
+
     /// <summary> Reports an error diagnostic using the shared internal model. </summary>
     public void ReportError(string code, string message, TextSpan span, SourceText? source = null) =>
         Report(new Diagnostic(code, message, span, DiagnosticKind.Error, source: source ?? defaultSource));

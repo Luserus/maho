@@ -43,6 +43,37 @@ internal sealed class Scope
 
     public static Scope GlobalScope { get; } = new Scope(null);
 
+    /// <summary>
+    /// Removes discovered local variables and labels from this callable scope (while keeping parameters and
+    /// generic parameters intact) so a body can be incrementally re-discovered.
+    /// </summary>
+    internal void ClearBodyLocals()
+    {
+        List<SymbolHandle>? toRemove = null;
+        foreach (var (handle, sym) in Symbols)
+        {
+            if (sym.Kind is SymbolKind.Variable or SymbolKind.Label)
+            {
+                toRemove ??= [];
+                toRemove.Add(handle);
+            }
+        }
+        if (toRemove is null)
+            return;
+
+        foreach (var handle in toRemove)
+        {
+            var sym = Symbols[handle];
+            Symbols.Remove(handle);
+            if (SymbolsByName.TryGetValue(sym.Name, out var list))
+            {
+                list.Remove(sym);
+                if (list.Count == 0)
+                    SymbolsByName.Remove(sym.Name);
+            }
+        }
+    }
+
     /// <summary> Owning declaration symbol handle bound to this scope, if any. </summary>
     internal SymbolHandle? OwnerSymbol { get; set; }
 

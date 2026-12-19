@@ -278,6 +278,16 @@ internal sealed partial class SymbolDiscoveryPass
 
 
     /// <summary>
+    /// Incrementally re-discovers local variables, labels, and nested block scopes for a single callable body.
+    /// </summary>
+    internal void RediscoverSingleBody(ResolutionContext ctx, SymbolHandle callableHandle, FunctionBlockBody body, Scope bodyScope)
+    {
+        context = ctx;
+        bodyScope.ClearBodyLocals();
+        ResolveFunctionBody(body, bodyScope, callableHandle, callableHandle.Kind == SymbolKind.Method ? callableHandle : null);
+    }
+
+    /// <summary>
     /// Resolves all local declarations and nested expression scopes within a block <see cref="FunctionBody"/>.
     /// </summary>
     private void ResolveFunctionBody(FunctionBody body, Scope scope, SymbolHandle containingSymbol, SymbolHandle? containingMethod)

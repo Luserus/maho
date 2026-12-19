@@ -11,7 +11,7 @@ namespace Maho.Resolution;
 
 internal sealed partial class ResolutionContext
 {
-    public IReadOnlyList<SyntaxTree> SyntaxTrees { get; }
+    public IReadOnlyList<SyntaxTree> SyntaxTrees { get; internal set; }
     public ResolvedTree ResolvedTree { get; }
     public DiagnosticsManager Diagnostics { get; }
 
@@ -254,6 +254,78 @@ internal sealed partial class ResolutionContext
     public bool TryGetOwnershipFacts(SymbolHandle handle, out OwnershipFacts? facts) =>
         ownershipFacts.TryGetValue(handle, out facts);
 
+    /// <summary> Evicts all cached per-node and per-callable semantic state belonging to an old function/method body span. </summary>
+    internal void ClearCallableBodyState(SymbolHandle callableHandle, SourceText oldSource, TextSpan oldBodySpan, string filePath)
+    {
+        ResolvedTree.RemoveInSpan(oldSource, oldBodySpan);
+        Diagnostics.RemoveInSpan(oldSource, oldBodySpan);
+        controlFlowGraphs.Remove(callableHandle);
+        ownershipFacts.Remove(callableHandle);
+
+        RemoveExpressionsInSpan(expressionTypes, oldSource, oldBodySpan);
+        if (treeExpressionTypes.TryGetValue(filePath, out var perTreeExprs))
+            RemoveExpressionsInSpan(perTreeExprs, oldSource, oldBodySpan);
+
+        RemoveNodesInSpan(SyntaxScopes, oldSource, oldBodySpan);
+        RemoveNodesInSpan(nodeSyntaxContexts, oldSource, oldBodySpan);
+        RemoveExpressionsInSpan(literalInfos, oldSource, oldBodySpan);
+        if (treeLiteralInfos.TryGetValue(filePath, out var perTreeLits))
+            RemoveExpressionsInSpan(perTreeLits, oldSource, oldBodySpan);
+        RemoveExpressionsInSpan(constantValues, oldSource, oldBodySpan);
+        if (treeNodeSymbols.TryGetValue(filePath, out var perTreeSyms))
+            RemoveNodesInSpan(perTreeSyms, oldSource, oldBodySpan);
+    }
+
+    private static void RemoveExpressionsInSpan<TKey, TValue>(Dictionary<TKey, TValue> dict, SourceText source, TextSpan bodySpan)
+        where TKey : Expression
+    {
+        if (dict.Count == 0)
+            return;
+
+        List<TKey>? toRemove = null;
+        foreach (var key in dict.Keys)
+        {
+            if (ReferenceEquals(key.GetSource(), source) &&
+                key.GetSpan() is { } span &&
+                span.Start >= bodySpan.Start &&
+                span.End <= bodySpan.End)
+            {
+                toRemove ??= [];
+                toRemove.Add(key);
+            }
+        }
+        if (toRemove is not null)
+        {
+            foreach (var key in toRemove)
+                dict.Remove(key);
+        }
+    }
+
+    private static void RemoveNodesInSpan<TKey, TValue>(Dictionary<TKey, TValue> dict, SourceText source, TextSpan bodySpan)
+        where TKey : SyntaxNode
+    {
+        if (dict.Count == 0)
+            return;
+
+        List<TKey>? toRemove = null;
+        foreach (var key in dict.Keys)
+        {
+            if (ReferenceEquals(key.GetSource(), source) &&
+                key.GetSpan() is { } span &&
+                span.Start >= bodySpan.Start &&
+                span.End <= bodySpan.End)
+            {
+                toRemove ??= [];
+                toRemove.Add(key);
+            }
+        }
+        if (toRemove is not null)
+        {
+            foreach (var key in toRemove)
+                dict.Remove(key);
+        }
+    }
+
     /// <summary> Associates a syntax node with its macro hygiene <see cref="SyntaxContextId"/>. </summary>
     public void RegisterSyntaxContext(SyntaxNode node, SyntaxContextId syntaxContext) => nodeSyntaxContexts[node] = syntaxContext;
 
@@ -374,6 +446,12 @@ internal sealed partial class ResolutionContext
 
     /// <summary>Optional opt-in profiler collecting per-pass and sub-stage timings when <see cref="CompilationOptions.Profile"/> is enabled.</summary>
     internal CompilationProfiler? Profiler { get; set; }
+
+    /// <summary>Cached per-file signature and callable body fingerprints for signature-based incremental body re-resolution.</summary>
+    internal Dictionary<string, Incremental.FileFingerprint>? FileFingerprints { get; set; }
+
+    /// <summary>Maps eligible callable keys to their live symbol handles for surgical body re-resolution.</summary>
+    internal Dictionary<Incremental.CallableBodyKey, SymbolHandle>? CallableBodyHandles { get; set; }
 
     /// <summary>Module-level attributes collected from <c>[module: ...]</c> lists across all compilation units.</summary>
     internal List<(AttributeApplication Application, Scope Scope)> ModuleAttributes { get; } = [];

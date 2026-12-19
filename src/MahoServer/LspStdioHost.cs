@@ -1034,8 +1034,10 @@ public sealed class LspStdioHost
 
         string kindStr = item.TryGetProperty("kind", out var k) ? (k.GetString() ?? "variable") : "variable";
         string? detail = item.TryGetProperty("detail", out var det) ? det.GetString() : null;
-        var spanElem = item.GetProperty("span");
-        var selElem = item.TryGetProperty("selectionSpan", out var sel) ? sel : spanElem;
+        if (!item.TryGetProperty("span", out var spanElem) || spanElem.ValueKind != JsonValueKind.Object)
+            return null;
+
+        var selElem = item.TryGetProperty("selectionSpan", out var sel) && sel.ValueKind == JsonValueKind.Object ? sel : spanElem;
         var range = ToLspRange(spanElem);
         var selRange = IsSpanContainedIn(selElem, spanElem) ? ToLspRange(selElem) : range.DeepClone();
 
@@ -1059,11 +1061,12 @@ public sealed class LspStdioHost
         var obj = new JsonObject
         {
             ["name"] = name,
-            ["detail"] = detail,
             ["kind"] = lspKind,
             ["range"] = range,
             ["selectionRange"] = selRange
         };
+        if (!string.IsNullOrEmpty(detail))
+            obj["detail"] = detail;
         if (children is not null)
             obj["children"] = children;
         return obj;

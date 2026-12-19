@@ -1213,7 +1213,7 @@ public class ToolingQueryTests : IDisposable
         var (tpL, tpC) = PosAfter(code, "Compare<");
         var tpHover = model.GetHover(tpL, tpC);
         Assert.NotNull(tpHover);
-        Assert.Equal("(type parameter) T where T : Printable", tpHover!.DisplayString);
+        Assert.Equal("(type parameter) T where T : Printable, Sized, Struct, Unmanaged", tpHover!.DisplayString);
     }
 
     [Fact]

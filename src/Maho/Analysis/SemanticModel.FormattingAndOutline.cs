@@ -194,14 +194,50 @@ public sealed partial class SemanticModel
         return sb.ToString();
     }
 
-    /// <summary> Formats a generic type parameter and its constraint clause for hover display. </summary>
+    /// <summary> Formats a generic type parameter and all active explicit, implicit, and lifetime constraints for hover display. </summary>
     private string FormatGenericParameterHover(GenericParameterSymbol gp)
     {
-        string clause = FormatWhereClauseForParameter(gp);
+        var ctx = Compilation.Context;
+        var bounds = new List<string>();
+        var seenHandles = new HashSet<SymbolHandle>();
+
+        foreach (var c in gp.Constraints)
+        {
+            if (c.IsError || c.IsUnresolved)
+                continue;
+            if (c.IsResolved && c.Handle is { } ch)
+                seenHandles.Add(ch);
+            bounds.Add(FormatHoverType(c));
+        }
+
+        if (gp.ParameterKind == GenericParameterKind.Type)
+        {
+            void AddImplicit(IntrinsicTypeKind kind)
+            {
+                if (ctx.DiscoveredIntrinsics.TryGet(kind, out var h) && seenHandles.Add(h))
+                {
+                    if (ctx.GetSymbol(h) is { } sym)
+                        bounds.Add(ResolutionContext.GetQualifiedSymbolName(sym, ctx, includeModule: true));
+                }
+            }
+
+            if (gp.RequiresSized(ctx))
+                AddImplicit(IntrinsicTypeKind.Sized);
+            if (gp.RequiresStruct(ctx))
+                AddImplicit(IntrinsicTypeKind.Struct);
+            if (gp.RequiresUnmanaged(ctx))
+                AddImplicit(IntrinsicTypeKind.Unmanaged);
+            if (gp.RequiresManaged(ctx))
+                AddImplicit(IntrinsicTypeKind.Managed);
+        }
+
+        foreach (var lt in gp.OutlivesLifetimes)
+            bounds.Add(lt.ToString());
+
         string sig = FormatGenericParameterSignature(gp);
-        return string.IsNullOrEmpty(clause)
+        return bounds.Count == 0
             ? $"(type parameter) {sig}"
-            : $"(type parameter) {sig} {clause}";
+            : $"(type parameter) {sig} where {gp.Name.Text} : {string.Join(", ", bounds)}";
     }
 
     /// <summary> Formats space-separated <c>where</c> constraint clauses for all constrained generic parameters. </summary>
@@ -430,6 +466,20 @@ public sealed partial class SemanticModel
         return false;
     }
 
+    /// <summary> Extracts exact source text for a syntax node (e.g. type annotation) instead of its CLR class name. </summary>
+    private string? FormatSyntaxText(SyntaxNode? node)
+    {
+        if (node is null)
+            return null;
+        if (node.GetSpan() is { } span && span.Length > 0)
+        {
+            var src = node.GetSource() ?? SyntaxTree.SourceText;
+            if (span.Start >= 0 && span.End <= src.Length)
+                return src.ToString(span).Trim();
+        }
+        return null;
+    }
+
     /// <summary> Extracts a plain dot-joined text representation from a <see cref="NamedSyntax"/> node. </summary>
     private static string GetNameText(NamedSyntax? name) => name switch
     {
@@ -516,7 +566,7 @@ public sealed partial class SemanticModel
                         var fn = topFn.Function;
                         var span = fn.GetSpan() ?? default;
                         var nameSpan = fn.Signature.Identifier.GetSpan() ?? span;
-                        AddDocumentSymbol(results, GetNameText(fn.Signature.Identifier), "function", span, nameSpan, fn.Signature.ReturnType?.ToString());
+                        AddDocumentSymbol(results, GetNameText(fn.Signature.Identifier), "function", span, nameSpan, FormatSyntaxText(fn.Signature.ReturnType));
                         break;
                     }
                 case TopLevelVariableDeclaration topVar:
@@ -524,7 +574,7 @@ public sealed partial class SemanticModel
                         var varDecl = topVar.Declaration;
                         var span = varDecl.GetSpan() ?? default;
                         var nameSpan = varDecl.Declarator.Identifier.GetSpan() ?? span;
-                        AddDocumentSymbol(results, GetNameText(varDecl.Declarator.Identifier), "variable", span, nameSpan, varDecl.Type?.ToString());
+                        AddDocumentSymbol(results, GetNameText(varDecl.Declarator.Identifier), "variable", span, nameSpan, FormatSyntaxText(varDecl.Type));
                         break;
                     }
                 case TopLevelConstantDeclaration topConst:
@@ -532,7 +582,7 @@ public sealed partial class SemanticModel
                         var cd = topConst.Declaration;
                         var span = cd.GetSpan() ?? default;
                         var nameSpan = cd.Identifier.GetSpan() ?? span;
-                        AddDocumentSymbol(results, GetNameText(cd.Identifier), "constant", span, nameSpan, cd.Type?.ToString());
+                        AddDocumentSymbol(results, GetNameText(cd.Identifier), "constant", span, nameSpan, FormatSyntaxText(cd.Type));
                         break;
                     }
                 case TopLevelMacroDeclaration topMacro:
@@ -546,7 +596,7 @@ public sealed partial class SemanticModel
                         var ad = topAlias.Alias;
                         var span = ad.GetSpan() ?? default;
                         var nameSpan = ad.Name.GetSpan() ?? span;
-                        AddDocumentSymbol(results, GetNameText(ad.Name), "type", span, nameSpan, ad.Target?.ToString());
+                        AddDocumentSymbol(results, GetNameText(ad.Name), "type", span, nameSpan, FormatSyntaxText(ad.Target));
                         break;
                     }
                 case TopLevelExtensionDeclaration topExt:
@@ -556,7 +606,7 @@ public sealed partial class SemanticModel
                         var nameSpan = ed.TargetType.GetSpan() ?? span;
                         var children = new List<DocumentSymbolInfo>();
                         ExtractTypeBodyMembers(ed.Body, children);
-                        var targetText = ed.TargetType.ToString();
+                        var targetText = FormatSyntaxText(ed.TargetType) ?? string.Empty;
                         var extName = string.IsNullOrWhiteSpace(targetText) ? string.Empty : $"extension {targetText}";
                         AddDocumentSymbol(results, extName, "struct", span, nameSpan, null, children);
                         break;
@@ -600,7 +650,7 @@ public sealed partial class SemanticModel
             foreach (var variant in unionBody.Variants)
             {
                 var vSpan = variant.GetSpan() ?? default;
-                AddDocumentSymbol(children, variant.Name.Value, "enumMember", vSpan, variant.Name.Span, variant.Type?.ToString());
+                AddDocumentSymbol(children, variant.Name.Value, "enumMember", vSpan, variant.Name.Span, FormatSyntaxText(variant.Type));
             }
             ExtractMemberListSymbols(unionBody.Members, children);
         }
@@ -626,7 +676,7 @@ public sealed partial class SemanticModel
                         var fn = memFn.Function;
                         var mSpan = fn.GetSpan() ?? default;
                         var mNameSpan = fn.Signature.Identifier.GetSpan() ?? mSpan;
-                        AddDocumentSymbol(children, GetNameText(fn.Signature.Identifier), "method", mSpan, mNameSpan, fn.Signature.ReturnType?.ToString());
+                        AddDocumentSymbol(children, GetNameText(fn.Signature.Identifier), "method", mSpan, mNameSpan, FormatSyntaxText(fn.Signature.ReturnType));
                         break;
                     }
                 case MemberFieldDeclaration memFld:
@@ -634,14 +684,14 @@ public sealed partial class SemanticModel
                         var fld = memFld.Declaration;
                         var fSpan = fld.GetSpan() ?? default;
                         var fNameSpan = fld.Declarator.Identifier.GetSpan() ?? fSpan;
-                        AddDocumentSymbol(children, GetNameText(fld.Declarator.Identifier), "field", fSpan, fNameSpan, fld.Type?.ToString());
+                        AddDocumentSymbol(children, GetNameText(fld.Declarator.Identifier), "field", fSpan, fNameSpan, FormatSyntaxText(fld.Type));
                         break;
                     }
                 case MemberPropertyDeclaration memProp:
                     {
                         var pSpan = memProp.GetSpan() ?? default;
                         var pNameSpan = memProp.Identifier.GetSpan() ?? pSpan;
-                        AddDocumentSymbol(children, GetNameText(memProp.Identifier), "property", pSpan, pNameSpan, memProp.Type.ToString());
+                        AddDocumentSymbol(children, GetNameText(memProp.Identifier), "property", pSpan, pNameSpan, FormatSyntaxText(memProp.Type));
                         break;
                     }
                 case MemberConstantDeclaration memConst:
@@ -649,7 +699,7 @@ public sealed partial class SemanticModel
                         var cd = memConst.Declaration;
                         var cSpan = cd.GetSpan() ?? default;
                         var cNameSpan = cd.Identifier.GetSpan() ?? cSpan;
-                        AddDocumentSymbol(children, GetNameText(cd.Identifier), "constant", cSpan, cNameSpan, cd.Type?.ToString());
+                        AddDocumentSymbol(children, GetNameText(cd.Identifier), "constant", cSpan, cNameSpan, FormatSyntaxText(cd.Type));
                         break;
                     }
                 case MemberMacroDeclaration memMacro:

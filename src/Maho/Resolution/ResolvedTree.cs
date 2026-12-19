@@ -266,6 +266,77 @@ internal sealed class ResolvedTree
     /// <summary> Returns <see langword="true"/> if the call expression invokes an unbound type-qualified method. </summary>
     public bool IsUnboundTypeMethodCall(CallExpression call) => unboundTypeMethodCalls.Contains(call);
 
+    /// <summary> Removes all resolved bindings whose syntax node originates from <paramref name="source"/> within <paramref name="bodySpan"/>. </summary>
+    public void RemoveInSpan(Maho.Text.SourceText source, Maho.Text.TextSpan bodySpan)
+    {
+        RemoveWhere(references, source, bodySpan);
+        RemoveWhere(secondaryReferences, source, bodySpan);
+        RemoveWhere(arrowOperatorReferences, source, bodySpan);
+        RemoveWhere(arrowOperatorHops, source, bodySpan);
+        RemoveWhere(arrowTargetTypes, source, bodySpan);
+        RemoveWhere(allocationOperatorReferences, source, bodySpan);
+        RemoveWhere(conformances, source, bodySpan);
+        RemoveWhere(resolvedTypes, source, bodySpan);
+        RemoveWhere(tupleElementAccesses, source, bodySpan);
+        RemoveWhere(packIndexAccesses, source, bodySpan);
+        RemoveWhere(genericIndexOperators, source, bodySpan);
+        RemoveWhere(constIfBranchDecisions, source, bodySpan);
+        RemoveWhere(constForElements, source, bodySpan);
+        RemoveWhere(inheritedMethodSpecializations, source, bodySpan);
+        RemoveSetWhere(boundMethodCalls, source, bodySpan);
+        RemoveSetWhere(unboundTypeMethodCalls, source, bodySpan);
+    }
+
+    private static bool IsInSpan(SyntaxNode node, Maho.Text.SourceText source, Maho.Text.TextSpan bodySpan) =>
+        ReferenceEquals(node.GetSource(), source) &&
+        node.GetSpan() is { } span &&
+        span.Start >= bodySpan.Start &&
+        span.End <= bodySpan.End;
+
+    private static void RemoveWhere<TKey, TValue>(Dictionary<TKey, TValue> dict, Maho.Text.SourceText source, Maho.Text.TextSpan bodySpan)
+        where TKey : SyntaxNode
+    {
+        if (dict.Count == 0)
+            return;
+
+        List<TKey>? toRemove = null;
+        foreach (var key in dict.Keys)
+        {
+            if (IsInSpan(key, source, bodySpan))
+            {
+                toRemove ??= [];
+                toRemove.Add(key);
+            }
+        }
+        if (toRemove is not null)
+        {
+            foreach (var key in toRemove)
+                dict.Remove(key);
+        }
+    }
+
+    private static void RemoveSetWhere<TKey>(HashSet<TKey> set, Maho.Text.SourceText source, Maho.Text.TextSpan bodySpan)
+        where TKey : SyntaxNode
+    {
+        if (set.Count == 0)
+            return;
+
+        List<TKey>? toRemove = null;
+        foreach (var key in set)
+        {
+            if (IsInSpan(key, source, bodySpan))
+            {
+                toRemove ??= [];
+                toRemove.Add(key);
+            }
+        }
+        if (toRemove is not null)
+        {
+            foreach (var key in toRemove)
+                set.Remove(key);
+        }
+    }
+
     /// <summary> Clears all resolved syntax-to-symbol bindings. </summary>
     public void Clear()
     {

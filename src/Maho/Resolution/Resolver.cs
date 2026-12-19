@@ -133,11 +133,50 @@ internal sealed class Resolver
             }
         }
 
+        if (!isPhase1Staging)
+            PopulateIncrementalFingerprints(context);
+
         return context;
     }
 
+    private static void PopulateIncrementalFingerprints(ResolutionContext context)
+    {
+        var declToHandle = new Dictionary<FunctionDeclaration, SymbolHandle>(ReferenceEqualityComparer.Instance);
+        foreach (var fn in context.FunctionSymbols)
+        {
+            if (fn.Syntax is not null)
+                declToHandle[fn.Syntax] = ResolutionContext.GetHandle(fn);
+        }
+        foreach (var method in context.MethodSymbols)
+        {
+            if (method.Syntax is not null)
+                declToHandle[method.Syntax] = ResolutionContext.GetHandle(method);
+        }
+
+        var fingerprints = new Dictionary<string, Incremental.FileFingerprint>(context.SyntaxTrees.Count, System.StringComparer.OrdinalIgnoreCase);
+        var bodyHandles = new Dictionary<Incremental.CallableBodyKey, SymbolHandle>();
+
+        foreach (var tree in context.SyntaxTrees)
+        {
+            if (tree.ContainsMacroSyntax || tree.WasMacroExpanded)
+                continue;
+
+            var fp = Incremental.FileSignatureHasher.Compute(tree);
+            fingerprints[tree.FilePath] = fp;
+            foreach (var (key, entry) in fp.Callables)
+            {
+                if (declToHandle.TryGetValue(entry.Declaration, out var handle))
+                    bodyHandles[key] = handle;
+            }
+        }
+
+        context.FileFingerprints = fingerprints;
+        context.CallableBodyHandles = bodyHandles;
+    }
+
     /// <summary>
-    /// Executes incremental resolution reusing prior symbols and bindings when possible.
+    /// Executes incremental resolution reusing prior symbols and bindings when only eligible
+    /// non-<c>const</c>, non-macro function/method bodies changed; otherwise falls back to full <see cref="Resolve"/>.
     /// </summary>
     public ResolutionContext ResolveIncremental(
         IReadOnlyList<SyntaxTree> syntaxTrees,
@@ -148,7 +187,175 @@ internal sealed class Resolver
         CompilationOptions? options = null,
         CompilationProfiler? profiler = null)
     {
+        if (TryResolveBodiesIncremental(syntaxTrees, changedPaths, referencedProjects, cachedCompilation, options, profiler, out var updated))
+            return updated;
+
+        profiler?.Record("Incremental.Bailout", "semantic", 0);
         return Resolve(syntaxTrees, referencedProjects, diagnostics: diagnostics, options: options, profiler: profiler);
+    }
+
+    private bool TryResolveBodiesIncremental(
+        IReadOnlyList<SyntaxTree> syntaxTrees,
+        HashSet<string> changedPaths,
+        IReadOnlyList<ResolutionContext>? referencedProjects,
+        Compilation? cachedCompilation,
+        CompilationOptions? options,
+        CompilationProfiler? profiler,
+        [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out ResolutionContext? updatedContext)
+    {
+        updatedContext = null;
+        if (cachedCompilation?.Context is not { } cached ||
+            cached.FileFingerprints is not { } oldFingerprints ||
+            cached.CallableBodyHandles is not { } bodyHandles ||
+            changedPaths.Count == 0)
+        {
+            return false;
+        }
+
+        if (options is not null && cachedCompilation.Options.RequiresReanalysis(options))
+            return false;
+
+        if (syntaxTrees.Count != cached.SyntaxTrees.Count)
+            return false;
+
+        int newRefCount = referencedProjects?.Count ?? 0;
+        if (newRefCount != cached.ReferencedProjects.Count)
+            return false;
+        if (referencedProjects is not null)
+        {
+            for (int i = 0; i < newRefCount; i++)
+            {
+                if (!ReferenceEquals(referencedProjects[i], cached.ReferencedProjects[i]))
+                    return false;
+            }
+        }
+
+        long hashStart = profiler is not null ? Stopwatch.GetTimestamp() : 0;
+        var dirtyEntries = new List<(SyntaxTree NewTree, Incremental.FileFingerprint NewFp, Incremental.CallableBodyKey Key, FunctionDeclaration NewDecl, string NewBodyHash, Maho.Text.TextSpan OldBodySpan, Symbol Callable, SymbolHandle Handle)>();
+        var changedFingerprints = new Dictionary<string, Incremental.FileFingerprint>(System.StringComparer.OrdinalIgnoreCase);
+
+        foreach (var tree in syntaxTrees)
+        {
+            if (!changedPaths.Contains(tree.FilePath))
+                continue;
+
+            if (tree.ContainsMacroSyntax || tree.WasMacroExpanded || tree.SyntaxDiagnostics.HasErrors)
+                return false;
+
+            if (!oldFingerprints.TryGetValue(tree.FilePath, out var oldFp))
+                return false;
+
+            var newFp = Incremental.FileSignatureHasher.Compute(tree);
+            if (!string.Equals(newFp.SignatureHash, oldFp.SignatureHash, System.StringComparison.Ordinal))
+                return false;
+
+            if (newFp.Callables.Count != oldFp.Callables.Count)
+                return false;
+
+            foreach (var (key, newEntry) in newFp.Callables)
+            {
+                if (!oldFp.Callables.TryGetValue(key, out var oldEntry))
+                    return false;
+
+                if (string.Equals(newEntry.BodyHash, oldEntry.BodyHash, System.StringComparison.Ordinal) &&
+                    newEntry.BodySpan.Start == oldEntry.BodySpan.Start &&
+                    newEntry.BodySpan.End == oldEntry.BodySpan.End)
+                {
+                    continue;
+                }
+
+                if (!bodyHandles.TryGetValue(key, out var handle))
+                    return false;
+
+                var sym = cached.GetSymbol(handle);
+                if (sym is not FunctionSymbol and not MethodSymbol)
+                    return false;
+
+                if (sym is FunctionSymbol fn && (fn.Flags.HasFlag(FunctionFlags.Const) || fn.Flags.HasFlag(FunctionFlags.ConstOnly) || fn.Flags.HasFlag(FunctionFlags.Intrinsic) || fn.Flags.HasFlag(FunctionFlags.Extern)))
+                    return false;
+                if (sym is MethodSymbol m && (m.Flags.HasFlag(FunctionFlags.Const) || m.Flags.HasFlag(FunctionFlags.ConstOnly) || m.Flags.HasFlag(FunctionFlags.Intrinsic) || m.Flags.HasFlag(FunctionFlags.Extern)))
+                    return false;
+
+                dirtyEntries.Add((tree, newFp, key, newEntry.Declaration, newEntry.BodyHash, oldEntry.BodySpan, sym, handle));
+            }
+
+            changedFingerprints[tree.FilePath] = newFp;
+        }
+
+        if (profiler is not null)
+            profiler.Record("Incremental.SignatureHash", "semantic", Stopwatch.GetTimestamp() - hashStart);
+
+        if (dirtyEntries.Count == 0)
+            return false;
+
+        // Commit in-place: swap trees, evict stale state for dirty bodies, and re-run Passes 5-10 on each dirty body only.
+        long resetStart = profiler is not null ? Stopwatch.GetTimestamp() : 0;
+        cached.SyntaxTrees = syntaxTrees;
+        foreach (var (path, fp) in changedFingerprints)
+            oldFingerprints[path] = fp;
+
+        var prepared = new List<(string FilePath, SymbolHandle Handle, Symbol Callable, FunctionDeclaration Decl, FunctionBlockBody Body, Scope BodyScope, TypeRef ReturnType, string Name)>(dirtyEntries.Count);
+        var discoveryPass = new SymbolDiscoveryPass();
+
+        foreach (var entry in dirtyEntries)
+        {
+            var oldSyntax = entry.Callable is FunctionSymbol fnOld ? fnOld.Syntax : ((MethodSymbol)entry.Callable).Syntax;
+            var oldSource = oldSyntax?.Body?.GetSource();
+            var oldBodySpan = entry.OldBodySpan;
+            var newBody = (FunctionBlockBody)entry.NewDecl.Body!;
+
+            if (oldSource is not null)
+                cached.ClearCallableBodyState(entry.Handle, oldSource, oldBodySpan, entry.NewTree.FilePath);
+
+            var ownedScope = entry.Callable.EnclosingScope.ChildScopes.TryGetValue(entry.Handle, out var sc)
+                ? sc
+                : entry.Callable.EnclosingScope;
+
+            if (entry.Callable is FunctionSymbol fn)
+            {
+                fn.LocalVariables.Clear();
+                fn.Syntax = entry.NewDecl;
+                cached.CurrentTreeFilePath = entry.NewTree.FilePath;
+                discoveryPass.RediscoverSingleBody(cached, entry.Handle, newBody, ownedScope);
+                prepared.Add((entry.NewTree.FilePath, entry.Handle, fn, entry.NewDecl, newBody, ownedScope, fn.ReturnType, fn.Name.Text));
+            }
+            else if (entry.Callable is MethodSymbol method)
+            {
+                method.LocalVariables.Clear();
+                method.Syntax = entry.NewDecl;
+                cached.CurrentTreeFilePath = entry.NewTree.FilePath;
+                discoveryPass.RediscoverSingleBody(cached, entry.Handle, newBody, ownedScope);
+                prepared.Add((entry.NewTree.FilePath, entry.Handle, method, entry.NewDecl, newBody, ownedScope, method.ReturnType, method.Name.Text));
+            }
+        }
+
+        if (profiler is not null)
+            profiler.Record("Incremental.BodyReset", "semantic", Stopwatch.GetTimestamp() - resetStart);
+
+        long passStart = profiler is not null ? Stopwatch.GetTimestamp() : 0;
+        var exprPass = new ExpressionResolutionPass();
+        var visPass = new VisibilityAnalysisPass();
+        var constPass = new ConstAnalysisPass();
+        var cfgPass = new ControlFlowAnalysisPass();
+        var safetyPass = new SafetyAnalysisPass();
+
+        foreach (var item in prepared)
+        {
+            cached.CurrentTreeFilePath = item.FilePath;
+            exprPass.ResolveSingleBody(cached, item.Handle, item.Body, item.BodyScope, item.ReturnType);
+            visPass.CheckSingleBody(cached, item.Callable, item.Body, item.BodyScope);
+            constPass.CheckSingleBody(cached, item.Callable, item.Body);
+            cfgPass.AnalyzeSingleBody(cached, item.Handle, item.Name, item.ReturnType, item.Decl, item.Body);
+            LifetimeAnalysisPass.AnalyzeSingleBody(cached, item.Body, item.BodyScope, item.Handle);
+            safetyPass.CheckSingleBody(cached, item.Callable, item.Body);
+        }
+
+        cached.CurrentTreeFilePath = null;
+        if (profiler is not null)
+            profiler.Record("Incremental.BodyPasses", "semantic", Stopwatch.GetTimestamp() - passStart);
+
+        updatedContext = cached;
+        return true;
     }
 
     /// <summary>

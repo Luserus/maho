@@ -20,6 +20,34 @@ internal sealed class VisibilityAnalysisPass : ResolutionPass
     private SourceText? currentSource;
 
     /// <summary>
+    /// Incrementally validates visibility rules for a single callable body.
+    /// </summary>
+    internal void CheckSingleBody(ResolutionContext ctx, Symbol callable, FunctionBlockBody body, Scope bodyScope)
+    {
+        context = ctx;
+        currentCallable = ResolutionContext.GetHandle(callable);
+        currentScope = bodyScope;
+        currentSource = body.GetSource();
+        currentExtension = null;
+
+        if (callable is MethodSymbol method)
+        {
+            currentType = method.Parent;
+            if (method.Parent is { } pH && context.GetSymbol(pH) is ExtensionSymbol extSym)
+            {
+                currentExtension = extSym;
+                currentType = extSym.TargetTypeHandle;
+            }
+        }
+        else
+        {
+            currentType = null;
+        }
+
+        CheckBody(body);
+    }
+
+    /// <summary>
     /// Validates visibility across top-level types, nested types, functions, methods, properties, and global variables.
     /// </summary>
     /// <param name="context">The shared compilation resolution context.</param>

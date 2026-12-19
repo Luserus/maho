@@ -34,7 +34,7 @@ public struct Box<T, A = GlobalAllocator> : Destructor, Arrow<T&>, ArrowMut<T mu
     }
 }
 
-public extension<T, A> Box<T, A> : Constructor<T> where T : Sized where A : Allocator, Constructor<>, Struct
+public extension<T, A> Box<T, A> : Constructor<T> where A : Allocator, Constructor<>, Struct
 {
     func Constructor.Init(this mut&, value: T) -> ()
     {
@@ -54,7 +54,7 @@ public extension<T, A> Box<T, A> : Constructor<T> where T : Sized where A : Allo
     }
 }
 
-public extension<T, A> Box<T, A> : Constructor<T, A> where T : Sized where A : Allocator, Struct
+public extension<T, A> Box<T, A> : Constructor<T, A> where A : Allocator, Struct
 {
     func Constructor.Init(this mut&, value: T, alloc: A) -> ()
     {
@@ -78,7 +78,7 @@ public extension<T, A> Box<T, A> : Constructor<T, A> where T : Sized where A : A
     }
 }
 
-public extension<T, A> Box<T[], A> where T : Sized where A : Allocator, Constructor<>, Struct
+public extension<T, A> Box<T[], A> where A : Allocator, Constructor<>, Struct
 {
     public func Alloc(len: NUInt) -> Box<T[], A>
     {
@@ -90,7 +90,7 @@ public extension<T, A> Box<T[], A> where T : Sized where A : Allocator, Construc
     }
 }
 
-public extension<T, A> Box<T[], A> where T : Sized where A : Allocator, Struct
+public extension<T, A> Box<T[], A> where A : Allocator, Struct
 {
     public func AllocIn(len: NUInt, alloc: A) -> Box<T[], A>
     {

@@ -722,7 +722,7 @@ public sealed class Compilation
         for (int i = 0; i < validPaths.Count; i++)
             perFileResDiags[i] = [];
 
-        foreach (var diag in resolutionDm.Diagnostics)
+        foreach (var diag in context.Diagnostics.Diagnostics)
         {
             int targetIdx = -1;
             for (int k = 0; k < validSourceTexts.Count; k++)
@@ -731,6 +731,17 @@ public sealed class Compilation
                 {
                     targetIdx = k;
                     break;
+                }
+            }
+            if (targetIdx < 0 && diag.Source?.FilePath is { } diagPath)
+            {
+                for (int k = 0; k < validPaths.Count; k++)
+                {
+                    if (string.Equals(diagPath, validPaths[k], StringComparison.OrdinalIgnoreCase))
+                    {
+                        targetIdx = k;
+                        break;
+                    }
                 }
             }
 

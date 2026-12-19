@@ -35,7 +35,7 @@ internal abstract class MethodSymbol : Symbol
     /// <summary> Gets or sets the calling convention parsed from <c>[CallingConvention(CallingAbi.*)]</c>. </summary>
     public CallingConventionKind CallingConvention { get; internal set; }
 
-    public FunctionDeclaration? Syntax { get; }
+    public FunctionDeclaration? Syntax { get; internal set; }
 
     public LocalVariableSymbol this[int index] => LocalVariables[index];
     public LocalVariableSymbol this[SymbolID id] => LocalVariables[(int)id];
