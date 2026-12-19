@@ -1,0 +1,221 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.2.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-miryo:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            rid: linux-x64
+            ext: ""
+          - os: ubuntu-24.04-arm
+            rid: linux-arm64
+            ext: ""
+          - os: windows-latest
+            rid: win-x64
+            ext: ".exe"
+          - os: macos-latest
+            rid: osx-arm64
+            ext: ""
+          - os: macos-15-intel
+            rid: osx-x64
+            ext: ""
+
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup .NET 11
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 11.0.x
+
+      - name: Publish single-file NativeAOT miryo (${{ matrix.rid }})
+        shell: bash
+        run: |
+          dotnet publish src/Miryo/Miryo.csproj \
+            -c Release \
+            -r ${{ matrix.rid }} \
+            -p:PublishAot=true \
+            -o out/${{ matrix.rid }} \
+            --nologo
+          cp "out/${{ matrix.rid }}/miryo${{ matrix.ext }}" "miryo-${{ matrix.rid }}${{ matrix.ext }}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: miryo-${{ matrix.rid }}
+          path: miryo-${{ matrix.rid }}${{ matrix.ext }}
+
+  publish-release:
+    needs: build-miryo
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download built miryo binaries
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate config, manifest, source tarball, and SHA256SUMS
+        shell: bash
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          VERSION="${TAG#v}"
+          LAYOUT_VERSION="$(echo "$VERSION" | cut -d. -f1,2)"
+          mkdir -p release-assets
+          git archive --format=tar.gz --prefix="maho-${VERSION}/" -o "release-assets/maho-${VERSION}-src.tar.gz" HEAD
+          SRC_SHA=$(sha256sum "release-assets/maho-${VERSION}-src.tar.gz" | awk '{print $1}')
+
+          cat > release-assets/miryo.config <<EOF
+          # Canonical release configuration for Miryo.
+          [toolchain]
+          default_version = "${LAYOUT_VERSION}"
+          channel = "stable"
+          verify_checksums = true
+          allow_colocated_tool_binaries = false
+
+          [repositories]
+          default_url = "https://github.com/Luserus/maho/releases"
+          github = "https://github.com/Luserus/maho/releases"
+
+          [tools]
+          mahoc = [
+              "{toolchain_root}/tools/{version}/mahoc{exe_ext}",
+              "{toolchain_root}/shims/mahoc{exe_ext}",
+              "mahoc"
+          ]
+          mahoc_server = [
+              "{toolchain_root}/tools/{version}/maho-server{exe_ext}",
+              "{toolchain_root}/shims/maho-server{exe_ext}",
+              "maho-server"
+          ]
+          mahoc_compiler = [
+              "{toolchain_root}/compiler/{version}"
+          ]
+          server_manager = [
+              "{toolchain_root}/server/server-manager{exe_ext}",
+              "server-manager"
+          ]
+          il2llvmir = ["./il2llvmir", "il2llvmir"]
+          llvm_opt = ["opt", "/usr/bin/opt"]
+          llvm_clang = ["clang", "/usr/bin/clang"]
+
+          [build]
+          default_target_dir = "target"
+          default_bin_dir = "bin"
+          use_compiler_server = true
+
+          [templates]
+          bin_template = "Name: \"{project_name}\"\nOutputType: bin\nEntryFile: \"src/Program.mh\"\nImplicitTopLevel: true\n"
+          lib_template = "Name: \"{project_name}\"\nOutputType: lib\nEntryFile: \"src/Lib.mh\"\nImplicitTopLevel: false\n"
+          bin_source_path = "src/Program.mh"
+          bin_source = "println(\"Hello from {project_name}!\");\n"
+          lib_source_path = "src/Lib.mh"
+          lib_source = "public struct {module_name};\n"
+          workspace_template = "Name: \"{workspace_name}\"\nVersion: \"0.1.0\"\nToolchainVersion: \"{toolchain_version}\"\n\nMembers: []\n"
+          workspace_root_template = "Name: \"{workspace_name}\"\nRoot: true\nVersion: \"0.1.0\"\nToolchainVersion: \"{toolchain_version}\"\n\nMembers: []\nTargetDirectory: \"target\"\nBinDirectory: \"bin\"\n"
+          gitignore = "target/\nbin/\nobj/\n"
+          EOF
+
+          cat > release-assets/toolchain.build.json <<EOF
+          {
+            "schemaVersion": 1,
+            "name": "maho-toolchain",
+            "version": "${VERSION}",
+            "layoutVersion": "${LAYOUT_VERSION}",
+            "miryoVersion": "${VERSION}",
+            "source": {
+              "type": "tarball",
+              "url": "https://github.com/Luserus/maho/releases/download/v${VERSION}/maho-${VERSION}-src.tar.gz",
+              "sha256": "${SRC_SHA}"
+            },
+            "components": {
+              "maho-compiler": {
+                "version": "${VERSION}",
+                "checks": [{ "command": "dotnet", "args": ["--version"], "minVersion": "11.0" }],
+                "steps": [{ "command": "dotnet", "args": ["publish", "src/Maho/Maho.csproj", "-c", "{config}", "-o", "{stage}/maho/compiler/{layoutVersion}", "--nologo", "-v", "q"] }],
+                "installPath": "maho/compiler/{layoutVersion}",
+                "cleanupPatterns": ["*.pdb"],
+                "manifest": { "file": "manifest.json", "content": { "id": "maho-compiler", "version": "{version}", "layoutVersion": "{layoutVersion}", "assembly": "Maho.dll" } }
+              },
+              "mahoc": {
+                "version": "${VERSION}",
+                "dependsOn": ["maho-compiler"],
+                "checks": [{ "command": "dotnet", "args": ["--version"], "minVersion": "11.0" }],
+                "steps": [{ "command": "dotnet", "args": ["publish", "src/MahoCli/MahoCli.csproj", "-c", "{config}", "-r", "{rid}", "-o", "{stage}/maho/tools/{layoutVersion}", "--nologo", "-v", "q"] }],
+                "installPath": "maho/tools/{layoutVersion}",
+                "cleanupPatterns": ["*.pdb"],
+                "shims": ["mahoc"]
+              },
+              "maho-server": {
+                "version": "${VERSION}",
+                "dependsOn": ["maho-compiler"],
+                "checks": [{ "command": "dotnet", "args": ["--version"], "minVersion": "11.0" }],
+                "steps": [{ "command": "dotnet", "args": ["publish", "src/MahoServerHost/MahoServerHost.csproj", "-c", "{config}", "-r", "{rid}", "-o", "{stage}/maho/tools/{layoutVersion}", "--nologo", "-v", "q"] }],
+                "installPath": "maho/tools/{layoutVersion}",
+                "cleanupPatterns": ["*.pdb"],
+                "shims": ["maho-server"]
+              },
+              "server-manager": {
+                "version": "${VERSION}",
+                "checks": [{ "command": "dotnet", "args": ["--version"], "minVersion": "11.0" }],
+                "steps": [{ "command": "dotnet", "args": ["publish", "src/MahoServerManager/MahoServerManager.csproj", "-c", "{config}", "-r", "{rid}", "-o", "{stage}/maho/server", "--nologo", "-v", "q"] }],
+                "installPath": "maho/server",
+                "cleanupPatterns": ["*.pdb"],
+                "manifest": { "file": "manifest.json", "content": { "id": "server-manager", "version": "{version}", "layoutVersion": "{layoutVersion}", "executable": "server-manager{exeExt}" } }
+              },
+              "miryo-update": {
+                "version": "${VERSION}",
+                "checks": [{ "command": "dotnet", "args": ["--version"], "minVersion": "11.0" }],
+                "steps": [{ "command": "dotnet", "args": ["publish", "src/MiryoUpdate/MiryoUpdate.csproj", "-c", "{config}", "-r", "{rid}", "-o", "{stage}/miryo", "--nologo", "-v", "q"] }],
+                "installPath": "miryo",
+                "cleanupPatterns": ["*.pdb"]
+              },
+              "miryo": {
+                "version": "${VERSION}",
+                "dependsOn": ["miryo-update"],
+                "checks": [{ "command": "dotnet", "args": ["--version"], "minVersion": "11.0" }],
+                "steps": [{ "command": "dotnet", "args": ["publish", "src/Miryo/Miryo.csproj", "-c", "{config}", "-r", "{rid}", "-o", "{stage}/miryo", "--nologo", "-v", "q"] }],
+                "installPath": "miryo",
+                "cleanupPatterns": ["*.pdb"]
+              }
+            },
+            "bundles": {
+              "sdk": {
+                "components": ["maho-compiler", "mahoc", "maho-server", "server-manager"],
+                "installPath": "maho",
+                "manifest": { "file": "manifest.json", "content": { "id": "maho-sdk", "version": "{version}", "layoutVersion": "{layoutVersion}", "platform": "{rid}" } }
+              },
+              "tools": { "components": ["mahoc", "maho-server", "server-manager"] },
+              "all": { "components": ["sdk", "miryo-update", "miryo"] }
+            }
+          }
+          EOF
+
+          (cd release-assets && sha256sum * > SHA256SUMS.txt)
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.tag || github.ref_name }}
+          files: release-assets/*
+          generate_release_notes: true
+

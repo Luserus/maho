@@ -18,7 +18,9 @@
 | `miryo ls --stdio` | Starts the LSP server via `server-manager lsp --context-cmd`, caching project context from `miryo resolve-context`. |
 | `miryo resolve-context <path>` | Resolves project/workspace compilation options as JSON for `server-manager` / LSP caching. |
 | `miryo clean [path]` | Removes `target/`, `bin/`, and `obj/` artifacts. |
-| `miryo tool ...` / `miryo update` | Manages installed toolchain versions via `miryo-update`. |
+| `miryo sdk [sub]` | Interactive Maho SDK manager (`install`, `list`, `update`, `uninstall`, `use`, `doctor`, `update-shims`). |
+| `miryo config refresh` | Re-downloads `miryo.config` from the hardcoded bootstrap URL (or `--config-url` / `MIRYO_CONFIG_URL`). |
+| `miryo update` | Self-updates `miryo` / `miryo-update` in Miryo's own install directory. |
 | `miryo workspace ...` | Workspace inspection/management helpers. |
 | `miryo compile <mahoc-args...>` | Forwards raw arguments directly to `mahoc`. |
 | `miryo compiler-server shutdown` | Gracefully stops active `maho-server` daemons via `server-manager`. |
@@ -93,6 +95,11 @@ Default : [ "TestApp" ];
 
 ---
 
-## 5. Configuration File (`miryo.config`)
+## 5. Configuration File (`miryo.config`) & Separated SDK Bootstrap
 
-Miryo searches for `miryo.config` in `--config <path>`, `./miryo.config`, then `<miryo-dir>/miryo.config`. It configures tool search paths (`mahoc`, `maho_server`, `mahoc_compiler`, `server_manager`, future LLVM tools) and `miryo new` templates.
+Miryo and the Maho SDK are **completely separated**:
+- **Miryo directory (`MIRYO_HOME`)**: wherever the single-file `miryo` executable lives (contains `miryo`, `miryo.config`, and `miryo-update`).
+- **Maho SDK directory (`MAHO_HOME`)**: any arbitrary directory chosen during `miryo sdk install` (contains `tools/<version>/`, `compiler/<version>/`, `server/`, `shims/`).
+- Only a single bootstrap URL (`https://github.com/Luserus/maho/releases/latest/download/miryo.config`) is hardcoded in `miryo` (overridable via `--config-url` or `MIRYO_CONFIG_URL`). Running **`miryo sdk install`** with no flags automatically downloads `miryo.config` if missing, prompts for the SDK directory, installs the `sdk` bundle from `toolchain.build.json` / `index.json`, persists `toolchain_root` in `miryo.config`, and asks two separate prompts to add `MIRYO_HOME` + `<miryo-dir>` and `MAHO_HOME` + `<sdk-dir>/shims` to `PATH`.
+
+Miryo searches for `miryo.config` in `--config <path>`, `./miryo.config`, then `<miryo-dir>/miryo.config`. It configures repositories, `toolchain_root`, tool search paths (`mahoc`, `maho_server`, `mahoc_compiler`, `server_manager`, future LLVM tools), and `miryo new` templates.

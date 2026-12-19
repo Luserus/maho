@@ -337,7 +337,7 @@ public sealed class ToolchainRepository : IToolchainRepository
             Visit(id);
 
         string destRoot = Path.GetFullPath(request.DestinationRoot);
-        string destMahoRoot = ResolveMahoSubroot(destRoot);
+        string destMahoRoot = request.FlatSdkLayout ? destRoot : ResolveMahoSubroot(destRoot);
         var installed = new List<string>();
         var shimsToWrite = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var extractedSrcCache = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -457,9 +457,11 @@ public sealed class ToolchainRepository : IToolchainRepository
                     ["miryoVersion"] = bm.MiryoVersion ?? "1.0.0",
                     ["rid"] = rid,
                     ["config"] = request.Configuration,
+                    ["configuration"] = request.Configuration,
                     ["stage"] = buildStage,
                     ["src"] = srcRoot,
-                    ["exeExt"] = OperatingSystem.IsWindows() ? ".exe" : string.Empty
+                    ["exeExt"] = OperatingSystem.IsWindows() ? ".exe" : string.Empty,
+                    ["exe_ext"] = OperatingSystem.IsWindows() ? ".exe" : string.Empty
                 };
 
                 TryShutdownServerViaManager(compLayoutVersion);
@@ -525,7 +527,10 @@ public sealed class ToolchainRepository : IToolchainRepository
                 ["layoutVersion"] = effectiveLayoutVersion ?? src.BuildManifest.LayoutVersion,
                 ["miryoVersion"] = src.BuildManifest.MiryoVersion ?? "1.0.0",
                 ["rid"] = rid,
-                ["config"] = request.Configuration
+                ["config"] = request.Configuration,
+                ["configuration"] = request.Configuration,
+                ["exeExt"] = OperatingSystem.IsWindows() ? ".exe" : string.Empty,
+                ["exe_ext"] = OperatingSystem.IsWindows() ? ".exe" : string.Empty
             };
 
             foreach (var (bundleName, bundle) in bundles)
@@ -1035,14 +1040,23 @@ public sealed class ToolchainRepository : IToolchainRepository
                 psi.ArgumentList.Add(Substitute(arg, vars));
         }
 
-        using var proc = Process.Start(psi)
+        Process? proc;
+        try
+        {
+            proc = Process.Start(psi);
+        }
+        catch (Exception ex) when (string.Equals(check.Command, "dotnet", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException($"Building from source requires the .NET SDK ({check.MinVersion ?? "latest"}), but 'dotnet' could not be found: {ex.Message}");
+        }
+        using var started = proc
             ?? throw new InvalidOperationException($"Failed to execute build prerequisite check '{check.Command}'.");
-        string stdout = proc.StandardOutput.ReadToEnd();
-        string stderr = proc.StandardError.ReadToEnd();
-        proc.WaitForExit();
+        string stdout = started.StandardOutput.ReadToEnd();
+        string stderr = started.StandardError.ReadToEnd();
+        started.WaitForExit();
 
-        if (proc.ExitCode != 0)
-            throw new InvalidOperationException($"Build prerequisite '{check.Command}' failed (exit {proc.ExitCode}): {stderr}".Trim());
+        if (started.ExitCode != 0)
+            throw new InvalidOperationException($"Build prerequisite '{check.Command}' failed (exit {started.ExitCode}): {stderr}".Trim());
 
         if (!string.IsNullOrWhiteSpace(check.MinVersion))
         {
