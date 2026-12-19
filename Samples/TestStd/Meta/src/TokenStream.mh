@@ -1,6 +1,6 @@
-namespace Std.Meta;
-
 using Std;
+
+namespace Std.Meta;
 
 [IntrinsicConstType("TokenStream")]
 public constonly struct TokenStream : Addition<TokenStream, TokenStream>, IndexerGetter<Int32, TokenTree>, Constructor<>

@@ -1,6 +1,6 @@
-namespace Std.Meta;
-
 using Std;
+
+namespace Std.Meta;
 
 [IntrinsicConstType("MacroSpan")]
 public constonly struct MacroSpan : Equality<Bool, MacroSpan>, Inequality<Bool, MacroSpan>

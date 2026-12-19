@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Threading.Tasks;
 using Maho.Resolution.Ownership;
 using Maho.Syntax;
 using Maho.Text;
@@ -59,119 +60,181 @@ internal sealed partial class SafetyAnalysisPass : ResolutionPass
     /// Validates that <c>unsafeonly</c> operations and trait conformances only appear inside active <c>unsafe</c> contexts across the compilation.
     /// </summary>
     /// <param name="context">The shared compilation resolution context.</param>
+    private const int ParallelThreshold = 16;
+
+    private enum SafetyWorkKind : byte
+    {
+        TopLevelUnit,
+        Constant,
+        Global,
+        Field,
+        Function,
+        Method,
+        Property
+    }
+
+    private readonly struct SafetyWorkItem
+    {
+        public SafetyWorkKind Kind { get; init; }
+        public object Target { get; init; }
+    }
+
     public override void Resolve(ResolutionContext context)
     {
         this.context = context;
         int baseUnsafe = context.Options.GlobalUnsafeEnabled ? 1 : 0;
-        unsafeDepth = baseUnsafe;
-        reportedSites.Clear();
 
-        // 1. Top-level statements
+        var items = new List<SafetyWorkItem>(
+            context.SyntaxTrees.Count +
+            context.ConstantSymbols.Count +
+            context.GlobalVariableSymbols.Count +
+            context.FieldSymbols.Count +
+            context.FunctionSymbols.Count +
+            context.MethodSymbols.Count +
+            context.PropertySymbols.Count);
+
         foreach (var tree in context.SyntaxTrees)
-        {
             if (tree.Root is CompilationUnit unit && unit.EnablesTopLevelStatements)
-            {
-                currentSource = tree.SourceText;
-                unsafeDepth = baseUnsafe;
-                CheckTopLevelStatements(unit.Members);
-            }
-        }
+                items.Add(new SafetyWorkItem { Kind = SafetyWorkKind.TopLevelUnit, Target = tree });
 
-        // 2. Constants
         foreach (var constant in context.ConstantSymbols)
-        {
-            if (constant.Syntax is { } syntax)
-            {
-                currentSource = syntax.GetSource();
-                unsafeDepth = (baseUnsafe > 0 || HasUnsafeModifier(syntax.Modifiers) || IsContainingTypeUnsafe(constant.Parent)) ? 1 : 0;
-                CheckExpression(syntax.Value, isAssignmentLhs: false);
-            }
-        }
+            if (constant.Syntax is not null)
+                items.Add(new SafetyWorkItem { Kind = SafetyWorkKind.Constant, Target = constant });
 
-        // 3. Global variables
         foreach (var global in context.GlobalVariableSymbols)
-        {
-            if (global.Syntax is { } syntax)
-            {
-                currentSource = syntax.GetSource();
-                unsafeDepth = (baseUnsafe > 0 || HasUnsafeModifier(syntax.Modifiers)) ? 1 : 0;
-                if (syntax.Declarator.Initializer?.Initializer is { } initExpr)
-                    CheckExpression(initExpr, isAssignmentLhs: false);
-            }
-        }
+            if (global.Syntax is not null)
+                items.Add(new SafetyWorkItem { Kind = SafetyWorkKind.Global, Target = global });
 
-        // 4. Fields
         foreach (var field in context.FieldSymbols)
-        {
-            if (field.Syntax is { } syntax)
-            {
-                currentSource = syntax.GetSource();
-                unsafeDepth = (baseUnsafe > 0 || HasUnsafeModifier(syntax.Modifiers) || IsContainingTypeUnsafe(field.Parent)) ? 1 : 0;
-                if (syntax.Declarator.Initializer?.Initializer is { } initExpr)
-                    CheckExpression(initExpr, isAssignmentLhs: false);
-            }
-        }
+            if (field.Syntax is not null)
+                items.Add(new SafetyWorkItem { Kind = SafetyWorkKind.Field, Target = field });
 
-        // 5. Functions (includes local functions)
         foreach (var fn in context.FunctionSymbols)
-        {
-            if (fn.Syntax is { Body: { } body } syntax && body is not FunctionEmptyBody)
-            {
-                currentSource = syntax.GetSource();
-                unsafeDepth = (baseUnsafe > 0 || fn.Flags.HasFlag(FunctionFlags.Unsafe) || fn.Flags.HasFlag(FunctionFlags.UnsafeOnly)) ? 1 : 0;
-                CheckFunctionBody(body);
-            }
-        }
+            if (fn.Syntax is { Body: { } body } && body is not FunctionEmptyBody)
+                items.Add(new SafetyWorkItem { Kind = SafetyWorkKind.Function, Target = fn });
 
-        // 6. Methods
         foreach (var method in context.MethodSymbols)
-        {
-            if (method.Syntax is { } syntax)
-            {
-                currentSource = syntax.GetSource();
-                bool typeUnsafe = IsParentUnsafe(method.Parent);
-                unsafeDepth = (baseUnsafe > 0 || typeUnsafe || method.Flags.HasFlag(FunctionFlags.Unsafe) || method.Flags.HasFlag(FunctionFlags.UnsafeOnly)) ? 1 : 0;
+            if (method.Syntax is not null)
+                items.Add(new SafetyWorkItem { Kind = SafetyWorkKind.Method, Target = method });
 
-                if (syntax.Signature.BaseClause is { } baseClause)
-                {
-                    foreach (var init in baseClause.Initializers)
-                    {
-                        foreach (var arg in init.Arguments)
-                            CheckExpression(arg, isAssignmentLhs: false);
-                    }
-                }
-
-                if (syntax.Body is { } body && body is not FunctionEmptyBody)
-                    CheckFunctionBody(body);
-            }
-        }
-
-        // 7. Property accessors
         foreach (var prop in context.PropertySymbols)
+            if (prop.Syntax is not null)
+                items.Add(new SafetyWorkItem { Kind = SafetyWorkKind.Property, Target = prop });
+
+        if (items.Count < ParallelThreshold)
         {
-            if (prop.Syntax is { } syntax)
-            {
-                currentSource = syntax.GetSource();
-                bool propOrTypeUnsafe = baseUnsafe > 0
-                    || IsParentUnsafe(prop.Parent)
-                    || prop.Flags.HasFlag(FunctionFlags.Unsafe)
-                    || prop.Flags.HasFlag(FunctionFlags.UnsafeOnly);
-
-                foreach (var acc in syntax.Body.Accessors)
+            reportedSites.Clear();
+            for (int i = 0; i < items.Count; i++)
+                ProcessSafetyWorkItem(items[i], baseUnsafe);
+        }
+        else
+        {
+            int diagStart = context.Diagnostics.Count;
+            Parallel.For(
+                0,
+                items.Count,
+                () => new SafetyAnalysisPass { context = context },
+                (i, _, worker) =>
                 {
-                    if (acc.Body is null || acc.Body is FunctionEmptyBody)
-                        continue;
-
-                    var accFlags = acc.Kind == PropertyAccessorKind.Get ? prop.GetterFlags : prop.SetterFlags;
-                    unsafeDepth = (propOrTypeUnsafe || accFlags.HasFlag(FunctionFlags.Unsafe) || accFlags.HasFlag(FunctionFlags.UnsafeOnly)) ? 1 : 0;
-                    CheckFunctionBody(acc.Body);
-                }
-            }
+                    worker.ProcessSafetyWorkItem(items[i], baseUnsafe);
+                    return worker;
+                },
+                static _ => { });
+            context.Diagnostics.SortSince(diagStart);
         }
 
         ReportUnusedAndRedundantDiagnostics();
         unsafeDepth = 0;
         currentSource = null;
+    }
+
+    private void ProcessSafetyWorkItem(in SafetyWorkItem item, int baseUnsafe)
+    {
+        switch (item.Kind)
+        {
+            case SafetyWorkKind.TopLevelUnit:
+            {
+                var tree = (SyntaxTree)item.Target;
+                currentSource = tree.SourceText;
+                unsafeDepth = baseUnsafe;
+                CheckTopLevelStatements(((CompilationUnit)tree.Root).Members);
+                break;
+            }
+            case SafetyWorkKind.Constant:
+            {
+                var constant = (ConstantSymbol)item.Target;
+                var syntax = constant.Syntax!;
+                currentSource = syntax.GetSource();
+                unsafeDepth = (baseUnsafe > 0 || HasUnsafeModifier(syntax.Modifiers) || IsContainingTypeUnsafe(constant.Parent)) ? 1 : 0;
+                CheckExpression(syntax.Value, isAssignmentLhs: false);
+                break;
+            }
+            case SafetyWorkKind.Global:
+            {
+                var global = (GlobalVariableSymbol)item.Target;
+                var syntax = global.Syntax!;
+                currentSource = syntax.GetSource();
+                unsafeDepth = (baseUnsafe > 0 || HasUnsafeModifier(syntax.Modifiers)) ? 1 : 0;
+                if (syntax.Declarator.Initializer?.Initializer is { } initExpr)
+                    CheckExpression(initExpr, isAssignmentLhs: false);
+                break;
+            }
+            case SafetyWorkKind.Field:
+            {
+                var field = (FieldSymbol)item.Target;
+                var syntax = field.Syntax!;
+                currentSource = syntax.GetSource();
+                unsafeDepth = (baseUnsafe > 0 || HasUnsafeModifier(syntax.Modifiers) || IsContainingTypeUnsafe(field.Parent)) ? 1 : 0;
+                if (syntax.Declarator.Initializer?.Initializer is { } initExpr)
+                    CheckExpression(initExpr, isAssignmentLhs: false);
+                break;
+            }
+            case SafetyWorkKind.Function:
+            {
+                var fn = (FunctionSymbol)item.Target;
+                var syntax = fn.Syntax!;
+                currentSource = syntax.GetSource();
+                unsafeDepth = (baseUnsafe > 0 || fn.Flags.HasFlag(FunctionFlags.Unsafe) || fn.Flags.HasFlag(FunctionFlags.UnsafeOnly)) ? 1 : 0;
+                CheckFunctionBody(syntax.Body);
+                break;
+            }
+            case SafetyWorkKind.Method:
+            {
+                var method = (MethodSymbol)item.Target;
+                var syntax = method.Syntax!;
+                currentSource = syntax.GetSource();
+                bool typeUnsafe = IsParentUnsafe(method.Parent);
+                unsafeDepth = (baseUnsafe > 0 || typeUnsafe || method.Flags.HasFlag(FunctionFlags.Unsafe) || method.Flags.HasFlag(FunctionFlags.UnsafeOnly)) ? 1 : 0;
+                if (syntax.Signature.BaseClause is { } baseClause)
+                {
+                    foreach (var init in baseClause.Initializers)
+                        foreach (var arg in init.Arguments)
+                            CheckExpression(arg, isAssignmentLhs: false);
+                }
+                if (syntax.Body is { } body && body is not FunctionEmptyBody)
+                    CheckFunctionBody(body);
+                break;
+            }
+            case SafetyWorkKind.Property:
+            {
+                var prop = (PropertySymbol)item.Target;
+                var syntax = prop.Syntax!;
+                currentSource = syntax.GetSource();
+                bool propOrTypeUnsafe = baseUnsafe > 0
+                    || IsParentUnsafe(prop.Parent)
+                    || prop.Flags.HasFlag(FunctionFlags.Unsafe)
+                    || prop.Flags.HasFlag(FunctionFlags.UnsafeOnly);
+                foreach (var acc in syntax.Body.Accessors)
+                {
+                    if (acc.Body is null || acc.Body is FunctionEmptyBody)
+                        continue;
+                    var accFlags = acc.Kind == PropertyAccessorKind.Get ? prop.GetterFlags : prop.SetterFlags;
+                    unsafeDepth = (propOrTypeUnsafe || accFlags.HasFlag(FunctionFlags.Unsafe) || accFlags.HasFlag(FunctionFlags.UnsafeOnly)) ? 1 : 0;
+                    CheckFunctionBody(acc.Body);
+                }
+                break;
+            }
+        }
     }
 
     /// <summary>

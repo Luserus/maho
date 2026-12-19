@@ -1,0 +1,7 @@
+namespace Std;
+
+[IntrinsicType("MutableManagedReference")]
+public managed struct MutableManagedReference<T> where T : Object
+{
+    public address: NUInt;
+}

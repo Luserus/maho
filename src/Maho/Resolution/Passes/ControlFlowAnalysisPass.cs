@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Threading.Tasks;
 using Maho.Resolution.ControlFlow;
 using Maho.Syntax;
 using Maho.Text;
@@ -46,12 +47,28 @@ internal sealed class ControlFlowAnalysisPass : ResolutionPass
     /// Executes Pass 6: builds CFGs, runs reachability analysis, and collapses unconstrained globals/fields.
     /// </summary>
     /// <param name="context">The active resolution context containing discovered symbols and ASTs.</param>
+    private const int ParallelThreshold = 16;
+
+    private readonly struct CfgWorkItem
+    {
+        public SymbolHandle Handle { get; init; }
+        public FunctionBody Body { get; init; }
+        public bool VerifyReturns { get; init; }
+        public string Name { get; init; }
+        public TypeRef ReturnType { get; init; }
+        public TextSpan Span { get; init; }
+        public SourceText? Source { get; init; }
+    }
+
     public override void Resolve(ResolutionContext context)
     {
         this.context = context;
         CacheIntrinsicHandles();
 
-        // 1. Build CFG and analyze reachability for all functions, methods, and accessors
+        // 1. Collect all callable/accessor CFG work items
+        var items = new List<CfgWorkItem>(
+            context.FunctionSymbols.Count + context.MethodSymbols.Count + context.PropertySymbols.Count);
+
         foreach (var function in context.FunctionSymbols)
         {
             if (function.Flags.HasFlag(FunctionFlags.Intrinsic))
@@ -59,11 +76,16 @@ internal sealed class ControlFlowAnalysisPass : ResolutionPass
 
             if (function.Syntax is { } fnDecl && fnDecl.Body is not FunctionEmptyBody && fnDecl.Body is { } body)
             {
-                var handle = ResolutionContext.GetHandle(function);
-                var cfg = BuildCFG(body, handle);
-                context.SetControlFlowGraph(handle, cfg);
-                AnalyzeReachability(cfg, context);
-                VerifyReturnsAndDivergence(function.Name.Text, function.ReturnType, cfg, fnDecl.Signature.Identifier.GetSpan() ?? default, fnDecl.GetSource());
+                items.Add(new CfgWorkItem
+                {
+                    Handle = ResolutionContext.GetHandle(function),
+                    Body = body,
+                    VerifyReturns = true,
+                    Name = function.Name.Text,
+                    ReturnType = function.ReturnType,
+                    Span = fnDecl.Signature.Identifier.GetSpan() ?? default,
+                    Source = fnDecl.GetSource()
+                });
             }
         }
 
@@ -77,11 +99,16 @@ internal sealed class ControlFlowAnalysisPass : ResolutionPass
 
             if (method.Syntax is { } methodDecl && methodDecl.Body is not FunctionEmptyBody && methodDecl.Body is { } body)
             {
-                var handle = ResolutionContext.GetHandle(method);
-                var cfg = BuildCFG(body, handle);
-                context.SetControlFlowGraph(handle, cfg);
-                AnalyzeReachability(cfg, context);
-                VerifyReturnsAndDivergence(method.Name.Text, method.ReturnType, cfg, methodDecl.Signature.Identifier.GetSpan() ?? default, methodDecl.GetSource());
+                items.Add(new CfgWorkItem
+                {
+                    Handle = ResolutionContext.GetHandle(method),
+                    Body = body,
+                    VerifyReturns = true,
+                    Name = method.Name.Text,
+                    ReturnType = method.ReturnType,
+                    Span = methodDecl.Signature.Identifier.GetSpan() ?? default,
+                    Source = methodDecl.GetSource()
+                });
             }
         }
 
@@ -89,17 +116,57 @@ internal sealed class ControlFlowAnalysisPass : ResolutionPass
         {
             if (prop.Syntax is { } syntax)
             {
+                var handle = ResolutionContext.GetHandle(prop);
                 foreach (var accessor in syntax.Body.Accessors)
                 {
                     if (accessor.Body is not FunctionEmptyBody && accessor.Body is { } body)
                     {
-                        var handle = ResolutionContext.GetHandle(prop);
-                        var cfg = BuildCFG(body, handle);
-                        context.SetControlFlowGraph(handle, cfg);
-                        AnalyzeReachability(cfg, context);
+                        items.Add(new CfgWorkItem
+                        {
+                            Handle = handle,
+                            Body = body,
+                            VerifyReturns = false,
+                            Name = prop.Name.Text,
+                            ReturnType = TypeRef.Unresolved
+                        });
                     }
                 }
             }
+        }
+
+        if (items.Count < ParallelThreshold)
+        {
+            for (int i = 0; i < items.Count; i++)
+            {
+                var cfg = ProcessWorkItem(items[i]);
+                context.SetControlFlowGraph(items[i].Handle, cfg);
+            }
+        }
+        else
+        {
+            int diagStart = context.Diagnostics.Count;
+            var producedCfgs = new ControlFlowGraph[items.Count];
+
+            Parallel.For(
+                0,
+                items.Count,
+                () =>
+                {
+                    var worker = new ControlFlowAnalysisPass { context = context };
+                    worker.CacheIntrinsicHandles();
+                    return worker;
+                },
+                (i, _, worker) =>
+                {
+                    producedCfgs[i] = worker.ProcessWorkItem(items[i]);
+                    return worker;
+                },
+                static _ => { });
+
+            for (int i = 0; i < items.Count; i++)
+                context.SetControlFlowGraph(items[i].Handle, producedCfgs[i]);
+
+            context.Diagnostics.SortSince(diagStart);
         }
 
         // 2. Collapse unconstrained global and field literal variables to their default intrinsic types
@@ -116,6 +183,15 @@ internal sealed class ControlFlowAnalysisPass : ResolutionPass
             if (field.Type.IsLiteral && !isConstField)
                 field.Type = CollapseToDefault(field.Type);
         }
+    }
+
+    private ControlFlowGraph ProcessWorkItem(in CfgWorkItem item)
+    {
+        var cfg = BuildCFG(item.Body, item.Handle);
+        AnalyzeReachability(cfg, context);
+        if (item.VerifyReturns)
+            VerifyReturnsAndDivergence(item.Name, item.ReturnType, cfg, item.Span, item.Source);
+        return cfg;
     }
 
     /// <summary>

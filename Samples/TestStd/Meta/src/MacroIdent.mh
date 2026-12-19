@@ -1,6 +1,6 @@
-namespace Std.Meta;
-
 using Std;
+
+namespace Std.Meta;
 
 [IntrinsicConstType("MacroIdent")]
 public constonly struct MacroIdent : Equality<Bool, MacroIdent>, Inequality<Bool, MacroIdent>, Constructor<Str&, MacroSpan>

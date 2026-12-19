@@ -1,6 +1,6 @@
-namespace Std.Meta;
-
 using Std;
+
+namespace Std.Meta;
 
 [IntrinsicConstType("MacroDelimiter")]
 public constonly struct MacroDelimiter : Equality<Bool, MacroDelimiter>, Inequality<Bool, MacroDelimiter>

@@ -1,7 +1,7 @@
-namespace Std.Memory;
-
 using Std;
 using Std.Runtime;
+
+namespace Std.Memory;
 
 public struct GlobalAllocator : Constructor<>, Allocator
 {

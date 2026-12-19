@@ -1,8 +1,8 @@
-namespace Std.Collections;
-
 using Std;
 using Std.Runtime;
 using Std.Memory;
+
+namespace Std.Collections;
 
 public struct List<T, A = GlobalAllocator> : Destructor, IndexerGetter<NUInt, T&> where T : Struct, Sized where A : Allocator, Struct
 {

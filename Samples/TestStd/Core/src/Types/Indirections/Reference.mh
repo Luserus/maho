@@ -18,28 +18,3 @@ public struct Reference<T> : Arrow<T&>, Deref<T&>, ExplicitCast<Struct*>, Explic
     [IntrinsicFunction("Reference.Arrow()")]
     func Arrow.Arrow(this&) -> T&;
 }
-
-[IntrinsicType("MutableReference")]
-public struct MutableReference<T> : Arrow<T mut&>, Deref<T mut&>, ExplicitCast<Struct*>, ExplicitCast<Struct mut*>, ExplicitCast<T*>, ExplicitCast<T mut*> where T : Layout, Unmanaged
-{
-    public address: NUInt;
-    public metadata: Metadata<T>;
-
-    [IntrinsicFunction("MutableReference.Deref()")]
-    func Deref.Deref(this&) -> T mut&;
-
-    [IntrinsicFunction("MutableReference.Cast<Struct*>()")]
-    func ExplicitCast.Cast(this&) -> Struct*;
-
-    [IntrinsicFunction("MutableReference.Cast<Struct mut*>()")]
-    func ExplicitCast.Cast(this&) -> Struct mut*;
-
-    [IntrinsicFunction("MutableReference.Cast<T*>()")]
-    func ExplicitCast.Cast(this&) -> T*;
-
-    [IntrinsicFunction("MutableReference.Cast<T mut*>()")]
-    func ExplicitCast.Cast(this&) -> T mut*;
-
-    [IntrinsicFunction("MutableReference.Arrow()")]
-    func Arrow.Arrow(this&) -> T mut&;
-}

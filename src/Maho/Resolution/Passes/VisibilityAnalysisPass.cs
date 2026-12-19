@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Threading.Tasks;
 using Maho.Resolution.Ownership;
 using Maho.Syntax;
 using Maho.Text;
@@ -51,102 +52,157 @@ internal sealed class VisibilityAnalysisPass : ResolutionPass
     /// Validates visibility across top-level types, nested types, functions, methods, properties, and global variables.
     /// </summary>
     /// <param name="context">The shared compilation resolution context.</param>
+    private const int ParallelThreshold = 16;
+
+    private enum VisibilityWorkKind : byte
+    {
+        Type,
+        NestedType,
+        Function,
+        Method,
+        Property,
+        Global,
+        TopLevelUnit
+    }
+
+    private readonly struct VisibilityWorkItem
+    {
+        public VisibilityWorkKind Kind { get; init; }
+        public object Target { get; init; }
+    }
+
     public override void Resolve(ResolutionContext context)
     {
         this.context = context;
 
-        // 1. Validate top-level types
+        var items = new List<VisibilityWorkItem>(
+            context.TypeSymbols.Count +
+            context.NestedTypeSymbols.Count +
+            context.FunctionSymbols.Count +
+            context.MethodSymbols.Count +
+            context.PropertySymbols.Count +
+            context.GlobalVariableSymbols.Count +
+            context.SyntaxTrees.Count);
+
         foreach (var type in context.TypeSymbols)
-        {
             if (type.Syntax is not null)
-            {
-                currentType = ResolutionContext.GetHandle(type);
-                currentScope = GetOwnedScope(type);
-                currentSource = type.Syntax.GetSource();
+                items.Add(new VisibilityWorkItem { Kind = VisibilityWorkKind.Type, Target = type });
 
-                // Check base types
-                foreach (var baseRef in type.BaseTypes)
-                    CheckTypeRefAccessibility(baseRef, type.Syntax.Name.GetSpan() ?? default);
-
-                // Check members
-                CheckTypeMembers(type.Syntax);
-            }
-        }
-
-        // 2. Validate nested types
         foreach (var type in context.NestedTypeSymbols)
-        {
             if (type.Syntax is not null)
-            {
-                currentType = ResolutionContext.GetHandle(type);
-                currentScope = GetOwnedScope(type);
-                currentSource = type.Syntax.GetSource();
+                items.Add(new VisibilityWorkItem { Kind = VisibilityWorkKind.NestedType, Target = type });
 
-                foreach (var baseRef in type.BaseTypes)
-                    CheckTypeRefAccessibility(baseRef, type.Syntax.Name.GetSpan() ?? default);
+        foreach (var fn in context.FunctionSymbols)
+            if (fn.Syntax is not null)
+                items.Add(new VisibilityWorkItem { Kind = VisibilityWorkKind.Function, Target = fn });
 
-                CheckTypeMembers(type.Syntax);
-            }
+        foreach (var method in context.MethodSymbols)
+            if (method.Syntax is not null)
+                items.Add(new VisibilityWorkItem { Kind = VisibilityWorkKind.Method, Target = method });
+
+        foreach (var prop in context.PropertySymbols)
+            if (prop.Syntax is not null)
+                items.Add(new VisibilityWorkItem { Kind = VisibilityWorkKind.Property, Target = prop });
+
+        foreach (var global in context.GlobalVariableSymbols)
+            if (global.Syntax is not null)
+                items.Add(new VisibilityWorkItem { Kind = VisibilityWorkKind.Global, Target = global });
+
+        foreach (var tree in context.SyntaxTrees)
+            if (tree.Root is CompilationUnit unit && unit.EnablesTopLevelStatements)
+                items.Add(new VisibilityWorkItem { Kind = VisibilityWorkKind.TopLevelUnit, Target = tree });
+
+        if (items.Count < ParallelThreshold)
+        {
+            for (int i = 0; i < items.Count; i++)
+                ProcessWorkItem(items[i]);
+            return;
         }
 
-        // 3. Validate top-level functions
-        foreach (var fn in context.FunctionSymbols)
-        {
-            if (fn.Syntax is not null)
+        int diagStart = context.Diagnostics.Count;
+        Parallel.For(
+            0,
+            items.Count,
+            () => new VisibilityAnalysisPass { context = context },
+            (i, _, worker) =>
             {
+                worker.ProcessWorkItem(items[i]);
+                return worker;
+            },
+            static _ => { });
+
+        context.Diagnostics.SortSince(diagStart);
+    }
+
+    private void ProcessWorkItem(in VisibilityWorkItem item)
+    {
+        currentExtension = null;
+        switch (item.Kind)
+        {
+            case VisibilityWorkKind.Type:
+            {
+                var type = (TypeSymbol)item.Target;
+                currentType = ResolutionContext.GetHandle(type);
+                currentScope = GetOwnedScope(type);
+                currentSource = type.Syntax!.GetSource();
+                foreach (var baseRef in type.BaseTypes)
+                    CheckTypeRefAccessibility(baseRef, type.Syntax.Name.GetSpan() ?? default);
+                CheckTypeMembers(type.Syntax);
+                break;
+            }
+            case VisibilityWorkKind.NestedType:
+            {
+                var type = (NestedTypeSymbol)item.Target;
+                currentType = ResolutionContext.GetHandle(type);
+                currentScope = GetOwnedScope(type);
+                currentSource = type.Syntax!.GetSource();
+                foreach (var baseRef in type.BaseTypes)
+                    CheckTypeRefAccessibility(baseRef, type.Syntax.Name.GetSpan() ?? default);
+                CheckTypeMembers(type.Syntax);
+                break;
+            }
+            case VisibilityWorkKind.Function:
+            {
+                var fn = (FunctionSymbol)item.Target;
                 currentType = null;
                 currentCallable = ResolutionContext.GetHandle(fn);
                 currentScope = GetOwnedScope(fn);
-                currentSource = fn.Syntax.GetSource();
-
+                currentSource = fn.Syntax!.GetSource();
                 CheckFunctionSignature(fn.Syntax.Signature);
                 if (fn.Syntax.Body is { } body)
                     CheckBody(body);
+                break;
             }
-        }
-
-        // 4. Validate methods
-        foreach (var method in context.MethodSymbols)
-        {
-            if (method.Syntax is not null)
+            case VisibilityWorkKind.Method:
             {
+                var method = (MethodSymbol)item.Target;
                 currentType = method.Parent;
-                currentExtension = null;
                 if (method.Parent is { } pH && context.GetSymbol(pH) is ExtensionSymbol extSym)
                 {
                     currentExtension = extSym;
                     currentType = extSym.TargetTypeHandle;
                 }
-
                 currentCallable = ResolutionContext.GetHandle(method);
                 currentScope = GetOwnedScope(method);
-                currentSource = method.Syntax.GetSource();
-
+                currentSource = method.Syntax!.GetSource();
                 CheckFunctionSignature(method.Syntax.Signature);
                 if (method.Syntax.Body is { } body)
                     CheckBody(body);
+                break;
             }
-        }
-
-        // 5. Validate properties
-        foreach (var prop in context.PropertySymbols)
-        {
-            if (prop.Syntax is not null)
+            case VisibilityWorkKind.Property:
             {
+                var prop = (PropertySymbol)item.Target;
                 currentType = prop.Parent;
-                currentExtension = null;
                 if (prop.Parent is { } pH && context.GetSymbol(pH) is ExtensionSymbol extSym)
                 {
                     currentExtension = extSym;
                     currentType = extSym.TargetTypeHandle;
                 }
-
                 currentCallable = ResolutionContext.GetHandle(prop);
                 currentScope = prop.EnclosingScope;
-                currentSource = prop.Syntax.GetSource();
-
+                currentSource = prop.Syntax!.GetSource();
                 CheckTypeSyntaxAccessibility(prop.Syntax.Type);
-
                 foreach (var acc in prop.Syntax.Body.Accessors)
                 {
                     if (acc.Body is { } body)
@@ -158,38 +214,30 @@ internal sealed class VisibilityAnalysisPass : ResolutionPass
                         currentScope = prevScope;
                     }
                 }
+                break;
             }
-        }
-
-        // 6. Validate global variables
-        foreach (var global in context.GlobalVariableSymbols)
-        {
-            if (global.Syntax is not null)
+            case VisibilityWorkKind.Global:
             {
+                var global = (GlobalVariableSymbol)item.Target;
                 currentType = null;
                 currentCallable = null;
                 currentScope = global.EnclosingScope;
-                currentSource = global.Syntax.GetSource();
-
+                currentSource = global.Syntax!.GetSource();
                 if (global.Syntax.Type is not null)
                     CheckTypeSyntaxAccessibility(global.Syntax.Type);
-
                 if (global.Syntax.Declarator.Initializer?.Initializer is { } initExpr)
                     CheckExpression(initExpr, isAssignmentLhs: false);
+                break;
             }
-        }
-
-        // 7. Validate top-level executable statements
-        foreach (var tree in context.SyntaxTrees)
-        {
-            if (tree.Root is CompilationUnit unit && unit.EnablesTopLevelStatements)
+            case VisibilityWorkKind.TopLevelUnit:
             {
+                var tree = (SyntaxTree)item.Target;
                 currentType = null;
-                currentExtension = null;
                 currentCallable = null;
                 currentScope = context.GlobalScope;
                 currentSource = tree.SourceText;
-                CheckTopLevelStatements(unit.Members);
+                CheckTopLevelStatements(((CompilationUnit)tree.Root).Members);
+                break;
             }
         }
     }

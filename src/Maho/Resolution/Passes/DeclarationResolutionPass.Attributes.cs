@@ -101,7 +101,8 @@ internal sealed partial class DeclarationResolutionPass
                 fn.Name.Text,
                 fn.Flags,
                 fn.GenericParameters.Count > 0,
-                hasInstanceReceiver: HasInstanceReceiver(fn.Parameters),
+                fn.Parameters,
+                fn.ReturnType,
                 isTopLevel: true,
                 onCallingConvention: cc => fn.CallingConvention = cc,
                 onExported: () => fn.Flags |= FunctionFlags.Exported,
@@ -124,7 +125,8 @@ internal sealed partial class DeclarationResolutionPass
                 method.Name.Text,
                 method.Flags,
                 method.GenericParameters.Count > 0,
-                hasInstanceReceiver: HasInstanceReceiver(method.Parameters),
+                method.Parameters,
+                method.ReturnType,
                 isTopLevel: false,
                 onCallingConvention: cc => method.CallingConvention = cc,
                 onExported: () => method.Flags |= FunctionFlags.Exported,
@@ -170,12 +172,14 @@ internal sealed partial class DeclarationResolutionPass
         string name,
         FunctionFlags flags,
         bool hasGenerics,
-        bool hasInstanceReceiver,
+        IReadOnlyList<SymbolHandle> parameters,
+        TypeRef returnType,
         bool isTopLevel,
         Action<CallingConventionKind> onCallingConvention,
         Action onExported,
         Dictionary<string, (TextSpan Span, SourceText? Source)> exportedNames)
     {
+        bool hasInstanceReceiver = HasInstanceReceiver(parameters);
         bool seenCC = false;
         bool seenExport = false;
         CallingConventionKind abi = CallingConventionKind.Maho;
@@ -262,14 +266,71 @@ internal sealed partial class DeclarationResolutionPass
                 exportedNames[name] = (nameSpan, source);
         }
 
-        bool isCFamily = abi is CallingConventionKind.C or CallingConventionKind.StdCall or CallingConventionKind.FastCall or CallingConventionKind.SysV64 or CallingConventionKind.Win64;
-        if (isCFamily && (flags.HasFlag(FunctionFlags.Extern) || seenExport))
+        bool isForeignAbi = abi is CallingConventionKind.C or CallingConventionKind.StdCall or CallingConventionKind.FastCall or CallingConventionKind.SysV64 or CallingConventionKind.Win64 or CallingConventionKind.VectorCall;
+        if (isForeignAbi && (flags.HasFlag(FunctionFlags.Extern) || seenExport))
         {
             if (hasInstanceReceiver)
                 context.Diagnostics.ReportInvalidCallingConvention(nameSpan, $"'{abi}' calling convention on '{name}' cannot have an instance 'this' receiver", source);
             if (hasGenerics)
                 context.Diagnostics.ReportInvalidCallingConvention(nameSpan, $"'{abi}' calling convention on '{name}' cannot declare generic parameters", source);
+
+            foreach (var pHandle in parameters)
+            {
+                if (context.GetParameterSymbol(pHandle) is not { } p || p.IsReceiver || p.Type.IsError || p.Type.IsUnresolved)
+                    continue;
+
+                if (IsForeignAbiManagedType(context, p.Type))
+                {
+                    var pSpan = p.Syntax?.Declarator.Type.GetSpan() ?? p.Syntax?.GetSpan() ?? nameSpan;
+                    context.Diagnostics.ReportInvalidCallingConvention(
+                        pSpan,
+                        $"'{abi}' calling convention on '{name}' cannot use managed type '{p.Type.ToDisplayString(context)}' in parameter '{p.Name.Text}'",
+                        p.Syntax?.GetSource() ?? source);
+                }
+            }
+
+            if (!returnType.IsError && !returnType.IsUnresolved && IsForeignAbiManagedType(context, returnType))
+            {
+                var rSpan = declSyntax.Signature.ReturnType?.GetSpan() ?? nameSpan;
+                context.Diagnostics.ReportInvalidCallingConvention(
+                    rSpan,
+                    $"'{abi}' calling convention on '{name}' cannot return managed type '{returnType.ToDisplayString(context)}'",
+                    source);
+            }
         }
+    }
+
+    private static bool IsForeignAbiManagedType(ResolutionContext context, TypeRef type, HashSet<SymbolHandle>? visited = null)
+    {
+        if (type.IsError || type.IsUnresolved || type.IsInferred || type.IsLiteral)
+            return false;
+
+        if (type.SpecialType is AliasSemanticType aliasSem)
+            return IsForeignAbiManagedType(context, aliasSem.TargetType, visited);
+
+        if (type.SpecialType is PointerSemanticType)
+            return false;
+
+        if (type.SpecialType is ManagedReferenceSemanticType)
+            return true;
+
+        if (type.SpecialType is TupleSemanticType tup)
+            return tup.Elements.Any(e => IsForeignAbiManagedType(context, e.Type, visited));
+
+        if (type.SpecialType is ArraySemanticType arr)
+            return IsForeignAbiManagedType(context, arr.ElementType, visited);
+
+        if (type.SpecialType is SliceSemanticType slice)
+            return IsForeignAbiManagedType(context, slice.ElementType, visited);
+
+        if (type.SpecialType is OptionalSemanticType opt)
+            return IsForeignAbiManagedType(context, opt.ElementType, visited);
+
+        if (type.SpecialType is UnionSemanticType u)
+            return u.Variants.Any(v => IsForeignAbiManagedType(context, v, visited));
+
+        return DeclarationResolutionPass.IsManagedType(context, type, visited) ||
+               ContainsManagedReference(context, type);
     }
 
     private bool HasInstanceReceiver(IReadOnlyList<SymbolHandle> parameters)

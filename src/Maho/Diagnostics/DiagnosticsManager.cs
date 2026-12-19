@@ -56,6 +56,16 @@ internal sealed partial class DiagnosticsManager
             diagnostics.Add(diagnostic);
     }
 
+    /// <summary> Gets the current number of reported diagnostics. </summary>
+    public int Count
+    {
+        get
+        {
+            lock (gate)
+                return diagnostics.Count;
+        }
+    }
+
     /// <summary> Removes previously reported diagnostics originating from <paramref name="source"/> within <paramref name="span"/>. </summary>
     public void RemoveInSpan(SourceText source, TextSpan span)
     {
@@ -65,6 +75,44 @@ internal sealed partial class DiagnosticsManager
                 ReferenceEquals(d.Source, source) &&
                 d.Span.Start >= span.Start &&
                 d.Span.End <= span.End);
+        }
+    }
+
+    /// <summary>
+    /// Deterministically sorts diagnostics added at or after <paramref name="startIndex"/> by source path,
+    /// span, code, severity, and message so parallel resolution passes emit reproducible ordering.
+    /// </summary>
+    public void SortSince(int startIndex)
+    {
+        lock (gate)
+        {
+            int count = diagnostics.Count - startIndex;
+            if (count > 1)
+                diagnostics.Sort(startIndex, count, DeterministicComparer.Instance);
+        }
+    }
+
+    private sealed class DeterministicComparer : IComparer<Diagnostic>
+    {
+        public static readonly DeterministicComparer Instance = new();
+
+        public int Compare(Diagnostic? x, Diagnostic? y)
+        {
+            if (ReferenceEquals(x, y)) return 0;
+            if (x is null) return -1;
+            if (y is null) return 1;
+
+            int cmp = System.StringComparer.Ordinal.Compare(x.Source?.FilePath ?? string.Empty, y.Source?.FilePath ?? string.Empty);
+            if (cmp != 0) return cmp;
+            cmp = x.Span.Start.CompareTo(y.Span.Start);
+            if (cmp != 0) return cmp;
+            cmp = x.Span.End.CompareTo(y.Span.End);
+            if (cmp != 0) return cmp;
+            cmp = System.StringComparer.Ordinal.Compare(x.DiagnosticCode, y.DiagnosticCode);
+            if (cmp != 0) return cmp;
+            cmp = y.Kind.CompareTo(x.Kind); // Higher severity first on identical span/code
+            if (cmp != 0) return cmp;
+            return System.StringComparer.Ordinal.Compare(x.Message, y.Message);
         }
     }
 

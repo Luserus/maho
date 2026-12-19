@@ -1,6 +1,6 @@
-namespace Std.Runtime;
-
 using Std;
+
+namespace Std.Runtime;
 
 public enum Result<T, E> : Unwrap<T>, Try<T, Never>
 {

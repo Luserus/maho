@@ -1,6 +1,6 @@
-namespace Std.Meta;
-
 using Std;
+
+namespace Std.Meta;
 
 [IntrinsicConstType("TokenTree")]
 public constonly struct TokenTree

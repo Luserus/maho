@@ -187,4 +187,90 @@ public sealed class FinalFrontendFeaturesTests
         Assert.DoesNotContain(comp.Diagnostics, d => d.Code == "MH4001" && d.Message.Contains("_ignoredParam"));
         Assert.Contains(comp.Diagnostics, d => d.Code == "MH4002" && d.Severity == DiagnosticSeverity.Hint && d.Message.Contains("overwritten"));
     }
+
+    [Fact]
+    public void CallingConvention_ForeignAbi_RejectsManagedTypes_WhileMahoAbiAllows()
+    {
+        var comp = Compilation.FromSource(CompilerTestBed.FullPrelude + "\n" + AbiPrelude + """
+            using Std;
+
+            public class Obj { public id: int32; }
+            public managed struct ManagedBox { public v: int32; }
+
+            [Import("c")]
+            [CallingConvention(CallingAbi.C)]
+            public extern func BadCParam(o: Obj) -> int32;
+
+            [Import("c")]
+            [CallingConvention(CallingAbi.C)]
+            public extern func BadCReturn() -> ManagedBox;
+
+            [Export]
+            [CallingConvention(CallingAbi.VectorCall)]
+            func BadVecParam(b: ManagedBox) -> int32 {
+                return 0;
+            }
+
+            [Import("c")]
+            [CallingConvention(CallingAbi.C)]
+            public extern func OkPointer(p: int32*) -> int32;
+
+            [Import("maho")]
+            [CallingConvention(CallingAbi.Maho)]
+            public extern func OkMahoExtern(o: Obj) -> ManagedBox;
+
+            [Export]
+            [CallingConvention(CallingAbi.Maho)]
+            func OkMahoExport(o: Obj) -> Obj {
+                return o;
+            }
+            """, options: CompilationOptions.Default with { AllowManaged = true });
+
+        Assert.Contains(comp.Diagnostics, d => d.Code == "MH0628" && d.Message.Contains("BadCParam") && d.Message.Contains("Obj"));
+        Assert.Contains(comp.Diagnostics, d => d.Code == "MH0628" && d.Message.Contains("BadCReturn") && d.Message.Contains("ManagedBox"));
+        Assert.Contains(comp.Diagnostics, d => d.Code == "MH0628" && d.Message.Contains("BadVecParam") && d.Message.Contains("VectorCall"));
+        Assert.DoesNotContain(comp.Diagnostics, d => d.Code == "MH0628" && d.Message.Contains("OkPointer"));
+        Assert.DoesNotContain(comp.Diagnostics, d => d.Code == "MH0628" && d.Message.Contains("OkMahoExtern"));
+        Assert.DoesNotContain(comp.Diagnostics, d => d.Code == "MH0628" && d.Message.Contains("OkMahoExport"));
+    }
+
+    [Fact]
+    public void ParallelPasses_ProduceDeterministicDiagnostics()
+    {
+        var sb = new System.Text.StringBuilder();
+        sb.AppendLine(CompilerTestBed.FullPrelude);
+        sb.AppendLine("using Std;");
+        for (int i = 0; i < 32; i++)
+        {
+            sb.AppendLine($$"""
+                public func Fn{{i}}(used: int32, unused{{i}}: int32) -> int32 {
+                    let deadLocal{{i}}: int32 = {{i}};
+                    return used;
+                    let unreachable{{i}}: int32 = 1;
+                }
+                """);
+        }
+        string source = sb.ToString();
+
+        string[]? baseline = null;
+        for (int run = 0; run < 5; run++)
+        {
+            var comp = Compilation.FromSource(source);
+            string[] snapshot = comp.Diagnostics
+                .Select(d => $"{d.Code}|{d.Severity}|{d.Span.Start}|{d.Span.End}|{d.Message}")
+                .ToArray();
+
+            if (baseline is null)
+            {
+                baseline = snapshot;
+                Assert.Contains(baseline, s => s.StartsWith("MH3004|"));
+                Assert.Contains(baseline, s => s.StartsWith("MH3005|"));
+                Assert.Contains(baseline, s => s.StartsWith("MH4001|"));
+            }
+            else
+            {
+                Assert.Equal(baseline, snapshot);
+            }
+        }
+    }
 }

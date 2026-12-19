@@ -1,9 +1,9 @@
-namespace Std.Text;
-
 using Std;
 using Std.Runtime;
 using Std.Memory;
 using Std.Collections;
+
+namespace Std.Text;
 
 public extension UInt64
 {

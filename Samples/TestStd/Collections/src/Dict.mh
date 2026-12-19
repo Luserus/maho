@@ -1,8 +1,8 @@
-namespace Std.Collections;
-
 using Std;
 using Std.Runtime;
 using Std.Memory;
+
+namespace Std.Collections;
 
 public struct Dict<K, V, A = GlobalAllocator> : Destructor where K : Hashable, Equatable<K>, Struct, Sized where V : Struct, Sized where A : Allocator, Struct
 {

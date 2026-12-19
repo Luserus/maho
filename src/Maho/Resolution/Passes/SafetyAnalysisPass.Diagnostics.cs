@@ -12,7 +12,8 @@ internal sealed partial class SafetyAnalysisPass
     /// </summary>
     private void ReportUnusedAndRedundantDiagnostics()
     {
-        var ownership = new OwnershipTypeClassifier(context);
+        var items = new List<(IReadOnlyList<SymbolHandle> Parameters, IReadOnlyList<LocalVariableSymbol> Locals, FunctionBlockBody Body, bool CheckParams)>(
+            context.FunctionSymbols.Count + context.MethodSymbols.Count);
 
         foreach (var fn in context.FunctionSymbols)
         {
@@ -25,7 +26,7 @@ internal sealed partial class SafetyAnalysisPass
 
             // Skip unused parameter hints on [Export] functions since their ABI signature is fixed.
             bool checkParams = !fn.Flags.HasFlag(FunctionFlags.Exported);
-            AnalyzeBodyUsage(fn.Parameters, fn.LocalVariables, body, checkParams, ownership);
+            items.Add((fn.Parameters, fn.LocalVariables, body, checkParams));
         }
 
         foreach (var method in context.MethodSymbols)
@@ -43,8 +44,35 @@ internal sealed partial class SafetyAnalysisPass
                 method.ExplicitTraitName is not null ||
                 (method.Parent is { } ph && context.GetTypeSymbol(ph) is { TypeKind: TypeKind.Trait });
 
-            AnalyzeBodyUsage(method.Parameters, method.LocalVariables, body, checkParams: !isTraitOrOverride, ownership);
+            items.Add((method.Parameters, method.LocalVariables, body, !isTraitOrOverride));
         }
+
+        if (items.Count < ParallelThreshold)
+        {
+            var ownership = new OwnershipTypeClassifier(context);
+            for (int i = 0; i < items.Count; i++)
+            {
+                var item = items[i];
+                AnalyzeBodyUsage(item.Parameters, item.Locals, item.Body, item.CheckParams, ownership);
+            }
+            return;
+        }
+
+        int diagStart = context.Diagnostics.Count;
+        System.Threading.Tasks.Parallel.For(
+            0,
+            items.Count,
+            () => (Worker: new SafetyAnalysisPass { context = context }, Ownership: new OwnershipTypeClassifier(context)),
+            (i, _, state) =>
+            {
+                var item = items[i];
+                state.Worker.currentSource = item.Body.GetSource();
+                state.Worker.AnalyzeBodyUsage(item.Parameters, item.Locals, item.Body, item.CheckParams, state.Ownership);
+                return state;
+            },
+            static _ => { });
+
+        context.Diagnostics.SortSince(diagStart);
     }
 
     private void AnalyzeBodyUsage(
