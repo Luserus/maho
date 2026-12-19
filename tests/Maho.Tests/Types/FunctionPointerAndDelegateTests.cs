@@ -135,7 +135,7 @@ public sealed class FunctionPointerAndDelegateTests
     [Fact]
     public void Resolve_FunctionVariablesAndMethods_IncludeExplicitReceiverInMethodType()
     {
-        var compilation = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var compilation = CompilerTestBed.CompileWithPrelude("""
             public struct Counter
             {
                 public val: int32;
@@ -205,7 +205,7 @@ public sealed class FunctionPointerAndDelegateTests
     [Fact]
     public void UnboundInstanceMethod_WithExplicitReceiverArg_Succeeds_AndOmitted_ReportsMH2019()
     {
-        var valid = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var valid = CompilerTestBed.CompileWithPrelude("""
             public struct Counter
             {
                 public val: int32;
@@ -221,7 +221,7 @@ public sealed class FunctionPointerAndDelegateTests
             """);
         Assert.False(valid.HasErrors, string.Join("\n", valid.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
 
-        var missingRecv = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var missingRecv = CompilerTestBed.CompileWithPrelude("""
             public struct Counter
             {
                 public val: int32;
@@ -258,7 +258,7 @@ public sealed class FunctionPointerAndDelegateTests
     [Fact]
     public void Invocation_CallableTraits_ResolveWithMatchingMutability()
     {
-        var valid = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var valid = CompilerTestBed.CompileWithPrelude("""
             public struct Host
             {
                 public func CallShared(f: Callable<int32, int32>&, a: int32) -> int32
@@ -274,7 +274,7 @@ public sealed class FunctionPointerAndDelegateTests
             """);
         Assert.False(valid.HasErrors, string.Join("\n", valid.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
 
-        var immutCallingMut = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var immutCallingMut = CompilerTestBed.CompileWithPrelude("""
             public struct Host
             {
                 public func Bad(f: CallableMut<int32, int32>&, a: int32) -> int32
@@ -501,7 +501,7 @@ public sealed class FunctionPointerAndDelegateTests
     [Fact]
     public void BoundInstanceMethod_HasDelegateType_AllowsDirectCall_AndConvertsBidirectionallyOnlyOnExactSignature()
     {
-        var valid = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var valid = CompilerTestBed.CompileWithPrelude("""
             public struct Counter
             {
                 public val: int32;
@@ -546,7 +546,7 @@ public sealed class FunctionPointerAndDelegateTests
         Assert.DoesNotContain("__Closure", localBoundSym.Type.ToQualifiedString(valid.Context));
 
         // Widening / dropping receiver from Delegate<int32, Counter&, int32> -> Function<int32, int32> must fail
-        var dropReceiver = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var dropReceiver = CompilerTestBed.CompileWithPrelude("""
             public struct Counter
             {
                 public val: int32;
@@ -562,7 +562,7 @@ public sealed class FunctionPointerAndDelegateTests
         Assert.True(dropReceiver.HasErrors);
 
         // Explicitly passing receiver when calling a Delegate must fail
-        var extraReceiverOnDelegateCall = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var extraReceiverOnDelegateCall = CompilerTestBed.CompileWithPrelude("""
             public struct Counter
             {
                 public val: int32;
@@ -582,7 +582,7 @@ public sealed class FunctionPointerAndDelegateTests
     [Fact]
     public void ExplicitTypeExpression_ResolvesStaticAndExtensionMembersOnPostfixTypes()
     {
-        var compilation = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var compilation = CompilerTestBed.CompileWithPrelude("""
             [IntrinsicType("Optional")]
             public enum Optional<T>
             {
@@ -620,7 +620,7 @@ public sealed class FunctionPointerAndDelegateTests
     [Fact]
     public void FixedArrayCreation_MatchesArrayGenericType_AndConstructsViaArrayConstructors()
     {
-        var valid = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var valid = CompilerTestBed.CompileWithPrelude("""
             public extension<T, N : int> Array<T, N> : Constructor<>
             {
                 func Constructor.Init(this mut&) -> () { }
@@ -648,7 +648,7 @@ public sealed class FunctionPointerAndDelegateTests
             """);
         Assert.False(valid.HasErrors, string.Join("\n", valid.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
 
-        var unsizedRejected = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var unsizedRejected = CompilerTestBed.CompileWithPrelude("""
             public func Bad() -> int32[]
             {
                 return new int32[];

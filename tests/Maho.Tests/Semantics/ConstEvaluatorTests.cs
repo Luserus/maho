@@ -269,14 +269,10 @@ public sealed class ConstEvaluatorTests
     [Fact]
     public void StdCore_MacroIntrinsics_WorkInDownstreamProject_And_InvalidContractsReportMH0541()
     {
-        string stdCorePath = TestWorkspaceHelper.GetFile("Std.Core.mh");
-        var stdComp = MahoCompiler.AnalyzeFiles([stdCorePath], System.IO.Path.GetDirectoryName(stdCorePath));
+        var stdComp = CompilerTestBed.CachedStdCoreComp;
         Assert.False(stdComp.HasErrors, string.Join("\n", stdComp.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
 
-        string stdCore = System.IO.File.ReadAllText(stdCorePath);
-        var combinedApp = Compilation.FromSource($$"""
-            {{stdCore}}
-
+        var combinedApp = CompilerTestBed.CompileWithStdCore("""
             namespace ConsumerApp
             {
                 using Std;
@@ -404,11 +400,7 @@ public sealed class ConstEvaluatorTests
         Assert.Equal(ConstantValueKind.Aggregate, cRes.Value.Kind);
         Assert.Equal(new BigInteger(-15), cRes.Value.AsAggregate.Fields!["Value"].AsInt);
 
-        string stdCorePath = TestWorkspaceHelper.GetFile("Std.Core.mh");
-        string stdCore = System.IO.File.ReadAllText(stdCorePath);
-        var badComp = Compilation.FromSource($$"""
-            {{stdCore}}
-
+        var badComp = CompilerTestBed.CompileWithStdCore("""
             using Std;
 
             public struct NonConstVec : Addition<NonConstVec, NonConstVec>
@@ -436,12 +428,7 @@ public sealed class ConstEvaluatorTests
     [Fact]
     public void RichConstCompilerHooks_DiagnosticBuilderChaining_Tokens_Target_And_LibAlloc_WorkCleanly()
     {
-        string stdCorePath = TestWorkspaceHelper.GetFile("Std.Core.mh");
-        string stdCore = System.IO.File.ReadAllText(stdCorePath);
-
-        var okComp = Compilation.FromSource($$"""
-            {{stdCore}}
-
+        var okComp = CompilerTestBed.CompileWithStdCore("""
             using Std;
 
             public const IS_WIN_OR_UNIX: Bool = const {
@@ -505,9 +492,7 @@ public sealed class ConstEvaluatorTests
         Assert.Equal(ConstantValueKind.Int, ptrConst.Value.Kind);
         Assert.Equal(new BigInteger(System.IntPtr.Size * 8), ptrConst.Value.AsInt);
 
-        var diagComp = Compilation.FromSource($$"""
-            {{stdCore}}
-
+        var diagComp = CompilerTestBed.CompileWithStdCore("""
             using Std;
 
             public procmacro $emitRich(input: TokenStream) -> TokenStream
@@ -545,11 +530,7 @@ public sealed class ConstEvaluatorTests
     [Fact]
     public void BuiltIn_ConstLiteral_ToConstStr_SupportsLiteralsAndConstContextOnly()
     {
-        string stdCore = System.IO.File.ReadAllText(TestWorkspaceHelper.GetFile("Std.Core.mh"));
-
-        var valid = Compilation.FromSource($$"""
-            {{stdCore}}
-
+        var valid = CompilerTestBed.CompileWithStdCore("""
             using Std;
 
             public constonly func FormatInt<N : int>() -> const str
@@ -579,9 +560,7 @@ public sealed class ConstEvaluatorTests
         Assert.Equal("hi", Assert.Single(valid.Context.ConstantSymbols, c => c.Name.Text == "STR_STR").Value.AsStr);
 
         // Dual-mode const function cannot call constonly built-in literal ToConstStr() directly
-        var dualModeErr = Compilation.FromSource($$"""
-            {{stdCore}}
-
+        var dualModeErr = CompilerTestBed.CompileWithStdCore("""
             public const func DualBad<N : int>() -> const str
             {
                 return N.ToConstStr();
@@ -590,17 +569,13 @@ public sealed class ConstEvaluatorTests
         Assert.Contains(dualModeErr.Diagnostics, d => d.Code == "MH1501");
 
         // Removed from Int32: typed runtime/const Int32 no longer exposes ToConstStr()
-        var typedIntErr = Compilation.FromSource($$"""
-            {{stdCore}}
-
+        var typedIntErr = CompilerTestBed.CompileWithStdCore("""
             public const Str& BAD = (42i32).ToConstStr();
             """);
         Assert.True(typedIntErr.HasErrors);
 
         // Runtime calls to built-in constliteral ToConstStr() are rejected
-        var runtimeCallErr = Compilation.FromSource($$"""
-            {{stdCore}}
-
+        var runtimeCallErr = CompilerTestBed.CompileWithStdCore("""
             public func RuntimeBad() -> Str&
             {
                 return 42.ToConstStr();

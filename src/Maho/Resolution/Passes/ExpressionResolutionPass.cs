@@ -1039,7 +1039,8 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
         if (constant.Syntax is not { } syntax)
             return;
 
-        var valType = ResolveExpression(syntax.Value, constant.EnclosingScope, default);
+        var constScope = context.GetSyntaxScope(syntax, constant.EnclosingScope);
+        var valType = ResolveExpression(syntax.Value, constScope, default);
 
         if (syntax.Type is null)
         {
@@ -1049,7 +1050,7 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
         {
             if (valType.IsLiteral && constant.Type.IsResolved)
             {
-                CollapseExpression(syntax.Value, constant.Type, constant.EnclosingScope, default);
+                CollapseExpression(syntax.Value, constant.Type, constScope, default);
             }
             else if (constant.Type.IsResolved && !constant.Type.IsAssignableFrom(valType, context))
             {

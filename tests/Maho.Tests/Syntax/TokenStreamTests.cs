@@ -137,11 +137,7 @@ public sealed class TokenStreamTests
     [Fact]
     public void ConstEvaluator_ProcMacroTokenStream_CopyOnWritePreventsAliasing()
     {
-        string stdCorePath = TestWorkspaceHelper.GetFile("Std.Core.mh");
-        string stdCore = System.IO.File.ReadAllText(stdCorePath);
-        var compilation = Compilation.FromSource($$"""
-            {{stdCore}}
-
+        var compilation = CompilerTestBed.CompileWithStdCore("""
             using Std;
 
             public procmacro $ForkStream(input: TokenStream) -> TokenStream
@@ -166,11 +162,7 @@ public sealed class TokenStreamTests
     [Fact]
     public void ConstEvaluator_ProcMacroTokenTree_IsIdentAndIsLiteralProperties()
     {
-        string stdCorePath = TestWorkspaceHelper.GetFile("Std.Core.mh");
-        string stdCore = System.IO.File.ReadAllText(stdCorePath);
-        var compilation = Compilation.FromSource($$"""
-            {{stdCore}}
-
+        var compilation = CompilerTestBed.CompileWithStdCore("""
             using Std;
 
             public procmacro $ClassifyTrees(input: TokenStream) -> TokenStream

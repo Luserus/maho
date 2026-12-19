@@ -1204,7 +1204,8 @@ public static partial class MiryoCommandLine
                 string component = targetArg ?? (isInstall ? "sdk" : "all");
                 if (isInstall && targetArg is null && isInteractive && !assumeYes)
                 {
-                    stdout.Write($"Component or bundle to install [{component}]: ");
+                    stdout.WriteLine("Press Enter to accept the default shown in brackets.");
+                    stdout.Write($"Component or bundle to install [{component}] (Enter for default): ");
                     stdout.Flush();
                     string? answer = inputReader.ReadLine();
                     if (!string.IsNullOrWhiteSpace(answer))
@@ -1225,7 +1226,7 @@ public static partial class MiryoCommandLine
                     string suggested = MiryoBootstrap.GetDefaultSdkDirectory();
                     if (isInstall && isInteractive && !assumeYes)
                     {
-                        stdout.Write($"Maho SDK installation directory [{suggested}]: ");
+                        stdout.Write($"Maho SDK installation directory [{suggested}] (Enter for default): ");
                         stdout.Flush();
                         string? answer = inputReader.ReadLine();
                         destination = string.IsNullOrWhiteSpace(answer) ? suggested : answer.Trim();

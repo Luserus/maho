@@ -893,7 +893,8 @@ internal sealed partial class SymbolDiscoveryPass : ResolutionPass
         var namePart = context.GetScopedSymbolName(declaration.Identifier).Last;
         var symbol = context.CreateConstantSymbol(ownerScope, namePart, containingNamespace, declaration);
         symbol.Flags = ResolveVariableFlags(declaration.Modifiers) | VariableFlags.Const;
-        DiscoverBlockExpressions(declaration.Value, ownerScope, ResolutionContext.GetHandle(symbol), containingMethod: null);
+        context.RegisterSyntaxScope(declaration, enclosingScope);
+        DiscoverBlockExpressions(declaration.Value, enclosingScope, ResolutionContext.GetHandle(symbol), containingMethod: null);
     }
 
     /// <summary>

@@ -372,8 +372,7 @@ public sealed class ManagedAndClassHierarchyTests
     [Fact]
     public void SamplesStdCore_CompilesCleanlyWithManagedIntrinsics()
     {
-        string stdCore = File.ReadAllText(TestWorkspaceHelper.GetFile("Std.Core.mh"));
-        var comp = Compilation.FromSource(stdCore);
+        var comp = CompilerTestBed.CachedStdCoreComp;
         Assert.DoesNotContain(comp.Diagnostics, d => d.Severity == DiagnosticSeverity.Error);
     }
 

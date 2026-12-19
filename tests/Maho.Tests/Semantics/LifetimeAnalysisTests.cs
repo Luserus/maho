@@ -8,7 +8,7 @@ public sealed class LifetimeAnalysisTests
     [Fact]
     public void Parameters_StartInitialized_InOwnershipBody()
     {
-        var compilation = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var compilation = CompilerTestBed.CompileWithPrelude("""
             public func Read(value: int32) -> int32 { return value; }
             """);
 
@@ -23,7 +23,7 @@ public sealed class LifetimeAnalysisTests
     [Fact]
     public void ImplicitMove_ReportsSecondUse()
     {
-        var compilation = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var compilation = CompilerTestBed.CompileWithPrelude("""
             public struct Resource : Move;
 
             public func Consume(resource: Resource) -> () {}
@@ -42,7 +42,7 @@ public sealed class LifetimeAnalysisTests
     [Fact]
     public void ConditionalMove_ReportsPossibleSecondUse()
     {
-        var compilation = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var compilation = CompilerTestBed.CompileWithPrelude("""
             public struct Resource : Move;
 
             public func Consume(resource: Resource) -> () {}
@@ -61,7 +61,7 @@ public sealed class LifetimeAnalysisTests
     [Fact]
     public void SafeAlias_PreventsMovingItsReferent()
     {
-        var compilation = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var compilation = CompilerTestBed.CompileWithPrelude("""
             public struct Resource : Move;
 
             public func Consume(resource: Resource) -> () {}
@@ -80,7 +80,7 @@ public sealed class LifetimeAnalysisTests
     [Fact]
     public void SafeAlias_EndsAfterItsLastUse()
     {
-        var compilation = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var compilation = CompilerTestBed.CompileWithPrelude("""
             public struct Resource : Move;
 
             public func Consume(resource: Resource) -> () {}
@@ -99,7 +99,7 @@ public sealed class LifetimeAnalysisTests
     [Fact]
     public void SafeReference_UsesIntrinsicDeref_AndKeepsReferentBorrowed()
     {
-        var compilation = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var compilation = CompilerTestBed.CompileWithPrelude("""
             public struct Resource : Move;
 
             public func Consume(resource: Resource) -> () {}
@@ -125,7 +125,7 @@ public sealed class LifetimeAnalysisTests
     [Fact]
     public void AliasToValue_ImplicitlyCopiesTheReferent()
     {
-        var compilation = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var compilation = CompilerTestBed.CompileWithPrelude("""
             public func CopyAlias(value: int32) -> int32
             {
                 let alias: &int32 = value;
@@ -147,7 +147,7 @@ public sealed class LifetimeAnalysisTests
     [Fact]
     public void AliasToMoveOnlyValue_ReportsCopyErrorWithoutMovingReferent()
     {
-        var compilation = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var compilation = CompilerTestBed.CompileWithPrelude("""
             public struct Resource : Move;
 
             public func CannotCopy(value: Resource) -> ()
@@ -165,7 +165,7 @@ public sealed class LifetimeAnalysisTests
     [Fact]
     public void Reborrow_KeepsOriginalReferentBorrowed()
     {
-        var compilation = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var compilation = CompilerTestBed.CompileWithPrelude("""
             public struct Resource : Move;
 
             public func Consume(resource: Resource) -> () {}
@@ -185,7 +185,7 @@ public sealed class LifetimeAnalysisTests
     [Fact]
     public void DestructorValue_GetsDropBeforeStorageDeath()
     {
-        var compilation = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var compilation = CompilerTestBed.CompileWithPrelude("""
             public struct Resource : Destructor
             {
                 public func Drop(this mut&) -> () {}
@@ -202,7 +202,7 @@ public sealed class LifetimeAnalysisTests
     [Fact]
     public void ReturningAliasOfLocal_ReportsEscape()
     {
-        var compilation = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var compilation = CompilerTestBed.CompileWithPrelude("""
             public struct Box { value: int32; }
 
             public func Escape() -> Box&
@@ -219,7 +219,7 @@ public sealed class LifetimeAnalysisTests
     [Fact]
     public void PartialMove_CompositeStruct_AllowsIndividualFieldMove()
     {
-        var compilation = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var compilation = CompilerTestBed.CompileWithPrelude("""
             public struct Resource : Move;
 
             public struct Pair
@@ -244,7 +244,7 @@ public sealed class LifetimeAnalysisTests
     [Fact]
     public void PartialMove_ReuseMovedField_ReportsMH1001()
     {
-        var compilation = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var compilation = CompilerTestBed.CompileWithPrelude("""
             public struct Resource : Move;
 
             public struct Pair
@@ -270,7 +270,7 @@ public sealed class LifetimeAnalysisTests
     [Fact]
     public void PartialMove_WholeObjectMoveInvariant_ReportsMH1007()
     {
-        var compilation = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var compilation = CompilerTestBed.CompileWithPrelude("""
             public struct Resource : Move;
 
             public struct Pair
@@ -297,7 +297,7 @@ public sealed class LifetimeAnalysisTests
     [Fact]
     public void PartialMove_Reinitialization_AllowsWholeObjectMove()
     {
-        var compilation = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var compilation = CompilerTestBed.CompileWithPrelude("""
             public struct Resource : Move;
 
             public struct Pair
@@ -329,7 +329,7 @@ public sealed class LifetimeAnalysisTests
     [Fact]
     public void MonolithicType_PartialMoveDisallowed_ReportsMH1006()
     {
-        var compilation = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var compilation = CompilerTestBed.CompileWithPrelude("""
             public struct Resource : Move;
 
             public struct Monolithic : Move
@@ -353,7 +353,7 @@ public sealed class LifetimeAnalysisTests
     [Fact]
     public void DisjointFieldBorrows_DistinctFields_DoNotConflict()
     {
-        var compilation = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var compilation = CompilerTestBed.CompileWithPrelude("""
             public struct Pair
             {
                 public a: int32;
@@ -376,7 +376,7 @@ public sealed class LifetimeAnalysisTests
     [Fact]
     public void DropElaborator_EmitsConditionalDrop_WhenFieldConditionallyMoved()
     {
-        var compilation = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var compilation = CompilerTestBed.CompileWithPrelude("""
             public struct Resource : Destructor
             {
                 public func Drop(this mut&) -> () {}
@@ -426,7 +426,7 @@ public sealed class LifetimeAnalysisTests
     [Fact]
     public void TemporaryMaterialization_MutThisReceiver_Succeeds()
     {
-        var compilation = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var compilation = CompilerTestBed.CompileWithPrelude("""
             public struct Counter
             {
                 public count: int32;
@@ -456,7 +456,7 @@ public sealed class LifetimeAnalysisTests
     [Fact]
     public void TemporaryBorrow_EscapingToLocal_ReportsMH1008()
     {
-        var compilation = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var compilation = CompilerTestBed.CompileWithPrelude("""
             public func Test() -> ()
             {
                 let addr = &42;
@@ -470,7 +470,7 @@ public sealed class LifetimeAnalysisTests
     [Fact]
     public void TemporaryBorrow_EscapingReturn_ReportsMH1008()
     {
-        var compilation = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var compilation = CompilerTestBed.CompileWithPrelude("""
             public func Test() -> int32&
             {
                 return &42;

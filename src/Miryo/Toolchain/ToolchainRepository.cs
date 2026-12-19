@@ -339,6 +339,7 @@ public sealed class ToolchainRepository : IToolchainRepository
         string destRoot = Path.GetFullPath(request.DestinationRoot);
         string destMahoRoot = request.FlatSdkLayout ? destRoot : ResolveMahoSubroot(destRoot);
         var installed = new List<string>();
+        var pendingCommits = new List<(string ComponentId, string StagedDir, string TargetDir)>();
         var shimsToWrite = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var extractedSrcCache = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         string? effectiveVersion = request.RequestedVersion;
@@ -366,7 +367,6 @@ public sealed class ToolchainRepository : IToolchainRepository
                 }
 
                 progress?.WriteLine($"Installing '{pkg.Id}' v{pkg.Version} ({rid}) from '{item.SourceUrlOrPath}'...");
-                TryShutdownServerViaManager(pkg.LayoutVersion);
 
                 string targetDir = ResolveLayoutDestination(destRoot, destMahoRoot, artifact.Layout);
                 string componentStage = Path.Combine(stagingRoot, "pkg-" + pkg.Id);
@@ -413,16 +413,7 @@ public sealed class ToolchainRepository : IToolchainRepository
                     ExtractOrCopyFile(downloadPath, componentStage, pkg.Id);
                 }
 
-                if (IsRunningMiryoSelfOverwrite(pkg.Id, targetDir, out string? selfExeName))
-                {
-                    stagedMiryoExe = StageMiryoUpdate(componentStage, targetDir, selfExeName!);
-                }
-                else
-                {
-                    Directory.CreateDirectory(targetDir);
-                    CopyDirectoryRecursive(componentStage, targetDir);
-                }
-
+                pendingCommits.Add((pkg.Id, componentStage, targetDir));
                 installed.Add(pkg.Id);
             }
             else if (item.BuildComponent is { } comp && item.BuildManifest is { } bm)
@@ -464,8 +455,6 @@ public sealed class ToolchainRepository : IToolchainRepository
                     ["exe_ext"] = OperatingSystem.IsWindows() ? ".exe" : string.Empty
                 };
 
-                TryShutdownServerViaManager(compLayoutVersion);
-
                 progress?.WriteLine($"Building component '{item.Id}' ({rid}) from '{item.SourceUrlOrPath}'...");
 
                 if (comp.Checks is not null)
@@ -495,15 +484,7 @@ public sealed class ToolchainRepository : IToolchainRepository
                     WriteManifestFile(stagedCompDir, comp.Manifest, vars);
 
                 string targetDir = ResolveLayoutDestination(destRoot, destMahoRoot, Substitute(comp.InstallPath, vars));
-                if (IsRunningMiryoSelfOverwrite(item.Id, targetDir, out string? selfExeName))
-                {
-                    stagedMiryoExe = StageMiryoUpdate(stagedCompDir, targetDir, selfExeName!);
-                }
-                else
-                {
-                    Directory.CreateDirectory(targetDir);
-                    CopyDirectoryRecursive(stagedCompDir, targetDir);
-                }
+                pendingCommits.Add((item.Id, stagedCompDir, targetDir));
 
                 if (comp.Shims is not null)
                 {
@@ -515,37 +496,132 @@ public sealed class ToolchainRepository : IToolchainRepository
             }
         }
 
-        // Write bundle-level manifests for matching build-manifest bundles
-        foreach (var (_, src) in resolvedSources)
+        // Two-phase commit: write nothing to destRoot until every component built/verified cleanly.
+        bool destExistedBefore = Directory.Exists(destRoot);
+        var backupRoot = Path.Combine(stagingRoot, "rollback-backup");
+        var fileBackups = new List<(string DestFile, string? BackupFile)>();
+        var createdDirs = new List<string>();
+        int backupCounter = 0;
+
+        void EnsureTrackedDirectory(string dir)
         {
-            if (src.BuildManifest?.Bundles is not { } bundles)
-                continue;
-
-            var bVars = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            var toCreate = new Stack<string>();
+            string? cur = Path.GetFullPath(dir);
+            while (!string.IsNullOrEmpty(cur) && !Directory.Exists(cur))
             {
-                ["version"] = effectiveVersion ?? src.BuildManifest.Version,
-                ["layoutVersion"] = effectiveLayoutVersion ?? src.BuildManifest.LayoutVersion,
-                ["miryoVersion"] = src.BuildManifest.MiryoVersion ?? "1.0.0",
-                ["rid"] = rid,
-                ["config"] = request.Configuration,
-                ["configuration"] = request.Configuration,
-                ["exeExt"] = OperatingSystem.IsWindows() ? ".exe" : string.Empty,
-                ["exe_ext"] = OperatingSystem.IsWindows() ? ".exe" : string.Empty
-            };
-
-            foreach (var (bundleName, bundle) in bundles)
+                toCreate.Push(cur);
+                cur = Path.GetDirectoryName(cur);
+            }
+            while (toCreate.Count > 0)
             {
-                bool matchesBundle = string.Equals(bundleName, request.ComponentOrBundle, StringComparison.OrdinalIgnoreCase) || isAll;
-                if (matchesBundle && bundle.Manifest is not null && !string.IsNullOrWhiteSpace(bundle.InstallPath))
-                {
-                    string bundleTargetDir = ResolveLayoutDestination(destRoot, destMahoRoot, Substitute(bundle.InstallPath, bVars));
-                    if (Directory.Exists(bundleTargetDir))
-                        WriteManifestFile(bundleTargetDir, bundle.Manifest, bVars);
-                }
+                string next = toCreate.Pop();
+                Directory.CreateDirectory(next);
+                createdDirs.Add(next);
             }
         }
 
-        UpdateManifestsAndShims(destMahoRoot, effectiveVersion ?? "0.2.0", effectiveLayoutVersion ?? "0.2", installed, shimsToWrite);
+        void CopyDirectoryWithRollback(string sourceDir, string targetDir)
+        {
+            EnsureTrackedDirectory(targetDir);
+            foreach (string file in Directory.GetFiles(sourceDir, "*", SearchOption.TopDirectoryOnly))
+            {
+                string destFile = Path.Combine(targetDir, Path.GetFileName(file));
+                string? backupFile = null;
+                if (File.Exists(destFile))
+                {
+                    Directory.CreateDirectory(backupRoot);
+                    backupFile = Path.Combine(backupRoot, $"bkp-{backupCounter++}");
+                    File.Copy(destFile, backupFile, overwrite: true);
+                }
+                fileBackups.Add((destFile, backupFile));
+                File.Copy(file, destFile, overwrite: true);
+            }
+            foreach (string subDir in Directory.GetDirectories(sourceDir, "*", SearchOption.TopDirectoryOnly))
+                CopyDirectoryWithRollback(subDir, Path.Combine(targetDir, Path.GetFileName(subDir)));
+        }
+
+        try
+        {
+            if (destExistedBefore && effectiveLayoutVersion is not null)
+                TryShutdownServerViaManager(effectiveLayoutVersion);
+
+            foreach (var commit in pendingCommits)
+            {
+                if (IsRunningMiryoSelfOverwrite(commit.ComponentId, commit.TargetDir, out string? selfExeName))
+                {
+                    stagedMiryoExe = StageMiryoUpdate(commit.StagedDir, commit.TargetDir, selfExeName!);
+                }
+                else
+                {
+                    CopyDirectoryWithRollback(commit.StagedDir, commit.TargetDir);
+                }
+            }
+
+            // Write bundle-level manifests for matching build-manifest bundles
+            foreach (var (_, src) in resolvedSources)
+            {
+                if (src.BuildManifest?.Bundles is not { } bundles)
+                    continue;
+
+                var bVars = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["version"] = effectiveVersion ?? src.BuildManifest.Version,
+                    ["layoutVersion"] = effectiveLayoutVersion ?? src.BuildManifest.LayoutVersion,
+                    ["miryoVersion"] = src.BuildManifest.MiryoVersion ?? "1.0.0",
+                    ["rid"] = rid,
+                    ["config"] = request.Configuration,
+                    ["configuration"] = request.Configuration,
+                    ["exeExt"] = OperatingSystem.IsWindows() ? ".exe" : string.Empty,
+                    ["exe_ext"] = OperatingSystem.IsWindows() ? ".exe" : string.Empty
+                };
+
+                foreach (var (bundleName, bundle) in bundles)
+                {
+                    bool matchesBundle = string.Equals(bundleName, request.ComponentOrBundle, StringComparison.OrdinalIgnoreCase) || isAll;
+                    if (matchesBundle && bundle.Manifest is not null && !string.IsNullOrWhiteSpace(bundle.InstallPath))
+                    {
+                        string bundleTargetDir = ResolveLayoutDestination(destRoot, destMahoRoot, Substitute(bundle.InstallPath, bVars));
+                        if (Directory.Exists(bundleTargetDir))
+                            WriteManifestFile(bundleTargetDir, bundle.Manifest, bVars);
+                    }
+                }
+            }
+
+            UpdateManifestsAndShims(destMahoRoot, effectiveVersion ?? "0.2.0", effectiveLayoutVersion ?? "0.2", installed, shimsToWrite);
+        }
+        catch
+        {
+            // Roll back partially committed files/directories so we never leave a corrupted SDK behind.
+            for (int i = fileBackups.Count - 1; i >= 0; i--)
+            {
+                var (destFile, backupFile) = fileBackups[i];
+                try
+                {
+                    if (backupFile is not null && File.Exists(backupFile))
+                        File.Copy(backupFile, destFile, overwrite: true);
+                    else if (File.Exists(destFile))
+                        File.Delete(destFile);
+                }
+                catch { }
+            }
+
+            for (int i = createdDirs.Count - 1; i >= 0; i--)
+            {
+                try
+                {
+                    if (Directory.Exists(createdDirs[i]) && !Directory.EnumerateFileSystemEntries(createdDirs[i]).Any())
+                        Directory.Delete(createdDirs[i]);
+                }
+                catch { }
+            }
+
+            if (!destExistedBefore && Directory.Exists(destRoot))
+            {
+                try { Directory.Delete(destRoot, recursive: true); } catch { }
+            }
+
+            throw;
+        }
 
         return new ToolchainInstallResult(
             true,
@@ -1185,17 +1261,17 @@ public sealed class ToolchainRepository : IToolchainRepository
         IReadOnlySet<string>? explicitShims = null)
     {
         bool installedTools = installed.Any(i => i is "tools" or "mahoc" or "maho-server");
-        bool installedCompiler = installed.Any(i => i is "compiler");
+        bool installedCompiler = installed.Any(i => i is "compiler" or "maho-compiler");
 
         if (installedTools || installedCompiler)
         {
             string rootManifestPath = MahoPaths.GetServerManifestPath(mahoRoot);
             var existing = ToolchainRootManifest.Load(rootManifestPath);
-            var toolsList = existing.InstalledTools.ToList();
+            var toolsList = (existing.InstalledTools ?? []).ToList();
             if (installedTools && !toolsList.Contains(layoutVersion, StringComparer.OrdinalIgnoreCase))
                 toolsList.Add(layoutVersion);
 
-            var compilersList = existing.InstalledCompilers.ToList();
+            var compilersList = (existing.InstalledCompilers ?? []).ToList();
             if (installedCompiler && !compilersList.Contains(layoutVersion, StringComparer.OrdinalIgnoreCase))
                 compilersList.Add(layoutVersion);
 

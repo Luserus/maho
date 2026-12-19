@@ -59,7 +59,7 @@ public sealed class ExplicitLifetimeTests
     [Fact]
     public void Elision_SingleInputAndReceiver_ResolveCleanly_WhileMultipleInputsRequireAnnotation()
     {
-        var good = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var good = CompilerTestBed.CompileWithPrelude("""
             public struct Item
             {
                 public id: int32;
@@ -77,7 +77,7 @@ public sealed class ExplicitLifetimeTests
             """);
         Assert.False(good.HasErrors, string.Join("\n", good.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
 
-        var ambiguous = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var ambiguous = CompilerTestBed.CompileWithPrelude("""
             public func First(a: int32&, b: int32&) -> int32&
             {
                 return a;
@@ -89,7 +89,7 @@ public sealed class ExplicitLifetimeTests
     [Fact]
     public void ExplicitReturnOutlives_RejectsMismatchedLifetimes_AndAcceptsWhereBound()
     {
-        var mismatch = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var mismatch = CompilerTestBed.CompileWithPrelude("""
             public func PickSecond<'a, 'b>(a: int32&'a, b: int32&'b) -> int32&'a
             {
                 return b;
@@ -97,7 +97,7 @@ public sealed class ExplicitLifetimeTests
             """);
         Assert.Contains(mismatch.Diagnostics, d => d.Code == "MH1009");
 
-        var bounded = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var bounded = CompilerTestBed.CompileWithPrelude("""
             public func PickSecond<'a, 'b>(a: int32&'a, b: int32&'b) -> int32&'a where 'b : 'a
             {
                 return b;
@@ -105,7 +105,7 @@ public sealed class ExplicitLifetimeTests
             """);
         Assert.False(bounded.HasErrors, string.Join("\n", bounded.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
 
-        var returningParamAsStatic = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var returningParamAsStatic = CompilerTestBed.CompileWithPrelude("""
             public func NotStatic<'a>(x: int32&'a) -> int32&'static
             {
                 return x;
@@ -117,7 +117,7 @@ public sealed class ExplicitLifetimeTests
     [Fact]
     public void CallSite_PropagatesLinkedParamLoans_AndIsolatesUnlinkedParam()
     {
-        var conflictOnLinked = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var conflictOnLinked = CompilerTestBed.CompileWithPrelude("""
             public func First<'a, 'b>(a: int32&'a, b: int32&'b) -> int32&'a
             {
                 return a;
@@ -136,7 +136,7 @@ public sealed class ExplicitLifetimeTests
             """);
         Assert.Contains(conflictOnLinked.Diagnostics, d => d.Code == "MH1003");
 
-        var noConflictOnUnlinked = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var noConflictOnUnlinked = CompilerTestBed.CompileWithPrelude("""
             public func First<'a, 'b>(a: int32&'a, b: int32&'b) -> int32&'a
             {
                 return a;
@@ -155,7 +155,7 @@ public sealed class ExplicitLifetimeTests
             """);
         Assert.False(noConflictOnUnlinked.HasErrors, string.Join("\n", noConflictOnUnlinked.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
 
-        var escapeThroughCall = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var escapeThroughCall = CompilerTestBed.CompileWithPrelude("""
             public func First<'a, 'b>(a: int32&'a, b: int32&'b) -> int32&'a
             {
                 return a;
@@ -173,7 +173,7 @@ public sealed class ExplicitLifetimeTests
     [Fact]
     public void CallSite_EnforcesStaticLifetimeRequirement_AndGenericTypeOutlivesBounds()
     {
-        var badLocalForStatic = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var badLocalForStatic = CompilerTestBed.CompileWithPrelude("""
             public func NeedStatic(x: int32&'static) -> () {}
 
             public func Run() -> ()
@@ -184,7 +184,7 @@ public sealed class ExplicitLifetimeTests
             """);
         Assert.Contains(badLocalForStatic.Diagnostics, d => d.Code == "MH1009");
 
-        var validStaticStr = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var validStaticStr = CompilerTestBed.CompileWithPrelude("""
             public func NeedStaticStr(s: Str&'static) -> Str&'static
             {
                 return s;
@@ -197,7 +197,7 @@ public sealed class ExplicitLifetimeTests
             """);
         Assert.False(validStaticStr.HasErrors, string.Join("\n", validStaticStr.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
 
-        var badGenericBound = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var badGenericBound = CompilerTestBed.CompileWithPrelude("""
             public struct Holder<'a, T> where T : 'a
             {
                 public value: T;
@@ -215,7 +215,7 @@ public sealed class ExplicitLifetimeTests
     public void TypeSystemLifetimes_Variance_LiteralFunctions_StaticLocalFlow_GenericLtBounds_And_Aggregates()
     {
         // 1. Static lifetime flow through locals & suffixed 'static literals + covariance & mut invariance
-        var validComp = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var validComp = CompilerTestBed.CompileWithPrelude("""
             public func NeedStatic(s: Str&'static) -> Str&'static => s;
             public func Accept<'a>(s: Str&'a) -> Str&'a => s;
 
@@ -231,7 +231,7 @@ public sealed class ExplicitLifetimeTests
         Assert.False(validComp.HasErrors, string.Join("\n", validComp.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
 
         // 2. Mutable reference is invariant in pointee lifetime: Box<'static> mut& cannot convert to Box<'a> mut&
-        var mutInvariance = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var mutInvariance = CompilerTestBed.CompileWithPrelude("""
             public struct Slot<'a> { public val: Str&'a; }
 
             public func Swap<'a>(slot: Slot<'a> mut&, val: Str&'a) -> ()
@@ -248,7 +248,7 @@ public sealed class ExplicitLifetimeTests
         Assert.Contains(mutInvariance.Diagnostics, d => d.Code is "MH2003" or "MH2004" or "MH1009");
 
         // 3. Literal function returning ungrounded non-'static borrow is rejected, while <'a> & 'static succeed
-        var badLiteralFn = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var badLiteralFn = CompilerTestBed.CompileWithPrelude("""
             public struct WrappedText
             {
                 raw: uint8[];
@@ -257,7 +257,7 @@ public sealed class ExplicitLifetimeTests
             """);
         Assert.True(badLiteralFn.HasErrors);
 
-        var genericLiteralFn = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var genericLiteralFn = CompilerTestBed.CompileWithPrelude("""
             public struct View<'a>
             {
                 text: Str&'a;
@@ -276,7 +276,7 @@ public sealed class ExplicitLifetimeTests
         Assert.False(genericLiteralFn.HasErrors, string.Join("\n", genericLiteralFn.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
 
         // 4. Generic lifetime parameter outlives bound ('b : 'a / 'a : 'static) on struct & function instantiations
-        var badLifetimeArgBound = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var badLifetimeArgBound = CompilerTestBed.CompileWithPrelude("""
             public struct StaticOnly<'a> where 'a : 'static
             {
                 ptr: int32&'a;
@@ -290,7 +290,7 @@ public sealed class ExplicitLifetimeTests
         Assert.Contains(badLifetimeArgBound.Diagnostics, d => d.Code == "MH1009");
 
         // 5. Aggregate local borrow escape & receiver this&'static check
-        var aggregateAndReceiver = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var aggregateAndReceiver = CompilerTestBed.CompileWithPrelude("""
             public struct RefWrap<'a>
             {
                 public ptr: int32&'a;
@@ -311,7 +311,7 @@ public sealed class ExplicitLifetimeTests
     public void PhaseC_Traits_Overrides_Closures_Delegates_Properties_And_Const_EnforceLifetimes()
     {
         // 1. Trait impl & virtual override cannot strengthen return/param/generic lifetimes
-        var traitMismatch = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var traitMismatch = CompilerTestBed.CompileWithPrelude("""
             public trait StaticProducer
             {
                 func Produce<'a>(this&, fallback: Str&'a) -> Str&'static;
@@ -324,7 +324,7 @@ public sealed class ExplicitLifetimeTests
             """);
         Assert.Contains(traitMismatch.Diagnostics, d => d.Code is "MH0550" or "MH0518" or "MH1009" or "MH2003");
 
-        var overrideStricter = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var overrideStricter = CompilerTestBed.CompileWithPrelude("""
             public unsealed class BaseHandler
             {
                 public virtual func Handle<'a>(this, s: Str&'a) -> Str&'a => s;
@@ -338,7 +338,7 @@ public sealed class ExplicitLifetimeTests
         Assert.True(overrideStricter.HasErrors);
 
         // 2. Closure capturing non-'static borrow cannot coerce to Delegate<Str&'static> / escape local
-        var closureBadEscape = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var closureBadEscape = CompilerTestBed.CompileWithPrelude("""
             public func NeedStaticDel(cb: Delegate<Str&'static>) -> () { }
 
             public func Run<'a>(s: Str&'a) -> ()
@@ -350,7 +350,7 @@ public sealed class ExplicitLifetimeTests
         Assert.Contains(closureBadEscape.Diagnostics, d => d.Code is "MH2004" or "MH1009");
 
         // 3. Function & Delegate variance checks lifetimes (contravariant param, covariant return, invariant Delegate)
-        var fnVariance = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var fnVariance = CompilerTestBed.CompileWithPrelude("""
             public func TakeGenericFn<'a>(cb: func(Str&'static) -> Str&'a) -> () { }
             public func MakeShortReturn<'a>(x: Str&'a) -> Str&'a => x;
             public func TakeShortParam<'a>(x: Str&'a) -> Str&'static => "ok";
@@ -363,7 +363,7 @@ public sealed class ExplicitLifetimeTests
         Assert.False(fnVariance.HasErrors, string.Join("\n", fnVariance.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
 
         // 4. Property getter cannot escape a local variable borrow
-        var propEscape = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var propEscape = CompilerTestBed.CompileWithPrelude("""
             public struct PropHolder
             {
                 public val: int32;
@@ -379,7 +379,7 @@ public sealed class ExplicitLifetimeTests
         Assert.Contains(propEscape.Diagnostics, d => d.Code == "MH1004");
 
         // 5. const binding rejects non-'static borrow lifetime
-        var constLifetime = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var constLifetime = CompilerTestBed.CompileWithPrelude("""
             public func BadConst<'a>(r: Str&'a) -> ()
             {
                 const BAD: Str&'a = r;

@@ -206,8 +206,9 @@ public sealed class SdkInstallBootstrapTests
             Assert.Equal(Path.GetFullPath(customSdkDir), Path.GetFullPath(reloaded.ResolveConfiguredToolchainRoot()!));
 
             string outText = stdout.ToString();
-            Assert.Contains("Component or bundle to install [sdk]:", outText);
+            Assert.Contains("Component or bundle to install [sdk] (Enter for default):", outText);
             Assert.Contains("Maho SDK installation directory", outText);
+            Assert.Contains("(Enter for default):", outText);
             Assert.Contains("MIRYO_HOME", outText);
             Assert.Contains("MAHO_HOME", outText);
         }
@@ -243,6 +244,64 @@ public sealed class SdkInstallBootstrapTests
             string text = File.ReadAllText(cfgPath);
             Assert.Contains("default_version = \"0.3\"", text);
             Assert.Contains("toolchain_root = \"/my/custom/sdk\"", text);
+        }
+        finally
+        {
+            Directory.Delete(tempDir, true);
+        }
+    }
+
+    [Fact]
+    public void SdkInstall_HandlesForeignServerManifest_AndDoesNotLeavePartialInstallOnFailure()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), $"maho-rollback-{Guid.NewGuid():N}");
+        string repoDir = Path.Combine(tempDir, "repo");
+        string okDest = Path.Combine(tempDir, "ok-sdk");
+        string failDest = Path.Combine(tempDir, "fail-sdk");
+        string exeExt = OperatingSystem.IsWindows() ? ".exe" : "";
+        Directory.CreateDirectory(Path.Combine(repoDir, "maho", "compiler", "0.2"));
+        Directory.CreateDirectory(Path.Combine(repoDir, "maho", "server"));
+        Directory.CreateDirectory(Path.Combine(repoDir, "maho", "tools", "0.2"));
+
+        try
+        {
+            // Simulate the exact colliding server-manager manifest that previously triggered ArgumentNullException ('source')
+            File.WriteAllText(Path.Combine(repoDir, "maho", "compiler", "0.2", "Maho.dll"), "dll");
+            File.WriteAllText(Path.Combine(repoDir, "maho", "tools", "0.2", "mahoc" + exeExt), "bin");
+            File.WriteAllText(Path.Combine(repoDir, "maho", "server", "server-manager" + exeExt), "sm");
+            File.WriteAllText(Path.Combine(repoDir, "maho", "server", "manifest.json"),
+                "{\"id\":\"server-manager\",\"version\":\"0.2.0\",\"layoutVersion\":\"0.2\",\"executable\":\"server-manager\"}");
+
+            string indexJson = $$"""
+                {
+                  "schemaVersion": 1,
+                  "packages": [
+                    { "id": "maho-compiler", "kind": "compiler", "version": "0.2.0", "layoutVersion": "0.2", "artifacts": { "{{MiryoConfiguration.GetHostRid()}}": { "path": "maho/compiler/0.2", "layout": "maho/compiler/0.2" } } },
+                    { "id": "mahoc", "kind": "tool", "version": "0.2.0", "layoutVersion": "0.2", "artifacts": { "{{MiryoConfiguration.GetHostRid()}}": { "path": "maho/tools/0.2", "layout": "maho/tools/0.2" } } },
+                    { "id": "server-manager", "kind": "server", "version": "0.2.0", "layoutVersion": "0.2", "artifacts": { "{{MiryoConfiguration.GetHostRid()}}": { "path": "maho/server", "layout": "maho/server" } } },
+                    { "id": "broken-tool", "kind": "tool", "version": "0.2.0", "layoutVersion": "0.2", "artifacts": { "{{MiryoConfiguration.GetHostRid()}}": { "path": "maho/does-not-exist", "layout": "maho/tools/0.2" } } }
+                  ],
+                  "bundles": {
+                    "ok": ["maho-compiler", "mahoc", "server-manager"],
+                    "broken": ["maho-compiler", "broken-tool"]
+                  }
+                }
+                """;
+            File.WriteAllText(Path.Combine(repoDir, "index.json"), indexJson);
+
+            var repo = new ToolchainRepository();
+
+            // 1. Foreign server/manifest.json no longer crashes and records both tool & compiler versions
+            var okRes = repo.Install(new ToolchainInstallRequest("ok", repoDir, okDest, FlatSdkLayout: true));
+            Assert.True(okRes.Success, okRes.ErrorMessage);
+            var rootManifest = ToolchainRootManifest.Load(Path.Combine(okDest, "server", "manifest.json"));
+            Assert.Contains("0.2", rootManifest.InstalledTools);
+            Assert.Contains("0.2", rootManifest.InstalledCompilers);
+
+            // 2. Failure on second component leaves failDest completely uncreated (no half-installed SDK)
+            var failRes = repo.Install(new ToolchainInstallRequest("broken", repoDir, failDest, FlatSdkLayout: true));
+            Assert.False(failRes.Success);
+            Assert.False(Directory.Exists(failDest));
         }
         finally
         {
