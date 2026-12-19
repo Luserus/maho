@@ -15,8 +15,69 @@ public static class CompilerProtocol
 public enum CompilerDiagnosticColorMode : byte { Auto, Always, Never }
 public enum CompilerDiagnosticPathStyle : byte { Relative, ProjectRelative, Full }
 public enum CompilerDiagnosticFormat : byte { Pretty, Short, Json }
-public enum CompilerDiagnosticSeverity : byte { Info, Warning, Error }
+public enum CompilerDiagnosticSeverity : byte { Info, Warning, Error, Hint }
 public enum CompilerDiagnosticLabelStyle : byte { Primary, Secondary, Context }
+
+public enum CompilerReferenceKind : byte
+{
+    CachedCompilation,
+    ModuleInputs,
+    ProtocolMetadata,
+    NativeMetadata
+}
+
+/// <summary> Self-contained module compilation inputs supplied by a build system without exposing project files. </summary>
+public sealed record CompilerModuleInput(
+    string CompilationKey,
+    string ProjectName,
+    string ModuleName,
+    string RootDirectory,
+    string[] SourcePaths,
+    CompilerOptions Options,
+    string[]? WatchPaths = null);
+
+/// <summary> Reference edge passed to the compiler or daemon pointing to an upstream compilation, module input, or metadata table. </summary>
+public sealed record CompilerModuleReference(
+    CompilerReferenceKind Kind,
+    string IdentifierOrPath,
+    string? Alias = null,
+    bool Export = false,
+    CompilerModuleInput? ModuleInput = null)
+{
+    /// <summary> Formats a CLI reference spec preserving optional <c>export:</c> and <c>Alias=</c> qualifiers. </summary>
+    public string FormatSpec()
+    {
+        string body = string.IsNullOrWhiteSpace(Alias) ? IdentifierOrPath : $"{Alias}={IdentifierOrPath}";
+        return Export ? $"export:{body}" : body;
+    }
+
+    /// <summary> Parses a reference spec formatted as <c>[export:][Alias=]&lt;target&gt;</c>. </summary>
+    public static void ParseSpec(string spec, out bool export, out string? alias, out string target)
+    {
+        string remaining = spec.Trim();
+        export = false;
+        if (remaining.StartsWith("export:", StringComparison.OrdinalIgnoreCase))
+        {
+            export = true;
+            remaining = remaining["export:".Length..].Trim();
+        }
+
+        int eqIndex = remaining.IndexOf('=');
+        if (eqIndex > 0)
+        {
+            string candidate = remaining[..eqIndex].Trim();
+            if (candidate.Length > 0 && !candidate.Contains('/') && !candidate.Contains('\\'))
+            {
+                alias = candidate;
+                target = remaining[(eqIndex + 1)..].Trim();
+                return;
+            }
+        }
+
+        alias = null;
+        target = remaining;
+    }
+}
 
 public sealed record CompilerOptions
 {
@@ -26,12 +87,44 @@ public sealed record CompilerOptions
     public bool WarningsAsErrors { get; init; }
     public string? EntryFile { get; init; }
     public bool ImplicitTopLevel { get; init; }
+    public bool AllowManaged { get; init; } = true;
+    public bool GlobalUnsafeEnabled { get; init; }
+    public string? OutputType { get; init; }
+    public string? Optimization { get; init; }
+    public string? TargetOS { get; init; }
+    public string? TargetArch { get; init; }
+    public IReadOnlyList<string> Defines { get; init; } = [];
     public string? RootDirectory { get; init; }
     public IReadOnlyList<string> ReferencedProjects { get; init; } = [];
+    public IReadOnlyList<CompilerModuleReference> ModuleReferences { get; init; } = [];
     public IReadOnlyDictionary<string, string> GlobalAliases { get; init; } = new Dictionary<string, string>();
     public string? ProjectFilePath { get; init; }
     public ulong MacroRecursionLimit { get; init; } = 128;
+    public bool Profile { get; init; }
 }
+
+/// <summary>Client-side named-pipe timing measurements captured during one server exchange.</summary>
+public readonly record struct CompilerIpcTimings(long ConnectTicks, long RoundTripTicks);
+
+/// <summary>Wire DTO representing elapsed <see cref="TimeSpan"/> ticks for a single compiler stage or pass.</summary>
+public sealed record CompilerStageTiming(string Name, long ElapsedTicks, string Category);
+
+/// <summary>Wire DTO aggregating I/O, syntax, semantic, sub-stage, future codegen, and IPC timings.</summary>
+public sealed record CompilerProfileReport(
+    long FileIOTicks,
+    long LexingTicks,
+    long ParsingTicks,
+    long SyntaxTicks,
+    long SemanticTicks,
+    long LoweringTicks,
+    long CodeGenTicks,
+    long ServerTotalTicks,
+    long RefResolutionTicks,
+    long IpcConnectTicks,
+    long IpcRoundTripTicks,
+    long ResultPipeTicks,
+    bool CacheHit,
+    CompilerStageTiming[] Stages);
 
 public readonly record struct CompilerTextLocation(int Line, int Column);
 public readonly record struct CompilerTextSpan(int Start, int Length, int End, CompilerTextLocation StartLocation, CompilerTextLocation EndLocation);
@@ -75,7 +168,8 @@ public sealed record CompilerServerFileResult(string SourcePath,
     IReadOnlyList<CompilerDiagnostic> Diagnostics, string? AnalysisError, bool IsInternalError);
 
 public sealed record CompilerServerResponse(string ProjectName, CompilerServerFileResult[] Files, string? EntryFile,
-    long ElapsedTicks, bool HasErrors, bool LaterStagesNotImplemented, string CompilerVersion, string CompilerFingerprint);
+    long ElapsedTicks, bool HasErrors, bool LaterStagesNotImplemented, string CompilerVersion, string CompilerFingerprint,
+    string? CompilationKey = null, CompilerProfileReport? Profile = null);
 
 /// <summary>Generic project/compilation input supplied by a higher-level orchestrator (such as Miryo) to the server router.</summary>
 public sealed record CompilerProjectContext(
@@ -86,7 +180,8 @@ public sealed record CompilerProjectContext(
     string[] SourcePaths,
     CompilerOptions Options,
     IReadOnlyList<string>? WatchedDirectories = null,
-    IReadOnlyList<string>? WatchPaths = null);
+    IReadOnlyList<string>? WatchPaths = null,
+    IReadOnlyList<CompilerModuleReference>? ModuleReferences = null);
 
 /// <summary>Tooling or LSP query routed to a versioned compiler daemon, optionally carrying unsaved buffer overrides.</summary>
 public sealed record CompilerToolingRequest(
@@ -134,8 +229,6 @@ public sealed record CompilerServerRegistration(string PipeName, string Compiler
 
 public static class CompilerServerRegistry
 {
-    private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
-
     private static string DirectoryPath
     {
         get
@@ -149,8 +242,12 @@ public static class CompilerServerRegistry
     public static void Register(CompilerServerRegistration registration)
     {
         Directory.CreateDirectory(DirectoryPath);
-        File.WriteAllText(Path.Combine(DirectoryPath, registration.PipeName + ".json"), JsonSerializer.Serialize(registration, JsonOptions));
+        File.WriteAllText(Path.Combine(DirectoryPath, registration.PipeName + ".json"), JsonSerializer.Serialize(registration, MahoServerJsonContext.Default.CompilerServerRegistration));
     }
+
+    /// <summary>Returns whether a registration file currently exists for <paramref name="pipeName"/>.</summary>
+    public static bool IsRegistered(string pipeName) =>
+        File.Exists(Path.Combine(DirectoryPath, pipeName + ".json"));
 
     /// <summary>Removes the daemon registration file for <paramref name="pipeName"/> if it exists.</summary>
     public static void Unregister(string pipeName)
@@ -173,7 +270,7 @@ public static class CompilerServerRegistry
         {
             try
             {
-                var registration = JsonSerializer.Deserialize<CompilerServerRegistration>(File.ReadAllText(path), JsonOptions);
+                var registration = JsonSerializer.Deserialize(File.ReadAllText(path), MahoServerJsonContext.Default.CompilerServerRegistration);
 
                 if (registration is not null && !string.IsNullOrWhiteSpace(registration.PipeName))
                     registrations.Add(registration);

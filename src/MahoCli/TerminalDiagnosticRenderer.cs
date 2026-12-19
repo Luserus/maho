@@ -64,6 +64,7 @@ public sealed class TerminalDiagnosticRenderer
         {
             CompilerDiagnosticSeverity.Error => "error",
             CompilerDiagnosticSeverity.Warning => "warning",
+            CompilerDiagnosticSeverity.Hint => "hint",
             _ => "info"
         };
 
@@ -71,6 +72,7 @@ public sealed class TerminalDiagnosticRenderer
         {
             CompilerDiagnosticSeverity.Error => Red,
             CompilerDiagnosticSeverity.Warning => Yellow,
+            CompilerDiagnosticSeverity.Hint => "\u001b[2m",
             _ => Cyan
         };
 

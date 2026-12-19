@@ -174,6 +174,15 @@ internal sealed partial class ResolutionContext
         if (type.SpecialType is GenericSemanticType gen)
             return gen.TypeArguments.All(a => a.SpecialType is LifetimeSemanticType lt ? LifetimeOutlives(lt.Lifetime, required) : TypeOutlives(a, required));
 
+        if (type.SpecialType is ProjectionSemanticType proj)
+        {
+            if (TryNormalizeAssociatedTypeProjection(proj, out var normalized))
+                return TypeOutlives(normalized, required);
+
+            return TypeOutlives(proj.ReceiverType, required) &&
+                   proj.TypeArguments.All(a => a.SpecialType is LifetimeSemanticType lt ? LifetimeOutlives(lt.Lifetime, required) : TypeOutlives(a, required));
+        }
+
         return true;
     }
 
@@ -228,6 +237,12 @@ internal sealed partial class ResolutionContext
         else if (type.SpecialType is GenericSemanticType gen)
             foreach (var arg in gen.TypeArguments)
                 CollectBorrowLifetimes(arg, result, includeNone, excludeStatic);
+        else if (type.SpecialType is ProjectionSemanticType proj)
+        {
+            CollectBorrowLifetimes(proj.ReceiverType, result, includeNone, excludeStatic);
+            foreach (var arg in proj.TypeArguments)
+                CollectBorrowLifetimes(arg, result, includeNone, excludeStatic);
+        }
     }
 
     /// <summary>

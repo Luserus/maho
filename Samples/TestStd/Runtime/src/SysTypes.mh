@@ -1,0 +1,131 @@
+using Std;
+
+namespace Std.Runtime;
+
+public enum SysError with UInt32
+{
+    Ok = 0,
+    Unknown = 1,
+    InvalidArgument = 2,
+    InvalidHandle = 3,
+    AccessDenied = 4,
+    NotFound = 5,
+    AlreadyExists = 6,
+    BrokenPipe = 7,
+    OutOfMemory = 8,
+    WouldBlock = 9,
+    Interrupted = 10,
+    IsDirectory = 11,
+    NotDirectory = 12,
+    NotSupported = 13,
+    IoError = 14,
+    NoSpace = 15,
+    NameTooLong = 16
+}
+
+public enum StreamKind with UInt32
+{
+    Stdin = 0,
+    Stdout = 1,
+    Stderr = 2
+}
+
+public enum MemProt with UInt32
+{
+    None = 0,
+    Read = 1,
+    Write = 2,
+    ReadWrite = 3,
+    Exec = 4,
+    ReadExec = 5,
+    ReadWriteExec = 7
+}
+
+public enum OpenAccess with UInt32
+{
+    Read = 1,
+    Write = 2,
+    ReadWrite = 3,
+    Append = 4,
+    WriteAppend = 6,
+    ReadWriteAppend = 7
+}
+
+public enum CreateDisposition with UInt32
+{
+    OpenExisting = 0,
+    CreateAlways = 1,
+    CreateNew = 2,
+    OpenOrCreate = 3,
+    TruncateExisting = 4
+}
+
+public enum SeekWhence with UInt32
+{
+    Start = 0,
+    Current = 1,
+    End = 2
+}
+
+public enum FileKind with UInt32
+{
+    Unknown = 0,
+    File = 1,
+    Directory = 2,
+    Symlink = 3,
+    PipeOrDevice = 4
+}
+
+public struct SysFileInfo
+{
+    public size: UInt64;
+    public modifiedUnixNanos: UInt64;
+    public kind: FileKind;
+}
+
+
+// Tier 4-7 ABI enums, structs, and OS syscall intrinsics
+public enum SocketDomain with UInt32
+{
+    Unknown = 0,
+    IPv4 = 1,
+    IPv6 = 2,
+    Unix = 3
+}
+
+public enum SocketType with UInt32
+{
+    Unknown = 0,
+    Stream = 1,
+    Datagram = 2
+}
+
+public enum PollFlags with UInt32
+{
+    None = 0,
+    Read = 1,
+    Write = 2,
+    Error = 4,
+    HangUp = 8
+}
+
+public struct SysSpawnConfig
+{
+    public programUtf8: UInt8*;
+    public programLen: NUInt;
+    public argsPtr: (UInt8*)*;
+    public argsLens: NUInt*;
+    public argCount: NUInt;
+    public workDirUtf8: UInt8*;
+    public workDirLen: NUInt;
+    public stdinHandle: NUInt;
+    public stdoutHandle: NUInt;
+    public stderrHandle: NUInt;
+}
+
+public struct SysPollFd
+{
+    public handle: NUInt;
+    public requested: UInt32;
+    public returned: UInt32;
+}

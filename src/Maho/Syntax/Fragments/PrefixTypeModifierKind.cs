@@ -5,6 +5,7 @@ internal enum PrefixTypeModifierKind
 {
     SafeAlias,
     UnsafeAlias,
+    ManagedReference,
     Untagged,
     Dyn
 }

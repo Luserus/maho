@@ -4,7 +4,7 @@ internal enum TypeKind
 {
     Struct,
     Class,
-    Interface,
+    Trait,
     Attribute,
     Union,
     Enum

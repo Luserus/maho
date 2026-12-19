@@ -1,0 +1,17 @@
+namespace Std;
+
+[IntrinsicType("Metadata")]
+public struct Metadata<T> where T : Layout
+{
+    [IntrinsicFunction("Metadata.Size()")]
+    public func Size(this&) -> NUInt;
+
+    [IntrinsicFunction("Metadata.Align()")]
+    public func Align(this&) -> NUInt;
+
+    [IntrinsicFunction("Metadata.SizeOf()")]
+    public func SizeOf() -> NUInt;
+
+    [IntrinsicFunction("Metadata.AlignOf()")]
+    public func AlignOf() -> NUInt;
+}

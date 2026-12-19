@@ -15,12 +15,12 @@ internal sealed class DropElaborator
     private readonly OwnershipTypeClassifier ownership;
 
     /// <summary>Initializes drop elaboration using converged move-analysis facts.</summary>
-    public DropElaborator(ResolutionContext context, OwnershipFacts facts)
+    public DropElaborator(ResolutionContext context, OwnershipFacts facts, OwnershipTypeClassifier? sharedOwnership = null)
     {
         this.context = context;
         body = facts.Body;
         this.facts = facts;
-        ownership = new OwnershipTypeClassifier(context);
+        ownership = sharedOwnership ?? new OwnershipTypeClassifier(context);
     }
 
     /// <summary>
@@ -164,6 +164,28 @@ internal sealed class DropElaborator
                                             Conditional: fInit == InitializationState.MaybeInitialized,
                                             Origin: statement.Origin));
                                         state[fPlace] = InitializationState.Uninitialized;
+                                    }
+                                }
+                            }
+                        }
+                        else if (type.SpecialType is TupleSemanticType tup && tup.Elements.Count > 0)
+                        {
+                            for (int i = 0; i < tup.Elements.Count; i++)
+                            {
+                                if (ownership.RequiresDrop(tup.Elements[i].Type))
+                                {
+                                    var ePlace = statement.Place.ProjectTupleElement(i);
+                                    var eInit = state.GetValueOrDefault(ePlace, InitializationState.Uninitialized);
+                                    if (eInit is InitializationState.Initialized or InitializationState.MaybeInitialized)
+                                    {
+                                        elaborated.Add(new OwnershipStatement(
+                                            OwnershipStatementKind.Drop,
+                                            ePlace,
+                                            statement.Span,
+                                            statement.Source,
+                                            Conditional: eInit == InitializationState.MaybeInitialized,
+                                            Origin: statement.Origin));
+                                        state[ePlace] = InitializationState.Uninitialized;
                                     }
                                 }
                             }

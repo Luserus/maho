@@ -6,24 +6,24 @@ public sealed class ExplicitThisAndArrowTests
 {
     private const string Prelude = """
         [IntrinsicType("Layout")]
-        public interface Layout;
+        public trait Layout;
         [IntrinsicType("Sized")]
-        public interface Sized : Layout;
+        public trait Sized : Layout;
         [IntrinsicType("Unsized")]
-        public interface Unsized : Layout;
+        public trait Unsized : Layout;
 
-        intrinsic attribute IntrinsicType(Str& name);
-        intrinsic attribute IntrinsicFunction(Str& signature);
-        intrinsic attribute OperatorFunction(Str& name);
+        intrinsic attribute IntrinsicType(name: Str&);
+        intrinsic attribute IntrinsicFunction(signature: Str&);
+        intrinsic attribute OperatorFunction(name: Str&);
 
         [IntrinsicType("UInt8")]
-        public struct uint8 { [IntrinsicFunction("UInt8.<u8>")] public literal u8(int v); }
+        public struct uint8 { [IntrinsicFunction("UInt8.<u8>")] public literal u8(v: int); }
         [IntrinsicType("Int8")]
-        public struct int8 { [IntrinsicFunction("Int8.<i8>")] public literal i8(int v); }
+        public struct int8 { [IntrinsicFunction("Int8.<i8>")] public literal i8(v: int); }
         [IntrinsicType("Int32")]
-        public struct Int32 { [IntrinsicFunction("Int32.<i32>")] public literal i32(int v); }
+        public struct Int32 { [IntrinsicFunction("Int32.<i32>")] public literal i32(v: int); }
         [IntrinsicType("NUInt")]
-        public struct nuint { [IntrinsicFunction("NUInt.<nu>")] public literal nu(int v); }
+        public struct nuint { [IntrinsicFunction("NUInt.<nu>")] public literal nu(v: int); }
 
         [IntrinsicType("Slice")]
         public struct Slice<T, D : int = 1>;
@@ -31,35 +31,35 @@ public sealed class ExplicitThisAndArrowTests
         [IntrinsicType("Metadata")]
         public struct Metadata<T> where T : Layout;
 
-        public interface Arrow<TReturn>
+        public trait Arrow<TReturn>
         {
             [OperatorFunction("IndirectMemberAccess")]
             func Arrow(this&) -> TReturn;
         }
 
-        public interface Deref<TReturn>
+        public trait Deref<TReturn>
         {
             [OperatorFunction("Dereference")]
             func Deref(this&) -> TReturn;
         }
 
-        public interface AddressOf<TReturn>
+        public trait AddressOf<TReturn>
         {
             [OperatorFunction("AddressOf")]
             func AddressOf(this&) -> TReturn;
         }
 
-        public interface AddressOfMut<TReturn>
+        public trait AddressOfMut<TReturn>
         {
             [OperatorFunction("AddressOfMut")]
             func AddressOf(this mut&) -> TReturn;
         }
 
         [IntrinsicType("Reference")]
-        public struct Reference<T> : ValType, Arrow<T&>, Deref<T&> where T : Layout
+        public struct Reference<T> : Arrow<T&>, Deref<T&> where T : Layout
         {
-            nuint raw;
-            Metadata<T> metadata;
+            raw: nuint;
+            metadata: Metadata<T>;
 
             [IntrinsicFunction("Reference.Deref()")]
             func Deref.Deref(this&) -> T&;
@@ -74,10 +74,10 @@ public sealed class ExplicitThisAndArrowTests
         }
 
         [IntrinsicType("MutableReference")]
-        public struct MutableReference<T> : ValType, Arrow<T mut&>, Deref<T mut&> where T : Layout
+        public struct MutableReference<T> : Arrow<T mut&>, Deref<T mut&> where T : Layout
         {
-            nuint raw;
-            Metadata<T> metadata;
+            raw: nuint;
+            metadata: Metadata<T>;
 
             [IntrinsicFunction("MutableReference.Deref()")]
             func Deref.Deref(this&) -> T mut&;
@@ -87,10 +87,10 @@ public sealed class ExplicitThisAndArrowTests
         }
 
         [IntrinsicType("Pointer")]
-        public struct Pointer<T> : ValType, Arrow<T&>, Deref<T&> where T : Layout
+        public struct Pointer<T> : Arrow<T&>, Deref<T&> where T : Layout
         {
-            nuint addr;
-            Metadata<T> metadata;
+            addr: nuint;
+            metadata: Metadata<T>;
 
             [IntrinsicFunction("Pointer.Deref()")]
             func Deref.Deref(this&) -> T&;
@@ -107,40 +107,37 @@ public sealed class ExplicitThisAndArrowTests
         [IntrinsicType("Str")]
         public struct Str
         {
-            uint8[] data;
-        }
-
-        [IntrinsicType("ValueType")]
-        public unsealed struct ValType : AddressOf<(derive ValType)&>, AddressOfMut<(derive ValType) mut&>
-        {
-            [IntrinsicFunction("ValueType.AddressOf()")]
-            func AddressOf.AddressOf(this&) -> ValType&;
-
-            [IntrinsicFunction("ValueType.AddressOfMut()")]
-            func AddressOfMut.AddressOf(this mut&) -> ValType mut&;
+            data: uint8[];
         }
 
         [IntrinsicType("Struct")]
-        public unsealed struct Struct : ValType;
+        public unsealed struct Struct : AddressOf<self&>, AddressOfMut<self mut&>
+        {
+            [IntrinsicFunction("Struct.AddressOf()")]
+            func AddressOf.AddressOf(this&) -> self&;
 
-        public interface Callable<TReturn, TParams...>
+            [IntrinsicFunction("Struct.AddressOfMut()")]
+            func AddressOfMut.AddressOf(this mut&) -> self mut&;
+        }
+
+        public trait Callable<TReturn, TParams...>
         {
             [OperatorFunction("Callable")]
-            func Invoke(this&, TParams args) -> TReturn;
+            func Invoke(this&, args: TParams) -> TReturn;
         }
 
         [IntrinsicType("Function")]
-        public struct Function<TReturn, TParams...> : ValType, Callable<TReturn, TParams...>
+        public struct Function<TReturn, TParams...> : Callable<TReturn, TParams...>
         {
-            nuint codeAddress;
+            codeAddress: nuint;
             [IntrinsicFunction("Function.Invoke(TParams...)")]
-            func Callable.Invoke(this&, TParams args) -> TReturn;
+            func Callable.Invoke(this&, args: TParams) -> TReturn;
         }
 
         public struct Point
         {
-            public Int32 x;
-            public Int32 y;
+            public x: Int32;
+            public y: Int32;
 
             public func Sum(this) -> Int32
             {
@@ -157,13 +154,13 @@ public sealed class ExplicitThisAndArrowTests
                 return this->x;
             }
 
-            public func SetX(this mut&, Int32 val) -> Int32
+            public func SetX(this mut&, val: Int32) -> Int32
             {
                 this->x = val;
                 return val;
             }
 
-            public func SetXWithShadowing(this mut&, Int32 x) -> Int32
+            public func SetXWithShadowing(this mut&, x: Int32) -> Int32
             {
                 this->x = x;
                 return x;
@@ -180,9 +177,9 @@ public sealed class ExplicitThisAndArrowTests
             }
 
             // No receiver means this is implicitly static; `static` is optional syntax.
-            public func Create(Int32 xVal, Int32 yVal) -> Point
+            public func Create(xVal: Int32, yVal: Int32) -> Point
             {
-                Point pt;
+                let pt: Point;
                 pt.x = xVal;
                 pt.y = yVal;
                 return pt;
@@ -194,7 +191,7 @@ public sealed class ExplicitThisAndArrowTests
     public void Receiver_Value_DirectDotAccess_Succeeds()
     {
         var source = Prelude + """
-            public func Test(Point p) -> Int32
+            public func Test(p: Point) -> Int32
             {
                 return p.Sum();
             }
@@ -208,7 +205,7 @@ public sealed class ExplicitThisAndArrowTests
     public void Receiver_UnqualifiedMemberAccess_Succeeds()
     {
         var source = Prelude + """
-            public func Test(Point p) -> Int32
+            public func Test(p: Point) -> Int32
             {
                 return p.SumUnqualified();
             }
@@ -222,7 +219,7 @@ public sealed class ExplicitThisAndArrowTests
     public void Receiver_Alias_DirectDotAccess_Succeeds()
     {
         var source = Prelude + """
-            public func Test(Point p) -> Int32
+            public func Test(p: Point) -> Int32
             {
                 return p.GetX();
             }
@@ -236,7 +233,7 @@ public sealed class ExplicitThisAndArrowTests
     public void Receiver_MutAlias_DirectDotAccessAndMutation_Succeeds()
     {
         var source = Prelude + """
-            public func Test(mut Point p) -> Int32
+            public func Test(mut p: Point) -> Int32
             {
                 return p.SetX(42);
             }
@@ -250,7 +247,7 @@ public sealed class ExplicitThisAndArrowTests
     public void Parameter_Shadows_Member_And_This_Disambiguates_Succeeds()
     {
         var source = Prelude + """
-            public func Test(mut Point p) -> Int32
+            public func Test(mut p: Point) -> Int32
             {
                 return p.SetXWithShadowing(100);
             }
@@ -264,7 +261,7 @@ public sealed class ExplicitThisAndArrowTests
     public void Receiver_SafePointer_RequiresArrow_Succeeds()
     {
         var source = Prelude + """
-            public func Test(Point p) -> Int32
+            public func Test(p: Point) -> Int32
             {
                 return p.GetXFromRef();
             }
@@ -278,7 +275,7 @@ public sealed class ExplicitThisAndArrowTests
     public void Receiver_RawPointer_RequiresArrow_Succeeds()
     {
         var source = Prelude + """
-            public func Test(Point p) -> Int32
+            public func Test(p: Point) -> Int32
             {
                 return p.GetYFromPtr();
             }
@@ -306,9 +303,9 @@ public sealed class ExplicitThisAndArrowTests
     public void Arrow_Returning_Reference_SingleLevel_SingleArrowAccess_Succeeds()
     {
         var source = Prelude + """
-            public struct MyBox<T> : Arrow<T&> where T : ValType
+            public struct MyBox<T> : Arrow<T&> where T : Struct
             {
-                T value;
+                value: T;
 
                 func Arrow.Arrow(this&) -> T&
                 {
@@ -316,7 +313,7 @@ public sealed class ExplicitThisAndArrowTests
                 }
             }
 
-            public func Test(MyBox<Point> b) -> Int32
+            public func Test(b: MyBox<Point>) -> Int32
             {
                 return b->x;
             }
@@ -332,7 +329,7 @@ public sealed class ExplicitThisAndArrowTests
         var source = Prelude + """
             public struct PtrWrapper<T> : Arrow<T*> where T : Layout
             {
-                T* target;
+                target: T*;
 
                 func Arrow.Arrow(this&) -> T*
                 {
@@ -340,12 +337,12 @@ public sealed class ExplicitThisAndArrowTests
                 }
             }
 
-            public func TestDoubleArrow(PtrWrapper<Point> w) -> Int32
+            public func TestDoubleArrow(w: PtrWrapper<Point>) -> Int32
             {
                 return w->->x;
             }
 
-            public func TestAccessWrapperDirectPointerMember(PtrWrapper<Point> w) -> nuint
+            public func TestAccessWrapperDirectPointerMember(w: PtrWrapper<Point>) -> nuint
             {
                 return w->Address();
             }
@@ -361,7 +358,7 @@ public sealed class ExplicitThisAndArrowTests
         var source = Prelude + """
             public struct PtrWrapper<T> : Arrow<T*> where T : Layout
             {
-                T* target;
+                target: T*;
 
                 func Arrow.Arrow(this&) -> T*
                 {
@@ -369,7 +366,7 @@ public sealed class ExplicitThisAndArrowTests
                 }
             }
 
-            public func TestSingleArrow(PtrWrapper<Point> w) -> Int32
+            public func TestSingleArrow(w: PtrWrapper<Point>) -> Int32
             {
                 return w->x;
             }
@@ -386,7 +383,7 @@ public sealed class ExplicitThisAndArrowTests
         var source = Prelude + """
             public struct TestStruct
             {
-                public func Bad(Int32 a, &this) -> Int32
+                public func Bad(a: Int32, &this) -> Int32
                 {
                     return a;
                 }
@@ -414,7 +411,7 @@ public sealed class ExplicitThisAndArrowTests
     public void Calling_StaticMethod_OnInstance_Fails()
     {
         var source = Prelude + """
-            public func Test(Point p) -> Point
+            public func Test(p: Point) -> Point
             {
                 return p.Create(1, 2);
             }
@@ -430,17 +427,17 @@ public sealed class ExplicitThisAndArrowTests
         var valid = Compilation.FromSource(CompilerTestBed.FullPrelude + """
             public struct BoxedVal
             {
-                public int32 val;
+                public val: int32;
 
                 public func ReadArrow(this&) -> int32 { return this->val; }
                 public func ReadDirect(this&) -> int32 { return val; }
 
-                public func WriteArrow(this mut&, int32 next) -> () { this->val = next; }
-                public func WriteDirect(this mut&, int32 next) -> () { val = next; }
-                public func CallMutThroughMutThis(this mut&, int32 next) -> () { WriteArrow(next); }
+                public func WriteArrow(this mut&, next: int32) -> () { this->val = next; }
+                public func WriteDirect(this mut&, next: int32) -> () { val = next; }
+                public func CallMutThroughMutThis(this mut&, next: int32) -> () { WriteArrow(next); }
             }
 
-            public func MutParam(mut BoxedVal b) -> int32
+            public func MutParam(mut b: BoxedVal) -> int32
             {
                 b.val = 10;
                 b.WriteDirect(20);
@@ -449,9 +446,9 @@ public sealed class ExplicitThisAndArrowTests
 
             public func MutLocal() -> int32
             {
-                mut int32 count = 0;
+                let mut count: int32 = 0;
                 count = 5;
-                mut BoxedVal local = new BoxedVal { val = 1 };
+                let mut local: BoxedVal = new BoxedVal { val = 1 };
                 local.val = count;
                 local.WriteArrow(99);
                 return local.ReadArrow();
@@ -462,18 +459,18 @@ public sealed class ExplicitThisAndArrowTests
         var badVarReassign = Compilation.FromSource(CompilerTestBed.FullPrelude + """
             public func Bad() -> ()
             {
-                int32 x = 1;
+                let x: int32 = 1;
                 x = 2;
             }
             """);
         Assert.Contains(badVarReassign.Diagnostics, d => d.Code == "MH2038" && d.Message.Contains("cannot assign to immutable") && d.Message.Contains("after initialization"));
 
         var badFieldWrite = Compilation.FromSource(CompilerTestBed.FullPrelude + """
-            public struct Pair { public int32 a; }
-            public func Bad(Pair param) -> ()
+            public struct Pair { public a: int32; }
+            public func Bad(param: Pair) -> ()
             {
                 param.a = 1;
-                Pair p = new Pair { a = 2 };
+                let p: Pair = new Pair { a = 2 };
                 p.a = 3;
             }
             """);
@@ -482,7 +479,7 @@ public sealed class ExplicitThisAndArrowTests
         var badThisRefMutations = Compilation.FromSource(CompilerTestBed.FullPrelude + """
             public struct Holder
             {
-                public int32 val;
+                public val: int32;
                 public func MutHelper(this mut&) -> () { this->val = 1; }
                 public func BadArrow(this&) -> () { this->val = 1; }
                 public func BadDirect(this&) -> () { val = 1; }
@@ -496,15 +493,15 @@ public sealed class ExplicitThisAndArrowTests
         var badMutCallAndBorrow = Compilation.FromSource(CompilerTestBed.FullPrelude + """
             public struct Counter
             {
-                public int32 v;
+                public v: int32;
                 public func Inc(this mut&) -> () { this->v = 1; }
             }
             public func Bad() -> ()
             {
-                Counter c = new Counter { v = 0 };
+                let c: Counter = new Counter { v = 0 };
                 c.Inc();
-                int32 x = 1;
-                int32 mut& r = &x;
+                let x: int32 = 1;
+                let r: int32 mut& = &x;
             }
             """);
         Assert.Contains(badMutCallAndBorrow.Diagnostics, d => d.Code == "MH2038");
@@ -517,7 +514,7 @@ public sealed class ExplicitThisAndArrowTests
         var valid = Compilation.FromSource(CompilerTestBed.FullPrelude + """
             public struct FnHandle
             {
-                public nuint address;
+                public address: nuint;
 
                 public func GetAddress(this&) -> nuint
                 {
@@ -543,8 +540,8 @@ public sealed class ExplicitThisAndArrowTests
         var invalid = Compilation.FromSource(CompilerTestBed.FullPrelude + """
             public struct FnHandle
             {
-                public nuint address;
-                public int32 Tag { get { return 1; } }
+                public address: nuint;
+                public Tag: int32 { get { return 1; } }
 
                 public func Helper(this&) -> nuint { return this->address; }
 
@@ -584,10 +581,9 @@ public sealed class ExplicitThisAndArrowTests
         var valid = Compilation.FromSource(Prelude + """
             public struct Counter
             {
-                public Int32 count;
+                public count: Int32;
 
-                public Int32 Value
-                {
+                public Value: Int32 {
                     get { return this.count; }
                     set { this.count = value; }
                 }
@@ -595,11 +591,11 @@ public sealed class ExplicitThisAndArrowTests
 
             public func Main() -> Int32
             {
-                mut Counter initC;
+                let mut initC: Counter;
                 initC.count = 7;
-                Counter c = initC;
-                Int32 a = c.Value;
-                mut Counter m;
+                let c: Counter = initC;
+                let a: Int32 = c.Value;
+                let mut m: Counter;
                 m.count = a;
                 m.Value = 9;
                 return m.Value;
@@ -617,10 +613,9 @@ public sealed class ExplicitThisAndArrowTests
         var invalidAssign = Compilation.FromSource(Prelude + """
             public struct Counter
             {
-                public Int32 count;
+                public count: Int32;
 
-                public Int32 Value
-                {
+                public Value: Int32 {
                     get { return this.count; }
                     set { this.count = value; }
                 }
@@ -628,9 +623,9 @@ public sealed class ExplicitThisAndArrowTests
 
             public func Main() -> ()
             {
-                mut Counter initC;
+                let mut initC: Counter;
                 initC.count = 7;
-                Counter c = initC;
+                let c: Counter = initC;
                 c.Value = 5;
             }
             """);
@@ -640,10 +635,9 @@ public sealed class ExplicitThisAndArrowTests
         var mutInDefaultGetter = Compilation.FromSource(Prelude + """
             public struct Counter
             {
-                public Int32 count;
+                public count: Int32;
 
-                public Int32 BadGet
-                {
+                public BadGet: Int32 {
                     get
                     {
                         this.count = 1;
@@ -662,15 +656,13 @@ public sealed class ExplicitThisAndArrowTests
         var valid = Compilation.FromSource(Prelude + """
             public struct Box
             {
-                public Int32 val;
+                public val: Int32;
 
-                public Int32 ViaRef
-                {
+                public ViaRef: Int32 {
                     get(this&) { return this->val; }
                 }
 
-                public Int32 StepAndGet
-                {
+                public StepAndGet: Int32 {
                     get(this mut&)
                     {
                         this->val += 1;
@@ -678,31 +670,29 @@ public sealed class ExplicitThisAndArrowTests
                     }
                 }
 
-                public Box DuplicateByValue
-                {
+                public DuplicateByValue: Box {
                     get(this) { return this; }
                 }
 
-                public Int32 SinkOnImmutable
-                {
+                public SinkOnImmutable: Int32 {
                     set(&this)
                     {
-                        Int32 ignored = value;
+                        let ignored: Int32 = value;
                     }
                 }
             }
 
             public func Main() -> Int32
             {
-                mut Box initB;
+                let mut initB: Box;
                 initB.val = 10;
-                Box b = initB;
-                Int32 x = b.ViaRef;
+                let b: Box = initB;
+                let x: Int32 = b.ViaRef;
                 b.SinkOnImmutable = 99;
-                Box moved = b.DuplicateByValue;
-                mut Box m;
+                let moved: Box = b.DuplicateByValue;
+                let mut m: Box;
                 m.val = x;
-                Int32 y = m.StepAndGet;
+                let y: Int32 = m.StepAndGet;
                 return moved.val;
             }
             """);
@@ -712,10 +702,9 @@ public sealed class ExplicitThisAndArrowTests
         var mutGetterOnImmutable = Compilation.FromSource(Prelude + """
             public struct Box
             {
-                public Int32 val;
+                public val: Int32;
 
-                public Int32 StepAndGet
-                {
+                public StepAndGet: Int32 {
                     get(this mut&)
                     {
                         this->val += 1;
@@ -726,9 +715,9 @@ public sealed class ExplicitThisAndArrowTests
 
             public func Main() -> Int32
             {
-                mut Box initB;
+                let mut initB: Box;
                 initB.val = 1;
-                Box b = initB;
+                let b: Box = initB;
                 return b.StepAndGet;
             }
             """);
@@ -742,8 +731,7 @@ public sealed class ExplicitThisAndArrowTests
         var valid = Compilation.FromSource(Prelude + """
             public struct Config
             {
-                public static Int32 Version
-                {
+                public static Version: Int32 {
                     get { return 3; }
                 }
             }
@@ -759,8 +747,7 @@ public sealed class ExplicitThisAndArrowTests
         var invalid = Compilation.FromSource(Prelude + """
             public struct Config
             {
-                public static Int32 Bad
-                {
+                public static Bad: Int32 {
                     get(this&) { return 1; }
                 }
             }
@@ -770,20 +757,19 @@ public sealed class ExplicitThisAndArrowTests
     }
 
     [Fact]
-    public void Property_InterfaceImplementation_MatchesReceiverAbi()
+    public void Property_TraitImplementation_MatchesReceiverAbi()
     {
         var matching = Compilation.FromSource(Prelude + """
-            public interface IValued
+            public trait IValued
             {
-                Int32 Val { get; set; }
+                Val: Int32 { get; set; }
             }
 
             public struct Impl : IValued
             {
-                public Int32 x;
+                public x: Int32;
 
-                public Int32 Val
-                {
+                public Val: Int32 {
                     get(this&) { return this->x; }
                     set(this mut&) { this->x = value; }
                 }
@@ -793,17 +779,16 @@ public sealed class ExplicitThisAndArrowTests
         Assert.False(matching.HasErrors, string.Join("\n", matching.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
 
         var mismatched = Compilation.FromSource(Prelude + """
-            public interface IValued
+            public trait IValued
             {
-                Int32 Val { get; }
+                Val: Int32 { get; }
             }
 
             public struct BadImpl : IValued
             {
-                public Int32 x;
+                public x: Int32;
 
-                public Int32 Val
-                {
+                public Val: Int32 {
                     get(this) { return this.x; }
                 }
             }

@@ -26,6 +26,9 @@ public sealed class MiryoWorkspaceSharedConfiguration
     /// <summary> Default implicit top-level setting for member projects. </summary>
     public bool? ImplicitTopLevel { get; init; }
 
+    /// <summary> Default allow-managed setting for member projects. </summary>
+    public bool? AllowManaged { get; init; }
+
     /// <summary> Default project-wide unsafe permission for member projects that do not explicitly set it. </summary>
     public bool? GlobalUnsafeEnabled { get; init; }
 
@@ -43,4 +46,13 @@ public sealed class MiryoWorkspaceSharedConfiguration
 
     /// <summary> Additional compiler arguments merged into member projects. </summary>
     public string[] CompilerArgs { get; init; } = [];
+
+    /// <summary> Optional target OS hint inherited by member projects. </summary>
+    public string? TargetOS { get; init; }
+
+    /// <summary> Optional target CPU architecture hint inherited by member projects. </summary>
+    public string? TargetArch { get; init; }
+
+    /// <summary> Shared project references inherited by member projects. </summary>
+    public ProjectReferenceEntry[] References { get; init; } = [];
 }

@@ -42,6 +42,9 @@ public sealed class Compilation
     /// <summary> Gets the project-wide semantic resolution context. </summary>
     internal ResolutionContext Context { get; }
 
+    /// <summary> Indicates whether this compilation uses any GC-managed runtime features. </summary>
+    public bool UsesManagedRuntime => Context.UsesManagedRuntime;
+
     /// <summary> Gets aggregated diagnostics reported across all phases of compilation. </summary>
     public IReadOnlyList<DiagnosticInfo> Diagnostics { get; }
 
@@ -268,6 +271,59 @@ public sealed class Compilation
     }
 
     /// <summary>
+    /// Hydrates a read-only <see cref="Compilation"/> from an external or protocol <see cref="Maho.Metadata.ISymbolMetadataProvider"/>.
+    /// </summary>
+    public static Compilation FromMetadata(
+        Maho.Metadata.ISymbolMetadataProvider provider,
+        IReadOnlyList<Compilation>? referencedCompilations = null,
+        CompilationOptions? options = null) =>
+        Maho.Metadata.MetadataContextBuilder.BuildCompilation(provider, referencedCompilations, options);
+
+    /// <summary>
+    /// Analyzes <paramref name="filePaths"/> using unified <see cref="MetadataOrProjectReference"/> inputs
+    /// (live <see cref="CompilationReference"/> and/or <see cref="SymbolMetadataReference"/>).
+    /// </summary>
+    public static Compilation FromReferences(
+        IEnumerable<string> filePaths,
+        IReadOnlyList<MetadataOrProjectReference> references,
+        string? projectName = null,
+        CompilationOptions? options = null,
+        Compilation? cachedCompilation = null,
+        IReadOnlyDictionary<string, string>? sourceOverrides = null)
+    {
+        ArgumentNullException.ThrowIfNull(references);
+        options ??= CompilationOptions.Default;
+
+        var resolvedComps = new List<Compilation>(references.Count);
+        var aliases = new List<string?>(references.Count);
+        var exports = new List<bool>(references.Count);
+
+        foreach (var reference in references)
+        {
+            Compilation depComp = reference switch
+            {
+                CompilationReference cr => cr.Compilation,
+                SymbolMetadataReference smr => FromMetadata(smr.MetadataProvider, resolvedComps),
+                _ => throw new NotSupportedException($"Unsupported reference type: {reference.GetType().Name}")
+            };
+
+            resolvedComps.Add(depComp);
+            aliases.Add(reference.AliasSpec);
+            exports.Add(reference.Export);
+        }
+
+        var effectiveOptions = references.Count > 0
+            ? options with
+            {
+                ReferencedAliases = aliases,
+                ReferencedExports = exports
+            }
+            : options;
+
+        return FromFiles(filePaths, projectName, effectiveOptions, resolvedComps, cachedCompilation, sourceOverrides);
+    }
+
+    /// <summary>
     /// Creates a compilation from a single in-memory source string, with optional cached compilation reuse.
     /// </summary>
     /// <param name="source">The in-memory source text string.</param>
@@ -310,24 +366,37 @@ public sealed class Compilation
         }
         var sourceText = new SourceText(source);
         var diagnosticsManager = new DiagnosticsManager(sourceText);
+        CompilationProfiler? profiler = options.Profile ? new CompilationProfiler() : null;
 
         var syntaxSw = Stopwatch.StartNew();
+        long lexStart = profiler is not null ? Stopwatch.GetTimestamp() : 0;
         var lexer = new Lexer(sourceText, diagnosticsManager);
         lexer.Lex();
+        if (profiler is not null)
+            profiler.AddLexTicks(Stopwatch.GetTimestamp() - lexStart);
 
+        long parseStart = profiler is not null ? Stopwatch.GetTimestamp() : 0;
         var parser = new Parser(sourceText, diagnosticsManager, options.ImplicitTopLevel);
         var unit = parser.Parse(lexer.Tokens);
+        if (profiler is not null)
+            profiler.AddParseTicks(Stopwatch.GetTimestamp() - parseStart);
         syntaxSw.Stop();
+
+        bool? managedPragma = PragmaDirective.GetManagedPragmaState(unit.Pragmas, out _);
+        if (managedPragma is { } effectiveManaged && options.AllowManaged != effectiveManaged)
+            options = options with { AllowManaged = effectiveManaged };
 
         var semSw = Stopwatch.StartNew();
         var syntaxTree = new SyntaxTree(unit, sourceText, diagnosticsManager, filePath, tokens: lexer.Tokens, allowImplicitTopLevel: options.ImplicitTopLevel);
         var resolver = new Resolver();
         var refContexts = referencedCompilations?.Select(c => c.Context).OfType<ResolutionContext>().ToList();
-        var context = resolver.Resolve(syntaxTree, referencedProjects: refContexts, diagnostics: diagnosticsManager, options: options);
+        var context = resolver.Resolve(syntaxTree, referencedProjects: refContexts, diagnostics: diagnosticsManager, options: options, profiler: profiler);
         semSw.Stop();
 
         var projectedDiagnostics = ProjectDiagnostics(diagnosticsManager.Diagnostics, sourceText, filePath);
-        var phaseTimers = new CompilationPhaseTimers(syntaxSw.Elapsed, semSw.Elapsed, TimeSpan.Zero);
+        var phaseTimers = profiler is not null
+            ? profiler.BuildTimers(syntaxSw.Elapsed, semSw.Elapsed, TimeSpan.Zero)
+            : new CompilationPhaseTimers(syntaxSw.Elapsed, semSw.Elapsed, TimeSpan.Zero);
 
         return new Compilation(
             rawModuleBase,
@@ -438,6 +507,7 @@ public sealed class Compilation
                 cachedTreeMap[t.FilePath] = t;
         }
 
+        CompilationProfiler? profiler = options.Profile ? new CompilationProfiler() : null;
         var syntaxSw = Stopwatch.StartNew();
         Parallel.For(0, pathsList.Count, i =>
         {
@@ -457,9 +527,12 @@ public sealed class Compilation
                 // MacroExpansionPass always operates on an unexpanded AST without mutating cachedCompilation.
                 if (cachedTree.WasMacroExpanded || cachedTree.ContainsMacroSyntax)
                 {
+                    long rpStart = profiler is not null ? Stopwatch.GetTimestamp() : 0;
                     var tokens = cachedTree.Tokens;
                     roots[i] = ReparseUnexpandedRoot(cachedTree.SourceText, ref tokens, cachedTree.AllowImplicitTopLevel);
                     tokenLists[i] = tokens;
+                    if (profiler is not null)
+                        profiler.AddReparseTicks(Stopwatch.GetTimestamp() - rpStart);
                 }
                 else
                 {
@@ -472,9 +545,12 @@ public sealed class Compilation
                 lock (changedPaths) { changedPaths.Add(path); }
                 try
                 {
+                    long ioStart = profiler is not null ? Stopwatch.GetTimestamp() : 0;
                     var text = overrideText is not null
                         ? new SourceText(overrideText, path)
                         : new SourceText(new SourceFile(path));
+                    if (profiler is not null)
+                        profiler.AddFileIOTicks(Stopwatch.GetTimestamp() - ioStart);
                     sourceTexts[i] = text;
                     isOverrides[i] = overrideText is not null;
 
@@ -484,12 +560,18 @@ public sealed class Compilation
                     var dm = new DiagnosticsManager(text);
                     syntaxDms[i] = dm;
 
+                    long lexStart = profiler is not null ? Stopwatch.GetTimestamp() : 0;
                     var lexer = new Lexer(text, dm);
                     lexer.Lex();
                     tokenLists[i] = lexer.Tokens;
+                    if (profiler is not null)
+                        profiler.AddLexTicks(Stopwatch.GetTimestamp() - lexStart);
 
+                    long parseStart = profiler is not null ? Stopwatch.GetTimestamp() : 0;
                     var parser = new Parser(text, dm, allowImplicit);
                     roots[i] = parser.Parse(lexer.Tokens);
+                    if (profiler is not null)
+                        profiler.AddParseTicks(Stopwatch.GetTimestamp() - parseStart);
                 }
                 catch (Exception ex)
                 {
@@ -561,6 +643,34 @@ public sealed class Compilation
             unit.EnablesTopLevelStatements = enablesTopLevel;
         }
 
+        // Resolve compilation-wide '#pragma managed enable|disable' override (source takes precedence over config; conflicting files fail).
+        bool? effectiveManagedPragma = null;
+        TextSpan firstManagedPragmaSpan = default;
+        SourceText? firstManagedPragmaSource = null;
+
+        for (int i = 0; i < validRoots.Count; i++)
+        {
+            var pragmaState = PragmaDirective.GetManagedPragmaState(validRoots[i].Pragmas, out var directive);
+            if (pragmaState is null || directive is null)
+                continue;
+
+            var directiveSpan = new TextSpan(directive.HashToken.Span.Start, directive.Value.Span.End - directive.HashToken.Span.Start);
+            if (effectiveManagedPragma is null)
+            {
+                effectiveManagedPragma = pragmaState;
+                firstManagedPragmaSpan = directiveSpan;
+                firstManagedPragmaSource = validSourceTexts[i];
+            }
+            else if (effectiveManagedPragma != pragmaState)
+            {
+                validSyntaxDms[i].ReportConflictingManagedPragmas(
+                    directiveSpan,
+                    validSourceTexts[i],
+                    firstManagedPragmaSpan,
+                    firstManagedPragmaSource);
+            }
+        }
+
         if (effectiveEntryFile == null)
         {
             if (pathsList.Count == 1 && options.RootDirectory == null)
@@ -572,7 +682,8 @@ public sealed class Compilation
         var effectiveOptions = options with
         {
             EntryFile = effectiveEntryFile,
-            ImplicitTopLevel = options.ImplicitTopLevel || (pathsList.Count == 1 && options.RootDirectory == null)
+            ImplicitTopLevel = options.ImplicitTopLevel || (pathsList.Count == 1 && options.RootDirectory == null),
+            AllowManaged = effectiveManagedPragma ?? options.AllowManaged
         };
 
         var workingTrees = new SyntaxTree[validRoots.Count];
@@ -605,13 +716,13 @@ public sealed class Compilation
             .ToList();
 
         var resolutionDm = new DiagnosticsManager();
-        var context = resolver.ResolveIncremental(workingTrees, changedPaths, referencedContexts, cachedCompilation, diagnostics: resolutionDm, options: effectiveOptions);
+        var context = resolver.ResolveIncremental(workingTrees, changedPaths, referencedContexts, cachedCompilation, diagnostics: resolutionDm, options: effectiveOptions, profiler: profiler);
 
         var perFileResDiags = new List<Diagnostic>[validPaths.Count];
         for (int i = 0; i < validPaths.Count; i++)
             perFileResDiags[i] = [];
 
-        foreach (var diag in resolutionDm.Diagnostics)
+        foreach (var diag in context.Diagnostics.Diagnostics)
         {
             int targetIdx = -1;
             for (int k = 0; k < validSourceTexts.Count; k++)
@@ -620,6 +731,17 @@ public sealed class Compilation
                 {
                     targetIdx = k;
                     break;
+                }
+            }
+            if (targetIdx < 0 && diag.Source?.FilePath is { } diagPath)
+            {
+                for (int k = 0; k < validPaths.Count; k++)
+                {
+                    if (string.Equals(diagPath, validPaths[k], StringComparison.OrdinalIgnoreCase))
+                    {
+                        targetIdx = k;
+                        break;
+                    }
                 }
             }
 
@@ -700,7 +822,9 @@ public sealed class Compilation
         }
 
         var orderedProjected = DiagnosticInfo.OrderDiagnostics(allProjectedDiagnostics);
-        var phaseTimers = new CompilationPhaseTimers(syntaxSw.Elapsed, semSw.Elapsed, TimeSpan.Zero);
+        var phaseTimers = profiler is not null
+            ? profiler.BuildTimers(syntaxSw.Elapsed, semSw.Elapsed, TimeSpan.Zero)
+            : new CompilationPhaseTimers(syntaxSw.Elapsed, semSw.Elapsed, TimeSpan.Zero);
 
         return new Compilation(
             resolvedProjectName,

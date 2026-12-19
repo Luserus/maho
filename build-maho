@@ -30,7 +30,7 @@ Build script for the Maho toolchain (miryo, mahoc, Maho).
 Options:
   --all, all                     Build toolchain for all major platforms (linux-x64, linux-arm64, win-x64, osx-x64, osx-arm64)
   --platform, -p <platform>      Build toolchain for a specific platform (e.g. linux-arm64, win-x64, osx-arm64)
-  --single-file, -s, single      Produce standalone distribution packages using shared runtime in maho/runtime and miryo/runtime
+  --single-file, -s, single      Produce self-contained trimmed NativeAOT executables (no bundled .NET runtime, no JIT)
   --debug, -d                    Build with debug configuration and emit PDB symbol files
   --install, -i                  Install built toolchain to ~/.maho/
   -h, --help                     Show this help message
@@ -156,9 +156,26 @@ publish_target() {
     local server_mgr_args=("${debug_props[@]}")
 
     if [ "$single_file" = true ]; then
-        bin_args+=("-r" "$rid" "--no-self-contained" "-p:PublishSingleFile=true" "-p:AppHostRelativeDotNet=runtime")
-        tools_args+=("-r" "$rid" "--no-self-contained" "-p:PublishSingleFile=true" "-p:AppHostRelativeDotNet=../../runtime")
-        server_mgr_args+=("-r" "$rid" "--no-self-contained" "-p:PublishSingleFile=true" "-p:AppHostRelativeDotNet=../runtime")
+        local cur_host_rid
+        cur_host_rid="$(detect_host_rid)"
+        if [ "$rid" != "$cur_host_rid" ]; then
+            echo "Error: NativeAOT (-s) currently requires target RID '$rid' to match host RID '$cur_host_rid'." >&2
+            echo "       Build on the target OS/architecture, or omit -s for framework-dependent cross-platform output." >&2
+            exit 1
+        fi
+        local aot_args=(
+            "-r" "$rid"
+            "--self-contained"
+            "-p:PublishAot=true"
+            "-p:TrimMode=full"
+            "-p:OptimizationPreference=Speed"
+            "-p:InvariantGlobalization=true"
+            "-p:StripSymbols=true"
+            "-p:UseSystemResourceKeys=true"
+        )
+        bin_args+=("${aot_args[@]}")
+        tools_args+=("${aot_args[@]}")
+        server_mgr_args+=("${aot_args[@]}")
     elif [ -n "$rid" ]; then
         bin_args+=("-r" "$rid" "--no-self-contained")
         tools_args+=("-r" "$rid" "--no-self-contained")
@@ -175,6 +192,12 @@ publish_target() {
     local miryo_runtime_dir="$miryo_dir/runtime"
 
     mkdir -p "$miryo_dir" "$tools_dir" "$shims_dir" "$compiler_dir" "$server_dir"
+
+    if [ "$single_file" = true ]; then
+        # Remove stale managed DLLs and bundled runtime directories from prior non-AOT builds.
+        rm -rf "$maho_runtime_dir" "$miryo_runtime_dir"
+        rm -f "$miryo_dir"/*.dll "$miryo_dir"/*.runtimeconfig.json "$tools_dir"/*.dll "$tools_dir"/*.runtimeconfig.json "$server_dir"/*.runtimeconfig.json "$server_dir/server-manager.dll"
+    fi
 
     # 1. Publish miryo tools: miryo and miryo-update into miryo/
     "$DOTNET_BIN" publish "$MIRYO_PROJECT" -c "$config" -o "$miryo_dir" "${bin_args[@]}" --nologo -v q
@@ -213,32 +236,7 @@ EOF
 }
 EOF
 
-    # 4. If in distribution mode (-s), deploy shared runtime to both runtime directories
-    if [ "$single_file" = true ]; then
-        echo "    -> Deploying shared runtime into $maho_runtime_dir and $miryo_runtime_dir..."
-        mkdir -p "$maho_runtime_dir/shared" "$miryo_runtime_dir/shared"
-
-        local real_dotnet
-        real_dotnet="$(readlink -f "$DOTNET_BIN" 2>/dev/null || echo "$DOTNET_BIN")"
-        local dotnet_dir
-        dotnet_dir="$(cd -- "$(dirname -- "$real_dotnet")" && pwd)"
-
-        for rdir in "$maho_runtime_dir" "$miryo_runtime_dir"; do
-            if [ -d "$dotnet_dir/host" ]; then
-                cp -r "$dotnet_dir/host" "$rdir/"
-            fi
-
-            if [ -d "$dotnet_dir/shared/Microsoft.NETCore.App" ]; then
-                cp -r "$dotnet_dir/shared/Microsoft.NETCore.App" "$rdir/shared/"
-            fi
-
-            if [ -f "$dotnet_dir/dotnet" ]; then
-                cp "$dotnet_dir/dotnet" "$rdir/"
-            elif [ -f "$dotnet_dir/dotnet.exe" ]; then
-                cp "$dotnet_dir/dotnet.exe" "$rdir/"
-            fi
-        done
-    fi
+    # 4. NativeAOT (-s) executables are self-contained and require no bundled .NET runtime.
 
     # 5. Publish server components: MahoServer.dll and server-manager into maho/server/
     "$DOTNET_BIN" publish "$SERVER_PROJECT" -c "$config" -o "$server_dir" "${debug_props[@]}" --nologo -v q
@@ -298,7 +296,7 @@ gitignore = "target/\nbin/\nobj/\n"
 EOF
 
     if [ "$debug_mode" = false ]; then
-        find "$out_dir" -maxdepth 4 \( -name "*.deps.json" -o -name "*.pdb" \) -delete 2>/dev/null || true
+        find "$out_dir" -maxdepth 4 \( -name "*.deps.json" -o -name "*.pdb" -o -name "*.dbg" \) -delete 2>/dev/null || true
     fi
 }
 

@@ -1,0 +1,51 @@
+using Std;
+using Std.Runtime;
+using Std.Memory;
+using Std.Collections;
+
+namespace Std.Text;
+
+public extension UInt64
+{
+    public func ToString(this&) -> String
+    {
+        let mut n: UInt64 = *this;
+        if (n == 0)
+            return String.FromStr("0");
+
+        let mut rev: List<UInt8> = List<UInt8>.WithCapacity(20);
+        while (n > 0)
+        {
+            let digit: UInt8 = (n % 10) as UInt8;
+            rev.Push(48 + digit);
+            n = n / 10;
+        }
+
+        let mut result: String = new String();
+        result.Reserve(rev.Len);
+        let mut i: NUInt = rev.Len;
+        while (i > 0)
+        {
+            i = i - 1;
+            result.PushByte(*(rev[i]));
+        }
+        return result;
+    }
+}
+
+public extension Int32
+{
+    public func ToString(this&) -> String
+    {
+        let v: Int64 = (*this) as Int64;
+        if (v < 0)
+        {
+            let mut s: String = String.FromStr("-");
+            let mag: UInt64 = (-v) as UInt64;
+            let magStr: String = mag.ToString();
+            s.PushBytes(magStr.AsBytes());
+            return s;
+        }
+        return (v as UInt64).ToString();
+    }
+}

@@ -13,8 +13,8 @@ public sealed class DropInPlaceAndOwningDerefTests
         var compilation = Compilation.FromSource(CompilerTestBed.FullPrelude + """
             public func Test() -> ()
             {
-                int32[5, 4] grid2D;
-                int32[2, 3, 4] grid3D;
+                let grid2D: int32[5, 4];
+                let grid3D: int32[2, 3, 4];
             }
             """);
 
@@ -37,21 +37,21 @@ public sealed class DropInPlaceAndOwningDerefTests
         var compilation = Compilation.FromSource(Prelude + """
             public struct Resource : Destructor
             {
-                public int32 id;
+                public id: int32;
                 func Destructor.Drop(this mut&) -> () {}
             }
 
             public struct Pair
             {
-                public Resource first;
-                public Resource second;
+                public first: Resource;
+                public second: Resource;
             }
 
-            public func Consume(Resource r) -> () {}
+            public func Consume(r: Resource) -> () {}
 
-            public func Test(Box<Pair> b) -> ()
+            public func Test(b: Box<Pair>) -> ()
             {
-                var r1 = b.first;
+                let r1 = b.first;
                 Consume(r1);
             }
             """);
@@ -83,22 +83,22 @@ public sealed class DropInPlaceAndOwningDerefTests
         var compilation = Compilation.FromSource(Prelude + """
             public struct Resource : Destructor
             {
-                public int32 id;
+                public id: int32;
                 func Destructor.Drop(this mut&) -> () {}
             }
 
             public struct Pair
             {
-                public Resource first;
-                public Resource second;
+                public first: Resource;
+                public second: Resource;
             }
 
-            public func ConsumeResource(Resource r) -> () {}
-            public func ConsumeBox(Box<Pair> b) -> () {}
+            public func ConsumeResource(r: Resource) -> () {}
+            public func ConsumeBox(b: Box<Pair>) -> () {}
 
-            public func Test(Box<Pair> b) -> ()
+            public func Test(b: Box<Pair>) -> ()
             {
-                var r1 = b.first;
+                let r1 = b.first;
                 ConsumeResource(r1);
                 ConsumeBox(b);
             }

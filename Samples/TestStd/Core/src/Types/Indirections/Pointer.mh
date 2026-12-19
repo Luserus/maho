@@ -1,0 +1,23 @@
+namespace Std;
+
+[IntrinsicType("Pointer")]
+public struct Pointer<T> : Arrow<T*>, Deref<T*>, ExplicitCast<Struct*> where T : Layout
+{
+    public address: NUInt;
+    public metadata: Metadata<T>;
+
+    [IntrinsicFunction("Pointer.Deref()")]
+    unsafeonly func Deref.Deref(this&) -> T*;
+
+    [IntrinsicFunction("Pointer.Arrow()")]
+    unsafeonly func Arrow.Arrow(this&) -> T*;
+
+    [IntrinsicFunction("Pointer.Cast<Struct*>()")]
+    func ExplicitCast.Cast(this&) -> Struct*;
+}
+
+public extension<T> Pointer<T> : ExplicitCast<T&> where T : Layout, Unmanaged
+{
+    [IntrinsicFunction("Pointer.Cast<T&>()")]
+    unsafeonly func ExplicitCast.Cast(this&) -> T&;
+}

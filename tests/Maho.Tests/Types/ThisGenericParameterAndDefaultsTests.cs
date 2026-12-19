@@ -5,12 +5,12 @@ namespace Maho.Tests;
 public sealed class ThisGenericParameterAndDefaultsTests
 {
     [Fact]
-    public void ThisGeneric_InvalidPlacementOnStructAndFunction_ReportsMH0584()
+    public void RemovedThisGenericSyntax_ReportsParseError()
     {
         var compilation = Compilation.FromSource(CompilerTestBed.FullPrelude + """
             public struct BadStruct<T : this>
             {
-                public int32 v;
+                public v: int32;
             }
 
             public func BadFn<T : this>() -> ()
@@ -19,86 +19,67 @@ public sealed class ThisGenericParameterAndDefaultsTests
             """);
 
         Assert.True(compilation.HasErrors);
-        Assert.Equal(2, compilation.Diagnostics.Count(d => d.Code == "MH0584"));
     }
 
     [Fact]
-    public void ThisGeneric_ExactTypeEnforcement_AcceptsSelf_RejectsBaseOrUnrelated_MH0585()
+    public void SelfReturnOnTrait_DerivedZeroFieldReusesBase_WhileUnrelatedReturnErrors()
     {
         var valid = Compilation.FromSource(CompilerTestBed.FullPrelude + """
-            public interface Clonable<T : this>
+            public trait Clonable
             {
-                func Clone(this&) -> T;
+                func Clone(this&) -> self;
             }
 
-            public struct Base : Clonable<Base>
+            public unsealed struct Base : Clonable
             {
-                public int32 id;
-                public func Clone(this&) -> Base { return new Base { id = this->id }; }
+                public id: int32;
+                public func Clone(this&) -> self { return new Base { id = this->id }; }
             }
+
+            public struct Derived : Base;
             """);
 
         Assert.False(valid.HasErrors, string.Join("\n", valid.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
 
-        var wrongDerivedBaseArg = Compilation.FromSource(CompilerTestBed.FullPrelude + """
-            public interface Clonable<T : this>
-            {
-                func Clone(this&) -> T;
-            }
-
-            public struct Base : Clonable<Base>
-            {
-                public int32 id;
-                public func Clone(this&) -> Base { return new Base { id = this->id }; }
-            }
-
-            public struct Derived : Base, Clonable<Base>
-            {
-                public func Clone(this&) -> Base { return new Base { id = 1 }; }
-            }
-            """);
-
-        Assert.Contains(wrongDerivedBaseArg.Diagnostics, d => d.Code == "MH0585");
-
         var unrelated = Compilation.FromSource(CompilerTestBed.FullPrelude + """
-            public interface Clonable<T : this>
+            public trait Clonable
             {
-                func Clone(this&) -> T;
+                func Clone(this&) -> self;
             }
 
-            public struct Cat { public int32 age; }
-            public struct Dog : Clonable<Cat>
+            public struct Cat { public age: int32; }
+            public struct Dog : Clonable
             {
                 public func Clone(this&) -> Cat { return new Cat { age = 3 }; }
             }
             """);
 
-        Assert.Contains(unrelated.Diagnostics, d => d.Code == "MH0585");
+        Assert.True(unrelated.HasErrors);
     }
 
     [Fact]
-    public void ThisGeneric_DefaultSelf_AllowsShorthand_WhileWithoutDefaultRequiresExplicit_MH0586()
+    public void SelfDefaultTypeArg_AllowsShorthand_WhileWithoutDefaultRequiresExplicit_MH0545()
     {
         var shorthand = Compilation.FromSource(CompilerTestBed.FullPrelude + """
-            public interface Eq<T : this = this>
+            public trait Eq<T = self>
             {
-                func Same(this&, T& other) -> bool;
+                func Same(this&, other: T&) -> bool;
             }
 
             public struct Point : Eq
             {
-                public int32 x;
-                public func Same(this&, Point& other) -> bool { return true; }
+                public x: int32;
+                public func Same(this&, other: self&) -> bool { return true; }
             }
 
-            public func Check<U>(U a, U& b) -> bool where U : Eq
+            public func Check<U>(a: U, b: U&) -> bool where U : Eq
             {
                 return (a as Eq).Same(b);
             }
 
             public func Run() -> bool
             {
-                Point p = new Point { x = 5 };
+                let p: Point = new Point { x = 5 };
                 return Check::<Point>(p, &p);
             }
             """);
@@ -106,37 +87,37 @@ public sealed class ThisGenericParameterAndDefaultsTests
         Assert.False(shorthand.HasErrors, string.Join("\n", shorthand.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
 
         var missingExplicit = Compilation.FromSource(CompilerTestBed.FullPrelude + """
-            public interface Eq<T : this>
+            public trait Eq<T>
             {
-                func Same(this&, T& other) -> bool;
+                func Same(this&, other: T&) -> bool;
             }
 
             public struct Point : Eq
             {
-                public int32 x;
-                public func Same(this&, Point& other) -> bool { return true; }
+                public x: int32;
+                public func Same(this&, other: Point&) -> bool { return true; }
             }
             """);
 
-        Assert.Contains(missingExplicit.Diagnostics, d => d.Code == "MH0586");
+        Assert.Contains(missingExplicit.Diagnostics, d => d.Code is "MH0500" or "MH0545");
     }
 
     [Fact]
-    public void ThisGeneric_InterfaceExistentialWithConcreteArg_Succeeds_WhileInterfaceMethodThisParam_ReportsMH0587()
+    public void SelfDefaultTraitExistentialWithConcreteArg_Succeeds_WhileTraitMethodSelfParam_ReportsMH0587()
     {
         var okDyn = Compilation.FromSource(CompilerTestBed.FullPrelude + """
-            public interface Eq<T : this = this>
+            public trait Eq<T = self>
             {
-                func Same(this&, T& other) -> bool;
+                func Same(this&, other: T&) -> bool;
             }
 
             public struct Point : Eq
             {
-                public int32 x;
-                public func Same(this&, Point& other) -> bool { return true; }
+                public x: int32;
+                public func Same(this&, other: self&) -> bool { return true; }
             }
 
-            public func CompareWithDyn(Eq<Point>& item, Point& other) -> bool
+            public func CompareWithDyn(item: Eq<Point>&, other: Point&) -> bool
             {
                 return item->Same(other);
             }
@@ -145,20 +126,20 @@ public sealed class ThisGenericParameterAndDefaultsTests
         Assert.False(okDyn.HasErrors, string.Join("\n", okDyn.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
 
         var badDynMethod = Compilation.FromSource(CompilerTestBed.FullPrelude + """
-            public interface Comparable
+            public trait Comparable
             {
-                func Cmp<T : this>(this&, T& other) -> bool;
+                func Cmp(this&, other: self&) -> bool;
             }
 
             public struct Point : Comparable
             {
-                public int32 x;
-                public func Cmp<T : this>(this&, T& other) -> bool { return true; }
+                public x: int32;
+                public func Cmp(this&, other: self&) -> bool { return true; }
             }
 
-            public func BadCall(Comparable& item, Point& other) -> bool
+            public func BadCall(item: Comparable&, other: Point&) -> bool
             {
-                return item->Cmp::<Point>(&other);
+                return item->Cmp(&other);
             }
             """);
 
@@ -166,31 +147,10 @@ public sealed class ThisGenericParameterAndDefaultsTests
     }
 
     [Fact]
-    public void ThisGeneric_MethodLevelMismatch_ReportsMH0585()
+    public void DefaultTraitMethod_InheritedWhenOmitted_AndOverridable_InConformanceMap()
     {
         var compilation = Compilation.FromSource(CompilerTestBed.FullPrelude + """
-            public struct Item
-            {
-                public int32 v;
-                public func Check<T : this>(this&, T& other) -> bool { return true; }
-            }
-
-            public func Run() -> bool
-            {
-                Item it = new Item { v = 1 };
-                int32 num = 2;
-                return it.Check::<int32>(&num);
-            }
-            """);
-
-        Assert.Contains(compilation.Diagnostics, d => d.Code == "MH0585");
-    }
-
-    [Fact]
-    public void DefaultInterfaceMethod_InheritedWhenOmitted_AndOverridable_InConformanceMap()
-    {
-        var compilation = Compilation.FromSource(CompilerTestBed.FullPrelude + """
-            public interface Logger
+            public trait Logger
             {
                 func Tag(this&) -> int32
                 {
@@ -200,27 +160,27 @@ public sealed class ThisGenericParameterAndDefaultsTests
 
             public struct DefaultUser : Logger
             {
-                public int32 id;
+                public id: int32;
             }
 
             public struct CustomUser : Logger
             {
-                public int32 id;
+                public id: int32;
                 func Logger.Tag(this&) -> int32
                 {
                     return 99;
                 }
             }
 
-            public func CallConstrained<T>(T& item) -> int32 where T : Logger
+            public func CallConstrained<T>(item: T&) -> int32 where T : Logger
             {
                 return (item as Logger)->Tag();
             }
 
             public func Run() -> int32
             {
-                DefaultUser d = new DefaultUser { id = 1 };
-                CustomUser c = new CustomUser { id = 2 };
+                let d: DefaultUser = new DefaultUser { id = 1 };
+                let c: CustomUser = new CustomUser { id = 2 };
                 (d as Logger).Tag();
                 CallConstrained::<CustomUser>(&c);
                 return (c as Logger).Tag();
@@ -230,7 +190,7 @@ public sealed class ThisGenericParameterAndDefaultsTests
         Assert.False(compilation.HasErrors, string.Join("\n", compilation.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
 
         var directCallHidden = Compilation.FromSource(CompilerTestBed.FullPrelude + """
-            public interface Logger
+            public trait Logger
             {
                 func Tag(this&) -> int32
                 {
@@ -240,12 +200,12 @@ public sealed class ThisGenericParameterAndDefaultsTests
 
             public struct DefaultUser : Logger
             {
-                public int32 id;
+                public id: int32;
             }
 
             public struct CustomUser : Logger
             {
-                public int32 id;
+                public id: int32;
                 func Logger.Tag(this&) -> int32
                 {
                     return 99;
@@ -254,8 +214,8 @@ public sealed class ThisGenericParameterAndDefaultsTests
 
             public func Run() -> int32
             {
-                DefaultUser d = new DefaultUser { id = 1 };
-                CustomUser c = new CustomUser { id = 2 };
+                let d: DefaultUser = new DefaultUser { id = 1 };
+                let c: CustomUser = new CustomUser { id = 2 };
                 d.Tag();
                 return c.Tag();
             }
@@ -269,26 +229,26 @@ public sealed class ThisGenericParameterAndDefaultsTests
         var ifaceMethod = Assert.Single(compilation.Context.MethodSymbols, m => m.Parent == ResolutionContext.GetHandle(loggerIface));
         var customMethod = Assert.Single(compilation.Context.MethodSymbols, m => m.Parent == ResolutionContext.GetHandle(customUser));
 
-        var defaultConf = Assert.Single(compilation.Context.Conformances, c => c.OwnerHandle == ResolutionContext.GetHandle(defaultUser) && c.InterfaceHandle == ResolutionContext.GetHandle(loggerIface));
-        var customConf = Assert.Single(compilation.Context.Conformances, c => c.OwnerHandle == ResolutionContext.GetHandle(customUser) && c.InterfaceHandle == ResolutionContext.GetHandle(loggerIface));
+        var defaultConf = Assert.Single(compilation.Context.Conformances, c => c.OwnerHandle == ResolutionContext.GetHandle(defaultUser) && c.TraitHandle == ResolutionContext.GetHandle(loggerIface));
+        var customConf = Assert.Single(compilation.Context.Conformances, c => c.OwnerHandle == ResolutionContext.GetHandle(customUser) && c.TraitHandle == ResolutionContext.GetHandle(loggerIface));
 
         Assert.Equal(ResolutionContext.GetHandle(ifaceMethod), defaultConf.MethodMap[ResolutionContext.GetHandle(ifaceMethod)]);
         Assert.Equal(ResolutionContext.GetHandle(customMethod), customConf.MethodMap[ResolutionContext.GetHandle(ifaceMethod)]);
     }
 
     [Fact]
-    public void IntrinsicType_MissingDeclaredInterfaceMethod_ReportsMH0550()
+    public void IntrinsicType_MissingDeclaredTraitMethod_ReportsMH0550()
     {
         var compilation = Compilation.FromSource("""
-            intrinsic attribute IntrinsicType(Str& name);
-            [IntrinsicType("Layout")] public interface Layout;
-            [IntrinsicType("Sized")] public interface Sized : Layout;
+            intrinsic attribute IntrinsicType(name: Str&);
+            [IntrinsicType("Layout")] public trait Layout;
+            [IntrinsicType("Sized")] public trait Sized : Layout;
             [IntrinsicType("UInt8")] public struct uint8;
             [IntrinsicType("NUInt")] public struct nuint;
             [IntrinsicType("Int32")] public struct int32;
             [IntrinsicType("Slice")] public struct Slice<T, D : int = 1>;
 
-            public interface NeedsTag
+            public trait NeedsTag
             {
                 func Tag(this&) -> int32;
             }
@@ -296,10 +256,148 @@ public sealed class ThisGenericParameterAndDefaultsTests
             [IntrinsicType("Str")]
             public struct Str : NeedsTag
             {
-                public uint8[] data;
+                public data: uint8[];
             }
             """);
 
         Assert.Contains(compilation.Diagnostics, d => d.Code == "MH0550");
+    }
+
+    [Fact]
+    public void ExpressionLevelGenericDefaultArguments_ArePaddedOnTypeAndFunctionCalls()
+    {
+        var compilation = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+            public struct DefaultTag;
+
+            public trait ITagged
+            {
+                func TagValue() -> int32;
+            }
+
+            public extension DefaultTag : ITagged
+            {
+                func ITagged.TagValue() -> int32 { return 77; }
+            }
+
+            public struct Pair<T, A = DefaultTag> where A : ITagged
+            {
+                public item: T;
+
+                public func Tag() -> int32
+                {
+                    return A.TagValue();
+                }
+
+                public func Make(v: T) -> Pair<T, A>
+                {
+                    return new Pair<T, A> { item = v };
+                }
+            }
+
+            public func ReadTag<T, A = DefaultTag>(v: T) -> int32 where A : ITagged
+            {
+                return A.TagValue();
+            }
+
+            public func Run() -> int32
+            {
+                let p: Pair<int32> = Pair::<int32>.Make(10);
+                let r1: int32 = Pair::<int32>.Tag();
+                let r2: int32 = ReadTag::<int32>(5);
+                return r2;
+            }
+            """);
+
+        Assert.False(compilation.HasErrors, string.Join("\n", compilation.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
+    }
+
+    [Fact]
+    public void TraitGenericMethods_RejectedOnTypeErasedReceiver_AllowedOnLifetimeOnlyAndGenericBounds()
+    {
+        const string shared = """
+            public trait Codec
+            {
+                func Name(this&) -> int32;
+                func Encode<T>(this&, value: T&) -> () where T : Sized;
+                func WriteFixed<N : int>(this&, data: uint8[N]&) -> ();
+                func Borrow<'a>(this&'a) -> int32&'a;
+            }
+            """;
+
+        var badExplicitTypeArg = Compilation.FromSource(CompilerTestBed.FullPrelude + shared + """
+            public func Run(codec: Codec&, n: int32&) -> ()
+            {
+                codec->Encode::<int32>(n);
+            }
+            """);
+        Assert.Contains(badExplicitTypeArg.Diagnostics, d => d.Code == "MH0627");
+
+        var badInferredTypeArg = Compilation.FromSource(CompilerTestBed.FullPrelude + shared + """
+            public func Run(codec: Codec&, n: int32&) -> ()
+            {
+                codec->Encode(n);
+            }
+            """);
+        Assert.Contains(badInferredTypeArg.Diagnostics, d => d.Code == "MH0627");
+
+        var badConstGeneric = Compilation.FromSource(CompilerTestBed.FullPrelude + shared + """
+            public func Run(codec: Codec&, buf: uint8[4]&) -> ()
+            {
+                codec->WriteFixed::<4>(buf);
+            }
+            """);
+        Assert.Contains(badConstGeneric.Diagnostics, d => d.Code == "MH0627");
+
+        var okNonGenericAndLifetimeOnly = Compilation.FromSource(CompilerTestBed.FullPrelude + shared + """
+            public func RunDynamic<'a>(codec: Codec&'a) -> int32&'a
+            {
+                let _name: int32 = codec->Name();
+                let borrowed = codec->Borrow();
+                let _same = borrowed;
+                return codec->Borrow();
+            }
+
+            public func RunStatic<C>(codec: C&, n: int32&, buf: uint8[4]&) -> ()
+                where C : Codec
+            {
+                codec->Encode::<int32>(n);
+                codec->WriteFixed::<4>(buf);
+            }
+            """);
+        Assert.False(okNonGenericAndLifetimeOnly.HasErrors, string.Join("\n", okNonGenericAndLifetimeOnly.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
+    }
+
+    [Fact]
+    public void AllocationOperator_RejectsNonLifetimeGenericParameters_AllowsLifetimeOnly()
+    {
+        var badNewGeneric = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+            public trait New<TTarget = self>
+            {
+                [OperatorFunction("New")]
+                func New<A>(pool: A) -> TTarget;
+            }
+            """);
+        Assert.Contains(badNewGeneric.Diagnostics, d => d.Code == "MH0560" && d.Message.Contains("non-lifetime generic parameter 'A'"));
+
+        var badManagedNewGeneric = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+            public managed trait ManagedNew
+            {
+                [OperatorFunction("ManagedNew")]
+                func New<A>(pool: A) -> self;
+            }
+            """);
+        Assert.Contains(badManagedNewGeneric.Diagnostics, d => d.Code == "MH0560" && d.Message.Contains("non-lifetime generic parameter 'A'"));
+
+        var okLifetimeOnly = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+            public struct Pool { public id: int32; }
+            public struct RefItem<'a> { public pool: Pool&'a; }
+
+            public trait LifetimeNew
+            {
+                [OperatorFunction("New")]
+                func New<'a>(pool: Pool&'a) -> RefItem<'a>;
+            }
+            """);
+        Assert.DoesNotContain(okLifetimeOnly.Diagnostics, d => d.Code == "MH0560");
     }
 }

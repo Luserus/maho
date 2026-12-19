@@ -7,13 +7,13 @@ public sealed class DiagnosticCleanupTests
     private const string StdPrelude = """
         namespace Std
         {
-            [IntrinsicType("Layout")] public interface Layout;
-            [IntrinsicType("Sized")] public interface Sized : Layout;
-            [IntrinsicType("Unsized")] public interface Unsized : Layout;
+            [IntrinsicType("Layout")] public trait Layout;
+            [IntrinsicType("Sized")] public trait Sized : Layout;
+            [IntrinsicType("Unsized")] public trait Unsized : Layout;
 
-            intrinsic attribute IntrinsicType(Str& name);
-            intrinsic attribute IntrinsicFunction(Str& signature);
-            intrinsic attribute OperatorFunction(Str& name);
+            intrinsic attribute IntrinsicType(name: Str&);
+            intrinsic attribute IntrinsicFunction(signature: Str&);
+            intrinsic attribute OperatorFunction(name: Str&);
 
             [IntrinsicType("UInt8")] public struct UInt8;
             [IntrinsicType("Int8")] public struct Int8;
@@ -30,31 +30,31 @@ public sealed class DiagnosticCleanupTests
             public struct Metadata<T> where T : Layout;
 
             [IntrinsicType("Reference")]
-            public struct Reference<T> where T : Layout { NUInt raw; Metadata<T> metadata; }
+            public struct Reference<T> where T : Layout { raw: NUInt; metadata: Metadata<T>; }
 
             [IntrinsicType("Str")]
-            public struct Str { UInt8[] data; }
+            public struct Str { data: UInt8[]; }
 
             [IntrinsicType("Pointer")]
-            public struct Pointer<T> where T : Layout { NUInt addr; Metadata<T> metadata; }
+            public struct Pointer<T> where T : Layout { addr: NUInt; metadata: Metadata<T>; }
 
-            [IntrinsicType("ValueType")] public struct ValType;
-            [IntrinsicType("Struct")] public struct Struct : ValType;
-            [IntrinsicType("Enum")] public struct Enum : ValType;
-            [IntrinsicType("Tuple")] public struct Tuple<T...> : ValType;
+            [IntrinsicType("Struct")]
+            public struct Struct;
+            [IntrinsicType("Enum")] public struct Enum;
+            [IntrinsicType("Tuple")] public struct Tuple<T...>;
 
-            public interface Callable<TReturn, TParams...>
+            public trait Callable<TReturn, TParams...>
             {
                 [OperatorFunction("Callable")]
-                func Invoke(this&, TParams args) -> TReturn;
+                func Invoke(this&, args: TParams) -> TReturn;
             }
 
             [IntrinsicType("Function")]
-            public struct Function<TReturn, TParams...> : ValType, Callable<TReturn, TParams...>
+            public struct Function<TReturn, TParams...> : Callable<TReturn, TParams...>
             {
-                NUInt codeAddress;
+                codeAddress: NUInt;
                 [IntrinsicFunction("Function.Invoke(TParams...)")]
-                func Callable.Invoke(this&, TParams args) -> TReturn;
+                func Callable.Invoke(this&, args: TParams) -> TReturn;
             }
         }
         """;
@@ -67,8 +67,8 @@ public sealed class DiagnosticCleanupTests
 
             public func Test() -> ()
             {
-                Int32 x;
-                Int64 y = x;
+                let x: Int32;
+                let y: Int64 = x;
             }
             """);
 
@@ -84,13 +84,13 @@ public sealed class DiagnosticCleanupTests
     {
         var compilation = Compilation.FromSource(StdPrelude + """
             using Std;
-            using MyInt = Std.Int32;
-            using MyLong = Std.Int64;
+            alias MyInt = Std.Int32;
+            alias MyLong = Std.Int64;
 
             public func Test() -> ()
             {
-                MyInt x;
-                MyLong y = x;
+                let x: MyInt;
+                let y: MyLong = x;
             }
             """);
 
@@ -107,7 +107,7 @@ public sealed class DiagnosticCleanupTests
         var compilation = Compilation.FromSource(StdPrelude + """
             using Std;
 
-            public func Test(func(Int32) -> Int64 fp) -> ()
+            public func Test(fp: func(Int32) -> Int64) -> ()
             {
                 fp.NonExistent;
             }
@@ -126,9 +126,9 @@ public sealed class DiagnosticCleanupTests
         var compilation = Compilation.FromSource(StdPrelude + """
             using Std;
 
-            public func TargetFn(Int32 a) -> Int64
+            public func TargetFn(a: Int32) -> Int64
             {
-                Int64 res;
+                let res: Int64;
                 return res;
             }
 
@@ -151,7 +151,7 @@ public sealed class DiagnosticCleanupTests
         var compilation = Compilation.FromSource(StdPrelude + """
             using Std;
 
-            public func Test(Function<Int64, Int32> f) -> ()
+            public func Test(f: Function<Int64, Int32>) -> ()
             {
                 f.NonExistent;
             }
@@ -170,39 +170,39 @@ public sealed class DiagnosticCleanupTests
         var compilation = Compilation.FromSource("""
             namespace TestLib
             {
-                [IntrinsicType("Layout")] public interface Layout;
-                [IntrinsicType("Sized")] public interface Sized : Layout;
-                [IntrinsicType("Unsized")] public interface Unsized : Layout;
+                [IntrinsicType("Layout")] public trait Layout;
+                [IntrinsicType("Sized")] public trait Sized : Layout;
+                [IntrinsicType("Unsized")] public trait Unsized : Layout;
 
-                intrinsic attribute IntrinsicType(Str& name);
-                intrinsic attribute IntrinsicFunction(Str& signature);
-                intrinsic attribute OperatorFunction(Str& name);
+                intrinsic attribute IntrinsicType(name: Str&);
+                intrinsic attribute IntrinsicFunction(signature: Str&);
+                intrinsic attribute OperatorFunction(name: Str&);
 
                 [IntrinsicType("UInt8")] public struct MyUInt8;
                 [IntrinsicType("Int8")] public struct MyInt8;
                 [IntrinsicType("NUInt")] public struct MyNUInt;
                 [IntrinsicType("Slice")] public struct Slice<T, D : int = 1>;
                 [IntrinsicType("Metadata")] public struct Metadata<T> where T : Layout;
-                [IntrinsicType("Reference")] public struct Reference<T> where T : Layout { MyNUInt raw; Metadata<T> metadata; }
-                [IntrinsicType("Str")] public struct Str { MyUInt8[] data; }
-                [IntrinsicType("Pointer")] public struct Pointer<T> where T : Layout { MyNUInt addr; Metadata<T> metadata; }
-                [IntrinsicType("ValueType")] public struct ValType;
+                [IntrinsicType("Reference")] public struct Reference<T> where T : Layout { raw: MyNUInt; metadata: Metadata<T>; }
+                [IntrinsicType("Str")] public struct Str { data: MyUInt8[]; }
+                [IntrinsicType("Pointer")] public struct Pointer<T> where T : Layout { addr: MyNUInt; metadata: Metadata<T>; }
+                [IntrinsicType("Struct")] public struct Struct;
 
                 [IntrinsicType("Int32")] public struct MyInt32;
                 public struct MyUnit;
 
-                public interface Callable<TReturn, TParams...>
+                public trait Callable<TReturn, TParams...>
                 {
                     [OperatorFunction("Callable")]
-                    func Invoke(this&, TParams args) -> TReturn;
+                    func Invoke(this&, args: TParams) -> TReturn;
                 }
 
                 [IntrinsicType("Function")]
-                public struct MyFunction<TReturn, TParams...> : ValType, Callable<TReturn, TParams...>
+                public struct MyFunction<TReturn, TParams...> : Callable<TReturn, TParams...>
                 {
-                    MyNUInt codeAddress;
+                    codeAddress: MyNUInt;
                     [IntrinsicFunction("MyFunction.Invoke(TParams...)")]
-                    func Callable.Invoke(this&, TParams args) -> TReturn;
+                    func Callable.Invoke(this&, args: TParams) -> TReturn;
                 }
             }
 
@@ -210,7 +210,7 @@ public sealed class DiagnosticCleanupTests
 
             public struct Host
             {
-                public func Test(func(MyInt32) -> MyUnit fn) -> MyUnit
+                public func Test(fn: func(MyInt32) -> MyUnit) -> MyUnit
                 {
                     fn.NonExistent;
                 }
@@ -234,15 +234,15 @@ public sealed class DiagnosticCleanupTests
 
             public func Test() -> ()
             {
-                CustomPoint a;
-                CustomPoint b;
-                var c = a + b;
+                let a: CustomPoint;
+                let b: CustomPoint;
+                let c = a + b;
             }
             """);
 
         Assert.True(compilation.HasErrors);
         var diag = Assert.Single(compilation.Diagnostics, d => d.Code == "MH2001");
         Assert.NotEmpty(diag.HelpMessages);
-        Assert.Contains("implement an operator interface marked with [OperatorFunction(\"Addition\")]", diag.HelpMessages[0].Message);
+        Assert.Contains("implement an operator trait marked with [OperatorFunction(\"Addition\")]", diag.HelpMessages[0].Message);
     }
 }

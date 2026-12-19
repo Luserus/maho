@@ -43,18 +43,16 @@ public sealed class ServerWatchManager : IDisposable
     {
         public long Id { get; init; }
         public StreamWriter Writer { get; }
-        public JsonSerializerOptions JsonOptions { get; }
         public SemaphoreSlim WriteLock { get; } = new(1, 1);
         public HashSet<string> FileTargets { get; } = new(StringComparer.OrdinalIgnoreCase);
         public HashSet<string> DirectoryTargets { get; } = new(StringComparer.OrdinalIgnoreCase);
         public Dictionary<string, DateTime> RecentEvents { get; } = new(StringComparer.OrdinalIgnoreCase);
 
-        /// <summary> Initializes a new watch subscriber with its output stream and JSON serializer options. </summary>
-        public WatchSubscriber(long id, StreamWriter writer, JsonSerializerOptions jsonOptions)
+        /// <summary> Initializes a new watch subscriber with its output stream. </summary>
+        public WatchSubscriber(long id, StreamWriter writer)
         {
             Id = id;
             Writer = writer;
-            JsonOptions = jsonOptions;
         }
     }
 
@@ -134,16 +132,15 @@ public sealed class ServerWatchManager : IDisposable
         StreamReader reader,
         StreamWriter writer,
         string initialJsonLine,
-        JsonSerializerOptions jsonOptions,
         CancellationToken cancellationToken)
     {
         long subId = Interlocked.Increment(ref nextSubscriberId);
-        var subscriber = new WatchSubscriber(subId, writer, jsonOptions);
+        var subscriber = new WatchSubscriber(subId, writer);
         subscribers[subId] = subscriber;
 
         try
         {
-            ApplyWatchMessage(subscriber, initialJsonLine, jsonOptions);
+            ApplyWatchMessage(subscriber, initialJsonLine);
             await SendAckAsync(subscriber, cancellationToken).ConfigureAwait(false);
 
             while (!cancellationToken.IsCancellationRequested)
@@ -155,7 +152,7 @@ public sealed class ServerWatchManager : IDisposable
                 if (string.IsNullOrWhiteSpace(nextLine))
                     continue;
 
-                if (!ApplyWatchMessage(subscriber, nextLine, jsonOptions))
+                if (!ApplyWatchMessage(subscriber, nextLine))
                     break;
 
                 await SendAckAsync(subscriber, cancellationToken).ConfigureAwait(false);
@@ -173,9 +170,9 @@ public sealed class ServerWatchManager : IDisposable
     }
 
     /// <summary> Parses a watch subscription or update message and registers the requested paths for <paramref name="subscriber"/>. </summary>
-    private bool ApplyWatchMessage(WatchSubscriber subscriber, string rawJson, JsonSerializerOptions jsonOptions)
+    private bool ApplyWatchMessage(WatchSubscriber subscriber, string rawJson)
     {
-        var req = JsonSerializer.Deserialize<CompilerWatchRequest>(rawJson, jsonOptions);
+        var req = JsonSerializer.Deserialize(rawJson, MahoServerJsonContext.Default.CompilerWatchRequest);
         if (req is null)
             return false;
 
@@ -220,7 +217,7 @@ public sealed class ServerWatchManager : IDisposable
         try
         {
             var ack = new CompilerServerControlResponse(true, "Watching.");
-            await subscriber.Writer.WriteLineAsync(JsonSerializer.Serialize(ack, subscriber.JsonOptions)).ConfigureAwait(false);
+            await subscriber.Writer.WriteLineAsync(JsonSerializer.Serialize(ack, MahoServerJsonContext.Default.CompilerServerControlResponse)).ConfigureAwait(false);
         }
         finally
         {
@@ -317,7 +314,7 @@ public sealed class ServerWatchManager : IDisposable
         if (targets.Count == 0)
             return;
 
-        string payload = JsonSerializer.Serialize(new CompilerWatchEvent("watch/changed", changedPath, gen), new JsonSerializerOptions(JsonSerializerDefaults.Web));
+        string payload = JsonSerializer.Serialize(new CompilerWatchEvent("watch/changed", changedPath, gen), MahoServerJsonContext.Default.CompilerWatchEvent);
         foreach (var target in targets)
         {
             _ = PushEventAsync(target, payload);

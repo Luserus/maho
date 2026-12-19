@@ -123,7 +123,9 @@ public sealed partial class SemanticModel
         while (true)
         {
             SyntaxNode? matchingChild = null;
+            int matchingLength = int.MaxValue;
             SyntaxNode? boundaryChild = null;
+            int boundaryLength = int.MaxValue;
             foreach (var (_, child) in SyntaxSpan.GetChildren(current))
             {
                 var childSource = child.GetSource();
@@ -136,12 +138,20 @@ public sealed partial class SemanticModel
 
                 if (offset >= span.Value.Start && offset < span.Value.End)
                 {
-                    matchingChild = child;
-                    break;
+                    if (matchingChild is null || span.Value.Length < matchingLength)
+                    {
+                        matchingChild = child;
+                        matchingLength = span.Value.Length;
+                    }
+                    continue;
                 }
 
-                if (boundaryChild is null && offset == span.Value.End)
+                if (offset == span.Value.End &&
+                    (boundaryChild is null || (span.Value.Length > 0 && (boundaryLength == 0 || span.Value.Length < boundaryLength))))
+                {
                     boundaryChild = child;
+                    boundaryLength = span.Value.Length;
+                }
             }
 
             matchingChild ??= boundaryChild;
@@ -222,6 +232,9 @@ public sealed partial class SemanticModel
 
         var defSyntax = GetSymbolDeclarationSyntax(symbol);
         var defSource = defSyntax?.GetSource();
+        if (defSyntax is null && !Compilation.Context.IsDeclaredInCurrentProject(ResolutionContext.GetHandle(symbol)))
+            return null;
+
         string defPath = defSource?.FilePath ?? SyntaxTree.FilePath;
         var defSpan = defSyntax?.GetSpan() ?? default;
         var nameSpan = GetSymbolNameSpan(symbol) ?? defSpan;
@@ -654,7 +667,7 @@ public sealed partial class SemanticModel
 
     /// <summary>
     /// LSP Completions: provides scoped, visibility-aware completion items at the given 1-based line and column.
-    /// Excludes explicit interface-scoped operator/interface members unless explicitly viewed as that interface.
+    /// Excludes explicit trait-scoped operator/trait members unless explicitly viewed as that trait.
     /// </summary>
     /// <param name="line">The 1-based line number.</param>
     /// <param name="column">The 1-based column number.</param>
@@ -698,7 +711,7 @@ public sealed partial class SemanticModel
                 if (TryResolveMemberReceiverBefore(opEnd - 1, cursorScope, currentType, currentExtension, out var arrowRecvType, out _, out _) &&
                     TryResolveArrowDerefTarget(context, arrowRecvType, out var targetType))
                 {
-                    AddTypeMemberCompletions(targetType, isStaticAccess: false, isExplicitInterfaceAccess: false, currentType, currentExtension, results, seen);
+                    AddTypeMemberCompletions(targetType, isStaticAccess: false, isExplicitTraitAccess: false, currentType, currentExtension, results, seen);
                 }
                 return results;
             }
@@ -967,6 +980,8 @@ public sealed partial class SemanticModel
         IdentifierNameExpression id => id.Identifier.Span,
         GenericNameExpression gen => gen.Identifier.Span,
         SimpleType st => st.Name.Span,
+        SelfType selfT => selfT.Keyword.Span,
+        SelfExpression selfE => selfE.Keyword.Span,
         GenericType gt => gt.Name.Span,
         AttributeApplication attr => attr.Name.GetSpan(),
         EnumVariantPattern evp => evp.Name.GetSpan(),
@@ -976,9 +991,10 @@ public sealed partial class SemanticModel
         UnaryExpression unary => unary.OperatorToken.Span,
         AsExpression asExpr => asExpr.AsKeyword.Span,
         IndexExpression idx => idx.OpenBracketToken.Span,
+        GenericIndexExpression genIdx => genIdx.LessThanToken.Span,
+        PackIndexExpression packIdx => packIdx.OpenBracketToken.Span,
         FunctionTypeSyntax fn => fn.FuncKeyword.Span,
         TupleType tup => tup.OpenParen.Span,
-        UniformTupleType utup => utup.OpenParen.Span,
         _ => null
     };
 
@@ -1016,14 +1032,11 @@ public sealed partial class SemanticModel
         return null;
     }
 
-    /// <summary> Returns whether <paramref name="node"/> is a synthetic type node for <c>var</c> or a <c>this</c> receiver parameter. </summary>
+    /// <summary> Returns whether <paramref name="node"/> is a synthetic type node for a <c>this</c> receiver parameter. </summary>
     private static bool IsSyntheticReceiverOrVarType(SyntaxNode node, IReadOnlyList<SyntaxNode> ancestors)
     {
-        if (node is not SimpleType st)
+        if (node is not SimpleType)
             return false;
-
-        if (st.Name.MatchingKind is MatchingKeywordKind.Var)
-            return true;
 
         for (int i = ancestors.Count - 1; i >= 0; i--)
         {
@@ -1171,6 +1184,7 @@ public sealed partial class SemanticModel
                 ?? context.FieldSymbols.FirstOrDefault(f => f.Syntax == vd)
                 ?? (Symbol?)context.LocalVariableSymbols.FirstOrDefault(l => l.Syntax == vd),
             ConstantDeclaration cd => context.ConstantSymbols.FirstOrDefault(c => c.Syntax == cd),
+            UnionVariantDeclaration uv => context.UnionVariantSymbols.FirstOrDefault(u => u.Syntax == uv),
             MemberPropertyDeclaration pd => context.PropertySymbols.FirstOrDefault(p => p.Syntax == pd),
             EnumVariant ev => context.EnumVariantSymbols.FirstOrDefault(v => v.Syntax == ev),
             MacroDeclaration md => context.MacroSymbols.FirstOrDefault(m => m.Syntax == md),
@@ -1385,8 +1399,8 @@ public sealed partial class SemanticModel
 
     /// <summary> Returns whether <paramref name="method"/> represents a callable invocation method (<c>Invoke</c>, <c>Call</c>, or <c>Callable*</c>). </summary>
     private static bool IsCallableInvokeMethod(MethodSymbol method) =>
-        method.Flags.HasFlag(FunctionFlags.InterfaceScoped)
-            ? method.ExplicitInterfaceName?.Last.Text is "Callable" or "CallableMut" or "CallableOnce"
+        method.Flags.HasFlag(FunctionFlags.TraitScoped)
+            ? method.ExplicitTraitName?.Last.Text is "Callable" or "CallableMut" or "CallableOnce"
             : method.Name.Text is "Invoke" or "Call";
 
 }

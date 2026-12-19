@@ -69,7 +69,7 @@ public sealed class BuildSystemTests
                 """);
 
             string mainFile = Path.Combine(tempDir, "Main.mh");
-            File.WriteAllText(mainFile, "var result = 42;");
+            File.WriteAllText(mainFile, "let result = 42;");
 
             string helperFile = Path.Combine(tempDir, "Helper.mh");
             File.WriteAllText(helperFile, "public struct Helper;");
@@ -100,7 +100,7 @@ public sealed class BuildSystemTests
                 public struct NonMhWidget
                 {
                     public struct int;
-                    public int value;
+                    public value: int;
                 }
                 """);
 
@@ -161,7 +161,7 @@ public sealed class BuildSystemTests
                 """);
 
             string mainFile = Path.Combine(tempDir, "Main.mh");
-            File.WriteAllText(mainFile, "var result = 42;");
+            File.WriteAllText(mainFile, "let result = 42;");
 
             string extraFile = Path.Combine(tempDir, "Extra.mh");
             File.WriteAllText(extraFile, "public struct Extra;");
@@ -198,7 +198,7 @@ public sealed class BuildSystemTests
                 """);
 
             string mainFile = Path.Combine(tempDir, "Main.mh");
-            File.WriteAllText(mainFile, "var result = 42;");
+            File.WriteAllText(mainFile, "let result = 42;");
 
             string ignoredFile = Path.Combine(tempDir, "Ignored.mh");
             File.WriteAllText(ignoredFile, "public struct Ignored;");

@@ -133,32 +133,32 @@ internal sealed record ConstTokenTreeValue(
 
 internal sealed class ConstDiagBuilderValue
 {
-    public Maho.Diagnostics.DiagnosticKind Kind { get; }
+    public DiagnosticKind Kind { get; }
     public string Code { get; }
     public string Message { get; }
     public ConstSpanValue Span { get; }
-    public IReadOnlyList<(ConstSpanValue Span, string? Message, Maho.Diagnostics.DiagnosticLabelStyle Style)> Labels { get; }
+    public IReadOnlyList<(ConstSpanValue Span, string? Message, DiagnosticLabelStyle Style)> Labels { get; }
     public IReadOnlyList<(string Message, ConstSpanValue? Span)> Notes { get; }
     public IReadOnlyList<(string Message, ConstSpanValue? Span)> Helps { get; }
-    public IReadOnlyList<(string Description, ConstSpanValue Span, string Replacement, Maho.Diagnostics.SuggestionApplicability Applicability)> Suggestions { get; }
+    public IReadOnlyList<(string Description, ConstSpanValue Span, string Replacement, SuggestionApplicability Applicability)> Suggestions { get; }
 
     /// <summary> Initializes a staged diagnostic builder value for a procedural macro or const hook. </summary>
     public ConstDiagBuilderValue(
         string message,
         bool isWarning,
         ConstSpanValue span,
-        Maho.Diagnostics.DiagnosticKind? kind = null,
+        DiagnosticKind? kind = null,
         string? code = null,
-        IReadOnlyList<(ConstSpanValue Span, string? Message, Maho.Diagnostics.DiagnosticLabelStyle Style)>? labels = null,
+        IReadOnlyList<(ConstSpanValue Span, string? Message, DiagnosticLabelStyle Style)>? labels = null,
         IReadOnlyList<(string Message, ConstSpanValue? Span)>? notes = null,
         IReadOnlyList<(string Message, ConstSpanValue? Span)>? helps = null,
-        IReadOnlyList<(string Description, ConstSpanValue Span, string Replacement, Maho.Diagnostics.SuggestionApplicability Applicability)>? suggestions = null)
+        IReadOnlyList<(string Description, ConstSpanValue Span, string Replacement, SuggestionApplicability Applicability)>? suggestions = null)
     {
-        Kind = kind ?? (isWarning ? Maho.Diagnostics.DiagnosticKind.Warning : Maho.Diagnostics.DiagnosticKind.Error);
+        Kind = kind ?? (isWarning ? DiagnosticKind.Warning : DiagnosticKind.Error);
         Code = code ?? (Kind switch
         {
-            Maho.Diagnostics.DiagnosticKind.Warning => "MH0607",
-            Maho.Diagnostics.DiagnosticKind.Info => "MH0609",
+            DiagnosticKind.Warning => "MH0607",
+            DiagnosticKind.Info => "MH0609",
             _ => "MH0606"
         });
         Message = message;
@@ -169,16 +169,16 @@ internal sealed class ConstDiagBuilderValue
         Suggestions = suggestions ?? [];
     }
 
-    public bool IsWarning => Kind == Maho.Diagnostics.DiagnosticKind.Warning;
+    public bool IsWarning => Kind == DiagnosticKind.Warning;
 
     /// <summary> Returns a copy with an overridden diagnostic code. </summary>
     public ConstDiagBuilderValue WithCode(string code) =>
         new(Message, IsWarning, Span, Kind, code, Labels, Notes, Helps, Suggestions);
 
     /// <summary> Returns a copy with an appended primary or secondary label. </summary>
-    public ConstDiagBuilderValue WithLabel(ConstSpanValue span, string? message, Maho.Diagnostics.DiagnosticLabelStyle style)
+    public ConstDiagBuilderValue WithLabel(ConstSpanValue span, string? message, DiagnosticLabelStyle style)
     {
-        var next = new List<(ConstSpanValue, string?, Maho.Diagnostics.DiagnosticLabelStyle)>(Labels) { (span, message, style) };
+        var next = new List<(ConstSpanValue, string?, DiagnosticLabelStyle)>(Labels) { (span, message, style) };
         return new(Message, IsWarning, Span, Kind, Code, next, Notes, Helps, Suggestions);
     }
 
@@ -201,9 +201,9 @@ internal sealed class ConstDiagBuilderValue
         string description,
         ConstSpanValue span,
         string replacement,
-        Maho.Diagnostics.SuggestionApplicability applicability = Maho.Diagnostics.SuggestionApplicability.MachineApplicable)
+        SuggestionApplicability applicability = SuggestionApplicability.MachineApplicable)
     {
-        var next = new List<(string, ConstSpanValue, string, Maho.Diagnostics.SuggestionApplicability)>(Suggestions)
+        var next = new List<(string, ConstSpanValue, string, SuggestionApplicability)>(Suggestions)
         {
             (description, span, replacement, applicability)
         };
@@ -513,7 +513,7 @@ internal sealed partial class MahoConstEvaluator : IProcMacroEvaluator
             {
                 for (int i = 0; i < effectiveDecl.Parameters.Count; i++)
                 {
-                    var argTokens = i < arguments.Count ? arguments[i] : Maho.Syntax.TokenStream.Empty;
+                    var argTokens = i < arguments.Count ? arguments[i] : TokenStream.Empty;
                     BindProcParam(env, effectiveDecl, resolvedSymbol, i, argTokens);
                 }
             }
@@ -780,6 +780,12 @@ internal sealed partial class MahoConstEvaluator : IProcMacroEvaluator
             case IndexExpression indexExpr:
                 return EvalIndex(indexExpr, env, out flow);
 
+            case GenericIndexExpression genIndexExpr:
+                return EvalGenericIndex(genIndexExpr, env, out flow);
+
+            case PackIndexExpression packIndexExpr:
+                return EvalPackIndex(packIndexExpr, env, out flow);
+
             case CallExpression call:
                 return EvalCall(call, env, out flow);
 
@@ -885,6 +891,12 @@ internal sealed partial class MahoConstEvaluator : IProcMacroEvaluator
                         }
                         return fc;
                     }
+                    if (target.Kind is ConstValKind.Tuple && target.Elements is { } tupElems &&
+                        context.ResolvedTree.TryGetTupleElementAccess(access, out int resolvedTupIdx) &&
+                        resolvedTupIdx >= 0 && resolvedTupIdx < tupElems.Count)
+                    {
+                        return tupElems[resolvedTupIdx];
+                    }
                     if (target.Kind is ConstValKind.Tuple or ConstValKind.Array && target.Elements is { } elems &&
                         int.TryParse(access.Identifier.Value, out int tupIdx) && tupIdx >= 0 && tupIdx < elems.Count)
                     {
@@ -910,6 +922,30 @@ internal sealed partial class MahoConstEvaluator : IProcMacroEvaluator
                     }
                     return null;
                 }
+
+            case GenericIndexExpression genIdx when genIdx.Arguments.Count == 1 && genIdx.Arguments[0] is LiteralGenericArgument litArg:
+                {
+                    var target = (EvalLValueCell(genIdx.Expression, env)?.Value ?? EvalExpr(genIdx.Expression, env, out _)).Deref();
+                    if (target.Kind == ConstValKind.Tuple && target.Elements is { } elems &&
+                        int.TryParse(litArg.Expression.Literal.ValueWithoutSuffix, out int tupIdx) &&
+                        tupIdx >= 0 && tupIdx < elems.Count)
+                    {
+                        return elems[tupIdx];
+                    }
+                    return null;
+                }
+
+            case PackIndexExpression packIdx when packIdx.Expression is MemberAccessExpression mae:
+                {
+                    var target = (EvalLValueCell(mae.Expression, env)?.Value ?? EvalExpr(mae.Expression, env, out _)).Deref();
+                    var idxVal = EvalExpr(packIdx.IndexExpression, env, out _).Deref();
+                    if (target.Kind == ConstValKind.Tuple && target.Elements is { } elems && idxVal.Kind == ConstValKind.Int &&
+                        idxVal.IntVal >= 0 && idxVal.IntVal < elems.Count)
+                    {
+                        return elems[(int)idxVal.IntVal];
+                    }
+                    return null;
+                }
         }
 
         return null;
@@ -922,6 +958,32 @@ internal sealed partial class MahoConstEvaluator : IProcMacroEvaluator
         var rhs = EvalExpr(assign.RhsExpression, env, out flow).Deref();
         if (aborted || flow != FlowControl.None || rhs.Kind == ConstValKind.None)
             return ConstVal.NoneVal;
+
+        if (assign.EqualsOperator.Kind == TokenKind.Equals &&
+            context.ResolvedTree.TryGetGenericIndexOperator(assign.LhsExpression, out var genSetInfo) &&
+            genSetInfo.IsSetter)
+        {
+            Expression? recvExpr = assign.LhsExpression switch
+            {
+                GenericIndexExpression gi => gi.Expression,
+                MemberAccessExpression mae => mae.Expression,
+                _ => null
+            };
+            ConstCell? recvCell = recvExpr is not null
+                ? EvalLValueCell(recvExpr, env)
+                : (assign.LhsExpression is GenericNameExpression gNamed &&
+                   context.ResolvedTree.TryGetReference(gNamed, out var valH) &&
+                   env.TryGetCell(valH, gNamed.Identifier.Value, out var namedCell)
+                    ? namedCell
+                    : null);
+            if (recvCell is not null &&
+                (genSetInfo.Method.Flags.HasFlag(FunctionFlags.Const) || genSetInfo.Method.IntrinsicConstSignature is not null))
+            {
+                InvokeResolvedCallable(genSetInfo.Method, recvCell, [rhs], assign, out flow);
+                return ConstVal.UnitVal;
+            }
+            return ConstVal.NoneVal;
+        }
 
         var cell = EvalLValueCell(assign.LhsExpression, env);
         if (cell is null)
@@ -1531,6 +1593,13 @@ internal sealed partial class MahoConstEvaluator : IProcMacroEvaluator
             return cell.Value;
         }
 
+        if (recv.Kind is ConstValKind.Tuple && recv.Elements is { } tupElems &&
+            context.ResolvedTree.TryGetTupleElementAccess(access, out int resolvedTupIdx) &&
+            resolvedTupIdx >= 0 && resolvedTupIdx < tupElems.Count)
+        {
+            return tupElems[resolvedTupIdx].Value;
+        }
+
         if (recv.Kind is ConstValKind.Tuple or ConstValKind.Array && recv.Elements is { } elems &&
             int.TryParse(access.Identifier.Value, out int idx) && idx >= 0 && idx < elems.Count)
         {
@@ -1597,6 +1666,58 @@ internal sealed partial class MahoConstEvaluator : IProcMacroEvaluator
 
         if (TryInvokeResolvedOperator(indexExpr, EvalLValueCell(indexExpr.Expression, env), recv, idxVal, out var overloadedIdx, out flow))
             return overloadedIdx;
+
+        return ConstVal.NoneVal;
+    }
+
+    /// <summary> Evaluates a postfix generic index expression (<c>expr&lt;Args...&gt;</c>) via <c>GenericGet</c>/<c>GenericGetMut</c> or tuple element lookup. </summary>
+    private ConstVal EvalGenericIndex(GenericIndexExpression genIndexExpr, EvalEnv env, out FlowControl flow)
+    {
+        flow = FlowControl.None;
+        var recvCell = EvalLValueCell(genIndexExpr.Expression, env);
+        var recv = (recvCell?.Value ?? EvalExpr(genIndexExpr.Expression, env, out flow)).Deref();
+        if (aborted || flow != FlowControl.None)
+            return ConstVal.NoneVal;
+
+        if (context.ResolvedTree.TryGetGenericIndexOperator(genIndexExpr, out var opInfo) &&
+            !opInfo.IsSetter &&
+            (opInfo.Method.Flags.HasFlag(FunctionFlags.Const) || opInfo.Method.IntrinsicConstSignature is not null))
+        {
+            return InvokeResolvedCallable(opInfo.Method, recvCell ?? new ConstCell(recv), [], genIndexExpr, out flow);
+        }
+
+        if (recv.Kind == ConstValKind.Tuple && recv.Elements is { } elems &&
+            genIndexExpr.Arguments.Count == 1 &&
+            genIndexExpr.Arguments[0] is LiteralGenericArgument lit &&
+            int.TryParse(lit.Expression.Literal.ValueWithoutSuffix, out int tupIdx) &&
+            tupIdx >= 0 && tupIdx < elems.Count)
+        {
+            return elems[tupIdx].Value;
+        }
+
+        return ConstVal.NoneVal;
+    }
+
+    /// <summary> Evaluates a variadic field pack indexing expression (<c>expr.item...[N]</c>) in const evaluation. </summary>
+    private ConstVal EvalPackIndex(PackIndexExpression packIndexExpr, EvalEnv env, out FlowControl flow)
+    {
+        flow = FlowControl.None;
+        var idxVal = EvalExpr(packIndexExpr.IndexExpression, env, out flow).Deref();
+        if (aborted || flow != FlowControl.None || idxVal.Kind != ConstValKind.Int)
+            return ConstVal.NoneVal;
+
+        if (packIndexExpr.Expression is MemberAccessExpression mae)
+        {
+            var recv = EvalExpr(mae.Expression, env, out flow).Deref();
+            if (aborted || flow != FlowControl.None)
+                return ConstVal.NoneVal;
+
+            if (recv.Kind == ConstValKind.Tuple && recv.Elements is { } tupElems &&
+                idxVal.IntVal >= 0 && idxVal.IntVal < tupElems.Count)
+            {
+                return tupElems[(int)idxVal.IntVal].Value;
+            }
+        }
 
         return ConstVal.NoneVal;
     }

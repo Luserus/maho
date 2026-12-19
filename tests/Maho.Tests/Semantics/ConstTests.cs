@@ -15,22 +15,22 @@ public sealed class ConstTests
         var compilation = Compilation.FromSource($$"""
             {{Prelude}}
 
-            public const int32 K = const {
+            public const K: int32 = const {
                 const a = 2;
                 a + 3 * 4
             };
 
             public func Main() -> int32
             {
-                int32 v = const { 10 + 5 };
-                Str& s = const { "hello" };
+                let v: int32 = const { 10 + 5 };
+                let s: Str& = const { "hello" };
                 return v + K;
             }
             """);
 
-        Assert.False(compilation.HasErrors, string.Join("\n", compilation.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
+        Assert.False(compilation.HasErrors, string.Join("\n", compilation.Diagnostics.Select(static d => $"{d.Code}: {d.Message}")));
         var unit = Assert.IsType<CompilationUnit>(compilation.SyntaxTrees[0].Root);
-        var mainFn = unit.Members.OfType<TopLevelFunctionDeclaration>().Single(f => f.Function.Signature.Identifier.ToString() == "Main");
+        var mainFn = unit.Members.OfType<TopLevelFunctionDeclaration>().Single(static f => f.Function.Signature.Identifier.ToString() == "Main");
         var body = Assert.IsType<FunctionBlockBody>(mainFn.Function.Body);
         var varDecl = Assert.IsType<LocalVariableDeclarationStatement>(body.Locals[0]);
         var constExpr = Assert.IsType<ConstExpression>(varDecl.Declaration.Declarator.Initializer!.Initializer);
@@ -51,7 +51,7 @@ public sealed class ConstTests
             }
             """);
 
-        Assert.False(compilation.HasErrors, string.Join("\n", compilation.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
+        Assert.False(compilation.HasErrors, string.Join("\n", compilation.Diagnostics.Select(static d => $"{d.Code}: {d.Message}")));
     }
 
     [Fact]
@@ -62,30 +62,30 @@ public sealed class ConstTests
 
             public struct Vec2
             {
-                public int32 X;
-                public int32 Y;
+                public X: int32;
+                public Y: int32;
 
-                public const func New(int32 x, int32 y) -> Vec2
+                public const func New(x: int32, y: int32) -> Vec2
                 {
-                    mut Vec2 v = Vec2 { X = 0i32, Y = 0i32 };
+                    let mut v: Vec2 = Vec2 { X = 0i32, Y = 0i32 };
                     v.X = x;
                     v.Y = y;
                     return v;
                 }
             }
 
-            public const func AddInt32(int32 a, int32 b) -> int32 { return a + b; }
+            public const func AddInt32(a: int32, b: int32) -> int32 { return a + b; }
 
-            public func Compute(int32 runtimeX) -> int32
+            public func Compute(runtimeX: int32) -> int32
             {
-                Vec2 compiledVec = const { Vec2.New(1i32, 2i32) };
-                Vec2 runtimeVec = Vec2.New(runtimeX, 4i32);
-                int32 sum = AddInt32(runtimeVec.X, compiledVec.Y);
+                let compiledVec: Vec2 = const { Vec2.New(1i32, 2i32) };
+                let runtimeVec: Vec2 = Vec2.New(runtimeX, 4i32);
+                let sum: int32 = AddInt32(runtimeVec.X, compiledVec.Y);
                 return sum;
             }
             """);
 
-        Assert.False(compilation.HasErrors, string.Join("\n", compilation.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
+        Assert.False(compilation.HasErrors, string.Join("\n", compilation.Diagnostics.Select(static d => $"{d.Code}: {d.Message}")));
     }
 
     [Fact]
@@ -96,15 +96,15 @@ public sealed class ConstTests
 
             public struct int
             {
-                public int32 Raw;
+                public Raw: int32;
             }
 
             public struct str
             {
-                public int32 Len;
+                public Len: int32;
             }
 
-            public const func WrapInt(int x, str s) -> int
+            public const func WrapInt(x: int, s: str) -> int
             {
                 return int { Raw = x.Raw + s.Len };
             }
@@ -133,23 +133,23 @@ public sealed class ConstTests
         var compilation = Compilation.FromSource($$"""
             {{Prelude}}
 
-            public const func InsideConstFunc(int32 p) -> int32
+            public const func InsideConstFunc(p: int32) -> int32
             {
                 return const { p };
             }
 
-            public func Bad(int32 p) -> int32
+            public func Bad(p: int32) -> int32
             {
-                mut int32 local = 1i32;
-                int32 a = const { p };
-                int32 b = const { local };
+                let mut local: int32 = 1i32;
+                let a: int32 = const { p };
+                let b: int32 = const { local };
                 return a + b;
             }
             """);
 
         Assert.True(compilation.HasErrors);
-        Assert.Equal(2, compilation.Diagnostics.Count(d => d.Code == "MH1501" && d.Message.Contains("parameter 'p'")));
-        Assert.Contains(compilation.Diagnostics, d => d.Code == "MH1501" && d.Message.Contains("local variable 'local'"));
+        Assert.Equal(2, compilation.Diagnostics.Count(static d => d.Code == "MH1501" && d.Message.Contains("parameter 'p'")));
+        Assert.Contains(compilation.Diagnostics, static d => d.Code == "MH1501" && d.Message.Contains("local variable 'local'"));
     }
 
     [Fact]
@@ -158,23 +158,23 @@ public sealed class ConstTests
         var compilation = Compilation.FromSource($$"""
             {{Prelude}}
 
-            public const attribute CompileMeta(Str& Name);
+            public const attribute CompileMeta(Name: Str&);
 
             public constonly struct MetaInfo
             {
-                public int32 Value;
+                public Value: int32;
                 public constonly func Helper() -> int32 { return 7i32; }
             }
 
             public constonly enum MetaKind { A, B }
-            public constonly interface IMeta;
+            public constonly trait IMeta;
 
             public const func TopConstFn() -> int32 { return 42i32; }
 
             [CompileMeta("user")]
             public struct RuntimeUser
             {
-                public const MetaInfo INFO = MetaInfo { Value = 9i32 };
+                public const INFO: MetaInfo = MetaInfo { Value = 9i32 };
 
                 public func Get() -> int32
                 {
@@ -183,15 +183,15 @@ public sealed class ConstTests
             }
             """);
 
-        Assert.False(compilation.HasErrors, string.Join("\n", compilation.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
+        Assert.False(compilation.HasErrors, string.Join("\n", compilation.Diagnostics.Select(static d => $"{d.Code}: {d.Message}")));
         var ctx = compilation.Context!;
-        Assert.True(Assert.Single(ctx.AttributeSymbols, a => a.Name.Text == "CompileMeta").Flags.HasFlag(AttributeFlags.Const));
-        Assert.True(Assert.Single(ctx.TypeSymbols, t => t.Name.Text == "MetaInfo").Flags.HasFlag(TypeFlags.Const));
-        Assert.True(Assert.Single(ctx.TypeSymbols, t => t.Name.Text == "MetaKind").Flags.HasFlag(TypeFlags.Const));
-        Assert.True(Assert.Single(ctx.TypeSymbols, t => t.Name.Text == "IMeta").Flags.HasFlag(TypeFlags.Const));
-        Assert.True(Assert.Single(ctx.FunctionSymbols, f => f.Name.Text == "TopConstFn").Flags.HasFlag(FunctionFlags.Const));
-        Assert.True(Assert.Single(ctx.MethodSymbols, m => m.Name.Text == "Helper").Flags.HasFlag(FunctionFlags.Const));
-        Assert.True(Assert.Single(ctx.MethodSymbols, m => m.Name.Text == "Helper").Flags.HasFlag(FunctionFlags.ConstOnly));
+        Assert.True(Assert.Single(ctx.AttributeSymbols, static a => a.Name.Text == "CompileMeta").Flags.HasFlag(AttributeFlags.Const));
+        Assert.True(Assert.Single(ctx.TypeSymbols, static t => t.Name.Text == "MetaInfo").Flags.HasFlag(TypeFlags.Const));
+        Assert.True(Assert.Single(ctx.TypeSymbols, static t => t.Name.Text == "MetaKind").Flags.HasFlag(TypeFlags.Const));
+        Assert.True(Assert.Single(ctx.TypeSymbols, static t => t.Name.Text == "IMeta").Flags.HasFlag(TypeFlags.Const));
+        Assert.True(Assert.Single(ctx.FunctionSymbols, static f => f.Name.Text == "TopConstFn").Flags.HasFlag(FunctionFlags.Const));
+        Assert.True(Assert.Single(ctx.MethodSymbols, static m => m.Name.Text == "Helper").Flags.HasFlag(FunctionFlags.Const));
+        Assert.True(Assert.Single(ctx.MethodSymbols, static m => m.Name.Text == "Helper").Flags.HasFlag(FunctionFlags.ConstOnly));
     }
 
     [Fact]
@@ -200,21 +200,21 @@ public sealed class ConstTests
         var compilation = Compilation.FromSource($$"""
             {{Prelude}}
 
-            public constonly struct MetaInfo { public int32 Tag; }
+            public constonly struct MetaInfo { public Tag: int32; }
 
             public struct Host
             {
-                public const MetaInfo META = MetaInfo { Tag = 5i32 };
-                public MetaInfo BadInstance;
+                public const META: MetaInfo = MetaInfo { Tag = 5i32 };
+                public BadInstance: MetaInfo;
             }
             """);
 
         Assert.True(compilation.HasErrors);
         var ctx = compilation.Context!;
-        var metaConst = Assert.Single(ctx.ConstantSymbols, c => c.Name.Text == "META");
+        var metaConst = Assert.Single(ctx.ConstantSymbols, static c => c.Name.Text == "META");
         Assert.True(metaConst.Flags.HasFlag(VariableFlags.Const));
         Assert.True(metaConst.Flags.HasFlag(VariableFlags.Static));
-        Assert.Contains(compilation.Diagnostics, d => d.Code == "MH1501" && d.Message.Contains("BadInstance"));
+        Assert.Contains(compilation.Diagnostics, static d => d.Code == "MH1501" && d.Message.Contains("BadInstance"));
     }
 
     [Fact]
@@ -225,26 +225,26 @@ public sealed class ConstTests
 
             public constonly struct MetaInfo
             {
-                public int32 Value;
+                public Value: int32;
             }
 
             public func OnlyRuntime() -> int32 { return 2i32; }
-            public const func CompileOnly(MetaInfo m) -> int32 { return m.Value; }
+            public const func CompileOnly(m: MetaInfo) -> int32 { return m.Value; }
 
             public const func BadConstCallingRuntime() -> int32 { return OnlyRuntime(); }
 
             public func Main() -> int32
             {
-                int32 a = const { OnlyRuntime() };
-                int32 b = CompileOnly(MetaInfo { Value = 1i32 });
+                let a: int32 = const { OnlyRuntime() };
+                let b: int32 = CompileOnly(MetaInfo { Value = 1i32 });
                 return a + b;
             }
             """);
 
         Assert.True(compilation.HasErrors);
-        Assert.DoesNotContain(compilation.Diagnostics, d => d.Code.StartsWith("MH01"));
-        Assert.Contains(compilation.Diagnostics, d => d.Code == "MH1501" && d.Message.Contains("OnlyRuntime"));
-        Assert.Contains(compilation.Diagnostics, d => d.Code == "MH1501" && d.Message.Contains("CompileOnly"));
+        Assert.DoesNotContain(compilation.Diagnostics, static d => d.Code.StartsWith("MH01"));
+        Assert.Contains(compilation.Diagnostics, static d => d.Code == "MH1501" && d.Message.Contains("OnlyRuntime"));
+        Assert.Contains(compilation.Diagnostics, static d => d.Code == "MH1501" && d.Message.Contains("CompileOnly"));
     }
 
     [Fact]
@@ -255,29 +255,29 @@ public sealed class ConstTests
 
             public constonly struct MetaInfo
             {
-                public int32 Value;
+                public Value: int32;
             }
 
             public struct BadRuntime
             {
-                public MetaInfo Field;
+                public Field: MetaInfo;
             }
 
-            public const func TakeMeta(MetaInfo m) -> int32 { return m.Value; }
-            public func BadParam(MetaInfo m) -> int32 { return 0; }
+            public const func TakeMeta(m: MetaInfo) -> int32 { return m.Value; }
+            public func BadParam(m: MetaInfo) -> int32 { return 0; }
             public func BadReturn() -> MetaInfo { return MetaInfo { Value = 1i32 }; }
 
             public func BadFnRef() -> ()
             {
-                var fp = TakeMeta;
+                let fp = TakeMeta;
             }
             """);
 
         Assert.True(compilation.HasErrors);
-        Assert.Contains(compilation.Diagnostics, d => d.Code == "MH1501" && d.Message.Contains("Field"));
-        Assert.Contains(compilation.Diagnostics, d => d.Code == "MH1501" && d.Message.Contains("BadParam"));
-        Assert.Contains(compilation.Diagnostics, d => d.Code == "MH1501" && d.Message.Contains("BadReturn"));
-        Assert.Contains(compilation.Diagnostics, d => d.Code == "MH1501" && d.Message.Contains("TakeMeta"));
+        Assert.Contains(compilation.Diagnostics, static d => d.Code == "MH1501" && d.Message.Contains("Field"));
+        Assert.Contains(compilation.Diagnostics, static d => d.Code == "MH1501" && d.Message.Contains("BadParam"));
+        Assert.Contains(compilation.Diagnostics, static d => d.Code == "MH1501" && d.Message.Contains("BadReturn"));
+        Assert.Contains(compilation.Diagnostics, static d => d.Code == "MH1501" && d.Message.Contains("TakeMeta"));
     }
 
     [Fact]
@@ -288,34 +288,34 @@ public sealed class ConstTests
 
             public struct Handle : Destructor
             {
-                public int32 Fd;
+                public Fd: int32;
                 func Destructor.Drop(this mut&) -> () { }
             }
 
             public struct Wrapper
             {
-                public Handle Inner;
+                public Inner: Handle;
             }
 
             public struct PureToken : Destructor
             {
-                public int32 Id;
+                public Id: int32;
                 const func Destructor.Drop(this mut&) -> () { }
             }
 
-            public const PureToken BAD_REUSABLE = PureToken { Id = 1i32 };
+            public const BAD_REUSABLE: PureToken = PureToken { Id = 1i32 };
 
             public func RunTest() -> ()
             {
-                Wrapper w = const { Wrapper { Inner = Handle { Fd = 3i32 } } };
-                PureToken owned = const { PureToken { Id = 7i32 } };
+                let w: Wrapper = const { Wrapper { Inner = Handle { Fd = 3i32 } } };
+                let owned: PureToken = const { PureToken { Id = 7i32 } };
             }
             """);
 
         Assert.True(compilation.HasErrors);
-        Assert.Contains(compilation.Diagnostics, d => d.Code == "MH1501" && d.Message.Contains("Handle"));
-        Assert.Contains(compilation.Diagnostics, d => d.Code == "MH1501" && d.Message.Contains("BAD_REUSABLE"));
-        Assert.DoesNotContain(compilation.Diagnostics, d => d.Code == "MH1501" && d.Message.Contains("owned"));
+        Assert.Contains(compilation.Diagnostics, static d => d.Code == "MH1501" && d.Message.Contains("Handle"));
+        Assert.Contains(compilation.Diagnostics, static d => d.Code == "MH1501" && d.Message.Contains("BAD_REUSABLE"));
+        Assert.DoesNotContain(compilation.Diagnostics, static d => d.Code == "MH1501" && d.Message.Contains("owned"));
     }
 
     [Fact]
@@ -328,7 +328,7 @@ public sealed class ConstTests
             """);
 
         Assert.True(compilation.HasErrors);
-        Assert.Contains(compilation.Diagnostics, d => d.Severity == DiagnosticSeverity.Error && d.Message.Contains("extern") && d.Message.Contains("const"));
+        Assert.Contains(compilation.Diagnostics, static d => d.Severity == DiagnosticSeverity.Error && d.Message.Contains("extern") && d.Message.Contains("const"));
     }
 
     [Fact]
@@ -339,20 +339,20 @@ public sealed class ConstTests
 
             public struct int
             {
-                public int32 Val;
+                public Val: int32;
             }
 
             public constonly struct Rational
             {
-                public const int Numerator;
-                public const int Denominator;
-                public int32 Precision;
+                public Numerator: const int;
+                public Denominator: const int;
+                public Precision: int32;
             }
 
             public struct RuntimeConsts
             {
                 public const ANY_WIDTH = 999999999999999999999;
-                public const int TYPED_RUNTIME_INT = int { Val = 5i32 };
+                public const TYPED_RUNTIME_INT: int = int { Val = 5i32 };
             }
 
             public const func Answer() -> const int
@@ -363,12 +363,12 @@ public sealed class ConstTests
             public func RuntimeCaller() -> int32
             {
                 // const-literal returning const func is callable at runtime and coerces cleanly
-                int32 val = Answer();
+                let val: int32 = Answer();
                 return val;
             }
             """);
 
-        Assert.False(okCompilation.HasErrors, string.Join("\n", okCompilation.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
+        Assert.False(okCompilation.HasErrors, string.Join("\n", okCompilation.Diagnostics.Select(static d => $"{d.Code}: {d.Message}")));
 
         var badCompilation = Compilation.FromSource($$"""
             {{Prelude}}
@@ -378,29 +378,29 @@ public sealed class ConstTests
                 return 1;
             }
 
-            public const func BadLiteralParam(const int x) -> int32
+            public const func BadLiteralParam(x: const int) -> int32
             {
                 return 0i32;
             }
 
-            public const func BadModifierParam(const int32 x) -> int32
+            public const func BadModifierParam(const x: int32) -> int32
             {
                 return x;
             }
 
             public struct BadRuntimeStruct
             {
-                public const int missingInit;
-                public mut const int badMutField = 1;
+                public const missingInit: int;
+                public const mut badMutField: int = 1;
             }
             """);
 
         Assert.True(badCompilation.HasErrors);
-        Assert.Contains(badCompilation.Diagnostics, d => d.Code == "MH1501" && d.Message.Contains("RuntimeBadReturn"));
-        Assert.Contains(badCompilation.Diagnostics, d => d.Code == "MH1501" && d.Message.Contains("BadLiteralParam"));
-        Assert.Contains(badCompilation.Diagnostics, d => d.Code == "MH1501" && d.Message.Contains("BadModifierParam"));
-        Assert.Contains(badCompilation.Diagnostics, d => d.Code == "MH0120" && d.Message.Contains("expected '='"));
-        Assert.Contains(badCompilation.Diagnostics, d => d.Severity == DiagnosticSeverity.Error && d.Message.Contains("const") && d.Message.Contains("mut"));
+        Assert.Contains(badCompilation.Diagnostics, static d => d.Code == "MH1501" && d.Message.Contains("RuntimeBadReturn"));
+        Assert.Contains(badCompilation.Diagnostics, static d => d.Code == "MH1501" && d.Message.Contains("BadLiteralParam"));
+        Assert.Contains(badCompilation.Diagnostics, static d => d.Code == "MH1501" && d.Message.Contains("BadModifierParam"));
+        Assert.Contains(badCompilation.Diagnostics, static d => d.Code == "MH0120" && d.Message.Contains("expected '='"));
+        Assert.Contains(badCompilation.Diagnostics, static d => d.Severity == DiagnosticSeverity.Error && d.Message.Contains("const") && d.Message.Contains("mut"));
     }
 
     [Fact]
@@ -411,22 +411,22 @@ public sealed class ConstTests
 
             public constonly struct OnlyStruct
             {
-                public const int Count;
+                public Count: const int;
                 public constonly func ReadCount(this&) -> int32 { return 1i32; }
             }
 
-            public constonly func PureHook(int32 x) -> int32
+            public constonly func PureHook(x: int32) -> int32
             {
                 return x + 1i32;
             }
 
-            public const func DualModeSafe(int32 constonly) -> int32
+            public const func DualModeSafe(constonly: int32) -> int32
             {
-                int32 val = const { PureHook(1i32) };
+                let val: int32 = const { PureHook(1i32) };
                 return val + constonly;
             }
 
-            public func RuntimeEntry(int32 r) -> int32
+            public func RuntimeEntry(r: int32) -> int32
             {
                 mut int32 constonly = DualModeSafe(r);
                 constonly = constonly + const { PureHook(3i32) };
@@ -434,14 +434,14 @@ public sealed class ConstTests
             }
             """);
 
-        Assert.False(okCompilation.HasErrors, string.Join("\n", okCompilation.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
+        Assert.False(okCompilation.HasErrors, string.Join("\n", okCompilation.Diagnostics.Select(static d => $"{d.Code}: {d.Message}")));
         var okCtx = okCompilation.Context!;
-        var pureHook = Assert.Single(okCtx.FunctionSymbols, f => f.Name.Text == "PureHook");
+        var pureHook = Assert.Single(okCtx.FunctionSymbols, static f => f.Name.Text == "PureHook");
         Assert.True(pureHook.Flags.HasFlag(FunctionFlags.Const));
         Assert.True(pureHook.Flags.HasFlag(FunctionFlags.ConstOnly));
         Assert.True(okCtx.IsCompileTimeOnlySymbol(pureHook));
-        Assert.DoesNotContain(okCtx.GetRuntimeFunctions(), f => f.Name.Text == "PureHook");
-        Assert.Contains(okCtx.GetRuntimeFunctions(), f => f.Name.Text == "DualModeSafe");
+        Assert.DoesNotContain(okCtx.GetRuntimeFunctions(), static f => f.Name.Text == "PureHook");
+        Assert.Contains(okCtx.GetRuntimeFunctions(), static f => f.Name.Text == "DualModeSafe");
 
         var badCompilation = Compilation.FromSource($$"""
             {{Prelude}}
@@ -453,28 +453,118 @@ public sealed class ConstTests
                 public const func MissingConstOnly() -> int32 { return 1i32; }
             }
 
-            public constonly func SecretCompileHook(int32 x) -> int32
+            public constonly func SecretCompileHook(x: int32) -> int32
             {
                 return x;
             }
 
-            public const func DualCallingConstOnly(int32 x) -> int32
+            public const func DualCallingConstOnly(x: int32) -> int32
             {
                 return SecretCompileHook(x);
             }
 
             public func RuntimeCaller() -> int32
             {
-                var fp = SecretCompileHook;
+                let fp = SecretCompileHook;
                 return SecretCompileHook(5i32);
             }
             """);
 
         Assert.True(badCompilation.HasErrors);
-        Assert.Contains(badCompilation.Diagnostics, d => d.Message.Contains("LegacyConstStruct") && d.Message.Contains("const"));
-        Assert.Contains(badCompilation.Diagnostics, d => d.Code == "MH1501" && d.Message.Contains("MissingConstOnly") && d.Message.Contains("constonly"));
-        Assert.Contains(badCompilation.Diagnostics, d => d.Code == "MH1501" && d.Message.Contains("SecretCompileHook") && d.Message.Contains("dual-mode"));
-        Assert.Contains(badCompilation.Diagnostics, d => d.Code == "MH1501" && d.Message.Contains("SecretCompileHook") && d.Message.Contains("runtime"));
-        Assert.Contains(badCompilation.Diagnostics, d => d.Code == "MH1501" && d.Message.Contains("SecretCompileHook") && d.Message.Contains("Function<>"));
+        Assert.Contains(badCompilation.Diagnostics, static d => d.Message.Contains("LegacyConstStruct") && d.Message.Contains("const"));
+        Assert.Contains(badCompilation.Diagnostics, static d => d.Code == "MH1501" && d.Message.Contains("MissingConstOnly") && d.Message.Contains("constonly"));
+        Assert.Contains(badCompilation.Diagnostics, static d => d.Code == "MH1501" && d.Message.Contains("SecretCompileHook") && d.Message.Contains("dual-mode"));
+        Assert.Contains(badCompilation.Diagnostics, static d => d.Code == "MH1501" && d.Message.Contains("SecretCompileHook") && d.Message.Contains("runtime"));
+        Assert.Contains(badCompilation.Diagnostics, static d => d.Code == "MH1501" && d.Message.Contains("SecretCompileHook") && d.Message.Contains("Function<>"));
+    }
+
+    [Fact]
+    public void ConstIf_PrunesUntakenBranchSemanticErrors_AndRespectsCFG()
+    {
+        var okComp = Compilation.FromSource($$"""
+            {{Prelude}}
+
+            public struct SecretBox
+            {
+                private func Hidden() -> int32 { return 99i32; }
+            }
+
+            public const func IsEnabled() -> bool { return true; }
+
+            public func Compute(runtimeFlag: bool) -> int32
+            {
+                let v: int32 = const if (1i32 == 1i32) { 10i32 } else { "not_an_int" };
+                let box: SecretBox = new SecretBox {};
+                const if (false)
+                {
+                    let bad: int32 = box.Hidden();
+                    NonExistentSymbol();
+                    return bad;
+                }
+                const if (IsEnabled())
+                {
+                    return v + 32i32;
+                }
+            }
+            """);
+
+        Assert.False(okComp.HasErrors, string.Join("\n", okComp.Diagnostics.Select(static d => $"{d.Code}: {d.Message}")));
+
+        var badComp = Compilation.FromSource($$"""
+            {{Prelude}}
+
+            public func BadRuntime(flag: bool) -> int32
+            {
+                const if (flag) { return 1i32; }
+                else { return 2i32; }
+            }
+            """);
+
+        Assert.True(badComp.HasErrors);
+        Assert.Contains(badComp.Diagnostics, static d => d.Code == "MH1501" && d.Message.Contains("const if"));
+    }
+
+    [Fact]
+    public void ConstFor_RecordsEvaluatedSequence_AndRejectsRuntimeCollection()
+    {
+        var okComp = Compilation.FromSource($$"""
+            {{CompilerTestBed.FullPrelude}}
+
+            public const ARR: int32[3] = [1i32, 2i32, 3i32];
+            public const LAST: int32 = const {
+                let mut last: int32 = 0i32;
+                const for ( let x in ARR)
+                {
+                    last = x;
+                }
+                last
+            };
+            """);
+
+        Assert.False(okComp.HasErrors, string.Join("\n", okComp.Diagnostics.Select(static d => $"{d.Code}: {d.Message}")));
+        var sumSym = Assert.Single(okComp.Context!.ConstantSymbols, static c => c.Name.Text == "LAST");
+        Assert.Equal(ConstantValueKind.Int, sumSym.Value.Kind);
+        Assert.Equal(3, (int)sumSym.Value.AsInt);
+        var constBlock = (ConstExpression)sumSym.Syntax!.Value!;
+        var forNode = constBlock.Body.Locals.OfType<LocalExpressionStatement>()
+            .Select(static s => s.Expression)
+            .OfType<ForExpression>()
+            .Single();
+        Assert.True(okComp.Context.ResolvedTree.TryGetConstForElements(forNode, out var recordedElems));
+        Assert.Equal(3, recordedElems.Count);
+
+        var badComp = Compilation.FromSource($$"""
+            {{CompilerTestBed.FullPrelude}}
+
+            public func BadLoop(runtimeArr: int32[3]) -> ()
+            {
+                const for ( let x in runtimeArr)
+                {
+                }
+            }
+            """);
+
+        Assert.True(badComp.HasErrors);
+        Assert.Contains(badComp.Diagnostics, static d => d.Code == "MH1501");
     }
 }

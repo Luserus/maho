@@ -110,7 +110,7 @@ internal sealed partial class DiagnosticsManager
         var elseDisplay = elseLabel ?? elseType;
         BuildError("MH2011", $"conditional branches evaluate to different types '{thenType}' and '{elseType}'; explicit cast to a common base type is required", span, source)
             .WithPrimaryLabel(span, $"branches evaluate to '{thenDisplay}' and '{elseDisplay}'", source)
-            .WithHelp("cast branches explicitly to a common base type or interface")
+            .WithHelp("cast branches explicitly to a common base type or trait")
             .Report();
     }
 
@@ -207,11 +207,25 @@ internal sealed partial class DiagnosticsManager
             .WithPrimaryLabel(span, $"'{typeName}' was defined as untagged and must be declared as 'untagged {typeName}'", source)
             .Report();
 
+    /// <summary> Reports direct field-style access on a tagged nominal union outside pattern matching. </summary>
+    public void ReportTaggedUnionDirectFieldAccess(TextSpan span, string variantName, string unionName, SourceText? source = null) =>
+        BuildError("MH0611", $"cannot access union variant '.{variantName}' directly on tagged union '{unionName}'", span, source)
+            .WithPrimaryLabel(span, $"'{unionName}' is a tagged union and must be inspected via 'match'", source)
+            .WithHelp($"use 'match value {{ {variantName}: ... => ... }}' or declare '{unionName}' as 'untagged union'")
+            .Report();
+
+    /// <summary> Reports static union variant access without a payload assignment. </summary>
+    public void ReportUnionVariantRequiresAssignment(TextSpan span, string variantName, string unionName, SourceText? source = null) =>
+        BuildError("MH0612", $"union variant '{unionName}.{variantName}' must be initialized with a payload value", span, source)
+            .WithPrimaryLabel(span, $"expected '= value' to construct '{unionName}.{variantName}'", source)
+            .WithHelp($"use '{unionName}.{variantName} = <value>'")
+            .Report();
+
     /// <summary> Reports an uninferrable lambda parameter type. </summary>
     public void ReportCannotInferLambdaParameterType(TextSpan span, string name, SourceText? source = null) =>
         BuildError("MH2015", $"cannot infer type for lambda parameter '{name}'; an explicit type annotation is required", span, source)
             .WithPrimaryLabel(span, $"lambda parameter '{name}' requires an explicit type", source)
-            .WithHelp("specify the parameter type explicitly (e.g. (int x) => ...)")
+            .WithHelp("specify the parameter type explicitly (e.g. (x: Int32) => ...)")
             .Report();
 
     /// <summary> Reports a trailing expression in a lambda block body. </summary>
@@ -346,6 +360,13 @@ internal sealed partial class DiagnosticsManager
             .WithPrimaryLabel(span, "division by zero will cause a runtime panic", source)
             .Report();
 
+    /// <summary> Reports a warning when 'managed' modifier is written redundantly on a 'class' declaration. </summary>
+    public void ReportRedundantManagedModifier(TextSpan span, string name, SourceText? source = null) =>
+        BuildWarning("MH3003", $"modifier 'managed' is redundant on class '{name}' because classes are always managed", span, source)
+            .WithPrimaryLabel(span, "redundant 'managed' modifier on class", source)
+            .WithHelp("remove the redundant 'managed' modifier")
+            .Report();
+
     /// <summary> Reports inconsistent term counts across elements in a collection expression. </summary>
     public void ReportInconsistentCollectionTermCount(TextSpan span, int actual, int expected, SourceText? source = null) =>
         BuildError("MH0568", $"inconsistent term count in collection expression: element has {actual} terms, expected {expected}", span, source)
@@ -390,7 +411,7 @@ internal sealed partial class DiagnosticsManager
             .WithPrimaryLabel(span, $"expected '{itemType}', found '{yieldType}'", source)
             .Report();
 
-    /// <summary> Reports that a thrown type does not implement the Throwable interface. </summary>
+    /// <summary> Reports that a thrown type does not implement the Throwable trait. </summary>
     public void ReportTypeNotThrowable(TextSpan span, string typeName, string? label = null, SourceText? source = null)
     {
         if (IsErrorOrUnresolved(typeName))
@@ -399,7 +420,7 @@ internal sealed partial class DiagnosticsManager
         var display = label ?? typeName;
         BuildError("MH2030", $"type '{typeName}' is not throwable; must implement 'Throwable'", span, source)
             .WithPrimaryLabel(span, $"type '{display}' cannot be thrown", source)
-            .WithHelp("implement interface 'Throwable' to throw values of this type")
+            .WithHelp("implement trait 'Throwable' to throw values of this type")
             .Report();
     }
 
@@ -464,57 +485,57 @@ internal sealed partial class DiagnosticsManager
     {
         string betweenText = FormatBetweenClause(candidates);
         string msg = betweenText.Length > 0
-            ? $"ambiguous reference '{moduleName}::{memberName}' matches multiple imported modules named '{moduleName}' {betweenText}; assign an alias to the compiler reference and import it with 'extern using <Alias>;'"
-            : $"ambiguous reference '{moduleName}::{memberName}' matches multiple imported modules named '{moduleName}'; assign an alias to the compiler reference and import it with 'extern using <Alias>;'";
+            ? $"ambiguous reference '{moduleName}::{memberName}' matches multiple imported modules named '{moduleName}' {betweenText}; assign an alias to the compiler reference and import it with 'extern alias <Alias>;'"
+            : $"ambiguous reference '{moduleName}::{memberName}' matches multiple imported modules named '{moduleName}'; assign an alias to the compiler reference and import it with 'extern alias <Alias>;'";
         var builder = BuildError("MH0575", msg, span, source)
             .WithPrimaryLabel(span, betweenText.Length > 0 ? $"ambiguous {betweenText}" : $"multiple imported '{moduleName}' modules export '{memberName}'", source);
         AddCandidateLabels(builder, candidates);
-        builder.WithHelp($"pass an alias when referencing the project and add 'extern using <Alias>;' then use '<Alias>::{memberName}'")
+        builder.WithHelp($"pass an alias when referencing the project and add 'extern alias <Alias>;' then use '<Alias>::{memberName}'")
             .Report();
     }
 
-    /// <summary> Reports an <c>extern using</c> directive referencing an undefined compiler module alias. </summary>
+    /// <summary> Reports an <c>extern alias</c> directive referencing an undefined compiler module alias. </summary>
     public void ReportUndefinedExternModuleAlias(
         TextSpan span,
         string aliasName,
         SourceText? source = null) =>
         BuildError("MH0576", $"extern module alias '{aliasName}' is not defined by the compilation references", span, source)
             .WithPrimaryLabel(span, $"'{aliasName}' is not a known compiler module alias", source)
-            .WithHelp($"pass '--reference-project {aliasName}=<path>' (or alias it in .mhpr ProjectsReferenced) before using 'extern using {aliasName};'")
+            .WithHelp($"pass '--reference {aliasName}=<path>' (or configure Alias: \"{aliasName}\" in project References) before using 'extern alias {aliasName};'")
             .Report();
 
-    /// <summary> Reports conflicting interface conformances on the same type definition, base clause, or module. </summary>
-    public void ReportConflictingInterfaceConformance(
+    /// <summary> Reports conflicting trait conformances on the same type definition, base clause, or module. </summary>
+    public void ReportConflictingTraitConformance(
         TextSpan span,
         string typeName,
-        string interfaceName,
+        string traitName,
         string reason,
         SourceText? source = null) =>
-        BuildError("MH0565", $"conflicting conformance of '{typeName}' to '{interfaceName}': {reason}", span, source)
+        BuildError("MH0565", $"conflicting conformance of '{typeName}' to '{traitName}': {reason}", span, source)
             .WithPrimaryLabel(span, reason, source)
             .Report();
 
-    /// <summary> Reports an interface conformance that exists but is inaccessible from the current scope. </summary>
-    public void ReportInaccessibleInterfaceConformance(
+    /// <summary> Reports an trait conformance that exists but is inaccessible from the current scope. </summary>
+    public void ReportInaccessibleTraitConformance(
         TextSpan span,
         string typeName,
-        string interfaceName,
+        string traitName,
         string visibility,
         SourceText? source = null) =>
-        BuildError("MH0566", $"conformance of '{typeName}' to '{interfaceName}' is {visibility} and inaccessible in this context", span, source)
-            .WithPrimaryLabel(span, $"{visibility} conformance '{typeName} : {interfaceName}' cannot be used here", source)
+        BuildError("MH0566", $"conformance of '{typeName}' to '{traitName}' is {visibility} and inaccessible in this context", span, source)
+            .WithPrimaryLabel(span, $"{visibility} conformance '{typeName} : {traitName}' cannot be used here", source)
             .Report();
 
-    /// <summary> Reports an ambiguous interface conformance across multiple imported modules. </summary>
-    public void ReportAmbiguousInterfaceConformance(
+    /// <summary> Reports an ambiguous trait conformance across multiple imported modules. </summary>
+    public void ReportAmbiguousTraitConformance(
         TextSpan span,
         string typeName,
-        string interfaceName,
+        string traitName,
         IReadOnlyList<string> candidateModules,
         SourceText? source = null) =>
-        BuildError("MH0567", $"ambiguous conformance of '{typeName}' to '{interfaceName}'; multiple imported modules provide an implementation ({string.Join(", ", candidateModules)})", span, source)
-            .WithPrimaryLabel(span, $"multiple '{interfaceName}' implementations available for '{typeName}'", source)
-            .WithHelp($"disambiguate with '<expr> as <Module>::{interfaceName}' or '<{typeName} as <Module>::{interfaceName}>'")
+        BuildError("MH0567", $"ambiguous conformance of '{typeName}' to '{traitName}'; multiple imported modules provide an implementation ({string.Join(", ", candidateModules)})", span, source)
+            .WithPrimaryLabel(span, $"multiple '{traitName}' implementations available for '{typeName}'", source)
+            .WithHelp($"disambiguate with '<expr> as <Module>::{traitName}' or '<{typeName} as <Module>::{traitName}>'")
             .Report();
 
     /// <summary> Reports that an unsized (DST) type is used in a position requiring a statically sized type. </summary>
@@ -555,7 +576,7 @@ internal sealed partial class DiagnosticsManager
             .Report();
 
     /// <summary> Reports invalid <c>dyn</c> placement (e.g. wrapping <c>Unsized</c> types or inside <c>&amp;dyn</c>/<c>*dyn</c>). </summary>
-    public void ReportInvalidInterfaceOrDynUsage(
+    public void ReportInvalidTraitOrDynUsage(
         TextSpan span,
         string message,
         string label,
@@ -566,52 +587,140 @@ internal sealed partial class DiagnosticsManager
             .WithHelp(help)
             .Report();
 
-    /// <summary> Reports an invalid declaration site for a <c>: this</c> generic parameter. </summary>
-    public void ReportInvalidThisGenericParameterPlacement(
-        TextSpan span,
-        string paramName,
-        SourceText? source = null) =>
-        BuildError("MH0584", $"': this' generic parameter '{paramName}' can only be declared on an interface or method", span, source)
-            .WithPrimaryLabel(span, $"invalid ': this' generic parameter on non-interface type or standalone function", source)
-            .WithHelp("move ': this' onto an interface or method generic parameter list, or use a regular type parameter")
-            .Report();
-
-    /// <summary> Reports a type argument that does not strictly match the implementing or constrained <c>this</c> type. </summary>
-    public void ReportThisGenericArgumentMismatch(
-        TextSpan span,
-        string paramName,
-        string targetName,
-        string expectedType,
-        string actualType,
-        SourceText? source = null) =>
-        BuildError("MH0585", $"type argument '{actualType}' for 'this' parameter '{paramName}' on '{targetName}' must exactly match '{expectedType}'", span, source)
-            .WithPrimaryLabel(span, $"expected '{expectedType}', got '{actualType}'", source)
-            .WithHelp($"pass '{expectedType}' for '{paramName}' (exact type identity is required, not a base type or unrelated type)")
-            .Report();
-
-    /// <summary> Reports an unparameterized reference to a <c>: this</c> generic interface outside a base clause or generic constraint. </summary>
-    public void ReportMissingExplicitThisTypeArgument(
-        TextSpan span,
-        string ifaceName,
-        string paramName,
-        SourceText? source = null) =>
-        BuildError("MH0586", $"interface '{ifaceName}' requires an explicit type argument for 'this' parameter '{paramName}'", span, source)
-            .WithPrimaryLabel(span, $"missing concrete type argument for '{paramName}'", source)
-            .WithHelp($"specify the concrete type explicitly, e.g. '{ifaceName}<MyType>'")
-            .Report();
-
-    /// <summary> Reports calling a generic method with a <c>: this</c> type parameter on a type-erased <c>dyn</c> receiver. </summary>
-    public void ReportDynThisGenericMethodCallNotAllowed(
+    /// <summary> Reports calling a method whose signature uses <c>self</c> on a type-erased trait receiver. </summary>
+    public void ReportDynSelfMethodCallNotAllowed(
         TextSpan span,
         string methodName,
         string ifaceName,
         SourceText? source = null) =>
-        BuildError("MH0587", $"cannot call method '{methodName}' requiring a ': this' generic parameter on type-erased 'dyn {ifaceName}'", span, source)
-            .WithPrimaryLabel(span, $"concrete type for ': this' parameter is only known in runtime metadata", source)
-            .WithHelp($"declare the ': this' parameter on interface '{ifaceName}<T : this>' or call '{methodName}' on a statically known type")
+        BuildError("MH0587", $"cannot call method '{methodName}' referencing 'self' on type-erased trait '{ifaceName}'", span, source)
+            .WithPrimaryLabel(span, $"'self' makes '{methodName}' not dispatchable through trait '{ifaceName}'", source)
+            .WithHelp($"call '{methodName}' on a statically known implementing type instead of type-erased '{ifaceName}'")
             .Report();
 
-    /// <summary> Reports <c>new</c> creation when allocation arguments or type arguments do not match any user operator and no compiler fallback applies. </summary>
+    /// <summary> Reports calling a method with non-lifetime generic parameters on a type-erased trait receiver. </summary>
+    public void ReportTraitGenericMethodCallNotAllowed(
+        TextSpan span,
+        string methodName,
+        string ifaceName,
+        string genericParamName,
+        SourceText? source = null) =>
+        BuildError("MH0627", $"cannot call generic method '{methodName}' with non-lifetime generic parameter '{genericParamName}' on type-erased trait '{ifaceName}'", span, source)
+            .WithPrimaryLabel(span, $"non-lifetime generic parameter '{genericParamName}' makes '{methodName}' not dispatchable through trait '{ifaceName}'", source)
+            .WithHelp($"call '{methodName}' through a statically known type or a generic constraint ('where T : {ifaceName}') instead of type-erased '{ifaceName}'")
+            .Report();
+
+    /// <summary> Reports an invalid use of the <c>self</c> keyword outside a type, extension, or trait context. </summary>
+    public void ReportInvalidSelfTypeUsage(
+        TextSpan span,
+        string contextDescription,
+        SourceText? source = null) =>
+        BuildError("MH0613", $"'self' cannot be used {contextDescription}", span, source)
+            .WithPrimaryLabel(span, $"'self' has no enclosing type or trait {contextDescription}", source)
+            .WithHelp("use 'self' only inside a struct, class, enum, union, trait, or extension declaration")
+            .Report();
+
+    /// <summary> Reports an abstract associated <c>alias</c> without <c>= Target</c> outside an trait declaration. </summary>
+    public void ReportAbstractAliasOutsideTrait(
+        TextSpan span,
+        string aliasName,
+        SourceText? source = null) =>
+        BuildError("MH0614", $"alias '{aliasName}' must specify a target type '= <Type>'", span, source)
+            .WithPrimaryLabel(span, "abstract 'alias' without '= <Type>' is only allowed in an trait", source)
+            .WithHelp($"add '= <Type>' to alias '{aliasName}' or move it inside an 'trait' declaration")
+            .Report();
+
+    /// <summary> Reports an associated type implementation violating a bound declared on the trait's associated type. </summary>
+    public void ReportAssociatedTypeBoundViolation(
+        TextSpan span,
+        string ownerName,
+        string assocName,
+        string targetType,
+        string requiredBound,
+        SourceText? source = null,
+        TextSpan? ifaceSpan = null,
+        SourceText? ifaceSource = null)
+    {
+        var builder = BuildError("MH0615", $"associated type '{ownerName}.{assocName}' ('{targetType}') does not satisfy bound '{requiredBound}'", span, source)
+            .WithPrimaryLabel(span, $"'{targetType}' does not satisfy '{requiredBound}'", source);
+        if (ifaceSpan is { } ispan && ifaceSource is not null)
+            builder.WithSecondaryLabel(ispan, $"bound '{requiredBound}' declared here", ifaceSource);
+        builder.Report();
+    }
+
+    /// <summary> Reports an associated type implementation whose generic signature or constraints do not match the trait declaration. </summary>
+    public void ReportAssociatedTypeSignatureMismatch(
+        TextSpan span,
+        string ownerName,
+        string ifaceName,
+        string assocName,
+        string detail,
+        SourceText? source = null,
+        TextSpan? ifaceSpan = null,
+        SourceText? ifaceSource = null)
+    {
+        var builder = BuildError("MH0616", $"associated type '{ownerName}.{assocName}' does not match '{ifaceName}.{assocName}': {detail}", span, source)
+            .WithPrimaryLabel(span, detail, source);
+        if (ifaceSpan is { } ispan && ifaceSource is not null)
+            builder.WithSecondaryLabel(ispan, $"'{ifaceName}.{assocName}' declared here", ifaceSource);
+        builder.Report();
+    }
+
+    /// <summary> Reports an ambiguous associated type projection across multiple trait bounds. </summary>
+    public void ReportAmbiguousAssociatedType(
+        TextSpan span,
+        string targetName,
+        string assocName,
+        IReadOnlyList<string> candidateTraits,
+        SourceText? source = null) =>
+        BuildError("MH0617", $"associated type '{assocName}' on '{targetName}' is ambiguous across multiple traits ({string.Join(", ", candidateTraits)})", span, source)
+            .WithPrimaryLabel(span, $"ambiguous associated type '{assocName}'", source)
+            .WithHelp($"disambiguate with '({targetName} as {(candidateTraits.Count > 0 ? candidateTraits[0] : "Trait")}).{assocName}'")
+            .Report();
+
+    /// <summary> Reports an invalid or unresolved associated type projection. </summary>
+    public void ReportInvalidAssociatedTypeProjection(
+        TextSpan span,
+        string message,
+        string label,
+        SourceText? source = null,
+        string? help = null)
+    {
+        var builder = BuildError("MH0618", message, span, source)
+            .WithPrimaryLabel(span, label, source);
+        if (!string.IsNullOrEmpty(help))
+            builder.WithHelp(help);
+        builder.Report();
+    }
+
+    /// <summary> Reports that declaring a class requires <c>Object</c> and <c>Class</c> intrinsic classes. </summary>
+    public void ReportMissingManagedRootIntrinsic(TextSpan span, string className, string missingIntrinsic, SourceText? source = null) =>
+        BuildError("MH0619", $"declaring class '{className}' requires intrinsic class '{missingIntrinsic}' to be declared in the compilation", span, source)
+            .WithPrimaryLabel(span, $"missing required intrinsic '{missingIntrinsic}'", source)
+            .WithHelp($"declare '[IntrinsicType(\"{missingIntrinsic}\")] class {missingIntrinsic}' or compile with unmanaged structs only")
+            .Report();
+
+    /// <summary> Reports invalid cross-kind inheritance between <c>class</c> and value types (<c>struct</c>/<c>enum</c>/<c>union</c>). </summary>
+    public void ReportInvalidCrossKindInheritance(TextSpan span, string typeName, string typeKind, string baseName, string baseKind, SourceText? source = null) =>
+        BuildError("MH0620", $"{typeKind} '{typeName}' cannot inherit from {baseKind} '{baseName}'", span, source)
+            .WithPrimaryLabel(span, $"invalid {baseKind} base for {typeKind}", source)
+            .WithHelp($"only intrinsic 'Struct' may derive from 'Object'; keep class inheritance within classes and value inheritance within structs")
+            .Report();
+
+    /// <summary> Reports that a generic type argument fails an implicit or explicit type-category bound (<c>Unmanaged</c>, <c>Struct</c>, <c>Managed</c>, or <c>Class</c>). </summary>
+    public void ReportGenericConstraintTypeCategoryViolation(
+        TextSpan span,
+        string argDisplay,
+        string paramName,
+        string targetName,
+        string requiredCategory,
+        SourceText? source = null) =>
+        BuildError("MH0621", $"type '{argDisplay}' cannot be used as argument for generic parameter '{paramName}' of '{targetName}' because it does not satisfy required '{requiredCategory}' constraint", span, source)
+            .WithPrimaryLabel(span, $"'{argDisplay}' does not satisfy '{requiredCategory}'", source)
+            .WithHelp($"add an explicit constraint such as 'where {paramName} : Object' or 'where {paramName} : Managed' if managed/reference types should be accepted")
+            .Report();
+
+    /// <summary> Reports <c>new</c> creation when allocation arguments do not match any user operator and no compiler fallback applies. </summary>
     public void ReportNoMatchingAllocationOperator(
         TextSpan span,
         string keyword,
@@ -623,20 +732,20 @@ internal sealed partial class DiagnosticsManager
             .WithHelp($"implement '[OperatorFunction(\"{operatorName}\")]' with a matching signature or omit allocation arguments")
             .Report();
 
-    /// <summary> Reports <c>new</c> object creation on a type that does not derive from <c>ValueType</c> and implements no matching operator. </summary>
+    /// <summary> Reports <c>new</c> object creation on a type that does not derive from <c>Struct</c> and implements no matching operator. </summary>
     public void ReportObjectCreationNotSupported(
         TextSpan span,
         string keyword,
         string typeName,
-        string valTypeName,
+        string structTypeName,
         string operatorName,
         SourceText? source = null) =>
-        BuildError("MH0589", $"type '{typeName}' does not derive from '{valTypeName}' and does not implement '{operatorName}' for '{keyword}'", span, source)
+        BuildError("MH0589", $"type '{typeName}' does not derive from '{structTypeName}' and does not implement '{operatorName}' for '{keyword}'", span, source)
             .WithPrimaryLabel(span, $"missing '{operatorName}' operator for '{typeName}'", source)
-            .WithHelp($"inherit '{valTypeName}' or implement '[OperatorFunction(\"{operatorName}\")]' on '{typeName}'")
+            .WithHelp($"inherit '{structTypeName}' or implement '[OperatorFunction(\"{operatorName}\")]' on '{typeName}'")
             .Report();
 
-    /// <summary> Reports a generic type argument that does not satisfy an explicit interface or ownership constraint. </summary>
+    /// <summary> Reports a generic type argument that does not satisfy an explicit trait or ownership constraint. </summary>
     public void ReportGenericConstraintViolation(
         TextSpan span,
         string typeName,
@@ -647,6 +756,58 @@ internal sealed partial class DiagnosticsManager
         BuildError("MH0590", $"type '{typeName}' does not satisfy constraint '{requiredConstraint}' on generic parameter '{paramName}' of '{targetName}'", span, source)
             .WithPrimaryLabel(span, $"expected '{requiredConstraint}', got '{typeName}'", source)
             .Report();
+
+    /// <summary> Reports a <c>where</c> clause targeting a compile-time constant or literal generic parameter instead of a type or lifetime parameter. </summary>
+    public void ReportInvalidWhereConstraintTarget(
+        TextSpan span,
+        string paramName,
+        SourceText? source = null) =>
+        BuildError("MH0598", $"'where' constraint cannot target constant or literal generic parameter '{paramName}'", span, source)
+            .WithPrimaryLabel(span, $"'where' constraints only apply to type or lifetime parameters", source)
+            .WithHelp($"declare a typed constant parameter directly as '{paramName} : const Type'")
+            .Report();
+
+    /// <summary> Reports an <c>: any</c> generic parameter used in a value type, field, return, or pack-index position. </summary>
+    public void ReportInvalidAnyGenericParameterUsage(
+        TextSpan span,
+        string paramName,
+        string contextDescription,
+        SourceText? source = null) =>
+        BuildError("MH0599", $"generic key parameter '{paramName} : any' is not allowed {contextDescription}", span, source)
+            .WithPrimaryLabel(span, $"'{paramName}' has kind ': any' and cannot be used {contextDescription}", source)
+            .WithHelp("': any' generic parameters may only appear as generic dispatch key arguments")
+            .Report();
+
+    /// <summary> Reports an invalid variadic pack indexing type or expression (non-pack target, non-integer/non-constant index, or out-of-bounds index). </summary>
+    public void ReportPackIndexError(
+        TextSpan span,
+        string message,
+        string label,
+        string? help = null,
+        SourceText? source = null)
+    {
+        var builder = BuildError("MH0600", message, span, source)
+            .WithPrimaryLabel(span, label, source);
+        if (!string.IsNullOrEmpty(help))
+            builder.WithHelp(help);
+        builder.Report();
+    }
+
+    /// <summary> Reports a member declaration whose name collides with the 1-based unpacked fields of a variadic field pack. </summary>
+    public void ReportVariadicFieldNameConflict(
+        TextSpan conflictSpan,
+        string conflictName,
+        string packName,
+        TextSpan packSpan,
+        SourceText? conflictSource = null,
+        SourceText? packSource = null)
+    {
+        BuildError("MH0601", $"member '{conflictName}' conflicts with unpacked field names of variadic pack '{packName}...'", conflictSpan, conflictSource)
+            .WithPrimaryLabel(conflictSpan, $"conflicts with variadic field pack '{packName}...'", conflictSource)
+            .WithSecondaryLabel(packSpan, $"variadic pack '{packName}...' expands to '{packName}1', '{packName}2', ... here", packSource)
+            .WithHelp($"rename '{conflictName}' or '{packName}...' so it cannot collide with 1-based unpacked field names")
+            .Report();
+    }
 
     /// <summary> Reports an attempt to branch out of a finally block via return, break, or continue. </summary>
     public void ReportControlLeavesFinally(TextSpan span, string kind, SourceText? source = null) =>
@@ -671,7 +832,7 @@ internal sealed partial class DiagnosticsManager
 
     /// <summary>
     /// Reports a field-adding derived type attempting to inherit a <c>Self</c>-returning method
-    /// from a <c>derive</c> base interface without overriding it.
+    /// from a <c>derive</c> base trait without overriding it.
     /// </summary>
     public void ReportDerivedSelfMethodNeedsOverride(
         TextSpan span,
@@ -679,14 +840,14 @@ internal sealed partial class DiagnosticsManager
         string baseOwnerName,
         string methodName,
         string baseReturnType,
-        string interfaceName,
+        string traitName,
         SourceText? source = null,
         TextSpan? baseMethodSpan = null,
         SourceText? baseMethodSource = null)
     {
         var builder = BuildError(
                 "MH0594",
-                $"type '{derivedTypeName}' adds instance fields and cannot inherit base method '{baseOwnerName}.{methodName}' returning '{baseReturnType}' for 'derive' interface '{interfaceName}'; override '{methodName}' explicitly",
+                $"type '{derivedTypeName}' adds instance fields and cannot inherit base method '{baseOwnerName}.{methodName}' returning '{baseReturnType}' for 'derive' trait '{traitName}'; override '{methodName}' explicitly",
                 span,
                 source)
             .WithPrimaryLabel(span, $"'{derivedTypeName}' adds fields so inherited '{baseOwnerName}.{methodName}' cannot return '{derivedTypeName}'", source)
@@ -776,7 +937,7 @@ internal sealed partial class DiagnosticsManager
         {
             Resolution.TypeKind.Struct => "struct",
             Resolution.TypeKind.Class => "class",
-            Resolution.TypeKind.Interface => "interface",
+            Resolution.TypeKind.Trait => "trait",
             Resolution.TypeKind.Enum => "enum",
             Resolution.TypeKind.Union => "union",
             _ => "type"
@@ -910,4 +1071,145 @@ internal sealed partial class DiagnosticsManager
             .WithHelp("implement 'ExplicitCast<TTarget>' or ensure the types are compatible")
             .Report();
     }
+
+    /// <summary> Reports a postfix generic index expression (<c>expr&lt;Args...&gt;</c>) with no matching <c>GenericGet</c>/<c>GenericGetMut</c>/<c>GenericSet</c> operator. </summary>
+    public void ReportNoMatchingGenericIndexer(
+        TextSpan span,
+        string targetTypeName,
+        string keySummary,
+        string? targetLabel = null,
+        SourceText? source = null)
+    {
+        string disp = targetLabel ?? targetTypeName;
+        BuildError("MH2046", $"cannot apply generic index '<{keySummary}>' to value of type '{targetTypeName}'", span, source)
+            .WithPrimaryLabel(span, $"no matching 'GenericGet'/'GenericGetMut'/'GenericSet' on '{disp}' for '<{keySummary}>'", source)
+            .Report();
+    }
+
+    /// <summary> Reports that an untagged union cannot be declared <c>managed</c>. </summary>
+    public void ReportUntaggedManagedUnionDisallowed(TextSpan span, string unionName, SourceText? source = null) =>
+        BuildError("MH0622", $"untagged union '{unionName}' cannot be marked 'managed'", span, source)
+            .WithPrimaryLabel(span, "untagged managed union cannot be safely traced by the GC", source)
+            .WithHelp("remove 'untagged' so the GC can trace active variants via the discriminant tag, or remove 'managed' if it stores only unmanaged types")
+            .Report();
+
+    /// <summary> Reports that an unmanaged aggregate declares a field or variant holding a managed type. </summary>
+    public void ReportUnmanagedTypeContainsManagedField(
+        TextSpan span,
+        string ownerName,
+        string memberName,
+        string memberTypeName,
+        SourceText? source = null) =>
+        BuildError("MH0623", $"unmanaged type '{ownerName}' cannot contain managed member '{memberName}' of type '{memberTypeName}'", span, source)
+            .WithPrimaryLabel(span, $"managed type '{memberTypeName}' inside unmanaged '{ownerName}'", source)
+            .WithHelp($"mark '{ownerName}' as 'managed' (or wrap managed references in an explicit root handle)")
+            .Report();
+
+    /// <summary> Reports an invalid conformance or inheritance crossing between unmanaged and managed traits. </summary>
+    public void ReportManagedTraitSegregationError(
+        TextSpan span,
+        string message,
+        string label,
+        string help,
+        SourceText? source = null) =>
+        BuildError("MH0624", message, span, source)
+            .WithPrimaryLabel(span, label, source)
+            .WithHelp(help)
+            .Report();
+
+    /// <summary> Reports a <c>ManagedReference</c> (<c>ref T</c>) stored inside a field, variant, or boxed slot. </summary>
+    public void ReportByRefTypeCannotBeStoredInField(
+        TextSpan span,
+        string typeName,
+        string contextDescription,
+        SourceText? source = null) =>
+        BuildError("MH0625", $"managed reference type '{typeName}' is stack-only and cannot be stored {contextDescription}", span, source)
+            .WithPrimaryLabel(span, "stack-only 'ref' cannot escape to fields or heap boxes", source)
+            .WithHelp("store a class reference directly or keep 'ref' values scoped to locals and parameters")
+            .Report();
+
+    /// <summary> Reports that managed types (<c>class</c> and <c>managed struct/enum/union</c>) cannot contain unsized fields. </summary>
+    public void ReportManagedTypeUnsizedFieldDisallowed(
+        TextSpan span,
+        string ownerName,
+        string fieldTypeName,
+        SourceText? source = null) =>
+        BuildError("MH0626", $"managed type '{ownerName}' cannot contain unsized field of type '{fieldTypeName}'", span, source)
+            .WithPrimaryLabel(span, $"unsized type '{fieldTypeName}' is not permitted in managed types", source)
+            .WithHelp("use a Sized type or remove 'managed' if an unsized tail layout is required")
+            .Report();
+
+    /// <summary> Reports managed type instantiation, boxing, or GC reference usage when <c>AllowManaged = false</c>. </summary>
+    public void ReportManagedRuntimeDisabled(
+        TextSpan span,
+        string operationDescription,
+        SourceText? source = null) =>
+        BuildError("MH2047", $"{operationDescription} is disallowed because managed runtime usage is disabled ('AllowManaged = false' / '#pragma managed disable')", span, source)
+            .WithPrimaryLabel(span, "managed runtime is disabled here", source)
+            .WithHelp("enable 'AllowManaged' or remove '#pragma managed disable', or confine managed logic inside class/managed declarations without calling it from unmanaged code")
+            .Report();
+
+    /// <summary> Reports a <c>global using</c> or <c>global alias</c> declared outside compilation-unit top level. </summary>
+    public void ReportGlobalDirectiveMustBeTopLevel(
+        TextSpan span,
+        string kind,
+        SourceText? source = null) =>
+        BuildError("MH0162", $"'global {kind}' is only allowed at the top level of a source file", span, source)
+            .WithPrimaryLabel(span, $"'global {kind}' cannot appear inside a namespace, type, function, or block", source)
+            .WithHelp($"move 'global {kind}' to the file root or remove the 'global' modifier")
+            .Report();
+
+    /// <summary> Reports invalid placement or invalid attribute kind for a <c>[module: ...]</c> attribute. </summary>
+    public void ReportModuleAttributePlacement(
+        TextSpan span,
+        string message,
+        SourceText? source = null) =>
+        BuildError("MH0163", message, span, source)
+            .WithPrimaryLabel(span, "invalid module attribute", source)
+            .Report();
+
+    /// <summary> Reports invalid usage or argument on <c>[CallingConvention(...)]</c>. </summary>
+    public void ReportInvalidCallingConvention(
+        TextSpan span,
+        string message,
+        SourceText? source = null) =>
+        BuildError("MH0628", message, span, source)
+            .WithPrimaryLabel(span, "invalid calling convention", source)
+            .Report();
+
+    /// <summary> Reports invalid usage or duplicate name on <c>[Export]</c>. </summary>
+    public void ReportInvalidExport(
+        TextSpan span,
+        string message,
+        SourceText? source = null) =>
+        BuildError("MH0629", message, span, source)
+            .WithPrimaryLabel(span, "invalid export declaration", source)
+            .Report();
+
+    /// <summary> Reports unreachable or dead code after an unconditional control transfer. </summary>
+    public void ReportUnreachableCode(TextSpan span, SourceText? source = null) =>
+        BuildWarning("MH3004", "unreachable code detected", span, source)
+            .WithPrimaryLabel(span, "this code will never execute", source)
+            .Report();
+
+    /// <summary> Reports a declared local variable that is never read. </summary>
+    public void ReportUnusedLocal(TextSpan span, string name, SourceText? source = null) =>
+        BuildWarning("MH3005", $"local variable '{name}' is never used", span, source)
+            .WithPrimaryLabel(span, $"'{name}' is never read", source)
+            .WithHelp($"remove '{name}' or prefix its name with '_' if intentionally unused")
+            .Report();
+
+    /// <summary> Reports an unused parameter that can be removed (Hint severity). </summary>
+    public void ReportUnusedParameter(TextSpan span, string name, SourceText? source = null) =>
+        BuildHint("MH4001", $"parameter '{name}' is never used and can be removed", span, source)
+            .WithPrimaryLabel(span, $"'{name}' is never referenced", source)
+            .WithHelp($"remove '{name}' or prefix its name with '_' if required by signature")
+            .Report();
+
+    /// <summary> Reports an unnecessary side-effect-free initialization that is overwritten before any read (Hint severity). </summary>
+    public void ReportUnnecessaryInitialization(TextSpan span, string name, SourceText? source = null) =>
+        BuildHint("MH4002", $"initial value assigned to '{name}' is never read before being overwritten; consider moving the assignment into its initializer", span, source)
+            .WithPrimaryLabel(span, $"initial value of '{name}' is overwritten before being read", source)
+            .WithHelp($"initialize '{name}' directly with the later value")
+            .Report();
 }

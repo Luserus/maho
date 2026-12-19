@@ -12,7 +12,7 @@ public sealed class ExceptionsStaticConstructorsAndEntryPointTests
 
             public func Fail() -> ()
             {
-                CustomError err;
+                let err: CustomError;
                 throw err;
             }
 
@@ -33,7 +33,7 @@ public sealed class ExceptionsStaticConstructorsAndEntryPointTests
 
             public func Fail() -> ()
             {
-                NotAnError val;
+                let val: NotAnError;
                 throw val;
             }
 
@@ -74,8 +74,8 @@ public sealed class ExceptionsStaticConstructorsAndEntryPointTests
 
             public func Fail() -> ()
             {
-                CustomError err;
-                var ref = &err;
+                let err: CustomError;
+                let ref = &err;
                 throw ref;
             }
 
@@ -97,7 +97,7 @@ public sealed class ExceptionsStaticConstructorsAndEntryPointTests
 
             public func Compute() -> int32
             {
-                CustomError err;
+                let err: CustomError;
                     throw err;
             }
 
@@ -135,12 +135,12 @@ public sealed class ExceptionsStaticConstructorsAndEntryPointTests
     public void StaticConstructor_WithParameters_ReportsMH0560()
     {
         var compilation = Compilation.FromSource("""
-            intrinsic attribute OperatorFunction(Str name);
+            intrinsic attribute OperatorFunction(name: Str);
 
-            public interface BadStaticConstructor
+            public trait BadStaticConstructor
             {
                 [OperatorFunction("StaticConstructor")]
-                func Init(int32 x) -> ();
+                func Init(x: int32) -> ();
             }
             """);
 
@@ -152,9 +152,9 @@ public sealed class ExceptionsStaticConstructorsAndEntryPointTests
     public void StaticConstructor_WithReceiver_ReportsMH0560()
     {
         var compilation = Compilation.FromSource("""
-            intrinsic attribute OperatorFunction(Str name);
+            intrinsic attribute OperatorFunction(name: Str);
 
-            public interface BadStaticConstructor
+            public trait BadStaticConstructor
             {
                 [OperatorFunction("StaticConstructor")]
                 func Init(this&) -> ();
@@ -210,7 +210,7 @@ public sealed class ExceptionsStaticConstructorsAndEntryPointTests
 
         // 3. Slice<Str&>& -> int32
         var c3 = Compilation.FromSource(Prelude + """
-            public func Main(Slice<Str&>& args) -> int32
+            public func Main(args: Slice<Str&>&) -> int32
             {
                 return 0;
             }
@@ -220,7 +220,7 @@ public sealed class ExceptionsStaticConstructorsAndEntryPointTests
 
         // 4. Str&[]& -> int32
         var c4 = Compilation.FromSource(Prelude + """
-            public func Main(Str&[]& args) -> int32
+            public func Main(args: Str&[]&) -> int32
             {
                 return 0;
             }
@@ -261,7 +261,7 @@ public sealed class ExceptionsStaticConstructorsAndEntryPointTests
 
         // Invalid parameter type
         var c2 = Compilation.FromSource(Prelude + """
-            public func Main(int32 code) -> int32
+            public func Main(code: int32) -> int32
             {
                 return code;
             }
@@ -337,12 +337,12 @@ public sealed class ExceptionsStaticConstructorsAndEntryPointTests
             {
                 try
                 {
-                    CustomError err;
+                    let err: CustomError;
                     throw err;
                 }
-                catch (CustomError e)
+                catch (e: CustomError)
                 {
-                    var x = e;
+                    let x = e;
                 }
             }
 
@@ -365,10 +365,10 @@ public sealed class ExceptionsStaticConstructorsAndEntryPointTests
             {
                 try
                 {
-                    CustomError err;
+                    let err: CustomError;
                     throw err;
                 }
-                catch (Throwable& e)
+                catch (e: Throwable&)
                 {
                 }
             }
@@ -392,10 +392,10 @@ public sealed class ExceptionsStaticConstructorsAndEntryPointTests
             {
                 try
                 {
-                    CustomError err;
+                    let err: CustomError;
                     throw err;
                 }
-                catch (CustomError& e)
+                catch (e: CustomError&)
                 {
                 }
             }
@@ -419,7 +419,7 @@ public sealed class ExceptionsStaticConstructorsAndEntryPointTests
             {
                 try
                 {
-                    CustomError err;
+                    let err: CustomError;
                     throw err;
                 }
                 catch
@@ -428,7 +428,7 @@ public sealed class ExceptionsStaticConstructorsAndEntryPointTests
 
                 try
                 {
-                    CustomError err;
+                    let err: CustomError;
                     throw err;
                 }
                 catch (_)
@@ -454,7 +454,7 @@ public sealed class ExceptionsStaticConstructorsAndEntryPointTests
                 try
                 {
                 }
-                catch (int32 e)
+                catch (e: int32)
                 {
                 }
             }
@@ -477,11 +477,11 @@ public sealed class ExceptionsStaticConstructorsAndEntryPointTests
             {
                 try
                 {
-                    var x = 1;
+                    let x = 1;
                 }
                 finally
                 {
-                    var y = 2;
+                    let y = 2;
                 }
             }
 
@@ -504,16 +504,16 @@ public sealed class ExceptionsStaticConstructorsAndEntryPointTests
             {
                 try
                 {
-                    CustomError err;
+                    let err: CustomError;
                     throw err;
                 }
-                catch (CustomError e)
+                catch (e: CustomError)
                 {
                     throw;
                 }
                 finally
                 {
-                    var clean = 1;
+                    let clean = 1;
                 }
             }
 
@@ -562,10 +562,10 @@ public sealed class ExceptionsStaticConstructorsAndEntryPointTests
             {
                 try
                 {
-                    CustomError err;
+                    let err: CustomError;
                     throw err;
                 }
-                catch (CustomError e)
+                catch (e: CustomError)
                 {
                 }
                 finally
@@ -592,7 +592,7 @@ public sealed class ExceptionsStaticConstructorsAndEntryPointTests
             {
                 try
                 {
-                    var x = 1;
+                    let x = 1;
                 }
             }
 

@@ -43,6 +43,40 @@ internal sealed class Scope
 
     public static Scope GlobalScope { get; } = new Scope(null);
 
+    /// <summary>
+    /// Removes discovered local variables and labels from this callable scope (while keeping parameters and
+    /// generic parameters intact) so a body can be incrementally re-discovered.
+    /// </summary>
+    internal void ClearBodyLocals()
+    {
+        List<SymbolHandle>? toRemove = null;
+        foreach (var (handle, sym) in Symbols)
+        {
+            if (sym.Kind is SymbolKind.Variable or SymbolKind.Label)
+            {
+                toRemove ??= [];
+                toRemove.Add(handle);
+            }
+        }
+        if (toRemove is null)
+            return;
+
+        foreach (var handle in toRemove)
+        {
+            var sym = Symbols[handle];
+            Symbols.Remove(handle);
+            if (SymbolsByName.TryGetValue(sym.Name, out var list))
+            {
+                list.Remove(sym);
+                if (list.Count == 0)
+                    SymbolsByName.Remove(sym.Name);
+            }
+        }
+    }
+
+    /// <summary> Owning declaration symbol handle bound to this scope, if any. </summary>
+    internal SymbolHandle? OwnerSymbol { get; set; }
+
     /// <summary> Indicates whether this scope is a sink scope for throwaway symbols. </summary>
     public bool IsSink { get; set; }
 
@@ -125,12 +159,7 @@ internal sealed class Scope
 
             foreach (var sym in list)
             {
-                SeparatedSyntaxList<GenericParameterSyntax>? gp = sym switch
-                {
-                    TypeSymbol ts when ts.Syntax?.Name is GenericName gn => gn.GenericParameters,
-                    NestedTypeSymbol nts when nts.Syntax?.Name is GenericName ngn => ngn.GenericParameters,
-                    _ => null
-                };
+                var gp = GetGenericParameterSyntaxList(sym);
                 if (gp is not { Count: > 0 } gpList)
                     continue;
 
@@ -162,16 +191,16 @@ internal sealed class Scope
                     if (gpList[^1].IsVariadic && gpList.Count == 1)
                         return FilterLocalCandidates(list, referenceContext, syntaxContexts, sameMacroOnly, excludeCallSiteLocals);
 
-                    bool allThis = true;
+                    bool allDefaults = true;
                     for (int p = 0; p < gpList.Count; p++)
                     {
-                        if (gpList[p].Kind is not GenericParameterKind.This)
+                        if (gpList[p].DefaultType is null)
                         {
-                            allThis = false;
+                            allDefaults = false;
                             break;
                         }
                     }
-                    if (allThis)
+                    if (allDefaults)
                         return FilterLocalCandidates(list, referenceContext, syntaxContexts, sameMacroOnly, excludeCallSiteLocals);
                 }
             }
@@ -179,6 +208,16 @@ internal sealed class Scope
 
         return [];
     }
+
+    /// <summary> Extracts the declared syntax generic parameter list for a type, nested type, function, or method symbol. </summary>
+    internal static SeparatedSyntaxList<GenericParameterSyntax>? GetGenericParameterSyntaxList(Symbol sym) => sym switch
+    {
+        TypeSymbol ts when ts.Syntax?.Name is GenericName gn => gn.GenericParameters,
+        NestedTypeSymbol nts when nts.Syntax?.Name is GenericName ngn => ngn.GenericParameters,
+        FunctionSymbol fs when fs.Syntax?.Signature.Identifier is GenericName fgn => fgn.GenericParameters,
+        MethodSymbol ms when ms.Syntax?.Signature.Identifier is GenericName mgn => mgn.GenericParameters,
+        _ => (SeparatedSyntaxList<GenericParameterSyntax>?)null
+    };
 
     /// <summary> Returns <see langword="true"/> if <paramref name="sym"/> is a call-site local binding (local variable, parameter, label, or local constant). </summary>
     private static bool IsCallSiteLocalSymbol(Symbol sym) =>
@@ -363,7 +402,9 @@ internal sealed class Scope
                 List<Symbol>? imported = null;
                 for (int i = 0; i < current.ImportedScopes.Count; i++)
                 {
-                    var matches = FilterTypesOnly(current.ImportedScopes[i].GetSymbols(name), typesOnly);
+                    var matches = FilterTypesOnly(
+                        current.ImportedScopes[i].GetLocalSymbols(name, name.SyntaxContext, sameMacroOnly: false, excludeCallSiteLocals: true),
+                        typesOnly);
                     if (matches.Count != 0)
                     {
                         imported ??= [];
@@ -559,7 +600,7 @@ internal sealed class Scope
                 List<Symbol>? imported = null;
                 for (int i = 0; i < current.ImportedScopes.Count; i++)
                 {
-                    var matches = current.ImportedScopes[i].GetCallableSymbolsAnyArity(name, syntaxContext);
+                    var matches = current.ImportedScopes[i].GetLocalCallableSymbolsAnyArity(name, syntaxContext);
                     for (int j = 0; j < matches.Count; j++)
                     {
                         imported ??= [];

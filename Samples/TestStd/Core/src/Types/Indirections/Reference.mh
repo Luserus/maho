@@ -1,0 +1,20 @@
+namespace Std;
+
+[IntrinsicType("Reference")]
+public struct Reference<T> : Arrow<T&>, Deref<T&>, ExplicitCast<Struct*>, ExplicitCast<T*> where T : Layout, Unmanaged
+{
+    public address: NUInt;
+    public metadata: Metadata<T>;
+
+    [IntrinsicFunction("Reference.Deref()")]
+    func Deref.Deref(this&) -> T&;
+
+    [IntrinsicFunction("Reference.Cast<Struct*>()")]
+    func ExplicitCast.Cast(this&) -> Struct*;
+
+    [IntrinsicFunction("Reference.Cast<T*>()")]
+    func ExplicitCast.Cast(this&) -> T*;
+
+    [IntrinsicFunction("Reference.Arrow()")]
+    func Arrow.Arrow(this&) -> T&;
+}

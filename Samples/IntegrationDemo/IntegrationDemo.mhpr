@@ -2,7 +2,7 @@ EntryFile: "src/Main.mh"
 
 Sources: {
     SourceFiles: [
-        "../Std.Core.mh",
+        "../LegacyPrototype/Std.Core.mh",
         "src/Alloc.mh",
         "src/List.mh",
         "src/Map.mh",

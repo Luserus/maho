@@ -143,8 +143,8 @@ public sealed partial class MacroTests
 
             public macro $compute {
                 ($a: expr, $b: expr) => {
-                    var x = $a * 2;
-                    var y = $b * 3;
+                    let x = $a * 2;
+                    let y = $b * 3;
                     x + y
                 };
             }
@@ -179,8 +179,8 @@ public sealed partial class MacroTests
 
             public macro $declare_variables {
                 ($a: ident, $b: ident) => {
-                    int32 $a = 10;
-                    int32 $b = 20;
+                    let $a: int32 = 10;
+                    let $b: int32 = 20;
                 };
             }
 
@@ -248,7 +248,7 @@ public sealed partial class MacroTests
 
             public struct int32;
 
-            $WrapStruct(Point, public int32 X; public int32 Y;);
+            $WrapStruct(Point, public X: int32; public Y: int32;);
             """);
 
         Assert.False(compilation.HasErrors, string.Join("\n", compilation.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
@@ -310,7 +310,7 @@ public sealed partial class MacroTests
             public struct int32;
             public struct string8;
 
-            $Chain(int32 id, string8 name);
+            $Chain(id: int32, name: string8);
             """);
 
         Assert.False(compilation.HasErrors, string.Join("\n", compilation.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
@@ -326,7 +326,7 @@ public sealed partial class MacroTests
         var compilation = Compilation.FromSource($$"""
             {{MacroPrelude}}
 
-            intrinsic attribute IntrinsicMacro(Str& name);
+            intrinsic attribute IntrinsicMacro(name: Str&);
             [IntrinsicMacro("Concat")]
             public macro $Concat;
 
@@ -355,7 +355,7 @@ public sealed partial class MacroTests
         var compilation = Compilation.FromSource($$"""
             {{MacroPrelude}}
 
-            intrinsic attribute IntrinsicMacro(Str& name);
+            intrinsic attribute IntrinsicMacro(name: Str&);
             [IntrinsicMacro("Concat")]
             public macro $Concat;
 
@@ -379,7 +379,7 @@ public sealed partial class MacroTests
         var compilation = Compilation.FromSource($$"""
             {{MacroPrelude}}
 
-            intrinsic attribute IntrinsicMacro(Str& name);
+            intrinsic attribute IntrinsicMacro(name: Str&);
             [IntrinsicMacro("Concat")]
             public macro $Concat;
 
@@ -405,13 +405,13 @@ public sealed partial class MacroTests
         var compilation = Compilation.FromSource($$"""
             {{MacroPrelude}}
 
-            intrinsic attribute IntrinsicMacro(Str& name);
+            intrinsic attribute IntrinsicMacro(name: Str&);
             [IntrinsicMacro("Concat")]
             public macro $Concat;
 
             public macro $MakeSuffixed {
                 ($num: token, $suf: token) => {
-                    var x = $Concat($num, $suf);
+                    let x = $Concat($num, $suf);
                 }
             }
 
@@ -462,8 +462,8 @@ public sealed partial class MacroTests
             {
                 public func Test() -> ()
                 {
-                    int32 x = 42;
-                    var name = nameof(x);
+                    let x: int32 = 42;
+                    let name = nameof(x);
                 }
             }
             """);
@@ -486,14 +486,14 @@ public sealed partial class MacroTests
         var compilation = Compilation.FromSource($$"""
             {{MacroPrelude}}
 
-            intrinsic const attribute IntrinsicConstType(Str& name);
-            intrinsic attribute IntrinsicMacro(Str& name);
+            intrinsic const attribute IntrinsicConstType(name: Str&);
+            intrinsic attribute IntrinsicMacro(name: Str&);
             [IntrinsicConstType("TokenStream")]
             public constonly struct TokenStream;
             [IntrinsicMacro("Quote")]
             public macro $Quote;
 
-            public procmacro attribute $DeriveHelper(TokenStream args, TokenStream target) -> TokenStream {
+            public procmacro attribute $DeriveHelper(args: TokenStream, target: TokenStream) -> TokenStream {
                 return $Quote {
                     $target
                     public struct Helper;
@@ -517,8 +517,8 @@ public sealed partial class MacroTests
         var compilation = Compilation.FromSource($$"""
             {{MacroPrelude}}
 
-            intrinsic const attribute IntrinsicConstType(Str& name);
-            intrinsic attribute IntrinsicMacro(Str& name);
+            intrinsic const attribute IntrinsicConstType(name: Str&);
+            intrinsic attribute IntrinsicMacro(name: Str&);
             [IntrinsicConstType("TokenStream")]
             public constonly struct TokenStream;
             [IntrinsicMacro("Concat")]
@@ -526,7 +526,7 @@ public sealed partial class MacroTests
             [IntrinsicMacro("Quote")]
             public macro $Quote;
 
-            public procmacro attribute $AddSuffix(TokenStream suf, TokenStream target) -> TokenStream {
+            public procmacro attribute $AddSuffix(suf: TokenStream, target: TokenStream) -> TokenStream {
                 return $Quote {
                     public struct $Concat(Tag_, $suf);
                     $target
@@ -549,23 +549,23 @@ public sealed partial class MacroTests
         var compilation = Compilation.FromSource($$"""
             {{MacroPrelude}}
 
-            intrinsic const attribute IntrinsicConstType(Str& name);
-            intrinsic attribute IntrinsicMacro(Str& name);
+            intrinsic const attribute IntrinsicConstType(name: Str&);
+            intrinsic attribute IntrinsicMacro(name: Str&);
             [IntrinsicConstType("TokenStream")]
             public constonly struct TokenStream;
             [IntrinsicMacro("Quote")]
             public macro $Quote;
 
-            public procmacro attribute $DuplicateField(TokenStream args, TokenStream target) -> TokenStream {
+            public procmacro attribute $DuplicateField(args: TokenStream, target: TokenStream) -> TokenStream {
                 return $Quote {
                     $target
-                    public int32 Backup;
+                    public Backup: int32;
                 };
             }
 
             public struct Container {
                 [$DuplicateField]
-                public int32 Value;
+                public Value: int32;
             }
             """);
 
@@ -643,7 +643,7 @@ public sealed partial class MacroTests
 
             namespace DefLib
             {
-                internal func InternalHelper(int32 v) -> int32
+                internal func InternalHelper(v: int32) -> int32
                 {
                     return v + 10;
                 }
@@ -659,7 +659,7 @@ public sealed partial class MacroTests
                 {
                     public func Run() -> int32
                     {
-                        int32 InternalHelper = 999;
+                        let InternalHelper: int32 = 999;
                         return $use_helper(5) + InternalHelper;
                     }
                 }
@@ -680,10 +680,10 @@ public sealed partial class MacroTests
 
             public macro $with_binders {
                 ($x: expr) => {
-                    const int32 K = 1;
+                    const K: int32 = 1;
                     func localFn() -> int32 { return K; }
-                    struct LocalBox { public int32 val; }
-                    int32 r = localFn() + $x;
+                    struct LocalBox { public val: int32; }
+                    let r: int32 = localFn() + $x;
                     done:
                     if (false)
                         goto done;
@@ -694,12 +694,12 @@ public sealed partial class MacroTests
             {
                 public func Test() -> int32
                 {
-                    const int32 K = 2;
+                    const K: int32 = 2;
                     func localFn() -> int32 { return K; }
-                    struct LocalBox { public int32 other; }
+                    struct LocalBox { public other: int32; }
                     done:
                     $with_binders(1);
-                    int32 r = localFn();
+                    let r: int32 = localFn();
                     if (false)
                         goto done;
                     return r;
@@ -737,17 +737,17 @@ public sealed partial class MacroTests
             public struct bool { }
 
             [IntrinsicType("Enum")]
-            public struct Enum : ValType { }
+            public struct Enum { }
 
             public enum Opt {
-                Some(int32 val),
+                Some(val: int32),
                 None
             }
 
             public macro $with_closures_and_match {
                 ($opt: expr) => {
-                    var fn = (int32 item) -> int32 => item + 1;
-                    int32 captured = match ($opt) {
+                    let fn = (item: int32) -> int32 => item + 1;
+                    let captured: int32 = match ($opt) {
                         Opt.Some(item) => fn(item),
                         _ => 0
                     };
@@ -756,9 +756,9 @@ public sealed partial class MacroTests
 
             public struct Host
             {
-                public func Test(Opt input) -> int32
+                public func Test(input: Opt) -> int32
                 {
-                    int32 item = 100;
+                    let item: int32 = 100;
                     $with_closures_and_match(input);
                     return item;
                 }
@@ -778,19 +778,19 @@ public sealed partial class MacroTests
         var compilation = Compilation.FromSource($$"""
             {{MacroPrelude}}
 
-            intrinsic attribute IntrinsicMacro(Str& name);
+            intrinsic attribute IntrinsicMacro(name: Str&);
             [IntrinsicMacro("Concat")]
             public macro $Concat;
 
             public macro $private_concat {
                 () => {
-                    int32 $Concat(_priv_, tmp) = 1;
+                    let $Concat(_priv_, tmp): int32 = 1;
                 }
             }
 
             public macro $exposed_concat {
                 ($suf: ident) => {
-                    int32 $Concat(pub_, $suf) = 2;
+                    let $Concat(pub_, $suf): int32 = 2;
                 }
             }
 
@@ -798,7 +798,7 @@ public sealed partial class MacroTests
             {
                 public func Test() -> int32
                 {
-                    int32 _priv_tmp = 10;
+                    let _priv_tmp: int32 = 10;
                     $private_concat();
                     $exposed_concat(val);
                     return _priv_tmp + pub_val;

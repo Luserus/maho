@@ -50,8 +50,8 @@ public sealed class SumTypesTests
         var compilation = Compilation.FromSource(Prelude + """
             public enum Event
             {
-                KeyPress(int32 code),
-                MouseMove(int32 x, int32 y)
+                KeyPress(code: int32),
+                MouseMove(x: int32, y: int32)
             }
             """);
 
@@ -79,7 +79,7 @@ public sealed class SumTypesTests
             public enum Message
             {
                 Quit,
-                Move { int32 x; int32 y; } = 5
+                Move { x: int32; y: int32; } = 5
             }
             """);
 
@@ -100,7 +100,7 @@ public sealed class SumTypesTests
     public void Enum_WithDiscriminantType_AndBaseClause()
     {
         var compilation = Compilation.FromSource(Prelude + """
-            public interface IDisplay;
+            public trait IDisplay;
             public enum Status with uint8 : IDisplay
             {
                 Ok = 0,
@@ -124,7 +124,7 @@ public sealed class SumTypesTests
         var compilation = Compilation.FromSource(Prelude + """
             public enum Shape
             {
-                Circle { int32 radius; }
+                Circle { radius: int32; }
             }
             public struct Test
             {
@@ -149,8 +149,8 @@ public sealed class SumTypesTests
             public struct A;
             public struct B;
             public struct C;
-            public union U (A | B | C)
-            {
+            public union U {
+                v0: A, v1: B, v2: C;
                 public func Foo() -> () { }
             }
             """);
@@ -171,7 +171,7 @@ public sealed class SumTypesTests
             public struct B;
             public struct Test
             {
-                public (A | B) field;
+                public field: (A | B);
             }
             """);
 
@@ -253,12 +253,12 @@ public sealed class SumTypesTests
             public enum E
             {
                 A,
-                B(int32 x),
-                C { int32 x; }
+                B(x: int32),
+                C { x: int32; }
             }
             public struct Test
             {
-                public func Check(E e) -> ()
+                public func Check(e: E) -> ()
                 {
                     match (e)
                     {
@@ -285,7 +285,7 @@ public sealed class SumTypesTests
             }
             public struct Test
             {
-                public func Check(E e) -> ()
+                public func Check(e: E) -> ()
                 {
                     match (e)
                     {
@@ -311,7 +311,7 @@ public sealed class SumTypesTests
             }
             public struct Test
             {
-                public func Check(E e) -> ()
+                public func Check(e: E) -> ()
                 {
                     match (e)
                     {
@@ -337,7 +337,7 @@ public sealed class SumTypesTests
             }
             public struct Test
             {
-                public func Check(E e) -> ()
+                public func Check(e: E) -> ()
                 {
                     match (e)
                     {
@@ -362,12 +362,12 @@ public sealed class SumTypesTests
             public struct B;
             public struct Test
             {
-                public func Check((A | B) u) -> ()
+                public func Check(u: (A | B)) -> ()
                 {
                     match (u)
                     {
-                        A a => 1,
-                        B b => 2
+                        a: A => 1,
+                        b: B => 2
                     };
                 }
             }
@@ -384,11 +384,11 @@ public sealed class SumTypesTests
             public struct B;
             public struct Test
             {
-                public func Check((A | B) u) -> ()
+                public func Check(u: (A | B)) -> ()
                 {
                     match (u)
                     {
-                        A a => 1
+                        a: A => 1
                     };
                 }
             }
@@ -404,37 +404,33 @@ public sealed class SumTypesTests
     // ==========================================
 
     [Fact]
-    public void UntaggedEnum_Definition_DisallowTaggedUsage_EmitsMH0610()
+    public void UntaggedUnion_Definition_DisallowTaggedUsage_EmitsMH0610()
     {
         var compilation = Compilation.FromSource("""
-            public untagged enum RawTag
-            {
-                A,
-                B
-            }
+            public struct A;
+            public struct B;
+            public untagged union RawU { v0: A, v1: B }
             public struct Test
             {
-                public RawTag field;
+                public field: RawU;
             }
             """);
 
         Assert.True(compilation.HasErrors);
         var diag = Assert.Single(compilation.Diagnostics, d => d.Code == "MH0610");
-        Assert.Contains("'untagged' type 'RawTag' must be declared with 'untagged' modifier", diag.Message);
+        Assert.Contains("'untagged' type 'RawU' must be declared with 'untagged' modifier", diag.Message);
     }
 
     [Fact]
-    public void UntaggedEnum_Definition_UntaggedUsage_Succeeds()
+    public void UntaggedUnion_Definition_UntaggedUsage_Succeeds()
     {
         var compilation = Compilation.FromSource("""
-            public untagged enum RawTag
-            {
-                A,
-                B
-            }
+            public struct A;
+            public struct B;
+            public untagged union RawU { v0: A, v1: B }
             public struct Test
             {
-                public untagged RawTag field;
+                public field: untagged RawU;
             }
             """);
 
@@ -442,30 +438,18 @@ public sealed class SumTypesTests
     }
 
     [Fact]
-    public void UntaggedEnum_MatchDisallowed_EmitsMH0606()
+    public void Untagged_OnEnum_Rejected()
     {
-        var compilation = Compilation.FromSource(Prelude + """
-            public enum E
-            {
-                A,
-                B
-            }
-            public struct Test
-            {
-                public func Check(untagged E e) -> ()
-                {
-                    match (e)
-                    {
-                        A => 1,
-                        _ => 0
-                    };
-                }
-            }
+        var declComp = Compilation.FromSource("""
+            public untagged enum BadEnum { A, B }
             """);
+        Assert.True(declComp.HasErrors);
 
-        Assert.True(compilation.HasErrors);
-        var diag = Assert.Single(compilation.Diagnostics, d => d.Code == "MH0606");
-        Assert.Contains("cannot match on untagged sum type", diag.Message);
+        var usageComp = Compilation.FromSource(Prelude + """
+            public enum E { A, B; public func Bad(untagged this&) -> () { } }
+            public struct Test { public field: untagged E; }
+            """);
+        Assert.True(usageComp.HasErrors);
     }
 
     [Fact]
@@ -476,7 +460,7 @@ public sealed class SumTypesTests
             public struct B;
             public struct Test
             {
-                public func Check(untagged (A | B) u) -> ()
+                public func Check(u: untagged (A | B)) -> ()
                 {
                     match (u)
                     {
@@ -499,19 +483,19 @@ public sealed class SumTypesTests
     public void TaggedInstance_CanCall_OrdinaryAndUntaggedMethods()
     {
         var compilation = Compilation.FromSource(Prelude + """
-            public enum E
-            {
-                A,
-                B;
+            public struct A;
+            public struct B;
+            public union U {
+                v0: A, v1: B;
                 public func NormalMethod(this&) -> () { }
                 public func UntaggedMethod(untagged this&) -> () { }
             }
             public struct Test
             {
-                public func Run(E e) -> ()
+                public func Run(u: U) -> ()
                 {
-                    e.NormalMethod();
-                    e.UntaggedMethod();
+                    u.NormalMethod();
+                    u.UntaggedMethod();
                 }
             }
             """);
@@ -523,43 +507,43 @@ public sealed class SumTypesTests
     public void UntaggedInstance_CallingOrdinaryMethod_EmitsMH0608()
     {
         var compilation = Compilation.FromSource(Prelude + """
-            public enum E
-            {
-                A,
-                B;
+            public struct A;
+            public struct B;
+            public union U {
+                v0: A, v1: B;
                 public func NormalMethod(this&) -> () { }
                 public func UntaggedMethod(untagged this&) -> () { }
             }
             public struct Test
             {
-                public func Run(untagged E e) -> ()
+                public func Run(u: untagged U) -> ()
                 {
-                    e.NormalMethod();
+                    u.NormalMethod();
                 }
             }
             """);
 
         Assert.True(compilation.HasErrors);
         var diag = Assert.Single(compilation.Diagnostics, d => d.Code == "MH0608");
-        Assert.Contains("cannot invoke ordinary instance method 'NormalMethod' on untagged sum type 'untagged E'", diag.Message);
+        Assert.Contains("cannot invoke ordinary instance method 'NormalMethod' on untagged sum type 'untagged U'", diag.Message);
     }
 
     [Fact]
     public void UntaggedInstance_CallingUntaggedMethod_Succeeds()
     {
         var compilation = Compilation.FromSource(Prelude + """
-            public enum E
-            {
-                A,
-                B;
+            public struct A;
+            public struct B;
+            public union U {
+                v0: A, v1: B;
                 public func NormalMethod(this&) -> () { }
                 public func UntaggedMethod(untagged this&) -> () { }
             }
             public struct Test
             {
-                public func Run(untagged E e) -> ()
+                public func Run(u: untagged U) -> ()
                 {
-                    e.UntaggedMethod();
+                    u.UntaggedMethod();
                 }
             }
             """);
@@ -579,7 +563,7 @@ public sealed class SumTypesTests
             }
             public struct Test
             {
-                public func Run(E e) -> ()
+                public func Run(e: E) -> ()
                 {
                     e.StaticHelper();
                 }
@@ -624,7 +608,7 @@ public sealed class SumTypesTests
             public struct B;
             public struct Test
             {
-                public func Run((A | B) u) -> ()
+                public func Run(u: (A | B)) -> ()
                 {
                     u.MethodOnA();
                 }
@@ -646,7 +630,7 @@ public sealed class SumTypesTests
             }
             public struct Test
             {
-                public func Run((A | A) u) -> ()
+                public func Run(u: (A | A)) -> ()
                 {
                     u.MethodOnA();
                 }
@@ -656,5 +640,131 @@ public sealed class SumTypesTests
         Assert.True(compilation.HasErrors);
         var diag = Assert.Single(compilation.Diagnostics, d => d.Code == "MH0609");
         Assert.Contains("'MethodOnA' is a variant of sum type '(A |)'; invoke methods via pattern matching", diag.Message);
+    }
+
+    [Fact]
+    public void Union_WideningCasts_AnonymousAndNominal_SucceedsAndRejectsNonSuperset()
+    {
+        var okComp = Compilation.FromSource(Prelude + """
+            public struct A;
+            public struct B;
+            public struct C;
+            public union U2 { v0: A, v1: B }
+            public union U3 { v0: A, v1: B, v2: C }
+
+            public struct Test
+            {
+                public func Convert(anon2: (A | B), nom2: U2) -> U3
+                {
+                    let exact: U2 = anon2 as U2;
+                    let widerFromAnon: U3 = anon2 as U3;
+                    let widerFromNom: U3 = nom2 as U3;
+                    let widenAnon: (A | B | C) = exact as (A | B | C);
+                    return widerFromAnon;
+                }
+            }
+            """);
+
+        Assert.False(okComp.HasErrors, string.Join("\n", okComp.Diagnostics.Select(static d => $"{d.Code}: {d.Message}")));
+
+        var badComp = Compilation.FromSource(Prelude + """
+            public struct A;
+            public struct B;
+            public struct C;
+            public union U2 { v0: A, v1: B }
+
+            public func Bad(ac: (A | C)) -> U2
+            {
+                return ac as U2;
+            }
+            """);
+
+        Assert.True(badComp.HasErrors);
+        Assert.Contains(badComp.Diagnostics, d => d.Code == "MH2045");
+    }
+
+    [Fact]
+    public void NominalBracedUnion_VariantConstruction_MatchPatterns_And_Members_Succeed()
+    {
+        var comp = Compilation.FromSource(Prelude + """
+            public struct A { public x: int32; }
+            public struct B { public y: int32; }
+
+            public union Data
+            {
+                a: A,
+                b: B;
+
+                public func TagCode(this&) -> int32
+                {
+                    return 7;
+                }
+            }
+
+            public func Inspect(d1: Data, d2: Data) -> int32
+            {
+                let v1: Data = Data.a = new A { x = 10 };
+                let v2: Data = Data.b = new B { y = 20 };
+                let t: int32 = v1.TagCode();
+                let r1: int32 = match (d1)
+                {
+                    Data.a(va) => va.x,
+                    xb: Data.b => xb.y
+                };
+                let r2: int32 = match (d2)
+                {
+                    _: A => 1,
+                    _: B => 2
+                };
+                return t;
+            }
+            """);
+
+        Assert.False(comp.HasErrors, string.Join("\n", comp.Diagnostics.Select(static d => $"{d.Code}: {d.Message}")));
+    }
+
+    [Fact]
+    public void NominalBracedUnion_UntaggedDirectAccess_RequiresUnsafe_And_DiagnosticChecks()
+    {
+        var okUntagged = Compilation.FromSource(Prelude + """
+            public struct A { public x: int32; }
+            public struct B { public y: int32; }
+
+            public untagged union RawData
+            {
+                a: A,
+                b: B;
+            }
+
+            public func ReadUnsafe(u: untagged RawData) -> int32
+            {
+                unsafe
+                {
+                    return u.a.x;
+                }
+            }
+            """);
+
+        Assert.False(okUntagged.HasErrors, string.Join("\n", okUntagged.Diagnostics.Select(static d => $"{d.Code}: {d.Message}")));
+
+        var badComp = Compilation.FromSource(Prelude + """
+            public struct A { public x: int32; }
+            public struct B { public y: int32; }
+
+            public union TaggedData { a: A, b: B }
+            public untagged union RawData { a: A, b: B }
+
+            public func BadUsage(td: TaggedData, rd: untagged RawData) -> ()
+            {
+                let badTagged: A = td.a;
+                let badBare = TaggedData.a;
+                let badSafeUntagged: int32 = rd.a.x;
+            }
+            """);
+
+        Assert.True(badComp.HasErrors);
+        Assert.Contains(badComp.Diagnostics, d => d.Code == "MH0611");
+        Assert.Contains(badComp.Diagnostics, d => d.Code == "MH0612");
+        Assert.Contains(badComp.Diagnostics, d => d.Code == "MH2040");
     }
 }

@@ -5,33 +5,33 @@ namespace Maho.Tests;
 public sealed class DynCoercionTests
 {
     private const string PreludeAndHierarchy = """
-        intrinsic attribute IntrinsicType(Str& name);
-        intrinsic attribute IntrinsicFunction(Str& signature);
-        intrinsic attribute OperatorFunction(Str& name);
+        intrinsic attribute IntrinsicType(name: Str&);
+        intrinsic attribute IntrinsicFunction(signature: Str&);
+        intrinsic attribute OperatorFunction(name: Str&);
 
         [IntrinsicType("Layout")]
-        public interface Layout;
+        public trait Layout;
         [IntrinsicType("Sized")]
-        public interface Sized : Layout;
+        public trait Sized : Layout;
         [IntrinsicType("Unsized")]
-        public interface Unsized : Layout;
+        public trait Unsized : Layout;
 
         [IntrinsicType("UInt8")]
-        public struct uint8 { [IntrinsicFunction("UInt8.<u8>")] public literal u8(int v); }
+        public struct uint8 { [IntrinsicFunction("UInt8.<u8>")] public literal u8(v: int); }
         [IntrinsicType("Int8")]
-        public struct int8 { [IntrinsicFunction("Int8.<i8>")] public literal i8(int v); }
+        public struct int8 { [IntrinsicFunction("Int8.<i8>")] public literal i8(v: int); }
         [IntrinsicType("Int32")]
-        public struct Int32 { [IntrinsicFunction("Int32.<i32>")] public literal i32(int v); }
+        public struct Int32 { [IntrinsicFunction("Int32.<i32>")] public literal i32(v: int); }
         [IntrinsicType("NUInt")]
-        public struct nuint { [IntrinsicFunction("NUInt.<nu>")] public literal nu(int v); }
+        public struct nuint { [IntrinsicFunction("NUInt.<nu>")] public literal nu(v: int); }
 
-        public interface Arrow<TReturn>
+        public trait Arrow<TReturn>
         {
             [OperatorFunction("IndirectMemberAccess")]
             func Arrow(this&) -> TReturn;
         }
 
-        public interface Deref<TReturn>
+        public trait Deref<TReturn>
         {
             [OperatorFunction("Dereference")]
             func Deref(this&) -> TReturn;
@@ -41,10 +41,10 @@ public sealed class DynCoercionTests
         public struct Metadata<T> where T : Layout;
 
         [IntrinsicType("Reference")]
-        public struct Reference<T> : ValType, Arrow<T&>, Deref<T&> where T : Layout
+        public struct Reference<T> : Arrow<T&>, Deref<T&> where T : Layout
         {
-            nuint raw;
-            Metadata<T> metadata;
+            raw: nuint;
+            metadata: Metadata<T>;
 
             [IntrinsicFunction("Reference.Deref()")]
             func Deref.Deref(this&) -> T&;
@@ -54,10 +54,10 @@ public sealed class DynCoercionTests
         }
 
         [IntrinsicType("MutableReference")]
-        public struct MutableReference<T> : ValType, Arrow<T mut&>, Deref<T mut&> where T : Layout
+        public struct MutableReference<T> : Arrow<T mut&>, Deref<T mut&> where T : Layout
         {
-            nuint raw;
-            Metadata<T> metadata;
+            raw: nuint;
+            metadata: Metadata<T>;
 
             [IntrinsicFunction("MutableReference.Deref()")]
             func Deref.Deref(this&) -> T mut&;
@@ -72,73 +72,70 @@ public sealed class DynCoercionTests
         [IntrinsicType("Str")]
         public struct Str
         {
-            uint8[] data;
+            data: uint8[];
         }
 
         [IntrinsicType("Pointer")]
-        public struct Pointer<T> : ValType where T : Layout
+        public struct Pointer<T> where T : Layout
         {
-            nuint addr;
-            Metadata<T> metadata;
+            addr: nuint;
+            metadata: Metadata<T>;
         }
 
-        public interface AddressOf<TReturn>
+        public trait AddressOf<TReturn>
         {
             [OperatorFunction("AddressOf")]
             func AddressOf(this&) -> TReturn;
         }
 
-        public interface AddressOfMut<TReturn>
+        public trait AddressOfMut<TReturn>
         {
             [OperatorFunction("AddressOfMut")]
             func AddressOf(this mut&) -> TReturn;
         }
 
-        [IntrinsicType("ValueType")]
-        public unsealed struct ValType : AddressOf<(derive ValType)&>, AddressOfMut<(derive ValType) mut&>
+        [IntrinsicType("Struct")]
+        public unsealed struct Struct : AddressOf<self&>, AddressOfMut<self mut&>
         {
-            [IntrinsicFunction("ValueType.AddressOf()")]
-            func AddressOf.AddressOf(this&) -> ValType&;
+            [IntrinsicFunction("Struct.AddressOf()")]
+            func AddressOf.AddressOf(this&) -> self&;
 
-            [IntrinsicFunction("ValueType.AddressOfMut()")]
-            func AddressOfMut.AddressOf(this mut&) -> ValType mut&;
+            [IntrinsicFunction("Struct.AddressOfMut()")]
+            func AddressOfMut.AddressOf(this mut&) -> self mut&;
         }
 
-        [IntrinsicType("Struct")]
-        public unsealed struct Struct : ValType;
-
-        public interface Callable<TReturn, TParams...>
+        public trait Callable<TReturn, TParams...>
         {
             [OperatorFunction("Callable")]
-            func Invoke(this&, TParams args) -> TReturn;
+            func Invoke(this&, args: TParams) -> TReturn;
         }
 
         [IntrinsicType("Function")]
-        public struct Function<TReturn, TParams...> : ValType, Callable<TReturn, TParams...>
+        public struct Function<TReturn, TParams...> : Callable<TReturn, TParams...>
         {
-            nuint codeAddress;
+            codeAddress: nuint;
             [IntrinsicFunction("Function.Invoke(TParams...)")]
-            func Callable.Invoke(this&, TParams args) -> TReturn;
+            func Callable.Invoke(this&, args: TParams) -> TReturn;
         }
 
         public closed struct Base
         {
-            public Int32 id;
+            public id: Int32;
         }
 
         public closed struct MiddleA : Base
         {
-            public Int32 a;
+            public a: Int32;
         }
 
         public closed struct MiddleB : Base
         {
-            public Int32 b;
+            public b: Int32;
         }
 
         public struct Derived : MiddleA, MiddleB
         {
-            public Int32 d;
+            public d: Int32;
         }
         """;
 
@@ -146,9 +143,9 @@ public sealed class DynCoercionTests
     public void ContiguousBase_ThinReference_Succeeds()
     {
         var source = PreludeAndHierarchy + """
-            public func Test(Derived& d) -> MiddleA&
+            public func Test(d: Derived&) -> MiddleA&
             {
-                MiddleA& refA = d;
+                let refA: MiddleA& = d;
                 return refA;
             }
             """;
@@ -161,9 +158,9 @@ public sealed class DynCoercionTests
     public void SplitBase_ThinReference_FailsWithMH0555()
     {
         var source = PreludeAndHierarchy + """
-            public func Test(Derived& d) -> ()
+            public func Test(d: Derived&) -> ()
             {
-                MiddleB& refB = d;
+                let refB: MiddleB& = d;
             }
             """;
 
@@ -176,9 +173,9 @@ public sealed class DynCoercionTests
     public void SplitBase_DynReference_Succeeds()
     {
         var source = PreludeAndHierarchy + """
-            public func Test(Derived& d) -> dyn MiddleB&
+            public func Test(d: Derived&) -> dyn MiddleB&
             {
-                dyn MiddleB& refB = d;
+                let refB: dyn MiddleB& = d;
                 return refB;
             }
             """;
@@ -191,9 +188,9 @@ public sealed class DynCoercionTests
     public void SplitBase_MethodArgument_ThinFailsMH0555_DynSucceeds()
     {
         var thinSource = PreludeAndHierarchy + """
-            public func ConsumeThin(MiddleB& b) -> () {}
+            public func ConsumeThin(b: MiddleB&) -> () {}
 
-            public func Test(Derived& d) -> ()
+            public func Test(d: Derived&) -> ()
             {
                 ConsumeThin(d);
             }
@@ -204,9 +201,9 @@ public sealed class DynCoercionTests
         Assert.Contains(thinComp.Diagnostics, d => d.Code == "MH0555");
 
         var dynSource = PreludeAndHierarchy + """
-            public func ConsumeDyn(dyn MiddleB& b) -> () {}
+            public func ConsumeDyn(b: dyn MiddleB&) -> () {}
 
-            public func Test(Derived& d) -> ()
+            public func Test(d: Derived&) -> ()
             {
                 ConsumeDyn(d);
             }
@@ -220,9 +217,9 @@ public sealed class DynCoercionTests
     public void SplitBase_AsCast_ThinFailsMH0555_DynSucceeds()
     {
         var thinSource = PreludeAndHierarchy + """
-            public func Test(Derived& d) -> ()
+            public func Test(d: Derived&) -> ()
             {
-                var b = d as MiddleB&;
+                let b = d as MiddleB&;
             }
             """;
 
@@ -231,9 +228,9 @@ public sealed class DynCoercionTests
         Assert.Contains(thinComp.Diagnostics, d => d.Code == "MH0555");
 
         var dynSource = PreludeAndHierarchy + """
-            public func Test(Derived& d) -> ()
+            public func Test(d: Derived&) -> ()
             {
-                var b = d as dyn MiddleB&;
+                let b = d as dyn MiddleB&;
             }
             """;
 
@@ -242,17 +239,17 @@ public sealed class DynCoercionTests
     }
 
     [Fact]
-    public void InterfaceIndirection_WithoutDyn_Succeeds_WhileDynOnUnsized_ReportsMH0583()
+    public void TraitIndirection_WithoutDyn_Succeeds_WhileDynOnUnsized_ReportsMH0583()
     {
         var unsizedWithDynSource = PreludeAndHierarchy + """
-            public interface IGreetable
+            public trait IGreetable
             {
                 func Greet(this&) -> Int32;
             }
 
-            public func TestDynOnInterface(IGreetable& ok, dyn IGreetable& badRef) -> Int32
+            public func TestDynOnTrait(ok: IGreetable&, badRef: dyn IGreetable&) -> Int32
             {
-                dyn &IGreetable badLocalAlias = *ok;
+                let badLocalAlias: dyn &IGreetable = *ok;
                 return ok->Greet();
             }
             """;
@@ -262,17 +259,17 @@ public sealed class DynCoercionTests
         Assert.Equal(2, badComp.Diagnostics.Count(d => d.Code == "MH0583"));
 
         var bareValComp = Compilation.FromSource(PreludeAndHierarchy + """
-            public interface IGreetable
+            public trait IGreetable
             {
                 func Greet(this&) -> Int32;
             }
 
-            public func BadBare(IGreetable g) -> Int32 { return 0; }
+            public func BadBare(g: IGreetable) -> Int32 { return 0; }
             """);
         Assert.Contains(bareValComp.Diagnostics, d => d.Code == "MH0580");
 
-        var interfaceIndirectionSource = PreludeAndHierarchy + """
-            public interface IGreetable
+        var traitIndirectionSource = PreludeAndHierarchy + """
+            public trait IGreetable
             {
                 func Greet(this&) -> Int32;
             }
@@ -282,24 +279,24 @@ public sealed class DynCoercionTests
                 public func Greet(this&) -> Int32 { return 42; }
             }
 
-            public func TestLocalAlias(Greeter g) -> Int32
+            public func TestLocalAlias(g: Greeter) -> Int32
             {
-                &Greeter localAlias = g;
+                let localAlias: &Greeter = g;
                 return localAlias.Greet();
             }
 
-            public func TestRef(IGreetable& g) -> Int32
+            public func TestRef(g: IGreetable&) -> Int32
             {
                 return g->Greet();
             }
 
-            public func TestRefDeref(IGreetable& g) -> Int32
+            public func TestRefDeref(g: IGreetable&) -> Int32
             {
                 return (*g).Greet();
             }
             """;
 
-        var comp = Compilation.FromSource(interfaceIndirectionSource);
+        var comp = Compilation.FromSource(traitIndirectionSource);
         Assert.False(comp.HasErrors, string.Join("\n", comp.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
 
         var greetableSym = comp.Context.TypeSymbols.First(t => t.Name.Text == "IGreetable");
@@ -321,15 +318,15 @@ public sealed class DynCoercionTests
     }
 
     [Fact]
-    public void GenericConstraint_Interface_RemainsStaticTraitBound()
+    public void GenericConstraint_Trait_RemainsStaticTraitBound()
     {
         var source = PreludeAndHierarchy + """
-            public interface IWorker
+            public trait IWorker
             {
                 func Work(this&) -> Int32;
             }
 
-            public func Execute<T>(T item) -> Int32 where T : IWorker
+            public func Execute<T>(item: T) -> Int32 where T : IWorker
             {
                 return 1;
             }

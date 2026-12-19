@@ -77,7 +77,7 @@ public sealed class CompilerWatchSubscription : IAsyncDisposable, IDisposable
                 return;
 
             var req = new CompilerWatchRequest(CompilerProtocol.Version, "watch/update", [.. toAdd]);
-            await writer.WriteLineAsync(JsonSerializer.Serialize(req, JsonOptions)).ConfigureAwait(false);
+            await writer.WriteLineAsync(JsonSerializer.Serialize(req, MahoServerJsonContext.Default.CompilerWatchRequest)).ConfigureAwait(false);
         }
         catch (IOException) { }
         catch (ObjectDisposedException) { }
@@ -143,7 +143,7 @@ public sealed class CompilerWatchSubscription : IAsyncDisposable, IDisposable
 }
 
 /// <summary>
-/// Client interface for interacting with versioned compiler server daemons.
+/// Client trait for interacting with versioned compiler server daemons.
 /// Tools like mahoc, maho-ls, and miryo use this to delegate compilation to the appropriate daemon.
 /// </summary>
 public static class CompilerServerClient
@@ -155,11 +155,18 @@ public static class CompilerServerClient
     /// Spawns the daemon process if it is not already running.
     /// </summary>
     public static CompilerServerResponse Compile(string version, CompilerServerRequest request, string? mahoHome = null)
+        => Compile(version, request, out _, mahoHome);
+
+    /// <summary>
+    /// Executes a compilation request using the compiler daemon for the specified version and returns
+    /// client-side IPC pipe connect and round-trip timings.
+    /// </summary>
+    public static CompilerServerResponse Compile(string version, CompilerServerRequest request, out CompilerIpcTimings ipcTimings, string? mahoHome = null)
     {
         if (request.ProtocolVersion != CompilerProtocol.Version)
             throw new InvalidOperationException("The client used an unsupported compiler-server protocol version.");
 
-        return SendWithAutoStart<CompilerServerRequest, CompilerServerResponse>(version, request, mahoHome);
+        return SendWithAutoStart<CompilerServerRequest, CompilerServerResponse>(version, request, mahoHome, out ipcTimings);
     }
 
     /// <summary>
@@ -171,7 +178,7 @@ public static class CompilerServerClient
         if (request.ProtocolVersion != CompilerProtocol.Version)
             throw new InvalidOperationException("The client used an unsupported compiler-server protocol version.");
 
-        return SendWithAutoStart<CompilerToolingRequest, CompilerToolingResponse>(version, request, mahoHome);
+        return SendWithAutoStart<CompilerToolingRequest, CompilerToolingResponse>(version, request, mahoHome, out _);
     }
 
     /// <summary>
@@ -189,16 +196,21 @@ public static class CompilerServerClient
         string pipeName = CompilerServerEndpoint.CreatePipeName(normVersion);
         string[] normalized = NormalizeWatchPaths(initialWatchPaths);
 
-        NamedPipeClientStream? pipe = TryConnectPipe(pipeName, 500);
+        NamedPipeClientStream? pipe = CompilerServerRegistry.IsRegistered(pipeName)
+            ? TryConnectPipe(pipeName, 500)
+            : null;
         if (pipe is null)
         {
             using var launchGate = new Mutex(initiallyOwned: false, $"{pipeName}-launch", out _);
             try { launchGate.WaitOne(); } catch (AbandonedMutexException) { }
             try
             {
-                pipe = TryConnectPipe(pipeName, 500);
+                pipe = CompilerServerRegistry.IsRegistered(pipeName)
+                    ? TryConnectPipe(pipeName, 50)
+                    : null;
                 if (pipe is null)
                 {
+                    CompilerServerRegistry.Unregister(pipeName);
                     StartServer(pipeName, normVersion, mahoHome);
                     pipe = TryConnectPipe(pipeName, 5000)
                         ?? throw new IOException($"Could not connect to the compiler server for version {normVersion} after starting it.");
@@ -216,7 +228,7 @@ public static class CompilerServerClient
         try
         {
             var req = new CompilerWatchRequest(CompilerProtocol.Version, "watch/subscribe", normalized);
-            await writer.WriteLineAsync(JsonSerializer.Serialize(req, JsonOptions)).ConfigureAwait(false);
+            await writer.WriteLineAsync(JsonSerializer.Serialize(req, MahoServerJsonContext.Default.CompilerWatchRequest)).ConfigureAwait(false);
             string? ackLine = await reader.ReadLineAsync(cancellationToken).ConfigureAwait(false);
             if (string.IsNullOrWhiteSpace(ackLine))
                 throw new IOException("Compiler server closed the watch subscription before acknowledging.");
@@ -264,14 +276,14 @@ public static class CompilerServerClient
     }
 
     /// <summary>Sends a request to the daemon for <paramref name="version"/>, auto-starting the server if no daemon is listening.</summary>
-    private static TResponse SendWithAutoStart<TRequest, TResponse>(string version, TRequest request, string? mahoHome)
+    private static TResponse SendWithAutoStart<TRequest, TResponse>(string version, TRequest request, string? mahoHome, out CompilerIpcTimings ipcTimings)
         where TResponse : class
     {
         string normVersion = CompilerServerEndpoint.NormalizeVersion(version);
         string pipeName = CompilerServerEndpoint.CreatePipeName(normVersion);
 
-        if (!TrySend(pipeName, request, 500, out TResponse? response))
-            response = StartOrFindServer<TRequest, TResponse>(pipeName, normVersion, request, mahoHome);
+        if (!CompilerServerRegistry.IsRegistered(pipeName) || !TrySend(pipeName, request, 500, out TResponse? response, out ipcTimings))
+            response = StartOrFindServer<TRequest, TResponse>(pipeName, normVersion, request, mahoHome, out ipcTimings);
 
         return response!;
     }
@@ -307,7 +319,7 @@ public static class CompilerServerClient
     }
 
     /// <summary>Synchronizes daemon startup via a named mutex, rechecks for an existing server, and sends <paramref name="request"/>.</summary>
-    private static TResponse StartOrFindServer<TRequest, TResponse>(string pipeName, string version, TRequest request, string? mahoHome)
+    private static TResponse StartOrFindServer<TRequest, TResponse>(string pipeName, string version, TRequest request, string? mahoHome, out CompilerIpcTimings ipcTimings)
         where TResponse : class
     {
         using var launchGate = new Mutex(initiallyOwned: false, $"{pipeName}-launch", out bool createdNew);
@@ -322,12 +334,13 @@ public static class CompilerServerClient
 
         try
         {
-            if (TrySend(pipeName, request, 500, out TResponse? existing))
+            if (CompilerServerRegistry.IsRegistered(pipeName) && TrySend(pipeName, request, 50, out TResponse? existing, out ipcTimings))
                 return existing!;
 
+            CompilerServerRegistry.Unregister(pipeName);
             StartServer(pipeName, version, mahoHome);
 
-            if (!TrySend(pipeName, request, 5000, out TResponse? started))
+            if (!TrySend(pipeName, request, 5000, out TResponse? started, out ipcTimings))
                 throw new IOException($"Could not connect to the compiler server for version {version} after starting it.");
 
             return started!;
@@ -452,24 +465,31 @@ public static class CompilerServerClient
     }
 
     /// <summary>Attempts one synchronous JSON request/response exchange over <paramref name="pipeName"/>.</summary>
-    private static bool TrySend<TRequest, TResponse>(string pipeName, TRequest request, int timeoutMs, out TResponse? response)
+    private static bool TrySend<TRequest, TResponse>(string pipeName, TRequest request, int timeoutMs, out TResponse? response, out CompilerIpcTimings ipcTimings)
         where TResponse : class
     {
         response = null;
+        ipcTimings = default;
 
         try
         {
             using var pipe = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut, PipeOptions.None);
+            long connectStart = Stopwatch.GetTimestamp();
             pipe.Connect(timeoutMs);
+            long connectTicks = Stopwatch.GetElapsedTime(connectStart).Ticks;
+
+            long roundTripStart = Stopwatch.GetTimestamp();
             using var writer = new StreamWriter(pipe, new UTF8Encoding(false), leaveOpen: true) { AutoFlush = true };
             using var reader = new StreamReader(pipe, Encoding.UTF8, leaveOpen: true);
-            writer.WriteLine(JsonSerializer.Serialize(request, JsonOptions));
+            writer.WriteLine(JsonSerializer.Serialize(request, MahoServerJsonContext.Default.GetTypeInfo(typeof(TRequest))!));
             string? line = reader.ReadLine();
 
             if (string.IsNullOrWhiteSpace(line))
                 return false;
 
-            response = JsonSerializer.Deserialize<TResponse>(line, JsonOptions);
+            response = JsonSerializer.Deserialize(line, MahoServerJsonContext.Default.GetTypeInfo(typeof(TResponse))!) as TResponse;
+            long roundTripTicks = Stopwatch.GetElapsedTime(roundTripStart).Ticks;
+            ipcTimings = new CompilerIpcTimings(connectTicks, roundTripTicks);
 
             return response is not null;
         }
@@ -488,8 +508,8 @@ public static class CompilerServerClient
             pipe.Connect(500);
             using var writer = new StreamWriter(pipe, new UTF8Encoding(false), leaveOpen: true) { AutoFlush = true };
             using var reader = new StreamReader(pipe, Encoding.UTF8, leaveOpen: true);
-            writer.WriteLine(JsonSerializer.Serialize(new CompilerServerControlRequest(CompilerProtocol.Version, "shutdown"), JsonOptions));
-            var response = JsonSerializer.Deserialize<CompilerServerControlResponse>(reader.ReadLine() ?? string.Empty, JsonOptions);
+            writer.WriteLine(JsonSerializer.Serialize(new CompilerServerControlRequest(CompilerProtocol.Version, "shutdown"), MahoServerJsonContext.Default.CompilerServerControlRequest));
+            var response = JsonSerializer.Deserialize(reader.ReadLine() ?? string.Empty, MahoServerJsonContext.Default.CompilerServerControlResponse);
 
             return response?.Success == true;
         }

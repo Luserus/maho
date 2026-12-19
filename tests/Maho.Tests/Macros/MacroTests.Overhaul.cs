@@ -28,9 +28,9 @@ public sealed partial class MacroTests
             {
                 public func Test() -> int32
                 {
-                    int32 bracketSum = $withParens[1i32 2i32 3i32];
-                    int32 bVal1 = $withBlock({ 20 });
-                    int32 bVal2 = $withBlock{ 22 };
+                    let bracketSum: int32 = $withParens[1i32 2i32 3i32];
+                    let bVal1: int32 = $withBlock({ 20 });
+                    let bVal2: int32 = $withBlock{ 22 };
                     return bracketSum + bVal1 + bVal2 + $ten;
                 }
             }
@@ -48,8 +48,8 @@ public sealed partial class MacroTests
             public macro $kvAssign
             {
                 ( let $name: ident = $val: expr ; $($restName: ident = $restVal: expr),+ $(,)? ) => {
-                    int32 $name = $val;
-                    $( int32 $restName = $restVal; )*
+                    let $name: int32 = $val;
+                    $( let $restName: int32 = $restVal; )*
                 };
             }
 
@@ -61,7 +61,7 @@ public sealed partial class MacroTests
             public func Test() -> int32
             {
                 $kvAssign(let a = 1i32; b = 2i32, c = 3i32,);
-                int32 m = $matrixSum([1i32, 2i32]; [3i32, 4i32]);
+                let m: int32 = $matrixSum([1i32, 2i32]; [3i32, 4i32]);
                 return a + b + c + m;
             }
             """);
@@ -100,7 +100,7 @@ public sealed partial class MacroTests
 
             public struct Box
             {
-                public int32 Value;
+                public Value: int32;
             }
 
             public macro $declStruct
@@ -109,7 +109,7 @@ public sealed partial class MacroTests
                     $a
                     $v struct $name
                     {
-                        public $fty $field;
+                        public $field: $fty;
                     }
                 };
             }
@@ -121,11 +121,11 @@ public sealed partial class MacroTests
 
             $declStruct([Marker] public GeneratedBox { Count : int32 });
 
-            public func Id(int32 v) -> int32 { return v; }
+            public func Id(v: int32) -> int32 { return v; }
 
             public func Test() -> int32
             {
-                var g = GeneratedBox { Count = 5i32 };
+                let g = GeneratedBox { Count = 5i32 };
                 return g.Count + $usePathAndMatch(Id, 7i32, { 7i32 });
             }
             """);
@@ -145,7 +145,7 @@ public sealed partial class MacroTests
                 ($x: expr) => $x * 2i32;
             }
 
-            public const int32 Res = $double(1 + 2);
+            public const Res: int32 = $double(1 + 2);
 
             public func Test() -> int32
             {
@@ -179,6 +179,7 @@ public sealed partial class MacroTests
         Assert.False(libCompilation.HasErrors, string.Join("\n", libCompilation.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
 
         var okApp = Compilation.FromSource($$"""
+            extern alias LibAlias;
             using LibMacros;
 
             namespace LocalNs
@@ -191,21 +192,23 @@ public sealed partial class MacroTests
 
             public func Main() -> int32
             {
-                int32 a = $pubAdd(1, 2);
-                int32 b = $MacroLib::LibMacros.pubAdd(3, 4);
-                int32 c = $LocalNs.localMul(2, 5);
+                let a: int32 = $pubAdd(1, 2);
+                let b: int32 = $LibAlias::LibMacros.pubAdd(3, 4);
+                let c: int32 = $LocalNs.localMul(2, 5);
                 return a + b + c;
             }
-            """, "App.mh", referencedCompilations: [libCompilation]);
+            """, "App.mh", options: new CompilationOptions { ReferencedAliases = ["global,LibAlias"] }, referencedCompilations: [libCompilation]);
 
         Assert.False(okApp.HasErrors, string.Join("\n", okApp.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
 
         var badAccess = Compilation.FromSource($$"""
+            extern alias LibAlias;
+
             public func Main() -> int32
             {
-                return $MacroLib::LibMacros.internalOnly(1i32);
+                return $LibAlias::LibMacros.internalOnly(1i32);
             }
-            """, "BadApp.mh", referencedCompilations: [libCompilation]);
+            """, "BadApp.mh", options: new CompilationOptions { ReferencedAliases = ["LibAlias"] }, referencedCompilations: [libCompilation]);
 
         Assert.True(badAccess.HasErrors);
         Assert.Contains(badAccess.Diagnostics, d => d.Code == "MH0605");
@@ -221,16 +224,16 @@ public sealed partial class MacroTests
 
             public struct Host
             {
-                public int32 Field = $one;
+                public Field: int32 = $one;
             }
 
-            public func Test(int32 x) -> int32
+            public func Test(x: int32) -> int32
             {
-                int32 y = if (x == $one) $one else $one;
-                int32 m = match (x) {
+                let y: int32 = if (x == $one) $one else $one;
+                let m: int32 = match (x) {
                     _ => $one
                 };
-                var fn = (int32 p) -> int32 => p + $one;
+                let fn = (p: int32) -> int32 => p + $one;
                 return y + m + fn($one);
             }
             """);
@@ -244,7 +247,7 @@ public sealed partial class MacroTests
         var compilation = Compilation.FromSource($$"""
             {{ConstantFoldingTests.ConstantFoldingPrelude}}
 
-            public interface Neg<T> { [OperatorFunction("UnaryNegation")] func Neg(this) -> T; }
+            public trait Neg<T> { [OperatorFunction("UnaryNegation")] func Neg(this) -> T; }
             public extension int32 : Neg<int32>
             {
                 func Neg.Neg(this) -> int32 { return 0 - this; }
@@ -252,8 +255,8 @@ public sealed partial class MacroTests
 
             public macro $abs {
                 ($x: expr) => {
-                    int32 __v = $x;
-                    mut int32 __result = __v;
+                    let __v: int32 = $x;
+                    let mut __result: int32 = __v;
                     if (__v < 0) { __result = -__v; }
                     __result
                 };
@@ -261,7 +264,7 @@ public sealed partial class MacroTests
 
             public func Test() -> int32
             {
-                int32 absVal = $abs(-7i32);
+                let absVal: int32 = $abs(-7i32);
                 return absVal;
             }
             """);

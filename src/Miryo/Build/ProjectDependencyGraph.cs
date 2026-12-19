@@ -22,48 +22,124 @@ public sealed class ProjectDependencyGraph
     public IReadOnlyList<IReadOnlyList<MahoProject>> Tiers { get; }
 
     /// <summary>
-    /// Builds the dependency graph for <paramref name="projects"/>, validates acyclicity, and computes
-    /// topological execution tiers.
+    /// Builds the dependency graph for <paramref name="projects"/>, optionally loading out-of-workspace
+    /// referenced <c>.mhpr</c> projects from disk, validates acyclicity, and computes topological tiers.
     /// </summary>
-    public ProjectDependencyGraph(IEnumerable<MahoProject> projects)
+    public ProjectDependencyGraph(IEnumerable<MahoProject> projects, bool resolveExternalReferences = false)
     {
-        AllProjects = [.. projects];
+        var all = new List<MahoProject>(projects);
 
-        foreach (var project in AllProjects)
+        foreach (var project in all)
         {
             string canonicalPath = Path.GetFullPath(project.ProjectFilePath);
             projectsByPath[canonicalPath] = project;
             projectsByName.TryAdd(project.ProjectName, project);
+        }
+
+        if (resolveExternalReferences)
+            ExpandExternalDependencies(all);
+
+        AllProjects = all;
+
+        foreach (var project in AllProjects)
+        {
             directDependencies[project] = [];
             directDependents[project] = [];
         }
 
         foreach (var project in AllProjects)
         {
-            foreach (string refSpec in project.ProjectsReferenced)
+            foreach (string resolvedPath in EnumerateResolvedReferencePaths(project))
             {
-                MiryoBuildSystem.ParseReferenceSpec(refSpec, out _, out string refPath);
-                string resolvedPath = Path.IsPathRooted(refPath)
-                    ? Path.GetFullPath(refPath)
-                    : Path.GetFullPath(Path.Combine(project.ProjectDirectory, refPath));
-
-                if (Directory.Exists(resolvedPath))
-                {
-                    string? innerFile = MiryoBuildSystem.FindProjectFile(resolvedPath);
-                    if (innerFile != null)
-                        resolvedPath = innerFile;
-                }
-
                 if (projectsByPath.TryGetValue(resolvedPath, out var referencedProject))
                 {
-                    directDependencies[project].Add(referencedProject);
-                    directDependents[referencedProject].Add(project);
+                    if (directDependencies[project].Add(referencedProject))
+                        directDependents[referencedProject].Add(project);
                 }
             }
         }
 
         DetectCycles();
         Tiers = ComputeTiers(AllProjects);
+    }
+
+    /// <summary>
+    /// Builds a complete dependency graph rooted at a single project by recursively loading
+    /// all referenced <c>.mhpr</c> dependencies on disk, validating acyclicity, and computing tiers.
+    /// </summary>
+    public static ProjectDependencyGraph BuildFromRoot(MahoProject rootProject)
+    {
+        ArgumentNullException.ThrowIfNull(rootProject);
+        var loaded = new Dictionary<string, MahoProject>(StringComparer.OrdinalIgnoreCase);
+        var queue = new Queue<MahoProject>();
+
+        string rootPath = Path.GetFullPath(rootProject.ProjectFilePath);
+        loaded[rootPath] = rootProject;
+        queue.Enqueue(rootProject);
+
+        while (queue.Count > 0)
+        {
+            var current = queue.Dequeue();
+            foreach (string resolvedPath in EnumerateResolvedReferencePaths(current))
+            {
+                if (loaded.ContainsKey(resolvedPath))
+                    continue;
+
+                if (!File.Exists(resolvedPath))
+                    throw new FileNotFoundException($"Referenced project not found: {resolvedPath}", resolvedPath);
+
+                var depProject = MiryoBuildSystem.LoadProject(resolvedPath);
+                loaded[resolvedPath] = depProject;
+                queue.Enqueue(depProject);
+            }
+        }
+
+        return new ProjectDependencyGraph(loaded.Values, resolveExternalReferences: false);
+    }
+
+    /// <summary> Recursively loads referenced <c>.mhpr</c> files outside the initial workspace project list when present on disk. </summary>
+    private void ExpandExternalDependencies(List<MahoProject> all)
+    {
+        var queue = new Queue<MahoProject>(all);
+        while (queue.Count > 0)
+        {
+            var current = queue.Dequeue();
+            foreach (string resolvedPath in EnumerateResolvedReferencePaths(current))
+            {
+                if (projectsByPath.ContainsKey(resolvedPath))
+                    continue;
+
+                if (!File.Exists(resolvedPath))
+                    continue;
+
+                var externalProject = MiryoBuildSystem.LoadProject(resolvedPath);
+                projectsByPath[resolvedPath] = externalProject;
+                projectsByName.TryAdd(externalProject.ProjectName, externalProject);
+                all.Add(externalProject);
+                queue.Enqueue(externalProject);
+            }
+        }
+    }
+
+    /// <summary> Enumerates resolved canonical target paths for all project references declared on <paramref name="project"/>. </summary>
+    private static IEnumerable<string> EnumerateResolvedReferencePaths(MahoProject project)
+    {
+        if (project.References.Count > 0)
+        {
+            foreach (var refEntry in project.References)
+            {
+                if (!string.IsNullOrWhiteSpace(refEntry.Path))
+                    yield return MiryoBuildSystem.ResolveProjectReferencePath(project.ProjectDirectory, refEntry.Path);
+            }
+            yield break;
+        }
+
+        foreach (string refSpec in project.ProjectsReferenced)
+        {
+            MiryoBuildSystem.ParseReferenceSpec(refSpec, out _, out string refPath);
+            if (!string.IsNullOrWhiteSpace(refPath))
+                yield return MiryoBuildSystem.ResolveProjectReferencePath(project.ProjectDirectory, refPath);
+        }
     }
 
     /// <summary>

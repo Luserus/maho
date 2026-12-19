@@ -8,19 +8,19 @@ namespace Maho.Tests.Semantics;
 public sealed class ScopedConformanceAndModuleResolutionTests
 {
     private const string SharedIfaceModule = CompilerTestBed.FullPrelude + """
-        public unsealed interface Bar
+        public unsealed trait Bar
         {
             func Baz(this&) -> int32;
         }
 
         public struct Foo
         {
-            public int32 v;
+            public v: int32;
         }
 
-        public struct Holder<T : Bar>
+        public struct Holder<T> where T : Bar
         {
-            public int32 tag;
+            public tag: int32;
         }
         """;
 
@@ -28,14 +28,14 @@ public sealed class ScopedConformanceAndModuleResolutionTests
     public void DefaultBaseListVisibility_IsPublic_AcrossModules()
     {
         var modA = Compilation.FromSource(CompilerTestBed.FullPrelude + """
-            public interface Greetable
+            public trait Greetable
             {
                 func Greet(this&) -> int32;
             }
 
             public struct Person : Greetable
             {
-                public int32 id;
+                public id: int32;
                 public func Greet(this&) -> int32 { return this->id; }
             }
             """,
@@ -45,14 +45,14 @@ public sealed class ScopedConformanceAndModuleResolutionTests
         Assert.False(modA.HasErrors);
 
         var modB = Compilation.FromSource("""
-            public func ReadGreeting(Greetable& g) -> int32
+            public func ReadGreeting(g: Greetable&) -> int32
             {
                 return g->Greet();
             }
 
             public func Run() -> int32
             {
-                Person p = new Person { id = 42 };
+                let p: Person = new Person { id = 42 };
                 return ReadGreeting(&p);
             }
             """,
@@ -64,10 +64,10 @@ public sealed class ScopedConformanceAndModuleResolutionTests
     }
 
     [Fact]
-    public void SingleDefinitionDuplicateInterface_ReportsMH0565()
+    public void SingleDefinitionDuplicateTrait_ReportsMH0565()
     {
         var onStruct = Compilation.FromSource(CompilerTestBed.FullPrelude + """
-            public interface Bar { func Baz(this&) -> int32; }
+            public trait Bar { func Baz(this&) -> int32; }
 
             public struct Foo : private Bar, public Bar
             {
@@ -93,7 +93,7 @@ public sealed class ScopedConformanceAndModuleResolutionTests
     public void MultipleNonPrivateConformancesInSameModule_ReportMH0565()
     {
         var structAndExt = Compilation.FromSource(CompilerTestBed.FullPrelude + """
-            public interface Bar { func Baz(this&) -> int32; }
+            public trait Bar { func Baz(this&) -> int32; }
 
             public struct Foo : Bar
             {
@@ -129,7 +129,7 @@ public sealed class ScopedConformanceAndModuleResolutionTests
     public void MultipleSeparatePrivateExtensions_CoexistWithDistinctSemanticConformances()
     {
         var compilation = Compilation.FromSource(SharedIfaceModule + """
-            public func Consume(Bar& b) -> int32 { return b->Baz(); }
+            public func Consume(b: Bar&) -> int32 { return b->Baz(); }
 
             public extension Foo : private Bar
             {
@@ -152,7 +152,7 @@ public sealed class ScopedConformanceAndModuleResolutionTests
         var barSym = compilation.Context.TypeSymbols.Single(t => t.Name.Text == "Bar");
         var barHandle = ResolutionContext.GetHandle(barSym);
         var fooConfs = compilation.Context.Conformances
-            .Where(c => c.TargetType.ToDisplayString(compilation.Context) == "Foo" && c.InterfaceHandle == barHandle)
+            .Where(c => c.TargetType.ToDisplayString(compilation.Context) == "Foo" && c.TraitHandle == barHandle)
             .ToList();
         Assert.Equal(2, fooConfs.Count);
         Assert.NotSame(fooConfs[0], fooConfs[1]);
@@ -165,15 +165,15 @@ public sealed class ScopedConformanceAndModuleResolutionTests
     public void PrivateConformance_StrictlyBodyScoped_ShadowsOuterAndRejectsOutside_MH0566()
     {
         var shadowsOuter = Compilation.FromSource(CompilerTestBed.FullPrelude + """
-            public interface Bar { func Baz(this&) -> int32; }
+            public trait Bar { func Baz(this&) -> int32; }
 
             public struct Foo : Bar
             {
-                public int32 v;
+                public v: int32;
                 func Bar.Baz(this&) -> int32 { return 1; }
             }
 
-            public func TakeBar(Bar& b) -> int32 { return b->Baz(); }
+            public func TakeBar(b: Bar&) -> int32 { return b->Baz(); }
 
             public extension Foo : private Bar
             {
@@ -186,7 +186,7 @@ public sealed class ScopedConformanceAndModuleResolutionTests
 
             public func OutsidePublic() -> int32
             {
-                Foo f = new Foo { v = 0 };
+                let f: Foo = new Foo { v = 0 };
                 return TakeBar(&f);
             }
             """,
@@ -197,7 +197,7 @@ public sealed class ScopedConformanceAndModuleResolutionTests
         var barSym = shadowsOuter.Context.TypeSymbols.Single(t => t.Name.Text == "Bar");
         var barHandle = ResolutionContext.GetHandle(barSym);
         var fooConfs = shadowsOuter.Context.Conformances
-            .Where(c => c.TargetType.ToDisplayString(shadowsOuter.Context) == "Foo" && c.InterfaceHandle == barHandle)
+            .Where(c => c.TargetType.ToDisplayString(shadowsOuter.Context) == "Foo" && c.TraitHandle == barHandle)
             .ToList();
         Assert.Equal(2, fooConfs.Count);
         var publicConf = fooConfs.Single(c => c.Accessibility == Accessibility.Public);
@@ -208,7 +208,7 @@ public sealed class ScopedConformanceAndModuleResolutionTests
         Assert.Contains(publicConf, boundConfs);
 
         var outsideInaccessible = Compilation.FromSource(SharedIfaceModule + """
-            public func TakeBar(Bar& b) -> int32 { return b->Baz(); }
+            public func TakeBar(b: Bar&) -> int32 { return b->Baz(); }
 
             public extension Foo : private Bar
             {
@@ -217,7 +217,7 @@ public sealed class ScopedConformanceAndModuleResolutionTests
 
             public func Run() -> int32
             {
-                Foo f = new Foo { v = 0 };
+                let f: Foo = new Foo { v = 0 };
                 return TakeBar(&f);
             }
             """);
@@ -227,10 +227,10 @@ public sealed class ScopedConformanceAndModuleResolutionTests
     }
 
     [Fact]
-    public void LowerVisibilityConformanceReturn_WithoutDyn_Succeeds_WhileDynOnInterface_ReportsMH0583()
+    public void LowerVisibilityConformanceReturn_WithoutDyn_Succeeds_WhileDynOnTrait_ReportsMH0583()
     {
         var validReturn = Compilation.FromSource(CompilerTestBed.FullPrelude + """
-            public interface Bar { func Baz(this&) -> int32; }
+            public trait Bar { func Baz(this&) -> int32; }
 
             public struct Foo : Bar
             {
@@ -249,8 +249,8 @@ public sealed class ScopedConformanceAndModuleResolutionTests
 
         Assert.False(validReturn.HasErrors, string.Join("\n", validReturn.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
 
-        var badDynOnInterface = Compilation.FromSource(CompilerTestBed.FullPrelude + """
-            public interface Bar { func Baz(this&) -> int32; }
+        var badDynOnTrait = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+            public trait Bar { func Baz(this&) -> int32; }
 
             public struct Foo : Bar
             {
@@ -268,16 +268,16 @@ public sealed class ScopedConformanceAndModuleResolutionTests
             }
             """);
 
-        Assert.True(badDynOnInterface.HasErrors);
-        Assert.Contains(badDynOnInterface.Diagnostics, d => d.Code == "MH0583");
+        Assert.True(badDynOnTrait.HasErrors);
+        Assert.Contains(badDynOnTrait.Diagnostics, d => d.Code == "MH0583");
     }
 
     [Fact]
     public void CrossModuleConformances_InternalIsolated_AndPublicDisambiguatedWithModuleQualifier()
     {
         var baseTypes = Compilation.FromSource(SharedIfaceModule + """
-            public func TakeBar(Bar& b) -> int32 { return b->Baz(); }
-            public func Pick<T : Bar>(T& item) -> int32 { return 1; }
+            public func TakeBar(b: Bar&) -> int32 { return b->Baz(); }
+            public func Pick<T>(item: T&) -> int32 where T : Bar { return 1; }
             """,
             "Core.mh",
             new CompilationOptions { ModuleName = "Core" });
@@ -291,7 +291,7 @@ public sealed class ScopedConformanceAndModuleResolutionTests
 
             public func RunA() -> int32
             {
-                Foo f = new Foo { v = 1 };
+                let f: Foo = new Foo { v = 1 };
                 return TakeBar(&f);
             }
             """,
@@ -308,7 +308,7 @@ public sealed class ScopedConformanceAndModuleResolutionTests
 
             public func RunB() -> int32
             {
-                Foo f = new Foo { v = 2 };
+                let f: Foo = new Foo { v = 2 };
                 return TakeBar(&f);
             }
             """,
@@ -342,7 +342,7 @@ public sealed class ScopedConformanceAndModuleResolutionTests
         var modCAmbiguous = Compilation.FromSource("""
             public func Run() -> int32
             {
-                Foo f = new Foo { v = 0 };
+                let f: Foo = new Foo { v = 0 };
                 return TakeBar(&f);
             }
             """,
@@ -354,23 +354,30 @@ public sealed class ScopedConformanceAndModuleResolutionTests
         Assert.Contains(modCAmbiguous.Diagnostics, d => d.Code == "MH0567");
 
         var modCDisambig = Compilation.FromSource("""
+            extern alias ModPubA;
+            extern alias ModPubB;
+
             public struct PairHolders
             {
-                public Holder<Foo as ModPubA::Bar> first;
-                public Holder<Foo as ModPubB::Bar> second;
+                public first: Holder<Foo as ModPubA::Bar>;
+                public second: Holder<Foo as ModPubB::Bar>;
             }
 
             public func Run() -> int32
             {
-                Foo f = new Foo { v = 0 };
-                int32 a = (f as ModPubA::Bar).Baz();
-                int32 b = TakeBar(&f as ModPubB::Bar&);
-                int32 c = Pick::<Foo as ModPubA::Bar>(&f);
+                let f: Foo = new Foo { v = 0 };
+                let a: int32 = (f as ModPubA::Bar).Baz();
+                let b: int32 = TakeBar(&f as ModPubB::Bar&);
+                let c: int32 = Pick::<Foo as ModPubA::Bar>(&f);
                 return a;
             }
             """,
             "ModC.mh",
-            new CompilationOptions { ModuleName = "ModC" },
+            new CompilationOptions
+            {
+                ModuleName = "ModC",
+                ReferencedAliases = ["global", "global,ModPubA", "global,ModPubB"]
+            },
             referencedCompilations: [baseTypes, modPubA, modPubB]);
 
         Assert.False(modCDisambig.HasErrors, string.Join("\n", modCDisambig.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
@@ -389,7 +396,7 @@ public sealed class ScopedConformanceAndModuleResolutionTests
 
             public func Run() -> int32
             {
-                Foo f = new Foo { v = 0 };
+                let f: Foo = new Foo { v = 0 };
                 return TakeBar(&f);
             }
             """,
@@ -423,7 +430,7 @@ public sealed class ScopedConformanceAndModuleResolutionTests
             new CompilationOptions { ModuleName = "SameMod" },
             referencedCompilations: [stdMod]);
 
-        var clash = Compilation.FromSource("""
+        var noImplicitModuleQual = Compilation.FromSource("""
             public func Test() -> int32
             {
                 return SameMod::Shared();
@@ -433,29 +440,28 @@ public sealed class ScopedConformanceAndModuleResolutionTests
             new CompilationOptions { ModuleName = "Consumer" },
             referencedCompilations: [stdMod, modDupOne, modDupTwo]);
 
-        Assert.True(clash.HasErrors);
-        Assert.Contains(clash.Diagnostics, d => d.Code == "MH0575");
+        Assert.True(noImplicitModuleQual.HasErrors);
 
         var aliased = Compilation.FromSource("""
-            extern using LibOne;
-            extern using LibTwo;
+            extern alias LibOne;
+            extern alias LibTwo;
 
             public struct SameMod
             {
-                public int32 localField;
+                public localField: int32;
             }
 
             public func LocalHelper() -> int32 { return 99; }
 
             public func Test() -> int32
             {
-                SameMod local = new SameMod { localField = 3 };
-                int32 LocalHelper = 1;
-                int32 a = SameMod::OnlyOne();
-                int32 b = SameMod::OnlyTwo();
-                int32 s1 = LibOne::Shared();
-                int32 s2 = LibTwo::Shared();
-                int32 g = global::LocalHelper();
+                let local: SameMod = new SameMod { localField = 3 };
+                let LocalHelper: int32 = 1;
+                let a: int32 = LibOne::OnlyOne();
+                let b: int32 = LibTwo::OnlyTwo();
+                let s1: int32 = LibOne::Shared();
+                let s2: int32 = LibTwo::Shared();
+                let g: int32 = global::LocalHelper();
                 return LocalHelper;
             }
             """,
@@ -467,15 +473,89 @@ public sealed class ScopedConformanceAndModuleResolutionTests
             },
             referencedCompilations: [stdMod, modDupOne, modDupTwo]);
 
-        Assert.False(aliased.HasErrors);
+        Assert.False(aliased.HasErrors, string.Join("\n", aliased.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
 
-        var badExternUsing = Compilation.FromSource(CompilerTestBed.FullPrelude + """
-            extern using NonExistent;
+        var isolatedCheck = Compilation.FromSource("""
+            public func Test() -> int32
+            {
+                return global::Shared();
+            }
+            """,
+            "Isolated.mh",
+            new CompilationOptions
+            {
+                ModuleName = "Isolated",
+                ReferencedAliases = [null, "LibOne", "LibTwo"]
+            },
+            referencedCompilations: [stdMod, modDupOne, modDupTwo]);
+
+        Assert.True(isolatedCheck.HasErrors);
+
+        var badExternAlias = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+            extern alias NonExistent;
             public func Test() -> () {}
             """);
 
-        Assert.True(badExternUsing.HasErrors);
-        Assert.Contains(badExternUsing.Diagnostics, d => d.Code == "MH0576");
+        Assert.True(badExternAlias.HasErrors);
+        Assert.Contains(badExternAlias.Diagnostics, d => d.Code == "MH0576");
+    }
+
+    [Fact]
+    public void OptionA_AliasedProject_IsolatesCollidingNamespacesAndMacros_AndAllowsUsingAliasNs()
+    {
+        var stdMod = Compilation.FromSource(CompilerTestBed.FullPrelude,
+            "Std.mh",
+            new CompilationOptions { ModuleName = "Std" });
+
+        var v1 = Compilation.FromSource("""
+            namespace SharedNs
+            {
+                public struct Item { public v: int32; }
+                public macro $Tag { () => 1; }
+            }
+            """,
+            "V1.mh",
+            new CompilationOptions { ModuleName = "Colliding" },
+            referencedCompilations: [stdMod]);
+        Assert.False(v1.HasErrors);
+
+        var v2 = Compilation.FromSource("""
+            namespace SharedNs
+            {
+                public struct Item { public v: int32; }
+                public macro $Tag { () => 2; }
+            }
+            """,
+            "V2.mh",
+            new CompilationOptions { ModuleName = "Colliding" },
+            referencedCompilations: [stdMod]);
+        Assert.False(v2.HasErrors);
+
+        var app = Compilation.FromSource("""
+            extern alias V2;
+
+            namespace ConsumerV1
+            {
+                using SharedNs;
+                public func ReadV1() -> Item { return new Item { v = $Tag() }; }
+            }
+
+            namespace ConsumerV2
+            {
+                using V2::SharedNs;
+                public func ReadV2() -> Item { return new Item { v = $Tag() }; }
+                public func DirectV2() -> V2::SharedNs.Item { return new V2::SharedNs.Item { v = $V2::SharedNs.Tag() }; }
+            }
+            """,
+            "App.mh",
+            new CompilationOptions
+            {
+                ModuleName = "App",
+                ReferencedAliases = [null, null, "V2"]
+            },
+            referencedCompilations: [stdMod, v1, v2]);
+
+        Assert.False(app.HasErrors, string.Join("\n", app.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
     }
 
     [Fact]
@@ -493,27 +573,27 @@ public sealed class ScopedConformanceAndModuleResolutionTests
     }
 
     [Fact]
-    public void ClosedModifier_NonInterfaceInheritanceRules_EnforcedSameModuleAndCrossModule()
+    public void ClosedModifier_NonTraitInheritanceRules_EnforcedSameModuleAndCrossModule()
     {
         var libMod = Compilation.FromSource(CompilerTestBed.FullPrelude + """
             public struct SealedBase
             {
-                public int32 a;
+                public a: int32;
             }
 
             public closed struct ClosedBase
             {
-                public int32 b;
+                public b: int32;
             }
 
             public unsealed struct UnsealedBase
             {
-                public int32 c;
+                public c: int32;
             }
 
             public struct SameModDerivedFromClosed : ClosedBase
             {
-                public int32 d;
+                public d: int32;
             }
             """,
             "LibMod.mh",
@@ -524,12 +604,12 @@ public sealed class ScopedConformanceAndModuleResolutionTests
         var sameModSealedViolation = Compilation.FromSource(CompilerTestBed.FullPrelude + """
             public struct SealedBase
             {
-                public int32 a;
+                public a: int32;
             }
 
             public struct DerivedFromSealed : SealedBase
             {
-                public int32 b;
+                public b: int32;
             }
             """,
             "SameModViolation.mh",
@@ -541,7 +621,7 @@ public sealed class ScopedConformanceAndModuleResolutionTests
         var crossModValid = Compilation.FromSource("""
             public struct ExtFromUnsealed : UnsealedBase
             {
-                public int32 x;
+                public x: int32;
             }
             """,
             "CrossModValid.mh",
@@ -553,12 +633,12 @@ public sealed class ScopedConformanceAndModuleResolutionTests
         var crossModViolations = Compilation.FromSource("""
             public struct ExtFromSealed : SealedBase
             {
-                public int32 x;
+                public x: int32;
             }
 
             public struct ExtFromClosed : ClosedBase
             {
-                public int32 y;
+                public y: int32;
             }
             """,
             "CrossModViolations.mh",
@@ -571,20 +651,20 @@ public sealed class ScopedConformanceAndModuleResolutionTests
     }
 
     [Fact]
-    public void ClosedModifier_InterfaceDefaultsRedundantClosedAndCrossModule_BehaveAsSpecified()
+    public void ClosedModifier_TraitDefaultsRedundantClosedAndCrossModule_BehaveAsSpecified()
     {
         var libMod = Compilation.FromSource(CompilerTestBed.FullPrelude + """
-            public interface DefaultClosedIface
+            public trait DefaultClosedIface
             {
                 func Foo(this&) -> int32;
             }
 
-            public closed interface RedundantClosedIface
+            public closed trait RedundantClosedIface
             {
                 func Bar(this&) -> int32;
             }
 
-            public unsealed interface OpenIface
+            public unsealed trait OpenIface
             {
                 func Baz(this&) -> int32;
             }
@@ -597,7 +677,7 @@ public sealed class ScopedConformanceAndModuleResolutionTests
 
             public struct ExtTarget
             {
-                public int32 v;
+                public v: int32;
             }
 
             public extension ExtTarget : DefaultClosedIface, RedundantClosedIface
@@ -609,12 +689,12 @@ public sealed class ScopedConformanceAndModuleResolutionTests
             "LibIfaceMod.mh",
             new CompilationOptions { ModuleName = "LibIfaceMod" });
 
-        // Redundant 'closed' on an interface must produce zero diagnostics (neither errors nor warnings).
+        // Redundant 'closed' on an trait must produce zero diagnostics (neither errors nor warnings).
         Assert.False(libMod.HasErrors, string.Join("\n", libMod.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
         Assert.Empty(libMod.Diagnostics);
 
         var crossModOpenOk = Compilation.FromSource("""
-            public interface SubOpen : OpenIface
+            public trait SubOpen : OpenIface
             {
                 func Extra(this&) -> int32;
             }
@@ -626,7 +706,7 @@ public sealed class ScopedConformanceAndModuleResolutionTests
 
             public struct CrossTarget
             {
-                public int32 n;
+                public n: int32;
             }
 
             public extension CrossTarget : OpenIface
@@ -646,7 +726,7 @@ public sealed class ScopedConformanceAndModuleResolutionTests
                 func DefaultClosedIface.Foo(this&) -> int32 { return 1; }
             }
 
-            public interface BadSubIface : RedundantClosedIface;
+            public trait BadSubIface : RedundantClosedIface;
 
             public extension CrossExtTarget : DefaultClosedIface
             {
@@ -655,7 +735,7 @@ public sealed class ScopedConformanceAndModuleResolutionTests
 
             public struct CrossExtTarget
             {
-                public int32 q;
+                public q: int32;
             }
             """,
             "CrossModClosedFail.mh",
@@ -683,12 +763,12 @@ public sealed class ScopedConformanceAndModuleResolutionTests
 
             public struct Point
             {
-                public int32 x;
+                public x: int32;
             }
 
             public func UseContextualClosed() -> int32
             {
-                int32 closed = 42;
+                let closed: int32 = 42;
                 return closed;
             }
             """,
@@ -699,7 +779,7 @@ public sealed class ScopedConformanceAndModuleResolutionTests
         Assert.False(validConsumer.HasErrors, string.Join("\n", validConsumer.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
 
         var badExplicitIntrinsics = Compilation.FromSource("""
-            public struct BadVal : ValType;
+            public struct BadVal : Struct;
             public struct BadStruct : Struct;
             public struct BadEnum : Enum;
             public struct BadSized : Sized;

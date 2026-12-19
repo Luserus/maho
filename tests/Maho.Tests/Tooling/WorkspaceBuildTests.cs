@@ -334,9 +334,10 @@ public sealed class WorkspaceBuildTests
             Assert.Equal(0, exitCode);
             string output = swOut.ToString();
 
-            // Verify header
+            // Verify header (defaults to relative paths)
             Assert.Contains("Building workspace 'MahoSuite' (3 projects)", output);
-            Assert.Contains($"From: {wsFile}", output);
+            Assert.Contains($"From: {Path.GetFileName(wsFile)}", output);
+            Assert.DoesNotContain($"From: {wsFile}", output);
 
             // Verify tier indexed building
             Assert.Contains("[1/2] Building 'Lib' (Tier 0)...", output);
@@ -497,7 +498,7 @@ public sealed class WorkspaceBuildTests
 
             // Verify BadLib built and failed
             Assert.Contains("[1/2] Building 'BadLib' (Tier 0)...", output);
-            Assert.Contains("Errors: 9, Warnings: 0", output);
+            Assert.Contains("Errors: 6, Warnings: 0", output);
 
             // Verify GoodApp skipped due to BadLib
             Assert.Contains("[2/2] Skipping 'GoodApp' (Tier 1) due to failure in 'BadLib'", output);
@@ -505,7 +506,7 @@ public sealed class WorkspaceBuildTests
             // Verify summary stats
             Assert.Contains("workspace build failed", output);
             Assert.Contains("succeeded: 0, skipped: 1, failed: 1", output);
-            Assert.Contains("errors: 9, warnings: 0", output);
+            Assert.Contains("errors: 6, warnings: 0", output);
 
             // Verify diagnostics block displayed at the end with project path
             Assert.Contains("compiler errors in '", errOutput);

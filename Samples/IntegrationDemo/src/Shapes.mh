@@ -1,14 +1,14 @@
-// Interface hierarchy for geometric shapes.
+// Trait hierarchy for geometric shapes.
 // Demonstrates: interfaces, dyn trait objects, this generic params,
-// default interface methods, explicit interface implementations,
+// default trait methods, explicit trait implementations,
 // ExplicitCast, enum as sum type.
 using Std;
 
 namespace Demo;
 
 
-// Core shape interface: every shape has an area and perimeter.
-public interface Shape
+// Core shape trait: every shape has an area and perimeter.
+public trait Shape
 {
     func Area(this&) -> Int32;
     func Perimeter(this&) -> Int32;
@@ -21,16 +21,16 @@ public interface Shape
 }
 
 // A shape that can be scaled.
-public interface Scalable
+public trait Scalable
 {
-    func Scale(this mut&, Int32 factor) -> ();
+    func Scale(this mut&, factor: Int32) -> ();
 }
 
 // Rectangle: concrete shape.
 public struct Rect : Shape, Scalable
 {
-    public Int32 width;
-    public Int32 height;
+    public width: Int32;
+    public height: Int32;
 
     public func Area(this&) -> Int32
     {
@@ -47,7 +47,7 @@ public struct Rect : Shape, Scalable
         return 1;
     }
 
-    func Scalable.Scale(this mut&, Int32 factor) -> ()
+    func Scalable.Scale(this mut&, factor: Int32) -> ()
     {
         this->width = this->width * factor;
         this->height = this->height * factor;
@@ -63,7 +63,7 @@ public struct Rect : Shape, Scalable
 // Square: derived from Rect with equal sides.
 public struct Square : Shape, Scalable
 {
-    public Int32 side;
+    public side: Int32;
 
     public func Area(this&) -> Int32
     {
@@ -80,7 +80,7 @@ public struct Square : Shape, Scalable
         return 2;
     }
 
-    func Scalable.Scale(this mut&, Int32 factor) -> ()
+    func Scalable.Scale(this mut&, factor: Int32) -> ()
     {
         this->side = this->side * factor;
     }
@@ -89,7 +89,7 @@ public struct Square : Shape, Scalable
 // Circle: another concrete shape.
 public struct Circle : Shape
 {
-    public Int32 radius;
+    public radius: Int32;
 
     public func Area(this&) -> Int32
     {
@@ -118,9 +118,9 @@ public enum ShapeCategory
 }
 
 // Utility function working with dyn Shape& trait objects.
-public func ClassifyShape(Shape& shape) -> ShapeCategory
+public func ClassifyShape(shape: Shape&) -> ShapeCategory
 {
-    Int32 kind = shape->Kind();
+    let kind: Int32 = shape->Kind();
     return match (kind == 1)
     {
         true => ShapeCategory.Rectangular,
@@ -129,7 +129,7 @@ public func ClassifyShape(Shape& shape) -> ShapeCategory
 }
 
 // Generic function constrained on Shape: computes combined area of two shapes.
-public func CombinedArea<S1, S2>(S1& a, S2& b) -> Int32
+public func CombinedArea<S1, S2>(a: S1&, b: S2&) -> Int32
     where S1 : Shape where S2 : Shape
 {
     return a->Area() + b->Area();

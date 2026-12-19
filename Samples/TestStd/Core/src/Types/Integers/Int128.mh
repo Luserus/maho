@@ -1,0 +1,65 @@
+namespace Std;
+
+[IntrinsicType("Int128")]
+public struct Int128 : Addition<Int128, Int128>,
+                Subtraction<Int128, Int128>,
+                Multiplication<Int128, Int128>,
+                Division<Int128, Int128>,
+                Remainder<Int128, Int128>,
+                BitwiseAnd<Int128, Int128>,
+                BitwiseOr<Int128, Int128>,
+                BitwiseXor<Int128, Int128>,
+                LeftShift<Int128, Int128>,
+                RightShift<Int128, Int128>,
+                Equality<Bool, Int128>,
+                Inequality<Bool, Int128>,
+                LessThan<Bool, Int128>,
+                LessThanOrEqual<Bool, Int128>,
+                GreaterThan<Bool, Int128>,
+                GreaterThanOrEqual<Bool, Int128>,
+                UnaryNegation<Int128>,
+                UnaryPositive<Int128>,
+                BitwiseNot<Int128>
+{
+    [IntrinsicFunction("Int128.Add(Int128, Int128)")]
+    func Addition.Add(this, rhs: Int128) -> Int128;
+    [IntrinsicFunction("Int128.Subtract(Int128, Int128)")]
+    func Subtraction.Subtract(this, rhs: Int128) -> Int128;
+    [IntrinsicFunction("Int128.Multiply(Int128, Int128)")]
+    func Multiplication.Multiply(this, rhs: Int128) -> Int128;
+    [IntrinsicFunction("Int128.Divide(Int128, Int128)")]
+    func Division.Divide(this, rhs: Int128) -> Int128;
+    [IntrinsicFunction("Int128.Remainder(Int128, Int128)")]
+    func Remainder.Remainder(this, rhs: Int128) -> Int128;
+    [IntrinsicFunction("Int128.BitwiseAnd(Int128, Int128)")]
+    func BitwiseAnd.BitwiseAnd(this, rhs: Int128) -> Int128;
+    [IntrinsicFunction("Int128.BitwiseOr(Int128, Int128)")]
+    func BitwiseOr.BitwiseOr(this, rhs: Int128) -> Int128;
+    [IntrinsicFunction("Int128.BitwiseXor(Int128, Int128)")]
+    func BitwiseXor.BitwiseXor(this, rhs: Int128) -> Int128;
+    [IntrinsicFunction("Int128.LeftShift(Int128, Int128)")]
+    func LeftShift.LeftShift(this, rhs: Int128) -> Int128;
+    [IntrinsicFunction("Int128.RightShift(Int128, Int128)")]
+    func RightShift.RightShift(this, rhs: Int128) -> Int128;
+    [IntrinsicFunction("Int128.Equality(Int128, Int128)")]
+    func Equality.Equality(this, rhs: Int128) -> Bool;
+    [IntrinsicFunction("Int128.Inequality(Int128, Int128)")]
+    func Inequality.Inequality(this, rhs: Int128) -> Bool;
+    [IntrinsicFunction("Int128.LessThan(Int128, Int128)")]
+    func LessThan.LessThan(this, rhs: Int128) -> Bool;
+    [IntrinsicFunction("Int128.LessThanOrEqual(Int128, Int128)")]
+    func LessThanOrEqual.LessThanOrEqual(this, rhs: Int128) -> Bool;
+    [IntrinsicFunction("Int128.GreaterThan(Int128, Int128)")]
+    func GreaterThan.GreaterThan(this, rhs: Int128) -> Bool;
+    [IntrinsicFunction("Int128.GreaterThanOrEqual(Int128, Int128)")]
+    func GreaterThanOrEqual.GreaterThanOrEqual(this, rhs: Int128) -> Bool;
+    [IntrinsicFunction("Int128.UnaryNegation(Int128)")]
+    func UnaryNegation.Negate(this) -> Int128;
+    [IntrinsicFunction("Int128.UnaryPositive(Int128)")]
+    func UnaryPositive.Positive(this) -> Int128;
+    [IntrinsicFunction("Int128.BitwiseNot(Int128)")]
+    func BitwiseNot.BitwiseNot(this) -> Int128;
+
+    [IntrinsicFunction("Int128.<i128>")]
+    public literal i128(v: int);
+}

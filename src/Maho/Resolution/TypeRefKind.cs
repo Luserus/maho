@@ -15,6 +15,8 @@ internal enum TypeRefKind : byte
     Pointer,
     /// <summary>Reference type (<c>T&amp;</c>).</summary>
     Reference,
+    /// <summary>Managed interior reference type (<c>ref T</c> or <c>ref mut T</c>).</summary>
+    ManagedReference,
     /// <summary>Dynamically sized slice type (<c>T[]</c>, <c>T[,]</c>).</summary>
     Slice,
     /// <summary>Fixed-size inline array type (<c>T[size]</c>).</summary>
@@ -38,5 +40,11 @@ internal enum TypeRefKind : byte
     /// <summary>Storage alias type (<c>ref T</c> or <c>mut ref T</c>).</summary>
     Alias,
     /// <summary>Lifetime argument (<c>'a</c>, <c>'static</c>).</summary>
-    Lifetime
+    Lifetime,
+    /// <summary>Variadic pack element index type (<c>TElements...[N]</c>).</summary>
+    PackIndex,
+    /// <summary>Implementing/enclosing <c>self</c> type inside an trait signature.</summary>
+    Self,
+    /// <summary>Associated type projection (<c>T.Item</c>, <c>self.Item&lt;'a&gt;</c>, or <c>(T as Iface).Item</c>).</summary>
+    AssociatedTypeProjection
 }

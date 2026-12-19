@@ -1,0 +1,128 @@
+using Std;
+using Std.Runtime;
+using Std.Memory;
+using Std.Collections;
+using Std.Text;
+
+namespace Std.IO;
+
+public struct StreamReader : Reader, Seeker, Destructor
+{
+    internal handle: NUInt;
+    internal stdKind: StreamKind;
+    internal isOpen: Bool;
+    internal ownsHandle: Bool;
+
+    func Destructor.Drop(this mut&) -> ()
+    {
+        if (this->isOpen && this->ownsHandle)
+        {
+            unsafe { SysClose(this->handle); }
+        }
+        this->isOpen = false;
+    }
+
+    internal func EnsureHandle(this mut&) -> Result<NUInt, IoError>
+    {
+        if (this->isOpen)
+            return Result<NUInt, IoError>.Ok(this->handle);
+
+        unsafe
+        {
+            let mut h: NUInt = 0;
+            let err: SysError = SysStdHandle(this->stdKind, (&h) as NUInt mut*);
+            return match (err)
+            {
+                Ok =>
+                {
+                    this->handle = h;
+                    this->isOpen = true;
+                    Result<NUInt, IoError>.Ok(h)
+                },
+                _ => Result<NUInt, IoError>.Err(new IoError { kind = err })
+            };
+        }
+    }
+
+    public func Read(this mut&, buf: UInt8[] mut&) -> Result<NUInt, IoError>
+    {
+        let hRes: Result<NUInt, IoError> = this->EnsureHandle();
+        return match (hRes)
+        {
+            Ok(h) =>
+            {
+                unsafe
+                {
+                    let mut count: NUInt = 0;
+                    let rawPtr: UInt8 mut* = buf as UInt8 mut*;
+                    let err: SysError = SysRead(h, rawPtr as Struct mut*, buf->Length, (&count) as NUInt mut*);
+                    match (err)
+                    {
+                        Ok => Result<NUInt, IoError>.Ok(count),
+                        _ => Result<NUInt, IoError>.Err(new IoError { kind = err })
+                    }
+                }
+            },
+            Err(e) => Result<NUInt, IoError>.Err(e)
+        };
+    }
+
+    public func Seek(this mut&, offset: Int64, whence: SeekWhence) -> Result<UInt64, IoError>
+    {
+        let hRes: Result<NUInt, IoError> = this->EnsureHandle();
+        return match (hRes)
+        {
+            Ok(h) =>
+            {
+                unsafe
+                {
+                    let mut pos: UInt64 = 0;
+                    let err: SysError = SysSeek(h, offset, whence, (&pos) as UInt64 mut*);
+                    match (err)
+                    {
+                        Ok => Result<UInt64, IoError>.Ok(pos),
+                        _ => Result<UInt64, IoError>.Err(new IoError { kind = err })
+                    }
+                }
+            },
+            Err(e) => Result<UInt64, IoError>.Err(e)
+        };
+    }
+
+    public func Stat(this&) -> Result<SysFileInfo, IoError>
+    {
+        if (!this->isOpen)
+            return Result<SysFileInfo, IoError>.Err(new IoError { kind = SysError.InvalidHandle });
+
+        unsafe
+        {
+            let mut info: SysFileInfo = new SysFileInfo { size = 0, modifiedUnixNanos = 0, kind = FileKind.Unknown };
+            let err: SysError = SysStatHandle(this->handle, (&info) as SysFileInfo mut*);
+            return match (err)
+            {
+                Ok => Result<SysFileInfo, IoError>.Ok(info),
+                _ => Result<SysFileInfo, IoError>.Err(new IoError { kind = err })
+            };
+        }
+    }
+
+    public func Close(this mut&) -> Result<(), IoError>
+    {
+        if (!this->isOpen)
+            return Result<(), IoError>.Ok(());
+
+        this->isOpen = false;
+        if (!this->ownsHandle)
+            return Result<(), IoError>.Ok(());
+
+        unsafe
+        {
+            let err: SysError = SysClose(this->handle);
+            return match (err)
+            {
+                Ok => Result<(), IoError>.Ok(()),
+                _ => Result<(), IoError>.Err(new IoError { kind = err })
+            };
+        }
+    }
+}

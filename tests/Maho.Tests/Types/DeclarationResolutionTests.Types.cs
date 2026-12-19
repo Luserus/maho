@@ -15,14 +15,14 @@ public sealed partial class DeclarationResolutionTests
                 public struct NestedType;
             }
 
-            using DirectGlobalAlias = GlobalType;
-            using ChainedGlobalAlias = DirectGlobalAlias;
-            using BrokenAlias = UnknownType;
+            alias DirectGlobalAlias = GlobalType;
+            alias ChainedGlobalAlias = DirectGlobalAlias;
+            alias BrokenAlias = UnknownType;
 
-            public GlobalType globalVar;
-            public Container.NestedType nestedVar;
-            public DirectGlobalAlias aliasVar;
-            public ChainedGlobalAlias chainedVar;
+            public let globalVar: GlobalType;
+            public let nestedVar: Container.NestedType;
+            public let aliasVar: DirectGlobalAlias;
+            public let chainedVar: ChainedGlobalAlias;
             """);
 
         Assert.Empty(diagnostics.Diagnostics);
@@ -117,7 +117,7 @@ public sealed partial class DeclarationResolutionTests
 
             public func Test() -> ()
             {
-                (TypeA a, TypeB b, TypeC c) = (1, 2, 3);
+                let (a, b, c): (TypeA, TypeB, TypeC) = (1, 2, 3);
             }
             """);
 
@@ -143,15 +143,15 @@ public sealed partial class DeclarationResolutionTests
         var (_, diagnostics, _, root) = CompilerTestBed.Parse("""
             public func First() -> ()
             {
-                int a = 1;
-                int b = 2;
+                let a: int = 1;
+                let b: int = 2;
             }
 
             public func Second() -> ()
             {
-                int x = 10;
-                int y = 20;
-                int z = 30;
+                let x: int = 10;
+                let y: int = 20;
+                let z: int = 30;
             }
             """);
 
@@ -195,9 +195,9 @@ public sealed partial class DeclarationResolutionTests
     {
         var (sourceText, diagnostics, _, root) = CompilerTestBed.Parse("""
             public attribute Marker;
-            public attribute Config(int value);
+            public attribute Config(value: int);
 
-            public func Foo([Marker] int a, [Config(42)] string b, int c) -> ()
+            public func Foo([Marker] a: int, [Config(42)] b: string, c: int) -> ()
             {
             }
             """);
@@ -227,17 +227,17 @@ public sealed partial class DeclarationResolutionTests
     {
         var (_, diagnostics, _, root) = CompilerTestBed.Parse("""
             public struct Int32;
-            public Int32* ptr;
-            public Int32& refVal;
-            public Int32[]& sliceRefVal;
-            public Int32[42] fixedArrVal;
-            public Int32? optVal;
-            public (Int32&)[] nestedRefSliceVal;
+            public let ptr: Int32*;
+            public let refVal: Int32&;
+            public let sliceRefVal: Int32[]&;
+            public let fixedArrVal: Int32[42];
+            public let optVal: Int32?;
+            public let nestedRefSliceVal: (Int32&)[];
 
-            public func LocalAliases(Int32[]& slRef, Int32 val)
+            public func LocalAliases(slRef: Int32[]&, val: Int32)
             {
-                &Int32[] sliceAliasLocal = *slRef;
-                &Int32 aliasLocal = val;
+                let sliceAliasLocal: &Int32[] = *slRef;
+                let aliasLocal: &Int32 = val;
             }
             """);
 
@@ -311,8 +311,8 @@ public sealed partial class DeclarationResolutionTests
         var (_, diagnostics, _, root) = CompilerTestBed.Parse("""
             public struct Int32;
             public struct String;
-            public (Int32 a, String b) pair;
-            public Int32 (x, y, z) uniform;
+            public let pair: (a: Int32, b: String);
+            public let unnamed: (Int32, Int32, Int32);
             """);
 
         Assert.Empty(diagnostics.Diagnostics);
@@ -324,7 +324,7 @@ public sealed partial class DeclarationResolutionTests
         var strHandle = ResolutionContext.GetHandle(str);
 
         var pair = Assert.Single(context.GlobalVariableSymbols, s => s.Name.ToString() == "pair");
-        var uniform = Assert.Single(context.GlobalVariableSymbols, s => s.Name.ToString() == "uniform");
+        var unnamed = Assert.Single(context.GlobalVariableSymbols, s => s.Name.ToString() == "unnamed");
 
         Assert.Equal(TypeRefKind.Tuple, pair.Type.Kind);
         Assert.True(pair.Type.IsResolved);
@@ -335,14 +335,15 @@ public sealed partial class DeclarationResolutionTests
         Assert.Equal(TypeRef.Resolved(strHandle), pairSem.Elements[1].Type);
         Assert.Equal("b", pairSem.Elements[1].Name);
 
-        Assert.Equal(TypeRefKind.Tuple, uniform.Type.Kind);
-        Assert.True(uniform.Type.IsResolved);
-        var uniformSem = Assert.IsType<TupleSemanticType>(uniform.Type.SpecialType);
-        Assert.Equal(3, uniformSem.Elements.Count);
-        Assert.All(uniformSem.Elements, e => Assert.Equal(TypeRef.Resolved(int32Handle), e.Type));
-        Assert.Equal("x", uniformSem.Elements[0].Name);
-        Assert.Equal("y", uniformSem.Elements[1].Name);
-        Assert.Equal("z", uniformSem.Elements[2].Name);
+        Assert.Equal(TypeRefKind.Tuple, unnamed.Type.Kind);
+        Assert.True(unnamed.Type.IsResolved);
+        var unnamedSem = Assert.IsType<TupleSemanticType>(unnamed.Type.SpecialType);
+        Assert.Equal(3, unnamedSem.Elements.Count);
+        Assert.All(unnamedSem.Elements, e =>
+        {
+            Assert.Equal(TypeRef.Resolved(int32Handle), e.Type);
+            Assert.Null(e.Name);
+        });
     }
 
     [Fact]
@@ -350,11 +351,11 @@ public sealed partial class DeclarationResolutionTests
     {
         var (_, diagnostics, _, root) = CompilerTestBed.Parse("""
             public struct Int32;
-            public func Process(Int32 value) -> () { }
-            public func Process(Int32* value) -> () { }
-            public func Process(Int32[]& value) -> () { }
-            public func Process((Int32&)[]& value) -> () { }
-            public func Process(Int32[10] value) -> () { }
+            public func Process(value: Int32) -> () { }
+            public func Process(value: Int32*) -> () { }
+            public func Process(value: Int32[]&) -> () { }
+            public func Process(value: (Int32&)[]&) -> () { }
+            public func Process(value: Int32[10]) -> () { }
             """);
 
         Assert.Empty(diagnostics.Diagnostics);
@@ -383,8 +384,8 @@ public sealed partial class DeclarationResolutionTests
     {
         var (_, diagnostics, _, root) = CompilerTestBed.Parse("""
             public struct Int32;
-            using IntPtr = Int32*;
-            public IntPtr ptr;
+            alias IntPtr = Int32*;
+            public let ptr: IntPtr;
             """);
 
         Assert.Empty(diagnostics.Diagnostics);
@@ -408,7 +409,7 @@ public sealed partial class DeclarationResolutionTests
             public struct var;
             public func Test() -> ()
             {
-                var x = 1;
+                let x = 1;
             }
             """);
 
@@ -431,7 +432,7 @@ public sealed partial class DeclarationResolutionTests
             }
             public func Test() -> ()
             {
-                Holder.var x;
+                let x: Holder.var;
             }
             """);
 
@@ -454,7 +455,7 @@ public sealed partial class DeclarationResolutionTests
         // When struct var is in scope, parameter type "var" resolves to struct var
         var (_, diag1, _, root1) = CompilerTestBed.Parse("""
             public struct var;
-            public func Test(var p) -> () { }
+            public func Test(p: var) -> () { }
             """);
 
         Assert.Empty(diag1.Diagnostics);
@@ -466,7 +467,7 @@ public sealed partial class DeclarationResolutionTests
 
         // When struct var is NOT in scope, parameter type "var" reports error
         var (_, diag2, _, root2) = CompilerTestBed.Parse("""
-            public func Test(var p) -> () { }
+            public func Test(p: var) -> () { }
             """);
 
         Assert.Empty(diag2.Diagnostics);
@@ -481,20 +482,20 @@ public sealed partial class DeclarationResolutionTests
     {
         var (_, diagnostics, _, root) = CompilerTestBed.Parse("""
             public func _() -> () { }
-            public func _(int a) -> () { }
+            public func _(a: int) -> () { }
             public struct _
             {
-                public int x;
+                public x: int;
                 public func Method() -> () { }
             }
             public struct _
             {
-                public int y;
+                public y: int;
             }
             public func Test() -> ()
             {
-                var _ = 1;
-                var _ = 2;
+                let _ = 1;
+                let _ = 2;
             }
             """);
 
@@ -532,12 +533,12 @@ public sealed partial class DeclarationResolutionTests
             public struct Value;
             public func _() -> ()
             {
-                Value a;
-                Value b = a;
+                let a: Value;
+                let b: Value = a;
             }
             public struct _
             {
-                public Value field;
+                public field: Value;
                 public func GetField() -> Value
                 {
                     return this.field;
@@ -571,9 +572,9 @@ public sealed partial class DeclarationResolutionTests
             public struct _ { }
             public func Test() -> ()
             {
-                var _ = 1;
-                var a = _;
-                _ s;
+                let _ = 1;
+                let a = _;
+                let s: _;
             }
             """);
 
@@ -594,7 +595,7 @@ public sealed partial class DeclarationResolutionTests
             public struct var;
             public struct Model
             {
-                public var field;
+                public field: var;
             }
             """);
 
@@ -608,7 +609,7 @@ public sealed partial class DeclarationResolutionTests
         var (_, diag2, _, root2) = CompilerTestBed.Parse("""
             public struct Model
             {
-                public var field;
+                public field: var;
             }
             """);
 
@@ -622,7 +623,7 @@ public sealed partial class DeclarationResolutionTests
     public void Resolve_ThrowawayParameters_CanCoexist_AndRoutedToSink()
     {
         var (_, diagnostics, _, root) = CompilerTestBed.Parse("""
-            public func Handler(int _, int _) -> () { }
+            public func Handler(_: int, _: int) -> () { }
             """);
 
         Assert.Empty(diagnostics.Diagnostics);
@@ -641,9 +642,9 @@ public sealed partial class DeclarationResolutionTests
         // it cannot be called from active code, but its body resolution still validates types
         var (_, diagnostics, _, root) = CompilerTestBed.Parse("""
             public struct User;
-            public func ActiveFn(User u) -> () { }
+            public func ActiveFn(u: User) -> () { }
             // Temporarily inactivated function for testing
-            public func _(User u) -> ()
+            public func _(u: User) -> ()
             {
                 ActiveFn(u);
             }
@@ -670,14 +671,14 @@ public sealed partial class DeclarationResolutionTests
             public attribute Tag;
 
             [Tag]
-            public attribute Config([Tag] Int32 count, String name);
+            public attribute Config([Tag] count: Int32, name: String);
 
             public struct Container
             {
-                public attribute MemberConfig(Int32 id);
+                public attribute MemberConfig(id: Int32);
             }
 
-            public attribute _(Int32 sinkParam);
+            public attribute _(sinkParam: Int32);
             """);
 
         Assert.Empty(diagnostics.Diagnostics);
@@ -730,7 +731,7 @@ public sealed partial class DeclarationResolutionTests
     public void Resolve_AttributeDeclaration_UnresolvedParameterType_ReportsDiagnostic()
     {
         var (_, diagnostics, _, root) = CompilerTestBed.Parse("""
-            public attribute Bad(UnknownType x);
+            public attribute Bad(x: UnknownType);
             """);
 
         Assert.Empty(diagnostics.Diagnostics);

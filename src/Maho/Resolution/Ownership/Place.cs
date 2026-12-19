@@ -33,6 +33,10 @@ internal readonly struct Place : IEquatable<Place>
     public Place ProjectField(SymbolHandle field) =>
         new(Root, [.. Projections, PlaceProjection.ForField(field)]);
 
+    /// <summary>Extends this place with a 0-based tuple element projection.</summary>
+    public Place ProjectTupleElement(int elementIndex) =>
+        new(Root, [.. Projections, PlaceProjection.ForTupleElement(elementIndex)]);
+
     /// <summary>
     /// Extends this place with an index projection. The index expression itself is evaluated by the
     /// lowerer before this abstract, index-value-independent projection is created.
@@ -67,11 +71,14 @@ internal readonly struct Place : IEquatable<Place>
         : $"{Root}{string.Concat(Projections.Select(static p => p.ToString()))}";
 }
 
-/// <summary>One field, index, or dereference step below a place root.</summary>
-internal readonly record struct PlaceProjection(PlaceProjectionKind Kind, SymbolHandle? Field)
+/// <summary>One field, tuple element, index, or dereference step below a place root.</summary>
+internal readonly record struct PlaceProjection(PlaceProjectionKind Kind, SymbolHandle? Field, int TupleElementIndex = -1)
 {
     /// <summary>Creates a field-access projection for <paramref name="field"/>.</summary>
     public static PlaceProjection ForField(SymbolHandle field) => new(PlaceProjectionKind.Field, field);
+
+    /// <summary>Creates a 0-based tuple-element projection.</summary>
+    public static PlaceProjection ForTupleElement(int index) => new(PlaceProjectionKind.TupleElement, null, index);
 
     /// <summary>Creates an abstract element-index projection.</summary>
     public static PlaceProjection Index() => new(PlaceProjectionKind.Index, null);
@@ -83,6 +90,7 @@ internal readonly record struct PlaceProjection(PlaceProjectionKind Kind, Symbol
     public override string ToString() => Kind switch
     {
         PlaceProjectionKind.Field => $".{Field}",
+        PlaceProjectionKind.TupleElement => $".item{TupleElementIndex + 1}",
         PlaceProjectionKind.Index => "[]",
         PlaceProjectionKind.Dereference => "*",
         _ => string.Empty
@@ -92,6 +100,7 @@ internal readonly record struct PlaceProjection(PlaceProjectionKind Kind, Symbol
 internal enum PlaceProjectionKind : byte
 {
     Field,
+    TupleElement,
     Index,
     Dereference
 }

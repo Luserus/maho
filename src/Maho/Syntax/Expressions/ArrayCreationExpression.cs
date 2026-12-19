@@ -3,15 +3,9 @@ namespace Maho.Syntax;
 /// <summary> Object-creation expression for array construction. </summary>
 internal sealed class ArrayCreationExpression : ObjectCreationExpression
 {
-    /// <summary> Opening angle bracket for allocation generic arguments, if any. </summary>
-    public Token? AllocationLessThan { get; }
-    /// <summary> Allocation generic arguments, if any (e.g. new&lt;Arena&gt;). </summary>
-    public SeparatedSyntaxList<TypeSyntax>? AllocationTypeArguments { get; }
-    /// <summary> Closing angle bracket for allocation generic arguments, if any. </summary>
-    public Token? AllocationGreaterThan { get; }
     /// <summary> Opening parenthesis for allocation arguments, if any. </summary>
     public Token? AllocationOpenParen { get; }
-    /// <summary> Allocation arguments, if any (e.g. new(pool) or new&lt;Arena&gt;(pool)). </summary>
+    /// <summary> Allocation arguments, if any (e.g. new(pool)). </summary>
     public SeparatedSyntaxList<Expression>? AllocationArguments { get; internal set; }
     /// <summary> Closing parenthesis for allocation arguments, if any. </summary>
     public Token? AllocationCloseParen { get; }
@@ -42,16 +36,10 @@ internal sealed class ArrayCreationExpression : ObjectCreationExpression
         TypeInitializer? initializer,
         ObjectWithClause? withClause,
         SeparatedSyntaxList<Expression>? sizes = null,
-        Token? allocationLessThan = null,
-        SeparatedSyntaxList<TypeSyntax>? allocationTypeArguments = null,
-        Token? allocationGreaterThan = null,
         Token? allocationOpenParen = null,
         SeparatedSyntaxList<Expression>? allocationArguments = null,
         Token? allocationCloseParen = null) : base(keyword, kind)
     {
-        AllocationLessThan = allocationLessThan;
-        AllocationTypeArguments = allocationTypeArguments;
-        AllocationGreaterThan = allocationGreaterThan;
         AllocationOpenParen = allocationOpenParen;
         AllocationArguments = allocationArguments;
         AllocationCloseParen = allocationCloseParen;

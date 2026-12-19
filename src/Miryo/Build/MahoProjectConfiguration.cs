@@ -51,6 +51,9 @@ public sealed class MahoProjectConfiguration
     /// <summary> Whether implicit top-level statements are allowed for the project's entry file. </summary>
     public bool? ImplicitTopLevel { get; init; }
 
+    /// <summary> Whether managed types and GC runtime usage are permitted. </summary>
+    public bool? AllowManaged { get; init; }
+
     /// <summary> Whether compiler warnings are treated as errors. </summary>
     public bool? WarningsAsErrors { get; init; }
 
@@ -62,6 +65,12 @@ public sealed class MahoProjectConfiguration
 
     /// <summary> Optional ultimate bin directory where final outputs are staged. </summary>
     public string? BinDirectory { get; init; }
+
+    /// <summary> Optional target OS hint (for future IL lowering / target-dependent layout). </summary>
+    public string? TargetOS { get; init; }
+
+    /// <summary> Optional target CPU architecture hint (for future IL lowering / target-dependent layout). </summary>
+    public string? TargetArch { get; init; }
 
     /// <summary> Structured project references with optional extern alias and export flag. </summary>
     public ProjectReferenceEntry[] References

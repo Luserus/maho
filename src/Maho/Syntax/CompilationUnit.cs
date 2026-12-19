@@ -13,6 +13,8 @@ internal sealed class CompilationUnit : SyntaxNode
     public IReadOnlyList<UsingDirective> Usings { get; }
     /// <summary> File-level <c>extern using</c> directives that import external module aliases. </summary>
     public IReadOnlyList<ExternUsingDirective> ExternUsings { get; }
+    /// <summary> File-level <c>[module: ...]</c> attribute lists targeting the entire module. </summary>
+    public IReadOnlyList<AttributeListSyntax> ModuleAttributes { get; }
     /// <summary> Top-level members contained in the file. </summary>
     public IReadOnlyList<TopLevel> Members { get; internal set; }
     /// <summary> Synthetic end-of-file token closing the unit. </summary>
@@ -23,7 +25,13 @@ internal sealed class CompilationUnit : SyntaxNode
     public bool ContainsMacroSyntax { get; internal set; }
 
     /// <summary> Creates one compilation unit from its directives, members, and end token. </summary>
-    public CompilationUnit(IReadOnlyList<Directive> directives, IReadOnlyList<TopLevel> members, Token endToken, bool enablesTopLevelStatements = false, bool containsMacroSyntax = false)
+    public CompilationUnit(
+        IReadOnlyList<Directive> directives,
+        IReadOnlyList<TopLevel> members,
+        Token endToken,
+        bool enablesTopLevelStatements = false,
+        bool containsMacroSyntax = false,
+        IReadOnlyList<AttributeListSyntax>? moduleAttributes = null)
     {
         Directives = directives;
         var pragmas = new List<PragmaDirective>();
@@ -41,6 +49,7 @@ internal sealed class CompilationUnit : SyntaxNode
         Pragmas = pragmas;
         Usings = usings;
         ExternUsings = externUsings;
+        ModuleAttributes = moduleAttributes ?? [];
         Members = members;
         EndToken = endToken;
         EnablesTopLevelStatements = enablesTopLevelStatements;

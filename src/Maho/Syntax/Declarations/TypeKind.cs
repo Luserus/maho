@@ -6,7 +6,7 @@ internal enum TypeKind : byte
     Attribute,
     Class,
     Struct,
-    Interface,
+    Trait,
     Enum,
     Union
 }

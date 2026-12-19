@@ -8,9 +8,9 @@ public sealed class DelegateLifetimeTests
         var sharedConflict = Compilation.FromSource(CompilerTestBed.FullPrelude + """
             public func Test() -> ()
             {
-                mut int32 x = 1;
-                int32 y = 2;
-                var f = () => { int32 a = x; return y; };
+                let mut x: int32 = 1;
+                let y: int32 = 2;
+                let f = () => { let a: int32 = x; return y; };
                 x = 10;
                 f();
             }
@@ -20,9 +20,9 @@ public sealed class DelegateLifetimeTests
         var mutableConflict = Compilation.FromSource(CompilerTestBed.FullPrelude + """
             public func Test() -> ()
             {
-                mut int32 x = 1;
-                var f = () => { x = 2; return x; };
-                &int32 reader = x;
+                let mut x: int32 = 1;
+                let f = () => { x = 2; return x; };
+                let reader: &int32 = x;
                 f();
                 reader;
             }
@@ -32,9 +32,9 @@ public sealed class DelegateLifetimeTests
         var sequentialAfterLastUse = Compilation.FromSource(CompilerTestBed.FullPrelude + """
             public func Test() -> ()
             {
-                mut int32 x = 1;
-                mut int32 y = 2;
-                var f = () => { int32 a = x; return y; };
+                let mut x: int32 = 1;
+                let mut y: int32 = 2;
+                let f = () => { let a: int32 = x; return y; };
                 f();
                 x = 10;
                 y = 20;
@@ -49,7 +49,7 @@ public sealed class DelegateLifetimeTests
         var mutMethodConflictsWithRead = Compilation.FromSource(CompilerTestBed.FullPrelude + """
             public struct Counter
             {
-                public int32 val;
+                public val: int32;
                 public func Inc(this mut&) -> int32
                 {
                     this->val = 1;
@@ -59,9 +59,9 @@ public sealed class DelegateLifetimeTests
 
             public func Test() -> ()
             {
-                mut Counter c = new Counter { val = 0 };
-                var d = c.Inc;
-                &Counter view = c;
+                let mut c: Counter = new Counter { val = 0 };
+                let d = c.Inc;
+                let view: &Counter = c;
                 d();
                 view;
             }
@@ -71,7 +71,7 @@ public sealed class DelegateLifetimeTests
         var sharedMethodAllowsSharedBorrow = Compilation.FromSource(CompilerTestBed.FullPrelude + """
             public struct Counter
             {
-                public int32 val;
+                public val: int32;
                 public func Read(this&) -> int32
                 {
                     return this->val;
@@ -85,9 +85,9 @@ public sealed class DelegateLifetimeTests
 
             public func Test() -> int32
             {
-                Counter c = new Counter { val = 7 };
-                var d = c.Read;
-                &Counter view = c;
+                let c: Counter = new Counter { val = 7 };
+                let d = c.Read;
+                let view: &Counter = c;
                 d();
                 return view.val;
             }
@@ -101,9 +101,9 @@ public sealed class DelegateLifetimeTests
         var useAfterMove = Compilation.FromSource(CompilerTestBed.FullPrelude + """
             public func Test() -> ()
             {
-                int32 x = 5;
-                var f = () => x;
-                var g = f;
+                let x: int32 = 5;
+                let f = () => x;
+                let g = f;
                 f();
                 g();
             }
@@ -113,9 +113,9 @@ public sealed class DelegateLifetimeTests
         var loanFollowsMove = Compilation.FromSource(CompilerTestBed.FullPrelude + """
             public func Test() -> ()
             {
-                int32 x = 5;
-                var f = () => x;
-                var g = f;
+                let x: int32 = 5;
+                let f = () => x;
+                let g = f;
                 x = 99;
                 g();
             }
@@ -129,12 +129,12 @@ public sealed class DelegateLifetimeTests
         var blockLocalClosureBorrow = Compilation.FromSource(CompilerTestBed.FullPrelude + """
             public func Test() -> int32
             {
-                int32 seed = 0;
-                var initClosure = () => seed;
-                Callable<int32>& saved = &initClosure;
+                let seed: int32 = 0;
+                let initClosure = () => seed;
+                let saved: Callable<int32>& = &initClosure;
                 {
-                    int32 local = 42;
-                    var localClosure = () => local;
+                    let local: int32 = 42;
+                    let localClosure = () => local;
                     saved = &localClosure;
                 }
                 return saved();
@@ -145,8 +145,8 @@ public sealed class DelegateLifetimeTests
         var tempClosureBorrow = Compilation.FromSource(CompilerTestBed.FullPrelude + """
             public func TestTemp() -> int32
             {
-                int32 local = 42;
-                Callable<int32>& saved = &(() => local);
+                let local: int32 = 42;
+                let saved: Callable<int32>& = &(() => local);
                 return saved();
             }
             """);
@@ -160,7 +160,7 @@ public sealed class DelegateLifetimeTests
         var directReturn = Compilation.FromSource(CompilerTestBed.FullPrelude + """
             public func EscapeDirect() -> Callable<int32>&
             {
-                int32 local = 10;
+                let local: int32 = 10;
                 return &(() => local);
             }
             """);
@@ -169,9 +169,9 @@ public sealed class DelegateLifetimeTests
         var varReturn = Compilation.FromSource(CompilerTestBed.FullPrelude + """
             public func EscapeVar() -> Callable<int32>&
             {
-                int32 local = 10;
-                var fn = () => local;
-                Callable<int32>& fnRef = &fn;
+                let local: int32 = 10;
+                let fn = () => local;
+                let fnRef: Callable<int32>& = &fn;
                 return fnRef;
             }
             """);
@@ -180,12 +180,12 @@ public sealed class DelegateLifetimeTests
         var compositeReturn = Compilation.FromSource(CompilerTestBed.FullPrelude + """
             public struct BorrowHolder
             {
-                public int32& r;
+                public r: int32&;
             }
 
             public func EscapeStruct() -> BorrowHolder
             {
-                int32 local = 10;
+                let local: int32 = 10;
                 return new BorrowHolder { r = &local };
             }
             """);
@@ -194,12 +194,12 @@ public sealed class DelegateLifetimeTests
         var throwEscape = Compilation.FromSource(CompilerTestBed.FullPrelude + """
             public struct LocalErr : Throwable
             {
-                public Callable<int32>& fn;
+                public fn: Callable<int32>&;
             }
 
             public func EscapeThrow() -> ()
             {
-                int32 local = 10;
+                let local: int32 = 10;
                 throw new LocalErr { fn = &(() => local) };
             }
             """);
@@ -210,26 +210,26 @@ public sealed class DelegateLifetimeTests
     public void Closure_MoveCapture_ConsumesOriginal_AndCallableOnceMovesClosureOnInvoke()
     {
         var moveCaptureThenReuseOriginal = Compilation.FromSource(CompilerTestBed.FullPrelude + """
-            public func ConsumeBox(Box<int32> b) -> int32 { return *b; }
+            public func ConsumeBox(b: Box<int32>) -> int32 { return *b; }
 
             public func Test() -> int32
             {
-                Box<int32> b = new Box<int32>(10);
-                var f = () => ConsumeBox(b);
-                int32 first = *b;
+                let b: Box<int32> = new Box<int32>(10);
+                let f = () => ConsumeBox(b);
+                let first: int32 = *b;
                 return f();
             }
             """);
         Assert.Contains(moveCaptureThenReuseOriginal.Diagnostics, d => d.Code == "MH1001");
 
         var invokeCallableOnceTwice = Compilation.FromSource(CompilerTestBed.FullPrelude + """
-            public func ConsumeBox(Box<int32> b) -> int32 { return *b; }
+            public func ConsumeBox(b: Box<int32>) -> int32 { return *b; }
 
             public func Test() -> int32
             {
-                Box<int32> b = new Box<int32>(10);
-                var f = () => ConsumeBox(b);
-                int32 first = f();
+                let b: Box<int32> = new Box<int32>(10);
+                let f = () => ConsumeBox(b);
+                let first: int32 = f();
                 return f();
             }
             """);
@@ -240,22 +240,22 @@ public sealed class DelegateLifetimeTests
     public void MoveCaptureClosure_And_BoxEmplace_EscapeSafely_WithoutMH1004()
     {
         var compilation = Compilation.FromSource(CompilerTestBed.FullPrelude + """
-            public func ConsumeBox(Box<int32> b) -> int32 { return *b; }
+            public func ConsumeBox(b: Box<int32>) -> int32 { return *b; }
 
-            public func MakeBoxedCallableOnce<F>(F f) -> Box<CallableOnce<int32>> where F : CallableOnce<int32>
+            public func MakeBoxedCallableOnce<F>(f: F) -> Box<CallableOnce<int32>> where F : CallableOnce<int32>
             {
                 return new Box<F>(f) as Box<CallableOnce<int32>>;
             }
 
-            public func ReturnBoxWithEmplace(int32 start) -> Box<int32>
+            public func ReturnBoxWithEmplace(start: int32) -> Box<int32>
             {
-                Box<int32> b = new Box<int32>(start);
+                let b: Box<int32> = new Box<int32>(start);
                 return Box::<int32>.Emplace(() => ConsumeBox(b));
             }
 
-            public func ReturnMoveBoxedClosure(int32 start) -> Box<CallableOnce<int32>>
+            public func ReturnMoveBoxedClosure(start: int32) -> Box<CallableOnce<int32>>
             {
-                Box<int32> b = new Box<int32>(start);
+                let b: Box<int32> = new Box<int32>(start);
                 return MakeBoxedCallableOnce(() => ConsumeBox(b));
             }
             """);
@@ -268,9 +268,9 @@ public sealed class DelegateLifetimeTests
         var repeatable = Compilation.FromSource(CompilerTestBed.FullPrelude + """
             public func Test() -> int32
             {
-                mut int32 count = 0;
-                mut var inc = () => { count = 1; return count; };
-                int32 a = inc();
+                let mut count: int32 = 0;
+                let mut inc = () => { count = 1; return count; };
+                let a: int32 = inc();
                 return inc();
             }
             """);
@@ -279,8 +279,8 @@ public sealed class DelegateLifetimeTests
         var mutConflict = Compilation.FromSource(CompilerTestBed.FullPrelude + """
             public func Test() -> int32
             {
-                mut int32 count = 0;
-                mut var inc = () => { count = 1; return count; };
+                let mut count: int32 = 0;
+                let mut inc = () => { count = 1; return count; };
                 count = 10;
                 return inc();
             }
@@ -294,7 +294,7 @@ public sealed class DelegateLifetimeTests
         var compilation = Compilation.FromSource(CompilerTestBed.FullPrelude + """
             public struct Resource
             {
-                public Box<int32> inner;
+                public inner: Box<int32>;
                 public func Consume(this) -> int32
                 {
                     return *this.inner;
@@ -303,9 +303,9 @@ public sealed class DelegateLifetimeTests
 
             public func Test() -> int32
             {
-                Resource r = new Resource { inner = new Box<int32>(7) };
-                var fn = r.Consume;
-                int32 again = *r.inner;
+                let r: Resource = new Resource { inner = new Box<int32>(7) };
+                let fn = r.Consume;
+                let again: int32 = *r.inner;
                 return fn();
             }
             """);

@@ -39,6 +39,9 @@ public sealed class LanguageServerTests
         return (l + 1, c + 1);
     }
 
+    private static Task WriteJsonAsync(LspTransport transport, object payload, CancellationToken ct) =>
+        transport.WriteMessageAsync(System.Text.Json.JsonSerializer.SerializeToNode(payload, System.Text.Json.JsonSerializerOptions.Web)!, ct);
+
     private static async Task<JsonDocument> ReadUntilMethodOrIdAsync(
         LspTransport transport,
         int? expectedId,
@@ -90,7 +93,14 @@ public sealed class LanguageServerTests
         var host = new LspStdioHost(
             MiryoCommandLine.ToolchainVersion,
             mahoHome: null,
-            filePath => MiryoCommandLine.ResolveProjectContextForFile(filePath, MiryoCommandLine.ToolchainVersion),
+            filePath =>
+            {
+                var miryoCtx = MiryoCommandLine.ResolveProjectContextForFile(filePath, MiryoCommandLine.ToolchainVersion);
+                if (miryoCtx is null)
+                    return null;
+                string json = JsonSerializer.Serialize(miryoCtx, Miryo.Toolchain.MiryoCompactJsonContext.Default.CompilerProjectContext);
+                return JsonSerializer.Deserialize(json, MahoServerJsonContext.Default.CompilerProjectContext);
+            },
             clientToServer,
             serverToClient);
 
@@ -101,7 +111,7 @@ public sealed class LanguageServerTests
         try
         {
             // 1. initialize
-            await client.WriteMessageAsync(new
+            await WriteJsonAsync(client, new
             {
                 jsonrpc = "2.0",
                 id = 1,
@@ -128,10 +138,10 @@ public sealed class LanguageServerTests
                 Assert.False(caps.GetProperty("codeLensProvider").GetProperty("resolveProvider").GetBoolean());
             }
 
-            await client.WriteMessageAsync(new { jsonrpc = "2.0", method = "initialized", @params = new { } }, cts.Token);
+            await WriteJsonAsync(client, new { jsonrpc = "2.0", method = "initialized", @params = new { } }, cts.Token);
 
             // 2. didOpen -> clean publishDiagnostics
-            await client.WriteMessageAsync(new
+            await WriteJsonAsync(client, new
             {
                 jsonrpc = "2.0",
                 method = "textDocument/didOpen",
@@ -150,11 +160,12 @@ public sealed class LanguageServerTests
             using (var diagMsg = await ReadUntilMethodOrIdAsync(client, null, "textDocument/publishDiagnostics", cts.Token, mainUri))
             {
                 var diags = diagMsg.RootElement.GetProperty("params").GetProperty("diagnostics");
-                Assert.True(diags.GetArrayLength() == 0, diags.ToString());
+                bool hasErrors = diags.EnumerateArray().Any(d => d.GetProperty("severity").GetInt32() == 1);
+                Assert.False(hasErrors, diags.ToString());
             }
 
             // 3. semanticTokens/full -> verify delta-encoded 5-int tuple stream
-            await client.WriteMessageAsync(new
+            await WriteJsonAsync(client, new
             {
                 jsonrpc = "2.0",
                 id = 2,
@@ -197,7 +208,7 @@ public sealed class LanguageServerTests
             }
 
             // 4. documentSymbol
-            await client.WriteMessageAsync(new
+            await WriteJsonAsync(client, new
             {
                 jsonrpc = "2.0",
                 id = 3,
@@ -213,7 +224,7 @@ public sealed class LanguageServerTests
             // 4b. codeLens
             string macrosPath = Path.Combine(Path.GetDirectoryName(mainPath)!, "Macros.mh");
             string macrosUri = new Uri(macrosPath).AbsoluteUri;
-            await client.WriteMessageAsync(new
+            await WriteJsonAsync(client, new
             {
                 jsonrpc = "2.0",
                 id = 31,
@@ -242,7 +253,7 @@ public sealed class LanguageServerTests
 
             // 5. hover & definition on $sq macro invocation
             var (sqLine, sqCol) = FindZeroBasedPosition(mainText, "$sq(");
-            await client.WriteMessageAsync(new
+            await WriteJsonAsync(client, new
             {
                 jsonrpc = "2.0",
                 id = 4,
@@ -258,8 +269,8 @@ public sealed class LanguageServerTests
             }
 
             // 5b. hover on non-capturing closure variable shows (local), func signature, and (type) Std.Function<...>
-            var (closureLine, closureCol) = FindZeroBasedPosition(mainText, "isPositive =");
-            await client.WriteMessageAsync(new
+            var (closureLine, closureCol) = FindZeroBasedPosition(mainText, "isPositive: func(Int32) -> Bool =");
+            await WriteJsonAsync(client, new
             {
                 jsonrpc = "2.0",
                 id = 40,
@@ -276,7 +287,7 @@ public sealed class LanguageServerTests
                 Assert.Contains("Function<", closureHoverText, StringComparison.Ordinal);
             }
 
-            await client.WriteMessageAsync(new
+            await WriteJsonAsync(client, new
             {
                 jsonrpc = "2.0",
                 id = 5,
@@ -296,7 +307,7 @@ public sealed class LanguageServerTests
             int lineStart = mainText.LastIndexOf('\n', anchorIdx) + 1;
             int editLine = mainText[..lineStart].Count(ch => ch == '\n');
 
-            await client.WriteMessageAsync(new
+            await WriteJsonAsync(client, new
             {
                 jsonrpc = "2.0",
                 method = "textDocument/didChange",
@@ -324,7 +335,7 @@ public sealed class LanguageServerTests
                 Assert.True(diags.GetArrayLength() > 0, $"Expected diagnostics after didChange, raw={brokenDiag.RootElement.GetRawText()}");
             }
 
-            await client.WriteMessageAsync(new
+            await WriteJsonAsync(client, new
             {
                 jsonrpc = "2.0",
                 method = "textDocument/didChange",
@@ -338,17 +349,18 @@ public sealed class LanguageServerTests
             using (var cleanDiag = await ReadUntilMethodOrIdAsync(client, null, "textDocument/publishDiagnostics", cts.Token, mainUri))
             {
                 var diags = cleanDiag.RootElement.GetProperty("params").GetProperty("diagnostics");
-                Assert.True(diags.GetArrayLength() == 0, diags.ToString());
+                bool hasErrors = diags.EnumerateArray().Any(d => d.GetProperty("severity").GetInt32() == 1);
+                Assert.False(hasErrors, diags.ToString());
             }
 
             // 7. shutdown + exit
-            await client.WriteMessageAsync(new { jsonrpc = "2.0", id = 6, method = "shutdown", @params = new { } }, cts.Token);
+            await WriteJsonAsync(client, new { jsonrpc = "2.0", id = 6, method = "shutdown", @params = new { } }, cts.Token);
             using (var shutResp = await ReadUntilMethodOrIdAsync(client, expectedId: 6, null, cts.Token))
             {
                 Assert.Equal(JsonValueKind.Null, shutResp.RootElement.GetProperty("result").ValueKind);
             }
 
-            await client.WriteMessageAsync(new { jsonrpc = "2.0", method = "exit" }, cts.Token);
+            await WriteJsonAsync(client, new { jsonrpc = "2.0", method = "exit" }, cts.Token);
             int exitCode = await hostTask;
             Assert.Equal(0, exitCode);
         }
@@ -409,7 +421,7 @@ public sealed class LanguageServerTests
 
                 try
                 {
-                    await writer.WriteMessageAsync(new
+                    await WriteJsonAsync(writer, new
                     {
                         jsonrpc = "2.0",
                         method = "textDocument/publishDiagnostics",

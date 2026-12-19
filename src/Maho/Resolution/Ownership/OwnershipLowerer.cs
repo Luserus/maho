@@ -45,10 +45,10 @@ internal sealed class OwnershipLowerer
     }
 
     /// <summary>Initializes an ownership lowerer bound to <paramref name="context"/>.</summary>
-    public OwnershipLowerer(ResolutionContext context)
+    public OwnershipLowerer(ResolutionContext context, OwnershipTypeClassifier? sharedOwnership = null)
     {
         this.context = context;
-        ownership = new OwnershipTypeClassifier(context);
+        ownership = sharedOwnership ?? new OwnershipTypeClassifier(context);
     }
 
     /// <summary>Allocates and registers a synthetic temporary storage root for materializing an rvalue borrow target.</summary>
@@ -603,6 +603,15 @@ internal sealed class OwnershipLowerer
             LowerDeclaration(expression.Declaration, scope);
         LowerValue(expression.Condition, scope);
 
+        if (context.ResolvedTree.TryGetConstIfBranchDecision(expression, out bool constIfTaken))
+        {
+            if (constIfTaken)
+                LowerBranchExpression(expression.ThenExpression, scope);
+            else if (expression.ElseExpression is { } takenElse)
+                LowerBranchExpression(takenElse.Expression, scope);
+            return;
+        }
+
         var thenBlock = AddBlock();
         var elseBlock = AddBlock();
         var merge = AddBlock();
@@ -883,6 +892,15 @@ internal sealed class OwnershipLowerer
                     LowerValue(arg, scope);
                 break;
 
+            case GenericIndexExpression genIndex:
+                LowerPlaceEvaluation(genIndex.Expression, scope);
+                break;
+
+            case PackIndexExpression packIndex:
+                LowerPlaceEvaluation(packIndex.Expression, scope);
+                LowerValue(packIndex.IndexExpression, scope);
+                break;
+
             case TupleExpression tuple:
                 foreach (var element in tuple.Arguments)
                     LowerValue(element, scope);
@@ -986,7 +1004,7 @@ internal sealed class OwnershipLowerer
             return;
         }
 
-        if (expr is NamedExpression or MemberAccessExpression or IndexExpression)
+        if (expr is NamedExpression or MemberAccessExpression or IndexExpression or GenericIndexExpression or PackIndexExpression)
             returnLeafExpressions.Add(expr);
     }
 
@@ -1072,6 +1090,15 @@ internal sealed class OwnershipLowerer
             LowerPlaceEvaluation(index.Expression, scope);
             LowerValue(index.Index, scope);
         }
+        else if (assignment.LhsExpression is GenericIndexExpression genIndex)
+        {
+            LowerPlaceEvaluation(genIndex.Expression, scope);
+        }
+        else if (assignment.LhsExpression is PackIndexExpression packIndex)
+        {
+            LowerPlaceEvaluation(packIndex.Expression, scope);
+            LowerValue(packIndex.IndexExpression, scope);
+        }
         else if (!TryGetPlace(assignment.LhsExpression, scope, out _))
         {
             LowerPlaceEvaluation(assignment.LhsExpression, scope);
@@ -1125,7 +1152,7 @@ internal sealed class OwnershipLowerer
             if (opRecv.ReceiverKind == ReceiverKind.Value)
                 LowerValueForDestination(call.Callee, opRecv.Type, scope);
             else
-                EmitEphemeralBorrow(call.Callee, call.Callee, opRecv.ReceiverKind == ReceiverKind.MutReference, scope);
+                EmitEphemeralBorrow(call.Callee, call.Callee, opRecv.ReceiverKind is ReceiverKind.MutReference or ReceiverKind.MutManagedReference, scope);
         }
         else if (call.Callee is MemberAccessExpression member)
         {
@@ -1147,9 +1174,9 @@ internal sealed class OwnershipLowerer
                             : recvParam.Type;
                         LowerValueForDestination(member.Expression, concreteRecvType, scope);
                     }
-                    else if (recvParam.ReceiverKind is ReceiverKind.Reference or ReceiverKind.MutReference or ReceiverKind.Alias or ReceiverKind.MutAlias)
+                    else if (recvParam.ReceiverKind is ReceiverKind.Reference or ReceiverKind.MutReference or ReceiverKind.Alias or ReceiverKind.MutAlias or ReceiverKind.ManagedReference or ReceiverKind.MutManagedReference)
                     {
-                        bool isMut = recvParam.ReceiverKind is ReceiverKind.MutReference or ReceiverKind.MutAlias;
+                        bool isMut = recvParam.ReceiverKind is ReceiverKind.MutReference or ReceiverKind.MutAlias or ReceiverKind.MutManagedReference;
                         EmitEphemeralBorrow(member.Expression, member, isMut, scope);
                     }
                     else
@@ -1460,7 +1487,7 @@ internal sealed class OwnershipLowerer
                     recvExpr = addrRecv.Operand;
                 if (TryGetPlace(recvExpr, scope, out var recvPlace))
                 {
-                    bool isMutRecv = boundInfo.ReceiverKind is ReceiverKind.MutReference or ReceiverKind.MutAlias;
+                    bool isMutRecv = boundInfo.ReceiverKind is ReceiverKind.MutReference or ReceiverKind.MutAlias or ReceiverKind.MutManagedReference;
                     referents.Add((recvPlace, isMutRecv ? BorrowKind.Mutable : BorrowKind.Shared));
                     return true;
                 }
@@ -1516,8 +1543,21 @@ internal sealed class OwnershipLowerer
         if (retLifetimes.Count == 0)
             return false;
 
-        IReadOnlyList<ParameterSymbol> parameters = GetCallParameters(callExpr);
-        bool isBoundMethodCall = calleeSym is MethodSymbol &&
+        IReadOnlyList<SymbolHandle> declaredParamHandles = calleeSym switch
+        {
+            FunctionSymbol fn => fn.Parameters,
+            MethodSymbol m => m.Parameters,
+            _ => []
+        };
+        var parameters = new List<ParameterSymbol>(declaredParamHandles.Count);
+        foreach (var h in declaredParamHandles)
+        {
+            if (context.GetParameterSymbol(h) is { } paramSym)
+                parameters.Add(paramSym);
+        }
+
+        bool isBoundMethodCall = calleeSym is MethodSymbol mSym &&
+            !mSym.Flags.HasFlag(FunctionFlags.Static) &&
             callExpr.Callee is MemberAccessExpression &&
             !context.ResolvedTree.IsUnboundTypeMethodCall(callExpr) &&
             parameters.Count > 0 &&
@@ -1530,14 +1570,14 @@ internal sealed class OwnershipLowerer
             if (IsParameterLinkedToReturn(parameters[0].Type, retLifetimes))
             {
                 Expression recvExpr = memberAccess.Expression;
-                while (recvExpr is ParenthesizedExpression rp)
-                    recvExpr = rp.Expression;
-                if (recvExpr is UnaryExpression { OperatorToken.Kind: TokenKind.Ampersand } addrRecv)
-                    recvExpr = addrRecv.Operand;
+                while (recvExpr is ParenthesizedExpression or UnaryExpression { OperatorToken.Kind: TokenKind.Ampersand })
+                {
+                    recvExpr = recvExpr is ParenthesizedExpression rp ? rp.Expression : ((UnaryExpression)recvExpr).Operand;
+                }
 
                 if (TryGetPlace(recvExpr, scope, out var recvPlace))
                 {
-                    bool mutRecv = parameters[0].ReceiverKind is ReceiverKind.MutReference or ReceiverKind.MutAlias;
+                    bool mutRecv = parameters[0].ReceiverKind is ReceiverKind.MutReference or ReceiverKind.MutAlias or ReceiverKind.MutManagedReference;
                     referents.Add((ResolveKnownReferent(recvPlace), mutRecv ? BorrowKind.Mutable : BorrowKind.Shared));
                 }
                 else
@@ -1565,6 +1605,12 @@ internal sealed class OwnershipLowerer
         if (context.ResolvedTree.TryGetReference(callExpr.Callee, out var directH) && context.GetSymbol(directH) is { } directSym)
         {
             calleeSym = directSym;
+            return true;
+        }
+
+        if (context.ResolvedTree.TryGetReference(callExpr, out var callH) && context.GetSymbol(callH) is { } callSym)
+        {
+            calleeSym = callSym;
             return true;
         }
 
@@ -1699,7 +1745,8 @@ internal sealed class OwnershipLowerer
         if (!context.ResolvedTree.TryGetReference(ctor, out var handle))
             return [];
 
-        if (context.GetSymbol(handle) is MethodSymbol { Name.Text: "Construct" } ctorMethod)
+        if (context.GetSymbol(handle) is MethodSymbol ctorMethod &&
+            ResolutionContext.IsConstructorMethod(context, ctorMethod))
         {
             var list = ctorMethod.Parameters.Select(context.GetParameterSymbol).OfType<ParameterSymbol>().ToList();
             if (list.Count > 0 && list[0].IsReceiver)
@@ -1792,6 +1839,15 @@ internal sealed class OwnershipLowerer
                 break;
 
             case MemberAccessExpression member when
+                context.ResolvedTree.TryGetTupleElementAccess(member, out int tupleElemIndex) &&
+                TryGetPlace(member.Expression, scope, out var tupleRecv):
+                var tupleRecvType = context.GetExpressionType(member.Expression) ?? TypeRef.Unresolved;
+                place = ownership.IsOwningIndirection(tupleRecvType, out _)
+                    ? tupleRecv.Dereference().ProjectTupleElement(tupleElemIndex)
+                    : tupleRecv.ProjectTupleElement(tupleElemIndex);
+                return true;
+
+            case MemberAccessExpression member when
                 context.ResolvedTree.TryGetReference(member, out var fieldHandle) &&
                 fieldHandle.Kind == SymbolKind.Field &&
                 TryGetPlace(member.Expression, scope, out var receiver):
@@ -1808,6 +1864,19 @@ internal sealed class OwnershipLowerer
 
             case IndexExpression index when TryGetPlace(index.Expression, scope, out var indexed):
                 place = indexed.ProjectIndex();
+                return true;
+
+            case GenericIndexExpression genIdx when TryGetPlace(genIdx.Expression, scope, out var genIndexed):
+                place = genIndexed.ProjectIndex();
+                return true;
+
+            case PackIndexExpression packIdx when
+                context.ResolvedTree.TryGetPackIndexAccess(packIdx, out var packInfo) &&
+                packIdx.Expression is MemberAccessExpression packMae &&
+                TryGetPlace(packMae.Expression, scope, out var packRecv):
+                place = packInfo.ConcreteIndex is { } pIdx
+                    ? packRecv.ProjectTupleElement(pIdx)
+                    : packRecv.ProjectField(ResolutionContext.GetHandle(packInfo.Field));
                 return true;
 
             case UnaryExpression unary when unary.OperatorToken.Kind == TokenKind.Asterisk:

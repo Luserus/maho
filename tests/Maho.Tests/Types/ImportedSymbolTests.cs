@@ -14,7 +14,7 @@ public sealed class ImportedSymbolTests
             public struct SharedWidget
             {
                 public struct int;
-                public int id;
+                public id: int;
             }
             """, "Lib.mh");
 
@@ -28,7 +28,7 @@ public sealed class ImportedSymbolTests
 
             public struct AppModel
             {
-                public SharedWidget widget;
+                public widget: SharedWidget;
             }
             """, "App.mh", referencedCompilations: [libCompilation]);
 

@@ -1,0 +1,7 @@
+Name: "Std.Memory"
+OutputType: lib
+ImplicitTopLevel: false
+References: [
+    "../Core",
+    "../Runtime"
+]

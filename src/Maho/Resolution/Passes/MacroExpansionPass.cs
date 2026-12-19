@@ -41,19 +41,36 @@ internal sealed class MacroExpansionPass : ResolutionPass
             var src = tree.FilePath != "<single-file>"
                 ? tree.SourceText
                 : (tree.Root.GetSource() ?? (tree.Root.Members.Count > 0 ? tree.Root.Members[0].GetSource() : null) ?? tree.SourceText);
-            scopeIndex.AddCompilationUnit(tree.Root, src, isExternalProject: false, projectName: context.ModuleName);
+            scopeIndex.AddCompilationUnit(tree.Root, src, isExternalProject: false, context.ProjectId, isGlobalVisible: true, projectName: context.ModuleName);
             CollectMacros(tree.Root.Members, macroTable, literalMacroTable);
+        }
+
+        var globalExternalIds = new HashSet<int>();
+        foreach (var mod in context.GetGlobalModules())
+        {
+            if (mod.ProjectId == context.ProjectId)
+                continue;
+            globalExternalIds.Add(mod.ProjectId);
+            foreach (var tree in mod.SyntaxTrees)
+            {
+                var src = tree.FilePath != "<single-file>"
+                    ? tree.SourceText
+                    : (tree.Root.GetSource() ?? (tree.Root.Members.Count > 0 ? tree.Root.Members[0].GetSource() : null) ?? tree.SourceText);
+                scopeIndex.AddCompilationUnit(tree.Root, src, isExternalProject: true, mod.ProjectId, isGlobalVisible: true, projectName: mod.ModuleName);
+                CollectMacros(tree.Root.Members, macroTable, literalMacroTable);
+            }
         }
 
         foreach (var project in context.ReferencedProjects)
         {
+            if (globalExternalIds.Contains(project.ProjectId))
+                continue;
             foreach (var tree in project.SyntaxTrees)
             {
                 var src = tree.FilePath != "<single-file>"
                     ? tree.SourceText
                     : (tree.Root.GetSource() ?? (tree.Root.Members.Count > 0 ? tree.Root.Members[0].GetSource() : null) ?? tree.SourceText);
-                scopeIndex.AddCompilationUnit(tree.Root, src, isExternalProject: true, projectName: project.ModuleName);
-                CollectMacros(tree.Root.Members, macroTable, literalMacroTable);
+                scopeIndex.AddCompilationUnit(tree.Root, src, isExternalProject: true, project.ProjectId, isGlobalVisible: false, projectName: project.ModuleName);
             }
         }
 
@@ -64,6 +81,21 @@ internal sealed class MacroExpansionPass : ResolutionPass
 
         ulong currentDepth = 0;
         bool anyExpanded;
+
+        var globalMacroUsings = new List<MacroUsingImport>();
+        foreach (var tree in context.SyntaxTrees)
+        {
+            List<(int ProjectId, string AliasName)>? fileExterns = null;
+            var seedScope = new MacroLookupScope("", [], [], [], tree.SourceText, externAliasesByName: context.ExternAliasesByName);
+            foreach (var eu in tree.Root.ExternUsings)
+                AddMacroExternAlias(eu, seedScope, ref fileExterns);
+            List<MacroUsingImport>? collected = globalMacroUsings;
+            foreach (var u in tree.Root.Usings)
+            {
+                if (u.IsGlobal)
+                    AddMacroUsingImport(u.Namespace, seedScope, fileExterns, ref collected);
+            }
+        }
 
         do
         {
@@ -82,10 +114,11 @@ internal sealed class MacroExpansionPass : ResolutionPass
                 context.CurrentTreeFilePath = tree.FilePath;
                 var topScope = new MacroLookupScope(
                     "",
+                    globalMacroUsings,
                     [],
                     [],
-                    [],
-                    sourceText);
+                    sourceText,
+                    externAliasesByName: context.ExternAliasesByName);
                 if (ExpandCompilationUnit(root, expander, literalMacroTable, currentDepth, sourceText, topScope))
                 {
                     tree.WasMacroExpanded = true;
@@ -172,26 +205,100 @@ internal sealed class MacroExpansionPass : ResolutionPass
     }
 
     /// <summary>
-    /// Builds a child <see cref="MacroLookupScope"/> incorporating <c>using</c> and <c>extern using</c> directives from top-level members.
-    /// </summary>
-    private static MacroLookupScope PushDirectivesFromTopLevels(IReadOnlyList<TopLevel> members, string nsPath, MacroLookupScope parent)
+    /// <summary> Resolves a <c>using</c> namespace directive into a <see cref="MacroUsingImport"/> relative to active extern aliases. </summary>
+    private static void AddMacroUsingImport(
+        NamedSyntax ns,
+        MacroLookupScope parent,
+        List<(int ProjectId, string AliasName)>? currentExternUsings,
+        ref List<MacroUsingImport>? usings)
     {
-        List<string>? usings = null;
-        List<(string ProjectName, string AliasName)>? externUsings = null;
+        usings ??= [.. parent.UsingNamespaces];
+        if (ns is ScopeQualifiedName sqn)
+        {
+            string nsPath = sqn.MemberName.ToString() ?? "";
+            if (sqn.Qualifier.MatchingKind == MatchingKeywordKind.Global)
+            {
+                usings.Add(new MacroUsingImport(nsPath, null));
+                return;
+            }
 
+            string qual = sqn.Qualifier.Value;
+            if (currentExternUsings is not null)
+            {
+                for (int i = currentExternUsings.Count - 1; i >= 0; i--)
+                {
+                    if (string.Equals(currentExternUsings[i].AliasName, qual, StringComparison.Ordinal))
+                    {
+                        usings.Add(new MacroUsingImport(nsPath, currentExternUsings[i].ProjectId));
+                        return;
+                    }
+                }
+            }
+
+            for (int i = parent.ExternUsings.Count - 1; i >= 0; i--)
+            {
+                if (string.Equals(parent.ExternUsings[i].AliasName, qual, StringComparison.Ordinal))
+                {
+                    usings.Add(new MacroUsingImport(nsPath, parent.ExternUsings[i].ProjectId));
+                    return;
+                }
+            }
+            return;
+        }
+
+        usings.Add(new MacroUsingImport(ns.ToString() ?? "", null));
+    }
+
+    /// <summary> Resolves an <c>extern alias</c> directive into the active extern-using list for macro lookup. </summary>
+    private static void AddMacroExternAlias(
+        ExternUsingDirective directive,
+        MacroLookupScope parent,
+        ref List<(int ProjectId, string AliasName)>? externUsings)
+    {
+        string aliasText = directive.AliasName.ToString() ?? "";
+        if (parent.ExternAliasesByName is not null &&
+            parent.ExternAliasesByName.TryGetValue(aliasText, out var modSym))
+        {
+            externUsings ??= [.. parent.ExternUsings];
+            externUsings.Add((modSym.SourceContext.ProjectId, aliasText));
+        }
+    }
+
+    /// <summary>
+    /// Builds a child <see cref="MacroLookupScope"/> incorporating <c>using</c> and <c>extern alias</c> directives from header directives and top-level members.
+    /// </summary>
+    private static MacroLookupScope PushDirectivesFromTopLevels(
+        IReadOnlyList<TopLevel> members,
+        string nsPath,
+        MacroLookupScope parent,
+        IReadOnlyList<ExternUsingDirective>? headerExternUsings = null,
+        IReadOnlyList<UsingDirective>? headerUsings = null)
+    {
+        List<MacroUsingImport>? usings = null;
+        List<(int ProjectId, string AliasName)>? externUsings = null;
+
+        if (headerExternUsings is not null)
+        {
+            foreach (var eu in headerExternUsings)
+                AddMacroExternAlias(eu, parent, ref externUsings);
+        }
+        foreach (var m in members)
+        {
+            if (m is TopLevelExternUsingDirective eu)
+                AddMacroExternAlias(eu.Directive, parent, ref externUsings);
+        }
+        if (headerUsings is not null)
+        {
+            foreach (var u in headerUsings)
+            {
+                if (u.Namespace is { } ns)
+                    AddMacroUsingImport(ns, parent, externUsings, ref usings);
+            }
+        }
         foreach (var m in members)
         {
             if (m is TopLevelUsingDirective u && u.Directive.Namespace is { } ns)
-            {
-                usings ??= [.. parent.UsingNamespaces];
-                usings.Add(ns.ToString() ?? "");
-            }
-            else if (m is TopLevelExternUsingDirective eu)
-            {
-                externUsings ??= [.. parent.ExternUsings];
-                string aliasText = eu.Directive.AliasName.ToString() ?? "";
-                externUsings.Add((aliasText, aliasText));
-            }
+                AddMacroUsingImport(ns, parent, externUsings, ref usings);
         }
 
         if (nsPath == parent.NamespacePath && usings is null && externUsings is null)
@@ -202,7 +309,9 @@ internal sealed class MacroExpansionPass : ResolutionPass
             usings ?? parent.UsingNamespaces,
             externUsings ?? parent.ExternUsings,
             parent.LocalScopes,
-            parent.Source);
+            parent.Source,
+            parent.LocalProcScopes,
+            parent.ExternAliasesByName);
     }
 
     /// <summary>
@@ -210,24 +319,20 @@ internal sealed class MacroExpansionPass : ResolutionPass
     /// </summary>
     private static MacroLookupScope PushMemberScope(IReadOnlyList<Member> members, MacroLookupScope parent)
     {
-        List<string>? usings = null;
-        List<(string, string)>? externUsings = null;
+        List<MacroUsingImport>? usings = null;
+        List<(int ProjectId, string AliasName)>? externUsings = null;
         Dictionary<string, MacroDeclaration>? locals = null;
         Dictionary<(ProcMacroKind Kind, string Name), ProcMacroDeclaration>? procLocals = null;
 
         foreach (var m in members)
         {
+            if (m is MemberExternUsingDirective eu)
+                AddMacroExternAlias(eu.Directive, parent, ref externUsings);
+        }
+        foreach (var m in members)
+        {
             if (m is MemberUsingDirective u && u.Directive.Namespace is { } ns)
-            {
-                usings ??= [.. parent.UsingNamespaces];
-                usings.Add(ns.ToString() ?? "");
-            }
-            else if (m is MemberExternUsingDirective eu)
-            {
-                externUsings ??= [.. parent.ExternUsings];
-                string aliasText = eu.Directive.AliasName.ToString() ?? "";
-                externUsings.Add((aliasText, aliasText));
-            }
+                AddMacroUsingImport(ns, parent, externUsings, ref usings);
             else if (m is MemberMacroDeclaration mac)
             {
                 locals ??= new Dictionary<string, MacroDeclaration>(StringComparer.Ordinal);
@@ -255,7 +360,8 @@ internal sealed class MacroExpansionPass : ResolutionPass
             externUsings ?? parent.ExternUsings,
             localScopes,
             parent.Source,
-            localProcScopes);
+            localProcScopes,
+            parent.ExternAliasesByName);
     }
 
     /// <summary>
@@ -263,24 +369,20 @@ internal sealed class MacroExpansionPass : ResolutionPass
     /// </summary>
     private static MacroLookupScope PushLocalScope(IReadOnlyList<Local> localsList, MacroLookupScope parent)
     {
-        List<string>? usings = null;
-        List<(string, string)>? externUsings = null;
+        List<MacroUsingImport>? usings = null;
+        List<(int ProjectId, string AliasName)>? externUsings = null;
         Dictionary<string, MacroDeclaration>? locals = null;
         Dictionary<(ProcMacroKind Kind, string Name), ProcMacroDeclaration>? procLocals = null;
 
         foreach (var l in localsList)
         {
+            if (l is LocalExternUsingDirective eu)
+                AddMacroExternAlias(eu.Directive, parent, ref externUsings);
+        }
+        foreach (var l in localsList)
+        {
             if (l is LocalUsingDirective u && u.Directive.Namespace is { } ns)
-            {
-                usings ??= [.. parent.UsingNamespaces];
-                usings.Add(ns.ToString() ?? "");
-            }
-            else if (l is LocalExternUsingDirective eu)
-            {
-                externUsings ??= [.. parent.ExternUsings];
-                string aliasText = eu.Directive.AliasName.ToString() ?? "";
-                externUsings.Add((aliasText, aliasText));
-            }
+                AddMacroUsingImport(ns, parent, externUsings, ref usings);
             else if (l is LocalMacroDeclaration mac)
             {
                 locals ??= new Dictionary<string, MacroDeclaration>(StringComparer.Ordinal);
@@ -308,7 +410,8 @@ internal sealed class MacroExpansionPass : ResolutionPass
             externUsings ?? parent.ExternUsings,
             localScopes,
             parent.Source,
-            localProcScopes);
+            localProcScopes,
+            parent.ExternAliasesByName);
     }
 
     /// <summary>
@@ -316,7 +419,7 @@ internal sealed class MacroExpansionPass : ResolutionPass
     /// </summary>
     private static bool ExpandCompilationUnit(CompilationUnit unit, MacroExpander expander, Dictionary<(LiteralMacroKind Kind, string Suffix), LiteralMacroDeclaration> literalMacroTable, ulong currentDepth, SourceText sourceText, MacroLookupScope parentScope)
     {
-        var scope = PushDirectivesFromTopLevels(unit.Members, "", parentScope);
+        var scope = PushDirectivesFromTopLevels(unit.Members, "", parentScope, unit.ExternUsings, unit.Usings);
         if (ExpandTopLevels(unit.Members, expander, literalMacroTable, currentDepth, sourceText, scope, out var newMembers))
         {
             unit.Members = newMembers;
@@ -347,7 +450,7 @@ internal sealed class MacroExpansionPass : ResolutionPass
             if (member is NamespaceDeclaration nsFile && nsFile.Body is NamespaceEmptyBody)
             {
                 string nextNs = MacroScopeIndex.CombineNamespace(activeScope.NamespacePath, nsFile.Name.ToString() ?? "");
-                activeScope = new MacroLookupScope(nextNs, activeScope.UsingNamespaces, activeScope.ExternUsings, activeScope.LocalScopes, activeScope.Source);
+                activeScope = new MacroLookupScope(nextNs, activeScope.UsingNamespaces, activeScope.ExternUsings, activeScope.LocalScopes, activeScope.Source, activeScope.LocalProcScopes, activeScope.ExternAliasesByName);
                 newMembers.Add(member);
             }
             else if (member is TopLevelMacroInvocationDeclaration inv)
@@ -383,7 +486,7 @@ internal sealed class MacroExpansionPass : ResolutionPass
             else if (member is NamespaceDeclaration ns && ns.Body is NamespaceBlockBody nsBody)
             {
                 string nextNs = MacroScopeIndex.CombineNamespace(activeScope.NamespacePath, ns.Name.ToString() ?? "");
-                var nsScope = PushDirectivesFromTopLevels(nsBody.Members, nextNs, activeScope);
+                var nsScope = PushDirectivesFromTopLevels(nsBody.Members, nextNs, activeScope, nsBody.ExternUsings, nsBody.Usings);
                 if (ExpandTopLevels(nsBody.Members, expander, literalMacroTable, currentDepth, sourceText, nsScope, out var expandedNsMembers))
                 {
                     nsBody.Members = expandedNsMembers;
@@ -979,6 +1082,23 @@ internal sealed class MacroExpansionPass : ResolutionPass
                 var args = ExpandSeparatedExpressions(index.Arguments, expander, literalMacroTable, currentDepth, sourceText, scope, ref changed, out bool argsChanged);
                 if (argsChanged) index.Arguments = args;
                 return index;
+            }
+
+            case GenericIndexExpression genIndex:
+            {
+                var target = ExpandExpression(genIndex.Expression, expander, literalMacroTable, currentDepth, sourceText, scope, ref changed);
+                if (!ReferenceEquals(target, genIndex.Expression)) genIndex.Expression = target;
+                return genIndex;
+            }
+
+            case PackIndexExpression packIndex:
+            {
+                var target = ExpandExpression(packIndex.Expression, expander, literalMacroTable, currentDepth, sourceText, scope, ref changed);
+                if (!ReferenceEquals(target, packIndex.Expression)) packIndex.Expression = target;
+
+                var idxExpr = ExpandExpression(packIndex.IndexExpression, expander, literalMacroTable, currentDepth, sourceText, scope, ref changed);
+                if (!ReferenceEquals(idxExpr, packIndex.IndexExpression)) packIndex.IndexExpression = idxExpr;
+                return packIndex;
             }
 
             case AsExpression asExpr:

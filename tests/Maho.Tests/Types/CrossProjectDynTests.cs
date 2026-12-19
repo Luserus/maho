@@ -5,16 +5,16 @@ public sealed class CrossProjectDynTests
     private const string LibPrelude = """
         namespace Lib;
 
-        intrinsic attribute IntrinsicType(Str& name);
-        intrinsic attribute IntrinsicFunction(Str& signature);
-        intrinsic attribute OperatorFunction(Str& name);
+        intrinsic attribute IntrinsicType(name: Str&);
+        intrinsic attribute IntrinsicFunction(signature: Str&);
+        intrinsic attribute OperatorFunction(name: Str&);
 
         [IntrinsicType("Layout")]
-        public interface Layout;
+        public trait Layout;
         [IntrinsicType("Sized")]
-        public interface Sized : Layout;
+        public trait Sized : Layout;
         [IntrinsicType("Unsized")]
-        public interface Unsized : Layout;
+        public trait Unsized : Layout;
 
         [IntrinsicType("UInt8")]
         public struct uint8;
@@ -31,15 +31,15 @@ public sealed class CrossProjectDynTests
         [IntrinsicType("Reference")]
         public struct Reference<T> where T : Layout
         {
-            nuint raw;
-            Metadata<T> metadata;
+            raw: nuint;
+            metadata: Metadata<T>;
         }
 
         [IntrinsicType("Pointer")]
         public struct Pointer<T> where T : Layout
         {
-            nuint addr;
-            Metadata<T> metadata;
+            addr: nuint;
+            metadata: Metadata<T>;
         }
 
         [IntrinsicType("Slice")]
@@ -48,42 +48,39 @@ public sealed class CrossProjectDynTests
         [IntrinsicType("Str")]
         public struct Str
         {
-            uint8[] data;
+            data: uint8[];
         }
 
-        [IntrinsicType("ValueType")]
-        public struct ValType;
-
         [IntrinsicType("Struct")]
-        public struct Struct : ValType;
+        public struct Struct;
 
-        public interface Callable<TReturn, TParams...>
+        public trait Callable<TReturn, TParams...>
         {
             [OperatorFunction("Callable")]
-            func Invoke(this&, TParams args) -> TReturn;
+            func Invoke(this&, args: TParams) -> TReturn;
         }
 
         [IntrinsicType("Function")]
-        public struct Function<TReturn, TParams...> : ValType, Callable<TReturn, TParams...>
+        public struct Function<TReturn, TParams...> : Callable<TReturn, TParams...>
         {
-            nuint codeAddress;
+            codeAddress: nuint;
             [IntrinsicFunction("Function.Invoke(TParams...)")]
-            func Callable.Invoke(this&, TParams args) -> TReturn;
+            func Callable.Invoke(this&, args: TParams) -> TReturn;
         }
 
         public closed struct Base
         {
-            public Int32 id;
+            public id: Int32;
         }
 
         public unsealed struct MiddleA : Base
         {
-            public Int32 a;
+            public a: Int32;
         }
 
         public unsealed struct MiddleB : Base
         {
-            public Int32 b;
+            public b: Int32;
         }
         """;
 
@@ -99,18 +96,18 @@ public sealed class CrossProjectDynTests
 
             public struct Derived : MiddleA, MiddleB
             {
-                public Int32 d;
+                public d: Int32;
             }
 
-            public func TestContiguous(Derived& d) -> MiddleA&
+            public func TestContiguous(d: Derived&) -> MiddleA&
             {
-                MiddleA& refA = d;
+                let refA: MiddleA& = d;
                 return refA;
             }
 
-            public func TestDynSplit(Derived& d) -> dyn MiddleB&
+            public func TestDynSplit(d: Derived&) -> dyn MiddleB&
             {
-                dyn MiddleB& refB = d;
+                let refB: dyn MiddleB& = d;
                 return refB;
             }
             """;
@@ -150,12 +147,12 @@ public sealed class CrossProjectDynTests
 
             public struct Derived : MiddleA, MiddleB
             {
-                public Int32 d;
+                public d: Int32;
             }
 
-            public func TestThinSplit(Derived& d) -> ()
+            public func TestThinSplit(d: Derived&) -> ()
             {
-                MiddleB& refB = d;
+                let refB: MiddleB& = d;
             }
             """;
 

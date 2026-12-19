@@ -105,7 +105,7 @@ public sealed class SemanticTokensTests
 
             public enum Color
             {
-                Rgb(int32 r, int32 g, int32 b),
+                Rgb(r: int32, g: int32, b: int32),
                 None
             }
 
@@ -113,9 +113,9 @@ public sealed class SemanticTokensTests
             [Tag]
             public struct Box<T>
             {
-                public T Value;
+                public Value: T;
 
-                public static func Make(T item) -> Box<T>
+                public static func Make(item: T) -> Box<T>
                 {
                     return new Box<T> { Value = item };
                 }
@@ -123,10 +123,10 @@ public sealed class SemanticTokensTests
 
             /* first comment line
                second comment line */
-            public func Run(Color c) -> int32
+            public func Run(c: Color) -> int32
             {
-                int32 ans = $twice(21);
-                string greeting = "hi\n\"maho\"";
+                let ans: int32 = $twice(21);
+                let greeting: string = "hi\n\"maho\"";
                 return match (c)
                 {
                     Color.Rgb(r, g, b) => ans + r,
@@ -222,11 +222,11 @@ public sealed class SemanticTokensTests
         var tree = compilation.GetSyntaxTree(stdCorePath)!;
         var model = compilation.GetSemanticModel(tree)!;
 
-        // Line 540: internal func Free(ValType* ptr, NUInt size, NUInt alignment) -> ()
+        // public func Deallocate(this&, ptr: Struct*, size: NUInt, alignment: NUInt) -> ()
         string[] lines = tree.SourceText.ToString().Split('\n');
-        int freeLine = Array.FindIndex(lines, l => l.Contains("internal func Free(ValType* ptr")) + 1;
+        int freeLine = Array.FindIndex(lines, l => l.Contains("public func Deallocate(this&, ptr: Struct*")) + 1;
         Assert.True(freeLine > 0);
-        int valTypeStartCol = lines[freeLine - 1].IndexOf("ValType", StringComparison.Ordinal) + 1;
+        int valTypeStartCol = lines[freeLine - 1].IndexOf("Struct", StringComparison.Ordinal) + 1;
         int nuintCol = lines[freeLine - 1].IndexOf("NUInt", StringComparison.Ordinal) + 1;
 
         var defStart = model.FindDefinition(freeLine, valTypeStartCol);
@@ -236,8 +236,8 @@ public sealed class SemanticTokensTests
         Assert.NotNull(defStart);
         Assert.NotNull(defMid);
         Assert.NotNull(defNuint);
-        Assert.Equal("ValType", defStart!.SymbolName);
-        Assert.Equal("ValType", defMid!.SymbolName);
+        Assert.Equal("Struct", defStart!.SymbolName);
+        Assert.Equal("Struct", defMid!.SymbolName);
         Assert.Equal("NUInt", defNuint!.SymbolName);
     }
 
@@ -254,7 +254,7 @@ public sealed class SemanticTokensTests
             }
 
             // trailing comment
-            int32 validNum = 12345;
+            let validNum: int32 = 12345;
             """;
 
         var compilation = Compilation.FromSource(source, "broken.mh");
@@ -305,7 +305,7 @@ public sealed class SemanticTokensTests
             string fileA = Path.Combine(tempDir, "A.mh");
             string fileB = Path.Combine(tempDir, "B.mh");
             string validA = """
-                public func AddOne(int32 x) -> int32 { return x; }
+                public func AddOne(x: int32) -> int32 { return x; }
                 """;
             string validB = """
                 public func Call() -> int32 { return AddOne(5); }
@@ -325,7 +325,7 @@ public sealed class SemanticTokensTests
                 [fileA] = """
                     public struct __DupErr;
                     public struct __DupErr;
-                    public func AddOne(int32 x) -> int32 { return x; }
+                    public func AddOne(x: int32) -> int32 { return x; }
                     """
             };
             var comp2 = MahoCompiler.AnalyzeFiles([preludePath, fileA, fileB], cachedCompilation: comp1, sourceOverrides: overrides);
@@ -363,10 +363,10 @@ public sealed class SemanticTokensTests
 
             public struct @class
             {
-                public int32 @this;
+                public @this: int32;
             }
 
-            public func Keep<'a>(int32&'a x) -> int32&'a
+            public func Keep<'a>(x: int32&'a) -> int32&'a
             {
                 return x;
             }
@@ -376,9 +376,9 @@ public sealed class SemanticTokensTests
                 return "ok";
             }
 
-            public func Run(int32 @struct) -> int32
+            public func Run(@struct: int32) -> int32
             {
-                @class @if;
+                let mut @if: @class;
                 @if.@this = $wrap(@struct);
                 return @if.@this;
             }

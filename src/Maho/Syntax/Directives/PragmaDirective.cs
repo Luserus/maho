@@ -60,4 +60,33 @@ internal sealed class PragmaDirective : Directive
 
         return state;
     }
+
+    /// <summary>
+    /// Returns true if '#pragma managed' explicitly enabled managed mode, false if explicitly disabled,
+    /// or null if unspecified, and outputs the last directive affecting that state.
+    /// </summary>
+    public static bool? GetManagedPragmaState(IReadOnlyList<PragmaDirective> pragmas, out PragmaDirective? effectiveDirective)
+    {
+        bool? state = null;
+        effectiveDirective = null;
+
+        foreach (var pragma in pragmas)
+        {
+            if (pragma.PragmaKeyword.Value != "pragma" || pragma.Name.Value != "managed")
+                continue;
+
+            if (pragma.Value.Value == "enable")
+            {
+                state = true;
+                effectiveDirective = pragma;
+            }
+            else if (pragma.Value.Value is "disable" or "disabled")
+            {
+                state = false;
+                effectiveDirective = pragma;
+            }
+        }
+
+        return state;
+    }
 }

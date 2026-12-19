@@ -1,0 +1,36 @@
+namespace Std;
+
+public struct SliceIterator<T, D : int = 1> : Iterator<T>
+{
+    internal data: T[]&;
+    internal index: NUInt;
+
+    func Iterator.Next(this mut&) -> T
+    {
+        return (*this->data)[this->index];
+    }
+}
+
+[IntrinsicType("Slice")]
+public struct Slice<T, D : int = 1> : Iterable<T, SliceIterator<T, D>>, ExplicitCast<T*>, ExplicitCast<T mut*>
+{
+    [IntrinsicProperty("Slice.Length")]
+    public Length: NUInt { get; }
+
+    [IntrinsicFunction("Slice.FromRawParts(T*, NUInt)")]
+    public unsafeonly func FromRawParts(ptr: T*, len: NUInt) -> T[]&;
+
+    [IntrinsicFunction("Slice.FromRawPartsMut(T mut*, NUInt)")]
+    public unsafeonly func FromRawPartsMut(ptr: T mut*, len: NUInt) -> T[] mut&;
+
+    [IntrinsicFunction("Slice.Cast<T*>()")]
+    unsafeonly func ExplicitCast.Cast(this&) -> T*;
+
+    [IntrinsicFunction("Slice.Cast<T mut*>()")]
+    unsafeonly func ExplicitCast.Cast(this&) -> T mut*;
+
+    func Iterable.Iterate(this&) -> SliceIterator<T, D>
+    {
+        return new SliceIterator<T, D> { data = this, index = 0 };
+    }
+}

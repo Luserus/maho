@@ -1,0 +1,10 @@
+Name: "Std.IO"
+OutputType: lib
+ImplicitTopLevel: false
+References: [
+    "../Core",
+    "../Runtime",
+    "../Memory",
+    "../Collections",
+    "../Text"
+]

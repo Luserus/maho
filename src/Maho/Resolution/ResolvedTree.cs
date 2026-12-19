@@ -14,8 +14,13 @@ internal sealed class ResolvedTree
     private readonly Dictionary<MemberAccessExpression, List<ArrowHopInfo>> arrowOperatorHops = [];
     private readonly Dictionary<MemberAccessExpression, TypeRef> arrowTargetTypes = [];
     private readonly Dictionary<SyntaxNode, SymbolHandle> allocationOperatorReferences = [];
-    private readonly Dictionary<SyntaxNode, InterfaceConformance> conformances = [];
+    private readonly Dictionary<SyntaxNode, TraitConformance> conformances = [];
     private readonly Dictionary<TypeSyntax, TypeRef> resolvedTypes = [];
+    private readonly Dictionary<MemberAccessExpression, int> tupleElementAccesses = [];
+    private readonly Dictionary<PackIndexExpression, (FieldSymbol Field, int? ConcreteIndex, SymbolHandle? IndexParamHandle)> packIndexAccesses = [];
+    private readonly Dictionary<SyntaxNode, (MethodSymbol Method, bool IsSetter, TypeRef ValueType)> genericIndexOperators = [];
+    private readonly Dictionary<IfExpression, bool> constIfBranchDecisions = [];
+    private readonly Dictionary<ForExpression, IReadOnlyList<ConstantValue>> constForElements = [];
 
     /// <summary> Gets all syntax-to-symbol bindings registered in this tree. </summary>
     public IReadOnlyDictionary<SyntaxNode, SymbolHandle> References => references;
@@ -30,12 +35,60 @@ internal sealed class ResolvedTree
     public IReadOnlyDictionary<SyntaxNode, SymbolHandle> AllocationOperatorReferences => allocationOperatorReferences;
 
     /// <summary> Gets all syntax-to-conformance bindings registered in this tree. </summary>
-    public IReadOnlyDictionary<SyntaxNode, InterfaceConformance> Conformances => conformances;
+    public IReadOnlyDictionary<SyntaxNode, TraitConformance> Conformances => conformances;
 
     /// <summary> Gets all resolved type syntax annotations mapped to their semantic <see cref="TypeRef"/>. </summary>
     public IReadOnlyDictionary<TypeSyntax, TypeRef> ResolvedTypes => resolvedTypes;
 
     internal System.Action<SyntaxNode, SymbolHandle>? OnReferenceAdded;
+
+    /// <summary> Records the 0-based element index accessed by a tuple member lookup (<c>.item1</c> or named field). </summary>
+    public void AddTupleElementAccess(MemberAccessExpression access, int elementIndex) => tupleElementAccesses[access] = elementIndex;
+
+    /// <summary> Attempts to retrieve the 0-based tuple element index accessed by <paramref name="access"/>. </summary>
+    public bool TryGetTupleElementAccess(MemberAccessExpression access, out int elementIndex) =>
+        tupleElementAccesses.TryGetValue(access, out elementIndex);
+
+    /// <summary> Records resolved variadic field pack indexing metadata (<c>expr.item...[N]</c>). </summary>
+    public void AddPackIndexAccess(PackIndexExpression expr, FieldSymbol field, int? concreteIndex, SymbolHandle? indexParamHandle) =>
+        packIndexAccesses[expr] = (field, concreteIndex, indexParamHandle);
+
+    /// <summary> Attempts to retrieve resolved variadic field pack indexing metadata for <paramref name="expr"/>. </summary>
+    public bool TryGetPackIndexAccess(PackIndexExpression expr, out (FieldSymbol Field, int? ConcreteIndex, SymbolHandle? IndexParamHandle) info) =>
+        packIndexAccesses.TryGetValue(expr, out info);
+
+    /// <summary> Records the resolved <c>GenericGet</c>/<c>GenericGetMut</c>/<c>GenericSet</c> operator info for a postfix <c>&lt;...&gt;</c> expression. </summary>
+    public void AddGenericIndexOperator(SyntaxNode site, MethodSymbol method, bool isSetter, TypeRef valueType) =>
+        genericIndexOperators[site] = (method, isSetter, valueType);
+
+    /// <summary> Attempts to retrieve the resolved generic indexer operator info for <paramref name="site"/>. </summary>
+    public bool TryGetGenericIndexOperator(SyntaxNode site, out (MethodSymbol Method, bool IsSetter, TypeRef ValueType) info) =>
+        genericIndexOperators.TryGetValue(site, out info);
+
+    /// <summary> Attempts to retrieve the resolved <c>GenericSet</c> operator info for <paramref name="site"/>. </summary>
+    public bool TryGetGenericSetterMethod(SyntaxNode site, out (MethodSymbol Method, TypeRef ValueType) info)
+    {
+        if (genericIndexOperators.TryGetValue(site, out var entry) && entry.IsSetter)
+        {
+            info = (entry.Method, entry.ValueType);
+            return true;
+        }
+        info = default;
+        return false;
+    }
+
+    /// <summary> Records the statically chosen branch (<see langword="true"/> = then, <see langword="false"/> = else) for a concrete <c>const if</c>. </summary>
+    public void SetConstIfBranchDecision(IfExpression ifExpr, bool thenTaken) => constIfBranchDecisions[ifExpr] = thenTaken;
+
+    /// <summary> Attempts to retrieve the compile-time chosen branch for a concrete <c>const if</c>. </summary>
+    public bool TryGetConstIfBranchDecision(IfExpression ifExpr, out bool thenTaken) => constIfBranchDecisions.TryGetValue(ifExpr, out thenTaken);
+
+    /// <summary> Records the statically unrolled element sequence evaluated for a concrete <c>const for</c> loop. </summary>
+    public void SetConstForElements(ForExpression forExpr, IReadOnlyList<ConstantValue> elements) => constForElements[forExpr] = elements;
+
+    /// <summary> Attempts to retrieve the statically unrolled elements recorded for a concrete <c>const for</c> loop. </summary>
+    public bool TryGetConstForElements(ForExpression forExpr, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out IReadOnlyList<ConstantValue>? elements) =>
+        constForElements.TryGetValue(forExpr, out elements);
 
     /// <summary> Associates an AST node with its resolved symbol handle. </summary>
     public void AddReference(SyntaxNode syntax, SymbolHandle symbol)
@@ -105,11 +158,11 @@ internal sealed class ResolvedTree
     /// <summary> Attempts to retrieve the resolved symbol handle for a given AST node. </summary>
     public bool TryGetReference(SyntaxNode syntax, out SymbolHandle symbol) => references.TryGetValue(syntax, out symbol);
 
-    /// <summary> Associates an AST node (cast, call, return, or generic argument) with its selected interface conformance. </summary>
-    public void AddConformance(SyntaxNode syntax, InterfaceConformance conformance) => conformances[syntax] = conformance;
+    /// <summary> Associates an AST node (cast, call, return, or generic argument) with its selected trait conformance. </summary>
+    public void AddConformance(SyntaxNode syntax, TraitConformance conformance) => conformances[syntax] = conformance;
 
-    /// <summary> Attempts to retrieve the selected interface conformance for a given AST node. </summary>
-    public bool TryGetConformance(SyntaxNode syntax, out InterfaceConformance? conformance) => conformances.TryGetValue(syntax, out conformance);
+    /// <summary> Attempts to retrieve the selected trait conformance for a given AST node. </summary>
+    public bool TryGetConformance(SyntaxNode syntax, out TraitConformance? conformance) => conformances.TryGetValue(syntax, out conformance);
 
     /// <summary> Associates a resolved <see cref="TypeSyntax"/> node with its semantic <see cref="TypeRef"/>. </summary>
     public void AddResolvedType(TypeSyntax syntax, TypeRef type, bool overwrite = true)
@@ -213,6 +266,77 @@ internal sealed class ResolvedTree
     /// <summary> Returns <see langword="true"/> if the call expression invokes an unbound type-qualified method. </summary>
     public bool IsUnboundTypeMethodCall(CallExpression call) => unboundTypeMethodCalls.Contains(call);
 
+    /// <summary> Removes all resolved bindings whose syntax node originates from <paramref name="source"/> within <paramref name="bodySpan"/>. </summary>
+    public void RemoveInSpan(Maho.Text.SourceText source, Maho.Text.TextSpan bodySpan)
+    {
+        RemoveWhere(references, source, bodySpan);
+        RemoveWhere(secondaryReferences, source, bodySpan);
+        RemoveWhere(arrowOperatorReferences, source, bodySpan);
+        RemoveWhere(arrowOperatorHops, source, bodySpan);
+        RemoveWhere(arrowTargetTypes, source, bodySpan);
+        RemoveWhere(allocationOperatorReferences, source, bodySpan);
+        RemoveWhere(conformances, source, bodySpan);
+        RemoveWhere(resolvedTypes, source, bodySpan);
+        RemoveWhere(tupleElementAccesses, source, bodySpan);
+        RemoveWhere(packIndexAccesses, source, bodySpan);
+        RemoveWhere(genericIndexOperators, source, bodySpan);
+        RemoveWhere(constIfBranchDecisions, source, bodySpan);
+        RemoveWhere(constForElements, source, bodySpan);
+        RemoveWhere(inheritedMethodSpecializations, source, bodySpan);
+        RemoveSetWhere(boundMethodCalls, source, bodySpan);
+        RemoveSetWhere(unboundTypeMethodCalls, source, bodySpan);
+    }
+
+    private static bool IsInSpan(SyntaxNode node, Maho.Text.SourceText source, Maho.Text.TextSpan bodySpan) =>
+        ReferenceEquals(node.GetSource(), source) &&
+        node.GetSpan() is { } span &&
+        span.Start >= bodySpan.Start &&
+        span.End <= bodySpan.End;
+
+    private static void RemoveWhere<TKey, TValue>(Dictionary<TKey, TValue> dict, Maho.Text.SourceText source, Maho.Text.TextSpan bodySpan)
+        where TKey : SyntaxNode
+    {
+        if (dict.Count == 0)
+            return;
+
+        List<TKey>? toRemove = null;
+        foreach (var key in dict.Keys)
+        {
+            if (IsInSpan(key, source, bodySpan))
+            {
+                toRemove ??= [];
+                toRemove.Add(key);
+            }
+        }
+        if (toRemove is not null)
+        {
+            foreach (var key in toRemove)
+                dict.Remove(key);
+        }
+    }
+
+    private static void RemoveSetWhere<TKey>(HashSet<TKey> set, Maho.Text.SourceText source, Maho.Text.TextSpan bodySpan)
+        where TKey : SyntaxNode
+    {
+        if (set.Count == 0)
+            return;
+
+        List<TKey>? toRemove = null;
+        foreach (var key in set)
+        {
+            if (IsInSpan(key, source, bodySpan))
+            {
+                toRemove ??= [];
+                toRemove.Add(key);
+            }
+        }
+        if (toRemove is not null)
+        {
+            foreach (var key in toRemove)
+                set.Remove(key);
+        }
+    }
+
     /// <summary> Clears all resolved syntax-to-symbol bindings. </summary>
     public void Clear()
     {
@@ -224,6 +348,11 @@ internal sealed class ResolvedTree
         allocationOperatorReferences.Clear();
         conformances.Clear();
         resolvedTypes.Clear();
+        tupleElementAccesses.Clear();
+        packIndexAccesses.Clear();
+        genericIndexOperators.Clear();
+        constIfBranchDecisions.Clear();
+        constForElements.Clear();
         lambdaCaptures.Clear();
         lambdaClosureTypes.Clear();
         boundMethodClosures.Clear();

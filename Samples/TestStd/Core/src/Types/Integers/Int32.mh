@@ -1,0 +1,197 @@
+namespace Std;
+
+[IntrinsicType("Int32")]
+public struct Int32 : Addition<Int32, Int32>,
+               Subtraction<Int32, Int32>,
+               Multiplication<Int32, Int32>,
+               Division<Int32, Int32>,
+               Remainder<Int32, Int32>,
+               BitwiseAnd<Int32, Int32>,
+               BitwiseOr<Int32, Int32>,
+               BitwiseXor<Int32, Int32>,
+               LeftShift<Int32, Int32>,
+               RightShift<Int32, Int32>,
+               Equality<Bool, Int32>,
+               Inequality<Bool, Int32>,
+               LessThan<Bool, Int32>,
+               LessThanOrEqual<Bool, Int32>,
+               GreaterThan<Bool, Int32>,
+               GreaterThanOrEqual<Bool, Int32>,
+               UnaryNegation<Int32>,
+               UnaryPositive<Int32>,
+               BitwiseNot<Int32>,
+               ExplicitCast<UInt8>,
+               ExplicitCast<Int64>,
+               ExplicitCast<UInt32>,
+               ExplicitCast<UInt64>,
+               ExplicitCast<NUInt>,
+               Hashable,
+               Equatable<Int32>
+{
+    [IntrinsicFunction("Int32.Add(Int32, Int32)")]
+    func Addition.Add(this, rhs: Int32) -> Int32;
+
+    [IntrinsicFunction("Int32.Subtract(Int32, Int32)")]
+    func Subtraction.Subtract(this, rhs: Int32) -> Int32;
+
+    [IntrinsicFunction("Int32.Multiply(Int32, Int32)")]
+    func Multiplication.Multiply(this, rhs: Int32) -> Int32;
+
+    [IntrinsicFunction("Int32.Divide(Int32, Int32)")]
+    func Division.Divide(this, rhs: Int32) -> Int32;
+
+    [IntrinsicFunction("Int32.Remainder(Int32, Int32)")]
+    func Remainder.Remainder(this, rhs: Int32) -> Int32;
+
+    [IntrinsicFunction("Int32.BitwiseAnd(Int32, Int32)")]
+    func BitwiseAnd.BitwiseAnd(this, rhs: Int32) -> Int32;
+
+    [IntrinsicFunction("Int32.BitwiseOr(Int32, Int32)")]
+    func BitwiseOr.BitwiseOr(this, rhs: Int32) -> Int32;
+
+    [IntrinsicFunction("Int32.BitwiseXor(Int32, Int32)")]
+    func BitwiseXor.BitwiseXor(this, rhs: Int32) -> Int32;
+
+    [IntrinsicFunction("Int32.LeftShift(Int32, Int32)")]
+    func LeftShift.LeftShift(this, rhs: Int32) -> Int32;
+
+    [IntrinsicFunction("Int32.RightShift(Int32, Int32)")]
+    func RightShift.RightShift(this, rhs: Int32) -> Int32;
+
+    [IntrinsicFunction("Int32.Equality(Int32, Int32)")]
+    func Equality.Equality(this, rhs: Int32) -> Bool;
+
+    [IntrinsicFunction("Int32.Inequality(Int32, Int32)")]
+    func Inequality.Inequality(this, rhs: Int32) -> Bool;
+
+    [IntrinsicFunction("Int32.LessThan(Int32, Int32)")]
+    func LessThan.LessThan(this, rhs: Int32) -> Bool;
+
+    [IntrinsicFunction("Int32.LessThanOrEqual(Int32, Int32)")]
+    func LessThanOrEqual.LessThanOrEqual(this, rhs: Int32) -> Bool;
+
+    [IntrinsicFunction("Int32.GreaterThan(Int32, Int32)")]
+    func GreaterThan.GreaterThan(this, rhs: Int32) -> Bool;
+
+    [IntrinsicFunction("Int32.GreaterThanOrEqual(Int32, Int32)")]
+    func GreaterThanOrEqual.GreaterThanOrEqual(this, rhs: Int32) -> Bool;
+
+    [IntrinsicFunction("Int32.UnaryNegation(Int32)")]
+    func UnaryNegation.Negate(this) -> Int32;
+
+    [IntrinsicFunction("Int32.UnaryPositive(Int32)")]
+    func UnaryPositive.Positive(this) -> Int32;
+
+    [IntrinsicFunction("Int32.BitwiseNot(Int32)")]
+    func BitwiseNot.BitwiseNot(this) -> Int32;
+
+    [IntrinsicFunction("Int32.Cast<UInt8>()")]
+    func ExplicitCast.Cast(this&) -> UInt8;
+
+    [IntrinsicFunction("Int32.Cast<Int64>()")]
+    func ExplicitCast.Cast(this&) -> Int64;
+
+    [IntrinsicFunction("Int32.Cast<UInt32>()")]
+    func ExplicitCast.Cast(this&) -> UInt32;
+
+    [IntrinsicFunction("Int32.Cast<UInt64>()")]
+    func ExplicitCast.Cast(this&) -> UInt64;
+
+    [IntrinsicFunction("Int32.Cast<NUInt>()")]
+    func ExplicitCast.Cast(this&) -> NUInt;
+
+    func Hashable.Hash(this&) -> UInt64
+    {
+        return (((*this) as Int64) as UInt64) * 11400714819323198485;
+    }
+
+    func Equatable.Equals(this&, other: Int32&) -> Bool
+    {
+        return (*this) == (*other);
+    }
+
+    [IntrinsicFunction("Int32.<i32>")]
+    public literal i32(v: int);
+
+
+    public func Abs(this) -> Int32
+    {
+        if (this < 0)
+            return -this;
+        
+        return this;
+    }
+
+    public func TryParse(text: Str&) -> Optional<Int32>
+    {
+        let bytes: UInt8[]& = text as UInt8[]&;
+        let len: NUInt = bytes->Length;
+        if (len == 0)
+            return Optional<Int32>.None;
+
+        let mut i: NUInt = 0;
+        while (i < len && (bytes[i] == 32 || bytes[i] == 9 || bytes[i] == 10 || bytes[i] == 13))
+        {
+            i = i + 1;
+        }
+        if (i >= len)
+            return Optional<Int32>.None;
+
+        let mut negative: Bool = false;
+        if (bytes[i] == 45)
+        {
+            negative = true;
+            i = i + 1;
+        }
+        else if (bytes[i] == 43)
+        {
+            i = i + 1;
+        }
+
+        if (i >= len)
+            return Optional<Int32>.None;
+
+        let mut acc: Int64 = 0;
+        let mut hasDigit: Bool = false;
+        while (i < len)
+        {
+            let b: UInt8 = bytes[i];
+            if (b >= 48 && b <= 57)
+            {
+                hasDigit = true;
+                acc = (acc * 10) + (((b - 48) as Int32) as Int64);
+                if (!negative && acc > 2147483647)
+                    return Optional<Int32>.None;
+                if (negative && acc > 2147483648)
+                    return Optional<Int32>.None;
+                i = i + 1;
+            }
+            else
+            {
+                while (i < len && (bytes[i] == 32 || bytes[i] == 9 || bytes[i] == 10 || bytes[i] == 13))
+                {
+                    i = i + 1;
+                }
+                if (i < len)
+                    return Optional<Int32>.None;
+            }
+        }
+
+        if (!hasDigit)
+            return Optional<Int32>.None;
+
+        if (negative)
+            return Optional<Int32>.Some((-acc) as Int32);
+
+        return Optional<Int32>.Some(acc as Int32);
+    }
+
+    public func Parse(text: Str&) -> Int32
+    {
+        return match (Int32.TryParse(text))
+        {
+            Some(v) => v,
+            None => 0
+        };
+    }
+}

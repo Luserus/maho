@@ -11,7 +11,7 @@ internal sealed partial class ExpressionResolutionPass
     /// Resolves the semantic type of a function, method, or callable operator invocation.
     /// <para>
     /// Handles member access receivers, functions/methods bound in the resolution tree,
-    /// and user-defined types implementing the <see cref="OperatorKind.Callable"/> operator interface.
+    /// and user-defined types implementing the <see cref="OperatorKind.Callable"/> operator trait.
     /// Emits <c>MH2009</c> if the callee expression is not callable.
     /// </para>
     /// </summary>
@@ -23,6 +23,7 @@ internal sealed partial class ExpressionResolutionPass
     {
         // 1. If callee is member access on an uncollapsed literal receiver (e.g. 10.Abs() or 42.ToConstStr()),
         // resolve built-in const literal methods directly or return uncollapsed receiver type for retroactive propagation.
+        MemberAccessExpression? preResolvedLiteralCheckAccess = null;
         if (call.Callee is MemberAccessExpression access)
         {
             var recvType = ResolveExpression(access.Expression, scope, containingFunction);
@@ -63,6 +64,9 @@ internal sealed partial class ExpressionResolutionPass
 
                 return recvType;
             }
+
+            preResolvedLiteralCheckAccess = access;
+            preResolvedMemberReceivers[access] = recvType;
         }
 
         MemberAccessExpression? directMemberAccess = call.Callee as MemberAccessExpression;
@@ -78,6 +82,8 @@ internal sealed partial class ExpressionResolutionPass
         }
         finally
         {
+            if (preResolvedLiteralCheckAccess is not null)
+                preResolvedMemberReceivers.Remove(preResolvedLiteralCheckAccess);
             activeCallForCallee.Remove(call.Callee);
             directCallCallees.Remove(call.Callee);
             if (directMemberAccess is not null)
@@ -98,6 +104,20 @@ internal sealed partial class ExpressionResolutionPass
         Symbol? resolvedCalleeSym = context.ResolvedTree.TryGetReference(call.Callee, out calleeHandleEarly)
             ? context.GetSymbol(calleeHandleEarly)
             : null;
+
+        if (calleeHandleEarly != default && context.DoesCallableUseManaged(calleeHandleEarly))
+        {
+            context.UsesManagedRuntime = true;
+            if (containingFunction != default)
+                context.MarkCallableUsesManaged(containingFunction);
+            if (!context.Options.AllowManaged && !IsInsideManagedOwnerCallable(containingFunction))
+            {
+                context.Diagnostics.ReportManagedRuntimeDisabled(
+                    call.Callee.GetSpan() ?? call.GetSpan() ?? default,
+                    $"calling managed member '{resolvedCalleeSym?.Name.Text ?? "member"}'",
+                    call.GetSource());
+            }
+        }
 
         bool hasExplicitReceiverParam = resolvedCalleeSym is MethodSymbol mRecv &&
             !mRecv.Flags.HasFlag(FunctionFlags.Static) &&
@@ -272,11 +292,16 @@ internal sealed partial class ExpressionResolutionPass
         ref List<TypeRef> effectiveParamTypes)
     {
         var inferredSubs = new Dictionary<SymbolHandle, TypeRef>();
-        if (GetTypeFromSymbol(resolvedCalleeSym).SpecialType is FunctionSemanticType rawFn)
+        FunctionSemanticType? rawFn = GetTypeFromSymbol(resolvedCalleeSym).SpecialType as FunctionSemanticType;
+        if (rawFn is not null)
             UnifyTypeForCallInference(TypeRef.Function(rawFn.ReturnType, rawFn.ParameterTypes), TypeRef.Function(fnType.ReturnType, fnType.ParameterTypes), inferredSubs);
 
-        if (expectedExpressionTypes.TryGetValue(call, out var expectedRet) && !expectedRet.IsLiteral && !expectedRet.IsInferred)
-            UnifyTypeForCallInference(effectiveReturnType, expectedRet, inferredSubs);
+        if (recvSkip == 1 && rawFn is not null && rawFn.ParameterTypes.Count > 0)
+        {
+            TypeRef? actualReceiverType = GetActualReceiverTypeForLifetimeInference(call, containingFunction);
+            if (actualReceiverType is { IsError: false, IsUnresolved: false } recvType)
+                UnifyReceiverLifetimesForCallInference(rawFn.ParameterTypes[0], recvType, inferredSubs);
+        }
 
         var genericParamSet = new HashSet<SymbolHandle>(callableGenericParams);
         var argResults = new TypeRef[call.Arguments.Count];
@@ -327,6 +352,10 @@ internal sealed partial class ExpressionResolutionPass
                 UnifyTypeForCallInference(effectiveParamTypes[i], argResults[i], inferredSubs);
         }
 
+        // Use expected return type to infer any remaining unbound parameters (preferring receiver & argument bindings).
+        if (expectedExpressionTypes.TryGetValue(call, out var expectedRet) && !expectedRet.IsLiteral && !expectedRet.IsInferred)
+            UnifyTypeForCallInference(effectiveReturnType, expectedRet, inferredSubs);
+
         var inferredArgs = new List<TypeRef>(callableGenericParams.Count);
         bool reportedMissingGeneric = false;
         foreach (var gpH in callableGenericParams)
@@ -345,9 +374,15 @@ internal sealed partial class ExpressionResolutionPass
                 continue;
             }
 
+            if (context.GetGenericParameterSymbol(gpH) is { DefaultType: { IsResolved: true } def })
+            {
+                inferredSubs[gpH] = def;
+                inferredArgs.Add(def);
+                continue;
+            }
+
             inferredArgs.Add(TypeRef.Unresolved);
             if (!reportedMissingGeneric && context.GetGenericParameterSymbol(gpH) is { } missingGp &&
-                missingGp.ParameterKind != GenericParameterKind.This &&
                 missingGp.Syntax?.DefaultType is null)
             {
                 bool isLitParam = GetExpectedLiteralKindName(missingGp.ParameterKind) is not null;
@@ -385,8 +420,8 @@ internal sealed partial class ExpressionResolutionPass
         }
         else if (inferredSubs.Count > 0)
         {
-            effectiveReturnType = SubstituteTypeRef(effectiveReturnType, inferredSubs);
-            effectiveParamTypes = effectiveParamTypes.Select(p => SubstituteTypeRef(p, inferredSubs)).ToList();
+            effectiveReturnType = SubstituteTypeRef(effectiveReturnType, inferredSubs, context);
+            effectiveParamTypes = effectiveParamTypes.Select(p => SubstituteTypeRef(p, inferredSubs, context)).ToList();
         }
 
         return [.. argResults];
@@ -509,14 +544,12 @@ internal sealed partial class ExpressionResolutionPass
 
         if (pattern.SpecialType is ReferenceSemanticType pr && unwrappedActual.SpecialType is ReferenceSemanticType ar)
         {
-            if (pr.Lifetime.Kind == LifetimeKind.Param && ar.Lifetime.Kind is LifetimeKind.Static or LifetimeKind.Param or LifetimeKind.Elided)
-                subs.TryAdd(pr.Lifetime.ParameterHandle, TypeRef.Lifetime(ar.Lifetime));
+            TryBindLifetimeForInference(pr.Lifetime, ar.Lifetime, subs);
             UnifyTypeForCallInference(pr.ElementType, ar.ElementType, subs);
         }
         else if (pattern.SpecialType is AliasSemanticType pal && unwrappedActual.SpecialType is AliasSemanticType aal && !pal.IsUnsafe && !aal.IsUnsafe)
         {
-            if (pal.Lifetime.Kind == LifetimeKind.Param && aal.Lifetime.Kind is LifetimeKind.Static or LifetimeKind.Param or LifetimeKind.Elided)
-                subs.TryAdd(pal.Lifetime.ParameterHandle, TypeRef.Lifetime(aal.Lifetime));
+            TryBindLifetimeForInference(pal.Lifetime, aal.Lifetime, subs);
             UnifyTypeForCallInference(pal.TargetType, aal.TargetType, subs);
         }
         else if (pattern.SpecialType is PointerSemanticType pp && unwrappedActual.SpecialType is PointerSemanticType ap)
@@ -553,6 +586,74 @@ internal sealed partial class ExpressionResolutionPass
         {
             for (int i = 0; i < pg.TypeArguments.Count; i++)
                 UnifyTypeForCallInference(pg.TypeArguments[i], ag.TypeArguments[i], subs);
+        }
+    }
+
+    /// <summary>Binds a generic lifetime parameter in <paramref name="subs"/> without introducing a self-mapping.</summary>
+    private static void TryBindLifetimeForInference(LifetimeRef patternLifetime, LifetimeRef actualLifetime, Dictionary<SymbolHandle, TypeRef> subs)
+    {
+        if (patternLifetime.Kind != LifetimeKind.Param)
+            return;
+        if (actualLifetime.Kind is not (LifetimeKind.Static or LifetimeKind.Param or LifetimeKind.Elided))
+            return;
+        if (actualLifetime.Kind == LifetimeKind.Param && actualLifetime.ParameterHandle == patternLifetime.ParameterHandle)
+            return;
+
+        subs.TryAdd(patternLifetime.ParameterHandle, TypeRef.Lifetime(actualLifetime));
+    }
+
+    /// <summary>Retrieves the resolved receiver expression type for unifying receiver lifetimes on a bound method call.</summary>
+    private TypeRef? GetActualReceiverTypeForLifetimeInference(CallExpression call, SymbolHandle containingFunction)
+    {
+        if (call.Callee is MemberAccessExpression maCall)
+        {
+            if (context.ResolvedTree.TryGetArrowTargetType(maCall, out var arrowTarget) &&
+                TypeRef.UnwrapDyn(arrowTarget).SpecialType is ReferenceSemanticType { Lifetime.Kind: LifetimeKind.Static or LifetimeKind.Param }
+                                                                or AliasSemanticType { Lifetime.Kind: LifetimeKind.Static or LifetimeKind.Param })
+                return arrowTarget;
+            if (context.GetExpressionType(maCall.Expression) is { } recvType)
+                return recvType;
+            return null;
+        }
+
+        if (call.Callee is NamedExpression &&
+            context.GetMethodSymbol(containingFunction) is { Parameters.Count: > 0 } enclosingMethod &&
+            context.GetParameterSymbol(enclosingMethod.Parameters[0]) is { IsReceiver: true } recvParam)
+        {
+            return recvParam.Type;
+        }
+
+        return null;
+    }
+
+    /// <summary>Unifies lifetime parameters from a method's receiver signature against the actual receiver expression type.</summary>
+    private static void UnifyReceiverLifetimesForCallInference(TypeRef pattern, TypeRef actual, Dictionary<SymbolHandle, TypeRef> subs)
+    {
+        if (actual.IsError || actual.IsUnresolved || actual.IsInferred)
+            return;
+
+        pattern = TypeRef.UnwrapConformance(TypeRef.UnwrapDyn(pattern));
+        actual = TypeRef.UnwrapConformance(TypeRef.UnwrapDyn(actual));
+
+        if (pattern.SpecialType is ReferenceSemanticType pr && actual.SpecialType is ReferenceSemanticType ar)
+        {
+            TryBindLifetimeForInference(pr.Lifetime, ar.Lifetime, subs);
+            UnifyReceiverLifetimesForCallInference(pr.ElementType, ar.ElementType, subs);
+        }
+        else if (pattern.SpecialType is AliasSemanticType pal && actual.SpecialType is AliasSemanticType aal && !pal.IsUnsafe && !aal.IsUnsafe)
+        {
+            TryBindLifetimeForInference(pal.Lifetime, aal.Lifetime, subs);
+            UnifyReceiverLifetimesForCallInference(pal.TargetType, aal.TargetType, subs);
+        }
+        else if (pattern.SpecialType is GenericSemanticType pg && actual.SpecialType is GenericSemanticType ag &&
+                 pg.TypeArguments.Count == ag.TypeArguments.Count)
+        {
+            for (int i = 0; i < pg.TypeArguments.Count; i++)
+                UnifyReceiverLifetimesForCallInference(pg.TypeArguments[i], ag.TypeArguments[i], subs);
+        }
+        else if (pattern.SpecialType is LifetimeSemanticType pl && actual.SpecialType is LifetimeSemanticType al)
+        {
+            TryBindLifetimeForInference(pl.Lifetime, al.Lifetime, subs);
         }
     }
 
@@ -621,7 +722,7 @@ internal sealed partial class ExpressionResolutionPass
                     continue;
                 foreach (var candidate in candidates)
                 {
-                    var reqIfaceH = context.UnwrapAlias(candidate.InterfaceHandle);
+                    var reqIfaceH = context.UnwrapAlias(candidate.TraitHandle);
                     foreach (var constraint in gpSym.Constraints)
                     {
                         if (constraint.Handle is { } cH &&
@@ -641,8 +742,8 @@ internal sealed partial class ExpressionResolutionPass
             return false;
         }
 
-        // 2. Direct interface / dyn callable (e.g., dyn Callable<int32, int32>& or CallableMut<int32> mut&)
-        if (typeSym is TypeSymbol { TypeKind: TypeKind.Interface } or NestedTypeSymbol { TypeKind: TypeKind.Interface })
+        // 2. Direct trait / dyn callable (e.g., dyn Callable<int32, int32>& or CallableMut<int32> mut&)
+        if (typeSym is TypeSymbol { TypeKind: TypeKind.Trait } or NestedTypeSymbol { TypeKind: TypeKind.Trait })
         {
             foreach (var kind in allowedKinds)
             {
@@ -650,7 +751,7 @@ internal sealed partial class ExpressionResolutionPass
                     continue;
                 foreach (var candidate in candidates)
                 {
-                    if (symHandle == context.UnwrapAlias(candidate.InterfaceHandle) &&
+                    if (symHandle == context.UnwrapAlias(candidate.TraitHandle) &&
                         TryExtractCallableExpectation(unwrapped, out var expParams, out var expRet) &&
                         expParams is not null &&
                         expRet is not null &&
@@ -700,7 +801,7 @@ internal sealed partial class ExpressionResolutionPass
 
             foreach (var candidate in candidates)
             {
-                var ifaceHandle = context.UnwrapAlias(candidate.InterfaceHandle);
+                var ifaceHandle = context.UnwrapAlias(candidate.TraitHandle);
                 var ifaceSym = context.GetTypeSymbol(ifaceHandle);
                 if (ifaceSym is null) continue;
 
@@ -710,9 +811,9 @@ internal sealed partial class ExpressionResolutionPass
                         continue;
 
                     bool isCandidate = false;
-                    if (method.Flags.HasFlag(FunctionFlags.InterfaceScoped))
+                    if (method.Flags.HasFlag(FunctionFlags.TraitScoped))
                     {
-                        if (method.ExplicitInterfaceName is { } ein && ein.Last.MatchesName(ifaceSym.Name))
+                        if (method.ExplicitTraitName is { } ein && ein.Last.MatchesName(ifaceSym.Name))
                             isCandidate = true;
                     }
                     else if (baseTypes.Any(b => b.Handle is { } bh && context.UnwrapAlias(bh) == ifaceHandle))
@@ -949,8 +1050,8 @@ internal sealed partial class ExpressionResolutionPass
             if (sym is not MethodSymbol method)
                 continue;
 
-            int priority = method.Flags.HasFlag(FunctionFlags.InterfaceScoped)
-                ? method.ExplicitInterfaceName?.Last.Text switch
+            int priority = method.Flags.HasFlag(FunctionFlags.TraitScoped)
+                ? method.ExplicitTraitName?.Last.Text switch
                 {
                     "Callable" => 0,
                     "CallableMut" => 1,

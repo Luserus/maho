@@ -5,50 +5,47 @@ namespace Maho.Tests;
 public sealed class ConstantFoldingTests
 {
     internal const string ConstantFoldingPrelude = """
-        [IntrinsicType("Layout")] public interface Layout;
-        [IntrinsicType("Sized")] public interface Sized : Layout;
-        [IntrinsicType("Unsized")] public interface Unsized : Layout;
+        [IntrinsicType("Layout")] public trait Layout;
+        [IntrinsicType("Sized")] public trait Sized : Layout;
+        [IntrinsicType("Unsized")] public trait Unsized : Layout;
 
-        intrinsic attribute IntrinsicType(Str& name);
-        intrinsic attribute IntrinsicFunction(Str& signature);
-        intrinsic attribute OperatorFunction(Str& name);
-
-        [IntrinsicType("ValueType")]
-        public struct ValType;
+        intrinsic attribute IntrinsicType(name: Str&);
+        intrinsic attribute IntrinsicFunction(signature: Str&);
+        intrinsic attribute OperatorFunction(name: Str&);
 
         [IntrinsicType("Struct")]
-        public struct Struct : ValType;
+        public struct Struct;
 
         [IntrinsicType("Enum")]
-        public struct Enum : ValType;
+        public struct Enum;
 
 
-        public interface Deref<TReturn>
+        public trait Deref<TReturn>
         {
             [OperatorFunction("Dereference")]
             func Deref(this&) -> TReturn;
         }
 
         [IntrinsicType("Int8")]
-        public struct int8 { [IntrinsicFunction("Int8.<i8>")] public literal i8(int v); }
+        public struct int8 { [IntrinsicFunction("Int8.<i8>")] public literal i8(v: int); }
 
         [IntrinsicType("UInt8")]
-        public struct uint8 { [IntrinsicFunction("UInt8.<u8>")] public literal u8(int v); }
+        public struct uint8 { [IntrinsicFunction("UInt8.<u8>")] public literal u8(v: int); }
 
         [IntrinsicType("Int16")]
-        public struct int16 { [IntrinsicFunction("Int16.<i16>")] public literal i16(int v); }
+        public struct int16 { [IntrinsicFunction("Int16.<i16>")] public literal i16(v: int); }
 
         [IntrinsicType("UInt16")]
-        public struct uint16 { [IntrinsicFunction("UInt16.<u16>")] public literal u16(int v); }
+        public struct uint16 { [IntrinsicFunction("UInt16.<u16>")] public literal u16(v: int); }
 
         [IntrinsicType("Int64")]
-        public struct int64 { [IntrinsicFunction("Int64.<i64>")] public literal i64(int v); }
+        public struct int64 { [IntrinsicFunction("Int64.<i64>")] public literal i64(v: int); }
 
         [IntrinsicType("UInt64")]
-        public struct uint64 { [IntrinsicFunction("UInt64.<u64>")] public literal u64(int v); }
+        public struct uint64 { [IntrinsicFunction("UInt64.<u64>")] public literal u64(v: int); }
 
         [IntrinsicType("NUInt")]
-        public struct nuint { [IntrinsicFunction("NUInt.<nu>")] public literal nu(int v); }
+        public struct nuint { [IntrinsicFunction("NUInt.<nu>")] public literal nu(v: int); }
 
         [IntrinsicType("Slice")]
         public struct Slice<T, D : int = 1>;
@@ -59,68 +56,68 @@ public sealed class ConstantFoldingTests
         [IntrinsicType("Pointer")]
         public struct Pointer<T> where T : Layout
         {
-            public nuint addr;
-            public Metadata<T> metadata;
+            public addr: nuint;
+            public metadata: Metadata<T>;
         }
 
         [IntrinsicType("Reference")]
         public struct Reference<T> : Deref<T&> where T : Layout
         {
-            public nuint raw;
-            public Metadata<T> metadata;
+            public raw: nuint;
+            public metadata: Metadata<T>;
             [IntrinsicFunction("Reference.Deref()")]
             func Deref.Deref(this&) -> T&;
         }
 
-        public interface LogicalAnd<T> { [OperatorFunction("LogicalAnd")] func And(this, bool r) -> bool; }
-        public interface LogicalOr<T> { [OperatorFunction("LogicalOr")] func Or(this, bool r) -> bool; }
-        public interface LogicalNot<T> { [OperatorFunction("LogicalNot")] func Not(this) -> bool; }
+        public trait LogicalAnd<T> { [OperatorFunction("LogicalAnd")] func And(this, r: bool) -> bool; }
+        public trait LogicalOr<T> { [OperatorFunction("LogicalOr")] func Or(this, r: bool) -> bool; }
+        public trait LogicalNot<T> { [OperatorFunction("LogicalNot")] func Not(this) -> bool; }
 
         [IntrinsicType("Bool")]
         public struct bool : LogicalAnd<bool>, LogicalOr<bool>, LogicalNot<bool>
         {
-            [IntrinsicFunction("Bool.LogicalAnd(Bool, Bool)")] func LogicalAnd.And(this, bool r) -> bool;
-            [IntrinsicFunction("Bool.LogicalOr(Bool, Bool)")] func LogicalOr.Or(this, bool r) -> bool;
+            [IntrinsicFunction("Bool.LogicalAnd(Bool, Bool)")] func LogicalAnd.And(this, r: bool) -> bool;
+            [IntrinsicFunction("Bool.LogicalOr(Bool, Bool)")] func LogicalOr.Or(this, r: bool) -> bool;
             [IntrinsicFunction("Bool.LogicalNot(Bool)")] func LogicalNot.Not(this) -> bool;
         }
 
-        public interface Add<T> { [OperatorFunction("Addition")] func Add(this, T r) -> T; }
-        public interface Sub<T> { [OperatorFunction("Subtraction")] func Sub(this, T r) -> T; }
-        public interface Mul<T> { [OperatorFunction("Multiplication")] func Mul(this, T r) -> T; }
-        public interface Div<T> { [OperatorFunction("Division")] func Div(this, T r) -> T; }
-        public interface Rem<T> { [OperatorFunction("Remainder")] func Rem(this, T r) -> T; }
-        public interface Eq<T> { [OperatorFunction("Equality")] func Eq(this, T r) -> bool; }
-        public interface Neq<T> { [OperatorFunction("Inequality")] func Neq(this, T r) -> bool; }
-        public interface Lt<T> { [OperatorFunction("LessThan")] func Lt(this, T r) -> bool; }
-        public interface Le<T> { [OperatorFunction("LessThanOrEqual")] func Le(this, T r) -> bool; }
-        public interface Gt<T> { [OperatorFunction("GreaterThan")] func Gt(this, T r) -> bool; }
-        public interface Ge<T> { [OperatorFunction("GreaterThanOrEqual")] func Ge(this, T r) -> bool; }
+        public trait Add<T> { [OperatorFunction("Addition")] func Add(this, r: T) -> T; }
+        public trait Sub<T> { [OperatorFunction("Subtraction")] func Sub(this, r: T) -> T; }
+        public trait Mul<T> { [OperatorFunction("Multiplication")] func Mul(this, r: T) -> T; }
+        public trait Div<T> { [OperatorFunction("Division")] func Div(this, r: T) -> T; }
+        public trait Rem<T> { [OperatorFunction("Remainder")] func Rem(this, r: T) -> T; }
+        public trait Eq<T> { [OperatorFunction("Equality")] func Eq(this, r: T) -> bool; }
+        public trait Neq<T> { [OperatorFunction("Inequality")] func Neq(this, r: T) -> bool; }
+        public trait Lt<T> { [OperatorFunction("LessThan")] func Lt(this, r: T) -> bool; }
+        public trait Le<T> { [OperatorFunction("LessThanOrEqual")] func Le(this, r: T) -> bool; }
+        public trait Gt<T> { [OperatorFunction("GreaterThan")] func Gt(this, r: T) -> bool; }
+        public trait Ge<T> { [OperatorFunction("GreaterThanOrEqual")] func Ge(this, r: T) -> bool; }
 
         [IntrinsicType("Str")]
         public struct Str
         {
-            public uint8[] data;
-            [IntrinsicFunction("Str.<s>")] public literal s(str v) -> Str&'static;
+            public data: uint8[];
+            [IntrinsicFunction("Str.<s>")] public literal s(v: str) -> Str&'static;
         }
 
         public extension Str& : Add<Str&>, Eq<Str&>
         {
-            func Add.Add(this, Str& r) -> Str& { return this; }
-            func Eq.Eq(this, Str& r) -> bool { return true; }
+            func Add.Add(this, r: Str&) -> Str& { return this; }
+            func Eq.Eq(this, r: Str&) -> bool { return true; }
         }
 
-        public interface Callable<TReturn, TParams...>
+        public trait Callable<TReturn, TParams...>
         {
             [OperatorFunction("Callable")]
-            func Invoke(this&, TParams args) -> TReturn;
+            func Invoke(this&, args: TParams) -> TReturn;
         }
 
         [IntrinsicType("Function")]
-        public struct Function<TReturn, TParams...> : ValType, Callable<TReturn, TParams...>
+        public struct Function<TReturn, TParams...> : Callable<TReturn, TParams...>
         {
-            public nuint codeAddress;
+            public codeAddress: nuint;
             [IntrinsicFunction("Function.Invoke(TParams...)")]
-            func Callable.Invoke(this&, TParams args) -> TReturn;
+            func Callable.Invoke(this&, args: TParams) -> TReturn;
         }
 
 
@@ -128,18 +125,18 @@ public sealed class ConstantFoldingTests
         public struct int32 : Add<int32>, Sub<int32>, Mul<int32>, Div<int32>, Rem<int32>,
                               Eq<int32>, Neq<int32>, Lt<int32>, Le<int32>, Gt<int32>, Ge<int32>
         {
-            [IntrinsicFunction("Int32.Add(Int32, Int32)")] func Add.Add(this, int32 r) -> int32;
-            [IntrinsicFunction("Int32.Subtract(Int32, Int32)")] func Sub.Sub(this, int32 r) -> int32;
-            [IntrinsicFunction("Int32.Multiply(Int32, Int32)")] func Mul.Mul(this, int32 r) -> int32;
-            [IntrinsicFunction("Int32.Divide(Int32, Int32)")] func Div.Div(this, int32 r) -> int32;
-            [IntrinsicFunction("Int32.Remainder(Int32, Int32)")] func Rem.Rem(this, int32 r) -> int32;
-            [IntrinsicFunction("Int32.Equals(Int32, Int32)")] func Eq.Eq(this, int32 r) -> bool;
-            [IntrinsicFunction("Int32.NotEquals(Int32, Int32)")] func Neq.Neq(this, int32 r) -> bool;
-            [IntrinsicFunction("Int32.LessThan(Int32, Int32)")] func Lt.Lt(this, int32 r) -> bool;
-            [IntrinsicFunction("Int32.LessThanOrEqual(Int32, Int32)")] func Le.Le(this, int32 r) -> bool;
-            [IntrinsicFunction("Int32.GreaterThan(Int32, Int32)")] func Gt.Gt(this, int32 r) -> bool;
-            [IntrinsicFunction("Int32.GreaterThanOrEqual(Int32, Int32)")] func Ge.Ge(this, int32 r) -> bool;
-            [IntrinsicFunction("Int32.<i32>")] public literal i32(int v);
+            [IntrinsicFunction("Int32.Add(Int32, Int32)")] func Add.Add(this, r: int32) -> int32;
+            [IntrinsicFunction("Int32.Subtract(Int32, Int32)")] func Sub.Sub(this, r: int32) -> int32;
+            [IntrinsicFunction("Int32.Multiply(Int32, Int32)")] func Mul.Mul(this, r: int32) -> int32;
+            [IntrinsicFunction("Int32.Divide(Int32, Int32)")] func Div.Div(this, r: int32) -> int32;
+            [IntrinsicFunction("Int32.Remainder(Int32, Int32)")] func Rem.Rem(this, r: int32) -> int32;
+            [IntrinsicFunction("Int32.Equals(Int32, Int32)")] func Eq.Eq(this, r: int32) -> bool;
+            [IntrinsicFunction("Int32.NotEquals(Int32, Int32)")] func Neq.Neq(this, r: int32) -> bool;
+            [IntrinsicFunction("Int32.LessThan(Int32, Int32)")] func Lt.Lt(this, r: int32) -> bool;
+            [IntrinsicFunction("Int32.LessThanOrEqual(Int32, Int32)")] func Le.Le(this, r: int32) -> bool;
+            [IntrinsicFunction("Int32.GreaterThan(Int32, Int32)")] func Gt.Gt(this, r: int32) -> bool;
+            [IntrinsicFunction("Int32.GreaterThanOrEqual(Int32, Int32)")] func Ge.Ge(this, r: int32) -> bool;
+            [IntrinsicFunction("Int32.<i32>")] public literal i32(v: int);
         }
 
         [IntrinsicType("Never")]
@@ -277,7 +274,7 @@ public sealed class ConstantFoldingTests
             {
                 public func Test() -> int32
                 {
-                    const int32 x = 5;
+                    const x: int32 = 5;
                     if (x * 2 == 10)
                     {
                         return 1;
@@ -321,7 +318,7 @@ public sealed class ConstantFoldingTests
             {
                 public func Test() -> ()
                 {
-                    int8 x = 128;
+                    let x: int8 = 128;
                 }
             }
             """);
@@ -341,7 +338,7 @@ public sealed class ConstantFoldingTests
             {
                 public func Test() -> ()
                 {
-                    uint8 y = 300;
+                    let y: uint8 = 300;
                 }
             }
             """);
@@ -360,10 +357,10 @@ public sealed class ConstantFoldingTests
             {
                 public func Test() -> ()
                 {
-                    int8 a = 127;
-                    uint8 c = 255;
-                    uint8 d = 0;
-                    int16 e = 32767;
+                    let a: int8 = 127;
+                    let c: uint8 = 255;
+                    let d: uint8 = 0;
+                    let e: int16 = 32767;
                 }
             }
             """);
@@ -380,11 +377,11 @@ public sealed class ConstantFoldingTests
 
             public struct Evaluator
             {
-                public const int32 Val = 10 / 0;
+                public const Val: int32 = 10 / 0;
 
                 public func Test() -> ()
                 {
-                    const int32 local = 42 % 0;
+                    const local: int32 = 42 % 0;
                 }
             }
             """);
@@ -403,8 +400,8 @@ public sealed class ConstantFoldingTests
             {
                 public func Test() -> ()
                 {
-                    int32 x = 10 / 0;
-                    int32 y = 20 % 0;
+                    let x: int32 = 10 / 0;
+                    let y: int32 = 20 % 0;
                 }
             }
             """);
@@ -425,11 +422,11 @@ public sealed class ConstantFoldingTests
             {
                 public func Test() -> ()
                 {
-                    int32 a = MaxBufferSize;
-                    int64 b = MaxBufferSize;
+                    let a: int32 = MaxBufferSize;
+                    let b: int64 = MaxBufferSize;
                     const LocalSize = 256;
-                    int32 c = LocalSize;
-                    int64 d = LocalSize;
+                    let c: int32 = LocalSize;
+                    let d: int64 = LocalSize;
                 }
             }
             """);
@@ -444,16 +441,16 @@ public sealed class ConstantFoldingTests
         var compilation = Compilation.FromSource($$"""
             {{ConstantFoldingPrelude}}
 
-            public const int32 ExplicitInt = 100;
+            public const ExplicitInt: int32 = 100;
 
             public struct Checker
             {
-                public const int64 MemberConst = 200;
+                public const MemberConst: int64 = 200;
 
                 public func Test() -> ()
                 {
-                    int32 a = ExplicitInt;
-                    int64 b = MemberConst;
+                    let a: int32 = ExplicitInt;
+                    let b: int64 = MemberConst;
                 }
             }
             """);
@@ -475,8 +472,8 @@ public sealed class ConstantFoldingTests
             [IntrinsicType("Char")] public struct char;
 
             public const EscStr = "line1\n\x41\u{1F600}";
-            public const char EscChar = '\u{1F600}';
-            public const char NewLine = '\n';
+            public const EscChar: const char = '\u{1F600}';
+            public const NewLine: const char = '\n';
             """);
 
         Assert.False(compilation.HasErrors, string.Join("\n", compilation.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));

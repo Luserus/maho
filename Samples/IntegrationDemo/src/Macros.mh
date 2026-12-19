@@ -13,9 +13,9 @@ public macro $sq {
 // Return the larger of two values.
 public macro $max {
     ($a: expr, $b: expr) => {
-        Int32 __a = $a;
-        Int32 __b = $b;
-        mut Int32 __result = __a;
+        let __a: Int32 = $a;
+        let __b: Int32 = $b;
+        let mut __result: Int32 = __a;
         if (__b > __a) { __result = __b; }
         __result
     };
@@ -24,9 +24,9 @@ public macro $max {
 // Return the smaller of two values.
 public macro $min {
     ($a: expr, $b: expr) => {
-        Int32 __a = $a;
-        Int32 __b = $b;
-        mut Int32 __result = __a;
+        let __a: Int32 = $a;
+        let __b: Int32 = $b;
+        let mut __result: Int32 = __a;
         if (__b < __a) { __result = __b; }
         __result
     };
@@ -35,8 +35,8 @@ public macro $min {
 // Absolute value.
 public macro $abs {
     ($x: expr) => {
-        Int32 __v = $x;
-        mut Int32 __result = __v;
+        let __v: Int32 = $x;
+        let mut __result: Int32 = __v;
         if (__v < 0) { __result = -__v; }
         __result
     };
@@ -45,10 +45,10 @@ public macro $abs {
 // Clamp a value between min and max.
 public macro $clamp {
     ($val: expr, $lo: expr, $hi: expr) => {
-        Int32 __v = $val;
-        Int32 __lo = $lo;
-        Int32 __hi = $hi;
-        mut Int32 __result = __v;
+        let __v: Int32 = $val;
+        let __lo: Int32 = $lo;
+        let __hi: Int32 = $hi;
+        let mut __result: Int32 = __v;
         if (__v < __lo) { __result = __lo; }
         if (__v > __hi) { __result = __hi; }
         __result

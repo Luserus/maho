@@ -9,7 +9,7 @@ internal abstract class MethodSymbol : Symbol
     public SpecialFunctionKind SpecialKind { get; internal set; }
     public FunctionFlags Flags { get; internal set; }
     public SymbolHandle? Parent { get; }
-    public SymbolName? ExplicitInterfaceName { get; internal set; }
+    public SymbolName? ExplicitTraitName { get; internal set; }
 
     public IReadOnlyList<SymbolHandle> GenericParameters { get; internal set; }
     public List<SymbolHandle> Attributes { get; internal set; }
@@ -30,7 +30,12 @@ internal abstract class MethodSymbol : Symbol
     /// <summary> Gets or sets the literal suffix extracted once during intrinsic discovery (e.g. <c>i32</c> from <c>"Int32.&lt;i32&gt;"</c>). </summary>
     public string? LiteralSuffix { get; internal set; }
 
-    public FunctionDeclaration? Syntax { get; }
+    /// <summary> Lifetimes that the enclosing <c>self</c> type must outlive (<c>where self : 'a</c>). </summary>
+    public List<LifetimeRef> SelfOutlivesLifetimes { get; } = [];
+    /// <summary> Gets or sets the calling convention parsed from <c>[CallingConvention(CallingAbi.*)]</c>. </summary>
+    public CallingConventionKind CallingConvention { get; internal set; }
+
+    public FunctionDeclaration? Syntax { get; internal set; }
 
     public LocalVariableSymbol this[int index] => LocalVariables[index];
     public LocalVariableSymbol this[SymbolID id] => LocalVariables[(int)id];

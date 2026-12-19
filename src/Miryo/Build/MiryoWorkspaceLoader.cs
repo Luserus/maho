@@ -17,9 +17,13 @@ public static class MiryoWorkspaceLoader
         string? TargetDirectory,
         string? BinDirectory,
         bool? ImplicitTopLevel,
+        bool? AllowManaged,
         bool? GlobalUnsafeEnabled,
         bool? WarningsAsErrors,
         string? Optimization,
+        string? TargetOS,
+        string? TargetArch,
+        IReadOnlyList<ProjectReferenceEntry> References,
         IReadOnlyList<string> Defines,
         IReadOnlyDictionary<string, string> GlobalAliases,
         IReadOnlyList<string> CompilerArgs);
@@ -174,14 +178,20 @@ public static class MiryoWorkspaceLoader
         var mergedCompilerArgs = MergeList(context.CompilerArgs, cfg.CompilerArgs);
 
         bool effectiveImplicitTopLevel = cfg.ImplicitTopLevel ?? context.ImplicitTopLevel ?? false;
+        bool effectiveAllowManaged = cfg.AllowManaged ?? context.AllowManaged ?? true;
         bool effectiveUnsafe = cfg.GlobalUnsafeEnabled ?? context.GlobalUnsafeEnabled ?? false;
         bool effectiveWarningsAsErrors = cfg.WarningsAsErrors ?? context.WarningsAsErrors ?? false;
         string? effectiveVersion = cfg.Version ?? context.Version;
         string? effectiveToolchain = cfg.ToolchainVersion ?? context.ToolchainVersion;
         MahoOutputType effectiveOutputType = cfg.OutputType ?? context.OutputType ?? project.OutputType;
         string? effectiveOptimization = cfg.Optimization ?? context.Optimization;
+        string? effectiveTargetOS = cfg.TargetOS ?? context.TargetOS;
+        string? effectiveTargetArch = cfg.TargetArch ?? context.TargetArch;
         string? effectiveTargetDir = project.TargetDirectory ?? context.TargetDirectory;
         string? effectiveBinDir = project.BinDirectory ?? context.BinDirectory;
+
+        var mergedReferences = MergeProjectReferences(context.References, project.References, project.ProjectDirectory);
+        string[] mergedRefSpecs = mergedReferences.Select(r => r.ToSpecString()).ToArray();
 
         return new MahoProject(
             project.ProjectName,
@@ -192,7 +202,7 @@ public static class MiryoWorkspaceLoader
             project.EntryFile,
             effectiveImplicitTopLevel,
             effectiveUnsafe,
-            project.ProjectsReferenced,
+            mergedRefSpecs,
             mergedAliases,
             moduleName: cfg.ModuleName,
             artifactName: cfg.ArtifactName,
@@ -205,9 +215,12 @@ public static class MiryoWorkspaceLoader
             binDirectory: effectiveBinDir,
             defines: mergedDefines,
             compilerArgs: mergedCompilerArgs,
-            references: project.References,
+            references: mergedReferences,
             owningWorkspaceName: owningWorkspaceName,
-            owningWorkspaceBreadcrumb: owningBreadcrumb);
+            owningWorkspaceBreadcrumb: owningBreadcrumb,
+            allowManaged: effectiveAllowManaged,
+            targetOS: effectiveTargetOS,
+            targetArch: effectiveTargetArch);
     }
 
     /// <summary>
@@ -254,6 +267,7 @@ public static class MiryoWorkspaceLoader
 
         var defines = MergeUnique(parent?.Defines, shared?.Defines, profile?.Defines);
         var compilerArgs = MergeList(parent?.CompilerArgs, shared?.CompilerArgs, profile?.CompilerArgs);
+        var sharedRefs = MergeWorkspaceReferences(parent?.References, shared?.References, profile?.References, workspaceDir);
 
         return new WorkspaceInheritanceContext(
             Version: profile?.Version ?? shared?.Version ?? current.Version ?? parent?.Version,
@@ -262,9 +276,13 @@ public static class MiryoWorkspaceLoader
             TargetDirectory: resolvedTarget,
             BinDirectory: resolvedBin,
             ImplicitTopLevel: profile?.ImplicitTopLevel ?? shared?.ImplicitTopLevel ?? parent?.ImplicitTopLevel,
+            AllowManaged: profile?.AllowManaged ?? shared?.AllowManaged ?? parent?.AllowManaged,
             GlobalUnsafeEnabled: profile?.GlobalUnsafeEnabled ?? shared?.GlobalUnsafeEnabled ?? parent?.GlobalUnsafeEnabled,
             WarningsAsErrors: profile?.WarningsAsErrors ?? shared?.WarningsAsErrors ?? parent?.WarningsAsErrors,
             Optimization: profile?.Optimization ?? shared?.Optimization ?? parent?.Optimization,
+            TargetOS: profile?.TargetOS ?? shared?.TargetOS ?? parent?.TargetOS,
+            TargetArch: profile?.TargetArch ?? shared?.TargetArch ?? parent?.TargetArch,
+            References: sharedRefs,
             Defines: defines,
             GlobalAliases: aliases,
             CompilerArgs: compilerArgs);
@@ -273,6 +291,68 @@ public static class MiryoWorkspaceLoader
     /// <summary> Resolves <paramref name="dir"/> relative to <paramref name="baseDir"/> if not already rooted. </summary>
     private static string ResolveDir(string baseDir, string dir) =>
         Path.IsPathRooted(dir) ? Path.GetFullPath(dir) : Path.GetFullPath(Path.Combine(baseDir, dir));
+
+    /// <summary> Merges inherited workspace references, resolving local paths relative to <paramref name="workspaceDir"/>. </summary>
+    private static ProjectReferenceEntry[] MergeWorkspaceReferences(
+        IReadOnlyList<ProjectReferenceEntry>? parentRefs,
+        IReadOnlyList<ProjectReferenceEntry>? sharedRefs,
+        IReadOnlyList<ProjectReferenceEntry>? profileRefs,
+        string workspaceDir)
+    {
+        var byPath = new Dictionary<string, ProjectReferenceEntry>(StringComparer.OrdinalIgnoreCase);
+        var order = new List<string>();
+
+        void AddRange(IReadOnlyList<ProjectReferenceEntry>? list, bool resolveAgainstWorkspace)
+        {
+            if (list is null)
+                return;
+            foreach (var r in list)
+            {
+                string canonical = resolveAgainstWorkspace
+                    ? MiryoBuildSystem.ResolveProjectReferencePath(workspaceDir, r.Path)
+                    : Path.GetFullPath(r.Path);
+                if (!byPath.ContainsKey(canonical))
+                    order.Add(canonical);
+                byPath[canonical] = r with { Path = canonical };
+            }
+        }
+
+        AddRange(parentRefs, resolveAgainstWorkspace: false);
+        AddRange(sharedRefs, resolveAgainstWorkspace: true);
+        AddRange(profileRefs, resolveAgainstWorkspace: true);
+        return order.Select(k => byPath[k]).ToArray();
+    }
+
+    /// <summary> Merges inherited workspace references with explicit project references, preserving project overrides. </summary>
+    private static ProjectReferenceEntry[] MergeProjectReferences(
+        IReadOnlyList<ProjectReferenceEntry> inheritedRefs,
+        IReadOnlyList<ProjectReferenceEntry> projectRefs,
+        string projectDir)
+    {
+        if (inheritedRefs.Count == 0)
+            return [.. projectRefs];
+
+        var byPath = new Dictionary<string, ProjectReferenceEntry>(StringComparer.OrdinalIgnoreCase);
+        var order = new List<string>();
+
+        foreach (var r in inheritedRefs)
+        {
+            string canonical = Path.GetFullPath(r.Path);
+            if (!byPath.ContainsKey(canonical))
+                order.Add(canonical);
+            byPath[canonical] = r;
+        }
+
+        foreach (var r in projectRefs)
+        {
+            string canonical = MiryoBuildSystem.ResolveProjectReferencePath(projectDir, r.Path);
+            if (!byPath.ContainsKey(canonical))
+                order.Add(canonical);
+            byPath[canonical] = r;
+        }
+
+        return order.Select(k => byPath[k]).ToArray();
+    }
 
     /// <summary> Concatenates string lists while preserving order and deduplicating entries. </summary>
     private static string[] MergeUnique(params IReadOnlyList<string>?[] lists)

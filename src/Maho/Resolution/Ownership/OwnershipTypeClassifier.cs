@@ -16,6 +16,24 @@ internal sealed class OwnershipTypeClassifier
     private readonly HashSet<TypeRef> visiting = [];
     private readonly Dictionary<TypeRef, bool> dropCache = [];
     private readonly HashSet<TypeRef> visitingDrop = [];
+    private readonly Dictionary<(SymbolHandle, OperatorKind), bool> lifecycleCache = [];
+    private readonly Dictionary<(SymbolHandle, OperatorKind, string?), bool> ownLifecycleCache = [];
+    private readonly Dictionary<OperatorKind, HashSet<SymbolHandle>> operatorTraitSets = [];
+    private readonly Dictionary<TypeRef, (bool IsOwning, TypeRef PointeeType)> owningIndirectionCache = [];
+    private readonly Dictionary<TypeRef, bool> explicitDestructorCache = [];
+    private List<DiscoveredOperatorMethod>? cachedAllocOps;
+    private HashSet<SymbolHandle>? cachedAllocMethodHandles;
+
+    private HashSet<SymbolHandle> GetOperatorTraitSet(OperatorKind kind)
+    {
+        if (operatorTraitSets.TryGetValue(kind, out var set))
+            return set;
+        set = [];
+        foreach (var op in context.DiscoveredOperators.GetOperators(kind))
+            set.Add(context.UnwrapAlias(op.TraitHandle));
+        operatorTraitSets[kind] = set;
+        return set;
+    }
 
     /// <summary>
     /// Initializes a new <see cref="OwnershipTypeClassifier"/> bound to the given resolution context.
@@ -78,7 +96,11 @@ internal sealed class OwnershipTypeClassifier
             return false;
 
         handle = context.UnwrapAlias(handle);
-        return HasLifecycleOperator(handle, OperatorKind.Destructor) || HasLifecycleOperator(handle, OperatorKind.Move);
+        if (IsClassOrManagedTrait(handle))
+            return false;
+        return HasLifecycleOperator(handle, OperatorKind.Destructor) ||
+               HasLifecycleOperator(handle, OperatorKind.Finalizer) ||
+               HasLifecycleOperator(handle, OperatorKind.Move);
     }
 
     /// <summary>
@@ -90,27 +112,50 @@ internal sealed class OwnershipTypeClassifier
             return false;
 
         handle = context.UnwrapAlias(handle);
-        return HasOwnLifecycleOperator(handle, OperatorKind.Destructor, null);
+        if (IsClassOrManagedTrait(handle))
+            return false;
+        return HasOwnLifecycleOperator(handle, OperatorKind.Destructor, null) ||
+               HasOwnLifecycleOperator(handle, OperatorKind.Finalizer, null);
     }
 
     /// <summary>
     /// Checks whether <paramref name="typeHandle"/> directly declares the specified lifecycle operator
-    /// or intrinsic interface (excluding inherited conformances).
+    /// or intrinsic trait (excluding inherited conformances).
     /// </summary>
     /// <param name="typeHandle">The unwrapped handle of the type to inspect.</param>
     /// <param name="opKind">The operator kind (such as <see cref="OperatorKind.Destructor"/>) to look up.</param>
-    /// <param name="intrinsicName">An optional intrinsic interface name to include in the check.</param>
-    /// <returns><see langword="true"/> if the type directly implements the operator or intrinsic interface.</returns>
+    /// <param name="intrinsicName">An optional intrinsic trait name to include in the check.</param>
+    /// <returns><see langword="true"/> if the type directly implements the operator or intrinsic trait.</returns>
     private bool HasOwnLifecycleOperator(SymbolHandle typeHandle, OperatorKind opKind, string? intrinsicName)
     {
-        var interfaces = context.DiscoveredOperators.GetOperators(opKind)
-            .Select(op => context.UnwrapAlias(op.InterfaceHandle))
-            .ToHashSet();
-        if (intrinsicName is not null && context.DiscoveredIntrinsics.TryGet(intrinsicName, out var intrH))
-            interfaces.Add(context.UnwrapAlias(intrH));
+        var key = (typeHandle, opKind, intrinsicName);
+        if (ownLifecycleCache.TryGetValue(key, out bool cached))
+            return cached;
 
-        if (interfaces.Count == 0)
+        var baseTraits = GetOperatorTraitSet(opKind);
+        HashSet<SymbolHandle>? traits = baseTraits;
+        if (intrinsicName is not null && context.DiscoveredIntrinsics.TryGet(intrinsicName, out var intrH))
+        {
+            var unwrappedIntr = context.UnwrapAlias(intrH);
+            if (!baseTraits.Contains(unwrappedIntr))
+            {
+                traits = [.. baseTraits, unwrappedIntr];
+            }
+        }
+
+        if (traits.Count == 0)
+        {
+            ownLifecycleCache[key] = false;
             return false;
+        }
+
+        bool result = ComputeHasOwnLifecycleOperator(typeHandle, traits);
+        ownLifecycleCache[key] = result;
+        return result;
+    }
+
+    private bool ComputeHasOwnLifecycleOperator(SymbolHandle typeHandle, HashSet<SymbolHandle> traits)
+    {
 
         var type = context.GetSymbol(typeHandle);
         IReadOnlyList<TypeRef> bases = type switch
@@ -121,15 +166,15 @@ internal sealed class OwnershipTypeClassifier
         };
 
         var visited = new HashSet<SymbolHandle>();
-        bool CheckDirectInterfaceChain(TypeRef bt)
+        bool CheckDirectTraitChain(TypeRef bt)
         {
             if (bt.Handle is not { } bh)
                 return false;
             var ubh = context.UnwrapAlias(bh);
-            if (interfaces.Contains(ubh))
+            if (traits.Contains(ubh))
                 return true;
             var sym = context.GetSymbol(ubh);
-            if (sym is not (TypeSymbol { TypeKind: TypeKind.Interface } or NestedTypeSymbol { TypeKind: TypeKind.Interface }))
+            if (sym is not (TypeSymbol { TypeKind: TypeKind.Trait } or NestedTypeSymbol { TypeKind: TypeKind.Trait }))
                 return false;
             if (!visited.Add(ubh))
                 return false;
@@ -139,10 +184,10 @@ internal sealed class OwnershipTypeClassifier
                 NestedTypeSymbol nts => nts.BaseTypes,
                 _ => []
             };
-            return next.Any(CheckDirectInterfaceChain);
+            return next.Any(CheckDirectTraitChain);
         }
 
-        if (bases.Any(CheckDirectInterfaceChain))
+        if (bases.Any(CheckDirectTraitChain))
             return true;
 
         foreach (var conf in context.Conformances)
@@ -151,8 +196,8 @@ internal sealed class OwnershipTypeClassifier
                 continue;
             if (conf.TargetType.Handle is { } cth && context.UnwrapAlias(cth) == typeHandle)
             {
-                var cih = context.UnwrapAlias(conf.InterfaceHandle);
-                if (interfaces.Contains(cih))
+                var cih = context.UnwrapAlias(conf.TraitHandle);
+                if (traits.Contains(cih))
                     return true;
             }
         }
@@ -168,16 +213,33 @@ internal sealed class OwnershipTypeClassifier
         if (type.Handle is not { } handle)
             return false;
 
+        if (explicitDestructorCache.TryGetValue(type, out bool cached))
+            return cached;
+
         handle = context.UnwrapAlias(handle);
-        return HasLifecycleOperator(handle, OperatorKind.Destructor);
+        bool result = !IsClassOrManagedTrait(handle) &&
+            (HasLifecycleOperator(handle, OperatorKind.Destructor) ||
+             HasLifecycleOperator(handle, OperatorKind.Finalizer));
+        explicitDestructorCache[type] = result;
+        return result;
     }
 
     /// <summary>
-    /// Checks whether a type implements the <see cref="OperatorKind.OwningDeref"/> interface contract,
+    /// Checks whether a type implements the <see cref="OperatorKind.OwningDeref"/> trait contract,
     /// indicating that it is an owning container/smart pointer that exclusively owns its pointee.
     /// </summary>
-    public bool IsOwningIndirection(TypeRef type, out TypeRef pointeeType) =>
-        TryResolveDerefOperator(type, OperatorKind.OwningDeref, out pointeeType, out _);
+    public bool IsOwningIndirection(TypeRef type, out TypeRef pointeeType)
+    {
+        if (owningIndirectionCache.TryGetValue(type, out var cached))
+        {
+            pointeeType = cached.PointeeType;
+            return cached.IsOwning;
+        }
+
+        bool isOwning = TryResolveDerefOperator(type, OperatorKind.OwningDeref, out pointeeType, out _);
+        owningIndirectionCache[type] = (isOwning, pointeeType);
+        return isOwning;
+    }
 
     /// <summary>
     /// Determines whether <paramref name="callableHandle"/> implements an allocation operator
@@ -190,17 +252,25 @@ internal sealed class OwnershipTypeClassifier
         if (callableSym is not MethodSymbol method)
             return false;
 
-        var allocOps = context.DiscoveredOperators.GetOperators(OperatorKind.New).ToList();
+        if (cachedAllocOps is null)
+        {
+            cachedAllocOps = [.. context.DiscoveredOperators.GetOperators(OperatorKind.New), .. context.DiscoveredOperators.GetOperators(OperatorKind.ManagedNew)];
+            cachedAllocMethodHandles = [];
+            foreach (var op in cachedAllocOps)
+                cachedAllocMethodHandles.Add(op.MethodHandle);
+        }
+
+        var allocOps = cachedAllocOps;
         if (allocOps.Count == 0)
             return false;
 
-        var allocMethodHandles = allocOps.Select(static op => op.MethodHandle).ToHashSet();
+        var allocMethodHandles = cachedAllocMethodHandles!;
 
         foreach (var cand in allocOps)
         {
             if (cand.MethodHandle == callableHandle)
             {
-                targetType = ResolveAllocationTargetFromParent(cand.InterfaceHandle);
+                targetType = ResolveAllocationTargetFromParent(cand.TraitHandle);
                 return true;
             }
         }
@@ -224,8 +294,8 @@ internal sealed class OwnershipTypeClassifier
             foreach (var cand in allocOps)
             {
                 bool conforms = parentSym is ExtensionSymbol ext
-                    ? ext.BaseInterfaces.Any(b => b.Handle is { } bh && (context.UnwrapAlias(bh) == cand.InterfaceHandle || TypeRef.IsSubtypeOf(context.UnwrapAlias(bh), cand.InterfaceHandle, context)))
-                    : TypeRef.IsSubtypeOf(unwrapParent, cand.InterfaceHandle, context);
+                    ? ext.BaseTraits.Any(b => b.Handle is { } bh && (context.UnwrapAlias(bh) == cand.TraitHandle || TypeRef.IsSubtypeOf(context.UnwrapAlias(bh), cand.TraitHandle, context)))
+                    : TypeRef.IsSubtypeOf(unwrapParent, cand.TraitHandle, context);
                 if (!conforms)
                     continue;
 
@@ -275,25 +345,25 @@ internal sealed class OwnershipTypeClassifier
 
         foreach (var cand in candidates)
         {
-            var match = baseTypes.FirstOrDefault(b => b.Handle == cand.InterfaceHandle);
-            InterfaceConformance? matchedConf = null;
+            var match = baseTypes.FirstOrDefault(b => b.Handle == cand.TraitHandle);
+            TraitConformance? matchedConf = null;
             foreach (var conf in context.Conformances)
             {
                 if (conf.TargetType.Handle is { } cth &&
                     context.UnwrapAlias(cth) == unwrap &&
-                    (conf.InterfaceHandle == cand.InterfaceHandle ||
-                     TypeRef.IsSubtypeOf(conf.InterfaceHandle, cand.InterfaceHandle, context)))
+                    (conf.TraitHandle == cand.TraitHandle ||
+                     TypeRef.IsSubtypeOf(conf.TraitHandle, cand.TraitHandle, context)))
                 {
                     matchedConf = conf;
-                    if (!match.Handle.HasValue && conf.InterfaceHandle == cand.InterfaceHandle)
-                        match = conf.InterfaceType;
+                    if (!match.Handle.HasValue && conf.TraitHandle == cand.TraitHandle)
+                        match = conf.TraitType;
                     break;
                 }
             }
 
             if (!match.Handle.HasValue &&
                 matchedConf is null &&
-                !TypeRef.IsSubtypeOf(unwrap, cand.InterfaceHandle, context))
+                !TypeRef.IsSubtypeOf(unwrap, cand.TraitHandle, context))
             {
                 continue;
             }
@@ -364,7 +434,7 @@ internal sealed class OwnershipTypeClassifier
 
     /// <summary>
     /// Finds the method on <paramref name="ownerSym"/> matching the discovered operator candidate <paramref name="cand"/>,
-    /// falling back to the operator interface method symbol itself.
+    /// falling back to the operator trait method symbol itself.
     /// </summary>
     private MethodSymbol? FindDirectOperatorMethod(Symbol? ownerSym, DiscoveredOperatorMethod cand)
     {
@@ -390,17 +460,17 @@ internal sealed class OwnershipTypeClassifier
     }
 
     /// <summary>
-    /// Determines whether <paramref name="method"/> matches the interface-scoped or named signature of <paramref name="cand"/>.
+    /// Determines whether <paramref name="method"/> matches the trait-scoped or named signature of <paramref name="cand"/>.
     /// </summary>
     private bool MatchesOperatorMethodSignature(MethodSymbol method, DiscoveredOperatorMethod cand)
     {
         if (cand.MethodHandle == ResolutionContext.GetHandle(method))
             return true;
 
-        var ifaceSym = context.GetSymbol(cand.InterfaceHandle);
-        if (method.Flags.HasFlag(FunctionFlags.InterfaceScoped))
+        var ifaceSym = context.GetSymbol(cand.TraitHandle);
+        if (method.Flags.HasFlag(FunctionFlags.TraitScoped))
         {
-            return method.ExplicitInterfaceName is { } ein &&
+            return method.ExplicitTraitName is { } ein &&
                    ifaceSym is not null &&
                    ein.Last.MatchesName(ifaceSym.Name);
         }
@@ -410,7 +480,7 @@ internal sealed class OwnershipTypeClassifier
     }
 
     /// <summary>
-    /// Resolves the constructed target <see cref="TypeRef"/> from the parent type, extension, or interface of an allocation operator.
+    /// Resolves the constructed target <see cref="TypeRef"/> from the parent type, extension, or trait of an allocation operator.
     /// </summary>
     private TypeRef ResolveAllocationTargetFromParent(SymbolHandle parentHandle)
     {
@@ -424,20 +494,6 @@ internal sealed class OwnershipTypeClassifier
             NestedTypeSymbol nts => nts.GenericParameters,
             _ => []
         };
-        TypeKind? kind = sym switch
-        {
-            TypeSymbol ts => ts.TypeKind,
-            NestedTypeSymbol nts => nts.TypeKind,
-            _ => null
-        };
-        if (kind == TypeKind.Interface)
-        {
-            foreach (var gpH in genParams)
-            {
-                if (context.GetGenericParameterSymbol(gpH) is { ParameterKind: GenericParameterKind.This })
-                    return TypeRef.Resolved(gpH);
-            }
-        }
 
         return genParams.Count > 0
             ? TypeRef.Generic(parentHandle, sym?.Name.Text ?? string.Empty, [.. genParams.Select(TypeRef.Resolved)])
@@ -615,7 +671,7 @@ internal sealed class OwnershipTypeClassifier
             };
             if (baseKind == TypeKind.Struct &&
                 context.DiscoveredIntrinsics.TryGetKind(baseUnwrapped, out var baseIntrKind) &&
-                baseIntrKind is not (IntrinsicTypeKind.ValueType or IntrinsicTypeKind.Struct))
+                baseIntrKind is not IntrinsicTypeKind.Struct)
             {
                 return false;
             }
@@ -642,6 +698,8 @@ internal sealed class OwnershipTypeClassifier
     {
         var unwrapped = context.UnwrapAlias(typeHandle);
         var sym = context.GetSymbol(unwrapped);
+        if (sym is TypeSymbol { TypeKind: TypeKind.Class or TypeKind.Trait } or NestedTypeSymbol { TypeKind: TypeKind.Class or TypeKind.Trait })
+            return [];
 
         var result = new List<SymbolHandle>();
         var seenTypes = new HashSet<SymbolHandle>();
@@ -708,9 +766,12 @@ internal sealed class OwnershipTypeClassifier
             return false;
 
         handle = context.UnwrapAlias(handle);
+        if (IsClassOrManagedTrait(handle))
+            return false;
         if (handle.Kind == SymbolKind.GenericParameter)
             return context.GetGenericParameterSymbol(handle)?.RequiresCopy(context) != true;
-        if (HasLifecycleOperator(handle, OperatorKind.Destructor))
+        if (HasLifecycleOperator(handle, OperatorKind.Destructor) ||
+            HasLifecycleOperator(handle, OperatorKind.Finalizer))
             return true;
 
         foreach (var field in GetAllStructFields(type))
@@ -729,7 +790,7 @@ internal sealed class OwnershipTypeClassifier
     /// </summary>
     /// <remarks>
     /// Checking Destructor/Move before Copy makes destructive or explicitly movable types move-only
-    /// even if an inherited interface list also contains Copy through an invalid declaration.
+    /// even if an inherited trait list also contains Copy through an invalid declaration.
     /// </remarks>
     private OwnershipKind Compute(TypeRef type)
     {
@@ -770,15 +831,19 @@ internal sealed class OwnershipTypeClassifier
             return OwnershipKind.Copy;
 
         handle = context.UnwrapAlias(handle);
+        if (IsClassOrManagedTrait(handle))
+            return OwnershipKind.Copy;
+
         if (handle.Kind == SymbolKind.GenericParameter)
             return context.GetGenericParameterSymbol(handle)?.RequiresCopy(context) == true ? OwnershipKind.Copy : OwnershipKind.Move;
 
         if (HasLifecycleOperator(handle, OperatorKind.Destructor) ||
+            HasLifecycleOperator(handle, OperatorKind.Finalizer) ||
             HasLifecycleOperator(handle, OperatorKind.Move) ||
-            HasIntrinsicLifecycleInterface(handle, IntrinsicTypeKind.Move))
+            HasIntrinsicLifecycleTrait(handle, IntrinsicTypeKind.Move))
             return OwnershipKind.Move;
 
-        // Check linearized non-interface ancestors (e.g. Move base structs, even without visible fields).
+        // Check linearized non-trait ancestors (e.g. Move base structs, even without visible fields).
         IReadOnlyList<SymbolHandle> linearizedBases = context.GetSymbol(handle) switch
         {
             TypeSymbol ts => ts.LinearizedBases,
@@ -789,10 +854,10 @@ internal sealed class OwnershipTypeClassifier
         {
             var ubh = context.UnwrapAlias(bh);
             var bSym = context.GetSymbol(ubh);
-            if (bSym is TypeSymbol { TypeKind: TypeKind.Interface } or NestedTypeSymbol { TypeKind: TypeKind.Interface })
+            if (bSym is TypeSymbol { TypeKind: TypeKind.Trait } or NestedTypeSymbol { TypeKind: TypeKind.Trait })
                 continue;
             if (context.DiscoveredIntrinsics.TryGetKind(ubh, out var intrKind) &&
-                intrKind is IntrinsicTypeKind.ValueType or IntrinsicTypeKind.Struct or IntrinsicTypeKind.Enum)
+                intrKind is IntrinsicTypeKind.Struct or IntrinsicTypeKind.Enum)
                 continue;
             if (Classify(TypeRef.Resolved(ubh)) == OwnershipKind.Move)
                 return OwnershipKind.Move;
@@ -810,14 +875,14 @@ internal sealed class OwnershipTypeClassifier
     }
 
     /// <summary>
-    /// Tests whether a type implements a lifecycle operator interface directly or through C3
+    /// Tests whether a type implements a lifecycle operator trait directly or through C3
     /// linearized inheritance.
     /// </summary>
     /// <remarks>
-    /// Operator discovery owns the mapping from Copy/Move/Destructor to their canonical interface
-    /// symbols. This keeps ownership analysis independent of user spelling or interface aliases.
+    /// Operator discovery owns the mapping from Copy/Move/Destructor to their canonical trait
+    /// symbols. This keeps ownership analysis independent of user spelling or trait aliases.
     /// </remarks>
-    private bool HasIntrinsicLifecycleInterface(SymbolHandle typeHandle, IntrinsicTypeKind intrinsicKind)
+    private bool HasIntrinsicLifecycleTrait(SymbolHandle typeHandle, IntrinsicTypeKind intrinsicKind)
     {
         if (!context.DiscoveredIntrinsics.TryGet(intrinsicKind, out var targetH))
             return false;
@@ -841,12 +906,21 @@ internal sealed class OwnershipTypeClassifier
         foreach (var conf in context.Conformances)
         {
             if (conf.TargetType.Handle is { } cth && context.UnwrapAlias(cth) == typeHandle &&
-                (conf.InterfaceHandle == targetH || TypeRef.IsSubtypeOf(conf.InterfaceHandle, targetH, context)))
+                (conf.TraitHandle == targetH || TypeRef.IsSubtypeOf(conf.TraitHandle, targetH, context)))
                 return true;
         }
 
         return false;
     }
+
+    /// <summary> Returns whether <paramref name="typeHandle"/> is a <c>class</c> or <c>managed trait</c> (GC-traced copyable handle, never compiler-dropped). </summary>
+    private bool IsClassOrManagedTrait(SymbolHandle typeHandle) =>
+        context.GetSymbol(typeHandle) switch
+        {
+            TypeSymbol ts => ts.TypeKind == TypeKind.Class || (ts.TypeKind == TypeKind.Trait && ts.Flags.HasFlag(TypeFlags.Managed)),
+            NestedTypeSymbol nts => nts.TypeKind == TypeKind.Class || (nts.TypeKind == TypeKind.Trait && nts.Flags.HasFlag(TypeFlags.Managed)),
+            _ => false
+        };
 
     /// <summary>
     /// Tests whether <paramref name="typeHandle"/> implements the given lifecycle <paramref name="kind"/>
@@ -854,12 +928,16 @@ internal sealed class OwnershipTypeClassifier
     /// </summary>
     private bool HasLifecycleOperator(SymbolHandle typeHandle, OperatorKind kind)
     {
-        var interfaces = context.DiscoveredOperators.GetOperators(kind)
-            .Select(static op => op.InterfaceHandle)
-            .ToHashSet();
+        var key = (typeHandle, kind);
+        if (lifecycleCache.TryGetValue(key, out bool cached))
+            return cached;
 
-        if (interfaces.Count == 0)
+        var traits = GetOperatorTraitSet(kind);
+        if (traits.Count == 0)
+        {
+            lifecycleCache[key] = false;
             return false;
+        }
 
         var type = context.GetSymbol(typeHandle);
         IEnumerable<TypeRef> bases = type switch
@@ -869,10 +947,13 @@ internal sealed class OwnershipTypeClassifier
             _ => []
         };
 
-        if (bases.Any(baseType => baseType.Handle is { } baseHandle && interfaces.Contains(context.UnwrapAlias(baseHandle))))
+        if (bases.Any(baseType => baseType.Handle is { } baseHandle && traits.Contains(context.UnwrapAlias(baseHandle))))
+        {
+            lifecycleCache[key] = true;
             return true;
+        }
 
-        // C3 linearization contains inherited interfaces as well as direct bases.  Lifecycle
+        // C3 linearization contains inherited traits as well as direct bases.  Lifecycle
         // semantics follow that complete hierarchy, not merely the spelling on the immediate
         // declaration.
         IEnumerable<SymbolHandle> linearized = type switch
@@ -881,6 +962,8 @@ internal sealed class OwnershipTypeClassifier
             NestedTypeSymbol symbol => symbol.LinearizedBases,
             _ => []
         };
-        return linearized.Any(baseHandle => interfaces.Contains(context.UnwrapAlias(baseHandle)));
+        bool found = linearized.Any(baseHandle => traits.Contains(context.UnwrapAlias(baseHandle)));
+        lifecycleCache[key] = found;
+        return found;
     }
 }

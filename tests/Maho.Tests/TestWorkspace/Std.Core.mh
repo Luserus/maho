@@ -2,117 +2,164 @@
 // A final structured workspace will be created once the compiler frontend is stable for lowering.
 namespace Std;
 
-internal intrinsic attribute IntrinsicType(Str& name);
+internal intrinsic attribute IntrinsicType(name: Str&);
 
-internal intrinsic attribute IntrinsicFunction(Str& name);
+internal intrinsic attribute IntrinsicFunction(name: Str&);
 
-internal intrinsic attribute IntrinsicProperty(Str& name);
+internal intrinsic attribute IntrinsicProperty(name: Str&);
 
-internal intrinsic attribute OperatorFunction(Str& name);
+internal intrinsic attribute OperatorFunction(name: Str&);
 
-internal intrinsic const attribute IntrinsicConstType(Str& name);
+internal intrinsic const attribute IntrinsicConstType(name: Str&);
 
-internal intrinsic const attribute IntrinsicConstFunc(Str& name);
+internal intrinsic const attribute IntrinsicConstFunc(name: Str&);
 
-internal intrinsic const attribute IntrinsicConstProperty(Str& name);
+internal intrinsic const attribute IntrinsicConstProperty(name: Str&);
 
-internal intrinsic attribute IntrinsicMacro(Str& name);
+internal intrinsic attribute IntrinsicMacro(name: Str&);
 
 public intrinsic const attribute DeriveHelper;
 
-public attribute Link(Str& library);
+public enum CallingAbi with UInt32 {
+    Maho = 0,
+    C = 1,
+    StdCall = 2,
+    FastCall = 3,
+    SysV64 = 4,
+    Win64 = 5,
+    VectorCall = 6
+}
 
-public attribute CallingConvention(Str& abi);
+public attribute Import(library: Str&);
+
+public intrinsic attribute Export();
+
+public intrinsic attribute CallingConvention(abi: CallingAbi);
 
 [IntrinsicType("Layout")]
-interface Layout;
+trait Layout;
 
 [IntrinsicType("Sized")]
-interface Sized : Layout;
+trait Sized : Layout;
 
 [IntrinsicType("Unsized")]
-interface Unsized : Layout;
+trait Unsized : Layout;
+
+[IntrinsicType("Managed")]
+trait Managed : Layout;
+
+[IntrinsicType("Unmanaged")]
+trait Unmanaged : Layout;
 
 [IntrinsicType("Transfer")]
-interface Transfer;
+trait Transfer;
 
 [IntrinsicType("Move")]
-unsealed noninherit interface Move<T : this = this> : Transfer
+unsealed noninherit trait Move : Transfer
 {
     [OperatorFunction("Move")]
-    func Move(this mut&, T mut& src) -> ();
+    func Move(this mut&, src: self mut&) -> ();
 }
 
 [IntrinsicType("Copy")]
-unsealed noninherit interface Copy<T : this = this> : Transfer
+unsealed noninherit trait Copy : Transfer
 {
     [OperatorFunction("Copy")]
-    func Copy(this mut&, T& src) -> ();
+    func Copy(this mut&, src: self&) -> ();
 }
 
-unsealed noninherit interface Destructor : Move
+unsealed noninherit trait Destructor : Move
 {
     [OperatorFunction("Destructor")]
     func Drop(this mut&) -> ();
 }
 
-unsealed interface OwningDeref<TReturn>
+unsealed noninherit managed trait Finalizer
+{
+    [OperatorFunction("Finalizer")]
+    func Finalize(ref mut this) -> ();
+}
+
+unsealed trait OwningDeref<TReturn>
 {
     [OperatorFunction("OwningDeref")]
     func OwningDeref(this mut&) -> TReturn;
 }
 
-unsealed interface ExplicitCast<TTarget>
+unsealed trait ExplicitCast<TTarget>
 {
     [OperatorFunction("ExplicitCast")]
     func Cast(this&) -> TTarget;
 }
 
-unsealed interface IndexerGetter<TIndex, TReturn>
+unsealed trait IndexerGetter<TIndex, TReturn>
 {
     [OperatorFunction("IndexerGetter")]
-    func Get(this&, TIndex index) -> TReturn;
+    func Get(this&, index: TIndex) -> TReturn;
 }
 
-unsealed interface Iterator<TItem>
+public unsealed trait GenericGet<TReturn, TKeys... : any>
+{
+    [OperatorFunction("GenericGet")]
+    func Get(this&) -> TReturn;
+}
+
+public unsealed trait GenericGetMut<TReturn, TKeys... : any>
+{
+    [OperatorFunction("GenericGetMut")]
+    func Get(this mut&) -> TReturn;
+}
+
+public unsealed trait GenericSet<TValue, TKeys... : any>
+{
+    [OperatorFunction("GenericSet")]
+    func Set(this mut&, value: TValue);
+}
+
+unsealed trait Iterator<TItem>
 {
     [OperatorFunction("Iterator")]
     func Next(this mut&) -> TItem;
 }
 
-unsealed interface Iterable<TItem, TIterator>
+unsealed trait Iterable<TItem, TIterator>
 {
     [OperatorFunction("Iterable")]
     func Iterate(this&) -> TIterator;
 }
 
-unsealed interface AddressOf<TReturn>
+unsealed trait AddressOf<TReturn>
 {
     [OperatorFunction("AddressOf")]
     func AddressOf(this&) -> TReturn;
 }
 
-unsealed interface AddressOfMut<TReturn>
+unsealed trait AddressOfMut<TReturn>
 {
     [OperatorFunction("AddressOfMut")]
     func AddressOf(this mut&) -> TReturn;
 }
 
-[IntrinsicType("ValueType")]
-struct ValType : AddressOf<(derive ValType)&>, AddressOfMut<(derive ValType) mut&>
-{
-    [IntrinsicFunction("ValueType.AddressOf()")]
-    func AddressOf.AddressOf(this&) -> ValType&;
+[IntrinsicType("Object")]
+unsealed class Object;
 
-    [IntrinsicFunction("ValueType.AddressOfMut()")]
-    func AddressOfMut.AddressOf(this mut&) -> ValType mut&;
-}
+[IntrinsicType("Class")]
+unsealed class Class : Object;
 
 [IntrinsicType("Struct")]
-struct Struct : ValType;
+struct Struct : Object;
+
+extension<T> T : AddressOf<T&>, AddressOfMut<T mut&> where T : Layout, Struct, Unmanaged
+{
+    [IntrinsicFunction("Struct.AddressOf()")]
+    func AddressOf.AddressOf(this&) -> T&;
+
+    [IntrinsicFunction("Struct.AddressOfMut()")]
+    func AddressOfMut.AddressOf(this mut&) -> T mut&;
+}
 
 [IntrinsicType("Enum")]
-struct Enum : ValType;
+struct Enum;
 
 
 [IntrinsicType("Never")]
@@ -121,14 +168,14 @@ struct Never;
 [IntrinsicType("Bool")]
 struct Bool;
 
-public interface Hashable
+public trait Hashable
 {
     func Hash(this&) -> UInt64;
 }
 
-public interface Equatable<TOther> where TOther : Layout
+public trait Equatable<TOther> where TOther : Layout
 {
-    func Equals(this&, TOther& other) -> Bool;
+    func Equals(this&, other: TOther&) -> Bool;
 }
 
 [IntrinsicType("Char")]
@@ -141,28 +188,28 @@ struct Char : Equality<Bool, Char>,
               ExplicitCast<UInt32>
 {
     [IntrinsicFunction("Char.Equality(Char, Char)")]
-    func Equality.Equality(this, Char rhs) -> Bool;
+    func Equality.Equality(this, rhs: Char) -> Bool;
 
     [IntrinsicFunction("Char.Inequality(Char, Char)")]
-    func Inequality.Inequality(this, Char rhs) -> Bool;
+    func Inequality.Inequality(this, rhs: Char) -> Bool;
 
     [IntrinsicFunction("Char.LessThan(Char, Char)")]
-    func LessThan.LessThan(this, Char rhs) -> Bool;
+    func LessThan.LessThan(this, rhs: Char) -> Bool;
 
     [IntrinsicFunction("Char.LessThanOrEqual(Char, Char)")]
-    func LessThanOrEqual.LessThanOrEqual(this, Char rhs) -> Bool;
+    func LessThanOrEqual.LessThanOrEqual(this, rhs: Char) -> Bool;
 
     [IntrinsicFunction("Char.GreaterThan(Char, Char)")]
-    func GreaterThan.GreaterThan(this, Char rhs) -> Bool;
+    func GreaterThan.GreaterThan(this, rhs: Char) -> Bool;
 
     [IntrinsicFunction("Char.GreaterThanOrEqual(Char, Char)")]
-    func GreaterThanOrEqual.GreaterThanOrEqual(this, Char rhs) -> Bool;
+    func GreaterThanOrEqual.GreaterThanOrEqual(this, rhs: Char) -> Bool;
 
     [IntrinsicFunction("Char.Cast<UInt32>()")]
     func ExplicitCast.Cast(this&) -> UInt32;
 
     [IntrinsicFunction("Char.<c>")]
-    public literal c(char v);
+    public literal c(v: char);
 }
 
 [IntrinsicType("Int8")]
@@ -187,37 +234,37 @@ struct Int8 : Addition<Int8, Int8>,
               BitwiseNot<Int8>
 {
     [IntrinsicFunction("Int8.Add(Int8, Int8)")]
-    func Addition.Add(this, Int8 rhs) -> Int8;
+    func Addition.Add(this, rhs: Int8) -> Int8;
     [IntrinsicFunction("Int8.Subtract(Int8, Int8)")]
-    func Subtraction.Subtract(this, Int8 rhs) -> Int8;
+    func Subtraction.Subtract(this, rhs: Int8) -> Int8;
     [IntrinsicFunction("Int8.Multiply(Int8, Int8)")]
-    func Multiplication.Multiply(this, Int8 rhs) -> Int8;
+    func Multiplication.Multiply(this, rhs: Int8) -> Int8;
     [IntrinsicFunction("Int8.Divide(Int8, Int8)")]
-    func Division.Divide(this, Int8 rhs) -> Int8;
+    func Division.Divide(this, rhs: Int8) -> Int8;
     [IntrinsicFunction("Int8.Remainder(Int8, Int8)")]
-    func Remainder.Remainder(this, Int8 rhs) -> Int8;
+    func Remainder.Remainder(this, rhs: Int8) -> Int8;
     [IntrinsicFunction("Int8.BitwiseAnd(Int8, Int8)")]
-    func BitwiseAnd.BitwiseAnd(this, Int8 rhs) -> Int8;
+    func BitwiseAnd.BitwiseAnd(this, rhs: Int8) -> Int8;
     [IntrinsicFunction("Int8.BitwiseOr(Int8, Int8)")]
-    func BitwiseOr.BitwiseOr(this, Int8 rhs) -> Int8;
+    func BitwiseOr.BitwiseOr(this, rhs: Int8) -> Int8;
     [IntrinsicFunction("Int8.BitwiseXor(Int8, Int8)")]
-    func BitwiseXor.BitwiseXor(this, Int8 rhs) -> Int8;
+    func BitwiseXor.BitwiseXor(this, rhs: Int8) -> Int8;
     [IntrinsicFunction("Int8.LeftShift(Int8, Int8)")]
-    func LeftShift.LeftShift(this, Int8 rhs) -> Int8;
+    func LeftShift.LeftShift(this, rhs: Int8) -> Int8;
     [IntrinsicFunction("Int8.RightShift(Int8, Int8)")]
-    func RightShift.RightShift(this, Int8 rhs) -> Int8;
+    func RightShift.RightShift(this, rhs: Int8) -> Int8;
     [IntrinsicFunction("Int8.Equality(Int8, Int8)")]
-    func Equality.Equality(this, Int8 rhs) -> Bool;
+    func Equality.Equality(this, rhs: Int8) -> Bool;
     [IntrinsicFunction("Int8.Inequality(Int8, Int8)")]
-    func Inequality.Inequality(this, Int8 rhs) -> Bool;
+    func Inequality.Inequality(this, rhs: Int8) -> Bool;
     [IntrinsicFunction("Int8.LessThan(Int8, Int8)")]
-    func LessThan.LessThan(this, Int8 rhs) -> Bool;
+    func LessThan.LessThan(this, rhs: Int8) -> Bool;
     [IntrinsicFunction("Int8.LessThanOrEqual(Int8, Int8)")]
-    func LessThanOrEqual.LessThanOrEqual(this, Int8 rhs) -> Bool;
+    func LessThanOrEqual.LessThanOrEqual(this, rhs: Int8) -> Bool;
     [IntrinsicFunction("Int8.GreaterThan(Int8, Int8)")]
-    func GreaterThan.GreaterThan(this, Int8 rhs) -> Bool;
+    func GreaterThan.GreaterThan(this, rhs: Int8) -> Bool;
     [IntrinsicFunction("Int8.GreaterThanOrEqual(Int8, Int8)")]
-    func GreaterThanOrEqual.GreaterThanOrEqual(this, Int8 rhs) -> Bool;
+    func GreaterThanOrEqual.GreaterThanOrEqual(this, rhs: Int8) -> Bool;
     [IntrinsicFunction("Int8.UnaryNegation(Int8)")]
     func UnaryNegation.Negate(this) -> Int8;
     [IntrinsicFunction("Int8.UnaryPositive(Int8)")]
@@ -226,7 +273,7 @@ struct Int8 : Addition<Int8, Int8>,
     func BitwiseNot.BitwiseNot(this) -> Int8;
 
     [IntrinsicFunction("Int8.<i8>")]
-    public literal i8(int v);
+    public literal i8(v: int);
 }
 
 [IntrinsicType("Int16")]
@@ -251,37 +298,37 @@ struct Int16 : Addition<Int16, Int16>,
                BitwiseNot<Int16>
 {
     [IntrinsicFunction("Int16.Add(Int16, Int16)")]
-    func Addition.Add(this, Int16 rhs) -> Int16;
+    func Addition.Add(this, rhs: Int16) -> Int16;
     [IntrinsicFunction("Int16.Subtract(Int16, Int16)")]
-    func Subtraction.Subtract(this, Int16 rhs) -> Int16;
+    func Subtraction.Subtract(this, rhs: Int16) -> Int16;
     [IntrinsicFunction("Int16.Multiply(Int16, Int16)")]
-    func Multiplication.Multiply(this, Int16 rhs) -> Int16;
+    func Multiplication.Multiply(this, rhs: Int16) -> Int16;
     [IntrinsicFunction("Int16.Divide(Int16, Int16)")]
-    func Division.Divide(this, Int16 rhs) -> Int16;
+    func Division.Divide(this, rhs: Int16) -> Int16;
     [IntrinsicFunction("Int16.Remainder(Int16, Int16)")]
-    func Remainder.Remainder(this, Int16 rhs) -> Int16;
+    func Remainder.Remainder(this, rhs: Int16) -> Int16;
     [IntrinsicFunction("Int16.BitwiseAnd(Int16, Int16)")]
-    func BitwiseAnd.BitwiseAnd(this, Int16 rhs) -> Int16;
+    func BitwiseAnd.BitwiseAnd(this, rhs: Int16) -> Int16;
     [IntrinsicFunction("Int16.BitwiseOr(Int16, Int16)")]
-    func BitwiseOr.BitwiseOr(this, Int16 rhs) -> Int16;
+    func BitwiseOr.BitwiseOr(this, rhs: Int16) -> Int16;
     [IntrinsicFunction("Int16.BitwiseXor(Int16, Int16)")]
-    func BitwiseXor.BitwiseXor(this, Int16 rhs) -> Int16;
+    func BitwiseXor.BitwiseXor(this, rhs: Int16) -> Int16;
     [IntrinsicFunction("Int16.LeftShift(Int16, Int16)")]
-    func LeftShift.LeftShift(this, Int16 rhs) -> Int16;
+    func LeftShift.LeftShift(this, rhs: Int16) -> Int16;
     [IntrinsicFunction("Int16.RightShift(Int16, Int16)")]
-    func RightShift.RightShift(this, Int16 rhs) -> Int16;
+    func RightShift.RightShift(this, rhs: Int16) -> Int16;
     [IntrinsicFunction("Int16.Equality(Int16, Int16)")]
-    func Equality.Equality(this, Int16 rhs) -> Bool;
+    func Equality.Equality(this, rhs: Int16) -> Bool;
     [IntrinsicFunction("Int16.Inequality(Int16, Int16)")]
-    func Inequality.Inequality(this, Int16 rhs) -> Bool;
+    func Inequality.Inequality(this, rhs: Int16) -> Bool;
     [IntrinsicFunction("Int16.LessThan(Int16, Int16)")]
-    func LessThan.LessThan(this, Int16 rhs) -> Bool;
+    func LessThan.LessThan(this, rhs: Int16) -> Bool;
     [IntrinsicFunction("Int16.LessThanOrEqual(Int16, Int16)")]
-    func LessThanOrEqual.LessThanOrEqual(this, Int16 rhs) -> Bool;
+    func LessThanOrEqual.LessThanOrEqual(this, rhs: Int16) -> Bool;
     [IntrinsicFunction("Int16.GreaterThan(Int16, Int16)")]
-    func GreaterThan.GreaterThan(this, Int16 rhs) -> Bool;
+    func GreaterThan.GreaterThan(this, rhs: Int16) -> Bool;
     [IntrinsicFunction("Int16.GreaterThanOrEqual(Int16, Int16)")]
-    func GreaterThanOrEqual.GreaterThanOrEqual(this, Int16 rhs) -> Bool;
+    func GreaterThanOrEqual.GreaterThanOrEqual(this, rhs: Int16) -> Bool;
     [IntrinsicFunction("Int16.UnaryNegation(Int16)")]
     func UnaryNegation.Negate(this) -> Int16;
     [IntrinsicFunction("Int16.UnaryPositive(Int16)")]
@@ -290,7 +337,7 @@ struct Int16 : Addition<Int16, Int16>,
     func BitwiseNot.BitwiseNot(this) -> Int16;
 
     [IntrinsicFunction("Int16.<i16>")]
-    public literal i16(int v);
+    public literal i16(v: int);
 }
 
 [IntrinsicType("Int64")]
@@ -320,37 +367,37 @@ struct Int64 : Addition<Int64, Int64>,
                Equatable<Int64>
 {
     [IntrinsicFunction("Int64.Add(Int64, Int64)")]
-    func Addition.Add(this, Int64 rhs) -> Int64;
+    func Addition.Add(this, rhs: Int64) -> Int64;
     [IntrinsicFunction("Int64.Subtract(Int64, Int64)")]
-    func Subtraction.Subtract(this, Int64 rhs) -> Int64;
+    func Subtraction.Subtract(this, rhs: Int64) -> Int64;
     [IntrinsicFunction("Int64.Multiply(Int64, Int64)")]
-    func Multiplication.Multiply(this, Int64 rhs) -> Int64;
+    func Multiplication.Multiply(this, rhs: Int64) -> Int64;
     [IntrinsicFunction("Int64.Divide(Int64, Int64)")]
-    func Division.Divide(this, Int64 rhs) -> Int64;
+    func Division.Divide(this, rhs: Int64) -> Int64;
     [IntrinsicFunction("Int64.Remainder(Int64, Int64)")]
-    func Remainder.Remainder(this, Int64 rhs) -> Int64;
+    func Remainder.Remainder(this, rhs: Int64) -> Int64;
     [IntrinsicFunction("Int64.BitwiseAnd(Int64, Int64)")]
-    func BitwiseAnd.BitwiseAnd(this, Int64 rhs) -> Int64;
+    func BitwiseAnd.BitwiseAnd(this, rhs: Int64) -> Int64;
     [IntrinsicFunction("Int64.BitwiseOr(Int64, Int64)")]
-    func BitwiseOr.BitwiseOr(this, Int64 rhs) -> Int64;
+    func BitwiseOr.BitwiseOr(this, rhs: Int64) -> Int64;
     [IntrinsicFunction("Int64.BitwiseXor(Int64, Int64)")]
-    func BitwiseXor.BitwiseXor(this, Int64 rhs) -> Int64;
+    func BitwiseXor.BitwiseXor(this, rhs: Int64) -> Int64;
     [IntrinsicFunction("Int64.LeftShift(Int64, Int64)")]
-    func LeftShift.LeftShift(this, Int64 rhs) -> Int64;
+    func LeftShift.LeftShift(this, rhs: Int64) -> Int64;
     [IntrinsicFunction("Int64.RightShift(Int64, Int64)")]
-    func RightShift.RightShift(this, Int64 rhs) -> Int64;
+    func RightShift.RightShift(this, rhs: Int64) -> Int64;
     [IntrinsicFunction("Int64.Equality(Int64, Int64)")]
-    func Equality.Equality(this, Int64 rhs) -> Bool;
+    func Equality.Equality(this, rhs: Int64) -> Bool;
     [IntrinsicFunction("Int64.Inequality(Int64, Int64)")]
-    func Inequality.Inequality(this, Int64 rhs) -> Bool;
+    func Inequality.Inequality(this, rhs: Int64) -> Bool;
     [IntrinsicFunction("Int64.LessThan(Int64, Int64)")]
-    func LessThan.LessThan(this, Int64 rhs) -> Bool;
+    func LessThan.LessThan(this, rhs: Int64) -> Bool;
     [IntrinsicFunction("Int64.LessThanOrEqual(Int64, Int64)")]
-    func LessThanOrEqual.LessThanOrEqual(this, Int64 rhs) -> Bool;
+    func LessThanOrEqual.LessThanOrEqual(this, rhs: Int64) -> Bool;
     [IntrinsicFunction("Int64.GreaterThan(Int64, Int64)")]
-    func GreaterThan.GreaterThan(this, Int64 rhs) -> Bool;
+    func GreaterThan.GreaterThan(this, rhs: Int64) -> Bool;
     [IntrinsicFunction("Int64.GreaterThanOrEqual(Int64, Int64)")]
-    func GreaterThanOrEqual.GreaterThanOrEqual(this, Int64 rhs) -> Bool;
+    func GreaterThanOrEqual.GreaterThanOrEqual(this, rhs: Int64) -> Bool;
     [IntrinsicFunction("Int64.UnaryNegation(Int64)")]
     func UnaryNegation.Negate(this) -> Int64;
     [IntrinsicFunction("Int64.UnaryPositive(Int64)")]
@@ -369,13 +416,13 @@ struct Int64 : Addition<Int64, Int64>,
         return ((*this) as UInt64) * 11400714819323198485u64;
     }
 
-    func Equatable.Equals(this&, Int64& other) -> Bool
+    func Equatable.Equals(this&, other: Int64&) -> Bool
     {
         return (*this) == (*other);
     }
 
     [IntrinsicFunction("Int64.<i64>")]
-    public literal i64(int v);
+    public literal i64(v: int);
 }
 
 [IntrinsicType("Int128")]
@@ -400,37 +447,37 @@ struct Int128 : Addition<Int128, Int128>,
                 BitwiseNot<Int128>
 {
     [IntrinsicFunction("Int128.Add(Int128, Int128)")]
-    func Addition.Add(this, Int128 rhs) -> Int128;
+    func Addition.Add(this, rhs: Int128) -> Int128;
     [IntrinsicFunction("Int128.Subtract(Int128, Int128)")]
-    func Subtraction.Subtract(this, Int128 rhs) -> Int128;
+    func Subtraction.Subtract(this, rhs: Int128) -> Int128;
     [IntrinsicFunction("Int128.Multiply(Int128, Int128)")]
-    func Multiplication.Multiply(this, Int128 rhs) -> Int128;
+    func Multiplication.Multiply(this, rhs: Int128) -> Int128;
     [IntrinsicFunction("Int128.Divide(Int128, Int128)")]
-    func Division.Divide(this, Int128 rhs) -> Int128;
+    func Division.Divide(this, rhs: Int128) -> Int128;
     [IntrinsicFunction("Int128.Remainder(Int128, Int128)")]
-    func Remainder.Remainder(this, Int128 rhs) -> Int128;
+    func Remainder.Remainder(this, rhs: Int128) -> Int128;
     [IntrinsicFunction("Int128.BitwiseAnd(Int128, Int128)")]
-    func BitwiseAnd.BitwiseAnd(this, Int128 rhs) -> Int128;
+    func BitwiseAnd.BitwiseAnd(this, rhs: Int128) -> Int128;
     [IntrinsicFunction("Int128.BitwiseOr(Int128, Int128)")]
-    func BitwiseOr.BitwiseOr(this, Int128 rhs) -> Int128;
+    func BitwiseOr.BitwiseOr(this, rhs: Int128) -> Int128;
     [IntrinsicFunction("Int128.BitwiseXor(Int128, Int128)")]
-    func BitwiseXor.BitwiseXor(this, Int128 rhs) -> Int128;
+    func BitwiseXor.BitwiseXor(this, rhs: Int128) -> Int128;
     [IntrinsicFunction("Int128.LeftShift(Int128, Int128)")]
-    func LeftShift.LeftShift(this, Int128 rhs) -> Int128;
+    func LeftShift.LeftShift(this, rhs: Int128) -> Int128;
     [IntrinsicFunction("Int128.RightShift(Int128, Int128)")]
-    func RightShift.RightShift(this, Int128 rhs) -> Int128;
+    func RightShift.RightShift(this, rhs: Int128) -> Int128;
     [IntrinsicFunction("Int128.Equality(Int128, Int128)")]
-    func Equality.Equality(this, Int128 rhs) -> Bool;
+    func Equality.Equality(this, rhs: Int128) -> Bool;
     [IntrinsicFunction("Int128.Inequality(Int128, Int128)")]
-    func Inequality.Inequality(this, Int128 rhs) -> Bool;
+    func Inequality.Inequality(this, rhs: Int128) -> Bool;
     [IntrinsicFunction("Int128.LessThan(Int128, Int128)")]
-    func LessThan.LessThan(this, Int128 rhs) -> Bool;
+    func LessThan.LessThan(this, rhs: Int128) -> Bool;
     [IntrinsicFunction("Int128.LessThanOrEqual(Int128, Int128)")]
-    func LessThanOrEqual.LessThanOrEqual(this, Int128 rhs) -> Bool;
+    func LessThanOrEqual.LessThanOrEqual(this, rhs: Int128) -> Bool;
     [IntrinsicFunction("Int128.GreaterThan(Int128, Int128)")]
-    func GreaterThan.GreaterThan(this, Int128 rhs) -> Bool;
+    func GreaterThan.GreaterThan(this, rhs: Int128) -> Bool;
     [IntrinsicFunction("Int128.GreaterThanOrEqual(Int128, Int128)")]
-    func GreaterThanOrEqual.GreaterThanOrEqual(this, Int128 rhs) -> Bool;
+    func GreaterThanOrEqual.GreaterThanOrEqual(this, rhs: Int128) -> Bool;
     [IntrinsicFunction("Int128.UnaryNegation(Int128)")]
     func UnaryNegation.Negate(this) -> Int128;
     [IntrinsicFunction("Int128.UnaryPositive(Int128)")]
@@ -439,7 +486,7 @@ struct Int128 : Addition<Int128, Int128>,
     func BitwiseNot.BitwiseNot(this) -> Int128;
 
     [IntrinsicFunction("Int128.<i128>")]
-    public literal i128(int v);
+    public literal i128(v: int);
 }
 
 [IntrinsicType("NInt")]
@@ -464,37 +511,37 @@ struct NInt : Addition<NInt, NInt>,
               BitwiseNot<NInt>
 {
     [IntrinsicFunction("NInt.Add(NInt, NInt)")]
-    func Addition.Add(this, NInt rhs) -> NInt;
+    func Addition.Add(this, rhs: NInt) -> NInt;
     [IntrinsicFunction("NInt.Subtract(NInt, NInt)")]
-    func Subtraction.Subtract(this, NInt rhs) -> NInt;
+    func Subtraction.Subtract(this, rhs: NInt) -> NInt;
     [IntrinsicFunction("NInt.Multiply(NInt, NInt)")]
-    func Multiplication.Multiply(this, NInt rhs) -> NInt;
+    func Multiplication.Multiply(this, rhs: NInt) -> NInt;
     [IntrinsicFunction("NInt.Divide(NInt, NInt)")]
-    func Division.Divide(this, NInt rhs) -> NInt;
+    func Division.Divide(this, rhs: NInt) -> NInt;
     [IntrinsicFunction("NInt.Remainder(NInt, NInt)")]
-    func Remainder.Remainder(this, NInt rhs) -> NInt;
+    func Remainder.Remainder(this, rhs: NInt) -> NInt;
     [IntrinsicFunction("NInt.BitwiseAnd(NInt, NInt)")]
-    func BitwiseAnd.BitwiseAnd(this, NInt rhs) -> NInt;
+    func BitwiseAnd.BitwiseAnd(this, rhs: NInt) -> NInt;
     [IntrinsicFunction("NInt.BitwiseOr(NInt, NInt)")]
-    func BitwiseOr.BitwiseOr(this, NInt rhs) -> NInt;
+    func BitwiseOr.BitwiseOr(this, rhs: NInt) -> NInt;
     [IntrinsicFunction("NInt.BitwiseXor(NInt, NInt)")]
-    func BitwiseXor.BitwiseXor(this, NInt rhs) -> NInt;
+    func BitwiseXor.BitwiseXor(this, rhs: NInt) -> NInt;
     [IntrinsicFunction("NInt.LeftShift(NInt, NInt)")]
-    func LeftShift.LeftShift(this, NInt rhs) -> NInt;
+    func LeftShift.LeftShift(this, rhs: NInt) -> NInt;
     [IntrinsicFunction("NInt.RightShift(NInt, NInt)")]
-    func RightShift.RightShift(this, NInt rhs) -> NInt;
+    func RightShift.RightShift(this, rhs: NInt) -> NInt;
     [IntrinsicFunction("NInt.Equality(NInt, NInt)")]
-    func Equality.Equality(this, NInt rhs) -> Bool;
+    func Equality.Equality(this, rhs: NInt) -> Bool;
     [IntrinsicFunction("NInt.Inequality(NInt, NInt)")]
-    func Inequality.Inequality(this, NInt rhs) -> Bool;
+    func Inequality.Inequality(this, rhs: NInt) -> Bool;
     [IntrinsicFunction("NInt.LessThan(NInt, NInt)")]
-    func LessThan.LessThan(this, NInt rhs) -> Bool;
+    func LessThan.LessThan(this, rhs: NInt) -> Bool;
     [IntrinsicFunction("NInt.LessThanOrEqual(NInt, NInt)")]
-    func LessThanOrEqual.LessThanOrEqual(this, NInt rhs) -> Bool;
+    func LessThanOrEqual.LessThanOrEqual(this, rhs: NInt) -> Bool;
     [IntrinsicFunction("NInt.GreaterThan(NInt, NInt)")]
-    func GreaterThan.GreaterThan(this, NInt rhs) -> Bool;
+    func GreaterThan.GreaterThan(this, rhs: NInt) -> Bool;
     [IntrinsicFunction("NInt.GreaterThanOrEqual(NInt, NInt)")]
-    func GreaterThanOrEqual.GreaterThanOrEqual(this, NInt rhs) -> Bool;
+    func GreaterThanOrEqual.GreaterThanOrEqual(this, rhs: NInt) -> Bool;
     [IntrinsicFunction("NInt.UnaryNegation(NInt)")]
     func UnaryNegation.Negate(this) -> NInt;
     [IntrinsicFunction("NInt.UnaryPositive(NInt)")]
@@ -503,7 +550,7 @@ struct NInt : Addition<NInt, NInt>,
     func BitwiseNot.BitwiseNot(this) -> NInt;
 
     [IntrinsicFunction("NInt.<ni>")]
-    public literal ni(int v);
+    public literal ni(v: int);
 }
 
 [IntrinsicType("UInt8")]
@@ -532,37 +579,37 @@ struct UInt8 : Addition<UInt8, UInt8>,
                Equatable<UInt8>
 {
     [IntrinsicFunction("UInt8.Add(UInt8, UInt8)")]
-    func Addition.Add(this, UInt8 rhs) -> UInt8;
+    func Addition.Add(this, rhs: UInt8) -> UInt8;
     [IntrinsicFunction("UInt8.Subtract(UInt8, UInt8)")]
-    func Subtraction.Subtract(this, UInt8 rhs) -> UInt8;
+    func Subtraction.Subtract(this, rhs: UInt8) -> UInt8;
     [IntrinsicFunction("UInt8.Multiply(UInt8, UInt8)")]
-    func Multiplication.Multiply(this, UInt8 rhs) -> UInt8;
+    func Multiplication.Multiply(this, rhs: UInt8) -> UInt8;
     [IntrinsicFunction("UInt8.Divide(UInt8, UInt8)")]
-    func Division.Divide(this, UInt8 rhs) -> UInt8;
+    func Division.Divide(this, rhs: UInt8) -> UInt8;
     [IntrinsicFunction("UInt8.Remainder(UInt8, UInt8)")]
-    func Remainder.Remainder(this, UInt8 rhs) -> UInt8;
+    func Remainder.Remainder(this, rhs: UInt8) -> UInt8;
     [IntrinsicFunction("UInt8.BitwiseAnd(UInt8, UInt8)")]
-    func BitwiseAnd.BitwiseAnd(this, UInt8 rhs) -> UInt8;
+    func BitwiseAnd.BitwiseAnd(this, rhs: UInt8) -> UInt8;
     [IntrinsicFunction("UInt8.BitwiseOr(UInt8, UInt8)")]
-    func BitwiseOr.BitwiseOr(this, UInt8 rhs) -> UInt8;
+    func BitwiseOr.BitwiseOr(this, rhs: UInt8) -> UInt8;
     [IntrinsicFunction("UInt8.BitwiseXor(UInt8, UInt8)")]
-    func BitwiseXor.BitwiseXor(this, UInt8 rhs) -> UInt8;
+    func BitwiseXor.BitwiseXor(this, rhs: UInt8) -> UInt8;
     [IntrinsicFunction("UInt8.LeftShift(UInt8, UInt8)")]
-    func LeftShift.LeftShift(this, UInt8 rhs) -> UInt8;
+    func LeftShift.LeftShift(this, rhs: UInt8) -> UInt8;
     [IntrinsicFunction("UInt8.RightShift(UInt8, UInt8)")]
-    func RightShift.RightShift(this, UInt8 rhs) -> UInt8;
+    func RightShift.RightShift(this, rhs: UInt8) -> UInt8;
     [IntrinsicFunction("UInt8.Equality(UInt8, UInt8)")]
-    func Equality.Equality(this, UInt8 rhs) -> Bool;
+    func Equality.Equality(this, rhs: UInt8) -> Bool;
     [IntrinsicFunction("UInt8.Inequality(UInt8, UInt8)")]
-    func Inequality.Inequality(this, UInt8 rhs) -> Bool;
+    func Inequality.Inequality(this, rhs: UInt8) -> Bool;
     [IntrinsicFunction("UInt8.LessThan(UInt8, UInt8)")]
-    func LessThan.LessThan(this, UInt8 rhs) -> Bool;
+    func LessThan.LessThan(this, rhs: UInt8) -> Bool;
     [IntrinsicFunction("UInt8.LessThanOrEqual(UInt8, UInt8)")]
-    func LessThanOrEqual.LessThanOrEqual(this, UInt8 rhs) -> Bool;
+    func LessThanOrEqual.LessThanOrEqual(this, rhs: UInt8) -> Bool;
     [IntrinsicFunction("UInt8.GreaterThan(UInt8, UInt8)")]
-    func GreaterThan.GreaterThan(this, UInt8 rhs) -> Bool;
+    func GreaterThan.GreaterThan(this, rhs: UInt8) -> Bool;
     [IntrinsicFunction("UInt8.GreaterThanOrEqual(UInt8, UInt8)")]
-    func GreaterThanOrEqual.GreaterThanOrEqual(this, UInt8 rhs) -> Bool;
+    func GreaterThanOrEqual.GreaterThanOrEqual(this, rhs: UInt8) -> Bool;
     [IntrinsicFunction("UInt8.BitwiseNot(UInt8)")]
     func BitwiseNot.BitwiseNot(this) -> UInt8;
     [IntrinsicFunction("UInt8.Cast<Int32>()")]
@@ -579,13 +626,13 @@ struct UInt8 : Addition<UInt8, UInt8>,
         return ((*this) as UInt64) * 11400714819323198485u64;
     }
 
-    func Equatable.Equals(this&, UInt8& other) -> Bool
+    func Equatable.Equals(this&, other: UInt8&) -> Bool
     {
         return (*this) == (*other);
     }
 
     [IntrinsicFunction("UInt8.<u8>")]
-    public literal u8(int v);
+    public literal u8(v: int);
 }
 
 [IntrinsicType("UInt16")]
@@ -608,42 +655,42 @@ struct UInt16 : Addition<UInt16, UInt16>,
                 BitwiseNot<UInt16>
 {
     [IntrinsicFunction("UInt16.Add(UInt16, UInt16)")]
-    func Addition.Add(this, UInt16 rhs) -> UInt16;
+    func Addition.Add(this, rhs: UInt16) -> UInt16;
     [IntrinsicFunction("UInt16.Subtract(UInt16, UInt16)")]
-    func Subtraction.Subtract(this, UInt16 rhs) -> UInt16;
+    func Subtraction.Subtract(this, rhs: UInt16) -> UInt16;
     [IntrinsicFunction("UInt16.Multiply(UInt16, UInt16)")]
-    func Multiplication.Multiply(this, UInt16 rhs) -> UInt16;
+    func Multiplication.Multiply(this, rhs: UInt16) -> UInt16;
     [IntrinsicFunction("UInt16.Divide(UInt16, UInt16)")]
-    func Division.Divide(this, UInt16 rhs) -> UInt16;
+    func Division.Divide(this, rhs: UInt16) -> UInt16;
     [IntrinsicFunction("UInt16.Remainder(UInt16, UInt16)")]
-    func Remainder.Remainder(this, UInt16 rhs) -> UInt16;
+    func Remainder.Remainder(this, rhs: UInt16) -> UInt16;
     [IntrinsicFunction("UInt16.BitwiseAnd(UInt16, UInt16)")]
-    func BitwiseAnd.BitwiseAnd(this, UInt16 rhs) -> UInt16;
+    func BitwiseAnd.BitwiseAnd(this, rhs: UInt16) -> UInt16;
     [IntrinsicFunction("UInt16.BitwiseOr(UInt16, UInt16)")]
-    func BitwiseOr.BitwiseOr(this, UInt16 rhs) -> UInt16;
+    func BitwiseOr.BitwiseOr(this, rhs: UInt16) -> UInt16;
     [IntrinsicFunction("UInt16.BitwiseXor(UInt16, UInt16)")]
-    func BitwiseXor.BitwiseXor(this, UInt16 rhs) -> UInt16;
+    func BitwiseXor.BitwiseXor(this, rhs: UInt16) -> UInt16;
     [IntrinsicFunction("UInt16.LeftShift(UInt16, UInt16)")]
-    func LeftShift.LeftShift(this, UInt16 rhs) -> UInt16;
+    func LeftShift.LeftShift(this, rhs: UInt16) -> UInt16;
     [IntrinsicFunction("UInt16.RightShift(UInt16, UInt16)")]
-    func RightShift.RightShift(this, UInt16 rhs) -> UInt16;
+    func RightShift.RightShift(this, rhs: UInt16) -> UInt16;
     [IntrinsicFunction("UInt16.Equality(UInt16, UInt16)")]
-    func Equality.Equality(this, UInt16 rhs) -> Bool;
+    func Equality.Equality(this, rhs: UInt16) -> Bool;
     [IntrinsicFunction("UInt16.Inequality(UInt16, UInt16)")]
-    func Inequality.Inequality(this, UInt16 rhs) -> Bool;
+    func Inequality.Inequality(this, rhs: UInt16) -> Bool;
     [IntrinsicFunction("UInt16.LessThan(UInt16, UInt16)")]
-    func LessThan.LessThan(this, UInt16 rhs) -> Bool;
+    func LessThan.LessThan(this, rhs: UInt16) -> Bool;
     [IntrinsicFunction("UInt16.LessThanOrEqual(UInt16, UInt16)")]
-    func LessThanOrEqual.LessThanOrEqual(this, UInt16 rhs) -> Bool;
+    func LessThanOrEqual.LessThanOrEqual(this, rhs: UInt16) -> Bool;
     [IntrinsicFunction("UInt16.GreaterThan(UInt16, UInt16)")]
-    func GreaterThan.GreaterThan(this, UInt16 rhs) -> Bool;
+    func GreaterThan.GreaterThan(this, rhs: UInt16) -> Bool;
     [IntrinsicFunction("UInt16.GreaterThanOrEqual(UInt16, UInt16)")]
-    func GreaterThanOrEqual.GreaterThanOrEqual(this, UInt16 rhs) -> Bool;
+    func GreaterThanOrEqual.GreaterThanOrEqual(this, rhs: UInt16) -> Bool;
     [IntrinsicFunction("UInt16.BitwiseNot(UInt16)")]
     func BitwiseNot.BitwiseNot(this) -> UInt16;
 
     [IntrinsicFunction("UInt16.<u16>")]
-    public literal u16(int v);
+    public literal u16(v: int);
 }
 
 [IntrinsicType("UInt32")]
@@ -672,37 +719,37 @@ struct UInt32 : Addition<UInt32, UInt32>,
                 Equatable<UInt32>
 {
     [IntrinsicFunction("UInt32.Add(UInt32, UInt32)")]
-    func Addition.Add(this, UInt32 rhs) -> UInt32;
+    func Addition.Add(this, rhs: UInt32) -> UInt32;
     [IntrinsicFunction("UInt32.Subtract(UInt32, UInt32)")]
-    func Subtraction.Subtract(this, UInt32 rhs) -> UInt32;
+    func Subtraction.Subtract(this, rhs: UInt32) -> UInt32;
     [IntrinsicFunction("UInt32.Multiply(UInt32, UInt32)")]
-    func Multiplication.Multiply(this, UInt32 rhs) -> UInt32;
+    func Multiplication.Multiply(this, rhs: UInt32) -> UInt32;
     [IntrinsicFunction("UInt32.Divide(UInt32, UInt32)")]
-    func Division.Divide(this, UInt32 rhs) -> UInt32;
+    func Division.Divide(this, rhs: UInt32) -> UInt32;
     [IntrinsicFunction("UInt32.Remainder(UInt32, UInt32)")]
-    func Remainder.Remainder(this, UInt32 rhs) -> UInt32;
+    func Remainder.Remainder(this, rhs: UInt32) -> UInt32;
     [IntrinsicFunction("UInt32.BitwiseAnd(UInt32, UInt32)")]
-    func BitwiseAnd.BitwiseAnd(this, UInt32 rhs) -> UInt32;
+    func BitwiseAnd.BitwiseAnd(this, rhs: UInt32) -> UInt32;
     [IntrinsicFunction("UInt32.BitwiseOr(UInt32, UInt32)")]
-    func BitwiseOr.BitwiseOr(this, UInt32 rhs) -> UInt32;
+    func BitwiseOr.BitwiseOr(this, rhs: UInt32) -> UInt32;
     [IntrinsicFunction("UInt32.BitwiseXor(UInt32, UInt32)")]
-    func BitwiseXor.BitwiseXor(this, UInt32 rhs) -> UInt32;
+    func BitwiseXor.BitwiseXor(this, rhs: UInt32) -> UInt32;
     [IntrinsicFunction("UInt32.LeftShift(UInt32, UInt32)")]
-    func LeftShift.LeftShift(this, UInt32 rhs) -> UInt32;
+    func LeftShift.LeftShift(this, rhs: UInt32) -> UInt32;
     [IntrinsicFunction("UInt32.RightShift(UInt32, UInt32)")]
-    func RightShift.RightShift(this, UInt32 rhs) -> UInt32;
+    func RightShift.RightShift(this, rhs: UInt32) -> UInt32;
     [IntrinsicFunction("UInt32.Equality(UInt32, UInt32)")]
-    func Equality.Equality(this, UInt32 rhs) -> Bool;
+    func Equality.Equality(this, rhs: UInt32) -> Bool;
     [IntrinsicFunction("UInt32.Inequality(UInt32, UInt32)")]
-    func Inequality.Inequality(this, UInt32 rhs) -> Bool;
+    func Inequality.Inequality(this, rhs: UInt32) -> Bool;
     [IntrinsicFunction("UInt32.LessThan(UInt32, UInt32)")]
-    func LessThan.LessThan(this, UInt32 rhs) -> Bool;
+    func LessThan.LessThan(this, rhs: UInt32) -> Bool;
     [IntrinsicFunction("UInt32.LessThanOrEqual(UInt32, UInt32)")]
-    func LessThanOrEqual.LessThanOrEqual(this, UInt32 rhs) -> Bool;
+    func LessThanOrEqual.LessThanOrEqual(this, rhs: UInt32) -> Bool;
     [IntrinsicFunction("UInt32.GreaterThan(UInt32, UInt32)")]
-    func GreaterThan.GreaterThan(this, UInt32 rhs) -> Bool;
+    func GreaterThan.GreaterThan(this, rhs: UInt32) -> Bool;
     [IntrinsicFunction("UInt32.GreaterThanOrEqual(UInt32, UInt32)")]
-    func GreaterThanOrEqual.GreaterThanOrEqual(this, UInt32 rhs) -> Bool;
+    func GreaterThanOrEqual.GreaterThanOrEqual(this, rhs: UInt32) -> Bool;
     [IntrinsicFunction("UInt32.BitwiseNot(UInt32)")]
     func BitwiseNot.BitwiseNot(this) -> UInt32;
     [IntrinsicFunction("UInt32.Cast<UInt8>()")]
@@ -719,13 +766,13 @@ struct UInt32 : Addition<UInt32, UInt32>,
         return ((*this) as UInt64) * 11400714819323198485u64;
     }
 
-    func Equatable.Equals(this&, UInt32& other) -> Bool
+    func Equatable.Equals(this&, other: UInt32&) -> Bool
     {
         return (*this) == (*other);
     }
 
     [IntrinsicFunction("UInt32.<u32>")]
-    public literal u32(int v);
+    public literal u32(v: int);
 }
 
 [IntrinsicType("UInt64")]
@@ -754,37 +801,37 @@ struct UInt64 : Addition<UInt64, UInt64>,
                 Equatable<UInt64>
 {
     [IntrinsicFunction("UInt64.Add(UInt64, UInt64)")]
-    func Addition.Add(this, UInt64 rhs) -> UInt64;
+    func Addition.Add(this, rhs: UInt64) -> UInt64;
     [IntrinsicFunction("UInt64.Subtract(UInt64, UInt64)")]
-    func Subtraction.Subtract(this, UInt64 rhs) -> UInt64;
+    func Subtraction.Subtract(this, rhs: UInt64) -> UInt64;
     [IntrinsicFunction("UInt64.Multiply(UInt64, UInt64)")]
-    func Multiplication.Multiply(this, UInt64 rhs) -> UInt64;
+    func Multiplication.Multiply(this, rhs: UInt64) -> UInt64;
     [IntrinsicFunction("UInt64.Divide(UInt64, UInt64)")]
-    func Division.Divide(this, UInt64 rhs) -> UInt64;
+    func Division.Divide(this, rhs: UInt64) -> UInt64;
     [IntrinsicFunction("UInt64.Remainder(UInt64, UInt64)")]
-    func Remainder.Remainder(this, UInt64 rhs) -> UInt64;
+    func Remainder.Remainder(this, rhs: UInt64) -> UInt64;
     [IntrinsicFunction("UInt64.BitwiseAnd(UInt64, UInt64)")]
-    func BitwiseAnd.BitwiseAnd(this, UInt64 rhs) -> UInt64;
+    func BitwiseAnd.BitwiseAnd(this, rhs: UInt64) -> UInt64;
     [IntrinsicFunction("UInt64.BitwiseOr(UInt64, UInt64)")]
-    func BitwiseOr.BitwiseOr(this, UInt64 rhs) -> UInt64;
+    func BitwiseOr.BitwiseOr(this, rhs: UInt64) -> UInt64;
     [IntrinsicFunction("UInt64.BitwiseXor(UInt64, UInt64)")]
-    func BitwiseXor.BitwiseXor(this, UInt64 rhs) -> UInt64;
+    func BitwiseXor.BitwiseXor(this, rhs: UInt64) -> UInt64;
     [IntrinsicFunction("UInt64.LeftShift(UInt64, UInt64)")]
-    func LeftShift.LeftShift(this, UInt64 rhs) -> UInt64;
+    func LeftShift.LeftShift(this, rhs: UInt64) -> UInt64;
     [IntrinsicFunction("UInt64.RightShift(UInt64, UInt64)")]
-    func RightShift.RightShift(this, UInt64 rhs) -> UInt64;
+    func RightShift.RightShift(this, rhs: UInt64) -> UInt64;
     [IntrinsicFunction("UInt64.Equality(UInt64, UInt64)")]
-    func Equality.Equality(this, UInt64 rhs) -> Bool;
+    func Equality.Equality(this, rhs: UInt64) -> Bool;
     [IntrinsicFunction("UInt64.Inequality(UInt64, UInt64)")]
-    func Inequality.Inequality(this, UInt64 rhs) -> Bool;
+    func Inequality.Inequality(this, rhs: UInt64) -> Bool;
     [IntrinsicFunction("UInt64.LessThan(UInt64, UInt64)")]
-    func LessThan.LessThan(this, UInt64 rhs) -> Bool;
+    func LessThan.LessThan(this, rhs: UInt64) -> Bool;
     [IntrinsicFunction("UInt64.LessThanOrEqual(UInt64, UInt64)")]
-    func LessThanOrEqual.LessThanOrEqual(this, UInt64 rhs) -> Bool;
+    func LessThanOrEqual.LessThanOrEqual(this, rhs: UInt64) -> Bool;
     [IntrinsicFunction("UInt64.GreaterThan(UInt64, UInt64)")]
-    func GreaterThan.GreaterThan(this, UInt64 rhs) -> Bool;
+    func GreaterThan.GreaterThan(this, rhs: UInt64) -> Bool;
     [IntrinsicFunction("UInt64.GreaterThanOrEqual(UInt64, UInt64)")]
-    func GreaterThanOrEqual.GreaterThanOrEqual(this, UInt64 rhs) -> Bool;
+    func GreaterThanOrEqual.GreaterThanOrEqual(this, rhs: UInt64) -> Bool;
     [IntrinsicFunction("UInt64.BitwiseNot(UInt64)")]
     func BitwiseNot.BitwiseNot(this) -> UInt64;
     [IntrinsicFunction("UInt64.Cast<UInt8>()")]
@@ -801,13 +848,13 @@ struct UInt64 : Addition<UInt64, UInt64>,
         return (*this) * 11400714819323198485u64;
     }
 
-    func Equatable.Equals(this&, UInt64& other) -> Bool
+    func Equatable.Equals(this&, other: UInt64&) -> Bool
     {
         return (*this) == (*other);
     }
 
     [IntrinsicFunction("UInt64.<u64>")]
-    public literal u64(int v);
+    public literal u64(v: int);
 }
 
 [IntrinsicType("UInt128")]
@@ -830,42 +877,42 @@ struct UInt128 : Addition<UInt128, UInt128>,
                  BitwiseNot<UInt128>
 {
     [IntrinsicFunction("UInt128.Add(UInt128, UInt128)")]
-    func Addition.Add(this, UInt128 rhs) -> UInt128;
+    func Addition.Add(this, rhs: UInt128) -> UInt128;
     [IntrinsicFunction("UInt128.Subtract(UInt128, UInt128)")]
-    func Subtraction.Subtract(this, UInt128 rhs) -> UInt128;
+    func Subtraction.Subtract(this, rhs: UInt128) -> UInt128;
     [IntrinsicFunction("UInt128.Multiply(UInt128, UInt128)")]
-    func Multiplication.Multiply(this, UInt128 rhs) -> UInt128;
+    func Multiplication.Multiply(this, rhs: UInt128) -> UInt128;
     [IntrinsicFunction("UInt128.Divide(UInt128, UInt128)")]
-    func Division.Divide(this, UInt128 rhs) -> UInt128;
+    func Division.Divide(this, rhs: UInt128) -> UInt128;
     [IntrinsicFunction("UInt128.Remainder(UInt128, UInt128)")]
-    func Remainder.Remainder(this, UInt128 rhs) -> UInt128;
+    func Remainder.Remainder(this, rhs: UInt128) -> UInt128;
     [IntrinsicFunction("UInt128.BitwiseAnd(UInt128, UInt128)")]
-    func BitwiseAnd.BitwiseAnd(this, UInt128 rhs) -> UInt128;
+    func BitwiseAnd.BitwiseAnd(this, rhs: UInt128) -> UInt128;
     [IntrinsicFunction("UInt128.BitwiseOr(UInt128, UInt128)")]
-    func BitwiseOr.BitwiseOr(this, UInt128 rhs) -> UInt128;
+    func BitwiseOr.BitwiseOr(this, rhs: UInt128) -> UInt128;
     [IntrinsicFunction("UInt128.BitwiseXor(UInt128, UInt128)")]
-    func BitwiseXor.BitwiseXor(this, UInt128 rhs) -> UInt128;
+    func BitwiseXor.BitwiseXor(this, rhs: UInt128) -> UInt128;
     [IntrinsicFunction("UInt128.LeftShift(UInt128, UInt128)")]
-    func LeftShift.LeftShift(this, UInt128 rhs) -> UInt128;
+    func LeftShift.LeftShift(this, rhs: UInt128) -> UInt128;
     [IntrinsicFunction("UInt128.RightShift(UInt128, UInt128)")]
-    func RightShift.RightShift(this, UInt128 rhs) -> UInt128;
+    func RightShift.RightShift(this, rhs: UInt128) -> UInt128;
     [IntrinsicFunction("UInt128.Equality(UInt128, UInt128)")]
-    func Equality.Equality(this, UInt128 rhs) -> Bool;
+    func Equality.Equality(this, rhs: UInt128) -> Bool;
     [IntrinsicFunction("UInt128.Inequality(UInt128, UInt128)")]
-    func Inequality.Inequality(this, UInt128 rhs) -> Bool;
+    func Inequality.Inequality(this, rhs: UInt128) -> Bool;
     [IntrinsicFunction("UInt128.LessThan(UInt128, UInt128)")]
-    func LessThan.LessThan(this, UInt128 rhs) -> Bool;
+    func LessThan.LessThan(this, rhs: UInt128) -> Bool;
     [IntrinsicFunction("UInt128.LessThanOrEqual(UInt128, UInt128)")]
-    func LessThanOrEqual.LessThanOrEqual(this, UInt128 rhs) -> Bool;
+    func LessThanOrEqual.LessThanOrEqual(this, rhs: UInt128) -> Bool;
     [IntrinsicFunction("UInt128.GreaterThan(UInt128, UInt128)")]
-    func GreaterThan.GreaterThan(this, UInt128 rhs) -> Bool;
+    func GreaterThan.GreaterThan(this, rhs: UInt128) -> Bool;
     [IntrinsicFunction("UInt128.GreaterThanOrEqual(UInt128, UInt128)")]
-    func GreaterThanOrEqual.GreaterThanOrEqual(this, UInt128 rhs) -> Bool;
+    func GreaterThanOrEqual.GreaterThanOrEqual(this, rhs: UInt128) -> Bool;
     [IntrinsicFunction("UInt128.BitwiseNot(UInt128)")]
     func BitwiseNot.BitwiseNot(this) -> UInt128;
 
     [IntrinsicFunction("UInt128.<u128>")]
-    public literal u128(int v);
+    public literal u128(v: int);
 }
 
 [IntrinsicType("NUInt")]
@@ -894,52 +941,52 @@ struct NUInt : Addition<NUInt, NUInt>,
                Equatable<NUInt>
 {
     [IntrinsicFunction("NUInt.Add(NUInt, NUInt)")]
-    func Addition.Add(this, NUInt rhs) -> NUInt;
+    func Addition.Add(this, rhs: NUInt) -> NUInt;
 
     [IntrinsicFunction("NUInt.Subtract(NUInt, NUInt)")]
-    func Subtraction.Subtract(this, NUInt rhs) -> NUInt;
+    func Subtraction.Subtract(this, rhs: NUInt) -> NUInt;
 
     [IntrinsicFunction("NUInt.Multiply(NUInt, NUInt)")]
-    func Multiplication.Multiply(this, NUInt rhs) -> NUInt;
+    func Multiplication.Multiply(this, rhs: NUInt) -> NUInt;
 
     [IntrinsicFunction("NUInt.Divide(NUInt, NUInt)")]
-    func Division.Divide(this, NUInt rhs) -> NUInt;
+    func Division.Divide(this, rhs: NUInt) -> NUInt;
 
     [IntrinsicFunction("NUInt.Remainder(NUInt, NUInt)")]
-    func Remainder.Remainder(this, NUInt rhs) -> NUInt;
+    func Remainder.Remainder(this, rhs: NUInt) -> NUInt;
 
     [IntrinsicFunction("NUInt.BitwiseAnd(NUInt, NUInt)")]
-    func BitwiseAnd.BitwiseAnd(this, NUInt rhs) -> NUInt;
+    func BitwiseAnd.BitwiseAnd(this, rhs: NUInt) -> NUInt;
 
     [IntrinsicFunction("NUInt.BitwiseOr(NUInt, NUInt)")]
-    func BitwiseOr.BitwiseOr(this, NUInt rhs) -> NUInt;
+    func BitwiseOr.BitwiseOr(this, rhs: NUInt) -> NUInt;
 
     [IntrinsicFunction("NUInt.BitwiseXor(NUInt, NUInt)")]
-    func BitwiseXor.BitwiseXor(this, NUInt rhs) -> NUInt;
+    func BitwiseXor.BitwiseXor(this, rhs: NUInt) -> NUInt;
 
     [IntrinsicFunction("NUInt.LeftShift(NUInt, NUInt)")]
-    func LeftShift.LeftShift(this, NUInt rhs) -> NUInt;
+    func LeftShift.LeftShift(this, rhs: NUInt) -> NUInt;
 
     [IntrinsicFunction("NUInt.RightShift(NUInt, NUInt)")]
-    func RightShift.RightShift(this, NUInt rhs) -> NUInt;
+    func RightShift.RightShift(this, rhs: NUInt) -> NUInt;
 
     [IntrinsicFunction("NUInt.Equality(NUInt, NUInt)")]
-    func Equality.Equality(this, NUInt rhs) -> Bool;
+    func Equality.Equality(this, rhs: NUInt) -> Bool;
 
     [IntrinsicFunction("NUInt.Inequality(NUInt, NUInt)")]
-    func Inequality.Inequality(this, NUInt rhs) -> Bool;
+    func Inequality.Inequality(this, rhs: NUInt) -> Bool;
 
     [IntrinsicFunction("NUInt.LessThan(NUInt, NUInt)")]
-    func LessThan.LessThan(this, NUInt rhs) -> Bool;
+    func LessThan.LessThan(this, rhs: NUInt) -> Bool;
 
     [IntrinsicFunction("NUInt.LessThanOrEqual(NUInt, NUInt)")]
-    func LessThanOrEqual.LessThanOrEqual(this, NUInt rhs) -> Bool;
+    func LessThanOrEqual.LessThanOrEqual(this, rhs: NUInt) -> Bool;
 
     [IntrinsicFunction("NUInt.GreaterThan(NUInt, NUInt)")]
-    func GreaterThan.GreaterThan(this, NUInt rhs) -> Bool;
+    func GreaterThan.GreaterThan(this, rhs: NUInt) -> Bool;
 
     [IntrinsicFunction("NUInt.GreaterThanOrEqual(NUInt, NUInt)")]
-    func GreaterThanOrEqual.GreaterThanOrEqual(this, NUInt rhs) -> Bool;
+    func GreaterThanOrEqual.GreaterThanOrEqual(this, rhs: NUInt) -> Bool;
 
     [IntrinsicFunction("NUInt.BitwiseNot(NUInt)")]
     func BitwiseNot.BitwiseNot(this) -> NUInt;
@@ -961,13 +1008,13 @@ struct NUInt : Addition<NUInt, NUInt>,
         return ((*this) as UInt64) * 11400714819323198485u64;
     }
 
-    func Equatable.Equals(this&, NUInt& other) -> Bool
+    func Equatable.Equals(this&, other: NUInt&) -> Bool
     {
         return (*this) == (*other);
     }
 
     [IntrinsicFunction("NUInt.<nu>")]
-    public literal nu(int v);
+    public literal nu(v: int);
 }
 
 [IntrinsicType("Float16")]
@@ -986,34 +1033,34 @@ struct Float16 : Addition<Float16, Float16>,
                  UnaryPositive<Float16>
 {
     [IntrinsicFunction("Float16.Add(Float16, Float16)")]
-    func Addition.Add(this, Float16 rhs) -> Float16;
+    func Addition.Add(this, rhs: Float16) -> Float16;
     [IntrinsicFunction("Float16.Subtract(Float16, Float16)")]
-    func Subtraction.Subtract(this, Float16 rhs) -> Float16;
+    func Subtraction.Subtract(this, rhs: Float16) -> Float16;
     [IntrinsicFunction("Float16.Multiply(Float16, Float16)")]
-    func Multiplication.Multiply(this, Float16 rhs) -> Float16;
+    func Multiplication.Multiply(this, rhs: Float16) -> Float16;
     [IntrinsicFunction("Float16.Divide(Float16, Float16)")]
-    func Division.Divide(this, Float16 rhs) -> Float16;
+    func Division.Divide(this, rhs: Float16) -> Float16;
     [IntrinsicFunction("Float16.Remainder(Float16, Float16)")]
-    func Remainder.Remainder(this, Float16 rhs) -> Float16;
+    func Remainder.Remainder(this, rhs: Float16) -> Float16;
     [IntrinsicFunction("Float16.Equality(Float16, Float16)")]
-    func Equality.Equality(this, Float16 rhs) -> Bool;
+    func Equality.Equality(this, rhs: Float16) -> Bool;
     [IntrinsicFunction("Float16.Inequality(Float16, Float16)")]
-    func Inequality.Inequality(this, Float16 rhs) -> Bool;
+    func Inequality.Inequality(this, rhs: Float16) -> Bool;
     [IntrinsicFunction("Float16.LessThan(Float16, Float16)")]
-    func LessThan.LessThan(this, Float16 rhs) -> Bool;
+    func LessThan.LessThan(this, rhs: Float16) -> Bool;
     [IntrinsicFunction("Float16.LessThanOrEqual(Float16, Float16)")]
-    func LessThanOrEqual.LessThanOrEqual(this, Float16 rhs) -> Bool;
+    func LessThanOrEqual.LessThanOrEqual(this, rhs: Float16) -> Bool;
     [IntrinsicFunction("Float16.GreaterThan(Float16, Float16)")]
-    func GreaterThan.GreaterThan(this, Float16 rhs) -> Bool;
+    func GreaterThan.GreaterThan(this, rhs: Float16) -> Bool;
     [IntrinsicFunction("Float16.GreaterThanOrEqual(Float16, Float16)")]
-    func GreaterThanOrEqual.GreaterThanOrEqual(this, Float16 rhs) -> Bool;
+    func GreaterThanOrEqual.GreaterThanOrEqual(this, rhs: Float16) -> Bool;
     [IntrinsicFunction("Float16.UnaryNegation(Float16)")]
     func UnaryNegation.Negate(this) -> Float16;
     [IntrinsicFunction("Float16.UnaryPositive(Float16)")]
     func UnaryPositive.Positive(this) -> Float16;
 
     [IntrinsicFunction("Float16.<f16>")]
-    public literal f16(float v);
+    public literal f16(v: float);
 }
 
 [IntrinsicType("Float32")]
@@ -1032,34 +1079,34 @@ struct Float32 : Addition<Float32, Float32>,
                  UnaryPositive<Float32>
 {
     [IntrinsicFunction("Float32.Add(Float32, Float32)")]
-    func Addition.Add(this, Float32 rhs) -> Float32;
+    func Addition.Add(this, rhs: Float32) -> Float32;
     [IntrinsicFunction("Float32.Subtract(Float32, Float32)")]
-    func Subtraction.Subtract(this, Float32 rhs) -> Float32;
+    func Subtraction.Subtract(this, rhs: Float32) -> Float32;
     [IntrinsicFunction("Float32.Multiply(Float32, Float32)")]
-    func Multiplication.Multiply(this, Float32 rhs) -> Float32;
+    func Multiplication.Multiply(this, rhs: Float32) -> Float32;
     [IntrinsicFunction("Float32.Divide(Float32, Float32)")]
-    func Division.Divide(this, Float32 rhs) -> Float32;
+    func Division.Divide(this, rhs: Float32) -> Float32;
     [IntrinsicFunction("Float32.Remainder(Float32, Float32)")]
-    func Remainder.Remainder(this, Float32 rhs) -> Float32;
+    func Remainder.Remainder(this, rhs: Float32) -> Float32;
     [IntrinsicFunction("Float32.Equality(Float32, Float32)")]
-    func Equality.Equality(this, Float32 rhs) -> Bool;
+    func Equality.Equality(this, rhs: Float32) -> Bool;
     [IntrinsicFunction("Float32.Inequality(Float32, Float32)")]
-    func Inequality.Inequality(this, Float32 rhs) -> Bool;
+    func Inequality.Inequality(this, rhs: Float32) -> Bool;
     [IntrinsicFunction("Float32.LessThan(Float32, Float32)")]
-    func LessThan.LessThan(this, Float32 rhs) -> Bool;
+    func LessThan.LessThan(this, rhs: Float32) -> Bool;
     [IntrinsicFunction("Float32.LessThanOrEqual(Float32, Float32)")]
-    func LessThanOrEqual.LessThanOrEqual(this, Float32 rhs) -> Bool;
+    func LessThanOrEqual.LessThanOrEqual(this, rhs: Float32) -> Bool;
     [IntrinsicFunction("Float32.GreaterThan(Float32, Float32)")]
-    func GreaterThan.GreaterThan(this, Float32 rhs) -> Bool;
+    func GreaterThan.GreaterThan(this, rhs: Float32) -> Bool;
     [IntrinsicFunction("Float32.GreaterThanOrEqual(Float32, Float32)")]
-    func GreaterThanOrEqual.GreaterThanOrEqual(this, Float32 rhs) -> Bool;
+    func GreaterThanOrEqual.GreaterThanOrEqual(this, rhs: Float32) -> Bool;
     [IntrinsicFunction("Float32.UnaryNegation(Float32)")]
     func UnaryNegation.Negate(this) -> Float32;
     [IntrinsicFunction("Float32.UnaryPositive(Float32)")]
     func UnaryPositive.Positive(this) -> Float32;
 
     [IntrinsicFunction("Float32.<f32>")]
-    public literal f32(float v);
+    public literal f32(v: float);
 }
 
 [IntrinsicType("Float64")]
@@ -1078,34 +1125,34 @@ struct Float64 : Addition<Float64, Float64>,
                  UnaryPositive<Float64>
 {
     [IntrinsicFunction("Float64.Add(Float64, Float64)")]
-    func Addition.Add(this, Float64 rhs) -> Float64;
+    func Addition.Add(this, rhs: Float64) -> Float64;
     [IntrinsicFunction("Float64.Subtract(Float64, Float64)")]
-    func Subtraction.Subtract(this, Float64 rhs) -> Float64;
+    func Subtraction.Subtract(this, rhs: Float64) -> Float64;
     [IntrinsicFunction("Float64.Multiply(Float64, Float64)")]
-    func Multiplication.Multiply(this, Float64 rhs) -> Float64;
+    func Multiplication.Multiply(this, rhs: Float64) -> Float64;
     [IntrinsicFunction("Float64.Divide(Float64, Float64)")]
-    func Division.Divide(this, Float64 rhs) -> Float64;
+    func Division.Divide(this, rhs: Float64) -> Float64;
     [IntrinsicFunction("Float64.Remainder(Float64, Float64)")]
-    func Remainder.Remainder(this, Float64 rhs) -> Float64;
+    func Remainder.Remainder(this, rhs: Float64) -> Float64;
     [IntrinsicFunction("Float64.Equality(Float64, Float64)")]
-    func Equality.Equality(this, Float64 rhs) -> Bool;
+    func Equality.Equality(this, rhs: Float64) -> Bool;
     [IntrinsicFunction("Float64.Inequality(Float64, Float64)")]
-    func Inequality.Inequality(this, Float64 rhs) -> Bool;
+    func Inequality.Inequality(this, rhs: Float64) -> Bool;
     [IntrinsicFunction("Float64.LessThan(Float64, Float64)")]
-    func LessThan.LessThan(this, Float64 rhs) -> Bool;
+    func LessThan.LessThan(this, rhs: Float64) -> Bool;
     [IntrinsicFunction("Float64.LessThanOrEqual(Float64, Float64)")]
-    func LessThanOrEqual.LessThanOrEqual(this, Float64 rhs) -> Bool;
+    func LessThanOrEqual.LessThanOrEqual(this, rhs: Float64) -> Bool;
     [IntrinsicFunction("Float64.GreaterThan(Float64, Float64)")]
-    func GreaterThan.GreaterThan(this, Float64 rhs) -> Bool;
+    func GreaterThan.GreaterThan(this, rhs: Float64) -> Bool;
     [IntrinsicFunction("Float64.GreaterThanOrEqual(Float64, Float64)")]
-    func GreaterThanOrEqual.GreaterThanOrEqual(this, Float64 rhs) -> Bool;
+    func GreaterThanOrEqual.GreaterThanOrEqual(this, rhs: Float64) -> Bool;
     [IntrinsicFunction("Float64.UnaryNegation(Float64)")]
     func UnaryNegation.Negate(this) -> Float64;
     [IntrinsicFunction("Float64.UnaryPositive(Float64)")]
     func UnaryPositive.Positive(this) -> Float64;
 
     [IntrinsicFunction("Float64.<f64>")]
-    public literal f64(float v);
+    public literal f64(v: float);
 }
 
 [IntrinsicType("Float128")]
@@ -1124,38 +1171,38 @@ struct Float128 : Addition<Float128, Float128>,
                   UnaryPositive<Float128>
 {
     [IntrinsicFunction("Float128.Add(Float128, Float128)")]
-    func Addition.Add(this, Float128 rhs) -> Float128;
+    func Addition.Add(this, rhs: Float128) -> Float128;
     [IntrinsicFunction("Float128.Subtract(Float128, Float128)")]
-    func Subtraction.Subtract(this, Float128 rhs) -> Float128;
+    func Subtraction.Subtract(this, rhs: Float128) -> Float128;
     [IntrinsicFunction("Float128.Multiply(Float128, Float128)")]
-    func Multiplication.Multiply(this, Float128 rhs) -> Float128;
+    func Multiplication.Multiply(this, rhs: Float128) -> Float128;
     [IntrinsicFunction("Float128.Divide(Float128, Float128)")]
-    func Division.Divide(this, Float128 rhs) -> Float128;
+    func Division.Divide(this, rhs: Float128) -> Float128;
     [IntrinsicFunction("Float128.Remainder(Float128, Float128)")]
-    func Remainder.Remainder(this, Float128 rhs) -> Float128;
+    func Remainder.Remainder(this, rhs: Float128) -> Float128;
     [IntrinsicFunction("Float128.Equality(Float128, Float128)")]
-    func Equality.Equality(this, Float128 rhs) -> Bool;
+    func Equality.Equality(this, rhs: Float128) -> Bool;
     [IntrinsicFunction("Float128.Inequality(Float128, Float128)")]
-    func Inequality.Inequality(this, Float128 rhs) -> Bool;
+    func Inequality.Inequality(this, rhs: Float128) -> Bool;
     [IntrinsicFunction("Float128.LessThan(Float128, Float128)")]
-    func LessThan.LessThan(this, Float128 rhs) -> Bool;
+    func LessThan.LessThan(this, rhs: Float128) -> Bool;
     [IntrinsicFunction("Float128.LessThanOrEqual(Float128, Float128)")]
-    func LessThanOrEqual.LessThanOrEqual(this, Float128 rhs) -> Bool;
+    func LessThanOrEqual.LessThanOrEqual(this, rhs: Float128) -> Bool;
     [IntrinsicFunction("Float128.GreaterThan(Float128, Float128)")]
-    func GreaterThan.GreaterThan(this, Float128 rhs) -> Bool;
+    func GreaterThan.GreaterThan(this, rhs: Float128) -> Bool;
     [IntrinsicFunction("Float128.GreaterThanOrEqual(Float128, Float128)")]
-    func GreaterThanOrEqual.GreaterThanOrEqual(this, Float128 rhs) -> Bool;
+    func GreaterThanOrEqual.GreaterThanOrEqual(this, rhs: Float128) -> Bool;
     [IntrinsicFunction("Float128.UnaryNegation(Float128)")]
     func UnaryNegation.Negate(this) -> Float128;
     [IntrinsicFunction("Float128.UnaryPositive(Float128)")]
     func UnaryPositive.Positive(this) -> Float128;
 
     [IntrinsicFunction("Float128.<f128>")]
-    public literal f128(float v);
+    public literal f128(v: float);
 }
 
 [IntrinsicType("Metadata")]
-struct Metadata<T> : ValType where T : Layout
+struct Metadata<T> where T : Layout
 {
     [IntrinsicFunction("Metadata.Size()")]
     internal func Size(this&) -> NUInt;
@@ -1170,35 +1217,35 @@ struct Metadata<T> : ValType where T : Layout
     public func AlignOf() -> NUInt;
 }
 
-unsealed interface Deref<TReturn>
+unsealed trait Deref<TReturn>
 {
     [OperatorFunction("Dereference")]
     func Deref(this&) -> TReturn;
 }
 
-unsealed interface Arrow<TReturn>
+unsealed trait Arrow<TReturn>
 {
     [OperatorFunction("IndirectMemberAccess")]
     func Arrow(this&) -> TReturn;
 }
 
-unsealed interface ArrowMut<TReturn>
+unsealed trait ArrowMut<TReturn>
 {
     [OperatorFunction("IndirectMemberAccessMut")]
     func ArrowMut(this mut&) -> TReturn;
 }
 
 [IntrinsicType("Reference")]
-struct Reference<T> : ValType, Arrow<T&>, Deref<T&>, ExplicitCast<ValType*>, ExplicitCast<T*> where T : Layout
+struct Reference<T> : Arrow<T&>, Deref<T&>, ExplicitCast<Struct*>, ExplicitCast<T*> where T : Layout, Unmanaged
 {
-    internal NUInt address;
-    internal Metadata<T> metadata;
+    internal address: NUInt;
+    internal metadata: Metadata<T>;
 
     [IntrinsicFunction("Reference.Deref()")]
     func Deref.Deref(this&) -> T&;
 
-    [IntrinsicFunction("Reference.Cast<ValType*>()")]
-    func ExplicitCast.Cast(this&) -> ValType*;
+    [IntrinsicFunction("Reference.Cast<Struct*>()")]
+    func ExplicitCast.Cast(this&) -> Struct*;
 
     [IntrinsicFunction("Reference.Cast<T*>()")]
     func ExplicitCast.Cast(this&) -> T*;
@@ -1208,19 +1255,19 @@ struct Reference<T> : ValType, Arrow<T&>, Deref<T&>, ExplicitCast<ValType*>, Exp
 }
 
 [IntrinsicType("MutableReference")]
-struct MutableReference<T> : ValType, Arrow<T mut&>, Deref<T mut&>, ExplicitCast<ValType*>, ExplicitCast<ValType mut*>, ExplicitCast<T*>, ExplicitCast<T mut*> where T : Layout
+struct MutableReference<T> : Arrow<T mut&>, Deref<T mut&>, ExplicitCast<Struct*>, ExplicitCast<Struct mut*>, ExplicitCast<T*>, ExplicitCast<T mut*> where T : Layout, Unmanaged
 {
-    internal NUInt address;
-    internal Metadata<T> metadata;
+    internal address: NUInt;
+    internal metadata: Metadata<T>;
 
     [IntrinsicFunction("MutableReference.Deref()")]
     func Deref.Deref(this&) -> T mut&;
 
-    [IntrinsicFunction("MutableReference.Cast<ValType*>()")]
-    func ExplicitCast.Cast(this&) -> ValType*;
+    [IntrinsicFunction("MutableReference.Cast<Struct*>()")]
+    func ExplicitCast.Cast(this&) -> Struct*;
 
-    [IntrinsicFunction("MutableReference.Cast<ValType mut*>()")]
-    func ExplicitCast.Cast(this&) -> ValType mut*;
+    [IntrinsicFunction("MutableReference.Cast<Struct mut*>()")]
+    func ExplicitCast.Cast(this&) -> Struct mut*;
 
     [IntrinsicFunction("MutableReference.Cast<T*>()")]
     func ExplicitCast.Cast(this&) -> T*;
@@ -1232,80 +1279,98 @@ struct MutableReference<T> : ValType, Arrow<T mut&>, Deref<T mut&>, ExplicitCast
     func Arrow.Arrow(this&) -> T mut&;
 }
 
-[IntrinsicType("Pointer")]
-struct Pointer<T> : ValType, Arrow<T&>, Deref<T&>, ExplicitCast<ValType*>, ExplicitCast<T&> where T : Layout
+[IntrinsicType("ManagedReference")]
+managed struct ManagedReference<T> where T : Object
 {
-    internal NUInt address;
-    internal Metadata<T> metadata;
+    internal address: NUInt;
+}
+
+[IntrinsicType("MutableManagedReference")]
+managed struct MutableManagedReference<T> where T : Object
+{
+    internal address: NUInt;
+}
+
+[IntrinsicType("Pointer")]
+struct Pointer<T> : Arrow<T*>, Deref<T*>, ExplicitCast<Struct*> where T : Layout
+{
+    internal address: NUInt;
+    internal metadata: Metadata<T>;
 
     [IntrinsicFunction("Pointer.Deref()")]
-    unsafeonly func Deref.Deref(this&) -> T&;
+    unsafeonly func Deref.Deref(this&) -> T*;
 
     [IntrinsicFunction("Pointer.Arrow()")]
-    unsafeonly func Arrow.Arrow(this&) -> T&;
+    unsafeonly func Arrow.Arrow(this&) -> T*;
 
-    [IntrinsicFunction("Pointer.Cast<ValType*>()")]
-    func ExplicitCast.Cast(this&) -> ValType*;
+    [IntrinsicFunction("Pointer.Cast<Struct*>()")]
+    func ExplicitCast.Cast(this&) -> Struct*;
+}
 
+public extension<T> Pointer<T> : ExplicitCast<T&> where T : Layout, Unmanaged
+{
     [IntrinsicFunction("Pointer.Cast<T&>()")]
     unsafeonly func ExplicitCast.Cast(this&) -> T&;
 }
 
 [IntrinsicType("MutablePointer")]
-struct MutablePointer<T> : ValType, Arrow<T mut&>, Deref<T mut&>, ExplicitCast<ValType*>, ExplicitCast<ValType mut*>, ExplicitCast<T mut&> where T : Layout
+struct MutablePointer<T> : Arrow<T mut*>, Deref<T mut*>, ExplicitCast<Struct*>, ExplicitCast<Struct mut*> where T : Layout
 {
-    internal NUInt address;
-    internal Metadata<T> metadata;
+    internal address: NUInt;
+    internal metadata: Metadata<T>;
 
     [IntrinsicFunction("MutablePointer.Deref()")]
-    unsafeonly func Deref.Deref(this&) -> T mut&;
+    unsafeonly func Deref.Deref(this&) -> T mut*;
 
     [IntrinsicFunction("MutablePointer.Arrow()")]
-    unsafeonly func Arrow.Arrow(this&) -> T mut&;
+    unsafeonly func Arrow.Arrow(this&) -> T mut*;
 
-    [IntrinsicFunction("MutablePointer.Cast<ValType*>()")]
-    func ExplicitCast.Cast(this&) -> ValType*;
+    [IntrinsicFunction("MutablePointer.Cast<Struct*>()")]
+    func ExplicitCast.Cast(this&) -> Struct*;
 
-    [IntrinsicFunction("MutablePointer.Cast<ValType mut*>()")]
-    func ExplicitCast.Cast(this&) -> ValType mut*;
+    [IntrinsicFunction("MutablePointer.Cast<Struct mut*>()")]
+    func ExplicitCast.Cast(this&) -> Struct mut*;
+}
 
+public extension<T> MutablePointer<T> : ExplicitCast<T mut&> where T : Layout, Unmanaged
+{
     [IntrinsicFunction("MutablePointer.Cast<T mut&>()")]
     unsafeonly func ExplicitCast.Cast(this&) -> T mut&;
 }
 
 // Bare-metal non-allocating pointer and memory primitives
 [IntrinsicFunction("Ptr.WriteUninit")]
-public unsafeonly func WriteUninit<TVal>(TVal mut* dst, TVal value) -> ();
+public unsafeonly func WriteUninit<TVal>(dst: TVal mut*, value: TVal) -> ();
 
 [IntrinsicFunction("Memory.DropInPlace")]
-public unsafeonly func DropInPlace<TVal>(TVal mut* dst) -> ();
+public unsafeonly func DropInPlace<TVal>(dst: TVal mut*) -> ();
 
 [IntrinsicFunction("Ptr.FromAddress")]
-public unsafeonly func PtrFromAddress<TVal>(NUInt address) -> TVal*;
+public unsafeonly func PtrFromAddress<TVal>(address: NUInt) -> TVal*;
 
 [IntrinsicFunction("Ptr.FromAddressMut")]
-public unsafeonly func PtrFromAddressMut<TVal>(NUInt address) -> TVal mut*;
+public unsafeonly func PtrFromAddressMut<TVal>(address: NUInt) -> TVal mut*;
 
 [IntrinsicFunction("Ptr.ByteOffset")]
-public unsafeonly func PtrByteOffset(ValType* ptr, NUInt bytes) -> ValType*;
+public unsafeonly func PtrByteOffset(ptr: Struct*, bytes: NUInt) -> Struct*;
 
 [IntrinsicFunction("Ptr.ByteOffsetMut")]
-public unsafeonly func PtrByteOffsetMut(ValType mut* ptr, NUInt bytes) -> ValType mut*;
+public unsafeonly func PtrByteOffsetMut(ptr: Struct mut*, bytes: NUInt) -> Struct mut*;
 
 [IntrinsicFunction("Ptr.Read")]
-public unsafeonly func PtrRead<TVal>(TVal* src) -> TVal;
+public unsafeonly func PtrRead<TVal>(src: TVal*) -> TVal;
 
 [IntrinsicFunction("Memory.Copy")]
-public unsafeonly func MemoryCopy(ValType mut* dst, ValType* src, NUInt bytes) -> ();
+public unsafeonly func MemoryCopy(dst: Struct mut*, src: Struct*, bytes: NUInt) -> ();
 
 [IntrinsicFunction("Memory.Move")]
-public unsafeonly func MemoryMove(ValType mut* dst, ValType* src, NUInt bytes) -> ();
+public unsafeonly func MemoryMove(dst: Struct mut*, src: Struct*, bytes: NUInt) -> ();
 
 [IntrinsicFunction("Memory.Set")]
-public unsafeonly func MemorySet(ValType mut* dst, UInt8 value, NUInt bytes) -> ();
+public unsafeonly func MemorySet(dst: Struct mut*, value: UInt8, bytes: NUInt) -> ();
 
 [IntrinsicFunction("Memory.Compare")]
-public unsafeonly func MemoryCompare(ValType* lhs, ValType* rhs, NUInt bytes) -> Int32;
+public unsafeonly func MemoryCompare(lhs: Struct*, rhs: Struct*, bytes: NUInt) -> Int32;
 
 public enum MemoryOrder with UInt32
 {
@@ -1317,39 +1382,39 @@ public enum MemoryOrder with UInt32
 }
 
 [IntrinsicFunction("Atomic.Load")]
-public unsafeonly func AtomicLoad<TVal>(TVal* addr, MemoryOrder order) -> TVal;
+public unsafeonly func AtomicLoad<TVal>(addr: TVal*, order: MemoryOrder) -> TVal;
 
 [IntrinsicFunction("Atomic.Store")]
-public unsafeonly func AtomicStore<TVal>(TVal mut* addr, TVal value, MemoryOrder order) -> ();
+public unsafeonly func AtomicStore<TVal>(addr: TVal mut*, value: TVal, order: MemoryOrder) -> ();
 
 [IntrinsicFunction("Atomic.Exchange")]
-public unsafeonly func AtomicExchange<TVal>(TVal mut* addr, TVal value, MemoryOrder order) -> TVal;
+public unsafeonly func AtomicExchange<TVal>(addr: TVal mut*, value: TVal, order: MemoryOrder) -> TVal;
 
 [IntrinsicFunction("Atomic.CompareExchange")]
-public unsafeonly func AtomicCompareExchange<TVal>(TVal mut* addr, TVal mut* expected, TVal desired, MemoryOrder successOrder, MemoryOrder failureOrder) -> Bool;
+public unsafeonly func AtomicCompareExchange<TVal>(addr: TVal mut*, expected: TVal mut*, desired: TVal, successOrder: MemoryOrder, failureOrder: MemoryOrder) -> Bool;
 
 [IntrinsicFunction("Atomic.FetchAdd")]
-public unsafeonly func AtomicFetchAdd<TVal>(TVal mut* addr, TVal delta, MemoryOrder order) -> TVal;
+public unsafeonly func AtomicFetchAdd<TVal>(addr: TVal mut*, delta: TVal, order: MemoryOrder) -> TVal;
 
 [IntrinsicFunction("Atomic.FetchSub")]
-public unsafeonly func AtomicFetchSub<TVal>(TVal mut* addr, TVal delta, MemoryOrder order) -> TVal;
+public unsafeonly func AtomicFetchSub<TVal>(addr: TVal mut*, delta: TVal, order: MemoryOrder) -> TVal;
 
 [IntrinsicFunction("Atomic.FetchAnd")]
-public unsafeonly func AtomicFetchAnd<TVal>(TVal mut* addr, TVal mask, MemoryOrder order) -> TVal;
+public unsafeonly func AtomicFetchAnd<TVal>(addr: TVal mut*, mask: TVal, order: MemoryOrder) -> TVal;
 
 [IntrinsicFunction("Atomic.FetchOr")]
-public unsafeonly func AtomicFetchOr<TVal>(TVal mut* addr, TVal mask, MemoryOrder order) -> TVal;
+public unsafeonly func AtomicFetchOr<TVal>(addr: TVal mut*, mask: TVal, order: MemoryOrder) -> TVal;
 
 [IntrinsicFunction("Atomic.FetchXor")]
-public unsafeonly func AtomicFetchXor<TVal>(TVal mut* addr, TVal mask, MemoryOrder order) -> TVal;
+public unsafeonly func AtomicFetchXor<TVal>(addr: TVal mut*, mask: TVal, order: MemoryOrder) -> TVal;
 
 [IntrinsicFunction("Atomic.Fence")]
-public unsafeonly func AtomicFence(MemoryOrder order) -> ();
+public unsafeonly func AtomicFence(order: MemoryOrder) -> ();
 
 struct SliceIterator<T, D : int = 1> : Iterator<T>
 {
-    internal T[]& data;
-    internal NUInt index;
+    internal data: T[]&;
+    internal index: NUInt;
 
     func Iterator.Next(this mut&) -> T
     {
@@ -1358,16 +1423,16 @@ struct SliceIterator<T, D : int = 1> : Iterator<T>
 }
 
 [IntrinsicType("Slice")]
-struct Slice<T, D : int = 1> : ValType, Iterable<T, SliceIterator<T, D>>, ExplicitCast<T*>, ExplicitCast<T mut*>
+struct Slice<T, D : int = 1> : Iterable<T, SliceIterator<T, D>>, ExplicitCast<T*>, ExplicitCast<T mut*>
 {
     [IntrinsicProperty("Slice.Length")]
-    public NUInt Length { get; }
+    public Length: NUInt { get; }
 
     [IntrinsicFunction("Slice.FromRawParts(T*, NUInt)")]
-    public unsafeonly func FromRawParts(T* ptr, NUInt len) -> T[]&;
+    public unsafeonly func FromRawParts(ptr: T*, len: NUInt) -> T[]&;
 
     [IntrinsicFunction("Slice.FromRawPartsMut(T mut*, NUInt)")]
-    public unsafeonly func FromRawPartsMut(T mut* ptr, NUInt len) -> T[] mut&;
+    public unsafeonly func FromRawPartsMut(ptr: T mut*, len: NUInt) -> T[] mut&;
 
     [IntrinsicFunction("Slice.Cast<T*>()")]
     unsafeonly func ExplicitCast.Cast(this&) -> T*;
@@ -1382,7 +1447,7 @@ struct Slice<T, D : int = 1> : ValType, Iterable<T, SliceIterator<T, D>>, Explic
 }
 
 [IntrinsicType("Array")]
-struct Array<T, N : int, D : int = 1> : ValType, Iterable<T, SliceIterator<T, D>>, ExplicitCast<T[]&>
+struct Array<T, N : int, D : int = 1> : Iterable<T, SliceIterator<T, D>>, ExplicitCast<T[]&>
 {
     [IntrinsicFunction("Array.Cast<T[]&>()")]
     func ExplicitCast.Cast(this&) -> T[]&;
@@ -1396,24 +1461,24 @@ struct Array<T, N : int, D : int = 1> : ValType, Iterable<T, SliceIterator<T, D>
 [IntrinsicType("Str")]
 struct Str : IndexerGetter<NUInt, UInt8>, ExplicitCast<UInt8[]&>, Hashable, Equatable<Str>
 {
-    internal UInt8[] data;
+    internal data: UInt8[];
 
     [IntrinsicFunction("Str.<s>")]
-    public literal s(str v) -> Str&'static;
+    public literal s(v: str) -> Str&'static;
 
     [IntrinsicFunction("Str.Cast<UInt8[]&>()")]
     func ExplicitCast.Cast(this&) -> UInt8[]&;
 
-    func IndexerGetter.Get(this&, NUInt index) -> UInt8
+    func IndexerGetter.Get(this&, index: NUInt) -> UInt8
     {
         return data[index];
     }
 
     func Hashable.Hash(this&) -> UInt64
     {
-        UInt8[]& bytes = (*this) as UInt8[]&;
-        mut UInt64 h = 14695981039346656037u64;
-        mut NUInt i = 0;
+        let bytes: UInt8[]& = (*this) as UInt8[]&;
+        let mut h: UInt64 = 14695981039346656037u64;
+        let mut i: NUInt = 0;
         while (i < bytes->Length)
         {
             h = h ^ (bytes[i] as UInt64);
@@ -1423,10 +1488,10 @@ struct Str : IndexerGetter<NUInt, UInt8>, ExplicitCast<UInt8[]&>, Hashable, Equa
         return h;
     }
 
-    func Equatable.Equals(this&, Str& other) -> Bool
+    func Equatable.Equals(this&, other: Str&) -> Bool
     {
-        UInt8[]& lhs = (*this) as UInt8[]&;
-        UInt8[]& rhs = other as UInt8[]&;
+        let lhs: UInt8[]& = (*this) as UInt8[]&;
+        let rhs: UInt8[]& = other as UInt8[]&;
         if (lhs->Length != rhs->Length)
             return false;
         if (lhs->Length == 0)
@@ -1434,45 +1499,55 @@ struct Str : IndexerGetter<NUInt, UInt8>, ExplicitCast<UInt8[]&>, Hashable, Equa
 
         unsafe
         {
-            return MemoryCompare((lhs as UInt8*) as ValType*, (rhs as UInt8*) as ValType*, lhs->Length) == 0;
+            return MemoryCompare((lhs as UInt8*) as Struct*, (rhs as UInt8*) as Struct*, lhs->Length) == 0;
         }
     }
 }
 
 [IntrinsicType("Tuple")]
-public struct Tuple<TElements...> : ValType;
+public struct Tuple<TElements...>
+{
+    public item...: TElements...;
+}
 
-unsealed interface Callable<TReturn, TArgs...>
+public extension<TElements..., N : int> Tuple<TElements...> : GenericGet<TElements...[N]&, N>, GenericGetMut<TElements...[N] mut&, N>, GenericSet<TElements...[N], N>
+{
+    func GenericGet.Get(this&) -> TElements...[N]& { return &this.item...[N]; }
+    func GenericGetMut.Get(this mut&) -> TElements...[N] mut& { return &mut this.item...[N]; }
+    func GenericSet.Set(this mut&, value: TElements...[N]) { this.item...[N] = value; }
+}
+
+unsealed trait Callable<TReturn, TArgs...>
 {
     [OperatorFunction("Callable")]
-    func Invoke(this&, TArgs... args) -> TReturn;
+    func Invoke(this&, args: TArgs...) -> TReturn;
 }
 
-unsealed interface CallableMut<TReturn, TArgs...>
+unsealed trait CallableMut<TReturn, TArgs...>
 {
     [OperatorFunction("CallableMut")]
-    func Invoke(this mut&, TArgs... args) -> TReturn;
+    func Invoke(this mut&, args: TArgs...) -> TReturn;
 }
 
-unsealed interface CallableOnce<TReturn, TArgs...>
+unsealed trait CallableOnce<TReturn, TArgs...>
 {
     [OperatorFunction("CallableOnce")]
-    func Invoke(this, TArgs... args) -> TReturn;
+    func Invoke(this, args: TArgs...) -> TReturn;
 }
 
 [IntrinsicType("Function")]
-struct Function<TReturn, TArgs...> : ValType, Callable<TReturn, TArgs...>, CallableMut<TReturn, TArgs...>, CallableOnce<TReturn, TArgs...>
+struct Function<TReturn, TArgs...> : Callable<TReturn, TArgs...>, CallableMut<TReturn, TArgs...>, CallableOnce<TReturn, TArgs...>
 {
-    NUInt address;
+    address: NUInt;
 
     [IntrinsicFunction("Function.Invoke(TParams...)")]
-    func Callable.Invoke(this&, TArgs... args) -> TReturn;
+    func Callable.Invoke(this&, args: TArgs...) -> TReturn;
 
     [IntrinsicFunction("Function.Invoke(TParams...)")]
-    func CallableMut.Invoke(this mut&, TArgs... args) -> TReturn;
+    func CallableMut.Invoke(this mut&, args: TArgs...) -> TReturn;
 
     [IntrinsicFunction("Function.Invoke(TParams...)")]
-    func CallableOnce.Invoke(this, TArgs... args) -> TReturn;
+    func CallableOnce.Invoke(this, args: TArgs...) -> TReturn;
 
     func GetAddress(this&) -> NUInt
     {
@@ -1481,18 +1556,18 @@ struct Function<TReturn, TArgs...> : ValType, Callable<TReturn, TArgs...>, Calla
 }
 
 [IntrinsicType("Delegate")]
-struct Delegate<TReturn, TArgs...> : ValType, Callable<TReturn, TArgs...>, CallableMut<TReturn, TArgs...>, CallableOnce<TReturn, TArgs...>
+struct Delegate<TReturn, TArgs...> : Callable<TReturn, TArgs...>, CallableMut<TReturn, TArgs...>, CallableOnce<TReturn, TArgs...>
 {
-    NUInt address;
+    address: NUInt;
 
     [IntrinsicFunction("Delegate.Invoke(TParams...)")]
-    func Callable.Invoke(this&, TArgs... args) -> TReturn;
+    func Callable.Invoke(this&, args: TArgs...) -> TReturn;
 
     [IntrinsicFunction("Delegate.Invoke(TParams...)")]
-    func CallableMut.Invoke(this mut&, TArgs... args) -> TReturn;
+    func CallableMut.Invoke(this mut&, args: TArgs...) -> TReturn;
 
     [IntrinsicFunction("Delegate.Invoke(TParams...)")]
-    func CallableOnce.Invoke(this, TArgs... args) -> TReturn;
+    func CallableOnce.Invoke(this, args: TArgs...) -> TReturn;
 
     func GetAddress(this&) -> NUInt
     {
@@ -1503,140 +1578,152 @@ struct Delegate<TReturn, TArgs...> : ValType, Callable<TReturn, TArgs...>, Calla
 [IntrinsicType("Optional")]
 enum Optional<T>
 {
-    Some(T value),
+    Some(value: T),
     None;
 }
 
-unsealed interface Addition<TResult, TRight>
+unsealed trait Addition<TResult, TRight>
 {
     [OperatorFunction("Addition")]
-    func Add(this, TRight rhs) -> TResult;
+    func Add(this, rhs: TRight) -> TResult;
 }
 
-unsealed interface Subtraction<TResult, TRight>
+unsealed trait Subtraction<TResult, TRight>
 {
     [OperatorFunction("Subtraction")]
-    func Subtract(this, TRight rhs) -> TResult;
+    func Subtract(this, rhs: TRight) -> TResult;
 }
 
-unsealed interface Multiplication<TResult, TRight>
+unsealed trait Multiplication<TResult, TRight>
 {
     [OperatorFunction("Multiplication")]
-    func Multiply(this, TRight rhs) -> TResult;
+    func Multiply(this, rhs: TRight) -> TResult;
 }
 
-unsealed interface Division<TResult, TRight>
+unsealed trait Division<TResult, TRight>
 {
     [OperatorFunction("Division")]
-    func Divide(this, TRight rhs) -> TResult;
+    func Divide(this, rhs: TRight) -> TResult;
 }
 
-unsealed interface Remainder<TResult, TRight>
+unsealed trait Remainder<TResult, TRight>
 {
     [OperatorFunction("Remainder")]
-    func Remainder(this, TRight rhs) -> TResult;
+    func Remainder(this, rhs: TRight) -> TResult;
 }
 
-unsealed interface BitwiseAnd<TResult, TRight>
+unsealed trait BitwiseAnd<TResult, TRight>
 {
     [OperatorFunction("BitwiseAnd")]
-    func BitwiseAnd(this, TRight rhs) -> TResult;
+    func BitwiseAnd(this, rhs: TRight) -> TResult;
 }
 
-unsealed interface BitwiseOr<TResult, TRight>
+unsealed trait BitwiseOr<TResult, TRight>
 {
     [OperatorFunction("BitwiseOr")]
-    func BitwiseOr(this, TRight rhs) -> TResult;
+    func BitwiseOr(this, rhs: TRight) -> TResult;
 }
 
-unsealed interface BitwiseXor<TResult, TRight>
+unsealed trait BitwiseXor<TResult, TRight>
 {
     [OperatorFunction("BitwiseXor")]
-    func BitwiseXor(this, TRight rhs) -> TResult;
+    func BitwiseXor(this, rhs: TRight) -> TResult;
 }
 
-unsealed interface LeftShift<TResult, TRight>
+unsealed trait LeftShift<TResult, TRight>
 {
     [OperatorFunction("LeftShift")]
-    func LeftShift(this, TRight rhs) -> TResult;
+    func LeftShift(this, rhs: TRight) -> TResult;
 }
 
-unsealed interface RightShift<TResult, TRight>
+unsealed trait RightShift<TResult, TRight>
 {
     [OperatorFunction("RightShift")]
-    func RightShift(this, TRight rhs) -> TResult;
+    func RightShift(this, rhs: TRight) -> TResult;
 }
 
-unsealed interface Equality<TResult = Bool, TRight>
+unsealed trait Equality<TResult = Bool, TRight>
 {
     [OperatorFunction("Equality")]
-    func Equality(this, TRight rhs) -> TResult;
+    func Equality(this, rhs: TRight) -> TResult;
 }
 
-unsealed interface Inequality<TResult = Bool, TRight>
+unsealed trait Inequality<TResult = Bool, TRight>
 {
     [OperatorFunction("Inequality")]
-    func Inequality(this, TRight rhs) -> TResult;
+    func Inequality(this, rhs: TRight) -> TResult;
 }
 
-unsealed interface LessThan<TResult = Bool, TRight>
+unsealed trait LessThan<TResult = Bool, TRight>
 {
     [OperatorFunction("LessThan")]
-    func LessThan(this, TRight rhs) -> TResult;
+    func LessThan(this, rhs: TRight) -> TResult;
 }
 
-unsealed interface LessThanOrEqual<TResult = Bool, TRight>
+unsealed trait LessThanOrEqual<TResult = Bool, TRight>
 {
     [OperatorFunction("LessThanOrEqual")]
-    func LessThanOrEqual(this, TRight rhs) -> TResult;
+    func LessThanOrEqual(this, rhs: TRight) -> TResult;
 }
 
-unsealed interface GreaterThan<TResult = Bool, TRight>
+unsealed trait GreaterThan<TResult = Bool, TRight>
 {
     [OperatorFunction("GreaterThan")]
-    func GreaterThan(this, TRight rhs) -> TResult;
+    func GreaterThan(this, rhs: TRight) -> TResult;
 }
 
-unsealed interface GreaterThanOrEqual<TResult = Bool, TRight>
+unsealed trait GreaterThanOrEqual<TResult = Bool, TRight>
 {
     [OperatorFunction("GreaterThanOrEqual")]
-    func GreaterThanOrEqual(this, TRight rhs) -> TResult;
+    func GreaterThanOrEqual(this, rhs: TRight) -> TResult;
 }
 
-unsealed interface UnaryNegation<TResult>
+unsealed trait UnaryNegation<TResult>
 {
     [OperatorFunction("UnaryNegation")]
     func Negate(this) -> TResult;
 }
 
-unsealed interface UnaryPositive<TResult>
+unsealed trait UnaryPositive<TResult>
 {
     [OperatorFunction("UnaryPositive")]
     func Positive(this) -> TResult;
 }
 
-unsealed interface BitwiseNot<TResult>
+unsealed trait BitwiseNot<TResult>
 {
     [OperatorFunction("BitwiseNot")]
     func BitwiseNot(this) -> TResult;
 }
 
-unsealed interface Unwrap<T>
+unsealed trait Unwrap<T>
 {
     [OperatorFunction("Unwrap")]
     func Unwrap(this) -> T;
 }
 
-unsealed interface Try<TReturn, TFail>
+unsealed trait Try<TReturn, TFail>
 {
     [OperatorFunction("Try")]
     func Try(this) -> (TReturn | TFail);
 }
 
-unsealed interface Constructor<TParams...>
+unsealed noninherit trait Constructor<TParams...>
 {
     [OperatorFunction("Constructor")]
-    func Init(this mut&, TParams... params) -> ();
+    func Init(this mut&, params: TParams...) -> ();
+}
+
+public unsealed noninherit managed trait ManagedNew<TArgs...>
+{
+    [OperatorFunction("ManagedNew")]
+    func New(args: TArgs...) -> self;
+}
+
+public unsealed noninherit managed trait ManagedConstructor<TParams...>
+{
+    [OperatorFunction("ManagedConstructor")]
+    func Init(ref mut this, params: TParams...) -> ();
 }
 
 [IntrinsicType("Int32")]
@@ -1668,52 +1755,52 @@ struct Int32 : Addition<Int32, Int32>,
                Equatable<Int32>
 {
     [IntrinsicFunction("Int32.Add(Int32, Int32)")]
-    func Addition.Add(this, Int32 rhs) -> Int32;
+    func Addition.Add(this, rhs: Int32) -> Int32;
 
     [IntrinsicFunction("Int32.Subtract(Int32, Int32)")]
-    func Subtraction.Subtract(this, Int32 rhs) -> Int32;
+    func Subtraction.Subtract(this, rhs: Int32) -> Int32;
 
     [IntrinsicFunction("Int32.Multiply(Int32, Int32)")]
-    func Multiplication.Multiply(this, Int32 rhs) -> Int32;
+    func Multiplication.Multiply(this, rhs: Int32) -> Int32;
 
     [IntrinsicFunction("Int32.Divide(Int32, Int32)")]
-    func Division.Divide(this, Int32 rhs) -> Int32;
+    func Division.Divide(this, rhs: Int32) -> Int32;
 
     [IntrinsicFunction("Int32.Remainder(Int32, Int32)")]
-    func Remainder.Remainder(this, Int32 rhs) -> Int32;
+    func Remainder.Remainder(this, rhs: Int32) -> Int32;
 
     [IntrinsicFunction("Int32.BitwiseAnd(Int32, Int32)")]
-    func BitwiseAnd.BitwiseAnd(this, Int32 rhs) -> Int32;
+    func BitwiseAnd.BitwiseAnd(this, rhs: Int32) -> Int32;
 
     [IntrinsicFunction("Int32.BitwiseOr(Int32, Int32)")]
-    func BitwiseOr.BitwiseOr(this, Int32 rhs) -> Int32;
+    func BitwiseOr.BitwiseOr(this, rhs: Int32) -> Int32;
 
     [IntrinsicFunction("Int32.BitwiseXor(Int32, Int32)")]
-    func BitwiseXor.BitwiseXor(this, Int32 rhs) -> Int32;
+    func BitwiseXor.BitwiseXor(this, rhs: Int32) -> Int32;
 
     [IntrinsicFunction("Int32.LeftShift(Int32, Int32)")]
-    func LeftShift.LeftShift(this, Int32 rhs) -> Int32;
+    func LeftShift.LeftShift(this, rhs: Int32) -> Int32;
 
     [IntrinsicFunction("Int32.RightShift(Int32, Int32)")]
-    func RightShift.RightShift(this, Int32 rhs) -> Int32;
+    func RightShift.RightShift(this, rhs: Int32) -> Int32;
 
     [IntrinsicFunction("Int32.Equality(Int32, Int32)")]
-    func Equality.Equality(this, Int32 rhs) -> Bool;
+    func Equality.Equality(this, rhs: Int32) -> Bool;
 
     [IntrinsicFunction("Int32.Inequality(Int32, Int32)")]
-    func Inequality.Inequality(this, Int32 rhs) -> Bool;
+    func Inequality.Inequality(this, rhs: Int32) -> Bool;
 
     [IntrinsicFunction("Int32.LessThan(Int32, Int32)")]
-    func LessThan.LessThan(this, Int32 rhs) -> Bool;
+    func LessThan.LessThan(this, rhs: Int32) -> Bool;
 
     [IntrinsicFunction("Int32.LessThanOrEqual(Int32, Int32)")]
-    func LessThanOrEqual.LessThanOrEqual(this, Int32 rhs) -> Bool;
+    func LessThanOrEqual.LessThanOrEqual(this, rhs: Int32) -> Bool;
 
     [IntrinsicFunction("Int32.GreaterThan(Int32, Int32)")]
-    func GreaterThan.GreaterThan(this, Int32 rhs) -> Bool;
+    func GreaterThan.GreaterThan(this, rhs: Int32) -> Bool;
 
     [IntrinsicFunction("Int32.GreaterThanOrEqual(Int32, Int32)")]
-    func GreaterThanOrEqual.GreaterThanOrEqual(this, Int32 rhs) -> Bool;
+    func GreaterThanOrEqual.GreaterThanOrEqual(this, rhs: Int32) -> Bool;
 
     [IntrinsicFunction("Int32.UnaryNegation(Int32)")]
     func UnaryNegation.Negate(this) -> Int32;
@@ -1744,13 +1831,13 @@ struct Int32 : Addition<Int32, Int32>,
         return (((*this) as Int64) as UInt64) * 11400714819323198485u64;
     }
 
-    func Equatable.Equals(this&, Int32& other) -> Bool
+    func Equatable.Equals(this&, other: Int32&) -> Bool
     {
         return (*this) == (*other);
     }
 
     [IntrinsicFunction("Int32.<i32>")]
-    public literal i32(int v);
+    public literal i32(v: int);
 
 
     public func Abs(this) -> Int32
@@ -1761,14 +1848,14 @@ struct Int32 : Addition<Int32, Int32>,
         return this;
     }
 
-    public func TryParse(Str& text) -> Optional<Int32>
+    public func TryParse(text: Str&) -> Optional<Int32>
     {
-        UInt8[]& bytes = text as UInt8[]&;
-        NUInt len = bytes->Length;
+        let bytes: UInt8[]& = text as UInt8[]&;
+        let len: NUInt = bytes->Length;
         if (len == 0)
             return Optional<Int32>.None;
 
-        mut NUInt i = 0;
+        let mut i: NUInt = 0;
         while (i < len && (bytes[i] == 32u8 || bytes[i] == 9u8 || bytes[i] == 10u8 || bytes[i] == 13u8))
         {
             i = i + 1;
@@ -1776,7 +1863,7 @@ struct Int32 : Addition<Int32, Int32>,
         if (i >= len)
             return Optional<Int32>.None;
 
-        mut Bool negative = false;
+        let mut negative: Bool = false;
         if (bytes[i] == 45u8)
         {
             negative = true;
@@ -1790,11 +1877,11 @@ struct Int32 : Addition<Int32, Int32>,
         if (i >= len)
             return Optional<Int32>.None;
 
-        mut Int64 acc = 0i64;
-        mut Bool hasDigit = false;
+        let mut acc: Int64 = 0i64;
+        let mut hasDigit: Bool = false;
         while (i < len)
         {
-            UInt8 b = bytes[i];
+            let b: UInt8 = bytes[i];
             if (b >= 48u8 && b <= 57u8)
             {
                 hasDigit = true;
@@ -1825,7 +1912,7 @@ struct Int32 : Addition<Int32, Int32>,
         return Optional<Int32>.Some(acc as Int32);
     }
 
-    public func Parse(Str& text) -> Int32
+    public func Parse(text: Str&) -> Int32
     {
         return match (Int32.TryParse(text))
         {
@@ -1836,426 +1923,509 @@ struct Int32 : Addition<Int32, Int32>,
 }
 
 [IntrinsicType("Throwable")]
-unsealed interface Throwable;
+unsealed trait Throwable;
 
 public struct OutOfMemoryException : Throwable
 {
-    public NUInt requestedBytes;
+    public requestedBytes: NUInt;
 }
 
-unsealed interface Allocator
+public unsealed trait Allocator
 {
-    func Allocate(this mut&, NUInt size, NUInt alignment) -> ValType mut*;
-    func Deallocate(this mut&, ValType* ptr, NUInt size, NUInt alignment) -> ();
+    func Allocate(this&, size: NUInt, alignment: NUInt) -> Struct mut*;
+    func Deallocate(this&, ptr: Struct*, size: NUInt, alignment: NUInt) -> ();
 
-    func Reallocate(this mut&, ValType mut* ptr, NUInt oldSize, NUInt newSize, NUInt alignment) -> ValType mut*
+    func Reallocate(this&, ptr: Struct mut*, oldSize: NUInt, newSize: NUInt, alignment: NUInt) -> Struct mut*
     {
         if (ptr.address == 0)
             return this->Allocate(newSize, alignment);
         if (newSize == 0)
         {
-            this->Deallocate(ptr as ValType*, oldSize, alignment);
-            unsafe { return PtrFromAddressMut::<ValType>(0); }
+            this->Deallocate(ptr as Struct*, oldSize, alignment);
+            unsafe { return PtrFromAddressMut::<Struct>(0); }
         }
         if (newSize <= oldSize)
             return ptr;
 
-        ValType mut* next = this->Allocate(newSize, alignment);
+        let next: Struct mut* = this->Allocate(newSize, alignment);
         if (next.address != 0 && oldSize > 0)
         {
-            unsafe { MemoryCopy(next, ptr as ValType*, oldSize); }
-            this->Deallocate(ptr as ValType*, oldSize, alignment);
+            unsafe { MemoryCopy(next, ptr as Struct*, oldSize); }
+            this->Deallocate(ptr as Struct*, oldSize, alignment);
         }
         return next;
     }
 }
 
-// Library heap allocation layer implemented over GlobalAllocator, Metadata, and Slice
-public unsafeonly func AllocUninit<TVal>() -> TVal mut* where TVal : Sized
+public extension<'a, TAlloc> TAlloc&'a : Allocator where TAlloc : Allocator
 {
-    NUInt bytes = Metadata<TVal>.SizeOf();
-    ValType mut* raw = GlobalAllocator.Allocate(bytes, Metadata<TVal>.AlignOf());
+    func Allocator.Allocate(this&, size: NUInt, alignment: NUInt) -> Struct mut*
+    {
+        let r: TAlloc& = *this;
+        return r->Allocate(size, alignment);
+    }
+
+    func Allocator.Deallocate(this&, ptr: Struct*, size: NUInt, alignment: NUInt) -> ()
+    {
+        let r: TAlloc& = *this;
+        r->Deallocate(ptr, size, alignment);
+    }
+
+    func Allocator.Reallocate(this&, ptr: Struct mut*, oldSize: NUInt, newSize: NUInt, alignment: NUInt) -> Struct mut*
+    {
+        let r: TAlloc& = *this;
+        return r->Reallocate(ptr, oldSize, newSize, alignment);
+    }
+}
+
+public struct MutCell<T> : Constructor<T> where T : Sized
+{
+    internal value: T;
+
+    func Constructor.Init(this mut&, value: T) -> ()
+    {
+        this->value = value;
+    }
+
+    public unsafeonly func AsCellMutPtr(this&) -> MutCell<T> mut*
+    {
+        return PtrFromAddressMut::<MutCell<T>>((this as MutCell<T>*).address);
+    }
+}
+
+// Library heap allocation layer implemented over Allocator, Metadata, and Slice
+public unsafeonly func AllocUninitIn<TVal, A>(alloc: A&) -> TVal mut* where TVal : Sized where A : Allocator
+{
+    let bytes: NUInt = Metadata<TVal>.SizeOf();
+    let raw: Struct mut* = alloc->Allocate(bytes, Metadata<TVal>.AlignOf());
     if (bytes > 0 && raw.address == 0)
         throw new OutOfMemoryException { requestedBytes = bytes };
     return PtrFromAddressMut::<TVal>(raw.address);
 }
 
-public unsafeonly func AllocSlice<TVal>(NUInt len) -> TVal[] mut& where TVal : Sized
+public unsafeonly func AllocUninit<TVal>() -> TVal mut* where TVal : Sized
 {
-    NUInt bytes = Metadata<TVal>.SizeOf() * len;
+    let ga: GlobalAllocator = new GlobalAllocator();
+    return AllocUninitIn::<TVal, GlobalAllocator>(&ga);
+}
+
+public unsafeonly func AllocSliceIn<TVal, A>(alloc: A&, len: NUInt) -> TVal[] mut&'static where TVal : Sized where A : Allocator
+{
+    let bytes: NUInt = Metadata<TVal>.SizeOf() * len;
     if (bytes == 0)
         return Slice<TVal>.FromRawPartsMut(PtrFromAddressMut::<TVal>(0), len);
-    ValType mut* raw = GlobalAllocator.Allocate(bytes, Metadata<TVal>.AlignOf());
+    let raw: Struct mut* = alloc->Allocate(bytes, Metadata<TVal>.AlignOf());
     if (raw.address == 0)
         throw new OutOfMemoryException { requestedBytes = bytes };
     return Slice<TVal>.FromRawPartsMut(PtrFromAddressMut<TVal>(raw.address), len);
 }
 
-internal func EmptyMutSlice<TVal>() -> TVal[] mut& where TVal : Sized
+public unsafeonly func AllocSlice<TVal>(len: NUInt) -> TVal[] mut& where TVal : Sized
+{
+    let ga: GlobalAllocator = new GlobalAllocator();
+    return AllocSliceIn::<TVal, GlobalAllocator>(&ga, len);
+}
+
+internal func EmptyMutSlice<TVal>() -> TVal[] mut&'static where TVal : Sized
 {
     unsafe { return Slice<TVal>.FromRawPartsMut(PtrFromAddressMut::<TVal>(0), 0); }
 }
 
-public func AllocCheckedSlice<TVal>(NUInt len) -> TVal[] mut& where TVal : Sized
+public func AllocCheckedSliceIn<TVal, A>(alloc: A&, len: NUInt) -> TVal[] mut&'static where TVal : Sized where A : Allocator
 {
     if (len == 0)
         return EmptyMutSlice::<TVal>();
 
-    NUInt bytes = Metadata<TVal>.SizeOf() * len;
-    ValType mut* raw = GlobalAllocator.Allocate(bytes, Metadata<TVal>.AlignOf());
+    let bytes: NUInt = Metadata<TVal>.SizeOf() * len;
+    let raw: Struct mut* = alloc->Allocate(bytes, Metadata<TVal>.AlignOf());
     if (bytes > 0 && raw.address == 0)
         throw new OutOfMemoryException { requestedBytes = bytes };
     unsafe { return Slice<TVal>.FromRawPartsMut(PtrFromAddressMut::<TVal>(raw.address), len); }
 }
 
-internal func ReallocCheckedSlice<TVal>(TVal[] mut& buf, NUInt copyCount, NUInt newLen) -> TVal[] mut& where TVal : Sized
+public func AllocCheckedSlice<TVal>(len: NUInt) -> TVal[] mut& where TVal : Sized
 {
-    NUInt elemSize = Metadata<TVal>.SizeOf();
-    NUInt align = Metadata<TVal>.AlignOf();
-    NUInt oldBytes = buf->Length * elemSize;
-    NUInt newBytes = newLen * elemSize;
+    let ga: GlobalAllocator = new GlobalAllocator();
+    return AllocCheckedSliceIn::<TVal, GlobalAllocator>(&ga, len);
+}
+
+internal func ReallocCheckedSliceIn<TVal, A>(alloc: A&, buf: TVal[] mut&, copyCount: NUInt, newLen: NUInt) -> TVal[] mut&'static where TVal : Sized where A : Allocator
+{
+    let elemSize: NUInt = Metadata<TVal>.SizeOf();
+    let align: NUInt = Metadata<TVal>.AlignOf();
+    let oldBytes: NUInt = buf->Length * elemSize;
+    let newBytes: NUInt = newLen * elemSize;
     unsafe
     {
-        TVal mut* oldPtr = buf as TVal mut*;
+        let oldPtr: TVal mut* = buf as TVal mut*;
         if (newLen == 0)
         {
             if (oldPtr.address != 0 && oldBytes > 0)
-                GlobalAllocator.Free(oldPtr as ValType*, oldBytes, align);
+                alloc->Deallocate(oldPtr as Struct*, oldBytes, align);
             return Slice<TVal>.FromRawPartsMut(PtrFromAddressMut::<TVal>(0), 0);
         }
 
-        ValType mut* nextRaw = GlobalAllocator.Allocate(newBytes, align);
+        let nextRaw: Struct mut* = alloc->Allocate(newBytes, align);
         if (newBytes > 0 && nextRaw.address == 0)
             throw new OutOfMemoryException { requestedBytes = newBytes };
 
         if (oldPtr.address != 0 && copyCount > 0 && elemSize > 0)
         {
-            mut NUInt moveCount = copyCount;
+            let mut moveCount: NUInt = copyCount;
             if (moveCount > newLen)
                 moveCount = newLen;
-            MemoryCopy(nextRaw, oldPtr as ValType*, moveCount * elemSize);
+            MemoryCopy(nextRaw, oldPtr as Struct*, moveCount * elemSize);
         }
         if (oldPtr.address != 0 && oldBytes > 0)
-            GlobalAllocator.Free(oldPtr as ValType*, oldBytes, align);
+            alloc->Deallocate(oldPtr as Struct*, oldBytes, align);
 
         return Slice<TVal>.FromRawPartsMut(PtrFromAddressMut::<TVal>(nextRaw.address), newLen);
     }
 }
 
-internal func FreeCheckedSlice<TVal>(TVal[] mut& buf) -> () where TVal : Sized
+internal func ReallocCheckedSlice<TVal>(buf: TVal[] mut&, copyCount: NUInt, newLen: NUInt) -> TVal[] mut& where TVal : Sized
 {
-    NUInt len = buf->Length;
+    let ga: GlobalAllocator = new GlobalAllocator();
+    return ReallocCheckedSliceIn::<TVal, GlobalAllocator>(&ga, buf, copyCount, newLen);
+}
+
+internal func FreeCheckedSliceIn<TVal, A>(alloc: A&, buf: TVal[] mut&) -> () where TVal : Sized where A : Allocator
+{
+    let len: NUInt = buf->Length;
     if (len == 0)
         return;
 
-    NUInt bytes = len * Metadata<TVal>.SizeOf();
+    let bytes: NUInt = len * Metadata<TVal>.SizeOf();
     unsafe
     {
-        TVal* ptr = buf as TVal*;
+        let ptr: TVal* = buf as TVal*;
         if (ptr.address != 0 && bytes > 0)
-            GlobalAllocator.Free(ptr as ValType*, bytes, Metadata<TVal>.AlignOf());
+            alloc->Deallocate(ptr as Struct*, bytes, Metadata<TVal>.AlignOf());
     }
 }
 
-internal func Subslice<TVal>(TVal[]& buf, NUInt start, NUInt len) -> TVal[]& where TVal : Sized
+internal func FreeCheckedSlice<TVal>(buf: TVal[] mut&) -> () where TVal : Sized
+{
+    let ga: GlobalAllocator = new GlobalAllocator();
+    FreeCheckedSliceIn::<TVal, GlobalAllocator>(&ga, buf);
+}
+
+internal func Subslice<TVal>(buf: TVal[]&, start: NUInt, len: NUInt) -> TVal[]& where TVal : Sized
 {
     unsafe
     {
-        TVal* basePtr = buf as TVal*;
+        let basePtr: TVal* = buf as TVal*;
         return Slice<TVal>.FromRawParts(PtrFromAddress::<TVal>(basePtr.address + (start * Metadata<TVal>.SizeOf())), len);
     }
 }
 
-internal func SubsliceMut<TVal>(TVal[] mut& buf, NUInt start, NUInt len) -> TVal[] mut& where TVal : Sized
+internal func SubsliceMut<TVal>(buf: TVal[] mut&, start: NUInt, len: NUInt) -> TVal[] mut& where TVal : Sized
 {
     unsafe
     {
-        TVal mut* basePtr = buf as TVal mut*;
+        let basePtr: TVal mut* = buf as TVal mut*;
         return Slice<TVal>.FromRawPartsMut(PtrFromAddressMut::<TVal>(basePtr.address + (start * Metadata<TVal>.SizeOf())), len);
     }
 }
 
-internal func SliceBorrowAt<TVal>(TVal[]& buf, NUInt index) -> TVal& where TVal : Sized
+internal func SliceBorrowAt<TVal>(buf: TVal[]&, index: NUInt) -> TVal& where TVal : Sized
 {
     unsafe
     {
-        TVal* basePtr = buf as TVal*;
+        let basePtr: TVal* = buf as TVal*;
         return PtrFromAddress::<TVal>(basePtr.address + (index * Metadata<TVal>.SizeOf())) as TVal&;
     }
 }
 
-internal func SliceWriteUninit<TVal>(TVal[] mut& buf, NUInt index, TVal value) -> () where TVal : Sized
+internal func SliceWriteUninit<TVal>(buf: TVal[] mut&, index: NUInt, value: TVal) -> () where TVal : Sized
 {
     unsafe
     {
-        TVal mut* basePtr = buf as TVal mut*;
+        let basePtr: TVal mut* = buf as TVal mut*;
         WriteUninit::<TVal>(PtrFromAddressMut::<TVal>(basePtr.address + (index * Metadata<TVal>.SizeOf())), value);
     }
 }
 
-internal func SliceReadMove<TVal>(TVal[]& buf, NUInt index) -> TVal where TVal : Sized
+internal func SliceReadMove<TVal>(buf: TVal[]&, index: NUInt) -> TVal where TVal : Sized
 {
     unsafe
     {
-        TVal* basePtr = buf as TVal*;
+        let basePtr: TVal* = buf as TVal*;
         return PtrRead::<TVal>(PtrFromAddress::<TVal>(basePtr.address + (index * Metadata<TVal>.SizeOf())));
     }
 }
 
-internal func SliceDropAt<TVal>(TVal[] mut& buf, NUInt index) -> () where TVal : Sized
+internal func SliceDropAt<TVal>(buf: TVal[] mut&, index: NUInt) -> () where TVal : Sized
 {
     unsafe
     {
-        TVal mut* basePtr = buf as TVal mut*;
+        let basePtr: TVal mut* = buf as TVal mut*;
         DropInPlace::<TVal>(PtrFromAddressMut::<TVal>(basePtr.address + (index * Metadata<TVal>.SizeOf())));
     }
 }
 
-internal func SliceCopyBytes(UInt8[] mut& dst, NUInt dstOffset, UInt8[]& src) -> ()
+internal func SliceCopyBytes(dst: UInt8[] mut&, dstOffset: NUInt, src: UInt8[]&) -> ()
 {
-    NUInt len = src->Length;
+    let len: NUInt = src->Length;
     if (len == 0)
         return;
 
     unsafe
     {
-        UInt8 mut* dstPtr = dst as UInt8 mut*;
-        UInt8* srcPtr = src as UInt8*;
-        MemoryCopy(PtrFromAddressMut::<ValType>(dstPtr.address + dstOffset), srcPtr as ValType*, len);
+        let dstPtr: UInt8 mut* = dst as UInt8 mut*;
+        let srcPtr: UInt8* = src as UInt8*;
+        MemoryCopy(PtrFromAddressMut::<Struct>(dstPtr.address + dstOffset), srcPtr as Struct*, len);
     }
 }
 
-internal func SliceCompareBytes(UInt8[]& lhs, UInt8[]& rhs, NUInt len) -> Int32
+internal func SliceCompareBytes(lhs: UInt8[]&, rhs: UInt8[]&, len: NUInt) -> Int32
 {
     if (len == 0)
         return 0;
 
     unsafe
     {
-        return MemoryCompare((lhs as UInt8*) as ValType*, (rhs as UInt8*) as ValType*, len);
+        return MemoryCompare((lhs as UInt8*) as Struct*, (rhs as UInt8*) as Struct*, len);
     }
 }
 
-internal func SliceFillBytes(UInt8[] mut& dst, UInt8 value) -> ()
+internal func SliceFillBytes(dst: UInt8[] mut&, value: UInt8) -> ()
 {
-    NUInt len = dst->Length;
+    let len: NUInt = dst->Length;
     if (len == 0)
         return;
 
     unsafe
     {
-        MemorySet((dst as UInt8 mut*) as ValType mut*, value, len);
+        MemorySet((dst as UInt8 mut*) as Struct mut*, value, len);
     }
+}
+
+internal struct PageHeapState
+{
+    internal pageSize: NUInt;
+    internal currentSlab: Struct mut*;
+    internal slabUsed: NUInt;
+    internal slabCapacity: NUInt;
 }
 
 public struct PageHeapAllocator : Constructor<>, Allocator
 {
-    internal NUInt pageSize;
-    internal ValType mut* currentSlab;
-    internal NUInt slabUsed;
-    internal NUInt slabCapacity;
+    internal state: MutCell<PageHeapState>;
 
     func Constructor.Init(this mut&) -> ()
     {
-        this->pageSize = 0;
-        this->currentSlab = unsafe { PtrFromAddressMut::<ValType>(0) };
-        this->slabUsed = 0;
-        this->slabCapacity = 0;
-    }
-
-    func EnsurePageSize(this mut&) -> NUInt
-    {
-        if (this->pageSize == 0)
+        this->state = new MutCell<PageHeapState>(new PageHeapState
         {
-            unsafe { this->pageSize = SysPageSize(); }
-            if (this->pageSize == 0)
-                this->pageSize = 4096;
-        }
-        return this->pageSize;
+            pageSize = 0,
+            currentSlab = unsafe { PtrFromAddressMut::<Struct>(0) },
+            slabUsed = 0,
+            slabCapacity = 0
+        });
     }
 
-    public func Allocate(this mut&, NUInt size, NUInt alignment) -> ValType mut*
+    func EnsurePageSize(this&) -> NUInt
     {
-        mut NUInt align = alignment;
+        unsafe
+        {
+            let cell: MutCell<PageHeapState> mut* = this->state.AsCellMutPtr();
+            if (cell->value.pageSize == 0)
+            {
+                cell->value.pageSize = SysPageSize();
+                if (cell->value.pageSize == 0)
+                    cell->value.pageSize = 4096;
+            }
+            return cell->value.pageSize;
+        }
+    }
+
+    public func Allocate(this&, size: NUInt, alignment: NUInt) -> Struct mut*
+    {
+        let mut align: NUInt = alignment;
         if (align == 0)
             align = 1;
 
-        mut NUInt reqSize = size;
+        let mut reqSize: NUInt = size;
         if (reqSize == 0)
             reqSize = 1;
 
-        NUInt pg = this->EnsurePageSize();
-        NUInt alignedStart = ((this->slabUsed + align) - 1) & ~(align - 1);
-
-        if (this->currentSlab.address != 0 && (alignedStart + reqSize) <= this->slabCapacity)
-        {
-            unsafe
-            {
-                ValType mut* res = PtrByteOffsetMut(this->currentSlab, alignedStart);
-                this->slabUsed = alignedStart + reqSize;
-                return res;
-            }
-        }
-
-        NUInt mapSize = ((reqSize + pg) - 1) & ~(pg - 1);
+        let pg: NUInt = this->EnsurePageSize();
         unsafe
         {
-            mut ValType mut* mapped = PtrFromAddressMut::<ValType>(0); // TODO: Use null pointer.
-            SysError err = SysVirtualAlloc(PtrFromAddressMut::<ValType>(0), mapSize, MemProt.ReadWrite, (&mapped) as (ValType mut*) mut*);
+            let cell: MutCell<PageHeapState> mut* = this->state.AsCellMutPtr();
+            let alignedStart: NUInt = ((cell->value.slabUsed + align) - 1) & ~(align - 1);
+
+            if (cell->value.currentSlab.address != 0 && (alignedStart + reqSize) <= cell->value.slabCapacity)
+            {
+                let res: Struct mut* = PtrByteOffsetMut(cell->value.currentSlab, alignedStart);
+                cell->value.slabUsed = alignedStart + reqSize;
+                return res;
+            }
+
+            let mapSize: NUInt = ((reqSize + pg) - 1) & ~(pg - 1);
+            let mut mapped: Struct mut* = PtrFromAddressMut::<Struct>(0); // TODO: Use null pointer.
+            let err: SysError = SysVirtualAlloc(PtrFromAddressMut::<Struct>(0), mapSize, MemProt.ReadWrite, mapped as (Struct mut*) mut*);
             return match (err)
             {
                 Ok =>
                 {
                     if (reqSize <= (mapSize / 2))
                     {
-                        this->currentSlab = mapped;
-                        this->slabUsed = reqSize;
-                        this->slabCapacity = mapSize;
+                        cell->value.currentSlab = mapped;
+                        cell->value.slabUsed = reqSize;
+                        cell->value.slabCapacity = mapSize;
                     }
                     mapped
                 },
-                _ => PtrFromAddressMut::<ValType>(0)
+                _ => PtrFromAddressMut::<Struct>(0)
             };
         }
     }
 
-    public func Deallocate(this mut&, ValType* ptr, NUInt size, NUInt alignment) -> ()
+    public func Deallocate(this&, ptr: Struct*, size: NUInt, alignment: NUInt) -> ()
     {
         if (ptr.address == 0)
             return;
 
-        NUInt pg = this->EnsurePageSize();
+        let pg: NUInt = this->EnsurePageSize();
         if (size > (pg / 2))
         {
-            NUInt mapSize = ((size + pg) - 1) & ~(pg - 1);
+            let mapSize: NUInt = ((size + pg) - 1) & ~(pg - 1);
             unsafe
             {
-                SysVirtualFree(PtrFromAddressMut::<ValType>(ptr.address), mapSize);
+                SysVirtualFree(PtrFromAddressMut::<Struct>(ptr.address), mapSize);
             }
         }
     }
 
-    public func Reallocate(this mut&, ValType mut* ptr, NUInt oldSize, NUInt newSize, NUInt alignment) -> ValType mut*
+    public func Reallocate(this&, ptr: Struct mut*, oldSize: NUInt, newSize: NUInt, alignment: NUInt) -> Struct mut*
     {
         if (ptr.address == 0)
             return this->Allocate(newSize, alignment);
         if (newSize == 0)
         {
-            this->Deallocate(ptr as ValType*, oldSize, alignment);
-            unsafe { return PtrFromAddressMut::<ValType>(0); }
+            this->Deallocate(ptr as Struct*, oldSize, alignment);
+            unsafe { return PtrFromAddressMut::<Struct>(0); }
         }
         if (newSize <= oldSize)
             return ptr;
 
-        ValType mut* next = this->Allocate(newSize, alignment);
+        let next: Struct mut* = this->Allocate(newSize, alignment);
         if (next.address != 0 && oldSize > 0)
         {
-            unsafe { MemoryCopy(next, ptr as ValType*, oldSize); }
-            this->Deallocate(ptr as ValType*, oldSize, alignment);
+            unsafe { MemoryCopy(next, ptr as Struct*, oldSize); }
+            this->Deallocate(ptr as Struct*, oldSize, alignment);
         }
         return next;
     }
 }
 
-struct GlobalAllocator
+public struct GlobalAllocator : Constructor<>, Allocator
 {
-    internal static mut PageHeapAllocator defaultAllocator = new PageHeapAllocator
+    internal static mut defaultAllocator: PageHeapAllocator = new PageHeapAllocator
     {
-        pageSize = 0,
-        currentSlab = unsafe { PtrFromAddressMut::<ValType>(0) },
-        slabUsed = 0,
-        slabCapacity = 0
+        state = new MutCell<PageHeapState>
+        {
+            value = new PageHeapState
+            {
+                pageSize = 0,
+                currentSlab = unsafe { PtrFromAddressMut::<Struct>(0) },
+                slabUsed = 0,
+                slabCapacity = 0
+            }
+        }
     };
 
-    internal static mut Allocator mut& instanceStorage = &GlobalAllocator.defaultAllocator;
-    internal static mut ValType mut* instancePtr = GlobalAllocator.DefaultInstancePtr();
-    internal static mut Function<ValType mut*, ValType mut*, NUInt, NUInt> allocateFn = GlobalAllocator.DefaultAllocateThunk;
-    internal static mut Function<(), ValType mut*, ValType*, NUInt, NUInt> deallocateFn = GlobalAllocator.DefaultDeallocateThunk;
-    internal static mut Function<ValType mut*, ValType mut*, ValType mut*, NUInt, NUInt, NUInt> reallocateFn = GlobalAllocator.DefaultReallocateThunk;
+    internal static mut instanceStorage: Allocator& = &GlobalAllocator.defaultAllocator;
+    internal static mut instancePtr: Struct* = GlobalAllocator.DefaultInstancePtr();
+    internal static mut allocateFn: Function<Struct mut*, Struct*, NUInt, NUInt> = GlobalAllocator.DefaultAllocateThunk;
+    internal static mut deallocateFn: Function<(), Struct*, Struct*, NUInt, NUInt> = GlobalAllocator.DefaultDeallocateThunk;
+    internal static mut reallocateFn: Function<Struct mut*, Struct*, Struct mut*, NUInt, NUInt, NUInt> = GlobalAllocator.DefaultReallocateThunk;
 
-    internal func DefaultInstancePtr() -> ValType mut*
+    func Constructor.Init(this mut&) -> () { }
+
+    internal func DefaultInstancePtr() -> Struct*
     {
-        return (&GlobalAllocator.defaultAllocator) as ValType mut*;
+        return (&GlobalAllocator.defaultAllocator) as Struct*;
     }
 
-    internal func DefaultAllocateThunk(ValType mut* ctx, NUInt size, NUInt alignment) -> ValType mut*
+    internal func DefaultAllocateThunk(ctx: Struct*, size: NUInt, alignment: NUInt) -> Struct mut*
     {
-        unsafe { return (ctx as PageHeapAllocator mut*)->Allocate(size, alignment); }
+        unsafe { return (ctx as PageHeapAllocator*)->Allocate(size, alignment); }
     }
 
-    internal func DefaultDeallocateThunk(ValType mut* ctx, ValType* ptr, NUInt size, NUInt alignment) -> ()
+    internal func DefaultDeallocateThunk(ctx: Struct*, ptr: Struct*, size: NUInt, alignment: NUInt) -> ()
     {
-        unsafe { (ctx as PageHeapAllocator mut*)->Deallocate(ptr, size, alignment); }
+        unsafe { (ctx as PageHeapAllocator*)->Deallocate(ptr, size, alignment); }
     }
 
-    internal func DefaultReallocateThunk(ValType mut* ctx, ValType mut* ptr, NUInt oldSize, NUInt newSize, NUInt alignment) -> ValType mut*
+    internal func DefaultReallocateThunk(ctx: Struct*, ptr: Struct mut*, oldSize: NUInt, newSize: NUInt, alignment: NUInt) -> Struct mut*
     {
-        unsafe { return (ctx as PageHeapAllocator mut*)->Reallocate(ptr, oldSize, newSize, alignment); }
+        unsafe { return (ctx as PageHeapAllocator*)->Reallocate(ptr, oldSize, newSize, alignment); }
     }
 
-    internal func DynAllocateThunk(ValType mut* ctx, NUInt size, NUInt alignment) -> ValType mut*
+    internal func DynAllocateThunk(ctx: Struct*, size: NUInt, alignment: NUInt) -> Struct mut*
     {
         return GlobalAllocator.instanceStorage->Allocate(size, alignment);
     }
 
-    internal func DynDeallocateThunk(ValType mut* ctx, ValType* ptr, NUInt size, NUInt alignment) -> ()
+    internal func DynDeallocateThunk(ctx: Struct*, ptr: Struct*, size: NUInt, alignment: NUInt) -> ()
     {
         GlobalAllocator.instanceStorage->Deallocate(ptr, size, alignment);
     }
 
-    internal func DynReallocateThunk(ValType mut* ctx, ValType mut* ptr, NUInt oldSize, NUInt newSize, NUInt alignment) -> ValType mut*
+    internal func DynReallocateThunk(ctx: Struct*, ptr: Struct mut*, oldSize: NUInt, newSize: NUInt, alignment: NUInt) -> Struct mut*
     {
         return GlobalAllocator.instanceStorage->Reallocate(ptr, oldSize, newSize, alignment);
     }
 
-    internal func ConcreteAllocateThunk<TAlloc>(ValType mut* ctx, NUInt size, NUInt alignment) -> ValType mut* where TAlloc : Allocator
+    internal func ConcreteAllocateThunk<TAlloc>(ctx: Struct*, size: NUInt, alignment: NUInt) -> Struct mut* where TAlloc : Allocator
     {
-        unsafe { return (ctx as TAlloc mut*)->Allocate(size, alignment); }
+        unsafe { return (ctx as TAlloc*)->Allocate(size, alignment); }
     }
 
-    internal func ConcreteDeallocateThunk<TAlloc>(ValType mut* ctx, ValType* ptr, NUInt size, NUInt alignment) -> () where TAlloc : Allocator
+    internal func ConcreteDeallocateThunk<TAlloc>(ctx: Struct*, ptr: Struct*, size: NUInt, alignment: NUInt) -> () where TAlloc : Allocator
     {
-        unsafe { (ctx as TAlloc mut*)->Deallocate(ptr, size, alignment); }
+        unsafe { (ctx as TAlloc*)->Deallocate(ptr, size, alignment); }
     }
 
-    internal func ConcreteReallocateThunk<TAlloc>(ValType mut* ctx, ValType mut* ptr, NUInt oldSize, NUInt newSize, NUInt alignment) -> ValType mut* where TAlloc : Allocator
+    internal func ConcreteReallocateThunk<TAlloc>(ctx: Struct*, ptr: Struct mut*, oldSize: NUInt, newSize: NUInt, alignment: NUInt) -> Struct mut* where TAlloc : Allocator
     {
-        unsafe { return (ctx as TAlloc mut*)->Reallocate(ptr, oldSize, newSize, alignment); }
+        unsafe { return (ctx as TAlloc*)->Reallocate(ptr, oldSize, newSize, alignment); }
     }
 
-    public static Allocator mut& Instance
-    {
+    public static Instance: Allocator& {
         get { return GlobalAllocator.instanceStorage; }
         set
         {
             GlobalAllocator.instanceStorage = value;
-            unsafe { GlobalAllocator.instancePtr = PtrFromAddressMut::<ValType>(0); }
+            unsafe { GlobalAllocator.instancePtr = PtrFromAddress::<Struct>(0); }
             GlobalAllocator.allocateFn = GlobalAllocator.DynAllocateThunk;
             GlobalAllocator.deallocateFn = GlobalAllocator.DynDeallocateThunk;
             GlobalAllocator.reallocateFn = GlobalAllocator.DynReallocateThunk;
         }
     }
 
-    public func SetInstance<TAlloc>(TAlloc mut& alloc) -> () where TAlloc : Allocator
+    public func SetInstance<TAlloc>(alloc: TAlloc&) -> () where TAlloc : Allocator
     {
         GlobalAllocator.instanceStorage = alloc;
-        GlobalAllocator.instancePtr = alloc as ValType mut*;
+        GlobalAllocator.instancePtr = alloc as Struct*;
         GlobalAllocator.allocateFn = GlobalAllocator.ConcreteAllocateThunk::<TAlloc>;
         GlobalAllocator.deallocateFn = GlobalAllocator.ConcreteDeallocateThunk::<TAlloc>;
         GlobalAllocator.reallocateFn = GlobalAllocator.ConcreteReallocateThunk::<TAlloc>;
     }
 
-    internal func Allocate(NUInt size, NUInt alignment) -> ValType mut*
+    public func Allocate(this&, size: NUInt, alignment: NUInt) -> Struct mut*
     {
         return GlobalAllocator.allocateFn(GlobalAllocator.instancePtr, size, alignment);
     }
 
-    internal func Free(ValType* ptr, NUInt size, NUInt alignment) -> ()
+    public func Deallocate(this&, ptr: Struct*, size: NUInt, alignment: NUInt) -> ()
     {
         GlobalAllocator.deallocateFn(GlobalAllocator.instancePtr, ptr, size, alignment);
     }
 
-    internal func Reallocate(ValType mut* ptr, NUInt oldSize, NUInt newSize, NUInt alignment) -> ValType mut*
+    public func Reallocate(this&, ptr: Struct mut*, oldSize: NUInt, newSize: NUInt, alignment: NUInt) -> Struct mut*
     {
         return GlobalAllocator.reallocateFn(GlobalAllocator.instancePtr, ptr, oldSize, newSize, alignment);
     }
@@ -2263,63 +2433,64 @@ struct GlobalAllocator
 
 internal struct FreeBlockHeader
 {
-    internal mut NUInt size;
-    internal mut FreeBlockHeader mut* next;
+    internal size: NUInt;
+    internal next: FreeBlockHeader mut*;
 }
 
 public struct FreeListAllocator : Constructor<>, Allocator
 {
-    internal PageHeapAllocator backing;
-    internal FreeBlockHeader mut* head;
+    internal backing: PageHeapAllocator;
+    internal head: MutCell<FreeBlockHeader mut*>;
 
     func Constructor.Init(this mut&) -> ()
     {
         this->backing = new PageHeapAllocator();
-        this->head = unsafe { PtrFromAddressMut::<FreeBlockHeader>(0) };
+        this->head = unsafe { new MutCell<FreeBlockHeader mut*>(PtrFromAddressMut::<FreeBlockHeader>(0)) };
     }
 
-    func AlignUp(NUInt value, NUInt alignment) -> NUInt
+    func AlignUp(value: NUInt, alignment: NUInt) -> NUInt
     {
-        NUInt mask = alignment - 1;
+        let mask: NUInt = alignment - 1;
         return (value + mask) & ~mask;
     }
 
-    public func Allocate(this mut&, NUInt size, NUInt alignment) -> ValType mut*
+    public func Allocate(this&, size: NUInt, alignment: NUInt) -> Struct mut*
     {
-        mut NUInt align = alignment;
-        NUInt hdrAlign = Metadata<FreeBlockHeader>.AlignOf();
+        let mut align: NUInt = alignment;
+        let hdrAlign: NUInt = Metadata<FreeBlockHeader>.AlignOf();
         if (align < hdrAlign)
             align = hdrAlign;
 
-        NUInt hdrSize = Metadata<FreeBlockHeader>.SizeOf();
-        mut NUInt reqSize = size;
+        let hdrSize: NUInt = Metadata<FreeBlockHeader>.SizeOf();
+        let mut reqSize: NUInt = size;
         if (reqSize < hdrSize)
             reqSize = hdrSize;
         reqSize = FreeListAllocator.AlignUp(reqSize, hdrAlign);
 
         unsafe
         {
-            mut FreeBlockHeader mut* prev = PtrFromAddressMut::<FreeBlockHeader>(0);
-            mut FreeBlockHeader mut* cur = this->head;
+            let headCell: MutCell<FreeBlockHeader mut*> mut* = this->head.AsCellMutPtr();
+            let mut prev: FreeBlockHeader mut* = PtrFromAddressMut::<FreeBlockHeader>(0);
+            let mut cur: FreeBlockHeader mut* = headCell->value;
             while (cur.address != 0)
             {
-                NUInt baseAddr = cur.address;
-                NUInt alignedAddr = FreeListAllocator.AlignUp(baseAddr, align);
-                NUInt padding = alignedAddr - baseAddr;
-                NUInt totalNeeded = padding + reqSize;
+                let baseAddr: NUInt = cur.address;
+                let alignedAddr: NUInt = FreeListAllocator.AlignUp(baseAddr, align);
+                let padding: NUInt = alignedAddr - baseAddr;
+                let totalNeeded: NUInt = padding + reqSize;
                 if (cur->size >= totalNeeded)
                 {
-                    NUInt leftover = cur->size - totalNeeded;
-                    FreeBlockHeader mut* nextNode = cur->next;
+                    let leftover: NUInt = cur->size - totalNeeded;
+                    let nextNode: FreeBlockHeader mut* = cur->next;
 
                     if (padding == 0 && leftover >= hdrSize)
                     {
-                        FreeBlockHeader mut* split = PtrFromAddressMut::<FreeBlockHeader>(baseAddr + reqSize);
+                        let split: FreeBlockHeader mut* = PtrFromAddressMut::<FreeBlockHeader>(baseAddr + reqSize);
                         split->size = leftover;
                         split->next = nextNode;
                         if (prev.address == 0)
                         {
-                            this->head = split;
+                            headCell->value = split;
                         }
                         else
                         {
@@ -2330,7 +2501,7 @@ public struct FreeListAllocator : Constructor<>, Allocator
                     {
                         if (prev.address == 0)
                         {
-                            this->head = nextNode;
+                            headCell->value = nextNode;
                         }
                         else
                         {
@@ -2338,7 +2509,7 @@ public struct FreeListAllocator : Constructor<>, Allocator
                         }
                     }
 
-                    return PtrFromAddressMut::<ValType>(alignedAddr);
+                    return PtrFromAddressMut::<Struct>(alignedAddr);
                 }
                 prev = cur;
                 cur = cur->next;
@@ -2348,24 +2519,25 @@ public struct FreeListAllocator : Constructor<>, Allocator
         return this->backing.Allocate(reqSize, align);
     }
 
-    public func Deallocate(this mut&, ValType* ptr, NUInt size, NUInt alignment) -> ()
+    public func Deallocate(this&, ptr: Struct*, size: NUInt, alignment: NUInt) -> ()
     {
         if (ptr.address == 0)
             return;
 
-        NUInt hdrSize = Metadata<FreeBlockHeader>.SizeOf();
-        NUInt hdrAlign = Metadata<FreeBlockHeader>.AlignOf();
+        let hdrSize: NUInt = Metadata<FreeBlockHeader>.SizeOf();
+        let hdrAlign: NUInt = Metadata<FreeBlockHeader>.AlignOf();
         if (size < hdrSize || (ptr.address % hdrAlign) != 0)
             return;
 
         unsafe
         {
-            FreeBlockHeader mut* node = PtrFromAddressMut::<FreeBlockHeader>(ptr.address);
+            let headCell: MutCell<FreeBlockHeader mut*> mut* = this->head.AsCellMutPtr();
+            let node: FreeBlockHeader mut* = PtrFromAddressMut::<FreeBlockHeader>(ptr.address);
             node->size = size;
             node->next = PtrFromAddressMut::<FreeBlockHeader>(0);
 
-            mut FreeBlockHeader mut* prev = PtrFromAddressMut::<FreeBlockHeader>(0);
-            mut FreeBlockHeader mut* cur = this->head;
+            let mut prev: FreeBlockHeader mut* = PtrFromAddressMut::<FreeBlockHeader>(0);
+            let mut cur: FreeBlockHeader mut* = headCell->value;
             while (cur.address != 0 && cur.address < node.address)
             {
                 prev = cur;
@@ -2375,7 +2547,7 @@ public struct FreeListAllocator : Constructor<>, Allocator
             node->next = cur;
             if (prev.address == 0)
             {
-                this->head = node;
+                headCell->value = node;
             }
             else
             {
@@ -2396,35 +2568,36 @@ public struct FreeListAllocator : Constructor<>, Allocator
         }
     }
 
-    public func Reallocate(this mut&, ValType mut* ptr, NUInt oldSize, NUInt newSize, NUInt alignment) -> ValType mut*
+    public func Reallocate(this&, ptr: Struct mut*, oldSize: NUInt, newSize: NUInt, alignment: NUInt) -> Struct mut*
     {
         if (ptr.address == 0)
             return this->Allocate(newSize, alignment);
         if (newSize == 0)
         {
-            this->Deallocate(ptr as ValType*, oldSize, alignment);
-            unsafe { return PtrFromAddressMut::<ValType>(0); }
+            this->Deallocate(ptr as Struct*, oldSize, alignment);
+            unsafe { return PtrFromAddressMut::<Struct>(0); }
         }
         if (newSize <= oldSize)
             return ptr;
 
-        ValType mut* next = this->Allocate(newSize, alignment);
+        let next: Struct mut* = this->Allocate(newSize, alignment);
         if (next.address != 0 && oldSize > 0)
         {
-            unsafe { MemoryCopy(next, ptr as ValType*, oldSize); }
-            this->Deallocate(ptr as ValType*, oldSize, alignment);
+            unsafe { MemoryCopy(next, ptr as Struct*, oldSize); }
+            this->Deallocate(ptr as Struct*, oldSize, alignment);
         }
         return next;
     }
 }
 
-struct Box<T> : Destructor, Arrow<T&>, ArrowMut<T mut&>, Deref<T&>, OwningDeref<T mut&> where T : Layout
+public struct Box<T, A = GlobalAllocator> : Destructor, Arrow<T&>, ArrowMut<T mut&>, Deref<T&>, OwningDeref<T mut&> where T : Layout, Unmanaged where A : Allocator, Struct
 {
-    T mut& pointer;
+    internal pointer: T mut&;
+    internal alloc: A;
 
     func Destructor.Drop(this mut&) -> ()
     {
-        GlobalAllocator.Free(this->pointer as ValType*, this->pointer.metadata.Size(), this->pointer.metadata.Align());
+        this->alloc.Deallocate(this->pointer as Struct*, this->pointer.metadata.Size(), this->pointer.metadata.Align());
     }
 
     func Arrow.Arrow(this&) -> T&
@@ -2448,39 +2621,83 @@ struct Box<T> : Destructor, Arrow<T&>, ArrowMut<T mut&>, Deref<T&>, OwningDeref<
     }
 }
 
-public extension<T> Box<T> : Constructor<T> where T : Sized
+public extension<T, A> Box<T, A> : Constructor<T> where T : Sized where A : Allocator, Constructor<>, Struct
 {
-    func Constructor.Init(this mut&, T value) -> ()
+    func Constructor.Init(this mut&, value: T) -> ()
     {
         unsafe
         {
-            T mut* raw = AllocUninit::<T>();
+            let allocInst: A = new A();
+            let raw: T mut* = AllocUninitIn::<T, A>(&allocInst);
             WriteUninit::<T>(raw, value);
             this->pointer = raw as T mut&;
+            this->alloc = allocInst;
         }
     }
 
-    public func Emplace<F>(F init) -> Box<T> where F : CallableOnce<T>
+    public func Emplace<F>(init: F) -> Box<T, A> where F : CallableOnce<T>
     {
-        return new Box<T>(init());
+        return new Box<T, A>(init());
     }
 }
 
-public extension<T> Box<T[]> where T : Sized
+public extension<T, A> Box<T, A> : Constructor<T, A> where T : Sized where A : Allocator, Struct
 {
-    public func Alloc(NUInt len) -> Box<T[]>
+    func Constructor.Init(this mut&, value: T, alloc: A) -> ()
     {
         unsafe
         {
-            return new Box<T[]> { pointer = AllocSlice::<T>(len) };
+            let raw: T mut* = AllocUninitIn::<T, A>(&alloc);
+            WriteUninit::<T>(raw, value);
+            this->pointer = raw as T mut&;
+            this->alloc = alloc;
+        }
+    }
+
+    public func NewIn(value: T, alloc: A) -> Box<T, A>
+    {
+        return new Box<T, A>(value, alloc);
+    }
+
+    public func EmplaceIn<F>(init: F, alloc: A) -> Box<T, A> where F : CallableOnce<T>
+    {
+        return new Box<T, A>(init(), alloc);
+    }
+}
+
+public extension<T, A> Box<T[], A> where T : Sized where A : Allocator, Constructor<>, Struct
+{
+    public func Alloc(len: NUInt) -> Box<T[], A>
+    {
+        unsafe
+        {
+            let allocInst: A = new A();
+            return new Box<T[], A> { pointer = AllocSliceIn::<T, A>(&allocInst, len), alloc = allocInst };
         }
     }
 }
 
-unsealed noninherit interface StaticConstructor
+public extension<T, A> Box<T[], A> where T : Sized where A : Allocator, Struct
+{
+    public func AllocIn(len: NUInt, alloc: A) -> Box<T[], A>
+    {
+        unsafe
+        {
+            return new Box<T[], A> { pointer = AllocSliceIn::<T, A>(&alloc, len), alloc = alloc };
+        }
+    }
+}
+
+unsealed noninherit trait StaticConstructor
 {
     [OperatorFunction("StaticConstructor")]
     func Init() -> ();
+}
+
+public unsealed noninherit managed trait ManagedStaticConstructor
+{
+    [OperatorFunction("ManagedStaticConstructor")]
+    func StaticInit() -> ();
 }
 
 public enum SysError with UInt32
@@ -2559,76 +2776,76 @@ public enum FileKind with UInt32
 
 public struct SysFileInfo
 {
-    public UInt64 size;
-    public UInt64 modifiedUnixNanos;
-    public FileKind kind;
+    public size: UInt64;
+    public modifiedUnixNanos: UInt64;
+    public kind: FileKind;
 }
 
 // Tier 1: Execution, Standard Streams, and Virtual Memory
 [IntrinsicFunction("Sys.Exit")]
-public unsafeonly func SysExit(Int32 code) -> Never;
+public unsafeonly func SysExit(code: Int32) -> Never;
 
 [IntrinsicFunction("Sys.Abort")]
 public unsafeonly func SysAbort() -> Never;
 
 [IntrinsicFunction("Sys.StdHandle")]
-public unsafeonly func SysStdHandle(StreamKind kind, NUInt mut* outHandle) -> SysError;
+public unsafeonly func SysStdHandle(kind: StreamKind, outHandle: NUInt mut*) -> SysError;
 
 [IntrinsicFunction("Sys.Write")]
-public unsafeonly func SysWrite(NUInt handle, ValType* buf, NUInt len, NUInt mut* outWritten) -> SysError;
+public unsafeonly func SysWrite(handle: NUInt, buf: Struct*, len: NUInt, outWritten: NUInt mut*) -> SysError;
 
 [IntrinsicFunction("Sys.Read")]
-public unsafeonly func SysRead(NUInt handle, ValType mut* buf, NUInt len, NUInt mut* outRead) -> SysError;
+public unsafeonly func SysRead(handle: NUInt, buf: Struct mut*, len: NUInt, outRead: NUInt mut*) -> SysError;
 
 [IntrinsicFunction("Sys.PageSize")]
 public unsafeonly func SysPageSize() -> NUInt;
 
 [IntrinsicFunction("Sys.VirtualAlloc")]
-public unsafeonly func SysVirtualAlloc(ValType mut* hintAddr, NUInt size, MemProt prot, (ValType mut*) mut* outAddr) -> SysError;
+public unsafeonly func SysVirtualAlloc(hintAddr: Struct mut*, size: NUInt, prot: MemProt, outAddr: (Struct mut*) mut*) -> SysError;
 
 [IntrinsicFunction("Sys.VirtualFree")]
-public unsafeonly func SysVirtualFree(ValType mut* addr, NUInt size) -> SysError;
+public unsafeonly func SysVirtualFree(addr: Struct mut*, size: NUInt) -> SysError;
 
 [IntrinsicFunction("Sys.VirtualProtect")]
-public unsafeonly func SysVirtualProtect(ValType mut* addr, NUInt size, MemProt prot) -> SysError;
+public unsafeonly func SysVirtualProtect(addr: Struct mut*, size: NUInt, prot: MemProt) -> SysError;
 
 // Tier 2: Filesystem Handle and Path I/O
 [IntrinsicFunction("Sys.Open")]
 public unsafeonly func SysOpen(
-    UInt8* pathUtf8,
-    NUInt pathLen,
-    OpenAccess access,
-    CreateDisposition disposition,
-    UInt32 unixMode,
-    NUInt mut* outHandle) -> SysError;
+    pathUtf8: UInt8*,
+    pathLen: NUInt,
+    access: OpenAccess,
+    disposition: CreateDisposition,
+    unixMode: UInt32,
+    outHandle: NUInt mut*) -> SysError;
 
 [IntrinsicFunction("Sys.Close")]
-public unsafeonly func SysClose(NUInt handle) -> SysError;
+public unsafeonly func SysClose(handle: NUInt) -> SysError;
 
 [IntrinsicFunction("Sys.Seek")]
-public unsafeonly func SysSeek(NUInt handle, Int64 offset, SeekWhence whence, UInt64 mut* outPosition) -> SysError;
+public unsafeonly func SysSeek(handle: NUInt, offset: Int64, whence: SeekWhence, outPosition: UInt64 mut*) -> SysError;
 
 [IntrinsicFunction("Sys.Flush")]
-public unsafeonly func SysFlush(NUInt handle) -> SysError;
+public unsafeonly func SysFlush(handle: NUInt) -> SysError;
 
 [IntrinsicFunction("Sys.StatHandle")]
-public unsafeonly func SysStatHandle(NUInt handle, SysFileInfo mut* outInfo) -> SysError;
+public unsafeonly func SysStatHandle(handle: NUInt, outInfo: SysFileInfo mut*) -> SysError;
 
 // Tier 3: Time, Entropy, and Process Arguments
 [IntrinsicFunction("Sys.MonotonicNanos")]
-public unsafeonly func SysMonotonicNanos(UInt64 mut* outNanos) -> SysError;
+public unsafeonly func SysMonotonicNanos(outNanos: UInt64 mut*) -> SysError;
 
 [IntrinsicFunction("Sys.RealtimeEpochNanos")]
-public unsafeonly func SysRealtimeEpochNanos(UInt64 mut* outSeconds, UInt32 mut* outNanos) -> SysError;
+public unsafeonly func SysRealtimeEpochNanos(outSeconds: UInt64 mut*, outNanos: UInt32 mut*) -> SysError;
 
 [IntrinsicFunction("Sys.RandomBytes")]
-public unsafeonly func SysRandomBytes(ValType mut* buf, NUInt len) -> SysError;
+public unsafeonly func SysRandomBytes(buf: Struct mut*, len: NUInt) -> SysError;
 
 [IntrinsicFunction("Sys.ArgCount")]
 public unsafeonly func SysArgCount() -> NUInt;
 
 [IntrinsicFunction("Sys.GetArg")]
-public unsafeonly func SysGetArg(NUInt index, (UInt8*) mut* outPtr, NUInt mut* outLen) -> SysError;
+public unsafeonly func SysGetArg(index: NUInt, outPtr: (UInt8*) mut*, outLen: NUInt mut*) -> SysError;
 
 // Tier 4-7 ABI enums, structs, and OS syscall intrinsics
 public enum SocketDomain with UInt32
@@ -2657,136 +2874,136 @@ public enum PollFlags with UInt32
 
 public struct SysSpawnConfig
 {
-    public UInt8* programUtf8;
-    public NUInt programLen;
-    public (UInt8*)* argsPtr;
-    public NUInt* argsLens;
-    public NUInt argCount;
-    public UInt8* workDirUtf8;
-    public NUInt workDirLen;
-    public NUInt stdinHandle;
-    public NUInt stdoutHandle;
-    public NUInt stderrHandle;
+    public programUtf8: UInt8*;
+    public programLen: NUInt;
+    public argsPtr: (UInt8*)*;
+    public argsLens: NUInt*;
+    public argCount: NUInt;
+    public workDirUtf8: UInt8*;
+    public workDirLen: NUInt;
+    public stdinHandle: NUInt;
+    public stdoutHandle: NUInt;
+    public stderrHandle: NUInt;
 }
 
 public struct SysPollFd
 {
-    public NUInt handle;
-    public UInt32 requested;
-    public UInt32 returned;
+    public handle: NUInt;
+    public requested: UInt32;
+    public returned: UInt32;
 }
 
 // Tier 4: Filesystem Path & Directory Operations
 [IntrinsicFunction("Sys.StatPath")]
-public unsafeonly func SysStatPath(UInt8* pathUtf8, NUInt pathLen, Bool followSymlinks, SysFileInfo mut* outInfo) -> SysError;
+public unsafeonly func SysStatPath(pathUtf8: UInt8*, pathLen: NUInt, followSymlinks: Bool, outInfo: SysFileInfo mut*) -> SysError;
 
 [IntrinsicFunction("Sys.OpenDir")]
-public unsafeonly func SysOpenDir(UInt8* pathUtf8, NUInt pathLen, NUInt mut* outDirHandle) -> SysError;
+public unsafeonly func SysOpenDir(pathUtf8: UInt8*, pathLen: NUInt, outDirHandle: NUInt mut*) -> SysError;
 
 [IntrinsicFunction("Sys.ReadDir")]
-public unsafeonly func SysReadDir(NUInt dirHandle, UInt8 mut* nameBuf, NUInt nameBufLen, NUInt mut* outNameLen, UInt32 mut* outKind, Bool mut* outHasNext) -> SysError;
+public unsafeonly func SysReadDir(dirHandle: NUInt, nameBuf: UInt8 mut*, nameBufLen: NUInt, outNameLen: NUInt mut*, outKind: UInt32 mut*, outHasNext: Bool mut*) -> SysError;
 
 [IntrinsicFunction("Sys.CloseDir")]
-public unsafeonly func SysCloseDir(NUInt dirHandle) -> SysError;
+public unsafeonly func SysCloseDir(dirHandle: NUInt) -> SysError;
 
 [IntrinsicFunction("Sys.CreateDir")]
-public unsafeonly func SysCreateDir(UInt8* pathUtf8, NUInt pathLen, UInt32 unixMode) -> SysError;
+public unsafeonly func SysCreateDir(pathUtf8: UInt8*, pathLen: NUInt, unixMode: UInt32) -> SysError;
 
 [IntrinsicFunction("Sys.RemoveFile")]
-public unsafeonly func SysRemoveFile(UInt8* pathUtf8, NUInt pathLen) -> SysError;
+public unsafeonly func SysRemoveFile(pathUtf8: UInt8*, pathLen: NUInt) -> SysError;
 
 [IntrinsicFunction("Sys.RemoveDir")]
-public unsafeonly func SysRemoveDir(UInt8* pathUtf8, NUInt pathLen) -> SysError;
+public unsafeonly func SysRemoveDir(pathUtf8: UInt8*, pathLen: NUInt) -> SysError;
 
 [IntrinsicFunction("Sys.Rename")]
-public unsafeonly func SysRename(UInt8* oldPathUtf8, NUInt oldPathLen, UInt8* newPathUtf8, NUInt newPathLen) -> SysError;
+public unsafeonly func SysRename(oldPathUtf8: UInt8*, oldPathLen: NUInt, newPathUtf8: UInt8*, newPathLen: NUInt) -> SysError;
 
 [IntrinsicFunction("Sys.CurrentDir")]
-public unsafeonly func SysCurrentDir(UInt8 mut* outBuf, NUInt bufLen, NUInt mut* outLen) -> SysError;
+public unsafeonly func SysCurrentDir(outBuf: UInt8 mut*, bufLen: NUInt, outLen: NUInt mut*) -> SysError;
 
 [IntrinsicFunction("Sys.SetCurrentDir")]
-public unsafeonly func SysSetCurrentDir(UInt8* pathUtf8, NUInt pathLen) -> SysError;
+public unsafeonly func SysSetCurrentDir(pathUtf8: UInt8*, pathLen: NUInt) -> SysError;
 
 [IntrinsicFunction("Sys.CanonicalPath")]
-public unsafeonly func SysCanonicalPath(UInt8* pathUtf8, NUInt pathLen, UInt8 mut* outBuf, NUInt bufLen, NUInt mut* outLen) -> SysError;
+public unsafeonly func SysCanonicalPath(pathUtf8: UInt8*, pathLen: NUInt, outBuf: UInt8 mut*, bufLen: NUInt, outLen: NUInt mut*) -> SysError;
 
 // Tier 5: Environment & Subprocess Execution
 [IntrinsicFunction("Sys.EnvGet")]
-public unsafeonly func SysEnvGet(UInt8* nameUtf8, NUInt nameLen, UInt8 mut* outBuf, NUInt bufLen, NUInt mut* outLen) -> SysError;
+public unsafeonly func SysEnvGet(nameUtf8: UInt8*, nameLen: NUInt, outBuf: UInt8 mut*, bufLen: NUInt, outLen: NUInt mut*) -> SysError;
 
 [IntrinsicFunction("Sys.EnvSet")]
-public unsafeonly func SysEnvSet(UInt8* nameUtf8, NUInt nameLen, UInt8* valUtf8, NUInt valLen) -> SysError;
+public unsafeonly func SysEnvSet(nameUtf8: UInt8*, nameLen: NUInt, valUtf8: UInt8*, valLen: NUInt) -> SysError;
 
 [IntrinsicFunction("Sys.CurrentExePath")]
-public unsafeonly func SysCurrentExePath(UInt8 mut* outBuf, NUInt bufLen, NUInt mut* outLen) -> SysError;
+public unsafeonly func SysCurrentExePath(outBuf: UInt8 mut*, bufLen: NUInt, outLen: NUInt mut*) -> SysError;
 
 [IntrinsicFunction("Sys.ProcessId")]
 public unsafeonly func SysProcessId() -> UInt64;
 
 [IntrinsicFunction("Sys.Pipe")]
-public unsafeonly func SysPipe(NUInt mut* outReadHandle, NUInt mut* outWriteHandle) -> SysError;
+public unsafeonly func SysPipe(outReadHandle: NUInt mut*, outWriteHandle: NUInt mut*) -> SysError;
 
 [IntrinsicFunction("Sys.ProcessSpawn")]
-public unsafeonly func SysProcessSpawn(SysSpawnConfig* config, NUInt mut* outProcessHandle) -> SysError;
+public unsafeonly func SysProcessSpawn(config: SysSpawnConfig*, outProcessHandle: NUInt mut*) -> SysError;
 
 [IntrinsicFunction("Sys.ProcessWait")]
-public unsafeonly func SysProcessWait(NUInt processHandle, Int32 mut* outExitCode) -> SysError;
+public unsafeonly func SysProcessWait(processHandle: NUInt, outExitCode: Int32 mut*) -> SysError;
 
 [IntrinsicFunction("Sys.ProcessKill")]
-public unsafeonly func SysProcessKill(NUInt processHandle) -> SysError;
+public unsafeonly func SysProcessKill(processHandle: NUInt) -> SysError;
 
 [IntrinsicFunction("Sys.SleepNanos")]
-public unsafeonly func SysSleepNanos(UInt64 nanos) -> SysError;
+public unsafeonly func SysSleepNanos(nanos: UInt64) -> SysError;
 
 [IntrinsicFunction("Sys.IsTerminal")]
-public unsafeonly func SysIsTerminal(NUInt handle, Bool mut* outIsTty) -> SysError;
+public unsafeonly func SysIsTerminal(handle: NUInt, outIsTty: Bool mut*) -> SysError;
 
 // Tier 6: Concurrency Primitives
 [IntrinsicFunction("Sys.ThreadSpawn")]
-public unsafeonly func SysThreadSpawn(Function<ValType mut*, ValType mut*> entry, ValType mut* arg, NUInt mut* outThreadHandle) -> SysError;
+public unsafeonly func SysThreadSpawn(entry: Function<Struct mut*, Struct mut*>, arg: Struct mut*, outThreadHandle: NUInt mut*) -> SysError;
 
 [IntrinsicFunction("Sys.ThreadJoin")]
-public unsafeonly func SysThreadJoin(NUInt threadHandle) -> SysError;
+public unsafeonly func SysThreadJoin(threadHandle: NUInt) -> SysError;
 
 [IntrinsicFunction("Sys.FutexWait")]
-public unsafeonly func SysFutexWait(UInt32* addr, UInt32 expected, UInt64 timeoutNanos) -> SysError;
+public unsafeonly func SysFutexWait(addr: UInt32*, expected: UInt32, timeoutNanos: UInt64) -> SysError;
 
 [IntrinsicFunction("Sys.FutexWake")]
-public unsafeonly func SysFutexWake(UInt32* addr, Int32 wakeCount) -> SysError;
+public unsafeonly func SysFutexWake(addr: UInt32*, wakeCount: Int32) -> SysError;
 
 // Tier 7: Networking & I/O Multiplexing
 [IntrinsicFunction("Sys.SocketCreate")]
-public unsafeonly func SysSocketCreate(SocketDomain domain, SocketType kind, NUInt mut* outSocketHandle) -> SysError;
+public unsafeonly func SysSocketCreate(domain: SocketDomain, kind: SocketType, outSocketHandle: NUInt mut*) -> SysError;
 
 [IntrinsicFunction("Sys.SocketBind")]
-public unsafeonly func SysSocketBind(NUInt socketHandle, UInt8* addrUtf8, NUInt addrLen, UInt16 port) -> SysError;
+public unsafeonly func SysSocketBind(socketHandle: NUInt, addrUtf8: UInt8*, addrLen: NUInt, port: UInt16) -> SysError;
 
 [IntrinsicFunction("Sys.SocketListen")]
-public unsafeonly func SysSocketListen(NUInt socketHandle, Int32 backlog) -> SysError;
+public unsafeonly func SysSocketListen(socketHandle: NUInt, backlog: Int32) -> SysError;
 
 [IntrinsicFunction("Sys.SocketAccept")]
-public unsafeonly func SysSocketAccept(NUInt socketHandle, NUInt mut* outClientHandle) -> SysError;
+public unsafeonly func SysSocketAccept(socketHandle: NUInt, outClientHandle: NUInt mut*) -> SysError;
 
 [IntrinsicFunction("Sys.SocketConnect")]
-public unsafeonly func SysSocketConnect(NUInt socketHandle, UInt8* addrUtf8, NUInt addrLen, UInt16 port) -> SysError;
+public unsafeonly func SysSocketConnect(socketHandle: NUInt, addrUtf8: UInt8*, addrLen: NUInt, port: UInt16) -> SysError;
 
 [IntrinsicFunction("Sys.SocketSend")]
-public unsafeonly func SysSocketSend(NUInt socketHandle, ValType* buf, NUInt len, NUInt mut* outSent) -> SysError;
+public unsafeonly func SysSocketSend(socketHandle: NUInt, buf: Struct*, len: NUInt, outSent: NUInt mut*) -> SysError;
 
 [IntrinsicFunction("Sys.SocketRecv")]
-public unsafeonly func SysSocketRecv(NUInt socketHandle, ValType mut* buf, NUInt len, NUInt mut* outRecv) -> SysError;
+public unsafeonly func SysSocketRecv(socketHandle: NUInt, buf: Struct mut*, len: NUInt, outRecv: NUInt mut*) -> SysError;
 
 [IntrinsicFunction("Sys.SocketClose")]
-public unsafeonly func SysSocketClose(NUInt socketHandle) -> SysError;
+public unsafeonly func SysSocketClose(socketHandle: NUInt) -> SysError;
 
 [IntrinsicFunction("Sys.Poll")]
-public unsafeonly func SysPoll(SysPollFd mut* fds, NUInt count, Int64 timeoutMillis, NUInt mut* outReadyCount) -> SysError;
+public unsafeonly func SysPoll(fds: SysPollFd mut*, count: NUInt, timeoutMillis: Int64, outReadyCount: NUInt mut*) -> SysError;
 
 
 public enum Result<T, E> : Unwrap<T>, Try<T, Never>
 {
-    Ok(T value),
-    Err(E error);
+    Ok(value: T),
+    Err(error: E);
 
     func Unwrap.Unwrap(this) -> T
     {
@@ -2809,31 +3026,31 @@ public enum Result<T, E> : Unwrap<T>, Try<T, Never>
 
 public struct IoError
 {
-    public SysError kind;
+    public kind: SysError;
 }
 
-public unsealed interface Reader
+public unsealed trait Reader
 {
-    func Read(this mut&, UInt8[] mut& buf) -> Result<NUInt, IoError>;
+    func Read(this mut&, buf: UInt8[] mut&) -> Result<NUInt, IoError>;
 }
 
-public unsealed interface Writer
+public unsealed trait Writer
 {
-    func Write(this mut&, UInt8[]& data) -> Result<NUInt, IoError>;
+    func Write(this mut&, data: UInt8[]&) -> Result<NUInt, IoError>;
     func Flush(this mut&) -> Result<(), IoError>;
 }
 
-public unsealed interface Seeker
+public unsealed trait Seeker
 {
-    func Seek(this mut&, Int64 offset, SeekWhence whence) -> Result<UInt64, IoError>;
+    func Seek(this mut&, offset: Int64, whence: SeekWhence) -> Result<UInt64, IoError>;
 }
 
 public struct StreamReader : Reader, Seeker, Destructor
 {
-    internal NUInt handle;
-    internal StreamKind stdKind;
-    internal Bool isOpen;
-    internal Bool ownsHandle;
+    internal handle: NUInt;
+    internal stdKind: StreamKind;
+    internal isOpen: Bool;
+    internal ownsHandle: Bool;
 
     func Destructor.Drop(this mut&) -> ()
     {
@@ -2851,8 +3068,8 @@ public struct StreamReader : Reader, Seeker, Destructor
 
         unsafe
         {
-            mut NUInt h = 0;
-            SysError err = SysStdHandle(this->stdKind, (&h) as NUInt mut*);
+            let mut h: NUInt = 0;
+            let err: SysError = SysStdHandle(this->stdKind, (&h) as NUInt mut*);
             return match (err)
             {
                 Ok =>
@@ -2866,18 +3083,18 @@ public struct StreamReader : Reader, Seeker, Destructor
         }
     }
 
-    public func Read(this mut&, UInt8[] mut& buf) -> Result<NUInt, IoError>
+    public func Read(this mut&, buf: UInt8[] mut&) -> Result<NUInt, IoError>
     {
-        Result<NUInt, IoError> hRes = this->EnsureHandle();
+        let hRes: Result<NUInt, IoError> = this->EnsureHandle();
         return match (hRes)
         {
             Ok(h) =>
             {
                 unsafe
                 {
-                    mut NUInt count = 0;
-                    UInt8 mut* rawPtr = buf as UInt8 mut*;
-                    SysError err = SysRead(h, rawPtr as ValType mut*, buf->Length, (&count) as NUInt mut*);
+                    let mut count: NUInt = 0;
+                    let rawPtr: UInt8 mut* = buf as UInt8 mut*;
+                    let err: SysError = SysRead(h, rawPtr as Struct mut*, buf->Length, (&count) as NUInt mut*);
                     match (err)
                     {
                         Ok => Result<NUInt, IoError>.Ok(count),
@@ -2889,17 +3106,17 @@ public struct StreamReader : Reader, Seeker, Destructor
         };
     }
 
-    public func Seek(this mut&, Int64 offset, SeekWhence whence) -> Result<UInt64, IoError>
+    public func Seek(this mut&, offset: Int64, whence: SeekWhence) -> Result<UInt64, IoError>
     {
-        Result<NUInt, IoError> hRes = this->EnsureHandle();
+        let hRes: Result<NUInt, IoError> = this->EnsureHandle();
         return match (hRes)
         {
             Ok(h) =>
             {
                 unsafe
                 {
-                    mut UInt64 pos = 0;
-                    SysError err = SysSeek(h, offset, whence, (&pos) as UInt64 mut*);
+                    let mut pos: UInt64 = 0;
+                    let err: SysError = SysSeek(h, offset, whence, (&pos) as UInt64 mut*);
                     match (err)
                     {
                         Ok => Result<UInt64, IoError>.Ok(pos),
@@ -2918,8 +3135,8 @@ public struct StreamReader : Reader, Seeker, Destructor
 
         unsafe
         {
-            mut SysFileInfo info = new SysFileInfo { size = 0, modifiedUnixNanos = 0, kind = FileKind.Unknown };
-            SysError err = SysStatHandle(this->handle, (&info) as SysFileInfo mut*);
+            let mut info: SysFileInfo = new SysFileInfo { size = 0, modifiedUnixNanos = 0, kind = FileKind.Unknown };
+            let err: SysError = SysStatHandle(this->handle, (&info) as SysFileInfo mut*);
             return match (err)
             {
                 Ok => Result<SysFileInfo, IoError>.Ok(info),
@@ -2939,7 +3156,7 @@ public struct StreamReader : Reader, Seeker, Destructor
 
         unsafe
         {
-            SysError err = SysClose(this->handle);
+            let err: SysError = SysClose(this->handle);
             return match (err)
             {
                 Ok => Result<(), IoError>.Ok(()),
@@ -2951,10 +3168,10 @@ public struct StreamReader : Reader, Seeker, Destructor
 
 public struct StreamWriter : Writer, Seeker, Destructor
 {
-    internal NUInt handle;
-    internal StreamKind stdKind;
-    internal Bool isOpen;
-    internal Bool ownsHandle;
+    internal handle: NUInt;
+    internal stdKind: StreamKind;
+    internal isOpen: Bool;
+    internal ownsHandle: Bool;
 
     func Destructor.Drop(this mut&) -> ()
     {
@@ -2972,8 +3189,8 @@ public struct StreamWriter : Writer, Seeker, Destructor
 
         unsafe
         {
-            mut NUInt h = 0;
-            SysError err = SysStdHandle(this->stdKind, (&h) as NUInt mut*);
+            let mut h: NUInt = 0;
+            let err: SysError = SysStdHandle(this->stdKind, (&h) as NUInt mut*);
             return match (err)
             {
                 Ok =>
@@ -2987,18 +3204,18 @@ public struct StreamWriter : Writer, Seeker, Destructor
         }
     }
 
-    public func Write(this mut&, UInt8[]& data) -> Result<NUInt, IoError>
+    public func Write(this mut&, data: UInt8[]&) -> Result<NUInt, IoError>
     {
-        Result<NUInt, IoError> hRes = this->EnsureHandle();
+        let hRes: Result<NUInt, IoError> = this->EnsureHandle();
         return match (hRes)
         {
             Ok(h) =>
             {
                 unsafe
                 {
-                    mut NUInt count = 0;
-                    UInt8* rawPtr = data as UInt8*;
-                    SysError err = SysWrite(h, rawPtr as ValType*, data->Length, (&count) as NUInt mut*);
+                    let mut count: NUInt = 0;
+                    let rawPtr: UInt8* = data as UInt8*;
+                    let err: SysError = SysWrite(h, rawPtr as Struct*, data->Length, (&count) as NUInt mut*);
                     match (err)
                     {
                         Ok => Result<NUInt, IoError>.Ok(count),
@@ -3010,25 +3227,25 @@ public struct StreamWriter : Writer, Seeker, Destructor
         };
     }
 
-    public func WriteAll(this mut&, UInt8[]& data) -> Result<(), IoError>
+    public func WriteAll(this mut&, data: UInt8[]&) -> Result<(), IoError>
     {
-        Result<NUInt, IoError> hRes = this->EnsureHandle();
+        let hRes: Result<NUInt, IoError> = this->EnsureHandle();
         return match (hRes)
         {
             Ok(h) =>
             {
-                mut NUInt total = 0;
-                mut Bool done = false;
-                mut SysError writeErr = SysError.Ok;
+                let mut total: NUInt = 0;
+                let mut done: Bool = false;
+                let mut writeErr: SysError = SysError.Ok;
                 unsafe
                 {
-                    ValType* basePtr = (data as UInt8*) as ValType*;
+                    let basePtr: Struct* = (data as UInt8*) as Struct*;
                     while (total < data->Length && !done)
                     {
-                        mut NUInt stepWritten = 0;
-                        ValType* curPtr = PtrByteOffset(basePtr, total);
-                        NUInt remaining = data->Length - total;
-                        SysError err = SysWrite(h, curPtr, remaining, (&stepWritten) as NUInt mut*);
+                        let mut stepWritten: NUInt = 0;
+                        let curPtr: Struct* = PtrByteOffset(basePtr, total);
+                        let remaining: NUInt = data->Length - total;
+                        let err: SysError = SysWrite(h, curPtr, remaining, (&stepWritten) as NUInt mut*);
                         match (err)
                         {
                             Ok =>
@@ -3063,14 +3280,14 @@ public struct StreamWriter : Writer, Seeker, Destructor
 
     public func Flush(this mut&) -> Result<(), IoError>
     {
-        Result<NUInt, IoError> hRes = this->EnsureHandle();
+        let hRes: Result<NUInt, IoError> = this->EnsureHandle();
         return match (hRes)
         {
             Ok(h) =>
             {
                 unsafe
                 {
-                    SysError err = SysFlush(h);
+                    let err: SysError = SysFlush(h);
                     match (err)
                     {
                         Ok => Result<(), IoError>.Ok(()),
@@ -3082,17 +3299,17 @@ public struct StreamWriter : Writer, Seeker, Destructor
         };
     }
 
-    public func Seek(this mut&, Int64 offset, SeekWhence whence) -> Result<UInt64, IoError>
+    public func Seek(this mut&, offset: Int64, whence: SeekWhence) -> Result<UInt64, IoError>
     {
-        Result<NUInt, IoError> hRes = this->EnsureHandle();
+        let hRes: Result<NUInt, IoError> = this->EnsureHandle();
         return match (hRes)
         {
             Ok(h) =>
             {
                 unsafe
                 {
-                    mut UInt64 pos = 0;
-                    SysError err = SysSeek(h, offset, whence, (&pos) as UInt64 mut*);
+                    let mut pos: UInt64 = 0;
+                    let err: SysError = SysSeek(h, offset, whence, (&pos) as UInt64 mut*);
                     match (err)
                     {
                         Ok => Result<UInt64, IoError>.Ok(pos),
@@ -3111,8 +3328,8 @@ public struct StreamWriter : Writer, Seeker, Destructor
 
         unsafe
         {
-            mut SysFileInfo info = new SysFileInfo { size = 0, modifiedUnixNanos = 0, kind = FileKind.Unknown };
-            SysError err = SysStatHandle(this->handle, (&info) as SysFileInfo mut*);
+            let mut info: SysFileInfo = new SysFileInfo { size = 0, modifiedUnixNanos = 0, kind = FileKind.Unknown };
+            let err: SysError = SysStatHandle(this->handle, (&info) as SysFileInfo mut*);
             return match (err)
             {
                 Ok => Result<SysFileInfo, IoError>.Ok(info),
@@ -3132,7 +3349,7 @@ public struct StreamWriter : Writer, Seeker, Destructor
 
         unsafe
         {
-            SysError err = SysClose(this->handle);
+            let err: SysError = SysClose(this->handle);
             return match (err)
             {
                 Ok => Result<(), IoError>.Ok(()),
@@ -3144,14 +3361,14 @@ public struct StreamWriter : Writer, Seeker, Destructor
 
 public struct File
 {
-    public func OpenRead(Str& path) -> Result<StreamReader, IoError>
+    public func OpenRead(path: Str&) -> Result<StreamReader, IoError>
     {
-        UInt8[]& pathBytes = path as UInt8[]&;
+        let pathBytes: UInt8[]& = path as UInt8[]&;
         unsafe
         {
-            mut NUInt h = 0;
-            UInt8* pathPtr = pathBytes as UInt8*;
-            SysError err = SysOpen(pathPtr, pathBytes->Length, OpenAccess.Read, CreateDisposition.OpenExisting, 0u32, (&h) as NUInt mut*);
+            let mut h: NUInt = 0;
+            let pathPtr: UInt8* = pathBytes as UInt8*;
+            let err: SysError = SysOpen(pathPtr, pathBytes->Length, OpenAccess.Read, CreateDisposition.OpenExisting, 0u32, (&h) as NUInt mut*);
             return match (err)
             {
                 Ok => Result<StreamReader, IoError>.Ok(new StreamReader
@@ -3166,14 +3383,14 @@ public struct File
         }
     }
 
-    public func OpenWrite(Str& path) -> Result<StreamWriter, IoError>
+    public func OpenWrite(path: Str&) -> Result<StreamWriter, IoError>
     {
-        UInt8[]& pathBytes = path as UInt8[]&;
+        let pathBytes: UInt8[]& = path as UInt8[]&;
         unsafe
         {
-            mut NUInt h = 0;
-            UInt8* pathPtr = pathBytes as UInt8*;
-            SysError err = SysOpen(pathPtr, pathBytes->Length, OpenAccess.Write, CreateDisposition.CreateAlways, 420, (&h) as NUInt mut*);
+            let mut h: NUInt = 0;
+            let pathPtr: UInt8* = pathBytes as UInt8*;
+            let err: SysError = SysOpen(pathPtr, pathBytes->Length, OpenAccess.Write, CreateDisposition.CreateAlways, 420, (&h) as NUInt mut*);
             return match (err)
             {
                 Ok => Result<StreamWriter, IoError>.Ok(new StreamWriter
@@ -3188,14 +3405,14 @@ public struct File
         }
     }
 
-    public func OpenAppend(Str& path) -> Result<StreamWriter, IoError>
+    public func OpenAppend(path: Str&) -> Result<StreamWriter, IoError>
     {
-        UInt8[]& pathBytes = path as UInt8[]&;
+        let pathBytes: UInt8[]& = path as UInt8[]&;
         unsafe
         {
-            mut NUInt h = 0;
-            UInt8* pathPtr = pathBytes as UInt8*;
-            SysError err = SysOpen(pathPtr, pathBytes->Length, OpenAccess.WriteAppend, CreateDisposition.OpenOrCreate, 420, (&h) as NUInt mut*);
+            let mut h: NUInt = 0;
+            let pathPtr: UInt8* = pathBytes as UInt8*;
+            let err: SysError = SysOpen(pathPtr, pathBytes->Length, OpenAccess.WriteAppend, CreateDisposition.OpenOrCreate, 420, (&h) as NUInt mut*);
             return match (err)
             {
                 Ok => Result<StreamWriter, IoError>.Ok(new StreamWriter
@@ -3213,7 +3430,7 @@ public struct File
 
 public struct Console
 {
-    internal static mut StreamReader stdinBacking = new StreamReader
+    internal static mut stdinBacking: StreamReader = new StreamReader
     {
         handle = 0,
         stdKind = StreamKind.Stdin,
@@ -3221,7 +3438,7 @@ public struct Console
         ownsHandle = false
     };
 
-    internal static mut StreamWriter stdoutBacking = new StreamWriter
+    internal static mut stdoutBacking: StreamWriter = new StreamWriter
     {
         handle = 0,
         stdKind = StreamKind.Stdout,
@@ -3229,7 +3446,7 @@ public struct Console
         ownsHandle = false
     };
 
-    internal static mut StreamWriter stderrBacking = new StreamWriter
+    internal static mut stderrBacking: StreamWriter = new StreamWriter
     {
         handle = 0,
         stdKind = StreamKind.Stderr,
@@ -3237,21 +3454,21 @@ public struct Console
         ownsHandle = false
     };
 
-    public static StreamReader mut& Stdin = &Console.stdinBacking;
-    public static StreamWriter mut& Stdout = &Console.stdoutBacking;
-    public static StreamWriter mut& Stderr = &Console.stderrBacking;
+    public static Stdin: StreamReader mut& = &Console.stdinBacking;
+    public static Stdout: StreamWriter mut& = &Console.stdoutBacking;
+    public static Stderr: StreamWriter mut& = &Console.stderrBacking;
 
-    public static mut Reader mut& In = Console.Stdin;
-    public static mut Writer mut& Out = Console.Stdout;
-    public static mut Writer mut& Err = Console.Stderr;
+    public static mut In: Reader mut& = Console.Stdin;
+    public static mut Out: Writer mut& = Console.Stdout;
+    public static mut Err: Writer mut& = Console.Stderr;
 
-    internal func WriteSliceAll(Writer mut& writer, UInt8[]& bytes) -> Result<(), IoError>
+    internal func WriteSliceAll(writer: Writer mut&, bytes: UInt8[]&) -> Result<(), IoError>
     {
-        NUInt totalLen = bytes->Length;
+        let totalLen: NUInt = bytes->Length;
         if (totalLen == 0)
             return Result<(), IoError>.Ok(());
 
-        Result<NUInt, IoError> wRes = writer->Write(bytes);
+        let wRes: Result<NUInt, IoError> = writer->Write(bytes);
         return match (wRes)
         {
             Ok(n) => Result<(), IoError>.Ok(()),
@@ -3259,17 +3476,17 @@ public struct Console
         };
     }
 
-    public func TryWrite(Str& text) -> Result<(), IoError>
+    public func TryWrite(text: Str&) -> Result<(), IoError>
     {
         return Console.WriteSliceAll(Console.Out, text as UInt8[]&);
     }
 
-    public func Write(Str& text) -> ()
+    public func Write(text: Str&) -> ()
     {
         Console.TryWrite(text);
     }
 
-    public func WriteLine(Str& text) -> ()
+    public func WriteLine(text: Str&) -> ()
     {
         Console.Write(text);
         Console.Write("\n");
@@ -3280,12 +3497,12 @@ public struct Console
         Console.Write("\n");
     }
 
-    public func ErrorWrite(Str& text) -> ()
+    public func ErrorWrite(text: Str&) -> ()
     {
         Console.WriteSliceAll(Console.Err, text as UInt8[]&);
     }
 
-    public func ErrorWriteLine(Str& text) -> ()
+    public func ErrorWriteLine(text: Str&) -> ()
     {
         Console.ErrorWrite(text);
         Console.ErrorWrite("\n");
@@ -3296,43 +3513,29 @@ public struct Console
         Console.ErrorWrite("\n");
     }
 
-    public func Read(UInt8[] mut& buf) -> Result<NUInt, IoError>
+    public func Read(buf: UInt8[] mut&) -> Result<NUInt, IoError>
     {
         return Console.In->Read(buf);
     }
 }
 
-public struct List<T> : Constructor<>, Destructor, IndexerGetter<NUInt, T&> where T : Sized
+public struct List<T, A = GlobalAllocator> : Destructor, IndexerGetter<NUInt, T&> where T : Struct, Sized where A : Allocator, Struct
 {
-    internal mut T[] mut& data;
-    internal mut NUInt length;
+    internal data: T[] mut&;
+    internal length: NUInt;
+    internal alloc: A;
 
-    public NUInt Len { get { return this->length; } }
-    public NUInt Capacity { get { return this->data->Length; } }
-    public Bool IsEmpty { get { return this->length == 0; } }
+    public Len: NUInt { get { return this->length; } }
+    public Capacity: NUInt { get { return this->data->Length; } }
+    public IsEmpty: Bool { get { return this->length == 0; } }
 
-    func Constructor.Init(this mut&) -> ()
+    public func Reserve(this mut&, minCapacity: NUInt) -> ()
     {
-        this->data = EmptyMutSlice::<T>();
-        this->length = 0;
-    }
-
-    public func WithCapacity(NUInt cap) -> List<T>
-    {
-        return new List<T>
-        {
-            data = AllocCheckedSlice::<T>(cap),
-            length = 0
-        };
-    }
-
-    public func Reserve(this mut&, NUInt minCapacity) -> ()
-    {
-        NUInt cap = this->data->Length;
+        let cap: NUInt = this->data->Length;
         if (minCapacity <= cap)
             return;
 
-        mut NUInt newCap = cap;
+        let mut newCap: NUInt = cap;
         if (newCap == 0)
             newCap = 4;
         while (newCap < minCapacity)
@@ -3340,10 +3543,10 @@ public struct List<T> : Constructor<>, Destructor, IndexerGetter<NUInt, T&> wher
             newCap = newCap * 2;
         }
 
-        this->data = ReallocCheckedSlice::<T>(this->data, this->length, newCap);
+        this->data = ReallocCheckedSliceIn::<T, A>(&this->alloc, this->data, this->length, newCap);
     }
 
-    public func Push(this mut&, T item) -> ()
+    public func Push(this mut&, item: T) -> ()
     {
         if (this->length >= this->data->Length)
             this->Reserve(this->length + 1);
@@ -3371,14 +3574,14 @@ public struct List<T> : Constructor<>, Destructor, IndexerGetter<NUInt, T&> wher
         return SubsliceMut::<T>(this->data, 0, this->length);
     }
 
-    func IndexerGetter.Get(this&, NUInt index) -> T&
+    func IndexerGetter.Get(this&, index: NUInt) -> T&
     {
         return SliceBorrowAt::<T>(this->data, index);
     }
 
     public func Clear(this mut&) -> ()
     {
-        mut NUInt i = 0;
+        let mut i: NUInt = 0;
         while (i < this->length)
         {
             SliceDropAt::<T>(this->data, i);
@@ -3390,76 +3593,124 @@ public struct List<T> : Constructor<>, Destructor, IndexerGetter<NUInt, T&> wher
     func Destructor.Drop(this mut&) -> ()
     {
         this->Clear();
-        FreeCheckedSlice::<T>(this->data);
+        FreeCheckedSliceIn::<T, A>(&this->alloc, this->data);
         this->data = EmptyMutSlice::<T>();
     }
 }
 
-public struct String : Constructor<>, Constructor<Str&>, Destructor, IndexerGetter<NUInt, UInt8>, Equality<Bool, String&>, Inequality<Bool, String&>, Hashable, Equatable<String>
+public extension<T, A> List<T, A> : Constructor<> where T : Struct, Sized where A : Allocator, Constructor<>, Struct
 {
-    internal mut UInt8[] mut& data;
-    internal mut NUInt byteLen;
-
-    public NUInt Len { get { return this->byteLen; } }
-    public NUInt Capacity { get { return this->data->Length; } }
-    public Bool IsEmpty { get { return this->byteLen == 0; } }
-
     func Constructor.Init(this mut&) -> ()
     {
-        this->data = EmptyMutSlice::<UInt8>();
-        this->byteLen = 0;
+        this->data = EmptyMutSlice::<T>();
+        this->length = 0;
+        this->alloc = new A();
     }
 
-    func Constructor.Init(this mut&, Str& text) -> ()
+    public func WithCapacity(cap: NUInt) -> List<T, A>
     {
-        this->data = EmptyMutSlice::<UInt8>();
-        this->byteLen = 0;
-        this->PushStr(text);
-    }
-
-    public func Reserve(this mut&, NUInt minCapacity) -> ()
-    {
-        NUInt cap = this->data->Length;
-        if (minCapacity <= cap)
-            return;
-
-        mut NUInt newCap = cap;
-        if (newCap == 0)
-            newCap = 16;
-        while (newCap < minCapacity)
+        let allocInst: A = new A();
+        return new List<T, A>
         {
-            newCap = newCap * 2;
-        }
+            data = AllocCheckedSliceIn::<T, A>(&allocInst, cap),
+            length = 0,
+            alloc = allocInst
+        };
+    }
+}
 
-        this->data = ReallocCheckedSlice::<UInt8>(this->data, this->byteLen, newCap);
+public extension<T, A> List<T, A> : Constructor<A> where T : Struct, Sized where A : Allocator, Struct
+{
+    func Constructor.Init(this mut&, alloc: A) -> ()
+    {
+        this->data = EmptyMutSlice::<T>();
+        this->length = 0;
+        this->alloc = alloc;
     }
 
-    public func PushByte(this mut&, UInt8 b) -> ()
+    public func NewIn(alloc: A) -> List<T, A>
     {
-        if (this->byteLen >= this->data->Length)
-            this->Reserve(this->byteLen + 1);
-
-        SliceWriteUninit::<UInt8>(this->data, this->byteLen, b);
-        this->byteLen = this->byteLen + 1;
+        return new List<T, A>(alloc);
     }
 
-    public func PushBytes(this mut&, UInt8[]& bytes) -> ()
+    public func WithCapacityIn(cap: NUInt, alloc: A) -> List<T, A>
     {
-        NUInt addLen = bytes->Length;
+        let buf: T[] mut& = AllocCheckedSliceIn::<T, A>(&alloc, cap);
+        return new List<T, A>
+        {
+            data = buf,
+            length = 0,
+            alloc = alloc
+        };
+    }
+}
+
+public extension<T, A> List<T, A> where T : Struct, Sized, Copy where A : Allocator, Struct
+{
+    public func PushSliceCopy(this mut&, items: T[]&) -> ()
+    {
+        let addLen: NUInt = items->Length;
         if (addLen == 0)
             return;
 
-        this->Reserve(this->byteLen + addLen);
-        SliceCopyBytes(this->data, this->byteLen, bytes);
-        this->byteLen = this->byteLen + addLen;
+        this->Reserve(this->length + addLen);
+        let elemSize: NUInt = Metadata<T>.SizeOf();
+        if (elemSize > 0)
+        {
+            unsafe
+            {
+                let dstBase: T mut* = this->data as T mut*;
+                let srcBase: T* = items as T*;
+                MemoryCopy(
+                    PtrFromAddressMut::<Struct>(dstBase.address + (this->length * elemSize)),
+                    srcBase as Struct*,
+                    addLen * elemSize);
+            }
+        }
+        this->length = this->length + addLen;
+    }
+}
+
+public struct String : Constructor<>, Constructor<Str&>, IndexerGetter<NUInt, UInt8>, Equality<Bool, String&>, Inequality<Bool, String&>, Hashable, Equatable<String>
+{
+    internal bytes: List<UInt8>;
+
+    public Len: NUInt { get { return this->bytes.Len; } }
+    public Capacity: NUInt { get { return this->bytes.Capacity; } }
+    public IsEmpty: Bool { get { return this->bytes.IsEmpty; } }
+
+    func Constructor.Init(this mut&) -> ()
+    {
+        this->bytes = new List<UInt8>();
     }
 
-    public func PushStr(this mut&, Str& text) -> ()
+    func Constructor.Init(this mut&, text: Str&) -> ()
+    {
+        this->bytes = new List<UInt8>();
+        this->PushStr(text);
+    }
+
+    public func Reserve(this mut&, minCapacity: NUInt) -> ()
+    {
+        this->bytes.Reserve(minCapacity);
+    }
+
+    public func PushByte(this mut&, b: UInt8) -> ()
+    {
+        this->bytes.Push(b);
+    }
+
+    public func PushBytes(this mut&, bytes: UInt8[]&) -> ()
+    {
+        this->bytes.PushSliceCopy(bytes);
+    }
+
+    public func PushStr(this mut&, text: Str&) -> ()
     {
         this->PushBytes(text as UInt8[]&);
     }
 
-    public func PushChar(this mut&, UInt32 codepoint) -> ()
+    public func PushChar(this mut&, codepoint: UInt32) -> ()
     {
         if (codepoint <= 0x7Fu32)
         {
@@ -3485,18 +3736,18 @@ public struct String : Constructor<>, Constructor<Str&>, Destructor, IndexerGett
         }
     }
 
-    public func FromStr(Str& text) -> String
+    public func FromStr(text: Str&) -> String
     {
         return new String(text);
     }
 
-    public func DecodeUtf8At(UInt8[]& bytes, NUInt index, NUInt mut& outNextIndex) -> Optional<UInt32>
+    public func DecodeUtf8At(bytes: UInt8[]&, index: NUInt, outNextIndex: NUInt mut&) -> Optional<UInt32>
     {
-        NUInt len = bytes->Length;
+        let len: NUInt = bytes->Length;
         if (index >= len)
             return Optional<UInt32>.None;
 
-        UInt32 b0 = bytes[index] as UInt32;
+        let b0: UInt32 = bytes[index] as UInt32;
         if (b0 <= 0x7Fu32)
         {
             *outNextIndex = index + 1;
@@ -3508,17 +3759,17 @@ public struct String : Constructor<>, Constructor<Str&>, Destructor, IndexerGett
             {
                 return Optional<UInt32>.None;
             }
-            UInt32 b1 = bytes[index + 1] as UInt32;
+            let b1: UInt32 = bytes[index + 1] as UInt32;
             if ((b1 & 0xC0u32) != 0x80u32)
             {
                 return Optional<UInt32>.None;
             }
-            UInt32 cp = ((b0 & 0x1Fu32) << 6u32) | (b1 & 0x3Fu32);
+            let cp: UInt32 = ((b0 & 0x1Fu32) << 6u32) | (b1 & 0x3Fu32);
             if (cp < 0x80u32)
             {
                 return Optional<UInt32>.None;
             }
-            NUInt next = index + 2;
+            let next: NUInt = index + 2;
             *outNextIndex = next;
             return Optional<UInt32>.Some(cp);
         }
@@ -3528,18 +3779,18 @@ public struct String : Constructor<>, Constructor<Str&>, Destructor, IndexerGett
             {
                 return Optional<UInt32>.None;
             }
-            UInt32 b1 = bytes[index + 1] as UInt32;
-            UInt32 b2 = bytes[index + 2] as UInt32;
+            let b1: UInt32 = bytes[index + 1] as UInt32;
+            let b2: UInt32 = bytes[index + 2] as UInt32;
             if ((b1 & 0xC0u32) != 0x80u32 || (b2 & 0xC0u32) != 0x80u32)
             {
                 return Optional<UInt32>.None;
             }
-            UInt32 cp = ((b0 & 0x0Fu32) << 12u32) | ((b1 & 0x3Fu32) << 6u32) | (b2 & 0x3Fu32);
+            let cp: UInt32 = ((b0 & 0x0Fu32) << 12u32) | ((b1 & 0x3Fu32) << 6u32) | (b2 & 0x3Fu32);
             if (cp < 0x800u32 || (cp >= 0xD800u32 && cp <= 0xDFFFu32))
             {
                 return Optional<UInt32>.None;
             }
-            NUInt next = index + 3;
+            let next: NUInt = index + 3;
             *outNextIndex = next;
             return Optional<UInt32>.Some(cp);
         }
@@ -3549,19 +3800,19 @@ public struct String : Constructor<>, Constructor<Str&>, Destructor, IndexerGett
             {
                 return Optional<UInt32>.None;
             }
-            UInt32 b1 = bytes[index + 1] as UInt32;
-            UInt32 b2 = bytes[index + 2] as UInt32;
-            UInt32 b3 = bytes[index + 3] as UInt32;
+            let b1: UInt32 = bytes[index + 1] as UInt32;
+            let b2: UInt32 = bytes[index + 2] as UInt32;
+            let b3: UInt32 = bytes[index + 3] as UInt32;
             if ((b1 & 0xC0u32) != 0x80u32 || (b2 & 0xC0u32) != 0x80u32 || (b3 & 0xC0u32) != 0x80u32)
             {
                 return Optional<UInt32>.None;
             }
-            UInt32 cp = ((b0 & 0x07u32) << 18u32) | ((b1 & 0x3Fu32) << 12u32) | ((b2 & 0x3Fu32) << 6u32) | (b3 & 0x3Fu32);
+            let cp: UInt32 = ((b0 & 0x07u32) << 18u32) | ((b1 & 0x3Fu32) << 12u32) | ((b2 & 0x3Fu32) << 6u32) | (b3 & 0x3Fu32);
             if (cp < 0x10000u32 || cp > 0x10FFFFu32)
             {
                 return Optional<UInt32>.None;
             }
-            NUInt next = index + 4;
+            let next: NUInt = index + 4;
             *outNextIndex = next;
             return Optional<UInt32>.Some(cp);
         }
@@ -3569,14 +3820,14 @@ public struct String : Constructor<>, Constructor<Str&>, Destructor, IndexerGett
         return Optional<UInt32>.None;
     }
 
-    public func IsValidUtf8(UInt8[]& bytes) -> Bool
+    public func IsValidUtf8(bytes: UInt8[]&) -> Bool
     {
-        mut NUInt idx = 0;
-        NUInt len = bytes->Length;
+        let mut idx: NUInt = 0;
+        let len: NUInt = bytes->Length;
         while (idx < len)
         {
-            mut NUInt nextIdx = idx;
-            Bool valid = match (String.DecodeUtf8At(bytes, idx, &nextIdx))
+            let mut nextIdx: NUInt = idx;
+            let valid: Bool = match (String.DecodeUtf8At(bytes, idx, &nextIdx))
             {
                 Some(_) => true,
                 None => false
@@ -3588,66 +3839,66 @@ public struct String : Constructor<>, Constructor<Str&>, Destructor, IndexerGett
         return true;
     }
 
-    public func FromUtf8(UInt8[]& bytes) -> Optional<String>
+    public func FromUtf8(bytes: UInt8[]&) -> Optional<String>
     {
         if (!String.IsValidUtf8(bytes))
             return Optional<String>.None;
 
-        mut String s = new String();
+        let mut s: String = new String();
         s.PushBytes(bytes);
         return Optional<String>.Some(s);
     }
 
     public func AsBytes(this&) -> UInt8[]&
     {
-        return Subslice::<UInt8>(this->data, 0, this->byteLen);
+        return this->bytes.AsSlice();
     }
 
-    public func EqualsBytes(this&, UInt8[]& other) -> Bool
+    public func EqualsBytes(this&, other: UInt8[]&) -> Bool
     {
-        if (this->byteLen != other->Length)
+        if (this->bytes.Len != other->Length)
             return false;
-        return SliceCompareBytes(this->AsBytes(), other, this->byteLen) == 0;
+        return SliceCompareBytes(this->AsBytes(), other, this->bytes.Len) == 0;
     }
 
-    public func EqualsStr(this&, Str& other) -> Bool
+    public func EqualsStr(this&, other: Str&) -> Bool
     {
         return this->EqualsBytes(other as UInt8[]&);
     }
 
-    public func StartsWith(this&, Str& prefix) -> Bool
+    public func StartsWith(this&, prefix: Str&) -> Bool
     {
-        UInt8[]& pBytes = prefix as UInt8[]&;
-        if (pBytes->Length > this->byteLen)
+        let pBytes: UInt8[]& = prefix as UInt8[]&;
+        if (pBytes->Length > this->bytes.Len)
             return false;
         return SliceCompareBytes(this->AsBytes(), pBytes, pBytes->Length) == 0;
     }
 
-    func IndexerGetter.Get(this&, NUInt index) -> UInt8
+    func IndexerGetter.Get(this&, index: NUInt) -> UInt8
     {
-        return *SliceBorrowAt::<UInt8>(this->data, index);
+        return *this->bytes[index];
     }
 
-    func Equality.Equality(this, String& rhs) -> Bool
+    func Equality.Equality(this, rhs: String&) -> Bool
     {
         return this.EqualsBytes(rhs.AsBytes());
     }
 
-    func Inequality.Inequality(this, String& rhs) -> Bool
+    func Inequality.Inequality(this, rhs: String&) -> Bool
     {
         return !this.EqualsBytes(rhs.AsBytes());
     }
 
-    func Equatable.Equals(this&, String& other) -> Bool
+    func Equatable.Equals(this&, other: String&) -> Bool
     {
         return this->EqualsBytes(other.AsBytes());
     }
 
     func Hashable.Hash(this&) -> UInt64
     {
-        UInt8[]& bytes = this->AsBytes();
-        mut UInt64 h = 14695981039346656037u64;
-        mut NUInt i = 0;
+        let bytes: UInt8[]& = this->AsBytes();
+        let mut h: UInt64 = 14695981039346656037u64;
+        let mut i: NUInt = 0;
         while (i < bytes->Length)
         {
             h = h ^ (bytes[i] as UInt64);
@@ -3659,14 +3910,7 @@ public struct String : Constructor<>, Constructor<Str&>, Destructor, IndexerGett
 
     public func Clear(this mut&) -> ()
     {
-        this->byteLen = 0;
-    }
-
-    func Destructor.Drop(this mut&) -> ()
-    {
-        FreeCheckedSlice::<UInt8>(this->data);
-        this->data = EmptyMutSlice::<UInt8>();
-        this->byteLen = 0;
+        this->bytes.Clear();
     }
 }
 
@@ -3674,21 +3918,21 @@ public extension UInt64
 {
     public func ToString(this&) -> String
     {
-        mut UInt64 n = *this;
+        let mut n: UInt64 = *this;
         if (n == 0u64)
             return String.FromStr("0");
 
-        mut List<UInt8> rev = List<UInt8>.WithCapacity(20);
+        let mut rev: List<UInt8> = List<UInt8>.WithCapacity(20);
         while (n > 0u64)
         {
-            UInt8 digit = (n % 10u64) as UInt8;
+            let digit: UInt8 = (n % 10u64) as UInt8;
             rev.Push(48u8 + digit);
             n = n / 10u64;
         }
 
-        mut String result = new String();
+        let mut result: String = new String();
         result.Reserve(rev.Len);
-        mut NUInt i = rev.Len;
+        let mut i: NUInt = rev.Len;
         while (i > 0)
         {
             i = i - 1;
@@ -3702,12 +3946,12 @@ public extension Int32
 {
     public func ToString(this&) -> String
     {
-        Int64 v = (*this) as Int64;
+        let v: Int64 = (*this) as Int64;
         if (v < 0i64)
         {
-            mut String s = String.FromStr("-");
-            UInt64 mag = (-v) as UInt64;
-            String magStr = mag.ToString();
+            let mut s: String = String.FromStr("-");
+            let mag: UInt64 = (-v) as UInt64;
+            let magStr: String = mag.ToString();
             s.PushBytes(magStr.AsBytes());
             return s;
         }
@@ -3715,65 +3959,48 @@ public extension Int32
     }
 }
 
-public struct Dict<K, V> : Constructor<>, Destructor where K : Hashable, Equatable<K>, Sized where V : Sized
+public struct Dict<K, V, A = GlobalAllocator> : Destructor where K : Hashable, Equatable<K>, Struct, Sized where V : Struct, Sized where A : Allocator, Struct
 {
-    internal mut UInt8[] mut& states;
-    internal mut UInt64[] mut& hashes;
-    internal mut K[] mut& keys;
-    internal mut V[] mut& values;
-    internal mut NUInt count;
-    internal mut NUInt occupiedAndTombstones;
+    internal states: UInt8[] mut&;
+    internal hashes: UInt64[] mut&;
+    internal keys: K[] mut&;
+    internal values: V[] mut&;
+    internal count: NUInt;
+    internal occupiedAndTombstones: NUInt;
+    internal alloc: A;
 
-    public NUInt Len { get { return this->count; } }
-    public Bool IsEmpty { get { return this->count == 0; } }
+    public Len: NUInt { get { return this->count; } }
+    public IsEmpty: Bool { get { return this->count == 0; } }
 
-    func Constructor.Init(this mut&) -> ()
+    func Rehash(this mut&, requestedCap: NUInt) -> ()
     {
-        this->states = EmptyMutSlice::<UInt8>();
-        this->hashes = EmptyMutSlice::<UInt64>();
-        this->keys = EmptyMutSlice::<K>();
-        this->values = EmptyMutSlice::<V>();
-        this->count = 0;
-        this->occupiedAndTombstones = 0;
-    }
-
-    public func WithCapacity(NUInt cap) -> Dict<K, V>
-    {
-        mut Dict<K, V> d = new Dict<K, V>();
-        if (cap > 0)
-            d.Rehash(cap);
-        return d;
-    }
-
-    func Rehash(this mut&, NUInt requestedCap) -> ()
-    {
-        mut NUInt newCap = 8;
+        let mut newCap: NUInt = 8;
         while (newCap < requestedCap)
         {
             newCap = newCap * 2;
         }
 
-        NUInt mask = newCap - 1;
-        UInt8[] mut& newStates = AllocCheckedSlice::<UInt8>(newCap);
+        let mask: NUInt = newCap - 1;
+        let newStates: UInt8[] mut& = AllocCheckedSliceIn::<UInt8, A>(&this->alloc, newCap);
         SliceFillBytes(newStates, 0u8);
-        UInt64[] mut& newHashes = AllocCheckedSlice::<UInt64>(newCap);
-        K[] mut& newKeys = AllocCheckedSlice::<K>(newCap);
-        V[] mut& newValues = AllocCheckedSlice::<V>(newCap);
+        let newHashes: UInt64[] mut& = AllocCheckedSliceIn::<UInt64, A>(&this->alloc, newCap);
+        let newKeys: K[] mut& = AllocCheckedSliceIn::<K, A>(&this->alloc, newCap);
+        let newValues: V[] mut& = AllocCheckedSliceIn::<V, A>(&this->alloc, newCap);
 
-        NUInt oldCap = this->states->Length;
-        mut NUInt movedCount = 0;
+        let oldCap: NUInt = this->states->Length;
+        let mut movedCount: NUInt = 0;
         if (oldCap > 0)
         {
-            mut NUInt oi = 0;
+            let mut oi: NUInt = 0;
             while (oi < oldCap)
             {
                 if (*SliceBorrowAt::<UInt8>(this->states, oi) == 1u8)
                 {
-                    UInt64 h = *SliceBorrowAt::<UInt64>(this->hashes, oi);
-                    K k = SliceReadMove::<K>(this->keys, oi);
-                    V v = SliceReadMove::<V>(this->values, oi);
+                    let h: UInt64 = *SliceBorrowAt::<UInt64>(this->hashes, oi);
+                    let k: K = SliceReadMove::<K>(this->keys, oi);
+                    let v: V = SliceReadMove::<V>(this->values, oi);
 
-                    mut NUInt dstIdx = (h as NUInt) & mask;
+                    let mut dstIdx: NUInt = (h as NUInt) & mask;
                     while (*SliceBorrowAt::<UInt8>(newStates, dstIdx) == 1u8)
                     {
                         dstIdx = (dstIdx + 1) & mask;
@@ -3786,10 +4013,10 @@ public struct Dict<K, V> : Constructor<>, Destructor where K : Hashable, Equatab
                 }
                 oi = oi + 1;
             }
-            FreeCheckedSlice::<UInt8>(this->states);
-            FreeCheckedSlice::<UInt64>(this->hashes);
-            FreeCheckedSlice::<K>(this->keys);
-            FreeCheckedSlice::<V>(this->values);
+            FreeCheckedSliceIn::<UInt8, A>(&this->alloc, this->states);
+            FreeCheckedSliceIn::<UInt64, A>(&this->alloc, this->hashes);
+            FreeCheckedSliceIn::<K, A>(&this->alloc, this->keys);
+            FreeCheckedSliceIn::<V, A>(&this->alloc, this->values);
         }
 
         this->states = newStates;
@@ -3800,21 +4027,21 @@ public struct Dict<K, V> : Constructor<>, Destructor where K : Hashable, Equatab
         this->occupiedAndTombstones = movedCount;
     }
 
-    func FindSlot(this&, UInt64 h, K& key) -> NUInt
+    func FindSlot(this&, h: UInt64, key: K&) -> NUInt
     {
-        NUInt cap = this->states->Length;
+        let cap: NUInt = this->states->Length;
         if (cap == 0)
             return 0;
 
-        NUInt mask = cap - 1;
-        mut NUInt idx = (h as NUInt) & mask;
-        mut NUInt probe = 0;
-        mut Bool hasTombstone = false;
-        mut NUInt firstTombstone = 0;
+        let mask: NUInt = cap - 1;
+        let mut idx: NUInt = (h as NUInt) & mask;
+        let mut probe: NUInt = 0;
+        let mut hasTombstone: Bool = false;
+        let mut firstTombstone: NUInt = 0;
 
         while (probe < cap)
         {
-            UInt8 st = *SliceBorrowAt::<UInt8>(this->states, idx);
+            let st: UInt8 = *SliceBorrowAt::<UInt8>(this->states, idx);
             if (st == 0u8)
             {
                 if (hasTombstone)
@@ -3825,8 +4052,8 @@ public struct Dict<K, V> : Constructor<>, Destructor where K : Hashable, Equatab
             }
             if (st == 1u8)
             {
-                UInt64 slotHash = *SliceBorrowAt::<UInt64>(this->hashes, idx);
-                K& slotKey = SliceBorrowAt::<K>(this->keys, idx);
+                let slotHash: UInt64 = *SliceBorrowAt::<UInt64>(this->hashes, idx);
+                let slotKey: K& = SliceBorrowAt::<K>(this->keys, idx);
                 if (slotHash == h && slotKey->Equals(key))
                 {
                     return idx;
@@ -3844,29 +4071,29 @@ public struct Dict<K, V> : Constructor<>, Destructor where K : Hashable, Equatab
         return firstTombstone;
     }
 
-    public func Insert(this mut&, K key, V value) -> ()
+    public func Insert(this mut&, key: K, value: V) -> ()
     {
-        UInt64 h = key.Hash();
-        NUInt curCap = this->states->Length;
+        let h: UInt64 = key.Hash();
+        let curCap: NUInt = this->states->Length;
         if (curCap == 0 || ((this->occupiedAndTombstones + 1) * 4) >= (curCap * 3))
         {
-            mut NUInt nextCap = 8;
+            let mut nextCap: NUInt = 8;
             if (curCap != 0)
                 nextCap = curCap * 2;
             this->Rehash(nextCap);
         }
 
-        NUInt cap = this->states->Length;
-        NUInt mask = cap - 1;
-        mut NUInt idx = (h as NUInt) & mask;
-        mut NUInt probe = 0;
-        mut Bool hasTombstone = false;
-        mut NUInt firstTombstone = 0;
-        mut NUInt targetIdx = 0;
+        let cap: NUInt = this->states->Length;
+        let mask: NUInt = cap - 1;
+        let mut idx: NUInt = (h as NUInt) & mask;
+        let mut probe: NUInt = 0;
+        let mut hasTombstone: Bool = false;
+        let mut firstTombstone: NUInt = 0;
+        let mut targetIdx: NUInt = 0;
 
         while (probe < cap)
         {
-            UInt8 st = *SliceBorrowAt::<UInt8>(this->states, idx);
+            let st: UInt8 = *SliceBorrowAt::<UInt8>(this->states, idx);
             if (st == 0u8)
             {
                 if (hasTombstone)
@@ -3883,8 +4110,8 @@ public struct Dict<K, V> : Constructor<>, Destructor where K : Hashable, Equatab
             {
                 if (st == 1u8)
                 {
-                    UInt64 slotHash = *SliceBorrowAt::<UInt64>(this->hashes, idx);
-                    K& slotKey = SliceBorrowAt::<K>(this->keys, idx);
+                    let slotHash: UInt64 = *SliceBorrowAt::<UInt64>(this->hashes, idx);
+                    let slotKey: K& = SliceBorrowAt::<K>(this->keys, idx);
                     if (slotHash == h && key.Equals(slotKey))
                     {
                         targetIdx = idx;
@@ -3904,7 +4131,7 @@ public struct Dict<K, V> : Constructor<>, Destructor where K : Hashable, Equatab
             }
         }
 
-        UInt8 existingState = *SliceBorrowAt::<UInt8>(this->states, targetIdx);
+        let existingState: UInt8 = *SliceBorrowAt::<UInt8>(this->states, targetIdx);
         if (existingState == 1u8)
         {
             SliceDropAt::<V>(this->values, targetIdx);
@@ -3924,35 +4151,35 @@ public struct Dict<K, V> : Constructor<>, Destructor where K : Hashable, Equatab
         SliceWriteUninit::<V>(this->values, targetIdx, value);
     }
 
-    public func ContainsKey(this&, K& key) -> Bool
+    public func ContainsKey(this&, key: K&) -> Bool
     {
         if (this->count == 0)
             return false;
 
-        UInt64 h = key.Hash();
-        NUInt idx = this->FindSlot(h, key);
+        let h: UInt64 = key.Hash();
+        let idx: NUInt = this->FindSlot(h, key);
         return *SliceBorrowAt::<UInt8>(this->states, idx) == 1u8;
     }
 
-    public func TryGet(this&, K& key) -> Optional<V&>
+    public func TryGet(this&, key: K&) -> Optional<V&>
     {
         if (this->count == 0)
             return Optional<V&>.None;
 
-        UInt64 h = key.Hash();
-        NUInt idx = this->FindSlot(h, key);
+        let h: UInt64 = key.Hash();
+        let idx: NUInt = this->FindSlot(h, key);
         if (*SliceBorrowAt::<UInt8>(this->states, idx) == 1u8)
             return Optional<V&>.Some(SliceBorrowAt::<V>(this->values, idx));
         return Optional<V&>.None;
     }
 
-    public func Remove(this mut&, K& key) -> Optional<V>
+    public func Remove(this mut&, key: K&) -> Optional<V>
     {
         if (this->count == 0)
             return Optional<V>.None;
 
-        UInt64 h = key.Hash();
-        NUInt idx = this->FindSlot(h, key);
+        let h: UInt64 = key.Hash();
+        let idx: NUInt = this->FindSlot(h, key);
         if (*SliceBorrowAt::<UInt8>(this->states, idx) != 1u8)
             return Optional<V>.None;
 
@@ -3964,11 +4191,11 @@ public struct Dict<K, V> : Constructor<>, Destructor where K : Hashable, Equatab
 
     public func Clear(this mut&) -> ()
     {
-        NUInt cap = this->states->Length;
+        let cap: NUInt = this->states->Length;
         if (cap == 0)
             return;
 
-        mut NUInt i = 0;
+        let mut i: NUInt = 0;
         while (i < cap)
         {
             if (*SliceBorrowAt::<UInt8>(this->states, i) == 1u8)
@@ -3986,14 +4213,63 @@ public struct Dict<K, V> : Constructor<>, Destructor where K : Hashable, Equatab
     func Destructor.Drop(this mut&) -> ()
     {
         this->Clear();
-        FreeCheckedSlice::<UInt8>(this->states);
-        FreeCheckedSlice::<UInt64>(this->hashes);
-        FreeCheckedSlice::<K>(this->keys);
-        FreeCheckedSlice::<V>(this->values);
+        FreeCheckedSliceIn::<UInt8, A>(&this->alloc, this->states);
+        FreeCheckedSliceIn::<UInt64, A>(&this->alloc, this->hashes);
+        FreeCheckedSliceIn::<K, A>(&this->alloc, this->keys);
+        FreeCheckedSliceIn::<V, A>(&this->alloc, this->values);
         this->states = EmptyMutSlice::<UInt8>();
         this->hashes = EmptyMutSlice::<UInt64>();
         this->keys = EmptyMutSlice::<K>();
         this->values = EmptyMutSlice::<V>();
+    }
+}
+
+public extension<K, V, A> Dict<K, V, A> : Constructor<> where K : Hashable, Equatable<K>, Struct, Sized where V : Struct, Sized where A : Allocator, Constructor<>, Struct
+{
+    func Constructor.Init(this mut&) -> ()
+    {
+        this->states = EmptyMutSlice::<UInt8>();
+        this->hashes = EmptyMutSlice::<UInt64>();
+        this->keys = EmptyMutSlice::<K>();
+        this->values = EmptyMutSlice::<V>();
+        this->count = 0;
+        this->occupiedAndTombstones = 0;
+        this->alloc = new A();
+    }
+
+    public func WithCapacity(cap: NUInt) -> Dict<K, V, A>
+    {
+        let mut d: Dict<K, V, A> = new Dict<K, V, A>();
+        if (cap > 0)
+            d.Rehash(cap);
+        return d;
+    }
+}
+
+public extension<K, V, A> Dict<K, V, A> : Constructor<A> where K : Hashable, Equatable<K>, Struct, Sized where V : Struct, Sized where A : Allocator, Struct
+{
+    func Constructor.Init(this mut&, alloc: A) -> ()
+    {
+        this->states = EmptyMutSlice::<UInt8>();
+        this->hashes = EmptyMutSlice::<UInt64>();
+        this->keys = EmptyMutSlice::<K>();
+        this->values = EmptyMutSlice::<V>();
+        this->count = 0;
+        this->occupiedAndTombstones = 0;
+        this->alloc = alloc;
+    }
+
+    public func NewIn(alloc: A) -> Dict<K, V, A>
+    {
+        return new Dict<K, V, A>(alloc);
+    }
+
+    public func WithCapacityIn(cap: NUInt, alloc: A) -> Dict<K, V, A>
+    {
+        let mut d: Dict<K, V, A> = new Dict<K, V, A>(alloc);
+        if (cap > 0)
+            d.Rehash(cap);
+        return d;
     }
 }
 
@@ -4014,37 +4290,37 @@ public constonly struct Target
 public constonly struct DiagnosticBuilder
 {
     [IntrinsicConstFunc("DiagnosticBuilder.BuildError(Str&, Str&, MacroSpan)")]
-    public constonly func BuildError(Str& code, Str& message, MacroSpan span) -> DiagnosticBuilder;
+    public constonly func BuildError(code: Str&, message: Str&, span: MacroSpan) -> DiagnosticBuilder;
 
     [IntrinsicConstFunc("DiagnosticBuilder.BuildWarning(Str&, Str&, MacroSpan)")]
-    public constonly func BuildWarning(Str& code, Str& message, MacroSpan span) -> DiagnosticBuilder;
+    public constonly func BuildWarning(code: Str&, message: Str&, span: MacroSpan) -> DiagnosticBuilder;
 
     [IntrinsicConstFunc("DiagnosticBuilder.BuildInfo(Str&, Str&, MacroSpan)")]
-    public constonly func BuildInfo(Str& code, Str& message, MacroSpan span) -> DiagnosticBuilder;
+    public constonly func BuildInfo(code: Str&, message: Str&, span: MacroSpan) -> DiagnosticBuilder;
 
     [IntrinsicConstFunc("DiagnosticBuilder.WithCode(Str&)")]
-    public constonly func WithCode(this, Str& code) -> DiagnosticBuilder;
+    public constonly func WithCode(this, code: Str&) -> DiagnosticBuilder;
 
     [IntrinsicConstFunc("DiagnosticBuilder.WithPrimaryLabel(MacroSpan, Str&)")]
-    public constonly func WithPrimaryLabel(this, MacroSpan span, Str& message) -> DiagnosticBuilder;
+    public constonly func WithPrimaryLabel(this, span: MacroSpan, message: Str&) -> DiagnosticBuilder;
 
     [IntrinsicConstFunc("DiagnosticBuilder.WithSecondaryLabel(MacroSpan, Str&)")]
-    public constonly func WithSecondaryLabel(this, MacroSpan span, Str& message) -> DiagnosticBuilder;
+    public constonly func WithSecondaryLabel(this, span: MacroSpan, message: Str&) -> DiagnosticBuilder;
 
     [IntrinsicConstFunc("DiagnosticBuilder.WithNote(Str&)")]
-    public constonly func WithNote(this, Str& message) -> DiagnosticBuilder;
+    public constonly func WithNote(this, message: Str&) -> DiagnosticBuilder;
 
     [IntrinsicConstFunc("DiagnosticBuilder.WithNoteAt(MacroSpan, Str&)")]
-    public constonly func WithNoteAt(this, MacroSpan span, Str& message) -> DiagnosticBuilder;
+    public constonly func WithNoteAt(this, span: MacroSpan, message: Str&) -> DiagnosticBuilder;
 
     [IntrinsicConstFunc("DiagnosticBuilder.WithHelp(Str&)")]
-    public constonly func WithHelp(this, Str& message) -> DiagnosticBuilder;
+    public constonly func WithHelp(this, message: Str&) -> DiagnosticBuilder;
 
     [IntrinsicConstFunc("DiagnosticBuilder.WithHelpAt(MacroSpan, Str&)")]
-    public constonly func WithHelpAt(this, MacroSpan span, Str& message) -> DiagnosticBuilder;
+    public constonly func WithHelpAt(this, span: MacroSpan, message: Str&) -> DiagnosticBuilder;
 
     [IntrinsicConstFunc("DiagnosticBuilder.WithSuggestion(Str&, MacroSpan, Str&)")]
-    public constonly func WithSuggestion(this, Str& description, MacroSpan span, Str& replacement) -> DiagnosticBuilder;
+    public constonly func WithSuggestion(this, description: Str&, span: MacroSpan, replacement: Str&) -> DiagnosticBuilder;
 
     [IntrinsicConstFunc("DiagnosticBuilder.Emit()")]
     public constonly func Emit(this&) -> ();
@@ -4069,22 +4345,22 @@ public constonly struct MacroDelimiter : Equality<Bool, MacroDelimiter>, Inequal
     public constonly func None() -> MacroDelimiter;
 
     [IntrinsicConstProperty("MacroDelimiter.IsParenthesis")]
-    public constonly Bool IsParenthesis { get; }
+    public constonly IsParenthesis: Bool { get; }
 
     [IntrinsicConstProperty("MacroDelimiter.IsBracket")]
-    public constonly Bool IsBracket { get; }
+    public constonly IsBracket: Bool { get; }
 
     [IntrinsicConstProperty("MacroDelimiter.IsBrace")]
-    public constonly Bool IsBrace { get; }
+    public constonly IsBrace: Bool { get; }
 
     [IntrinsicConstProperty("MacroDelimiter.IsNone")]
-    public constonly Bool IsNone { get; }
+    public constonly IsNone: Bool { get; }
 
     [IntrinsicConstFunc("MacroDelimiter.Equality(MacroDelimiter)")]
-    constonly func Equality.Equality(this, MacroDelimiter rhs) -> Bool;
+    constonly func Equality.Equality(this, rhs: MacroDelimiter) -> Bool;
 
     [IntrinsicConstFunc("MacroDelimiter.Inequality(MacroDelimiter)")]
-    constonly func Inequality.Inequality(this, MacroDelimiter rhs) -> Bool;
+    constonly func Inequality.Inequality(this, rhs: MacroDelimiter) -> Bool;
 }
 
 [IntrinsicConstType("MacroSpan")]
@@ -4100,157 +4376,157 @@ public constonly struct MacroSpan : Equality<Bool, MacroSpan>, Inequality<Bool, 
     public constonly func MixedSite() -> MacroSpan;
 
     [IntrinsicConstProperty("MacroSpan.File")]
-    public constonly const str File { get; }
+    public constonly File: const str { get; }
 
     [IntrinsicConstProperty("MacroSpan.Line")]
-    public constonly const int Line { get; }
+    public constonly Line: const int { get; }
 
     [IntrinsicConstProperty("MacroSpan.Column")]
-    public constonly const int Column { get; }
+    public constonly Column: const int { get; }
 
     [IntrinsicConstProperty("MacroSpan.StartOffset")]
-    public constonly NUInt StartOffset { get; }
+    public constonly StartOffset: NUInt { get; }
 
     [IntrinsicConstProperty("MacroSpan.EndOffset")]
-    public constonly NUInt EndOffset { get; }
+    public constonly EndOffset: NUInt { get; }
 
     [IntrinsicConstFunc("MacroSpan.Join(MacroSpan)")]
-    public constonly func Join(this&, MacroSpan other) -> MacroSpan;
+    public constonly func Join(this&, other: MacroSpan) -> MacroSpan;
 
     [IntrinsicConstFunc("MacroSpan.ResolvedAt(MacroSpan)")]
-    public constonly func ResolvedAt(this&, MacroSpan other) -> MacroSpan;
+    public constonly func ResolvedAt(this&, other: MacroSpan) -> MacroSpan;
 
     [IntrinsicConstFunc("MacroSpan.Error(Str&)")]
-    public constonly func Error(this&, Str& message) -> DiagnosticBuilder;
+    public constonly func Error(this&, message: Str&) -> DiagnosticBuilder;
 
     [IntrinsicConstFunc("MacroSpan.Warning(Str&)")]
-    public constonly func Warning(this&, Str& message) -> DiagnosticBuilder;
+    public constonly func Warning(this&, message: Str&) -> DiagnosticBuilder;
 
     [IntrinsicConstFunc("MacroSpan.Info(Str&)")]
-    public constonly func Info(this&, Str& message) -> DiagnosticBuilder;
+    public constonly func Info(this&, message: Str&) -> DiagnosticBuilder;
 
     [IntrinsicConstFunc("MacroSpan.BuildError(Str&)")]
-    public constonly func BuildError(this&, Str& message) -> DiagnosticBuilder;
+    public constonly func BuildError(this&, message: Str&) -> DiagnosticBuilder;
 
     [IntrinsicConstFunc("MacroSpan.BuildError(Str&, Str&)")]
-    public constonly func BuildError(this&, Str& code, Str& message) -> DiagnosticBuilder;
+    public constonly func BuildError(this&, code: Str&, message: Str&) -> DiagnosticBuilder;
 
     [IntrinsicConstFunc("MacroSpan.BuildWarning(Str&)")]
-    public constonly func BuildWarning(this&, Str& message) -> DiagnosticBuilder;
+    public constonly func BuildWarning(this&, message: Str&) -> DiagnosticBuilder;
 
     [IntrinsicConstFunc("MacroSpan.BuildWarning(Str&, Str&)")]
-    public constonly func BuildWarning(this&, Str& code, Str& message) -> DiagnosticBuilder;
+    public constonly func BuildWarning(this&, code: Str&, message: Str&) -> DiagnosticBuilder;
 
     [IntrinsicConstFunc("MacroSpan.BuildInfo(Str&)")]
-    public constonly func BuildInfo(this&, Str& message) -> DiagnosticBuilder;
+    public constonly func BuildInfo(this&, message: Str&) -> DiagnosticBuilder;
 
     [IntrinsicConstFunc("MacroSpan.BuildInfo(Str&, Str&)")]
-    public constonly func BuildInfo(this&, Str& code, Str& message) -> DiagnosticBuilder;
+    public constonly func BuildInfo(this&, code: Str&, message: Str&) -> DiagnosticBuilder;
 
     [IntrinsicConstFunc("MacroSpan.Equality(MacroSpan)")]
-    constonly func Equality.Equality(this, MacroSpan rhs) -> Bool;
+    constonly func Equality.Equality(this, rhs: MacroSpan) -> Bool;
 
     [IntrinsicConstFunc("MacroSpan.Inequality(MacroSpan)")]
-    constonly func Inequality.Inequality(this, MacroSpan rhs) -> Bool;
+    constonly func Inequality.Inequality(this, rhs: MacroSpan) -> Bool;
 }
 
 [IntrinsicConstType("MacroIdent")]
-public constonly struct MacroIdent : Equality<Bool, MacroIdent>, Inequality<Bool, MacroIdent>
+public constonly struct MacroIdent : Equality<Bool, MacroIdent>, Inequality<Bool, MacroIdent>, Constructor<Str&, MacroSpan>
 {
     [IntrinsicConstFunc("MacroIdent.Constructor(Str&, MacroSpan)")]
-    public constonly func Construct(this mut&, Str& name, MacroSpan span) -> ();
+    constonly func Constructor.Init(this mut&, name: Str&, span: MacroSpan) -> ();
 
     [IntrinsicConstProperty("MacroIdent.Span")]
-    public constonly MacroSpan Span { get; }
+    public constonly Span: MacroSpan { get; }
 
     [IntrinsicConstFunc("MacroIdent.ToString()")]
     public constonly func ToString(this&) -> const str;
 
     [IntrinsicConstFunc("MacroIdent.Equality(MacroIdent)")]
-    constonly func Equality.Equality(this, MacroIdent rhs) -> Bool;
+    constonly func Equality.Equality(this, rhs: MacroIdent) -> Bool;
 
     [IntrinsicConstFunc("MacroIdent.Inequality(MacroIdent)")]
-    constonly func Inequality.Inequality(this, MacroIdent rhs) -> Bool;
+    constonly func Inequality.Inequality(this, rhs: MacroIdent) -> Bool;
 }
 
 [IntrinsicConstType("TokenTree")]
 public constonly struct TokenTree
 {
     [IntrinsicConstFunc("TokenTree.Ident(MacroIdent)")]
-    public constonly func Ident(MacroIdent ident) -> TokenTree;
+    public constonly func Ident(ident: MacroIdent) -> TokenTree;
 
     [IntrinsicConstFunc("TokenTree.Punct(Char, MacroSpan)")]
-    public constonly func Punct(Char ch, MacroSpan span) -> TokenTree;
+    public constonly func Punct(ch: Char, span: MacroSpan) -> TokenTree;
 
     [IntrinsicConstFunc("TokenTree.LiteralStr(Str&, MacroSpan)")]
-    public constonly func LiteralStr(Str& value, MacroSpan span) -> TokenTree;
+    public constonly func LiteralStr(value: Str&, span: MacroSpan) -> TokenTree;
 
     [IntrinsicConstFunc("TokenTree.LiteralInt(Int64, MacroSpan)")]
-    public constonly func LiteralInt(Int64 value, MacroSpan span) -> TokenTree;
+    public constonly func LiteralInt(value: Int64, span: MacroSpan) -> TokenTree;
 
     [IntrinsicConstFunc("TokenTree.Group(MacroDelimiter, TokenStream, MacroSpan)")]
-    public constonly func Group(MacroDelimiter delim, TokenStream inner, MacroSpan span) -> TokenTree;
+    public constonly func Group(delim: MacroDelimiter, inner: TokenStream, span: MacroSpan) -> TokenTree;
 
     [IntrinsicConstProperty("TokenTree.IsIdent")]
-    public constonly Bool IsIdent { get; }
+    public constonly IsIdent: Bool { get; }
 
     [IntrinsicConstProperty("TokenTree.IsLiteral")]
-    public constonly Bool IsLiteral { get; }
+    public constonly IsLiteral: Bool { get; }
 
     [IntrinsicConstProperty("TokenTree.IsPunct")]
-    public constonly Bool IsPunct { get; }
+    public constonly IsPunct: Bool { get; }
 
     [IntrinsicConstProperty("TokenTree.IsGroup")]
-    public constonly Bool IsGroup { get; }
+    public constonly IsGroup: Bool { get; }
 
     [IntrinsicConstProperty("TokenTree.Delimiter")]
-    public constonly MacroDelimiter Delimiter { get; }
+    public constonly Delimiter: MacroDelimiter { get; }
 
     [IntrinsicConstProperty("TokenTree.Stream")]
-    public constonly TokenStream Stream { get; }
+    public constonly Stream: TokenStream { get; }
 
     [IntrinsicConstProperty("TokenTree.Span")]
-    public constonly MacroSpan Span { get; }
+    public constonly Span: MacroSpan { get; }
 
     [IntrinsicConstProperty("TokenTree.StringValue")]
-    public constonly const str StringValue { get; }
+    public constonly StringValue: const str { get; }
 
     [IntrinsicConstFunc("TokenTree.ToString()")]
     public constonly func ToString(this&) -> const str;
 }
 
 [IntrinsicConstType("TokenStream")]
-public constonly struct TokenStream : Addition<TokenStream, TokenStream>, IndexerGetter<Int32, TokenTree>
+public constonly struct TokenStream : Addition<TokenStream, TokenStream>, IndexerGetter<Int32, TokenTree>, Constructor<>
 {
     [IntrinsicConstFunc("TokenStream.Constructor()")]
-    public constonly func Construct(this mut&) -> ();
+    constonly func Constructor.Init(this mut&) -> ();
 
     [IntrinsicConstFunc("TokenStream.Empty()")]
     public constonly func Empty() -> TokenStream;
 
     [IntrinsicConstProperty("TokenStream.Len")]
-    public constonly const int Len { get; }
+    public constonly Len: const int { get; }
 
     [IntrinsicConstProperty("TokenStream.IsEmpty")]
-    public constonly Bool IsEmpty { get; }
+    public constonly IsEmpty: Bool { get; }
 
     [IntrinsicConstProperty("TokenStream.Trees")]
-    public constonly TokenTree[]& Trees { get; }
+    public constonly Trees: TokenTree[]& { get; }
 
     [IntrinsicConstFunc("TokenStream.Slice(Int32, Int32)")]
-    public constonly func Slice(this&, Int32 start, Int32 len) -> TokenStream;
+    public constonly func Slice(this&, start: Int32, len: Int32) -> TokenStream;
 
     [IntrinsicConstFunc("TokenStream.Push(TokenTree)")]
-    public constonly func Push(this mut&, TokenTree tree) -> ();
+    public constonly func Push(this mut&, tree: TokenTree) -> ();
 
     [IntrinsicConstFunc("TokenStream.PushStream(TokenStream)")]
-    public constonly func PushStream(this mut&, TokenStream stream) -> ();
+    public constonly func PushStream(this mut&, stream: TokenStream) -> ();
 
     [IntrinsicConstFunc("TokenStream.Add(TokenStream)")]
-    constonly func Addition.Add(this, TokenStream rhs) -> TokenStream;
+    constonly func Addition.Add(this, rhs: TokenStream) -> TokenStream;
 
     [IntrinsicConstFunc("TokenStream.Get(Int32)")]
-    constonly func IndexerGetter.Get(this&, Int32 index) -> TokenTree;
+    constonly func IndexerGetter.Get(this&, index: Int32) -> TokenTree;
 
     [IntrinsicConstFunc("TokenStream.ToString()")]
     public constonly func ToString(this&) -> const str;
@@ -4274,14 +4550,14 @@ public macro $Line;
 [IntrinsicMacro("Column")]
 public macro $Column;
 
-public procmacro $Stringify(TokenStream input) -> TokenStream
+public procmacro $Stringify(input: TokenStream) -> TokenStream
 {
-    mut TokenStream outTokens = TokenStream.Empty();
+    let mut outTokens: TokenStream = TokenStream.Empty();
     outTokens.Push(TokenTree.LiteralStr(input.ToString(), MacroSpan.CallSite()));
     return outTokens;
 }
 
-public procmacro $CompileError(TokenStream input) -> TokenStream
+public procmacro $CompileError(input: TokenStream) -> TokenStream
 {
     if (input.Len > 0)
     {
@@ -4294,7 +4570,7 @@ public procmacro $CompileError(TokenStream input) -> TokenStream
     return TokenStream.Empty();
 }
 
-public procmacro $CompileWarning(TokenStream input) -> TokenStream
+public procmacro $CompileWarning(input: TokenStream) -> TokenStream
 {
     if (input.Len > 0)
     {
@@ -4308,4 +4584,4 @@ public procmacro $CompileWarning(TokenStream input) -> TokenStream
 }
 
 [IntrinsicMacro("Derive")]
-public procmacro attribute $Derive(TokenStream traits, TokenStream item) -> TokenStream;
+public procmacro attribute $Derive(traits: TokenStream, item: TokenStream) -> TokenStream;

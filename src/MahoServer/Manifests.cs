@@ -11,8 +11,6 @@ public sealed record CompilerManifest(
     [property: JsonPropertyName("version")] string Version,
     [property: JsonPropertyName("assembly")] string Assembly)
 {
-    private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
-
     /// <summary>Loads a <see cref="CompilerManifest"/> from <paramref name="path"/>, returning default metadata if the file is missing or null.</summary>
     public static CompilerManifest Load(string path)
     {
@@ -21,7 +19,7 @@ public sealed record CompilerManifest(
 
         string json = File.ReadAllText(path);
 
-        return JsonSerializer.Deserialize<CompilerManifest>(json, JsonOptions)
+        return JsonSerializer.Deserialize(json, MahoServerManifestJsonContext.Default.CompilerManifest)
             ?? new CompilerManifest("0.2.0", "Maho.dll");
     }
 
@@ -33,6 +31,6 @@ public sealed record CompilerManifest(
         if (!string.IsNullOrEmpty(dir))
             Directory.CreateDirectory(dir);
 
-        File.WriteAllText(path, JsonSerializer.Serialize(this, JsonOptions));
+        File.WriteAllText(path, JsonSerializer.Serialize(this, MahoServerManifestJsonContext.Default.CompilerManifest));
     }
 }

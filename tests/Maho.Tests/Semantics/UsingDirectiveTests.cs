@@ -14,7 +14,7 @@ public sealed class UsingDirectiveTests
                 public struct Int32
                 {
                     public struct int;
-                    public int value;
+                    public value: int;
                 }
             }
 
@@ -22,7 +22,7 @@ public sealed class UsingDirectiveTests
 
             public struct User
             {
-                public Int32 age;
+                public age: Int32;
             }
             """, "User.mh");
 
@@ -47,7 +47,7 @@ public sealed class UsingDirectiveTests
 
             public struct User
             {
-                public Std.Int32 age;
+                public age: Std.Int32;
             }
             """, "User.mh");
 
@@ -71,7 +71,7 @@ public sealed class UsingDirectiveTests
 
             public struct Container
             {
-                public List items;
+                public items: List;
             }
             """, "Container.mh");
 
@@ -97,7 +97,7 @@ public sealed class UsingDirectiveTests
             {
                 public struct ConsumerModel
                 {
-                    public HelperData data;
+                    public data: HelperData;
                 }
             }
 
@@ -105,7 +105,7 @@ public sealed class UsingDirectiveTests
             {
                 public struct OtherModel
                 {
-                    public HelperData data;
+                    public data: HelperData;
                 }
             }
             """, "Consumers.mh");
@@ -140,7 +140,7 @@ public sealed class UsingDirectiveTests
 
                 public struct ConsumerModel
                 {
-                    public HelperData data;
+                    public data: HelperData;
                 }
             }
 
@@ -148,7 +148,7 @@ public sealed class UsingDirectiveTests
             {
                 public struct OtherModel
                 {
-                    public HelperData data;
+                    public data: HelperData;
                 }
             }
             """);
@@ -182,12 +182,12 @@ public sealed class UsingDirectiveTests
             }
 
             using Std;
-            using Text = Std.String;
+            alias Text = Std.String;
 
             public struct Doc
             {
-                public Int32 id;
-                public Text body;
+                public id: Int32;
+                public body: Text;
             }
             """, "Doc.mh");
 
@@ -211,15 +211,15 @@ public sealed class UsingDirectiveTests
             public struct Container
             {
                 using Helper;
-                using DataAlias = HelperData;
+                alias DataAlias = HelperData;
 
-                public DataAlias fieldA;
-                public HelperData fieldB;
+                public fieldA: DataAlias;
+                public fieldB: HelperData;
             }
 
             public struct OtherContainer
             {
-                public HelperData outsideField;
+                public outsideField: HelperData;
             }
             """, "TypeScoped.mh");
 
@@ -254,15 +254,15 @@ public sealed class UsingDirectiveTests
                 public func Process() -> ()
                 {
                     using Helper;
-                    using LocalData = HelperData;
+                    alias LocalData = HelperData;
 
-                    LocalData x;
-                    HelperData y;
+                    let x: LocalData;
+                    let y: HelperData;
                 }
 
                 public func Other() -> ()
                 {
-                    HelperData z;
+                    let z: HelperData;
                 }
             }
             """, "FunctionScoped.mh");
@@ -298,12 +298,12 @@ public sealed class UsingDirectiveTests
                 {
                     {
                         using Helper;
-                        using BlockData = HelperData;
+                        alias BlockData = HelperData;
 
-                        BlockData inside;
+                        let inside: BlockData;
                     }
 
-                    HelperData outside;
+                    let outside: HelperData;
                 }
             }
             """, "InnerBlockScoped.mh");
@@ -335,13 +335,13 @@ public sealed class UsingDirectiveTests
 
             public struct Demo
             {
-                public Item outerItem;
+                public outerItem: Item;
 
                 public func Test() -> ()
                 {
                     {
                         using NsB;
-                        Item innerItem;
+                        let innerItem: Item;
                     }
                 }
             }

@@ -12,11 +12,15 @@ internal sealed class GenericParameterSymbol : Symbol
     public Parameter? LiteralParameterSyntax { get; internal set; }
     public TypeRef ConstantType { get; internal set; } = TypeRef.Unresolved;
     public TypeRef? DefaultType { get; internal set; }
-    public bool HasSelfDefault { get; internal set; }
 
     public bool HasExplicitLayout { get; internal set; }
     public bool HasExplicitSized { get; internal set; }
     public bool HasExplicitUnsized { get; internal set; }
+    public bool HasExplicitObject { get; internal set; }
+    public bool HasExplicitClass { get; internal set; }
+    public bool HasExplicitManaged { get; internal set; }
+    public bool HasExplicitUnmanaged { get; internal set; }
+    public bool HasExplicitStruct { get; internal set; }
 
     public List<TypeRef> Constraints { get; internal set; }
 
@@ -60,7 +64,50 @@ internal sealed class GenericParameterSymbol : Symbol
         return DeclarationResolutionPass.SatisfiesConstraint(context, ResolutionContext.GetHandle(this), moveHandle, []);
     }
 
-    /// <summary> Checks whether any explicit constraint on this parameter implies the <c>Sized</c> intrinsic interface. </summary>
+    /// <summary> Returns <see langword="true"/> if this generic parameter requires <c>Unmanaged</c> (implicitly or via explicit constraints). </summary>
+    internal bool RequiresUnmanaged(ResolutionContext context)
+    {
+        if (ParameterKind != GenericParameterKind.Type)
+            return false;
+        if (HasExplicitUnmanaged)
+            return true;
+        if (HasExplicitLayout || HasExplicitUnsized || HasExplicitObject || HasExplicitClass || HasExplicitManaged || HasExplicitStruct)
+            return ConstraintsRequireIntrinsic(context, IntrinsicTypeKind.Unmanaged);
+
+        return !ConstraintsRelaxUnmanagedDefault(context);
+    }
+
+    /// <summary> Returns <see langword="true"/> if this generic parameter requires <c>Struct</c> (implicitly or via explicit constraints). </summary>
+    internal bool RequiresStruct(ResolutionContext context)
+    {
+        if (ParameterKind != GenericParameterKind.Type)
+            return false;
+        if (HasExplicitStruct)
+            return true;
+        if (HasExplicitLayout || HasExplicitUnsized || HasExplicitObject || HasExplicitClass || HasExplicitManaged)
+            return ConstraintsRequireIntrinsic(context, IntrinsicTypeKind.Struct);
+
+        return !ConstraintsRelaxUnmanagedDefault(context);
+    }
+
+    /// <summary> Returns <see langword="true"/> if this generic parameter requires <c>Managed</c> (via explicit or inherited constraints). </summary>
+    internal bool RequiresManaged(ResolutionContext context)
+    {
+        if (ParameterKind != GenericParameterKind.Type)
+            return false;
+        if (HasExplicitManaged || HasExplicitClass)
+            return true;
+
+        foreach (var c in Constraints)
+        {
+            if (c.IsResolved && c.Handle is { } ch && DeclarationResolutionPass.IsManagedConstraintTarget(context, ch))
+                return true;
+        }
+
+        return false;
+    }
+
+    /// <summary> Checks whether any explicit constraint on this parameter implies the <c>Sized</c> intrinsic trait. </summary>
     private bool ConstraintsRequireSized(ResolutionContext context)
     {
         if (!context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Sized, out var sizedHandle))
@@ -69,6 +116,35 @@ internal sealed class GenericParameterSymbol : Symbol
         foreach (var c in Constraints)
         {
             if (c.IsResolved && c.Handle is { } ch && DeclarationResolutionPass.SatisfiesConstraint(context, ch, sizedHandle, []))
+                return true;
+        }
+
+        return false;
+    }
+
+    /// <summary> Checks whether any explicit constraint requires the given intrinsic kind. </summary>
+    private bool ConstraintsRequireIntrinsic(ResolutionContext context, IntrinsicTypeKind kind)
+    {
+        if (!context.DiscoveredIntrinsics.TryGet(kind, out var targetHandle))
+            return false;
+
+        foreach (var c in Constraints)
+        {
+            if (c.IsResolved && c.Handle is { } ch && DeclarationResolutionPass.SatisfiesConstraint(context, ch, targetHandle, []))
+                return true;
+        }
+
+        return false;
+    }
+
+    /// <summary> Returns whether explicit constraints relax the default <c>Struct + Unmanaged</c> bound (e.g., class, managed trait, Object, Class, Managed). </summary>
+    private bool ConstraintsRelaxUnmanagedDefault(ResolutionContext context)
+    {
+        foreach (var c in Constraints)
+        {
+            if (!c.IsResolved || c.Handle is not { } ch)
+                continue;
+            if (DeclarationResolutionPass.ConstraintRelaxesUnmanagedDefault(context, ch))
                 return true;
         }
 

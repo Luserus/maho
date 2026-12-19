@@ -10,7 +10,7 @@ namespace Maho.Resolution;
 /// Resolution Pass 1: Symbol Discovery.
 /// <para>
 /// Walks all compilation units in the project syntax trees to discover and declare top-level and nested symbols
-/// (namespaces, classes, structs, interfaces, enums, sum types, methods, fields, properties, functions, and macros).
+/// (namespaces, classes, structs, traits, enums, sum types, methods, fields, properties, functions, and macros).
 /// Constructs the lexical <see cref="Scope"/> hierarchy, populates symbol tables, and binds syntax nodes to their scopes.
 /// </para>
 /// </summary>
@@ -65,6 +65,18 @@ internal sealed partial class SymbolDiscoveryPass : ResolutionPass
             }
         }
 
+        // Pre-pass: register all file-header global usings across the compilation so file order never matters.
+        foreach (var tree in context.SyntaxTrees)
+        {
+            currentTree = tree;
+            context.CurrentTreeFilePath = tree.FilePath;
+            foreach (var usingDirective in tree.Root.Usings)
+            {
+                if (usingDirective.IsGlobal)
+                    ResolveUsingDirective(usingDirective, context.GlobalScope);
+            }
+        }
+
         foreach (var tree in context.SyntaxTrees)
         {
             currentTree = tree;
@@ -82,7 +94,7 @@ internal sealed partial class SymbolDiscoveryPass : ResolutionPass
     {
         foreach (var (aliasName, target) in globalAliases)
         {
-            string aliasSource = $"using {aliasName} = {target};";
+            string aliasSource = $"alias {aliasName} = {target};";
             var text = new SourceText(aliasSource, context.Options?.ProjectFilePath ?? "<global-aliases>");
             var dm = new DiagnosticsManager(text);
             var lexer = new Lexer(text, dm);
@@ -118,7 +130,16 @@ internal sealed partial class SymbolDiscoveryPass : ResolutionPass
             ResolveExternUsingDirective(externUsing, fileScope);
 
         foreach (var usingDirective in unit.Usings)
-            ResolveUsingDirective(usingDirective, fileScope);
+        {
+            if (!usingDirective.IsGlobal)
+                ResolveUsingDirective(usingDirective, fileScope);
+        }
+
+        foreach (var modAttrList in unit.ModuleAttributes)
+        {
+            foreach (var app in modAttrList.Attributes)
+                context.ModuleAttributes.Add((app, fileScope));
+        }
 
         FunctionSymbol? topLevelMain = null;
         var topLevelMainScope = fileScope;
@@ -168,7 +189,20 @@ internal sealed partial class SymbolDiscoveryPass : ResolutionPass
                 ResolveExternUsingDirective(externDirective.Directive, scope);
                 return containingNamespace;
             case TopLevelUsingDirective directive:
-                ResolveUsingDirective(directive.Directive, scope);
+                if (directive.Directive.IsGlobal)
+                {
+                    if (containingNamespace != context.GlobalNamespace)
+                        context.Diagnostics.ReportGlobalDirectiveMustBeTopLevel(
+                            directive.Directive.GlobalKeyword?.Span ?? directive.Directive.GetSpan() ?? default,
+                            "using",
+                            directive.Directive.GetSource());
+                    else
+                        ResolveUsingDirective(directive.Directive, context.GlobalScope);
+                }
+                else
+                {
+                    ResolveUsingDirective(directive.Directive, scope);
+                }
                 return containingNamespace;
             case TopLevelAttributeDeclaration declaration:
                 ResolveTopLevelAttributeDeclaration(declaration.Attribute, scope, containingNamespace);
@@ -315,7 +349,15 @@ internal sealed partial class SymbolDiscoveryPass : ResolutionPass
             ResolveExternUsingDirective(externUsing, blockScope);
 
         foreach (var usingDirective in body.Usings)
-            ResolveUsingDirective(usingDirective, blockScope);
+        {
+            if (usingDirective.IsGlobal)
+                context.Diagnostics.ReportGlobalDirectiveMustBeTopLevel(
+                    usingDirective.GlobalKeyword?.Span ?? usingDirective.GetSpan() ?? default,
+                    "using",
+                    usingDirective.GetSource());
+            else
+                ResolveUsingDirective(usingDirective, blockScope);
+        }
 
         context.RegisterSyntaxScope(body, blockScope);
 
@@ -375,9 +417,22 @@ internal sealed partial class SymbolDiscoveryPass : ResolutionPass
     /// </summary>
     private AliasSymbol ResolveTopLevelAliasDeclaration(AliasDeclaration declaration, Scope enclosingScope, NamespaceTrieNode containingNamespace)
     {
-        Scope ownerScope = containingNamespace == context.GlobalNamespace ? context.GlobalScope : enclosingScope;
+        bool isGlobal = declaration.IsGlobal;
+        if (isGlobal && containingNamespace != context.GlobalNamespace)
+        {
+            context.Diagnostics.ReportGlobalDirectiveMustBeTopLevel(
+                declaration.Keyword.Span,
+                "alias",
+                declaration.GetSource());
+            isGlobal = false;
+        }
+
+        Scope ownerScope = (isGlobal || containingNamespace == context.GlobalNamespace) ? context.GlobalScope : enclosingScope;
+        NamespaceTrieNode ownerNs = isGlobal ? context.GlobalNamespace : containingNamespace;
         var aliasScope = context.CreateScope(enclosingScope);
-        var symbol = context.CreateAliasSymbol(ownerScope, context.GetScopedSymbolName(declaration.Name).Last, containingNamespace, declaration);
+        var symbol = context.CreateAliasSymbol(ownerScope, context.GetScopedSymbolName(declaration.Name).Last, ownerNs, declaration);
+        if (isGlobal)
+            symbol.IsSourceGlobalAlias = true;
         ResolutionContext.BindChildScope(ownerScope, symbol, aliasScope);
         context.RegisterSyntaxScope(declaration, aliasScope);
         symbol.GenericParameters = ResolveGenericParameters(declaration.Name, aliasScope, symbol);
@@ -390,8 +445,20 @@ internal sealed partial class SymbolDiscoveryPass : ResolutionPass
     /// </summary>
     private void ResolveMemberAliasDeclaration(AliasDeclaration declaration, Scope enclosingScope, SymbolHandle? containingType)
     {
+        if (declaration.IsGlobal)
+            context.Diagnostics.ReportGlobalDirectiveMustBeTopLevel(declaration.Keyword.Span, "alias", declaration.GetSource());
+
         var aliasScope = context.CreateScope(enclosingScope);
         var symbol = context.CreateAliasSymbol(enclosingScope, context.GetScopedSymbolName(declaration.Name).Last, containingType, declaration);
+        symbol.IsAbstractAssociatedType = declaration.Target is null;
+        if (declaration.Name is QualifiedName qual && qual.Parts.Count >= 2)
+        {
+            symbol.Flags |= (ulong)FunctionFlags.TraitScoped;
+            var ifaceParts = new SymbolPart[qual.Parts.Count - 1];
+            for (int i = 0; i < ifaceParts.Length; i++)
+                ifaceParts[i] = ResolutionContext.GetSymbolName(qual.Parts[i]).Last;
+            symbol.ExplicitTraitName = new SymbolName(ifaceParts);
+        }
         ResolutionContext.BindChildScope(enclosingScope, symbol, aliasScope);
         context.RegisterSyntaxScope(declaration, aliasScope);
         symbol.GenericParameters = ResolveGenericParameters(declaration.Name, aliasScope, symbol);
@@ -402,6 +469,9 @@ internal sealed partial class SymbolDiscoveryPass : ResolutionPass
     /// </summary>
     private void ResolveLocalAliasDeclaration(AliasDeclaration declaration, Scope enclosingScope, SymbolHandle? containingSymbol)
     {
+        if (declaration.IsGlobal)
+            context.Diagnostics.ReportGlobalDirectiveMustBeTopLevel(declaration.Keyword.Span, "alias", declaration.GetSource());
+
         var aliasScope = context.CreateScope(enclosingScope);
         var symbol = context.CreateAliasSymbol(enclosingScope, context.GetScopedSymbolName(declaration.Name).Last, containingSymbol, declaration);
         ResolutionContext.BindChildScope(enclosingScope, symbol, aliasScope);
@@ -737,6 +807,21 @@ internal sealed partial class SymbolDiscoveryPass : ResolutionPass
             foreach (var member in enumBody.Members)
                 ResolveMember(member, scope, containingType);
         }
+        else if (body is TypeUnionBody unionBody)
+        {
+            var sumType = context.GetSymbol(containingType) as ISumTypeSymbol;
+            int variantIndex = 0;
+            foreach (var variant in unionBody.Variants)
+            {
+                var variantName = new SymbolPart(variant.Name);
+                var variantSymbol = context.CreateUnionVariantSymbol(scope, variantName, variantIndex++, containingType, variant);
+                var variantHandle = ResolutionContext.GetHandle(variantSymbol);
+                sumType?.UnionVariants.Add(variantHandle);
+            }
+
+            foreach (var member in unionBody.Members)
+                ResolveMember(member, scope, containingType);
+        }
     }
 
     /// <summary>
@@ -770,7 +855,13 @@ internal sealed partial class SymbolDiscoveryPass : ResolutionPass
                 ResolveExternUsingDirective(externDirective.Directive, scope);
                 break;
             case MemberUsingDirective directive:
-                ResolveUsingDirective(directive.Directive, scope);
+                if (directive.Directive.IsGlobal)
+                    context.Diagnostics.ReportGlobalDirectiveMustBeTopLevel(
+                        directive.Directive.GlobalKeyword?.Span ?? directive.Directive.GetSpan() ?? default,
+                        "using",
+                        directive.Directive.GetSource());
+                else
+                    ResolveUsingDirective(directive.Directive, scope);
                 break;
             case MemberAttributeDeclaration declaration:
                 ResolveMemberAttributeDeclaration(declaration.Attribute, scope, containingType);

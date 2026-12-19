@@ -2,7 +2,7 @@ namespace Maho.Resolution;
 
 /// <summary>
 /// Enumerates all overloadable operators recognized by the Maho compiler.
-/// These map directly to library-declared interfaces decorated with <c>[OperatorFunction("...")]</c>.
+/// These map directly to library-declared traits decorated with <c>[OperatorFunction("...")]</c>.
 /// </summary>
 internal enum OperatorKind
 {
@@ -90,6 +90,12 @@ internal enum OperatorKind
     IndexerGetter,
     /// <summary>Index accessor setter (<c>x[i] = v</c>).</summary>
     IndexerSetter,
+    /// <summary>Generic compile-time indexer getter (<c>x&lt;k...&gt;</c>).</summary>
+    GenericGet,
+    /// <summary>Mutable generic compile-time indexer getter (<c>x&lt;k...&gt;</c> returning mutable reference).</summary>
+    GenericGetMut,
+    /// <summary>Generic compile-time indexer setter (<c>x&lt;k...&gt; = v</c>).</summary>
+    GenericSet,
 
     // Assignment and compound assignment operators
     /// <summary>Simple assignment (<c>=</c>).</summary>
@@ -120,45 +126,85 @@ internal enum OperatorKind
     RotateRightAssignment,
 
     // Special lifecycle, allocation, and conversion operators
-    /// <summary>Constructor operator (<c>Ctor</c> interface).</summary>
+    /// <summary>Constructor operator (<c>Ctor</c> trait).</summary>
     Constructor,
-    /// <summary>Destructor operator (<c>Destructor</c> interface).</summary>
+    /// <summary>Destructor operator (<c>Destructor</c> trait).</summary>
     Destructor,
-    /// <summary>Implicit conversion operator (<c>Implicit</c> interface).</summary>
+    /// <summary>Finalizer operator (<c>Finalizer</c> managed trait: GC-invoked on classes, scope drop on managed value types).</summary>
+    Finalizer,
+    /// <summary>Implicit conversion operator (<c>Implicit</c> trait).</summary>
     ImplicitCast,
-    /// <summary>Explicit conversion operator (<c>Explicit</c> interface).</summary>
+    /// <summary>Explicit conversion operator (<c>Explicit</c> trait).</summary>
     ExplicitCast,
-    /// <summary>Allocation/construction operator (<c>New</c> interface invoked by <c>new&lt;...&gt; T(...)</c>).</summary>
+
+    // Managed operator counterparts (declared on 'managed trait' only)
+    ManagedAddition,
+    ManagedSubtraction,
+    ManagedMultiplication,
+    ManagedDivision,
+    ManagedRemainder,
+    ManagedBitwiseAnd,
+    ManagedBitwiseOr,
+    ManagedBitwiseXor,
+    ManagedLeftShift,
+    ManagedRightShift,
+    ManagedRotateLeft,
+    ManagedRotateRight,
+    ManagedEquality,
+    ManagedInequality,
+    ManagedLessThan,
+    ManagedLessThanOrEqual,
+    ManagedGreaterThan,
+    ManagedGreaterThanOrEqual,
+    ManagedLogicalAnd,
+    ManagedLogicalOr,
+    ManagedUnaryNegation,
+    ManagedUnaryPositive,
+    ManagedLogicalNot,
+    ManagedBitwiseNot,
+    ManagedIndexerGetter,
+    ManagedIndexerSetter,
+    ManagedImplicitCast,
+    ManagedExplicitCast,
+    ManagedIterator,
+    ManagedIterable,
+    /// <summary>Managed allocation operator (<c>ManagedNew</c> managed trait invoked by <c>new&lt;...&gt; T(...)</c>).</summary>
+    ManagedNew,
+    /// <summary>Managed instance constructor operator (<c>ManagedConstructor&lt;TParams...&gt;</c> managed trait).</summary>
+    ManagedConstructor,
+    /// <summary>Managed static constructor operator (<c>ManagedStaticConstructor</c> managed trait).</summary>
+    ManagedStaticConstructor,
+    /// <summary>Allocation/construction operator (<c>New</c> trait invoked by <c>new&lt;...&gt; T(...)</c>).</summary>
     New,
-    /// <summary>Copy lifecycle operator (<c>Copy</c> interface).</summary>
+    /// <summary>Copy lifecycle operator (<c>Copy</c> trait).</summary>
     Copy,
-    /// <summary>Move lifecycle operator (<c>Move</c> interface).</summary>
+    /// <summary>Move lifecycle operator (<c>Move</c> trait).</summary>
     Move,
-    /// <summary>Callable invocation operator (<c>Callable</c> interface invoked by <c>x(args...)</c>).</summary>
+    /// <summary>Callable invocation operator (<c>Callable</c> trait invoked by <c>x(args...)</c>).</summary>
     Callable,
-    /// <summary>Mutable callable invocation operator (<c>CallableMut</c> interface invoked by <c>x(args...)</c>).</summary>
+    /// <summary>Mutable callable invocation operator (<c>CallableMut</c> trait invoked by <c>x(args...)</c>).</summary>
     CallableMut,
-    /// <summary>Single-use move callable invocation operator (<c>CallableOnce</c> interface invoked by <c>x(args...)</c>).</summary>
+    /// <summary>Single-use move callable invocation operator (<c>CallableOnce</c> trait invoked by <c>x(args...)</c>).</summary>
     CallableOnce,
-    /// <summary>Postfix unwrap operator (<c>x!</c> via <c>Unwrap&lt;TReturn&gt;</c> interface).</summary>
+    /// <summary>Postfix unwrap operator (<c>x!</c> via <c>Unwrap&lt;TReturn&gt;</c> trait).</summary>
     Unwrap,
-    /// <summary>Postfix try propagation operator (<c>x?</c> via <c>Try&lt;TReturn, TFail&gt;</c> interface).</summary>
+    /// <summary>Postfix try propagation operator (<c>x?</c> via <c>Try&lt;TReturn, TFail&gt;</c> trait).</summary>
     Try,
-    /// <summary>Collection element insertion operator (<c>Collection&lt;T...&gt;</c> interface).</summary>
+    /// <summary>Collection element insertion operator (<c>Collection&lt;T...&gt;</c> trait).</summary>
     CollectionAdd,
-    /// <summary>Collection with-initializer operator (<c>CollectionWith&lt;TArgs...&gt;</c> interface).</summary>
+    /// <summary>Collection with-initializer operator (<c>CollectionWith&lt;TArgs...&gt;</c> trait).</summary>
     CollectionWith,
-    /// <summary>Deconstruction operator (<c>Deconstruct&lt;T...&gt;</c> interface).</summary>
+    /// <summary>Deconstruction operator (<c>Deconstruct&lt;T...&gt;</c> trait).</summary>
     Deconstruct,
-    /// <summary>Mutable deconstruction operator (<c>DeconstructMut&lt;T...&gt;</c> interface).</summary>
+    /// <summary>Mutable deconstruction operator (<c>DeconstructMut&lt;T...&gt;</c> trait).</summary>
     DeconstructMut,
-    /// <summary>Iterable iterator factory operator (<c>Iterable&lt;TItem, TIterator&gt;</c> interface).</summary>
+    /// <summary>Iterable iterator factory operator (<c>Iterable&lt;TItem, TIterator&gt;</c> trait).</summary>
     Iterable,
-    /// <summary>Iterator next element advance operator (<c>Iterator&lt;TItem&gt;</c> interface).</summary>
+    /// <summary>Iterator next element advance operator (<c>Iterator&lt;TItem&gt;</c> trait).</summary>
     Iterator,
-    /// <summary>Owning dereference operator (<c>OwningDeref&lt;TReturn&gt;</c> interface).</summary>
+    /// <summary>Owning dereference operator (<c>OwningDeref&lt;TReturn&gt;</c> trait).</summary>
     OwningDeref,
-    /// <summary>Static constructor operator (<c>StaticConstructor</c> interface).</summary>
+    /// <summary>Static constructor operator (<c>StaticConstructor</c> trait).</summary>
     StaticConstructor
 }
 

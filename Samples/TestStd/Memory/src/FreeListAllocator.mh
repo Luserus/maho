@@ -1,0 +1,163 @@
+using Std;
+using Std.Runtime;
+
+namespace Std.Memory;
+
+internal struct FreeBlockHeader
+{
+    internal size: NUInt;
+    internal next: FreeBlockHeader mut*;
+}
+
+public struct FreeListAllocator : Constructor<>, Allocator
+{
+    internal backing: PageHeapAllocator;
+    internal head: MutCell<FreeBlockHeader mut*>;
+
+    func Constructor.Init(this mut&) -> ()
+    {
+        this->backing = new PageHeapAllocator();
+        this->head = unsafe { new MutCell<FreeBlockHeader mut*>(PtrFromAddressMut::<FreeBlockHeader>(0)) };
+    }
+
+    func AlignUp(value: NUInt, alignment: NUInt) -> NUInt
+    {
+        let mask: NUInt = alignment - 1;
+        return (value + mask) & ~mask;
+    }
+
+    public func Allocate(this&, size: NUInt, alignment: NUInt) -> Struct mut*
+    {
+        let mut align: NUInt = alignment;
+        let hdrAlign: NUInt = Metadata<FreeBlockHeader>.AlignOf();
+        if (align < hdrAlign)
+            align = hdrAlign;
+
+        let hdrSize: NUInt = Metadata<FreeBlockHeader>.SizeOf();
+        let mut reqSize: NUInt = size;
+        if (reqSize < hdrSize)
+            reqSize = hdrSize;
+        reqSize = FreeListAllocator.AlignUp(reqSize, hdrAlign);
+
+        unsafe
+        {
+            let headCell: MutCell<FreeBlockHeader mut*> mut* = this->head.AsCellMutPtr();
+            let mut prev: FreeBlockHeader mut* = PtrFromAddressMut::<FreeBlockHeader>(0);
+            let mut cur: FreeBlockHeader mut* = headCell->value;
+            while (cur.address != 0)
+            {
+                let baseAddr: NUInt = cur.address;
+                let alignedAddr: NUInt = FreeListAllocator.AlignUp(baseAddr, align);
+                let padding: NUInt = alignedAddr - baseAddr;
+                let totalNeeded: NUInt = padding + reqSize;
+                if (cur->size >= totalNeeded)
+                {
+                    let leftover: NUInt = cur->size - totalNeeded;
+                    let nextNode: FreeBlockHeader mut* = cur->next;
+
+                    if (padding == 0 && leftover >= hdrSize)
+                    {
+                        let split: FreeBlockHeader mut* = PtrFromAddressMut::<FreeBlockHeader>(baseAddr + reqSize);
+                        split->size = leftover;
+                        split->next = nextNode;
+                        if (prev.address == 0)
+                        {
+                            headCell->value = split;
+                        }
+                        else
+                        {
+                            prev->next = split;
+                        }
+                    }
+                    else
+                    {
+                        if (prev.address == 0)
+                        {
+                            headCell->value = nextNode;
+                        }
+                        else
+                        {
+                            prev->next = nextNode;
+                        }
+                    }
+
+                    return PtrFromAddressMut::<Struct>(alignedAddr);
+                }
+                prev = cur;
+                cur = cur->next;
+            }
+        }
+
+        return this->backing.Allocate(reqSize, align);
+    }
+
+    public func Deallocate(this&, ptr: Struct*, size: NUInt, alignment: NUInt) -> ()
+    {
+        if (ptr.address == 0)
+            return;
+
+        let hdrSize: NUInt = Metadata<FreeBlockHeader>.SizeOf();
+        let hdrAlign: NUInt = Metadata<FreeBlockHeader>.AlignOf();
+        if (size < hdrSize || (ptr.address % hdrAlign) != 0)
+            return;
+
+        unsafe
+        {
+            let headCell: MutCell<FreeBlockHeader mut*> mut* = this->head.AsCellMutPtr();
+            let node: FreeBlockHeader mut* = PtrFromAddressMut::<FreeBlockHeader>(ptr.address);
+            node->size = size;
+            node->next = PtrFromAddressMut::<FreeBlockHeader>(0);
+
+            let mut prev: FreeBlockHeader mut* = PtrFromAddressMut::<FreeBlockHeader>(0);
+            let mut cur: FreeBlockHeader mut* = headCell->value;
+            while (cur.address != 0 && cur.address < node.address)
+            {
+                prev = cur;
+                cur = cur->next;
+            }
+
+            node->next = cur;
+            if (prev.address == 0)
+            {
+                headCell->value = node;
+            }
+            else
+            {
+                prev->next = node;
+            }
+
+            if (cur.address != 0 && (node.address + node->size) == cur.address)
+            {
+                node->size = node->size + cur->size;
+                node->next = cur->next;
+            }
+
+            if (prev.address != 0 && (prev.address + prev->size) == node.address)
+            {
+                prev->size = prev->size + node->size;
+                prev->next = node->next;
+            }
+        }
+    }
+
+    public func Reallocate(this&, ptr: Struct mut*, oldSize: NUInt, newSize: NUInt, alignment: NUInt) -> Struct mut*
+    {
+        if (ptr.address == 0)
+            return this->Allocate(newSize, alignment);
+        if (newSize == 0)
+        {
+            this->Deallocate(ptr as Struct*, oldSize, alignment);
+            unsafe { return PtrFromAddressMut::<Struct>(0); }
+        }
+        if (newSize <= oldSize)
+            return ptr;
+
+        let next: Struct mut* = this->Allocate(newSize, alignment);
+        if (next.address != 0 && oldSize > 0)
+        {
+            unsafe { MemoryCopy(next, ptr as Struct*, oldSize); }
+            this->Deallocate(ptr as Struct*, oldSize, alignment);
+        }
+        return next;
+    }
+}

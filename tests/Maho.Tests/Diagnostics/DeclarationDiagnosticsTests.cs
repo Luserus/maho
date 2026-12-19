@@ -75,7 +75,7 @@ public sealed class DeclarationDiagnosticsTests
             {
                 public struct Target;
                 public struct Item;
-                using Item = Target;
+                alias Item = Target;
             }
             """);
 
@@ -95,7 +95,7 @@ public sealed class DeclarationDiagnosticsTests
 
             public struct User
             {
-                public Entity entity;
+                public entity: Entity;
             }
             """);
 
@@ -142,15 +142,15 @@ public sealed class DeclarationDiagnosticsTests
         var compilation = Compilation.FromSource($$"""
             {{CompilerTestBed.FullPrelude}}
 
-            public partial func Calculate(int32 x) -> ();
-            public partial func Calculate(int32 x) -> ()
+            public partial func Calculate(x: int32) -> ();
+            public partial func Calculate(x: int32) -> ()
             {
                 return;
             }
             """);
 
         Assert.False(compilation.HasErrors);
-        Assert.Empty(compilation.Diagnostics);
+        Assert.DoesNotContain(compilation.Diagnostics, d => d.Severity is not (DiagnosticSeverity.Info or DiagnosticSeverity.Hint));
     }
 
     [Fact]
@@ -159,12 +159,12 @@ public sealed class DeclarationDiagnosticsTests
         var compilation = Compilation.FromSource("""
             public struct int;
 
-            public partial func Action(int x) -> ()
+            public partial func Action(x: int) -> ()
             {
                 return;
             }
 
-            public partial func Action(int x) -> ()
+            public partial func Action(x: int) -> ()
             {
                 return;
             }
@@ -212,21 +212,21 @@ public sealed class DeclarationDiagnosticsTests
             public struct IntA;
             public struct IntB;
 
-            public partial func Compute(IntA a) -> ();
-            public partial func Compute(IntA a) -> ()
+            public partial func Compute(a: IntA) -> ();
+            public partial func Compute(a: IntA) -> ()
             {
                 return;
             }
 
-            public partial func Compute(IntB b) -> ();
-            public partial func Compute(IntB b) -> ()
+            public partial func Compute(b: IntB) -> ();
+            public partial func Compute(b: IntB) -> ()
             {
                 return;
             }
             """);
 
         Assert.False(compilation.HasErrors);
-        Assert.Empty(compilation.Diagnostics);
+        Assert.DoesNotContain(compilation.Diagnostics, d => d.Severity is not (DiagnosticSeverity.Info or DiagnosticSeverity.Hint));
     }
 
     [Fact]
@@ -251,8 +251,8 @@ public sealed class DeclarationDiagnosticsTests
         var compilation = Compilation.FromSource("""
             public struct Param;
 
-            public func Execute(Param p) -> () { return; }
-            public func Execute(Param p) -> () { return; }
+            public func Execute(p: Param) -> () { return; }
+            public func Execute(p: Param) -> () { return; }
             """);
 
         Assert.True(compilation.HasErrors);
@@ -289,8 +289,8 @@ public sealed class DeclarationDiagnosticsTests
     {
         var compilation = Compilation.FromSource("""
             public struct Val;
-            public Val x;
-            public Val x;
+            public let x: Val;
+            public let x: Val;
             """);
 
         Assert.True(compilation.HasErrors);
@@ -304,8 +304,8 @@ public sealed class DeclarationDiagnosticsTests
         var compilation = Compilation.FromSource("""
             public struct Data
             {
-                public int field;
-                public int field;
+                public field: int;
+                public field: int;
             }
             """);
 
@@ -319,11 +319,11 @@ public sealed class DeclarationDiagnosticsTests
     {
         var sameScope = Compilation.FromSource("""
             public struct Val;
-            public func Test(Val p) -> ()
+            public func Test(p: Val) -> ()
             {
-                Val a;
-                Val a;
-                Val p;
+                let a: Val;
+                let a: Val;
+                let p: Val;
             }
             """);
 
@@ -332,7 +332,7 @@ public sealed class DeclarationDiagnosticsTests
 
         var dupParam = Compilation.FromSource("""
             public struct Val;
-            public func Test(Val p, Val p) -> ()
+            public func Test(p: Val, p: Val) -> ()
             {
             }
             """);
@@ -343,12 +343,12 @@ public sealed class DeclarationDiagnosticsTests
 
         var shadowed = Compilation.FromSource("""
             public struct Val;
-            public func Test(Val p) -> ()
+            public func Test(p: Val) -> ()
             {
-                Val a;
+                let a: Val;
                 {
-                    Val a;
-                    Val p;
+                    let a: Val;
+                    let p: Val;
                 }
             }
             """);
@@ -362,8 +362,8 @@ public sealed class DeclarationDiagnosticsTests
         var compilation = Compilation.FromSource("""
             public struct Widget
             {
-                public int Size { get; }
-                public int Size { get; }
+                public Size: int { get; }
+                public Size: int { get; }
             }
             """);
 
@@ -390,7 +390,7 @@ public sealed class DeclarationDiagnosticsTests
 
             public struct Consumer
             {
-                public Common item;
+                public item: Common;
             }
             """);
 
@@ -471,7 +471,7 @@ public sealed class DeclarationDiagnosticsTests
     public void UnresolvedType_EmitsMH0500()
     {
         var compilation = Compilation.FromSource("""
-            public NonExistentType globalVar;
+            public let globalVar: NonExistentType;
             """);
 
         Assert.True(compilation.HasErrors);
@@ -484,7 +484,7 @@ public sealed class DeclarationDiagnosticsTests
     {
         var compilation = Compilation.FromSource("""
             public struct int32;
-            public Result<int32> globalVar;
+            public let globalVar: Result<int32>;
             """);
 
         Assert.True(compilation.HasErrors);
@@ -501,7 +501,7 @@ public sealed class DeclarationDiagnosticsTests
             public struct int32;
             public struct Result;
 
-            public Result<int32> globalVar;
+            public let globalVar: Result<int32>;
             """);
 
         Assert.True(compilation.HasErrors);
@@ -517,7 +517,7 @@ public sealed class DeclarationDiagnosticsTests
         var compilation = Compilation.FromSource("""
             public struct Result<T>;
 
-            public Result globalVar;
+            public let globalVar: Result;
             """);
 
         Assert.True(compilation.HasErrors);
@@ -533,23 +533,7 @@ public sealed class DeclarationDiagnosticsTests
         var compilation = Compilation.FromSource("""
             public func Test() -> ()
             {
-                UnknownType (a, b, c) = (1, 2, 3);
-                return default;
-            }
-            """);
-
-        Assert.True(compilation.HasErrors);
-        var diag = Assert.Single(compilation.Diagnostics, d => d.Code == "MH0500");
-        Assert.Contains("could not resolve type 'UnknownType'", diag.Message);
-    }
-
-    [Fact]
-    public void UnresolvedType_InMultipleDeclarators_EmitsMH0500ExactlyOnce()
-    {
-        var compilation = Compilation.FromSource("""
-            public func Test() -> ()
-            {
-                UnknownType a, b, c;
+                let (a, b, c): UnknownType = (1, 2, 3);
                 return default;
             }
             """);

@@ -146,24 +146,13 @@ public sealed class ModifierValidationTests
     }
 
     [Fact]
-    public void UntaggedModifier_ValidOnEnumAndUnion_Succeeds()
+    public void UntaggedModifier_ValidOnUnionOnly_Succeeds()
     {
         var compilation = Compilation.FromSource($$"""
             {{Prelude}}
 
-            public untagged enum Status
-            {
-                Active,
-                Inactive;
-
-                public func Process(untagged this&) -> () { }
-            }
-
-            public untagged union Shape
-            {
-                int32 circle;
-                int32 square;
-
+            public untagged union Shape {
+                v0: int32, v1: bool;
                 public func Describe(untagged this&) -> () { }
             }
             """);
@@ -172,19 +161,20 @@ public sealed class ModifierValidationTests
     }
 
     [Fact]
-    public void UntaggedModifier_DisallowedOnStructClassInterface_ReportsMH0128()
+    public void UntaggedModifier_DisallowedOnStructClassTraitEnum_ReportsMH0128()
     {
         var compilation = Compilation.FromSource($$"""
             {{Prelude}}
 
             public untagged struct S;
             public untagged class C;
-            public untagged interface I;
+            public untagged trait I;
+            public untagged enum E { A }
             """);
 
         Assert.True(compilation.HasErrors);
         var errors = compilation.Diagnostics.Where(d => d.Code == "MH0128" && d.Message.Contains("untagged")).ToList();
-        Assert.Equal(3, errors.Count);
+        Assert.Equal(4, errors.Count);
     }
 
     [Fact]
@@ -230,7 +220,7 @@ public sealed class ModifierValidationTests
         var compilation = Compilation.FromSource($$"""
             {{Prelude}}
 
-            public func TestFunc(untagged int32 x) -> () { }
+            public func TestFunc(x: untagged int32) -> () { }
             """);
 
         Assert.True(compilation.HasErrors);
@@ -247,10 +237,10 @@ public sealed class ModifierValidationTests
 
             public struct S
             {
-                public untagged int32 Field;
+                public Field: untagged int32;
             }
 
-            public static untagged int32 GlobalVar;
+            public static let GlobalVar: untagged int32;
             """);
 
         Assert.True(compilation.HasErrors);
@@ -259,25 +249,25 @@ public sealed class ModifierValidationTests
     }
 
     [Fact]
-    public void InterfaceAndExplicitImplVisibilityModifiers_ReportMH0128_WhileSignatureImplAllowsThem()
+    public void TraitAndExplicitImplVisibilityModifiers_ReportMH0128_WhileSignatureImplAllowsThem()
     {
         var invalid = Compilation.FromSource($$"""
             {{Prelude}}
 
-            public interface IService
+            public trait IService
             {
                 public func Run(this&) -> ();
                 internal func Helper(this&) -> ();
-                public int32 Value { public get; }
+                public Value: int32 { public get; }
             }
 
             public struct Impl : IService
             {
-                private int32 val;
+                private val: int32;
 
                 public func IService.Run(this&) -> () { }
                 internal func IService.Helper(this&) -> () { }
-                public int32 IService.Value { protected get { return this.val; } }
+                public IService.Value: int32 { protected get { return this.val; } }
             }
             """);
 
@@ -288,18 +278,18 @@ public sealed class ModifierValidationTests
         var validSignatureImpl = Compilation.FromSource($$"""
             {{Prelude}}
 
-            public interface IService
+            public trait IService
             {
                 func Run(this&) -> ();
-                int32 Value { get; }
+                Value: int32 { get; }
             }
 
             public struct Impl : IService
             {
-                private int32 val;
+                private val: int32;
 
                 public func Run(this&) -> () { }
-                public int32 Value { public get { return this.val; } }
+                public Value: int32 { public get { return this.val; } }
             }
             """);
 

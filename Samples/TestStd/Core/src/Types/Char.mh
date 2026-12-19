@@ -1,0 +1,35 @@
+namespace Std;
+
+[IntrinsicType("Char")]
+public struct Char : Equality<Bool, Char>,
+              Inequality<Bool, Char>,
+              LessThan<Bool, Char>,
+              LessThanOrEqual<Bool, Char>,
+              GreaterThan<Bool, Char>,
+              GreaterThanOrEqual<Bool, Char>,
+              ExplicitCast<UInt32>
+{
+    [IntrinsicFunction("Char.Equality(Char, Char)")]
+    func Equality.Equality(this, rhs: Char) -> Bool;
+
+    [IntrinsicFunction("Char.Inequality(Char, Char)")]
+    func Inequality.Inequality(this, rhs: Char) -> Bool;
+
+    [IntrinsicFunction("Char.LessThan(Char, Char)")]
+    func LessThan.LessThan(this, rhs: Char) -> Bool;
+
+    [IntrinsicFunction("Char.LessThanOrEqual(Char, Char)")]
+    func LessThanOrEqual.LessThanOrEqual(this, rhs: Char) -> Bool;
+
+    [IntrinsicFunction("Char.GreaterThan(Char, Char)")]
+    func GreaterThan.GreaterThan(this, rhs: Char) -> Bool;
+
+    [IntrinsicFunction("Char.GreaterThanOrEqual(Char, Char)")]
+    func GreaterThanOrEqual.GreaterThanOrEqual(this, rhs: Char) -> Bool;
+
+    [IntrinsicFunction("Char.Cast<UInt32>()")]
+    func ExplicitCast.Cast(this&) -> UInt32;
+
+    [IntrinsicFunction("Char.<c>")]
+    public literal c(v: char);
+}

@@ -13,7 +13,7 @@
     Compiles for a specific platform target (e.g. linux-arm64, win-x64, osx-arm64).
 
 .PARAMETER SingleFile
-    Packages the toolchain for distribution using shared runtime in maho/runtime and miryo/runtime.
+    Produces self-contained trimmed NativeAOT executables (no bundled .NET runtime, no JIT).
 
 .PARAMETER Debug
     Builds with Debug configuration and emits PDB symbol files.
@@ -124,9 +124,23 @@ function Publish-Target([string]$rid, [string]$outDir) {
     $serverMgrArgs = @($baseArgs)
 
     if ($SingleFile) {
-        $binArgs += @("-r", $rid, "--no-self-contained", "-p:PublishSingleFile=true", "-p:AppHostRelativeDotNet=runtime")
-        $toolsArgs += @("-r", $rid, "--no-self-contained", "-p:PublishSingleFile=true", "-p:AppHostRelativeDotNet=../../runtime")
-        $serverMgrArgs += @("-r", $rid, "--no-self-contained", "-p:PublishSingleFile=true", "-p:AppHostRelativeDotNet=../runtime")
+        $currentHostRid = Get-HostRid
+        if ($rid -ne $currentHostRid) {
+            throw "NativeAOT (-SingleFile) currently requires target RID '$rid' to match host RID '$currentHostRid'. Build on the target OS/architecture, or omit -SingleFile for framework-dependent cross-platform output."
+        }
+        $aotArgs = @(
+            "-r", $rid,
+            "--self-contained",
+            "-p:PublishAot=true",
+            "-p:TrimMode=full",
+            "-p:OptimizationPreference=Speed",
+            "-p:InvariantGlobalization=true",
+            "-p:StripSymbols=true",
+            "-p:UseSystemResourceKeys=true"
+        )
+        $binArgs += $aotArgs
+        $toolsArgs += $aotArgs
+        $serverMgrArgs += $aotArgs
     }
     elseif ($rid) {
         $binArgs += @("-r", $rid, "--no-self-contained")
@@ -147,6 +161,15 @@ function Publish-Target([string]$rid, [string]$outDir) {
         if (-not (Test-Path $d)) {
             New-Item -ItemType Directory -Path $d -Force | Out-Null
         }
+    }
+
+    if ($SingleFile) {
+        # Remove stale managed DLLs and bundled runtime directories from prior non-AOT builds.
+        if (Test-Path $mahoRuntimeDir) { Remove-Item -Path $mahoRuntimeDir -Recurse -Force }
+        if (Test-Path $miryoRuntimeDir) { Remove-Item -Path $miryoRuntimeDir -Recurse -Force }
+        Get-ChildItem -Path $miryoDir -Include *.dll, *.runtimeconfig.json -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+        Get-ChildItem -Path $toolsDir -Include *.dll, *.runtimeconfig.json -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+        Get-ChildItem -Path $serverDir -Include *.runtimeconfig.json, server-manager.dll -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
     }
 
     # 1. Publish miryo tools: miryo and miryo-update into miryo/
@@ -188,40 +211,7 @@ function Publish-Target([string]$rid, [string]$outDir) {
 "@
     Set-Content -Path (Join-Path $compilerDir "manifest.json") -Value $compilerManifest
 
-    # 4. If in distribution mode (-s), deploy shared runtime to both runtime directories
-    if ($SingleFile) {
-        Write-Host "    -> Deploying shared runtime into $mahoRuntimeDir and $miryoRuntimeDir..."
-        $dotnetPath = (Get-Command dotnet -ErrorAction SilentlyContinue).Source
-        if (-not $dotnetPath) {
-            if (Test-Path "/home/luserus/Runtimes/dotnet/dotnet") {
-                $dotnetPath = "/home/luserus/Runtimes/dotnet/dotnet"
-            }
-        }
-        if ($dotnetPath) {
-            $dotnetDir = Split-Path $dotnetPath -Parent
-            $hostSrc = Join-Path $dotnetDir "host"
-            $sharedAppSrc = Join-Path $dotnetDir "shared\Microsoft.NETCore.App"
-            $dotnetExe = Join-Path $dotnetDir "dotnet.exe"
-            $dotnetBin = Join-Path $dotnetDir "dotnet"
-
-            foreach ($rdir in @($mahoRuntimeDir, $miryoRuntimeDir)) {
-                $sharedDir = Join-Path $rdir "shared"
-                if (-not (Test-Path $sharedDir)) { New-Item -ItemType Directory -Path $sharedDir -Force | Out-Null }
-                if (Test-Path $hostSrc) {
-                    Copy-Item -Path $hostSrc -Destination $rdir -Recurse -Force
-                }
-                if (Test-Path $sharedAppSrc) {
-                    Copy-Item -Path $sharedAppSrc -Destination $sharedDir -Recurse -Force
-                }
-                if (Test-Path $dotnetExe) {
-                    Copy-Item -Path $dotnetExe -Destination $rdir -Force
-                }
-                elseif (Test-Path $dotnetBin) {
-                    Copy-Item -Path $dotnetBin -Destination $rdir -Force
-                }
-            }
-        }
-    }
+    # 4. NativeAOT (-SingleFile) executables are self-contained and require no bundled .NET runtime.
 
     # 5. Publish server components: MahoServer.dll and server-manager into maho/server/
     dotnet publish "$ServerProject" -c $config -o "$serverDir" @baseArgs --nologo -v q
@@ -279,7 +269,7 @@ gitignore = "target/\nbin/\nobj/\n"
     Set-Content -Path (Join-Path $miryoDir "miryo.config") -Value $configContent
 
     if (-not $Debug) {
-        Get-ChildItem -Path $outDir -Include *.deps.json, *.pdb -Recurse -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+        Get-ChildItem -Path $outDir -Include *.deps.json, *.pdb, *.dbg -Recurse -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
     }
 }
 

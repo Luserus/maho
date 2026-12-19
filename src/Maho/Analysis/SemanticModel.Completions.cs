@@ -59,7 +59,7 @@ public sealed partial class SemanticModel
         if (ExpressionResolutionPass.TryResolveIndirectMemberAccessOperator(
                 context, currentType, out var mutReturnType, out _, OperatorKind.IndirectMemberAccessMut))
         {
-            targetType = ExpressionResolutionPass.UnwrapArrowReturnType(mutReturnType);
+            targetType = ExpressionResolutionPass.UnwrapArrowReturnType(mutReturnType, currentType);
             if (!targetType.IsError && !targetType.IsUnresolved)
                 return true;
         }
@@ -67,6 +67,12 @@ public sealed partial class SemanticModel
         if (currentType.SpecialType is ReferenceSemanticType refSem)
         {
             targetType = refSem.ElementType;
+            return !targetType.IsError && !targetType.IsUnresolved;
+        }
+
+        if (currentType.SpecialType is ManagedReferenceSemanticType mrefSem)
+        {
+            targetType = mrefSem.ElementType;
             return !targetType.IsError && !targetType.IsUnresolved;
         }
 
@@ -106,7 +112,9 @@ public sealed partial class SemanticModel
         if (!isStaticAccess)
             ownerType = NormalizeIndirectIntrinsicType(context, ownerType);
 
-        var handle = context.GetType(ownerType);
+        var handle = ownerType.Handle is { Kind: SymbolKind.GenericParameter } gpH
+            ? gpH
+            : context.GetType(ownerType);
         if (!handle.HasValue)
             return false;
 
@@ -140,7 +148,9 @@ public sealed partial class SemanticModel
         };
         foreach (var baseType in baseTypes)
         {
-            if (baseType.Handle is { } bh && TypeRef.IsInterfaceHandle(context.UnwrapAlias(bh), context))
+            if (baseType.Handle is { } bh &&
+                TypeRef.IsTraitHandle(context.UnwrapAlias(bh), context) &&
+                unwrappedH.Kind != SymbolKind.GenericParameter)
                 continue;
             var subBase = typeArgs.Count > 0 ? baseType.Substitute(typeArgs) : baseType;
             if (TryResolveMemberTypeOn(subBase, isStaticAccess, memberName, currentType, currentExtension, out memberSymbol, out memberType, out memberIsStatic, visitedTypes, visitedDerefTypes, derefDepth))
@@ -206,7 +216,7 @@ public sealed partial class SemanticModel
         }
 
         if (sym is PropertySymbol p &&
-            !p.Flags.HasFlag(FunctionFlags.InterfaceScoped) && p.ExplicitInterfaceName is null &&
+            !p.Flags.HasFlag(FunctionFlags.TraitScoped) && p.ExplicitTraitName is null &&
             p.Flags.HasFlag(FunctionFlags.Static) == isStaticAccess &&
             VisibilityAnalysisPass.IsSymbolAccessibleFrom(context, p, currentType, currentExtension))
         {
@@ -215,7 +225,7 @@ public sealed partial class SemanticModel
         }
 
         if (sym is MethodSymbol m &&
-            !m.Flags.HasFlag(FunctionFlags.InterfaceScoped) && m.ExplicitInterfaceName is null &&
+            !m.Flags.HasFlag(FunctionFlags.TraitScoped) && m.ExplicitTraitName is null &&
             m.Flags.HasFlag(FunctionFlags.Static) == isStaticAccess &&
             VisibilityAnalysisPass.IsSymbolAccessibleFrom(context, m, currentType, currentExtension))
         {
@@ -270,9 +280,24 @@ public sealed partial class SemanticModel
 
         if (chain.Count == 1)
         {
+            if (chain[0] == "self")
+            {
+                var selfType = context.ResolveEnclosingSelfType(cursorScope, default, out _, out _);
+                if (!selfType.IsError && !selfType.IsUnresolved)
+                {
+                    typeRef = selfType;
+                    return true;
+                }
+            }
+
             var part = new SymbolPart(chain[0]);
             foreach (var sym in cursorScope.GetTypeSymbols(part))
             {
+                if (sym is GenericParameterSymbol)
+                {
+                    typeRef = TypeRef.Resolved(ResolutionContext.GetHandle(sym));
+                    return true;
+                }
                 if (sym is TypeSymbol or NestedTypeSymbol or AliasSymbol &&
                     VisibilityAnalysisPass.IsSymbolAccessibleFrom(context, sym, currentType, currentExtension))
                 {
@@ -395,7 +420,7 @@ public sealed partial class SemanticModel
     private void AddTypeMemberCompletions(
         TypeRef type,
         bool isStaticAccess,
-        bool isExplicitInterfaceAccess,
+        bool isExplicitTraitAccess,
         SymbolHandle? currentType,
         ExtensionSymbol? currentExtension,
         List<CompletionItemInfo> results,
@@ -409,11 +434,37 @@ public sealed partial class SemanticModel
         if (type.IsError || type.IsUnresolved)
             return;
 
+        if (!isStaticAccess && !isExplicitTraitAccess && type.SpecialType is TupleSemanticType tupleSem)
+        {
+            bool hasNamed = tupleSem.Elements.Any(static e => e.Name is not null);
+            if (hasNamed)
+            {
+                foreach (var elem in tupleSem.Elements)
+                {
+                    if (elem.Name is { } elemName && seen.Add(elemName))
+                        results.Add(new CompletionItemInfo(elemName, "field", elem.Type.ToDisplayString(context)));
+                }
+            }
+            else
+            {
+                for (int i = 0; i < tupleSem.Elements.Count; i++)
+                {
+                    string itemName = $"item{i + 1}";
+                    if (seen.Add(itemName))
+                        results.Add(new CompletionItemInfo(itemName, "field", tupleSem.Elements[i].Type.ToDisplayString(context)));
+                }
+            }
+        }
+
         var rawType = type;
-        if (!isStaticAccess && !isExplicitInterfaceAccess)
+        if (!isStaticAccess && !isExplicitTraitAccess)
             type = NormalizeIndirectIntrinsicType(context, type);
 
-        var handle = context.GetType(type);
+        SymbolHandle? handle = type.SpecialType is SelfSemanticType selfSem && selfSem.TraitHandle != default
+            ? selfSem.TraitHandle
+            : type.Handle is { Kind: SymbolKind.GenericParameter } gpH
+                ? gpH
+                : context.GetType(type);
         if (!handle.HasValue)
             return;
 
@@ -426,15 +477,15 @@ public sealed partial class SemanticModel
         if (ownerSym is null)
             return;
 
-        bool isInterfaceOwner = ownerSym is TypeSymbol { TypeKind: Resolution.TypeKind.Interface }
-            or NestedTypeSymbol { TypeKind: Resolution.TypeKind.Interface };
-        bool allowInterfaceMethods = isExplicitInterfaceAccess || isInterfaceOwner || unwrappedH.Kind == SymbolKind.GenericParameter;
+        bool isTraitOwner = ownerSym is TypeSymbol { TypeKind: Resolution.TypeKind.Trait }
+            or NestedTypeSymbol { TypeKind: Resolution.TypeKind.Trait };
+        bool allowTraitMethods = isExplicitTraitAccess || isTraitOwner || unwrappedH.Kind == SymbolKind.GenericParameter;
 
         var typeArgs = BuildGenericSubstitutionsForType(ownerSym, type);
         var ownerScope = ownerSym.EnclosingScope.GetChildScope(unwrappedH) ?? ownerSym.EnclosingScope;
 
         foreach (var sym in ownerScope.Symbols.Values)
-            AddMemberSymbolCompletion(sym, isStaticAccess, allowInterfaceMethods, currentType, currentExtension, typeArgs, results, seen);
+            AddMemberSymbolCompletion(sym, isStaticAccess, allowTraitMethods, currentType, currentExtension, typeArgs, results, seen);
 
         // Include enum variants directly owned by enum / sum types on static type access
         if (isStaticAccess)
@@ -471,7 +522,7 @@ public sealed partial class SemanticModel
             }
         }
 
-        // Base types (skip interface bases on concrete types unless viewing explicitly as interface)
+        // Base types (skip trait bases on concrete types unless viewing explicitly as trait)
         IReadOnlyList<TypeRef> baseTypes = ownerSym switch
         {
             TypeSymbol ts => ts.BaseTypes,
@@ -482,20 +533,20 @@ public sealed partial class SemanticModel
         foreach (var baseType in baseTypes)
         {
             if (baseType.Handle is { } bh &&
-                TypeRef.IsInterfaceHandle(context.UnwrapAlias(bh), context) &&
-                !isExplicitInterfaceAccess &&
-                !isInterfaceOwner &&
+                TypeRef.IsTraitHandle(context.UnwrapAlias(bh), context) &&
+                !isExplicitTraitAccess &&
+                !isTraitOwner &&
                 unwrappedH.Kind != SymbolKind.GenericParameter)
             {
                 continue;
             }
 
             var subBase = typeArgs.Count > 0 ? baseType.Substitute(typeArgs) : baseType;
-            AddTypeMemberCompletions(subBase, isStaticAccess, isExplicitInterfaceAccess, currentType, currentExtension, results, seen, visitedTypes, visitedDerefTypes, derefDepth);
+            AddTypeMemberCompletions(subBase, isStaticAccess, isExplicitTraitAccess, currentType, currentExtension, results, seen, visitedTypes, visitedDerefTypes, derefDepth);
         }
 
-        // Matching extensions (filtered by extension visibility & explicit-interface hiding)
-        if (!isExplicitInterfaceAccess)
+        // Matching extensions (filtered by extension visibility & explicit-trait hiding)
+        if (!isExplicitTraitAccess)
         {
             foreach (var ext in context.ExtensionSymbols)
             {
@@ -512,18 +563,18 @@ public sealed partial class SemanticModel
 
                 var extScope = ext.Scope;
                 foreach (var sym in extScope.Symbols.Values)
-                    AddMemberSymbolCompletion(sym, isStaticAccess, allowInterfaceMethods: false, currentType, currentExtension, extArgs, results, seen);
+                    AddMemberSymbolCompletion(sym, isStaticAccess, allowTraitMethods: false, currentType, currentExtension, extArgs, results, seen);
             }
         }
 
         // Bounded Arrow / ArrowMut / owning-indirection auto-deref forwarding
-        if (!isStaticAccess && !isExplicitInterfaceAccess && derefDepth < 16)
+        if (!isStaticAccess && !isExplicitTraitAccess && derefDepth < 16)
         {
             visitedDerefTypes ??= [];
             if (visitedDerefTypes.Add(rawType) &&
                 TryResolveArrowDerefTarget(context, rawType, out var targetType))
             {
-                AddTypeMemberCompletions(targetType, isStaticAccess: false, isExplicitInterfaceAccess: false, currentType, currentExtension, results, seen, visitedTypes: null, visitedDerefTypes, derefDepth + 1);
+                AddTypeMemberCompletions(targetType, isStaticAccess: false, isExplicitTraitAccess: false, currentType, currentExtension, results, seen, visitedTypes: null, visitedDerefTypes, derefDepth + 1);
             }
         }
     }
@@ -577,11 +628,11 @@ public sealed partial class SemanticModel
         return subs;
     }
 
-    /// <summary> Filters and formats a single type member symbol into completion results if visible and matching static/interface rules. </summary>
+    /// <summary> Filters and formats a single type member symbol into completion results if visible and matching static/trait rules. </summary>
     private void AddMemberSymbolCompletion(
         Symbol sym,
         bool isStaticAccess,
-        bool allowInterfaceMethods,
+        bool allowTraitMethods,
         SymbolHandle? currentType,
         ExtensionSymbol? currentExtension,
         Dictionary<SymbolHandle, TypeRef> typeArgs,
@@ -592,9 +643,9 @@ public sealed partial class SemanticModel
 
         if (sym is MethodSymbol m)
         {
-            if (m.Name.Text == "Construct")
+            if (ResolutionContext.IsConstructorMethod(context, m))
                 return;
-            if (!allowInterfaceMethods && (m.Flags.HasFlag(FunctionFlags.InterfaceScoped) || m.ExplicitInterfaceName is not null))
+            if (!allowTraitMethods && (m.Flags.HasFlag(FunctionFlags.TraitScoped) || m.ExplicitTraitName is not null))
                 return;
             if (m.Flags.HasFlag(FunctionFlags.Static) != isStaticAccess)
                 return;
@@ -607,7 +658,7 @@ public sealed partial class SemanticModel
 
         if (sym is PropertySymbol p)
         {
-            if (!allowInterfaceMethods && (p.Flags.HasFlag(FunctionFlags.InterfaceScoped) || p.ExplicitInterfaceName is not null))
+            if (!allowTraitMethods && (p.Flags.HasFlag(FunctionFlags.TraitScoped) || p.ExplicitTraitName is not null))
                 return;
             if (p.Flags.HasFlag(FunctionFlags.Static) != isStaticAccess)
                 return;
@@ -631,7 +682,7 @@ public sealed partial class SemanticModel
             return;
         }
 
-        if (isStaticAccess && sym is ConstantSymbol or NestedTypeSymbol or EnumVariantSymbol)
+        if (isStaticAccess && sym is ConstantSymbol or NestedTypeSymbol or EnumVariantSymbol or AliasSymbol)
         {
             if (!VisibilityAnalysisPass.IsSymbolAccessibleFrom(context, sym, currentType, currentExtension))
                 return;
@@ -772,8 +823,8 @@ public sealed partial class SemanticModel
 
         var typeRef = TypeRef.Resolved(th);
         if (!isStaticContext)
-            AddTypeMemberCompletions(typeRef, isStaticAccess: false, isExplicitInterfaceAccess: false, currentType, currentExtension, results, seen);
-        AddTypeMemberCompletions(typeRef, isStaticAccess: true, isExplicitInterfaceAccess: false, currentType, currentExtension, results, seen);
+            AddTypeMemberCompletions(typeRef, isStaticAccess: false, isExplicitTraitAccess: false, currentType, currentExtension, results, seen);
+        AddTypeMemberCompletions(typeRef, isStaticAccess: true, isExplicitTraitAccess: false, currentType, currentExtension, results, seen);
     }
 
     /// <summary>
@@ -820,19 +871,13 @@ public sealed partial class SemanticModel
             }
         }
 
-        if (!string.IsNullOrEmpty(context.ModuleName) && seen.Add(context.ModuleName))
-            results.Add(new CompletionItemInfo(context.ModuleName, "module", $"module {context.ModuleName}"));
-
-        foreach (var aliasName in context.ExternAliasesByName.Keys)
+        for (Scope? s = cursorScope; s is not null; s = s.Parent)
         {
-            if (seen.Add(aliasName))
-                results.Add(new CompletionItemInfo(aliasName, "module", $"extern {aliasName}"));
-        }
-
-        foreach (var modName in context.ModulesByName.Keys)
-        {
-            if (seen.Add(modName))
-                results.Add(new CompletionItemInfo(modName, "module", $"module {modName}"));
+            foreach (var aliasName in s.ExternModuleAliases.Keys)
+            {
+                if (seen.Add(aliasName))
+                    results.Add(new CompletionItemInfo(aliasName, "module", $"extern {aliasName}"));
+            }
         }
 
         // Local type / generic parameters in enclosing scopes (e.g. generic function type parameters <T>)
@@ -849,28 +894,19 @@ public sealed partial class SemanticModel
         }
     }
 
-    /// <summary> Returns the root module and all referenced module contexts available for completion lookup. </summary>
+    /// <summary> Returns the root module and all global-visible referenced module contexts available for completion lookup. </summary>
     private static IEnumerable<ResolutionContext> GetAllSearchModules(ResolutionContext root) =>
-        root.GetAllModules();
+        root.GetGlobalModules();
 
-    /// <summary> Resolves a <c>::</c> qualifier (<c>global</c>, extern alias, or module name) to matching module contexts. </summary>
+    /// <summary> Resolves a <c>::</c> qualifier (<c>global</c> or active <c>extern alias</c>) to matching module contexts. </summary>
     private static IEnumerable<ResolutionContext> ResolveCompletionModuleTargets(ResolutionContext context, string qualifier)
     {
         if (string.Equals(qualifier, "global", StringComparison.Ordinal))
-            return context.GetAllModules();
+            return context.GetGlobalModules();
 
         var matches = new List<ResolutionContext>();
         if (context.ExternAliasesByName.TryGetValue(qualifier, out var extMod))
-        {
             matches.Add(extMod.SourceContext);
-            return matches;
-        }
-
-        if (!string.IsNullOrEmpty(context.ModuleName) && string.Equals(qualifier, context.ModuleName, StringComparison.Ordinal))
-            matches.Add(context);
-
-        if (context.ModulesByName.TryGetValue(qualifier, out var namedMods))
-            matches.AddRange(namedMods.Select(m => m.SourceContext));
 
         return matches;
     }
@@ -890,12 +926,31 @@ public sealed partial class SemanticModel
 
         if (SyntaxTree.Root is CompilationUnit unit)
         {
+            var activeAliases = new HashSet<string>(
+                unit.ExternUsings.Select(eu => eu.AliasName.ToString() ?? ""),
+                StringComparer.Ordinal);
             foreach (var usingDir in unit.Usings)
             {
-                var parts = ExtractNameParts(usingDir.Namespace);
+                if (usingDir.Namespace is ScopeQualifiedName sqnUsing)
+                {
+                    var parts = ExtractNameParts(sqnUsing.MemberName);
+                    IEnumerable<ResolutionContext> targets = sqnUsing.Qualifier.MatchingKind == MatchingKeywordKind.Global
+                        ? searchMods
+                        : activeAliases.Contains(sqnUsing.Qualifier.Value)
+                            ? ResolveCompletionModuleTargets(context, sqnUsing.Qualifier.Value)
+                            : [];
+                    foreach (var mod in targets)
+                    {
+                        if (WalkNamespaceNode(mod.GlobalNamespace, parts) is { } usedNs && yieldSet.Add(usedNs))
+                            yield return usedNs;
+                    }
+                    continue;
+                }
+
+                var plainParts = ExtractNameParts(usingDir.Namespace);
                 foreach (var mod in searchMods)
                 {
-                    if (WalkNamespaceNode(mod.GlobalNamespace, parts) is { } usedNs && yieldSet.Add(usedNs))
+                    if (WalkNamespaceNode(mod.GlobalNamespace, plainParts) is { } usedNs && yieldSet.Add(usedNs))
                         yield return usedNs;
                 }
             }
@@ -928,14 +983,14 @@ public sealed partial class SemanticModel
     private static void AddCompletionKeywords(bool inTypePosition, List<CompletionItemInfo> results, HashSet<string> seen)
     {
         string[] keywords = inTypePosition
-            ? ["mut", "dyn", "derive", "func", "global"]
+            ? ["mut", "dyn", "derive", "func", "global", "self"]
             : [
-                "func", "struct", "class", "interface", "enum", "union", "extension", "alias", "const",
+                "func", "struct", "class", "trait", "enum", "union", "extension", "alias", "const",
                 "macro", "procmacro",
-                "if", "else", "match", "return", "yield", "let", "mut", "var", "global",
-                "while", "for", "in", "break", "continue", "using", "namespace",
-                "new", "as", "where", "public", "private", "internal", "protected", "static",
-                "true", "false", "null"
+                "if", "else", "match", "return", "yield", "let", "mut", "global", "self",
+                "while", "for", "in", "using", "namespace",
+                "new", "as", "where", "public", "private", "internal", "protected",
+                "true", "false", "null", "default"
             ];
 
         foreach (var kw in keywords)
@@ -985,7 +1040,11 @@ public sealed partial class SemanticModel
                 results.Add(new CompletionItemInfo(label, TypeKindToCompletionKind(nt.TypeKind), ResolutionContext.GetQualifiedSymbolName(nt, context, includeModule: true), doc));
                 break;
             case AliasSymbol a:
-                results.Add(new CompletionItemInfo(label, "struct", a.Target.ToDisplayString(context), doc));
+                results.Add(new CompletionItemInfo(
+                    label,
+                    "type",
+                    a.IsAbstractAssociatedType ? $"alias {a.Name.Text}" : a.Target.ToDisplayString(context),
+                    doc));
                 break;
             case GenericParameterSymbol gp:
                 results.Add(new CompletionItemInfo(label, "typeParameter", label, doc));
@@ -1201,7 +1260,7 @@ public sealed partial class SemanticModel
     private static string TypeKindToCompletionKind(Resolution.TypeKind kind) => kind switch
     {
         Resolution.TypeKind.Class => "class",
-        Resolution.TypeKind.Interface => "interface",
+        Resolution.TypeKind.Trait => "trait",
         Resolution.TypeKind.Enum => "enum",
         Resolution.TypeKind.Union => "union",
         _ => "struct"
@@ -1279,11 +1338,6 @@ public sealed partial class SemanticModel
                 return new HoverInfo(qSpan, "global", null, null);
             if (context.ExternAliasesByName.TryGetValue(q.Value, out var extMod))
                 return new HoverInfo(qSpan, $"extern {q.Value} -> module {extMod.SourceContext.ModuleName}", null, null);
-            if ((!string.IsNullOrEmpty(context.ModuleName) && string.Equals(q.Value, context.ModuleName, StringComparison.Ordinal)) ||
-                (context.ModulesByName.TryGetValue(q.Value, out var namedMods) && namedMods.Count > 0))
-            {
-                return new HoverInfo(qSpan, $"module {q.Value}", null, null);
-            }
             return null;
         }
 
@@ -1498,7 +1552,7 @@ public sealed partial class SemanticModel
             {
                 if (FindDeclaredSymbol(vd) is { } declSym && TryGetSymbolValueType(declSym, out var symT) && !symT.IsInferred && !symT.IsLiteral)
                     return symT;
-                if (NodeSymbols.TryGetValue(vd.Type, out var typeH))
+                if (vd.Type is not null && NodeSymbols.TryGetValue(vd.Type, out var typeH))
                     return TypeRef.Resolved(typeH);
             }
             else if (anc is AssignmentExpression assign &&

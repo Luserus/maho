@@ -7,7 +7,7 @@ internal sealed class PropertySymbol : Symbol
 {
     public bool HasBacking { get; internal set; }
     public SymbolHandle? Parent { get; }
-    public SymbolName? ExplicitInterfaceName { get; internal set; }
+    public SymbolName? ExplicitTraitName { get; internal set; }
     public FunctionFlags Flags { get; internal set; }
     public SymbolHandle? BackingField { get; internal set; }
     public string? IntrinsicSignature { get; internal set; }

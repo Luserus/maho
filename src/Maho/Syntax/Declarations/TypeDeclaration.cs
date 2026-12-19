@@ -17,8 +17,6 @@ internal sealed class TypeDeclaration : SyntaxNode
     public NamedSyntax Name { get; }
     /// <summary> Optional discriminant type for enums specified via 'with &lt;Type&gt;'. </summary>
     public TypeSyntax? DiscriminantType { get; }
-    /// <summary> Constituent types for union declarations, e.g. (A | B | C). </summary>
-    public SeparatedSyntaxList<TypeSyntax>? UnionConstituents { get; }
     /// <summary> Body or terminator for the declaration. </summary>
     public TypeBaseClause? Base { get; }
     public IReadOnlyList<TypeConstraintClause> Constraints { get; }
@@ -34,8 +32,7 @@ internal sealed class TypeDeclaration : SyntaxNode
         TypeBaseClause? @base,
         IReadOnlyList<TypeConstraintClause> constraints,
         TypeBody body,
-        TypeSyntax? discriminantType = null,
-        SeparatedSyntaxList<TypeSyntax>? unionConstituents = null)
+        TypeSyntax? discriminantType = null)
     {
         Attributes = attributes;
         Modifiers = modifiers;
@@ -46,6 +43,5 @@ internal sealed class TypeDeclaration : SyntaxNode
         Constraints = constraints;
         Body = body;
         DiscriminantType = discriminantType;
-        UnionConstituents = unionConstituents;
     }
 }

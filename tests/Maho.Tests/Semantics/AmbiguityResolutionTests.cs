@@ -4,15 +4,15 @@ public sealed class AmbiguityResolutionTests
 {
     private const string Prelude = """
         [IntrinsicType("Layout")]
-        public interface Layout;
+        public trait Layout;
         [IntrinsicType("Sized")]
-        public interface Sized : Layout;
+        public trait Sized : Layout;
         [IntrinsicType("Unsized")]
-        public interface Unsized : Layout;
+        public trait Unsized : Layout;
 
-        intrinsic attribute IntrinsicType(Str& name);
-        intrinsic attribute IntrinsicFunction(Str& signature);
-        intrinsic attribute OperatorFunction(Str& name);
+        intrinsic attribute IntrinsicType(name: Str&);
+        intrinsic attribute IntrinsicFunction(signature: Str&);
+        intrinsic attribute OperatorFunction(name: Str&);
 
         [IntrinsicType("UInt8")]
         public struct uint8;
@@ -29,7 +29,7 @@ public sealed class AmbiguityResolutionTests
         [IntrinsicType("Metadata")]
         public struct Metadata<T> where T : Layout;
 
-        public unsealed interface Arrow<TReturn>
+        public unsealed trait Arrow<TReturn>
         {
             [OperatorFunction("IndirectMemberAccess")]
             func Arrow(this&) -> TReturn;
@@ -38,8 +38,8 @@ public sealed class AmbiguityResolutionTests
         [IntrinsicType("Reference")]
         public struct Reference<T> : Arrow<T&> where T : Layout
         {
-            nuint raw;
-            Metadata<T> metadata;
+            raw: nuint;
+            metadata: Metadata<T>;
 
             [IntrinsicFunction("Reference.Arrow()")]
             func Arrow.Arrow(this&) -> T&;
@@ -48,54 +48,51 @@ public sealed class AmbiguityResolutionTests
         [IntrinsicType("Str")]
         public struct Str
         {
-            uint8[] data;
+            data: uint8[];
         }
 
         [IntrinsicType("Pointer")]
         public struct Pointer<T> where T : Layout
         {
-            nuint addr;
-            Metadata<T> metadata;
+            addr: nuint;
+            metadata: Metadata<T>;
         }
 
-        [IntrinsicType("ValueType")]
-        public struct ValType;
-
         [IntrinsicType("Struct")]
-        public struct Struct : ValType;
+        public struct Struct;
 
-        public interface Callable<TReturn, TParams...>
+        public trait Callable<TReturn, TParams...>
         {
             [OperatorFunction("Callable")]
-            func Invoke(this&, TParams args) -> TReturn;
+            func Invoke(this&, args: TParams) -> TReturn;
         }
 
         [IntrinsicType("Function")]
-        public struct Function<TReturn, TParams...> : ValType, Callable<TReturn, TParams...>
+        public struct Function<TReturn, TParams...> : Callable<TReturn, TParams...>
         {
-            nuint codeAddress;
+            codeAddress: nuint;
             [IntrinsicFunction("Function.Invoke(TParams...)")]
-            func Callable.Invoke(this&, TParams args) -> TReturn;
+            func Callable.Invoke(this&, args: TParams) -> TReturn;
         }
 
         public closed struct Base
         {
-            public Int32 id;
+            public id: Int32;
         }
 
         public closed struct MiddleA : Base
         {
-            public Int32 priority;
+            public priority: Int32;
         }
 
         public closed struct MiddleB : Base
         {
-            public Int32 priority;
+            public priority: Int32;
         }
 
         public struct Derived : MiddleA, MiddleB
         {
-            public Int32 d;
+            public d: Int32;
         }
         """;
 
@@ -103,7 +100,7 @@ public sealed class AmbiguityResolutionTests
     public void SiblingMemberCollision_DirectAccess_ReportsMH0556()
     {
         var source = Prelude + """
-            public func Test(Derived d) -> Int32
+            public func Test(d: Derived) -> Int32
             {
                 return d.priority;
             }
@@ -122,12 +119,12 @@ public sealed class AmbiguityResolutionTests
     public void SiblingMemberCollision_DisambiguateViaAs_Succeeds()
     {
         var source = Prelude + """
-            public func TestA(Derived& d) -> Int32
+            public func TestA(d: Derived&) -> Int32
             {
                 return (d as MiddleA&)->priority;
             }
 
-            public func TestB(Derived& d) -> Int32
+            public func TestB(d: Derived&) -> Int32
             {
                 return (d as dyn MiddleB&)->priority;
             }
@@ -141,7 +138,7 @@ public sealed class AmbiguityResolutionTests
     public void SharedRootMember_DiamondInheritance_ResolvesUnambiguously()
     {
         var source = Prelude + """
-            public func Test(Derived d) -> Int32
+            public func Test(d: Derived) -> Int32
             {
                 return d.id;
             }
@@ -157,10 +154,10 @@ public sealed class AmbiguityResolutionTests
         var source = Prelude + """
             public struct ShadowingDerived : MiddleA
             {
-                public Int32 priority;
+                public priority: Int32;
             }
 
-            public func Test(ShadowingDerived d) -> Int32
+            public func Test(d: ShadowingDerived) -> Int32
             {
                 return d.priority;
             }
@@ -181,7 +178,7 @@ public sealed class AmbiguityResolutionTests
             {
                 using Alpha;
                 using Beta;
-                public func Bad(Item x) -> () {}
+                public func Bad(x: Item) -> () {}
             }
             """);
 
@@ -191,8 +188,8 @@ public sealed class AmbiguityResolutionTests
         Assert.Contains("Beta.Item", mh0501.Message);
 
         var callAmbig = Compilation.FromSource(Prelude + """
-            namespace Alpha { public func Ping(Int32 x) -> Int32 { return x; } }
-            namespace Beta { public func Ping(Int32 x) -> Int32 { return x; } }
+            namespace Alpha { public func Ping(x: Int32) -> Int32 { return x; } }
+            namespace Beta { public func Ping(x: Int32) -> Int32 { return x; } }
 
             namespace Test
             {

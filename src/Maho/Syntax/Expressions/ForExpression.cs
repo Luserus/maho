@@ -3,6 +3,10 @@ namespace Maho.Syntax;
 /// <summary> For-in loop expression iterating over a collection or iterable. </summary>
 internal sealed class ForExpression : Expression
 {
+    /// <summary> Optional leading <c>const</c> keyword token for compile-time <c>const for</c>. </summary>
+    public Token? ConstKeyword { get; }
+    /// <summary> Whether this loop was declared as a compile-time <c>const for</c>. </summary>
+    public bool IsConst => ConstKeyword is not null;
     /// <summary> The for keyword token. </summary>
     public Token Keyword { get; }
     /// <summary> Opening parenthesis token. </summary>
@@ -29,8 +33,10 @@ internal sealed class ForExpression : Expression
         Token inKeyword,
         Expression collection,
         Token closeParen,
-        Expression body)
+        Expression body,
+        Token? constKeyword = null)
     {
+        ConstKeyword = constKeyword;
         Keyword = keyword;
         OpenParen = openParen;
         Declaration = declaration;

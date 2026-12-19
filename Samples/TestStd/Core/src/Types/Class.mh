@@ -1,0 +1,4 @@
+namespace Std;
+
+[IntrinsicType("Class")]
+public unsealed class Class : Object;

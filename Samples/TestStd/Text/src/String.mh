@@ -1,0 +1,249 @@
+using Std;
+using Std.Runtime;
+using Std.Memory;
+using Std.Collections;
+
+namespace Std.Text;
+
+public struct String : Constructor<>, Constructor<Str&>, IndexerGetter<NUInt, UInt8>, Equality<Bool, String&>, Inequality<Bool, String&>, Hashable, Equatable<String>
+{
+    internal bytes: List<UInt8>;
+
+    public Len: NUInt { get { return this->bytes.Len; } }
+    public Capacity: NUInt { get { return this->bytes.Capacity; } }
+    public IsEmpty: Bool { get { return this->bytes.IsEmpty; } }
+
+    func Constructor.Init(this mut&) -> ()
+    {
+        this->bytes = new List<UInt8>();
+    }
+
+    func Constructor.Init(this mut&, text: Str&) -> ()
+    {
+        this->bytes = new List<UInt8>();
+        this->PushStr(text);
+    }
+
+    public func Reserve(this mut&, minCapacity: NUInt) -> ()
+    {
+        this->bytes.Reserve(minCapacity);
+    }
+
+    public func PushByte(this mut&, b: UInt8) -> ()
+    {
+        this->bytes.Push(b);
+    }
+
+    public func PushBytes(this mut&, bytes: UInt8[]&) -> ()
+    {
+        this->bytes.PushSliceCopy(bytes);
+    }
+
+    public func PushStr(this mut&, text: Str&) -> ()
+    {
+        this->PushBytes(text as UInt8[]&);
+    }
+
+    public func PushChar(this mut&, codepoint: UInt32) -> ()
+    {
+        if (codepoint <= 0x7F)
+        {
+            this->PushByte(codepoint as UInt8);
+        }
+        else if (codepoint <= 0x7FF)
+        {
+            this->PushByte((0xC0 | (codepoint >> 6)) as UInt8);
+            this->PushByte((0x80 | (codepoint & 0x3F)) as UInt8);
+        }
+        else if (codepoint <= 0xFFFF)
+        {
+            this->PushByte((0xE0 | (codepoint >> 12)) as UInt8);
+            this->PushByte((0x80 | ((codepoint >> 6) & 0x3F)) as UInt8);
+            this->PushByte((0x80 | (codepoint & 0x3F)) as UInt8);
+        }
+        else if (codepoint <= 0x10FFFF)
+        {
+            this->PushByte((0xF0 | (codepoint >> 18)) as UInt8);
+            this->PushByte((0x80 | ((codepoint >> 12) & 0x3F)) as UInt8);
+            this->PushByte((0x80 | ((codepoint >> 6) & 0x3F)) as UInt8);
+            this->PushByte((0x80 | (codepoint & 0x3F)) as UInt8);
+        }
+    }
+
+    public func FromStr(text: Str&) -> String
+    {
+        return new String(text);
+    }
+
+    public func DecodeUtf8At(bytes: UInt8[]&, index: NUInt, outNextIndex: NUInt mut&) -> Optional<UInt32>
+    {
+        let len: NUInt = bytes->Length;
+        if (index >= len)
+            return Optional<UInt32>.None;
+
+        let b0: UInt32 = bytes[index] as UInt32;
+        if (b0 <= 0x7F)
+        {
+            *outNextIndex = index + 1;
+            return Optional<UInt32>.Some(b0);
+        }
+        if ((b0 & 0xE0) == 0xC0)
+        {
+            if (index + 1 >= len)
+            {
+                return Optional<UInt32>.None;
+            }
+            let b1: UInt32 = bytes[index + 1] as UInt32;
+            if ((b1 & 0xC0) != 0x80)
+            {
+                return Optional<UInt32>.None;
+            }
+            let cp: UInt32 = ((b0 & 0x1F) << 6) | (b1 & 0x3F);
+            if (cp < 0x80)
+            {
+                return Optional<UInt32>.None;
+            }
+            let next: NUInt = index + 2;
+            *outNextIndex = next;
+            return Optional<UInt32>.Some(cp);
+        }
+        if ((b0 & 0xF0) == 0xE0)
+        {
+            if (index + 2 >= len)
+            {
+                return Optional<UInt32>.None;
+            }
+            let b1: UInt32 = bytes[index + 1] as UInt32;
+            let b2: UInt32 = bytes[index + 2] as UInt32;
+            if ((b1 & 0xC0) != 0x80 || (b2 & 0xC0) != 0x80)
+            {
+                return Optional<UInt32>.None;
+            }
+            let cp: UInt32 = ((b0 & 0x0F) << 12) | ((b1 & 0x3F) << 6) | (b2 & 0x3F);
+            if (cp < 0x800 || (cp >= 0xD800 && cp <= 0xDFFF))
+            {
+                return Optional<UInt32>.None;
+            }
+            let next: NUInt = index + 3;
+            *outNextIndex = next;
+            return Optional<UInt32>.Some(cp);
+        }
+        if ((b0 & 0xF8) == 0xF0)
+        {
+            if (index + 3 >= len)
+            {
+                return Optional<UInt32>.None;
+            }
+            let b1: UInt32 = bytes[index + 1] as UInt32;
+            let b2: UInt32 = bytes[index + 2] as UInt32;
+            let b3: UInt32 = bytes[index + 3] as UInt32;
+            if ((b1 & 0xC0) != 0x80 || (b2 & 0xC0) != 0x80 || (b3 & 0xC0) != 0x80)
+            {
+                return Optional<UInt32>.None;
+            }
+            let cp: UInt32 = ((b0 & 0x07) << 18) | ((b1 & 0x3F) << 12) | ((b2 & 0x3F) << 6) | (b3 & 0x3F);
+            if (cp < 0x10000 || cp > 0x10FFFF)
+            {
+                return Optional<UInt32>.None;
+            }
+            let next: NUInt = index + 4;
+            *outNextIndex = next;
+            return Optional<UInt32>.Some(cp);
+        }
+
+        return Optional<UInt32>.None;
+    }
+
+    public func IsValidUtf8(bytes: UInt8[]&) -> Bool
+    {
+        let mut idx: NUInt = 0;
+        let len: NUInt = bytes->Length;
+        while (idx < len)
+        {
+            let mut nextIdx: NUInt = idx;
+            let valid: Bool = match (String.DecodeUtf8At(bytes, idx, &nextIdx))
+            {
+                Some(_) => true,
+                None => false
+            };
+            if (!valid)
+                return false;
+            idx = nextIdx;
+        }
+        return true;
+    }
+
+    public func FromUtf8(bytes: UInt8[]&) -> Optional<String>
+    {
+        if (!String.IsValidUtf8(bytes))
+            return Optional<String>.None;
+
+        let mut s: String = new String();
+        s.PushBytes(bytes);
+        return Optional<String>.Some(s);
+    }
+
+    public func AsBytes(this&) -> UInt8[]&
+    {
+        return this->bytes.AsSlice();
+    }
+
+    public func EqualsBytes(this&, other: UInt8[]&) -> Bool
+    {
+        if (this->bytes.Len != other->Length)
+            return false;
+        return SliceCompareBytes(this->AsBytes(), other, this->bytes.Len) == 0;
+    }
+
+    public func EqualsStr(this&, other: Str&) -> Bool
+    {
+        return this->EqualsBytes(other as UInt8[]&);
+    }
+
+    public func StartsWith(this&, prefix: Str&) -> Bool
+    {
+        let pBytes: UInt8[]& = prefix as UInt8[]&;
+        if (pBytes->Length > this->bytes.Len)
+            return false;
+        return SliceCompareBytes(this->AsBytes(), pBytes, pBytes->Length) == 0;
+    }
+
+    func IndexerGetter.Get(this&, index: NUInt) -> UInt8
+    {
+        return *this->bytes[index];
+    }
+
+    func Equality.Equality(this, rhs: String&) -> Bool
+    {
+        return this.EqualsBytes(rhs.AsBytes());
+    }
+
+    func Inequality.Inequality(this, rhs: String&) -> Bool
+    {
+        return !this.EqualsBytes(rhs.AsBytes());
+    }
+
+    func Equatable.Equals(this&, other: String&) -> Bool
+    {
+        return this->EqualsBytes(other.AsBytes());
+    }
+
+    func Hashable.Hash(this&) -> UInt64
+    {
+        let bytes: UInt8[]& = this->AsBytes();
+        let mut h: UInt64 = 14695981039346656037;
+        let mut i: NUInt = 0;
+        while (i < bytes->Length)
+        {
+            h = h ^ (bytes[i] as UInt64);
+            h = h * 1099511628211;
+            i = i + 1;
+        }
+        return h;
+    }
+
+    public func Clear(this mut&) -> ()
+    {
+        this->bytes.Clear();
+    }
+}

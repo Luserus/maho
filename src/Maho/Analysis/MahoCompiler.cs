@@ -98,6 +98,30 @@ public static class MahoCompiler
         Compilation? cachedCompilation = null) =>
         Compilation.FromFiles(filePaths, projectName, options, referencedCompilations, cachedCompilation);
 
+    /// <summary> Hydrates a metadata-only <see cref="Compilation"/> from an <see cref="Maho.Metadata.ISymbolMetadataProvider"/>. </summary>
+    public static Compilation FromMetadata(
+        Maho.Metadata.ISymbolMetadataProvider provider,
+        IReadOnlyList<Compilation>? referencedCompilations = null,
+        CompilationOptions? options = null) =>
+        Compilation.FromMetadata(provider, referencedCompilations, options);
+
+    /// <summary> Analyzes files against mixed live <see cref="CompilationReference"/> and <see cref="SymbolMetadataReference"/> dependencies. </summary>
+    public static Compilation AnalyzeFiles(
+        IEnumerable<string> filePaths,
+        IReadOnlyList<MetadataOrProjectReference> references,
+        string? rootPath = null,
+        CompilationOptions? options = null,
+        string? projectName = null,
+        Compilation? cachedCompilation = null,
+        IReadOnlyDictionary<string, string>? sourceOverrides = null)
+    {
+        options ??= CompilationOptions.Default;
+        if (rootPath is not null && options.RootDirectory is null)
+            options = options with { RootDirectory = rootPath };
+
+        return Compilation.FromReferences(filePaths, references, projectName, options, cachedCompilation, sourceOverrides);
+    }
+
     /// <summary>
     /// Compiles a collection of source files and returns an immutable <see cref="Compilation"/>.
     /// </summary>

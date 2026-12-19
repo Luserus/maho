@@ -1,0 +1,27 @@
+using Std;
+
+namespace Std.Runtime;
+
+public enum Result<T, E> : Unwrap<T>, Try<T, Never>
+{
+    Ok(value: T),
+    Err(error: E);
+
+    func Unwrap.Unwrap(this) -> T
+    {
+        return match (this)
+        {
+            Ok(value) => value,
+            Err(_) => unsafe { SysAbort() }
+        };
+    }
+
+    func Try.Try(this) -> (T | Never)
+    {
+        return match (this)
+        {
+            Ok(value) => value,
+            Err(_) => unsafe { SysAbort() }
+        };
+    }
+}

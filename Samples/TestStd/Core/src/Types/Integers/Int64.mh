@@ -1,0 +1,86 @@
+namespace Std;
+
+[IntrinsicType("Int64")]
+public struct Int64 : Addition<Int64, Int64>,
+               Subtraction<Int64, Int64>,
+               Multiplication<Int64, Int64>,
+               Division<Int64, Int64>,
+               Remainder<Int64, Int64>,
+               BitwiseAnd<Int64, Int64>,
+               BitwiseOr<Int64, Int64>,
+               BitwiseXor<Int64, Int64>,
+               LeftShift<Int64, Int64>,
+               RightShift<Int64, Int64>,
+               Equality<Bool, Int64>,
+               Inequality<Bool, Int64>,
+               LessThan<Bool, Int64>,
+               LessThanOrEqual<Bool, Int64>,
+               GreaterThan<Bool, Int64>,
+               GreaterThanOrEqual<Bool, Int64>,
+               UnaryNegation<Int64>,
+               UnaryPositive<Int64>,
+               BitwiseNot<Int64>,
+               ExplicitCast<Int32>,
+               ExplicitCast<UInt64>,
+               ExplicitCast<NUInt>,
+               Hashable,
+               Equatable<Int64>
+{
+    [IntrinsicFunction("Int64.Add(Int64, Int64)")]
+    func Addition.Add(this, rhs: Int64) -> Int64;
+    [IntrinsicFunction("Int64.Subtract(Int64, Int64)")]
+    func Subtraction.Subtract(this, rhs: Int64) -> Int64;
+    [IntrinsicFunction("Int64.Multiply(Int64, Int64)")]
+    func Multiplication.Multiply(this, rhs: Int64) -> Int64;
+    [IntrinsicFunction("Int64.Divide(Int64, Int64)")]
+    func Division.Divide(this, rhs: Int64) -> Int64;
+    [IntrinsicFunction("Int64.Remainder(Int64, Int64)")]
+    func Remainder.Remainder(this, rhs: Int64) -> Int64;
+    [IntrinsicFunction("Int64.BitwiseAnd(Int64, Int64)")]
+    func BitwiseAnd.BitwiseAnd(this, rhs: Int64) -> Int64;
+    [IntrinsicFunction("Int64.BitwiseOr(Int64, Int64)")]
+    func BitwiseOr.BitwiseOr(this, rhs: Int64) -> Int64;
+    [IntrinsicFunction("Int64.BitwiseXor(Int64, Int64)")]
+    func BitwiseXor.BitwiseXor(this, rhs: Int64) -> Int64;
+    [IntrinsicFunction("Int64.LeftShift(Int64, Int64)")]
+    func LeftShift.LeftShift(this, rhs: Int64) -> Int64;
+    [IntrinsicFunction("Int64.RightShift(Int64, Int64)")]
+    func RightShift.RightShift(this, rhs: Int64) -> Int64;
+    [IntrinsicFunction("Int64.Equality(Int64, Int64)")]
+    func Equality.Equality(this, rhs: Int64) -> Bool;
+    [IntrinsicFunction("Int64.Inequality(Int64, Int64)")]
+    func Inequality.Inequality(this, rhs: Int64) -> Bool;
+    [IntrinsicFunction("Int64.LessThan(Int64, Int64)")]
+    func LessThan.LessThan(this, rhs: Int64) -> Bool;
+    [IntrinsicFunction("Int64.LessThanOrEqual(Int64, Int64)")]
+    func LessThanOrEqual.LessThanOrEqual(this, rhs: Int64) -> Bool;
+    [IntrinsicFunction("Int64.GreaterThan(Int64, Int64)")]
+    func GreaterThan.GreaterThan(this, rhs: Int64) -> Bool;
+    [IntrinsicFunction("Int64.GreaterThanOrEqual(Int64, Int64)")]
+    func GreaterThanOrEqual.GreaterThanOrEqual(this, rhs: Int64) -> Bool;
+    [IntrinsicFunction("Int64.UnaryNegation(Int64)")]
+    func UnaryNegation.Negate(this) -> Int64;
+    [IntrinsicFunction("Int64.UnaryPositive(Int64)")]
+    func UnaryPositive.Positive(this) -> Int64;
+    [IntrinsicFunction("Int64.BitwiseNot(Int64)")]
+    func BitwiseNot.BitwiseNot(this) -> Int64;
+    [IntrinsicFunction("Int64.Cast<Int32>()")]
+    func ExplicitCast.Cast(this&) -> Int32;
+    [IntrinsicFunction("Int64.Cast<UInt64>()")]
+    func ExplicitCast.Cast(this&) -> UInt64;
+    [IntrinsicFunction("Int64.Cast<NUInt>()")]
+    func ExplicitCast.Cast(this&) -> NUInt;
+
+    func Hashable.Hash(this&) -> UInt64
+    {
+        return ((*this) as UInt64) * 11400714819323198485;
+    }
+
+    func Equatable.Equals(this&, other: Int64&) -> Bool
+    {
+        return (*this) == (*other);
+    }
+
+    [IntrinsicFunction("Int64.<i64>")]
+    public literal i64(v: int);
+}

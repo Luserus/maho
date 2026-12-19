@@ -9,18 +9,18 @@ public sealed class InheritanceOwnershipAndSlicingTests
     private const string Prelude = CompilerTestBed.FullPrelude;
 
     [Fact]
-    public void NonInheritModifier_ValidOnInterfacesAndRejectedOnStructsAndOutOfOrder()
+    public void NonInheritModifier_ValidOnTraitsAndRejectedOnStructsAndOutOfOrder()
     {
         var valid = Compilation.FromSource(Prelude + """
-            public unsealed noninherit interface ICtor<T>
+            public unsealed noninherit trait ICtor<T>
             {
-                func InitVal(this mut&, T arg) -> ();
+                func InitVal(this mut&, arg: T) -> ();
             }
 
             public struct Foo : ICtor<int32>
             {
-                public int32 val;
-                func ICtor.InitVal(this mut&, int32 arg) -> ()
+                public val: int32;
+                func ICtor.InitVal(this mut&, arg: int32) -> ()
                 {
                     this->val = arg;
                 }
@@ -30,52 +30,52 @@ public sealed class InheritanceOwnershipAndSlicingTests
         Assert.False(valid.HasErrors, string.Join("\n", valid.Diagnostics));
 
         var onStruct = Compilation.FromSource(Prelude + """
-            public noninherit struct NotAnInterface { public int32 x; }
+            public noninherit struct NotAnTrait { public x: int32; }
             """);
         Assert.Contains(onStruct.Diagnostics, d => d.Code is "MH0128" or "MH0129");
 
         var wrongOrder = Compilation.FromSource(Prelude + """
-            public noninherit unsealed interface BadOrder;
+            public noninherit unsealed trait BadOrder;
             """);
         Assert.Contains(wrongOrder.Diagnostics, d => d.Code == "MH0129");
     }
 
     [Fact]
-    public void NonInheritInterface_StopsConformancePropagationAcrossStructs_WhileNormalInterfacesInherit()
+    public void NonInheritTrait_StopsConformancePropagationAcrossStructs_WhileNormalTraitsInherit()
     {
         var rejected = Compilation.FromSource(Prelude + """
-            public unsealed noninherit interface ICtor<T>
+            public unsealed noninherit trait ICtor<T>
             {
-                func InitVal(this mut&, T arg) -> ();
+                func InitVal(this mut&, arg: T) -> ();
             }
 
-            public interface INormal
+            public trait INormal
             {
                 func Tag(this&) -> int32;
             }
 
             public unsealed struct Base : ICtor<int32>, INormal
             {
-                public int32 val;
-                func ICtor.InitVal(this mut&, int32 arg) -> () { this->val = arg; }
+                public val: int32;
+                func ICtor.InitVal(this mut&, arg: int32) -> () { this->val = arg; }
                 func INormal.Tag(this&) -> int32 { return this->val; }
             }
 
             // Does NOT inherit ICtor<int32>, DOES inherit INormal
             public struct Derived : Base
             {
-                public int32 extra;
+                public extra: int32;
             }
 
-            public func RequireCtor<T>(mut T x) -> () where T : ICtor<int32> {}
-            public func RequireNormal<T>(T& x) -> int32 where T : INormal { return x->Tag(); }
+            public func RequireCtor<T>(mut x: T) -> () where T : ICtor<int32> {}
+            public func RequireNormal<T>(x: T&) -> int32 where T : INormal { return x->Tag(); }
 
-            public func Bad(Derived mut& d) -> ()
+            public func Bad(d: Derived mut&) -> ()
             {
                 RequireCtor::<Derived>(*d);
             }
 
-            public func Good(Derived& d) -> int32
+            public func Good(d: Derived&) -> int32
             {
                 return RequireNormal::<Derived>(d);
             }
@@ -86,20 +86,20 @@ public sealed class InheritanceOwnershipAndSlicingTests
 
         // Even when Derived declares `: Base, ICtor<int32>`, it cannot satisfy ICtor using Base's method
         var derivedDeclaresCtorWithoutImpl = Compilation.FromSource(Prelude + """
-            public unsealed noninherit interface ICtor<T>
+            public unsealed noninherit trait ICtor<T>
             {
-                func InitVal(this mut&, T arg) -> ();
+                func InitVal(this mut&, arg: T) -> ();
             }
 
             public unsealed struct Base : ICtor<int32>
             {
-                public int32 val;
-                func ICtor.InitVal(this mut&, int32 arg) -> () { this->val = arg; }
+                public val: int32;
+                func ICtor.InitVal(this mut&, arg: int32) -> () { this->val = arg; }
             }
 
             public struct Derived : Base, ICtor<int32>
             {
-                public int32 extra;
+                public extra: int32;
             }
             """);
 
@@ -111,68 +111,68 @@ public sealed class InheritanceOwnershipAndSlicingTests
     public void InheritedValueThisMethod_MovesDerivedAndChecksDoubleUse_WhileRefThisBorrowsAndChecksSplitBase()
     {
         var comp = Compilation.FromSource(Prelude + """
-            public unsealed struct Root { public int32 root; }
-            public unsealed struct Left : Root { public int32 l; }
+            public unsealed struct Root { public root: int32; }
+            public unsealed struct Left : Root { public l: int32; }
 
             public unsealed struct Right : Root
             {
-                public int32 r;
+                public r: int32;
                 public func GetR(this&) -> int32 { return this->r; }
             }
 
             public unsealed struct Base
             {
-                public int32 id;
+                public id: int32;
                 public func Consume(this) -> int32 { return this.id; }
                 public func Borrow(this&) -> int32 { return this->id; }
             }
 
             public struct ChildRes : Base
             {
-                public Destructible field;
+                public field: Destructible;
             }
 
             public struct Destructible : Destructor
             {
-                public int32 handle;
+                public handle: int32;
                 func Destructor.Drop(this mut&) -> () {}
             }
 
             public struct Combined : Left, Right;
 
-            public func DoubleBoundConsume(ChildRes c) -> int32
+            public func DoubleBoundConsume(c: ChildRes) -> int32
             {
-                int32 a = c.Consume();
-                int32 b = c.Consume();
+                let a: int32 = c.Consume();
+                let b: int32 = c.Consume();
                 return a;
             }
 
-            public func DoubleUnboundConsume(ChildRes c) -> int32
+            public func DoubleUnboundConsume(c: ChildRes) -> int32
             {
-                int32 a = ChildRes.Consume(c);
-                int32 b = ChildRes.Consume(c);
+                let a: int32 = ChildRes.Consume(c);
+                let b: int32 = ChildRes.Consume(c);
                 return a;
             }
 
-            public func BoundBorrowConflict(mut ChildRes c) -> int32
+            public func BoundBorrowConflict(mut c: ChildRes) -> int32
             {
-                mut &ChildRes mutRef = c;
-                int32 v = c.Borrow();
+                let mutRef: mut &ChildRes = c;
+                let v: int32 = c.Borrow();
                 mutRef;
                 return v;
             }
 
-            public func BoundSplitCall(Combined c) -> int32
+            public func BoundSplitCall(c: Combined) -> int32
             {
                 return c.GetR();
             }
 
-            public func UnboundSplitCall(Combined& c) -> int32
+            public func UnboundSplitCall(c: Combined&) -> int32
             {
                 return Combined.GetR(c);
             }
 
-            public func DynSplitCall(Combined& c) -> int32
+            public func DynSplitCall(c: Combined&) -> int32
             {
                 return (c as dyn Right&)->GetR();
             }
@@ -189,22 +189,22 @@ public sealed class InheritanceOwnershipAndSlicingTests
         var comp = Compilation.FromSource(Prelude + """
             public unsealed struct Base
             {
-                public int32 x;
+                public x: int32;
                 public func Read(this&) -> int32 { return this->x; }
                 public func Into(this) -> int32 { return this.x; }
             }
 
             public struct Child : Base
             {
-                public int32 y;
+                public y: int32;
             }
 
             public func Check() -> ()
             {
-                Child c = new Child { x = 1, y = 2 };
-                var dBound = c.Read;
-                var fUnbound = Child.Read;
-                var fVal = Child.Into;
+                let c: Child = new Child { x = 1, y = 2 };
+                let dBound = c.Read;
+                let fUnbound = Child.Read;
+                let fVal = Child.Into;
             }
             """);
 
@@ -233,7 +233,7 @@ public sealed class InheritanceOwnershipAndSlicingTests
         var virtualValue = Compilation.FromSource(Prelude + """
             public unsealed struct Base
             {
-                public int32 id;
+                public id: int32;
                 public virtual func Consume(this) -> int32 { return this.id; }
             }
             """);
@@ -242,17 +242,17 @@ public sealed class InheritanceOwnershipAndSlicingTests
         var childDtorCallsBaseValue = Compilation.FromSource(Prelude + """
             public unsealed struct Base
             {
-                public int32 id;
+                public id: int32;
                 public func Consume(this) -> int32 { return this.id; }
             }
 
             public struct ChildDtor : Base, Destructor
             {
-                public int32 extra;
+                public extra: int32;
                 func Destructor.Drop(this mut&) -> () {}
             }
 
-            public func Bad(ChildDtor c) -> int32
+            public func Bad(c: ChildDtor) -> int32
             {
                 return c.Consume();
             }
@@ -262,18 +262,18 @@ public sealed class InheritanceOwnershipAndSlicingTests
         var childDtorRedeclaredOk = Compilation.FromSource(Prelude + """
             public unsealed struct Base
             {
-                public int32 id;
+                public id: int32;
                 public func Consume(this) -> int32 { return this.id; }
             }
 
             public struct ChildDtor : Base, Destructor
             {
-                public int32 extra;
+                public extra: int32;
                 func Destructor.Drop(this mut&) -> () {}
                 public func Consume(this) -> int32 { return this.extra; }
             }
 
-            public func Good(ChildDtor c) -> int32
+            public func Good(c: ChildDtor) -> int32
             {
                 return c.Consume();
             }
@@ -287,49 +287,49 @@ public sealed class InheritanceOwnershipAndSlicingTests
         var comp = Compilation.FromSource(Prelude + """
             public struct Owned : Destructor
             {
-                public int32 handle;
+                public handle: int32;
                 func Destructor.Drop(this mut&) -> () {}
             }
 
             public unsealed struct BaseHolder
             {
-                public Owned buf;
+                public buf: Owned;
             }
 
             public struct DerivedTag : BaseHolder
             {
-                public int32 tag;
+                public tag: int32;
             }
 
             public unsealed struct BaseDtor : Destructor
             {
-                public int32 id;
+                public id: int32;
                 func Destructor.Drop(this mut&) -> () {}
             }
 
             public struct DerivedExtraDrop : BaseDtor
             {
-                public Owned extraOwned;
+                public extraOwned: Owned;
             }
 
-            public func TestDrop(DerivedTag dt, DerivedExtraDrop ded) -> ()
+            public func TestDrop(dt: DerivedTag, ded: DerivedExtraDrop) -> ()
             {
             }
 
             public unsealed struct BaseRef<'a>
             {
-                public int32&'a ptr;
+                public ptr: int32&'a;
             }
 
             public struct ChildRef<'a> : BaseRef<'a>
             {
-                public int32 extra;
+                public extra: int32;
             }
 
-            public func BadEscape<'a>(int32 localVal) -> ChildRef<'a>
+            public func BadEscape<'a>(localVal: int32) -> ChildRef<'a>
             {
-                int32 x = localVal;
-                ChildRef<'a> cr = new ChildRef<'a> { ptr = &x, extra = 1 };
+                let x: int32 = localVal;
+                let cr: ChildRef<'a> = new ChildRef<'a> { ptr = &x, extra = 1 };
                 return cr;
             }
             """);
@@ -359,42 +359,42 @@ public sealed class InheritanceOwnershipAndSlicingTests
     public void GenericBaseConstraint_ConservativeMoveAndSealedCopy_AndConcreteConstraintChecks()
     {
         var comp = Compilation.FromSource(Prelude + """
-            public unsealed struct OpenBase { public int32 x; }
-            public struct SealedCopy { public int32 x; }
-            public struct Unrelated { public int32 y; }
+            public unsealed struct OpenBase { public x: int32; }
+            public struct SealedCopy { public x: int32; }
+            public struct Unrelated { public y: int32; }
 
             public struct ChildRes : OpenBase, Destructor
             {
                 func Destructor.Drop(this mut&) -> () {}
             }
 
-            public func Dup<T>(T x) -> () where T : Copy {}
+            public func Dup<T>(x: T) -> () where T : Copy {}
 
-            public func BadOpenCopy<T>(T x) -> () where T : OpenBase
+            public func BadOpenCopy<T>(x: T) -> () where T : OpenBase
             {
                 (x as Copy);
             }
 
-            public func BadOpenDup<T>(T x) -> () where T : OpenBase
+            public func BadOpenDup<T>(x: T) -> () where T : OpenBase
             {
                 Dup::<T>(x);
             }
 
-            public func GoodOpenPlusCopy<T>(T x) -> () where T : OpenBase, Copy
+            public func GoodOpenPlusCopy<T>(x: T) -> () where T : OpenBase, Copy
             {
                 Dup::<T>(x);
             }
 
-            public func GoodSealed<T>(T x) -> () where T : SealedCopy
+            public func GoodSealed<T>(x: T) -> () where T : SealedCopy
             {
                 Dup::<T>(x);
             }
 
-            public func AcceptOpen<T>(T x) -> () where T : OpenBase {}
+            public func AcceptOpen<T>(x: T) -> () where T : OpenBase {}
 
             public struct BoxedOpen<T> where T : OpenBase
             {
-                public T item;
+                public item: T;
             }
 
             public extension<T> BoxedOpen<T> where T : OpenBase
@@ -403,14 +403,14 @@ public sealed class InheritanceOwnershipAndSlicingTests
             }
 
             public struct BadDefault<T = Unrelated> where T : OpenBase;
-            using BadAlias = BoxedOpen<Unrelated>;
+            alias BadAlias = BoxedOpen<Unrelated>;
 
-            public func TestCalls(ChildRes cr, Unrelated u) -> ()
+            public func TestCalls(cr: ChildRes, u: Unrelated) -> ()
             {
                 AcceptOpen::<ChildRes>(cr);
                 AcceptOpen::<Unrelated>(u);
                 Dup::<ChildRes>(new ChildRes { x = 1 });
-                BoxedOpen<Unrelated> bu;
+                let bu: BoxedOpen<Unrelated>;
             }
             """);
 
@@ -436,20 +436,20 @@ public sealed class InheritanceOwnershipAndSlicingTests
         var bad = Compilation.FromSource(Prelude + """
             public unsealed struct MoveBase : Move
             {
-                public int32 id;
+                public id: int32;
             }
 
             public struct ChildCopyFromMove : MoveBase, Copy;
 
             public struct Owned : Destructor
             {
-                public int32 h;
+                public h: int32;
                 func Destructor.Drop(this mut&) -> () {}
             }
 
             public struct CopyWithMoveField : Copy
             {
-                public Owned o;
+                public o: Owned;
             }
             """);
 
@@ -458,17 +458,17 @@ public sealed class InheritanceOwnershipAndSlicingTests
         var good = Compilation.FromSource(Prelude + """
             public unsealed struct CopyBase : Copy
             {
-                public int32 id;
+                public id: int32;
             }
 
             public struct MoveChild : CopyBase, Move
             {
-                public int32 m;
+                public m: int32;
             }
 
             public struct DtorChild : CopyBase, Destructor
             {
-                public int32 d;
+                public d: int32;
                 func Destructor.Drop(this mut&) -> () {}
             }
             """);
@@ -480,42 +480,42 @@ public sealed class InheritanceOwnershipAndSlicingTests
     public void AllByValueSlicing_Rejected_WhileContiguousRefsAndDynSplitRefsSucceed()
     {
         var comp = Compilation.FromSource(Prelude + """
-            public unsealed struct Root { public int32 root; }
-            public unsealed struct Left : Root { public int32 l; }
-            public unsealed struct Right : Root { public int32 r; }
+            public unsealed struct Root { public root: int32; }
+            public unsealed struct Left : Root { public l: int32; }
+            public unsealed struct Right : Root { public r: int32; }
 
             public struct SingleChild : Left
             {
-                public int32 c;
+                public c: int32;
             }
 
             public struct Diamond : Left, Right;
 
-            public func TakeLeftVal(Left v) -> () {}
-            public func TakeLeftRef(Left& r) -> () {}
-            public func TakeRightRef(Right& r) -> () {}
-            public func TakeDynRightRef(dyn Right& r) -> () {}
-            public func TakeRightAlias(&Right a) -> () {}
+            public func TakeLeftVal(v: Left) -> () {}
+            public func TakeLeftRef(r: Left&) -> () {}
+            public func TakeRightRef(r: Right&) -> () {}
+            public func TakeDynRightRef(r: dyn Right&) -> () {}
+            public func TakeRightAlias(a: &Right) -> () {}
 
-            public func BadValAssign(SingleChild s) -> Left
+            public func BadValAssign(s: SingleChild) -> Left
             {
-                Left b = s;
+                let b: Left = s;
                 return s;
             }
 
-            public func BadValArgAndCast(SingleChild s) -> ()
+            public func BadValArgAndCast(s: SingleChild) -> ()
             {
                 TakeLeftVal(s);
-                Left c = s as Left;
+                let c: Left = s as Left;
             }
 
-            public func BadSplitRefAndAlias(Diamond& d) -> ()
+            public func BadSplitRefAndAlias(d: Diamond&) -> ()
             {
                 TakeRightRef(d);
                 TakeRightAlias(d);
             }
 
-            public func GoodRefs(SingleChild& s, Diamond& d) -> ()
+            public func GoodRefs(s: SingleChild&, d: Diamond&) -> ()
             {
                 TakeLeftRef(s);
                 TakeDynRightRef(d as dyn Right&);
@@ -536,29 +536,29 @@ public sealed class InheritanceOwnershipAndSlicingTests
         var good = Compilation.FromSource(Prelude + """
             public struct Plain
             {
-                public int32 v;
+                public v: int32;
             }
 
             public struct Holder : Destructor
             {
-                public int32 h;
+                public h: int32;
                 func Destructor.Drop(this mut&) -> () {}
             }
 
-            public func GenericCopy<T>(mut T dst, T& src) -> () where T : Copy
+            public func GenericCopy<T>(mut dst: T, src: T&) -> () where T : Copy
             {
                 dst.Copy(src);
                 (dst as Copy).Copy(src);
             }
 
-            public func Test(Plain pSrc, mut Holder hSrc) -> ()
+            public func Test(pSrc: Plain, mut hSrc: Holder) -> ()
             {
-                mut Plain pDst = new Plain { v = 0 };
+                let mut pDst: Plain = new Plain { v = 0 };
                 (pDst as Copy).Copy(&pSrc);
                 <Plain as Copy>.Copy(&mut pDst, &pSrc);
                 GenericCopy::<Plain>(pDst, &pSrc);
 
-                mut Holder hDst = new Holder { h = 0 };
+                let mut hDst: Holder = new Holder { h = 0 };
                 (hDst as Move).Move(&mut hSrc);
             }
             """);
@@ -566,8 +566,8 @@ public sealed class InheritanceOwnershipAndSlicingTests
         Assert.False(good.HasErrors, string.Join("\n", good.Diagnostics));
 
         var badUnqualified = Compilation.FromSource(Prelude + """
-            public struct Plain { public int32 v; }
-            public func Bad(mut Plain a, Plain& b) -> ()
+            public struct Plain { public v: int32; }
+            public func Bad(mut a: Plain, b: Plain&) -> ()
             {
                 a.Copy(b);
             }

@@ -18,10 +18,10 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
     public bool IsResolved => Kind switch
     {
         TypeRefKind.Resolved => SpecialType is null || SpecialType.IsResolved,
-        TypeRefKind.Literal or TypeRefKind.Never or TypeRefKind.Lifetime => true,
-        TypeRefKind.Pointer or TypeRefKind.Reference or TypeRefKind.Slice or
+        TypeRefKind.Literal or TypeRefKind.Never or TypeRefKind.Lifetime or TypeRefKind.Self => true,
+        TypeRefKind.Pointer or TypeRefKind.Reference or TypeRefKind.ManagedReference or TypeRefKind.Slice or
         TypeRefKind.Array or TypeRefKind.Optional or TypeRefKind.Tuple or
-        TypeRefKind.Union or TypeRefKind.Untagged or TypeRefKind.Dyn or TypeRefKind.Function or TypeRefKind.Alias => SpecialType is not null && SpecialType.IsResolved,
+        TypeRefKind.Union or TypeRefKind.Untagged or TypeRefKind.Dyn or TypeRefKind.Function or TypeRefKind.Alias or TypeRefKind.PackIndex or TypeRefKind.AssociatedTypeProjection => SpecialType is not null && SpecialType.IsResolved,
         _ => false
     };
 
@@ -29,9 +29,9 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
     {
         TypeRefKind.Unresolved => true,
         TypeRefKind.Resolved => SpecialType is not null && !SpecialType.IsResolved && !SpecialType.IsError,
-        TypeRefKind.Pointer or TypeRefKind.Reference or TypeRefKind.Slice or
+        TypeRefKind.Pointer or TypeRefKind.Reference or TypeRefKind.ManagedReference or TypeRefKind.Slice or
         TypeRefKind.Array or TypeRefKind.Optional or TypeRefKind.Tuple or
-        TypeRefKind.Union or TypeRefKind.Untagged or TypeRefKind.Dyn or TypeRefKind.Function or TypeRefKind.Alias => SpecialType is not null && !SpecialType.IsResolved && !SpecialType.IsError,
+        TypeRefKind.Union or TypeRefKind.Untagged or TypeRefKind.Dyn or TypeRefKind.Function or TypeRefKind.Alias or TypeRefKind.PackIndex or TypeRefKind.AssociatedTypeProjection => SpecialType is not null && !SpecialType.IsResolved && !SpecialType.IsError,
         _ => false
     };
 
@@ -65,7 +65,7 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
     /// <summary>
     /// Determines whether this type has a statically known compile-time size (i.e. satisfies <c>Sized</c>).
     /// Indirections (<c>&amp;T</c>, <c>T&amp;</c>, <c>T*</c>, <c>dyn &amp;T</c>, <c>dyn T&amp;</c>, <c>Box&lt;T&gt;</c>)
-    /// are always sized; slices, interfaces, bare <c>dyn Interface</c>, <c>Layout</c>/<c>Unsized</c> generic
+    /// are always sized; slices, traits, bare <c>dyn Trait</c>, <c>Layout</c>/<c>Unsized</c> generic
     /// parameters, and structs with an unsized tail field are unsized.
     /// </summary>
     public bool IsSized(ResolutionContext context, HashSet<SymbolHandle>? visited = null)
@@ -79,6 +79,7 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
             {
                 case PointerSemanticType:
                 case ReferenceSemanticType:
+                case ManagedReferenceSemanticType:
                 case AliasSemanticType:
                 case OptionalSemanticType:
                 case UntaggedSemanticType:
@@ -86,6 +87,7 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
                 case FunctionSemanticType:
                 case CompileTimeLiteralType:
                 case LifetimeSemanticType:
+                case PackIndexSemanticType:
                     return true;
 
                 case SliceSemanticType:
@@ -105,6 +107,28 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
 
                 case GenericSemanticType gen:
                     return IsNamedTypeSized(context.UnwrapAlias(gen.TargetHandle), gen, context, visited);
+
+                case SelfSemanticType selfSem:
+                    if (selfSem.TraitHandle != default)
+                    {
+                        if (context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Sized, out var sizedH) &&
+                            IsSubtypeOf(selfSem.TraitHandle, sizedH, context))
+                            return true;
+                        if (context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Unsized, out var unsizedH) &&
+                            IsSubtypeOf(selfSem.TraitHandle, unsizedH, context))
+                            return false;
+                        if (context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Layout, out var layoutH) &&
+                            IsSubtypeOf(selfSem.TraitHandle, layoutH, context))
+                            return false;
+                    }
+                    return true;
+
+                case ProjectionSemanticType proj:
+                    if (context.TryNormalizeAssociatedTypeProjection(proj, out var normProj))
+                        return normProj.IsSized(context, visited);
+                    if (context.GetAliasSymbol(proj.AssociatedTypeHandle) is { } assocSym)
+                        return context.AreAssociatedBoundsSized(assocSym);
+                    return true;
             }
         }
 
@@ -143,8 +167,8 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
         if (handle.Kind == SymbolKind.GenericParameter)
             return context.GetGenericParameterSymbol(handle)?.RequiresSized(context) ?? true;
 
-        if (IsInterfaceHandle(handle, context))
-            return false;
+        if (IsTraitHandle(handle, context))
+            return DeclarationResolutionPass.IsManagedHandle(context, handle);
 
         if (IsIntrinsicHandle(handle, context, IntrinsicTypeKind.Slice) ||
             IsIntrinsicHandle(handle, context, IntrinsicTypeKind.Str))
@@ -157,11 +181,17 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
             return true;
         }
 
-        var typeSym = context.GetTypeSymbol(handle);
-        if (typeSym is not null && typeSym.TypeKind == TypeKind.Enum)
+        var rawSym = context.GetSymbol(handle);
+        TypeKind? rawKind = rawSym switch
+        {
+            TypeSymbol ts => ts.TypeKind,
+            NestedTypeSymbol nts => nts.TypeKind,
+            _ => null
+        };
+        if (rawKind is TypeKind.Enum or TypeKind.Class)
             return true;
 
-        if (typeSym is not null && typeSym.TypeKind is not (TypeKind.Struct or TypeKind.Class))
+        if (rawKind is not TypeKind.Struct)
             return true;
 
         visited ??= [];
@@ -197,14 +227,14 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
         return tailType.IsSized(context, visited);
     }
 
-    /// <summary>Returns whether <paramref name="handle"/> refers to an interface type symbol.</summary>
-    internal static bool IsInterfaceHandle(SymbolHandle handle, ResolutionContext context)
+    /// <summary>Returns whether <paramref name="handle"/> refers to an trait type symbol.</summary>
+    internal static bool IsTraitHandle(SymbolHandle handle, ResolutionContext context)
     {
         var sym = context.GetSymbol(handle);
         return sym switch
         {
-            TypeSymbol ts => ts.TypeKind == TypeKind.Interface,
-            NestedTypeSymbol nts => nts.TypeKind == TypeKind.Interface,
+            TypeSymbol ts => ts.TypeKind == TypeKind.Trait,
+            NestedTypeSymbol nts => nts.TypeKind == TypeKind.Trait,
             _ => false
         };
     }
@@ -249,6 +279,10 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
     public static TypeRef Reference(TypeRef element, bool isMutable = false, LifetimeRef lifetime = default) =>
         new TypeRef(TypeRefKind.Reference, null, new ReferenceSemanticType(element, isMutable, lifetime));
 
+    /// <summary>Creates a GC-tracked managed interior reference <see cref="TypeRef"/> (<c>ref T</c> or <c>ref mut T</c>).</summary>
+    public static TypeRef ManagedReference(TypeRef element, bool isMutable = false) =>
+        new TypeRef(TypeRefKind.ManagedReference, null, new ManagedReferenceSemanticType(element, isMutable));
+
     /// <summary>Creates a storage alias <see cref="TypeRef"/> (<c>&amp;T</c>, <c>mut &amp;T</c>, <c>*T</c>, or <c>mut *T</c>).</summary>
     public static TypeRef Alias(TypeRef element, bool isMutable = false, bool isUnsafe = false, LifetimeRef lifetime = default) =>
         new TypeRef(TypeRefKind.Alias, null, new AliasSemanticType(element, isMutable, isUnsafe, lifetime));
@@ -256,6 +290,24 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
     /// <summary>Creates a lifetime type argument <see cref="TypeRef"/> wrapping <paramref name="lifetime"/>.</summary>
     public static TypeRef Lifetime(LifetimeRef lifetime) =>
         new TypeRef(TypeRefKind.Lifetime, null, new LifetimeSemanticType(lifetime));
+
+    /// <summary>Creates a variadic pack index <see cref="TypeRef"/> (<c>TElements...[N]</c>).</summary>
+    public static TypeRef PackIndex(
+        TypeRef packType,
+        int? constantIndex,
+        SymbolHandle? indexParamHandle,
+        Expression? indexExpression,
+        string indexDisplay,
+        bool reduceConcreteTuple = true)
+    {
+        if (reduceConcreteTuple && packType.SpecialType is TupleSemanticType tuple && constantIndex is { } idx)
+        {
+            return idx >= 0 && idx < tuple.Elements.Count
+                ? tuple.Elements[idx].Type
+                : Error;
+        }
+        return new TypeRef(TypeRefKind.PackIndex, null, new PackIndexSemanticType(packType, constantIndex, indexParamHandle, indexExpression, indexDisplay));
+    }
 
     /// <summary>Creates a slice <see cref="TypeRef"/> with the given element type, dimension, and optional intrinsic handle.</summary>
     public static TypeRef Slice(TypeRef element, int dimension = 1, SymbolHandle? sliceHandle = null) =>
@@ -314,13 +366,13 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
         return new TypeRef(TypeRefKind.Dyn, targetType.Handle, new DynSemanticType(targetType, isExplicitDyn: isExplicitDyn));
     }
 
-    /// <summary>Creates a <c>dyn</c> <see cref="TypeRef"/> with composed interface types.</summary>
+    /// <summary>Creates a <c>dyn</c> <see cref="TypeRef"/> with composed trait types.</summary>
     public static TypeRef Dyn(TypeRef targetType, IReadOnlyList<TypeRef> composed) =>
         new TypeRef(TypeRefKind.Dyn, targetType.Handle, new DynSemanticType(targetType, composed));
 
     /// <summary>
     /// Validates and wraps an explicitly <c>dyn</c>-modified type syntax (<c>dyn T&amp;</c>, <c>dyn &amp;T</c>, <c>dyn T*</c>, or <c>dyn T</c>).
-    /// Rejects applying <c>dyn</c> to any <c>Unsized</c> type (such as interfaces, <c>Str</c>, slices, or tail-unsized structs)
+    /// Rejects applying <c>dyn</c> to any <c>Unsized</c> type (such as traits, <c>Str</c>, slices, or tail-unsized structs)
     /// because their indirections already carry fat metadata implicitly; <c>dyn</c> is strictly for fat indirections over <c>Sized</c> types.
     /// </summary>
     internal static TypeRef CreateValidatedDynType(
@@ -336,19 +388,34 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
         {
             AliasSemanticType al => al.TargetType,
             ReferenceSemanticType rf => rf.ElementType,
+            ManagedReferenceSemanticType mr => mr.ElementType,
             PointerSemanticType pt => pt.ElementType,
             _ => inner
         };
+
+        if (!pointee.IsError && !pointee.IsUnresolved && DeclarationResolutionPass.IsManagedType(context, pointee))
+        {
+            if (reportDiagnostics)
+            {
+                context.Diagnostics.ReportInvalidTraitOrDynUsage(
+                    dynSyntax.GetSpan() ?? default,
+                    $"'dyn' cannot be used with managed type '{pointee.ToDisplayString(context)}'; managed traits and classes use thin heap references directly",
+                    $"'dyn' is not allowed on managed type '{pointee.ToDisplayString(context)}'",
+                    "remove 'dyn' and use the managed trait or class type directly",
+                    dynSyntax.GetSource());
+            }
+            return Error;
+        }
 
         if (!pointee.IsError && !pointee.IsUnresolved && !pointee.IsSized(context))
         {
             if (reportDiagnostics)
             {
-                context.Diagnostics.ReportInvalidInterfaceOrDynUsage(
+                context.Diagnostics.ReportInvalidTraitOrDynUsage(
                     dynSyntax.GetSpan() ?? default,
                     $"'dyn' can only wrap indirections to Sized types; '{pointee.ToDisplayString(context)}' is Unsized and already uses fat references",
                     $"'dyn' is not allowed on Unsized type '{pointee.ToDisplayString(context)}'",
-                    "remove 'dyn' (interfaces, 'Str', slices, and tail-unsized types carry fat metadata implicitly)",
+                    "remove 'dyn' (traits, 'Str', slices, and tail-unsized types carry fat metadata implicitly)",
                     dynSyntax.GetSource());
             }
             return Error;
@@ -357,8 +424,8 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
         return Dyn(inner, isExplicitDyn: true);
     }
 
-    /// <summary>Wraps <paramref name="targetType"/> with an explicit interface <paramref name="conformance"/> annotation.</summary>
-    public static TypeRef Conformance(TypeRef targetType, InterfaceConformance conformance) =>
+    /// <summary>Wraps <paramref name="targetType"/> with an explicit trait <paramref name="conformance"/> annotation.</summary>
+    public static TypeRef Conformance(TypeRef targetType, TraitConformance conformance) =>
         new TypeRef(TypeRefKind.Resolved, targetType.Handle, new ConformanceSemanticType(targetType, conformance));
 
     /// <summary>Strips an outer <see cref="ConformanceSemanticType"/> wrapper if present.</summary>
@@ -366,10 +433,10 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
         type.SpecialType is ConformanceSemanticType conf ? conf.TargetType : type;
 
     /// <summary>
-    /// Attempts to extract an explicit <see cref="InterfaceConformance"/> annotation from <paramref name="type"/>,
+    /// Attempts to extract an explicit <see cref="TraitConformance"/> annotation from <paramref name="type"/>,
     /// unwrapping any enclosing <c>dyn</c>, alias, reference, or pointer wrappers.
     /// </summary>
-    public static bool TryGetExplicitConformance(TypeRef type, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out InterfaceConformance? conformance)
+    public static bool TryGetExplicitConformance(TypeRef type, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out TraitConformance? conformance)
     {
         while (type.SpecialType is DynSemanticType or AliasSemanticType or ReferenceSemanticType or PointerSemanticType)
         {
@@ -407,6 +474,7 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
         AliasSemanticType al => HasExplicitDyn(al.TargetType),
         ReferenceSemanticType rf => HasExplicitDyn(rf.ElementType),
         PointerSemanticType ptr => HasExplicitDyn(ptr.ElementType),
+        ManagedReferenceSemanticType mr => HasExplicitDyn(mr.ElementType),
         ConformanceSemanticType conf => HasExplicitDyn(conf.TargetType),
         _ => false
     };
@@ -426,6 +494,64 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
     /// <summary>Creates a synthetic derived-<c>Self</c> placeholder <see cref="TypeRef"/> bound to <paramref name="baseTypeHandle"/>.</summary>
     internal static TypeRef DerivedSelf(SymbolHandle baseTypeHandle) =>
         new TypeRef(TypeRefKind.Resolved, null, new DerivedSelfSemanticType(baseTypeHandle));
+
+    /// <summary>Creates an trait <c>self</c> placeholder <see cref="TypeRef"/> optionally bound to <paramref name="traitHandle"/>.</summary>
+    internal static TypeRef Self(SymbolHandle traitHandle = default) =>
+        new TypeRef(TypeRefKind.Self, null, new SelfSemanticType(traitHandle));
+
+    /// <summary>Creates an associated type projection <see cref="TypeRef"/> (e.g. <c>self.Item&lt;'a&gt;</c> or <c>T.Item</c>).</summary>
+    internal static TypeRef Projection(
+        TypeRef receiverType,
+        SymbolHandle traitHandle,
+        TypeRef? traitType,
+        SymbolHandle associatedTypeHandle,
+        IReadOnlyList<TypeRef> typeArguments) =>
+        new(TypeRefKind.AssociatedTypeProjection, null, new ProjectionSemanticType(receiverType, traitHandle, traitType, associatedTypeHandle, typeArguments));
+
+    /// <summary>Returns <see langword="true"/> if this type or any nested component references <see cref="SelfSemanticType"/> or an unpinned associated type projection.</summary>
+    internal bool ContainsSelfOrProjection() => SpecialType switch
+    {
+        SelfSemanticType or ProjectionSemanticType => true,
+        PointerSemanticType p => p.ElementType.ContainsSelfOrProjection(),
+        ReferenceSemanticType r => r.ElementType.ContainsSelfOrProjection(),
+        ManagedReferenceSemanticType mr => mr.ElementType.ContainsSelfOrProjection(),
+        AliasSemanticType al => al.TargetType.ContainsSelfOrProjection(),
+        SliceSemanticType s => s.ElementType.ContainsSelfOrProjection(),
+        ArraySemanticType a => a.ElementType.ContainsSelfOrProjection(),
+        OptionalSemanticType o => o.ElementType.ContainsSelfOrProjection(),
+        TupleSemanticType t => t.Elements.Any(e => e.Type.ContainsSelfOrProjection()),
+        UnionSemanticType u => u.Variants.Any(v => v.ContainsSelfOrProjection()),
+        UntaggedSemanticType ut => ut.InnerType.ContainsSelfOrProjection(),
+        DynSemanticType d => d.TargetType.ContainsSelfOrProjection(),
+        ConformanceSemanticType c => c.TargetType.ContainsSelfOrProjection() || c.TraitType.ContainsSelfOrProjection(),
+        FunctionSemanticType f => f.ReturnType.ContainsSelfOrProjection() || f.ParameterTypes.Any(p => p.ContainsSelfOrProjection()),
+        GenericSemanticType g => g.TypeArguments.Any(a => a.ContainsSelfOrProjection()),
+        PackIndexSemanticType pi => pi.PackType.ContainsSelfOrProjection(),
+        _ => false
+    };
+
+    /// <summary>Returns <see langword="true"/> if this type or any nested component references <see cref="SelfSemanticType"/>.</summary>
+    internal bool ContainsSelf() => SpecialType switch
+    {
+        SelfSemanticType => true,
+        PointerSemanticType p => p.ElementType.ContainsSelf(),
+        ReferenceSemanticType r => r.ElementType.ContainsSelf(),
+        ManagedReferenceSemanticType mr => mr.ElementType.ContainsSelf(),
+        AliasSemanticType al => al.TargetType.ContainsSelf(),
+        SliceSemanticType s => s.ElementType.ContainsSelf(),
+        ArraySemanticType a => a.ElementType.ContainsSelf(),
+        OptionalSemanticType o => o.ElementType.ContainsSelf(),
+        TupleSemanticType t => t.Elements.Any(e => e.Type.ContainsSelf()),
+        UnionSemanticType u => u.Variants.Any(v => v.ContainsSelf()),
+        UntaggedSemanticType ut => ut.InnerType.ContainsSelf(),
+        DynSemanticType d => d.TargetType.ContainsSelf(),
+        ConformanceSemanticType c => c.TargetType.ContainsSelf() || c.TraitType.ContainsSelf(),
+        FunctionSemanticType f => f.ReturnType.ContainsSelf() || f.ParameterTypes.Any(p => p.ContainsSelf()),
+        GenericSemanticType g => g.TypeArguments.Any(a => a.ContainsSelf()),
+        PackIndexSemanticType pi => pi.PackType.ContainsSelf(),
+        ProjectionSemanticType pj => pj.ReceiverType.ContainsSelf() || pj.TypeArguments.Any(a => a.ContainsSelf()),
+        _ => false
+    };
 
     public bool IsFunction => Kind == TypeRefKind.Function;
     public FunctionSemanticType? AsFunction => SpecialType as FunctionSemanticType;
@@ -502,7 +628,7 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
 
     /// <summary>
     /// Determines whether a value of type <paramref name="source"/> is assignable to this target type,
-    /// accounting for subtyping, interface conformances, indirections, variance, unions, and compile-time literals.
+    /// accounting for subtyping, trait conformances, indirections, variance, unions, and compile-time literals.
     /// </summary>
     /// <param name="source">The source expression type being assigned or converted.</param>
     /// <param name="context">The resolution context providing symbol and conformance metadata.</param>
@@ -516,6 +642,12 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
     /// </summary>
     private bool IsAssignableFromCore(TypeRef source, ResolutionContext context, bool allowConcreteSubtypeUpcast)
     {
+        if (SpecialType is ProjectionSemanticType tProj && context.TryNormalizeAssociatedTypeProjection(tProj, out var normTarget))
+            return normTarget.IsAssignableFromCore(source, context, allowConcreteSubtypeUpcast);
+
+        if (source.SpecialType is ProjectionSemanticType sProj && context.TryNormalizeAssociatedTypeProjection(sProj, out var normSource))
+            return IsAssignableFromCore(normSource, context, allowConcreteSubtypeUpcast);
+
         if (Equals(source))
             return AreStructuralLifetimesAssignable(this, source, invariant: false, context);
 
@@ -564,8 +696,12 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
                 return !targetIsPtr && IsElementAssignableWithUnsizing(targetDynInner, source, context);
             }
 
+            if (targetDyn.TargetType.SpecialType is DynSemanticType || IsManagedToUnmanagedTraitCoercion(targetDyn.TargetType, source, context))
+                return false;
+
             if (source.SpecialType is DynSemanticType sourceDynPlain)
-                return targetDyn.TargetType.IsAssignableFromCore(sourceDynPlain.TargetType, context, allowConcreteSubtypeUpcast);
+                return !IsManagedToUnmanagedTraitCoercion(targetDyn.TargetType, sourceDynPlain.TargetType, context) &&
+                       targetDyn.TargetType.IsAssignableFromCore(sourceDynPlain.TargetType, context, allowConcreteSubtypeUpcast);
 
             return targetDyn.TargetType.IsAssignableFromCore(source, context, allowConcreteSubtypeUpcast);
         }
@@ -612,7 +748,9 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
                     : IsElementAssignableWithUnsizing(targetAlias.TargetType, sourceRefAsAlias.ElementType, context);
             }
 
-            return IsElementAssignableWithUnsizing(targetAlias.TargetType, source, context);
+            return !targetAlias.IsUnsafe && IsManagedToUnmanagedTraitCoercion(targetAlias.TargetType, source, context)
+                ? false
+                : IsElementAssignableWithUnsizing(targetAlias.TargetType, source, context);
         }
 
         if (source.SpecialType is AliasSemanticType srcAlias)
@@ -634,9 +772,25 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
                 if (IsNonContiguousSplitBase(this, source, context, out _))
                     return false;
 
+                if (IsManagedToUnmanagedTraitCoercion(targetRef.ElementType, sourceRef.ElementType, context))
+                    return false;
+
                 return targetRef.IsMutable
                     ? AreInvariantPointeeAssignable(targetRef.ElementType, sourceRef.ElementType, context)
                     : IsElementAssignableWithUnsizing(targetRef.ElementType, sourceRef.ElementType, context);
+            }
+        }
+
+        if (SpecialType is ManagedReferenceSemanticType targetManagedRef)
+        {
+            if (source.SpecialType is ManagedReferenceSemanticType sourceManagedRef)
+            {
+                if (targetManagedRef.IsMutable && !sourceManagedRef.IsMutable)
+                    return false;
+
+                return targetManagedRef.IsMutable
+                    ? AreInvariantPointeeAssignable(targetManagedRef.ElementType, sourceManagedRef.ElementType, context)
+                    : targetManagedRef.ElementType.IsAssignableFromCore(sourceManagedRef.ElementType, context, allowConcreteSubtypeUpcast: true);
             }
         }
 
@@ -686,14 +840,14 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
         if (Handle is { } targetH)
         {
             var unwrappedTargetH = context.UnwrapAlias(targetH);
-            if (context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.ValueType, out var valTypeH) && unwrappedTargetH == valTypeH)
+            if (context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Struct, out var structH) && unwrappedTargetH == structH)
             {
                 if (source.IsFunction) return true;
                 if (source.Handle is { } srcH)
                 {
                     var unwrappedSrcH = context.UnwrapAlias(srcH);
-                    if (unwrappedSrcH == valTypeH) return true;
-                    if (IsSubtypeOf(unwrappedSrcH, valTypeH, context)) return true;
+                    if (unwrappedSrcH == structH) return true;
+                    if (IsSubtypeOf(unwrappedSrcH, structH, context)) return true;
                 }
             }
 
@@ -722,9 +876,11 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
                     return true;
                 }
 
-                bool targetIsInterface = context.GetSymbol(unwrappedTargetH) is TypeSymbol { TypeKind: TypeKind.Interface }
-                    or NestedTypeSymbol { TypeKind: TypeKind.Interface };
-                if ((allowConcreteSubtypeUpcast || targetIsInterface) &&
+                bool targetIsTrait = context.GetSymbol(unwrappedTargetH) is TypeSymbol { TypeKind: TypeKind.Trait }
+                    or NestedTypeSymbol { TypeKind: TypeKind.Trait };
+                bool targetIsClass = context.GetSymbol(unwrappedTargetH) is TypeSymbol { TypeKind: TypeKind.Class }
+                    or NestedTypeSymbol { TypeKind: TypeKind.Class };
+                if ((allowConcreteSubtypeUpcast || targetIsTrait || targetIsClass) &&
                     IsSubtypeOf(unwrappedSrcH2, unwrappedTargetH, context, superGen: SpecialType as GenericSemanticType))
                 {
                     return true;
@@ -735,7 +891,7 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
                 if (context.TryGetOrSynthesizeTransferConformance(source, unwrappedTargetH) is { } synthTransferConf)
                 {
                     if (SpecialType is not GenericSemanticType tg ||
-                        synthTransferConf.InterfaceType.SpecialType is not GenericSemanticType sg ||
+                        synthTransferConf.TraitType.SpecialType is not GenericSemanticType sg ||
                         tg.TypeArguments.Count != sg.TypeArguments.Count ||
                         (tg.TypeArguments.Count > 0 && tg.TypeArguments[0].Equals(sg.TypeArguments[0])))
                     {
@@ -745,12 +901,12 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
 
                 if (context.GetGenericParameterSymbol(unwrappedSrcH2) is { } srcGp)
                 {
-                    bool targetIsNonInherit = context.IsNonInheritInterface(unwrappedTargetH);
+                    bool targetIsNonInherit = context.IsNonInheritTrait(unwrappedTargetH);
                     foreach (var constraint in srcGp.Constraints)
                     {
                         if (targetIsNonInherit &&
                             constraint.Handle is { } ch &&
-                            context.GetSymbol(context.UnwrapAlias(ch)) is TypeSymbol { TypeKind: not TypeKind.Interface } or NestedTypeSymbol { TypeKind: not TypeKind.Interface } &&
+                            context.GetSymbol(context.UnwrapAlias(ch)) is TypeSymbol { TypeKind: not TypeKind.Trait } or NestedTypeSymbol { TypeKind: not TypeKind.Trait } &&
                             !context.IsSealedConcreteType(ch))
                         {
                             continue;
@@ -768,7 +924,7 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
                     return true;
 
                 var fnAsGeneric = Generic(fnIntrinsicH, fnIntrinsicName, [srcFunc.ReturnType, .. srcFunc.ParameterTypes]);
-                var lookup = context.ResolveInterfaceConformance(fnAsGeneric, this, null, null, default);
+                var lookup = context.ResolveTraitConformance(fnAsGeneric, this, null, null, default);
                 if (lookup.Status == ResolutionContext.ConformanceLookupStatus.Found)
                     return true;
             }
@@ -919,13 +1075,13 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
 
     /// <summary>
     /// Determines whether <paramref name="subHandle"/> inherits from or implements <paramref name="superHandle"/>,
-    /// respecting non-inherited interface rules and optional generic type arguments.
+    /// respecting non-inherited trait rules and optional generic type arguments.
     /// </summary>
     internal static bool IsSubtypeOf(SymbolHandle subHandle, SymbolHandle superHandle, ResolutionContext context, HashSet<SymbolHandle>? visited = null, GenericSemanticType? superGen = null, bool isInheritedBase = false)
     {
         subHandle = context.UnwrapAlias(subHandle);
         superHandle = context.UnwrapAlias(superHandle);
-        if (isInheritedBase && context.IsNonInheritInterface(superHandle))
+        if (isInheritedBase && context.IsNonInheritTrait(superHandle))
             return false;
 
         if (subHandle == superHandle)
@@ -950,13 +1106,13 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
                 if (b.Handle is { } bHandle)
                 {
                     var unwrappedBHandle = context.UnwrapAlias(bHandle);
-                    bool bIsInterface = context.GetSymbol(unwrappedBHandle) is TypeSymbol { TypeKind: TypeKind.Interface }
-                        or NestedTypeSymbol { TypeKind: TypeKind.Interface };
-                    bool nextInherited = isInheritedBase || !bIsInterface;
+                    bool bIsTrait = context.GetSymbol(unwrappedBHandle) is TypeSymbol { TypeKind: TypeKind.Trait }
+                        or NestedTypeSymbol { TypeKind: TypeKind.Trait };
+                    bool nextInherited = isInheritedBase || !bIsTrait;
 
                     if (unwrappedBHandle == superHandle)
                     {
-                        if (isInheritedBase && context.IsNonInheritInterface(superHandle))
+                        if (isInheritedBase && context.IsNonInheritTrait(superHandle))
                             continue;
 
                         if (superGen is not null && b.SpecialType is GenericSemanticType baseGen)
@@ -1105,6 +1261,18 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
             return true;
         }
 
+        if (target.SpecialType is ProjectionSemanticType tProj && source.SpecialType is ProjectionSemanticType sProj && tProj.TypeArguments.Count == sProj.TypeArguments.Count)
+        {
+            if (!AreStructuralLifetimesAssignable(tProj.ReceiverType, sProj.ReceiverType, invariant, context))
+                return false;
+            for (int i = 0; i < tProj.TypeArguments.Count; i++)
+            {
+                if (!AreStructuralLifetimesAssignable(tProj.TypeArguments[i], sProj.TypeArguments[i], invariant: true, context))
+                    return false;
+            }
+            return true;
+        }
+
         return true;
     }
 
@@ -1131,6 +1299,27 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
 
         return !targetElem.Equals(sourceElem) ||
                AreStructuralLifetimesAssignable(targetElem, sourceElem, invariant: true, context);
+    }
+
+    /// <summary>Returns whether converting <paramref name="sourceElem"/> to <paramref name="targetElem"/> would coerce a managed type into an unmanaged trait reference/dyn.</summary>
+    private static bool IsManagedToUnmanagedTraitCoercion(TypeRef targetElem, TypeRef sourceElem, ResolutionContext context)
+    {
+        if (targetElem.IsError || targetElem.IsUnresolved || sourceElem.IsError || sourceElem.IsUnresolved)
+            return false;
+
+        if (!DeclarationResolutionPass.IsManagedType(context, sourceElem))
+            return false;
+
+        if (targetElem.Handle is not { } th)
+            return false;
+
+        var unwrapped = context.UnwrapAlias(th);
+        return context.GetSymbol(unwrapped) switch
+        {
+            TypeSymbol ts => ts.TypeKind == TypeKind.Trait && !ts.Flags.HasFlag(TypeFlags.Managed),
+            NestedTypeSymbol nts => nts.TypeKind == TypeKind.Trait && !nts.Flags.HasFlag(TypeFlags.Managed),
+            _ => false
+        };
     }
 
     /// <summary>Checks element assignability inside indirections, allowing concrete subtype upcasts and unsizing coercion.</summary>
@@ -1268,18 +1457,33 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
     }
 
     /// <summary>
+    /// <summary>
     /// Recursively substitutes generic type and lifetime parameters in this <see cref="TypeRef"/>
-    /// using the mappings in <paramref name="typeArgs"/>.
+    /// using the mappings in <paramref name="typeArgs"/>, optionally replacing <c>self</c> with <paramref name="selfReplacement"/>
+    /// and normalizing associated type projections via <paramref name="context"/>.
     /// </summary>
-    public TypeRef Substitute(Dictionary<SymbolHandle, TypeRef> typeArgs)
+    public TypeRef Substitute(Dictionary<SymbolHandle, TypeRef> typeArgs, TypeRef? selfReplacement = null, ResolutionContext? context = null)
     {
-        if (typeArgs.Count == 0)
+        if (typeArgs.Count == 0 && selfReplacement is null && context is null)
             return this;
 
         return TransformTypeRef(
-            leaf => leaf.Handle is { } h && typeArgs.TryGetValue(h, out var substituted) ? substituted : null,
-            typeArgs);
+            leaf =>
+            {
+                if (selfReplacement is { } sr && leaf.SpecialType is SelfSemanticType)
+                    return sr;
+                return leaf.Handle is { } h && typeArgs.TryGetValue(h, out var substituted) ? substituted : null;
+            },
+            typeArgs,
+            context);
     }
+
+    /// <summary>Replaces all <see cref="SelfSemanticType"/> occurrences with <paramref name="replacement"/>.</summary>
+    internal TypeRef SubstituteSelf(TypeRef replacement, ResolutionContext? context = null) =>
+        TransformTypeRef(
+            leaf => leaf.SpecialType is SelfSemanticType ? replacement : null,
+            tupleFlattenArgs: null,
+            context);
 
     /// <summary>Replaces <see cref="DerivedSelfSemanticType"/> placeholders originating from <paramref name="originBaseHandle"/> with <paramref name="replacement"/>.</summary>
     internal TypeRef SubstituteDerivedSelf(SymbolHandle originBaseHandle, TypeRef replacement) =>
@@ -1287,25 +1491,27 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
             leaf => leaf.SpecialType is DerivedSelfSemanticType derived && derived.BaseTypeHandle == originBaseHandle
                 ? replacement
                 : null,
-            tupleFlattenArgs: null);
+            tupleFlattenArgs: null,
+            context: null);
 
     /// <summary>Recursively transforms this <see cref="TypeRef"/> by applying <paramref name="mapLeaf"/> and optionally flattening tuple substitutions.</summary>
     private TypeRef TransformTypeRef(
         Func<TypeRef, TypeRef?> mapLeaf,
-        Dictionary<SymbolHandle, TypeRef>? tupleFlattenArgs)
+        Dictionary<SymbolHandle, TypeRef>? tupleFlattenArgs,
+        ResolutionContext? context = null)
     {
         if (mapLeaf(this) is { } direct)
             return direct;
 
         if (SpecialType is OptionalSemanticType o)
-            return Optional(o.ElementType.TransformTypeRef(mapLeaf, tupleFlattenArgs), Handle);
+            return Optional(o.ElementType.TransformTypeRef(mapLeaf, tupleFlattenArgs, context), Handle);
 
         if (SpecialType is UnionSemanticType u)
-            return Union([.. u.Variants.Select(v => v.TransformTypeRef(mapLeaf, tupleFlattenArgs))], u.IsUntagged);
+            return Union([.. u.Variants.Select(v => v.TransformTypeRef(mapLeaf, tupleFlattenArgs, context))], u.IsUntagged);
 
         if (SpecialType is PointerSemanticType p)
         {
-            var elem = p.ElementType.TransformTypeRef(mapLeaf, tupleFlattenArgs);
+            var elem = p.ElementType.TransformTypeRef(mapLeaf, tupleFlattenArgs, context);
             return elem.SpecialType is DynSemanticType d
                 ? Dyn(Pointer(d.TargetType, p.IsMutable), d.IsExplicitDyn)
                 : Pointer(elem, p.IsMutable);
@@ -1313,16 +1519,22 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
 
         if (SpecialType is ReferenceSemanticType r)
         {
-            var elem = r.ElementType.TransformTypeRef(mapLeaf, tupleFlattenArgs);
+            var elem = r.ElementType.TransformTypeRef(mapLeaf, tupleFlattenArgs, context);
             var lt = SubstituteLifetime(r.Lifetime, tupleFlattenArgs);
             return elem.SpecialType is DynSemanticType d
                 ? Dyn(Reference(d.TargetType, r.IsMutable, lt), d.IsExplicitDyn)
                 : Reference(elem, r.IsMutable, lt);
         }
 
+        if (SpecialType is ManagedReferenceSemanticType mr)
+        {
+            var elem = mr.ElementType.TransformTypeRef(mapLeaf, tupleFlattenArgs, context);
+            return ManagedReference(elem, mr.IsMutable);
+        }
+
         if (SpecialType is AliasSemanticType al)
         {
-            var target = al.TargetType.TransformTypeRef(mapLeaf, tupleFlattenArgs);
+            var target = al.TargetType.TransformTypeRef(mapLeaf, tupleFlattenArgs, context);
             var lt = SubstituteLifetime(al.Lifetime, tupleFlattenArgs);
             return target.SpecialType is DynSemanticType d
                 ? Dyn(Alias(d.TargetType, al.IsMutable, al.IsUnsafe, lt), d.IsExplicitDyn)
@@ -1333,23 +1545,23 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
             return Lifetime(SubstituteLifetime(ltSem.Lifetime, tupleFlattenArgs));
 
         if (SpecialType is SliceSemanticType s)
-            return Slice(s.ElementType.TransformTypeRef(mapLeaf, tupleFlattenArgs), s.Dimension, Handle);
+            return Slice(s.ElementType.TransformTypeRef(mapLeaf, tupleFlattenArgs, context), s.Dimension, Handle);
 
         if (SpecialType is ArraySemanticType a)
-            return Array(a.ElementType.TransformTypeRef(mapLeaf, tupleFlattenArgs), a.Sizes, Handle);
+            return Array(a.ElementType.TransformTypeRef(mapLeaf, tupleFlattenArgs, context), a.Sizes, Handle);
 
         if (SpecialType is DynSemanticType dyn)
-            return Dyn(dyn.TargetType.TransformTypeRef(mapLeaf, tupleFlattenArgs), dyn.IsExplicitDyn);
+            return Dyn(dyn.TargetType.TransformTypeRef(mapLeaf, tupleFlattenArgs, context), dyn.IsExplicitDyn);
 
         if (SpecialType is ConformanceSemanticType conf)
-            return Conformance(conf.TargetType.TransformTypeRef(mapLeaf, tupleFlattenArgs), conf.Conformance);
+            return Conformance(conf.TargetType.TransformTypeRef(mapLeaf, tupleFlattenArgs, context), conf.Conformance);
 
         if (SpecialType is TupleSemanticType t)
         {
             var newElements = new List<TupleElement>();
             foreach (var elem in t.Elements)
             {
-                var sub = elem.Type.TransformTypeRef(mapLeaf, tupleFlattenArgs);
+                var sub = elem.Type.TransformTypeRef(mapLeaf, tupleFlattenArgs, context);
                 if (tupleFlattenArgs is not null &&
                     sub.SpecialType is TupleSemanticType subTuple &&
                     elem.Type.Handle is { } eh &&
@@ -1366,19 +1578,67 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
         }
 
         if (SpecialType is UntaggedSemanticType untagged)
-            return Untagged(untagged.InnerType.TransformTypeRef(mapLeaf, tupleFlattenArgs));
+            return Untagged(untagged.InnerType.TransformTypeRef(mapLeaf, tupleFlattenArgs, context));
 
         if (SpecialType is GenericSemanticType gen)
         {
-            var newArgs = gen.TypeArguments.Select(arg => arg.TransformTypeRef(mapLeaf, tupleFlattenArgs)).ToList();
+            var newArgs = gen.TypeArguments.Select(arg => arg.TransformTypeRef(mapLeaf, tupleFlattenArgs, context)).ToList();
             return Generic(gen.TargetHandle, gen.TargetName, newArgs);
         }
 
         if (SpecialType is FunctionSemanticType fn)
             return new TypeRef(TypeRefKind.Function, null, new FunctionSemanticType(
-                fn.ReturnType.TransformTypeRef(mapLeaf, tupleFlattenArgs),
-                [.. fn.ParameterTypes.Select(pt => pt.TransformTypeRef(mapLeaf, tupleFlattenArgs))],
+                fn.ReturnType.TransformTypeRef(mapLeaf, tupleFlattenArgs, context),
+                [.. fn.ParameterTypes.Select(pt => pt.TransformTypeRef(mapLeaf, tupleFlattenArgs, context))],
                 fn.IsDelegate));
+
+        if (SpecialType is ProjectionSemanticType proj)
+        {
+            var newRecv = proj.ReceiverType.TransformTypeRef(mapLeaf, tupleFlattenArgs, context);
+            var newIfaceType = proj.TraitType?.TransformTypeRef(mapLeaf, tupleFlattenArgs, context);
+            var newArgs = proj.TypeArguments.Select(arg => arg.TransformTypeRef(mapLeaf, tupleFlattenArgs, context)).ToList();
+            var rebuilt = new ProjectionSemanticType(newRecv, proj.TraitHandle, newIfaceType, proj.AssociatedTypeHandle, newArgs);
+            if (context is not null && context.TryNormalizeAssociatedTypeProjection(rebuilt, out var normalized))
+                return normalized;
+            return Projection(newRecv, proj.TraitHandle, newIfaceType, proj.AssociatedTypeHandle, newArgs);
+        }
+
+        if (SpecialType is PackIndexSemanticType packIdx)
+        {
+            var newPack = packIdx.PackType.TransformTypeRef(mapLeaf, tupleFlattenArgs);
+            int? resolvedConstIdx = packIdx.ConstantIndex;
+            SymbolHandle? newIdxParamH = packIdx.IndexParamHandle;
+            string newIdxDisplay = packIdx.IndexDisplay;
+
+            if (resolvedConstIdx is null &&
+                packIdx.IndexParamHandle is { } idxGpH &&
+                tupleFlattenArgs is not null &&
+                tupleFlattenArgs.TryGetValue(idxGpH, out var mappedIdx))
+            {
+                if (mappedIdx.SpecialType is CompileTimeLiteralType lit &&
+                    lit.LiteralKind == CompileTimeLiteralKind.Int &&
+                    long.TryParse(lit.RawText, out long parsedLong) &&
+                    parsedLong >= int.MinValue &&
+                    parsedLong <= int.MaxValue)
+                {
+                    resolvedConstIdx = (int)parsedLong;
+                    newIdxParamH = null;
+                    newIdxDisplay = lit.RawText ?? newIdxDisplay;
+                }
+                else
+                {
+                    newIdxParamH = mappedIdx.Handle;
+                    newIdxDisplay = mappedIdx.ToString();
+                }
+            }
+
+            if (newPack.SpecialType is TupleSemanticType tup && resolvedConstIdx is { } ci)
+            {
+                return ci >= 0 && ci < tup.Elements.Count ? tup.Elements[ci].Type : Error;
+            }
+
+            return PackIndex(newPack, resolvedConstIdx, newIdxParamH, packIdx.IndexExpression, newIdxDisplay);
+        }
 
         return this;
     }
@@ -1391,9 +1651,9 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
         TypeRefKind.Never => "Never",
         TypeRefKind.Error => "<error>",
         TypeRefKind.Literal => SpecialType?.ToString() ?? "<literal>",
-        TypeRefKind.Pointer or TypeRefKind.Reference or TypeRefKind.Slice or
+        TypeRefKind.Pointer or TypeRefKind.Reference or TypeRefKind.ManagedReference or TypeRefKind.Slice or
         TypeRefKind.Array or TypeRefKind.Optional or TypeRefKind.Tuple or
-        TypeRefKind.Union or TypeRefKind.Untagged or TypeRefKind.Dyn or TypeRefKind.Function or TypeRefKind.Alias or TypeRefKind.Lifetime => SpecialType?.ToString() ?? Kind.ToString(),
+        TypeRefKind.Union or TypeRefKind.Untagged or TypeRefKind.Dyn or TypeRefKind.Function or TypeRefKind.Alias or TypeRefKind.Lifetime or TypeRefKind.PackIndex or TypeRefKind.Self or TypeRefKind.AssociatedTypeProjection => SpecialType?.ToString() ?? Kind.ToString(),
         _ => "<unresolved>"
     };
 
@@ -1521,6 +1781,17 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
             return $"{qualifiedRefName}<{FormatQualifiedElement(refType.ElementType, context, includeModule)}{ltArg}>";
         }
 
+        if (SpecialType is ManagedReferenceSemanticType mrefType)
+        {
+            string refIntrinsic = includeModule && mrefType.IsMutable ? KnownIntrinsics.MutableManagedReference : KnownIntrinsics.ManagedReference;
+            string qualifiedRefName = (context != null &&
+                (context.DiscoveredIntrinsics.TryGet(refIntrinsic, out var mrefH) ||
+                 (includeModule && mrefType.IsMutable && context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.ManagedReference, out mrefH))))
+                ? ResolutionContext.GetQualifiedSymbolName(mrefH, context, includeModule)
+                : refIntrinsic;
+            return $"{qualifiedRefName}<{FormatQualifiedElement(mrefType.ElementType, context, includeModule)}>";
+        }
+
         if (SpecialType is AliasSemanticType al)
         {
             string prefix = al.IsUnsafe ? "*" : "&";
@@ -1557,7 +1828,7 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
             return $"dyn {dynType.TargetType.ToQualifiedString(context, includeModule)}";
 
         if (SpecialType is ConformanceSemanticType conf)
-            return $"{conf.TargetType.ToQualifiedString(context, includeModule)} as {conf.Conformance.ModuleName}::{conf.InterfaceType.ToQualifiedString(context, includeModule)}";
+            return $"{conf.TargetType.ToQualifiedString(context, includeModule)} as {conf.Conformance.ModuleName}::{conf.TraitType.ToQualifiedString(context, includeModule)}";
 
         if (Handle is { } handle)
         {
@@ -1629,6 +1900,12 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
             return $"{refType.ElementType.ToLabelString(context, scope)}{mut}{lt}";
         }
 
+        if (SpecialType is ManagedReferenceSemanticType mrefType)
+        {
+            string mut = mrefType.IsMutable ? " mut " : " ";
+            return $"ref{mut}{mrefType.ElementType.ToLabelString(context, scope)}";
+        }
+
         if (SpecialType is AliasSemanticType aliasLabel)
         {
             string prefix = aliasLabel.IsUnsafe ? "*" : "&";
@@ -1638,6 +1915,9 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
 
         if (SpecialType is LifetimeSemanticType ltLabel)
             return ltLabel.Lifetime.ToDisplayString(context);
+
+        if (SpecialType is PackIndexSemanticType packLabel)
+            return $"{packLabel.PackType.ToLabelString(context, scope)}...[{packLabel.IndexDisplay}]";
 
         if (SpecialType is TupleSemanticType tup)
             return $"({string.Join(", ", tup.Elements.Select(e => e.Type.ToLabelString(context, scope) + (e.Name is not null ? " " + e.Name : ""))!)})";

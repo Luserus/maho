@@ -78,20 +78,41 @@ public sealed record CompilationOptions
     /// <summary> Whether implicit top-level statements are allowed for the project's entry file. </summary>
     public bool ImplicitTopLevel { get; init; } = false;
 
+    /// <summary> Whether managed types (<c>class</c>, <c>managed</c>) and GC allocation/boxing are permitted. </summary>
+    public bool AllowManaged { get; init; } = true;
+
+    /// <summary> Whether unsafe operations are enabled across this module. </summary>
+    public bool GlobalUnsafeEnabled { get; init; } = false;
+
+    /// <summary> Optional output artifact kind hint (<c>bin</c> or <c>lib</c>). </summary>
+    public string? OutputType { get; init; }
+
+    /// <summary> Optional optimization level hint (e.g. <c>O0</c>, <c>O2</c>, <c>debug</c>). </summary>
+    public string? Optimization { get; init; }
+
+    /// <summary> Conditional compilation defines forwarded to macro/const preprocessing. </summary>
+    public IReadOnlyList<string> Defines { get; init; } = [];
+
     /// <summary> Root directory used for resolving relative paths. </summary>
     public string? RootDirectory { get; init; }
 
     /// <summary> Canonical PascalCase symbolic module name (used for <c>Module::Symbol</c> resolution). </summary>
     public string? ModuleName { get; init; }
 
-    /// <summary> List of referenced project file paths (.mhpr), optionally prefixed with <c>Alias=</c>. </summary>
+    /// <summary> Legacy positional project reference specs. </summary>
     public IReadOnlyList<string> ReferencedProjects { get; init; } = [];
 
     /// <summary>
     /// Positional compiler-provided aliases corresponding to <c>referencedCompilations</c>
-    /// when passing duplicate module names for <c>extern using &lt;Alias&gt;;</c> disambiguation.
+    /// when passing duplicate module names for <c>extern alias &lt;Alias&gt;;</c> disambiguation.
     /// </summary>
     public IReadOnlyList<string?> ReferencedAliases { get; init; } = [];
+
+    /// <summary>
+    /// Positional transitive re-export flags corresponding to <c>referencedCompilations</c>.
+    /// Defaults to <see langword="false"/> (non-transitive dependencies).
+    /// </summary>
+    public IReadOnlyList<bool> ReferencedExports { get; init; } = [];
 
     /// <summary> Project-wide alias definitions. </summary>
     public IReadOnlyDictionary<string, string> GlobalAliases { get; init; } = new Dictionary<string, string>();
@@ -110,6 +131,9 @@ public sealed record CompilationOptions
 
     /// <summary> Target CPU architecture for lowering and runtime ABI selection. </summary>
     public TargetArch TargetArch { get; init; } = TargetArch.Host;
+
+    /// <summary> Enables opt-in stage-level compilation profiling (I/O, lexing, parsing, passes, and future codegen). </summary>
+    public bool Profile { get; init; } = false;
 
     /// <summary> Default options with user-friendly out-of-the-box settings. </summary>
     public static CompilationOptions Default => new();
@@ -192,6 +216,8 @@ public sealed record CompilationOptions
     {
         if (other is null) return true;
         if (ImplicitTopLevel != other.ImplicitTopLevel) return true;
+        if (AllowManaged != other.AllowManaged) return true;
+        if (GlobalUnsafeEnabled != other.GlobalUnsafeEnabled) return true;
         if (MacroRecursionLimit != other.MacroRecursionLimit) return true;
         if (TargetOS != other.TargetOS) return true;
         if (TargetArch != other.TargetArch) return true;
@@ -199,6 +225,13 @@ public sealed record CompilationOptions
         if (!string.Equals(RootDirectory, other.RootDirectory, StringComparison.OrdinalIgnoreCase)) return true;
         if (!string.Equals(ProjectFilePath, other.ProjectFilePath, StringComparison.OrdinalIgnoreCase)) return true;
         if (!string.Equals(ModuleName, other.ModuleName, StringComparison.Ordinal)) return true;
+
+        if (Defines.Count != other.Defines.Count) return true;
+        for (int i = 0; i < Defines.Count; i++)
+        {
+            if (!string.Equals(Defines[i], other.Defines[i], StringComparison.Ordinal))
+                return true;
+        }
 
         if (ReferencedProjects.Count != other.ReferencedProjects.Count) return true;
         for (int i = 0; i < ReferencedProjects.Count; i++)
@@ -211,6 +244,13 @@ public sealed record CompilationOptions
         for (int i = 0; i < ReferencedAliases.Count; i++)
         {
             if (!string.Equals(ReferencedAliases[i], other.ReferencedAliases[i], StringComparison.Ordinal))
+                return true;
+        }
+
+        if (ReferencedExports.Count != other.ReferencedExports.Count) return true;
+        for (int i = 0; i < ReferencedExports.Count; i++)
+        {
+            if (ReferencedExports[i] != other.ReferencedExports[i])
                 return true;
         }
 

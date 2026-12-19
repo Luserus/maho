@@ -3,6 +3,7 @@ using System.Globalization;
 using System.IO;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -74,10 +75,10 @@ public sealed class LspTransport
         return JsonDocument.Parse(payload);
     }
 
-    /// <summary>Writes one framed JSON-RPC payload thread-safely.</summary>
-    public async Task WriteMessageAsync(object payload, CancellationToken cancellationToken = default)
+    /// <summary>Writes one framed JSON-RPC payload thread-safely without reflection.</summary>
+    public async Task WriteMessageAsync(JsonNode payload, CancellationToken cancellationToken = default)
     {
-        byte[] jsonBytes = JsonSerializer.SerializeToUtf8Bytes(payload, JsonOptions);
+        byte[] jsonBytes = JsonSerializer.SerializeToUtf8Bytes(payload, LspJsonContext.Default.JsonNode);
         byte[] headerBytes = Encoding.ASCII.GetBytes($"Content-Length: {jsonBytes.Length}\r\n\r\n");
         byte[] frame = new byte[headerBytes.Length + jsonBytes.Length];
         Buffer.BlockCopy(headerBytes, 0, frame, 0, headerBytes.Length);

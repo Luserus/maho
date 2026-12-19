@@ -26,7 +26,7 @@ internal sealed partial class ResolutionContext
         SymbolID id = isSink ? new SymbolID(sinkID--) : typeID++;
         TypeSymbol symbol;
 
-        if (typeKind is TypeKind.Struct or TypeKind.Class or TypeKind.Interface)
+        if (typeKind is TypeKind.Struct or TypeKind.Class or TypeKind.Trait)
             symbol = new ProductTypeSymbol(id, enclosingScope, name, typeKind, containingNamespace, syntax);
         else
             symbol = new SumTypeSymbol(id, enclosingScope, name, typeKind, containingNamespace, syntax);
@@ -51,7 +51,7 @@ internal sealed partial class ResolutionContext
         SymbolID id = isSink ? new SymbolID(sinkID--) : nestedTypeID++;
         MemberTypeSymbol symbol;
 
-        if (typeKind is TypeKind.Struct or TypeKind.Class or TypeKind.Interface)
+        if (typeKind is TypeKind.Struct or TypeKind.Class or TypeKind.Trait)
             symbol = new MemberProductTypeSymbol(id, enclosingScope, name, typeKind, parent, syntax);
         else
             symbol = new MemberSumTypeSymbol(id, enclosingScope, name, typeKind, parent, syntax);
@@ -76,7 +76,7 @@ internal sealed partial class ResolutionContext
         SymbolID id = isSink ? new SymbolID(sinkID--) : nestedTypeID++;
         LocalTypeSymbol symbol;
 
-        if (typeKind is TypeKind.Struct or TypeKind.Class or TypeKind.Interface)
+        if (typeKind is TypeKind.Struct or TypeKind.Class or TypeKind.Trait)
             symbol = new LocalProductTypeSymbol(id, enclosingScope, name, typeKind, parent, syntax);
         else
             symbol = new LocalSumTypeSymbol(id, enclosingScope, name, typeKind, parent, syntax);
@@ -567,6 +567,29 @@ internal sealed partial class ResolutionContext
         return symbol;
     }
 
+    /// <summary>Creates and registers a <see cref="UnionVariantSymbol"/> belonging to <paramref name="containingType"/>.</summary>
+    public UnionVariantSymbol CreateUnionVariantSymbol(
+        Scope enclosingScope,
+        SymbolPart name,
+        int variantIndex,
+        SymbolHandle containingType,
+        UnionVariantDeclaration? syntax)
+    {
+        bool isSink = name.IsWildcard || enclosingScope.IsSink;
+        SymbolID id = isSink ? new SymbolID(sinkID--) : unionVariantID++;
+        var symbol = TrackSymbol(new UnionVariantSymbol(id, enclosingScope, name, variantIndex, containingType, syntax));
+
+        if (isSink)
+        {
+            sinkSymbolsByHandle[GetHandle(symbol)] = symbol;
+        }
+        else
+            UnionVariantSymbols.Add(symbol);
+
+        Register(enclosingScope, symbol);
+        return symbol;
+    }
+
     /// <summary>Resolves a <see cref="FunctionSymbol"/> by <paramref name="handle"/> across the current context, sink symbols, and referenced projects.</summary>
     public FunctionSymbol? GetFunctionSymbol(SymbolHandle handle)
     {
@@ -957,6 +980,35 @@ internal sealed partial class ResolutionContext
         return null;
     }
 
+    /// <summary>Resolves a <see cref="UnionVariantSymbol"/> by <paramref name="handle"/> across the current context, sink symbols, and referenced projects.</summary>
+    public UnionVariantSymbol? GetUnionVariantSymbol(SymbolHandle handle)
+    {
+        if (handle.Kind != SymbolKind.UnionVariant)
+            return null;
+        if (handle.ProjectId != 0 && handle.ProjectId != ProjectId)
+        {
+            if (TryGetReferencedContext(handle.ProjectId, out var refContext))
+                return refContext.GetUnionVariantSymbol(handle);
+            return null;
+        }
+
+        if (handle.ID.Value >= 0 && handle.ID.Value < UnionVariantSymbols.Count)
+            return UnionVariantSymbols[handle.ID];
+        if (sinkSymbolsByHandle.TryGetValue(handle, out var s) && s is UnionVariantSymbol v)
+            return v;
+
+        if (handle.ProjectId == 0)
+        {
+            foreach (var refProj in ReferencedProjects)
+            {
+                if (refProj.GetUnionVariantSymbol(handle) is { } refUnion)
+                    return refUnion;
+            }
+        }
+
+        return null;
+    }
+
     /// <summary>Resolves a <see cref="GlobalVariableSymbol"/> by <paramref name="handle"/> across the current context, sink symbols, and referenced projects.</summary>
     public GlobalVariableSymbol? GetGlobalVariableSymbol(SymbolHandle handle)
     {
@@ -1043,6 +1095,7 @@ internal sealed partial class ResolutionContext
             SymbolKind.Attribute => GetAttributeSymbol(handle),
             SymbolKind.NestedAttribute => GetNestedAttributeSymbol(handle),
             SymbolKind.EnumVariant => GetEnumVariantSymbol(handle),
+            SymbolKind.UnionVariant => GetUnionVariantSymbol(handle),
             SymbolKind.Extension => GetExtensionSymbol(handle),
             SymbolKind.ProcMacro => GetProcMacroSymbol(handle),
             _ => sinkSymbolsByHandle.TryGetValue(handle, out var s) ? s : null
@@ -1071,7 +1124,12 @@ internal sealed partial class ResolutionContext
     public static SymbolHandle GetHandle(Symbol symbol) => new(symbol.Kind, symbol.ID, symbol.ProjectId);
 
     /// <summary>Binds <paramref name="child"/> as the child scope owned by <paramref name="owner"/> inside <paramref name="parent"/>.</summary>
-    public static void BindChildScope(Scope parent, Symbol owner, Scope child) => parent.ChildScopes[GetHandle(owner)] = child;
+    public static void BindChildScope(Scope parent, Symbol owner, Scope child)
+    {
+        var handle = GetHandle(owner);
+        parent.ChildScopes[handle] = child;
+        child.OwnerSymbol = handle;
+    }
 
     /// <summary>Associates <paramref name="scope"/> with <paramref name="syntax"/> in <see cref="SyntaxScopes"/>.</summary>
     public void RegisterSyntaxScope(SyntaxNode syntax, Scope scope) => SyntaxScopes[syntax] = scope;
@@ -1256,7 +1314,9 @@ internal sealed partial class ResolutionContext
 
     /// <summary>Returns the namespace- (and optionally module-) qualified name of an <see cref="AliasSymbol"/> declaration.</summary>
     public static string GetAliasDeclarationQualifiedName(AliasSymbol alias, ResolutionContext? context, bool includeModule = true) =>
-        FormatNamespaceQualifiedMember(alias.ContainingNamespace, alias.Name.Text, alias, context, includeModule);
+        alias.ContainingSymbol is { } parentH && context?.GetSymbol(parentH) is TypeSymbol or NestedTypeSymbol
+            ? $"{GetQualifiedSymbolName(parentH, context, includeModule)}.{alias.Name.Text}"
+            : FormatNamespaceQualifiedMember(alias.ContainingNamespace, alias.Name.Text, alias, context, includeModule);
 
     /// <summary>Resolves <paramref name="handle"/> in <paramref name="context"/> and returns its qualified display name.</summary>
     public static string GetQualifiedSymbolName(SymbolHandle handle, ResolutionContext? context, bool includeModule = false)

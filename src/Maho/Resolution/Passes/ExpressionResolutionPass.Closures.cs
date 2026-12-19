@@ -34,7 +34,7 @@ internal sealed partial class ExpressionResolutionPass
 
     /// <summary>
     /// Extracts expected parameter and return types from a function/delegate type or from a
-    /// <c>Callable</c>, <c>CallableMut</c>, or <c>CallableOnce</c> interface instantiation.
+    /// <c>Callable</c>, <c>CallableMut</c>, or <c>CallableOnce</c> trait instantiation.
     /// </summary>
     private bool TryExtractCallableExpectation(
         TypeRef expectedType,
@@ -58,7 +58,7 @@ internal sealed partial class ExpressionResolutionPass
         if (unwrapped.SpecialType is GenericSemanticType gen && gen.TypeArguments.Count >= 1)
         {
             var ifaceH = context.UnwrapAlias(gen.TargetHandle);
-            if (IsCallableInterfaceHandle(ifaceH))
+            if (IsCallableTraitHandle(ifaceH))
             {
                 returnType = gen.TypeArguments[0];
                 if (gen.TypeArguments.Count == 2 && gen.TypeArguments[1].SpecialType is TupleSemanticType tup)
@@ -72,8 +72,8 @@ internal sealed partial class ExpressionResolutionPass
         return false;
     }
 
-    /// <summary>Determines whether <paramref name="ifaceHandle"/> is a <c>Callable</c>, <c>CallableMut</c>, or <c>CallableOnce</c> operator interface.</summary>
-    private bool IsCallableInterfaceHandle(SymbolHandle ifaceHandle)
+    /// <summary>Determines whether <paramref name="ifaceHandle"/> is a <c>Callable</c>, <c>CallableMut</c>, or <c>CallableOnce</c> operator trait.</summary>
+    private bool IsCallableTraitHandle(SymbolHandle ifaceHandle)
     {
         ifaceHandle = context.UnwrapAlias(ifaceHandle);
         foreach (var kind in new[] { OperatorKind.Callable, OperatorKind.CallableMut, OperatorKind.CallableOnce })
@@ -82,7 +82,7 @@ internal sealed partial class ExpressionResolutionPass
             {
                 foreach (var op in list)
                 {
-                    if (context.UnwrapAlias(op.InterfaceHandle) == ifaceHandle)
+                    if (context.UnwrapAlias(op.TraitHandle) == ifaceHandle)
                         return true;
                 }
             }
@@ -174,6 +174,8 @@ internal sealed partial class ExpressionResolutionPass
         ReceiverKind.MutPointer => "this mut*",
         ReceiverKind.MutAlias => "mut &this",
         ReceiverKind.MutUnsafeAlias => "mut *this",
+        ReceiverKind.ManagedReference => "ref this",
+        ReceiverKind.MutManagedReference => "ref mut this",
         _ => "mut"
     };
 
@@ -319,11 +321,7 @@ internal sealed partial class ExpressionResolutionPass
         {
             baseTypes.Add(TypeRef.Resolved(structH));
             linearizedBases.Add(structH);
-        }
-        if (context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.ValueType, out var valTypeH))
-        {
-            linearizedBases.Add(valTypeH);
-            RegisterSynthesizedBaseDerivedConformances(closureHandle, closureSelf, context.UnwrapAlias(valTypeH));
+            RegisterSynthesizedBaseDerivedConformances(closureHandle, closureSelf, context.UnwrapAlias(structH));
         }
         if (context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Move, out var moveH))
         {
@@ -363,16 +361,16 @@ internal sealed partial class ExpressionResolutionPass
             dtorOps.Count > 0)
         {
             var dtorOp = dtorOps[0];
-            var dtorIfaceSym = context.GetTypeSymbol(dtorOp.InterfaceHandle);
+            var dtorIfaceSym = context.GetTypeSymbol(dtorOp.TraitHandle);
             if (dtorIfaceSym is not null)
             {
-                var dtorType = TypeRef.Resolved(dtorOp.InterfaceHandle);
+                var dtorType = TypeRef.Resolved(dtorOp.TraitHandle);
                 baseTypes.Add(dtorType);
-                linearizedBases.Add(dtorOp.InterfaceHandle);
+                linearizedBases.Add(dtorOp.TraitHandle);
 
                 var dropMethod = context.CreateMemberMethodSymbol(closureScope, new SymbolPart(context.GetMethodSymbol(dtorOp.MethodHandle)?.Name.Text ?? "Drop"), closureHandle, syntax: null);
-                dropMethod.Flags = FunctionFlags.Public | FunctionFlags.InterfaceScoped;
-                dropMethod.ExplicitInterfaceName = new SymbolName(dtorIfaceSym.Name);
+                dropMethod.Flags = FunctionFlags.Public | FunctionFlags.TraitScoped;
+                dropMethod.ExplicitTraitName = new SymbolName(dtorIfaceSym.Name);
                 dropMethod.ReturnType = TypeRef.EmptyTuple;
                 var dropMethodH = ResolutionContext.GetHandle(dropMethod);
                 var dropRecv = context.CreateParameterSymbol(closureScope, new SymbolPart("this"), dropMethodH, syntax: null);
@@ -380,7 +378,7 @@ internal sealed partial class ExpressionResolutionPass
                 dropRecv.Type = TypeRef.Reference(closureSelf, isMutable: true);
                 dropMethod.Parameters.Add(ResolutionContext.GetHandle(dropRecv));
 
-                var dtorConf = context.RegisterConformance(closureSelf, dtorType, dtorOp.InterfaceHandle, Accessibility.Public, closureHandle, isExtension: false, syntax: null);
+                var dtorConf = context.RegisterConformance(closureSelf, dtorType, dtorOp.TraitHandle, Accessibility.Public, closureHandle, isExtension: false, syntax: null);
                 dtorConf.MethodMap[dtorOp.MethodHandle] = dropMethodH;
             }
         }
@@ -390,26 +388,26 @@ internal sealed partial class ExpressionResolutionPass
         return closureSym;
     }
 
-    /// <summary>Propagates <c>derived</c>-templated interface conformances from a synthesized closure's base type to the closure itself.</summary>
+    /// <summary>Propagates <c>derived</c>-templated trait conformances from a synthesized closure's base type to the closure itself.</summary>
     private void RegisterSynthesizedBaseDerivedConformances(SymbolHandle closureHandle, TypeRef closureSelf, SymbolHandle baseTypeHandle)
     {
-        var baseConfs = new List<InterfaceConformance>();
+        var baseConfs = new List<TraitConformance>();
         context.CollectConformancesForTarget(baseTypeHandle, baseConfs);
         foreach (var conf in baseConfs)
         {
-            if (conf.DerivedInterfaceTemplate is not { } template)
+            if (conf.DerivedTraitTemplate is not { } template)
                 continue;
 
             var reboundIfaceType = template.SubstituteDerivedSelf(baseTypeHandle, closureSelf);
             var synth = context.RegisterConformance(
                 closureSelf,
                 reboundIfaceType,
-                conf.InterfaceHandle,
+                conf.TraitHandle,
                 conf.Accessibility,
                 closureHandle,
                 isExtension: false,
                 syntax: null,
-                derivedInterfaceTemplate: template,
+                derivedTraitTemplate: template,
                 inheritedFromTypeHandle: baseTypeHandle);
             foreach (var (ifaceMemberH, implH) in conf.MethodMap)
                 synth.MethodMap[ifaceMemberH] = implH;
@@ -432,7 +430,7 @@ internal sealed partial class ExpressionResolutionPass
             return;
 
         var op = opList[0];
-        var ifaceSym = context.GetTypeSymbol(op.InterfaceHandle);
+        var ifaceSym = context.GetTypeSymbol(op.TraitHandle);
         var opMethod = context.GetMethodSymbol(op.MethodHandle);
         if (ifaceSym is null || opMethod is null)
             return;
@@ -440,15 +438,15 @@ internal sealed partial class ExpressionResolutionPass
         var ifaceArgs = new List<TypeRef>(1 + parameterTypes.Count) { returnType };
         ifaceArgs.AddRange(parameterTypes);
         var ifaceType = ifaceSym.GenericParameters.Count > 0
-            ? TypeRef.Generic(op.InterfaceHandle, ifaceSym.Name.Text, ifaceArgs)
-            : TypeRef.Resolved(op.InterfaceHandle);
+            ? TypeRef.Generic(op.TraitHandle, ifaceSym.Name.Text, ifaceArgs)
+            : TypeRef.Resolved(op.TraitHandle);
 
         baseTypes.Add(ifaceType);
-        linearizedBases.Add(op.InterfaceHandle);
+        linearizedBases.Add(op.TraitHandle);
 
         var invokeMethod = context.CreateMemberMethodSymbol(closureScope, new SymbolPart(opMethod.Name.Text), closureHandle, syntax: null);
-        invokeMethod.Flags = FunctionFlags.Public | FunctionFlags.InterfaceScoped;
-        invokeMethod.ExplicitInterfaceName = new SymbolName(ifaceSym.Name);
+        invokeMethod.Flags = FunctionFlags.Public | FunctionFlags.TraitScoped;
+        invokeMethod.ExplicitTraitName = new SymbolName(ifaceSym.Name);
         invokeMethod.ReturnType = returnType;
 
         var invokeHandle = ResolutionContext.GetHandle(invokeMethod);
@@ -476,7 +474,7 @@ internal sealed partial class ExpressionResolutionPass
         var conf = context.RegisterConformance(
             closureSelf,
             ifaceType,
-            op.InterfaceHandle,
+            op.TraitHandle,
             Accessibility.Public,
             closureHandle,
             isExtension: false,

@@ -1,0 +1,8 @@
+Name: "Std.Collections"
+OutputType: lib
+ImplicitTopLevel: false
+References: [
+    "../Core",
+    "../Runtime",
+    "../Memory"
+]

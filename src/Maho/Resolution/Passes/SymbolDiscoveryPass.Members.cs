@@ -8,7 +8,7 @@ namespace Maho.Resolution;
 internal sealed partial class SymbolDiscoveryPass
 {
     /// <summary>
-    /// Discovers a member method symbol, binds its scope, flags, explicit interface name, generic parameters, parameters, and body.
+    /// Discovers a member method symbol, binds its scope, flags, explicit trait name, generic parameters, parameters, and body.
     /// </summary>
     private void ResolveMemberFunctionDeclaration(FunctionDeclaration declaration, Scope enclosingScope, SymbolHandle containingType)
     {
@@ -38,11 +38,11 @@ internal sealed partial class SymbolDiscoveryPass
 
         if (declaration.Signature.Identifier is QualifiedName qual && qual.Parts.Count >= 2)
         {
-            symbol.Flags |= FunctionFlags.InterfaceScoped;
+            symbol.Flags |= FunctionFlags.TraitScoped;
             var ifaceParts = new SymbolPart[qual.Parts.Count - 1];
             for (int i = 0; i < ifaceParts.Length; i++)
                 ifaceParts[i] = ResolutionContext.GetSymbolName(qual.Parts[i]).Last;
-            symbol.ExplicitInterfaceName = new SymbolName(ifaceParts);
+            symbol.ExplicitTraitName = new SymbolName(ifaceParts);
         }
 
         var genParams = ResolveGenericParameters(declaration.Signature.Identifier, functionScope, symbol);
@@ -83,7 +83,7 @@ internal sealed partial class SymbolDiscoveryPass
     }
 
     /// <summary>
-    /// Discovers a property symbol, resolves its flags, explicit interface qualification, and getter/setter accessor bodies.
+    /// Discovers a property symbol, resolves its flags, explicit trait qualification, and getter/setter accessor bodies.
     /// </summary>
     private void ResolvePropertyDeclaration(MemberPropertyDeclaration declaration, Scope enclosingScope, SymbolHandle? containingType = null)
     {
@@ -104,11 +104,11 @@ internal sealed partial class SymbolDiscoveryPass
 
         if (declaration.Identifier is QualifiedName qual && qual.Parts.Count >= 2)
         {
-            symbol.Flags |= FunctionFlags.InterfaceScoped;
+            symbol.Flags |= FunctionFlags.TraitScoped;
             var ifaceParts = new SymbolPart[qual.Parts.Count - 1];
             for (int i = 0; i < ifaceParts.Length; i++)
                 ifaceParts[i] = ResolutionContext.GetSymbolName(qual.Parts[i]).Last;
-            symbol.ExplicitInterfaceName = new SymbolName(ifaceParts);
+            symbol.ExplicitTraitName = new SymbolName(ifaceParts);
         }
 
         foreach (var accessor in declaration.Body.Accessors)
@@ -278,6 +278,16 @@ internal sealed partial class SymbolDiscoveryPass
 
 
     /// <summary>
+    /// Incrementally re-discovers local variables, labels, and nested block scopes for a single callable body.
+    /// </summary>
+    internal void RediscoverSingleBody(ResolutionContext ctx, SymbolHandle callableHandle, FunctionBlockBody body, Scope bodyScope)
+    {
+        context = ctx;
+        bodyScope.ClearBodyLocals();
+        ResolveFunctionBody(body, bodyScope, callableHandle, callableHandle.Kind == SymbolKind.Method ? callableHandle : null);
+    }
+
+    /// <summary>
     /// Resolves all local declarations and nested expression scopes within a block <see cref="FunctionBody"/>.
     /// </summary>
     private void ResolveFunctionBody(FunctionBody body, Scope scope, SymbolHandle containingSymbol, SymbolHandle? containingMethod)
@@ -314,6 +324,7 @@ internal sealed partial class SymbolDiscoveryPass
             symbol.DirectAccessibility = dirAcc;
             symbol.ExtensionAccessibility = extAcc;
             symbol.Flags = ResolveVariableFlags(declaration.Modifiers, dirAcc);
+            symbol.IsVariadicPack = declarator.IsVariadic;
         }
     }
 
@@ -326,10 +337,13 @@ internal sealed partial class SymbolDiscoveryPass
         var declarator = declaration.Declarator;
         if (declarator.Identifier is TupleName tupleName)
         {
-            foreach (var elem in tupleName.Elements)
+            for (int i = 0; i < tupleName.Elements.Count; i++)
             {
+                var elem = tupleName.Elements[i];
                 var symbol = context.CreateLocalVariableSymbol(scope, context.GetScopedSymbolName(elem).Last, containingSymbol, declaration);
                 symbol.Flags = ResolveVariableFlags(declaration.Modifiers);
+                if (tupleName.GetMutKeyword(i) is not null)
+                    symbol.Flags |= VariableFlags.Mut;
                 symbols.Add(symbol);
                 context.ResolvedTree.AddReference(declaration, ResolutionContext.GetHandle(symbol));
             }
@@ -375,7 +389,13 @@ internal sealed partial class SymbolDiscoveryPass
                 ResolveExternUsingDirective(externDirective.Directive, scope);
                 break;
             case LocalUsingDirective directive:
-                ResolveUsingDirective(directive.Directive, scope);
+                if (directive.Directive.IsGlobal)
+                    context.Diagnostics.ReportGlobalDirectiveMustBeTopLevel(
+                        directive.Directive.GlobalKeyword?.Span ?? directive.Directive.GetSpan() ?? default,
+                        "using",
+                        directive.Directive.GetSource());
+                else
+                    ResolveUsingDirective(directive.Directive, scope);
                 break;
             case LocalAttributeDeclaration declaration:
                 RegisterLocalAttribute(containingSymbol, ResolveLocalAttributeDeclaration(declaration.Attribute, scope, containingMethod));
@@ -507,6 +527,15 @@ internal sealed partial class SymbolDiscoveryPass
         {
             DiscoverBlockExpressions(index.Expression, scope, containingSymbol, containingMethod);
             DiscoverExpressionList(index.Arguments, scope, containingSymbol, containingMethod);
+        }
+        else if (expr is GenericIndexExpression genIndex)
+        {
+            DiscoverBlockExpressions(genIndex.Expression, scope, containingSymbol, containingMethod);
+        }
+        else if (expr is PackIndexExpression packIndex)
+        {
+            DiscoverBlockExpressions(packIndex.Expression, scope, containingSymbol, containingMethod);
+            DiscoverBlockExpressions(packIndex.IndexExpression, scope, containingSymbol, containingMethod);
         }
         else if (expr is ObjectInitializerExpression objInit)
         {
@@ -848,7 +877,7 @@ internal sealed partial class SymbolDiscoveryPass
         {
             Maho.TypeKind.Struct => TypeKind.Struct,
             Maho.TypeKind.Class => TypeKind.Class,
-            Maho.TypeKind.Interface => TypeKind.Interface,
+            Maho.TypeKind.Trait => TypeKind.Trait,
             Maho.TypeKind.Attribute => TypeKind.Attribute,
             Maho.TypeKind.Union => TypeKind.Union,
             Maho.TypeKind.Enum => TypeKind.Enum,
@@ -861,7 +890,9 @@ internal sealed partial class SymbolDiscoveryPass
     /// </summary>
     private static TypeFlags ResolveTypeFlags(IReadOnlyList<Token> modifiers, TypeKind typeKind)
     {
-        var flags = typeKind == TypeKind.Interface ? TypeFlags.Closed : TypeFlags.Sealed;
+        var flags = typeKind == TypeKind.Trait ? TypeFlags.Closed : TypeFlags.Sealed;
+        if (typeKind == TypeKind.Class)
+            flags |= TypeFlags.Managed;
 
         foreach (var mod in modifiers)
         {
@@ -890,6 +921,7 @@ internal sealed partial class SymbolDiscoveryPass
                 MatchingKeywordKind.NonInherit => TypeFlags.NonInherit,
                 MatchingKeywordKind.Const => TypeFlags.Const,
                 MatchingKeywordKind.ConstOnly => TypeFlags.Const | TypeFlags.ConstOnly,
+                MatchingKeywordKind.Managed => TypeFlags.Managed,
                 _ => TypeFlags.None
             };
         }
@@ -932,6 +964,7 @@ internal sealed partial class SymbolDiscoveryPass
             {
                 MatchingKeywordKind.Static => VariableFlags.Static,
                 MatchingKeywordKind.Const => VariableFlags.Const | VariableFlags.Static,
+                MatchingKeywordKind.Readonly => VariableFlags.Readonly,
                 MatchingKeywordKind.Mut => VariableFlags.Mut,
                 _ => VariableFlags.None
             };

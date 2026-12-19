@@ -30,10 +30,29 @@ internal sealed partial class Parser
             var right = ParseExpectedExpression(anchor: MissingTokenAnchor.AfterPrevious, minBindingPower: rbp);
             left = new UnaryExpression(opToken, right, UnaryPosition.Prefix, mutToken);
         }
+        else if (CurrentToken.MatchingKind is MatchingKeywordKind.Ref && CanStartRefUnaryExpression())
+        {
+            var refToken = Consume();
+            Token? mutToken = CurrentToken.MatchingKind is MatchingKeywordKind.Mut ? Consume() : null;
+            int rbp = operatorTable.TryGetValue(TokenKind.Ampersand, out var ampEntry) ? ampEntry.PrefixBindingPower : 14;
+            var right = ParseExpectedExpression(anchor: MissingTokenAnchor.AfterPrevious, minBindingPower: rbp);
+            left = new UnaryExpression(refToken, right, UnaryPosition.Prefix, mutToken);
+        }
         else
             left = ParsePrimaryExpression();
 
         return ParseExpressionContinuation(left, minBindingPower);
+    }
+
+    /// <summary> Returns whether <c>ref</c> at the current expression position starts a prefix <c>ref [mut] expr</c> unary operation. </summary>
+    private bool CanStartRefUnaryExpression()
+    {
+        var next = Peek();
+        var target = next.MatchingKind is MatchingKeywordKind.Mut ? Peek(2) : next;
+        return target.Kind is TokenKind.Identifier or TokenKind.LeftParen or TokenKind.LeftBracket or
+            TokenKind.Integer or TokenKind.Float or TokenKind.String or TokenKind.Char or
+            TokenKind.Ampersand or TokenKind.Asterisk or TokenKind.Minus or TokenKind.Plus or
+            TokenKind.ExclamationMark or TokenKind.Tilde or TokenKind.PlusPlus or TokenKind.MinusMinus;
     }
 
     /// <summary> Continues a parsed expression with postfix and infix operators. </summary>
@@ -59,6 +78,17 @@ internal sealed partial class Parser
                 left = new IndexExpression(left, leftBracket, indices, rightBracket);
                 continue;
             }
+            else if (CurrentToken.Kind is TokenKind.Dot && Peek(1).Kind is TokenKind.Dot && Peek(2).Kind is TokenKind.Dot && Peek(3).Kind is TokenKind.LeftBracket)
+            {
+                var dot1 = Consume();
+                var dot2 = Consume();
+                var dot3 = Consume();
+                var openBracket = Consume();
+                var indexExpr = ParseExpectedExpression("for the pack index", MissingTokenAnchor.AfterPrevious);
+                var closeBracket = ExpectToken(TokenKind.RightBracket, "']'", "to close pack index");
+                left = new PackIndexExpression(left, [dot1, dot2, dot3], openBracket, indexExpr, closeBracket);
+                continue;
+            }
             else if (CurrentToken.Kind is TokenKind.Dot)
             {
                 var dot = Consume();
@@ -68,6 +98,12 @@ internal sealed partial class Parser
                 else
                     left = new MemberAccessExpression(left, dot, identifier);
 
+                continue;
+            }
+            else if (left is GenericNameExpression or GenericIndexExpression or MemberAccessExpression or IndexExpression or CallExpression or TupleExpression or ParenthesizedExpression or PackIndexExpression &&
+                     TryParseOptionalExpressionGenerics(out var genColonColon, out var genLessThan, out var genArgs, out var genGreaterThan))
+            {
+                left = new GenericIndexExpression(left, genColonColon, genLessThan!, genArgs!.Value, genGreaterThan!);
                 continue;
             }
             else if (CurrentToken.MatchingKind is MatchingKeywordKind.As)
@@ -235,19 +271,17 @@ internal sealed partial class Parser
 
             while (CurrentToken.Kind is not TokenKind.RightParen and not TokenKind.EndToken)
             {
-                if (CurrentToken.Kind is TokenKind.Identifier &&
-                    CanBeDeclaredIdentifier(CurrentToken.MatchingKind) &&
-                    (Peek().Kind is TokenKind.Comma or TokenKind.RightParen))
+                var paramIdent = ParseNamedSyntax(validateDeclarationName: true);
+                Token? colonToken = null;
+                TypeSyntax? paramType = null;
+
+                if (CurrentToken.Kind is TokenKind.Colon)
                 {
-                    var paramIdent = ParseNamedSyntax(validateDeclarationName: true);
-                    parameters.Add(new LambdaParameterSyntax(paramIdent, null));
+                    colonToken = Consume();
+                    paramType = ParseTypeSyntax();
                 }
-                else
-                {
-                    var paramType = ParseTypeSyntax();
-                    var paramIdent = ParseNamedSyntax(validateDeclarationName: true);
-                    parameters.Add(new LambdaParameterSyntax(paramIdent, paramType));
-                }
+
+                parameters.Add(new LambdaParameterSyntax(paramIdent, paramType, colonToken));
 
                 if (CurrentToken.Kind is TokenKind.Comma)
                     Consume();
@@ -303,9 +337,12 @@ internal sealed partial class Parser
                 MatchingKeywordKind.Match => ParseMatchExpression(),
                 MatchingKeywordKind.Try => ParseTryExpression(),
                 MatchingKeywordKind.Const when Peek().Kind is TokenKind.LeftBrace => ParseConstExpression(),
+                MatchingKeywordKind.Const when Peek().MatchingKind is MatchingKeywordKind.If => ParseIfExpression(Consume()),
+                MatchingKeywordKind.Const when Peek().MatchingKind is MatchingKeywordKind.For => ParseForExpression(Consume()),
                 MatchingKeywordKind.Unsafe when Peek().Kind is TokenKind.LeftBrace => ParseModifiedBlockExpression(),
                 MatchingKeywordKind.Nameof when Peek().Kind is TokenKind.LeftParen => ParseNameofExpression(),
                 MatchingKeywordKind.Default => ParseDefaultExpression(),
+                MatchingKeywordKind.Self => new SelfExpression(Consume()),
                 MatchingKeywordKind.True or MatchingKeywordKind.False or MatchingKeywordKind.Null => ParseLiteralExpression(),
                 _ => ParsePrimaryIdentifierOrScopedExpression()
             },
@@ -340,7 +377,7 @@ internal sealed partial class Parser
         return new DefaultExpression(keyword);
     }
 
-    /// <summary> Parses a <c>&lt;Type&gt;</c> or <c>&lt;Type as Interface&gt;</c> type expression. </summary>
+    /// <summary> Parses a <c>&lt;Type&gt;</c> or <c>&lt;Type as Trait&gt;</c> type expression. </summary>
     private Expression ParseTypeOrTypeAsExpression()
     {
         var lessThan = Consume();
@@ -348,9 +385,9 @@ internal sealed partial class Parser
         if (CurrentToken.MatchingKind is MatchingKeywordKind.As)
         {
             var asKeyword = Consume();
-            var interfaceType = ParseTypeSyntax();
-            var greaterThan = ExpectToken(TokenKind.GreaterThanSign, "'>'", "to close '<Type as Interface>' expression");
-            return new TypeAsExpression(lessThan, targetType, asKeyword, interfaceType, greaterThan);
+            var traitType = ParseTypeSyntax();
+            var greaterThan = ExpectToken(TokenKind.GreaterThanSign, "'>'", "to close '<Type as Trait>' expression");
+            return new TypeAsExpression(lessThan, targetType, asKeyword, traitType, greaterThan);
         }
 
         var closeGreaterThan = ExpectToken(TokenKind.GreaterThanSign, "'>'", "to close '<Type>' expression");
@@ -508,8 +545,8 @@ internal sealed partial class Parser
         return new ParenthesizedExpression(openParen, firstExpr, rightParen);
     }
 
-    /// <summary> Parses an <c>if</c> expression with an optional <c>else</c> branch. </summary>
-    private IfExpression ParseIfExpression()
+    /// <summary> Parses an <c>if</c> (or <c>const if</c>) expression with an optional <c>else</c> branch. </summary>
+    private IfExpression ParseIfExpression(Token? constKeyword = null)
     {
         var ifKeyword = Consume();
         var openParen = ExpectToken(TokenKind.LeftParen, "'('", "after 'if'");
@@ -526,7 +563,7 @@ internal sealed partial class Parser
             elseExpression = new ElseExpression(elseKeyword, elseExpr);
         }
 
-        return new IfExpression(ifKeyword, openParen, declaration, semicolon, condition, closeParen, thenExpression, elseExpression);
+        return new IfExpression(ifKeyword, openParen, declaration, semicolon, condition, closeParen, thenExpression, elseExpression, constKeyword);
     }
 
     /// <summary> Parses a <c>while</c> loop expression. </summary>
@@ -540,8 +577,8 @@ internal sealed partial class Parser
         return new WhileExpression(whileKeyword, openParen, declaration, semicolon, condition, closeParen, body);
     }
 
-    /// <summary> Parses a <c>for (... in ...)</c> loop expression. </summary>
-    private ForExpression ParseForExpression()
+    /// <summary> Parses a <c>for (... in ...)</c> (or <c>const for (... in ...)</c>) loop expression. </summary>
+    private ForExpression ParseForExpression(Token? constKeyword = null)
     {
         var forKeyword = Consume();
         var openParen = ExpectToken(TokenKind.LeftParen, "'('", "after 'for'");
@@ -551,7 +588,7 @@ internal sealed partial class Parser
 
         if (LooksLikeForVariableDeclaration())
         {
-            declaration = ParseVariableDeclaration();
+            declaration = ParseVariableDeclaration(requireTypeOrInitializer: false);
         }
         else
         {
@@ -573,7 +610,7 @@ internal sealed partial class Parser
         var closeParen = ExpectToken(TokenKind.RightParen, "')'", "to close the 'for' loop header");
         var body = ParseEmbeddedStatementOrExpression("for the 'for' loop body");
 
-        return new ForExpression(forKeyword, openParen, declaration, variableExpr, inKeyword, collection, closeParen, body);
+        return new ForExpression(forKeyword, openParen, declaration, variableExpr, inKeyword, collection, closeParen, body, constKeyword);
     }
 
     /// <summary> Parses a control-flow statement (<c>return</c>, <c>throw</c>, <c>yield</c>, <c>goto</c>) wrapped in a synthetic block, or falls back to an expected expression. </summary>
@@ -758,7 +795,7 @@ internal sealed partial class Parser
         return new CollectionConstructorModifier(withKeyword, openParen, arguments, closeParen);
     }
 
-    /// <summary> Parses a <c>new</c> object, initializer, or array creation expression, including optional allocation generics and arguments. </summary>
+    /// <summary> Parses a <c>new</c> object, initializer, or array creation expression, including optional allocation arguments. </summary>
     private ObjectCreationExpression ParseObjectCreationExpression()
     {
         var keyword = Consume();
@@ -768,15 +805,6 @@ internal sealed partial class Parser
             MatchingKeywordKind.New => ObjectCreationKind.New,
             _ => throw new ArgumentOutOfRangeException(nameof(keyword), keyword.MatchingKind, "Unhandled object creation keyword.")
         };
-
-        Token? allocLessThan = null;
-        SeparatedSyntaxList<TypeSyntax>? allocTypeArguments = null;
-        Token? allocGreaterThan = null;
-
-        if (CurrentToken.Kind is TokenKind.LessThanSign && LooksLikeGenericArguments().Success)
-        {
-            (allocLessThan, allocTypeArguments, allocGreaterThan) = ParseGenerics();
-        }
 
         Token? allocOpenParen = null;
         SeparatedSyntaxList<Expression>? allocArguments = null;
@@ -808,7 +836,6 @@ internal sealed partial class Parser
 
                 return new ArrayCreationExpression(
                     keyword, kind, elementType, sliceModifier.LeftBracket, null, sliceModifier.RightBracket, initializer, withClause,
-                    allocationLessThan: allocLessThan, allocationTypeArguments: allocTypeArguments, allocationGreaterThan: allocGreaterThan,
                     allocationOpenParen: allocOpenParen, allocationArguments: allocArguments, allocationCloseParen: allocCloseParen);
             }
             else if (modified.Modifier is ArrayTypeModifier arrayModifier)
@@ -827,7 +854,6 @@ internal sealed partial class Parser
                 return new ArrayCreationExpression(
                     keyword, kind, elementType, arrayModifier.LeftBracket, arrayModifier.Size, arrayModifier.RightBracket, initializer, withClause,
                     sizes: arrayModifier.Sizes,
-                    allocationLessThan: allocLessThan, allocationTypeArguments: allocTypeArguments, allocationGreaterThan: allocGreaterThan,
                     allocationOpenParen: allocOpenParen, allocationArguments: allocArguments, allocationCloseParen: allocCloseParen);
             }
         }
@@ -837,9 +863,6 @@ internal sealed partial class Parser
             return new ObjectInitializerExpression(
                 keyword,
                 kind,
-                allocLessThan,
-                allocTypeArguments,
-                allocGreaterThan,
                 allocOpenParen,
                 allocArguments,
                 allocCloseParen,
@@ -859,9 +882,6 @@ internal sealed partial class Parser
         return new ConstructorCallExpression(
             keyword,
             kind,
-            allocLessThan,
-            allocTypeArguments,
-            allocGreaterThan,
             allocOpenParen,
             allocArguments,
             allocCloseParen,
@@ -983,24 +1003,32 @@ internal sealed partial class Parser
         {
             var catchKeyword = Consume();
             Token? openParen = null;
-            TypeSyntax? type = null;
             Token? varId = null;
+            Token? colonToken = null;
+            TypeSyntax? type = null;
             Token? closeParen = null;
 
             if (CurrentToken.Kind is TokenKind.LeftParen)
             {
                 openParen = Consume();
-                if (CurrentToken.Kind is TokenKind.Identifier && CurrentToken.Span.Length == 1 && (CurrentToken.Source ?? text) is { } discardSrc && (uint)CurrentToken.Span.Start < (uint)discardSrc.Length && discardSrc[CurrentToken.Span.Start] == '_')
+                bool isDiscardStart = CurrentToken.Kind is TokenKind.Identifier && CurrentToken.Span.Length == 1 &&
+                    (CurrentToken.Source ?? text) is { } discardSrc &&
+                    (uint)CurrentToken.Span.Start < (uint)discardSrc.Length &&
+                    discardSrc[CurrentToken.Span.Start] == '_';
+
+                if (CurrentToken.Kind is TokenKind.Identifier && Peek().Kind is TokenKind.Colon && !LooksLikeColonColonAt(1))
+                {
+                    varId = Consume();
+                    colonToken = Consume();
+                    type = ParseTypeSyntax();
+                }
+                else if (isDiscardStart)
                 {
                     varId = Consume();
                 }
                 else
                 {
                     type = ParseTypeSyntax();
-                    if (CurrentToken.Kind is TokenKind.Identifier)
-                    {
-                        varId = Consume();
-                    }
                 }
                 closeParen = ExpectToken(TokenKind.RightParen, "')'", "to close catch specification");
             }
@@ -1016,7 +1044,7 @@ internal sealed partial class Parser
                 catchBlock = new BlockExpression(CreateMissingToken(), Array.Empty<Local>(), null, CreateMissingToken());
             }
 
-            catchClauses.Add(new CatchClause(catchKeyword, openParen, type, varId, closeParen, catchBlock));
+            catchClauses.Add(new CatchClause(catchKeyword, openParen, type, varId, closeParen, catchBlock, colonToken));
         }
 
         FinallyClause? finallyClause = null;
@@ -1048,17 +1076,60 @@ internal sealed partial class Parser
     /// <summary> Parses a pattern for a <c>match</c> arm (wildcard, literal, enum variant, type, or parenthesized type pattern). </summary>
     private PatternSyntax ParsePattern()
     {
-        // 1. Wildcard '_'
-        if (CurrentToken.Kind is TokenKind.Identifier && CurrentToken.Span.Length == 1 && (CurrentToken.Source ?? text) is { } discardSrc2 && (uint)CurrentToken.Span.Start < (uint)discardSrc2.Length && discardSrc2[CurrentToken.Span.Start] == '_')
-            return new WildcardPattern(Consume());
+        bool isDiscardStart = CurrentToken.Kind is TokenKind.Identifier && CurrentToken.Span.Length == 1 &&
+            (CurrentToken.Source ?? text) is { } discardSrc2 &&
+            (uint)CurrentToken.Span.Start < (uint)discardSrc2.Length &&
+            discardSrc2[CurrentToken.Span.Start] == '_';
+
+        // 1. Wildcard '_' or typed wildcard '_: Type'
+        if (isDiscardStart)
+        {
+            var underscore = Consume();
+            if (CurrentToken.Kind is TokenKind.Colon && !LooksLikeColonColonAt(0))
+            {
+                var colonToken = Consume();
+                var patternType = ParseTypeSyntax();
+                return new TypePattern(patternType, new SimpleName(underscore), colonToken);
+            }
+            return new WildcardPattern(underscore);
+        }
 
         // 2. Literal pattern
         if (IsLiteralTokenKind(CurrentToken.Kind))
             return new LiteralPattern(ParseLiteralExpression());
 
-        // 3. Identifier-based pattern
+        // 3. Identifier-based pattern (including optional leading `mut` binding modifier)
+        if (CurrentToken.MatchingKind is MatchingKeywordKind.Mut)
+        {
+            var mutKeyword = Consume();
+            var varIdent = ExpectIdentifierToken("for the pattern variable name", validateDeclarationName: true);
+            if (CurrentToken.Kind is TokenKind.Colon && !LooksLikeColonColonAt(0))
+            {
+                var colonToken = Consume();
+                var patternType = ParseTypeSyntax();
+                return new TypePattern(patternType, new SimpleName(varIdent), colonToken, mutKeyword);
+            }
+            return new VariablePattern(new SimpleName(varIdent), mutKeyword);
+        }
+
         if (CurrentToken.Kind is TokenKind.Identifier)
         {
+            // Typed pattern with binding: x: Type (e.g. a: Int32, a: (Int32 | Str), x: U.a)
+            if (Peek().Kind is TokenKind.Colon && !LooksLikeColonColonAt(1))
+            {
+                var varIdent = Consume();
+                var colonToken = Consume();
+                var patternType = ParseTypeSyntax();
+                return new TypePattern(patternType, new SimpleName(varIdent), colonToken);
+            }
+
+            // Generic or scope-qualified type pattern without binding: e.g. List<Int32>, Mod::A
+            if (LooksLikeColonColonAt(1) || (Peek().Kind is TokenKind.LessThanSign && LooksLikeGenericArguments().Success))
+            {
+                var patternType = ParseTypeSyntax();
+                return new TypePattern(patternType);
+            }
+
             TypeSyntax? typeQualifier = null;
             if (Peek().Kind is TokenKind.Dot)
             {
@@ -1117,25 +1188,15 @@ internal sealed partial class Parser
                 return EnumVariantPattern.Struct(typeQualifier, name, openBrace, fieldPatterns, closeBrace);
             }
 
-            // Check if followed by an identifier (and not '=>') -> Type pattern with variable, e.g. A a => ...
-            if (typeQualifier is null && CurrentToken.Kind is TokenKind.Identifier && CurrentToken.MatchingKind is not MatchingKeywordKind.As)
-            {
-                var varIdent = Consume();
-                return new TypePattern(new SimpleType(nameIdent), new SimpleName(varIdent));
-            }
-
             // Otherwise: Unit variant pattern (which also represents type pattern if used in union)
             return EnumVariantPattern.Unit(typeQualifier, name);
         }
 
-        // 4. Parenthesized or complex type pattern: e.g. (int32 | Str) x
+        // 4. Parenthesized / complex type pattern without binding: e.g. (Int32 | Str)
         if (CurrentToken.Kind is TokenKind.LeftParen)
         {
             var type = ParseTypeSyntax();
-            NamedSyntax? varName = null;
-            if (CurrentToken.Kind is TokenKind.Identifier)
-                varName = new SimpleName(Consume());
-            return new TypePattern(type, varName);
+            return new TypePattern(type);
         }
 
         // Fallback: missing pattern

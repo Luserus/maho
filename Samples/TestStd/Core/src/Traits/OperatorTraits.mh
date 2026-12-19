@@ -1,0 +1,253 @@
+namespace Std;
+
+public unsealed trait OwningDeref<TReturn>
+{
+    [OperatorFunction("OwningDeref")]
+    func OwningDeref(this mut&) -> TReturn;
+}
+
+public unsealed trait ExplicitCast<TTarget>
+{
+    [OperatorFunction("ExplicitCast")]
+    func Cast(this&) -> TTarget;
+}
+
+public unsealed trait IndexerGetter<TIndex, TReturn>
+{
+    [OperatorFunction("IndexerGetter")]
+    func Get(this&, index: TIndex) -> TReturn;
+}
+
+public unsealed trait GenericGet<TReturn, TKeys... : any>
+{
+    [OperatorFunction("GenericGet")]
+    func Get(this&) -> TReturn;
+}
+
+public unsealed trait GenericGetMut<TReturn, TKeys... : any>
+{
+    [OperatorFunction("GenericGetMut")]
+    func Get(this mut&) -> TReturn;
+}
+
+public unsealed trait GenericSet<TValue, TKeys... : any>
+{
+    [OperatorFunction("GenericSet")]
+    func Set(this mut&, value: TValue);
+}
+
+public unsealed trait Iterator<TItem>
+{
+    [OperatorFunction("Iterator")]
+    func Next(this mut&) -> TItem;
+}
+
+public unsealed trait Iterable<TItem, TIterator>
+{
+    [OperatorFunction("Iterable")]
+    func Iterate(this&) -> TIterator;
+}
+
+public unsealed trait AddressOf<TReturn>
+{
+    [OperatorFunction("AddressOf")]
+    func AddressOf(this&) -> TReturn;
+}
+
+public unsealed trait AddressOfMut<TReturn>
+{
+    [OperatorFunction("AddressOfMut")]
+    func AddressOf(this mut&) -> TReturn;
+}
+
+public unsealed trait Deref<TReturn>
+{
+    [OperatorFunction("Dereference")]
+    func Deref(this&) -> TReturn;
+}
+
+public unsealed trait Arrow<TReturn>
+{
+    [OperatorFunction("IndirectMemberAccess")]
+    func Arrow(this&) -> TReturn;
+}
+
+public unsealed trait ArrowMut<TReturn>
+{
+    [OperatorFunction("IndirectMemberAccessMut")]
+    func ArrowMut(this mut&) -> TReturn;
+}
+
+public unsealed trait Callable<TReturn, TArgs...>
+{
+    [OperatorFunction("Callable")]
+    func Invoke(this&, args: TArgs...) -> TReturn;
+}
+
+public unsealed trait CallableMut<TReturn, TArgs...>
+{
+    [OperatorFunction("CallableMut")]
+    func Invoke(this mut&, args: TArgs...) -> TReturn;
+}
+
+public unsealed trait CallableOnce<TReturn, TArgs...>
+{
+    [OperatorFunction("CallableOnce")]
+    func Invoke(this, args: TArgs...) -> TReturn;
+}
+
+public unsealed trait Addition<TResult, TRight>
+{
+    [OperatorFunction("Addition")]
+    func Add(this, rhs: TRight) -> TResult;
+}
+
+public unsealed trait Subtraction<TResult, TRight>
+{
+    [OperatorFunction("Subtraction")]
+    func Subtract(this, rhs: TRight) -> TResult;
+}
+
+public unsealed trait Multiplication<TResult, TRight>
+{
+    [OperatorFunction("Multiplication")]
+    func Multiply(this, rhs: TRight) -> TResult;
+}
+
+public unsealed trait Division<TResult, TRight>
+{
+    [OperatorFunction("Division")]
+    func Divide(this, rhs: TRight) -> TResult;
+}
+
+public unsealed trait Remainder<TResult, TRight>
+{
+    [OperatorFunction("Remainder")]
+    func Remainder(this, rhs: TRight) -> TResult;
+}
+
+public unsealed trait BitwiseAnd<TResult, TRight>
+{
+    [OperatorFunction("BitwiseAnd")]
+    func BitwiseAnd(this, rhs: TRight) -> TResult;
+}
+
+public unsealed trait BitwiseOr<TResult, TRight>
+{
+    [OperatorFunction("BitwiseOr")]
+    func BitwiseOr(this, rhs: TRight) -> TResult;
+}
+
+public unsealed trait BitwiseXor<TResult, TRight>
+{
+    [OperatorFunction("BitwiseXor")]
+    func BitwiseXor(this, rhs: TRight) -> TResult;
+}
+
+public unsealed trait LeftShift<TResult, TRight>
+{
+    [OperatorFunction("LeftShift")]
+    func LeftShift(this, rhs: TRight) -> TResult;
+}
+
+public unsealed trait RightShift<TResult, TRight>
+{
+    [OperatorFunction("RightShift")]
+    func RightShift(this, rhs: TRight) -> TResult;
+}
+
+public unsealed trait Equality<TResult = Bool, TRight>
+{
+    [OperatorFunction("Equality")]
+    func Equality(this, rhs: TRight) -> TResult;
+}
+
+public unsealed trait Inequality<TResult = Bool, TRight>
+{
+    [OperatorFunction("Inequality")]
+    func Inequality(this, rhs: TRight) -> TResult;
+}
+
+public unsealed trait LessThan<TResult = Bool, TRight>
+{
+    [OperatorFunction("LessThan")]
+    func LessThan(this, rhs: TRight) -> TResult;
+}
+
+public unsealed trait LessThanOrEqual<TResult = Bool, TRight>
+{
+    [OperatorFunction("LessThanOrEqual")]
+    func LessThanOrEqual(this, rhs: TRight) -> TResult;
+}
+
+public unsealed trait GreaterThan<TResult = Bool, TRight>
+{
+    [OperatorFunction("GreaterThan")]
+    func GreaterThan(this, rhs: TRight) -> TResult;
+}
+
+public unsealed trait GreaterThanOrEqual<TResult = Bool, TRight>
+{
+    [OperatorFunction("GreaterThanOrEqual")]
+    func GreaterThanOrEqual(this, rhs: TRight) -> TResult;
+}
+
+public unsealed trait UnaryNegation<TResult>
+{
+    [OperatorFunction("UnaryNegation")]
+    func Negate(this) -> TResult;
+}
+
+public unsealed trait UnaryPositive<TResult>
+{
+    [OperatorFunction("UnaryPositive")]
+    func Positive(this) -> TResult;
+}
+
+public unsealed trait BitwiseNot<TResult>
+{
+    [OperatorFunction("BitwiseNot")]
+    func BitwiseNot(this) -> TResult;
+}
+
+public unsealed trait Unwrap<T>
+{
+    [OperatorFunction("Unwrap")]
+    func Unwrap(this) -> T;
+}
+
+public unsealed trait Try<TReturn, TFail>
+{
+    [OperatorFunction("Try")]
+    func Try(this) -> (TReturn | TFail);
+}
+
+public unsealed noninherit trait Constructor<TParams...>
+{
+    [OperatorFunction("Constructor")]
+    func Init(this mut&, params: TParams...) -> ();
+}
+
+public unsealed noninherit managed trait ManagedNew<TArgs...>
+{
+    [OperatorFunction("ManagedNew")]
+    func New(args: TArgs...) -> self;
+}
+
+public unsealed noninherit managed trait ManagedConstructor<TParams...>
+{
+    [OperatorFunction("ManagedConstructor")]
+    func Init(ref mut this, params: TParams...) -> ();
+}
+
+public unsealed noninherit trait StaticConstructor
+{
+    [OperatorFunction("StaticConstructor")]
+    func Init() -> ();
+}
+
+public unsealed noninherit managed trait ManagedStaticConstructor
+{
+    [OperatorFunction("ManagedStaticConstructor")]
+    func StaticInit() -> ();
+}

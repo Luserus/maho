@@ -10,7 +10,7 @@ public sealed class SymbolDiscoveryTests
     {
         var (_, diagnostics, _, root) = CompilerTestBed.Parse("""
             #pragma toplevel enable
-            int scriptValue = 1;
+            let scriptValue: int = 1;
             call();
             """);
 
@@ -36,10 +36,10 @@ public sealed class SymbolDiscoveryTests
     {
         var (_, enabledDiagnostics, _, enabledRoot) = CompilerTestBed.Parse("""
             #pragma toplevel enable
-            int scriptValue = 1;
+            let scriptValue: int = 1;
             """);
         var (_, ordinaryDiagnostics, _, ordinaryRoot) = CompilerTestBed.Parse("""
-            int globalValue = 1;
+            let globalValue: int = 1;
             """);
 
         Assert.Empty(enabledDiagnostics.Diagnostics);
@@ -60,10 +60,10 @@ public sealed class SymbolDiscoveryTests
     {
         var (_, diagnostics, _, root) = CompilerTestBed.Parse("""
             #pragma toplevel enable
-            int localValue = 1;
+            let localValue: int = 1;
             global
             {
-                int globalValue = 2;
+                let globalValue: int = 2;
             }
             """);
 
@@ -113,14 +113,14 @@ public sealed class SymbolDiscoveryTests
             {
                 public struct Outer<T>
                 {
-                    public int field;
-                    public int Property { get; set; }
+                    public field: int;
+                    public Property: int { get; set; }
 
-                    public func Method<U>(int parameter) -> int
+                    public func Method<U>(parameter: int) -> int
                     {
                         public struct LocalType<W>;
                         public func Nested<V>() -> int { return 0; }
-                        int local = 0;
+                        let local: int = 0;
                         return local;
                     }
 
@@ -128,15 +128,15 @@ public sealed class SymbolDiscoveryTests
                 }
             }
 
-            public static int g2;
+            public static let g2: int;
 
             {
-                public static int global;
+                public static let global: int;
                 public func Function<Y>() -> int { return 0; }
                 public struct TopLevelType<Z>;
             }
 
-            using ExampleAlias = Example.Outer<int>;
+            alias ExampleAlias = Example.Outer<int>;
             """);
 
         Assert.Empty(diagnostics.Diagnostics);
@@ -167,40 +167,40 @@ public sealed class SymbolDiscoveryTests
 
             namespace RootNs
             {
-                using NsAlias = Target;
-                using GenericNsAlias<T> = Target;
+                alias NsAlias = Target;
+                alias GenericNsAlias<T> = Target;
 
                 public struct Container<C>
                 {
-                    using MemberAlias = Target;
-                    using GenericMemberAlias<M> = Target;
+                    alias MemberAlias = Target;
+                    alias GenericMemberAlias<M> = Target;
 
                     {
-                        using MemberBlockAlias = Target;
+                        alias MemberBlockAlias = Target;
                     }
 
                     public func Method<U>() -> ()
                     {
-                        using LocalAlias = Target;
-                        using GenericLocalAlias<L> = Target;
+                        alias LocalAlias = Target;
+                        alias GenericLocalAlias<L> = Target;
 
                         {
-                            using InnerBlockAlias = Target;
+                            alias InnerBlockAlias = Target;
                         }
                     }
                 }
             }
 
-            using TopAlias = Target;
-            using GenericTopAlias<T> where T : Constraint = Target;
+            alias TopAlias = Target;
+            alias GenericTopAlias<T> where T : Constraint = Target;
 
             global
             {
-                using GlobalBlockAlias = Target;
+                alias GlobalBlockAlias = Target;
             }
 
             {
-                using ScopedBlockAlias = Target;
+                alias ScopedBlockAlias = Target;
             }
             """);
 

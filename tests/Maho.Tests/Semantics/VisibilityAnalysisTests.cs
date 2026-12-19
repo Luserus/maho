@@ -12,7 +12,7 @@ public sealed class VisibilityAnalysisTests
 
             public struct SecretBox
             {
-                private int32 secret;
+                private secret: int32;
 
                 public func Read(this&) -> int32
                 {
@@ -32,12 +32,12 @@ public sealed class VisibilityAnalysisTests
 
             public struct SecretBox
             {
-                private int32 secret;
+                private secret: int32;
             }
 
             public struct Host
             {
-                public func Test(SecretBox box) -> int32
+                public func Test(box: SecretBox) -> int32
                 {
                     return box.secret;
                 }
@@ -64,7 +64,7 @@ public sealed class VisibilityAnalysisTests
 
             public struct Host
             {
-                public func Test(SecretBox box) -> int32
+                public func Test(box: SecretBox) -> int32
                 {
                     return box.Compute();
                 }
@@ -83,7 +83,7 @@ public sealed class VisibilityAnalysisTests
 
             public closed struct BaseBox
             {
-                protected int32 sharedValue;
+                protected sharedValue: int32;
             }
 
             public struct DerivedBox : BaseBox
@@ -106,12 +106,12 @@ public sealed class VisibilityAnalysisTests
 
             public struct BaseBox
             {
-                protected int32 sharedValue;
+                protected sharedValue: int32;
             }
 
             public struct Unrelated
             {
-                public func Test(BaseBox b) -> int32
+                public func Test(b: BaseBox) -> int32
                 {
                     return b.sharedValue;
                 }
@@ -130,12 +130,12 @@ public sealed class VisibilityAnalysisTests
 
             internal struct InternalData
             {
-                public int32 x;
+                public x: int32;
             }
 
             public struct Consumer
             {
-                public func Test(InternalData data) -> int32
+                public func Test(data: InternalData) -> int32
                 {
                     return data.x;
                 }
@@ -153,7 +153,7 @@ public sealed class VisibilityAnalysisTests
 
             public struct LibraryBox
             {
-                internal int32 internalField;
+                internal internalField: int32;
             }
             """, "Lib.mh");
 
@@ -162,7 +162,7 @@ public sealed class VisibilityAnalysisTests
         var consumerCompilation = Compilation.FromSource("""
             public struct Client
             {
-                public func Test(LibraryBox b) -> int32
+                public func Test(b: LibraryBox) -> int32
                 {
                     return b.internalField;
                 }
@@ -181,7 +181,7 @@ public sealed class VisibilityAnalysisTests
 
             internal struct SecretLibraryType
             {
-                public int32 id;
+                public id: int32;
             }
             """, "Lib.mh");
 
@@ -190,7 +190,7 @@ public sealed class VisibilityAnalysisTests
         var consumerCompilation = Compilation.FromSource("""
             public struct Client
             {
-                public func Test(SecretLibraryType s) -> int32
+                public func Test(s: SecretLibraryType) -> int32
                 {
                     return s.id;
                 }
@@ -209,7 +209,7 @@ public sealed class VisibilityAnalysisTests
 
             public struct PublicLibraryType
             {
-                public int32 id;
+                public id: int32;
             }
             """, "Lib.mh");
 
@@ -218,7 +218,7 @@ public sealed class VisibilityAnalysisTests
         var consumerCompilation = Compilation.FromSource("""
             public struct Client
             {
-                public func Test(PublicLibraryType s) -> int32
+                public func Test(s: PublicLibraryType) -> int32
                 {
                     return s.id;
                 }
@@ -236,8 +236,7 @@ public sealed class VisibilityAnalysisTests
 
             public struct Config
             {
-                public int32 Setting
-                {
+                public Setting: int32 {
                     public get;
                     private set;
                 }
@@ -245,12 +244,12 @@ public sealed class VisibilityAnalysisTests
 
             public struct Host
             {
-                public func Reader(Config c) -> int32
+                public func Reader(c: Config) -> int32
                 {
                     return c.Setting;
                 }
 
-                public func Writer(mut Config c) -> ()
+                public func Writer(mut c: Config) -> ()
                 {
                     c.Setting = 10;
                 }
@@ -272,13 +271,13 @@ public sealed class VisibilityAnalysisTests
             {
                 private struct Inner
                 {
-                    public int32 val;
+                    public val: int32;
                 }
             }
 
             public struct Host
             {
-                public func Test(Outer.Inner i) -> int32
+                public func Test(i: Outer.Inner) -> int32
                 {
                     return i.val;
                 }

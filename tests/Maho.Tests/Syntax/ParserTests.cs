@@ -9,10 +9,10 @@ public sealed partial class ParserTests
     [InlineData("namespace Demo { public struct Inner; }", typeof(NamespaceDeclaration), typeof(NamespaceBlockBody))]
     [InlineData("public struct Box;", typeof(TopLevelTypeDeclaration), typeof(TypeEmptyBody))]
     [InlineData("public attribute Marker;", typeof(TopLevelAttributeDeclaration), null)]
-    [InlineData("public struct Box { public int Value; }", typeof(TopLevelTypeDeclaration), typeof(TypeBlockBody))]
+    [InlineData("public struct Box { public Value: int; }", typeof(TopLevelTypeDeclaration), typeof(TypeBlockBody))]
     [InlineData("public static func Main() -> int;", typeof(TopLevelFunctionDeclaration), typeof(FunctionEmptyBody))]
     [InlineData("public static func Main() -> int { return 0; }", typeof(TopLevelFunctionDeclaration), typeof(FunctionBlockBody))]
-    [InlineData("public int value;", typeof(TopLevelVariableDeclaration), null)]
+    [InlineData("public let value: int;", typeof(TopLevelVariableDeclaration), null)]
     public void Parse_TopLevelDeclarationKinds(string source, Type expectedType, Type? expectedBodyType)
     {
         TopLevel topLevel = ParseSingleTopLevel(source, expectedType);
@@ -33,11 +33,11 @@ public sealed partial class ParserTests
 
     [Theory]
     [InlineData("public struct Nested;", typeof(MemberTypeDeclaration), typeof(TypeEmptyBody))]
-    [InlineData("public struct Nested { public int Value; }", typeof(MemberTypeDeclaration), typeof(TypeBlockBody))]
+    [InlineData("public struct Nested { public Value: int; }", typeof(MemberTypeDeclaration), typeof(TypeBlockBody))]
     [InlineData("public static func Compute() -> int;", typeof(MemberFunctionDeclaration), typeof(FunctionEmptyBody))]
     [InlineData("public static func Compute() -> int { return 0; }", typeof(MemberFunctionDeclaration), typeof(FunctionBlockBody))]
-    [InlineData("public int Value { get; set; }", typeof(MemberPropertyDeclaration), null)]
-    [InlineData("public int Value;", typeof(MemberFieldDeclaration), null)]
+    [InlineData("public Value: int { get; set; }", typeof(MemberPropertyDeclaration), null)]
+    [InlineData("public Value: int;", typeof(MemberFieldDeclaration), null)]
     public void Parse_MemberDeclarationKinds(string source, Type expectedType, Type? expectedBodyType)
     {
         Member member = ParseSingleMember(source, expectedType);
@@ -57,7 +57,7 @@ public sealed partial class ParserTests
 
     [Theory]
     [InlineData("public struct LocalBox;", typeof(LocalTypeDeclaration), typeof(TypeEmptyBody))]
-    [InlineData("public struct LocalBox { public int Value; }", typeof(LocalTypeDeclaration), typeof(TypeBlockBody))]
+    [InlineData("public struct LocalBox { public Value: int; }", typeof(LocalTypeDeclaration), typeof(TypeBlockBody))]
     [InlineData("public static func Local() -> int;", typeof(LocalFunctionDeclaration), typeof(FunctionEmptyBody))]
     [InlineData("public static func Local() -> int { return 0; }", typeof(LocalFunctionDeclaration), typeof(FunctionBlockBody))]
     public void Parse_LocalDeclarationKinds(string source, Type expectedType, Type? expectedBodyType)
@@ -95,7 +95,7 @@ public sealed partial class ParserTests
     {
         var (_, diagnostics, _, root) = CompilerTestBed.Parse("""
             #pragma toplevel enable
-            int value = 1;
+            let value: int = 1;
             call();
             """);
 
@@ -114,9 +114,9 @@ public sealed partial class ParserTests
     public void Parse_AliasDeclarations_PreserveTargetSpecializationAndConstraints()
     {
         var (_, diagnostics, _, root) = CompilerTestBed.Parse("""
-            using Simple = Namespace.Type;
-            using Specialized = Namespace.Type<Int32>;
-            using Generic<T> where T : Constraint = Namespace.Type<T, Int32>;
+            alias Simple = Namespace.Type;
+            alias Specialized = Namespace.Type<Int32>;
+            alias Generic<T> where T : Constraint = Namespace.Type<T, Int32>;
             """);
 
         Assert.Empty(diagnostics.Diagnostics);
@@ -180,7 +180,7 @@ public sealed partial class ParserTests
             using Std;
             using Std.IO;
 
-            int value = 42;
+            let value: int = 42;
             """);
 
         Assert.Empty(diagnostics.Diagnostics);
@@ -202,8 +202,8 @@ public sealed partial class ParserTests
     {
         var (_, diagnostics, _, root) = CompilerTestBed.Parse("""
             using Std;
-            using MyInt = Std.Int32;
-            using GenericBox<T> = Std.Box<T>;
+            alias MyInt = Std.Int32;
+            alias GenericBox<T> = Std.Box<T>;
             """);
 
         Assert.Empty(diagnostics.Diagnostics);
@@ -271,9 +271,9 @@ public sealed partial class ParserTests
             public struct MyClass
             {
                 using Std.Math;
-                using Num = Std.Int32;
+                alias Num = Std.Int32;
 
-                public Num value;
+                public value: Num;
             }
             """);
 
@@ -298,9 +298,9 @@ public sealed partial class ParserTests
             {
                 {
                     using Std.Collections;
-                    using IntList = Std.List;
+                    alias IntList = Std.List;
 
-                    IntList items;
+                    let items: IntList;
                 }
             }
             """);
@@ -327,7 +327,7 @@ public sealed partial class ParserTests
             public static func Test() -> ()
             {
                 {
-                    int x = 1;
+                    let x: int = 1;
                     x + 2
                     int y = 3;
                 }
@@ -343,8 +343,8 @@ public sealed partial class ParserTests
         var (_, diagnostics, _, root) = CompilerTestBed.Parse("""
             public static func Test() -> ()
             {
-                var val = {
-                    int x = 1;
+                let val = {
+                    let x: int = 1;
                     x + 2
                 };
             }
@@ -359,8 +359,8 @@ public sealed partial class ParserTests
         var (_, diagnostics, _, root) = CompilerTestBed.Parse("""
             public static func Test() -> ()
             {
-                var val = {
-                    int x = 1;
+                let val = {
+                    let x: int = 1;
                     { x + 2 }
                 };
             }
@@ -376,9 +376,9 @@ public sealed partial class ParserTests
             public static func Test() -> ()
             {
                 {
-                    int x = 1;
+                    let x: int = 1;
                 }
-                int y = 2;
+                let y: int = 2;
             }
             """);
 
@@ -393,13 +393,13 @@ public sealed partial class ParserTests
             {
                 if (1)
                 {
-                    int x = 1;
+                    let x: int = 1;
                 }
                 else
                 {
-                    int x = 2;
+                    let x: int = 2;
                 }
-                int y = 3;
+                let y: int = 3;
             }
             """);
 
@@ -413,7 +413,7 @@ public sealed partial class ParserTests
             public static func Test() -> ()
             {
                 if (1) call();
-                int y = 3;
+                let y: int = 3;
             }
             """);
 
@@ -426,7 +426,7 @@ public sealed partial class ParserTests
         var (_, diagnostics, _, _) = CompilerTestBed.Parse("""
             public static func Test() -> ()
             {
-                int x = 1;
+                let x: int = 1;
                 x + 2
             }
             """);
@@ -442,7 +442,7 @@ public sealed partial class ParserTests
         var (_, diagnostics, _, _) = CompilerTestBed.Parse("""
             public static func Test() -> ()
             {
-                int x = 1;
+                let x: int = 1;
                 x + 2
             }
             """);
@@ -456,8 +456,8 @@ public sealed partial class ParserTests
         var (_, diagnostics, _, root) = CompilerTestBed.Parse("""
             public static func Test() -> ()
             {
-                var val = {
-                    int x = 1;
+                let val = {
+                    let x: int = 1;
                     call();
                     x + 2
                 };
@@ -488,7 +488,7 @@ public sealed partial class ParserTests
                 {
                     call();
                 }
-                int next = 1;
+                let next: int = 1;
             }
             """);
 
@@ -508,8 +508,8 @@ public sealed partial class ParserTests
         var (_, diagnostics, _, root) = CompilerTestBed.Parse("""
             public static func Test() -> ()
             {
-                var val = {
-                    int x = 0;
+                let val = {
+                    let x: int = 0;
                     while (x < 10)
                     {
                         x = x + 1;
@@ -539,7 +539,7 @@ public sealed partial class ParserTests
             {
                 call();
             }
-            int x = 1;
+            let x: int = 1;
             """);
 
         Assert.Empty(diagnostics.Diagnostics);
@@ -558,8 +558,8 @@ public sealed partial class ParserTests
             global
             {
                 using Std;
-                using MyInt = Std.Int32;
-                int x = 1;
+                alias MyInt = Std.Int32;
+                let x: int = 1;
             }
             """);
 
@@ -582,7 +582,7 @@ public sealed partial class ParserTests
             #pragma toplevel enable
             global
             {
-                int globalValue = 1;
+                let globalValue: int = 1;
                 struct GlobalType;
             }
             """);
@@ -612,7 +612,7 @@ public sealed partial class ParserTests
     {
         TopLevel topLevel = ParseSingleTopLevel("""
             {
-                int value = 1;
+                let value: int = 1;
             }
             """, typeof(TopLevelBlockDeclaration));
 
@@ -621,11 +621,11 @@ public sealed partial class ParserTests
     }
 
     [Theory]
-    [InlineData("int value = 1;", typeof(LocalVariableDeclarationStatement))]
+    [InlineData("let value: int = 1;", typeof(LocalVariableDeclarationStatement))]
     [InlineData("call();", typeof(LocalExpressionStatement))]
     [InlineData("if (1) 2 else 3;", typeof(LocalExpressionStatement))]
     [InlineData("while (1) call();", typeof(LocalExpressionStatement))]
-    [InlineData("{ int nested = 1; }", typeof(LocalExpressionStatement))]
+    [InlineData("{ let nested: int = 1; }", typeof(LocalExpressionStatement))]
     [InlineData("return 0;", typeof(LocalReturnStatement))]
     [InlineData(";", typeof(LocalEmptyStatement))]
     public void Parse_LocalStatementKinds(string source, Type expectedType)
@@ -635,8 +635,8 @@ public sealed partial class ParserTests
     }
 
     [Theory]
-    [InlineData("PointerType * value;")]
-    [InlineData("ReferenceType & value;")]
+    [InlineData("let value: PointerType *;")]
+    [InlineData("let value: ReferenceType &;")]
     public void Parse_TopLevelPointerAndReferenceDeclarations(string source)
     {
         TopLevel topLevel = ParseSingleTopLevel(source, typeof(TopLevelVariableDeclaration));
@@ -646,8 +646,8 @@ public sealed partial class ParserTests
     }
 
     [Theory]
-    [InlineData("PointerType * value;")]
-    [InlineData("ReferenceType & value;")]
+    [InlineData("let value: PointerType *;")]
+    [InlineData("let value: ReferenceType &;")]
     public void Parse_LocalPointerAndReferenceDeclarations(string source)
     {
         Local local = ParseSingleLocal(source, typeof(LocalVariableDeclarationStatement));
@@ -752,40 +752,40 @@ public sealed partial class ParserTests
     public void Parse_StatementBracketDisambiguation_ParsesAttributeUsageWhenFollowedByIdentifierOrBrace()
     {
         // [Marker] int x = 1;
-        Local local1 = ParseSingleLocal("[Marker] int x = 1;", typeof(LocalVariableDeclarationStatement));
+        Local local1 = ParseSingleLocal("[Marker] let x: int = 1;", typeof(LocalVariableDeclarationStatement));
         LocalVariableDeclarationStatement varStmt1 = Assert.IsType<LocalVariableDeclarationStatement>(local1);
         Assert.Single(varStmt1.Declaration.Attributes);
         Assert.Equal("Marker", Assert.IsType<SimpleName>(Assert.Single(varStmt1.Declaration.Attributes[0].Attributes).Name).Name.Value);
 
         // [] int x = 1; parses as empty attribute list annotation on that identifier
-        Local localEmpty = ParseSingleLocal("[] int x = 1;", typeof(LocalVariableDeclarationStatement));
+        Local localEmpty = ParseSingleLocal("[] let x: int = 1;", typeof(LocalVariableDeclarationStatement));
         LocalVariableDeclarationStatement varStmtEmpty = Assert.IsType<LocalVariableDeclarationStatement>(localEmpty);
         Assert.Single(varStmtEmpty.Declaration.Attributes);
         Assert.Empty(varStmtEmpty.Declaration.Attributes[0].Attributes);
 
         // [][] int x = 1; parses as two empty attribute lists
-        Local localDoubleEmpty = ParseSingleLocal("[][] int x = 1;", typeof(LocalVariableDeclarationStatement));
+        Local localDoubleEmpty = ParseSingleLocal("[][] let x: int = 1;", typeof(LocalVariableDeclarationStatement));
         LocalVariableDeclarationStatement varStmtDoubleEmpty = Assert.IsType<LocalVariableDeclarationStatement>(localDoubleEmpty);
         Assert.Equal(2, varStmtDoubleEmpty.Declaration.Attributes.Count);
         Assert.Empty(varStmtDoubleEmpty.Declaration.Attributes[0].Attributes);
         Assert.Empty(varStmtDoubleEmpty.Declaration.Attributes[1].Attributes);
 
         // [Marker] { } parses as attributed block expression statement
-        Local localBlock = ParseSingleLocal("[Marker] { int x = 1; }", typeof(LocalExpressionStatement));
+        Local localBlock = ParseSingleLocal("[Marker] { let x: int = 1; }", typeof(LocalExpressionStatement));
         LocalExpressionStatement blockStmt = Assert.IsType<LocalExpressionStatement>(localBlock);
         BlockExpression blockExpr = Assert.IsType<BlockExpression>(blockStmt.Expression);
         Assert.Single(blockExpr.Attributes);
         Assert.Equal("Marker", Assert.IsType<SimpleName>(Assert.Single(blockExpr.Attributes[0].Attributes).Name).Name.Value);
 
         // [] { } parses as block expression statement with empty attribute list
-        Local localEmptyBlock = ParseSingleLocal("[] { int x = 1; }", typeof(LocalExpressionStatement));
+        Local localEmptyBlock = ParseSingleLocal("[] { let x: int = 1; }", typeof(LocalExpressionStatement));
         LocalExpressionStatement emptyBlockStmt = Assert.IsType<LocalExpressionStatement>(localEmptyBlock);
         BlockExpression emptyBlockExpr = Assert.IsType<BlockExpression>(emptyBlockStmt.Expression);
         Assert.Single(emptyBlockExpr.Attributes);
         Assert.Empty(emptyBlockExpr.Attributes[0].Attributes);
 
         // [][] { } parses as block expression statement with two empty attribute lists
-        Local localDoubleEmptyBlock = ParseSingleLocal("[][] { int x = 1; }", typeof(LocalExpressionStatement));
+        Local localDoubleEmptyBlock = ParseSingleLocal("[][] { let x: int = 1; }", typeof(LocalExpressionStatement));
         LocalExpressionStatement doubleEmptyBlockStmt = Assert.IsType<LocalExpressionStatement>(localDoubleEmptyBlock);
         BlockExpression doubleEmptyBlockExpr = Assert.IsType<BlockExpression>(doubleEmptyBlockStmt.Expression);
         Assert.Equal(2, doubleEmptyBlockExpr.Attributes.Count);
@@ -820,20 +820,20 @@ public sealed partial class ParserTests
         Assert.IsType<CollectionExpression>(topLevelStmt.Expression);
 
         // Top-level [] int x = 1; parses as variable declaration with empty attribute list
-        TopLevel topLevel1 = ParseSingleTopLevel("[] int x = 1;", typeof(TopLevelVariableDeclaration));
+        TopLevel topLevel1 = ParseSingleTopLevel("[] let x: int = 1;", typeof(TopLevelVariableDeclaration));
         TopLevelVariableDeclaration topVar = Assert.IsType<TopLevelVariableDeclaration>(topLevel1);
         Assert.Single(topVar.Declaration.Attributes);
         Assert.Empty(topVar.Declaration.Attributes[0].Attributes);
 
         // Top-level [][] int x = 1; parses as variable declaration with two empty attribute lists
-        TopLevel topLevel2 = ParseSingleTopLevel("[][] int x = 1;", typeof(TopLevelVariableDeclaration));
+        TopLevel topLevel2 = ParseSingleTopLevel("[][] let x: int = 1;", typeof(TopLevelVariableDeclaration));
         TopLevelVariableDeclaration topVar2 = Assert.IsType<TopLevelVariableDeclaration>(topLevel2);
         Assert.Equal(2, topVar2.Declaration.Attributes.Count);
         Assert.Empty(topVar2.Declaration.Attributes[0].Attributes);
         Assert.Empty(topVar2.Declaration.Attributes[1].Attributes);
 
         // Top-level [Marker] int x = 1; parses as variable declaration with attribute
-        TopLevel topLevelAttributed = ParseSingleTopLevel("[Marker] int x = 1;", typeof(TopLevelVariableDeclaration));
+        TopLevel topLevelAttributed = ParseSingleTopLevel("[Marker] let x: int = 1;", typeof(TopLevelVariableDeclaration));
         TopLevelVariableDeclaration attributedVar = Assert.IsType<TopLevelVariableDeclaration>(topLevelAttributed);
         Assert.Single(attributedVar.Declaration.Attributes);
         Assert.Equal("Marker", Assert.IsType<SimpleName>(Assert.Single(attributedVar.Declaration.Attributes[0].Attributes).Name).Name.Value);
@@ -851,7 +851,7 @@ public sealed partial class ParserTests
     [Fact]
     public void Parse_StatementTupleDeclaration()
     {
-        Local local = ParseSingleLocal("(int, string) pair = (1, \"hello\");", typeof(LocalVariableDeclarationStatement));
+        Local local = ParseSingleLocal("let pair: (int, string) = (1, \"hello\");", typeof(LocalVariableDeclarationStatement));
         LocalVariableDeclarationStatement varStmt = Assert.IsType<LocalVariableDeclarationStatement>(local);
         TupleType tupleType = Assert.IsType<TupleType>(varStmt.Declaration.Type);
         Assert.Equal(2, tupleType.Elements.Count);
@@ -862,14 +862,14 @@ public sealed partial class ParserTests
     [Fact]
     public void Parse_ConditionalWithDeclarationAndExpression()
     {
-        Local localIf = ParseSingleLocal("if (int x = 1; x > 0) return;", typeof(LocalExpressionStatement));
+        Local localIf = ParseSingleLocal("if (let x: int = 1; x > 0) return;", typeof(LocalExpressionStatement));
         LocalExpressionStatement ifStmt = Assert.IsType<LocalExpressionStatement>(localIf);
         IfExpression ifExpr = Assert.IsType<IfExpression>(ifStmt.Expression);
         Assert.NotNull(ifExpr.Declaration);
         Assert.NotNull(ifExpr.Semicolon);
         Assert.IsType<BinaryExpression>(ifExpr.Condition);
 
-        Local localWhile = ParseSingleLocal("while (int x = 1; x > 0) call();", typeof(LocalExpressionStatement));
+        Local localWhile = ParseSingleLocal("while (let x: int = 1; x > 0) call();", typeof(LocalExpressionStatement));
         LocalExpressionStatement whileStmt = Assert.IsType<LocalExpressionStatement>(localWhile);
         WhileExpression whileExpr = Assert.IsType<WhileExpression>(whileStmt.Expression);
         Assert.NotNull(whileExpr.Declaration);
@@ -878,8 +878,8 @@ public sealed partial class ParserTests
     }
 
     [Theory]
-    [InlineData("[Marker] PointerType * value;")]
-    [InlineData("public ReferenceType & value;")]
+    [InlineData("[Marker] let value: PointerType *;")]
+    [InlineData("public let value: ReferenceType &;")]
     public void Parse_TopLevelAttributedOrModifiedPointerReferenceDeclarations_AreUnambiguousDeclarations(string source)
     {
         TopLevel topLevel = ParseSingleTopLevel(source, typeof(TopLevelVariableDeclaration));
@@ -889,8 +889,8 @@ public sealed partial class ParserTests
     }
 
     [Theory]
-    [InlineData("[Marker] PointerType * value;")]
-    [InlineData("static ReferenceType & value;")]
+    [InlineData("[Marker] let value: PointerType *;")]
+    [InlineData("static let value: ReferenceType &;")]
     public void Parse_LocalAttributedOrModifiedPointerReferenceDeclarations_AreUnambiguousDeclarations(string source)
     {
         Local local = ParseSingleLocal(source, typeof(LocalVariableDeclarationStatement));
@@ -951,7 +951,7 @@ public sealed partial class ParserTests
             {
                 global
                 {
-                    int value;
+                    let value: int;
                 }
             }
             """, typeof(NamespaceDeclaration)));
@@ -966,7 +966,7 @@ public sealed partial class ParserTests
             [Attribute]
             unsafe
             {
-                int nested;
+                let nested: int;
             }
             """, typeof(LocalExpressionStatement)));
 
@@ -979,7 +979,7 @@ public sealed partial class ParserTests
     public void Parse_ObjectCreationWithClause_AttachesToConstructorCall()
     {
         LocalVariableDeclarationStatement local = Assert.IsType<LocalVariableDeclarationStatement>(ParseSingleLocal("""
-            SomeType value = new SomeType(ctorValue) with { prop = "val" };
+            let value: SomeType = new SomeType(ctorValue) with { prop = "val" };
             """, typeof(LocalVariableDeclarationStatement)));
 
         Assert.NotNull(local.Declaration.Declarator);
@@ -990,77 +990,34 @@ public sealed partial class ParserTests
         Assert.Equal("prop", Assert.IsType<IdentifierNameExpression>(assignment.LhsExpression).Identifier.Value);
     }
 
-    [Fact]
-    public void Parse_ConstructorCall_WithAllocationTypeArgumentsAndArguments_ParsesCorrectly()
+    [Theory]
+    [InlineData("let p = new<Arena>(pool) Point(10, 20);")]
+    [InlineData("let p = new<Arena> Point(10, 20);")]
+    [InlineData("let p = new<StackFrame>(offset) Point(10, 20);")]
+    public void Parse_ConstructorCall_WithAllocationTypeArguments_ReportsParseError(string statement)
     {
-        LocalVariableDeclarationStatement local = Assert.IsType<LocalVariableDeclarationStatement>(ParseSingleLocal("""
-            var p = new<Arena>(pool) Point(10, 20);
-            """, typeof(LocalVariableDeclarationStatement)));
-
-        ConstructorCallExpression constructor = Assert.IsType<ConstructorCallExpression>(local.Declaration.Declarator.Initializer?.Initializer);
-        Assert.Equal(ObjectCreationKind.New, constructor.Kind);
-        Assert.NotNull(constructor.AllocationTypeArguments);
-        Assert.Single(constructor.AllocationTypeArguments.Value);
-        NamedExpressionGenericArgument genericArg = Assert.IsType<NamedExpressionGenericArgument>(constructor.AllocationTypeArguments.Value[0]);
-        Assert.Equal("Arena", Assert.IsType<IdentifierNameExpression>(genericArg.Expression).Identifier.Value);
-        Assert.NotNull(constructor.AllocationArguments);
-        Assert.Single(constructor.AllocationArguments.Value);
-        Assert.Equal("pool", Assert.IsType<IdentifierNameExpression>(constructor.AllocationArguments.Value[0]).Identifier.Value);
-        Assert.Equal("Point", Assert.IsType<SimpleType>(constructor.Type).Name.Value);
-        Assert.Equal(2, constructor.Arguments.Count);
-    }
-
-    [Fact]
-    public void Parse_ConstructorCall_WithAllocationTypeArgumentsOnly_ParsesCorrectly()
-    {
-        LocalVariableDeclarationStatement local = Assert.IsType<LocalVariableDeclarationStatement>(ParseSingleLocal("""
-            var p = new<Arena> Point(10, 20);
-            """, typeof(LocalVariableDeclarationStatement)));
-
-        ConstructorCallExpression constructor = Assert.IsType<ConstructorCallExpression>(local.Declaration.Declarator.Initializer?.Initializer);
-        Assert.Equal(ObjectCreationKind.New, constructor.Kind);
-        Assert.NotNull(constructor.AllocationTypeArguments);
-        Assert.Single(constructor.AllocationTypeArguments.Value);
-        NamedExpressionGenericArgument genericArg = Assert.IsType<NamedExpressionGenericArgument>(constructor.AllocationTypeArguments.Value[0]);
-        Assert.Equal("Arena", Assert.IsType<IdentifierNameExpression>(genericArg.Expression).Identifier.Value);
-        Assert.Null(constructor.AllocationArguments);
-        Assert.Equal("Point", Assert.IsType<SimpleType>(constructor.Type).Name.Value);
-        Assert.Equal(2, constructor.Arguments.Count);
+        var source = $$"""
+            public func Main() -> ()
+            {
+                {{statement}}
+            }
+            """;
+        var (_, diagnostics, _, _) = CompilerTestBed.Parse(source);
+        Assert.NotEmpty(diagnostics.Diagnostics);
     }
 
     [Fact]
     public void Parse_ConstructorCall_WithAllocationArgumentsOnly_ParsesCorrectly()
     {
         LocalVariableDeclarationStatement local = Assert.IsType<LocalVariableDeclarationStatement>(ParseSingleLocal("""
-            var p = new(pool) Point(10, 20);
+            let p = new(pool) Point(10, 20);
             """, typeof(LocalVariableDeclarationStatement)));
 
         ConstructorCallExpression constructor = Assert.IsType<ConstructorCallExpression>(local.Declaration.Declarator.Initializer?.Initializer);
         Assert.Equal(ObjectCreationKind.New, constructor.Kind);
-        Assert.Null(constructor.AllocationTypeArguments);
         Assert.NotNull(constructor.AllocationArguments);
         Assert.Single(constructor.AllocationArguments.Value);
         Assert.Equal("pool", Assert.IsType<IdentifierNameExpression>(constructor.AllocationArguments.Value[0]).Identifier.Value);
-        Assert.Equal("Point", Assert.IsType<SimpleType>(constructor.Type).Name.Value);
-        Assert.Equal(2, constructor.Arguments.Count);
-    }
-
-    [Fact]
-    public void Parse_ConstructorCall_NewWithAllocationTypeArgumentsAndArguments_ParsesCorrectly()
-    {
-        LocalVariableDeclarationStatement local = Assert.IsType<LocalVariableDeclarationStatement>(ParseSingleLocal("""
-            var p = new<StackFrame>(offset) Point(10, 20);
-            """, typeof(LocalVariableDeclarationStatement)));
-
-        ConstructorCallExpression constructor = Assert.IsType<ConstructorCallExpression>(local.Declaration.Declarator.Initializer?.Initializer);
-        Assert.Equal(ObjectCreationKind.New, constructor.Kind);
-        Assert.NotNull(constructor.AllocationTypeArguments);
-        Assert.Single(constructor.AllocationTypeArguments.Value);
-        NamedExpressionGenericArgument genericArg = Assert.IsType<NamedExpressionGenericArgument>(constructor.AllocationTypeArguments.Value[0]);
-        Assert.Equal("StackFrame", Assert.IsType<IdentifierNameExpression>(genericArg.Expression).Identifier.Value);
-        Assert.NotNull(constructor.AllocationArguments);
-        Assert.Single(constructor.AllocationArguments.Value);
-        Assert.Equal("offset", Assert.IsType<IdentifierNameExpression>(constructor.AllocationArguments.Value[0]).Identifier.Value);
         Assert.Equal("Point", Assert.IsType<SimpleType>(constructor.Type).Name.Value);
         Assert.Equal(2, constructor.Arguments.Count);
     }
@@ -1070,7 +1027,7 @@ public sealed partial class ParserTests
     {
         var u64Lit = Assert.IsType<MemberFunctionDeclaration>(ParseSingleMember("""
             [IntrinsicFunction("UInt64.<u64>")]
-            public literal u64(int V);
+            public literal u64(V: int);
             """, typeof(MemberFunctionDeclaration)));
         Assert.Equal(SpecialFunctionKind.Literal, u64Lit.Function.SpecialKind);
         Assert.Equal("u64", Assert.IsType<SimpleName>(u64Lit.Function.Signature.Identifier).Name.Value);
@@ -1078,7 +1035,7 @@ public sealed partial class ParserTests
         Assert.IsType<FunctionEmptyBody>(u64Lit.Function.Body);
 
         var distLit = Assert.IsType<MemberFunctionDeclaration>(ParseSingleMember("""
-            public literal km(int V) => Distance.FromKm(V);
+            public literal km(V: int) => Distance.FromKm(V);
             """, typeof(MemberFunctionDeclaration)));
         Assert.Equal(SpecialFunctionKind.Literal, distLit.Function.SpecialKind);
         Assert.Equal("km", Assert.IsType<SimpleName>(distLit.Function.Signature.Identifier).Name.Value);
@@ -1087,7 +1044,7 @@ public sealed partial class ParserTests
 
         var strLit = Assert.IsType<MemberFunctionDeclaration>(ParseSingleMember("""
             [IntrinsicFunction("Str.<str>")]
-            public literal str(str v) -> Str&;
+            public literal str(v: str) -> Str&;
             """, typeof(MemberFunctionDeclaration)));
         Assert.Equal(SpecialFunctionKind.Literal, strLit.Function.SpecialKind);
         Assert.Equal("str", Assert.IsType<SimpleName>(strLit.Function.Signature.Identifier).Name.Value);
@@ -1100,7 +1057,7 @@ public sealed partial class ParserTests
     public void Parse_ObjectCreationWithClause_AttachesToArrayCreation()
     {
         LocalVariableDeclarationStatement local = Assert.IsType<LocalVariableDeclarationStatement>(ParseSingleLocal("""
-            int[] arr = new int[10] with { SomeProp = someVal };
+            let arr: int[] = new int[10] with { SomeProp = someVal };
             """, typeof(LocalVariableDeclarationStatement)));
 
         Assert.NotNull(local.Declaration.Declarator);

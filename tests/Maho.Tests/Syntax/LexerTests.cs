@@ -7,7 +7,7 @@ public sealed class LexerTests
     [Fact]
     public void Lex_RecognizesKeywordsLiteralsAndEndToken()
     {
-        var (_, diagnostics, lexer) = CompilerTestBed.Lex("public intrinsic attribute Marker { public dyn Value { get; set; } public static unsafe var Main(dyn value) { return \"hi\"; } } global");
+        var (_, diagnostics, lexer) = CompilerTestBed.Lex("public intrinsic attribute Marker { public dyn Value { get; set; } public static unsafe let Main(dyn value) { return \"hi\"; } } global");
 
         Token publicToken = lexer.Tokens.First(token => token.Value == "public");
         Token intrinsicToken = Assert.Single(lexer.Tokens, token => token.Value == "intrinsic");
@@ -16,7 +16,7 @@ public sealed class LexerTests
         Token setToken = Assert.Single(lexer.Tokens, token => token.Value == "set");
         Token staticToken = Assert.Single(lexer.Tokens, token => token.Value == "static");
         Token unsafeToken = Assert.Single(lexer.Tokens, token => token.Value == "unsafe");
-        Token varToken = Assert.Single(lexer.Tokens, token => token.Value == "var");
+        Token letToken = Assert.Single(lexer.Tokens, token => token.Value == "let");
         Token dynToken = lexer.Tokens.First(token => token.Value == "dyn");
         Token globalToken = Assert.Single(lexer.Tokens, token => token.Value == "global");
         Token stringToken = Assert.Single(lexer.Tokens, token => token.Kind is TokenKind.String);
@@ -28,7 +28,7 @@ public sealed class LexerTests
         Assert.Equal(MatchingKeywordKind.Set, setToken.MatchingKind);
         Assert.Equal(MatchingKeywordKind.Static, staticToken.MatchingKind);
         Assert.Equal(MatchingKeywordKind.Unsafe, unsafeToken.MatchingKind);
-        Assert.Equal(MatchingKeywordKind.Var, varToken.MatchingKind);
+        Assert.Equal(MatchingKeywordKind.Let, letToken.MatchingKind);
         Assert.Equal(MatchingKeywordKind.Dyn, dynToken.MatchingKind);
         Assert.Equal(MatchingKeywordKind.Global, globalToken.MatchingKind);
         Assert.Equal("\"hi\"", stringToken.Value);
@@ -50,12 +50,12 @@ public sealed class LexerTests
     [Fact]
     public void Lex_SingleLineComment_EmitsSingleLineCommentTriviaWithoutDiagnostics()
     {
-        var (text, diagnostics, lexer) = CompilerTestBed.Lex("// this is a comment\nvar x = 10;");
+        var (text, diagnostics, lexer) = CompilerTestBed.Lex("// this is a comment\nlet x = 10;");
 
         Assert.Empty(diagnostics.Diagnostics);
         Assert.False(diagnostics.HasErrors);
 
-        Token varToken = Assert.Single(lexer.Tokens, t => t.Kind is TokenKind.Identifier && t.Value == "var");
+        Token varToken = Assert.Single(lexer.Tokens, t => t.Kind is TokenKind.Identifier && t.Value == "let");
         Assert.Contains(varToken.LeadingTrivia, trivia => trivia.Kind is SyntaxTriviaKind.SingleLineComment && text.ToString(trivia.Span) == "// this is a comment");
         Assert.Contains(varToken.LeadingTrivia, trivia => trivia.Kind is SyntaxTriviaKind.EndOfLine);
     }
@@ -63,7 +63,7 @@ public sealed class LexerTests
     [Fact]
     public void Lex_SingleLineComment_AtEndOfFileWithoutTrailingNewline()
     {
-        var (text, diagnostics, lexer) = CompilerTestBed.Lex("var x = 1; // trailing comment");
+        var (text, diagnostics, lexer) = CompilerTestBed.Lex("let x = 1; // trailing comment");
 
         Assert.Empty(diagnostics.Diagnostics);
         Assert.False(diagnostics.HasErrors);
@@ -91,12 +91,12 @@ public sealed class LexerTests
     [Fact]
     public void Lex_TerminatedMultiLineComment_EmitsMultiLineCommentTriviaWithoutDiagnostics()
     {
-        var (text, diagnostics, lexer) = CompilerTestBed.Lex("/* simple comment */ var x = /* inline */ 1; /* multiline\n comment\n with * and / inside *** */");
+        var (text, diagnostics, lexer) = CompilerTestBed.Lex("/* simple comment */ let x = /* inline */ 1; /* multiline\n comment\n with * and / inside *** */");
 
         Assert.Empty(diagnostics.Diagnostics);
         Assert.False(diagnostics.HasErrors);
 
-        Token varToken = Assert.Single(lexer.Tokens, t => t.Kind is TokenKind.Identifier && t.Value == "var");
+        Token varToken = Assert.Single(lexer.Tokens, t => t.Kind is TokenKind.Identifier && t.Value == "let");
         Assert.Contains(varToken.LeadingTrivia, trivia => trivia.Kind is SyntaxTriviaKind.MultiLineComment && text.ToString(trivia.Span) == "/* simple comment */");
 
         Token equalsToken = Assert.Single(lexer.Tokens, t => t.Kind is TokenKind.Equals);
@@ -125,7 +125,7 @@ public sealed class LexerTests
     [Fact]
     public void Lex_UnterminatedMultiLineComment_AfterTokens_ReportsDiagnostic()
     {
-        var (text, diagnostics, lexer) = CompilerTestBed.Lex("var x = 1;\n/* unclosed multi-line\ncomment");
+        var (text, diagnostics, lexer) = CompilerTestBed.Lex("let x = 1;\n/* unclosed multi-line\ncomment");
 
         Assert.True(diagnostics.HasErrors);
         var diag = Assert.Single(diagnostics.Diagnostics);
@@ -134,7 +134,7 @@ public sealed class LexerTests
         Assert.Equal("/* unclosed multi-line\ncomment", text.ToString(diag.Span));
 
         // Tokens before the comment are intact
-        Assert.Contains(lexer.Tokens, t => t.Kind is TokenKind.Identifier && t.Value == "var");
+        Assert.Contains(lexer.Tokens, t => t.Kind is TokenKind.Identifier && t.Value == "let");
         Assert.Contains(lexer.Tokens, t => t.Kind is TokenKind.Identifier && t.Value == "x");
         Assert.Contains(lexer.Tokens, t => t.Kind is TokenKind.Equals);
         Assert.Contains(lexer.Tokens, t => t.Kind is TokenKind.Integer && t.Value == "1");
@@ -173,11 +173,11 @@ public sealed class LexerTests
     [Fact]
     public void Lex_SingleLineComment_SpecialCharacters_HasNoErrors()
     {
-        var (text, diagnostics, lexer) = CompilerTestBed.Lex("// special: 🚀 $ @ # % ^ & * ( ) \nvar z = 42;");
+        var (text, diagnostics, lexer) = CompilerTestBed.Lex("// special: 🚀 $ @ # % ^ & * ( ) \nlet z = 42;");
 
         Assert.False(diagnostics.HasErrors);
         Assert.Empty(diagnostics.Diagnostics);
-        Token varToken = Assert.Single(lexer.Tokens, t => t.Kind is TokenKind.Identifier && t.Value == "var");
+        Token varToken = Assert.Single(lexer.Tokens, t => t.Kind is TokenKind.Identifier && t.Value == "let");
         Assert.Contains(varToken.LeadingTrivia, trivia => trivia.Kind is SyntaxTriviaKind.SingleLineComment && text.ToString(trivia.Span).Contains("🚀"));
     }
 

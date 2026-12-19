@@ -34,7 +34,7 @@ internal sealed partial class IntrinsicDiscoveryPass
     }
 
     /// <summary>
-    /// Validates the signature and enclosing interface of an <c>[OperatorFunction]</c>-annotated method and registers it in <see cref="DiscoveredOperators"/>.
+    /// Validates the signature and enclosing trait of an <c>[OperatorFunction]</c>-annotated method and registers it in <see cref="DiscoveredOperators"/>.
     /// </summary>
     private void ValidateAndRegisterOperatorFunction(MethodSymbol method, AttributeApplication app)
     {
@@ -42,10 +42,10 @@ internal sealed partial class IntrinsicDiscoveryPass
             return;
 
         var parentSym = context.GetSymbol(method.Parent.Value);
-        if (parentSym is not TypeSymbol parentType || parentType.TypeKind != TypeKind.Interface)
+        if (parentSym is not TypeSymbol parentType || parentType.TypeKind != TypeKind.Trait)
         {
             var span = app.GetSpan() ?? method.Syntax?.Signature.Identifier.GetSpan() ?? default;
-            context.Diagnostics.ReportInvalidOperatorFunctionSignature(span, "OperatorFunction", "operator functions must be declared in an interface", method.Syntax?.GetSource());
+            context.Diagnostics.ReportInvalidOperatorFunctionSignature(span, "OperatorFunction", "operator functions must be declared in an trait", method.Syntax?.GetSource());
             return;
         }
 
@@ -66,6 +66,19 @@ internal sealed partial class IntrinsicDiscoveryPass
         }
 
         string fullName = KnownIntrinsics.GetOperatorName(opKind);
+        bool isManagedOp = KnownIntrinsics.IsManagedOperatorKind(opKind);
+        if (isManagedOp && !parentType.Flags.HasFlag(TypeFlags.Managed))
+        {
+            var span = app.GetSpan() ?? method.Syntax?.Signature.Identifier.GetSpan() ?? default;
+            context.Diagnostics.ReportInvalidOperatorFunctionSignature(span, fullName, $"managed operator '{fullName}' must be declared inside a 'managed trait'", method.Syntax?.GetSource());
+            return;
+        }
+        if (!isManagedOp && parentType.Flags.HasFlag(TypeFlags.Managed))
+        {
+            var span = app.GetSpan() ?? method.Syntax?.Signature.Identifier.GetSpan() ?? default;
+            context.Diagnostics.ReportInvalidOperatorFunctionSignature(span, fullName, $"unmanaged operator '{fullName}' cannot be declared inside a 'managed trait'; use its managed counterpart (e.g. 'Finalizer', 'ManagedAddition')", method.Syntax?.GetSource());
+            return;
+        }
         bool hasReceiver = method.Syntax?.Signature.Parameters.Any(p => p.Declarator.IsReceiver) ?? false;
         bool isStatic = !hasReceiver && method.Flags.HasFlag(FunctionFlags.Static);
         int totalParamCount = method.Syntax?.Signature.Parameters.Count ?? method.Parameters.Count;
@@ -99,6 +112,26 @@ internal sealed partial class IntrinsicDiscoveryPass
             case OperatorKind.GreaterThanOrEqual:
             case OperatorKind.LogicalAnd:
             case OperatorKind.LogicalOr:
+            case OperatorKind.ManagedAddition:
+            case OperatorKind.ManagedSubtraction:
+            case OperatorKind.ManagedMultiplication:
+            case OperatorKind.ManagedDivision:
+            case OperatorKind.ManagedRemainder:
+            case OperatorKind.ManagedBitwiseAnd:
+            case OperatorKind.ManagedBitwiseOr:
+            case OperatorKind.ManagedBitwiseXor:
+            case OperatorKind.ManagedLeftShift:
+            case OperatorKind.ManagedRightShift:
+            case OperatorKind.ManagedRotateLeft:
+            case OperatorKind.ManagedRotateRight:
+            case OperatorKind.ManagedEquality:
+            case OperatorKind.ManagedInequality:
+            case OperatorKind.ManagedLessThan:
+            case OperatorKind.ManagedLessThanOrEqual:
+            case OperatorKind.ManagedGreaterThan:
+            case OperatorKind.ManagedGreaterThanOrEqual:
+            case OperatorKind.ManagedLogicalAnd:
+            case OperatorKind.ManagedLogicalOr:
                 if (!ValidateValueReceiverOperator(sigSpan, fullName, method, isStatic, hasReceiver, paramCount, expectedNonReceiverParams: 1, isVoidReturn))
                     return;
                 break;
@@ -108,6 +141,10 @@ internal sealed partial class IntrinsicDiscoveryPass
             case OperatorKind.UnaryPositive:
             case OperatorKind.LogicalNot:
             case OperatorKind.BitwiseNot:
+            case OperatorKind.ManagedUnaryNegation:
+            case OperatorKind.ManagedUnaryPositive:
+            case OperatorKind.ManagedLogicalNot:
+            case OperatorKind.ManagedBitwiseNot:
                 if (!ValidateValueReceiverOperator(sigSpan, fullName, method, isStatic, hasReceiver, paramCount, expectedNonReceiverParams: 0, isVoidReturn))
                     return;
                 break;
@@ -115,6 +152,8 @@ internal sealed partial class IntrinsicDiscoveryPass
             // Cast operators
             case OperatorKind.ImplicitCast:
             case OperatorKind.ExplicitCast:
+            case OperatorKind.ManagedImplicitCast:
+            case OperatorKind.ManagedExplicitCast:
                 if (totalParamCount != 1)
                 {
                     context.Diagnostics.ReportInvalidOperatorFunctionSignature(sigSpan, fullName, "must accept exactly 1 parameter", source);
@@ -129,9 +168,16 @@ internal sealed partial class IntrinsicDiscoveryPass
 
             // Constructor
             case OperatorKind.Constructor:
+            case OperatorKind.ManagedConstructor:
                 if (isStatic)
                 {
                     context.Diagnostics.ReportInvalidOperatorFunctionSignature(sigSpan, fullName, "constructors cannot be declared static", source);
+                    return;
+                }
+                if (opKind == OperatorKind.ManagedConstructor &&
+                    method.Syntax?.Signature.Parameters is not [{ Declarator.ReceiverKind: ReceiverKind.MutManagedReference }, ..])
+                {
+                    context.Diagnostics.ReportInvalidOperatorFunctionSignature(sigSpan, fullName, "managed constructors must take a 'ref mut this' receiver", source);
                     return;
                 }
                 if (!isVoidReturn)
@@ -145,28 +191,53 @@ internal sealed partial class IntrinsicDiscoveryPass
             case OperatorKind.Destructor:
                 if (isStatic)
                 {
-                    context.Diagnostics.ReportInvalidOperatorFunctionSignature(sigSpan, fullName, "destructors cannot be declared static", source);
+                    context.Diagnostics.ReportInvalidOperatorFunctionSignature(sigSpan, fullName, "destructors/finalizers cannot be declared static", source);
                     return;
                 }
                 if (paramCount != 0)
                 {
-                    context.Diagnostics.ReportInvalidOperatorFunctionSignature(sigSpan, fullName, "destructors cannot accept parameters", source);
+                    context.Diagnostics.ReportInvalidOperatorFunctionSignature(sigSpan, fullName, "destructors/finalizers cannot accept parameters", source);
                     return;
                 }
                 if (method.Syntax?.Signature.Parameters is not [{ Declarator.ReceiverKind: ReceiverKind.MutReference }])
                 {
-                    context.Diagnostics.ReportInvalidOperatorFunctionSignature(sigSpan, fullName, "destructors must take a 'mut &this' receiver", source);
+                    context.Diagnostics.ReportInvalidOperatorFunctionSignature(sigSpan, fullName, "destructors must take a 'this mut&' receiver", source);
                     return;
                 }
                 if (!isVoidReturn)
                 {
-                    context.Diagnostics.ReportInvalidOperatorFunctionSignature(sigSpan, fullName, "destructors must return void", source);
+                    context.Diagnostics.ReportInvalidOperatorFunctionSignature(sigSpan, fullName, "destructors/finalizers must return void", source);
                     return;
                 }
                 break;
 
-            // StaticConstructor
+            // Finalizer
+            case OperatorKind.Finalizer:
+                if (isStatic)
+                {
+                    context.Diagnostics.ReportInvalidOperatorFunctionSignature(sigSpan, fullName, "destructors/finalizers cannot be declared static", source);
+                    return;
+                }
+                if (paramCount != 0)
+                {
+                    context.Diagnostics.ReportInvalidOperatorFunctionSignature(sigSpan, fullName, "destructors/finalizers cannot accept parameters", source);
+                    return;
+                }
+                if (method.Syntax?.Signature.Parameters is not [{ Declarator.ReceiverKind: ReceiverKind.MutManagedReference }])
+                {
+                    context.Diagnostics.ReportInvalidOperatorFunctionSignature(sigSpan, fullName, "finalizers must take a 'ref mut this' receiver", source);
+                    return;
+                }
+                if (!isVoidReturn)
+                {
+                    context.Diagnostics.ReportInvalidOperatorFunctionSignature(sigSpan, fullName, "destructors/finalizers must return void", source);
+                    return;
+                }
+                break;
+
+            // StaticConstructor & ManagedStaticConstructor
             case OperatorKind.StaticConstructor:
+            case OperatorKind.ManagedStaticConstructor:
                 if (hasReceiver)
                 {
                     context.Diagnostics.ReportInvalidOperatorFunctionSignature(sigSpan, fullName, "static constructors cannot have a receiver parameter", source);
@@ -249,6 +320,7 @@ internal sealed partial class IntrinsicDiscoveryPass
 
             // IndexerGetter
             case OperatorKind.IndexerGetter:
+            case OperatorKind.ManagedIndexerGetter:
                 if (isStatic)
                 {
                     context.Diagnostics.ReportInvalidOperatorFunctionSignature(sigSpan, fullName, "must be declared as an instance method", source);
@@ -268,6 +340,7 @@ internal sealed partial class IntrinsicDiscoveryPass
 
             // IndexerSetter
             case OperatorKind.IndexerSetter:
+            case OperatorKind.ManagedIndexerSetter:
                 if (isStatic)
                 {
                     context.Diagnostics.ReportInvalidOperatorFunctionSignature(sigSpan, fullName, "must be declared as an instance method", source);
@@ -276,6 +349,45 @@ internal sealed partial class IntrinsicDiscoveryPass
                 if (paramCount < 2)
                 {
                     context.Diagnostics.ReportInvalidOperatorFunctionSignature(sigSpan, fullName, "must accept a value parameter and at least 1 index parameter", source);
+                    return;
+                }
+                if (!isVoidReturn)
+                {
+                    context.Diagnostics.ReportInvalidOperatorFunctionSignature(sigSpan, fullName, "return type must be void", source);
+                    return;
+                }
+                break;
+
+            // GenericGet & GenericGetMut
+            case OperatorKind.GenericGet:
+            case OperatorKind.GenericGetMut:
+                if (isStatic)
+                {
+                    context.Diagnostics.ReportInvalidOperatorFunctionSignature(sigSpan, fullName, "must be declared as an instance method", source);
+                    return;
+                }
+                if (paramCount != 0)
+                {
+                    context.Diagnostics.ReportInvalidOperatorFunctionSignature(sigSpan, fullName, "cannot accept runtime parameters", source);
+                    return;
+                }
+                if (isVoidReturn)
+                {
+                    context.Diagnostics.ReportInvalidOperatorFunctionSignature(sigSpan, fullName, "return type cannot be void", source);
+                    return;
+                }
+                break;
+
+            // GenericSet
+            case OperatorKind.GenericSet:
+                if (isStatic)
+                {
+                    context.Diagnostics.ReportInvalidOperatorFunctionSignature(sigSpan, fullName, "must be declared as an instance method", source);
+                    return;
+                }
+                if (paramCount != 1)
+                {
+                    context.Diagnostics.ReportInvalidOperatorFunctionSignature(sigSpan, fullName, "must accept exactly 1 value parameter", source);
                     return;
                 }
                 if (!isVoidReturn)
@@ -316,8 +428,9 @@ internal sealed partial class IntrinsicDiscoveryPass
                 }
                 break;
 
-            // New
+            // New & ManagedNew
             case OperatorKind.New:
+            case OperatorKind.ManagedNew:
                 if (!isStatic)
                 {
                     context.Diagnostics.ReportInvalidOperatorFunctionSignature(sigSpan, fullName, "must be declared static", source);
@@ -327,6 +440,19 @@ internal sealed partial class IntrinsicDiscoveryPass
                 {
                     context.Diagnostics.ReportInvalidOperatorFunctionSignature(sigSpan, fullName, "return type cannot be void", source);
                     return;
+                }
+                foreach (var gpH in method.GenericParameters)
+                {
+                    var gpSym = context.GetGenericParameterSymbol(gpH);
+                    if (gpSym is not null && gpSym.ParameterKind != GenericParameterKind.Lifetime)
+                    {
+                        context.Diagnostics.ReportInvalidOperatorFunctionSignature(
+                            sigSpan,
+                            fullName,
+                            $"cannot declare non-lifetime generic parameter '{gpSym.Name.Text}'",
+                            source);
+                        return;
+                    }
                 }
                 break;
 
@@ -418,6 +544,8 @@ internal sealed partial class IntrinsicDiscoveryPass
             case OperatorKind.DeconstructMut:
             case OperatorKind.Iterable:
             case OperatorKind.Iterator:
+            case OperatorKind.ManagedIterable:
+            case OperatorKind.ManagedIterator:
             case OperatorKind.OwningDeref:
                 if (isStatic)
                 {
@@ -435,8 +563,10 @@ internal sealed partial class IntrinsicDiscoveryPass
         }
 
         var methodHandle = ResolutionContext.GetHandle(method);
-        var interfaceHandle = method.Parent.Value;
-        context.DiscoveredOperators.Register(opKind, interfaceHandle, methodHandle, sigSpan, source);
+        var traitHandle = method.Parent.Value;
+        context.DiscoveredOperators.Register(opKind, traitHandle, methodHandle, sigSpan, source);
+        if (opKind is OperatorKind.Constructor or OperatorKind.ManagedConstructor)
+            context.RegisterConstructorMethod(methodHandle);
     }
 
     /// <summary>
@@ -483,15 +613,20 @@ internal sealed partial class IntrinsicDiscoveryPass
     /// </summary>
     private bool IsDeclaredInsideIntrinsicType(SymbolHandle parentHandle)
     {
-        if (context.GetSymbol(parentHandle) is not TypeSymbol)
-            return false;
+        var parentSym = context.GetSymbol(parentHandle);
+        if (parentSym is ExtensionSymbol)
+            return true;
 
+        return parentSym is TypeSymbol && IsDiscoveredIntrinsicHandle(parentHandle);
+    }
+
+    private bool IsDiscoveredIntrinsicHandle(SymbolHandle targetHandle)
+    {
         foreach (var (_, handle) in context.DiscoveredIntrinsics.All)
         {
-            if (handle == parentHandle)
+            if (handle == targetHandle)
                 return true;
         }
-
         return false;
     }
 

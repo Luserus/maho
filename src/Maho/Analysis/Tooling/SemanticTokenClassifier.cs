@@ -63,6 +63,8 @@ internal sealed class SemanticTokenClassifier
     /// </summary>
     public IReadOnlyList<SemanticTokenInfo> Classify()
     {
+        if (tree.Root.ModuleAttributes.Count > 0)
+            ClassifyAttributeLists(tree.Root.ModuleAttributes);
         CollectAstDeclarationsAndKeywords(tree.Root);
         CollectResolvedNodeReferences();
         CollectMacroInvocationSites();
@@ -121,13 +123,15 @@ internal sealed class SemanticTokenClassifier
                 return;
 
             case UsingDirective usingDir:
+                if (usingDir.GlobalKeyword is { } globalKw)
+                    AddToken(globalKw, "keyword", priority: 110);
                 AddToken(usingDir.Keyword, "keyword", priority: 110);
                 EmitNamedAs(usingDir.Namespace, "namespace", modifiers: null, priority: 105);
                 return;
 
             case ExternUsingDirective extUsing:
                 AddToken(extUsing.ExternKeyword, "keyword", priority: 110);
-                AddToken(extUsing.UsingKeyword, "keyword", priority: 110);
+                AddToken(extUsing.AliasKeyword, "keyword", priority: 110);
                 EmitNamedAs(extUsing.AliasName, "namespace", modifiers: null, priority: 105);
                 return;
 
@@ -145,18 +149,14 @@ internal sealed class SemanticTokenClassifier
                 {
                     TypeKind.Struct => "struct",
                     TypeKind.Class => "class",
-                    TypeKind.Interface => "interface",
+                    TypeKind.Trait => "interface",
                     TypeKind.Enum => "enum",
+                    TypeKind.Union => "type",
                     _ => "type"
                 };
                 EmitDeclarationNamed(td.Name, typeKind, IsDefaultLibrarySymbol(td) ? ["declaration", "defaultLibrary"] : ["declaration"]);
                 if (td.DiscriminantType is not null)
                     CollectAstDeclarationsAndKeywords(td.DiscriminantType);
-                if (td.UnionConstituents is { } constituents)
-                {
-                    foreach (var c in constituents)
-                        CollectAstDeclarationsAndKeywords(c);
-                }
                 if (td.Base is not null)
                     CollectAstDeclarationsAndKeywords(td.Base);
                 foreach (var c in td.Constraints)
@@ -169,6 +169,20 @@ internal sealed class SemanticTokenClassifier
                     CollectAstDeclarationsAndKeywords(variant);
                 foreach (var member in enumBody.Members)
                     CollectAstDeclarationsAndKeywords(member);
+                return;
+
+            case TypeUnionBody unionBody:
+                foreach (var variant in unionBody.Variants)
+                    CollectAstDeclarationsAndKeywords(variant);
+                foreach (var member in unionBody.Members)
+                    CollectAstDeclarationsAndKeywords(member);
+                return;
+
+            case UnionVariantDeclaration unionVar:
+                ClassifyAttributeLists(unionVar.Attributes);
+                ClassifyModifierTokens(unionVar.Modifiers);
+                AddToken(unionVar.Name, "enumMember", ["declaration"], priority: 110);
+                CollectAstDeclarationsAndKeywords(unionVar.Type);
                 return;
 
             case EnumUnitVariant unitVar:
@@ -256,10 +270,21 @@ internal sealed class SemanticTokenClassifier
             case VariableDeclaration vd:
                 ClassifyAttributeLists(vd.Attributes);
                 ClassifyModifierTokens(vd.Modifiers);
-                CollectAstDeclarationsAndKeywords(vd.Type);
+                if (vd.LetKeyword is not null)
+                    AddToken(vd.LetKeyword, "keyword", priority: 110);
+                if (vd.Declarator.Identifier is TupleName tn && tn.MutKeywords is { } tnMuts)
+                {
+                    foreach (var mTok in tnMuts)
+                    {
+                        if (mTok is not null)
+                            AddToken(mTok, "modifier", priority: 110);
+                    }
+                }
+                if (vd.Type is not null)
+                    CollectAstDeclarationsAndKeywords(vd.Type);
                 bool isField = context.FieldSymbols.Any(f => ReferenceEquals(f.Syntax, vd));
                 bool isStaticVar = vd.Modifiers.Any(m => m.MatchingKind is MatchingKeywordKind.Static);
-                bool isReadonlyVar = vd.Modifiers.Any(m => m.MatchingKind is MatchingKeywordKind.Const);
+                bool isReadonlyVar = vd.Modifiers.Any(m => m.MatchingKind is MatchingKeywordKind.Const or MatchingKeywordKind.Readonly);
                 EmitDeclarationNamed(
                     vd.Declarator.Identifier,
                     isField ? "property" : "variable",
@@ -298,12 +323,18 @@ internal sealed class SemanticTokenClassifier
                 return;
 
             case AliasDeclaration alias:
+                ClassifyAttributeLists(alias.Attributes);
+                ClassifyModifierTokens(alias.Modifiers);
                 AddToken(alias.Keyword, "keyword", priority: 110);
                 EmitDeclarationNamed(alias.Name, "type", ["declaration"]);
+                if (alias.Bounds is not null)
+                    CollectAstDeclarationsAndKeywords(alias.Bounds);
                 foreach (var c in alias.Constraints)
                     CollectAstDeclarationsAndKeywords(c);
-                AddToken(alias.EqualsToken, "operator", priority: 100);
-                CollectAstDeclarationsAndKeywords(alias.Target);
+                if (alias.EqualsToken is { } eqTok)
+                    AddToken(eqTok, "operator", priority: 100);
+                if (alias.Target is { } aliasTarget)
+                    CollectAstDeclarationsAndKeywords(aliasTarget);
                 return;
 
             case ExtensionDeclaration ext:
@@ -485,10 +516,12 @@ internal sealed class SemanticTokenClassifier
                 return;
 
             case SimpleType st:
-                if (st.Name.MatchingKind is MatchingKeywordKind.Var)
+                if (st.Name.MatchingKind is MatchingKeywordKind.This)
                     AddToken(st.Name, "keyword", priority: 110);
-                else if (st.Name.MatchingKind is MatchingKeywordKind.This)
-                    AddToken(st.Name, "keyword", priority: 110);
+                return;
+
+            case SelfType selfType:
+                AddToken(selfType.Keyword, "keyword", priority: 110);
                 return;
 
             case FunctionTypeSyntax fts:
@@ -522,6 +555,11 @@ internal sealed class SemanticTokenClassifier
                 AddLifetimeToken(safeMod.Lifetime, priority: 110);
                 return;
 
+            case ManagedReferenceTypeModifier managedRefMod:
+                AddToken(managedRefMod.RefToken, "keyword", priority: 110);
+                AddToken(managedRefMod.MutToken, "modifier", priority: 110);
+                return;
+
             case LifetimeTypeSyntax lts:
                 AddLifetimeToken(lts.Lifetime, priority: 105);
                 return;
@@ -546,15 +584,10 @@ internal sealed class SemanticTokenClassifier
                     CollectAstDeclarationsAndKeywords(c);
                 return;
 
-            case DerivedGenericArgumentSyntax derived:
-                AddToken(derived.DerivedKeyword, "keyword", priority: 110);
-                CollectAstDeclarationsAndKeywords(derived.TargetType);
-                return;
-
             case ConformanceQualifiedType conf:
                 CollectAstDeclarationsAndKeywords(conf.TargetType);
                 AddToken(conf.AsKeyword, "keyword", ControlKeywordModifiers, priority: 110);
-                CollectAstDeclarationsAndKeywords(conf.InterfaceType);
+                CollectAstDeclarationsAndKeywords(conf.TraitType);
                 return;
 
             case AsExpression asExpr:
@@ -573,7 +606,7 @@ internal sealed class SemanticTokenClassifier
             case TypeAsExpression typeAs:
                 CollectAstDeclarationsAndKeywords(typeAs.TargetType);
                 AddToken(typeAs.AsKeyword, "keyword", ControlKeywordModifiers, priority: 110);
-                CollectAstDeclarationsAndKeywords(typeAs.InterfaceType);
+                CollectAstDeclarationsAndKeywords(typeAs.TraitType);
                 return;
 
             case TypeExpression typeExpr:
@@ -582,8 +615,6 @@ internal sealed class SemanticTokenClassifier
 
             case ObjectInitializerExpression objInit:
                 AddToken(objInit.Keyword, "keyword", priority: 110);
-                if (objInit.AllocationTypeArguments is { } allocTArgs)
-                    foreach (var ta in allocTArgs) CollectAstDeclarationsAndKeywords(ta);
                 if (objInit.AllocationArguments is { } allocArgs)
                     foreach (var aa in allocArgs) CollectAstDeclarationsAndKeywords(aa);
                 CollectAstDeclarationsAndKeywords(objInit.Type);
@@ -618,7 +649,13 @@ internal sealed class SemanticTokenClassifier
                     CollectAstDeclarationsAndKeywords(defExpr.ExplicitType);
                 return;
 
+            case SelfExpression selfExpr:
+                AddToken(selfExpr.Keyword, "keyword", priority: 110);
+                return;
+
             case IfExpression ifExpr:
+                if (ifExpr.ConstKeyword is { } constIfKw)
+                    AddToken(constIfKw, "keyword", ControlKeywordModifiers, priority: 110);
                 AddToken(ifExpr.Keyword, "keyword", ControlKeywordModifiers, priority: 110);
                 if (ifExpr.Declaration is not null)
                     CollectAstDeclarationsAndKeywords(ifExpr.Declaration);
@@ -642,6 +679,8 @@ internal sealed class SemanticTokenClassifier
                 return;
 
             case ForExpression forExpr:
+                if (forExpr.ConstKeyword is { } constForKw)
+                    AddToken(constForKw, "keyword", ControlKeywordModifiers, priority: 110);
                 AddToken(forExpr.Keyword, "keyword", ControlKeywordModifiers, priority: 110);
                 if (forExpr.Declaration is not null)
                     CollectAstDeclarationsAndKeywords(forExpr.Declaration);
@@ -784,7 +823,11 @@ internal sealed class SemanticTokenClassifier
     private void ClassifyAttributeLists(IReadOnlyList<AttributeListSyntax> lists)
     {
         foreach (var list in lists)
+        {
+            if (list.TargetToken is { } target)
+                AddToken(target, "keyword", priority: 112);
             CollectAstDeclarationsAndKeywords(list);
+        }
     }
 
     /// <summary> Emits <c>modifier</c> semantic tokens for a list of declaration modifier tokens. </summary>
@@ -846,7 +889,7 @@ internal sealed class SemanticTokenClassifier
                     break;
 
                 case SimpleType st:
-                    if (st.Name.MatchingKind is not MatchingKeywordKind.Var and not MatchingKeywordKind.This
+                    if (st.Name.MatchingKind is not MatchingKeywordKind.Let and not MatchingKeywordKind.This
                         and not MatchingKeywordKind.Int and not MatchingKeywordKind.Float and not MatchingKeywordKind.Str)
                         AddToken(st.Name, tokenType, modifiers, priority: 120);
                     break;
@@ -870,6 +913,8 @@ internal sealed class SemanticTokenClassifier
                 case UnaryExpression:
                 case AssignmentExpression:
                 case IndexExpression:
+                case GenericIndexExpression:
+                case PackIndexExpression:
                 case AsExpression:
                 case ForExpression:
                 case VariableDeclaration:
@@ -1039,7 +1084,6 @@ internal sealed class SemanticTokenClassifier
     {
         var name = qualifier.Value;
         if (context.GlobalNamespace.Next.ContainsKey(new SymbolPart(qualifier)) ||
-            context.ModulesByName.ContainsKey(name) ||
             context.ExternAliasesByName.ContainsKey(name))
         {
             return "namespace";
@@ -1082,6 +1126,7 @@ internal sealed class SemanticTokenClassifier
 
         List<string>? mods = null;
         if (handle.Kind == SymbolKind.Constant ||
+            (symbol is FieldSymbol roField && roField.Flags.HasFlag(VariableFlags.Readonly)) ||
             (symbol is LocalVariableSymbol lvs && lvs.Flags.HasFlag(VariableFlags.Const)) ||
             (symbol is GlobalVariableSymbol gvs && gvs.Flags.HasFlag(VariableFlags.Const)))
         {
@@ -1118,7 +1163,7 @@ internal sealed class SemanticTokenClassifier
     {
         Resolution.TypeKind.Struct => "struct",
         Resolution.TypeKind.Class => "class",
-        Resolution.TypeKind.Interface => "interface",
+        Resolution.TypeKind.Trait => "interface",
         Resolution.TypeKind.Enum => "enum",
         _ => "type"
     };
@@ -1406,7 +1451,7 @@ internal sealed class SemanticTokenClassifier
         MatchingKeywordKind.Public or MatchingKeywordKind.Private or MatchingKeywordKind.Internal or MatchingKeywordKind.Protected or
         MatchingKeywordKind.Unsealed or MatchingKeywordKind.Closed or MatchingKeywordKind.Virtual or MatchingKeywordKind.Override or MatchingKeywordKind.NonInherit or MatchingKeywordKind.Static or
         MatchingKeywordKind.Partial or MatchingKeywordKind.Unsafe or MatchingKeywordKind.UnsafeOnly or MatchingKeywordKind.Mut or MatchingKeywordKind.Dyn or
-        MatchingKeywordKind.Untagged or MatchingKeywordKind.Extern or MatchingKeywordKind.Intrinsic or MatchingKeywordKind.Global or
+        MatchingKeywordKind.Untagged or MatchingKeywordKind.Managed or MatchingKeywordKind.Extern or MatchingKeywordKind.Intrinsic or MatchingKeywordKind.Global or
         MatchingKeywordKind.Const or MatchingKeywordKind.ConstOnly => ("modifier", null),
 
         MatchingKeywordKind.If or MatchingKeywordKind.Else or MatchingKeywordKind.While or MatchingKeywordKind.For or
@@ -1417,10 +1462,10 @@ internal sealed class SemanticTokenClassifier
 
         MatchingKeywordKind.Using or MatchingKeywordKind.Namespace or MatchingKeywordKind.Attribute or
         MatchingKeywordKind.Struct or MatchingKeywordKind.Class or MatchingKeywordKind.Enum or MatchingKeywordKind.Union or
-        MatchingKeywordKind.Interface or MatchingKeywordKind.New or MatchingKeywordKind.Macro or MatchingKeywordKind.ProcMacro or MatchingKeywordKind.Nameof or
+        MatchingKeywordKind.Trait or MatchingKeywordKind.New or MatchingKeywordKind.Macro or MatchingKeywordKind.ProcMacro or MatchingKeywordKind.Nameof or
         MatchingKeywordKind.Operator or MatchingKeywordKind.Prefix or MatchingKeywordKind.Postfix or MatchingKeywordKind.Literal or
         MatchingKeywordKind.True or MatchingKeywordKind.False or MatchingKeywordKind.Null or MatchingKeywordKind.Default or
-        MatchingKeywordKind.This or MatchingKeywordKind.Func or MatchingKeywordKind.Var or MatchingKeywordKind.Get or
+        MatchingKeywordKind.This or MatchingKeywordKind.Func or MatchingKeywordKind.Let or MatchingKeywordKind.Ref or MatchingKeywordKind.Get or
         MatchingKeywordKind.Set or MatchingKeywordKind.Ext or MatchingKeywordKind.Extension or
         MatchingKeywordKind.Derive or MatchingKeywordKind.Int or MatchingKeywordKind.Float or
         MatchingKeywordKind.Str => ("keyword", null),

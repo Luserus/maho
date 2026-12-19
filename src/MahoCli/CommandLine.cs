@@ -6,6 +6,7 @@ using System.Reflection;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
 using System.IO.Pipes;
 using Maho.Server;
 using DiagnosticColorMode = Maho.Server.CompilerDiagnosticColorMode;
@@ -17,7 +18,7 @@ using DiagnosticSeverity = Maho.Server.CompilerDiagnosticSeverity;
 namespace Maho;
 
 /// <summary> Owns the terminal-facing compiler workflow and explicit debug/diagnostics routing. </summary>
-public static class CommandLine
+public static partial class CommandLine
 {
     public static string VersionString
     {
@@ -79,6 +80,7 @@ public static class CommandLine
         string? Pattern,
         string? EntryFile,
         bool? ImplicitTopLevel = null,
+        bool? AllowManaged = null,
         bool EmitIl = false,
         bool CheckOnly = false,
         bool NoRecurse = false,
@@ -91,19 +93,29 @@ public static class CommandLine
         bool SourcePathsStdin = false,
         string? ServerPath = null,
         string? CompilerPackagePath = null,
-        IReadOnlyList<string>? WatchPaths = null);
+        IReadOnlyList<string>? WatchPaths = null,
+        bool GlobalUnsafeEnabled = false,
+        string? OutputType = null,
+        string? Optimization = null,
+        string? TargetOS = null,
+        string? TargetArch = null,
+        IReadOnlyList<string>? Defines = null,
+        IReadOnlyList<CompilerModuleReference>? ModuleReferences = null,
+        bool Profile = false);
 
     // Terminal views contain protocol data only, so mahoc does not load a
     // particular compiler assembly merely to render its response.
     private sealed record CompilerBatchFileResult(string SourcePath, IReadOnlyList<DiagnosticInfo> Diagnostics, string? AnalysisError, bool IsInternalError);
 
-    private sealed class CompilerProjectAnalysisResult(string projectName, CompilerBatchFileResult[] files, string? entryFile, long elapsedTicks, bool hasErrors)
+    private sealed class CompilerProjectAnalysisResult(string projectName, CompilerBatchFileResult[] files, string? entryFile, long elapsedTicks, bool hasErrors, string? compilationKey = null, CompilerProfileReport? profile = null)
     {
         public string ProjectName { get; } = projectName;
         public CompilerBatchFileResult[] Files { get; } = files;
         public string? EntryFile { get; } = entryFile;
         public TimeSpan Elapsed { get; } = TimeSpan.FromTicks(elapsedTicks);
         public bool HasErrors { get; } = hasErrors;
+        public string? CompilationKey { get; } = compilationKey;
+        public CompilerProfileReport? Profile { get; } = profile;
     }
 
     private const string AnsiReset = "\u001b[0m";
@@ -235,6 +247,9 @@ public static class CommandLine
         if (options.DiagnosticsRequested || !string.IsNullOrEmpty(diagnosticsOutput))
             writeFailed |= !WriteOutput(options.DiagnosticsDestination, diagnosticsOutput, Console.Error, "diagnostics");
 
+        if (options.Profile && options.ResultPipeName is null && analysis.Profile is not null)
+            Console.Error.Write(RenderProfileReport(analysis.ProjectName, analysis.Profile));
+
         bool hasErrors = analysis.HasErrors ||
             (options.WarningsAsErrors && analysis.Files.Any(f => f.Diagnostics.Any(d => d.Severity == DiagnosticSeverity.Warning)));
 
@@ -324,10 +339,19 @@ public static class CommandLine
                 _ => DiagnosticFormat.Pretty
             },
             ImplicitTopLevel = cliOptions.ImplicitTopLevel ?? true,
+            AllowManaged = cliOptions.AllowManaged ?? true,
+            GlobalUnsafeEnabled = cliOptions.GlobalUnsafeEnabled,
+            OutputType = cliOptions.OutputType,
+            Optimization = cliOptions.Optimization,
+            TargetOS = cliOptions.TargetOS,
+            TargetArch = cliOptions.TargetArch,
+            Defines = cliOptions.Defines ?? [],
             EntryFile = resolvedEntry,
             RootDirectory = rootPath,
             ReferencedProjects = cliOptions.ReferencedProjects ?? [],
-            GlobalAliases = cliOptions.GlobalAliases ?? new Dictionary<string, string>()
+            ModuleReferences = cliOptions.ModuleReferences ?? [],
+            GlobalAliases = cliOptions.GlobalAliases ?? new Dictionary<string, string>(),
+            Profile = cliOptions.Profile
         };
 
         string projectDirectory = cliOptions.ProjectDirectory ?? rootPath;
@@ -356,14 +380,22 @@ public static class CommandLine
             compOptions,
             cliOptions.CheckOnly,
             requestWatchPaths.Count > 0 ? [.. requestWatchPaths] : null);
-        CompilerServerResponse response = CompilerServerClient.Compile(ToolchainVersion, request);
+        CompilerServerResponse response = CompilerServerClient.Compile(ToolchainVersion, request, out CompilerIpcTimings ipcTimings);
+
+        CompilerProfileReport? profile = response.Profile is null
+            ? null
+            : response.Profile with
+            {
+                IpcConnectTicks = ipcTimings.ConnectTicks,
+                IpcRoundTripTicks = ipcTimings.RoundTripTicks
+            };
 
         var batch = response.Files.Select(file => new CompilerBatchFileResult(
             file.SourcePath,
             file.Diagnostics,
             file.AnalysisError,
             file.IsInternalError)).ToArray();
-        return new CompilerProjectAnalysisResult(response.ProjectName, batch, response.EntryFile, response.ElapsedTicks, response.HasErrors);
+        return new CompilerProjectAnalysisResult(response.ProjectName, batch, response.EntryFile, response.ElapsedTicks, response.HasErrors, response.CompilationKey, profile);
     }
 
     /// <summary>Converts an arbitrary project or module name into a valid PascalCase Maho identifier.</summary>
@@ -393,7 +425,29 @@ public static class CommandLine
         return sb.ToString();
     }
 
-    private static readonly JsonSerializerOptions PipeJsonOptions = new(JsonSerializerDefaults.Web);
+    private sealed record PipeAnalysisSummary(
+        long ElapsedTicks,
+        bool HasErrors,
+        int ErrorCount,
+        int WarningCount,
+        string? PipelineError,
+        string? CompilationKey,
+        CompilerProfileReport? Profile = null,
+        int InfoCount = 0);
+
+    [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
+    [JsonSerializable(typeof(PipeAnalysisSummary))]
+    [JsonSerializable(typeof(CompilerProfileReport))]
+    [JsonSerializable(typeof(CompilerStageTiming))]
+    [JsonSerializable(typeof(CompilerStageTiming[]))]
+    private partial class PipeSummaryJsonContext : JsonSerializerContext { }
+
+    [JsonSourceGenerationOptions(
+        PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
+        WriteIndented = true,
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
+    [JsonSerializable(typeof(IReadOnlyList<DiagnosticInfo>))]
+    private partial class DiagnosticsOutputJsonContext : JsonSerializerContext { }
 
     /// <summary>
     /// Writes a JSON summary of compilation timing, diagnostic counts, and pipeline status to the named result pipe.
@@ -409,6 +463,7 @@ public static class CommandLine
 
         int errorCount = 0;
         int warningCount = 0;
+        int infoCount = 0;
 
         foreach (CompilerBatchFileResult file in analysis.Files)
         {
@@ -418,6 +473,8 @@ public static class CommandLine
                     errorCount++;
                 else if (diagnostic.Severity == DiagnosticSeverity.Warning)
                     warningCount++;
+                else if (diagnostic.Severity == DiagnosticSeverity.Info)
+                    infoCount++;
             }
 
             if (file.AnalysisError is not null)
@@ -427,14 +484,90 @@ public static class CommandLine
         if (pipelineError is not null)
             errorCount++;
 
-        writer.WriteLine(JsonSerializer.Serialize(new
+        writer.WriteLine(JsonSerializer.Serialize(
+            new PipeAnalysisSummary(
+                analysis.Elapsed.Ticks,
+                analysis.HasErrors,
+                errorCount,
+                warningCount,
+                pipelineError,
+                analysis.CompilationKey,
+                analysis.Profile,
+                infoCount),
+            PipeSummaryJsonContext.Default.PipeAnalysisSummary));
+    }
+
+    private static string FormatDuration(long timeSpanTicks)
+    {
+        TimeSpan elapsed = TimeSpan.FromTicks(timeSpanTicks);
+        if (elapsed.TotalSeconds >= 1)
+            return $"{elapsed.TotalSeconds:0.##} s";
+        if (elapsed.TotalMilliseconds >= 1)
+            return $"{elapsed.TotalMilliseconds:0.##} ms";
+        if (elapsed.TotalMicroseconds >= 1)
+            return $"{elapsed.TotalMicroseconds:0.##} µs";
+        return $"{elapsed.Ticks * 100:n0} ns";
+    }
+
+    private static string RenderProfileReport(string projectName, CompilerProfileReport profile)
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine($"timings for '{projectName}'{(profile.CacheHit ? " (cache hit)" : string.Empty)}:");
+
+        var headerRows = new List<(string Label, string Value, string? Note)>();
+        if (!profile.CacheHit)
         {
-            elapsedTicks = analysis.Elapsed.Ticks,
-            hasErrors = analysis.HasErrors,
-            errorCount,
-            warningCount,
-            pipelineError
-        }, PipeJsonOptions));
+            headerRows.Add(("io (sum)", FormatDuration(profile.FileIOTicks), null));
+            headerRows.Add(("lex (sum)", FormatDuration(profile.LexingTicks), null));
+            headerRows.Add(("parse (sum)", FormatDuration(profile.ParsingTicks), null));
+            headerRows.Add(("syntax (wall)", FormatDuration(profile.SyntaxTicks), null));
+            headerRows.Add(("semantic", FormatDuration(profile.SemanticTicks), null));
+            if (profile.LoweringTicks > 0 || profile.CodeGenTicks > 0)
+            {
+                headerRows.Add(("lowering", FormatDuration(profile.LoweringTicks), null));
+                headerRows.Add(("codegen", FormatDuration(profile.CodeGenTicks), null));
+            }
+        }
+        headerRows.Add(("server total", FormatDuration(profile.ServerTotalTicks), $"refs: {FormatDuration(profile.RefResolutionTicks)}"));
+        headerRows.Add(("ipc round-trip", FormatDuration(profile.IpcRoundTripTicks), $"connect: {FormatDuration(profile.IpcConnectTicks)}"));
+
+        var groups = new List<(string Label, CompilerStageTiming[] Stages)>();
+        if (!profile.CacheHit && profile.Stages.Length > 0)
+        {
+            AddStageGroup(groups, "macro / passes", profile.Stages, "macro", "semantic");
+            AddStageGroup(groups, "decl checks", profile.Stages, "decl");
+            AddStageGroup(groups, "ownership", profile.Stages, "ownership");
+            AddStageGroup(groups, "codegen", profile.Stages, "codegen");
+        }
+
+        int labelWidth = headerRows.Max(r => r.Label.Length);
+        foreach (var (_, stages) in groups)
+            labelWidth = Math.Max(labelWidth, stages.Max(s => s.Name.Length) + 2);
+
+        foreach (var (label, value, note) in headerRows)
+        {
+            string suffix = note is not null ? $"  ({note})" : string.Empty;
+            sb.AppendLine($"  {label.PadRight(labelWidth)} : {value,10}{suffix}");
+        }
+
+        foreach (var (groupLabel, stages) in groups)
+        {
+            sb.AppendLine($"  [{groupLabel}]");
+            foreach (var stage in stages)
+                sb.AppendLine($"    {stage.Name.PadRight(labelWidth - 2)} : {FormatDuration(stage.ElapsedTicks),10}");
+        }
+
+        return sb.ToString();
+    }
+
+    private static void AddStageGroup(List<(string Label, CompilerStageTiming[] Stages)> groups, string label, CompilerStageTiming[] stages, params string[] categories)
+    {
+        var matched = stages
+            .Where(s => s.ElapsedTicks > 0 && categories.Contains(s.Category, StringComparer.Ordinal))
+            .OrderByDescending(s => s.ElapsedTicks)
+            .ToArray();
+        if (matched.Length > 0)
+            groups.Add((label, matched));
     }
 
     /// <summary>Determines the base directory used when rendering project-relative diagnostic paths.</summary>
@@ -488,6 +621,9 @@ public static class CommandLine
 
             foreach (DiagnosticInfo diagnostic in file.Diagnostics)
             {
+                if (diagnostic.Severity == DiagnosticSeverity.Hint)
+                    continue;
+
                 if (diagnostic.Severity == DiagnosticSeverity.Error || (warningsAsErrors && diagnostic.Severity == DiagnosticSeverity.Warning))
                     errorCount++;
                 else if (diagnostic.Severity == DiagnosticSeverity.Warning)
@@ -554,6 +690,9 @@ public static class CommandLine
         {
             foreach (DiagnosticInfo diagnostic in file.Diagnostics)
             {
+                if (diagnostic.Severity == DiagnosticSeverity.Hint)
+                    continue;
+
                 if (diagnostic.Severity == DiagnosticSeverity.Error || (warningsAsErrors && diagnostic.Severity == DiagnosticSeverity.Warning))
                     errorCount++;
                 else if (diagnostic.Severity == DiagnosticSeverity.Warning)
@@ -595,7 +734,7 @@ public static class CommandLine
             JsonObject fileOutput = new()
             {
                 ["filePath"] = file.SourcePath,
-                ["diagnostics"] = JsonSerializer.SerializeToNode(file.Diagnostics, JsonOptions)
+                ["diagnostics"] = JsonSerializer.SerializeToNode(file.Diagnostics, DiagnosticsOutputJsonContext.Default.IReadOnlyListCompilerDiagnostic)
             };
 
             if (file.AnalysisError is string analysisError)
@@ -676,11 +815,20 @@ public static class CommandLine
         string? pattern = null;
         string? entryFile = null;
         bool? implicitTopLevel = null;
+        bool? allowManaged = null;
         bool emitIl = false;
         bool checkOnly = false;
+        bool profile = false;
         bool noRecurse = false;
         var globalAliases = new Dictionary<string, string>(StringComparer.Ordinal);
         var referencedProjects = new List<string>();
+        var moduleReferences = new List<CompilerModuleReference>();
+        var defines = new List<string>();
+        bool globalUnsafeEnabled = false;
+        string? outputType = null;
+        string? optimization = null;
+        string? targetOS = null;
+        string? targetArch = null;
         string? resultPipeName = null;
         string? projectName = null;
         string? moduleName = null;
@@ -835,6 +983,10 @@ public static class CommandLine
                     checkOnly = true;
                     break;
 
+                case "--profile":
+                    profile = true;
+                    break;
+
                 case "--no-recurse":
                     noRecurse = true;
                     break;
@@ -882,6 +1034,104 @@ public static class CommandLine
                         return false;
                     }
                     referencedProjects.Add(referenceProject!);
+                    break;
+
+                case "--reference-compilation":
+                    if (!TryReadValue(args, ref index, argument, out string? compRefSpec, out errorMessage))
+                    {
+                        options = default;
+                        return false;
+                    }
+                    CompilerModuleReference.ParseSpec(compRefSpec!, out bool compExport, out string? compAlias, out string compKey);
+                    moduleReferences.Add(new CompilerModuleReference(CompilerReferenceKind.CachedCompilation, compKey, compAlias, compExport));
+                    break;
+
+                case "--reference-protocol":
+                    if (!TryReadValue(args, ref index, argument, out string? protoRefSpec, out errorMessage))
+                    {
+                        options = default;
+                        return false;
+                    }
+                    CompilerModuleReference.ParseSpec(protoRefSpec!, out bool protoExport, out string? protoAlias, out string protoPath);
+                    moduleReferences.Add(new CompilerModuleReference(CompilerReferenceKind.ProtocolMetadata, protoPath, protoAlias, protoExport));
+                    break;
+
+                case "--reference":
+                case "-r":
+                    if (!TryReadValue(args, ref index, argument, out string? metaRefSpec, out errorMessage))
+                    {
+                        options = default;
+                        return false;
+                    }
+                    CompilerModuleReference.ParseSpec(metaRefSpec!, out bool metaExport, out string? metaAlias, out string metaPath);
+                    moduleReferences.Add(new CompilerModuleReference(CompilerReferenceKind.NativeMetadata, metaPath, metaAlias, metaExport));
+                    break;
+
+                case "--define":
+                    if (!TryReadValue(args, ref index, argument, out string? defVal, out errorMessage))
+                    {
+                        options = default;
+                        return false;
+                    }
+                    defines.Add(defVal!);
+                    break;
+
+                case string arg when arg.StartsWith("--define=", StringComparison.OrdinalIgnoreCase):
+                    defines.Add(arg["--define=".Length..]);
+                    break;
+
+                case "--output-type":
+                    if (!TryReadValue(args, ref index, argument, out outputType, out errorMessage))
+                    {
+                        options = default;
+                        return false;
+                    }
+                    break;
+
+                case "--optimization":
+                    if (!TryReadValue(args, ref index, argument, out optimization, out errorMessage))
+                    {
+                        options = default;
+                        return false;
+                    }
+                    break;
+
+                case "-O0" or "-O1" or "-O2" or "-O3" or "-Os" or "-Oz":
+                    optimization = argument[1..];
+                    break;
+
+                case "--target-os":
+                    if (!TryReadValue(args, ref index, argument, out targetOS, out errorMessage))
+                    {
+                        options = default;
+                        return false;
+                    }
+                    break;
+
+                case "--target-arch":
+                    if (!TryReadValue(args, ref index, argument, out targetArch, out errorMessage))
+                    {
+                        options = default;
+                        return false;
+                    }
+                    break;
+
+                case "--global-unsafe":
+                    globalUnsafeEnabled = true;
+                    break;
+
+                case string arg when arg.StartsWith("--global-unsafe=", StringComparison.OrdinalIgnoreCase):
+                    string unsafeStr = arg[(arg.IndexOf('=') + 1)..];
+                    if (bool.TryParse(unsafeStr, out bool parsedUnsafe))
+                    {
+                        globalUnsafeEnabled = parsedUnsafe;
+                    }
+                    else
+                    {
+                        options = default;
+                        errorMessage = $"Invalid value '{unsafeStr}' for --global-unsafe. Expected 'true' or 'false'.";
+                        return false;
+                    }
                     break;
 
                 case "--server-path":
@@ -943,6 +1193,24 @@ public static class CommandLine
                     implicitTopLevel = true;
                     break;
 
+                case string arg when arg.StartsWith("--allow-managed=", StringComparison.OrdinalIgnoreCase):
+                    string managedStr = arg[(arg.IndexOf('=') + 1)..];
+                    if (bool.TryParse(managedStr, out bool parsedManaged))
+                    {
+                        allowManaged = parsedManaged;
+                    }
+                    else
+                    {
+                        options = default;
+                        errorMessage = $"Invalid value '{managedStr}' for --allow-managed. Expected 'true' or 'false'.";
+                        return false;
+                    }
+                    break;
+
+                case "--allow-managed":
+                    allowManaged = true;
+                    break;
+
                 case "--alias":
                 case "--global-alias":
                     if (index + 1 >= args.Length || (args[index + 1] != "-" && args[index + 1].StartsWith('-')))
@@ -1000,6 +1268,7 @@ public static class CommandLine
             pattern,
             entryFile,
             implicitTopLevel,
+            allowManaged,
             emitIl,
             checkOnly,
             noRecurse,
@@ -1012,7 +1281,15 @@ public static class CommandLine
             sourcePathsStdin,
             serverPath,
             compilerPackagePath,
-            watchPaths.Count > 0 ? watchPaths : null);
+            watchPaths.Count > 0 ? watchPaths : null,
+            globalUnsafeEnabled,
+            outputType,
+            optimization,
+            targetOS,
+            targetArch,
+            defines.Count > 0 ? defines : null,
+            moduleReferences.Count > 0 ? moduleReferences : null,
+            profile);
 
         errorMessage = null;
         return true;
@@ -1158,6 +1435,7 @@ public static class CommandLine
         writer.WriteLine("Options:");
         writer.WriteLine("  --emit-il                                                   Compile and emit Maho Intermediate Language (IL).");
         writer.WriteLine("  --check                                                     Verify syntax and semantics without code generation.");
+        writer.WriteLine("  --profile                                                   Print detailed per-stage timing breakdown (I/O, lex, parse, passes, IPC).");
         writer.WriteLine("  --pattern <pattern>                                         File search pattern for directory inputs (default: '*.mh').");
         writer.WriteLine("  --no-recurse                                                Do not search subdirectories recursively when directory is passed.");
         writer.WriteLine("  --source-paths-stdin                                        Read explicit source paths, one per line, from standard input.");
@@ -1168,7 +1446,15 @@ public static class CommandLine
         writer.WriteLine("  --server-path <path>                                        Compiler server executable; defaults beside mahoc.");
         writer.WriteLine("  --compiler-package <path>                                   Compiler package directory or compiler.json manifest.");
         writer.WriteLine("  --shutdown-servers                                          Stop all compiler daemons owned by this user.");
-        writer.WriteLine("  --reference-project [Alias=]<path>                          Referenced project metadata/source path with optional extern alias.");
+        writer.WriteLine("  -r, --reference [export:][Alias=]<path>                    Native metadata symbol-table reference.");
+        writer.WriteLine("  --reference-protocol [export:][Alias=]<path>               Canonical compiler protocol metadata table reference.");
+        writer.WriteLine("  --reference-compilation [export:][Alias=]<key>              Upstream cached compilation key owned by maho-server.");
+        writer.WriteLine("  --define <KEY[=VAL]>                                        Define a conditional compilation symbol.");
+        writer.WriteLine("  --output-type <bin|lib>                                     Output artifact kind hint.");
+        writer.WriteLine("  --optimization <level>, -O0..-O3                            Optimization level hint.");
+        writer.WriteLine("  --target-os <os>                                            Optional target OS hint (linux|windows|macos|host).");
+        writer.WriteLine("  --target-arch <arch>                                        Optional target CPU architecture hint (x64|arm64|host).");
+        writer.WriteLine("  --global-unsafe[=true|false]                                Allow unsafe operations module-wide.");
         writer.WriteLine("  --entry <file>                                              Specify the explicit entry point source file.");
         writer.WriteLine("  --alias <name=target>                                       Define a global type alias (e.g. 'int32=Std.Int32').");
         writer.WriteLine("  --diagnostics [pretty|text|json] (-o|--output) <file|->     Write diagnostics to a file or stderr (default: pretty).");
@@ -1176,6 +1462,7 @@ public static class CommandLine
         writer.WriteLine("  --color [auto|always|never]                                 Control ANSI colored diagnostics.");
         writer.WriteLine("  --diagnostic-paths (relative|project|full)                  Choose relative (CWD), project-relative, or full paths in diagnostics.");
         writer.WriteLine("  --implicit-toplevel[=true|false]                            Allow implicit top-level statements for entry files.");
+        writer.WriteLine("  --allow-managed[=true|false]                                Allow managed types and GC runtime usage (default: true).");
         writer.WriteLine("  -Werror, --warnings-as-errors                               Treat compiler warnings as errors.");
         writer.WriteLine("  -v, --version                                               Show compiler version.");
         writer.WriteLine("  -h, --help                                                  Show this help text.");

@@ -1,0 +1,13 @@
+namespace Std;
+
+[IntrinsicType("Array")]
+public struct Array<T, N : int, D : int = 1> : Iterable<T, SliceIterator<T, D>>, ExplicitCast<T[]&>
+{
+    [IntrinsicFunction("Array.Cast<T[]&>()")]
+    func ExplicitCast.Cast(this&) -> T[]&;
+
+    func Iterable.Iterate(this&) -> SliceIterator<T, D>
+    {
+        return new SliceIterator<T, D> { data = this as T[]&, index = 0 };
+    }
+}

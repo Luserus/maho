@@ -12,7 +12,7 @@ namespace Maho.Resolution;
 /// Responsibilities:
 /// <list type="bullet">
 ///   <item><description>Binds every expression in function/method/accessor bodies and variable/field initializers to its semantic <see cref="TypeRef"/>.</description></item>
-///   <item><description>Dispatches operators (<c>+</c>, <c>-</c>, <c>*</c>, <c>==</c>, indexers, callables, etc.) strictly through discovered operator interfaces (<c>[OperatorFunction]</c>).</description></item>
+///   <item><description>Dispatches operators (<c>+</c>, <c>-</c>, <c>*</c>, <c>==</c>, indexers, callables, etc.) strictly through discovered operator traits (<c>[OperatorFunction]</c>).</description></item>
 ///   <item><description>Performs zero constant-folding: expressions resolve to AST operator invocation nodes rather than pre-calculated constants.</description></item>
 ///   <item><description>Implements eager, retroactive literal collapsing: unsuffixed literals start as unconstrained scalar types (<see cref="CompileTimeLiteralType"/>) and collapse into the first concrete lvalue type encountered, retroactively resolving all operations chained on them.</description></item>
 ///   <item><description>Enforces sequential eager collapsing: subsequent uses retain the collapsed type, emitting argument mismatch diagnostics if incompatible.</description></item>
@@ -35,6 +35,23 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
     private TypeRef voidType = TypeRef.EmptyTuple;
     private TypeRef boolType = TypeRef.Unresolved;
     private int constValueDepth;
+
+    /// <summary>
+    /// Incrementally resolves expressions, types, and operator bindings for a single callable body.
+    /// </summary>
+    internal void ResolveSingleBody(ResolutionContext ctx, SymbolHandle callableHandle, FunctionBlockBody body, Scope bodyScope, TypeRef expectedReturnType)
+    {
+        context = ctx;
+        visitedBodies.Clear();
+        visitedDeclarations.Clear();
+        scopedNamespaceChains.Clear();
+        reportedUnresolvedNames.Clear();
+        uncollapsedLocals.Clear();
+        expectedExpressionTypes.Clear();
+        lambdaCapturedSymbols.Clear();
+        CacheIntrinsicHandles();
+        ResolveFunctionBody(body, bodyScope, callableHandle, expectedReturnType);
+    }
 
     /// <summary>Checks whether the specified type handle refers to a <c>const</c>-only type.</summary>
     private bool IsConstTypeOwner(SymbolHandle? typeHandle) =>
@@ -76,6 +93,9 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
     /// <summary>Tracks active LHS expressions of simple <c>=</c> assignments so property getter receiver checks skip write-only targets.</summary>
     private readonly HashSet<Expression> simpleAssignmentLhsTargets = [];
 
+    /// <summary>Tracks expressions evaluated in a mutable place position (compound assignments, <c>++</c>/<c>--</c>, mutable <c>&amp;</c>) so <c>&lt;...&gt;</c> prefers <c>GenericGetMut</c>.</summary>
+    private readonly HashSet<Expression> mutableGenericIndexTargets = [];
+
     /// <summary>Tracks uninitialized top-level locals already assigned once (top-level statements bypass Ownership passes).</summary>
     private readonly HashSet<SymbolHandle> assignedTopLevelLocals = [];
 
@@ -86,7 +106,7 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
     private bool inFinallyBlock = false;
 
     /// <summary>
-    /// Executes Pass 5: binds expression types, dispatches operators against library interfaces,
+    /// Executes Pass 5: binds expression types, dispatches operators against library traits,
     /// and resolves retroactive literal collapsing across all statements.
     /// </summary>
     /// <param name="context">The active resolution context.</param>
@@ -128,6 +148,13 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
         // 4. Resolve function bodies
         foreach (var function in context.FunctionSymbols.ToArray())
         {
+            if (context.IsPhase1Staging &&
+                !function.Flags.HasFlag(FunctionFlags.Const) &&
+                !function.Flags.HasFlag(FunctionFlags.ConstOnly) &&
+                !function.Flags.HasFlag(FunctionFlags.Intrinsic) &&
+                function.IntrinsicConstSignature is null)
+                continue;
+
             context.CurrentTreeFilePath = context.GetSymbolTreeFilePath(ResolutionContext.GetHandle(function));
             if (function.Syntax is { } syntax && visitedBodies.Add(syntax.Body))
             {
@@ -154,6 +181,14 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
         // 5. Resolve method bodies
         foreach (var method in context.MethodSymbols.ToArray())
         {
+            if (context.IsPhase1Staging &&
+                !method.Flags.HasFlag(FunctionFlags.Const) &&
+                !method.Flags.HasFlag(FunctionFlags.ConstOnly) &&
+                !method.Flags.HasFlag(FunctionFlags.Intrinsic) &&
+                method.IntrinsicConstSignature is null &&
+                !IsConstTypeOwner(method.Parent))
+                continue;
+
             context.CurrentTreeFilePath = context.GetSymbolTreeFilePath(ResolutionContext.GetHandle(method));
             if (method.Syntax is { } syntax && visitedBodies.Add(syntax.Body))
             {
@@ -182,6 +217,14 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
         // 6. Resolve property accessors
         foreach (var property in context.PropertySymbols.ToArray())
         {
+            if (context.IsPhase1Staging &&
+                !property.Flags.HasFlag(FunctionFlags.Const) &&
+                !property.Flags.HasFlag(FunctionFlags.ConstOnly) &&
+                !property.Flags.HasFlag(FunctionFlags.Intrinsic) &&
+                property.IntrinsicConstSignature is null &&
+                !IsConstTypeOwner(property.Parent))
+                continue;
+
             context.CurrentTreeFilePath = context.GetSymbolTreeFilePath(ResolutionContext.GetHandle(property));
             if (property.Syntax is { } syntax)
             {
@@ -506,7 +549,7 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
                 else
                 {
                     var unwrappedReturnExpr = UnwrapParentheses(returnStmt.Statement.Expression);
-                    InterfaceConformance? chosenConf = ValidateConformanceConversion(
+                    TraitConformance? chosenConf = ValidateConformanceConversion(
                         returnedType,
                         expectedReturnType,
                         returnStmt.Statement.Expression,
@@ -754,11 +797,33 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
                     {
                         var elemName = context.GetScopedSymbolName(tupleName.Elements[i]).Last;
                         var elemSym = ResolveLocalOrFieldSymbol(scope, elemName);
-                        if (elemSym is not null && GetVariableSymbolType(elemSym)?.IsInferred == true)
+                        if (elemSym is null)
+                            continue;
+
+                        var elemTargetType = GetVariableSymbolType(elemSym);
+                        var elemRhsType = tupleSemantic.Elements[i].Type;
+                        if (elemTargetType?.IsInferred == true)
                         {
-                            var elemType = CollapseLiteralToDefault(tupleSemantic.Elements[i].Type);
+                            var elemType = CollapseLiteralToDefault(elemRhsType);
                             if (elemType.IsResolved || elemType.IsSpecial)
                                 SetVariableSymbolType(elemSym, elemType);
+                        }
+                        else if (elemTargetType is { } et && !et.IsInferred && !et.IsUnresolved && !et.IsError &&
+                                 !elemRhsType.IsInferred && !elemRhsType.IsUnresolved && !elemRhsType.IsError)
+                        {
+                            var collapsedElem = elemRhsType.IsLiteral && initExpr is TupleExpression tupInit && i < tupInit.Arguments.Count
+                                ? CollapseExpression(tupInit.Arguments[i], et, scope, containingFunction)
+                                : elemRhsType;
+                            if (!collapsedElem.IsError && !IsAssignableOrImplicitCast(et, collapsedElem, initExpr))
+                            {
+                                context.Diagnostics.ReportAssignmentTypeMismatch(
+                                    tupleName.Elements[i].GetSpan() ?? initExpr.GetSpan() ?? default,
+                                    elemRhsType.ToQualifiedString(context),
+                                    et.ToQualifiedString(context),
+                                    rhsLabel: elemRhsType.ToLabelString(context, scope),
+                                    lhsLabel: et.ToLabelString(context, scope),
+                                    source: declaration.GetSource());
+                            }
                         }
                     }
                 }
@@ -796,25 +861,39 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
                     else if (initType.IsResolved || initType.IsSpecial)
                     {
                         SetVariableSymbolType(sym, initType);
-                        if (sym is LocalVariableSymbol && !initType.IsError && !initType.IsSized(context))
+                        if (sym is LocalVariableSymbol)
                         {
-                            context.Diagnostics.ReportUnsizedTypeNotAllowed(
-                                declarator.Identifier.GetSpan() ?? declarator.GetSpan() ?? default,
-                                initType.ToDisplayString(context),
-                                "as a local variable",
-                                declaration.GetSource());
+                            if (!initType.IsError && !initType.IsSized(context))
+                            {
+                                context.Diagnostics.ReportUnsizedTypeNotAllowed(
+                                    declarator.Identifier.GetSpan() ?? declarator.GetSpan() ?? default,
+                                    initType.ToDisplayString(context),
+                                    "as a local variable",
+                                    declaration.GetSource());
+                            }
+                            else
+                            {
+                                CheckManagedLocalVariableBoundary(initType, declarator.Identifier.GetSpan() ?? declarator.GetSpan() ?? default, name.Text, containingFunction, declaration.GetSource());
+                            }
                         }
                     }
                 }
                 else if (sym is not null && symType is { } st && !st.IsInferred && !st.IsUnresolved && !st.IsError)
                 {
-                    if (sym is LocalVariableSymbol && !st.IsSized(context))
+                    if (sym is LocalVariableSymbol)
                     {
-                        context.Diagnostics.ReportUnsizedTypeNotAllowed(
-                            declaration.Type.GetSpan() ?? declarator.GetSpan() ?? default,
-                            st.ToDisplayString(context),
-                            "as a local variable",
-                            declaration.GetSource());
+                        if (!st.IsSized(context))
+                        {
+                            context.Diagnostics.ReportUnsizedTypeNotAllowed(
+                                declaration.Type?.GetSpan() ?? declarator.GetSpan() ?? default,
+                                st.ToDisplayString(context),
+                                "as a local variable",
+                                declaration.GetSource());
+                        }
+                        else
+                        {
+                            CheckManagedLocalVariableBoundary(st, declaration.Type?.GetSpan() ?? declarator.GetSpan() ?? default, name.Text, containingFunction, declaration.GetSource());
+                        }
                     }
 
                     if (initExpr is CollectionExpression colExpr)
@@ -838,6 +917,10 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
                                 rhsLabel: initType.ToLabelString(context, scope),
                                 lhsLabel: st.ToLabelString(context, scope),
                                 source: declaration.GetSource());
+                        }
+                        else
+                        {
+                            ValidateConformanceConversion(collapsed, st, initExpr, scope, containingFunction);
                         }
                     }
                     else
@@ -881,13 +964,20 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
                 }
             }
             }
-            else if (sym is LocalVariableSymbol && symType is { IsInferred: false, IsUnresolved: false, IsError: false } uninitType && !uninitType.IsSized(context))
+            else if (sym is LocalVariableSymbol && symType is { IsInferred: false, IsUnresolved: false, IsError: false } uninitType)
             {
-                context.Diagnostics.ReportUnsizedTypeNotAllowed(
-                    declaration.Type.GetSpan() ?? declarator.GetSpan() ?? default,
-                    uninitType.ToDisplayString(context),
-                    "as a local variable",
-                    declaration.GetSource());
+                if (!uninitType.IsSized(context))
+                {
+                    context.Diagnostics.ReportUnsizedTypeNotAllowed(
+                        declaration.Type?.GetSpan() ?? declarator.GetSpan() ?? default,
+                        uninitType.ToDisplayString(context),
+                        "as a local variable",
+                        declaration.GetSource());
+                }
+                else
+                {
+                    CheckManagedLocalVariableBoundary(uninitType, declaration.Type?.GetSpan() ?? declarator.GetSpan() ?? default, name.Text, containingFunction, declaration.GetSource());
+                }
             }
             else if (sym is not null && symType?.IsInferred == true)
             {
@@ -1010,16 +1100,16 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
     }
 
     /// <summary>
-    /// Validates and records an interface conformance conversion from <paramref name="srcType"/> to <paramref name="destType"/> at <paramref name="syntaxNode"/>.
+    /// Validates and records an trait conformance conversion from <paramref name="srcType"/> to <paramref name="destType"/> at <paramref name="syntaxNode"/>.
     /// </summary>
     /// <param name="srcType">The source expression type.</param>
-    /// <param name="destType">The target type or interface.</param>
+    /// <param name="destType">The target type or trait.</param>
     /// <param name="syntaxNode">The syntax node where the conversion occurs.</param>
     /// <param name="scope">The current lexical scope.</param>
     /// <param name="containingFunction">Handle to the enclosing function or method symbol.</param>
     /// <param name="explicitModuleQualifier">Optional module qualifier token disambiguating the conformance.</param>
-    /// <returns>The resolved <see cref="InterfaceConformance"/> if found and valid; otherwise <see langword="null"/>.</returns>
-    internal InterfaceConformance? ValidateConformanceConversion(
+    /// <returns>The resolved <see cref="TraitConformance"/> if found and valid; otherwise <see langword="null"/>.</returns>
+    internal TraitConformance? ValidateConformanceConversion(
         TypeRef srcType,
         TypeRef destType,
         SyntaxNode syntaxNode,
@@ -1029,18 +1119,18 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
         ValidateConformanceConversion(srcType, destType, syntaxNode, scope, containingFunction, explicitModuleQualifier, out _);
 
     /// <summary>
-    /// Validates and records an interface conformance conversion from <paramref name="srcType"/> to <paramref name="destType"/>,
+    /// Validates and records an trait conformance conversion from <paramref name="srcType"/> to <paramref name="destType"/>,
     /// emitting diagnostics if the conformance is inaccessible or ambiguous and returning the lookup status.
     /// </summary>
     /// <param name="srcType">The source expression type.</param>
-    /// <param name="destType">The target type or interface.</param>
+    /// <param name="destType">The target type or trait.</param>
     /// <param name="syntaxNode">The syntax node where the conversion occurs.</param>
     /// <param name="scope">The current lexical scope.</param>
     /// <param name="containingFunction">Handle to the enclosing function or method symbol.</param>
     /// <param name="explicitModuleQualifier">Optional module qualifier token disambiguating the conformance.</param>
     /// <param name="lookupStatus">Receives the conformance lookup outcome.</param>
-    /// <returns>The resolved <see cref="InterfaceConformance"/> if found and valid; otherwise <see langword="null"/>.</returns>
-    internal InterfaceConformance? ValidateConformanceConversion(
+    /// <returns>The resolved <see cref="TraitConformance"/> if found and valid; otherwise <see langword="null"/>.</returns>
+    internal TraitConformance? ValidateConformanceConversion(
         TypeRef srcType,
         TypeRef destType,
         SyntaxNode syntaxNode,
@@ -1057,7 +1147,39 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
         }
 
         var (peeledSrc, peeledDest) = PeelDynIndirectionPair(srcType, destType);
-        var lookup = context.ResolveInterfaceConformance(
+        if (srcType.SpecialType is not PointerSemanticType || destType.SpecialType is not PointerSemanticType)
+        {
+            if (DeclarationResolutionPass.IsManagedType(context, peeledSrc) &&
+                peeledDest.Handle is { } pdH &&
+                context.GetSymbol(context.UnwrapAlias(pdH)) is TypeSymbol { TypeKind: TypeKind.Trait } destTrait &&
+                !destTrait.Flags.HasFlag(TypeFlags.Managed) &&
+                !context.IsBuiltInLayoutTrait(context.UnwrapAlias(pdH)) &&
+                !(context.DiscoveredIntrinsics.TryGetKind(context.UnwrapAlias(pdH), out var trKind) &&
+                  trKind is IntrinsicTypeKind.Transfer or IntrinsicTypeKind.Copy or IntrinsicTypeKind.Move))
+            {
+                context.Diagnostics.ReportManagedTraitSegregationError(
+                    syntaxNode.GetSpan() ?? default,
+                    $"managed type '{peeledSrc.ToDisplayString(context)}' cannot be coerced to unmanaged trait '{peeledDest.ToDisplayString(context)}'",
+                    $"cannot coerce managed type to unmanaged trait '{peeledDest.ToDisplayString(context)}'",
+                    "use a 'managed trait' or an unsafe pointer ('*') if unmanaged pointer casting is intended",
+                    syntaxNode.GetSource());
+            }
+            else if (DeclarationResolutionPass.IsManagedType(context, peeledSrc) &&
+                     peeledDest.Handle is { } mpdH &&
+                     (context.IsBuiltInLayoutTrait(context.UnwrapAlias(mpdH)) ||
+                      (context.DiscoveredIntrinsics.TryGetKind(context.UnwrapAlias(mpdH), out var mtrKind) &&
+                       mtrKind is IntrinsicTypeKind.Transfer or IntrinsicTypeKind.Copy or IntrinsicTypeKind.Move)))
+            {
+                context.Diagnostics.ReportManagedTraitSegregationError(
+                    syntaxNode.GetSpan() ?? default,
+                    $"managed type '{peeledSrc.ToDisplayString(context)}' cannot be coerced to unmanaged trait '{peeledDest.ToDisplayString(context)}'",
+                    $"cannot coerce managed type to unmanaged trait '{peeledDest.ToDisplayString(context)}'",
+                    "primitive and transfer traits can constrain generic parameters but cannot hold managed values at runtime",
+                    syntaxNode.GetSource());
+            }
+        }
+        CheckBoxingOrManagedBoundary(peeledSrc, peeledDest, syntaxNode, containingFunction);
+        var lookup = context.ResolveTraitConformance(
             peeledSrc,
             peeledDest,
             explicitModuleQualifier,
@@ -1072,16 +1194,16 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
                 return lookup.Conformance;
 
             case ResolutionContext.ConformanceLookupStatus.Inaccessible:
-                context.Diagnostics.ReportInaccessibleInterfaceConformance(
+                context.Diagnostics.ReportInaccessibleTraitConformance(
                     syntaxNode.GetSpan() ?? default,
                     TypeRef.UnwrapConformance(srcType).ToDisplayString(context),
-                    lookup.Conformance!.InterfaceType.ToDisplayString(context),
+                    lookup.Conformance!.TraitType.ToDisplayString(context),
                     lookup.Conformance.Accessibility.ToString().ToLowerInvariant(),
                     syntaxNode.GetSource());
                 return null;
 
             case ResolutionContext.ConformanceLookupStatus.Ambiguous:
-                context.Diagnostics.ReportAmbiguousInterfaceConformance(
+                context.Diagnostics.ReportAmbiguousTraitConformance(
                     syntaxNode.GetSpan() ?? default,
                     TypeRef.UnwrapConformance(srcType).ToDisplayString(context),
                     TypeRef.UnwrapConformance(destType).ToDisplayString(context),
@@ -1103,23 +1225,23 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
     }
 
     /// <summary>
-    /// Peels matching indirection wrappers (aliases, references, and pointers) from a source/destination type pair when the destination wraps an interface or <c>dyn</c> type.
+    /// Peels matching indirection wrappers (aliases, references, and pointers) from a source/destination type pair when the destination wraps an trait or <c>dyn</c> type.
     /// </summary>
     /// <param name="srcType">The source type.</param>
     /// <param name="destType">The destination type.</param>
     /// <returns>The peeled source and destination types ready for conformance lookup.</returns>
     private (TypeRef Src, TypeRef Dest) PeelDynIndirectionPair(TypeRef srcType, TypeRef destType)
     {
-        bool IsInterfaceOrDyn(TypeRef tr) =>
+        bool IsTraitOrDyn(TypeRef tr) =>
             tr.SpecialType is DynSemanticType ||
-            (tr.Handle is { } h && IsInterfaceSymbol(context, context.UnwrapAlias(h)));
+            (tr.Handle is { } h && IsTraitSymbol(context, context.UnwrapAlias(h)));
 
         var s = srcType;
         var d = destType;
 
         while (true)
         {
-            while (d.SpecialType is AliasSemanticType da && IsInterfaceOrDyn(da.TargetType))
+            while (d.SpecialType is AliasSemanticType da && IsTraitOrDyn(da.TargetType))
             {
                 d = da.TargetType;
                 if (s.SpecialType is AliasSemanticType sa)
@@ -1128,7 +1250,7 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
                     s = sr.ElementType;
             }
 
-            if (d.SpecialType is ReferenceSemanticType dr && IsInterfaceOrDyn(dr.ElementType))
+            if (d.SpecialType is ReferenceSemanticType dr && IsTraitOrDyn(dr.ElementType))
             {
                 if (s.SpecialType is ReferenceSemanticType sr)
                 {
@@ -1144,7 +1266,7 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
                 }
             }
 
-            if (d.SpecialType is PointerSemanticType dp && IsInterfaceOrDyn(dp.ElementType))
+            if (d.SpecialType is PointerSemanticType dp && IsTraitOrDyn(dp.ElementType))
             {
                 if (s.SpecialType is PointerSemanticType sp)
                 {
@@ -1219,4 +1341,102 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
         return expr;
     }
 
+    /// <summary> Returns whether <paramref name="containingFunction"/> is declared inside a <c>class</c>, <c>managed</c> type, or managed extension. </summary>
+    private bool IsInsideManagedOwnerCallable(SymbolHandle containingFunction)
+    {
+        if (containingFunction == default)
+            return false;
+
+        SymbolHandle? ownerH = context.GetSymbol(containingFunction) switch
+        {
+            MethodSymbol m => m.Parent,
+            PropertySymbol p => p.Parent,
+            _ => null
+        };
+        return DeclarationResolutionPass.IsOwnerHandleManaged(context, ownerH);
+    }
+
+    /// <summary> Tracks managed local usage and reports an error when <c>AllowManaged = false</c> outside managed owners. </summary>
+    private void CheckManagedLocalVariableBoundary(TypeRef varType, TextSpan span, string varName, SymbolHandle containingFunction, SourceText? source)
+    {
+        if (varType.IsError || varType.IsUnresolved)
+            return;
+
+        if (!DeclarationResolutionPass.IsManagedType(context, varType))
+            return;
+
+        context.UsesManagedRuntime = true;
+        if (containingFunction != default)
+            context.MarkCallableUsesManaged(containingFunction);
+
+        if (!context.Options.AllowManaged && !IsInsideManagedOwnerCallable(containingFunction))
+        {
+            context.Diagnostics.ReportManagedRuntimeDisabled(span, $"local variable '{varName}' of managed type '{varType.ToDisplayString(context)}'", source);
+        }
+    }
+
+    /// <summary> Detects boxing conversions (<c>ValType</c> -> <c>Object</c> or <c>managed trait</c>) and enforces <c>AllowManaged</c>. </summary>
+    private void CheckBoxingOrManagedBoundary(TypeRef srcType, TypeRef destType, SyntaxNode node, SymbolHandle containingFunction)
+    {
+        if (srcType.IsError || destType.IsError || srcType.IsUnresolved || destType.IsUnresolved)
+            return;
+
+        if (destType.Handle is not { } destH)
+            return;
+
+        var unwrappedDest = context.UnwrapAlias(destH);
+        bool isDestObject = context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Object, out var objH) && unwrappedDest == objH;
+        bool isDestManagedTrait = context.GetSymbol(unwrappedDest) switch
+        {
+            TypeSymbol ts => ts.TypeKind == TypeKind.Trait && ts.Flags.HasFlag(TypeFlags.Managed),
+            NestedTypeSymbol nts => nts.TypeKind == TypeKind.Trait && nts.Flags.HasFlag(TypeFlags.Managed),
+            _ => false
+        };
+
+        if (!isDestObject && !isDestManagedTrait)
+            return;
+
+        if (DeclarationResolutionPass.ContainsManagedReference(context, srcType))
+        {
+            context.Diagnostics.ReportByRefTypeCannotBeStoredInField(
+                node.GetSpan() ?? default,
+                srcType.ToDisplayString(context),
+                "in a boxed heap object",
+                node.GetSource());
+            return;
+        }
+
+        if (!DeclarationResolutionPass.IsTypeStaticForManaged(context, srcType))
+        {
+            context.Diagnostics.ReportLifetimeMismatch(
+                node.GetSpan() ?? default,
+                $"cannot box non-'static' value of type '{srcType.ToDisplayString(context)}' into '{destType.ToDisplayString(context)}'",
+                help: "use a 'static lifetime or an owned value type (such as 'String', 'Box<T>', or 'List<T>')",
+                source: node.GetSource());
+            return;
+        }
+
+        bool isSrcClassOrTrait = srcType.Handle is { } srcH && context.GetSymbol(context.UnwrapAlias(srcH)) switch
+        {
+            TypeSymbol ts => ts.TypeKind is TypeKind.Class or TypeKind.Trait,
+            NestedTypeSymbol nts => nts.TypeKind is TypeKind.Class or TypeKind.Trait,
+            _ => false
+        };
+
+        if (isSrcClassOrTrait)
+            return;
+
+        // Value type boxing into Object or managed trait allocates a heap box.
+        context.UsesManagedRuntime = true;
+        if (containingFunction != default)
+            context.MarkCallableUsesManaged(containingFunction);
+
+        if (!context.Options.AllowManaged && !IsInsideManagedOwnerCallable(containingFunction))
+        {
+            context.Diagnostics.ReportManagedRuntimeDisabled(
+                node.GetSpan() ?? default,
+                $"boxing value of type '{srcType.ToDisplayString(context)}' to '{destType.ToDisplayString(context)}'",
+                node.GetSource());
+        }
+    }
 }

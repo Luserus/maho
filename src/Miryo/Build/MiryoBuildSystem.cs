@@ -22,12 +22,15 @@ public sealed class MahoProject
     public IReadOnlyList<string> SourceFiles { get; }
     public string? EntryFile { get; }
     public bool ImplicitTopLevel { get; }
+    public bool AllowManaged { get; }
     public bool GlobalUnsafeEnabled { get; }
     public bool WarningsAsErrors { get; }
     public string? Version { get; }
     public string? ToolchainVersion { get; }
     public MahoOutputType OutputType { get; }
     public string? Optimization { get; }
+    public string? TargetOS { get; }
+    public string? TargetArch { get; }
     public string? TargetDirectory { get; }
     public string? BinDirectory { get; }
     public IReadOnlyList<string> Defines { get; }
@@ -66,7 +69,10 @@ public sealed class MahoProject
         IReadOnlyList<string>? compilerArgs = null,
         IReadOnlyList<ProjectReferenceEntry>? references = null,
         string? owningWorkspaceName = null,
-        string? owningWorkspaceBreadcrumb = null)
+        string? owningWorkspaceBreadcrumb = null,
+        bool allowManaged = true,
+        string? targetOS = null,
+        string? targetArch = null)
     {
         ProjectName = !string.IsNullOrWhiteSpace(configuration.Name) ? configuration.Name! : projectName;
         ModuleName = NormalizeModuleIdentifier(moduleName ?? configuration.ModuleName ?? ProjectName);
@@ -79,12 +85,15 @@ public sealed class MahoProject
         SourceFiles = sourceFiles;
         EntryFile = entryFile;
         ImplicitTopLevel = implicitTopLevel;
+        AllowManaged = allowManaged;
         GlobalUnsafeEnabled = globalUnsafeEnabled;
         WarningsAsErrors = warningsAsErrors;
         Version = version ?? configuration.Version;
         ToolchainVersion = toolchainVersion ?? configuration.ToolchainVersion;
         OutputType = outputType ?? configuration.OutputType ?? (!string.IsNullOrWhiteSpace(entryFile) || implicitTopLevel ? MahoOutputType.Bin : MahoOutputType.Lib);
         Optimization = optimization ?? configuration.Optimization;
+        TargetOS = targetOS ?? configuration.TargetOS;
+        TargetArch = targetArch ?? configuration.TargetArch;
         TargetDirectory = targetDirectory ?? configuration.TargetDirectory;
         BinDirectory = binDirectory ?? configuration.BinDirectory;
         Defines = defines ?? configuration.Defines;
@@ -162,6 +171,26 @@ public static class MiryoBuildSystem
     }
 
     /// <summary>
+    /// Resolves a project reference target string against <paramref name="baseDirectory"/>, unwrapping
+    /// unique <c>.mhpr</c> manifests when the target resolves to a directory.
+    /// </summary>
+    public static string ResolveProjectReferencePath(string baseDirectory, string referencePath)
+    {
+        string resolved = Path.IsPathRooted(referencePath)
+            ? Path.GetFullPath(referencePath)
+            : Path.GetFullPath(Path.Combine(baseDirectory, referencePath));
+
+        if (Directory.Exists(resolved))
+        {
+            string? innerFile = FindProjectFile(resolved);
+            if (innerFile is not null)
+                return Path.GetFullPath(innerFile);
+        }
+
+        return resolved;
+    }
+
+    /// <summary>
     /// Resolves source files for compilation from a file or directory path.
     /// Filters for <c>*.mh</c> files in directories unless instructed otherwise by <paramref name="config"/>.
     /// </summary>
@@ -192,6 +221,7 @@ public static class MiryoBuildSystem
         }
 
         var files = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var explicitFilesSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         if (config?.Sources?.SourceFiles is { Length: > 0 } explicitFiles)
         {
@@ -209,6 +239,7 @@ public static class MiryoBuildSystem
                     throw new FileNotFoundException($"Configured source file not found: {filePath}", filePath);
 
                 files.Add(filePath);
+                explicitFilesSet.Add(filePath);
             }
         }
 
@@ -216,23 +247,34 @@ public static class MiryoBuildSystem
         {
             string[] matchingFiles = Directory.GetFiles(baseDir, byNamePattern, SearchOption.AllDirectories);
             foreach (string match in matchingFiles)
-                files.Add(Path.GetFullPath(match));
+            {
+                string full = Path.GetFullPath(match);
+                if (explicitFilesSet.Contains(full) || !IsInIgnoredBuildDirectory(full, baseDir, projectDir, config))
+                    files.Add(full);
+            }
         }
 
         if (config?.Sources?.Include is { Length: > 0 } includePatterns)
         {
             foreach (string candidate in Directory.GetFiles(baseDir, "*", SearchOption.AllDirectories))
             {
+                string full = Path.GetFullPath(candidate);
+                if (!explicitFilesSet.Contains(full) && IsInIgnoredBuildDirectory(full, baseDir, projectDir, config))
+                    continue;
                 string rel = Path.GetRelativePath(baseDir, candidate).Replace('\\', '/');
                 if (includePatterns.Any(p => GlobMatcher.MatchesRelativeOrName(rel, Path.GetFileName(candidate), p)))
-                    files.Add(Path.GetFullPath(candidate));
+                    files.Add(full);
             }
         }
         else if (config?.Sources?.ByName is null && config?.Sources?.SourceFiles is not { Length: > 0 })
         {
             string[] defaultFiles = Directory.GetFiles(baseDir, "*.mh", SearchOption.AllDirectories);
             foreach (string file in defaultFiles)
-                files.Add(Path.GetFullPath(file));
+            {
+                string full = Path.GetFullPath(file);
+                if (!IsInIgnoredBuildDirectory(full, baseDir, projectDir, config))
+                    files.Add(full);
+            }
         }
 
         if (config?.Sources?.Exclude is { Length: > 0 } excludePatterns)
@@ -264,6 +306,66 @@ public static class MiryoBuildSystem
         Array.Sort(sourceFiles, StringComparer.Ordinal);
 
         return sourceFiles;
+    }
+
+    /// <summary> Returns whether <paramref name="fullFilePath"/> sits inside a generated build or VCS directory. </summary>
+    private static bool IsInIgnoredBuildDirectory(
+        string fullFilePath,
+        string baseDir,
+        string projectDir,
+        MahoProjectConfiguration? config)
+    {
+        if (config?.TargetDirectory is { } targetDir && !string.IsNullOrWhiteSpace(targetDir))
+        {
+            string fullTarget = Path.IsPathRooted(targetDir)
+                ? Path.GetFullPath(targetDir)
+                : Path.GetFullPath(Path.Combine(projectDir, targetDir));
+            if (IsPathUnderDirectory(fullFilePath, fullTarget))
+                return true;
+        }
+
+        if (config?.BinDirectory is { } binDir && !string.IsNullOrWhiteSpace(binDir))
+        {
+            string fullBin = Path.IsPathRooted(binDir)
+                ? Path.GetFullPath(binDir)
+                : Path.GetFullPath(Path.Combine(projectDir, binDir));
+            if (IsPathUnderDirectory(fullFilePath, fullBin))
+                return true;
+        }
+
+        string rel = Path.GetRelativePath(baseDir, fullFilePath).Replace('\\', '/');
+        foreach (string segment in rel.Split('/'))
+        {
+            if (segment.Length == 0 || segment == "..")
+                continue;
+            // Only directory segments matter (the last segment is the file name)
+            if (ReferenceEquals(segment, rel.Split('/').Last()))
+                continue;
+        }
+
+        int lastSlash = rel.LastIndexOf('/');
+        if (lastSlash > 0)
+        {
+            string dirRel = rel[..lastSlash];
+            foreach (string segment in dirRel.Split('/'))
+            {
+                if (string.Equals(segment, "target", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(segment, "bin", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(segment, ".git", StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary> Returns whether <paramref name="filePath"/> resides inside <paramref name="directoryPath"/>. </summary>
+    private static bool IsPathUnderDirectory(string filePath, string directoryPath)
+    {
+        string normalizedDir = directoryPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+        return filePath.StartsWith(normalizedDir, StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>
@@ -396,7 +498,8 @@ public static class MiryoBuildSystem
             binDirectory: resolvedBin,
             defines: config.Defines,
             compilerArgs: config.CompilerArgs,
-            references: config.References);
+            references: config.References,
+            allowManaged: config.AllowManaged ?? true);
     }
 }
 

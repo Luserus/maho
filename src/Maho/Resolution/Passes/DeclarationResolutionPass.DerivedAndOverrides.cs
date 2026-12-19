@@ -8,85 +8,110 @@ namespace Maho.Resolution;
 
 internal sealed partial class DeclarationResolutionPass
 {
-    private (SymbolHandle OwnerHandle, TypeRef OwnerSelf)? activeDerivedBaseContext;
-
     /// <summary>
-    /// Returns <see langword="true"/> if <paramref name="syntax"/> contains a <see cref="DerivedGenericArgumentSyntax"/> (<c>Self</c>/<c>Derived</c>) placeholder.
+    /// Reconstructs an trait <see cref="TypeRef"/> template replacing <c>self</c> type argument positions
+    /// (including omitted <c>= self</c> default parameters) with <see cref="TypeRef.DerivedSelf"/> bound to <paramref name="originBaseHandle"/>,
+    /// or returns <see langword="null"/> if no derived-self placeholder is present.
     /// </summary>
-    private static bool ContainsDerivedGenericArgument(TypeSyntax syntax) => syntax switch
+    private TypeRef? BuildSelfDerivedTraitTemplate(
+        TypeSyntax syntax,
+        TypeRef baseRef,
+        SymbolHandle originBaseHandle,
+        SymbolHandle unwrappedTraitHandle)
     {
-        DerivedGenericArgumentSyntax => true,
-        GroupedType g => ContainsDerivedGenericArgument(g.InnerType),
-        GenericType gen => gen.GenericArguments.Any(ContainsDerivedGenericArgument),
-        QualifiedType q => ContainsDerivedGenericArgument(q.Left) || ContainsDerivedGenericArgument(q.Right),
-        ScopeQualifiedType sq => ContainsDerivedGenericArgument(sq.MemberType),
-        ConformanceQualifiedType cq => ContainsDerivedGenericArgument(cq.TargetType) || ContainsDerivedGenericArgument(cq.InterfaceType),
-        ModifiedType m => ContainsDerivedGenericArgument(m.Type),
-        PrefixModifiedType pm => ContainsDerivedGenericArgument(pm.Type),
-        TupleType tup => tup.Elements.Any(e => ContainsDerivedGenericArgument(e.Type)),
-        UnionType un => un.Variants.Any(ContainsDerivedGenericArgument),
-        UniformTupleType ut => ContainsDerivedGenericArgument(ut.ElementType),
-        FunctionTypeSyntax fn => ContainsDerivedGenericArgument(fn.ReturnType) || fn.ParameterTypes.Any(ContainsDerivedGenericArgument),
-        _ => false
-    };
+        var template = RewriteSelfDerivedTemplate(syntax, baseRef, originBaseHandle, unwrappedTraitHandle);
+        return ContainsDerivedSelf(template) ? template : null;
+    }
 
-    /// <summary>
-    /// Reconstructs an interface <see cref="TypeRef"/> template replacing derived generic argument positions
-    /// with <see cref="TypeRef.DerivedSelf"/> bound to <paramref name="originBaseHandle"/>.
-    /// </summary>
-    private TypeRef BuildDerivedInterfaceTemplate(TypeSyntax syntax, TypeRef baseRef, SymbolHandle originBaseHandle)
+    private TypeRef RewriteSelfDerivedTemplate(
+        TypeSyntax syntax,
+        TypeRef baseRef,
+        SymbolHandle originBaseHandle,
+        SymbolHandle unwrappedTraitHandle)
     {
         switch (syntax)
         {
             case GroupedType g:
-                return BuildDerivedInterfaceTemplate(g.InnerType, baseRef, originBaseHandle);
+                return RewriteSelfDerivedTemplate(g.InnerType, baseRef, originBaseHandle, unwrappedTraitHandle);
 
-            case DerivedGenericArgumentSyntax:
+            case SelfType:
                 return TypeRef.DerivedSelf(originBaseHandle);
 
             case QualifiedType q:
-                return BuildDerivedInterfaceTemplate(q.Right, baseRef, originBaseHandle);
+                return RewriteSelfDerivedTemplate(q.Right, baseRef, originBaseHandle, unwrappedTraitHandle);
 
             case ScopeQualifiedType sq:
-                return BuildDerivedInterfaceTemplate(sq.MemberType, baseRef, originBaseHandle);
+                return RewriteSelfDerivedTemplate(sq.MemberType, baseRef, originBaseHandle, unwrappedTraitHandle);
 
             case ConformanceQualifiedType cq when baseRef.SpecialType is ConformanceSemanticType conf:
                 return TypeRef.Conformance(
-                    BuildDerivedInterfaceTemplate(cq.TargetType, conf.TargetType, originBaseHandle),
+                    RewriteSelfDerivedTemplate(cq.TargetType, conf.TargetType, originBaseHandle, unwrappedTraitHandle),
                     conf.Conformance);
 
             case GenericType gen when baseRef.SpecialType is GenericSemanticType semGen:
             {
+                var ifaceGps = GetGenericParameters(unwrappedTraitHandle);
                 var newArgs = new List<TypeRef>(semGen.TypeArguments.Count);
                 for (int i = 0; i < semGen.TypeArguments.Count; i++)
                 {
-                    newArgs.Add(i < gen.GenericArguments.Count
-                        ? BuildDerivedInterfaceTemplate(gen.GenericArguments[i], semGen.TypeArguments[i], originBaseHandle)
-                        : semGen.TypeArguments[i]);
+                    if (i < gen.GenericArguments.Count)
+                    {
+                        newArgs.Add(RewriteSelfDerivedTemplate(gen.GenericArguments[i], semGen.TypeArguments[i], originBaseHandle, unwrappedTraitHandle));
+                    }
+                    else if (i < ifaceGps.Count &&
+                             context.GetGenericParameterSymbol(ifaceGps[i]) is { DefaultType: { } def } &&
+                             def.ContainsSelf())
+                    {
+                        newArgs.Add(def.SubstituteSelf(TypeRef.DerivedSelf(originBaseHandle), context));
+                    }
+                    else
+                    {
+                        newArgs.Add(semGen.TypeArguments[i]);
+                    }
                 }
                 return TypeRef.Generic(semGen.TargetHandle, semGen.TargetName, newArgs);
+            }
+
+            case SimpleType when baseRef.SpecialType is GenericSemanticType semGenBare:
+            {
+                var ifaceGps = GetGenericParameters(unwrappedTraitHandle);
+                var newArgs = new List<TypeRef>(semGenBare.TypeArguments.Count);
+                for (int i = 0; i < semGenBare.TypeArguments.Count; i++)
+                {
+                    if (i < ifaceGps.Count &&
+                        context.GetGenericParameterSymbol(ifaceGps[i]) is { DefaultType: { } def } &&
+                        def.ContainsSelf())
+                    {
+                        newArgs.Add(def.SubstituteSelf(TypeRef.DerivedSelf(originBaseHandle), context));
+                    }
+                    else
+                    {
+                        newArgs.Add(semGenBare.TypeArguments[i]);
+                    }
+                }
+                return TypeRef.Generic(semGenBare.TargetHandle, semGenBare.TargetName, newArgs);
             }
 
             case ModifiedType m:
                 return baseRef.SpecialType switch
                 {
-                    PointerSemanticType p => TypeRef.Pointer(BuildDerivedInterfaceTemplate(m.Type, p.ElementType, originBaseHandle), p.IsMutable),
-                    ReferenceSemanticType r => TypeRef.Reference(BuildDerivedInterfaceTemplate(m.Type, r.ElementType, originBaseHandle), r.IsMutable, lifetime: r.Lifetime),
-                    OptionalSemanticType o => TypeRef.Optional(BuildDerivedInterfaceTemplate(m.Type, o.ElementType, originBaseHandle), baseRef.Handle),
-                    SliceSemanticType s => TypeRef.Slice(BuildDerivedInterfaceTemplate(m.Type, s.ElementType, originBaseHandle), s.Dimension, baseRef.Handle),
-                    ArraySemanticType a => TypeRef.Array(BuildDerivedInterfaceTemplate(m.Type, a.ElementType, originBaseHandle), a.Sizes, baseRef.Handle),
+                    PointerSemanticType p => TypeRef.Pointer(RewriteSelfDerivedTemplate(m.Type, p.ElementType, originBaseHandle, unwrappedTraitHandle), p.IsMutable),
+                    ReferenceSemanticType r => TypeRef.Reference(RewriteSelfDerivedTemplate(m.Type, r.ElementType, originBaseHandle, unwrappedTraitHandle), r.IsMutable, lifetime: r.Lifetime),
+                    OptionalSemanticType o => TypeRef.Optional(RewriteSelfDerivedTemplate(m.Type, o.ElementType, originBaseHandle, unwrappedTraitHandle), baseRef.Handle),
+                    SliceSemanticType s => TypeRef.Slice(RewriteSelfDerivedTemplate(m.Type, s.ElementType, originBaseHandle, unwrappedTraitHandle), s.Dimension, baseRef.Handle),
+                    ArraySemanticType a => TypeRef.Array(RewriteSelfDerivedTemplate(m.Type, a.ElementType, originBaseHandle, unwrappedTraitHandle), a.Sizes, baseRef.Handle),
                     _ => baseRef
                 };
 
             case PrefixModifiedType pm:
                 return baseRef.SpecialType switch
                 {
-                    DynSemanticType dyn when pm.Modifier is DynTypeModifier => TypeRef.Dyn(BuildDerivedInterfaceTemplate(pm.Type, dyn.TargetType, originBaseHandle), dyn.IsExplicitDyn),
+                    DynSemanticType dyn when pm.Modifier is DynTypeModifier => TypeRef.Dyn(RewriteSelfDerivedTemplate(pm.Type, dyn.TargetType, originBaseHandle, unwrappedTraitHandle), dyn.IsExplicitDyn),
                     DynSemanticType dyn when pm.Modifier is SafeAliasTypeModifier or UnsafeAliasTypeModifier =>
-                        TypeRef.Dyn(BuildDerivedInterfaceTemplate(pm.Type, dyn.TargetType, originBaseHandle), dyn.IsExplicitDyn),
-                    UntaggedSemanticType un => TypeRef.Untagged(BuildDerivedInterfaceTemplate(pm.Type, un.InnerType, originBaseHandle)),
-                    ReferenceSemanticType r => TypeRef.Reference(BuildDerivedInterfaceTemplate(pm.Type, r.ElementType, originBaseHandle), r.IsMutable, lifetime: r.Lifetime),
-                    PointerSemanticType p => TypeRef.Pointer(BuildDerivedInterfaceTemplate(pm.Type, p.ElementType, originBaseHandle), p.IsMutable),
+                        TypeRef.Dyn(RewriteSelfDerivedTemplate(pm.Type, dyn.TargetType, originBaseHandle, unwrappedTraitHandle), dyn.IsExplicitDyn),
+                    UntaggedSemanticType un => TypeRef.Untagged(RewriteSelfDerivedTemplate(pm.Type, un.InnerType, originBaseHandle, unwrappedTraitHandle)),
+                    ReferenceSemanticType r => TypeRef.Reference(RewriteSelfDerivedTemplate(pm.Type, r.ElementType, originBaseHandle, unwrappedTraitHandle), r.IsMutable, lifetime: r.Lifetime),
+                    PointerSemanticType p => TypeRef.Pointer(RewriteSelfDerivedTemplate(pm.Type, p.ElementType, originBaseHandle, unwrappedTraitHandle), p.IsMutable),
                     _ => baseRef
                 };
 
@@ -96,7 +121,7 @@ internal sealed partial class DeclarationResolutionPass
                 for (int i = 0; i < tup.Elements.Count; i++)
                 {
                     newElems.Add(new TupleElement(
-                        BuildDerivedInterfaceTemplate(tup.Elements[i].Type, semTup.Elements[i].Type, originBaseHandle),
+                        RewriteSelfDerivedTemplate(tup.Elements[i].Type, semTup.Elements[i].Type, originBaseHandle, unwrappedTraitHandle),
                         semTup.Elements[i].Name));
                 }
                 return TypeRef.Tuple(newElems, baseRef.Handle);
@@ -107,8 +132,87 @@ internal sealed partial class DeclarationResolutionPass
         }
     }
 
+    private static bool ContainsDerivedSelf(TypeRef type) => type.SpecialType switch
+    {
+        DerivedSelfSemanticType => true,
+        PointerSemanticType p => ContainsDerivedSelf(p.ElementType),
+        ReferenceSemanticType r => ContainsDerivedSelf(r.ElementType),
+        AliasSemanticType al => ContainsDerivedSelf(al.TargetType),
+        SliceSemanticType s => ContainsDerivedSelf(s.ElementType),
+        ArraySemanticType a => ContainsDerivedSelf(a.ElementType),
+        OptionalSemanticType o => ContainsDerivedSelf(o.ElementType),
+        TupleSemanticType t => t.Elements.Any(e => ContainsDerivedSelf(e.Type)),
+        UnionSemanticType u => u.Variants.Any(v => ContainsDerivedSelf(v)),
+        UntaggedSemanticType ut => ContainsDerivedSelf(ut.InnerType),
+        DynSemanticType d => ContainsDerivedSelf(d.TargetType),
+        ConformanceSemanticType c => ContainsDerivedSelf(c.TargetType) || ContainsDerivedSelf(c.TraitType),
+        FunctionSemanticType f => ContainsDerivedSelf(f.ReturnType) || f.ParameterTypes.Any(p => ContainsDerivedSelf(p)),
+        GenericSemanticType g => g.TypeArguments.Any(a => ContainsDerivedSelf(a)),
+        PackIndexSemanticType pi => ContainsDerivedSelf(pi.PackType),
+        ProjectionSemanticType pj => ContainsDerivedSelf(pj.ReceiverType) || pj.TypeArguments.Any(a => ContainsDerivedSelf(a)),
+        _ => false
+    };
+
+    private bool TraitUsesSelf(SymbolHandle ifaceHandle, HashSet<SymbolHandle>? visited = null)
+    {
+        visited ??= [];
+        ifaceHandle = context.UnwrapAlias(ifaceHandle);
+        if (!visited.Add(ifaceHandle))
+            return false;
+
+        var ifaceSym = context.GetSymbol(ifaceHandle);
+        if (ifaceSym is not (TypeSymbol { TypeKind: TypeKind.Trait } or NestedTypeSymbol { TypeKind: TypeKind.Trait }))
+            return false;
+
+        var ifaceScope = GetOwnedScope(ifaceSym);
+        foreach (var sym in ifaceScope.Symbols.Values)
+        {
+            switch (sym)
+            {
+                case MethodSymbol ms:
+                    if (ms.ReturnType.ContainsSelf())
+                        return true;
+                    int paramStart = (!ms.Flags.HasFlag(FunctionFlags.Static) &&
+                                      ms.Parameters.Count > 0 &&
+                                      context.GetParameterSymbol(ms.Parameters[0])?.IsReceiver == true)
+                        ? 1
+                        : 0;
+                    for (int i = paramStart; i < ms.Parameters.Count; i++)
+                    {
+                        if (context.GetParameterSymbol(ms.Parameters[i])?.Type.ContainsSelf() == true)
+                            return true;
+                    }
+                    break;
+
+                case PropertySymbol ps:
+                    if (ps.Type.ContainsSelf())
+                        return true;
+                    break;
+
+                case AliasSymbol al:
+                    if (al.AssociatedBounds.Any(b => b.ContainsSelf()) || (!al.IsAbstractAssociatedType && al.Target.ContainsSelf()))
+                        return true;
+                    break;
+            }
+        }
+
+        IReadOnlyList<TypeRef> baseIfaces = ifaceSym switch
+        {
+            TypeSymbol ts => ts.BaseTypes,
+            NestedTypeSymbol nts => nts.BaseTypes,
+            _ => []
+        };
+        foreach (var baseRef in baseIfaces)
+        {
+            if (baseRef.Handle is { } bh && TraitUsesSelf(bh, visited))
+                return true;
+        }
+
+        return false;
+    }
+
     /// <summary>
-    /// Synthesizes inherited derived-self interface conformances across all top-level and nested types.
+    /// Synthesizes inherited derived-self trait conformances across all top-level and nested types.
     /// </summary>
     private void SynthesizeDerivedConformances()
     {
@@ -120,7 +224,7 @@ internal sealed partial class DeclarationResolutionPass
     }
 
     /// <summary>
-    /// Propagates inheritable derived-self interface conformances from linearized non-interface bases
+    /// Propagates inheritable derived-self trait conformances from linearized non-trait bases
     /// onto <paramref name="typeSymbol"/>, rebinding the derived self type to <paramref name="typeHandle"/>.
     /// </summary>
     private void SynthesizeDerivedConformancesForType(Symbol typeSymbol, SymbolHandle typeHandle)
@@ -129,7 +233,7 @@ internal sealed partial class DeclarationResolutionPass
         if (typeSymbol.Name.IsWildcard)
             return;
 
-        if (!TryGetNonInterfaceTypeMetadata(typeSymbol, out var genericParams, out var baseTypes, out var linearizedBases))
+        if (!TryGetNonTraitTypeMetadata(typeSymbol, out var genericParams, out var baseTypes, out var linearizedBases))
             return;
 
         if (linearizedBases.Count <= 1)
@@ -142,38 +246,52 @@ internal sealed partial class DeclarationResolutionPass
         {
             var baseH = context.UnwrapAlias(rawBaseH);
             var baseSym = context.GetSymbol(baseH);
-            if (baseSym is null || IsInterfaceSymbol(baseSym))
+            if (baseSym is null || IsTraitSymbol(baseSym))
                 continue;
 
-            var baseConfs = new List<InterfaceConformance>();
+            var baseConfs = new List<TraitConformance>();
             context.CollectConformancesForTarget(baseH, baseConfs);
 
             foreach (var conf in baseConfs)
             {
                 if (conf.IsExtension ||
                     conf.InheritedFromTypeHandle is not null ||
-                    conf.DerivedInterfaceTemplate is not { } template ||
                     context.UnwrapAlias(conf.OwnerHandle) != baseH ||
-                    context.IsNonInheritInterface(conf.InterfaceHandle))
+                    context.IsNonInheritTrait(conf.TraitHandle))
                 {
                     continue;
                 }
 
+                bool hasTemplate = conf.DerivedTraitTemplate is not null;
+                if (!hasTemplate && !TraitUsesSelf(conf.TraitHandle))
+                    continue;
+
                 if (conf.Accessibility == Accessibility.Private)
                     continue;
 
-                var instantiatedTemplate = baseTypeArgs.TryGetValue(baseH, out var subst) && subst.Count > 0
-                    ? template.Substitute(subst)
-                    : template;
-
-                var reboundIface = instantiatedTemplate.SubstituteDerivedSelf(baseH, ownerSelf);
+                TypeRef? nextTemplate = null;
+                TypeRef reboundIface;
+                if (conf.DerivedTraitTemplate is { } template)
+                {
+                    var instantiatedTemplate = baseTypeArgs.TryGetValue(baseH, out var subst) && subst.Count > 0
+                        ? template.Substitute(subst)
+                        : template;
+                    reboundIface = instantiatedTemplate.SubstituteDerivedSelf(baseH, ownerSelf);
+                    nextTemplate = instantiatedTemplate;
+                }
+                else
+                {
+                    reboundIface = baseTypeArgs.TryGetValue(baseH, out var subst) && subst.Count > 0
+                        ? conf.TraitType.Substitute(subst)
+                        : conf.TraitType;
+                }
 
                 // Respect explicit conformances already declared on this derived type (or an earlier derived template).
                 bool alreadyExists = context.Conformances.Any(existing =>
                     !existing.IsExtension &&
                     context.UnwrapAlias(existing.OwnerHandle) == typeHandle &&
-                    existing.InterfaceHandle == conf.InterfaceHandle &&
-                    existing.InterfaceType.Equals(reboundIface));
+                    existing.TraitHandle == conf.TraitHandle &&
+                    existing.TraitType.Equals(reboundIface));
 
                 if (alreadyExists)
                     continue;
@@ -181,19 +299,19 @@ internal sealed partial class DeclarationResolutionPass
                 context.RegisterConformance(
                     ownerSelf,
                     reboundIface,
-                    conf.InterfaceHandle,
+                    conf.TraitHandle,
                     conf.Accessibility,
                     typeHandle,
                     isExtension: false,
                     conf.Syntax,
-                    derivedInterfaceTemplate: instantiatedTemplate,
+                    derivedTraitTemplate: nextTemplate,
                     inheritedFromTypeHandle: baseH);
             }
         }
     }
 
     /// <summary>
-    /// Traverses the non-interface base type graph starting from <paramref name="rootBases"/> to collect
+    /// Traverses the non-trait base type graph starting from <paramref name="rootBases"/> to collect
     /// generic argument substitutions and instantiated <see cref="TypeRef"/>s per ancestor type.
     /// </summary>
     private (Dictionary<SymbolHandle, Dictionary<SymbolHandle, TypeRef>> TypeArgs, Dictionary<SymbolHandle, TypeRef> Instantiations)
@@ -210,7 +328,7 @@ internal sealed partial class DeclarationResolutionPass
 
             var h = context.UnwrapAlias(rawH);
             var sym = context.GetSymbol(h);
-            if (sym is null || IsInterfaceSymbol(sym) || !visited.Add(h))
+            if (sym is null || IsTraitSymbol(sym) || !visited.Add(h))
                 return;
 
             var subst = new Dictionary<SymbolHandle, TypeRef>(parentArgs);
@@ -256,7 +374,11 @@ internal sealed partial class DeclarationResolutionPass
             if (!isVirtual && !isOverride)
                 continue;
 
-            if (method.Parameters.Count > 0 &&
+            bool parentIsClass = method.Parent is { } vhParentH &&
+                context.GetSymbol(context.UnwrapAlias(vhParentH)) is TypeSymbol { TypeKind: TypeKind.Class } or NestedTypeSymbol { TypeKind: TypeKind.Class };
+
+            if (!parentIsClass &&
+                method.Parameters.Count > 0 &&
                 context.GetParameterSymbol(method.Parameters[0]) is { IsReceiver: true, ReceiverKind: ReceiverKind.Value })
             {
                 var receiverSpan = method.Syntax.Signature.Identifier.GetSpan() ?? method.Syntax.GetSpan() ?? default;
@@ -276,7 +398,7 @@ internal sealed partial class DeclarationResolutionPass
 
             var parentH = context.UnwrapAlias(rawParentH);
             var parentSym = context.GetSymbol(parentH);
-            if (parentSym is null || IsInterfaceSymbol(parentSym))
+            if (parentSym is null || IsTraitSymbol(parentSym))
                 continue;
 
             var span = method.Syntax.Signature.Identifier.GetSpan() ?? method.Syntax.GetSpan() ?? default;
@@ -291,7 +413,7 @@ internal sealed partial class DeclarationResolutionPass
                 continue;
             }
 
-            if (!TryGetNonInterfaceTypeMetadata(parentSym, out _, out var baseTypes, out var linearizedBases))
+            if (!TryGetNonTraitTypeMetadata(parentSym, out _, out var baseTypes, out var linearizedBases))
                 continue;
 
             var (baseTypeArgs, _) = CollectBaseStructMetadata(baseTypes);
@@ -352,7 +474,7 @@ internal sealed partial class DeclarationResolutionPass
         {
             var baseH = context.UnwrapAlias(rawBaseH);
             var baseSym = context.GetSymbol(baseH);
-            if (baseSym is null || IsInterfaceSymbol(baseSym))
+            if (baseSym is null || IsTraitSymbol(baseSym))
                 continue;
 
             var baseScope = GetOwnedScope(baseSym);
@@ -388,17 +510,17 @@ internal sealed partial class DeclarationResolutionPass
         return (null, nonVirtualFallback);
     }
 
-    /// <summary>Checks whether two methods share the same name and explicit interface-scoping qualifier.</summary>
+    /// <summary>Checks whether two methods share the same name and explicit trait-scoping qualifier.</summary>
     private bool MethodNameAndScopeMatch(MethodSymbol a, MethodSymbol b)
     {
         if (!a.Name.MatchesName(b.Name))
             return false;
 
-        if (a.Flags.HasFlag(FunctionFlags.InterfaceScoped) != b.Flags.HasFlag(FunctionFlags.InterfaceScoped))
+        if (a.Flags.HasFlag(FunctionFlags.TraitScoped) != b.Flags.HasFlag(FunctionFlags.TraitScoped))
             return false;
 
-        if (a.Flags.HasFlag(FunctionFlags.InterfaceScoped))
-            return a.ExplicitInterfaceName is { } einA && b.ExplicitInterfaceName is { } einB && einA.Last.MatchesName(einB.Last);
+        if (a.Flags.HasFlag(FunctionFlags.TraitScoped))
+            return a.ExplicitTraitName is { } einA && b.ExplicitTraitName is { } einB && einA.Last.MatchesName(einB.Last);
 
         return true;
     }
@@ -512,7 +634,7 @@ internal sealed partial class DeclarationResolutionPass
                 break;
 
             var sym = context.GetSymbol(h);
-            if (sym is null || IsInterfaceSymbol(sym))
+            if (sym is null || IsTraitSymbol(sym))
                 continue;
 
             var scope = GetOwnedScope(sym);
@@ -534,7 +656,7 @@ internal sealed partial class DeclarationResolutionPass
     }
 
     /// <summary>
-    /// Evaluates whether an inherited <paramref name="ancestorMethod"/> satisfies an interface method signature
+    /// Evaluates whether an inherited <paramref name="ancestorMethod"/> satisfies an trait method signature
     /// on <paramref name="targetTypeSymbol"/> when rebinding derived-self types.
     /// </summary>
     private DerivedMethodMatchResult CheckDerivedInheritedMethodCompatibility(
@@ -606,7 +728,7 @@ internal sealed partial class DeclarationResolutionPass
     }
 
     /// <summary>
-    /// Checks compatibility of an inherited input parameter type against an expected interface parameter type,
+    /// Checks compatibility of an inherited input parameter type against an expected trait parameter type,
     /// accounting for reference/pointer variance and ancestor-to-derived self replacement.
     /// </summary>
     private bool IsDerivedInputParamCompatible(
@@ -705,9 +827,9 @@ internal sealed partial class DeclarationResolutionPass
     }
 
     /// <summary>
-    /// Extracts generic parameters, base types, and linearized base handles if <paramref name="sym"/> is a non-interface type.
+    /// Extracts generic parameters, base types, and linearized base handles if <paramref name="sym"/> is a non-trait type.
     /// </summary>
-    private static bool TryGetNonInterfaceTypeMetadata(
+    private static bool TryGetNonTraitTypeMetadata(
         Symbol sym,
         out IReadOnlyList<SymbolHandle> genericParams,
         out IReadOnlyList<TypeRef> baseTypes,
@@ -715,12 +837,12 @@ internal sealed partial class DeclarationResolutionPass
     {
         switch (sym)
         {
-            case TypeSymbol ts when ts.TypeKind != TypeKind.Interface:
+            case TypeSymbol ts when ts.TypeKind != TypeKind.Trait:
                 genericParams = ts.GenericParameters;
                 baseTypes = ts.BaseTypes;
                 linearizedBases = ts.LinearizedBases;
                 return true;
-            case NestedTypeSymbol nts when nts.TypeKind != TypeKind.Interface:
+            case NestedTypeSymbol nts when nts.TypeKind != TypeKind.Trait:
                 genericParams = nts.GenericParameters;
                 baseTypes = nts.BaseTypes;
                 linearizedBases = nts.LinearizedBases;
@@ -733,11 +855,11 @@ internal sealed partial class DeclarationResolutionPass
         }
     }
 
-    /// <summary>Returns <see langword="true"/> if <paramref name="sym"/> is a top-level or nested interface type symbol.</summary>
-    private static bool IsInterfaceSymbol(Symbol sym) => sym switch
+    /// <summary>Returns <see langword="true"/> if <paramref name="sym"/> is a top-level or nested trait type symbol.</summary>
+    private static bool IsTraitSymbol(Symbol sym) => sym switch
     {
-        TypeSymbol ts => ts.TypeKind == TypeKind.Interface,
-        NestedTypeSymbol nts => nts.TypeKind == TypeKind.Interface,
+        TypeSymbol ts => ts.TypeKind == TypeKind.Trait,
+        NestedTypeSymbol nts => nts.TypeKind == TypeKind.Trait,
         _ => false
     };
 }

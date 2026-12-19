@@ -1,4 +1,3 @@
-using System;
 using System.Collections.Generic;
 using System.Linq;
 using Maho.Diagnostics;
@@ -39,7 +38,7 @@ internal static class Phase1MacroStaging
 
             // Cross-library proc macros already resolved cleanly in referenced projects.
             var crossContext = new ResolutionContext([], referencedProjects: referencedProjects, diagnostics: diagnostics, options: options);
-            new Maho.Resolution.IntrinsicDiscoveryPass().Resolve(crossContext);
+            new IntrinsicDiscoveryPass().Resolve(crossContext);
             return new MahoConstEvaluator(crossContext, diagnostics);
         }
 
@@ -50,18 +49,24 @@ internal static class Phase1MacroStaging
         if (hasRefProcMacros)
         {
             var refCtx = new ResolutionContext([], referencedProjects: referencedProjects, diagnostics: diagnostics, options: options);
-            new Maho.Resolution.IntrinsicDiscoveryPass().Resolve(refCtx);
+            new IntrinsicDiscoveryPass().Resolve(refCtx);
             currentEvaluator = new MahoConstEvaluator(refCtx, diagnostics);
         }
 
         var activeKeys = new HashSet<(ProcMacroKind Kind, string Name)>();
+        var cachedTokens = new List<TokenStream>(syntaxTrees.Count);
+        foreach (var srcTree in syntaxTrees)
+        {
+            var lexDiags = new DiagnosticsManager(srcTree.SourceText);
+            cachedTokens.Add(new Lexer(srcTree.SourceText, lexDiags).Lex());
+        }
 
         for (int s = 0; s < strata.Count; s++)
         {
             foreach (var pm in strata[s])
                 activeKeys.Add((pm.MacroKind, pm.Name.Value));
 
-            var phase1Trees = BuildPhase1SyntaxTrees(syntaxTrees, activeKeys);
+            var phase1Trees = BuildPhase1SyntaxTrees(syntaxTrees, cachedTokens, activeKeys);
             var phase1DiagSink = new DiagnosticsManager();
             var resolver = new Resolver();
             var phase1Ctx = resolver.ResolveCore(
@@ -71,7 +76,7 @@ internal static class Phase1MacroStaging
                 diagnostics: phase1DiagSink,
                 options: options,
                 procMacroEvaluator: currentEvaluator,
-                enablePhase1Staging: false);
+                isPhase1Staging: true);
 
             currentEvaluator = new MahoConstEvaluator(phase1Ctx, diagnostics);
         }
@@ -274,19 +279,20 @@ internal static class Phase1MacroStaging
             CollectDependencies(self, child, byKey, deps);
     }
 
-    /// <summary> Re-lexes and re-parses source trees into isolated Phase-1 ASTs filtered to declarations needed by active macro strata. </summary>
+    /// <summary> Parses cached token streams into isolated Phase-1 ASTs filtered to declarations needed by active macro strata. </summary>
     private static List<SyntaxTree> BuildPhase1SyntaxTrees(
         IReadOnlyList<SyntaxTree> sourceTrees,
+        IReadOnlyList<TokenStream> cachedTokens,
         HashSet<(ProcMacroKind Kind, string Name)> allowedProcMacros)
     {
         var result = new List<SyntaxTree>(sourceTrees.Count);
-        foreach (var srcTree in sourceTrees)
+        for (int i = 0; i < sourceTrees.Count; i++)
         {
-            // Re-lex and re-parse cleanly so Phase-1 expansion/resolution never aliases main compilation AST nodes.
+            var srcTree = sourceTrees[i];
+            // Parse from cached tokens so Phase-1 expansion never re-lexes or aliases main compilation AST nodes.
             var tempDiags = new DiagnosticsManager(srcTree.SourceText);
-            var lexer = new Lexer(srcTree.SourceText, tempDiags);
             var parser = new Parser(srcTree.SourceText, tempDiags, srcTree.AllowImplicitTopLevel);
-            var unit = parser.Parse(lexer.Lex());
+            var unit = parser.Parse(cachedTokens[i]);
             unit.Members = FilterTopLevels(unit.Members, allowedProcMacros);
             result.Add(new SyntaxTree(unit, srcTree.SourceText, tempDiags, srcTree.FilePath, allowImplicitTopLevel: srcTree.AllowImplicitTopLevel));
         }

@@ -29,7 +29,7 @@ public sealed record ToolchainRootManifest(
         if (!File.Exists(path))
             return new ToolchainRootManifest("0.2", ["0.2"], ["0.2"]);
         string json = File.ReadAllText(path);
-        return JsonSerializer.Deserialize<ToolchainRootManifest>(json, JsonOptions)
+        return JsonSerializer.Deserialize(json, MiryoManifestJsonContext.Default.ToolchainRootManifest)
             ?? new ToolchainRootManifest("0.2", ["0.2"], ["0.2"]);
     }
 
@@ -42,7 +42,7 @@ public sealed record ToolchainRootManifest(
         string? dir = Path.GetDirectoryName(path);
         if (!string.IsNullOrEmpty(dir))
             Directory.CreateDirectory(dir);
-        File.WriteAllText(path, JsonSerializer.Serialize(this, JsonOptions));
+        File.WriteAllText(path, JsonSerializer.Serialize(this, MiryoManifestJsonContext.Default.ToolchainRootManifest));
     }
 }
 
@@ -67,7 +67,7 @@ public sealed record BinManifest(
         if (!File.Exists(path))
             return new BinManifest("1.0.0", "miryo", "miryo-update", "stable");
         string json = File.ReadAllText(path);
-        return JsonSerializer.Deserialize<BinManifest>(json, JsonOptions)
+        return JsonSerializer.Deserialize(json, MiryoManifestJsonContext.Default.BinManifest)
             ?? new BinManifest("1.0.0", "miryo", "miryo-update", "stable");
     }
 
@@ -80,7 +80,7 @@ public sealed record BinManifest(
         string? dir = Path.GetDirectoryName(path);
         if (!string.IsNullOrEmpty(dir))
             Directory.CreateDirectory(dir);
-        File.WriteAllText(path, JsonSerializer.Serialize(this, JsonOptions));
+        File.WriteAllText(path, JsonSerializer.Serialize(this, MiryoManifestJsonContext.Default.BinManifest));
     }
 }
 
@@ -110,7 +110,7 @@ public sealed record ToolManifest(
             });
         }
         string json = File.ReadAllText(path);
-        return JsonSerializer.Deserialize<ToolManifest>(json, JsonOptions)
+        return JsonSerializer.Deserialize(json, MiryoManifestJsonContext.Default.ToolManifest)
             ?? new ToolManifest("0.2.0", "0.2", new Dictionary<string, string>());
     }
 
@@ -123,7 +123,7 @@ public sealed record ToolManifest(
         string? dir = Path.GetDirectoryName(path);
         if (!string.IsNullOrEmpty(dir))
             Directory.CreateDirectory(dir);
-        File.WriteAllText(path, JsonSerializer.Serialize(this, JsonOptions));
+        File.WriteAllText(path, JsonSerializer.Serialize(this, MiryoManifestJsonContext.Default.ToolManifest));
     }
 }
 
@@ -146,7 +146,7 @@ public sealed record CompilerManifest(
         if (!File.Exists(path))
             return new CompilerManifest("0.2.0", "Maho.dll");
         string json = File.ReadAllText(path);
-        return JsonSerializer.Deserialize<CompilerManifest>(json, JsonOptions)
+        return JsonSerializer.Deserialize(json, MiryoManifestJsonContext.Default.CompilerManifest)
             ?? new CompilerManifest("0.2.0", "Maho.dll");
     }
 
@@ -159,6 +159,6 @@ public sealed record CompilerManifest(
         string? dir = Path.GetDirectoryName(path);
         if (!string.IsNullOrEmpty(dir))
             Directory.CreateDirectory(dir);
-        File.WriteAllText(path, JsonSerializer.Serialize(this, JsonOptions));
+        File.WriteAllText(path, JsonSerializer.Serialize(this, MiryoManifestJsonContext.Default.CompilerManifest));
     }
 }

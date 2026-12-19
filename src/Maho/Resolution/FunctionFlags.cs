@@ -16,7 +16,7 @@ internal enum FunctionFlags : ulong
     Unsafe      = 1UL << 8,
     Partial     = 1UL << 9,
     Untagged    = 1UL << 10,
-    InterfaceScoped = 1UL << 11,
+    TraitScoped = 1UL << 11,
     Intrinsic   = 1UL << 12,
     Literal     = 1UL << 13,
     Override    = 1UL << 14,
@@ -24,4 +24,5 @@ internal enum FunctionFlags : ulong
     Const       = 1UL << 16,
     ConstOnly   = 1UL << 17,
     Extern      = 1UL << 18,
+    Exported    = 1UL << 19,
 }

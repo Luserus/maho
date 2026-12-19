@@ -5,6 +5,7 @@ internal enum SemanticTypeKind : byte
 {
     Pointer,
     Reference,
+    ManagedReference,
     Slice,
     Array,
     Optional,
@@ -18,5 +19,8 @@ internal enum SemanticTypeKind : byte
     Alias,
     Conformance,
     DerivedSelf,
-    Lifetime
+    Lifetime,
+    PackIndex,
+    Self,
+    Projection
 }

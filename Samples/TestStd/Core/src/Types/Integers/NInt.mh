@@ -1,0 +1,65 @@
+namespace Std;
+
+[IntrinsicType("NInt")]
+public struct NInt : Addition<NInt, NInt>,
+              Subtraction<NInt, NInt>,
+              Multiplication<NInt, NInt>,
+              Division<NInt, NInt>,
+              Remainder<NInt, NInt>,
+              BitwiseAnd<NInt, NInt>,
+              BitwiseOr<NInt, NInt>,
+              BitwiseXor<NInt, NInt>,
+              LeftShift<NInt, NInt>,
+              RightShift<NInt, NInt>,
+              Equality<Bool, NInt>,
+              Inequality<Bool, NInt>,
+              LessThan<Bool, NInt>,
+              LessThanOrEqual<Bool, NInt>,
+              GreaterThan<Bool, NInt>,
+              GreaterThanOrEqual<Bool, NInt>,
+              UnaryNegation<NInt>,
+              UnaryPositive<NInt>,
+              BitwiseNot<NInt>
+{
+    [IntrinsicFunction("NInt.Add(NInt, NInt)")]
+    func Addition.Add(this, rhs: NInt) -> NInt;
+    [IntrinsicFunction("NInt.Subtract(NInt, NInt)")]
+    func Subtraction.Subtract(this, rhs: NInt) -> NInt;
+    [IntrinsicFunction("NInt.Multiply(NInt, NInt)")]
+    func Multiplication.Multiply(this, rhs: NInt) -> NInt;
+    [IntrinsicFunction("NInt.Divide(NInt, NInt)")]
+    func Division.Divide(this, rhs: NInt) -> NInt;
+    [IntrinsicFunction("NInt.Remainder(NInt, NInt)")]
+    func Remainder.Remainder(this, rhs: NInt) -> NInt;
+    [IntrinsicFunction("NInt.BitwiseAnd(NInt, NInt)")]
+    func BitwiseAnd.BitwiseAnd(this, rhs: NInt) -> NInt;
+    [IntrinsicFunction("NInt.BitwiseOr(NInt, NInt)")]
+    func BitwiseOr.BitwiseOr(this, rhs: NInt) -> NInt;
+    [IntrinsicFunction("NInt.BitwiseXor(NInt, NInt)")]
+    func BitwiseXor.BitwiseXor(this, rhs: NInt) -> NInt;
+    [IntrinsicFunction("NInt.LeftShift(NInt, NInt)")]
+    func LeftShift.LeftShift(this, rhs: NInt) -> NInt;
+    [IntrinsicFunction("NInt.RightShift(NInt, NInt)")]
+    func RightShift.RightShift(this, rhs: NInt) -> NInt;
+    [IntrinsicFunction("NInt.Equality(NInt, NInt)")]
+    func Equality.Equality(this, rhs: NInt) -> Bool;
+    [IntrinsicFunction("NInt.Inequality(NInt, NInt)")]
+    func Inequality.Inequality(this, rhs: NInt) -> Bool;
+    [IntrinsicFunction("NInt.LessThan(NInt, NInt)")]
+    func LessThan.LessThan(this, rhs: NInt) -> Bool;
+    [IntrinsicFunction("NInt.LessThanOrEqual(NInt, NInt)")]
+    func LessThanOrEqual.LessThanOrEqual(this, rhs: NInt) -> Bool;
+    [IntrinsicFunction("NInt.GreaterThan(NInt, NInt)")]
+    func GreaterThan.GreaterThan(this, rhs: NInt) -> Bool;
+    [IntrinsicFunction("NInt.GreaterThanOrEqual(NInt, NInt)")]
+    func GreaterThanOrEqual.GreaterThanOrEqual(this, rhs: NInt) -> Bool;
+    [IntrinsicFunction("NInt.UnaryNegation(NInt)")]
+    func UnaryNegation.Negate(this) -> NInt;
+    [IntrinsicFunction("NInt.UnaryPositive(NInt)")]
+    func UnaryPositive.Positive(this) -> NInt;
+    [IntrinsicFunction("NInt.BitwiseNot(NInt)")]
+    func BitwiseNot.BitwiseNot(this) -> NInt;
+
+    [IntrinsicFunction("NInt.<ni>")]
+    public literal ni(v: int);
+}

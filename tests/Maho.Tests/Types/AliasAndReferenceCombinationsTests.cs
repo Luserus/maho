@@ -6,38 +6,38 @@ namespace Maho.Tests;
 public sealed class AliasAndReferenceCombinationsTests
 {
     private const string Prelude = """
-        intrinsic attribute IntrinsicType(Str& name);
-        intrinsic attribute IntrinsicFunction(Str& signature);
-        intrinsic attribute OperatorFunction(Str& name);
+        intrinsic attribute IntrinsicType(name: Str&);
+        intrinsic attribute IntrinsicFunction(signature: Str&);
+        intrinsic attribute OperatorFunction(name: Str&);
 
         [IntrinsicType("Layout")]
-        public interface Layout;
+        public trait Layout;
         [IntrinsicType("Sized")]
-        public interface Sized : Layout;
+        public trait Sized : Layout;
         [IntrinsicType("Unsized")]
-        public interface Unsized : Layout;
+        public trait Unsized : Layout;
 
         [IntrinsicType("UInt8")]
-        public struct uint8 { [IntrinsicFunction("UInt8.<u8>")] public literal u8(int v); }
+        public struct uint8 { [IntrinsicFunction("UInt8.<u8>")] public literal u8(v: int); }
         [IntrinsicType("Int8")]
-        public struct int8 { [IntrinsicFunction("Int8.<i8>")] public literal i8(int v); }
+        public struct int8 { [IntrinsicFunction("Int8.<i8>")] public literal i8(v: int); }
         [IntrinsicType("Int32")]
-        public struct Int32 { [IntrinsicFunction("Int32.<i32>")] public literal i32(int v); }
+        public struct Int32 { [IntrinsicFunction("Int32.<i32>")] public literal i32(v: int); }
         [IntrinsicType("NUInt")]
-        public struct nuint { [IntrinsicFunction("NUInt.<nu>")] public literal nu(int v); }
+        public struct nuint { [IntrinsicFunction("NUInt.<nu>")] public literal nu(v: int); }
         [IntrinsicType("Never")]
         public struct Never;
 
         [IntrinsicType("Metadata")]
         public struct Metadata<T> where T : Layout;
 
-        public interface Arrow<TReturn>
+        public trait Arrow<TReturn>
         {
             [OperatorFunction("IndirectMemberAccess")]
             func Arrow(this&) -> TReturn;
         }
 
-        public interface Deref<TReturn>
+        public trait Deref<TReturn>
         {
             [OperatorFunction("Dereference")]
             func Deref(this&) -> TReturn;
@@ -52,16 +52,16 @@ public sealed class AliasAndReferenceCombinationsTests
         [IntrinsicType("Str")]
         public struct Str
         {
-            uint8[] data;
+            data: uint8[];
             [IntrinsicFunction("Str.<s>")]
-            public literal s(str v) -> Str&'static;
+            public literal s(v: str) -> Str&'static;
         }
 
         [IntrinsicType("Reference")]
-        public struct Reference<T> : ValType, Arrow<T&>, Deref<T&> where T : Layout
+        public struct Reference<T> : Arrow<T&>, Deref<T&> where T : Layout
         {
-            nuint raw;
-            Metadata<T> metadata;
+            raw: nuint;
+            metadata: Metadata<T>;
 
             [IntrinsicFunction("Reference.Deref()")]
             func Deref.Deref(this&) -> T&;
@@ -71,10 +71,10 @@ public sealed class AliasAndReferenceCombinationsTests
         }
 
         [IntrinsicType("MutableReference")]
-        public struct MutableReference<T> : ValType, Arrow<T mut&>, Deref<T mut&> where T : Layout
+        public struct MutableReference<T> : Arrow<T mut&>, Deref<T mut&> where T : Layout
         {
-            nuint raw;
-            Metadata<T> metadata;
+            raw: nuint;
+            metadata: Metadata<T>;
 
             [IntrinsicFunction("MutableReference.Deref()")]
             func Deref.Deref(this&) -> T mut&;
@@ -84,10 +84,10 @@ public sealed class AliasAndReferenceCombinationsTests
         }
 
         [IntrinsicType("Pointer")]
-        public struct Pointer<T> : ValType, Arrow<T&>, Deref<T&> where T : Layout
+        public struct Pointer<T> : Arrow<T&>, Deref<T&> where T : Layout
         {
-            nuint addr;
-            Metadata<T> metadata;
+            addr: nuint;
+            metadata: Metadata<T>;
 
             [IntrinsicFunction("Pointer.Deref()")]
             func Deref.Deref(this&) -> T&;
@@ -97,10 +97,10 @@ public sealed class AliasAndReferenceCombinationsTests
         }
 
         [IntrinsicType("MutablePointer")]
-        public struct MutablePointer<T> : ValType, Arrow<T mut&>, Deref<T mut&> where T : Layout
+        public struct MutablePointer<T> : Arrow<T mut&>, Deref<T mut&> where T : Layout
         {
-            nuint addr;
-            Metadata<T> metadata;
+            addr: nuint;
+            metadata: Metadata<T>;
 
             [IntrinsicFunction("MutablePointer.Deref()")]
             func Deref.Deref(this&) -> T mut&;
@@ -109,53 +109,50 @@ public sealed class AliasAndReferenceCombinationsTests
             func Arrow.Arrow(this&) -> T mut&;
         }
 
-        public interface AddressOf<TReturn>
+        public trait AddressOf<TReturn>
         {
             [OperatorFunction("AddressOf")]
             func AddressOf(this&) -> TReturn;
         }
 
-        public interface AddressOfMut<TReturn>
+        public trait AddressOfMut<TReturn>
         {
             [OperatorFunction("AddressOfMut")]
             func AddressOf(this mut&) -> TReturn;
         }
 
-        [IntrinsicType("ValueType")]
-        public unsealed struct ValType : AddressOf<(derive ValType)&>, AddressOfMut<(derive ValType) mut&>
+        [IntrinsicType("Struct")]
+        public unsealed struct Struct : AddressOf<self&>, AddressOfMut<self mut&>
         {
-            [IntrinsicFunction("ValueType.AddressOf()")]
-            func AddressOf.AddressOf(this&) -> ValType&;
+            [IntrinsicFunction("Struct.AddressOf()")]
+            func AddressOf.AddressOf(this&) -> self&;
 
-            [IntrinsicFunction("ValueType.AddressOfMut()")]
-            func AddressOfMut.AddressOf(this mut&) -> ValType mut&;
+            [IntrinsicFunction("Struct.AddressOfMut()")]
+            func AddressOfMut.AddressOf(this mut&) -> self mut&;
         }
 
-        [IntrinsicType("Struct")]
-        public unsealed struct Struct : ValType;
-
-        public interface Callable<TReturn, TParams...>
+        public trait Callable<TReturn, TParams...>
         {
             [OperatorFunction("Callable")]
-            func Invoke(this&, TParams args) -> TReturn;
+            func Invoke(this&, args: TParams) -> TReturn;
         }
 
         [IntrinsicType("Function")]
-        public struct Function<TReturn, TParams...> : ValType, Callable<TReturn, TParams...>
+        public struct Function<TReturn, TParams...> : Callable<TReturn, TParams...>
         {
-            nuint codeAddress;
+            codeAddress: nuint;
             [IntrinsicFunction("Function.Invoke(TParams...)")]
-            func Callable.Invoke(this&, TParams args) -> TReturn;
+            func Callable.Invoke(this&, args: TParams) -> TReturn;
         }
 
         public struct Point : AddressOf<Point*>
         {
-            public Int32 x;
-            public Int32 y;
+            public x: Int32;
+            public y: Int32;
 
             func AddressOf.AddressOf(this&) -> Point*
             {
-                Point* p = default;
+                let p: Point* = default;
                 return p;
             }
         }
@@ -167,7 +164,7 @@ public sealed class AliasAndReferenceCombinationsTests
         var source = Prelude + """
             public func Test()
             {
-                &Point p;
+                let p: &Point;
             }
             """;
 
@@ -182,7 +179,7 @@ public sealed class AliasAndReferenceCombinationsTests
         var source = Prelude + """
             public func Test()
             {
-                *Point p;
+                let p: *Point;
             }
             """;
 
@@ -195,9 +192,9 @@ public sealed class AliasAndReferenceCombinationsTests
     public void InitializedSafeAlias_DirectDotAccess_Succeeds()
     {
         var source = Prelude + """
-            public func Test(Point pt) -> Int32
+            public func Test(pt: Point) -> Int32
             {
-                &Point p = pt;
+                let p: &Point = pt;
                 return p.x;
             }
             """;
@@ -210,9 +207,9 @@ public sealed class AliasAndReferenceCombinationsTests
     public void InitializedUnsafeAlias_DirectDotAccess_Succeeds()
     {
         var source = Prelude + """
-            public func Test(Point pt) -> Int32
+            public func Test(pt: Point) -> Int32
             {
-                *Point p = pt;
+                let p: *Point = pt;
                 return p.y;
             }
             """;
@@ -225,9 +222,9 @@ public sealed class AliasAndReferenceCombinationsTests
     public void ImmutableAlias_Reassignment_FailsWithMH2038()
     {
         var source = Prelude + """
-            public func Test(mut Point pt1, Point pt2)
+            public func Test(mut pt1: Point, pt2: Point)
             {
-                &Point p = pt1;
+                let p: &Point = pt1;
                 p = pt2;
             }
             """;
@@ -241,9 +238,9 @@ public sealed class AliasAndReferenceCombinationsTests
     public void MutableAlias_Reassignment_Succeeds()
     {
         var source = Prelude + """
-            public func Test(mut Point pt1, Point pt2)
+            public func Test(mut pt1: Point, pt2: Point)
             {
-                mut &Point p = pt1;
+                let p: mut &Point = pt1;
                 p = pt2;
             }
             """;
@@ -256,9 +253,9 @@ public sealed class AliasAndReferenceCombinationsTests
     public void AddressOf_OnAlias_InvokesOperatorOnUnderlyingType()
     {
         var source = Prelude + """
-            public func Test(Point pt) -> Point*
+            public func Test(pt: Point) -> Point*
             {
-                &Point p = pt;
+                let p: &Point = pt;
                 return &p;
             }
             """;
@@ -274,10 +271,10 @@ public sealed class AliasAndReferenceCombinationsTests
             public struct RefHolder
             {
                 public func TestRefs(
-                    Int32& r1,
-                    mut Int32& r2,
-                    Int32 mut& r3,
-                    mut Int32 mut& r4
+                    r1: Int32&,
+                    mut r2: Int32&,
+                    r3: Int32 mut&,
+                    mut r4: Int32 mut&
                 ) -> ()
                 {
                     r2 = r1;
@@ -294,15 +291,15 @@ public sealed class AliasAndReferenceCombinationsTests
     public void SevenSafeReceiverKinds_AndTwoUnsafeAliasReceiverDiagnostics_MH0592()
     {
         var validSource = Prelude + """
-            public interface IReader
+            public trait IReader
             {
                 func Read(this&) -> Int32;
-                func Write(this mut&, Int32 x) -> ();
+                func Write(this mut&, x: Int32) -> ();
             }
 
             public struct ReceiverMatrix : IReader
             {
-                public Int32 val;
+                public val: Int32;
 
                 public func F_Val(this) -> Int32 { return this.val; }
                 public func F_Ref(this&) -> Int32 { return this->val; }
@@ -310,20 +307,20 @@ public sealed class AliasAndReferenceCombinationsTests
                 public func F_Ptr(this*) -> Int32 { return this->val; }
                 public func F_MutPtr(this mut*) -> Int32 { return this->val; }
                 public func F_Alias(&this) -> Int32 { return this.val; }
-                public func F_MutAlias(mut &this, Int32 val) -> Int32
+                public func F_MutAlias(mut &this, val: Int32) -> Int32
                 {
                     this.val = val;
                     return this.val;
                 }
 
                 func IReader.Read(&this) -> Int32 { return this.val; }
-                func IReader.Write(mut &this, Int32 val) -> () { this.val = val; }
+                func IReader.Write(mut &this, val: Int32) -> () { this.val = val; }
             }
 
-            public func UseMatrix(mut ReceiverMatrix m) -> Int32
+            public func UseMatrix(mut m: ReceiverMatrix) -> Int32
             {
                 m.F_MutAlias(7);
-                IReader& r = &m;
+                let r: IReader& = &m;
                 r->Read();
                 return m.F_Alias();
             }
@@ -335,9 +332,9 @@ public sealed class AliasAndReferenceCombinationsTests
         var invalidSource = Prelude + """
             public struct BadReceiverMatrix
             {
-                public Int32 val;
+                public val: Int32;
 
-                public func BadImmutableAliasMut(&this, Int32 val) -> () { this.val = val; }
+                public func BadImmutableAliasMut(&this, val: Int32) -> () { this.val = val; }
                 public func F_UnsafeAlias(*this) -> Int32 { return this.val; }
                 public func F_MutUnsafeAlias(mut *this) -> Int32 { return this.val; }
             }
@@ -352,14 +349,14 @@ public sealed class AliasAndReferenceCombinationsTests
     public void SliceAndArrayModifiers_ResolveToSliceAliasLocal_ReferenceAndArray()
     {
         var source = Prelude + """
-            public func Accept(Int32[]& r) -> ()
+            public func Accept(r: Int32[]&) -> ()
             {
-                &Int32[] s = *r;
+                let s: &Int32[] = *r;
             }
 
             public struct Container
             {
-                public Int32[10] fa;
+                public fa: Int32[10];
             }
             """;
 
@@ -384,7 +381,7 @@ public sealed class AliasAndReferenceCombinationsTests
     }
 
     [Fact]
-    public void Never_HasZeroBases_AndNoInheritedValueType()
+    public void Never_HasZeroBases_AndNoInheritedStruct()
     {
         var compilation = Compilation.FromSource(Prelude);
         Assert.False(compilation.HasErrors, string.Join("\n", compilation.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
@@ -392,10 +389,9 @@ public sealed class AliasAndReferenceCombinationsTests
         var neverSymbol = Assert.Single(compilation.Context.TypeSymbols, s => s.Name.ToString() == "Never");
         Assert.Empty(neverSymbol.BaseTypes);
 
-        var valTypeSymbol = Assert.Single(compilation.Context.TypeSymbols, s => s.Name.ToString() == "ValType");
         var structSymbol = Assert.Single(compilation.Context.TypeSymbols, s => s.Name.ToString() == "Struct");
-        var valTypeHandle = ResolutionContext.GetHandle(valTypeSymbol);
-        Assert.Contains(structSymbol.BaseTypes, b => b.Handle == valTypeHandle);
+        var structHandle = ResolutionContext.GetHandle(structSymbol);
+        Assert.DoesNotContain(neverSymbol.BaseTypes, b => b.Handle == structHandle);
     }
 
     [Fact]
@@ -404,12 +400,12 @@ public sealed class AliasAndReferenceCombinationsTests
         var source = Prelude + """
             public struct Entity
             {
-                public Int32 id;
+                public id: Int32;
             }
 
             public struct Container
             {
-                public Entity entity;
+                public entity: Entity;
 
                 public func GetMut(this mut&) -> Entity mut&
                 {
@@ -419,8 +415,8 @@ public sealed class AliasAndReferenceCombinationsTests
 
             public func Test()
             {
-                mut Container c = default;
-                Entity e = default;
+                let mut c: Container = default;
+                let e: Entity = default;
                 *(c.GetMut()) = e;
             }
             """;
@@ -433,14 +429,14 @@ public sealed class AliasAndReferenceCombinationsTests
     public void PrefixModifier_AliasesInGenericArguments_ReportMH0592()
     {
         var source = Prelude + """
-            public interface Getter<T>
+            public trait Getter<T>
             {
                 func Get() -> T;
             }
 
             public struct EntityProvider : Getter<mut &Point>
             {
-                public Point pt;
+                public pt: Point;
                 func Getter.Get() -> mut &Point
                 {
                     return pt;
@@ -449,7 +445,7 @@ public sealed class AliasAndReferenceCombinationsTests
 
             public struct UnsafeProvider : Getter<mut *Point>
             {
-                public Point pt;
+                public pt: Point;
                 func Getter.Get() -> mut *Point
                 {
                     return pt;
@@ -468,19 +464,19 @@ public sealed class AliasAndReferenceCombinationsTests
         var source = Prelude + """
             public struct Entity
             {
-                public Int32 id;
+                public id: Int32;
 
                 public func Inspect(this mut*) -> nuint
                 {
-                    nuint addr = 0;
+                    let addr: nuint = 0;
                     return addr;
                 }
             }
 
             public func Test()
             {
-                Entity e;
-                Entity mut* ptr;
+                let e: Entity;
+                let ptr: Entity mut*;
             }
             """;
 
@@ -497,19 +493,19 @@ public sealed class AliasAndReferenceCombinationsTests
 
             public struct ByteChar
             {
-                public int8 val;
+                public val: int8;
 
-                public literal u8(char b)
+                public literal u8(b: char)
                 {
-                    ByteChar bc = default;
+                    let bc: ByteChar = default;
                     return bc;
                 }
             }
 
             public func Test()
             {
-                Char c;
-                var lit = 'a'u8;
+                let c: Char;
+                let lit = 'a'u8;
             }
             """;
 
@@ -527,12 +523,12 @@ public sealed class AliasAndReferenceCombinationsTests
     {
         var source = Prelude + """
             [IntrinsicType("Enum")]
-            public struct Enum : ValType;
+            public struct Enum;
 
             [IntrinsicType("Optional")]
             public enum Optional<T>
             {
-                Some(T value),
+                Some(value: T),
                 None;
             }
             """;
@@ -561,12 +557,12 @@ public sealed class AliasAndReferenceCombinationsTests
     {
         var source = Prelude + """
             [IntrinsicType("Enum")]
-            public struct Enum : ValType;
+            public struct Enum;
 
             [IntrinsicType("Optional")]
             public enum Optional<T>
             {
-                Some(T value),
+                Some(value: T),
                 None;
 
                 public func AsOptional(this) -> T?
@@ -581,18 +577,18 @@ public sealed class AliasAndReferenceCombinationsTests
     }
 
     [Fact]
-    public void Deref_And_Arrow_Interfaces_With_Receiver_Parameters()
+    public void Deref_And_Arrow_Traits_With_Receiver_Parameters()
     {
         var source = Prelude + """
             public struct Item
             {
-                public Int32 value;
+                public value: Int32;
             }
 
-            public func TestDerefAndArrow(Item* ro, Item mut* rw)
+            public func TestDerefAndArrow(ro: Item*, rw: Item mut*)
             {
-                &Item a = *ro;
-                mut &Item b = *rw;
+                let a: &Item = *ro;
+                let b: mut &Item = *rw;
                 *rw = a;
             }
             """;
@@ -602,10 +598,10 @@ public sealed class AliasAndReferenceCombinationsTests
     }
 
     [Fact]
-    public void Receiver_Kind_Mismatch_Between_Interface_And_Implementation_Reports_MH0550()
+    public void Receiver_Kind_Mismatch_Between_Trait_And_Implementation_Reports_MH0550()
     {
         var source = Prelude + """
-            public interface IFoo
+            public trait IFoo
             {
                 func Bar(this&) -> Int32;
             }
@@ -614,7 +610,7 @@ public sealed class AliasAndReferenceCombinationsTests
             {
                 public func Bar(this mut&) -> Int32
                 {
-                    Int32 i;
+                    let i: Int32;
                     return i;
                 }
             }
@@ -632,35 +628,35 @@ public sealed class AliasAndReferenceCombinationsTests
             [IntrinsicType("Bool")]
             public struct Bool;
 
-            public interface LessThanOrEqual<TResult, TRight>
+            public trait LessThanOrEqual<TResult, TRight>
             {
                 [OperatorFunction("LessThanOrEqual")]
-                func LessThanOrEqual(this, TRight rhs) -> TResult;
+                func LessThanOrEqual(this, rhs: TRight) -> TResult;
             }
 
-            public interface GreaterThanOrEqual<TResult, TRight>
+            public trait GreaterThanOrEqual<TResult, TRight>
             {
                 [OperatorFunction("GreaterThanOrEqual")]
-                func GreaterThanOrEqual(this, TRight rhs) -> TResult;
+                func GreaterThanOrEqual(this, rhs: TRight) -> TResult;
             }
 
             public struct Number : LessThanOrEqual<Bool, Number>,
                                   GreaterThanOrEqual<Bool, Number>
             {
-                func LessThanOrEqual.LessThanOrEqual(this, Number rhs) -> Bool
+                func LessThanOrEqual.LessThanOrEqual(this, rhs: Number) -> Bool
                 {
-                    Bool b = default;
+                    let b: Bool = default;
                     return b;
                 }
 
-                func GreaterThanOrEqual.GreaterThanOrEqual(this, Number rhs) -> Bool
+                func GreaterThanOrEqual.GreaterThanOrEqual(this, rhs: Number) -> Bool
                 {
-                    Bool b = default;
+                    let b: Bool = default;
                     return b;
                 }
             }
 
-            public func Compare(Number a, Number b) -> Bool
+            public func Compare(a: Number, b: Number) -> Bool
             {
                 return a <= b;
             }
@@ -674,33 +670,33 @@ public sealed class AliasAndReferenceCombinationsTests
     public void LocalsOnlyAliases_RejectedOutsideLocals_MH0592_AndAsExtensionTarget_MH0593()
     {
         var nonLocalSource = Prelude + """
-            public using BadAlias = &Point;
-            public &Point badGlobal = default;
+            public alias BadAlias = &Point;
+            public let badGlobal: &Point = default;
 
             public struct BadHolder<T>
             {
-                public T item;
+                public item: T;
             }
 
             public struct BadFields
             {
-                public &Point f1;
-                public BadHolder<*Point> f2;
-                public (&Point)[] f3;
-                public (&Point)? f4;
-                public (Int32, &Point) f5;
+                public f1: &Point;
+                public f2: BadHolder<*Point>;
+                public f3: (&Point)[];
+                public f4: (&Point)?;
+                public f5: (Int32, &Point);
                 public func(&Point) -> Int32 f6;
-                public Int32 Prop { get; }
+                public Prop: Int32 { get; }
             }
 
-            public func BadParams(*Point p, Int32 val) -> &Point
+            public func BadParams(p: *Point, val: Int32) -> &Point
             {
                 return val;
             }
 
             public func BadLocalGeneric() -> ()
             {
-                BadHolder<&Point> g = default;
+                let g: BadHolder<&Point> = default;
             }
             """;
 
@@ -730,37 +726,37 @@ public sealed class AliasAndReferenceCombinationsTests
     public void ExtensionOnMoveReference_SupportsRefAddition_WhileAliasMaterializationOnMoveReportsMH1005()
     {
         const string opsPrelude = Prelude + """
-            [IntrinsicType("Transfer")] public interface Transfer;
-            [IntrinsicType("Move")] public interface Move<T : this = this> : Transfer
+            [IntrinsicType("Transfer")] public trait Transfer;
+            [IntrinsicType("Move")] public trait Move : Transfer
             {
                 [OperatorFunction("Move")]
-                func Move(this mut&, T mut& src) -> () {}
+                func Move(this mut&, src: self mut&) -> () {}
             }
 
-            public interface Addition<TResult, TRight>
+            public trait Addition<TResult, TRight>
             {
                 [OperatorFunction("Addition")]
-                func Add(this, TRight rhs) -> TResult;
+                func Add(this, rhs: TRight) -> TResult;
             }
 
             public struct MoveVec : Move
             {
-                public Int32 x;
+                public x: Int32;
             }
             """;
 
         var validRefOp = Compilation.FromSource(opsPrelude + """
             public extension MoveVec& : Addition<MoveVec, MoveVec&>
             {
-                func Addition.Add(this, MoveVec& rhs) -> MoveVec
+                func Addition.Add(this, rhs: MoveVec&) -> MoveVec
                 {
                     return new MoveVec { x = this->x };
                 }
             }
 
-            public func SumMovedByRef(MoveVec a, MoveVec b) -> MoveVec
+            public func SumMovedByRef(a: MoveVec, b: MoveVec) -> MoveVec
             {
-                MoveVec first = &a + &b;
+                let first: MoveVec = &a + &b;
                 return &a + &b;
             }
             """);
@@ -770,21 +766,21 @@ public sealed class AliasAndReferenceCombinationsTests
         var badMoveAliasOp = Compilation.FromSource(opsPrelude + """
             public extension MoveVec : Addition<MoveVec, MoveVec>
             {
-                func Addition.Add(this, MoveVec rhs) -> MoveVec
+                func Addition.Add(this, rhs: MoveVec) -> MoveVec
                 {
                     return this;
                 }
             }
 
-            public func ReuseMovedValueFails(MoveVec a, MoveVec b) -> MoveVec
+            public func ReuseMovedValueFails(a: MoveVec, b: MoveVec) -> MoveVec
             {
-                MoveVec first = a + b;
+                let first: MoveVec = a + b;
                 return a;
             }
 
-            public func BadAliasPlus(MoveVec& p, MoveVec& q) -> MoveVec
+            public func BadAliasPlus(p: MoveVec&, q: MoveVec&) -> MoveVec
             {
-                &MoveVec a = *p;
+                let a: &MoveVec = *p;
                 return a + *q;
             }
             """);
@@ -802,44 +798,44 @@ public sealed class AliasAndReferenceCombinationsTests
 
             public struct Pair
             {
-                public int32 first;
-                public int32 second;
+                public first: int32;
+                public second: int32;
             }
 
-            public func GenericValType<T>(mut T value) -> T mut& where T : ValType
+            public func GenericValType<T>(mut value: T) -> T mut& where T : Struct, Unmanaged
             {
                 return &value;
             }
 
-            public func GenericStruct<T>(T value) -> T& where T : Struct
+            public func GenericStruct<T>(value: T) -> T& where T : Struct, Unmanaged
             {
                 return &value;
             }
 
             public func TestDerivedAddressOf(
-                mut int32 num,
-                Pair pair,
-                Color color,
-                func(int32) -> int32 cb,
-                int32[2] arr,
-                int32[]& sliceRef) -> ()
+                mut num: int32,
+                pair: Pair,
+                color: Color,
+                cb: func(int32) -> int32,
+                arr: int32[2],
+                sliceRef: int32[]&) -> ()
             {
-                int32& rNum = &num;
-                int32 mut& mrNum = &num;
-                Pair& rPair = &pair;
-                Color& rColor = &color;
-                (int32, Pair) tup = (num, pair);
-                (int32, Pair)& rTup = &tup;
-                (func(int32) -> int32)& rCb = &cb;
-                int32[2]& rArr = &arr;
-                &int32[] sliceAlias = *sliceRef;
-                int32[]& rSliceAlias = &sliceAlias;
-                int32[]&& rSliceRef = &sliceRef;
-                Pair&& rPairRef = &rPair;
-                int32* pNum = &num as ValType* as int32*;
-                int32*& rpNum = &pNum;
-                int32 mut& gMut = GenericValType::<int32>(num);
-                Pair& gPair = GenericStruct::<Pair>(pair);
+                let rNum: int32& = &num;
+                let mrNum: int32 mut& = &num;
+                let rPair: Pair& = &pair;
+                let rColor: Color& = &color;
+                let tup: (int32, Pair) = (num, pair);
+                let rTup: (int32, Pair)& = &tup;
+                let rCb: (func(int32) -> int32)& = &cb;
+                let rArr: int32[2]& = &arr;
+                let sliceAlias: &int32[] = *sliceRef;
+                let rSliceAlias: int32[]& = &sliceAlias;
+                let rSliceRef: int32[]&& = &sliceRef;
+                let rPairRef: Pair&& = &rPair;
+                let pNum: int32* = &num as Struct* as int32*;
+                let rpNum: int32*& = &pNum;
+                let gMut: int32 mut& = GenericValType::<int32>(num);
+                let gPair: Pair& = GenericStruct::<Pair>(pair);
                 return ();
             }
             """;
@@ -848,46 +844,47 @@ public sealed class AliasAndReferenceCombinationsTests
         Assert.False(validComp.HasErrors, string.Join("\n", validComp.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
 
         var badNonValType = Compilation.FromSource(CompilerTestBed.FullPrelude + """
-            public interface IPlain { func Ping(this&) -> (); }
-            public func BadAddrUnconstrained<T>(T x) -> T& { return &x; }
-            public func BadAddrInterface(IPlain& p) -> IPlain&
+            public trait IPlain { func Ping(this&) -> (); }
+            public func BadAddrUnconstrained<T>(x: T) -> T& { return &x; }
+            public func BadAddrTrait(p: IPlain&) -> IPlain&
             {
-                &IPlain alias = *p;
+                let alias: &IPlain = *p;
                 return &alias;
             }
             """);
         Assert.Equal(2, badNonValType.Diagnostics.Count(d => d.Code == "MH2002"));
 
-        var badUnparenthesizedDerived = Compilation.FromSource(CompilerTestBed.FullPrelude + """
-            public interface IWrap<T>;
-            public unsealed struct Node : IWrap<derive Node&>;
+        var selfDerivedComp = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+            public trait IWrap<T>;
+            public unsealed struct Node : IWrap<self&>;
+            public struct ChildNode : Node;
             """);
-        Assert.Contains(badUnparenthesizedDerived.Diagnostics, d => d.Code == "MH0595");
+        Assert.False(selfDerivedComp.HasErrors);
     }
 
     [Fact]
     public void AliasParameters_ShareReferenceAbiAndSyntax_AndActAsDereferencedAliasesInBody()
     {
         var validSource = CompilerTestBed.FullPrelude + """
-            public interface Addition<TResult, TRight>
+            public trait Addition<TResult, TRight>
             {
                 [OperatorFunction("Addition")]
-                func Add(this, TRight rhs) -> TResult;
+                func Add(this, rhs: TRight) -> TResult;
             }
 
             public extension int32 : Addition<int32, int32>
             {
-                func Addition.Add(this, int32 rhs) -> int32 { return this; }
+                func Addition.Add(this, rhs: int32) -> int32 { return this; }
             }
 
-            public interface IAdder
+            public trait IAdder
             {
-                func Combine(this&, int32& a, int32 mut& b) -> int32;
+                func Combine(this&, a: int32&, b: int32 mut&) -> int32;
             }
 
             public unsealed struct BaseStep
             {
-                public virtual func Step(this&, int32 mut& counter) -> int32
+                public virtual func Step(this&, counter: int32 mut&) -> int32
                 {
                     *counter = *counter + 1;
                     return *counter;
@@ -896,29 +893,29 @@ public sealed class AliasAndReferenceCombinationsTests
 
             public struct Pair : IAdder, BaseStep
             {
-                public int32 val;
+                public val: int32;
 
-                func IAdder.Combine(this&, &int32 a, mut &int32 b) -> int32
+                func IAdder.Combine(this&, a: &int32, b: mut &int32) -> int32
                 {
                     b = b + a;
-                    int32& ra = &a;
-                    int32 mut& rb = &b;
+                    let ra: int32& = &a;
+                    let rb: int32 mut& = &b;
                     return *ra + *rb;
                 }
 
-                public override func Step(this&, mut &int32 counter) -> int32
+                public override func Step(this&, counter: mut &int32) -> int32
                 {
                     counter = counter + 1;
                     return counter;
                 }
             }
 
-            public func DoubleAlias(&int32 x) -> int32
+            public func DoubleAlias(x: &int32) -> int32
             {
                 return x + x;
             }
 
-            public func MutatePair(mut &Pair p, int32 delta) -> int32
+            public func MutatePair(p: mut &Pair, delta: int32) -> int32
             {
                 p.val = p.val + delta;
                 return p.val + p.val;
@@ -926,22 +923,22 @@ public sealed class AliasAndReferenceCombinationsTests
 
             public func TestAll() -> int32
             {
-                mut int32 a = 3;
-                mut int32 b = 4;
-                mut Pair p = new Pair { val = 10 };
+                let mut a: int32 = 3;
+                let mut b: int32 = 4;
+                let mut p: Pair = new Pair { val = 10 };
 
-                func(int32&) -> int32 fnSyntax = DoubleAlias;
-                Function<int32, int32&> fnStruct = DoubleAlias;
-                func(int32 mut&, int32&) -> int32 lambda = (mut &int32 dst, &int32 src) -> int32 =>
+                let fnSyntax: func(int32&) -> int32 = DoubleAlias;
+                let fnStruct: Function<int32, int32&> = DoubleAlias;
+                let lambda: func(int32 mut&, int32&) -> int32 = (dst: mut &int32, src: &int32) -> int32 =>
                 {
                     dst = dst + src;
                     return dst + src;
                 };
-                func(int32 mut&, int32&) -> int32 lambdaAbi = lambda;
+                let lambdaAbi: func(int32 mut&, int32&) -> int32 = lambda;
 
-                int32 d = fnSyntax(&a) + fnStruct(&a);
-                int32 m = MutatePair(&p, d);
-                int32 l = lambdaAbi(&b, &a);
+                let d: int32 = fnSyntax(&a) + fnStruct(&a);
+                let m: int32 = MutatePair(&p, d);
+                let l: int32 = lambdaAbi(&b, &a);
                 return m + l;
             }
             """;
@@ -956,37 +953,37 @@ public sealed class AliasAndReferenceCombinationsTests
         Assert.Equal("func(Pair mut&, int32) -> int32", mutateFn.Type.ToDisplayString(ctx));
 
         var invalidSource = CompilerTestBed.FullPrelude + """
-            public interface Addition<TResult, TRight>
+            public trait Addition<TResult, TRight>
             {
                 [OperatorFunction("Addition")]
-                func Add(this, TRight rhs) -> TResult;
+                func Add(this, rhs: TRight) -> TResult;
             }
 
             public extension int32 : Addition<int32, int32>
             {
-                func Addition.Add(this, int32 rhs) -> int32 { return this; }
+                func Addition.Add(this, rhs: int32) -> int32 { return this; }
             }
 
             public struct NoCopy : Move
             {
-                public int32 id;
+                public id: int32;
             }
 
-            public func TakeByAlias(&int32 x) -> int32 { return x + x; }
-            public func BadWrite(&int32 x) -> () { x = 5; }
-            public func BadMove(&NoCopy x) -> NoCopy { return x; }
-            public func BadUnsafe(*int32 x) -> int32 { return x; }
-            public func BadFuncType(func(&int32) -> int32 f) -> int32 { return 0; }
+            public func TakeByAlias(x: &int32) -> int32 { return x + x; }
+            public func BadWrite(x: &int32) -> () { x = 5; }
+            public func BadMove(x: &NoCopy) -> NoCopy { return x; }
+            public func BadUnsafe(x: *int32) -> int32 { return x; }
+            public func BadFuncType(f: func(&int32) -> int32) -> int32 { return 0; }
 
             public struct DupOverload
             {
-                public func Hit(int32& x) -> () {}
-                public func Hit(&int32 x) -> () {}
+                public func Hit(x: int32&) -> () {}
+                public func Hit(x: &int32) -> () {}
             }
 
             public func BadCall() -> int32
             {
-                int32 v = 7;
+                let v: int32 = 7;
                 return TakeByAlias(v);
             }
             """;

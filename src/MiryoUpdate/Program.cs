@@ -154,14 +154,18 @@ internal static class Program
 /// <summary>
 /// Binary manifest (~/.maho/bin/manifest.json) describing miryo and updater utilities.
 /// </summary>
+[JsonSourceGenerationOptions(WriteIndented = true)]
+[JsonSerializable(typeof(BinManifest))]
+internal partial class MiryoUpdateJsonContext : JsonSerializerContext
+{
+}
+
 public sealed record BinManifest(
     [property: JsonPropertyName("version")] string Version,
     [property: JsonPropertyName("miryo")] string Miryo,
     [property: JsonPropertyName("miryoUpdate")] string MiryoUpdate,
     [property: JsonPropertyName("channel")] string Channel)
 {
-    private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
-
     /// <summary>
     /// Loads a <see cref="BinManifest"/> from <paramref name="path"/>, returning defaults if missing or invalid.
     /// </summary>
@@ -172,7 +176,7 @@ public sealed record BinManifest(
         if (!File.Exists(path))
             return new BinManifest("1.0.0", "miryo", "miryo-update", "stable");
         string json = File.ReadAllText(path);
-        return JsonSerializer.Deserialize<BinManifest>(json, JsonOptions)
+        return JsonSerializer.Deserialize(json, MiryoUpdateJsonContext.Default.BinManifest)
             ?? new BinManifest("1.0.0", "miryo", "miryo-update", "stable");
     }
 
@@ -185,6 +189,6 @@ public sealed record BinManifest(
         string? dir = Path.GetDirectoryName(path);
         if (!string.IsNullOrEmpty(dir))
             Directory.CreateDirectory(dir);
-        File.WriteAllText(path, JsonSerializer.Serialize(this, JsonOptions));
+        File.WriteAllText(path, JsonSerializer.Serialize(this, MiryoUpdateJsonContext.Default.BinManifest));
     }
 }

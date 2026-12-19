@@ -1,0 +1,65 @@
+namespace Std;
+
+[IntrinsicType("Int8")]
+public struct Int8 : Addition<Int8, Int8>,
+              Subtraction<Int8, Int8>,
+              Multiplication<Int8, Int8>,
+              Division<Int8, Int8>,
+              Remainder<Int8, Int8>,
+              BitwiseAnd<Int8, Int8>,
+              BitwiseOr<Int8, Int8>,
+              BitwiseXor<Int8, Int8>,
+              LeftShift<Int8, Int8>,
+              RightShift<Int8, Int8>,
+              Equality<Bool, Int8>,
+              Inequality<Bool, Int8>,
+              LessThan<Bool, Int8>,
+              LessThanOrEqual<Bool, Int8>,
+              GreaterThan<Bool, Int8>,
+              GreaterThanOrEqual<Bool, Int8>,
+              UnaryNegation<Int8>,
+              UnaryPositive<Int8>,
+              BitwiseNot<Int8>
+{
+    [IntrinsicFunction("Int8.Add(Int8, Int8)")]
+    func Addition.Add(this, rhs: Int8) -> Int8;
+    [IntrinsicFunction("Int8.Subtract(Int8, Int8)")]
+    func Subtraction.Subtract(this, rhs: Int8) -> Int8;
+    [IntrinsicFunction("Int8.Multiply(Int8, Int8)")]
+    func Multiplication.Multiply(this, rhs: Int8) -> Int8;
+    [IntrinsicFunction("Int8.Divide(Int8, Int8)")]
+    func Division.Divide(this, rhs: Int8) -> Int8;
+    [IntrinsicFunction("Int8.Remainder(Int8, Int8)")]
+    func Remainder.Remainder(this, rhs: Int8) -> Int8;
+    [IntrinsicFunction("Int8.BitwiseAnd(Int8, Int8)")]
+    func BitwiseAnd.BitwiseAnd(this, rhs: Int8) -> Int8;
+    [IntrinsicFunction("Int8.BitwiseOr(Int8, Int8)")]
+    func BitwiseOr.BitwiseOr(this, rhs: Int8) -> Int8;
+    [IntrinsicFunction("Int8.BitwiseXor(Int8, Int8)")]
+    func BitwiseXor.BitwiseXor(this, rhs: Int8) -> Int8;
+    [IntrinsicFunction("Int8.LeftShift(Int8, Int8)")]
+    func LeftShift.LeftShift(this, rhs: Int8) -> Int8;
+    [IntrinsicFunction("Int8.RightShift(Int8, Int8)")]
+    func RightShift.RightShift(this, rhs: Int8) -> Int8;
+    [IntrinsicFunction("Int8.Equality(Int8, Int8)")]
+    func Equality.Equality(this, rhs: Int8) -> Bool;
+    [IntrinsicFunction("Int8.Inequality(Int8, Int8)")]
+    func Inequality.Inequality(this, rhs: Int8) -> Bool;
+    [IntrinsicFunction("Int8.LessThan(Int8, Int8)")]
+    func LessThan.LessThan(this, rhs: Int8) -> Bool;
+    [IntrinsicFunction("Int8.LessThanOrEqual(Int8, Int8)")]
+    func LessThanOrEqual.LessThanOrEqual(this, rhs: Int8) -> Bool;
+    [IntrinsicFunction("Int8.GreaterThan(Int8, Int8)")]
+    func GreaterThan.GreaterThan(this, rhs: Int8) -> Bool;
+    [IntrinsicFunction("Int8.GreaterThanOrEqual(Int8, Int8)")]
+    func GreaterThanOrEqual.GreaterThanOrEqual(this, rhs: Int8) -> Bool;
+    [IntrinsicFunction("Int8.UnaryNegation(Int8)")]
+    func UnaryNegation.Negate(this) -> Int8;
+    [IntrinsicFunction("Int8.UnaryPositive(Int8)")]
+    func UnaryPositive.Positive(this) -> Int8;
+    [IntrinsicFunction("Int8.BitwiseNot(Int8)")]
+    func BitwiseNot.BitwiseNot(this) -> Int8;
+
+    [IntrinsicFunction("Int8.<i8>")]
+    public literal i8(v: int);
+}

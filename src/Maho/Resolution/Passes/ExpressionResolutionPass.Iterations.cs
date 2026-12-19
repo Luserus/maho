@@ -338,7 +338,7 @@ internal sealed partial class ExpressionResolutionPass
     }
 
     /// <summary>
-    /// Searches direct base types and hierarchy/extension conformances of <paramref name="targetType"/> for an iteration interface
+    /// Searches direct base types and hierarchy/extension conformances of <paramref name="targetType"/> for an iteration trait
     /// in <paramref name="candidates"/> and extracts the type argument at <paramref name="argIndex"/>.
     /// </summary>
     /// <param name="targetType">The concrete collection or iterator type.</param>
@@ -362,7 +362,7 @@ internal sealed partial class ExpressionResolutionPass
         {
             foreach (var b in baseTypes)
             {
-                if (TryExtractGenericInterfaceArg(b, cand.InterfaceHandle, typeArgs, argIndex, out itemType))
+                if (TryExtractGenericTraitArg(b, cand.TraitHandle, typeArgs, argIndex, out itemType))
                     return true;
             }
         }
@@ -370,7 +370,7 @@ internal sealed partial class ExpressionResolutionPass
         if (targetHandle is { } rawHandle)
         {
             var normalizedHandle = context.UnwrapAlias(rawHandle);
-            List<InterfaceConformance> conformances = [];
+            List<TraitConformance> conformances = [];
             CollectTypeHierarchyConformances(normalizedHandle, conformances);
 
             foreach (var cand in candidates)
@@ -380,8 +380,8 @@ internal sealed partial class ExpressionResolutionPass
                     if (conf.Accessibility == Accessibility.Internal && conf.ModuleProjectId != context.ProjectId)
                         continue;
 
-                    if (conf.InterfaceHandle != cand.InterfaceHandle &&
-                        !TypeRef.IsSubtypeOf(conf.InterfaceHandle, cand.InterfaceHandle, context))
+                    if (conf.TraitHandle != cand.TraitHandle &&
+                        !TypeRef.IsSubtypeOf(conf.TraitHandle, cand.TraitHandle, context))
                     {
                         continue;
                     }
@@ -393,7 +393,7 @@ internal sealed partial class ExpressionResolutionPass
                             continue;
                     }
 
-                    if (TryExtractGenericInterfaceArg(conf.InterfaceType, cand.InterfaceHandle, effectiveSubst, argIndex, out itemType))
+                    if (TryExtractGenericTraitArg(conf.TraitType, cand.TraitHandle, effectiveSubst, argIndex, out itemType))
                         return true;
                 }
             }
@@ -404,11 +404,11 @@ internal sealed partial class ExpressionResolutionPass
     }
 
     /// <summary>
-    /// Walks <paramref name="targetHandle"/> and its non-interface base types recursively, collecting all registered conformances into <paramref name="destination"/>.
+    /// Walks <paramref name="targetHandle"/> and its non-trait base types recursively, collecting all registered conformances into <paramref name="destination"/>.
     /// </summary>
     /// <param name="targetHandle">The starting concrete type symbol handle.</param>
-    /// <param name="destination">The list receiving discovered <see cref="InterfaceConformance"/> entries.</param>
-    private void CollectTypeHierarchyConformances(SymbolHandle targetHandle, List<InterfaceConformance> destination)
+    /// <param name="destination">The list receiving discovered <see cref="TraitConformance"/> entries.</param>
+    private void CollectTypeHierarchyConformances(SymbolHandle targetHandle, List<TraitConformance> destination)
     {
         var visited = new HashSet<SymbolHandle>();
         Walk(targetHandle);
@@ -427,7 +427,7 @@ internal sealed partial class ExpressionResolutionPass
                 if (b.Handle is { } bh)
                 {
                     var unwrapped = context.UnwrapAlias(bh);
-                    if (context.GetTypeSymbol(unwrapped) is not { TypeKind: TypeKind.Interface })
+                    if (context.GetTypeSymbol(unwrapped) is not { TypeKind: TypeKind.Trait })
                         Walk(unwrapped);
                 }
             }
@@ -474,26 +474,26 @@ internal sealed partial class ExpressionResolutionPass
     }
 
     /// <summary>
-    /// Recursively traverses an interface reference and its base interfaces to extract the generic argument at <paramref name="argIndex"/>
-    /// for <paramref name="targetInterfaceHandle"/>.
+    /// Recursively traverses an trait reference and its base traits to extract the generic argument at <paramref name="argIndex"/>
+    /// for <paramref name="targetTraitHandle"/>.
     /// </summary>
-    /// <param name="ifaceRef">The starting interface type reference.</param>
-    /// <param name="targetInterfaceHandle">The target interface symbol handle to match.</param>
+    /// <param name="ifaceRef">The starting trait type reference.</param>
+    /// <param name="targetTraitHandle">The target trait symbol handle to match.</param>
     /// <param name="typeArgs">Active generic parameter substitutions.</param>
     /// <param name="argIndex">Zero-based index of the generic type argument to extract.</param>
     /// <param name="extracted">Receives the extracted generic argument type if found.</param>
-    /// <param name="visited">Cycle-detection set of visited interface handles.</param>
-    /// <returns><see langword="true"/> if the target interface argument was found; otherwise <see langword="false"/>.</returns>
-    private bool TryExtractGenericInterfaceArg(
+    /// <param name="visited">Cycle-detection set of visited trait handles.</param>
+    /// <returns><see langword="true"/> if the target trait argument was found; otherwise <see langword="false"/>.</returns>
+    private bool TryExtractGenericTraitArg(
         TypeRef ifaceRef,
-        SymbolHandle targetInterfaceHandle,
+        SymbolHandle targetTraitHandle,
         Dictionary<SymbolHandle, TypeRef> typeArgs,
         int argIndex,
         out TypeRef extracted,
         HashSet<SymbolHandle>? visited = null)
     {
         var effMatch = typeArgs.Count > 0 ? SubstituteTypeRef(ifaceRef, typeArgs) : ifaceRef;
-        if (effMatch.Handle == targetInterfaceHandle &&
+        if (effMatch.Handle == targetTraitHandle &&
             effMatch.SpecialType is GenericSemanticType gst &&
             gst.TypeArguments.Count > argIndex)
         {
@@ -502,7 +502,7 @@ internal sealed partial class ExpressionResolutionPass
         }
 
         if (effMatch.Handle is { } subHandle &&
-            context.GetTypeSymbol(subHandle) is { TypeKind: TypeKind.Interface } subIface)
+            context.GetTypeSymbol(subHandle) is { TypeKind: TypeKind.Trait } subIface)
         {
             visited ??= [];
             if (!visited.Add(subHandle))
@@ -520,7 +520,7 @@ internal sealed partial class ExpressionResolutionPass
 
             foreach (var baseRef in subIface.BaseTypes)
             {
-                if (TryExtractGenericInterfaceArg(baseRef, targetInterfaceHandle, subArgs, argIndex, out extracted, visited))
+                if (TryExtractGenericTraitArg(baseRef, targetTraitHandle, subArgs, argIndex, out extracted, visited))
                     return true;
             }
         }

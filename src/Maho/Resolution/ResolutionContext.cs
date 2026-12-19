@@ -11,7 +11,7 @@ namespace Maho.Resolution;
 
 internal sealed partial class ResolutionContext
 {
-    public IReadOnlyList<SyntaxTree> SyntaxTrees { get; }
+    public IReadOnlyList<SyntaxTree> SyntaxTrees { get; internal set; }
     public ResolvedTree ResolvedTree { get; }
     public DiagnosticsManager Diagnostics { get; }
 
@@ -31,6 +31,14 @@ internal sealed partial class ResolutionContext
     public List<FieldSymbol> FieldSymbols { get; } = [];
     public List<ExtensionSymbol> ExtensionSymbols { get; } = [];
     public List<SymbolHandle> StaticConstructors { get; } = [];
+    public HashSet<SymbolHandle> ConstructorMethods { get; } = [];
+
+    /// <summary> Registers a resolved constructor implementing method (<see cref="OperatorKind.Constructor"/> or <see cref="OperatorKind.ManagedConstructor"/>). </summary>
+    internal void RegisterConstructorMethod(SymbolHandle methodHandle) => ConstructorMethods.Add(methodHandle);
+
+    /// <summary> Returns whether <paramref name="method"/> is a registered <c>Constructor</c> or <c>ManagedConstructor</c> method. </summary>
+    internal static bool IsConstructorMethod(ResolutionContext context, MethodSymbol method) =>
+        context.ConstructorMethods.Contains(GetHandle(method));
     public SymbolHandle? EntryPoint { get; internal set; }
     public List<ParameterSymbol> ParameterSymbols { get; } = [];
     private readonly List<LocalVariableSymbol> standaloneLocalVariables = [];
@@ -47,8 +55,11 @@ internal sealed partial class ResolutionContext
     public List<MacroSymbol> MacroSymbols { get; } = [];
     public List<ProcMacroSymbol> ProcMacroSymbols { get; } = [];
     internal Macros.IProcMacroEvaluator? ProcMacroEvaluator { get; set; }
+    internal bool IsPhase1Staging { get; init; }
+    internal bool IsMetadataOnly { get; init; }
     public HashSet<string> DeriveHelperAttributes { get; } = new(StringComparer.Ordinal);
     public List<EnumVariantSymbol> EnumVariantSymbols { get; } = [];
+    public List<UnionVariantSymbol> UnionVariantSymbols { get; } = [];
 
     public SymbolSink SinkSymbols { get; } = new();
     private readonly List<LocalVariableSymbol> sinkLocalVariables = [];
@@ -60,6 +71,7 @@ internal sealed partial class ResolutionContext
     private readonly Dictionary<SymbolHandle, Symbol> sinkSymbolsByHandle = [];
     private int sinkID = -1;
     private int enumVariantID;
+    private int unionVariantID;
 
     /// <summary>
     /// Gets or sets the file path of the syntax tree currently being processed by the resolver.
@@ -242,6 +254,78 @@ internal sealed partial class ResolutionContext
     public bool TryGetOwnershipFacts(SymbolHandle handle, out OwnershipFacts? facts) =>
         ownershipFacts.TryGetValue(handle, out facts);
 
+    /// <summary> Evicts all cached per-node and per-callable semantic state belonging to an old function/method body span. </summary>
+    internal void ClearCallableBodyState(SymbolHandle callableHandle, SourceText oldSource, TextSpan oldBodySpan, string filePath)
+    {
+        ResolvedTree.RemoveInSpan(oldSource, oldBodySpan);
+        Diagnostics.RemoveInSpan(oldSource, oldBodySpan);
+        controlFlowGraphs.Remove(callableHandle);
+        ownershipFacts.Remove(callableHandle);
+
+        RemoveExpressionsInSpan(expressionTypes, oldSource, oldBodySpan);
+        if (treeExpressionTypes.TryGetValue(filePath, out var perTreeExprs))
+            RemoveExpressionsInSpan(perTreeExprs, oldSource, oldBodySpan);
+
+        RemoveNodesInSpan(SyntaxScopes, oldSource, oldBodySpan);
+        RemoveNodesInSpan(nodeSyntaxContexts, oldSource, oldBodySpan);
+        RemoveExpressionsInSpan(literalInfos, oldSource, oldBodySpan);
+        if (treeLiteralInfos.TryGetValue(filePath, out var perTreeLits))
+            RemoveExpressionsInSpan(perTreeLits, oldSource, oldBodySpan);
+        RemoveExpressionsInSpan(constantValues, oldSource, oldBodySpan);
+        if (treeNodeSymbols.TryGetValue(filePath, out var perTreeSyms))
+            RemoveNodesInSpan(perTreeSyms, oldSource, oldBodySpan);
+    }
+
+    private static void RemoveExpressionsInSpan<TKey, TValue>(Dictionary<TKey, TValue> dict, SourceText source, TextSpan bodySpan)
+        where TKey : Expression
+    {
+        if (dict.Count == 0)
+            return;
+
+        List<TKey>? toRemove = null;
+        foreach (var key in dict.Keys)
+        {
+            if (ReferenceEquals(key.GetSource(), source) &&
+                key.GetSpan() is { } span &&
+                span.Start >= bodySpan.Start &&
+                span.End <= bodySpan.End)
+            {
+                toRemove ??= [];
+                toRemove.Add(key);
+            }
+        }
+        if (toRemove is not null)
+        {
+            foreach (var key in toRemove)
+                dict.Remove(key);
+        }
+    }
+
+    private static void RemoveNodesInSpan<TKey, TValue>(Dictionary<TKey, TValue> dict, SourceText source, TextSpan bodySpan)
+        where TKey : SyntaxNode
+    {
+        if (dict.Count == 0)
+            return;
+
+        List<TKey>? toRemove = null;
+        foreach (var key in dict.Keys)
+        {
+            if (ReferenceEquals(key.GetSource(), source) &&
+                key.GetSpan() is { } span &&
+                span.Start >= bodySpan.Start &&
+                span.End <= bodySpan.End)
+            {
+                toRemove ??= [];
+                toRemove.Add(key);
+            }
+        }
+        if (toRemove is not null)
+        {
+            foreach (var key in toRemove)
+                dict.Remove(key);
+        }
+    }
+
     /// <summary> Associates a syntax node with its macro hygiene <see cref="SyntaxContextId"/>. </summary>
     public void RegisterSyntaxContext(SyntaxNode node, SyntaxContextId syntaxContext) => nodeSyntaxContexts[node] = syntaxContext;
 
@@ -284,18 +368,40 @@ internal sealed partial class ResolutionContext
     /// <summary> Compilation options governing recursion limits and diagnostics. </summary>
     public CompilationOptions Options { get; }
 
-    /// <summary> Canonical PascalCase module symbol identity for this compilation. </summary>
+    /// <summary> Set to <see langword="true"/> when compilation reaches or instantiates managed runtime types, boxing, or GC refs. </summary>
+    public bool UsesManagedRuntime { get; internal set; }
+
+    /// <summary> Callables whose bodies or signatures perform managed allocations, boxing, or managed operations. </summary>
+    private readonly HashSet<SymbolHandle> managedCallables = [];
+
+    /// <summary> Records that <paramref name="callableHandle"/> performs managed allocations, boxing, or class operations. </summary>
+    internal void MarkCallableUsesManaged(SymbolHandle callableHandle)
+    {
+        if (callableHandle != default)
+            managedCallables.Add(callableHandle);
+    }
+
+    /// <summary> Returns whether <paramref name="callableHandle"/> was recorded as executing managed operations. </summary>
+    internal bool DoesCallableUseManaged(SymbolHandle callableHandle) =>
+        callableHandle != default && managedCallables.Contains(callableHandle);
+
+    /// <summary> Canonical PascalCase module symbol identity for this compilation (internal metadata; not an implicit source qualifier). </summary>
     public string ModuleName { get; }
 
-    /// <summary> Imported modules grouped by canonical module name (non-clashing with lexical/namespace tables). </summary>
+    /// <summary> Direct referenced projects exposed in the global namespace (unaliased or explicitly aliased with <c>global</c>). </summary>
+    internal IReadOnlyList<ResolutionContext> UnaliasedReferencedProjects => unaliasedReferencedProjects;
+    private readonly List<ResolutionContext> unaliasedReferencedProjects = [];
+    private readonly List<ResolutionContext> exportedUnaliasedReferencedProjects = [];
+
+    /// <summary> Imported modules grouped by canonical module name (internal metadata; not an implicit source qualifier). </summary>
     public Dictionary<string, List<ModuleSymbol>> ModulesByName { get; } = new(StringComparer.Ordinal);
 
-    /// <summary> Imported modules keyed by explicit compiler reference alias for <c>extern using</c>. </summary>
+    /// <summary> Imported modules keyed by explicit compiler reference alias for <c>extern alias</c>. </summary>
     public Dictionary<string, ModuleSymbol> ExternAliasesByName { get; } = new(StringComparer.Ordinal);
 
-    /// <summary> Scoped interface conformances declared within this compilation module. </summary>
-    public List<InterfaceConformance> Conformances { get; } = [];
-    private readonly Dictionary<SymbolHandle, List<InterfaceConformance>> conformancesByTarget = [];
+    /// <summary> Scoped trait conformances declared within this compilation module. </summary>
+    public List<TraitConformance> Conformances { get; } = [];
+    private readonly Dictionary<SymbolHandle, List<TraitConformance>> conformancesByTarget = [];
     private int nextConformanceSerial;
 
     private static int nextProjectId = 1;
@@ -337,6 +443,18 @@ internal sealed partial class ResolutionContext
         symbol.ProjectId = ProjectId;
         return symbol;
     }
+
+    /// <summary>Optional opt-in profiler collecting per-pass and sub-stage timings when <see cref="CompilationOptions.Profile"/> is enabled.</summary>
+    internal CompilationProfiler? Profiler { get; set; }
+
+    /// <summary>Cached per-file signature and callable body fingerprints for signature-based incremental body re-resolution.</summary>
+    internal Dictionary<string, Incremental.FileFingerprint>? FileFingerprints { get; set; }
+
+    /// <summary>Maps eligible callable keys to their live symbol handles for surgical body re-resolution.</summary>
+    internal Dictionary<Incremental.CallableBodyKey, SymbolHandle>? CallableBodyHandles { get; set; }
+
+    /// <summary>Module-level attributes collected from <c>[module: ...]</c> lists across all compilation units.</summary>
+    internal List<(AttributeApplication Application, Scope Scope)> ModuleAttributes { get; } = [];
 
     private int attributeID;
     private int nestedAttributeID;
@@ -413,6 +531,7 @@ internal sealed partial class ResolutionContext
             MacroSymbols.AddRange(baseContext.MacroSymbols);
             ProcMacroSymbols.AddRange(baseContext.ProcMacroSymbols);
             EnumVariantSymbols.AddRange(baseContext.EnumVariantSymbols);
+            UnionVariantSymbols.AddRange(baseContext.UnionVariantSymbols);
             ExtensionSymbols.AddRange(baseContext.ExtensionSymbols);
         }
 
@@ -425,6 +544,11 @@ internal sealed partial class ResolutionContext
 
         if (baseContext is not null)
         {
+            if (referencedProjects is null)
+            {
+                unaliasedReferencedProjects.AddRange(baseContext.unaliasedReferencedProjects);
+                exportedUnaliasedReferencedProjects.AddRange(baseContext.exportedUnaliasedReferencedProjects);
+            }
             foreach (var (k, v) in baseContext.ModulesByName)
                 ModulesByName[k] = [.. v];
             foreach (var (k, v) in baseContext.ExternAliasesByName)
@@ -448,6 +572,7 @@ internal sealed partial class ResolutionContext
         macroID = MacroSymbols.Count;
         procMacroID = ProcMacroSymbols.Count;
         enumVariantID = EnumVariantSymbols.Count;
+        unionVariantID = UnionVariantSymbols.Count;
         extensionID = ExtensionSymbols.Count;
 
         ResolvedTree.OnReferenceAdded = (syntax, symbol) =>
@@ -468,48 +593,125 @@ internal sealed partial class ResolutionContext
     }
 
     /// <summary>
-    /// Merges namespaces, imports global scopes, registers module aliases, and inherits derive helper attributes from all referenced projects.
+    /// Partitions referenced projects into global-visible (<c>global</c> or unaliased) vs. isolated extern aliases,
+    /// merges global namespaces, registers module metadata, and inherits derive helper attributes.
     /// </summary>
     private void InitializeProjectReferences()
     {
         for (int i = 0; i < ReferencedProjects.Count; i++)
         {
             var project = ReferencedProjects[i];
-            MergeNamespaceTrie(GlobalNamespace, project.GlobalNamespace);
-
-            if (!GlobalScope.ImportedScopes.Contains(project.GlobalScope))
-                GlobalScope.ImportedScopes.Add(project.GlobalScope);
-
-            string? alias = null;
+            string? aliasSpec = null;
             if (Options.ReferencedAliases is { Count: > 0 } && i < Options.ReferencedAliases.Count &&
                 !string.IsNullOrWhiteSpace(Options.ReferencedAliases[i]))
             {
-                alias = Options.ReferencedAliases[i];
+                aliasSpec = Options.ReferencedAliases[i];
             }
             else if (i < Options.ReferencedProjects.Count)
             {
-                CompilationOptions.ParseProjectReferenceSpec(Options.ReferencedProjects[i], out alias, out _);
+                CompilationOptions.ParseProjectReferenceSpec(Options.ReferencedProjects[i], out aliasSpec, out _);
             }
 
-            var moduleSym = new ModuleSymbol(new SymbolID(i), GlobalScope, project.ModuleName, alias, project);
+            bool isExported = Options.ReferencedExports is { Count: > 0 } && i < Options.ReferencedExports.Count && Options.ReferencedExports[i];
+
+            var (includeInGlobal, customAliases) = ParseProjectAliases(aliasSpec);
+            if (includeInGlobal)
+            {
+                if (!unaliasedReferencedProjects.Contains(project))
+                    unaliasedReferencedProjects.Add(project);
+
+                if (isExported && !exportedUnaliasedReferencedProjects.Contains(project))
+                    exportedUnaliasedReferencedProjects.Add(project);
+            }
+
+            var defaultSym = new ModuleSymbol(new SymbolID(i), GlobalScope, project.ModuleName, customAliases.FirstOrDefault(), project);
             if (!ModulesByName.TryGetValue(project.ModuleName, out var list))
             {
                 list = [];
                 ModulesByName[project.ModuleName] = list;
             }
-            list.Add(moduleSym);
+            list.Add(defaultSym);
 
-            if (!string.IsNullOrWhiteSpace(alias))
-                ExternAliasesByName[alias] = moduleSym;
+            foreach (var customAlias in customAliases)
+            {
+                var aliasSym = customAliases.Count == 1
+                    ? defaultSym
+                    : new ModuleSymbol(new SymbolID(i), GlobalScope, project.ModuleName, customAlias, project);
+                ExternAliasesByName[customAlias] = aliasSym;
+            }
 
             foreach (var dh in project.DeriveHelperAttributes)
                 DeriveHelperAttributes.Add(dh);
         }
+
+        // Import global symbols and namespaces from direct unaliased references and transitively exported references
+        foreach (var visibleMod in GetGlobalModules())
+        {
+            if (ReferenceEquals(visibleMod, this))
+                continue;
+
+            MergeNamespaceTrieFiltered(GlobalNamespace, visibleMod.GlobalNamespace, visibleMod.ProjectId);
+
+            if (!GlobalScope.ImportedScopes.Contains(visibleMod.GlobalScope))
+                GlobalScope.ImportedScopes.Add(visibleMod.GlobalScope);
+
+            foreach (var dh in visibleMod.DeriveHelperAttributes)
+                DeriveHelperAttributes.Add(dh);
+        }
+    }
+
+    /// <summary>
+    /// Splits a project reference alias specification (e.g. <c>LibOne</c>, <c>global</c>, or <c>global,LibOne</c>)
+    /// into whether it contributes to <c>global::</c> and its custom <c>extern alias</c> identifiers.
+    /// </summary>
+    private static (bool IncludeInGlobal, List<string> CustomAliases) ParseProjectAliases(string? aliasSpec)
+    {
+        if (string.IsNullOrWhiteSpace(aliasSpec))
+            return (true, []);
+
+        bool includeInGlobal = false;
+        var customAliases = new List<string>();
+        foreach (var raw in aliasSpec.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            if (string.Equals(raw, "global", StringComparison.Ordinal))
+                includeInGlobal = true;
+            else
+                customAliases.Add(raw);
+        }
+
+        return (includeInGlobal, customAliases);
     }
 
     /// <summary> Returns <see langword="true"/> if <paramref name="s"/> represents a type, nested type, generic parameter, or alias symbol. </summary>
     internal static bool IsTypeSymbol(Symbol s) =>
         s is TypeSymbol or NestedTypeSymbol or GenericParameterSymbol or AliasSymbol;
+
+    /// <summary>
+    /// Enumerates this context and global-visible referenced project contexts in breadth-first order without duplicates.
+    /// Direct unaliased references are always visited, while deeper dependencies are followed only across <c>Export: true</c> edges.
+    /// </summary>
+    internal IEnumerable<ResolutionContext> GetGlobalModules()
+    {
+        var visited = new HashSet<int>();
+        var queue = new Queue<ResolutionContext>();
+        if (visited.Add(ProjectId))
+            queue.Enqueue(this);
+
+        while (queue.Count > 0)
+        {
+            var cur = queue.Dequeue();
+            yield return cur;
+            var edges = ReferenceEquals(cur, this)
+                ? cur.unaliasedReferencedProjects
+                : cur.exportedUnaliasedReferencedProjects;
+
+            foreach (var dep in edges)
+            {
+                if (visited.Add(dep.ProjectId))
+                    queue.Enqueue(dep);
+            }
+        }
+    }
 
     /// <summary> Enumerates this context and all transitively referenced project contexts in breadth-first order without duplicates. </summary>
     internal IEnumerable<ResolutionContext> GetAllModules()
@@ -532,7 +734,7 @@ internal sealed partial class ResolutionContext
     }
 
     /// <summary>
-    /// Resolves a module scope qualifier token (such as <c>global</c>, an <c>extern using</c> alias, or a module name) to matching target module contexts.
+    /// Resolves a module scope qualifier token (<c>global</c> or an active <c>extern alias</c>) to matching target module contexts.
     /// </summary>
     /// <param name="qualifier">The qualifier token preceding <c>::</c>.</param>
     /// <param name="scope">The lexical scope where the qualified reference appears.</param>
@@ -543,24 +745,14 @@ internal sealed partial class ResolutionContext
         if (qualifier.MatchingKind == MatchingKeywordKind.Global)
         {
             isGlobalSelf = true;
-            return [.. GetAllModules()];
+            return [.. GetGlobalModules()];
         }
 
         isGlobalSelf = false;
         if (scope.TryLookupExternAlias(qualifier.Value, out var aliasedModule))
             return [aliasedModule.SourceContext];
 
-        var list = new List<ResolutionContext>();
-        if (!string.IsNullOrEmpty(ModuleName) && string.Equals(qualifier.Value, ModuleName, StringComparison.Ordinal))
-            list.Add(this);
-
-        if (ModulesByName.TryGetValue(qualifier.Value, out var matchingModules))
-        {
-            foreach (var m in matchingModules)
-                list.Add(m.SourceContext);
-        }
-
-        return list;
+        return [];
     }
 
     /// <summary>
@@ -658,7 +850,7 @@ internal sealed partial class ResolutionContext
     }
 
     /// <summary> Returns <see langword="true"/> if <paramref name="handle"/> (after unwrapping aliases) refers to <c>Layout</c>, <c>Sized</c>, or <c>Unsized</c>. </summary>
-    internal bool IsBuiltInLayoutInterface(SymbolHandle handle)
+    internal bool IsBuiltInLayoutTrait(SymbolHandle handle)
     {
         handle = UnwrapAlias(handle);
         return (DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Layout, out var layoutH) && handle == layoutH) ||
@@ -671,7 +863,7 @@ internal sealed partial class ResolutionContext
         context.GetSymbol(targetHandle)?.Name.ToString() ?? "generic type";
 
     /// <summary>
-    /// Validates layout bounds (<c>Sized</c>/<c>Unsized</c>), <c>This</c> conformance, lifetime outlives bounds, and interface constraints for concrete or generic type arguments supplied to <paramref name="targetHandle"/>.
+    /// Validates layout bounds (<c>Sized</c>/<c>Unsized</c>), <c>This</c> conformance, lifetime outlives bounds, and trait constraints for concrete or generic type arguments supplied to <paramref name="targetHandle"/>.
     /// </summary>
     /// <param name="targetHandle">The generic type, function, method, or alias being instantiated.</param>
     /// <param name="argSyntaxes">The syntax nodes of the supplied type arguments.</param>
@@ -758,12 +950,25 @@ internal sealed partial class ResolutionContext
                 continue;
             }
 
-            if (gp.ParameterKind is not (GenericParameterKind.Type or GenericParameterKind.This))
+            if (gp.ParameterKind != GenericParameterKind.Type)
                 continue;
 
             var argType = resolvedArgs[i];
             if (argType.IsError || argType.IsUnresolved)
                 continue;
+
+            if (ContainsAnyGenericParameter(this, argType, out var anyParamName))
+            {
+                if (reportDiagnostics)
+                {
+                    Diagnostics.ReportInvalidAnyGenericParameterUsage(
+                        GetArgSpan(i),
+                        anyParamName,
+                        $"as argument for type generic parameter '{gp.Name}' of '{targetName}'",
+                        GetArgSource(i));
+                }
+                continue;
+            }
 
             if (gp.RequiresSized(this) && !argType.IsSized(this))
             {
@@ -795,80 +1000,80 @@ internal sealed partial class ResolutionContext
                 continue;
             }
 
-            if (gp.ParameterKind == GenericParameterKind.This &&
-                !isConformanceOrConstraintContext &&
-                targetSym is TypeSymbol { TypeKind: TypeKind.Interface } or NestedTypeSymbol { TypeKind: TypeKind.Interface })
+            if (gp.RequiresUnmanaged(this) && DeclarationResolutionPass.IsManagedType(this, argType))
             {
-                bool isOwnThisGp = argType.Handle is { } argGpH &&
-                    GetGenericParameterSymbol(argGpH) is { ParameterKind: GenericParameterKind.This } selfGp &&
-                    Equals(selfGp.GenericSymbol, targetSym);
-                if (!isOwnThisGp)
+                if (reportDiagnostics)
                 {
-                    var expectedIface = TypeRef.Generic(targetHandle, targetName, [.. resolvedArgs]);
-                    if (argType.Handle is { } argH2 && GetGenericParameterSymbol(argH2) is { } gpArg)
-                    {
-                        bool satisfied = false;
-                        foreach (var c in gpArg.Constraints)
-                        {
-                            if (c.Equals(expectedIface) ||
-                                (c.Handle is { } ch2 && DeclarationResolutionPass.SatisfiesConstraint(this, ch2, UnwrapAlias(targetHandle), [])))
-                            {
-                                satisfied = true;
-                                break;
-                            }
-                        }
-                        if (!satisfied && reportDiagnostics)
-                        {
-                            Diagnostics.ReportDefaultGenericConstraintViolation(
-                                GetArgSpan(i),
-                                gp.Name.Text,
-                                argType.ToDisplayString(this),
-                                expectedIface.ToDisplayString(this),
-                                GetArgSource(i));
-                        }
-                    }
-                    else
-                    {
-                        var thisLookup = ResolveInterfaceConformance(argType, expectedIface, explicitModuleQualifier: null, scope, containingFunction);
-                        if (thisLookup.Status == ConformanceLookupStatus.Found)
-                        {
-                            if (GetArgSite(i) is { } siteNode)
-                                ResolvedTree.AddConformance(siteNode, thisLookup.Conformance!);
-                        }
-                        else if (reportDiagnostics)
-                        {
-                            if (thisLookup.Status == ConformanceLookupStatus.Inaccessible)
-                            {
-                                Diagnostics.ReportInaccessibleInterfaceConformance(
-                                    GetArgSpan(i),
-                                    argType.ToDisplayString(this),
-                                    thisLookup.Conformance!.InterfaceType.ToDisplayString(this),
-                                    thisLookup.Conformance.Accessibility.ToString().ToLowerInvariant(),
-                                    GetArgSource(i));
-                            }
-                            else if (thisLookup.Status == ConformanceLookupStatus.Ambiguous)
-                            {
-                                var mods = thisLookup.AmbiguousCandidates!.Select(c => c.ModuleName).Distinct().ToList();
-                                Diagnostics.ReportAmbiguousInterfaceConformance(
-                                    GetArgSpan(i),
-                                    argType.ToDisplayString(this),
-                                    expectedIface.ToDisplayString(this),
-                                    mods,
-                                    GetArgSource(i));
-                            }
-                            else
-                            {
-                                Diagnostics.ReportThisGenericArgumentMismatch(
-                                    GetArgSpan(i),
-                                    gp.Name.Text,
-                                    targetName,
-                                    argType.ToDisplayString(this),
-                                    expectedIface.ToDisplayString(this),
-                                    GetArgSource(i));
-                            }
-                        }
-                    }
+                    Diagnostics.ReportGenericConstraintTypeCategoryViolation(
+                        GetArgSpan(i),
+                        argType.ToDisplayString(this),
+                        gp.Name.ToString(),
+                        targetName,
+                        KnownIntrinsics.Unmanaged,
+                        GetArgSource(i));
                 }
+                continue;
+            }
+
+            if (gp.RequiresStruct(this) && !DeclarationResolutionPass.IsStructTypeArgument(this, argType))
+            {
+                if (reportDiagnostics)
+                {
+                    Diagnostics.ReportGenericConstraintTypeCategoryViolation(
+                        GetArgSpan(i),
+                        argType.ToDisplayString(this),
+                        gp.Name.ToString(),
+                        targetName,
+                        KnownIntrinsics.Struct,
+                        GetArgSource(i));
+                }
+                continue;
+            }
+
+            if (gp.RequiresManaged(this))
+            {
+                if (DeclarationResolutionPass.ContainsManagedReference(this, argType))
+                {
+                    if (reportDiagnostics)
+                    {
+                        Diagnostics.ReportByRefTypeCannotBeStoredInField(
+                            GetArgSpan(i),
+                            argType.ToDisplayString(this),
+                            $"in 'Managed'-constrained generic argument '{gp.Name}' of '{targetName}'",
+                            GetArgSource(i));
+                    }
+                    continue;
+                }
+
+                if (!DeclarationResolutionPass.IsManagedType(this, argType))
+                {
+                    if (reportDiagnostics)
+                    {
+                        Diagnostics.ReportGenericConstraintTypeCategoryViolation(
+                            GetArgSpan(i),
+                            argType.ToDisplayString(this),
+                            gp.Name.ToString(),
+                            targetName,
+                            KnownIntrinsics.Managed,
+                            GetArgSource(i));
+                    }
+                    continue;
+                }
+            }
+
+            if (gp.HasExplicitClass && !DeclarationResolutionPass.IsClassTypeArgument(this, argType))
+            {
+                if (reportDiagnostics)
+                {
+                    Diagnostics.ReportGenericConstraintTypeCategoryViolation(
+                        GetArgSpan(i),
+                        argType.ToDisplayString(this),
+                        gp.Name.ToString(),
+                        targetName,
+                        KnownIntrinsics.Class,
+                        GetArgSource(i));
+                }
+                continue;
             }
 
             if (gp.Constraints.Count == 0 && gp.OutlivesLifetimes.Count == 0)
@@ -900,7 +1105,7 @@ internal sealed partial class ResolutionContext
                 if (constraint.IsError || constraint.IsUnresolved)
                     continue;
 
-                if (constraint.Handle is { } ch && IsBuiltInLayoutInterface(ch))
+                if (constraint.Handle is { } ch && IsBuiltInLayoutTrait(ch))
                     continue;
 
                 var effectiveConstraint = genericArgSubst.Count > 0 ? constraint.Substitute(genericArgSubst) : constraint;
@@ -919,10 +1124,10 @@ internal sealed partial class ResolutionContext
                         break;
 
                     case GenericConstraintCheckStatus.Inaccessible when reportDiagnostics:
-                        Diagnostics.ReportInaccessibleInterfaceConformance(
+                        Diagnostics.ReportInaccessibleTraitConformance(
                             GetArgSpan(i),
                             TypeRef.UnwrapConformance(argType).ToDisplayString(this),
-                            check.Conformance!.InterfaceType.ToDisplayString(this),
+                            check.Conformance!.TraitType.ToDisplayString(this),
                             check.Conformance.Accessibility.ToString().ToLowerInvariant(),
                             GetArgSource(i));
                         break;
@@ -930,7 +1135,7 @@ internal sealed partial class ResolutionContext
                     case GenericConstraintCheckStatus.Ambiguous when reportDiagnostics:
                     {
                         var mods = check.AmbiguousCandidates!.Select(c => c.ModuleName).Distinct().ToList();
-                        Diagnostics.ReportAmbiguousInterfaceConformance(
+                        Diagnostics.ReportAmbiguousTraitConformance(
                             GetArgSpan(i),
                             TypeRef.UnwrapConformance(argType).ToDisplayString(this),
                             effectiveConstraint.ToDisplayString(this),
@@ -1067,21 +1272,27 @@ internal sealed partial class ResolutionContext
         return matches;
     }
 
-    /// <summary> Recursively merges symbols and child namespace nodes from <paramref name="source"/> into <paramref name="target"/>. </summary>
-    private static void MergeNamespaceTrie(NamespaceTrieNode target, NamespaceTrieNode source)
+    /// <summary> Recursively merges symbols owned by <paramref name="ownerProjectId"/> and non-empty child namespaces from <paramref name="source"/> into <paramref name="target"/>. </summary>
+    private static void MergeNamespaceTrieFiltered(NamespaceTrieNode target, NamespaceTrieNode source, int ownerProjectId)
     {
         foreach (var symbol in source.Symbols)
-            target.RegisterSymbol(symbol);
+        {
+            if (symbol.ProjectId == ownerProjectId)
+                target.RegisterSymbol(symbol);
+        }
 
         foreach (var (key, value) in source.Next)
         {
+            if (!HasOwnedSymbolsInSubtree(value, ownerProjectId))
+                continue;
+
             if (!target.Next.TryGetValue(key, out var existing))
             {
                 existing = new NamespaceTrieNode { Name = key, Parent = target };
                 target.Next[key] = existing;
             }
 
-            MergeNamespaceTrie(existing, value);
+            MergeNamespaceTrieFiltered(existing, value, ownerProjectId);
         }
     }
 
@@ -1276,6 +1487,13 @@ internal sealed partial class ResolutionContext
             return ev.Name.Text;
         }
 
+        if (sym is UnionVariantSymbol uv)
+        {
+            if (uv.ContainingType != default && context is not null)
+                return $"{GetQualifiedSymbolName(uv.ContainingType, context, includeModule)}.{uv.Name.Text}";
+            return uv.Name.Text;
+        }
+
         if (sym is GlobalVariableSymbol g)
             return FormatNamespaceQualifiedMember(g.ContainingNamespace, g.Name.Text, g, context, includeModule);
 
@@ -1325,7 +1543,7 @@ internal sealed partial class ResolutionContext
 
         if (sym is TypeSymbol typeSym)
         {
-            if (typeSym.ContainingNamespace == null || typeSym.ContainingNamespace == context?.GlobalNamespace)
+            if (typeSym.ContainingNamespace == null || typeSym.ContainingNamespace == context?.GlobalNamespace || typeSym.ContainingNamespace.Parent == null)
                 return typeSym.Name.Text;
 
             if (scope != null && IsNamespaceImported(scope, typeSym.ContainingNamespace))
@@ -1337,7 +1555,7 @@ internal sealed partial class ResolutionContext
 
         if (sym is FunctionSymbol fn)
         {
-            if (fn.ContainingNamespace == null || fn.ContainingNamespace == context?.GlobalNamespace)
+            if (fn.ContainingNamespace == null || fn.ContainingNamespace == context?.GlobalNamespace || fn.ContainingNamespace.Parent == null)
                 return fn.Name.Text;
 
             if (scope != null && IsNamespaceImported(scope, fn.ContainingNamespace))
@@ -1353,11 +1571,14 @@ internal sealed partial class ResolutionContext
     /// <summary> Returns <see langword="true"/> if <paramref name="targetNs"/> is imported via a <c>using</c> directive in <paramref name="scope"/> or any ancestor scope. </summary>
     public static bool IsNamespaceImported(Scope scope, NamespaceTrieNode targetNs)
     {
+        if (targetNs.Parent == null)
+            return true;
+
         for (var current = scope; current != null; current = current.Parent)
         {
             foreach (var usingNs in current.UsingNamespaces)
             {
-                if (usingNs == targetNs || usingNs.Name.Text == targetNs.Name.Text)
+                if (usingNs == targetNs || (usingNs.Parent != null && usingNs.Name.Text == targetNs.Name.Text))
                     return true;
             }
         }
@@ -1371,7 +1592,7 @@ internal sealed partial class ResolutionContext
         {
             foreach (var usingNs in current.UsingNamespaces)
             {
-                if (usingNs.Name.Text == nsName)
+                if (usingNs.Parent != null && usingNs.Name.Text == nsName)
                     return true;
             }
         }
@@ -1465,6 +1686,10 @@ internal sealed partial class ResolutionContext
                 parts.Add(new SymbolPart(simple.Name, 0, GetSyntaxContext(simple)));
                 break;
 
+            case SelfType selfType:
+                parts.Add(new SymbolPart(selfType.Keyword, 0, GetSyntaxContext(selfType)));
+                break;
+
             case GenericType generic:
                 parts.Add(new SymbolPart(generic.Name, generic.GenericArguments.Count, GetSyntaxContext(generic)));
                 break;
@@ -1492,10 +1717,6 @@ internal sealed partial class ResolutionContext
 
             case GroupedType grouped:
                 AddScopedTypeNameParts(grouped.InnerType, parts);
-                break;
-
-            case DerivedGenericArgumentSyntax derivedArg:
-                AddScopedTypeNameParts(derivedArg.TargetType, parts);
                 break;
 
             case NamedExpressionGenericArgument named:
@@ -1547,7 +1768,6 @@ internal sealed partial class ResolutionContext
                 break;
 
             case TupleType:
-            case UniformTupleType:
             case FunctionTypeSyntax:
             case UnionType:
             case LiteralGenericArgument:
@@ -1558,12 +1778,12 @@ internal sealed partial class ResolutionContext
                 parts.Add(new SymbolPart(named.Expression.Identifier));
                 break;
 
-            case DerivedGenericArgumentSyntax derivedArg:
-                AddTypeNameParts(derivedArg.TargetType, parts);
-                break;
-
             case ConstLiteralType constLit:
                 parts.Add(new SymbolPart(constLit.LiteralKeyword));
+                break;
+
+            case SelfType selfType:
+                parts.Add(new SymbolPart(selfType.Keyword));
                 break;
 
             default:
@@ -1591,6 +1811,8 @@ internal sealed partial class ResolutionContext
             ReceiverKind.MutReference or ReceiverKind.MutAlias => KnownIntrinsics.MutableReference,
             ReceiverKind.Pointer => KnownIntrinsics.Pointer,
             ReceiverKind.MutPointer => KnownIntrinsics.MutablePointer,
+            ReceiverKind.ManagedReference => KnownIntrinsics.ManagedReference,
+            ReceiverKind.MutManagedReference => KnownIntrinsics.MutableManagedReference,
             _ => null
         };
         if (intrinsicName is not null)
@@ -1681,5 +1903,65 @@ internal sealed partial class ResolutionContext
             TupleSemanticType tup => tup.Elements.Any(e => TypeUsesConstType(e.Type)),
             _ => false
         };
+    }
+
+    /// <summary> Checks whether <paramref name="type"/> directly or structurally references a generic parameter with kind <c>: any</c>. </summary>
+    internal static bool ContainsAnyGenericParameter(ResolutionContext context, TypeRef type, out string paramName)
+    {
+        if (type.Handle is { Kind: SymbolKind.GenericParameter } gpH &&
+            context.GetGenericParameterSymbol(gpH) is { ParameterKind: GenericParameterKind.Any } gp)
+        {
+            paramName = gp.Name.Text;
+            return true;
+        }
+
+        switch (type.SpecialType)
+        {
+            case PointerSemanticType p:
+                return ContainsAnyGenericParameter(context, p.ElementType, out paramName);
+            case ReferenceSemanticType r:
+                return ContainsAnyGenericParameter(context, r.ElementType, out paramName);
+            case AliasSemanticType a:
+                return ContainsAnyGenericParameter(context, a.TargetType, out paramName);
+            case SliceSemanticType s:
+                return ContainsAnyGenericParameter(context, s.ElementType, out paramName);
+            case ArraySemanticType arr:
+                return ContainsAnyGenericParameter(context, arr.ElementType, out paramName);
+            case OptionalSemanticType o:
+                return ContainsAnyGenericParameter(context, o.ElementType, out paramName);
+            case UntaggedSemanticType u:
+                return ContainsAnyGenericParameter(context, u.InnerType, out paramName);
+            case DynSemanticType d:
+                return ContainsAnyGenericParameter(context, d.TargetType, out paramName);
+            case ConformanceSemanticType c:
+                return ContainsAnyGenericParameter(context, c.TargetType, out paramName);
+            case PackIndexSemanticType pi:
+                return ContainsAnyGenericParameter(context, pi.PackType, out paramName);
+            case TupleSemanticType tup:
+                foreach (var elem in tup.Elements)
+                    if (ContainsAnyGenericParameter(context, elem.Type, out paramName))
+                        return true;
+                break;
+            case UnionSemanticType un:
+                foreach (var v in un.Variants)
+                    if (ContainsAnyGenericParameter(context, v, out paramName))
+                        return true;
+                break;
+            case FunctionSemanticType fn:
+                if (ContainsAnyGenericParameter(context, fn.ReturnType, out paramName))
+                    return true;
+                foreach (var pt in fn.ParameterTypes)
+                    if (ContainsAnyGenericParameter(context, pt, out paramName))
+                        return true;
+                break;
+            case GenericSemanticType gen:
+                foreach (var arg in gen.TypeArguments)
+                    if (ContainsAnyGenericParameter(context, arg, out paramName))
+                        return true;
+                break;
+        }
+
+        paramName = string.Empty;
+        return false;
     }
 }

@@ -11,7 +11,7 @@ public sealed class DynSyntaxTests
         var (_, diagnostics, _, root) = CompilerTestBed.Parse("""
             public struct Widget
             {
-                dyn Target& field;
+                field: dyn Target&;
             }
             """);
 
@@ -35,7 +35,7 @@ public sealed class DynSyntaxTests
         var (_, diagnostics, _, root) = CompilerTestBed.Parse("""
             public struct Widget
             {
-                dyn Target* field;
+                field: dyn Target*;
             }
             """);
 
@@ -59,8 +59,8 @@ public sealed class DynSyntaxTests
         var (_, diagnostics, _, root) = CompilerTestBed.Parse("""
             public struct Widget
             {
-                (dyn Item&)[] sliceField;
-                dyn Option? optField;
+                sliceField: (dyn Item&)[];
+                optField: dyn Option?;
             }
             """);
 
@@ -90,7 +90,7 @@ public sealed class DynSyntaxTests
         var (_, diagnostics, _, root) = CompilerTestBed.Parse("""
             public struct Widget
             {
-                Box<(untagged Target)*> field;
+                field: Box<(untagged Target)*>;
             }
             """);
 
@@ -115,7 +115,7 @@ public sealed class DynSyntaxTests
     public void BaseInitializerClause_ParsesMultipleInitializers()
     {
         var (_, diagnostics, _, root) = CompilerTestBed.Parse("""
-            public func Construct(int x) -> () : Base1(x), Base2(42)
+            public func Construct(x: int) -> () : Base1(x), Base2(42)
             {
             }
             """);

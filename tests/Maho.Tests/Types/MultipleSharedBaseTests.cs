@@ -7,15 +7,15 @@ public sealed class MultipleSharedBaseTests
 {
     private const string Prelude = """
         [IntrinsicType("Layout")]
-        public interface Layout;
+        public trait Layout;
         [IntrinsicType("Sized")]
-        public interface Sized : Layout;
+        public trait Sized : Layout;
         [IntrinsicType("Unsized")]
-        public interface Unsized : Layout;
+        public trait Unsized : Layout;
 
-        intrinsic attribute IntrinsicType(Str& name);
-        intrinsic attribute IntrinsicFunction(Str& signature);
-        intrinsic attribute OperatorFunction(Str& name);
+        intrinsic attribute IntrinsicType(name: Str&);
+        intrinsic attribute IntrinsicFunction(signature: Str&);
+        intrinsic attribute OperatorFunction(name: Str&);
 
         [IntrinsicType("UInt8")]
         public struct uint8;
@@ -32,23 +32,29 @@ public sealed class MultipleSharedBaseTests
         [IntrinsicType("Metadata")]
         public struct Metadata<T> where T : Layout;
 
-        public interface Deref<T> where T : Layout
+        public trait Deref<TReturn>
         {
             [OperatorFunction("Dereference")]
-            func Deref(this&) -> T&;
+            func Deref(this&) -> TReturn;
         }
 
-        public interface Arrow<T> where T : Layout
+        public trait Arrow<TReturn>
         {
             [OperatorFunction("IndirectMemberAccess")]
-            func Arrow(this&) -> T&;
+            func Arrow(this&) -> TReturn;
+        }
+
+        public unsealed noninherit trait Constructor<TParams...>
+        {
+            [OperatorFunction("Constructor")]
+            func Init(this mut&, params: TParams...) -> ();
         }
 
         [IntrinsicType("Reference")]
-        public struct Reference<T> : ValType, Arrow<T>, Deref<T> where T : Layout
+        public struct Reference<T> : Arrow<T&>, Deref<T&> where T : Layout
         {
-            nuint raw;
-            Metadata<T> metadata;
+            raw: nuint;
+            metadata: Metadata<T>;
 
             [IntrinsicFunction("Reference.Deref()")]
             func Deref.Deref(this&) -> T&;
@@ -58,17 +64,23 @@ public sealed class MultipleSharedBaseTests
         }
 
         [IntrinsicType("MutableReference")]
-        public struct MutableReference<T> : ValType where T : Layout
+        public struct MutableReference<T> : Arrow<T mut&>, Deref<T mut&> where T : Layout
         {
-            nuint raw;
-            Metadata<T> metadata;
+            raw: nuint;
+            metadata: Metadata<T>;
+
+            [IntrinsicFunction("MutableReference.Deref()")]
+            func Deref.Deref(this&) -> T mut&;
+
+            [IntrinsicFunction("MutableReference.Arrow()")]
+            func Arrow.Arrow(this&) -> T mut&;
         }
 
         [IntrinsicType("Pointer")]
-        public struct Pointer<T> : ValType, Arrow<T>, Deref<T> where T : Layout
+        public struct Pointer<T> : Arrow<T&>, Deref<T&> where T : Layout
         {
-            nuint addr;
-            Metadata<T> metadata;
+            addr: nuint;
+            metadata: Metadata<T>;
 
             [IntrinsicFunction("Pointer.Deref()")]
             func Deref.Deref(this&) -> T&;
@@ -80,46 +92,43 @@ public sealed class MultipleSharedBaseTests
         [IntrinsicType("Str")]
         public struct Str
         {
-            uint8[] data;
+            data: uint8[];
         }
 
-        public interface AddressOf<TReturn>
+        public trait AddressOf<TReturn>
         {
             [OperatorFunction("AddressOf")]
             func AddressOf(this&) -> TReturn;
         }
 
-        public interface AddressOfMut<TReturn>
+        public trait AddressOfMut<TReturn>
         {
             [OperatorFunction("AddressOfMut")]
             func AddressOf(this mut&) -> TReturn;
         }
 
-        [IntrinsicType("ValueType")]
-        public unsealed struct ValType : AddressOf<(derive ValType)&>, AddressOfMut<(derive ValType) mut&>
+        [IntrinsicType("Struct")]
+        public unsealed struct Struct : AddressOf<self&>, AddressOfMut<self mut&>
         {
-            [IntrinsicFunction("ValueType.AddressOf()")]
-            func AddressOf.AddressOf(this&) -> ValType&;
+            [IntrinsicFunction("Struct.AddressOf()")]
+            func AddressOf.AddressOf(this&) -> self&;
 
-            [IntrinsicFunction("ValueType.AddressOfMut()")]
-            func AddressOfMut.AddressOf(this mut&) -> ValType mut&;
+            [IntrinsicFunction("Struct.AddressOfMut()")]
+            func AddressOfMut.AddressOf(this mut&) -> self mut&;
         }
 
-        [IntrinsicType("Struct")]
-        public unsealed struct Struct : ValType;
-
-        public interface Callable<TReturn, TParams...>
+        public trait Callable<TReturn, TParams...>
         {
             [OperatorFunction("Callable")]
-            func Invoke(this&, TParams args) -> TReturn;
+            func Invoke(this&, args: TParams) -> TReturn;
         }
 
         [IntrinsicType("Function")]
-        public struct Function<TReturn, TParams...> : ValType, Callable<TReturn, TParams...>
+        public struct Function<TReturn, TParams...> : Callable<TReturn, TParams...>
         {
-            nuint codeAddress;
+            codeAddress: nuint;
             [IntrinsicFunction("Function.Invoke(TParams...)")]
-            func Callable.Invoke(this&, TParams args) -> TReturn;
+            func Callable.Invoke(this&, args: TParams) -> TReturn;
         }
         """;
 
@@ -129,32 +138,32 @@ public sealed class MultipleSharedBaseTests
         var source = Prelude + """
             public closed struct RootA
             {
-                public Int32 a;
+                public a: Int32;
             }
 
             public closed struct RootB
             {
-                public Int32 b;
+                public b: Int32;
             }
 
             public closed struct M1 : RootA, RootB
             {
-                public Int32 m1;
+                public m1: Int32;
             }
 
             public closed struct M2 : RootA
             {
-                public Int32 m2;
+                public m2: Int32;
             }
 
             public closed struct M3 : RootB
             {
-                public Int32 m3;
+                public m3: Int32;
             }
 
             public struct Derived : M1, M2, M3
             {
-                public Int32 d;
+                public d: Int32;
             }
             """;
 
@@ -185,24 +194,24 @@ public sealed class MultipleSharedBaseTests
     public void TwoSharedRoots_RequiresInitializingBothInConstructor()
     {
         var source = Prelude + """
-            public closed struct RootA
+            public closed struct RootA : Constructor<Int32>
             {
-                public Int32 a;
-                public func Construct(Int32 val) { a = val; }
+                public a: Int32;
+                func Constructor.Init(this mut&, val: Int32) -> () { this->a = val; }
             }
 
-            public closed struct RootB
+            public closed struct RootB : Constructor<Int32>
             {
-                public Int32 b;
-                public func Construct(Int32 val) { b = val; }
+                public b: Int32;
+                func Constructor.Init(this mut&, val: Int32) -> () { this->b = val; }
             }
 
             public closed struct M1 : RootA, RootB;
             public closed struct M2 : RootA;
 
-            public struct Derived : M1, M2
+            public struct Derived : M1, M2, Constructor<Int32, Int32>
             {
-                public func Construct(Int32 a, Int32 b) : RootA(a), RootB(b)
+                func Constructor.Init(this mut&, a: Int32, b: Int32) -> () : RootA(a), RootB(b)
                 {
                 }
             }

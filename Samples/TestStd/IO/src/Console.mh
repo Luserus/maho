@@ -1,0 +1,98 @@
+using Std;
+using Std.Runtime;
+using Std.Memory;
+using Std.Collections;
+using Std.Text;
+
+namespace Std.IO;
+
+public struct Console
+{
+    internal static mut stdinBacking: StreamReader = new StreamReader
+    {
+        handle = 0,
+        stdKind = StreamKind.Stdin,
+        isOpen = false,
+        ownsHandle = false
+    };
+
+    internal static mut stdoutBacking: StreamWriter = new StreamWriter
+    {
+        handle = 0,
+        stdKind = StreamKind.Stdout,
+        isOpen = false,
+        ownsHandle = false
+    };
+
+    internal static mut stderrBacking: StreamWriter = new StreamWriter
+    {
+        handle = 0,
+        stdKind = StreamKind.Stderr,
+        isOpen = false,
+        ownsHandle = false
+    };
+
+    public static Stdin: StreamReader mut& = &Console.stdinBacking;
+    public static Stdout: StreamWriter mut& = &Console.stdoutBacking;
+    public static Stderr: StreamWriter mut& = &Console.stderrBacking;
+
+    public static mut In: Reader mut& = Console.Stdin;
+    public static mut Out: Writer mut& = Console.Stdout;
+    public static mut Err: Writer mut& = Console.Stderr;
+
+    internal func WriteSliceAll(writer: Writer mut&, bytes: UInt8[]&) -> Result<(), IoError>
+    {
+        let totalLen: NUInt = bytes->Length;
+        if (totalLen == 0)
+            return Result<(), IoError>.Ok(());
+
+        let wRes: Result<NUInt, IoError> = writer->Write(bytes);
+        return match (wRes)
+        {
+            Ok(n) => Result<(), IoError>.Ok(()),
+            Err(e) => Result<(), IoError>.Err(e)
+        };
+    }
+
+    public func TryWrite(text: Str&) -> Result<(), IoError>
+    {
+        return Console.WriteSliceAll(Console.Out, text as UInt8[]&);
+    }
+
+    public func Write(text: Str&) -> ()
+    {
+        Console.TryWrite(text);
+    }
+
+    public func WriteLine(text: Str&) -> ()
+    {
+        Console.Write(text);
+        Console.Write("\n");
+    }
+
+    public func WriteLine()
+    {
+        Console.Write("\n");
+    }
+
+    public func ErrorWrite(text: Str&) -> ()
+    {
+        Console.WriteSliceAll(Console.Err, text as UInt8[]&);
+    }
+
+    public func ErrorWriteLine(text: Str&) -> ()
+    {
+        Console.ErrorWrite(text);
+        Console.ErrorWrite("\n");
+    }
+
+    public func ErrorWriteLine()
+    {
+        Console.ErrorWrite("\n");
+    }
+
+    public func Read(buf: UInt8[] mut&) -> Result<NUInt, IoError>
+    {
+        return Console.In->Read(buf);
+    }
+}

@@ -1,0 +1,47 @@
+namespace Std;
+
+[IntrinsicType("Float16")]
+public struct Float16 : Addition<Float16, Float16>,
+                 Subtraction<Float16, Float16>,
+                 Multiplication<Float16, Float16>,
+                 Division<Float16, Float16>,
+                 Remainder<Float16, Float16>,
+                 Equality<Bool, Float16>,
+                 Inequality<Bool, Float16>,
+                 LessThan<Bool, Float16>,
+                 LessThanOrEqual<Bool, Float16>,
+                 GreaterThan<Bool, Float16>,
+                 GreaterThanOrEqual<Bool, Float16>,
+                 UnaryNegation<Float16>,
+                 UnaryPositive<Float16>
+{
+    [IntrinsicFunction("Float16.Add(Float16, Float16)")]
+    func Addition.Add(this, rhs: Float16) -> Float16;
+    [IntrinsicFunction("Float16.Subtract(Float16, Float16)")]
+    func Subtraction.Subtract(this, rhs: Float16) -> Float16;
+    [IntrinsicFunction("Float16.Multiply(Float16, Float16)")]
+    func Multiplication.Multiply(this, rhs: Float16) -> Float16;
+    [IntrinsicFunction("Float16.Divide(Float16, Float16)")]
+    func Division.Divide(this, rhs: Float16) -> Float16;
+    [IntrinsicFunction("Float16.Remainder(Float16, Float16)")]
+    func Remainder.Remainder(this, rhs: Float16) -> Float16;
+    [IntrinsicFunction("Float16.Equality(Float16, Float16)")]
+    func Equality.Equality(this, rhs: Float16) -> Bool;
+    [IntrinsicFunction("Float16.Inequality(Float16, Float16)")]
+    func Inequality.Inequality(this, rhs: Float16) -> Bool;
+    [IntrinsicFunction("Float16.LessThan(Float16, Float16)")]
+    func LessThan.LessThan(this, rhs: Float16) -> Bool;
+    [IntrinsicFunction("Float16.LessThanOrEqual(Float16, Float16)")]
+    func LessThanOrEqual.LessThanOrEqual(this, rhs: Float16) -> Bool;
+    [IntrinsicFunction("Float16.GreaterThan(Float16, Float16)")]
+    func GreaterThan.GreaterThan(this, rhs: Float16) -> Bool;
+    [IntrinsicFunction("Float16.GreaterThanOrEqual(Float16, Float16)")]
+    func GreaterThanOrEqual.GreaterThanOrEqual(this, rhs: Float16) -> Bool;
+    [IntrinsicFunction("Float16.UnaryNegation(Float16)")]
+    func UnaryNegation.Negate(this) -> Float16;
+    [IntrinsicFunction("Float16.UnaryPositive(Float16)")]
+    func UnaryPositive.Positive(this) -> Float16;
+
+    [IntrinsicFunction("Float16.<f16>")]
+    public literal f16(v: float);
+}

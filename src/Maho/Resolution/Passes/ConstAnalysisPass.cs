@@ -26,10 +26,34 @@ internal sealed class ConstAnalysisPass : ResolutionPass
     private int constOnlyDepth;
     private readonly List<Scope> activeConstBlockScopes = [];
     private readonly HashSet<(int Start, int Length)> reportedSpans = [];
+    private readonly HashSet<SyntaxNode> invalidConstNodes = [];
+    private readonly Stack<SyntaxNode> activeConstRootStack = new();
 
     /// <summary>
-    /// Validates compile-time <c>const</c> boundaries across type fields, globals, callable signatures,
-    /// attributes, top-level statements, and executable bodies.
+    /// Incrementally validates <c>const</c> boundaries and folds compile-time subexpressions inside a single callable body.
+    /// </summary>
+    internal void CheckSingleBody(ResolutionContext ctx, Symbol callable, FunctionBlockBody body)
+    {
+        context = ctx;
+        ownership = new OwnershipTypeClassifier(ctx);
+        constContextDepth = 0;
+        constOnlyDepth = 0;
+        activeConstBlockScopes.Clear();
+        reportedSpans.Clear();
+        invalidConstNodes.Clear();
+        activeConstRootStack.Clear();
+        currentSource = body.GetSource();
+        currentFunction = callable as FunctionSymbol;
+        currentMethod = callable as MethodSymbol;
+        CheckFunctionBody(body);
+        currentFunction = null;
+        currentMethod = null;
+    }
+
+    /// <summary>
+    /// Executes the merged pre-CFG compile-time <c>const</c> phase:
+    /// (1) boundary validation, (2) constant folding &amp; <c>MahoConstEvaluator</c> evaluation
+    /// (skipping expressions/bodies with boundary errors), and (3) post-fold reusable type validation.
     /// </summary>
     /// <param name="context">The active semantic resolution context.</param>
     public override void Resolve(ResolutionContext context)
@@ -40,6 +64,8 @@ internal sealed class ConstAnalysisPass : ResolutionPass
         constOnlyDepth = 0;
         activeConstBlockScopes.Clear();
         reportedSpans.Clear();
+        invalidConstNodes.Clear();
+        activeConstRootStack.Clear();
 
         ValidateTypeFieldSignatures();
         ValidateGlobalSignatures();
@@ -61,12 +87,16 @@ internal sealed class ConstAnalysisPass : ResolutionPass
             if (constant.Syntax is { } syntax)
             {
                 currentSource = syntax.GetSource();
-                ValidateReusableConstType(constant.Type, constant.Name.Text, syntax.Value.GetSpan() ?? syntax.Identifier.GetSpan() ?? default, currentSource);
                 constContextDepth = 1;
                 constOnlyDepth = 1;
-                CheckExpression(syntax.Value);
-                constOnlyDepth = 0;
-                constContextDepth = 0;
+                activeConstRootStack.Push(syntax.Value);
+                try { CheckExpression(syntax.Value); }
+                finally
+                {
+                    activeConstRootStack.Pop();
+                    constOnlyDepth = 0;
+                    constContextDepth = 0;
+                }
             }
         }
 
@@ -76,12 +106,14 @@ internal sealed class ConstAnalysisPass : ResolutionPass
             {
                 currentSource = syntax.GetSource();
                 bool isConst = global.Flags.HasFlag(VariableFlags.Const);
-                if (isConst)
-                    ValidateReusableConstType(global.Type, global.Name.Text, syntax.Declarator.Identifier.GetSpan() ?? default, currentSource);
                 constContextDepth = isConst ? 1 : 0;
                 constOnlyDepth = isConst ? 1 : 0;
                 if (syntax.Declarator.Initializer?.Initializer is { } initExpr)
-                    CheckExpression(initExpr);
+                {
+                    activeConstRootStack.Push(initExpr);
+                    try { CheckExpression(initExpr); }
+                    finally { activeConstRootStack.Pop(); }
+                }
                 constOnlyDepth = 0;
                 constContextDepth = 0;
             }
@@ -93,13 +125,15 @@ internal sealed class ConstAnalysisPass : ResolutionPass
             {
                 currentSource = syntax.GetSource();
                 bool isConstField = field.Flags.HasFlag(VariableFlags.Const);
-                if (isConstField)
-                    ValidateReusableConstType(field.Type, field.Name.Text, syntax.Declarator.Identifier.GetSpan() ?? default, currentSource);
                 bool isConstContext = IsConstType(field.Parent) || isConstField;
                 constContextDepth = isConstContext ? 1 : 0;
                 constOnlyDepth = isConstContext ? 1 : 0;
                 if (syntax.Declarator.Initializer?.Initializer is { } initExpr)
-                    CheckExpression(initExpr);
+                {
+                    activeConstRootStack.Push(initExpr);
+                    try { CheckExpression(initExpr); }
+                    finally { activeConstRootStack.Pop(); }
+                }
                 constOnlyDepth = 0;
                 constContextDepth = 0;
             }
@@ -107,6 +141,13 @@ internal sealed class ConstAnalysisPass : ResolutionPass
 
         foreach (var fn in context.FunctionSymbols)
         {
+            if (context.IsPhase1Staging &&
+                !fn.Flags.HasFlag(FunctionFlags.Const) &&
+                !fn.Flags.HasFlag(FunctionFlags.ConstOnly) &&
+                !fn.Flags.HasFlag(FunctionFlags.Intrinsic) &&
+                fn.IntrinsicConstSignature is null)
+                continue;
+
             if (fn.Syntax is { Body: { } body } syntax && body is not FunctionEmptyBody)
             {
                 currentSource = syntax.GetSource();
@@ -114,10 +155,15 @@ internal sealed class ConstAnalysisPass : ResolutionPass
                 currentMethod = null;
                 constContextDepth = fn.Flags.HasFlag(FunctionFlags.Const) ? 1 : 0;
                 constOnlyDepth = fn.Flags.HasFlag(FunctionFlags.ConstOnly) ? 1 : 0;
-                CheckFunctionBody(body);
-                constOnlyDepth = 0;
-                constContextDepth = 0;
-                currentFunction = null;
+                activeConstRootStack.Push(body);
+                try { CheckFunctionBody(body); }
+                finally
+                {
+                    activeConstRootStack.Pop();
+                    constOnlyDepth = 0;
+                    constContextDepth = 0;
+                    currentFunction = null;
+                }
             }
         }
 
@@ -130,14 +176,27 @@ internal sealed class ConstAnalysisPass : ResolutionPass
                 currentMethod = null;
                 constContextDepth = 1;
                 constOnlyDepth = 1;
-                CheckFunctionBody(body);
-                constOnlyDepth = 0;
-                constContextDepth = 0;
+                activeConstRootStack.Push(body);
+                try { CheckFunctionBody(body); }
+                finally
+                {
+                    activeConstRootStack.Pop();
+                    constOnlyDepth = 0;
+                    constContextDepth = 0;
+                }
             }
         }
 
         foreach (var method in context.MethodSymbols)
         {
+            if (context.IsPhase1Staging &&
+                !method.Flags.HasFlag(FunctionFlags.Const) &&
+                !method.Flags.HasFlag(FunctionFlags.ConstOnly) &&
+                !method.Flags.HasFlag(FunctionFlags.Intrinsic) &&
+                method.IntrinsicConstSignature is null &&
+                !IsConstType(method.Parent))
+                continue;
+
             if (method.Syntax is { Body: { } body } syntax && body is not FunctionEmptyBody)
             {
                 currentSource = syntax.GetSource();
@@ -145,15 +204,28 @@ internal sealed class ConstAnalysisPass : ResolutionPass
                 currentMethod = method;
                 constContextDepth = method.Flags.HasFlag(FunctionFlags.Const) ? 1 : 0;
                 constOnlyDepth = method.Flags.HasFlag(FunctionFlags.ConstOnly) ? 1 : 0;
-                CheckFunctionBody(body);
-                constOnlyDepth = 0;
-                constContextDepth = 0;
-                currentMethod = null;
+                activeConstRootStack.Push(body);
+                try { CheckFunctionBody(body); }
+                finally
+                {
+                    activeConstRootStack.Pop();
+                    constOnlyDepth = 0;
+                    constContextDepth = 0;
+                    currentMethod = null;
+                }
             }
         }
 
         foreach (var prop in context.PropertySymbols)
         {
+            if (context.IsPhase1Staging &&
+                !prop.Flags.HasFlag(FunctionFlags.Const) &&
+                !prop.Flags.HasFlag(FunctionFlags.ConstOnly) &&
+                !prop.Flags.HasFlag(FunctionFlags.Intrinsic) &&
+                prop.IntrinsicConstSignature is null &&
+                !IsConstType(prop.Parent))
+                continue;
+
             if (prop.Syntax is { } syntax)
             {
                 currentSource = syntax.GetSource();
@@ -167,11 +239,53 @@ internal sealed class ConstAnalysisPass : ResolutionPass
                         var accFlags = acc.Modifiers.Count > 0 ? prop.Flags : (acc.Kind == PropertyAccessorKind.Get ? prop.GetterFlags : prop.SetterFlags);
                         constContextDepth = (isConstOwner || accFlags.HasFlag(FunctionFlags.Const)) ? 1 : 0;
                         constOnlyDepth = (IsConstType(prop.Parent) || accFlags.HasFlag(FunctionFlags.ConstOnly)) ? 1 : 0;
-                        CheckFunctionBody(body);
-                        constOnlyDepth = 0;
-                        constContextDepth = 0;
+                        activeConstRootStack.Push(body);
+                        try { CheckFunctionBody(body); }
+                        finally
+                        {
+                            activeConstRootStack.Pop();
+                            constOnlyDepth = 0;
+                            constContextDepth = 0;
+                        }
                     }
                 }
+            }
+        }
+
+        // Step 2: Fold valid constant declarations, initializers, and expressions before CFG analysis.
+        ConstantFoldingPass.FoldAll(context, invalidConstNodes);
+
+        // Step 3: Validate reusable const declaration types (now including inferred `const X = ...;` constants).
+        ValidateReusableConstDeclarations();
+    }
+
+    /// <summary>Validates reusable <c>const</c> declaration, global, and field types after type inference completes.</summary>
+    private void ValidateReusableConstDeclarations()
+    {
+        foreach (var constant in context.ConstantSymbols)
+        {
+            if (constant.Syntax is { } syntax)
+            {
+                currentSource = syntax.GetSource();
+                ValidateReusableConstType(constant.Type, constant.Name.Text, syntax.Value.GetSpan() ?? syntax.Identifier.GetSpan() ?? default, currentSource);
+            }
+        }
+
+        foreach (var global in context.GlobalVariableSymbols)
+        {
+            if (global.Syntax is { } syntax && global.Flags.HasFlag(VariableFlags.Const))
+            {
+                currentSource = syntax.GetSource();
+                ValidateReusableConstType(global.Type, global.Name.Text, syntax.Declarator.Identifier.GetSpan() ?? default, currentSource);
+            }
+        }
+
+        foreach (var field in context.FieldSymbols)
+        {
+            if (field.Syntax is { } syntax && field.Flags.HasFlag(VariableFlags.Const))
+            {
+                currentSource = syntax.GetSource();
+                ValidateReusableConstType(field.Type, field.Name.Text, syntax.Declarator.Identifier.GetSpan() ?? default, currentSource);
             }
         }
     }
@@ -197,7 +311,7 @@ internal sealed class ConstAnalysisPass : ResolutionPass
             if (!field.Flags.HasFlag(VariableFlags.Static) && field.Type.IsLiteral)
             {
                 ReportConstError(
-                    field.Syntax?.Type.GetSpan() ?? field.Syntax?.Declarator.Identifier.GetSpan() ?? default,
+                    field.Syntax?.Type?.GetSpan() ?? field.Syntax?.Declarator.Identifier.GetSpan() ?? default,
                     $"compile-time literal type cannot be used in non-const struct field '{field.Name.Text}'; omit the type ('const {field.Name.Text} = ...;') or declare inside a 'const' type",
                     field.Syntax?.GetSource());
                 continue;
@@ -209,7 +323,7 @@ internal sealed class ConstAnalysisPass : ResolutionPass
             if (TryFindConstType(field.Type, out var constName))
             {
                 ReportConstError(
-                    field.Syntax?.Type.GetSpan() ?? field.Syntax?.Declarator.Identifier.GetSpan() ?? default,
+                    field.Syntax?.Type?.GetSpan() ?? field.Syntax?.Declarator.Identifier.GetSpan() ?? default,
                     $"compile-time 'const' type '{constName}' cannot be used in non-const instance field '{field.Name.Text}'; mark the field 'const' to make it type-bound",
                     field.Syntax?.GetSource());
             }
@@ -227,7 +341,7 @@ internal sealed class ConstAnalysisPass : ResolutionPass
             if (TryFindConstType(global.Type, out var constName))
             {
                 ReportConstError(
-                    global.Syntax?.Type.GetSpan() ?? global.Syntax?.Declarator.Identifier.GetSpan() ?? default,
+                    global.Syntax?.Type?.GetSpan() ?? global.Syntax?.Declarator.Identifier.GetSpan() ?? default,
                     $"compile-time 'const' type '{constName}' cannot be used for non-const global '{global.Name.Text}'",
                     global.Syntax?.GetSource());
             }
@@ -432,11 +546,12 @@ internal sealed class ConstAnalysisPass : ResolutionPass
             case LocalVariableDeclarationStatement vs:
             {
                 bool isConstVar = vs.Declaration.Modifiers.Any(m => m.MatchingKind is MatchingKeywordKind.Const);
-                bool hasExplicitVarType = context.ResolvedTree.TryGetResolvedType(vs.Declaration.Type, out var varType);
+                TypeRef varType = default;
+                bool hasExplicitVarType = vs.Declaration.Type is not null && context.ResolvedTree.TryGetResolvedType(vs.Declaration.Type, out varType);
                 if (constContextDepth == 0 && !isConstVar && hasExplicitVarType && TryFindConstType(varType, out var constName))
                 {
                     ReportConstError(
-                        vs.Declaration.Type.GetSpan() ?? vs.Declaration.Declarator.Identifier.GetSpan() ?? default,
+                        vs.Declaration.Type?.GetSpan() ?? vs.Declaration.Declarator.Identifier.GetSpan() ?? default,
                         $"compile-time 'const' type '{constName}' cannot be stored in runtime variable '{vs.Declaration.Declarator.Identifier}'",
                         vs.GetSource() ?? currentSource);
                 }
@@ -454,7 +569,7 @@ internal sealed class ConstAnalysisPass : ResolutionPass
                 if (constContextDepth > 0 && hasExplicitVarType && HasNonConstDestructor(varType, out var dtorTypeName))
                 {
                     ReportConstError(
-                        vs.Declaration.Type.GetSpan() ?? vs.Declaration.Declarator.Identifier.GetSpan() ?? default,
+                        vs.Declaration.Type?.GetSpan() ?? vs.Declaration.Declarator.Identifier.GetSpan() ?? default,
                         $"type '{dtorTypeName}' has a non-const Destructor and cannot be used inside a 'const' context",
                         vs.GetSource() ?? currentSource);
                 }
@@ -541,6 +656,7 @@ internal sealed class ConstAnalysisPass : ResolutionPass
 
                 constContextDepth++;
                 constOnlyDepth++;
+                activeConstRootStack.Push(constExpr);
                 Scope? blockScope = null;
                 if (context.ResolveSyntaxScope(constExpr.Body) is { } registeredScope)
                 {
@@ -555,6 +671,7 @@ internal sealed class ConstAnalysisPass : ResolutionPass
                 }
                 finally
                 {
+                    activeConstRootStack.Pop();
                     if (blockScope is not null)
                         activeConstBlockScopes.RemoveAt(activeConstBlockScopes.Count - 1);
                     constOnlyDepth--;
@@ -631,6 +748,17 @@ internal sealed class ConstAnalysisPass : ResolutionPass
                     CheckExpression(arg);
                 break;
 
+            case GenericIndexExpression genIndex:
+                if (context.ResolvedTree.TryGetGenericIndexOperator(genIndex, out var genOpInfo))
+                    CheckCallableConstness(ResolutionContext.GetHandle(genOpInfo.Method), genIndex.GetSpan() ?? default, genIndex.GetSource() ?? currentSource);
+                CheckExpression(genIndex.Expression);
+                break;
+
+            case PackIndexExpression packIndex:
+                CheckExpression(packIndex.Expression);
+                CheckExpression(packIndex.IndexExpression);
+                break;
+
             case CallExpression call:
                 if (call.Callee is MemberAccessExpression callLitAccess &&
                     context.GetExpressionType(callLitAccess.Expression) is { IsLiteral: true } callLitRecv &&
@@ -701,9 +829,55 @@ internal sealed class ConstAnalysisPass : ResolutionPass
                 break;
 
             case IfExpression ifExpr:
-                if (ifExpr.Declaration?.Declarator.Initializer?.Initializer is { } ifInit)
-                    CheckExpression(ifInit);
-                CheckExpression(ifExpr.Condition);
+                if (ifExpr.IsConst)
+                {
+                    constContextDepth++;
+                    try
+                    {
+                        if (ifExpr.Declaration?.Declarator.Initializer?.Initializer is { } ifInit)
+                            CheckExpression(ifInit);
+                        CheckExpression(ifExpr.Condition);
+                    }
+                    finally
+                    {
+                        constContextDepth--;
+                    }
+
+                    bool hasDecision = context.ResolvedTree.TryGetConstIfBranchDecision(ifExpr, out bool constIfTaken);
+                    if (!hasDecision)
+                    {
+                        var foldedCond = Passes.ConstantFoldingPass.Evaluate(ifExpr.Condition, context);
+                        if (foldedCond.Kind == ConstantValueKind.Bool)
+                        {
+                            constIfTaken = foldedCond.AsBool;
+                            context.ResolvedTree.SetConstIfBranchDecision(ifExpr, constIfTaken);
+                            hasDecision = true;
+                        }
+                        else if (context.GetExpressionType(ifExpr.Condition) is { IsError: false, IsUnresolved: false })
+                        {
+                            ReportConstError(
+                                ifExpr.Condition.GetSpan() ?? ifExpr.Keyword.Span,
+                                "'const if' condition must evaluate to a compile-time constant 'Bool'",
+                                ifExpr.GetSource() ?? currentSource);
+                        }
+                    }
+
+                    if (hasDecision)
+                    {
+                        if (constIfTaken)
+                            CheckExpression(ifExpr.ThenExpression);
+                        else if (ifExpr.ElseExpression is not null)
+                            CheckExpression(ifExpr.ElseExpression.Expression);
+                        break;
+                    }
+                }
+                else
+                {
+                    if (ifExpr.Declaration?.Declarator.Initializer?.Initializer is { } ifInit)
+                        CheckExpression(ifInit);
+                    CheckExpression(ifExpr.Condition);
+                }
+
                 CheckExpression(ifExpr.ThenExpression);
                 if (ifExpr.ElseExpression is not null)
                     CheckExpression(ifExpr.ElseExpression.Expression);
@@ -717,7 +891,36 @@ internal sealed class ConstAnalysisPass : ResolutionPass
                 break;
 
             case ForExpression forExpr:
-                CheckExpression(forExpr.Collection);
+                if (forExpr.IsConst)
+                {
+                    constContextDepth++;
+                    try
+                    {
+                        CheckExpression(forExpr.Collection);
+                    }
+                    finally
+                    {
+                        constContextDepth--;
+                    }
+
+                    var colVal = Passes.ConstantFoldingPass.Evaluate(forExpr.Collection, context);
+                    if (colVal.Kind == ConstantValueKind.Aggregate && colVal.AsAggregate.Elements is { } elems)
+                    {
+                        context.ResolvedTree.SetConstForElements(forExpr, elems);
+                    }
+                    else if (context.GetExpressionType(forExpr.Collection) is { IsError: false, IsUnresolved: false } &&
+                             colVal.Kind == ConstantValueKind.None)
+                    {
+                        ReportConstError(
+                            forExpr.Collection.GetSpan() ?? forExpr.Keyword.Span,
+                            "'const for' collection must evaluate to a compile-time constant sequence",
+                            forExpr.GetSource() ?? currentSource);
+                    }
+                }
+                else
+                {
+                    CheckExpression(forExpr.Collection);
+                }
                 CheckExpression(forExpr.Body);
                 break;
 
@@ -1065,13 +1268,13 @@ internal sealed class ConstAnalysisPass : ResolutionPass
         if (dtorOps.Count == 0)
             return false;
 
-        var dtorIfaceHandles = dtorOps.Select(static op => op.InterfaceHandle).ToHashSet();
+        var dtorIfaceHandles = dtorOps.Select(static op => op.TraitHandle).ToHashSet();
         var dtorMethodHandles = dtorOps.Select(static op => op.MethodHandle).ToHashSet();
 
         foreach (var conf in context.Conformances)
         {
             if (conf.TargetType.Handle is { } th && context.UnwrapAlias(th) == typeHandle &&
-                dtorIfaceHandles.Contains(context.UnwrapAlias(conf.InterfaceType.Handle ?? default)))
+                dtorIfaceHandles.Contains(context.UnwrapAlias(conf.TraitType.Handle ?? default)))
             {
                 foreach (var kv in conf.MethodMap)
                 {
@@ -1201,6 +1404,9 @@ internal sealed class ConstAnalysisPass : ResolutionPass
     /// <summary>Reports a <c>const</c> boundary diagnostic once per source span.</summary>
     private void ReportConstError(TextSpan span, string message, SourceText? source)
     {
+        if (activeConstRootStack.Count > 0)
+            invalidConstNodes.Add(activeConstRootStack.Peek());
+
         if (!reportedSpans.Add((span.Start, span.Length)))
             return;
 

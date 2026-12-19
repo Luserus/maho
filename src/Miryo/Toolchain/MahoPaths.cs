@@ -100,6 +100,14 @@ public static class MahoPaths
         if (File.Exists(dllPath))
             return dllPath;
 
+        string baseExe = Path.Combine(AppContext.BaseDirectory, exeName);
+        if (File.Exists(baseExe))
+            return baseExe;
+
+        string baseDll = Path.Combine(AppContext.BaseDirectory, "server-manager.dll");
+        if (File.Exists(baseDll))
+            return baseDll;
+
         return null;
     }
 

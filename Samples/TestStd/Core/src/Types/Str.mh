@@ -1,0 +1,51 @@
+namespace Std;
+
+[IntrinsicType("Str")]
+public struct Str : IndexerGetter<NUInt, UInt8>, ExplicitCast<UInt8[]&>, Hashable, Equatable<Str>
+{
+    internal data: UInt8[];
+
+    [IntrinsicFunction("Str.<s>")]
+    public literal s(v: str) -> Str&'static;
+
+    [IntrinsicFunction("Str.Cast<UInt8[]&>()")]
+    func ExplicitCast.Cast(this&) -> UInt8[]&;
+
+    func IndexerGetter.Get(this&, index: NUInt) -> UInt8
+    {
+        return data[index];
+    }
+
+    func Hashable.Hash(this&) -> UInt64
+    {
+        let bytes: UInt8[]& = (*this) as UInt8[]&;
+        let mut h: UInt64 = 14695981039346656037;
+        let mut i: NUInt = 0;
+        while (i < bytes->Length)
+        {
+            h = h ^ (bytes[i] as UInt64);
+            h = h * 1099511628211;
+            i = i + 1;
+        }
+        return h;
+    }
+
+    func Equatable.Equals(this&, other: Str&) -> Bool
+    {
+        let lhs: UInt8[]& = (*this) as UInt8[]&;
+        let rhs: UInt8[]& = other as UInt8[]&;
+        if (lhs->Length != rhs->Length)
+            return false;
+        if (lhs->Length == 0)
+            return true;
+
+        let mut i: NUInt = 0;
+        while (i < lhs->Length)
+        {
+            if (lhs[i] != rhs[i])
+                return false;
+            i = i + 1;
+        }
+        return true;
+    }
+}

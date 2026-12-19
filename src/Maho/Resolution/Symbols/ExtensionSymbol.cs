@@ -10,7 +10,7 @@ internal sealed class ExtensionSymbol : Symbol
     public TypeRef TargetTypeRef { get; internal set; } = TypeRef.Unresolved;
     public SymbolHandle? TargetTypeHandle { get; internal set; }
     public IReadOnlyList<SymbolHandle> GenericParameters { get; internal set; }
-    public List<TypeRef> BaseInterfaces { get; internal set; }
+    public List<TypeRef> BaseTraits { get; internal set; }
     public List<SymbolHandle> Methods { get; } = [];
     public List<SymbolHandle> Properties { get; } = [];
     public Scope Scope { get; }
@@ -33,7 +33,7 @@ internal sealed class ExtensionSymbol : Symbol
         TargetTypeSyntax = targetTypeSyntax;
         Syntax = syntax;
         GenericParameters = [];
-        BaseInterfaces = [];
+        BaseTraits = [];
     }
 }
 

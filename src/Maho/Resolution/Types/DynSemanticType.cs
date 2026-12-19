@@ -13,7 +13,7 @@ internal sealed class DynSemanticType : SemanticType
 
     /// <summary>
     /// True when written with an explicit <c>dyn</c> modifier (e.g. <c>dyn &amp;Bar</c> or <c>dyn Bar&amp;</c>),
-    /// as opposed to an implicitly promoted bare interface reference (<c>&amp;Bar</c>).
+    /// as opposed to an implicitly promoted bare trait reference (<c>&amp;Bar</c>).
     /// </summary>
     public bool IsExplicitDyn { get; }
 
@@ -21,8 +21,8 @@ internal sealed class DynSemanticType : SemanticType
     public override bool IsError => TargetType.IsError || ComposedTypes.Any(t => t.IsError);
 
     /// <summary>Initializes a dynamic existential semantic type.</summary>
-    /// <param name="targetType">The primary interface or target type.</param>
-    /// <param name="composedTypes">Optional additional composed interface types for <c>dyn (A + B)</c>.</param>
+    /// <param name="targetType">The primary trait or target type.</param>
+    /// <param name="composedTypes">Optional additional composed trait types for <c>dyn (A + B)</c>.</param>
     /// <param name="isExplicitDyn">Whether the type was written with an explicit <c>dyn</c> modifier.</param>
     public DynSemanticType(TypeRef targetType, IReadOnlyList<TypeRef>? composedTypes = null, bool isExplicitDyn = false)
     {

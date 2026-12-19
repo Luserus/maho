@@ -45,7 +45,7 @@ public sealed class MahoCompilerTests
             public func Main() -> int
             {
                 §;
-                string text = "unterminated
+                let text: string = "unterminated
                 return 0;
             }
             """, "invalid.mh");
@@ -277,7 +277,7 @@ public sealed class MahoCompilerTests
             string secondPath = Path.Combine(tempDirectory, "Entry.mh");
 
             File.WriteAllText(projectPath, "ImplicitTopLevel : true;");
-            File.WriteAllText(firstPath, "public struct Point { public struct int; public int X; }");
+            File.WriteAllText(firstPath, "public struct Point { public struct int; public X: int; }");
             File.WriteAllText(secondPath, "run();");
 
             Compilation result = AnalyzeProject(projectPath);
@@ -382,8 +382,8 @@ public sealed class MahoCompilerTests
                 namespace App;
 
                 public struct Consumer {
-                    internal int32 number;
-                    internal str message;
+                    internal number: int32;
+                    internal message: str;
                 }
                 """);
 
@@ -417,7 +417,7 @@ public sealed class MahoCompilerTests
 
             File.WriteAllText(programPath, """
                 public struct Consumer {
-                    internal int32 number;
+                    internal number: int32;
                 }
                 """);
 
@@ -440,7 +440,54 @@ public sealed class MahoCompilerTests
         Assert.NotNull(output.PhaseTimers);
         Assert.True(output.PhaseTimers.Syntax >= TimeSpan.Zero);
         Assert.True(output.PhaseTimers.SemanticAnalysis >= TimeSpan.Zero);
+        Assert.Null(output.PhaseTimers.Stages);
         Assert.Equal(output.PhaseTimers.Syntax + output.PhaseTimers.SemanticAnalysis + output.PhaseTimers.Lowering, output.PhaseTimers.Total);
         Assert.Equal(output.PhaseTimers.Total, output.Elapsed);
+    }
+
+    [Fact]
+    public void MahoCompiler_ProfileEnabled_CollectsIOAndStageTimings()
+    {
+        string tempDirectory = Path.Combine(Path.GetTempPath(), $"maho-profile-tests-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDirectory);
+
+        try
+        {
+            string sourcePath = Path.Combine(tempDirectory, "Main.mh");
+            File.WriteAllText(sourcePath, CompilerTestBed.FullPrelude + """
+                public struct Sample {
+                    x: Int32;
+                }
+
+                public func Main() -> Int32
+                {
+                    let s = new Sample { x = 42 };
+                    return s.x;
+                }
+                """);
+
+            var options = new CompilationOptions { Profile = true, RootDirectory = tempDirectory };
+            Compilation output = MahoCompiler.AnalyzeFiles([sourcePath], tempDirectory, options, "profile-test");
+
+            Assert.NotNull(output.PhaseTimers.FileIO);
+            Assert.NotNull(output.PhaseTimers.Lexing);
+            Assert.NotNull(output.PhaseTimers.Parsing);
+            Assert.NotNull(output.PhaseTimers.Stages);
+
+            var stages = output.PhaseTimers.Stages!;
+            Assert.Contains(stages, s => s.Name == "FileRead" && s.Category == "io");
+            Assert.Contains(stages, s => s.Name == "Lex" && s.Category == "syntax");
+            Assert.Contains(stages, s => s.Name == "Parse" && s.Category == "syntax");
+            Assert.Contains(stages, s => s.Name == "MacroExpansionPass" && s.Category == "semantic");
+            Assert.Contains(stages, s => s.Name == "DeclarationResolutionPass" && s.Category == "semantic");
+            Assert.Contains(stages, s => s.Name == "LifetimeAnalysisPass" && s.Category == "semantic");
+            Assert.Contains(stages, s => s.Name == "SafetyAnalysisPass" && s.Category == "semantic");
+            Assert.Contains(stages, s => s.Category == "decl" && s.Name.StartsWith("Decl.", StringComparison.Ordinal));
+            Assert.Contains(stages, s => s.Category == "ownership" && s.Name.StartsWith("Ownership.", StringComparison.Ordinal));
+        }
+        finally
+        {
+            Directory.Delete(tempDirectory, recursive: true);
+        }
     }
 }

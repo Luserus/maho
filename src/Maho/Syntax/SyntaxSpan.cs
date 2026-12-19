@@ -1,14 +1,10 @@
-using System;
-using System.Collections;
 using System.Collections.Generic;
-using System.Linq;
-using System.Reflection;
 using Maho.Text;
 
 namespace Maho.Syntax;
 
-/// <summary> Shared span/source helpers for syntax nodes that do not store coordinates directly. </summary>
-internal static class SyntaxSpan
+/// <summary> Zero-reflection span/source/child helpers backed by <c>SyntaxSpan.Children.cs</c> visitors. </summary>
+internal static partial class SyntaxSpan
 {
     /// <summary> Computes a best-effort span for one syntax node by spanning its token-bearing children. </summary>
     public static TextSpan? GetSpan(SyntaxNode node)
@@ -16,102 +12,105 @@ internal static class SyntaxSpan
         if (node is Token token)
             return token.Span;
 
-        int minStart = int.MaxValue;
-        int maxEnd = int.MinValue;
-
-        foreach ((_, SyntaxNode child) in GetChildren(node))
-        {
-            TextSpan? childSpan = GetSpan(child);
-
-            if (childSpan is not TextSpan concreteSpan)
-                continue;
-
-            if (concreteSpan.Start < minStart)
-                minStart = concreteSpan.Start;
-            if (concreteSpan.End > maxEnd)
-                maxEnd = concreteSpan.End;
-        }
-
-        return minStart <= maxEnd
-            ? TextSpan.FromBounds(minStart, maxEnd)
+        var visitor = new SpanVisitor { MinStart = int.MaxValue, MaxEnd = int.MinValue };
+        VisitChildren(node, ref visitor);
+        return visitor.MinStart <= visitor.MaxEnd
+            ? TextSpan.FromBounds(visitor.MinStart, visitor.MaxEnd)
             : null;
     }
 
     /// <summary> Resolves the backing source for one syntax node from the first token reachable under it. </summary>
-    public static SourceText? GetSource(SyntaxNode node) => GetFirstToken(node)?.Source;
+    public static SourceText? GetSource(SyntaxNode node)
+    {
+        if (node is Token token)
+            return token.Source;
 
-    /// <summary> Finds the first token reachable under this syntax node in declaration order. </summary>
+        var visitor = new SourceVisitor();
+        VisitChildren(node, ref visitor);
+        return visitor.Source;
+    }
+
+    /// <summary> Finds the first token reachable under this syntax node in source order. </summary>
     public static Token? GetFirstToken(SyntaxNode node)
     {
         if (node is Token token)
             return token;
 
-        foreach ((_, SyntaxNode child) in GetChildren(node))
-        {
-            Token? firstToken = GetFirstToken(child);
-
-            if (firstToken is not null)
-                return firstToken;
-        }
-
-        return null;
+        var visitor = new FirstTokenVisitor();
+        VisitChildren(node, ref visitor);
+        return visitor.Best;
     }
 
-    private static readonly System.Collections.Concurrent.ConcurrentDictionary<Type, PropertyInfo[]> CachedProperties = new();
-
-    /// <summary> Reflects over public properties to discover syntax children in source/declaration order. </summary>
+    /// <summary> Returns syntax children of <paramref name="node"/> in declaration order without reflection. </summary>
     internal static List<(string Name, SyntaxNode Node)> GetChildren(SyntaxNode node)
     {
-        List<(string Name, SyntaxNode Node)> children = [];
-        var properties = CachedProperties.GetOrAdd(node.GetType(), static t =>
-            t.GetProperties(BindingFlags.Instance | BindingFlags.Public)
-             .OrderBy(static property => property.MetadataToken)
-             .ToArray());
+        var visitor = new ChildrenVisitor { Children = [] };
+        VisitChildren(node, ref visitor);
+        return visitor.Children;
+    }
 
-        foreach (PropertyInfo property in properties)
+    private struct SpanVisitor : ISyntaxChildVisitor
+    {
+        public int MinStart;
+        public int MaxEnd;
+
+        public void Visit(string propertyName, SyntaxNode child)
         {
-            if (property.Name == nameof(SyntaxNode.ExpansionOrigin))
-                continue;
+            if (child is null)
+                return;
 
-            object? value = property.GetValue(node);
+            TextSpan? childSpan = child is Token tok ? tok.Span : child.GetSpan();
+            if (childSpan is not TextSpan concreteSpan)
+                return;
 
-            if (value is null or string)
-                continue;
-
-            if (value is SyntaxNode child)
-            {
-                children.Add((property.Name, child));
-                continue;
-            }
-
-            if (value is ISeparatedSyntaxList separated)
-            {
-                int index = 0;
-
-                foreach (SyntaxNode item in separated.NodesAndSeparators)
-                {
-                    children.Add(($"{property.Name}[{index}]", item));
-                    index++;
-                }
-
-                continue;
-            }
-
-            if (value is IEnumerable sequence)
-            {
-                int index = 0;
-
-                foreach (object? item in sequence)
-                {
-                    if (item is SyntaxNode sequenceChild)
-                    {
-                        children.Add(($"{property.Name}[{index}]", sequenceChild));
-                        index++;
-                    }
-                }
-            }
+            if (concreteSpan.Start < MinStart)
+                MinStart = concreteSpan.Start;
+            if (concreteSpan.End > MaxEnd)
+                MaxEnd = concreteSpan.End;
         }
+    }
 
-        return children;
+    private struct SourceVisitor : ISyntaxChildVisitor
+    {
+        public SourceText? Source;
+
+        public void Visit(string propertyName, SyntaxNode child)
+        {
+            if (child is null || Source is not null)
+                return;
+
+            SourceText? found = child is Token tok ? tok.Source : child.GetSource();
+            if (found is not null)
+                Source = found;
+        }
+    }
+
+    private struct FirstTokenVisitor : ISyntaxChildVisitor
+    {
+        public Token? Best;
+
+        public void Visit(string propertyName, SyntaxNode child)
+        {
+            if (child is null)
+                return;
+
+            Token? firstToken = child is Token tok ? tok : GetFirstToken(child);
+            if (firstToken is null)
+                return;
+
+            if (Best is null || firstToken.Span.Start < Best.Span.Start)
+                Best = firstToken;
+        }
+    }
+
+    private struct ChildrenVisitor : ISyntaxChildVisitor
+    {
+        public List<(string Name, SyntaxNode Node)> Children;
+
+        public void Visit(string propertyName, SyntaxNode child)
+        {
+            if (child is not null)
+                Children.Add((propertyName, child));
+        }
     }
 }

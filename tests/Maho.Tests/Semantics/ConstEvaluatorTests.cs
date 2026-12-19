@@ -18,19 +18,19 @@ public sealed class ConstEvaluatorTests
 
             public struct Vec2
             {
-                public int32 X;
-                public int32 Y;
+                public X: int32;
+                public Y: int32;
 
-                public const func New(int32 x, int32 y) -> Vec2
+                public const func New(x: int32, y: int32) -> Vec2
                 {
                     return Vec2 { X = x, Y = y };
                 }
             }
 
-            public const func SumTo(int32 n) -> int32
+            public const func SumTo(n: int32) -> int32
             {
-                mut int32 acc = 0i32;
-                mut int32 i = 1i32;
+                let mut acc: int32 = 0i32;
+                let mut i: int32 = 1i32;
                 while (i <= n)
                 {
                     acc = acc + i;
@@ -39,7 +39,7 @@ public sealed class ConstEvaluatorTests
                 return acc;
             }
 
-            public const func Fact(int32 n) -> int32
+            public const func Fact(n: int32) -> int32
             {
                 if (n <= 1i32) { return 1i32; }
                 return n * Fact(n - 1i32);
@@ -47,8 +47,8 @@ public sealed class ConstEvaluatorTests
 
             public const SUM_5 = const { SumTo(5i32) };
             public const FACT_5 = Fact(5i32);
-            public const Vec2 SHIFTED = const {
-                mut Vec2 p = Vec2.New(3i32, 4i32);
+            public const SHIFTED: Vec2 = const {
+                let mut p: Vec2 = Vec2.New(3i32, 4i32);
                 p.X = p.X + 10i32;
                 p
             };
@@ -82,12 +82,12 @@ public sealed class ConstEvaluatorTests
         var compilation = Compilation.FromSource($$"""
             {{Prelude}}
 
-            public const func Overflow32(int32 a, int32 b) -> int32
+            public const func Overflow32(a: int32, b: int32) -> int32
             {
                 return a + b;
             }
 
-            public const func ArbitraryBig(int32 steps) -> const int
+            public const func ArbitraryBig(steps: int32) -> const int
             {
                 return 1000000000000000000000000000000 + 2000000000000000000000000000000;
             }
@@ -114,16 +114,16 @@ public sealed class ConstEvaluatorTests
         var libCompilation = Compilation.FromSource($$"""
             {{Prelude}}
 
-            intrinsic const attribute IntrinsicConstType(Str& name);
-            intrinsic const attribute IntrinsicConstFunc(Str& sig);
-            intrinsic attribute IntrinsicMacro(Str& name);
+            intrinsic const attribute IntrinsicConstType(name: Str&);
+            intrinsic const attribute IntrinsicConstFunc(sig: Str&);
+            intrinsic attribute IntrinsicMacro(name: Str&);
 
             [IntrinsicConstType("TokenStream")]
             public constonly struct TokenStream;
             [IntrinsicMacro("Quote")]
             public macro $Quote;
 
-            public procmacro $libWrap(TokenStream input) -> TokenStream
+            public procmacro $libWrap(input: TokenStream) -> TokenStream
             {
                 return $Quote { ($input * 2) };
             }
@@ -132,24 +132,26 @@ public sealed class ConstEvaluatorTests
         Assert.False(libCompilation.HasErrors, string.Join("\n", libCompilation.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
 
         var appCompilation = Compilation.FromSource("""
-            public procmacro $inner(TokenStream input) -> TokenStream
+            extern alias ProcMacroLib;
+
+            public procmacro $inner(input: TokenStream) -> TokenStream
             {
                 return $Quote { ($input + 1) };
             }
 
-            public procmacro $outer(TokenStream input) -> TokenStream
+            public procmacro $outer(input: TokenStream) -> TokenStream
             {
-                TokenStream step = inner(input);
+                let step: TokenStream = inner(input);
                 return $Quote { ($step + 5) };
             }
 
             public func Run() -> int32
             {
-                int32 a = $ProcMacroLib::libWrap(10);
-                int32 b = $outer(4);
+                let a: int32 = $ProcMacroLib::libWrap(10);
+                let b: int32 = $outer(4);
                 return a + b;
             }
-            """, "App.mh", referencedCompilations: [libCompilation]);
+            """, "App.mh", options: new CompilationOptions { ReferencedAliases = ["global,ProcMacroLib"] }, referencedCompilations: [libCompilation]);
 
         Assert.False(appCompilation.HasErrors, string.Join("\n", appCompilation.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
 
@@ -168,19 +170,19 @@ public sealed class ConstEvaluatorTests
         var compilation = Compilation.FromSource($$"""
             {{Prelude}}
 
-            intrinsic const attribute IntrinsicConstType(Str& name);
-            intrinsic attribute IntrinsicMacro(Str& name);
+            intrinsic const attribute IntrinsicConstType(name: Str&);
+            intrinsic attribute IntrinsicMacro(name: Str&);
             [IntrinsicConstType("TokenStream")]
             public constonly struct TokenStream;
             [IntrinsicMacro("Quote")]
             public macro $Quote;
 
-            public procmacro $cycleA(TokenStream input) -> TokenStream
+            public procmacro $cycleA(input: TokenStream) -> TokenStream
             {
                 return $cycleB($input);
             }
 
-            public procmacro $cycleB(TokenStream input) -> TokenStream
+            public procmacro $cycleB(input: TokenStream) -> TokenStream
             {
                 return $cycleA($input);
             }
@@ -196,9 +198,9 @@ public sealed class ConstEvaluatorTests
         var compilation = Compilation.FromSource($$"""
             {{Prelude}}
 
-            intrinsic const attribute IntrinsicConstType(Str& name);
-            intrinsic const attribute IntrinsicConstFunc(Str& sig);
-            intrinsic attribute IntrinsicMacro(Str& name);
+            intrinsic const attribute IntrinsicConstType(name: Str&);
+            intrinsic const attribute IntrinsicConstFunc(sig: Str&);
+            intrinsic attribute IntrinsicMacro(name: Str&);
 
             [IntrinsicConstType("DiagnosticBuilder")]
             public constonly struct DiagnosticBuilder
@@ -214,7 +216,7 @@ public sealed class ConstEvaluatorTests
                 public constonly func CallSite() -> MacroSpan;
 
                 [IntrinsicConstFunc("MacroSpan.Error(Str&)")]
-                public constonly func Error(this&, Str& msg) -> DiagnosticBuilder;
+                public constonly func Error(this&, msg: Str&) -> DiagnosticBuilder;
             }
 
             [IntrinsicConstType("TokenStream")]
@@ -228,18 +230,18 @@ public sealed class ConstEvaluatorTests
             public macro $Quote;
 
             public constonly struct CompileTimeOnlyCfg;
-            public const attribute CompileMeta(Str& tag);
+            public const attribute CompileMeta(tag: Str&);
 
             public struct RuntimeItem
             {
-                public const CompileTimeOnlyCfg CFG = CompileTimeOnlyCfg { };
-                public int32 Value;
+                public const CFG: CompileTimeOnlyCfg = CompileTimeOnlyCfg { };
+                public Value: int32;
             }
 
-            public const func PureConstHelper(CompileTimeOnlyCfg cfg) -> () { }
-            public const func DualRuntimeAndConst(int32 x) -> int32 { return x + 1i32; }
+            public const func PureConstHelper(cfg: CompileTimeOnlyCfg) -> () { }
+            public const func DualRuntimeAndConst(x: int32) -> int32 { return x + 1i32; }
 
-            public procmacro $checkAndEmit(TokenStream input) -> TokenStream
+            public procmacro $checkAndEmit(input: TokenStream) -> TokenStream
             {
                 MacroSpan.CallSite().Error("custom proc error").Emit();
                 return $input;
@@ -279,12 +281,12 @@ public sealed class ConstEvaluatorTests
             {
                 using Std;
 
-                public constonly func CountTrees(TokenStream s) -> Int32
+                public constonly func CountTrees(s: TokenStream) -> Int32
                 {
                     return s.Len;
                 }
 
-                public procmacro $wrapAdd(TokenStream input) -> TokenStream
+                public procmacro $wrapAdd(input: TokenStream) -> TokenStream
                 {
                     if (CountTrees(input) == 0)
                     {
@@ -306,7 +308,7 @@ public sealed class ConstEvaluatorTests
         var crossProjApp = Compilation.FromSource("""
             using Std;
 
-            public procmacro $identityTokens(TokenStream input) -> TokenStream
+            public procmacro $identityTokens(input: TokenStream) -> TokenStream
             {
                 if (false)
                 {
@@ -326,9 +328,9 @@ public sealed class ConstEvaluatorTests
         var badContracts = Compilation.FromSource($$"""
             {{Prelude}}
 
-            intrinsic const attribute IntrinsicConstType(Str& name);
-            intrinsic const attribute IntrinsicConstFunc(Str& sig);
-            intrinsic const attribute IntrinsicConstProperty(Str& sig);
+            intrinsic const attribute IntrinsicConstType(name: Str&);
+            intrinsic const attribute IntrinsicConstFunc(sig: Str&);
+            intrinsic const attribute IntrinsicConstProperty(sig: Str&);
 
             [IntrinsicConstType("TokenStream")]
             public constonly struct TokenStream
@@ -346,13 +348,13 @@ public sealed class ConstEvaluatorTests
                 public constonly func WrongArity(this mut&) -> ();
 
                 [IntrinsicConstProperty("TokenStream.DoesNotExist")]
-                public constonly Int32 UnknownProp { get; }
+                public constonly UnknownProp: Int32 { get; }
 
                 [IntrinsicConstProperty("TokenStream.Len")]
-                public const Int32 NotConstOnlyProp { get; }
+                public const NotConstOnlyProp: Int32 { get; }
 
                 [IntrinsicConstProperty("TokenStream.Len")]
-                public static constonly Int32 StaticProp { get; }
+                public static constonly StaticProp: Int32 { get; }
             }
             """);
 
@@ -372,13 +374,13 @@ public sealed class ConstEvaluatorTests
         var okComp = Compilation.FromSource($$"""
             {{Prelude}}
 
-            public interface Neg<T> { [OperatorFunction("UnaryNegation")] func Neg(this) -> T; }
+            public trait Neg<T> { [OperatorFunction("UnaryNegation")] func Neg(this) -> T; }
 
             public struct Counter : Add<Counter>, Neg<Counter>
             {
-                public int32 Value;
+                public Value: int32;
 
-                const func Add.Add(this, Counter rhs) -> Counter
+                const func Add.Add(this, rhs: Counter) -> Counter
                 {
                     return Counter { Value = this.Value + rhs.Value };
                 }
@@ -389,9 +391,9 @@ public sealed class ConstEvaluatorTests
                 }
             }
 
-            public const Counter C_RES = const {
-                mut Counter a = Counter { Value = 10i32 };
-                Counter b = Counter { Value = 5i32 };
+            public const C_RES: Counter = const {
+                let mut a: Counter = Counter { Value = 10i32 };
+                let b: Counter = Counter { Value = 5i32 };
                 a += b;
                 -a
             };
@@ -411,18 +413,18 @@ public sealed class ConstEvaluatorTests
 
             public struct NonConstVec : Addition<NonConstVec, NonConstVec>
             {
-                public Int32 X;
+                public X: Int32;
 
-                func Addition.Add(this, NonConstVec rhs) -> NonConstVec
+                func Addition.Add(this, rhs: NonConstVec) -> NonConstVec
                 {
                     return NonConstVec { X = this.X + rhs.X };
                 }
             }
 
-            public func BadConstCall(Metadata<Int32> m) -> ()
+            public func BadConstCall(m: Metadata<Int32>) -> ()
             {
-                NUInt s = const { m.Size() };
-                NonConstVec v = const { NonConstVec { X = 1 } + NonConstVec { X = 2 } };
+                let s: NUInt = const { m.Size() };
+                let v: NonConstVec = const { NonConstVec { X = 1 } + NonConstVec { X = 2 } };
             }
             """);
 
@@ -442,32 +444,32 @@ public sealed class ConstEvaluatorTests
 
             using Std;
 
-            public const Bool IS_WIN_OR_UNIX = const {
+            public const IS_WIN_OR_UNIX: Bool = const {
                 Target.Os() == "linux" || Target.Os() == "windows" || Target.Os() == "macos"
             };
-            public const NUInt PTR_BITS = const { Target.PointerWidth() };
+            public const PTR_BITS: NUInt = const { Target.PointerWidth() };
 
-            public procmacro $makeSum(TokenStream input) -> TokenStream
+            public procmacro $makeSum(input: TokenStream) -> TokenStream
             {
-                MacroSpan cs = MacroSpan.CallSite();
-                MacroDelimiter paren = MacroDelimiter.Parenthesis();
+                let cs: MacroSpan = MacroSpan.CallSite();
+                let paren: MacroDelimiter = MacroDelimiter.Parenthesis();
                 if (!paren.IsParenthesis || paren == MacroDelimiter.Brace())
                 {
                     cs.Error("bad delimiter").Emit();
                     return TokenStream.Empty();
                 }
 
-                mut TokenStream inner = new TokenStream();
+                let mut inner: TokenStream = new TokenStream();
                 inner.Push(input[0]);
-                TokenStream combined = inner + $Quote { + 41 };
-                TokenTree grouped = TokenTree.Group(paren, combined, cs);
+                let combined: TokenStream = inner + $Quote { + 41 };
+                let grouped: TokenTree = TokenTree.Group(paren, combined, cs);
                 if (!grouped.IsGroup || !grouped.Delimiter.IsParenthesis || grouped.Stream.IsEmpty)
                 {
                     cs.Error("bad group").Emit();
                     return TokenStream.Empty();
                 }
 
-                MacroIdent id = new MacroIdent("v" + 42.ToConstStr(), cs);
+                let id: MacroIdent = new MacroIdent("v" + 42.ToConstStr(), cs);
                 if (id != new MacroIdent("v42", cs))
                 {
                     cs.Error("bad ident").Emit();
@@ -480,7 +482,7 @@ public sealed class ConstEvaluatorTests
                     return TokenStream.Empty();
                 }
 
-                mut TokenStream result = new TokenStream();
+                let mut result: TokenStream = new TokenStream();
                 result.Push(grouped);
                 return result;
             }
@@ -489,8 +491,8 @@ public sealed class ConstEvaluatorTests
             {
                 unsafe
                 {
-                    Int32 mut* p = AllocUninit::<Int32>();
-                    Int32[] mut& s = AllocSlice::<Int32>(4);
+                    let p: Int32 mut* = AllocUninit::<Int32>();
+                    let s: Int32[] mut& = AllocSlice::<Int32>(4);
                     *p = 1;
                     s[0] = *p;
                 }
@@ -508,11 +510,11 @@ public sealed class ConstEvaluatorTests
 
             using Std;
 
-            public procmacro $emitRich(TokenStream input) -> TokenStream
+            public procmacro $emitRich(input: TokenStream) -> TokenStream
             {
-                MacroSpan callSpan = MacroSpan.CallSite();
-                MacroSpan argSpan = input.Trees[0].Span;
-                MacroSpan joined = callSpan.Join(argSpan);
+                let callSpan: MacroSpan = MacroSpan.CallSite();
+                let argSpan: MacroSpan = input.Trees[0].Span;
+                let joined: MacroSpan = callSpan.Join(argSpan);
                 DiagnosticBuilder.BuildError("E901", "rich error: " + input.Trees[0].StringValue, callSpan)
                     .WithPrimaryLabel(argSpan, "primary here")
                     .WithSecondaryLabel(joined, "joined span")
@@ -555,12 +557,12 @@ public sealed class ConstEvaluatorTests
                 return N.ToConstStr();
             }
 
-            public const Str& INT_STR = (40 + 2).ToConstStr();
-            public const Str& NEG_STR = (-7).ToConstStr();
-            public const Str& GEN_STR = FormatInt::<99>();
-            public const Str& FLOAT_STR = 3.5.ToConstStr();
-            public const Str& CHAR_STR = 'z'.ToConstStr();
-            public const Str& STR_STR = "hi".ToConstStr();
+            public const INT_STR: Str& = (40 + 2).ToConstStr();
+            public const NEG_STR: Str& = (-7).ToConstStr();
+            public const GEN_STR: Str& = FormatInt::<99>();
+            public const FLOAT_STR: Str& = 3.5.ToConstStr();
+            public const CHAR_STR: Str& = 'z'.ToConstStr();
+            public const STR_STR: Str& = "hi".ToConstStr();
 
             public func Check() -> Str&
             {

@@ -21,4 +21,5 @@ internal enum TypeFlags : ulong
     NonInherit  = 1UL << 12,
     Const       = 1UL << 13,
     ConstOnly   = 1UL << 14,
+    Managed     = 1UL << 15,
 }

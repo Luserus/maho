@@ -1,0 +1,102 @@
+using Std;
+using Std.Runtime;
+
+namespace Std.Memory;
+
+public struct Box<T, A = GlobalAllocator> : Destructor, Arrow<T&>, ArrowMut<T mut&>, Deref<T&>, OwningDeref<T mut&> where T : Layout, Unmanaged where A : Allocator, Struct
+{
+    internal pointer: T mut&;
+    internal alloc: A;
+
+    func Destructor.Drop(this mut&) -> ()
+    {
+        this->alloc.Deallocate(this->pointer as Struct*, this->pointer.metadata.Size(), this->pointer.metadata.Align());
+    }
+
+    func Arrow.Arrow(this&) -> T&
+    {
+        return this->pointer;
+    }
+
+    func ArrowMut.ArrowMut(this mut&) -> T mut&
+    {
+        return this->pointer;
+    }
+
+    func Deref.Deref(this&) -> T&
+    {
+        return this->pointer;
+    }
+
+    func OwningDeref.OwningDeref(this mut&) -> T mut&
+    {
+        return this->pointer;
+    }
+}
+
+public extension<T, A> Box<T, A> : Constructor<T> where A : Allocator, Constructor<>, Struct
+{
+    func Constructor.Init(this mut&, value: T) -> ()
+    {
+        unsafe
+        {
+            let allocInst: A = new A();
+            let raw: T mut* = AllocUninitIn::<T, A>(&allocInst);
+            WriteUninit::<T>(raw, value);
+            this->pointer = raw as T mut&;
+            this->alloc = allocInst;
+        }
+    }
+
+    public func Emplace<F>(init: F) -> Box<T, A> where F : CallableOnce<T>
+    {
+        return new Box<T, A>(init());
+    }
+}
+
+public extension<T, A> Box<T, A> : Constructor<T, A> where A : Allocator, Struct
+{
+    func Constructor.Init(this mut&, value: T, alloc: A) -> ()
+    {
+        unsafe
+        {
+            let raw: T mut* = AllocUninitIn::<T, A>(&alloc);
+            WriteUninit::<T>(raw, value);
+            this->pointer = raw as T mut&;
+            this->alloc = alloc;
+        }
+    }
+
+    public func NewIn(value: T, alloc: A) -> Box<T, A>
+    {
+        return new Box<T, A>(value, alloc);
+    }
+
+    public func EmplaceIn<F>(init: F, alloc: A) -> Box<T, A> where F : CallableOnce<T>
+    {
+        return new Box<T, A>(init(), alloc);
+    }
+}
+
+public extension<T, A> Box<T[], A> where A : Allocator, Constructor<>, Struct
+{
+    public func Alloc(len: NUInt) -> Box<T[], A>
+    {
+        unsafe
+        {
+            let allocInst: A = new A();
+            return new Box<T[], A> { pointer = AllocSliceIn::<T, A>(&allocInst, len), alloc = allocInst };
+        }
+    }
+}
+
+public extension<T, A> Box<T[], A> where A : Allocator, Struct
+{
+    public func AllocIn(len: NUInt, alloc: A) -> Box<T[], A>
+    {
+        unsafe
+        {
+            return new Box<T[], A> { pointer = AllocSliceIn::<T, A>(&alloc, len), alloc = alloc };
+        }
+    }
+}

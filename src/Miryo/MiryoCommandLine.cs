@@ -8,7 +8,6 @@ using System.Reflection;
 using System.Text;
 using System.Text.Json;
 using System.Threading.Tasks;
-using Maho.Server;
 using Miryo.Build;
 using Miryo.Toolchain;
 
@@ -80,6 +79,13 @@ public static partial class MiryoCommandLine
         var toolchain = new LocalToolchainManager(config: preloadedConfig);
         var invocation = MiryoInvocation.Parse(args, defaultVersion: toolchain.ActiveVersion);
 
+        if (!string.IsNullOrWhiteSpace(invocation.OptionError))
+        {
+            bool errColors = ShouldUseColors(invocation.ColorMode);
+            stderr.WriteLine($"{FormatError("error", errColors)}: {invocation.OptionError}");
+            return 1;
+        }
+
         switch (invocation.Command)
         {
             case "-h" or "--help" or "help":
@@ -122,6 +128,9 @@ public static partial class MiryoCommandLine
 
             case "compiler-server":
                 return ExecuteCompilerServer(invocation.Arguments, stdout, stderr, invocation, toolchain);
+
+            case "resolve-context":
+                return ExecuteResolveContext(invocation.Arguments, invocation.TargetVersion, stdout);
 
             default:
                 bool useColors = ShouldUseColors(invocation.ColorMode);
@@ -283,7 +292,7 @@ public static partial class MiryoCommandLine
 
         if (Directory.Exists(targetDir) && Directory.EnumerateFileSystemEntries(targetDir).Any())
         {
-            stderr.WriteLine($"{FormatError("error", useColors)}: directory '{targetDir}' already exists and is not empty.");
+            stderr.WriteLine($"{FormatError("error", useColors)}: directory '{FormatDisplayPath(targetDir, invocation)}' already exists and is not empty.");
             return 1;
         }
 
@@ -392,13 +401,13 @@ public static partial class MiryoCommandLine
         string wsFilePath = Path.Combine(targetDir, $"{effectiveName}.mrws");
         if (File.Exists(wsFilePath))
         {
-            stderr.WriteLine($"{FormatError("error", useColors)}: workspace file '{wsFilePath}' already exists.");
+            stderr.WriteLine($"{FormatError("error", useColors)}: workspace file '{FormatDisplayPath(wsFilePath, invocation)}' already exists.");
             return 1;
         }
 
         if (isRoot && TryFindEnclosingWorkspace(targetDir, null, out string? enclosingPath, out string? enclosingName))
         {
-            stderr.WriteLine($"{FormatError("error", useColors)}: cannot create root workspace '{effectiveName}' inside existing workspace '{enclosingName}' ({enclosingPath}).");
+            stderr.WriteLine($"{FormatError("error", useColors)}: cannot create root workspace '{effectiveName}' inside existing workspace '{enclosingName}' ({FormatDisplayPath(enclosingPath ?? string.Empty, invocation)}).");
             return 1;
         }
 
@@ -434,7 +443,7 @@ public static partial class MiryoCommandLine
             if (isRoot)
                 WriteExtraTemplateFiles(config, "templates.root_extra_files", targetDir, templateVars);
 
-            stdout.WriteLine($"Created Maho {(isRoot ? "root " : string.Empty)}workspace '{effectiveName}' at '{targetDir}'.");
+            stdout.WriteLine($"Created Maho {(isRoot ? "root " : string.Empty)}workspace '{effectiveName}' at '{FormatDisplayPath(targetDir, invocation)}'.");
             return 0;
         }
         catch (Exception ex)
@@ -523,7 +532,7 @@ public static partial class MiryoCommandLine
 
         if (wsFile is null)
         {
-            stderr.WriteLine($"{FormatError("error", useColors)}: no workspace file ('.mrws') found at '{resolvedTarget}'.");
+            stderr.WriteLine($"{FormatError("error", useColors)}: no workspace file ('.mrws') found at '{FormatDisplayPath(resolvedTarget, invocation)}'.");
             return 1;
         }
 
@@ -533,7 +542,7 @@ public static partial class MiryoCommandLine
 
         if (TryFindEnclosingWorkspace(wsDir, wsFile, out string? parentWsPath, out string? parentWsName))
         {
-            stderr.WriteLine($"{FormatError("error", useColors)}: cannot set workspace '{wsName}' as root because it is nested by enclosing workspace '{parentWsName}' ({parentWsPath}).");
+            stderr.WriteLine($"{FormatError("error", useColors)}: cannot set workspace '{wsName}' as root because it is nested by enclosing workspace '{parentWsName}' ({FormatDisplayPath(parentWsPath ?? string.Empty, invocation)}).");
             return 1;
         }
 
@@ -553,12 +562,12 @@ public static partial class MiryoCommandLine
                 if (!string.IsNullOrEmpty(gitignoreContent))
                 {
                     File.WriteAllText(gitignorePath, gitignoreContent);
-                    stdout.WriteLine($"Created '.gitignore' in '{wsDir}'.");
+                    stdout.WriteLine($"Created '.gitignore' in '{FormatDisplayPath(wsDir, invocation)}'.");
                 }
             }
         }
 
-        stdout.WriteLine($"Workspace '{wsName}' ({wsFile}) marked as root.");
+        stdout.WriteLine($"Workspace '{wsName}' ({FormatDisplayPath(wsFile, invocation)}) marked as root.");
         return 0;
     }
 
@@ -847,7 +856,7 @@ public static partial class MiryoCommandLine
                         }
                         catch (Exception ex)
                         {
-                            stderr.WriteLine($"{FormatError("error", useColors)}: failed to delete '{dir}': {ex.Message}");
+                            stderr.WriteLine($"{FormatError("error", useColors)}: failed to delete '{FormatDisplayPath(dir, invocation)}': {ex.Message}");
                         }
                     }
                 }
@@ -888,7 +897,7 @@ public static partial class MiryoCommandLine
                 }
                 catch (Exception ex)
                 {
-                    stderr.WriteLine($"{FormatError("error", useColors)}: failed to delete '{dir}': {ex.Message}");
+                    stderr.WriteLine($"{FormatError("error", useColors)}: failed to delete '{FormatDisplayPath(dir, invocation)}': {ex.Message}");
                 }
             }
         }
@@ -924,6 +933,8 @@ public static partial class MiryoCommandLine
         writer.WriteLine("General Options:");
         writer.WriteLine("  --config <path>          Specify manager configuration file (default: miryo.config)");
         writer.WriteLine("  --color <mode>           Control ANSI colored output (auto, always, never)");
+        writer.WriteLine("  --relative-paths[=bool]  Print relative file paths in output and diagnostics (default: true)");
+        writer.WriteLine("  --full-paths             Print full file paths (alias for --relative-paths=false)");
         writer.WriteLine("  -v, --version            Show Miryo version");
         writer.WriteLine("  -h, --help               Show this help message");
     }
@@ -1003,16 +1014,47 @@ public static partial class MiryoCommandLine
         writer.WriteLine("  -np, --no-project       Compile directory source files without requiring a .mhpr file");
         writer.WriteLine("  --stop-at-il            Compile up to Maho Intermediate Language (IL) and halt");
         writer.WriteLine("  --check                 Verify syntax and semantics without code generation");
+        writer.WriteLine("  --timings               Print detailed per-stage timing breakdown (I/O, lex, parse, passes, IPC)");
         writer.WriteLine("  -o, --output <dir>      Set output directory destination");
         writer.WriteLine("  --color <mode>          Control ANSI colored diagnostics (auto, always, never)");
+        writer.WriteLine("  --relative-paths[=bool] Print relative file paths in output and diagnostics (default: true)");
+        writer.WriteLine("  --full-paths            Print full file paths (alias for --relative-paths=false)");
         writer.WriteLine("  --config <path>         Specify toolchain configuration file (default: miryo.config)");
         writer.WriteLine("  -h, --help              Show this help text");
+    }
+
+    /// <summary>
+    /// Formats <paramref name="path"/> relative to the current working directory when relative-path printing
+    /// is active, avoiding leaking absolute user home directories in CLI output.
+    /// </summary>
+    private static string FormatDisplayPath(string path, MiryoInvocation? invocation) =>
+        FormatDisplayPath(path, invocation?.RelativePaths ?? true);
+
+    /// <summary>
+    /// Formats <paramref name="path"/> relative to the current working directory when <paramref name="useRelativePaths"/> is <see langword="true"/>.
+    /// </summary>
+    private static string FormatDisplayPath(string path, bool useRelativePaths)
+    {
+        if (!useRelativePaths || string.IsNullOrWhiteSpace(path))
+            return path;
+
+        try
+        {
+            string full = Path.GetFullPath(path);
+            string rel = Path.GetRelativePath(Directory.GetCurrentDirectory(), full);
+            return string.IsNullOrEmpty(rel) ? "." : rel;
+        }
+        catch
+        {
+            return path;
+        }
     }
 
     private const string AnsiReset = "\u001b[0m";
     private const string AnsiRed = "\u001b[31;1m";
     private const string AnsiGreen = "\u001b[32;1m";
     private const string AnsiYellow = "\u001b[33;1m";
+    private const string AnsiCyan = "\u001b[36;1m";
 
     /// <summary> Determines whether ANSI color formatting is enabled based on <paramref name="colorMode"/>, stream redirection, and <c>NO_COLOR</c>. </summary>
     private static bool ShouldUseColors(string? colorMode) => colorMode switch

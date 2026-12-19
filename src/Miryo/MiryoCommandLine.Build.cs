@@ -8,7 +8,7 @@ using System.Reflection;
 using System.Text;
 using System.Text.Json;
 using System.Threading.Tasks;
-using Maho.Server;
+using Miryo.Protocol;
 using Miryo.Build;
 using Miryo.Toolchain;
 
@@ -40,6 +40,7 @@ public static partial class MiryoCommandLine
         string? profileName = null;
         bool noProject = false;
         bool stopAtIl = false;
+        bool showTimings = false;
         string? outputDir = null;
         string? colorMode = null;
         bool buildAll = false;
@@ -82,6 +83,9 @@ public static partial class MiryoCommandLine
                     break;
                 case "--check":
                     checkOnly = true;
+                    break;
+                case "--timings" or "--timing":
+                    showTimings = true;
                     break;
                 case "-p" or "--project":
                     if (i + 1 >= args.Length || args[i + 1].StartsWith('-'))
@@ -177,6 +181,7 @@ public static partial class MiryoCommandLine
         targetPath ??= Directory.GetCurrentDirectory();
         string fullTargetPath = Path.GetFullPath(targetPath);
         var buildTimer = Stopwatch.StartNew();
+        long configLoadStart = Stopwatch.GetTimestamp();
 
         MiryoConfiguration config;
         try
@@ -192,10 +197,13 @@ public static partial class MiryoCommandLine
         var effectiveToolchain = configPath is not null
             ? new LocalToolchainManager(config: config)
             : (toolchain ?? new LocalToolchainManager(config: config));
+        long miryoConfigLoadTicks = showTimings ? Stopwatch.GetElapsedTime(configLoadStart).Ticks : 0;
 
         if (!noProject)
         {
+            long discoverStart = showTimings ? Stopwatch.GetTimestamp() : 0;
             var wsOrProj = MiryoBuildSystem.FindWorkspaceOrProject(fullTargetPath);
+            long discoverTicks = showTimings ? Stopwatch.GetElapsedTime(discoverStart).Ticks : 0;
             if (wsOrProj is { IsWorkspace: true } wsInfo)
             {
                 return ExecuteWorkspaceBuild(
@@ -208,12 +216,15 @@ public static partial class MiryoCommandLine
                     profileName,
                     checkOnly,
                     stopAtIl,
+                    showTimings,
                     colorMode,
                     config,
                     effectiveToolchain,
                     invocation,
                     stdout,
-                    stderr);
+                    stderr,
+                    miryoConfigLoadTicks,
+                    discoverTicks);
             }
 
             if (targetProjects.Count > 0 || targetWorkspaces.Count > 0 || buildAll || excludedProjects.Count > 0)
@@ -239,15 +250,22 @@ public static partial class MiryoCommandLine
         }
 
         string[]? explicitSourcePaths = null;
+        var depProfiles = showTimings ? new List<(string Name, CompilerProfileReport Profile, MiryoProjectTimings? Miryo)>() : null;
         useColors = ShouldUseColors(colorMode);
+        bool useRelativePaths = invocation?.RelativePaths ?? true;
 
         mahocArgs.Add("--color");
         mahocArgs.Add(useColors ? "always" : "never");
+        mahocArgs.Add("--diagnostic-paths");
+        mahocArgs.Add(useRelativePaths ? "relative" : "full");
 
         if (checkOnly)
             mahocArgs.Add("--check");
         else if (stopAtIl)
             mahocArgs.Add("--emit-il");
+
+        if (showTimings)
+            mahocArgs.Add("--profile");
 
         if (outputDir is not null)
         {
@@ -256,7 +274,7 @@ public static partial class MiryoCommandLine
         }
 
         stdout.WriteLine($"Building '{displayProjectName}'");
-        stdout.WriteLine($"From: {fullTargetPath}");
+        stdout.WriteLine($"From: {FormatDisplayPath(fullTargetPath, useRelativePaths)}");
         stdout.WriteLine();
         StartPipelineStage(stdout, "Analyzing project configuration...");
         var configurationTimer = Stopwatch.StartNew();
@@ -274,12 +292,12 @@ public static partial class MiryoCommandLine
                 stdout.Flush();
                 stderr.WriteLine();
                 stderr.WriteLine("project:");
-                stderr.WriteLine($"{FormatError("error", useColors)}: input path not found: {fullTargetPath}");
+                stderr.WriteLine($"{FormatError("error", useColors)}: input path not found: {FormatDisplayPath(fullTargetPath, useRelativePaths)}");
                 stderr.Flush();
                 stdout.WriteLine();
                 stdout.WriteLine($"build {FormatFailed("failed", useColors)} in {FormatElapsed(buildTimer.Elapsed)}");
                 stdout.WriteLine();
-                stdout.WriteLine("errors: 1, warnings: 0");
+                stdout.WriteLine("errors: 1, warnings: 0, info: 0");
                 stdout.Flush();
                 return 1;
             }
@@ -301,12 +319,12 @@ public static partial class MiryoCommandLine
                     stdout.Flush();
                     stderr.WriteLine();
                     stderr.WriteLine("project:");
-                    stderr.WriteLine($"{FormatError("error", useColors)}: no project file ('.mhpr') found in '{fullTargetPath}'. Use --no-project to compile without a project file.");
+                    stderr.WriteLine($"{FormatError("error", useColors)}: no project file ('.mhpr') found in '{FormatDisplayPath(fullTargetPath, useRelativePaths)}'. Use --no-project to compile without a project file.");
                     stderr.Flush();
                     stdout.WriteLine();
                     stdout.WriteLine($"build {FormatFailed("failed", useColors)} in {FormatElapsed(buildTimer.Elapsed)}");
                     stdout.WriteLine();
-                    stdout.WriteLine("errors: 1, warnings: 0");
+                    stdout.WriteLine("errors: 1, warnings: 0, info: 0");
                     stdout.Flush();
                     return 1;
                 }
@@ -320,12 +338,12 @@ public static partial class MiryoCommandLine
                 stdout.Flush();
                 stderr.WriteLine();
                 stderr.WriteLine("project:");
-                stderr.WriteLine($"{FormatError("error", useColors)}: input path not found: {fullTargetPath}");
+                stderr.WriteLine($"{FormatError("error", useColors)}: input path not found: {FormatDisplayPath(fullTargetPath, useRelativePaths)}");
                 stderr.Flush();
                 stdout.WriteLine();
                 stdout.WriteLine($"build {FormatFailed("failed", useColors)} in {FormatElapsed(buildTimer.Elapsed)}");
                 stdout.WriteLine();
-                stdout.WriteLine("errors: 1, warnings: 0");
+                stdout.WriteLine("errors: 1, warnings: 0, info: 0");
                 stdout.Flush();
 
                 return 1;
@@ -343,12 +361,12 @@ public static partial class MiryoCommandLine
                 stdout.Flush();
                 stderr.WriteLine();
                 stderr.WriteLine("project:");
-                stderr.WriteLine($"{FormatError("error", useColors)}: failed to load project '{projectFilePath}': {ex.Message}");
+                stderr.WriteLine($"{FormatError("error", useColors)}: failed to load project '{FormatDisplayPath(projectFilePath, useRelativePaths)}': {ex.Message}");
                 stderr.Flush();
                 stdout.WriteLine();
                 stdout.WriteLine($"build {FormatFailed("failed", useColors)} in {FormatElapsed(buildTimer.Elapsed)}");
                 stdout.WriteLine();
-                stdout.WriteLine("errors: 1, warnings: 0");
+                stdout.WriteLine("errors: 1, warnings: 0, info: 0");
                 stdout.Flush();
 
                 return 1;
@@ -363,85 +381,105 @@ public static partial class MiryoCommandLine
                 mahocArgs.Add(project.TargetDirectory);
             }
 
-            // If there are referenced projects, build them first
-            foreach (var refEntry in project.References)
-            {
-                string refPath = Path.IsPathRooted(refEntry.Path)
-                    ? refEntry.Path
-                    : Path.GetFullPath(Path.Combine(project.ProjectDirectory, refEntry.Path));
+            var compiledKeysByProjectFile = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var knownProjectsByFile = new Dictionary<string, MahoProject>(StringComparer.OrdinalIgnoreCase);
+            if (!string.IsNullOrWhiteSpace(project.ProjectFilePath))
+                knownProjectsByFile[Path.GetFullPath(project.ProjectFilePath)] = project;
 
-                if (!File.Exists(refPath) && !Directory.Exists(refPath))
+            // Build upstream dependencies in topological order and collect maho-server CompilationKeys
+            if (project.References.Count > 0 || project.ProjectsReferenced.Count > 0)
+            {
+                ProjectDependencyGraph graph;
+                try
+                {
+                    graph = ProjectDependencyGraph.BuildFromRoot(project);
+                }
+                catch (Exception ex)
                 {
                     configurationTimer.Stop();
                     CompletePipelineStage(stdout, success: false, configurationTimer.Elapsed, useColors);
                     stdout.Flush();
                     stderr.WriteLine();
                     stderr.WriteLine("project:");
-                    stderr.WriteLine($"{FormatError("error", useColors)}: referenced project not found: {refPath}");
+                    stderr.WriteLine($"{FormatError("error", useColors)}: {ex.Message}");
                     stderr.Flush();
                     stdout.WriteLine();
                     stdout.WriteLine($"build {FormatFailed("failed", useColors)} in {FormatElapsed(buildTimer.Elapsed)}");
                     stdout.WriteLine();
-                    stdout.WriteLine("errors: 1, warnings: 0");
+                    stdout.WriteLine("errors: 1, warnings: 0, info: 0");
                     stdout.Flush();
-
                     return 1;
                 }
 
-                var refArgs = new List<string> { refPath };
-
-                if (colorMode is not null)
+                string canonicalRootPath = Path.GetFullPath(project.ProjectFilePath);
+                foreach (var tier in graph.Tiers)
                 {
-                    refArgs.Add("--color");
-                    refArgs.Add(colorMode);
+                    foreach (var depProj in tier)
+                    {
+                        string canonicalDepPath = Path.GetFullPath(depProj.ProjectFilePath);
+                        if (string.Equals(canonicalDepPath, canonicalRootPath, StringComparison.OrdinalIgnoreCase))
+                            continue;
+
+                        string depVersion = hasExplicitCliVersion
+                            ? invocation!.TargetVersion
+                            : (depProj.ToolchainVersion is not null ? MahoPaths.NormalizeVersion(depProj.ToolchainVersion) : baseVersion);
+                        var (depMahoc, depServer, depPackage) = ResolveCompilerToolchain(depVersion, config, effectiveToolchain);
+                        if (depMahoc is null)
+                        {
+                            configurationTimer.Stop();
+                            CompletePipelineStage(stdout, success: false, configurationTimer.Elapsed, useColors);
+                            stdout.Flush();
+                            stderr.WriteLine($"{FormatError("error", useColors)}: could not locate 'mahoc' compiler executable for dependency '{depProj.ProjectName}' (toolchain v{depVersion}).");
+                            stderr.Flush();
+                            return 1;
+                        }
+
+                        string depOutDir = depProj.TargetDirectory ?? outputDir ?? Path.Combine(depProj.ProjectDirectory, "target");
+                        var depResult = CompileProject(
+                            depMahoc,
+                            depProj,
+                            depOutDir,
+                            checkOnly,
+                            stopAtIl,
+                            showTimings,
+                            useColors,
+                            useRelativePaths,
+                            depServer,
+                            depPackage,
+                            compiledKeysByProjectFile,
+                            knownProjectsByFile);
+
+                        if (showTimings && depResult.Profile is not null)
+                            depProfiles!.Add((depProj.ProjectName, depResult.Profile, depResult.MiryoTimings));
+
+                        if (!depResult.Success)
+                        {
+                            configurationTimer.Stop();
+                            CompletePipelineStage(stdout, success: false, configurationTimer.Elapsed, useColors);
+                            stdout.Flush();
+                            if (!string.IsNullOrWhiteSpace(depResult.Diagnostics))
+                            {
+                                stderr.WriteLine();
+                                stderr.WriteLine($"compiler errors in dependency '{FormatDisplayPath(depProj.ProjectFilePath, useRelativePaths)}':");
+                                stderr.WriteLine(depResult.Diagnostics.TrimEnd());
+                                stderr.Flush();
+                            }
+                            stdout.WriteLine();
+                            stdout.WriteLine($"build {FormatFailed("failed", useColors)} in {FormatElapsed(buildTimer.Elapsed)}");
+                            stdout.WriteLine();
+                            stdout.WriteLine($"errors: {depResult.ErrorCount}, warnings: {depResult.WarningCount}, info: {depResult.InfoCount}");
+                            stdout.Flush();
+                            return 1;
+                        }
+
+                        compiledKeysByProjectFile[canonicalDepPath] = depResult.CompilationKey ?? canonicalDepPath;
+                        knownProjectsByFile[canonicalDepPath] = depProj;
+                    }
                 }
-
-                int refExit = ExecuteBuild([.. refArgs], stdout, stderr, checkOnly, invocation, effectiveToolchain);
-
-                if (refExit != 0)
-                    return refExit;
             }
 
-            if (project.EntryFile is not null)
-            {
-                mahocArgs.Add("--entry");
-                mahocArgs.Add(project.EntryFile);
-            }
+            AppendProjectCompilerArgs(mahocArgs, project, compiledKeysByProjectFile, knownProjectsByFile);
 
-            mahocArgs.Add($"--implicit-toplevel={(project.ImplicitTopLevel ? "true" : "false")}");
-
-            if (project.WarningsAsErrors)
-                mahocArgs.Add("--warnings-as-errors");
-
-            foreach (var (aliasName, target) in project.GlobalAliases)
-            {
-                mahocArgs.Add("--alias");
-                mahocArgs.Add($"{aliasName}={target}");
-            }
-
-            foreach (var refEntry in project.References)
-            {
-                string referencePath = Path.IsPathRooted(refEntry.Path)
-                    ? refEntry.Path
-                    : Path.GetFullPath(Path.Combine(project.ProjectDirectory, refEntry.Path));
-                mahocArgs.Add("--reference-project");
-                mahocArgs.Add(refEntry.Alias is not null ? $"{refEntry.Alias}={referencePath}" : referencePath);
-            }
-
-            foreach (string extraArg in project.CompilerArgs)
-                mahocArgs.Add(extraArg);
-
-            mahocArgs.Add("--project-name");
-            mahocArgs.Add(project.ProjectName);
-            mahocArgs.Add("--module-name");
-            mahocArgs.Add(project.ModuleName);
-            mahocArgs.Add("--project-directory");
-            mahocArgs.Add(project.ProjectDirectory);
-            foreach (string watchPath in CollectProjectWatchPaths(project))
-            {
-                mahocArgs.Add("--watch");
-                mahocArgs.Add(watchPath);
-            }
             mahocArgs.Add("--source-paths-stdin");
             explicitSourcePaths = [.. project.SourceFiles];
         }
@@ -478,6 +516,7 @@ public static partial class MiryoCommandLine
 
         try
         {
+            var stepTimer = Stopwatch.StartNew();
             var psi = MiryoConfiguration.CreateProcessStartInfo(mahocPath, mahocArgs);
             psi.RedirectStandardInput = explicitSourcePaths is not null;
             psi.RedirectStandardOutput = true;
@@ -486,7 +525,9 @@ public static partial class MiryoCommandLine
             string resultPipeName = $"miryo-result-{Guid.NewGuid():N}";
             psi.ArgumentList.Add("--result-pipe");
             psi.ArgumentList.Add(resultPipeName);
+            long argBuildTicks = stepTimer.Elapsed.Ticks;
 
+            stepTimer.Restart();
             using var resultPipe = new NamedPipeServerStream(resultPipeName, PipeDirection.In, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
             using var process = Process.Start(psi);
 
@@ -502,7 +543,7 @@ public static partial class MiryoCommandLine
                 stdout.WriteLine();
                 stdout.WriteLine($"build {FormatFailed("failed", useColors)} in {FormatElapsed(buildTimer.Elapsed)}");
                 stdout.WriteLine();
-                stdout.WriteLine("errors: 1, warnings: 0");
+                stdout.WriteLine("errors: 1, warnings: 0, info: 0");
                 stdout.Flush();
                 return 1;
             }
@@ -514,7 +555,9 @@ public static partial class MiryoCommandLine
 
                 process.StandardInput.Close();
             }
+            long spawnTicks = stepTimer.Elapsed.Ticks;
 
+            stepTimer.Restart();
             var outputTask = process.StandardOutput.ReadToEndAsync();
             var diagnosticsTask = process.StandardError.ReadToEndAsync();
             using var pipeTimeout = new System.Threading.CancellationTokenSource(TimeSpan.FromMinutes(5));
@@ -526,21 +569,28 @@ public static partial class MiryoCommandLine
                 string compilerDiagnostics = diagnosticsTask.GetAwaiter().GetResult();
                 throw new InvalidDataException($"{FormatError("error", useColors)}: mahoc exited before writing its result pipe (exit code {process.ExitCode}). {compilerDiagnostics}".TrimEnd());
             }
+            long waitForPipeTicks = stepTimer.Elapsed.Ticks;
 
+            stepTimer.Restart();
             pipeConnection.GetAwaiter().GetResult();
             using var resultReader = new StreamReader(resultPipe, Encoding.UTF8, leaveOpen: true);
             string resultJson = resultReader.ReadToEnd();
-            process.WaitForExit();
+            long pipeReadTicks = stepTimer.Elapsed.Ticks;
 
-            compileTimer.Stop();
+            stepTimer.Restart();
+            process.WaitForExit();
             string compilerOutput = outputTask.GetAwaiter().GetResult();
             string diagnostics = diagnosticsTask.GetAwaiter().GetResult();
+            long exitWaitTicks = stepTimer.Elapsed.Ticks;
 
+            stepTimer.Restart();
             long elapsedTicks = compileTimer.Elapsed.Ticks;
             bool hasErrors = process.ExitCode != 0;
             int errorCount = hasErrors ? 1 : 0;
             int warningCount = 0;
+            int infoCount = 0;
             bool laterStagesNotImplemented = false;
+            CompilerProfileReport? profileReport = null;
 
             if (!string.IsNullOrWhiteSpace(resultJson))
             {
@@ -561,13 +611,52 @@ public static partial class MiryoCommandLine
                 if (root.TryGetProperty("warningCount", out JsonElement wc))
                     warningCount = wc.GetInt32();
 
+                if (root.TryGetProperty("infoCount", out JsonElement ic))
+                    infoCount = ic.GetInt32();
+
                 laterStagesNotImplemented = root.TryGetProperty("pipelineError", out JsonElement pipeline) &&
                     pipeline.ValueKind == JsonValueKind.String &&
                     pipeline.GetString()?.Contains("lowering and code-generation", StringComparison.OrdinalIgnoreCase) == true;
+
+                if (root.TryGetProperty("profile", out JsonElement profElem) && profElem.ValueKind == JsonValueKind.Object)
+                {
+                    var parsed = JsonSerializer.Deserialize(profElem.GetRawText(), MiryoJsonContext.Default.CompilerProfileReport);
+                    if (parsed is not null)
+                        profileReport = parsed with { ResultPipeTicks = pipeReadTicks };
+                }
             }
+            long parseResultTicks = stepTimer.Elapsed.Ticks;
+
+            compileTimer.Stop();
 
             TimeSpan compileElapsed = TimeSpan.FromTicks(elapsedTicks);
             CompletePipelineStage(stdout, success: !hasErrors, compileElapsed, useColors);
+
+            if (showTimings && (depProfiles is { Count: > 0 } || profileReport is not null))
+            {
+                if (depProfiles is { Count: > 0 })
+                {
+                    foreach (var (depName, depProfile, depMiryo) in depProfiles)
+                    {
+                        stdout.WriteLine($"  dependency '{depName}':");
+                        WriteProfileReport(stdout, depName, depProfile, depMiryo);
+                    }
+                }
+                if (profileReport is not null)
+                {
+                    var miryoTimings = new MiryoProjectTimings(
+                        ConfigTicks: configurationTimer.Elapsed.Ticks,
+                        ToolchainTicks: 0,
+                        ArgBuildTicks: argBuildTicks,
+                        SpawnTicks: spawnTicks,
+                        WaitForPipeTicks: waitForPipeTicks,
+                        PipeReadTicks: pipeReadTicks,
+                        ExitWaitTicks: exitWaitTicks,
+                        ParseResultTicks: parseResultTicks,
+                        WallTicks: miryoConfigLoadTicks + configurationTimer.Elapsed.Ticks + compileTimer.Elapsed.Ticks);
+                    WriteProfileReport(stdout, displayProjectName, profileReport, miryoTimings, miryoConfigLoadTicks);
+                }
+            }
 
             if (!string.IsNullOrEmpty(compilerOutput))
             {
@@ -591,7 +680,7 @@ public static partial class MiryoCommandLine
             stdout.WriteLine();
             stdout.WriteLine($"build {FormatStatus(buildSuccessful, useColors)} in {FormatElapsed(buildTimer.Elapsed)}");
             stdout.WriteLine();
-            stdout.WriteLine($"errors: {errorCount}, warnings: {warningCount}");
+            stdout.WriteLine($"errors: {errorCount}, warnings: {warningCount}, info: {infoCount}");
             stdout.Flush();
 
             return buildSuccessful ? 0 : 1;
@@ -608,7 +697,7 @@ public static partial class MiryoCommandLine
             stdout.WriteLine();
             stdout.WriteLine($"build {FormatFailed("failed", useColors)} in {FormatElapsed(buildTimer.Elapsed)}");
             stdout.WriteLine();
-            stdout.WriteLine("errors: 1, warnings: 0");
+            stdout.WriteLine("errors: 1, warnings: 0, info: 0");
             stdout.Flush();
 
             return 1;
@@ -709,16 +798,21 @@ public static partial class MiryoCommandLine
         string? profileName,
         bool checkOnly,
         bool stopAtIl,
+        bool showTimings,
         string? colorMode,
         MiryoConfiguration config,
         IToolchainManager toolchain,
         MiryoInvocation? invocation,
         TextWriter stdout,
-        TextWriter stderr)
+        TextWriter stderr,
+        long miryoConfigLoadTicks = 0,
+        long workspaceDiscoveryTicks = 0)
     {
         bool useColors = ShouldUseColors(colorMode);
+        bool useRelativePaths = invocation?.RelativePaths ?? true;
         var workspaceTimer = Stopwatch.StartNew();
 
+        long loadWsStart = showTimings ? Stopwatch.GetTimestamp() : 0;
         MiryoWorkspace workspace;
         try
         {
@@ -726,9 +820,10 @@ public static partial class MiryoCommandLine
         }
         catch (Exception ex)
         {
-            stderr.WriteLine($"{FormatError("error", useColors)}: failed to load workspace '{workspaceFilePath}': {ex.Message}");
+            stderr.WriteLine($"{FormatError("error", useColors)}: failed to load workspace '{FormatDisplayPath(workspaceFilePath, useRelativePaths)}': {ex.Message}");
             return 1;
         }
+        long loadWorkspaceTicks = showTimings ? Stopwatch.GetElapsedTime(loadWsStart).Ticks : 0;
 
         bool hasExplicitCliVersion = invocation is not null &&
             (invocation.Properties.ContainsKey("v") || invocation.Properties.ContainsKey("version"));
@@ -736,7 +831,9 @@ public static partial class MiryoCommandLine
             ? invocation!.TargetVersion
             : (workspace.ToolchainVersion is not null ? MahoPaths.NormalizeVersion(workspace.ToolchainVersion) : toolchain.ActiveVersion);
 
+        long defaultTcStart = showTimings ? Stopwatch.GetTimestamp() : 0;
         var (defaultMahoc, _, _) = ResolveCompilerToolchain(defaultVersion, config, toolchain);
+        long defaultToolchainTicks = showTimings ? Stopwatch.GetElapsedTime(defaultTcStart).Ticks : 0;
         if (defaultMahoc is null)
         {
             stderr.WriteLine($"{FormatError("error", useColors)}: Could not locate 'mahoc' compiler executable for toolchain v{defaultVersion}.");
@@ -750,15 +847,16 @@ public static partial class MiryoCommandLine
             ? $"{workspace.ChildWorkspaces.Count} nested workspaces, {workspace.Projects.Count} projects"
             : $"{workspace.Projects.Count} projects";
         stdout.WriteLine($"Building workspace '{workspace.Name}'{rootTag} ({wsSummaryCount})");
-        stdout.WriteLine($"From: {workspace.WorkspaceFilePath}");
+        stdout.WriteLine($"From: {FormatDisplayPath(workspace.WorkspaceFilePath, useRelativePaths)}");
         if (workspace.ChildWorkspaces.Count > 0)
         {
-            stdout.WriteLine($"Target: {workspace.TargetDirectory}");
-            stdout.WriteLine($"Bin: {workspace.BinDirectory}");
+            stdout.WriteLine($"Target: {FormatDisplayPath(workspace.TargetDirectory, useRelativePaths)}");
+            stdout.WriteLine($"Bin: {FormatDisplayPath(workspace.BinDirectory, useRelativePaths)}");
             PrintWorkspaceTree(workspace, stdout);
         }
         stdout.WriteLine();
 
+        long planningStart = showTimings ? Stopwatch.GetTimestamp() : 0;
         // Expand -w / --workspace targets into workspace wildcard targets
         var combinedTargets = new List<string>(targetProjects);
         foreach (string wsTargetName in targetWorkspaces)
@@ -837,11 +935,21 @@ public static partial class MiryoCommandLine
 
         int totalPlanCount = plan.Count;
         int totalWorkspaceProjects = workspace.Projects.Count;
-        int skippedCount = totalWorkspaceProjects - totalPlanCount;
+        var workspaceMemberSet = new HashSet<MahoProject>(workspace.Projects);
+        int plannedMemberCount = plan.Count(x => workspaceMemberSet.Contains(x.Project));
+        int skippedCount = Math.Max(0, totalWorkspaceProjects - plannedMemberCount);
         int succeededCount = 0;
         int failedCount = 0;
         int totalErrors = 0;
         int totalWarnings = 0;
+        int totalInfos = 0;
+        var compiledKeysByProjectFile = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var knownProjectsByFile = new Dictionary<string, MahoProject>(StringComparer.OrdinalIgnoreCase);
+        foreach (var wp in workspace.Projects)
+        {
+            if (!string.IsNullOrWhiteSpace(wp.ProjectFilePath))
+                knownProjectsByFile[Path.GetFullPath(wp.ProjectFilePath)] = wp;
+        }
 
         var perWorkspaceStats = new Dictionary<string, (int Succeeded, int Skipped, int Failed)>(StringComparer.OrdinalIgnoreCase);
         void RecordWorkspaceStat(MahoProject proj, int succDelta, int skipDelta, int failDelta)
@@ -852,7 +960,10 @@ public static partial class MiryoCommandLine
         }
 
         var failedProjects = new HashSet<MahoProject>();
-        var projectDiagnostics = new List<(MahoProject Project, string Diagnostics, int Errors, int Warnings)>();
+        var projectDiagnostics = new List<(MahoProject Project, string Diagnostics, int Errors, int Warnings, int Infos)>();
+        var collectedProfiles = showTimings ? new List<(CompilerProfileReport Profile, MiryoProjectTimings? Miryo)>() : null;
+        long planningTicks = showTimings ? Stopwatch.GetElapsedTime(planningStart).Ticks : 0;
+        long printTimingsTicks = 0;
         string? currentWorkspaceScope = null;
         bool hasNestedWorkspaces = workspace.ChildWorkspaces.Count > 0;
 
@@ -891,7 +1002,7 @@ public static partial class MiryoCommandLine
             if (!Directory.Exists(project.ProjectDirectory))
             {
                 configValid = false;
-                configError = $"Project directory not found: {project.ProjectDirectory}";
+                configError = $"Project directory not found: {FormatDisplayPath(project.ProjectDirectory, useRelativePaths)}";
             }
             else
             {
@@ -911,30 +1022,32 @@ public static partial class MiryoCommandLine
 
             if (!configValid)
             {
-                stdout.WriteLine($"Errors: {FormatFailed("1", useColors)}, Warnings: 0");
+                stdout.WriteLine($"Errors: {FormatFailed("1", useColors)}, Warnings: 0, Info: 0");
                 stdout.WriteLine();
                 failedCount++;
                 totalErrors++;
                 RecordWorkspaceStat(project, 0, 0, 1);
                 failedProjects.Add(project);
-                projectDiagnostics.Add((project, $"error: {configError}", 1, 0));
+                projectDiagnostics.Add((project, $"error: {configError}", 1, 0, 0));
                 continue;
             }
 
             string projToolchainVersion = hasExplicitCliVersion
                 ? invocation!.TargetVersion
                 : (project.ToolchainVersion is not null ? MahoPaths.NormalizeVersion(project.ToolchainVersion) : defaultVersion);
+            long projTcStart = showTimings ? Stopwatch.GetTimestamp() : 0;
             var (projMahoc, projServer, projCompiler) = ResolveCompilerToolchain(projToolchainVersion, config, toolchain);
+            long projToolchainTicks = showTimings ? Stopwatch.GetElapsedTime(projTcStart).Ticks : 0;
 
             if (projMahoc is null)
             {
-                stdout.WriteLine($"Errors: {FormatFailed("1", useColors)}, Warnings: 0");
+                stdout.WriteLine($"Errors: {FormatFailed("1", useColors)}, Warnings: 0, Info: 0");
                 stdout.WriteLine();
                 failedCount++;
                 totalErrors++;
                 RecordWorkspaceStat(project, 0, 0, 1);
                 failedProjects.Add(project);
-                projectDiagnostics.Add((project, $"error: could not locate 'mahoc' for toolchain v{projToolchainVersion}", 1, 0));
+                projectDiagnostics.Add((project, $"error: could not locate 'mahoc' for toolchain v{projToolchainVersion}", 1, 0, 0));
                 continue;
             }
 
@@ -945,19 +1058,41 @@ public static partial class MiryoCommandLine
                 project.TargetDirectory ?? workspace.TargetDirectory,
                 checkOnly,
                 stopAtIl,
+                showTimings,
                 useColors,
+                useRelativePaths,
                 projServer,
-                projCompiler);
+                projCompiler,
+                compiledKeysByProjectFile,
+                knownProjectsByFile);
 
             CompletePipelineStage(stdout, success: compileResult.Success, compileResult.CompileElapsed, useColors);
 
+            if (showTimings && compileResult.Profile is not null)
+            {
+                var mergedMiryo = compileResult.MiryoTimings is null
+                    ? null
+                    : compileResult.MiryoTimings with
+                    {
+                        ConfigTicks = configTimer.Elapsed.Ticks,
+                        ToolchainTicks = projToolchainTicks,
+                        WallTicks = configTimer.Elapsed.Ticks + projToolchainTicks + compileResult.MiryoTimings.WallTicks
+                    };
+                collectedProfiles!.Add((compileResult.Profile, mergedMiryo));
+                long printStart = Stopwatch.GetTimestamp();
+                WriteProfileReport(stdout, project.ProjectName, compileResult.Profile, mergedMiryo);
+                printTimingsTicks += Stopwatch.GetElapsedTime(printStart).Ticks;
+            }
+
             string errorText = compileResult.ErrorCount > 0 ? FormatFailed(compileResult.ErrorCount.ToString(), useColors) : "0";
             string warnText = compileResult.WarningCount > 0 ? (useColors ? $"{AnsiYellow}{compileResult.WarningCount}{AnsiReset}" : compileResult.WarningCount.ToString()) : "0";
-            stdout.WriteLine($"Errors: {errorText}, Warnings: {warnText}");
+            string infoText = compileResult.InfoCount > 0 ? (useColors ? $"{AnsiCyan}{compileResult.InfoCount}{AnsiReset}" : compileResult.InfoCount.ToString()) : "0";
+            stdout.WriteLine($"Errors: {errorText}, Warnings: {warnText}, Info: {infoText}");
             stdout.WriteLine();
 
             totalErrors += compileResult.ErrorCount;
             totalWarnings += compileResult.WarningCount;
+            totalInfos += compileResult.InfoCount;
 
             if (!compileResult.Success)
             {
@@ -969,23 +1104,28 @@ public static partial class MiryoCommandLine
             {
                 succeededCount++;
                 RecordWorkspaceStat(project, 1, 0, 0);
+                compiledKeysByProjectFile[Path.GetFullPath(project.ProjectFilePath)] =
+                    compileResult.CompilationKey ?? Path.GetFullPath(project.ProjectFilePath);
             }
 
             if (!string.IsNullOrWhiteSpace(compileResult.Diagnostics))
             {
-                projectDiagnostics.Add((project, compileResult.Diagnostics, compileResult.ErrorCount, compileResult.WarningCount));
+                projectDiagnostics.Add((project, compileResult.Diagnostics, compileResult.ErrorCount, compileResult.WarningCount, compileResult.InfoCount));
             }
         }
 
         if (projectDiagnostics.Count > 0)
         {
             stdout.Flush();
-            foreach (var (proj, diags, errCount, warnCount) in projectDiagnostics)
+            foreach (var (proj, diags, errCount, warnCount, _) in projectDiagnostics)
             {
                 stderr.WriteLine();
+                string displayPath = FormatDisplayPath(proj.ProjectFilePath, useRelativePaths);
                 string header = errCount > 0
-                    ? $"compiler errors in '{proj.ProjectFilePath}':"
-                    : $"compiler warnings in '{proj.ProjectFilePath}':";
+                    ? $"compiler errors in '{displayPath}':"
+                    : warnCount > 0
+                        ? $"compiler warnings in '{displayPath}':"
+                        : $"compiler info in '{displayPath}':";
                 stderr.WriteLine(header);
                 stderr.WriteLine(diags.TrimEnd());
             }
@@ -1006,13 +1146,242 @@ public static partial class MiryoCommandLine
             }
             stdout.WriteLine();
         }
+        if (collectedProfiles is { Count: > 0 })
+        {
+            WriteWorkspaceProfileSummary(
+                stdout,
+                collectedProfiles,
+                miryoConfigLoadTicks,
+                workspaceDiscoveryTicks,
+                loadWorkspaceTicks,
+                defaultToolchainTicks,
+                planningTicks,
+                printTimingsTicks,
+                workspaceTimer.Elapsed.Ticks);
+        }
         stdout.WriteLine($"workspace build {statusFormatted} in {FormatElapsed(workspaceTimer.Elapsed)}");
         stdout.WriteLine();
         stdout.WriteLine($"succeeded: {succeededCount}, skipped: {skippedCount}, failed: {failedCount}");
-        stdout.WriteLine($"errors: {totalErrors}, warnings: {totalWarnings}");
+        stdout.WriteLine($"errors: {totalErrors}, warnings: {totalWarnings}, info: {totalInfos}");
         stdout.Flush();
 
         return allSuccess ? 0 : 1;
+    }
+
+    private static void WriteProfileReport(
+        TextWriter writer,
+        string projectName,
+        CompilerProfileReport profile,
+        MiryoProjectTimings? miryo = null,
+        long miryoConfigLoadTicks = 0)
+    {
+        writer.WriteLine($"  timings{(profile.CacheHit ? " (cache hit)" : string.Empty)}:");
+
+        var sections = new List<(string? Title, List<(string Label, string Value, string? Note)> Rows)>();
+
+        if (miryo is not null)
+        {
+            long mahocNonIpcTicks = Math.Max(0, miryo.WaitForPipeTicks - (profile.IpcConnectTicks + profile.IpcRoundTripTicks));
+            var miryoRows = new List<(string, string, string?)>();
+            if (miryoConfigLoadTicks > 0)
+                miryoRows.Add(("miryo config load", FormatElapsed(TimeSpan.FromTicks(miryoConfigLoadTicks)), null));
+            miryoRows.Add(("config validation", FormatElapsed(TimeSpan.FromTicks(miryo.ConfigTicks)), null));
+            if (miryo.ToolchainTicks > 0)
+                miryoRows.Add(("toolchain lookup", FormatElapsed(TimeSpan.FromTicks(miryo.ToolchainTicks)), null));
+            miryoRows.Add(("args + psi build", FormatElapsed(TimeSpan.FromTicks(miryo.ArgBuildTicks)), null));
+            miryoRows.Add(("mahoc spawn + stdin", FormatElapsed(TimeSpan.FromTicks(miryo.SpawnTicks)), null));
+            miryoRows.Add(("mahoc wait", FormatElapsed(TimeSpan.FromTicks(miryo.WaitForPipeTicks)), $"non-ipc: {FormatElapsed(TimeSpan.FromTicks(mahocNonIpcTicks))}"));
+            miryoRows.Add(("result pipe read", FormatElapsed(TimeSpan.FromTicks(miryo.PipeReadTicks)), null));
+            miryoRows.Add(("exit + io drain", FormatElapsed(TimeSpan.FromTicks(miryo.ExitWaitTicks)), null));
+            miryoRows.Add(("result json parse", FormatElapsed(TimeSpan.FromTicks(miryo.ParseResultTicks)), null));
+            miryoRows.Add(("project total", FormatElapsed(TimeSpan.FromTicks(miryo.WallTicks)), null));
+            sections.Add(("miryo", miryoRows));
+        }
+
+        var compilerRows = new List<(string, string, string?)>();
+        if (!profile.CacheHit)
+        {
+            compilerRows.Add(("io (sum)", FormatElapsed(TimeSpan.FromTicks(profile.FileIOTicks)), null));
+            compilerRows.Add(("lex (sum)", FormatElapsed(TimeSpan.FromTicks(profile.LexingTicks)), null));
+            compilerRows.Add(("parse (sum)", FormatElapsed(TimeSpan.FromTicks(profile.ParsingTicks)), null));
+            compilerRows.Add(("syntax (wall)", FormatElapsed(TimeSpan.FromTicks(profile.SyntaxTicks)), null));
+            compilerRows.Add(("semantic", FormatElapsed(TimeSpan.FromTicks(profile.SemanticTicks)), null));
+            if (profile.LoweringTicks > 0 || profile.CodeGenTicks > 0)
+            {
+                compilerRows.Add(("lowering", FormatElapsed(TimeSpan.FromTicks(profile.LoweringTicks)), null));
+                compilerRows.Add(("codegen", FormatElapsed(TimeSpan.FromTicks(profile.CodeGenTicks)), null));
+            }
+        }
+        compilerRows.Add(("server total", FormatElapsed(TimeSpan.FromTicks(profile.ServerTotalTicks)), $"refs: {FormatElapsed(TimeSpan.FromTicks(profile.RefResolutionTicks))}"));
+        compilerRows.Add(("ipc round-trip", FormatElapsed(TimeSpan.FromTicks(profile.IpcRoundTripTicks)), $"connect: {FormatElapsed(TimeSpan.FromTicks(profile.IpcConnectTicks))}, pipe: {FormatElapsed(TimeSpan.FromTicks(profile.ResultPipeTicks))}"));
+        sections.Add(("compiler", compilerRows));
+
+        if (!profile.CacheHit && profile.Stages.Length > 0)
+        {
+            AddStageSection(sections, "macro / passes", profile.Stages, "macro", "semantic");
+            AddStageSection(sections, "decl checks", profile.Stages, "decl");
+            AddStageSection(sections, "ownership", profile.Stages, "ownership");
+            AddStageSection(sections, "codegen", profile.Stages, "codegen");
+        }
+
+        WriteAlignedSections(writer, "    ", sections);
+    }
+
+    private static void AddStageSection(
+        List<(string? Title, List<(string Label, string Value, string? Note)> Rows)> sections,
+        string title,
+        CompilerStageTiming[] stages,
+        params string[] categories)
+    {
+        var matched = stages
+            .Where(s => s.ElapsedTicks > 0 && categories.Contains(s.Category, StringComparer.Ordinal))
+            .OrderByDescending(s => s.ElapsedTicks)
+            .Select(s => (s.Name, FormatElapsed(TimeSpan.FromTicks(s.ElapsedTicks)), (string?)null))
+            .ToList();
+        if (matched.Count > 0)
+            sections.Add((title, matched));
+    }
+
+    private static void WriteAlignedSections(
+        TextWriter writer,
+        string baseIndent,
+        List<(string? Title, List<(string Label, string Value, string? Note)> Rows)> sections)
+    {
+        int labelWidth = 0;
+        foreach (var (_, rows) in sections)
+        {
+            foreach (var (label, _, _) in rows)
+                labelWidth = Math.Max(labelWidth, label.Length);
+        }
+
+        foreach (var (title, rows) in sections)
+        {
+            if (title is not null)
+                writer.WriteLine($"{baseIndent}[{title}]");
+            string rowIndent = title is not null ? baseIndent + "  " : baseIndent;
+            foreach (var (label, value, note) in rows)
+            {
+                string suffix = note is not null ? $"  ({note})" : string.Empty;
+                writer.WriteLine($"{rowIndent}{label.PadRight(labelWidth)} : {value,10}{suffix}");
+            }
+        }
+    }
+
+    private static void WriteWorkspaceProfileSummary(
+        TextWriter writer,
+        IReadOnlyList<(CompilerProfileReport Profile, MiryoProjectTimings? Miryo)> entries,
+        long miryoConfigLoadTicks,
+        long workspaceDiscoveryTicks,
+        long loadWorkspaceTicks,
+        long defaultToolchainTicks,
+        long planningTicks,
+        long printTimingsTicks,
+        long workspaceWallTicks)
+    {
+        long io = 0, lex = 0, parse = 0, syntax = 0, semantic = 0, lowering = 0, codegen = 0;
+        long serverTotal = 0, refs = 0, connect = 0, roundTrip = 0, pipe = 0;
+        long projConfig = 0, projTc = 0, argBuild = 0, spawn = 0, waitForPipe = 0, pipeRead = 0, exitWait = 0, parseResult = 0, projWall = 0;
+        int cacheHits = 0;
+        var stageTotals = new Dictionary<(string Name, string Category), long>();
+
+        foreach (var (p, m) in entries)
+        {
+            if (p.CacheHit)
+                cacheHits++;
+            io += p.FileIOTicks;
+            lex += p.LexingTicks;
+            parse += p.ParsingTicks;
+            syntax += p.SyntaxTicks;
+            semantic += p.SemanticTicks;
+            lowering += p.LoweringTicks;
+            codegen += p.CodeGenTicks;
+            serverTotal += p.ServerTotalTicks;
+            refs += p.RefResolutionTicks;
+            connect += p.IpcConnectTicks;
+            roundTrip += p.IpcRoundTripTicks;
+            pipe += p.ResultPipeTicks;
+
+            if (m is not null)
+            {
+                projConfig += m.ConfigTicks;
+                projTc += m.ToolchainTicks;
+                argBuild += m.ArgBuildTicks;
+                spawn += m.SpawnTicks;
+                waitForPipe += m.WaitForPipeTicks;
+                pipeRead += m.PipeReadTicks;
+                exitWait += m.ExitWaitTicks;
+                parseResult += m.ParseResultTicks;
+                projWall += m.WallTicks;
+            }
+
+            if (!p.CacheHit)
+            {
+                foreach (var s in p.Stages)
+                {
+                    var key = (s.Name, s.Category);
+                    stageTotals[key] = stageTotals.GetValueOrDefault(key) + s.ElapsedTicks;
+                }
+            }
+        }
+
+        long mahocNonIpc = Math.Max(0, waitForPipe - (connect + roundTrip));
+        long accounted = loadWorkspaceTicks + defaultToolchainTicks + planningTicks + projWall + printTimingsTicks;
+        long otherTicks = Math.Max(0, workspaceWallTicks - accounted);
+
+        var sections = new List<(string? Title, List<(string Label, string Value, string? Note)> Rows)>();
+
+        var miryoRows = new List<(string, string, string?)>();
+        if (miryoConfigLoadTicks > 0)
+            miryoRows.Add(("miryo config load (pre-ws)", FormatElapsed(TimeSpan.FromTicks(miryoConfigLoadTicks)), "before workspace timer"));
+        if (workspaceDiscoveryTicks > 0)
+            miryoRows.Add(("workspace discovery (pre-ws)", FormatElapsed(TimeSpan.FromTicks(workspaceDiscoveryTicks)), "before workspace timer"));
+        miryoRows.Add(("workspace load (.mrws/.mhpr)", FormatElapsed(TimeSpan.FromTicks(loadWorkspaceTicks)), null));
+        miryoRows.Add(("default toolchain lookup", FormatElapsed(TimeSpan.FromTicks(defaultToolchainTicks)), null));
+        miryoRows.Add(("dependency planning", FormatElapsed(TimeSpan.FromTicks(planningTicks)), null));
+        miryoRows.Add(("per-project config checks", FormatElapsed(TimeSpan.FromTicks(projConfig)), null));
+        miryoRows.Add(("per-project toolchain lookup", FormatElapsed(TimeSpan.FromTicks(projTc)), null));
+        miryoRows.Add(("args + psi build", FormatElapsed(TimeSpan.FromTicks(argBuild)), null));
+        miryoRows.Add(("mahoc spawn + stdin", FormatElapsed(TimeSpan.FromTicks(spawn)), null));
+        miryoRows.Add(("mahoc wait (non-ipc)", FormatElapsed(TimeSpan.FromTicks(mahocNonIpc)), "mahoc startup/driver/pipe write"));
+        miryoRows.Add(("daemon ipc (connect + rt)", FormatElapsed(TimeSpan.FromTicks(connect + roundTrip)), $"connect: {FormatElapsed(TimeSpan.FromTicks(connect))}, rt: {FormatElapsed(TimeSpan.FromTicks(roundTrip))}"));
+        miryoRows.Add(("result pipe read", FormatElapsed(TimeSpan.FromTicks(pipeRead)), null));
+        miryoRows.Add(("mahoc exit + io drain", FormatElapsed(TimeSpan.FromTicks(exitWait)), null));
+        miryoRows.Add(("result json parse", FormatElapsed(TimeSpan.FromTicks(parseResult)), null));
+        if (printTimingsTicks > 0)
+            miryoRows.Add(("timings output formatting", FormatElapsed(TimeSpan.FromTicks(printTimingsTicks)), null));
+        miryoRows.Add(("other (console/ui/loop)", FormatElapsed(TimeSpan.FromTicks(otherTicks)), null));
+        miryoRows.Add(("workspace total", FormatElapsed(TimeSpan.FromTicks(workspaceWallTicks)), null));
+        sections.Add(("miryo + subprocess breakdown", miryoRows));
+
+        var compilerRows = new List<(string, string, string?)>
+        {
+            ("io (sum)", FormatElapsed(TimeSpan.FromTicks(io)), null),
+            ("lex (sum)", FormatElapsed(TimeSpan.FromTicks(lex)), null),
+            ("parse (sum)", FormatElapsed(TimeSpan.FromTicks(parse)), null),
+            ("syntax (wall)", FormatElapsed(TimeSpan.FromTicks(syntax)), null),
+            ("semantic", FormatElapsed(TimeSpan.FromTicks(semantic)), null)
+        };
+        if (lowering > 0 || codegen > 0)
+        {
+            compilerRows.Add(("lowering", FormatElapsed(TimeSpan.FromTicks(lowering)), null));
+            compilerRows.Add(("codegen", FormatElapsed(TimeSpan.FromTicks(codegen)), null));
+        }
+        compilerRows.Add(("server total", FormatElapsed(TimeSpan.FromTicks(serverTotal)), $"refs: {FormatElapsed(TimeSpan.FromTicks(refs))}"));
+        sections.Add(("compiler total (inside daemon)", compilerRows));
+
+        if (stageTotals.Count > 0)
+        {
+            var top = stageTotals
+                .OrderByDescending(kv => kv.Value)
+                .Take(10)
+                .Select(kv => (kv.Key.Name, FormatElapsed(TimeSpan.FromTicks(kv.Value)), (string?)null))
+                .ToList();
+            sections.Add(("top compiler stages", top));
+        }
+
+        writer.WriteLine($"timing summary ({entries.Count} projects, {cacheHits} cache hits):");
+        WriteAlignedSections(writer, "  ", sections);
+        writer.WriteLine();
     }
 
 }

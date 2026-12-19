@@ -1,0 +1,18 @@
+Name: "TestStd"
+Root: true
+Version: "0.1.0"
+ToolchainVersion: "0.2"
+
+Members: [
+    "Core",
+    "Meta",
+    "Runtime",
+    "Memory",
+    "Collections",
+    "Text",
+    "IO",
+    "Macros",
+    "TestApp"
+]
+TargetDirectory: "target"
+BinDirectory: "bin"

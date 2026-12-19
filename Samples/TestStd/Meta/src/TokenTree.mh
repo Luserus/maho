@@ -1,0 +1,50 @@
+using Std;
+
+namespace Std.Meta;
+
+[IntrinsicConstType("TokenTree")]
+public constonly struct TokenTree
+{
+    [IntrinsicConstFunc("TokenTree.Ident(MacroIdent)")]
+    public constonly func Ident(ident: MacroIdent) -> TokenTree;
+
+    [IntrinsicConstFunc("TokenTree.Punct(Char, MacroSpan)")]
+    public constonly func Punct(ch: Char, span: MacroSpan) -> TokenTree;
+
+    [IntrinsicConstFunc("TokenTree.LiteralStr(Str&, MacroSpan)")]
+    public constonly func LiteralStr(value: Str&, span: MacroSpan) -> TokenTree;
+
+    [IntrinsicConstFunc("TokenTree.LiteralInt(Int64, MacroSpan)")]
+    public constonly func LiteralInt(value: Int64, span: MacroSpan) -> TokenTree;
+
+    [IntrinsicConstFunc("TokenTree.Group(MacroDelimiter, TokenStream, MacroSpan)")]
+    public constonly func Group(delim: MacroDelimiter, inner: TokenStream, span: MacroSpan) -> TokenTree;
+
+    [IntrinsicConstProperty("TokenTree.IsIdent")]
+    public constonly IsIdent: Bool { get; }
+
+    [IntrinsicConstProperty("TokenTree.IsLiteral")]
+    public constonly IsLiteral: Bool { get; }
+
+    [IntrinsicConstProperty("TokenTree.IsPunct")]
+    public constonly IsPunct: Bool { get; }
+
+    [IntrinsicConstProperty("TokenTree.IsGroup")]
+    public constonly IsGroup: Bool { get; }
+
+    [IntrinsicConstProperty("TokenTree.Delimiter")]
+    public constonly Delimiter: MacroDelimiter { get; }
+
+    [IntrinsicConstProperty("TokenTree.Stream")]
+    public constonly Stream: TokenStream { get; }
+
+    [IntrinsicConstProperty("TokenTree.Span")]
+    public constonly Span: MacroSpan { get; }
+
+    [IntrinsicConstProperty("TokenTree.StringValue")]
+    public constonly StringValue: const str { get; }
+
+    [IntrinsicConstFunc("TokenTree.ToString()")]
+    public constonly func ToString(this&) -> const str;
+}
+

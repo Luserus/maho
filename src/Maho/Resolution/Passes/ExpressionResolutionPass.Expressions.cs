@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using Maho.Resolution.Passes;
 using Maho.Syntax;
 using Maho.Text;
 
@@ -85,6 +86,14 @@ internal sealed partial class ExpressionResolutionPass
                 result = ResolveIndex(index, scope, containingFunction);
                 break;
 
+            case GenericIndexExpression genIndex:
+                result = ResolveGenericIndex(genIndex, scope, containingFunction);
+                break;
+
+            case PackIndexExpression packIndex:
+                result = ResolvePackIndex(packIndex, scope, containingFunction);
+                break;
+
             case IfExpression conditional:
                 result = ResolveIf(conditional, scope, containingFunction);
                 break;
@@ -125,6 +134,10 @@ internal sealed partial class ExpressionResolutionPass
 
             case DefaultExpression defaultExpr:
                 result = ResolveDefaultExpression(defaultExpr, scope);
+                break;
+
+            case SelfExpression selfExpr:
+                result = ResolveSelfExpression(selfExpr, scope, containingFunction);
                 break;
 
             case TypeAsExpression typeAs:
@@ -214,11 +227,23 @@ internal sealed partial class ExpressionResolutionPass
             var litKind = GetCompileTimeLiteralKind(lit.Literal.Kind);
             bool sawMatchingSuffixName = false;
 
-            // Check for literal methods declared on types
-            foreach (var m in context.MethodSymbols)
+            // Search current project first (all visibilities), then visible referenced modules (public only).
+            IEnumerable<(ResolutionContext Module, bool ExternalOnlyPublic)> searchModules =
+                [(context, false), .. context.GetGlobalModules()
+                    .Where(m => !ReferenceEquals(m, context) && m.ProjectId != context.ProjectId)
+                    .Select(m => (m, true))];
+
+            foreach (var (mod, externalPublicOnly) in searchModules)
             {
-                if (m.Flags.HasFlag(FunctionFlags.Literal))
+                // Check for literal methods declared on types or extensions
+                foreach (var m in mod.MethodSymbols)
                 {
+                    if (!m.Flags.HasFlag(FunctionFlags.Literal))
+                        continue;
+
+                    if (externalPublicOnly && !IsExternalLiteralSymbolAccessible(mod, m))
+                        continue;
+
                     bool matches = m.Name.MatchesText(suffixSpan) ||
                                    (m.LiteralSuffix is { } ls && suffixSpan.SequenceEqual(ls.AsSpan()));
 
@@ -233,13 +258,16 @@ internal sealed partial class ExpressionResolutionPass
                         }
                     }
                 }
-            }
 
-            // Check for file-level literal functions
-            foreach (var fn in context.FunctionSymbols)
-            {
-                if (fn.Flags.HasFlag(FunctionFlags.Literal))
+                // Check for file-level literal functions
+                foreach (var fn in mod.FunctionSymbols)
                 {
+                    if (!fn.Flags.HasFlag(FunctionFlags.Literal))
+                        continue;
+
+                    if (externalPublicOnly && VisibilityAnalysisPass.GetAccessibility(fn, mod) != Accessibility.Public)
+                        continue;
+
                     bool matches = fn.Name.MatchesText(suffixSpan) ||
                                    (fn.LiteralSuffix is { } ls && suffixSpan.SequenceEqual(ls.AsSpan()));
 
@@ -267,6 +295,19 @@ internal sealed partial class ExpressionResolutionPass
 
         // 4. Unsuffixed literals yield uncollapsed compile-time literal types
         return TypeRef.Literal(GetCompileTimeLiteralKind(lit.Literal.Kind), lit.Literal.Value);
+    }
+
+    /// <summary>Returns whether an external literal method and its enclosing declaration are <see cref="Accessibility.Public"/>.</summary>
+    private static bool IsExternalLiteralSymbolAccessible(ResolutionContext mod, MethodSymbol method)
+    {
+        if (VisibilityAnalysisPass.GetAccessibility(method, mod) != Accessibility.Public)
+            return false;
+
+        if (method.Parent is not { } ph || ph == default)
+            return true;
+
+        return mod.GetSymbol(ph) is { } parentSym &&
+               VisibilityAnalysisPass.GetAccessibility(parentSym, mod) == Accessibility.Public;
     }
 
     /// <summary>Maps a literal token kind (suffixed or unsuffixed) to its <see cref="CompileTimeLiteralKind"/>.</summary>
@@ -365,7 +406,7 @@ internal sealed partial class ExpressionResolutionPass
             }
         }
 
-        foreach (var ext in context.ExtensionSymbols)
+        foreach (var ext in GetAllVisibleExtensions(context))
         {
             if (ext.TargetTypeRef.IsError || ext.TargetTypeRef.IsUnresolved)
                 continue;
@@ -610,10 +651,43 @@ internal sealed partial class ExpressionResolutionPass
         var syms = scope[new SymbolName(part)];
         if (syms.Count == 0 && named is not GenericNameExpression)
             syms = scope.GetCallableSymbolsAnyArity(named.Identifier.Value, syntaxContext);
+
+        // Generic indexer fallback on values (e.g. `tup<0>`, `ob<10, "hello">`):
+        // if `name<args>` did not resolve as a generic symbol of matching arity, look up a 0-arity value symbol
+        // and apply postfix generic indexing (`GenericGet` / `GenericGetMut` / `GenericSet`) to its value.
+        if (syms.Count == 0 && named is GenericNameExpression genericIdxNamed)
+        {
+            var valuePart = new SymbolPart(genericIdxNamed.Identifier, 0, syntaxContext);
+            var valueSyms = scope[new SymbolName(valuePart)]
+                .Where(static s => s is LocalVariableSymbol or ParameterSymbol or GlobalVariableSymbol or FieldSymbol or PropertySymbol)
+                .ToList();
+            if (valueSyms.Count == 1)
+            {
+                var valSym = valueSyms[0];
+                if (!HasAccessibleInstanceMemberTarget(valSym, containingFunction, out var reqOwnerH))
+                {
+                    var ownerSym = (Symbol?)context.GetTypeSymbol(reqOwnerH) ?? context.GetSymbol(reqOwnerH);
+                    context.Diagnostics.ReportCannotAccessInstanceMemberOnType(
+                        named.Identifier.Span,
+                        valSym.Name.Text,
+                        ownerSym?.Name.Text ?? "Type",
+                        named.GetSource());
+                    return TypeRef.Error;
+                }
+
+                var valSymH = ResolutionContext.GetHandle(valSym);
+                context.ResolvedTree.AddReference(named, valSymH);
+                var receiverValType = GetExpressionTypeFromSymbol(valSym);
+                if (TryResolveGenericIndexer(named, receiverValType, [.. genericIdxNamed.GenericArguments], scope, containingFunction, out var indexedResult))
+                    return indexedResult;
+
+                return TypeRef.Error;
+            }
+        }
         var accessibleSyms = syms.Where(static s =>
             s is not MacroSymbol &&
-            (s is MethodSymbol m ? !m.Flags.HasFlag(FunctionFlags.InterfaceScoped) :
-             s is PropertySymbol p ? !p.Flags.HasFlag(FunctionFlags.InterfaceScoped) : true)).ToList();
+            (s is MethodSymbol m ? !m.Flags.HasFlag(FunctionFlags.TraitScoped) :
+             s is PropertySymbol p ? !p.Flags.HasFlag(FunctionFlags.TraitScoped) : true)).ToList();
 
         Symbol? sym = null;
         if (accessibleSyms.Count == 1)
@@ -766,7 +840,7 @@ internal sealed partial class ExpressionResolutionPass
         var containingSym = context.GetSymbol(containingFunction);
         SymbolHandle? rawThisOwner = containingSym switch
         {
-            MethodSymbol m when !m.Flags.HasFlag(FunctionFlags.Static) || m.Name.Text == "Construct" => m.Parent,
+            MethodSymbol m when !m.Flags.HasFlag(FunctionFlags.Static) || ResolutionContext.IsConstructorMethod(context, m) => m.Parent,
             PropertySymbol p when !p.Flags.HasFlag(FunctionFlags.Static) => p.Parent,
             _ => null
         };
@@ -953,10 +1027,21 @@ internal sealed partial class ExpressionResolutionPass
         SyntaxNode? fallbackSyntax = null,
         IReadOnlyDictionary<SymbolHandle, TypeRef>? outerSubst = null)
     {
+        IReadOnlyList<SymbolHandle> genericParams = sym switch
+        {
+            TypeSymbol ts => ts.GenericParameters,
+            NestedTypeSymbol nts => nts.GenericParameters,
+            FunctionSymbol fn => fn.GenericParameters,
+            MethodSymbol ms => ms.GenericParameters,
+            _ => []
+        };
+
+        var effectiveArgs = PadDefaultGenericArguments(genericParams, resolvedArgs);
+
         context.ValidateGenericTypeArgumentConformances(
             symHandle,
             argSyntaxes,
-            resolvedArgs,
+            effectiveArgs,
             scope,
             containingFunction,
             reportDiagnostics: true,
@@ -965,45 +1050,16 @@ internal sealed partial class ExpressionResolutionPass
 
         if (sym is TypeSymbol or NestedTypeSymbol)
         {
-            if (resolvedArgs.Count == 0)
+            if (effectiveArgs.Count == 0)
                 return symbolType;
-            return TypeRef.Generic(symHandle, sym.Name.Text, [.. resolvedArgs]);
+            return TypeRef.Generic(symHandle, sym.Name.Text, [.. effectiveArgs]);
         }
-
-        IReadOnlyList<SymbolHandle> genericParams = sym switch
-        {
-            FunctionSymbol fn => fn.GenericParameters,
-            MethodSymbol ms => ms.GenericParameters,
-            _ => []
-        };
 
         if (argSyntaxes.Count > 0 && genericParams.Count > 0)
         {
             ValidateExplicitCallableGenericArguments(sym, genericParams, argSyntaxes, resolvedArgs, fallbackSyntax);
         }
-        if (sym is MethodSymbol methodSym && methodSym.Parent is { } parentH)
-        {
-            TypeRef expectedSelf = context.GetSymbol(parentH) is ExtensionSymbol ext ? ext.TargetTypeRef : TypeRef.Resolved(parentH);
-            int limit = Math.Min(genericParams.Count, resolvedArgs.Count);
-            for (int i = 0; i < limit; i++)
-            {
-                if (context.GetGenericParameterSymbol(genericParams[i]) is { ParameterKind: GenericParameterKind.This } gp)
-                {
-                    var arg = resolvedArgs[i];
-                    if (!arg.IsError && !arg.IsUnresolved && !arg.Equals(expectedSelf))
-                    {
-                        context.Diagnostics.ReportThisGenericArgumentMismatch(
-                            i < argSyntaxes.Count ? (argSyntaxes[i].GetSpan() ?? default) : default,
-                            gp.Name.Text,
-                            methodSym.Name.Text,
-                            expectedSelf.ToDisplayString(context),
-                            arg.ToDisplayString(context),
-                            i < argSyntaxes.Count ? argSyntaxes[i].GetSource() : null);
-                    }
-                }
-            }
-        }
-        if (genericParams.Count == 0 || resolvedArgs.Count == 0)
+        if (genericParams.Count == 0 || effectiveArgs.Count == 0)
             return symbolType;
 
         var subs = new Dictionary<SymbolHandle, TypeRef>(genericParams.Count);
@@ -1014,17 +1070,81 @@ internal sealed partial class ExpressionResolutionPass
                 idx => argSyntaxes[idx] is LifetimeTypeSyntax,
                 out var paramIndices))
         {
+            int varParamIdx = genericParams.Count - 1;
+            bool lastIsVariadic = (context.GetSymbol(genericParams[varParamIdx]) as GenericParameterSymbol)?.IsVariadic == true;
+            List<TupleElement>? variadicArgs = null;
             for (int i = 0; i < paramIndices.Length; i++)
-                subs[genericParams[paramIndices[i]]] = resolvedArgs[i];
+            {
+                if (lastIsVariadic && paramIndices[i] == varParamIdx)
+                {
+                    variadicArgs ??= [];
+                    variadicArgs.Add(new TupleElement(resolvedArgs[i], null));
+                }
+                else
+                {
+                    subs[genericParams[paramIndices[i]]] = resolvedArgs[i];
+                }
+            }
+            if (lastIsVariadic && variadicArgs is not null)
+            {
+                context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Tuple, out var tupH);
+                subs[genericParams[varParamIdx]] = TypeRef.Tuple(variadicArgs, tupH != default ? tupH : null);
+            }
+
+            // Fill trailing defaulted parameters that were omitted at the call/reference site.
+            for (int i = 0; i < genericParams.Count; i++)
+            {
+                var gpH = genericParams[i];
+                if (!subs.ContainsKey(gpH) &&
+                    context.GetGenericParameterSymbol(gpH) is { ParameterKind: not GenericParameterKind.Lifetime, DefaultType: { IsResolved: true } def })
+                {
+                    subs[gpH] = def;
+                }
+            }
+        }
+        else if (ResolutionContext.BuildGenericSubstitutionForVariadic(context, genericParams, effectiveArgs) is { } varSubst)
+        {
+            foreach (var kv in varSubst)
+                subs[kv.Key] = kv.Value;
         }
         else
         {
-            int count = Math.Min(genericParams.Count, resolvedArgs.Count);
+            int count = Math.Min(genericParams.Count, effectiveArgs.Count);
             for (int i = 0; i < count; i++)
-                subs[genericParams[i]] = resolvedArgs[i];
+                subs[genericParams[i]] = effectiveArgs[i];
         }
 
         return symbolType.Substitute(subs);
+    }
+
+    /// <summary>
+    /// Appends resolved trailing <see cref="GenericParameterSymbol.DefaultType"/> arguments when fewer explicit type arguments
+    /// were supplied than <paramref name="genericParams"/> declares (excluding variadic signatures).
+    /// </summary>
+    private IReadOnlyList<TypeRef> PadDefaultGenericArguments(
+        IReadOnlyList<SymbolHandle> genericParams,
+        IReadOnlyList<TypeRef> resolvedArgs)
+    {
+        if (resolvedArgs.Count == 0 || resolvedArgs.Count >= genericParams.Count)
+            return resolvedArgs;
+
+        if ((context.GetSymbol(genericParams[^1]) as GenericParameterSymbol)?.IsVariadic == true)
+            return resolvedArgs;
+
+        List<TypeRef>? padded = null;
+        for (int i = resolvedArgs.Count; i < genericParams.Count; i++)
+        {
+            if (context.GetGenericParameterSymbol(genericParams[i]) is { DefaultType: { IsResolved: true } def })
+            {
+                padded ??= [.. resolvedArgs];
+                padded.Add(def);
+            }
+            else
+            {
+                break;
+            }
+        }
+        return padded ?? resolvedArgs;
     }
 
     /// <summary>
@@ -1121,7 +1241,7 @@ internal sealed partial class ExpressionResolutionPass
             {
                 if (gp.IsVariadic)
                     hasVariadic = true;
-                else if (gp.Syntax?.DefaultType is null && gp.ParameterKind is not GenericParameterKind.This and not GenericParameterKind.Lifetime)
+                else if (gp.Syntax?.DefaultType is null && gp.ParameterKind != GenericParameterKind.Lifetime)
                     minRequired++;
             }
         }
@@ -1274,6 +1394,7 @@ internal sealed partial class ExpressionResolutionPass
         FunctionSymbol fn => fn.Type != default && fn.Type.Kind != TypeRefKind.Unresolved ? fn.Type : TypeRef.Function(fn.ReturnType, Array.Empty<TypeRef>()),
         ProcMacroSymbol pm => pm.Type != default && pm.Type.Kind != TypeRefKind.Unresolved ? pm.Type : TypeRef.Function(pm.ReturnType, Array.Empty<TypeRef>()),
         PropertySymbol prop => prop.Type,
+        UnionVariantSymbol uv => uv.Type,
         _ => TypeRef.Unresolved
     };
 
@@ -1342,7 +1463,6 @@ internal sealed partial class ExpressionResolutionPass
         ResolveAllocationAndTarget(
             targetType,
             arrayCreation.AllocationArguments,
-            arrayCreation.AllocationTypeArguments,
             allocArgTypes,
             arrayCreation,
             scope,
