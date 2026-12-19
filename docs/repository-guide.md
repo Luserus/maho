@@ -2,87 +2,62 @@
 
 This directory is the "where do I go next?" map for the repository.
 
-The root [`README.md`](../README.md) is still the right place for build, run, and CLI basics. This guide helps you jump to the subsystem that owns the behavior you are looking at.
+The root [`README.md`](../README.md) covers building, running, and quick-start commands. Use this guide to jump directly to the subsystem that owns the behavior you are looking at.
 
-## Repository shape
+## Repository Shape
 
-- [`source-tree.md`](source-tree.md): project-level split between the reusable compiler library (`Maho`), the project/build manager (`Miryo`), and the compiler CLI (`MahoCli`).
-- [`miryo.md`](miryo.md): project manager and build tool CLI (`miryo`), `.mhpr` project files, and `miryo.config`.
-- [`compiler-library.md`](compiler-library.md): map of the core compiler library.
-- [`cli.md`](cli.md): CLI control flow for `mahoc`, including argument parsing, file batching, status output, and diagnostic rendering.
+- [`source-tree.md`](source-tree.md): project layout across `src/` (`Maho`, `MahoCli`, `MahoServer`, `MahoServerHost`, `MahoServerManager`, `Miryo`, `MiryoUpdate`), `tests/`, and `Samples/TestStd`.
+- [`miryo.md`](miryo.md): project/workspace manager (`miryo`), `.mhpr` projects, `.mrws` workspaces, `resolve-context`, and `miryo.config`.
+- [`cli.md`](cli.md): `mahoc` CLI flags, profiling, diagnostic routing, and terminal rendering.
+- [`compiler-library.md`](compiler-library.md): core `Maho` architecture, 10-pass resolver, parallel passes, and incremental body re-resolution.
 
-## Go here when...
+## Go Here When...
 
-- You want to understand project scaffolding, `.mhpr` configuration, dependencies, or high-level build commands:
-  [`miryo.md`](miryo.md)
-- You want to see how `mahoc` compiles source files and formats output:
-  [`cli.md`](cli.md)
-- You want the public analysis API, phase timers, or the result payload contract:
-  [`analysis.md`](analysis.md)
-- You want to trace diagnostics from creation to final text/json output:
-  [`diagnostics.md`](diagnostics.md)
-  then [`cli.md`](cli.md)
-- You want to understand debug JSON and how lexer/parser state is serialized:
-  [`analysis.md`](analysis.md)
-  and [`syntax.md`](syntax.md)
-- You want source text loading, line lookup, or span math:
-  [`source-text.md`](source-text.md)
-- You want the syntax tree layout, without diving into parser internals immediately:
-  [`syntax.md`](syntax.md)
-- You want the formal lexical grammar, EBNF syntax, precedence table, and current resolution rules:
-  [`language-theory.md`](language-theory.md)
-- You want the AST categories:
-  [`syntax-declarations.md`](syntax-declarations.md),
-  [`syntax-expressions.md`](syntax-expressions.md),
-  [`syntax-fragments.md`](syntax-fragments.md),
-  [`syntax-statements.md`](syntax-statements.md)
-- You want the current semantic model and resolution pipeline:
-  [`compiler-library.md`](compiler-library.md)
-- You want the ownership IR, implicit move model, or staged borrow analysis:
-  [`lifetime-analysis.md`](lifetime-analysis.md)
+- You want project scaffolding, `.mhpr`/`.mrws` configuration, project references, or build commands → [`miryo.md`](miryo.md)
+- You want `mahoc` argument parsing, `--profile`, or diagnostic output routing → [`cli.md`](cli.md)
+- You want the public analysis API, `CompilationOptions`, phase timers, or JSON contracts → [`analysis.md`](analysis.md)
+- You want diagnostic creation, `Error`/`Warning`/`Info`/`Hint` severity, or terminal rendering → [`diagnostics.md`](diagnostics.md) and [`diagnostic-codes.md`](diagnostic-codes.md)
+- You want source text loading, UTF-8 line lookup, or span math → [`source-text.md`](source-text.md)
+- You want syntax tree layout and zero-reflection `ISyntaxChildVisitor` traversal → [`syntax.md`](syntax.md)
+- You want AST category references → [`syntax-declarations.md`](syntax-declarations.md), [`syntax-expressions.md`](syntax-expressions.md), [`syntax-fragments.md`](syntax-fragments.md), [`syntax-statements.md`](syntax-statements.md)
+- You want formal lexical grammar, precedence, language features, and resolution rules → [`language-theory.md`](language-theory.md)
+- You want the ownership IR, implicit Copy/Move, borrow/escape checks, or drop elaboration → [`lifetime-analysis.md`](lifetime-analysis.md)
 
-## Current pipeline
+## End-to-End Frontend Pipeline
 
-The compiler executes a complete front-end pipeline up through declaration resolution and macro expansion:
+1. **Build Orchestration (`Miryo` / `miryo`)**
+   - Parses `.mrws` workspaces and `.mhpr` projects (resolving `AllowManaged`, `TargetOs`/`TargetArch`, `Export`, `ProjectsReferenced`, `GlobalAliases`).
+   - Schedules topological execution tiers and invokes `mahoc` over a named result pipe.
+   - Launches LSP / daemon commands through `server-manager` so `Miryo`'s NativeAOT binary stays decoupled from `MahoServer`.
+2. **Compiler Driver & Server IPC (`MahoCli` / `mahoc`, `MahoServer`, `MahoServerHost`)**
+   - `mahoc` operates on `.mh` files/directories with zero `.mhpr` coupling.
+   - Connects to the persistent `maho-server` daemon over named pipes / domain sockets (skipping cold-start waits when no daemon is registered via `CompilerServerRegistry.IsRegistered`).
+3. **Syntax Phase (Parallel Lexing + Parsing)**
+   - Files are read, lexed, and parsed in parallel via `Parallel.For` into `SyntaxTree` objects.
+   - `SyntaxSpan` uses generated `ISyntaxChildVisitor` traversal (zero reflection, NativeAOT-safe).
+   - Recorded under `CompilationPhaseTimers.Syntax` (with per-stage I/O, lex, and parse sums when `--profile` / `--timings` is enabled).
+4. **Phase-1 Macro Staging & Semantic Analysis (`Resolver`)**
+   - Supports full resolution and incremental body-only re-resolution (`Resolver.ResolveIncremental`) using `FileSignatureHasher` when only non-`const`, non-macro callable bodies change.
+   - Executes 10 passes in strict dependency order (passes 6, 8, 9, and 10 run in parallel above `ParallelThreshold = 16` with deterministic `DiagnosticsManager.SortSince`):
+     1. `MacroExpansionPass` — hygienic syntactic and procedural macro expansion.
+     2. `SymbolDiscoveryPass` — namespaces, scopes, types, functions, `global using`/`global alias`, `[module: ...]`, `#pragma managed`.
+     3. `IntrinsicDiscoveryPass` — intrinsic attributes (`CallingConvention`, `Export`, `IntrinsicType`, `OperatorFunction`, etc.), ABI checks, and operator catalog.
+     4. `DeclarationResolutionPass` — type binding, C3 base linearization, `Struct`/`Class`/`Object` hierarchy, `managed`/`Unmanaged` isolation, `readonly` fields, partial merging, modifiers, foreign-ABI rules (`C`, `StdCall`, `FastCall`, `SysV64`, `Win64`, `VectorCall`), and `[Export]` validation.
+     5. `ExpressionResolutionPass` — expression typing, operator dispatch, eager retroactive literal collapsing, closures, two-phase allocation (`New`/`ManagedNew`).
+     6. `VisibilityAnalysisPass` *(parallel)* — `private`/`protected`/`internal`/`public` access enforcement.
+     7. `ConstAnalysisPass` — compile-time evaluation and constant propagation.
+     8. `ControlFlowAnalysisPass` *(parallel)* — CFG construction, reachability (`MH3004`), return/divergence checks (`MH1010`, `MH1011`), literal defaulting.
+     9. `LifetimeAnalysisPass` *(parallel)* — ownership lowering, move/borrow/escape analysis, and drop elaboration with per-worker `OwnershipTypeClassifier`.
+     10. `SafetyAnalysisPass` *(parallel)* — `unsafeonly`/`unsafe` boundary checks (`MH2040`), unused local warnings (`MH3005`), and unused parameter / unnecessary init editor hints (`MH4001`, `MH4002`).
+5. **Lowering & Codegen Boundary**
+   - Stops cleanly under `--check`; otherwise reports `MH9000` at the lowering boundary until MIL → LLVM IR lowering is implemented.
+6. **Diagnostics & Status Output**
+   - Four severities: `Error`, `Warning`, `Info`, and `Hint` (LSP severity `4` with `DiagnosticTag.Unnecessary` for faded editor text; omitted from CLI text/pretty output).
+   - `miryo` reports `Errors: <e>, Warnings: <w>, Info: <i>` per project and distinguishes `compiler errors in`, `compiler warnings in`, and `compiler info in` headers.
 
-1. **Build Orchestration (`Miryo` / `miryo`)**:
-   - If managing a project, `miryo` parses the `.mhpr` configuration, resolves inter-project dependencies, determines source files, reads `miryo.config`, and executes compilation using versioned compiler packages and the persistent compiler server.
-2. **Compiler Driver & Server IPC (`MahoCli` / `mahoc` & `MahoServer`)**:
-   - Direct compiler CLI that accepts `.mh` source files and directories (zero awareness of `.mhpr` project files).
-   - Resolves input files, discovers the package directory or `compiler.json`, connects to the persistent background `mahoc-server` daemon over named pipes / domain sockets, and transmits JSON compilation requests.
-3. **Syntax Phase (Lexing + Parsing)**:
-   - Source files are parsed in parallel via `Parallel.For`.
-   - `SourceText` indexes line offsets and enables absolute and line/column span tracking.
-   - `Lexer` tokenizes source into tokens with trivia.
-   - `Parser` constructs strongly-typed `CompilationUnit` ASTs, including unified loop expressions (`WhileExpression`).
-   - Phase duration is measured and recorded in `CompilationPhaseTimers.Syntax`.
-4. **Macro Expansion Phase (`MacroExpansionPass`)**:
-   - Resolves and expands macros across the syntax tree, validating recursion limits and nesting bounds.
-   - Preserves macro call chains to render diagnostic traceback trees.
-5. **Semantic Analysis Phase**:
-   - `Resolver` runs 6 orchestrated passes across the unified `SyntaxTree`:
-     - `MacroExpansionPass`: expands syntactic macros with token hygiene tracking and invocation stack tracing.
-     - `SymbolDiscoveryPass`: discovers namespaces, builds the namespace trie, registers types/functions/variables/properties/aliases, assigns modifier flags (including `TypeFlags.Partial` and `FunctionFlags.Partial`), and constructs lexical scopes.
-     - `IntrinsicDiscoveryPass`: validates compiler intrinsic attribute signatures (`[IntrinsicType]`, `[OperatorFunction]`, `[IntrinsicFunction]`, `[IntrinsicProperty]`), verifies topological memory ABI contracts on primitive types, and catalogs operator interfaces.
-     - `DeclarationResolutionPass`: binds type references, verifies base type hierarchies, checks cyclic inheritance (`MH0538`), checks duplicate types/functions/variables/properties, and enforces destructor/copy/move mutual exclusivity (`MH0243`, `MH0244`).
-     - `ExpressionResolutionPass`: resolves operator overloads (`<T as Addition>::Add`), enforces receiver mutability (`Deref`/`MutDeref`, `Arrow`/`MutArrow`), performs sequential eager collapsing with retroactive literal resolution, resolves two-phase object creation (`Put`/`New`), validates universal L-value assignments, enforces exact branch matching (`MH2011`), and validates sum types and match patterns.
-     - `ControlFlowAndReturnInferencePass`: constructs basic-block control flow graphs (CFGs), checks reachability and dead code (`MH2012`), and infers function return types from return statements.
-   - Phase duration is measured and recorded in `CompilationPhaseTimers.SemanticAnalysis`.
-6. **Lowering & Codegen Phase**:
-   - Currently serves as the lowering boundary (throwing `MH9000` until backend code generation is hooked up).
-   - Phase duration is tracked under `CompilationPhaseTimers.Lowering`.
-7. **Diagnostics & Status Output**:
-   - Diagnostics are enriched with primary carets, secondary context spans, notes, remediation help, and macro tracebacks (`└── from this macro invocation`), then projected into `DiagnosticInfo` payloads.
-   - The CLI renders either rich ANSI-colored reports or JSON envelopes for diagnostics.
-   - The compiler calculates and returns `analysis.Elapsed` directly, and the CLI prints the status line:
-     - `Build succeeded in <time>` (word `succeeded` in green)
-     - `Build succeeded with <n> warning(s) in <time>` (word `succeeded` in green, `warning(s)` in yellow)
-     - `Build failed with <n> error(s)` (word `error(s)` in red)
-     - `Build failed with <n> error(s) and <m> warning(s)` (word `error(s)` in red, `warning(s)` in yellow)
+## Reading Strategy
 
-## Reading strategy
-
-- If you are debugging behavior the user can see, start in the CLI docs and follow the call chain inward.
-- If you are debugging spans, underlines, or line/column bugs, read `Text` before `Diagnostics` or renderer code.
-- If you are changing AST shapes, read the folder guides under `Syntax` before touching parser code; the folders are organized by syntax category, not by parse phase.
-- If you are adding new diagnostics, update both the internal diagnostics manager and the renderer logic that supplies tips and output formatting.
+- Debugging visible CLI/LSP behavior: start in [`cli.md`](cli.md) or [`miryo.md`](miryo.md) and walk inward.
+- Debugging spans or underlines: read [`source-text.md`](source-text.md) before [`diagnostics.md`](diagnostics.md).
+- Changing AST shapes: read [`syntax.md`](syntax.md) and the category guides before touching the parser.
+- Adding diagnostics: add the code to `DiagnosticsManager`, update [`diagnostic-codes.md`](diagnostic-codes.md), and verify terminal/LSP severity mapping.

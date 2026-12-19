@@ -1,5 +1,6 @@
 namespace Maho.Resolution;
 
+/// <summary>Bitflags describing visibility and intrinsic/const modifiers of an attribute declaration.</summary>
 [System.Flags]
 internal enum AttributeFlags : ulong
 {

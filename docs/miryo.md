@@ -1,192 +1,98 @@
 # Miryo Build Tool and Project Manager Guide
 
-`Miryo` (compiled as the executable `miryo`) is the high-level build system, project orchestrator, and package/workspace manager for the Maho language ecosystem.
+`Miryo` (compiled as `miryo`) is the build system, project/workspace orchestrator, and toolchain launcher for Maho.
 
-`Miryo` is completely decoupled from the core `Maho` compiler library. It operates by discovering and parsing domain-specific `.mhpr` project files, resolving project dependency graphs, and delegating actual source compilation to `mahoc` (and downstream code generators) as subprocesses.
-
----
-
-## 1. Responsibilities & Architecture
-
-```
-                  ┌────────────────────────┐
-                  │      miryo.config      │
-                  │  (tools, paths, tmpls) │
-                  └───────────┬────────────┘
-                              │
-                              ▼
-┌───────────────────────────────────────────────────────────────┐
-│                    Miryo CLI (`miryo`)                        │
-│                                                               │
-│  Commands: new, build, run, clean                             │
-│                                                               │
-│  Miryo.Build:                                                 │
-│    ├── MahoProjectFileParser (parses .mhpr)                   │
-│    ├── MiryoBuildSystem (discovers .mh source files)          │
-│    ├── Project Graph Resolver (recursively builds references) │
-│    └── Toolchain Launcher (locates and spawns `mahoc`)        │
-└─────────────────────────────┬─────────────────────────────────┘
-                              │ executes subprocess
-                              ▼
-┌───────────────────────────────────────────────────────────────┐
-│                 Maho Compiler Driver (`mahoc`)                │
-│                                                               │
-│  Options: --entry, --implicit-toplevel, --unsafe, --alias...  │
-│  Compiles: *.mh source files (zero project-file awareness)    │
-└───────────────────────────────────────────────────────────────┘
-```
+`Miryo` is decoupled from both `Maho` and `MahoServer` (NativeAOT binary does not link `MahoServer`). It parses `.mhpr` / `.mrws` files, computes topological build tiers, delegates compilation to `mahoc` via subprocess + named result pipe, and routes LSP/daemon supervision through `server-manager`.
 
 ---
 
-## 2. CLI Commands
+## 1. CLI Commands
 
-### `miryo new [options] <project-name>`
-Scaffolds a new project directory with `.mhpr` project configuration, initial source code, and `.gitignore`.
+| Command | Description |
+|---|---|
+| `miryo new [--bin\|--lib] [options] <name>` | Scaffolds a new project (`.mhpr`, source template, optional `.gitignore`). |
+| `miryo new workspace <name>` | Scaffolds a new `.mrws` workspace. |
+| `miryo build [options] [path]` | Builds or checks a `.mhpr` project, `.mrws` workspace, or source directory. |
+| `miryo run [build-options] [path] [-- [args...]]` | Builds the target project and invokes execution (currently reports lowering/execution not yet implemented). |
+| `miryo test [build-options] [path]` | Runs check-only build for the target. |
+| `miryo ls --stdio` | Starts the LSP server via `server-manager lsp --context-cmd`, caching project context from `miryo resolve-context`. |
+| `miryo resolve-context <path>` | Resolves project/workspace compilation options as JSON for `server-manager` / LSP caching. |
+| `miryo clean [path]` | Removes `target/`, `bin/`, and `obj/` artifacts. |
+| `miryo tool ...` / `miryo update` | Manages installed toolchain versions via `miryo-update`. |
+| `miryo workspace ...` | Workspace inspection/management helpers. |
+| `miryo compile <mahoc-args...>` | Forwards raw arguments directly to `mahoc`. |
+| `miryo compiler-server shutdown` | Gracefully stops active `maho-server` daemons via `server-manager`. |
 
-Options:
-- `--lib`: Generates a library project instead of a binary executable project.
-- `--config <path>`: Specifies a custom `miryo.config` file to load project templates from.
+### Key `miryo build` Options
+- `-p`, `--project <name>`: Build a single project and its transitive dependencies inside a workspace.
+- `--all`: Build all workspace members, ignoring `Default`.
+- `--exclude <name>`: Skip matching projects.
+- `--check`: Frontend type-check without lowering.
+- `--stop-at-il` / `--emit-il`: Request `.mil` emission.
+- `--timings` / `--timing` / `--profile`: Show aligned per-step Miryo, IPC, syntax, pass, decl-check, and ownership timings plus workspace summary.
+- `--color <auto|always|never>`: Control ANSI colors.
+- `-np`, `--no-project`: Compile a directory directly without `.mhpr`/`.mrws`.
+- `-o`, `--output <dir>`: Output directory (defaults to `target/`).
+- `--config <path>`: Custom `miryo.config`.
 
-### `miryo build [options] [path]`
-Builds a `.mhpr` project file, a `.mrws` workspace file, or a directory containing either:
-1. Locates and parses the `.mrws` workspace file or `.mhpr` project file.
-2. In workspace mode, computes topological execution tiers and dependency graphs across all member projects.
-3. Recursively discovers all member projects (including nested `.mrws` workspaces) and referenced projects.
-4. Locates `mahoc` using search paths defined in `miryo.config`.
-5. Spawns `mahoc` passing source files, shared configuration (aliases, unsafe), and flags (`--entry`, `--implicit-toplevel`, `--unsafe`, `--alias`, etc.).
+---
 
-Options:
-- `-p`, `--project <name>`: Builds only the specified project and its transitive dependencies within the workspace.
-- `--all`: Builds all projects in the workspace, overriding the workspace `Default` configuration.
-- `--exclude <name>`: Excludes specific projects from being built in this run.
-- `--check`: Analyzes and type-checks the project or workspace without compiling down to intermediate representations or emitting artifacts.
-- `--stop-at-il` / `--emit-il`: Emits intermediate language (`.mil`) representations.
-- `-np`, `--no-project`: Compiles directory source files directly without requiring a `.mhpr` or `.mrws` file.
-- `-o`, `--output <dir>`: Sets output artifact directory (defaults to `target/` in project or workspace root).
-- `--color <mode>`: Controls ANSI colored diagnostics (`auto`, `always`, `never`).
-- `--config <path>`: Path to a custom `miryo.config`.
+## 2. Diagnostic Output & Counts
 
-### `miryo run [build-options] [path] [-- [runtime-args...]]`
-Builds the project (or default workspace project) and runs the compiled binary:
-- When executed in a workspace, runs the single default project or requires `-p <name>` if multiple projects exist.
-- Arguments before `--` are passed to `miryo build`.
-- Arguments after `--` are forwarded directly to the running executable.
-
-### `miryo clean [path]`
-Removes build artifact directories (`target/`, `bin/`, `obj/`) for the specified project or all projects in the workspace.
-
-### `miryo compiler-server shutdown [--config <path>]`
-Gracefully stops any active `mahoc-server` background daemons running for the user and toolchain.
+- Per project: `Errors: <e>, Warnings: <w>, Info: <i>`.
+- Workspace footer: `errors: <e>, warnings: <w>, info: <i>`.
+- Diagnostic headers distinguish `compiler errors in '<path>':`, `compiler warnings in '<path>':`, and `compiler info in '<path>':`.
+- `Hint` diagnostics (`MH4001`, `MH4002`) are omitted from CLI output and excluded from `Info` counts; editors receive them faded via LSP (`severity: 4`, `tags: [1]`).
+- Relative diagnostic paths are supported via `--diagnostic-paths` / config (avoiding leaking user home paths in build output).
 
 ---
 
 ## 3. Workspaces (`.mrws`)
 
-Miryo workspaces group multiple projects (`.mhpr`) and nested sub-workspaces into a unified multi-project repository. Workspaces use the same DSL syntax as project files:
+Workspaces group `.mhpr` projects and nested `.mrws` workspaces into a topological dependency DAG:
 
-```
-Name : "MahoToolchain";
+```mrws
+Name : "TestStd";
 
 Members : [
-    "src/Core",
-    "src/Cli/Cli.mhpr",
-    "submodules/Tools.mrws",
-    "samples/*"
+    "Core",
+    "Meta",
+    "Runtime",
+    "Macros",
+    "Memory",
+    "Collections",
+    "Text",
+    "IO",
+    "TestApp"
 ];
 
-Default : [ "Cli" ];
-
-Exclude : [
-    "samples/Broken/*"
-];
-
-TargetDirectory : "target";
-
-Shared : {
-    GlobalAliases : {
-        Int : "Std.Int32",
-        String : "Std.String"
-    },
-    GlobalUnsafeEnabled : true
-};
+Default : [ "TestApp" ];
 ```
 
-### Workspace Features
-- **Hierarchical Nesting**: Workspaces can list other `.mrws` files in `Members`. Child paths are automatically rebased relative to the child workspace's directory, and all projects flatten into a global topological execution DAG.
-- **Cycle Detection**: Cycles among projects (`A -> B -> A`) or nested workspaces (`A.mrws -> B.mrws -> A.mrws`) are detected with informative error traces.
-- **Topological Tiers**: Projects are grouped into execution tiers `[Tier 0, Tier 1, ...]`. Independent projects in earlier tiers build before downstream consumers.
-- **Failure Short-Circuiting**: If a dependency in an earlier tier fails, dependent projects in later tiers are skipped automatically while unrelated projects continue building.
-- **Shared Configuration**: `Shared` properties such as `GlobalAliases` and `GlobalUnsafeEnabled` are inherited by all member projects.
-
----
-
-## 4. Configuration File (`miryo.config`)
-
-Miryo uses an INI-style configuration file to configure toolchain paths, templates, and environment variables.
-
-Miryo searches for `miryo.config` in:
-1. An explicit path passed via `--config <path>`.
-2. The current working directory (`./miryo.config`).
-3. Next to the `miryo` executable (`<miryo-dir>/miryo.config`).
-4. If not found, Miryo falls back to built-in defaults and issues an informational notice.
-
-### Example `miryo.config`
-
-```ini
-# Miryo Toolchain Configuration
-
-[tools]
-# Arrays of search paths tried in order until an existing executable or package is found
-mahoc = ["../maho/tools/0.2/mahoc", "../maho/shims/mahoc", "mahoc"]
-mahoc_server = ["../maho/tools/0.2/maho-server", "../maho/shims/maho-server", "maho-server"]
-mahoc_compiler = ["../maho/compiler/0.2"]
-il2llvmir = ["./il2llvmir", "il2llvmir"]
-llvm_opt = ["opt", "/usr/bin/opt"]
-llvm_clang = ["clang", "/usr/bin/clang"]
-
-[templates]
-# Template strings support variable interpolation: {project_name}
-bin_template = "EntryFile : \"src/Program.mh\";\nImplicitTopLevel : true;\n"
-lib_template = "EntryFile : \"src/Lib.mh\";\nImplicitTopLevel : false;\n"
-bin_source_path = "src/Program.mh"
-bin_source = "println(\"Hello from Maho!\");\n"
-lib_source_path = "src/Lib.mh"
-lib_source = "public struct Lib;\n"
-gitignore = "target/\nbin/\nobj/\n"
-```
+- **Hierarchical Nesting**: Supports nested `.mrws` files with automatic path rebasing.
+- **Cycle Detection**: Reports project and workspace reference cycles.
+- **Topological Tiers**: Builds independent projects in earlier tiers before downstream consumers.
+- **Non-Transitive Exports by Default**: Project references do not re-export upstream dependencies unless marked with `Export : true`.
+- **Failure Short-Circuiting**: Dependent projects are skipped when an upstream tier fails.
+- **Shared Settings**: `Shared` configuration (`GlobalAliases`, `GlobalUnsafeEnabled`, `AllowManaged`, etc.) propagates to member projects.
 
 ---
 
 ## 4. Project Configuration (`.mhpr`)
 
-Each Maho project is defined by a domain-specific `.mhpr` file parsed by `Miryo.Build.MahoProjectFileParser`.
-
-### Schema and Properties
-
 | Field | Type | Description |
 |---|---|---|
-| `EntryFile` | string (optional) | Relative or absolute path to the designated entry-point file. |
-| `ImplicitTopLevel` | bool | Whether top-level statements are implicitly allowed for the entry file. |
-| `GlobalUnsafeEnabled` | bool | Whether unsafe operations are allowed project-wide (`--unsafe`). |
-| `ProjectsReferenced` | array of strings | Relative paths to referenced `.mhpr` project files. |
-| `GlobalAliases` | map of string: string | Global type aliases forwarded to compiler as `--alias <name>=<target>`. |
+| `EntryFile` | string (optional) | Entry-point source file path. |
+| `ImplicitTopLevel` | bool | Allows top-level statements on the entry file without `#pragma toplevel enable`. |
+| `GlobalUnsafeEnabled` | bool | Enables unsafe operations project-wide (`--global-unsafe`). |
+| `AllowManaged` | bool | Enables or forbids GC-managed types/allocations up front (default: `true`; overridden by `#pragma managed`). |
+| `TargetOs` / `TargetArch` | string (optional) | Target platform hints forwarded to `mahoc` for future lowering. |
+| `ProjectsReferenced` | array of strings / objects | Referenced `.mhpr` projects (`Export` defaults to `false`). |
+| `GlobalAliases` | map of string: string | Global aliases forwarded as `--alias <name>=<target>`. |
 | `Sources` | object (optional) | Source discovery rules (`Directory`, `SourceFiles`, `ByName`). |
 
-### Example Project File
+---
 
-```mhpr
-EntryFile : "src/Program.mh";
-ImplicitTopLevel : true;
-GlobalUnsafeEnabled : false;
-ProjectsReferenced : [
-    "../StdLib/Std.Core.mhpr"
-];
-GlobalAliases : {
-    "int32" : "Std.Int32",
-    "str8" : "Std.String8"
-};
-Sources : {
-    Directory : "src",
-    ByName : "*.mh"
-};
-```
+## 5. Configuration File (`miryo.config`)
+
+Miryo searches for `miryo.config` in `--config <path>`, `./miryo.config`, then `<miryo-dir>/miryo.config`. It configures tool search paths (`mahoc`, `maho_server`, `mahoc_compiler`, `server_manager`, future LLVM tools) and `miryo new` templates.

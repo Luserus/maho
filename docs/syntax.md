@@ -147,7 +147,7 @@ That order lets you understand what the parser is trying to build before reading
 
 ## What to avoid assuming
 
-- Not every node stores a concrete span; spans can be computed from child boundaries when needed.
+- Not every node stores a concrete span; spans are computed from child boundaries using zero-reflection generated `ISyntaxChildVisitor` implementations (`SyntaxSpan.cs` and `SyntaxSpan.Children.cs`, with `SpanVisitor`, `SourceVisitor`, `FirstTokenVisitor`, and `ChildrenVisitor` — NativeAOT-safe with zero property reflection).
 - Not every syntactic category is shared across all contexts; many are intentionally duplicated by scope level.
 - The syntax tree is source-oriented, not semantic. Similar-looking syntax forms can still become very different later in resolution.
 

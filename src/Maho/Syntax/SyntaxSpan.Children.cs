@@ -3,11 +3,14 @@ using System.Collections.Generic;
 
 namespace Maho.Syntax;
 
+/// <summary>Value-type visitor invoked for each non-null child <see cref="SyntaxNode"/> without reflection.</summary>
 internal interface ISyntaxChildVisitor
 {
+    /// <summary>Processes a single named child syntax node.</summary>
     void Visit(string propertyName, SyntaxNode child);
 }
 
+/// <summary>Generated zero-reflection child traversal table for all <see cref="SyntaxNode"/> subclasses.</summary>
 internal static partial class SyntaxSpan
 {
     private static void VisitList<TVisitor, TItem>(string name, IReadOnlyList<TItem>? list, ref TVisitor visitor)

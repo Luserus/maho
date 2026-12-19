@@ -50,11 +50,17 @@ internal sealed class CompilationProfiler
     private long loweringTicks;
     private long codeGenTicks;
 
+    /// <summary>Accumulates elapsed <see cref="Stopwatch"/> ticks spent reading source files from disk.</summary>
     public void AddFileIOTicks(long stopwatchTicks) => Interlocked.Add(ref fileIoTicks, stopwatchTicks);
+    /// <summary>Accumulates elapsed <see cref="Stopwatch"/> ticks spent lexing source text.</summary>
     public void AddLexTicks(long stopwatchTicks) => Interlocked.Add(ref lexTicks, stopwatchTicks);
+    /// <summary>Accumulates elapsed <see cref="Stopwatch"/> ticks spent parsing token streams into syntax trees.</summary>
     public void AddParseTicks(long stopwatchTicks) => Interlocked.Add(ref parseTicks, stopwatchTicks);
+    /// <summary>Accumulates elapsed <see cref="Stopwatch"/> ticks spent reparsing changed files incrementally.</summary>
     public void AddReparseTicks(long stopwatchTicks) => Interlocked.Add(ref reparseTicks, stopwatchTicks);
+    /// <summary>Accumulates elapsed <see cref="Stopwatch"/> ticks spent in future IR lowering stages.</summary>
     public void AddLoweringTicks(long stopwatchTicks) => Interlocked.Add(ref loweringTicks, stopwatchTicks);
+    /// <summary>Accumulates elapsed <see cref="Stopwatch"/> ticks spent in future code generation stages.</summary>
     public void AddCodeGenTicks(long stopwatchTicks) => Interlocked.Add(ref codeGenTicks, stopwatchTicks);
 
     /// <summary>Records or accumulates elapsed <see cref="Stopwatch"/> ticks for a named stage.</summary>

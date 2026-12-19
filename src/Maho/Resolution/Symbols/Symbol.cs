@@ -1,5 +1,6 @@
 namespace Maho.Resolution;
 
+/// <summary>Base class for all discovered semantic symbols in a compilation.</summary>
 internal abstract class Symbol
 {
     public SymbolID ID { get; }

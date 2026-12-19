@@ -6,15 +6,22 @@ namespace Miryo.Protocol;
 /// <summary>Stable wire contract version shared with <c>maho-server</c> / <c>server-manager</c>.</summary>
 public static class CompilerProtocol
 {
+    /// <summary>Current protocol schema version number.</summary>
     public const int Version = 1;
 }
 
+/// <summary>ANSI color output policy sent across the compiler wire protocol.</summary>
 public enum CompilerDiagnosticColorMode : byte { Auto, Always, Never }
+/// <summary>Path formatting mode applied to diagnostic source locations.</summary>
 public enum CompilerDiagnosticPathStyle : byte { Relative, ProjectRelative, Full }
+/// <summary>Diagnostic output format requested from the compiler driver.</summary>
 public enum CompilerDiagnosticFormat : byte { Pretty, Short, Json }
+/// <summary>Wire severity classification matching <c>DiagnosticSeverity</c>.</summary>
 public enum CompilerDiagnosticSeverity : byte { Info, Warning, Error, Hint }
+/// <summary>Label visual style attached to diagnostic source spans.</summary>
 public enum CompilerDiagnosticLabelStyle : byte { Primary, Secondary, Context }
 
+/// <summary>Kind of upstream module reference passed to the compiler or daemon.</summary>
 public enum CompilerReferenceKind : byte
 {
     CachedCompilation,
@@ -23,6 +30,7 @@ public enum CompilerReferenceKind : byte
     NativeMetadata
 }
 
+/// <summary>Self-contained module compilation inputs supplied by Miryo to the server protocol.</summary>
 public sealed record CompilerModuleInput(
     string CompilationKey,
     string ProjectName,
@@ -32,6 +40,7 @@ public sealed record CompilerModuleInput(
     CompilerOptions Options,
     string[]? WatchPaths = null);
 
+/// <summary>Reference edge pointing to an upstream compilation, module input, or metadata file.</summary>
 public sealed record CompilerModuleReference(
     CompilerReferenceKind Kind,
     string IdentifierOrPath,
@@ -39,6 +48,7 @@ public sealed record CompilerModuleReference(
     bool Export = false,
     CompilerModuleInput? ModuleInput = null)
 {
+    /// <summary>Formats a CLI reference spec preserving optional <c>export:</c> and <c>Alias=</c> qualifiers.</summary>
     public string FormatSpec()
     {
         string body = string.IsNullOrWhiteSpace(Alias) ? IdentifierOrPath : $"{Alias}={IdentifierOrPath}";
@@ -46,6 +56,7 @@ public sealed record CompilerModuleReference(
     }
 }
 
+/// <summary>Serializable compiler configuration options sent from Miryo to <c>server-manager</c> / <c>maho-server</c>.</summary>
 public sealed record CompilerOptions
 {
     public CompilerDiagnosticColorMode ColorMode { get; init; } = CompilerDiagnosticColorMode.Auto;
@@ -70,8 +81,10 @@ public sealed record CompilerOptions
     public bool Profile { get; init; }
 }
 
+/// <summary>Wire DTO representing elapsed <see cref="System.TimeSpan"/> ticks for a single compiler stage or pass.</summary>
 public sealed record CompilerStageTiming(string Name, long ElapsedTicks, string Category);
 
+/// <summary>Wire DTO aggregating I/O, syntax, semantic, sub-stage, future codegen, and IPC timings.</summary>
 public sealed record CompilerProfileReport(
     long FileIOTicks,
     long LexingTicks,
@@ -88,15 +101,24 @@ public sealed record CompilerProfileReport(
     bool CacheHit,
     CompilerStageTiming[] Stages);
 
+/// <summary>One-based line and column coordinates within a source file.</summary>
 public readonly record struct CompilerTextLocation(int Line, int Column);
+/// <summary>Absolute offset range paired with one-based start and end line/column locations.</summary>
 public readonly record struct CompilerTextSpan(int Start, int Length, int End, CompilerTextLocation StartLocation, CompilerTextLocation EndLocation);
+/// <summary>Annotated source span attached to a diagnostic.</summary>
 public readonly record struct CompilerDiagnosticLabel(CompilerTextSpan Span, string? Message, CompilerDiagnosticLabelStyle Style, string? FilePath = null);
+/// <summary>Informational note attached to a diagnostic.</summary>
 public readonly record struct CompilerDiagnosticNote(string Message, string? FilePath = null, CompilerTextSpan? Span = null);
+/// <summary>Actionable remediation help message attached to a diagnostic.</summary>
 public readonly record struct CompilerDiagnosticHelp(string Message, string? FilePath = null, CompilerTextSpan? Span = null);
+/// <summary>Single text replacement edit proposed as part of a diagnostic suggestion.</summary>
 public readonly record struct CompilerTextEdit(CompilerTextSpan Span, string NewText, string? FilePath = null);
+/// <summary>Grouped text edits describing a suggested fix for a diagnostic.</summary>
 public sealed record CompilerDiagnosticSuggestion(string Description, IReadOnlyList<CompilerTextEdit> Edits);
+/// <summary>Macro invocation traceback frame attached to diagnostics emitted during expansion.</summary>
 public sealed record CompilerMacroTrace(string MacroName, CompilerTextSpan InvocationSpan, string? InvocationFilePath, CompilerTextSpan? DefinitionSpan = null, string? DefinitionFilePath = null, CompilerMacroTrace? Parent = null);
 
+/// <summary>Serializable diagnostic DTO exchanged between Miryo, <c>maho-server</c>, and LSP clients.</summary>
 public sealed record CompilerDiagnostic(
     string Code,
     string Message,
@@ -115,12 +137,14 @@ public sealed record CompilerDiagnostic(
     public IReadOnlyList<CompilerDiagnosticSuggestion> Suggestions { get; init; } = Suggestions ?? [];
 }
 
+/// <summary>Per-file analysis result payload carrying diagnostics and any fatal analysis error.</summary>
 public sealed record CompilerServerFileResult(
     string SourcePath,
     IReadOnlyList<CompilerDiagnostic> Diagnostics,
     string? AnalysisError,
     bool IsInternalError);
 
+/// <summary>Resolved project/workspace compilation context serialized by <c>miryo resolve-context</c>.</summary>
 public sealed record CompilerProjectContext(
     string TargetVersion,
     string ProjectName,
@@ -132,6 +156,7 @@ public sealed record CompilerProjectContext(
     IReadOnlyList<string>? WatchPaths = null,
     IReadOnlyList<CompilerModuleReference>? ModuleReferences = null);
 
+/// <summary>Tooling or LSP query envelope routed to a versioned compiler daemon.</summary>
 public sealed record CompilerToolingRequest(
     int ProtocolVersion,
     string Method,
@@ -147,6 +172,7 @@ public sealed record CompilerToolingRequest(
     IReadOnlyDictionary<string, string>? SourceOverrides = null,
     string[]? WatchPaths = null);
 
+/// <summary>Response envelope returned for tooling or LSP queries.</summary>
 public sealed record CompilerToolingResponse(
     bool Success,
     JsonElement? Result = null,

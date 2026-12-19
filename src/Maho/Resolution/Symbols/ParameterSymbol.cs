@@ -3,6 +3,7 @@ using Maho.Syntax;
 
 namespace Maho.Resolution;
 
+/// <summary>Controls whether an intrinsic function parameter accepts alias types.</summary>
 internal enum AliasAllowance : byte
 {
     None = 0,
@@ -10,6 +11,7 @@ internal enum AliasAllowance : byte
     All = 2
 }
 
+/// <summary>Symbol representing a formal parameter on a function, method, constructor, or lambda.</summary>
 internal sealed class ParameterSymbol : Symbol
 {
     public SymbolHandle? ContainingSymbol { get; }

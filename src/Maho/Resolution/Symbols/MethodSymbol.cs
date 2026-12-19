@@ -4,6 +4,7 @@ using Maho.Syntax;
 
 namespace Maho.Resolution;
 
+/// <summary>Base symbol for member, extension, constructor, and trait methods.</summary>
 internal abstract class MethodSymbol : Symbol
 {
     public SpecialFunctionKind SpecialKind { get; internal set; }

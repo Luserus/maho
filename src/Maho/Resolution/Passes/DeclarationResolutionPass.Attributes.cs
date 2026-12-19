@@ -300,6 +300,7 @@ internal sealed partial class DeclarationResolutionPass
         }
     }
 
+    /// <summary>Returns whether <paramref name="type"/> is or contains a GC-managed type disallowed across foreign ABIs (raw pointers remain permitted).</summary>
     private static bool IsForeignAbiManagedType(ResolutionContext context, TypeRef type, HashSet<SymbolHandle>? visited = null)
     {
         if (type.IsError || type.IsUnresolved || type.IsInferred || type.IsLiteral)

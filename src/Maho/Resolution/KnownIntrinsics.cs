@@ -3,6 +3,7 @@ using System.Collections.Generic;
 
 namespace Maho.Resolution;
 
+/// <summary>Canonical registry of compiler-recognized intrinsic type, attribute, function, property, and operator names.</summary>
 internal static class KnownIntrinsics
 {
     public const string IntrinsicTypeAttribute = "IntrinsicType";
@@ -330,7 +331,8 @@ internal static class KnownIntrinsics
     public const string FnSysSocketClose = "Sys.SocketClose";
     public const string FnSysPoll = "Sys.Poll";
 
-    internal enum SysTypeShape : byte
+    /// <summary>Expected structural shape for validating intrinsic type declarations.</summary>
+internal enum SysTypeShape : byte
     {
         Never,
         Bool,
@@ -359,7 +361,8 @@ internal static class KnownIntrinsics
         ThreadEntryFn
     }
 
-    internal sealed record SysIntrinsicContract(string Signature, SysTypeShape[] Parameters, SysTypeShape ReturnType);
+    /// <summary>ABI verification contract describing required shape, fields, and generic arity for an intrinsic type.</summary>
+internal sealed record SysIntrinsicContract(string Signature, SysTypeShape[] Parameters, SysTypeShape ReturnType);
 
     private static readonly Dictionary<string, SysIntrinsicContract> sysIntrinsicContracts = new()
     {
@@ -999,6 +1002,7 @@ internal static class KnownIntrinsics
     }
 }
 
+/// <summary>Canonical enum identifying compiler-known non-const intrinsic types.</summary>
 internal enum IntrinsicTypeKind : byte
 {
     None = 0,
@@ -1050,6 +1054,7 @@ internal enum IntrinsicTypeKind : byte
     Optional
 }
 
+/// <summary>Canonical enum identifying compiler-known <c>const</c>-only intrinsic types.</summary>
 internal enum IntrinsicConstTypeKind : byte
 {
     None = 0,
@@ -1062,6 +1067,7 @@ internal enum IntrinsicConstTypeKind : byte
     Target
 }
 
+/// <summary>Canonical enum identifying compiler-known intrinsic properties.</summary>
 internal enum IntrinsicPropertyKind : byte
 {
     None = 0,
@@ -1070,6 +1076,7 @@ internal enum IntrinsicPropertyKind : byte
     ArrayLength
 }
 
+/// <summary>Canonical enum identifying compiler-known intrinsic functions.</summary>
 internal enum IntrinsicFunctionKind : byte
 {
     None = 0,
@@ -1077,6 +1084,7 @@ internal enum IntrinsicFunctionKind : byte
     MutableReferenceArrow
 }
 
+/// <summary>Canonical enum identifying compiler-known intrinsic macros.</summary>
 internal enum IntrinsicMacroKind : byte
 {
     None = 0,

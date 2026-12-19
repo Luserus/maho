@@ -3,6 +3,7 @@ using Maho.Syntax;
 
 namespace Maho.Resolution;
 
+/// <summary>Symbol representing a property declaration with optional backing field and getter/setter accessors.</summary>
 internal sealed class PropertySymbol : Symbol
 {
     public bool HasBacking { get; internal set; }

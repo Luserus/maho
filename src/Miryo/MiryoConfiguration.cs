@@ -653,6 +653,7 @@ public sealed class MiryoConfiguration
         return false;
     }
 
+    /// <summary>Base AST node representing a parsed <c>miryo.config</c> expression value.</summary>
     public abstract record ConfigValue
     {
         /// <summary> Evaluates this value as a single interpolated string using <paramref name="variables"/>. </summary>
@@ -665,6 +666,7 @@ public sealed class MiryoConfiguration
         public static string EvaluateStringTemplate(string template, IReadOnlyDictionary<string, string> variables) =>
             EvaluateInterpolation(template, variables);
 
+        /// <summary>Literal string value supporting placeholder interpolation.</summary>
         public sealed record StringLiteral(string Value) : ConfigValue
         {
             /// <inheritdoc />
@@ -676,6 +678,7 @@ public sealed class MiryoConfiguration
                 [EvaluateString(variables)];
         }
 
+        /// <summary>Variable lookup expression resolved against configuration variables.</summary>
         public sealed record VariableReference(string Name) : ConfigValue
         {
             /// <inheritdoc />
@@ -687,6 +690,7 @@ public sealed class MiryoConfiguration
                 [EvaluateString(variables)];
         }
 
+        /// <summary>Sequential concatenation of multiple configuration value expressions.</summary>
         public sealed record Concatenation(IReadOnlyList<ConfigValue> Parts) : ConfigValue
         {
             /// <inheritdoc />
@@ -705,6 +709,7 @@ public sealed class MiryoConfiguration
                 [EvaluateString(variables)];
         }
 
+        /// <summary>Ordered array of configuration values.</summary>
         public sealed record ArrayValue(IReadOnlyList<ConfigValue> Items) : ConfigValue
         {
             /// <summary> Initializes an array configuration value from raw string literals. </summary>
@@ -722,6 +727,7 @@ public sealed class MiryoConfiguration
                 Items.Select(item => item.EvaluateString(variables)).ToList();
         }
 
+        /// <summary>String-keyed map of configuration values.</summary>
         public sealed record MapValue(IReadOnlyDictionary<string, ConfigValue> Items) : ConfigValue
         {
             /// <inheritdoc />

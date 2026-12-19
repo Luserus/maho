@@ -837,6 +837,7 @@ public sealed class MahoProjectFileParser
     }
 }
 
+/// <summary>Exception thrown when parsing a <c>.mhpr</c> project or <c>.mrws</c> workspace file fails.</summary>
 public sealed class MahoProjectParseException : Exception
 {
     public int Position { get; }

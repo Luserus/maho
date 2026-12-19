@@ -13,9 +13,11 @@ This folder matters because it defines what leaves the compiler:
 - `MahoCompiler.cs`: public compiler entrypoint and orchestration for single-file and batch analysis.
 - `Compilation.cs`: root compilation coordination object managing source units, referenced compilations, and resolution passes.
 - `AnalysisSession.cs`: stateful incremental compilation session for interactive evaluation and REPL environments.
-- `CompilationPhaseTimers.cs`: measures duration across compilation pipeline phases (`Syntax`, `SemanticAnalysis`, `Lowering`, `Total`).
+- `CompilationOptions.cs`: compilation settings including `AllowManaged` (default `true`), `GlobalUnsafeEnabled`, `ImplicitTopLevel`, `GlobalAliases`, `WarningsAsErrors`, `TargetOs`, and `TargetArch` hints.
+- `CompilationPhaseTimers.cs`: measures pipeline durations (`Syntax`, `SemanticAnalysis`, `Lowering`, `Total`) plus opt-in `CompilationProfiler` recording detailed I/O, lex, parse, pass, decl-check, and ownership timings (thread-safe via `Lock gate`).
+- `MahoJsonContext.cs`: source-generated `JsonSerializerContext` keeping serialization NativeAOT-safe.
 - `DiagnosticInfo.cs`: public diagnostic record.
-- `DiagnosticSeverity.cs`: public severity enum.
+- `DiagnosticSeverity.cs`: public severity enum (`Info`, `Warning`, `Error`, `Hint`).
 - `TextLocation.cs`: public line/column pair.
 - `TextSpanInfo.cs`: public span with both absolute offsets and line/column endpoints.
 
@@ -38,7 +40,7 @@ Coordinates file-level parallel parsing and front-end resolution across multiple
 
 ### `CompileFiles(...)` and `CompileSource(...)`
 
-These are the compiler entry points used for full compilation runs. They execute front-end lexing, parsing, and the complete 6-pass semantic resolution pipeline via `Resolver` (`MacroExpansionPass`, `SymbolDiscoveryPass`, `IntrinsicDiscoveryPass`, `DeclarationResolutionPass`, `ExpressionResolutionPass`, and `ControlFlowAndReturnInferencePass`). If front-end analysis succeeds with zero errors, execution reaches the lowering/codegen boundary (currently throwing `CompilerPipelineNotImplementedException` with error code `MH9000`).
+These are the compiler entry points used for full compilation runs. They execute front-end lexing, parsing, and the complete 10-pass semantic resolution pipeline via `Resolver` (including parallel execution of passes 6, 8, 9, and 10 and incremental body re-resolution when `cachedCompilation` is supplied). If front-end analysis succeeds with zero errors, execution reaches the lowering/codegen boundary (currently throwing `CompilerPipelineNotImplementedException` with error code `MH9000`).
 
 Both methods record phase durations in `CompilationPhaseTimers` and expose `Elapsed` representing total core compilation time.
 
@@ -117,7 +119,7 @@ Public diagnostic record with code, message, severity, and a fully projected spa
 
 ### `DiagnosticSeverity`
 
-Public severity enum: `Info`, `Warning`, `Error`.
+Public severity enum: `Info = 0`, `Warning = 1`, `Error = 2`, `Hint = 3`.
 
 ### `TextLocation`
 

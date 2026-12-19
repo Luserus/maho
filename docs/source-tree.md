@@ -1,38 +1,34 @@
 # Source Tree Guide
 
-The repository is organized into focused projects:
+The repository is organized into seven focused projects under `src/` plus the test suite under `tests/`:
 
 ## Core Projects (`src/`)
 
-- [`compiler-library.md`](compiler-library.md) (`src/Maho`): the reusable compiler library containing source text modeling, lexer, parser, AST, diagnostics engine, phase timers, macro expansion, and multi-pass semantic resolver (6 orchestrated passes: `MacroExpansionPass`, `SymbolDiscoveryPass`, `IntrinsicDiscoveryPass`, `DeclarationResolutionPass`, `ExpressionResolutionPass`, `ControlFlowAndReturnInferencePass`).
-- `src/MahoServer`: shared compiler-server protocol, package discovery, client transport, and session management.
-- `src/MahoServerHost`: generic background compiler daemon (`mahoc-server`) communicating over named pipes / domain sockets for sub-millisecond compilation caching.
-- `src/MahoCompilerHost`: package-local launcher (`maho-comp-host`) dynamically executing compiler assemblies for versioned packages.
-- [`miryo.md`](miryo.md) (`src/Miryo`): the project manager and build tool CLI (`miryo`), containing `Miryo.Build` for `.mhpr` project file parsing, source discovery, project-graph dependency management, pipeline timing, and toolchain process execution.
-- [`cli.md`](cli.md) (`src/MahoCli`): the executable compiler driver (`mahoc`) and terminal diagnostic renderer.
+- [`compiler-library.md`](compiler-library.md) (`src/Maho`): the reusable core compiler library (`net11.0`) containing `SourceText`, lexer, parser, zero-reflection `SyntaxSpan` child visitors, AST hierarchy, `DiagnosticsManager`, `CompilationPhaseTimers`, metadata scaffolding (`Metadata/`), macro expansion, incremental body re-resolution (`Resolution/Incremental/`), and the 10-pass semantic resolver.
+- `src/MahoServer`: shared compiler-server protocol (`CompilerServerProtocol`), package discovery, client IPC transport, LSP stdio host (`LspStdioHost`), and session/context caching.
+- `src/MahoServerHost`: background compiler daemon (`maho-server`) communicating over named pipes / domain sockets for warm compilation caching.
+- `src/MahoServerManager`: daemon lifecycle and LSP supervisor (`server-manager`), decoupled from `Miryo`'s NativeAOT binary (`shutdown`, `lsp --context-cmd`, `query`).
+- [`miryo.md`](miryo.md) (`src/Miryo`): the project manager and build tool CLI (`miryo`), containing `Miryo.Build` for `.mhpr` project and `.mrws` workspace parsing, topological dependency scheduling, `resolve-context` JSON bridge, toolchain lookup, and subprocess orchestration.
+- [`cli.md`](cli.md) (`src/MahoCli`): the executable compiler driver (`mahoc`), profiling output, and ANSI terminal diagnostic renderer (`TerminalDiagnosticRenderer`).
+- `src/MiryoUpdate`: toolchain update utility (`miryo-update`).
 
-## Tests (`tests/`)
+## Tests & Samples
 
-- `tests/Maho.Tests`: complete xUnit test suite (787 automated tests) organized into topical folders (`Syntax/`, `Semantics/`, `Types/`, `Intrinsics/`, `Macros/`, `Diagnostics/`, `Tooling/`).
+- `tests/Maho.Tests`: xUnit test suite (**1,255** automated tests) organized into `Syntax/`, `Semantics/`, `Types/`, `Intrinsics/`, `Macros/`, `Diagnostics/`, and `Tooling/` (including `FinalFrontendFeaturesTests`, `IncrementalBodyResolutionTests`, and `ProjectReferencesAndMetadataTests`).
+- `Samples/TestStd`: multi-project sample workspace (`TestStd.mrws`) exercising `Std.Core`, `Std.Meta`, `Std.Runtime`, `Std.Macros`, `Std.Memory`, `Std.Collections`, `Std.Text`, `Std.IO`, and `TestApp`.
 
-## Distribution & Build (`bin/` & Root Scripts)
+## Distribution & Build Scripts
 
-- `bin/`: output directory containing compiled toolchains in separate `maho/` and `miryo/` trees (`bin/maho/tools/`, `bin/maho/compiler/`, `bin/maho/server/`, `bin/miryo/`).
-- `miryo.config`: default toolchain configuration defining tool search paths and project templates.
-- `build-maho`: cross-platform Bash build script for Linux, macOS, WSL, and Git Bash.
+- `bin/`: compiled toolchain output split into `bin/maho/` (`tools/<version>/`, `compiler/<version>/`, `server/`, `shims/`) and `bin/miryo/`.
+- `build-maho`: cross-platform Bash build script (`-s` for NativeAOT, `-d` for Debug, `--all` for multi-platform).
 - `build-maho.ps1`: PowerShell build script for Windows and PowerShell Core.
 - `build-maho.cmd`: Windows Command Prompt launcher.
 
-## How to Traverse the Codebase
-
-- Start in [`miryo.md`](miryo.md) if your question is about project scaffolding, `.mhpr` files, dependencies, or high-level build commands (`miryo new`, `miryo build`, `miryo run`).
-- Start in [`cli.md`](cli.md) if your question is about direct compiler CLI behavior (`mahoc`), file inputs, flags, diagnostics formatting, or terminal rendering.
-- Start in [`compiler-library.md`](compiler-library.md) if your question is about source text loading, diagnostics, AST structure, phase timers, analysis results, or semantic resolution passes.
-- Start in [`language-theory.md`](language-theory.md) if your question is about the formal grammar, operator precedence, AST hierarchy, or resolution invariants.
-
 ## Suggested Reading Order
 
-1. [`miryo.md`](miryo.md) & [`cli.md`](cli.md)
-2. [`compiler-library.md`](compiler-library.md)
-3. [`language-theory.md`](language-theory.md)
-4. Subsystem-specific guides ([`source-text.md`](source-text.md), [`syntax.md`](syntax.md), [`diagnostics.md`](diagnostics.md), [`analysis.md`](analysis.md))
+1. [`README.md`](../README.md) — build/run overview and documentation map
+2. [`repository-guide.md`](repository-guide.md) — subsystem map and pipeline overview
+3. [`miryo.md`](miryo.md) & [`cli.md`](cli.md) — tooling and driver workflows
+4. [`compiler-library.md`](compiler-library.md) — 10-pass semantic resolver, parallelism, and incremental resolution
+5. [`language-theory.md`](language-theory.md) — formal grammar, precedence, and resolution semantics
+6. Subsystem deep dives: [`source-text.md`](source-text.md), [`syntax.md`](syntax.md), [`lifetime-analysis.md`](lifetime-analysis.md), [`diagnostics.md`](diagnostics.md), [`diagnostic-codes.md`](diagnostic-codes.md), [`analysis.md`](analysis.md)

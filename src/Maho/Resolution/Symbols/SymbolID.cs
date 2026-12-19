@@ -2,6 +2,7 @@ using System;
 
 namespace Maho.Resolution;
 
+/// <summary>Dense integer identifier uniquely referencing a symbol within a compilation's symbol table.</summary>
 internal readonly struct SymbolID : IEquatable<SymbolID>
 {
     public readonly int Value;

@@ -5,6 +5,7 @@ using Maho.Text;
 
 namespace Maho.Resolution;
 
+/// <summary>Single identifier segment carrying optional generic arity and macro hygiene context.</summary>
 internal readonly struct SymbolPart : IEquatable<SymbolPart>
 {
     private readonly SourceText? source;

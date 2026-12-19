@@ -1,52 +1,28 @@
 # Maho
 
-The compiler and toolchain for the Maho programming language.
+The compiler, language server, and toolchain for the Maho programming language.
 
 [![.NET](https://github.com/Luserus/maho/actions/workflows/dotnet.yml/badge.svg?branch=develop)](https://github.com/Luserus/maho/actions/workflows/dotnet.yml)
 
----
-
-## 1. Compiler Overview & Capabilities
-
-Maho's compiler frontend is fully implemented and passes comprehensive static semantic verification across the language's grammar, type system, and control flow:
-
-- **Source Modeling & Lexing**: UTF-8 line indexing and span arithmetic via `SourceText`; complete tokenization preserving leading and trailing syntax trivia; custom numeric suffixes (`SuffixedInteger`, `SuffixedFloat`, `SuffixedChar`, `SuffixedString`).
-- **Pratt Parsing**: Recursive descent parser with Pratt operator-precedence climbing; unified loop/branch expressions (`WhileExpression`, `IfExpression`); lambdas and block expressions; turbofish specialization (`::`); collection expressions (`[...] with (...)`); explicit receiver methods (`&this`, `mut &this`, `*this`, `mut *this`, `this*`, `this mut*`, `this&`, `mut this&`, `this`).
-- **Type Modifiers & Aliasing**: Prefix safe/unsafe reference aliases (`&T`, `*T`, `mut &T`, `mut *T`) with mandatory declaration initialization; postfix references (`Type&`, `Type mut&`), pointers (`Type*`, `Type mut*`), spans (`Type[&]`), arrays (`Type[]`, `Type[N]`), and optionals (`Type?`).
-- **Macro Expansion Pass (`MacroExpansionPass`)**: Syntactic macro definitions and expansions with hygienic token tracking (`HygieneId`), recursion limits, and tree-rendered diagnostic tracebacks.
-- **Symbol & Scope Discovery (`SymbolDiscoveryPass`)**: Namespaces with hierarchical trie lookup; types, functions, methods, properties, fields, and aliases; partial merging for types and functions; block scope directives (`global { ... }`, `const { ... }`); opt-in top-level statement synthesis.
-- **Intrinsic Verification & ABI (`IntrinsicDiscoveryPass`)**: Discovers compiler attributes (`[IntrinsicType]`, `[OperatorFunction]`, `[IntrinsicFunction]`); validates topological memory layouts and field counts on primitive scalars (`Int8`..`Int128`, `UInt8`..`UInt128`, `Float16`..`Float128`, `Bool`, `Char`), bottom type `Never`, callables (`Function`, `Delegate`), pointers/references (`Pointer`, `MutablePointer`, `Reference`, `MutableReference`), and containers (`Array`, `FixedArray`, `Span`, `Str`, `Tuple`, `Optional`); catalogs operator interfaces.
-- **Declaration Resolution & C3 Linearization (`DeclarationResolutionPass`)**: Type reference binding; inheritance graph resolution with C3 linearization across multiple shared bases and non-contiguous split bases; cyclic inheritance detection; strict receiver-kind matching for interface conformance; modifier validation enforcing canonical order, `static` lifetime semantics (`static` forbidden on `func`, required on globals), duplicate and conflict checking (`MH0128`–`MH0131`).
-- **Expression & Operator Resolution (`ExpressionResolutionPass`)**: Universal L-value evaluation (any expression yielding `mut &T` or `mut *T` is assignable); sequential eager collapsing with retroactive literal resolution; compile-time integer range overflow warning (`MH3001`); two-phase allocation and construction (`put`/`new`); receiver mutability checking (`Deref` vs `MutDeref`, `Arrow` vs `MutArrow`); descriptive operator interfaces (`Addition`, `Subtraction`, `Multiplication`, `Division`, `Remainder`, `BitwiseAnd`, `BitwiseOr`, `BitwiseXor`, `LeftShift`, `RightShift`, `Equality`, `Inequality`, `LessThan`, `LessThanOrEqual`, `GreaterThan`, `GreaterThanOrEqual`, `UnaryNegation`, `UnaryPositive`, `BitwiseNot`); sum type exhaustiveness and pattern matching.
-- **Constant Folding Pass (`ConstantFoldingPass`)**: Evaluates pure compile-time expressions on literal scalars, booleans, characters, and string constants using arbitrary-precision `BigInteger`; short-circuits boolean ops safely; propagates `const` variables before CFG construction.
-- **Control Flow Analysis Pass (`ControlFlowAnalysisPass`)**: Basic-block control flow graph (CFG) construction; constant branch reachability and pruning (e.g. `if (10 - 10 == 0)`); return path completeness (`MH2017`); infinite loop divergence verification (`MH2018`).
-- **Lifetime Analysis Pass (`LifetimeAnalysisPass`)**: Ownership modeling, move semantics, and single-writer/multiple-reader borrow checking across automatic places.
-- **Visibility Analysis Pass (`VisibilityAnalysisPass`)**: Post-semantic access control verification enforcing `private` (`MH0520`), `protected` (`MH0521`), `internal` (`MH0522`), and `public` accessibility on members, methods, property accessors, and nested types (`MH0523`), treating source code as the sole source of truth.
-- **Compilation Boundary**: Full static analysis, type checking, and verification complete cleanly (`--check`). Emits `MH9000` at the lowering boundary until the backend intermediate language (MIL) code generator is connected.
+Maho is a systems-first language with an unmanaged default model, zero-cost borrow/lifetime checking, hygienic syntactic and procedural macros, traits, and an opt-in managed runtime (`class`, `managed struct`/`enum`/`union`/`trait`). The frontend is complete through static semantic analysis, safety/visibility checks, incremental body re-resolution, and LSP tooling; backend lowering and native code generation (MIL → LLVM IR) are next.
 
 ---
 
-## 2. Building the Project
+## Building & Testing
 
 ### Prerequisites
-- **.NET 10 SDK** (`net10.0`) installed on your system.
+- **.NET 11 SDK** (`net11.0`).
 
-### Running Tests
-The repository contains 831 automated unit tests covering syntax, semantics, types, intrinsics, macros, diagnostics, and tooling:
-
+### Run Tests & Build Solution
 ```bash
 dotnet test
-```
-
-### Building with `dotnet`
-To build the solution:
-
-```bash
 dotnet build maho.sln
 ```
 
-### Building the Toolchain Binaries
-Build the compiler driver (`mahoc`) and project manager (`miryo`) using the build scripts:
+The xUnit suite in [`tests/Maho.Tests`](tests/Maho.Tests/) contains **1,255** automated tests covering syntax, macros, intrinsics, types, semantics, lifetimes, diagnostics, incremental resolution, tooling, and LSP behavior.
+
+### Build Standalone Toolchain Binaries
+Use the repository build scripts to publish `miryo`, `mahoc`, `maho-server`, `server-manager`, and `miryo-update` into `bin/`:
 
 ```bash
 # Linux / macOS / WSL
@@ -59,163 +35,85 @@ Build the compiler driver (`mahoc`) and project manager (`miryo`) using the buil
 build-maho
 ```
 
-#### Build Script Flags
-- `./build-maho` (default): Clean release build for host platform into `bin/`.
-- `./build-maho --single-file` (or `-s`): Bundles managed assemblies and runtime configuration into standalone executables with shared runtimes.
-- `./build-maho --debug` (or `-d`): Builds Debug configuration, emitting `.pdb` symbols and `.deps.json`.
-- `./build-maho --all`: Cross-compiles for all major platforms (`linux-x64`, `linux-arm64`, `win-x64`, `osx-x64`, `osx-arm64`) into `bin/<platform>/`.
+Build script flags:
+- Default: Release build into `bin/`.
+- `-s` / `--single-file`: Self-contained NativeAOT executables (fast startup, no JIT overhead).
+- `-d` / `--debug`: Debug build with `.pdb` symbols and `.deps.json`.
+- `--all`: Cross-platform release builds (`linux-x64`, `linux-arm64`, `win-x64`, `osx-x64`, `osx-arm64`).
 
----
-
-## 3. Toolchain Output Layout (`bin/`)
-
-When built, the toolchain is organized into clean, modular directory trees under `bin/`:
-
+### Toolchain Output Layout (`bin/`)
 ```text
 bin/
-├── miryo/                         # Project manager & build orchestrator
-│   ├── miryo                      # Project manager host executable
-│   ├── miryo-update               # Toolchain update utility
-│   ├── miryo.config               # Default configuration (search paths & templates)
-│   ├── manifest.json              # Tool manifest metadata
-│   └── runtime/                   # Shared host .NET runtime
-└── maho/                          # Compiler toolchain & daemon
-    ├── tools/<version>/           # Versioned toolchain binaries
-    │   ├── mahoc                  # Compiler driver executable
-    │   ├── maho-server            # Compiler daemon executable
-    │   ├── maho-ls                # Language server executable shim
-    │   └── manifest.json          # Package manifest
-    ├── compiler/<version>/        # Versioned compiler assembly package
-    │   ├── Maho.dll               # Core compiler engine
-    │   └── manifest.json          # Compiler metadata
-    ├── server/                    # Persistent compiler server manager
-    │   ├── server-manager         # Daemon lifecycle supervisor
-    │   ├── MahoServer.dll         # IPC protocol & session manager
-    │   └── manifest.json          # Daemon manifest
-    ├── shims/                     # PATH-friendly launch shims
-    │   ├── mahoc                  # Symlink/shim to active compiler
-    │   ├── maho-server            # Symlink/shim to active server
-    │   └── maho-ls                # Symlink/shim to active language server
-    └── runtime/                   # Shared .NET host runtime
+├── miryo/                     # Project/workspace manager & build orchestrator
+│   ├── miryo                  # CLI host executable
+│   ├── miryo-update           # Toolchain updater
+│   ├── miryo.config           # Tool search paths & project templates
+│   └── manifest.json
+└── maho/                      # Compiler toolchain & daemon
+    ├── tools/<version>/       # mahoc, maho-server, manifest.json
+    ├── compiler/<version>/    # Maho.dll & manifest.json
+    ├── server/                # server-manager (daemon & LSP launcher)
+    └── shims/                 # PATH-friendly shims (mahoc, maho-server, maho-ls)
 ```
 
 ---
 
-## 4. How to Use the Tools
+## Quick Start
 
-### 4.1 Project Manager: `miryo`
-
-`miryo` is the high-level build system, project orchestrator, and package/workspace manager.
-
+### With `miryo` (projects & workspaces)
 ```bash
-# Create a new binary executable project
+# Scaffold a project or workspace
 ./bin/miryo/miryo new MyApp
-
-# Create a new library project
 ./bin/miryo/miryo new --lib MyLib
+./bin/miryo/miryo new workspace MyWorkspace
 
-# Build a project or workspace
-./bin/miryo/miryo build
+# Type-check a project or workspace (e.g., the sample standard library)
+./bin/miryo/miryo build --check Samples/TestStd/TestStd.mrws
 
-# Type-check without code generation
-./bin/miryo/miryo build --check
+# Type-check with detailed per-stage timings
+./bin/miryo/miryo build --check --timings Samples/TestStd/TestStd.mrws
 
-# Build a specific project within a workspace
-./bin/miryo/miryo build -p Core
+# Launch the stdio LSP server
+./bin/miryo/miryo ls --stdio
 
-# Run a project (forwarding arguments after --)
-./bin/miryo/miryo run -- --verbose arg1
-
-# Clean build artifacts (target/, bin/, obj/)
-./bin/miryo/miryo clean
-
-# Gracefully shut down background compiler daemons
+# Stop background compiler servers
 ./bin/miryo/miryo compiler-server shutdown
 ```
 
-### 4.2 Compiler Driver: `mahoc`
-
-`mahoc` is the command-line driver operating directly on `.mh` source files and directories without requiring project files.
-
+### With `mahoc` (direct compiler driver)
 ```bash
-# Type-check a single source file
+# Type-check a file or directory
 ./bin/maho/shims/mahoc --check src/Program.mh
-# Or using the versioned binary directly:
-./bin/maho/tools/0.2/mahoc --check src/Program.mh
+./bin/maho/shims/mahoc --check src/
 
-# Type-check an entire directory
-./bin/maho/tools/0.2/mahoc --check src/
+# Profile compilation passes
+./bin/maho/shims/mahoc --check --profile src/
 
-# Specify an explicit entry point file
-./bin/maho/tools/0.2/mahoc --check --entry src/Main.mh src/
-
-# Pass global type aliases
-./bin/maho/tools/0.2/mahoc --check --alias int32=Std.Int32 src/
-
-# Enable global unsafe operations
-./bin/maho/tools/0.2/mahoc --check --unsafe src/
-
-# Output machine-readable JSON diagnostics to stdout
-./bin/maho/tools/0.2/mahoc --diagnostics json -o - src/
-
-# Inspect AST or tokens as JSON
-./bin/maho/tools/0.2/mahoc --debug parse -o - src/Program.mh
+# Emit JSON diagnostics
+./bin/maho/shims/mahoc --diagnostics json -o - src/
 ```
 
-### 4.3 Project and Workspace Configuration
-
-#### Project File (`.mhpr`)
-Projects are configured with declarative `.mhpr` files:
-
-```mhpr
-EntryFile : "Program.mh";
-ImplicitTopLevel : true;
-GlobalUnsafeEnabled : false;
-ProjectsReferenced : [
-    "../Core/Core.mhpr"
-];
-Sources : {
-    Directory : "$",
-    SourceFiles : [ "Program.mh" ],
-    ByName : "*.mh"
-};
-GlobalAliases : {
-    "int32" : "Std.Int32",
-    "string" : "Std.String8"
-};
-```
-
-#### Workspace File (`.mrws`)
-Workspaces group multiple projects into unified multi-project builds with topological dependency scheduling:
-
-```mrws
-Name : "MyWorkspace";
-Members : [
-    "src/Core",
-    "src/Cli/Cli.mhpr",
-    "samples/*"
-];
-Default : [ "Cli" ];
-Exclude : [ "samples/Experimental/*" ];
-```
+For full CLI flags, `.mhpr` project files, and `.mrws` workspace configuration, see [`docs/miryo.md`](docs/miryo.md) and [`docs/cli.md`](docs/cli.md).
 
 ---
 
-## 5. Documentation Map
+## Where to Find Guides & Language Documentation
 
-Detailed subsystem guides are located in [`docs/`](docs/):
+### Repository & Tooling Guides
+- [`docs/repository-guide.md`](docs/repository-guide.md) — Subsystem map, end-to-end pipeline overview, and reading order.
+- [`docs/source-tree.md`](docs/source-tree.md) — Project-by-project layout under `src/`, `tests/`, and `bin/`.
+- [`docs/miryo.md`](docs/miryo.md) — `miryo` commands, `.mhpr` projects, `.mrws` workspaces, project references, and `miryo.config`.
+- [`docs/cli.md`](docs/cli.md) — `mahoc` flags, profiling, diagnostic routing, and terminal rendering.
+- [`docs/analysis.md`](docs/analysis.md) — Public `Maho` analysis APIs, `CompilationOptions`, phase timers, and JSON contracts.
+- [`docs/diagnostics.md`](docs/diagnostics.md) — Diagnostic engine, severity levels (`Error`, `Warning`, `Info`, `Hint`), and renderer architecture.
+- [`docs/diagnostic-codes.md`](docs/diagnostic-codes.md) — Complete registry of compiler diagnostic codes (`MH0xxx`–`MH9xxx`).
 
-- [`docs/repository-guide.md`](docs/repository-guide.md): Map of repository subsystems and reading strategy.
-- [`docs/cli.md`](docs/cli.md): `mahoc` compiler CLI options, driver workflows, and diagnostic routing.
-- [`docs/miryo.md`](docs/miryo.md): Build tool, `.mhpr` project files, `.mrws` workspaces, and `miryo.config`.
-- [`docs/compiler-library.md`](docs/compiler-library.md): Architecture of the core `Maho` library and resolution passes.
-- [`docs/language-theory.md`](docs/language-theory.md): Formal grammar specifications, Pratt operator precedence, and resolution semantics.
-- [`docs/diagnostic-codes.md`](docs/diagnostic-codes.md): Complete diagnostic code registry (`MH0001` - `MH9001`).
-- [`docs/source-tree.md`](docs/source-tree.md): Repository project layout and test suite structure.
-- [`docs/analysis.md`](docs/analysis.md): Public compilation, session, phase timers, and diagnostic APIs.
-- [`docs/diagnostics.md`](docs/diagnostics.md): Diagnostic engine and terminal rendering architecture.
-- [`docs/source-text.md`](docs/source-text.md): UTF-8 text model, line indexing, and span arithmetic.
-- [`docs/syntax.md`](docs/syntax.md): Syntax tree structure and AST category guides:
+### Language Features & Compiler Internals
+- [`docs/language-theory.md`](docs/language-theory.md) — Language grammar, precedence table, types, traits, generics, managed/unmanaged rules, and resolution semantics.
+- [`docs/compiler-library.md`](docs/compiler-library.md) — Core `Maho` architecture, all 10 semantic resolution passes, parallel execution, and incremental body re-resolution.
+- [`docs/lifetime-analysis.md`](docs/lifetime-analysis.md) — Ownership IR, implicit Copy/Move, borrow checking, escape analysis, and drop elaboration.
+- [`docs/source-text.md`](docs/source-text.md) — UTF-8 text representation, line indexing, and span math.
+- [`docs/syntax.md`](docs/syntax.md) — Syntax tree architecture, zero-reflection child visitors, and AST category guides:
   - [`docs/syntax-declarations.md`](docs/syntax-declarations.md)
   - [`docs/syntax-expressions.md`](docs/syntax-expressions.md)
   - [`docs/syntax-fragments.md`](docs/syntax-fragments.md)

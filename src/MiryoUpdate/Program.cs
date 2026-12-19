@@ -160,6 +160,7 @@ internal partial class MiryoUpdateJsonContext : JsonSerializerContext
 {
 }
 
+/// <summary>Binary manifest recording installed <c>miryo</c> and <c>miryo-update</c> versions and release channel.</summary>
 public sealed record BinManifest(
     [property: JsonPropertyName("version")] string Version,
     [property: JsonPropertyName("miryo")] string Miryo,

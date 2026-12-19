@@ -192,9 +192,13 @@ internal sealed class ResolvedTree
         conformances.Remove(syntax);
     }
 
+    /// <summary>Describes a symbol captured by a lambda closure, including mutability and move semantics.</summary>
     public sealed record LambdaCaptureInfo(Symbol Symbol, bool IsMutable, bool IsMove = false);
+    /// <summary>Records a resolved lambda expression alongside its lexical scope and enclosing callable handle.</summary>
     public sealed record LambdaAnalysisEntry(LambdaExpression Lambda, Scope Scope, SymbolHandle ContainingFunction);
+    /// <summary>Records metadata for a bound instance-method closure synthesized from a member access expression.</summary>
     public sealed record BoundMethodClosureInfo(MethodSymbol Method, ReceiverKind ReceiverKind, TypeRef ReceiverType, SymbolHandle ClosureTypeHandle);
+    /// <summary>Tracks an inherited method specialized against a derived receiver's effective <c>Self</c> type.</summary>
     public sealed record InheritedMethodSpecialization(MethodSymbol Method, TypeRef EffectiveSelfType);
     /// <summary>Records an expanded declarative, literal, or procedural macro invocation site preserved for tooling and navigation.</summary>
     public sealed record MacroInvocationSite(

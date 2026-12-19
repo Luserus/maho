@@ -1,99 +1,51 @@
 # Diagnostics System Guide
 
-The `Diagnostics` folder owns the compiler's internal diagnostic model and reporting engine.
-
-This is where lexer, parser, and semantic resolution passes report problems before those problems are projected into public `DiagnosticInfo` records for outside consumers and renderers.
+The `src/Maho/Diagnostics` folder owns the compiler's internal diagnostic model and thread-safe reporting engine. Lexer, parser, and semantic passes emit diagnostics here before they are projected into public `DiagnosticInfo` records for CLI, JSON, and LSP consumers.
 
 ---
 
 ## 1. Files in this Folder
 
-- `DiagnosticKind.cs`: internal severity enum (`Info`, `Warning`, `Error`).
-- `Diagnostic.cs`: rich internal diagnostic payload with labels, notes, help hints, and suggestions.
-- `DiagnosticBuilder.cs`: fluent builder for constructing rich diagnostics with multi-span labels and remediation advice.
-- `DiagnosticLabel.cs`: primary and secondary labels attached to source text spans.
-- `DiagnosticSuggestion.cs`: automated code-fix replacement suggestions.
-- `DiagnosticText.cs`: deferred source-backed or synthetic text used while formatting diagnostics.
-- `DiagnosticsManager.cs`: thread-safe collector and centralized diagnostic factory.
+- `DiagnosticKind.cs`: internal severity enum (`Info = 0`, `Warning = 1`, `Error = 2`, `Hint = 3`).
+- `Diagnostic.cs`: rich internal diagnostic payload with primary span, labels, notes, help hints, suggestions, and macro expansion origin.
+- `DiagnosticBuilder.cs`: fluent builder for constructing multi-span diagnostics with notes, help, and suggestions.
+- `DiagnosticLabel.cs`: primary (`^^^^`) and secondary (`----`) span labels.
+- `DiagnosticSuggestion.cs`: machine-applicable or human-guided code-fix suggestions.
+- `DiagnosticText.cs`: deferred source-backed or synthetic text used during formatting.
+- `DiagnosticsManager.cs` & `DiagnosticsManager.Semantics.cs`: thread-safe collector (`Lock gate`), centralized factory methods, span eviction (`RemoveInSpan` for incremental body re-resolution), and deterministic ordering (`SortSince` for parallel passes).
 
 ---
 
-## 2. Rich Diagnostic Architecture
+## 2. Severity Levels
 
-Maho diagnostics support modern, Rustc-style terminal reporting with multi-span context:
+| Severity | Wire Value | CLI (`mahoc` / `miryo`) | LSP |
+| :--- | :--- | :--- | :--- |
+| `Info` | `0` | Rendered in cyan; counted in `Info:` / `info:` stats. | Severity `3` (`Information`). |
+| `Warning` | `1` | Rendered in yellow; counted in `Warnings:` / `warnings:` stats; promoted by `-Werror`. | Severity `2` (`Warning`). |
+| `Error` | `2` | Rendered in red; fails compilation; counted in `Errors:` / `errors:` stats. | Severity `1` (`Error`). |
+| `Hint` | `3` | **Omitted** from CLI text/pretty output and not counted in `Info` stats; preserved in JSON output (`"hint"`). | Severity `4` (`Hint`) with `"tags": [1]` (`DiagnosticTag.Unnecessary`, faded text). |
 
-### Primary and Secondary Labels
-- **Primary Label (`^^^^`)**: Points directly to the offending construct or redeclaration site.
-- **Secondary Label (`----`)**: Highlights related context, such as the original declaration site, previous method signature, or base class definition.
-
-### Remediation Notes & Help
-- **Notes (`note:`)**: Explanatory context about compiler rules, arity mismatches, or resolution details.
-- **Help (`help:`)**: Direct, actionable instructions to remediate the error (e.g. suggesting adding `partial` or removing extra bodies).
-
-### Automated Suggestions
-- Machine-applicable text replacements specifying target span, replacement text, and human-readable intent.
+Currently `MH4001` (unused parameter) and `MH4002` (unnecessary pure initialization) emit `Hint` severity.
 
 ---
 
-## 3. Centralized Diagnostic Methods on `DiagnosticsManager`
+## 3. Thread Safety & Determinism
 
-All diagnostic codes and error templates are centralized in `DiagnosticsManager` and formally cataloged in docs/diagnostic-codes.md. Semantic passes and front-end stages call domain-specific factory methods:
-
-### Lexer Diagnostics (`MH0100` - `MH0104`)
-- `ReportBadToken` (`MH0100`): illegal character in source.
-- `ReportUnterminatedString` (`MH0101`): string literal reaching EOF without a closing quote.
-- `ReportUnterminatedCharacter` (`MH0102`): character literal syntax error.
-- `ReportEmptyCharacterLiteral` (`MH0103`): empty `''` character literal.
-- `ReportUnterminatedMultiLineComment` (`MH0104`): multi-line comment reaching EOF without a closing `*/`.
-
-### Parser Diagnostics (`MH0120` - `MH0128`)
-- `ReportExpectedToken` (`MH0120`): expected punctuation/keyword.
-- `ReportExpectedExpression` (`MH0121`): expected expression in statement/assignment context.
-- `ReportExpectedIdentifier` (`MH0122`): expected identifier for name/declaration.
-- `ReportExpectedType` (`MH0123`): expected type reference syntax.
-- `ReportExpectedBody` (`MH0124`): expected method or type block body.
-- `ReportExpectedParameter` (`MH0125`): expected parameter in parameter list.
-- `ReportExpectedGenericParameter` (`MH0126`): expected generic parameter name.
-- `ReportUnexpectedToken` (`MH0120`): token encountered that violates syntax grammar.
-- `ReportMissingToken` (`MH0120`): synthetic token inserted during error recovery.
-
-### Top-Level Statements (`MH0160` - `MH0161`)
-- `ReportTopLevelPragmaRequired` (`MH0160`): top-level statements in a file without `#pragma toplevel enable`.
-- `ReportMultipleTopLevelSources` (`MH0161`): multiple source files attempting to define top-level statements.
-
-### Macro Syntax (`MH0200` - `MH0201`)
-- `ReportInvalidMacroDeclaration` (`MH0200`): malformed macro syntax.
-- `ReportInvalidMacroPattern` (`MH0201`): malformed parameter pattern.
-
-### Semantic Resolution Diagnostics (`MH0500` - `MH0538`)
-- `ReportUnresolvedTypeReference` (`MH0500`): type name cannot be resolved in lexical or imported scopes.
-- `ReportAmbiguousTypeReference` (`MH0501`): unqualified type reference matches multiple candidate types from different namespaces.
-- `ReportDuplicateTypeDeclaration` (`MH0530`): duplicate type declaration.
-- `ReportConflictingPartialTypeKinds` (`MH0531`): conflicting kinds on partial type.
-- `ReportDuplicateFunctionDeclaration` (`MH0532`): duplicate function declaration.
-- `ReportMultiplePartialFunctionBodies` (`MH0533`): multiple partial bodies.
-- `ReportConflictingPartialFunctionReturnTypes` (`MH0534`): conflicting partial return types.
-- `ReportDuplicateVariableDeclaration` (`MH0535`): duplicate variable declaration.
-- `ReportDuplicatePropertyDeclaration` (`MH0536`): duplicate property declaration.
-- `ReportCyclicTypeHierarchy` (`MH0538`): base type inheritance cycle detected.
-
-### Macro Expansion & Metaprogramming (`MH0600` - `MH0604`)
-- `ReportMacroRecursionLimitExceeded` (`MH0600`): macro recursion limit exceeded.
-- `ReportNoMatchingMacroArm` (`MH0601`): no matching pattern arm.
-- `ReportUnresolvedMacro` (`MH0602`): macro not found in scope.
-- `ReportInvalidMacroContext` (`MH0603`): macro invoked in invalid context.
-- `ReportMacroDependencyCycle` (`MH0604`): circular macro dependency.
+- `DiagnosticsManager` guards mutations, `Count`, `HasErrors`, `RemoveInSpan`, and `SortSince` with `Lock gate`.
+- Parallel semantic passes (`VisibilityAnalysisPass`, `ControlFlowAnalysisPass`, `LifetimeAnalysisPass`, `SafetyAnalysisPass`) snapshot `int diagStart = context.Diagnostics.Count;` before `Parallel.For` and call `context.Diagnostics.SortSince(diagStart);` afterward.
+- `SortSince` orders deterministically by `(Source.FilePath, Span.Start, Span.End, DiagnosticCode, Kind desc, Message)` so CLI/LSP/test output is reproducible across runs.
+- Incremental body re-resolution calls `RemoveInSpan(oldSource, oldBodySpan)` to evict stale diagnostics for dirty bodies without re-running clean files.
 
 ---
 
-## 4. Fluent Diagnostic Construction
-
-For custom or emerging semantic diagnostics, `DiagnosticsManager` exposes a fluent `DiagnosticBuilder`:
+## 4. Rich Diagnostic Structure & Builder
 
 ```csharp
-diagnostics.BuildError("MH1002", $"Type '{name}' is already declared.", redeclSpan, redeclSource)
-    .WithPrimaryLabel(redeclSpan, $"redeclared here as non-partial")
-    .WithSecondaryLabel(firstSpan, $"previous declaration is here")
-    .WithHelp($"Add the 'partial' modifier to all declarations if this type is split across multiple files.")
+diagnostics.BuildError("MH0530", $"Type '{name}' is already declared.", redeclSpan, redeclSource)
+    .WithPrimaryLabel(redeclSpan, "redeclared here as non-partial")
+    .WithSecondaryLabel(firstSpan, "previous declaration is here")
+    .WithHelp("Add the 'partial' modifier to all declarations if this type is split across multiple files.")
     .Report();
 ```
+
+For the complete list of active diagnostic codes (`MH0000`–`MH9001`), see [`diagnostic-codes.md`](diagnostic-codes.md).

@@ -139,12 +139,14 @@ public sealed class LocalToolchainDownloader : IToolchainDownloader
 
 #region Repository Index & Source Build Manifest Models
 
+/// <summary>Root index document listing channels, packages, and bundles available in a toolchain repository.</summary>
 public sealed record ToolchainRepositoryIndex(
     [property: JsonPropertyName("schemaVersion")] int SchemaVersion,
     [property: JsonPropertyName("channels")] Dictionary<string, Dictionary<string, string>>? Channels,
     [property: JsonPropertyName("packages")] List<ToolchainIndexPackage>? Packages,
     [property: JsonPropertyName("bundles")] Dictionary<string, List<string>>? Bundles);
 
+/// <summary>Package entry describing version, layout compatibility, dependencies, and downloadable artifacts.</summary>
 public sealed record ToolchainIndexPackage(
     [property: JsonPropertyName("id")] string Id,
     [property: JsonPropertyName("kind")] string Kind,
@@ -153,11 +155,13 @@ public sealed record ToolchainIndexPackage(
     [property: JsonPropertyName("dependsOn")] List<string>? DependsOn,
     [property: JsonPropertyName("artifacts")] Dictionary<string, ToolchainIndexArtifact>? Artifacts);
 
+/// <summary>Downloadable artifact location, optional SHA-256 digest, and layout kind.</summary>
 public sealed record ToolchainIndexArtifact(
     [property: JsonPropertyName("path")] string Path,
     [property: JsonPropertyName("sha256")] string? Sha256,
     [property: JsonPropertyName("layout")] string Layout);
 
+/// <summary>Source build manifest defining components, steps, and bundles for building a toolchain from source.</summary>
 public sealed record ToolchainBuildManifest(
     [property: JsonPropertyName("schemaVersion")] int SchemaVersion,
     [property: JsonPropertyName("name")] string Name,
@@ -168,12 +172,14 @@ public sealed record ToolchainBuildManifest(
     [property: JsonPropertyName("components")] Dictionary<string, ToolchainBuildComponent> Components,
     [property: JsonPropertyName("bundles")] Dictionary<string, ToolchainBuildBundle>? Bundles);
 
+/// <summary>Source origin metadata (type, URL, digest, git ref) for a toolchain build manifest or component.</summary>
 public sealed record ToolchainManifestSource(
     [property: JsonPropertyName("type")] string Type,
     [property: JsonPropertyName("url")] string? Url,
     [property: JsonPropertyName("sha256")] string? Sha256,
     [property: JsonPropertyName("ref")] string? Ref);
 
+/// <summary>Component build recipe including dependencies, prerequisite checks, steps, install path, and shims.</summary>
 public sealed record ToolchainBuildComponent(
     [property: JsonPropertyName("version")] string? Version,
     [property: JsonPropertyName("dependsOn")] List<string>? DependsOn,
@@ -185,21 +191,25 @@ public sealed record ToolchainBuildComponent(
     [property: JsonPropertyName("manifest")] ToolchainBuildOutputManifest? Manifest,
     [property: JsonPropertyName("source")] ToolchainManifestSource? Source = null);
 
+/// <summary>Prerequisite tool/version check executed before building a component.</summary>
 public sealed record ToolchainBuildCheck(
     [property: JsonPropertyName("command")] string Command,
     [property: JsonPropertyName("args")] List<string>? Args,
     [property: JsonPropertyName("minVersion")] string? MinVersion);
 
+/// <summary>Single command execution step inside a toolchain component build recipe.</summary>
 public sealed record ToolchainBuildStep(
     [property: JsonPropertyName("command")] string Command,
     [property: JsonPropertyName("args")] List<string>? Args,
     [property: JsonPropertyName("workingDir")] string? WorkingDir,
     [property: JsonPropertyName("env")] Dictionary<string, string>? Env);
 
+/// <summary>Manifest JSON file emitted after installing a built component or bundle.</summary>
 public sealed record ToolchainBuildOutputManifest(
     [property: JsonPropertyName("file")] string File,
     [property: JsonPropertyName("content")] JsonElement Content);
 
+/// <summary>Named bundle grouping multiple toolchain components under one install path.</summary>
 public sealed record ToolchainBuildBundle(
     [property: JsonPropertyName("components")] List<string> Components,
     [property: JsonPropertyName("installPath")] string? InstallPath,
