@@ -144,7 +144,7 @@ public sealed class MiryoTests
             Assert.Equal(0, exitCode);
 
             string output = sw.ToString();
-            Assert.Contains("Configuration file not found. Using default built-in template.", output);
+            Assert.Contains("Configuration file 'miryo.config' not found. Run 'miryo sdk install' or 'miryo config refresh' to download it.", output);
             Assert.Contains("Created Maho application project 'WarnApp' successfully.", output);
 
             string projDir = Path.Combine(tempDir, "WarnApp");
@@ -222,7 +222,7 @@ public sealed class MiryoTests
 
             string output = sw.ToString();
             Assert.Contains("Configuration file", output);
-            Assert.Contains("not found. Using default built-in template.", output);
+            Assert.Contains("not found. Run 'miryo sdk install' or 'miryo config refresh' to download miryo.config.", output);
             Assert.Contains("Created Maho application project 'FallbackApp' successfully.", output);
 
             string projDir = Path.Combine(tempDir, "FallbackApp");
