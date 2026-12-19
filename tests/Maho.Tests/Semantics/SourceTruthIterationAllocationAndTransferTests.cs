@@ -42,7 +42,7 @@ public sealed class SourceTruthIterationAllocationAndTransferTests
     [Fact]
     public void FullPrelude_ArrayAndSliceIteration_EnforcesSharedBorrowDuringLoop_AndAllowsMutationAfter()
     {
-        var sliceIterOk = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var sliceIterOk = CompilerTestBed.CompileWithPrelude("""
             public func Run(items: int32[]&) -> ()
             {
                 let mut arr: int32[3] = [1, 2, 3];
@@ -61,10 +61,10 @@ public sealed class SourceTruthIterationAllocationAndTransferTests
 
         Assert.False(sliceIterOk.HasErrors, string.Join("\n", sliceIterOk.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
 
-        var sliceIterType = Assert.Single(sliceIterOk.Context.TypeSymbols, t => t.Name.Text == "SliceIterator");
+        var sliceIterType = Assert.Single(CompilerTestBed.CachedFullPrelude.Context!.TypeSymbols, t => t.Name.Text == "SliceIterator");
         Assert.False(sliceIterType.Flags.HasFlag(TypeFlags.Intrinsic));
 
-        var mutateDuringLoop = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var mutateDuringLoop = CompilerTestBed.CompileWithPrelude("""
             public func BadLoop() -> ()
             {
                 let mut arr: int32[3] = [1, 2, 3];
@@ -81,7 +81,7 @@ public sealed class SourceTruthIterationAllocationAndTransferTests
     [Fact]
     public void Str_Indexing_ResolvesThroughIndexerGetter()
     {
-        var compilation = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var compilation = CompilerTestBed.CompileWithPrelude("""
             public func FirstByte(s: Str&, idx: nuint) -> uint8
             {
                 return s[idx];
@@ -110,7 +110,7 @@ public sealed class SourceTruthIterationAllocationAndTransferTests
     [Fact]
     public void NewAndPut_ValueTypeFallback_CustomAllocator_AndDiagnostics()
     {
-        var valid = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var valid = CompilerTestBed.CompileWithPrelude("""
             public struct Item
             {
                 public v: int32;
@@ -132,7 +132,7 @@ public sealed class SourceTruthIterationAllocationAndTransferTests
 
         Assert.False(valid.HasErrors, string.Join("\n", valid.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
 
-        var implicitAllocFallbackRejected = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var implicitAllocFallbackRejected = CompilerTestBed.CompileWithPrelude("""
             public struct Item
             {
                 public v: int32;
@@ -154,7 +154,7 @@ public sealed class SourceTruthIterationAllocationAndTransferTests
 
         Assert.Single(implicitAllocFallbackRejected.Diagnostics, d => d.Code == "MH0591");
 
-        var missingValType = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var missingValType = CompilerTestBed.CompileWithPrelude("""
             public trait NonVal;
 
             public func Bad() -> ()
@@ -187,7 +187,7 @@ public sealed class SourceTruthIterationAllocationAndTransferTests
     [Fact]
     public void Mutability_NonCoercion_EnforcedForAliasReferenceAndPointer()
     {
-        var invalidAlias = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var invalidAlias = CompilerTestBed.CompileWithPrelude("""
             public func BadAlias(x: int32) -> ()
             {
                 let imm: &int32 = x;
@@ -196,7 +196,7 @@ public sealed class SourceTruthIterationAllocationAndTransferTests
             """);
         Assert.True(invalidAlias.HasErrors);
 
-        var invalidRef = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var invalidRef = CompilerTestBed.CompileWithPrelude("""
             public func BadRef(imm: int32&) -> int32 mut&
             {
                 return imm;
@@ -204,7 +204,7 @@ public sealed class SourceTruthIterationAllocationAndTransferTests
             """);
         Assert.True(invalidRef.HasErrors);
 
-        var invalidPtr = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var invalidPtr = CompilerTestBed.CompileWithPrelude("""
             public func BadPtr(imm: int32*) -> int32 mut*
             {
                 return imm;
@@ -212,7 +212,7 @@ public sealed class SourceTruthIterationAllocationAndTransferTests
             """);
         Assert.True(invalidPtr.HasErrors);
 
-        var downgradeValid = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var downgradeValid = CompilerTestBed.CompileWithPrelude("""
             public func Downgrade(mut x: int32, mr: int32 mut&, mp: int32 mut*) -> ()
             {
                 let ma: mut &int32 = x;
@@ -227,7 +227,7 @@ public sealed class SourceTruthIterationAllocationAndTransferTests
     [Fact]
     public void Assignment_DispatchesExplicitOperatorWhenImplemented_ElsePrimitiveCopyOrMove()
     {
-        var compilation = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var compilation = CompilerTestBed.CompileWithPrelude("""
             public trait Assign<TRhs>
             {
                 [OperatorFunction("Assignment")]
@@ -258,7 +258,7 @@ public sealed class SourceTruthIterationAllocationAndTransferTests
     [Fact]
     public void TransferHierarchy_DefaultGenericAssumesMove_CopyRejectsMoveAndTransfer_MoveRejectsCopy()
     {
-        var genericDefaultMoves = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var genericDefaultMoves = CompilerTestBed.CompileWithPrelude("""
             public func TakeTwice<T>(x: T) -> ()
             {
                 let a: T = x;
@@ -267,7 +267,7 @@ public sealed class SourceTruthIterationAllocationAndTransferTests
             """);
         Assert.Contains(genericDefaultMoves.Diagnostics, d => d.Code == "MH1001");
 
-        var copyConstraintRejects = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var copyConstraintRejects = CompilerTestBed.CompileWithPrelude("""
             public struct Handle : Move
             {
                 public fd: int32;
@@ -298,7 +298,7 @@ public sealed class SourceTruthIterationAllocationAndTransferTests
 
         Assert.True(copyConstraintRejects.Diagnostics.Count(d => d.Code == "MH0590") >= 3);
 
-        var structuralCopyAndMoveValid = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var structuralCopyAndMoveValid = CompilerTestBed.CompileWithPrelude("""
             public struct PlainPair
             {
                 public a: int32;
@@ -333,7 +333,7 @@ public sealed class SourceTruthIterationAllocationAndTransferTests
 
         Assert.False(structuralCopyAndMoveValid.HasErrors, string.Join("\n", structuralCopyAndMoveValid.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
 
-        var moveRejectsCopy = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var moveRejectsCopy = CompilerTestBed.CompileWithPrelude("""
             public func OnlyMove<T>(x: T) -> () where T : Move {}
 
             public func Run(n: int32) -> ()
@@ -347,7 +347,7 @@ public sealed class SourceTruthIterationAllocationAndTransferTests
     [Fact]
     public void Box_ValueConstruction_SliceAlloc_And_UnsizedCoercion_WorkAndEnforceBoxArity()
     {
-        var validClean = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var validClean = CompilerTestBed.CompileWithPrelude("""
             public trait IWidget { func Score(this&) -> int32; }
 
             public struct Widget : IWidget, Destructor, Constructor<int32, int32>
@@ -418,7 +418,7 @@ public sealed class SourceTruthIterationAllocationAndTransferTests
         Assert.Contains(badTwoArityBox.Diagnostics, d => d.Code == "MH0020");
         Assert.DoesNotContain(badTwoArityBox.Diagnostics, d => d.Code == "MH0588");
 
-        var customGenericAllocNeedsNewOp = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var customGenericAllocNeedsNewOp = CompilerTestBed.CompileWithPrelude("""
             public struct CustomAlloc : Allocator
             {
                 public id: int32;
@@ -440,7 +440,7 @@ public sealed class SourceTruthIterationAllocationAndTransferTests
     [Fact]
     public void StaticStructFields_TypeAccessMutabilityAndSkippedInOwnershipAndNew()
     {
-        var valid = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var valid = CompilerTestBed.CompileWithPrelude("""
             public struct MoveResource : Destructor
             {
                 public handle: int32;
@@ -486,7 +486,7 @@ public sealed class SourceTruthIterationAllocationAndTransferTests
 
         Assert.False(valid.HasErrors, string.Join("\n", valid.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
 
-        var invalid = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var invalid = CompilerTestBed.CompileWithPrelude("""
             public struct Counter
             {
                 public static mut mutCount: int32;

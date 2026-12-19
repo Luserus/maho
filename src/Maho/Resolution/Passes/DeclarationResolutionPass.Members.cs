@@ -734,12 +734,13 @@ internal sealed partial class DeclarationResolutionPass
         if (symbol.Syntax is not { } syntax)
             return;
 
+        var constScope = context.GetSyntaxScope(syntax, symbol.EnclosingScope);
         if (syntax.Type is not null)
-            symbol.Type = ResolveType(syntax.Type, symbol.EnclosingScope);
+            symbol.Type = ResolveType(syntax.Type, constScope);
         else
             symbol.Type = TypeRef.Unresolved;
 
-        symbol.Attributes = ResolveAttributes(syntax.Attributes, symbol.EnclosingScope);
+        symbol.Attributes = ResolveAttributes(syntax.Attributes, constScope);
     }
 
     /// <summary>

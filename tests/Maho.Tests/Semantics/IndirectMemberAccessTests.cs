@@ -229,10 +229,7 @@ public sealed class IndirectMemberAccessTests
     [Fact]
     public void Pointer_DotOperator_RequiresUnsafeContext_MH2040_AndSucceedsInUnsafe()
     {
-        string stdCore = System.IO.File.ReadAllText(TestWorkspaceHelper.GetFile("Std.Core.mh"));
-        var outsideUnsafe = Compilation.FromSource($$"""
-            {{stdCore}}
-
+        var outsideUnsafe = CompilerTestBed.CompileWithStdCore("""
             using Std;
 
             public struct Point
@@ -249,9 +246,7 @@ public sealed class IndirectMemberAccessTests
 
         Assert.Contains(outsideUnsafe.Diagnostics, d => d.Code == "MH2040");
 
-        var insideUnsafe = Compilation.FromSource($$"""
-            {{stdCore}}
-
+        var insideUnsafe = CompilerTestBed.CompileWithStdCore("""
             using Std;
 
             public struct Point
@@ -448,10 +443,7 @@ public sealed class IndirectMemberAccessTests
     [Fact]
     public void ConstEvaluator_DotAutoDeref_ResolvesThroughArrowAtCompileTime()
     {
-        string stdCore = System.IO.File.ReadAllText(TestWorkspaceHelper.GetFile("Std.Core.mh"));
-        var compilation = Compilation.FromSource($$"""
-            {{stdCore}}
-
+        var compilation = CompilerTestBed.CompileWithStdCore("""
             using Std;
 
             public struct Inner

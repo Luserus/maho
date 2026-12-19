@@ -1,11 +1,84 @@
+using System.Collections.Concurrent;
+using System.Text.RegularExpressions;
 using Maho.Diagnostics;
 using Maho.Syntax;
 using Maho.Text;
 
 namespace Maho.Tests;
 
-internal static class CompilerTestBed
+internal static partial class CompilerTestBed
 {
+    private static readonly Lazy<Compilation> cachedFullPrelude = new(static () =>
+        Compilation.FromSource(FullPrelude, filePath: "__prelude__/FullPrelude.mh", options: CompilationOptions.Default with { AllowManaged = true }));
+
+    private static readonly Lazy<Compilation> cachedStdCore = new(static () =>
+    {
+        string stdCorePath = TestWorkspaceHelper.GetFile("Std.Core.mh");
+        string source = File.ReadAllText(stdCorePath);
+        // Make top-level intrinsic types/traits/enums/extensions public in the cached reference copy so
+        // downstream test compilations can reuse CachedStdCoreComp without hitting MH0523.
+        string publicized = PublicizedTopLevelDeclRegex.Replace(source, "public $1");
+        return Compilation.FromSource(publicized, filePath: stdCorePath, options: CompilationOptions.Default with { AllowManaged = true });
+    });
+
+    [GeneratedRegex(@"^((?:(?:unsealed|sealed|noninherit|managed|constonly|const|unsafe|unsafeonly|partial|untagged)\s+)*(?:struct|enum|trait|class|union|extension)\b)", RegexOptions.Multiline)]
+    private static partial Regex PublicizedTopLevelDeclRegex { get; }
+
+    private static readonly ConcurrentDictionary<string, Compilation> cachedCustomPreludes = new(StringComparer.Ordinal);
+
+    /// <summary>Gets a lazily compiled, immutable, thread-safe <see cref="Compilation"/> of <see cref="FullPrelude"/>.</summary>
+    public static Compilation CachedFullPrelude => cachedFullPrelude.Value;
+
+    /// <summary>Gets a lazily compiled, immutable, thread-safe <see cref="Compilation"/> of <c>Std.Core.mh</c>.</summary>
+    public static Compilation CachedStdCoreComp => cachedStdCore.Value;
+
+    /// <summary>Gets or compiles a cached <see cref="Compilation"/> for an arbitrary prelude source string.</summary>
+    public static Compilation GetCachedPrelude(string preludeSource, string filePath = "__prelude__/CustomPrelude.mh", CompilationOptions? options = null)
+    {
+        string key = $"{filePath}|{options?.AllowManaged}|{options?.GlobalUnsafeEnabled}|{preludeSource}";
+        return cachedCustomPreludes.GetOrAdd(key, _ =>
+            Compilation.FromSource(preludeSource, filePath: filePath, options: options ?? CompilationOptions.Default with { AllowManaged = true }));
+    }
+
+    /// <summary>Compiles <paramref name="source"/> referencing the shared <see cref="CachedFullPrelude"/> instead of re-parsing it.</summary>
+    public static Compilation CompileWithPrelude(
+        string source,
+        string filePath = "source.mh",
+        CompilationOptions? options = null,
+        IReadOnlyList<Compilation>? extraReferences = null,
+        Compilation? cachedCompilation = null)
+    {
+        IReadOnlyList<Compilation> refs = extraReferences is { Count: > 0 }
+            ? [CachedFullPrelude, .. extraReferences]
+            : [CachedFullPrelude];
+        return Compilation.FromSource(source, filePath, options, refs, cachedCompilation);
+    }
+
+    /// <summary>Compiles <paramref name="source"/> referencing the shared <see cref="CachedStdCoreComp"/> instead of re-parsing <c>Std.Core.mh</c>.</summary>
+    public static Compilation CompileWithStdCore(
+        string source,
+        string filePath = "source.mh",
+        CompilationOptions? options = null,
+        IReadOnlyList<Compilation>? extraReferences = null)
+    {
+        string effectiveSource = source.Contains("using Std;", StringComparison.Ordinal)
+            ? source
+            : "using Std;\n" + source;
+        IReadOnlyList<Compilation> refs = extraReferences is { Count: > 0 }
+            ? [CachedStdCoreComp, .. extraReferences]
+            : [CachedStdCoreComp];
+        return Compilation.FromSource(effectiveSource, filePath, options, refs);
+    }
+
+    /// <summary>Compiles <paramref name="source"/> referencing a cached compilation of <paramref name="preludeSource"/>.</summary>
+    public static Compilation CompileWithCachedPrelude(
+        string preludeSource,
+        string source,
+        string filePath = "source.mh",
+        CompilationOptions? options = null,
+        string preludeFilePath = "__prelude__/CustomPrelude.mh") =>
+        Compilation.FromSource(source, filePath, options, [GetCachedPrelude(preludeSource, preludeFilePath)]);
+
     public const string FullPrelude = """
         intrinsic attribute IntrinsicType(name: Str&);
 

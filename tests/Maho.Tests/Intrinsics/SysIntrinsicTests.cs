@@ -13,8 +13,7 @@ public sealed class SysIntrinsicTests
     [Fact]
     public void StdCore_WithSyscallIntrinsics_ResolvesCleanly()
     {
-        string stdCorePath = GetTestFile("Std.Core.mh");
-        var compilation = MahoCompiler.AnalyzeFiles([stdCorePath], Path.GetDirectoryName(stdCorePath));
+        var compilation = CompilerTestBed.CachedStdCoreComp;
 
         Assert.False(
             compilation.HasErrors,
@@ -35,11 +34,7 @@ public sealed class SysIntrinsicTests
     [Fact]
     public void SysIntrinsic_CallRequiresUnsafeContext()
     {
-        string stdCore = File.ReadAllText(GetTestFile("Std.Core.mh"));
-
-        var bad = Compilation.FromSource($$"""
-            {{stdCore}}
-
+        var bad = CompilerTestBed.CompileWithStdCore("""
             public func BadCaller() -> ()
             {
                 let handle: NUInt = 0u;
@@ -95,11 +90,7 @@ public sealed class SysIntrinsicTests
     [Fact]
     public void Console_HelloWorld_And_FileStreamAPIs_CompileCleanlyInSafeCode()
     {
-        string stdCore = File.ReadAllText(GetTestFile("Std.Core.mh"));
-
-        var compilation = Compilation.FromSource($$"""
-            {{stdCore}}
-
+        var compilation = CompilerTestBed.CompileWithStdCore("""
             public func Main() -> ()
             {
                 Console.WriteLine("Hello, Maho!");
@@ -141,11 +132,7 @@ public sealed class SysIntrinsicTests
     [Fact]
     public void Console_StdoutImmutable_While_OutIsMutableRebindable()
     {
-        string stdCore = File.ReadAllText(GetTestFile("Std.Core.mh"));
-
-        var validRebind = Compilation.FromSource($$"""
-            {{stdCore}}
-
+        var validRebind = CompilerTestBed.CompileWithStdCore("""
             public struct CustomWriter : Writer
             {
                 public func Write(this mut&, data: UInt8[]&) -> Result<NUInt, IoError>
@@ -171,9 +158,7 @@ public sealed class SysIntrinsicTests
             validRebind.HasErrors,
             string.Join("\n", validRebind.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
 
-        var invalidAssignStdout = Compilation.FromSource($$"""
-            {{stdCore}}
-
+        var invalidAssignStdout = CompilerTestBed.CompileWithStdCore("""
             public func Bad(other: StreamWriter mut&) -> ()
             {
                 Console.Stdout = other;
@@ -187,11 +172,7 @@ public sealed class SysIntrinsicTests
     [Fact]
     public void Pointer_AllocatorSeparation_And_UnsafeOnlySliceCasts()
     {
-        string stdCore = File.ReadAllText(GetTestFile("Std.Core.mh"));
-
-        var safeCastsAndBox = Compilation.FromSource($$"""
-            {{stdCore}}
-
+        var safeCastsAndBox = CompilerTestBed.CompileWithStdCore("""
             public func SafeChecks(x: Int32 mut&, s: Str&) -> ()
             {
                 let p: Int32 mut* = x as Int32 mut*;
@@ -205,9 +186,7 @@ public sealed class SysIntrinsicTests
             safeCastsAndBox.HasErrors,
             string.Join("\n", safeCastsAndBox.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
 
-        var unsafeSliceCastOutsideUnsafe = Compilation.FromSource($$"""
-            {{stdCore}}
-
+        var unsafeSliceCastOutsideUnsafe = CompilerTestBed.CompileWithStdCore("""
             public func BadSlicePtr(s: Str&) -> UInt8*
             {
                 let bytes: UInt8[]& = s as UInt8[]&;
@@ -218,9 +197,7 @@ public sealed class SysIntrinsicTests
         Assert.True(unsafeSliceCastOutsideUnsafe.HasErrors);
         Assert.Contains(unsafeSliceCastOutsideUnsafe.Diagnostics, d => d.Code == "MH2040");
 
-        var unsafeSliceCastInsideUnsafe = Compilation.FromSource($$"""
-            {{stdCore}}
-
+        var unsafeSliceCastInsideUnsafe = CompilerTestBed.CompileWithStdCore("""
             public func GoodSlicePtr(s: Str&) -> UInt8*
             {
                 let bytes: UInt8[]& = s as UInt8[]&;
@@ -237,8 +214,8 @@ public sealed class SysIntrinsicTests
 
         // Verify Pointer/MutablePointer no longer contain allocation or WriteUninit/AsMutRef methods
         var mutPtrHandle = ResolutionContext.GetHandle(
-            Assert.Single(safeCastsAndBox.Context.TypeSymbols, t => t.Name.Text == "MutablePointer"));
-        var mutPtrMethods = safeCastsAndBox.Context.MethodSymbols
+            Assert.Single(CompilerTestBed.CachedStdCoreComp.Context!.TypeSymbols, t => t.Name.Text == "MutablePointer"));
+        var mutPtrMethods = CompilerTestBed.CachedStdCoreComp.Context.MethodSymbols
             .Where(m => m.Parent == mutPtrHandle)
             .Select(m => m.Name.Text)
             .ToList();
@@ -260,9 +237,7 @@ public sealed class SysIntrinsicTests
             string.Join("\n", sampleCompilation.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
 
         string stdCore = File.ReadAllText(stdCorePath);
-        var overloadsAndLiterals = Compilation.FromSource($$"""
-            {{stdCore}}
-
+        var overloadsAndLiterals = CompilerTestBed.CompileWithStdCore("""
             public func Check() -> ()
             {
                 Console.WriteLine();
@@ -281,11 +256,7 @@ public sealed class SysIntrinsicTests
     [Fact]
     public void Extern_Modifier_WithLinkAndCallingConvention_And_BodyValidation()
     {
-        string stdCore = File.ReadAllText(GetTestFile("Std.Core.mh"));
-
-        var valid = Compilation.FromSource($$"""
-            {{stdCore}}
-
+        var valid = CompilerTestBed.CompileWithStdCore("""
             [Import("c")]
             [CallingConvention(CallingAbi.C)]
             public extern unsafeonly func c_strlen(s: UInt8*) -> NUInt;
@@ -321,9 +292,7 @@ public sealed class SysIntrinsicTests
         Assert.True(cStrlen.Flags.HasFlag(FunctionFlags.Extern));
         Assert.True(cStrlen.Flags.HasFlag(FunctionFlags.UnsafeOnly));
 
-        var badExternWithBody = Compilation.FromSource($$"""
-            {{stdCore}}
-
+        var badExternWithBody = CompilerTestBed.CompileWithStdCore("""
             [Import("c")]
             public extern func BadExtern() -> Int32
             {
@@ -338,11 +307,7 @@ public sealed class SysIntrinsicTests
     [Fact]
     public void Tier4To7_SysIntrinsics_MemoryAtomics_And_NumericOperators_CompileCleanly()
     {
-        string stdCore = File.ReadAllText(GetTestFile("Std.Core.mh"));
-
-        var compilation = Compilation.FromSource($$"""
-            {{stdCore}}
-
+        var compilation = CompilerTestBed.CompileWithStdCore("""
             func ThreadWorker(arg: Struct mut*) -> Struct mut*
             {
                 return arg;
@@ -399,11 +364,7 @@ public sealed class SysIntrinsicTests
     [Fact]
     public void CoreCollections_FreeList_And_TextUtilities_CompileCleanly()
     {
-        string stdCore = File.ReadAllText(GetTestFile("Std.Core.mh"));
-
-        var compilation = Compilation.FromSource($$"""
-            {{stdCore}}
-
+        var compilation = CompilerTestBed.CompileWithStdCore("""
             public func ExerciseStdlib() -> Int32
             {
                 let mut alloc: FreeListAllocator = new FreeListAllocator();
@@ -448,11 +409,7 @@ public sealed class SysIntrinsicTests
     [Fact]
     public void MoveAnalysis_NestedEarlyReturnInsideWhileElse_ConvergesCleanly()
     {
-        string stdCore = File.ReadAllText(GetTestFile("Std.Core.mh"));
-
-        var compilation = Compilation.FromSource($$"""
-            {{stdCore}}
-
+        var compilation = CompilerTestBed.CompileWithStdCore("""
             public func ScanDigits(text: Str&) -> Optional<Int32>
             {
                 let bytes: UInt8[]& = text as UInt8[]&;
@@ -487,11 +444,7 @@ public sealed class SysIntrinsicTests
     [Fact]
     public void GlobalAllocator_FunctionPointers_And_SafeCheckedSlice_OomHandling_WorkCleanly()
     {
-        string stdCore = File.ReadAllText(GetTestFile("Std.Core.mh"));
-
-        var compilation = Compilation.FromSource($$"""
-            {{stdCore}}
-
+        var compilation = CompilerTestBed.CompileWithStdCore("""
             public func ExerciseGlobalAllocatorAndSafeSlices() -> NUInt
             {
                 let mut pageAlloc: PageHeapAllocator = new PageHeapAllocator();
@@ -523,9 +476,7 @@ public sealed class SysIntrinsicTests
             compilation.HasErrors,
             string.Join("\n", compilation.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
 
-        var legacyNewErr = Compilation.FromSource($$"""
-            {{stdCore}}
-
+        var legacyNewErr = CompilerTestBed.CompileWithStdCore("""
             public func BadLegacyNew() -> ()
             {
                 let x: List<Int32> = List<Int32>.New();
@@ -537,11 +488,7 @@ public sealed class SysIntrinsicTests
     [Fact]
     public void ContainerGenericAllocator_DefaultsCustomStatelessAndStatefulRef_WorkCleanly()
     {
-        string stdCore = File.ReadAllText(GetTestFile("Std.Core.mh"));
-
-        var valid = Compilation.FromSource($$"""
-            {{stdCore}}
-
+        var valid = CompilerTestBed.CompileWithStdCore("""
             public struct CustomPageAlloc : Constructor<>, Allocator
             {
                 func Constructor.Init(this mut&) -> () { }
@@ -596,9 +543,7 @@ public sealed class SysIntrinsicTests
             valid.HasErrors,
             string.Join("\n", valid.Diagnostics.Select(d => $"{d.Code} L{d.Span.StartLocation.Line}: {d.Message}")));
 
-        var invalidAllocType = Compilation.FromSource($$"""
-            {{stdCore}}
-
+        var invalidAllocType = CompilerTestBed.CompileWithStdCore("""
             public func BadAllocArg() -> ()
             {
                 let badBox: Box<Int32, Int32> = default;

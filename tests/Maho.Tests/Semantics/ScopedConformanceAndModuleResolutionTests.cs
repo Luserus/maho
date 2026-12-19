@@ -27,7 +27,7 @@ public sealed class ScopedConformanceAndModuleResolutionTests
     [Fact]
     public void DefaultBaseListVisibility_IsPublic_AcrossModules()
     {
-        var modA = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var modA = CompilerTestBed.CompileWithPrelude("""
             public trait Greetable
             {
                 func Greet(this&) -> int32;
@@ -58,7 +58,7 @@ public sealed class ScopedConformanceAndModuleResolutionTests
             """,
             "ModB.mh",
             new CompilationOptions { ModuleName = "ModB" },
-            referencedCompilations: [modA]);
+            referencedCompilations: [CompilerTestBed.CachedFullPrelude, modA]);
 
         Assert.False(modB.HasErrors);
     }
@@ -66,7 +66,7 @@ public sealed class ScopedConformanceAndModuleResolutionTests
     [Fact]
     public void SingleDefinitionDuplicateTrait_ReportsMH0565()
     {
-        var onStruct = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var onStruct = CompilerTestBed.CompileWithPrelude("""
             public trait Bar { func Baz(this&) -> int32; }
 
             public struct Foo : private Bar, public Bar
@@ -92,7 +92,7 @@ public sealed class ScopedConformanceAndModuleResolutionTests
     [Fact]
     public void MultipleNonPrivateConformancesInSameModule_ReportMH0565()
     {
-        var structAndExt = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var structAndExt = CompilerTestBed.CompileWithPrelude("""
             public trait Bar { func Baz(this&) -> int32; }
 
             public struct Foo : Bar
@@ -164,7 +164,7 @@ public sealed class ScopedConformanceAndModuleResolutionTests
     [Fact]
     public void PrivateConformance_StrictlyBodyScoped_ShadowsOuterAndRejectsOutside_MH0566()
     {
-        var shadowsOuter = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var shadowsOuter = CompilerTestBed.CompileWithPrelude("""
             public trait Bar { func Baz(this&) -> int32; }
 
             public struct Foo : Bar
@@ -229,7 +229,7 @@ public sealed class ScopedConformanceAndModuleResolutionTests
     [Fact]
     public void LowerVisibilityConformanceReturn_WithoutDyn_Succeeds_WhileDynOnTrait_ReportsMH0583()
     {
-        var validReturn = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var validReturn = CompilerTestBed.CompileWithPrelude("""
             public trait Bar { func Baz(this&) -> int32; }
 
             public struct Foo : Bar
@@ -249,7 +249,7 @@ public sealed class ScopedConformanceAndModuleResolutionTests
 
         Assert.False(validReturn.HasErrors, string.Join("\n", validReturn.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
 
-        var badDynOnTrait = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var badDynOnTrait = CompilerTestBed.CompileWithPrelude("""
             public trait Bar { func Baz(this&) -> int32; }
 
             public struct Foo : Bar
@@ -491,7 +491,7 @@ public sealed class ScopedConformanceAndModuleResolutionTests
 
         Assert.True(isolatedCheck.HasErrors);
 
-        var badExternAlias = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var badExternAlias = CompilerTestBed.CompileWithPrelude("""
             extern alias NonExistent;
             public func Test() -> () {}
             """);
@@ -575,7 +575,7 @@ public sealed class ScopedConformanceAndModuleResolutionTests
     [Fact]
     public void ClosedModifier_NonTraitInheritanceRules_EnforcedSameModuleAndCrossModule()
     {
-        var libMod = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var libMod = CompilerTestBed.CompileWithPrelude("""
             public struct SealedBase
             {
                 public a: int32;
@@ -601,7 +601,7 @@ public sealed class ScopedConformanceAndModuleResolutionTests
 
         Assert.False(libMod.HasErrors, string.Join("\n", libMod.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
 
-        var sameModSealedViolation = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var sameModSealedViolation = CompilerTestBed.CompileWithPrelude("""
             public struct SealedBase
             {
                 public a: int32;
@@ -626,7 +626,7 @@ public sealed class ScopedConformanceAndModuleResolutionTests
             """,
             "CrossModValid.mh",
             new CompilationOptions { ModuleName = "CrossModValid" },
-            referencedCompilations: [libMod]);
+            referencedCompilations: [CompilerTestBed.CachedFullPrelude, libMod]);
 
         Assert.False(crossModValid.HasErrors, string.Join("\n", crossModValid.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
 
@@ -643,7 +643,7 @@ public sealed class ScopedConformanceAndModuleResolutionTests
             """,
             "CrossModViolations.mh",
             new CompilationOptions { ModuleName = "CrossModViolations" },
-            referencedCompilations: [libMod]);
+            referencedCompilations: [CompilerTestBed.CachedFullPrelude, libMod]);
 
         Assert.True(crossModViolations.HasErrors);
         Assert.Contains(crossModViolations.Diagnostics, d => d.Code == "MH0597" && d.Message.Contains("sealed struct 'SealedBase'"));
@@ -653,7 +653,7 @@ public sealed class ScopedConformanceAndModuleResolutionTests
     [Fact]
     public void ClosedModifier_TraitDefaultsRedundantClosedAndCrossModule_BehaveAsSpecified()
     {
-        var libMod = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var libMod = CompilerTestBed.CompileWithPrelude("""
             public trait DefaultClosedIface
             {
                 func Foo(this&) -> int32;
@@ -716,7 +716,7 @@ public sealed class ScopedConformanceAndModuleResolutionTests
             """,
             "CrossModOpen.mh",
             new CompilationOptions { ModuleName = "CrossModOpen" },
-            referencedCompilations: [libMod]);
+            referencedCompilations: [CompilerTestBed.CachedFullPrelude, libMod]);
 
         Assert.False(crossModOpenOk.HasErrors, string.Join("\n", crossModOpenOk.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
 
@@ -740,7 +740,7 @@ public sealed class ScopedConformanceAndModuleResolutionTests
             """,
             "CrossModClosedFail.mh",
             new CompilationOptions { ModuleName = "CrossModClosedFail" },
-            referencedCompilations: [libMod]);
+            referencedCompilations: [CompilerTestBed.CachedFullPrelude, libMod]);
 
         Assert.True(crossModClosedFail.HasErrors);
         Assert.Equal(3, crossModClosedFail.Diagnostics.Count(d => d.Code == "MH0597"));

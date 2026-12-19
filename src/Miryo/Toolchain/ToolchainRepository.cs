@@ -367,7 +367,6 @@ public sealed class ToolchainRepository : IToolchainRepository
                 }
 
                 progress?.WriteLine($"Installing '{pkg.Id}' v{pkg.Version} ({rid}) from '{item.SourceUrlOrPath}'...");
-                TryShutdownServerViaManager(pkg.LayoutVersion);
 
                 string targetDir = ResolveLayoutDestination(destRoot, destMahoRoot, artifact.Layout);
                 string componentStage = Path.Combine(stagingRoot, "pkg-" + pkg.Id);
@@ -456,8 +455,6 @@ public sealed class ToolchainRepository : IToolchainRepository
                     ["exe_ext"] = OperatingSystem.IsWindows() ? ".exe" : string.Empty
                 };
 
-                TryShutdownServerViaManager(compLayoutVersion);
-
                 progress?.WriteLine($"Building component '{item.Id}' ({rid}) from '{item.SourceUrlOrPath}'...");
 
                 if (comp.Checks is not null)
@@ -545,6 +542,9 @@ public sealed class ToolchainRepository : IToolchainRepository
 
         try
         {
+            if (destExistedBefore && effectiveLayoutVersion is not null)
+                TryShutdownServerViaManager(effectiveLayoutVersion);
+
             foreach (var commit in pendingCommits)
             {
                 if (IsRunningMiryoSelfOverwrite(commit.ComponentId, commit.TargetDir, out string? selfExeName))

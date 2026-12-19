@@ -7,7 +7,7 @@ public sealed class ThisGenericParameterAndDefaultsTests
     [Fact]
     public void RemovedThisGenericSyntax_ReportsParseError()
     {
-        var compilation = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var compilation = CompilerTestBed.CompileWithPrelude("""
             public struct BadStruct<T : this>
             {
                 public v: int32;
@@ -24,7 +24,7 @@ public sealed class ThisGenericParameterAndDefaultsTests
     [Fact]
     public void SelfReturnOnTrait_DerivedZeroFieldReusesBase_WhileUnrelatedReturnErrors()
     {
-        var valid = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var valid = CompilerTestBed.CompileWithPrelude("""
             public trait Clonable
             {
                 func Clone(this&) -> self;
@@ -41,7 +41,7 @@ public sealed class ThisGenericParameterAndDefaultsTests
 
         Assert.False(valid.HasErrors, string.Join("\n", valid.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
 
-        var unrelated = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var unrelated = CompilerTestBed.CompileWithPrelude("""
             public trait Clonable
             {
                 func Clone(this&) -> self;
@@ -60,7 +60,7 @@ public sealed class ThisGenericParameterAndDefaultsTests
     [Fact]
     public void SelfDefaultTypeArg_AllowsShorthand_WhileWithoutDefaultRequiresExplicit_MH0545()
     {
-        var shorthand = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var shorthand = CompilerTestBed.CompileWithPrelude("""
             public trait Eq<T = self>
             {
                 func Same(this&, other: T&) -> bool;
@@ -86,7 +86,7 @@ public sealed class ThisGenericParameterAndDefaultsTests
 
         Assert.False(shorthand.HasErrors, string.Join("\n", shorthand.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
 
-        var missingExplicit = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var missingExplicit = CompilerTestBed.CompileWithPrelude("""
             public trait Eq<T>
             {
                 func Same(this&, other: T&) -> bool;
@@ -105,7 +105,7 @@ public sealed class ThisGenericParameterAndDefaultsTests
     [Fact]
     public void SelfDefaultTraitExistentialWithConcreteArg_Succeeds_WhileTraitMethodSelfParam_ReportsMH0587()
     {
-        var okDyn = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var okDyn = CompilerTestBed.CompileWithPrelude("""
             public trait Eq<T = self>
             {
                 func Same(this&, other: T&) -> bool;
@@ -125,7 +125,7 @@ public sealed class ThisGenericParameterAndDefaultsTests
 
         Assert.False(okDyn.HasErrors, string.Join("\n", okDyn.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
 
-        var badDynMethod = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var badDynMethod = CompilerTestBed.CompileWithPrelude("""
             public trait Comparable
             {
                 func Cmp(this&, other: self&) -> bool;
@@ -149,7 +149,7 @@ public sealed class ThisGenericParameterAndDefaultsTests
     [Fact]
     public void DefaultTraitMethod_InheritedWhenOmitted_AndOverridable_InConformanceMap()
     {
-        var compilation = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var compilation = CompilerTestBed.CompileWithPrelude("""
             public trait Logger
             {
                 func Tag(this&) -> int32
@@ -189,7 +189,7 @@ public sealed class ThisGenericParameterAndDefaultsTests
 
         Assert.False(compilation.HasErrors, string.Join("\n", compilation.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
 
-        var directCallHidden = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var directCallHidden = CompilerTestBed.CompileWithPrelude("""
             public trait Logger
             {
                 func Tag(this&) -> int32
@@ -266,7 +266,7 @@ public sealed class ThisGenericParameterAndDefaultsTests
     [Fact]
     public void ExpressionLevelGenericDefaultArguments_ArePaddedOnTypeAndFunctionCalls()
     {
-        var compilation = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var compilation = CompilerTestBed.CompileWithPrelude("""
             public struct DefaultTag;
 
             public trait ITagged
@@ -370,7 +370,7 @@ public sealed class ThisGenericParameterAndDefaultsTests
     [Fact]
     public void AllocationOperator_RejectsNonLifetimeGenericParameters_AllowsLifetimeOnly()
     {
-        var badNewGeneric = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var badNewGeneric = CompilerTestBed.CompileWithPrelude("""
             public trait New<TTarget = self>
             {
                 [OperatorFunction("New")]
@@ -379,7 +379,7 @@ public sealed class ThisGenericParameterAndDefaultsTests
             """);
         Assert.Contains(badNewGeneric.Diagnostics, d => d.Code == "MH0560" && d.Message.Contains("non-lifetime generic parameter 'A'"));
 
-        var badManagedNewGeneric = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var badManagedNewGeneric = CompilerTestBed.CompileWithPrelude("""
             public managed trait ManagedNew
             {
                 [OperatorFunction("ManagedNew")]
@@ -388,7 +388,7 @@ public sealed class ThisGenericParameterAndDefaultsTests
             """);
         Assert.Contains(badManagedNewGeneric.Diagnostics, d => d.Code == "MH0560" && d.Message.Contains("non-lifetime generic parameter 'A'"));
 
-        var okLifetimeOnly = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var okLifetimeOnly = CompilerTestBed.CompileWithPrelude("""
             public struct Pool { public id: int32; }
             public struct RefItem<'a> { public pool: Pool&'a; }
 

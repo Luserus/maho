@@ -5,7 +5,7 @@ public sealed class DelegateLifetimeTests
     [Fact]
     public void Lambda_MultiCapture_SharedAndMutableConflicts_ReportedAndClearedAfterLastUse()
     {
-        var sharedConflict = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var sharedConflict = CompilerTestBed.CompileWithPrelude("""
             public func Test() -> ()
             {
                 let mut x: int32 = 1;
@@ -17,7 +17,7 @@ public sealed class DelegateLifetimeTests
             """);
         Assert.Contains(sharedConflict.Diagnostics, d => d.Code == "MH1003");
 
-        var mutableConflict = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var mutableConflict = CompilerTestBed.CompileWithPrelude("""
             public func Test() -> ()
             {
                 let mut x: int32 = 1;
@@ -29,7 +29,7 @@ public sealed class DelegateLifetimeTests
             """);
         Assert.Contains(mutableConflict.Diagnostics, d => d.Code == "MH1003");
 
-        var sequentialAfterLastUse = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var sequentialAfterLastUse = CompilerTestBed.CompileWithPrelude("""
             public func Test() -> ()
             {
                 let mut x: int32 = 1;
@@ -46,7 +46,7 @@ public sealed class DelegateLifetimeTests
     [Fact]
     public void BoundInstanceMethodClosure_BorrowsReceiverAccordingToThisMutability()
     {
-        var mutMethodConflictsWithRead = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var mutMethodConflictsWithRead = CompilerTestBed.CompileWithPrelude("""
             public struct Counter
             {
                 public val: int32;
@@ -68,7 +68,7 @@ public sealed class DelegateLifetimeTests
             """);
         Assert.Contains(mutMethodConflictsWithRead.Diagnostics, d => d.Code == "MH1003");
 
-        var sharedMethodAllowsSharedBorrow = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var sharedMethodAllowsSharedBorrow = CompilerTestBed.CompileWithPrelude("""
             public struct Counter
             {
                 public val: int32;
@@ -98,7 +98,7 @@ public sealed class DelegateLifetimeTests
     [Fact]
     public void Closure_MoveTransfer_PreventsUseAfterMove_AndPreservesLoan()
     {
-        var useAfterMove = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var useAfterMove = CompilerTestBed.CompileWithPrelude("""
             public func Test() -> ()
             {
                 let x: int32 = 5;
@@ -110,7 +110,7 @@ public sealed class DelegateLifetimeTests
             """);
         Assert.Contains(useAfterMove.Diagnostics, d => d.Code == "MH1001");
 
-        var loanFollowsMove = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var loanFollowsMove = CompilerTestBed.CompileWithPrelude("""
             public func Test() -> ()
             {
                 let x: int32 = 5;
@@ -126,7 +126,7 @@ public sealed class DelegateLifetimeTests
     [Fact]
     public void ClosureBorrow_OutlivingCapturedBlockLocal_ReportsMH1004()
     {
-        var blockLocalClosureBorrow = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var blockLocalClosureBorrow = CompilerTestBed.CompileWithPrelude("""
             public func Test() -> int32
             {
                 let seed: int32 = 0;
@@ -142,7 +142,7 @@ public sealed class DelegateLifetimeTests
             """);
         Assert.Contains(blockLocalClosureBorrow.Diagnostics, d => d.Code == "MH1004");
 
-        var tempClosureBorrow = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var tempClosureBorrow = CompilerTestBed.CompileWithPrelude("""
             public func TestTemp() -> int32
             {
                 let local: int32 = 42;
@@ -157,7 +157,7 @@ public sealed class DelegateLifetimeTests
     [Fact]
     public void ClosureAndCompositeBorrow_EscapeViaReturnAndThrow_ReportMH1004()
     {
-        var directReturn = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var directReturn = CompilerTestBed.CompileWithPrelude("""
             public func EscapeDirect() -> Callable<int32>&
             {
                 let local: int32 = 10;
@@ -166,7 +166,7 @@ public sealed class DelegateLifetimeTests
             """);
         Assert.Contains(directReturn.Diagnostics, d => d.Code == "MH1004");
 
-        var varReturn = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var varReturn = CompilerTestBed.CompileWithPrelude("""
             public func EscapeVar() -> Callable<int32>&
             {
                 let local: int32 = 10;
@@ -177,7 +177,7 @@ public sealed class DelegateLifetimeTests
             """);
         Assert.Contains(varReturn.Diagnostics, d => d.Code == "MH1004");
 
-        var compositeReturn = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var compositeReturn = CompilerTestBed.CompileWithPrelude("""
             public struct BorrowHolder
             {
                 public r: int32&;
@@ -191,7 +191,7 @@ public sealed class DelegateLifetimeTests
             """);
         Assert.Contains(compositeReturn.Diagnostics, d => d.Code == "MH1004");
 
-        var throwEscape = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var throwEscape = CompilerTestBed.CompileWithPrelude("""
             public struct LocalErr : Throwable
             {
                 public fn: Callable<int32>&;
@@ -209,7 +209,7 @@ public sealed class DelegateLifetimeTests
     [Fact]
     public void Closure_MoveCapture_ConsumesOriginal_AndCallableOnceMovesClosureOnInvoke()
     {
-        var moveCaptureThenReuseOriginal = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var moveCaptureThenReuseOriginal = CompilerTestBed.CompileWithPrelude("""
             public func ConsumeBox(b: Box<int32>) -> int32 { return *b; }
 
             public func Test() -> int32
@@ -222,7 +222,7 @@ public sealed class DelegateLifetimeTests
             """);
         Assert.Contains(moveCaptureThenReuseOriginal.Diagnostics, d => d.Code == "MH1001");
 
-        var invokeCallableOnceTwice = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var invokeCallableOnceTwice = CompilerTestBed.CompileWithPrelude("""
             public func ConsumeBox(b: Box<int32>) -> int32 { return *b; }
 
             public func Test() -> int32
@@ -239,7 +239,7 @@ public sealed class DelegateLifetimeTests
     [Fact]
     public void MoveCaptureClosure_And_BoxEmplace_EscapeSafely_WithoutMH1004()
     {
-        var compilation = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var compilation = CompilerTestBed.CompileWithPrelude("""
             public func ConsumeBox(b: Box<int32>) -> int32 { return *b; }
 
             public func MakeBoxedCallableOnce<F>(f: F) -> Box<CallableOnce<int32>> where F : CallableOnce<int32>
@@ -265,7 +265,7 @@ public sealed class DelegateLifetimeTests
     [Fact]
     public void CallableMutClosure_AllowsRepeatedCalls_AndPreventsSharedBorrowConflict()
     {
-        var repeatable = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var repeatable = CompilerTestBed.CompileWithPrelude("""
             public func Test() -> int32
             {
                 let mut count: int32 = 0;
@@ -276,7 +276,7 @@ public sealed class DelegateLifetimeTests
             """);
         Assert.False(repeatable.HasErrors, string.Join("\n", repeatable.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
 
-        var mutConflict = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var mutConflict = CompilerTestBed.CompileWithPrelude("""
             public func Test() -> int32
             {
                 let mut count: int32 = 0;
@@ -291,7 +291,7 @@ public sealed class DelegateLifetimeTests
     [Fact]
     public void BoundByValueMethodClosure_MovesReceiver_OnCaptureCreation()
     {
-        var compilation = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var compilation = CompilerTestBed.CompileWithPrelude("""
             public struct Resource
             {
                 public inner: Box<int32>;

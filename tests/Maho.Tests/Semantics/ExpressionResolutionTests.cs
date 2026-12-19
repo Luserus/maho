@@ -412,7 +412,7 @@ public sealed partial class ExpressionResolutionTests
     [Fact]
     public void AsCast_UnrelatedTypesAndMissingTraitConformance_ReportsMH2045()
     {
-        var invalidComp = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var invalidComp = CompilerTestBed.CompileWithPrelude("""
             public trait IUnused
             {
                 func Ping(this&) -> int32;
@@ -456,7 +456,7 @@ public sealed partial class ExpressionResolutionTests
     [Fact]
     public void AsCast_ValidExplicitCast_MutBorrowToMutPtr_And_StringLiteral_Succeed()
     {
-        var validComp = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var validComp = CompilerTestBed.CompileWithPrelude("""
             public trait ExplicitCastToSlice : ExplicitCast<uint8[]&>;
 
             public extension Str : ExplicitCast<uint8[]&>

@@ -292,10 +292,7 @@ public sealed partial class MacroTests
     [Fact]
     public void ProcMacro_Derive_StdCoreAndValidation_ChecksAttributesAndArguments()
     {
-        string stdCore = File.ReadAllText(TestWorkspaceHelper.GetFile("Std.Core.mh"));
-        var valid = Compilation.FromSource($$"""
-            {{stdCore}}
-
+        var valid = CompilerTestBed.CompileWithStdCore("""
             using Std;
 
             [DeriveHelper(tag)]
@@ -315,10 +312,10 @@ public sealed partial class MacroTests
             """);
 
         Assert.False(valid.HasErrors, string.Join("\n", valid.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
-        var deriveHelperAttr = valid.Context!.DiscoveredOperators.DeriveHelperAttribute;
+        var deriveHelperAttr = CompilerTestBed.CachedStdCoreComp.Context!.DiscoveredOperators.DeriveHelperAttribute;
         Assert.NotNull(deriveHelperAttr);
         Assert.True(deriveHelperAttr!.Flags.HasFlag(AttributeFlags.Const));
-        Assert.True(valid.Context.IsCompileTimeOnlySymbol(deriveHelperAttr));
+        Assert.True(CompilerTestBed.CachedStdCoreComp.Context.IsCompileTimeOnlySymbol(deriveHelperAttr));
 
         var structs = valid.SyntaxTrees[0].Root.Members.OfType<TopLevelTypeDeclaration>()
             .Select(t => t.Type.Name.ToString())
