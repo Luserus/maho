@@ -478,7 +478,7 @@ bin_template = ""EntryFile : \""src/Program.mh\"";\n""
                 swErr);
             Assert.Equal(0, listExit);
             string listOut = swOut.ToString();
-            Assert.Contains("Available packages from 3 source(s):", listOut);
+            Assert.Contains("Available packages from 3 source(s) (channel: stable):", listOut);
             Assert.Contains("compiler v0.2.0", listOut);
             Assert.Contains("mahoc v0.2.0", listOut);
             Assert.Contains("miryo v1.0.0", listOut);
