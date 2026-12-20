@@ -7,6 +7,7 @@
     <TargetFramework>net11.0</TargetFramework>
     <ImplicitUsings>disable</ImplicitUsings>
     <Nullable>enable</Nullable>
+    <InvariantGlobalization>true</InvariantGlobalization>
     <AssemblyName>miryo-update</AssemblyName>
     <RootNamespace>Miryo.Update</RootNamespace>
   </PropertyGroup>

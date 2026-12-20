@@ -63,7 +63,7 @@ public sealed class SyntaxTree
     /// <returns><see langword="true"/> if the content matches this syntax tree; otherwise <see langword="false"/>.</returns>
     public bool IsEquivalent(string currentDiskPath, string? overrideText = null)
     {
-        if (!string.Equals(FilePath, currentDiskPath, System.StringComparison.OrdinalIgnoreCase))
+        if (!string.Equals(FilePath, currentDiskPath, System.StringComparison.Ordinal))
             return false;
 
         if (overrideText is not null)

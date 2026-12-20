@@ -872,8 +872,8 @@ public static partial class MiryoCommandLine
     /// <summary> Collects the project file, project directory, and transitive referenced project files to watch for changes. </summary>
     private static string[] CollectProjectWatchPaths(MahoProject project, IReadOnlyDictionary<string, MahoProject>? knownProjects = null)
     {
-        var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var visitedProjects = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var paths = new HashSet<string>(StringComparer.Ordinal);
+        var visitedProjects = new HashSet<string>(StringComparer.Ordinal);
         Dictionary<string, MahoProject>? loadedCache = null;
         CollectRecursive(project);
         return [.. paths];
@@ -927,7 +927,7 @@ public static partial class MiryoCommandLine
                         continue;
                     }
 
-                    loadedCache ??= new Dictionary<string, MahoProject>(StringComparer.OrdinalIgnoreCase);
+                    loadedCache ??= new Dictionary<string, MahoProject>(StringComparer.Ordinal);
                     if (loadedCache.TryGetValue(resolved, out var cachedDep))
                     {
                         CollectRecursive(cachedDep);
@@ -1171,151 +1171,151 @@ public static partial class MiryoCommandLine
                 return 0;
 
             case "install" or "update":
-            {
-                bool isInstall = sub == "install";
-
-                // 1. Auto-bootstrap miryo.config if missing (or explicit --config-url passed)
-                if (isInstall && (!config.IsLoadedFromDisk || !string.IsNullOrWhiteSpace(configUrl)))
                 {
-                    try
+                    bool isInstall = sub == "install";
+
+                    // 1. Auto-bootstrap miryo.config if missing (or explicit --config-url passed)
+                    if (isInstall && (!config.IsLoadedFromDisk || !string.IsNullOrWhiteSpace(configUrl)))
                     {
-                        string resolvedUrl = MiryoBootstrap.ResolveConfigUrl(configUrl);
-                        stdout.WriteLine($"Downloading miryo.config from '{resolvedUrl}'...");
-                        var (rawCfg, _, fetchedFrom) = MiryoBootstrap.FetchConfig(resolvedUrl, httpOverride);
-                        string? cfgDir = Path.GetDirectoryName(managedConfigPath);
-                        if (!string.IsNullOrWhiteSpace(cfgDir))
-                            Directory.CreateDirectory(cfgDir);
-                        if (!File.Exists(managedConfigPath) || force || !string.IsNullOrWhiteSpace(configUrl))
-                            File.WriteAllText(managedConfigPath, rawCfg);
-                        stdout.WriteLine($"Saved configuration to '{managedConfigPath}' (source: {fetchedFrom}).");
-                        config = MiryoConfiguration.Load(managedConfigPath);
-                    }
-                    catch (Exception ex)
-                    {
-                        if (fromSources.Count == 0)
+                        try
                         {
-                            stderr.WriteLine($"{FormatError("error", useColors)}: failed to fetch miryo.config: {ex.Message}");
-                            return 1;
+                            string resolvedUrl = MiryoBootstrap.ResolveConfigUrl(configUrl);
+                            stdout.WriteLine($"Downloading miryo.config from '{resolvedUrl}'...");
+                            var (rawCfg, _, fetchedFrom) = MiryoBootstrap.FetchConfig(resolvedUrl, httpOverride);
+                            string? cfgDir = Path.GetDirectoryName(managedConfigPath);
+                            if (!string.IsNullOrWhiteSpace(cfgDir))
+                                Directory.CreateDirectory(cfgDir);
+                            if (!File.Exists(managedConfigPath) || force || !string.IsNullOrWhiteSpace(configUrl))
+                                File.WriteAllText(managedConfigPath, rawCfg);
+                            stdout.WriteLine($"Saved configuration to '{managedConfigPath}' (source: {fetchedFrom}).");
+                            config = MiryoConfiguration.Load(managedConfigPath);
+                        }
+                        catch (Exception ex)
+                        {
+                            if (fromSources.Count == 0)
+                            {
+                                stderr.WriteLine($"{FormatError("error", useColors)}: failed to fetch miryo.config: {ex.Message}");
+                                return 1;
+                            }
                         }
                     }
-                }
 
-                // 2. Resolve component/bundle (default to 'sdk' for interactive install)
-                string component = targetArg ?? (isInstall ? "sdk" : "all");
-                if (isInstall && targetArg is null && isInteractive && !assumeYes)
-                {
-                    stdout.WriteLine("Press Enter to accept the default shown in brackets.");
-                    stdout.Write($"Component or bundle to install [{component}] (Enter for default): ");
-                    stdout.Flush();
-                    string? answer = inputReader.ReadLine();
-                    if (!string.IsNullOrWhiteSpace(answer))
-                        component = answer.Trim();
-                }
-
-                var resolvedRepos = config.ResolveRepositorySources(fromSources, component);
-                if (resolvedRepos.Count == 0)
-                {
-                    stderr.WriteLine($"{FormatError("error", useColors)}: no repository URL or path configured. Pass '--from <url|path>' or configure [repositories] default_url in miryo.config.");
-                    return 1;
-                }
-
-                // 3. Resolve arbitrary SDK destination directory (interactively if omitted)
-                string? destination = destRoot ?? config.ResolveConfiguredToolchainRoot();
-                if (string.IsNullOrWhiteSpace(destination))
-                {
-                    string suggested = MiryoBootstrap.GetDefaultSdkDirectory();
-                    if (isInstall && isInteractive && !assumeYes)
+                    // 2. Resolve component/bundle (default to 'sdk' for interactive install)
+                    string component = targetArg ?? (isInstall ? "sdk" : "all");
+                    if (isInstall && targetArg is null && isInteractive && !assumeYes)
                     {
-                        stdout.Write($"Maho SDK installation directory [{suggested}] (Enter for default): ");
+                        stdout.WriteLine("Press Enter to accept the default shown in brackets.");
+                        stdout.Write($"Component or bundle to install [{component}] (Enter for default): ");
                         stdout.Flush();
                         string? answer = inputReader.ReadLine();
-                        destination = string.IsNullOrWhiteSpace(answer) ? suggested : answer.Trim();
+                        if (!string.IsNullOrWhiteSpace(answer))
+                            component = answer.Trim();
                     }
-                    else if (isInstall && assumeYes)
+
+                    var resolvedRepos = config.ResolveRepositorySources(fromSources, component);
+                    if (resolvedRepos.Count == 0)
                     {
-                        destination = suggested;
+                        stderr.WriteLine($"{FormatError("error", useColors)}: no repository URL or path configured. Pass '--from <url|path>' or configure [repositories] default_url in miryo.config.");
+                        return 1;
                     }
-                    else
+
+                    // 3. Resolve arbitrary SDK destination directory (interactively if omitted)
+                    string? destination = destRoot ?? config.ResolveConfiguredToolchainRoot();
+                    if (string.IsNullOrWhiteSpace(destination))
                     {
-                        destination = (ResolveEffectiveToolchain(config) as LocalToolchainManager)?.ToolchainRoot;
+                        string suggested = MiryoBootstrap.GetDefaultSdkDirectory();
+                        if (isInstall && isInteractive && !assumeYes)
+                        {
+                            stdout.Write($"Maho SDK installation directory [{suggested}] (Enter for default): ");
+                            stdout.Flush();
+                            string? answer = inputReader.ReadLine();
+                            destination = string.IsNullOrWhiteSpace(answer) ? suggested : answer.Trim();
+                        }
+                        else if (isInstall && assumeYes)
+                        {
+                            destination = suggested;
+                        }
+                        else
+                        {
+                            destination = (ResolveEffectiveToolchain(config) as LocalToolchainManager)?.ToolchainRoot;
+                        }
                     }
-                }
 
-                if (string.IsNullOrWhiteSpace(destination))
-                {
-                    stderr.WriteLine($"{FormatError("error", useColors)}: no target SDK destination specified. Pass '--to <dir>' or configure toolchain_root in miryo.config.");
-                    return 1;
-                }
-
-                string fullDestination = Path.GetFullPath(destination);
-                bool flatSdkLayout = string.Equals(component, "sdk", StringComparison.OrdinalIgnoreCase);
-
-                bool verifyChecksums = config.GetBool("toolchain", "verify_checksums", defaultValue: true);
-                var installReq = new ToolchainInstallRequest(
-                    ComponentOrBundle: component,
-                    SourceUrlOrPath: resolvedRepos[0],
-                    DestinationRoot: fullDestination,
-                    RequestedVersion: requestedVersion,
-                    PlatformRid: platformRid,
-                    ForceBuildFromSource: buildFromSource,
-                    VerifyChecksums: verifyChecksums,
-                    IncludeDependencies: !noDeps,
-                    Force: force,
-                    AdditionalSources: resolvedRepos.Skip(1).ToList(),
-                    FlatSdkLayout: flatSdkLayout);
-
-                var result = repository.Install(installReq, stdout);
-                if (!result.Success)
-                {
-                    stderr.WriteLine($"{FormatError("error", useColors)}: {result.ErrorMessage ?? "SDK installation failed."}");
-                    return 1;
-                }
-
-                stdout.WriteLine($"Installed [{string.Join(", ", result.InstalledComponents)}] v{result.Version} into '{fullDestination}'.");
-
-                // 4. Persist toolchain_root into miryo.config when installing the SDK bundle into an arbitrary dir
-                string targetConfigToPersist = config.ConfigFilePath ?? managedConfigPath;
-                if (isInstall && flatSdkLayout && (config.IsLoadedFromDisk || File.Exists(targetConfigToPersist)))
-                {
-                    MiryoBootstrap.PersistConfigString(targetConfigToPersist, "toolchain", "toolchain_root", fullDestination);
-                    stdout.WriteLine($"Recorded toolchain_root = \"{fullDestination}\" in '{targetConfigToPersist}'.");
-                }
-
-                // 5. Two separate PATH/env prompts: Miryo root and Maho SDK shims
-                if (isInstall && (modifyPath.HasValue || (isInteractive && (assumeYes || targetArg is null || flatSdkLayout))))
-                {
-                    bool shouldAsk = !modifyPath.HasValue && !assumeYes && isInteractive;
-                    bool updateMiryo = modifyPath ?? assumeYes;
-                    bool updateMaho = modifyPath ?? assumeYes;
-
-                    if (shouldAsk)
+                    if (string.IsNullOrWhiteSpace(destination))
                     {
-                        updateMiryo = PromptYesNo(
-                            inputReader,
-                            stdout,
-                            $"Add Miryo directory '{miryoDir}' (and {MiryoBootstrap.MiryoHomeEnvVar}) to PATH/environment? [y/N]: ");
-                        updateMaho = PromptYesNo(
-                            inputReader,
-                            stdout,
-                            $"Add Maho SDK shims '{MahoPaths.GetShimsDir(fullDestination)}' (and {MiryoBootstrap.MahoHomeEnvVar}) to PATH/environment? [y/N]: ");
+                        stderr.WriteLine($"{FormatError("error", useColors)}: no target SDK destination specified. Pass '--to <dir>' or configure toolchain_root in miryo.config.");
+                        return 1;
                     }
 
-                    if (updateMiryo)
-                        stdout.WriteLine(EnvironmentUpdater.ConfigureMiryoEnvironment(miryoDir, remove: false, homeDirOverride: homeDirOverride));
-                    else if (shouldAsk)
-                        stdout.WriteLine($"Skipped Miryo PATH update. To add manually:\n{EnvironmentUpdater.FormatManualInstructions(MiryoBootstrap.MiryoHomeEnvVar, miryoDir, miryoDir)}");
+                    string fullDestination = Path.GetFullPath(destination);
+                    bool flatSdkLayout = string.Equals(component, "sdk", StringComparison.OrdinalIgnoreCase);
 
-                    if (updateMaho)
-                        stdout.WriteLine(EnvironmentUpdater.ConfigureMahoSdkEnvironment(fullDestination, remove: false, homeDirOverride: homeDirOverride));
-                    else if (shouldAsk)
-                        stdout.WriteLine($"Skipped Maho SDK PATH update. To add manually:\n{EnvironmentUpdater.FormatManualInstructions(MiryoBootstrap.MahoHomeEnvVar, fullDestination, MahoPaths.GetShimsDir(fullDestination))}");
+                    bool verifyChecksums = config.GetBool("toolchain", "verify_checksums", defaultValue: true);
+                    var installReq = new ToolchainInstallRequest(
+                        ComponentOrBundle: component,
+                        SourceUrlOrPath: resolvedRepos[0],
+                        DestinationRoot: fullDestination,
+                        RequestedVersion: requestedVersion,
+                        PlatformRid: platformRid,
+                        ForceBuildFromSource: buildFromSource,
+                        VerifyChecksums: verifyChecksums,
+                        IncludeDependencies: !noDeps,
+                        Force: force,
+                        AdditionalSources: resolvedRepos.Skip(1).ToList(),
+                        FlatSdkLayout: flatSdkLayout);
+
+                    var result = repository.Install(installReq, stdout);
+                    if (!result.Success)
+                    {
+                        stderr.WriteLine($"{FormatError("error", useColors)}: {result.ErrorMessage ?? "SDK installation failed."}");
+                        return 1;
+                    }
+
+                    stdout.WriteLine($"Installed [{string.Join(", ", result.InstalledComponents)}] v{result.Version} into '{fullDestination}'.");
+
+                    // 4. Persist toolchain_root into miryo.config when installing the SDK bundle into an arbitrary dir
+                    string targetConfigToPersist = config.ConfigFilePath ?? managedConfigPath;
+                    if (isInstall && flatSdkLayout && (config.IsLoadedFromDisk || File.Exists(targetConfigToPersist)))
+                    {
+                        MiryoBootstrap.PersistConfigString(targetConfigToPersist, "toolchain", "toolchain_root", fullDestination);
+                        stdout.WriteLine($"Recorded toolchain_root = \"{fullDestination}\" in '{targetConfigToPersist}'.");
+                    }
+
+                    // 5. Two separate PATH/env prompts: Miryo root and Maho SDK shims
+                    if (isInstall && (modifyPath.HasValue || (isInteractive && (assumeYes || targetArg is null || flatSdkLayout))))
+                    {
+                        bool shouldAsk = !modifyPath.HasValue && !assumeYes && isInteractive;
+                        bool updateMiryo = modifyPath ?? assumeYes;
+                        bool updateMaho = modifyPath ?? assumeYes;
+
+                        if (shouldAsk)
+                        {
+                            updateMiryo = PromptYesNo(
+                                inputReader,
+                                stdout,
+                                $"Add Miryo directory '{miryoDir}' (and {MiryoBootstrap.MiryoHomeEnvVar}) to PATH/environment? [y/N]: ");
+                            updateMaho = PromptYesNo(
+                                inputReader,
+                                stdout,
+                                $"Add Maho SDK shims '{MahoPaths.GetShimsDir(fullDestination)}' (and {MiryoBootstrap.MahoHomeEnvVar}) to PATH/environment? [y/N]: ");
+                        }
+
+                        if (updateMiryo)
+                            stdout.WriteLine(EnvironmentUpdater.ConfigureMiryoEnvironment(miryoDir, remove: false, homeDirOverride: homeDirOverride));
+                        else if (shouldAsk)
+                            stdout.WriteLine($"Skipped Miryo PATH update. To add manually:\n{EnvironmentUpdater.FormatManualInstructions(MiryoBootstrap.MiryoHomeEnvVar, miryoDir, miryoDir)}");
+
+                        if (updateMaho)
+                            stdout.WriteLine(EnvironmentUpdater.ConfigureMahoSdkEnvironment(fullDestination, remove: false, homeDirOverride: homeDirOverride));
+                        else if (shouldAsk)
+                            stdout.WriteLine($"Skipped Maho SDK PATH update. To add manually:\n{EnvironmentUpdater.FormatManualInstructions(MiryoBootstrap.MahoHomeEnvVar, fullDestination, MahoPaths.GetShimsDir(fullDestination))}");
+                    }
+
+                    if (!string.IsNullOrWhiteSpace(result.StagedMiryoUpdatePath))
+                        return LaunchMiryoUpdater(result.StagedMiryoUpdatePath, result.Version, useColors, stdout, stderr);
+
+                    return 0;
                 }
-
-                if (!string.IsNullOrWhiteSpace(result.StagedMiryoUpdatePath))
-                    return LaunchMiryoUpdater(result.StagedMiryoUpdatePath, result.Version, useColors, stdout, stderr);
-
-                return 0;
-            }
 
             case "uninstall":
                 if (removePath)

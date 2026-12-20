@@ -147,7 +147,7 @@ public sealed class SdkInstallBootstrapTests
         {
             File.WriteAllText(Path.Combine(repoTools, "mahoc" + exeExt), "mahoc-bin");
             File.WriteAllText(Path.Combine(repoTools, "maho-server" + exeExt), "server-bin");
-            new ToolManifest("0.2.0", "0.2", new System.Collections.Generic.Dictionary<string, string> { ["mahoc"] = "mahoc", ["maho-server"] = "maho-server" }).Save(Path.Combine(repoTools, "manifest.json"));
+            new ToolManifest("0.2.0", "0.2", new Dictionary<string, string> { ["mahoc"] = "mahoc", ["maho-server"] = "maho-server" }).Save(Path.Combine(repoTools, "manifest.json"));
             File.WriteAllText(Path.Combine(repoCompiler, "Maho.dll"), "compiler-dll");
             new CompilerManifest("0.2.0", "Maho.dll").Save(Path.Combine(repoCompiler, "manifest.json"));
             File.WriteAllText(Path.Combine(repoServer, "server-manager" + exeExt), "sm-bin");
@@ -194,7 +194,7 @@ public sealed class SdkInstallBootstrapTests
 
             var inv = new MiryoInvocation(
                 "sdk",
-                new System.Collections.Generic.Dictionary<string, string>(),
+                new Dictionary<string, string>(),
                 ["install", "--config-url", "https://example.invalid/miryo.config", "--config", cfgPath, "--color", "never"],
                 "0.2",
                 "never");
@@ -252,7 +252,7 @@ public sealed class SdkInstallBootstrapTests
 
             using var stdout = new StringWriter();
             using var stderr = new StringWriter();
-            var inv = new MiryoInvocation("config", new System.Collections.Generic.Dictionary<string, string>(), ["refresh", "--config-url", "https://example.invalid/miryo.config", "--config", cfgPath, "--color", "never"], "0.2", "never");
+            var inv = new MiryoInvocation("config", new Dictionary<string, string>(), ["refresh", "--config-url", "https://example.invalid/miryo.config", "--config", cfgPath, "--color", "never"], "0.2", "never");
 
             int exit = MiryoCommandLine.ExecuteConfig(inv, stdout, stderr, httpClient);
             Assert.Equal(0, exit);
@@ -265,6 +265,13 @@ public sealed class SdkInstallBootstrapTests
         {
             Directory.Delete(tempDir, true);
         }
+    }
+
+    [Fact]
+    public void PathComparison_IsCaseSensitiveOrdinal()
+    {
+        Assert.False(StringComparer.Ordinal.Equals("/tmp/Foo.mh", "/tmp/foo.mh"));
+        Assert.NotEqual(0, StringComparer.Ordinal.Compare("/tmp/Foo.mh", "/tmp/foo.mh"));
     }
 
     [Fact]

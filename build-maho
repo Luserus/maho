@@ -343,7 +343,7 @@ if [ "$build_miryo_release" = true ]; then
         [[ "$rid" == win-* ]] && ext=".exe"
 
         if [ "$rid" = "$host_rid" ] && [ "$single_file" = true ]; then
-            publish_args=("-p:PublishAot=true" "-p:DebugType=None" "-p:GenerateDependencyFile=false")
+            publish_args=("-p:PublishAot=true" "-p:InvariantGlobalization=true" "-p:OptimizationPreference=Speed" "-p:DebugType=None" "-p:GenerateDependencyFile=false")
         else
             publish_args=("-p:PublishSingleFile=true" "--self-contained" "true" "-p:IncludeNativeLibrariesForSelfExtract=true" "-p:DebugType=None" "-p:GenerateDependencyFile=false")
         fi

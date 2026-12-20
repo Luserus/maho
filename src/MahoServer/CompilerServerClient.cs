@@ -21,7 +21,7 @@ public sealed class CompilerWatchSubscription : IAsyncDisposable, IDisposable
     private readonly StreamWriter writer;
     private readonly StreamReader reader;
     private readonly SemaphoreSlim sendLock = new(1, 1);
-    private readonly HashSet<string> registeredPaths = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> registeredPaths = new(StringComparer.Ordinal);
     private readonly CancellationTokenSource cts = new();
     private readonly Task readLoopTask;
     private readonly Action<string> onChanged;

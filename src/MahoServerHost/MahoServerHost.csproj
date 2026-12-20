@@ -6,6 +6,7 @@
     <TargetFramework>net11.0</TargetFramework>
     <ImplicitUsings>disable</ImplicitUsings>
     <Nullable>enable</Nullable>
+    <InvariantGlobalization>true</InvariantGlobalization>
     <AssemblyName>maho-server</AssemblyName>
     <RootNamespace>Maho.Server</RootNamespace>
   </PropertyGroup>

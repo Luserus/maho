@@ -8,6 +8,7 @@
     <ImplicitUsings>disable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <InvariantGlobalization>true</InvariantGlobalization>
     <AssemblyName>miryo</AssemblyName>
     <RootNamespace>Miryo</RootNamespace>
   </PropertyGroup>
