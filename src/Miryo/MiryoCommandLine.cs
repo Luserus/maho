@@ -642,8 +642,8 @@ public static partial class MiryoCommandLine
                     foreach (string memberPath in members)
                     {
                         string fullMember = Path.GetFullPath(memberPath);
-                        if ((targetWsFile is not null && string.Equals(fullMember, Path.GetFullPath(targetWsFile), StringComparison.OrdinalIgnoreCase)) ||
-                            string.Equals(fullMember, Path.GetFullPath(targetDir), StringComparison.OrdinalIgnoreCase))
+                        if ((targetWsFile is not null && string.Equals(fullMember, Path.GetFullPath(targetWsFile), StringComparison.Ordinal)) ||
+                            string.Equals(fullMember, Path.GetFullPath(targetDir), StringComparison.Ordinal))
                         {
                             parentWsPath = candidateWs;
                             parentWsName = cfg.Name ?? Path.GetFileNameWithoutExtension(candidateWs);
@@ -681,7 +681,7 @@ public static partial class MiryoCommandLine
     {
         foreach (var child in workspace.ChildWorkspaces)
         {
-            if (string.Equals(Path.GetFullPath(child.WorkspaceFilePath), canonicalTargetWsFile, StringComparison.OrdinalIgnoreCase) ||
+            if (string.Equals(Path.GetFullPath(child.WorkspaceFilePath), canonicalTargetWsFile, StringComparison.Ordinal) ||
                 ContainsWorkspaceFile(child, canonicalTargetWsFile))
                 return true;
         }
@@ -846,7 +846,7 @@ public static partial class MiryoCommandLine
             {
                 var ws = MiryoBuildSystem.LoadWorkspace(wsInfo.FilePath);
                 int wsCleanedCount = 0;
-                var cleanedDirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var cleanedDirs = new HashSet<string>(StringComparer.Ordinal);
 
                 void TryClean(string dir)
                 {

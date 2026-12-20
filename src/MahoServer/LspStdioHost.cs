@@ -25,10 +25,10 @@ public sealed class LspStdioHost
     private readonly LspTransport transport;
 
     private readonly ConcurrentDictionary<string, string> openDocuments = new(StringComparer.OrdinalIgnoreCase);
-    private readonly ConcurrentDictionary<string, HashSet<string>> publishedUrisByProject = new(StringComparer.OrdinalIgnoreCase);
-    private readonly ConcurrentDictionary<string, CancellationTokenSource> pendingDebounce = new(StringComparer.OrdinalIgnoreCase);
-    private readonly ConcurrentDictionary<string, CompilerWatchSubscription> watchSubscriptions = new(StringComparer.OrdinalIgnoreCase);
-    private readonly ConcurrentDictionary<string, CompilerProjectContext> projectContextCache = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, HashSet<string>> publishedUrisByProject = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, CancellationTokenSource> pendingDebounce = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, CompilerWatchSubscription> watchSubscriptions = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, CompilerProjectContext> projectContextCache = new(StringComparer.Ordinal);
     private readonly SemaphoreSlim analyzeGate = new(1, 1);
     private readonly SemaphoreSlim watchGate = new(1, 1);
 
@@ -527,12 +527,12 @@ public sealed class LspStdioHost
         // only evict if a file was added/deleted/renamed outside known SourcePaths.
         foreach (var (key, ctx) in projectContextCache)
         {
-            bool knownSource = ctx.SourcePaths.Any(p => string.Equals(Path.GetFullPath(p), fullChanged, StringComparison.OrdinalIgnoreCase));
+            bool knownSource = ctx.SourcePaths.Any(p => string.Equals(Path.GetFullPath(p), fullChanged, StringComparison.Ordinal));
             if (knownSource && File.Exists(fullChanged))
                 continue;
 
             bool underRoot = !string.IsNullOrWhiteSpace(ctx.RootDirectory) &&
-                             fullChanged.StartsWith(Path.GetFullPath(ctx.RootDirectory), StringComparison.OrdinalIgnoreCase);
+                             fullChanged.StartsWith(Path.GetFullPath(ctx.RootDirectory), StringComparison.Ordinal);
             if (underRoot || !File.Exists(fullChanged))
                 projectContextCache.TryRemove(key, out _);
         }
@@ -552,8 +552,8 @@ public sealed class LspStdioHost
             paths.Add(project.RootDirectory);
         if (!string.IsNullOrWhiteSpace(focusFilePath))
             paths.Add(focusFilePath);
-        CollectReferenceWatchPaths(project.ModuleReferences ?? project.Options.ModuleReferences, paths, new HashSet<string>(StringComparer.OrdinalIgnoreCase));
-        return [.. paths.Distinct(StringComparer.OrdinalIgnoreCase)];
+        CollectReferenceWatchPaths(project.ModuleReferences ?? project.Options.ModuleReferences, paths, new HashSet<string>(StringComparer.Ordinal));
+        return [.. paths.Distinct(StringComparer.Ordinal)];
     }
 
     /// <summary> Collects watch paths from upstream module inputs recursively for LSP cache invalidation. </summary>
@@ -622,11 +622,11 @@ public sealed class LspStdioHost
             return null;
 
         Dictionary<string, string>? map = null;
-        var pathSet = new HashSet<string>(project.SourcePaths.Select(Path.GetFullPath), StringComparer.OrdinalIgnoreCase)
+        var pathSet = new HashSet<string>(project.SourcePaths.Select(Path.GetFullPath), StringComparer.Ordinal)
         {
             Path.GetFullPath(focusPath)
         };
-        CollectReferenceSourcePaths(project.ModuleReferences ?? project.Options.ModuleReferences, pathSet, new HashSet<string>(StringComparer.OrdinalIgnoreCase));
+        CollectReferenceSourcePaths(project.ModuleReferences ?? project.Options.ModuleReferences, pathSet, new HashSet<string>(StringComparer.Ordinal));
 
         foreach (var (docPath, text) in openDocuments)
         {
@@ -718,7 +718,7 @@ public sealed class LspStdioHost
             }, ct).ConfigureAwait(false);
         }
 
-        var prevUris = publishedUrisByProject.GetOrAdd(projectKey, _ => new HashSet<string>(StringComparer.OrdinalIgnoreCase));
+        var prevUris = publishedUrisByProject.GetOrAdd(projectKey, _ => new HashSet<string>(StringComparer.Ordinal));
         foreach (string staleUri in prevUris)
         {
             if (!currentUris.Contains(staleUri))

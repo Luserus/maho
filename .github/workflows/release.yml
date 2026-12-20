@@ -52,6 +52,8 @@ jobs:
             -c Release \
             -r ${{ matrix.rid }} \
             -p:PublishAot=true \
+            -p:InvariantGlobalization=true \
+            -p:OptimizationPreference=Speed \
             -o out/${{ matrix.rid }} \
             --nologo
           cp "out/${{ matrix.rid }}/miryo${{ matrix.ext }}" "miryo-${{ matrix.rid }}${{ matrix.ext }}"

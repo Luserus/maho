@@ -20,7 +20,7 @@ public static class MahoServerDaemon
     private sealed record CachedCompilationEntry(Compilation Compilation, long WatchGeneration);
 
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
-    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, CachedCompilationEntry> CompilationCache = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, CachedCompilationEntry> CompilationCache = new(System.StringComparer.Ordinal);
     private static readonly ServerWatchManager WatchManager = new();
     private const string AnsiReset = "\u001b[0m";
     private const string AnsiRed = "\u001b[31;1m";
@@ -393,7 +393,7 @@ public static class MahoServerDaemon
         var aliases = new List<string?>(references.Count);
         var exports = new List<bool>(references.Count);
         var errors = new List<string>();
-        var visiting = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { cacheKey };
+        var visiting = new HashSet<string>(System.StringComparer.Ordinal) { cacheKey };
         var compiledInGraph = new Dictionary<string, Compilation>(StringComparer.OrdinalIgnoreCase);
 
         foreach (var refEntry in references)
@@ -420,62 +420,62 @@ public static class MahoServerDaemon
         switch (refEntry.Kind)
         {
             case CompilerReferenceKind.CachedCompilation:
-            {
-                if (compiledInGraph.TryGetValue(refEntry.IdentifierOrPath, out var already))
-                    return already;
-
-                long currentGen = WatchManager.UpdateAndGetCacheGeneration(refEntry.IdentifierOrPath, null);
-                if (CompilationCache.TryGetValue(refEntry.IdentifierOrPath, out var cached) && cached.WatchGeneration == currentGen)
                 {
-                    compiledInGraph[refEntry.IdentifierOrPath] = cached.Compilation;
-                    return cached.Compilation;
-                }
+                    if (compiledInGraph.TryGetValue(refEntry.IdentifierOrPath, out var already))
+                        return already;
 
-                if (refEntry.ModuleInput is not null)
-                    return ResolveModuleFromInputs(refEntry.ModuleInput, sourceOverrides, visiting, compiledInGraph, errors);
+                    long currentGen = WatchManager.UpdateAndGetCacheGeneration(refEntry.IdentifierOrPath, null);
+                    if (CompilationCache.TryGetValue(refEntry.IdentifierOrPath, out var cached) && cached.WatchGeneration == currentGen)
+                    {
+                        compiledInGraph[refEntry.IdentifierOrPath] = cached.Compilation;
+                        return cached.Compilation;
+                    }
 
-                errors.Add($"Referenced compilation '{refEntry.IdentifierOrPath}' is missing or stale in maho-server cache.");
-                return null;
-            }
-            case CompilerReferenceKind.ModuleInputs:
-            {
-                if (refEntry.ModuleInput is null)
-                {
-                    errors.Add($"Module reference '{refEntry.IdentifierOrPath}' did not include module inputs.");
+                    if (refEntry.ModuleInput is not null)
+                        return ResolveModuleFromInputs(refEntry.ModuleInput, sourceOverrides, visiting, compiledInGraph, errors);
+
+                    errors.Add($"Referenced compilation '{refEntry.IdentifierOrPath}' is missing or stale in maho-server cache.");
                     return null;
                 }
-                return ResolveModuleFromInputs(refEntry.ModuleInput, sourceOverrides, visiting, compiledInGraph, errors);
-            }
+            case CompilerReferenceKind.ModuleInputs:
+                {
+                    if (refEntry.ModuleInput is null)
+                    {
+                        errors.Add($"Module reference '{refEntry.IdentifierOrPath}' did not include module inputs.");
+                        return null;
+                    }
+                    return ResolveModuleFromInputs(refEntry.ModuleInput, sourceOverrides, visiting, compiledInGraph, errors);
+                }
             case CompilerReferenceKind.ProtocolMetadata:
             case CompilerReferenceKind.NativeMetadata:
-            {
-                string fullPath = Path.GetFullPath(refEntry.IdentifierOrPath);
-                if (compiledInGraph.TryGetValue(fullPath, out var existingMeta))
-                    return existingMeta;
+                {
+                    string fullPath = Path.GetFullPath(refEntry.IdentifierOrPath);
+                    if (compiledInGraph.TryGetValue(fullPath, out var existingMeta))
+                        return existingMeta;
 
-                string metaCacheKey = "meta:" + fullPath;
-                long metaGen = WatchManager.UpdateAndGetCacheGeneration(metaCacheKey, [fullPath]);
-                if (CompilationCache.TryGetValue(metaCacheKey, out var cachedMeta) && cachedMeta.WatchGeneration == metaGen)
-                {
-                    compiledInGraph[fullPath] = cachedMeta.Compilation;
-                    return cachedMeta.Compilation;
-                }
+                    string metaCacheKey = "meta:" + fullPath;
+                    long metaGen = WatchManager.UpdateAndGetCacheGeneration(metaCacheKey, [fullPath]);
+                    if (CompilationCache.TryGetValue(metaCacheKey, out var cachedMeta) && cachedMeta.WatchGeneration == metaGen)
+                    {
+                        compiledInGraph[fullPath] = cachedMeta.Compilation;
+                        return cachedMeta.Compilation;
+                    }
 
-                try
-                {
-                    var provider = Maho.Metadata.MetadataReaderRegistry.Default.Open(fullPath);
-                    var depSnapshot = compiledInGraph.Values.ToList();
-                    var metaComp = Compilation.FromMetadata(provider, depSnapshot);
-                    CompilationCache[metaCacheKey] = new CachedCompilationEntry(metaComp, metaGen);
-                    compiledInGraph[fullPath] = metaComp;
-                    return metaComp;
+                    try
+                    {
+                        var provider = Maho.Metadata.MetadataReaderRegistry.Default.Open(fullPath);
+                        var depSnapshot = compiledInGraph.Values.ToList();
+                        var metaComp = Compilation.FromMetadata(provider, depSnapshot);
+                        CompilationCache[metaCacheKey] = new CachedCompilationEntry(metaComp, metaGen);
+                        compiledInGraph[fullPath] = metaComp;
+                        return metaComp;
+                    }
+                    catch (Exception ex) when (ex is FileNotFoundException or NotSupportedException or InvalidDataException or System.Text.Json.JsonException)
+                    {
+                        errors.Add(ex.Message);
+                        return null;
+                    }
                 }
-                catch (Exception ex) when (ex is FileNotFoundException or NotSupportedException or InvalidDataException or System.Text.Json.JsonException)
-                {
-                    errors.Add(ex.Message);
-                    return null;
-                }
-            }
             default:
                 return null;
         }
@@ -560,7 +560,7 @@ public static class MahoServerDaemon
         if (sourceOverrides is not { Count: > 0 } || sourcePaths.Length == 0)
             return null;
 
-        var set = new HashSet<string>(sourcePaths.Select(Path.GetFullPath), StringComparer.OrdinalIgnoreCase);
+        var set = new HashSet<string>(sourcePaths.Select(Path.GetFullPath), StringComparer.Ordinal);
         Dictionary<string, string>? filtered = null;
         foreach (var (k, v) in sourceOverrides)
         {

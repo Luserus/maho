@@ -37,7 +37,7 @@ public static class MiryoWorkspaceLoader
         if (!File.Exists(fullPath))
             throw new FileNotFoundException($"Workspace file not found: {fullPath}", fullPath);
 
-        var callStack = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var callStack = new HashSet<string>(StringComparer.Ordinal);
         return LoadInternal(fullPath, callStack, parentContext: null, breadcrumb: null, depth: 0, customTargetDirectory: customTargetDirectory, profileName: profileName);
     }
 
@@ -82,7 +82,7 @@ public static class MiryoWorkspaceLoader
 
         var childWorkspaces = new List<MiryoWorkspace>();
         var directProjects = new List<MahoProject>();
-        var projects = new Dictionary<string, MahoProject>(StringComparer.OrdinalIgnoreCase);
+        var projects = new Dictionary<string, MahoProject>(StringComparer.Ordinal);
 
         var candidatePaths = ResolveMemberPaths(workspaceDir, config.Members, config.Exclude);
 
@@ -299,7 +299,7 @@ public static class MiryoWorkspaceLoader
         IReadOnlyList<ProjectReferenceEntry>? profileRefs,
         string workspaceDir)
     {
-        var byPath = new Dictionary<string, ProjectReferenceEntry>(StringComparer.OrdinalIgnoreCase);
+        var byPath = new Dictionary<string, ProjectReferenceEntry>(StringComparer.Ordinal);
         var order = new List<string>();
 
         void AddRange(IReadOnlyList<ProjectReferenceEntry>? list, bool resolveAgainstWorkspace)
@@ -332,7 +332,7 @@ public static class MiryoWorkspaceLoader
         if (inheritedRefs.Count == 0)
             return [.. projectRefs];
 
-        var byPath = new Dictionary<string, ProjectReferenceEntry>(StringComparer.OrdinalIgnoreCase);
+        var byPath = new Dictionary<string, ProjectReferenceEntry>(StringComparer.Ordinal);
         var order = new List<string>();
 
         foreach (var r in inheritedRefs)
@@ -389,7 +389,7 @@ public static class MiryoWorkspaceLoader
     /// </summary>
     internal static List<string> ResolveMemberPaths(string baseDir, string[] memberPatterns, string[] excludePatterns)
     {
-        var results = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var results = new HashSet<string>(StringComparer.Ordinal);
 
         foreach (string rawPattern in memberPatterns)
         {
@@ -424,7 +424,7 @@ public static class MiryoWorkspaceLoader
                 results.Remove(rem);
         }
 
-        return results.OrderBy(p => p, StringComparer.OrdinalIgnoreCase).ToList();
+        return results.OrderBy(p => p, StringComparer.Ordinal).ToList();
     }
 
     /// <summary> Expands a single member glob pattern into matching directories and <c>.mhpr</c>/<c>.mrws</c> files. </summary>

@@ -326,7 +326,7 @@ if ($MiryoRelease) {
         $ext = if ($rid.StartsWith("win-")) { ".exe" } else { "" }
 
         if ($rid -eq $hostRid -and $SingleFile) {
-            dotnet publish "$MiryoProject" -c Release -r $rid -p:PublishAot=true -p:DebugType=None -p:GenerateDependencyFile=false -o "$tmpOut" --nologo -v q
+            dotnet publish "$MiryoProject" -c Release -r $rid -p:PublishAot=true -p:InvariantGlobalization=true -p:OptimizationPreference=Speed -p:DebugType=None -p:GenerateDependencyFile=false -o "$tmpOut" --nologo -v q
         }
         else {
             dotnet publish "$MiryoProject" -c Release -r $rid -p:PublishSingleFile=true --self-contained true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=None -p:GenerateDependencyFile=false -o "$tmpOut" --nologo -v q

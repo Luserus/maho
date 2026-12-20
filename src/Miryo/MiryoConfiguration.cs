@@ -81,7 +81,7 @@ public sealed class MiryoConfiguration
 
         string cwd = Directory.GetCurrentDirectory();
         string cwdConfig = Path.GetFullPath(Path.Combine(cwd, "miryo.config"));
-        if (File.Exists(cwdConfig) && !string.Equals(cwdConfig, exeConfig, StringComparison.OrdinalIgnoreCase))
+        if (File.Exists(cwdConfig) && !string.Equals(cwdConfig, exeConfig, StringComparison.Ordinal))
             config.MergeFile(cwdConfig);
 
         if (!string.IsNullOrWhiteSpace(explicitConfigPath))

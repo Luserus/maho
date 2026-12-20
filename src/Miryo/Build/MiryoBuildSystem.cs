@@ -220,8 +220,8 @@ public static class MiryoBuildSystem
                 throw new DirectoryNotFoundException($"Source directory not found: {baseDir}");
         }
 
-        var files = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var explicitFilesSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var files = new HashSet<string>(StringComparer.Ordinal);
+        var explicitFilesSet = new HashSet<string>(StringComparer.Ordinal);
 
         if (config?.Sources?.SourceFiles is { Length: > 0 } explicitFiles)
         {
@@ -349,9 +349,9 @@ public static class MiryoBuildSystem
             string dirRel = rel[..lastSlash];
             foreach (string segment in dirRel.Split('/'))
             {
-                if (string.Equals(segment, "target", StringComparison.OrdinalIgnoreCase) ||
-                    string.Equals(segment, "bin", StringComparison.OrdinalIgnoreCase) ||
-                    string.Equals(segment, ".git", StringComparison.OrdinalIgnoreCase))
+                if (string.Equals(segment, "target", StringComparison.Ordinal) ||
+                    string.Equals(segment, "bin", StringComparison.Ordinal) ||
+                    string.Equals(segment, ".git", StringComparison.Ordinal))
                 {
                     return true;
                 }
@@ -365,7 +365,7 @@ public static class MiryoBuildSystem
     private static bool IsPathUnderDirectory(string filePath, string directoryPath)
     {
         string normalizedDir = directoryPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
-        return filePath.StartsWith(normalizedDir, StringComparison.OrdinalIgnoreCase);
+        return filePath.StartsWith(normalizedDir, StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -515,7 +515,7 @@ internal static class GlobMatcher
         foreach (string rawEx in excludePatterns)
         {
             string ex = rawEx.Trim().Replace('\\', '/').TrimEnd('/');
-            if (MatchesRelativeOrName(relPath, fileName, ex) || relPath.StartsWith(ex + "/", StringComparison.OrdinalIgnoreCase))
+            if (MatchesRelativeOrName(relPath, fileName, ex) || relPath.StartsWith(ex + "/", StringComparison.Ordinal))
                 return true;
         }
 

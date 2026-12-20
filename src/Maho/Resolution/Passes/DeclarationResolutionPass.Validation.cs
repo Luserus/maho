@@ -1247,8 +1247,8 @@ internal sealed partial class DeclarationResolutionPass
         if (path is null)
             return false;
 
-        return string.Equals(path, entryOption, System.StringComparison.OrdinalIgnoreCase) ||
-               string.Equals(System.IO.Path.GetFileName(path), entryOption, System.StringComparison.OrdinalIgnoreCase);
+        return string.Equals(path, entryOption, System.StringComparison.Ordinal) ||
+               string.Equals(System.IO.Path.GetFileName(path), entryOption, System.StringComparison.Ordinal);
     }
 
     /// <summary>

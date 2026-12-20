@@ -79,17 +79,17 @@ public sealed class Compilation
         if (string.IsNullOrEmpty(filePath))
             return Diagnostics;
 
-        return Diagnostics.Where(d => string.Equals(d.SourcePath, filePath, StringComparison.OrdinalIgnoreCase)).ToList();
+        return Diagnostics.Where(d => string.Equals(d.SourcePath, filePath, StringComparison.Ordinal)).ToList();
     }
 
     /// <summary>
     /// Finds a parsed syntax tree by its file path.
     /// </summary>
     public SyntaxTree? GetSyntaxTree(string filePath) =>
-        SyntaxTrees.FirstOrDefault(t => string.Equals(t.FilePath, filePath, StringComparison.OrdinalIgnoreCase));
+        SyntaxTrees.FirstOrDefault(t => string.Equals(t.FilePath, filePath, StringComparison.Ordinal));
 
     private readonly Dictionary<SyntaxTree, SemanticModel> semanticModels = [];
-    private readonly Dictionary<string, SemanticModel> semanticModelsByPath = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, SemanticModel> semanticModelsByPath = new(StringComparer.Ordinal);
 
     /// <summary>
     /// Gets the semantic model for a syntax tree in this compilation.
@@ -352,7 +352,7 @@ public sealed class Compilation
         if (cachedCompilation != null &&
             !cachedCompilation.Options.RequiresReanalysis(options) &&
             cachedCompilation.SyntaxTrees.Count == 1 &&
-            string.Equals(cachedCompilation.SyntaxTrees[0].FilePath, filePath, StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(cachedCompilation.SyntaxTrees[0].FilePath, filePath, StringComparison.Ordinal) &&
             string.Equals(cachedCompilation.SyntaxTrees[0].SourceText.ToString(), source, StringComparison.Ordinal))
         {
             if (cachedCompilation.Options.WarningsAsErrors != options.WarningsAsErrors ||
@@ -432,7 +432,7 @@ public sealed class Compilation
         Dictionary<string, string>? normalizedOverrides = null;
         if (sourceOverrides is { Count: > 0 })
         {
-            normalizedOverrides = new Dictionary<string, string>(sourceOverrides.Count, StringComparer.OrdinalIgnoreCase);
+            normalizedOverrides = new Dictionary<string, string>(sourceOverrides.Count, StringComparer.Ordinal);
             foreach (var (k, v) in sourceOverrides)
                 normalizedOverrides[Path.GetFullPath(k)] = v;
         }
@@ -499,8 +499,8 @@ public sealed class Compilation
         var isOverrides = new bool[pathsList.Count];
         var cachedTrees = new SyntaxTree?[pathsList.Count];
 
-        var changedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var cachedTreeMap = new Dictionary<string, SyntaxTree>(StringComparer.OrdinalIgnoreCase);
+        var changedPaths = new HashSet<string>(StringComparer.Ordinal);
+        var cachedTreeMap = new Dictionary<string, SyntaxTree>(StringComparer.Ordinal);
         if (cachedCompilation != null && !cachedCompilation.Options.RequiresReanalysis(options))
         {
             foreach (var t in cachedCompilation.SyntaxTrees)
@@ -737,7 +737,7 @@ public sealed class Compilation
             {
                 for (int k = 0; k < validPaths.Count; k++)
                 {
-                    if (string.Equals(diagPath, validPaths[k], StringComparison.OrdinalIgnoreCase))
+                    if (string.Equals(diagPath, validPaths[k], StringComparison.Ordinal))
                     {
                         targetIdx = k;
                         break;
@@ -805,7 +805,7 @@ public sealed class Compilation
             allProjectedDiagnostics.AddRange(ProjectDiagnostics(perFileResDiags[i], text, path));
         }
 
-        var fileErrorsMap = new Dictionary<string, (string ErrorMessage, bool IsInternal)>(StringComparer.OrdinalIgnoreCase);
+        var fileErrorsMap = new Dictionary<string, (string ErrorMessage, bool IsInternal)>(StringComparer.Ordinal);
 
         for (int i = 0; i < pathsList.Count; i++)
         {
@@ -858,8 +858,8 @@ public sealed class Compilation
     /// <summary> Returns whether <paramref name="path"/> matches <paramref name="entryFile"/> by full path or filename. </summary>
     private static bool IsMatchingEntryFile(string path, string? entryFile) =>
         entryFile != null &&
-        (string.Equals(path, entryFile, StringComparison.OrdinalIgnoreCase) ||
-         string.Equals(Path.GetFileName(path), entryFile, StringComparison.OrdinalIgnoreCase));
+        (string.Equals(path, entryFile, StringComparison.Ordinal) ||
+         string.Equals(Path.GetFileName(path), entryFile, StringComparison.Ordinal));
 
     /// <summary> Determines whether implicit top-level statements should be permitted while parsing <paramref name="path"/>. </summary>
     private static bool ComputeAllowImplicitParse(string path, int fileCount, CompilationOptions options)

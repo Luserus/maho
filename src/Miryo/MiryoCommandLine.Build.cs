@@ -381,8 +381,8 @@ public static partial class MiryoCommandLine
                 mahocArgs.Add(project.TargetDirectory);
             }
 
-            var compiledKeysByProjectFile = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            var knownProjectsByFile = new Dictionary<string, MahoProject>(StringComparer.OrdinalIgnoreCase);
+            var compiledKeysByProjectFile = new Dictionary<string, string>(StringComparer.Ordinal);
+            var knownProjectsByFile = new Dictionary<string, MahoProject>(StringComparer.Ordinal);
             if (!string.IsNullOrWhiteSpace(project.ProjectFilePath))
                 knownProjectsByFile[Path.GetFullPath(project.ProjectFilePath)] = project;
 
@@ -417,7 +417,7 @@ public static partial class MiryoCommandLine
                     foreach (var depProj in tier)
                     {
                         string canonicalDepPath = Path.GetFullPath(depProj.ProjectFilePath);
-                        if (string.Equals(canonicalDepPath, canonicalRootPath, StringComparison.OrdinalIgnoreCase))
+                        if (string.Equals(canonicalDepPath, canonicalRootPath, StringComparison.Ordinal))
                             continue;
 
                         string depVersion = hasExplicitCliVersion
@@ -943,8 +943,8 @@ public static partial class MiryoCommandLine
         int totalErrors = 0;
         int totalWarnings = 0;
         int totalInfos = 0;
-        var compiledKeysByProjectFile = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        var knownProjectsByFile = new Dictionary<string, MahoProject>(StringComparer.OrdinalIgnoreCase);
+        var compiledKeysByProjectFile = new Dictionary<string, string>(StringComparer.Ordinal);
+        var knownProjectsByFile = new Dictionary<string, MahoProject>(StringComparer.Ordinal);
         foreach (var wp in workspace.Projects)
         {
             if (!string.IsNullOrWhiteSpace(wp.ProjectFilePath))

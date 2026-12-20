@@ -1317,7 +1317,7 @@ public sealed class ToolchainRepository : IToolchainRepository
 
         string currentDir = Path.GetFullPath(Path.GetDirectoryName(currentExe)!);
         string destFull = Path.GetFullPath(targetDir);
-        if (!string.Equals(currentDir, destFull, StringComparison.OrdinalIgnoreCase))
+        if (!string.Equals(currentDir, destFull, StringComparison.Ordinal))
             return false;
 
         currentExeName = Path.GetFileName(currentExe);
@@ -1454,7 +1454,7 @@ public sealed class ToolchainRepository : IToolchainRepository
             filePath.EndsWith(".tar", StringComparison.OrdinalIgnoreCase))
         {
             string extracted = ExtractArchiveUnwrappingSingleRoot(filePath, destDir);
-            if (!string.Equals(extracted, destDir, StringComparison.OrdinalIgnoreCase))
+            if (!string.Equals(extracted, destDir, StringComparison.Ordinal))
             {
                 CopyDirectoryRecursive(extracted, destDir);
                 Directory.Delete(extracted, recursive: true);

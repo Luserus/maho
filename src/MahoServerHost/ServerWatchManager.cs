@@ -18,8 +18,8 @@ namespace Maho.Server;
 public sealed class ServerWatchManager : IDisposable
 {
     private readonly Lock gate = new();
-    private readonly Dictionary<string, DirectoryWatchEntry> directoryWatchers = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<string, CacheWatchState> cacheStates = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, DirectoryWatchEntry> directoryWatchers = new(System.StringComparer.Ordinal);
+    private readonly Dictionary<string, CacheWatchState> cacheStates = new(System.StringComparer.Ordinal);
     private readonly ConcurrentDictionary<long, WatchSubscriber> subscribers = new();
     private long nextSubscriberId;
     private long globalGeneration;
@@ -28,15 +28,15 @@ public sealed class ServerWatchManager : IDisposable
     private sealed class DirectoryWatchEntry
     {
         public required FileSystemWatcher Watcher { get; init; }
-        public HashSet<string> CacheKeys { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public HashSet<string> CacheKeys { get; } = new(System.StringComparer.Ordinal);
         public HashSet<long> SubscriberIds { get; } = [];
     }
 
     private sealed class CacheWatchState
     {
         public long Generation { get; set; }
-        public Dictionary<string, DateTime?> TrackedFiles { get; } = new(StringComparer.OrdinalIgnoreCase);
-        public HashSet<string> TrackedDirectories { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public Dictionary<string, DateTime?> TrackedFiles { get; } = new(System.StringComparer.Ordinal);
+        public HashSet<string> TrackedDirectories { get; } = new(System.StringComparer.Ordinal);
     }
 
     private sealed class WatchSubscriber
@@ -44,9 +44,9 @@ public sealed class ServerWatchManager : IDisposable
         public long Id { get; init; }
         public StreamWriter Writer { get; }
         public SemaphoreSlim WriteLock { get; } = new(1, 1);
-        public HashSet<string> FileTargets { get; } = new(StringComparer.OrdinalIgnoreCase);
-        public HashSet<string> DirectoryTargets { get; } = new(StringComparer.OrdinalIgnoreCase);
-        public Dictionary<string, DateTime> RecentEvents { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public HashSet<string> FileTargets { get; } = new(System.StringComparer.Ordinal);
+        public HashSet<string> DirectoryTargets { get; } = new(System.StringComparer.Ordinal);
+        public Dictionary<string, DateTime> RecentEvents { get; } = new(System.StringComparer.Ordinal);
 
         /// <summary> Initializes a new watch subscriber with its output stream. </summary>
         public WatchSubscriber(long id, StreamWriter writer)
@@ -362,11 +362,11 @@ public sealed class ServerWatchManager : IDisposable
     {
         foreach (string dir in directories)
         {
-            if (string.Equals(filePath, dir, StringComparison.OrdinalIgnoreCase))
+            if (string.Equals(filePath, dir, System.StringComparison.Ordinal))
                 return true;
 
             string prefix = dir.EndsWith(Path.DirectorySeparatorChar) ? dir : dir + Path.DirectorySeparatorChar;
-            if (filePath.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+            if (filePath.StartsWith(prefix, System.StringComparison.Ordinal))
                 return true;
         }
         return false;

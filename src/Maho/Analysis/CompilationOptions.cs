@@ -221,9 +221,9 @@ public sealed record CompilationOptions
         if (MacroRecursionLimit != other.MacroRecursionLimit) return true;
         if (TargetOS != other.TargetOS) return true;
         if (TargetArch != other.TargetArch) return true;
-        if (!string.Equals(EntryFile, other.EntryFile, StringComparison.OrdinalIgnoreCase)) return true;
-        if (!string.Equals(RootDirectory, other.RootDirectory, StringComparison.OrdinalIgnoreCase)) return true;
-        if (!string.Equals(ProjectFilePath, other.ProjectFilePath, StringComparison.OrdinalIgnoreCase)) return true;
+        if (!string.Equals(EntryFile, other.EntryFile, StringComparison.Ordinal)) return true;
+        if (!string.Equals(RootDirectory, other.RootDirectory, StringComparison.Ordinal)) return true;
+        if (!string.Equals(ProjectFilePath, other.ProjectFilePath, StringComparison.Ordinal)) return true;
         if (!string.Equals(ModuleName, other.ModuleName, StringComparison.Ordinal)) return true;
 
         if (Defines.Count != other.Defines.Count) return true;
@@ -236,7 +236,7 @@ public sealed record CompilationOptions
         if (ReferencedProjects.Count != other.ReferencedProjects.Count) return true;
         for (int i = 0; i < ReferencedProjects.Count; i++)
         {
-            if (!string.Equals(ReferencedProjects[i], other.ReferencedProjects[i], StringComparison.OrdinalIgnoreCase))
+            if (!string.Equals(ReferencedProjects[i], other.ReferencedProjects[i], StringComparison.Ordinal))
                 return true;
         }
 

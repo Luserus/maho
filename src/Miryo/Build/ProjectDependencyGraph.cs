@@ -10,7 +10,7 @@ namespace Miryo.Build;
 /// </summary>
 public sealed class ProjectDependencyGraph
 {
-    private readonly Dictionary<string, MahoProject> projectsByPath = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, MahoProject> projectsByPath = new(StringComparer.Ordinal);
     private readonly Dictionary<string, MahoProject> projectsByName = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<MahoProject, HashSet<MahoProject>> directDependencies = [];
     private readonly Dictionary<MahoProject, HashSet<MahoProject>> directDependents = [];
@@ -70,7 +70,7 @@ public sealed class ProjectDependencyGraph
     public static ProjectDependencyGraph BuildFromRoot(MahoProject rootProject)
     {
         ArgumentNullException.ThrowIfNull(rootProject);
-        var loaded = new Dictionary<string, MahoProject>(StringComparer.OrdinalIgnoreCase);
+        var loaded = new Dictionary<string, MahoProject>(StringComparer.Ordinal);
         var queue = new Queue<MahoProject>();
 
         string rootPath = Path.GetFullPath(rootProject.ProjectFilePath);

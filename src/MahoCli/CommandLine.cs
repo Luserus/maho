@@ -267,7 +267,7 @@ public static partial class CommandLine
     private static (List<string> Files, string RootPath) ResolveFiles(IReadOnlyList<string> inputs, string pattern, bool noRecurse)
     {
         var inputList = inputs.Count == 0 ? ["."] : inputs;
-        var files = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var files = new HashSet<string>(StringComparer.Ordinal);
         string? rootDir = null;
         var searchOption = noRecurse ? SearchOption.TopDirectoryOnly : SearchOption.AllDirectories;
 
@@ -359,7 +359,7 @@ public static partial class CommandLine
         string moduleName = !string.IsNullOrWhiteSpace(cliOptions.ModuleName)
             ? NormalizeModuleIdentifier(cliOptions.ModuleName)
             : NormalizeModuleIdentifier(projectName);
-        var requestWatchPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var requestWatchPaths = new HashSet<string>(StringComparer.Ordinal);
         if (cliOptions.WatchPaths is { Count: > 0 })
         {
             foreach (string w in cliOptions.WatchPaths)

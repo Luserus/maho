@@ -241,7 +241,7 @@ public sealed record DiagnosticInfo(
     public static List<DiagnosticInfo> OrderDiagnostics(IEnumerable<DiagnosticInfo> diagnostics)
     {
         var result = new List<DiagnosticInfo>();
-        var groupedByFile = new Dictionary<string, List<DiagnosticInfo>>(System.StringComparer.OrdinalIgnoreCase);
+        var groupedByFile = new Dictionary<string, List<DiagnosticInfo>>(System.StringComparer.Ordinal);
         var fileOrder = new List<string>();
 
         foreach (var diag in diagnostics)

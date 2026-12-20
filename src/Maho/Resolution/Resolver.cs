@@ -153,7 +153,7 @@ internal sealed class Resolver
                 declToHandle[method.Syntax] = ResolutionContext.GetHandle(method);
         }
 
-        var fingerprints = new Dictionary<string, Incremental.FileFingerprint>(context.SyntaxTrees.Count, System.StringComparer.OrdinalIgnoreCase);
+        var fingerprints = new Dictionary<string, Incremental.FileFingerprint>(context.SyntaxTrees.Count, System.StringComparer.Ordinal);
         var bodyHandles = new Dictionary<Incremental.CallableBodyKey, SymbolHandle>();
 
         foreach (var tree in context.SyntaxTrees)
@@ -232,7 +232,7 @@ internal sealed class Resolver
 
         long hashStart = profiler is not null ? Stopwatch.GetTimestamp() : 0;
         var dirtyEntries = new List<(SyntaxTree NewTree, Incremental.FileFingerprint NewFp, Incremental.CallableBodyKey Key, FunctionDeclaration NewDecl, string NewBodyHash, Maho.Text.TextSpan OldBodySpan, Symbol Callable, SymbolHandle Handle)>();
-        var changedFingerprints = new Dictionary<string, Incremental.FileFingerprint>(System.StringComparer.OrdinalIgnoreCase);
+        var changedFingerprints = new Dictionary<string, Incremental.FileFingerprint>(System.StringComparer.Ordinal);
 
         foreach (var tree in syntaxTrees)
         {

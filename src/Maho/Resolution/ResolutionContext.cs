@@ -77,7 +77,7 @@ internal sealed partial class ResolutionContext
     /// Gets or sets the file path of the syntax tree currently being processed by the resolver.
     /// </summary>
     public string? CurrentTreeFilePath { get; set; }
-    private readonly Dictionary<string, List<SymbolHandle>> treeSymbols = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, List<SymbolHandle>> treeSymbols = new(StringComparer.Ordinal);
     private readonly Dictionary<SymbolHandle, string> symbolTree = [];
 
     /// <summary>
@@ -150,10 +150,10 @@ internal sealed partial class ResolutionContext
     private readonly Dictionary<Expression, TypeRef> expressionTypes = [];
     private readonly Dictionary<SymbolHandle, ControlFlow.ControlFlowGraph> controlFlowGraphs = [];
     private readonly Dictionary<SymbolHandle, OwnershipFacts> ownershipFacts = [];
-    private readonly Dictionary<string, Dictionary<SyntaxNode, SymbolHandle>> treeNodeSymbols = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<string, Dictionary<Expression, TypeRef>> treeExpressionTypes = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<string, Dictionary<LiteralExpression, ResolvedLiteralInfo>> treeLiteralInfos = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<string, List<ResolvedTree.MacroInvocationSite>> treeMacroInvocations = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, Dictionary<SyntaxNode, SymbolHandle>> treeNodeSymbols = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, Dictionary<Expression, TypeRef>> treeExpressionTypes = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, Dictionary<LiteralExpression, ResolvedLiteralInfo>> treeLiteralInfos = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, List<ResolvedTree.MacroInvocationSite>> treeMacroInvocations = new(StringComparer.Ordinal);
     private readonly Dictionary<LiteralExpression, ResolvedLiteralInfo> literalInfos = [];
     private readonly Dictionary<Expression, ConstantValue> constantValues = [];
 
