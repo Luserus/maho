@@ -1000,7 +1000,8 @@ public static partial class MiryoCommandLine
         IToolchainRepository? repository = null,
         TextReader? stdin = null,
         System.Net.Http.HttpMessageInvoker? httpOverride = null,
-        string? homeDirOverride = null)
+        string? homeDirOverride = null,
+        string? currentExeOverride = null)
     {
         string? colorMode = invocation.ColorMode;
         string? sub = null;
@@ -1008,6 +1009,8 @@ public static partial class MiryoCommandLine
         var fromSources = new List<string>();
         string? destRoot = null;
         string? requestedVersion = invocation.Properties.TryGetValue("v", out string? propV) ? propV : null;
+        bool explicitVersion = requestedVersion is not null;
+        bool versionAll = false;
         string? platformRid = null;
         string? configPath = null;
         string? configUrl = null;
@@ -1018,6 +1021,7 @@ public static partial class MiryoCommandLine
         bool assumeYes = false;
         bool? modifyPath = null;
         bool removePath = false;
+        bool cleanupSdk = false;
         bool showHelp = false;
 
         for (int i = 0; i < invocation.Arguments.Length; i++)
@@ -1054,6 +1058,10 @@ public static partial class MiryoCommandLine
                     break;
                 case "--version" when i + 1 < invocation.Arguments.Length:
                     requestedVersion = invocation.Arguments[++i];
+                    explicitVersion = true;
+                    break;
+                case "--version-all":
+                    versionAll = true;
                     break;
                 case "--platform" when i + 1 < invocation.Arguments.Length:
                     platformRid = invocation.Arguments[++i];
@@ -1085,6 +1093,9 @@ public static partial class MiryoCommandLine
                 case "--remove-path":
                     removePath = true;
                     break;
+                case "--cleanup":
+                    cleanupSdk = true;
+                    break;
                 case "-h" or "--help":
                     showHelp = true;
                     break;
@@ -1111,9 +1122,24 @@ public static partial class MiryoCommandLine
         }
 
         sub ??= "list";
+        if (versionAll && explicitVersion)
+        {
+            stderr.WriteLine($"{FormatError("error", useColors)}: cannot combine '--version' and '--version-all'.");
+            return 1;
+        }
+        if (versionAll && sub is not ("update" or "uninstall"))
+        {
+            stderr.WriteLine($"{FormatError("error", useColors)}: '--version-all' is only supported with 'miryo sdk update' and 'miryo sdk uninstall'.");
+            return 1;
+        }
         bool isInteractive = stdin is not null || !Console.IsInputRedirected;
         TextReader inputReader = stdin ?? Console.In;
-        string miryoDir = MiryoBootstrap.GetMiryoInstallDirectory();
+        string? effectiveCurrentExe = !string.IsNullOrWhiteSpace(currentExeOverride)
+            ? Path.GetFullPath(currentExeOverride)
+            : Environment.ProcessPath;
+        string miryoDir = !string.IsNullOrWhiteSpace(currentExeOverride)
+            ? Path.GetDirectoryName(Path.GetFullPath(currentExeOverride))!
+            : MiryoBootstrap.GetMiryoInstallDirectory();
         string managedConfigPath = configPath is not null
             ? Path.GetFullPath(configPath)
             : Path.Combine(miryoDir, "miryo.config");
@@ -1174,8 +1200,9 @@ public static partial class MiryoCommandLine
                 {
                     bool isInstall = sub == "install";
 
-                    // 1. Auto-bootstrap miryo.config if missing (or explicit --config-url passed)
-                    if (isInstall && (!config.IsLoadedFromDisk || !string.IsNullOrWhiteSpace(configUrl)))
+                    // 1. Download miryo.config only when explicitly requested via --config-url.
+                    //    First-run Miryo initialization belongs to 'miryo init'.
+                    if (isInstall && !string.IsNullOrWhiteSpace(configUrl))
                     {
                         try
                         {
@@ -1204,18 +1231,22 @@ public static partial class MiryoCommandLine
                     string component = targetArg ?? (isInstall ? "sdk" : "all");
                     if (isInstall && targetArg is null && isInteractive && !assumeYes)
                     {
-                        stdout.WriteLine("Press Enter to accept the default shown in brackets.");
+                        stdout.WriteLine();
+                        stdout.WriteLine("Press Enter to accept the default shown in brackets or parentheses.");
+                        stdout.WriteLine();
                         stdout.Write($"Component or bundle to install [{component}] (Enter for default): ");
                         stdout.Flush();
                         string? answer = inputReader.ReadLine();
                         if (!string.IsNullOrWhiteSpace(answer))
                             component = answer.Trim();
+                        stdout.WriteLine($"Selected: {component}");
+                        stdout.WriteLine();
                     }
 
                     var resolvedRepos = config.ResolveRepositorySources(fromSources, component);
                     if (resolvedRepos.Count == 0)
                     {
-                        stderr.WriteLine($"{FormatError("error", useColors)}: no repository URL or path configured. Pass '--from <url|path>' or configure [repositories] default_url in miryo.config.");
+                        stderr.WriteLine($"{FormatError("error", useColors)}: no repository URL or path configured. Run 'miryo init' first, pass '--from <url|path>', or configure [repositories] default_url in miryo.config.");
                         return 1;
                     }
 
@@ -1226,10 +1257,14 @@ public static partial class MiryoCommandLine
                         string suggested = MiryoBootstrap.GetDefaultSdkDirectory();
                         if (isInstall && isInteractive && !assumeYes)
                         {
-                            stdout.Write($"Maho SDK installation directory [{suggested}] (Enter for default): ");
-                            stdout.Flush();
-                            string? answer = inputReader.ReadLine();
-                            destination = string.IsNullOrWhiteSpace(answer) ? suggested : answer.Trim();
+                            destination = PromptInstallDirectory(
+                                inputReader,
+                                stdout,
+                                "Maho SDK installation directory",
+                                suggested,
+                                "Maho SDK",
+                                MiryoBootstrap.HasMahoSdkLayout,
+                                useColors: useColors);
                         }
                         else if (isInstall && assumeYes)
                         {
@@ -1250,7 +1285,60 @@ public static partial class MiryoCommandLine
                     string fullDestination = Path.GetFullPath(destination);
                     bool flatSdkLayout = string.Equals(component, "sdk", StringComparison.OrdinalIgnoreCase);
 
+                    if (isInstall && isInteractive && !assumeYes)
+                        stdout.WriteLine();
+
                     bool verifyChecksums = config.GetBool("toolchain", "verify_checksums", defaultValue: true);
+                    if (!isInstall && versionAll)
+                    {
+                        var installedVersions = EnumerateInstalledLayoutVersions(fullDestination);
+                        if (installedVersions.Count == 0)
+                        {
+                            stderr.WriteLine($"{FormatError("error", useColors)}: no installed SDK versions found in '{fullDestination}'.");
+                            return 1;
+                        }
+
+                        bool anyFailed = false;
+                        string? lastStagedUpdater = null;
+                        string lastUpdatedVersion = string.Empty;
+                        foreach (string ver in installedVersions)
+                        {
+                            var perVerReq = new ToolchainInstallRequest(
+                                ComponentOrBundle: component,
+                                SourceUrlOrPath: resolvedRepos[0],
+                                DestinationRoot: fullDestination,
+                                RequestedVersion: ver,
+                                PlatformRid: platformRid,
+                                ForceBuildFromSource: buildFromSource,
+                                VerifyChecksums: verifyChecksums,
+                                IncludeDependencies: !noDeps,
+                                Force: force,
+                                AdditionalSources: resolvedRepos.Skip(1).ToList(),
+                                FlatSdkLayout: flatSdkLayout);
+
+                            var verResult = repository.Install(perVerReq, stdout);
+                            if (!verResult.Success)
+                            {
+                                anyFailed = true;
+                                stderr.WriteLine($"{FormatError("error", useColors)}: failed to update v{ver}: {verResult.ErrorMessage ?? "SDK update failed."}");
+                                continue;
+                            }
+
+                            stdout.WriteLine($"Updated [{string.Join(", ", verResult.InstalledComponents)}] v{verResult.Version} in '{fullDestination}'.");
+                            if (!string.IsNullOrWhiteSpace(verResult.StagedMiryoUpdatePath))
+                            {
+                                lastStagedUpdater = verResult.StagedMiryoUpdatePath;
+                                lastUpdatedVersion = verResult.Version;
+                            }
+                        }
+
+                        if (!string.IsNullOrWhiteSpace(lastStagedUpdater))
+                            return LaunchMiryoUpdater(lastStagedUpdater, lastUpdatedVersion, useColors, stdout, stderr);
+
+                        PrintUpdateHintIfAvailable(VersionString, config, stdout, httpOverride);
+                        return anyFailed ? 1 : 0;
+                    }
+
                     var installReq = new ToolchainInstallRequest(
                         ComponentOrBundle: component,
                         SourceUrlOrPath: resolvedRepos[0],
@@ -1273,7 +1361,7 @@ public static partial class MiryoCommandLine
 
                     stdout.WriteLine($"Installed [{string.Join(", ", result.InstalledComponents)}] v{result.Version} into '{fullDestination}'.");
 
-                    // 4. Persist toolchain_root into miryo.config when installing the SDK bundle into an arbitrary dir
+                    // 4. Persist toolchain_root into existing miryo.config when installing the SDK bundle
                     string targetConfigToPersist = config.ConfigFilePath ?? managedConfigPath;
                     if (isInstall && flatSdkLayout && (config.IsLoadedFromDisk || File.Exists(targetConfigToPersist)))
                     {
@@ -1281,94 +1369,114 @@ public static partial class MiryoCommandLine
                         stdout.WriteLine($"Recorded toolchain_root = \"{fullDestination}\" in '{targetConfigToPersist}'.");
                     }
 
-                    // 5. Two separate PATH/env prompts: Miryo root and Maho SDK shims
+                    // 5. Optional MAHO_HOME / shims PATH prompt (MIRYO_HOME is managed by 'miryo init')
                     if (isInstall && (modifyPath.HasValue || (isInteractive && (assumeYes || targetArg is null || flatSdkLayout))))
                     {
                         bool shouldAsk = !modifyPath.HasValue && !assumeYes && isInteractive;
-                        bool updateMiryo = modifyPath ?? assumeYes;
                         bool updateMaho = modifyPath ?? assumeYes;
 
                         if (shouldAsk)
                         {
-                            updateMiryo = PromptYesNo(
-                                inputReader,
-                                stdout,
-                                $"Add Miryo directory '{miryoDir}' (and {MiryoBootstrap.MiryoHomeEnvVar}) to PATH/environment? [y/N]: ");
+                            stdout.WriteLine();
                             updateMaho = PromptYesNo(
                                 inputReader,
                                 stdout,
-                                $"Add Maho SDK shims '{MahoPaths.GetShimsDir(fullDestination)}' (and {MiryoBootstrap.MahoHomeEnvVar}) to PATH/environment? [y/N]: ");
+                                $"Add Maho SDK shims '{MahoPaths.GetShimsDir(fullDestination)}' (and {MiryoBootstrap.MahoHomeEnvVar}) to PATH/environment?");
+                            stdout.WriteLine(updateMaho
+                                ? $"Selected: add '{MahoPaths.GetShimsDir(fullDestination)}' to PATH"
+                                : "Selected: skip Maho SDK PATH update");
                         }
-
-                        if (updateMiryo)
-                            stdout.WriteLine(EnvironmentUpdater.ConfigureMiryoEnvironment(miryoDir, remove: false, homeDirOverride: homeDirOverride));
-                        else if (shouldAsk)
-                            stdout.WriteLine($"Skipped Miryo PATH update. To add manually:\n{EnvironmentUpdater.FormatManualInstructions(MiryoBootstrap.MiryoHomeEnvVar, miryoDir, miryoDir)}");
 
                         if (updateMaho)
                             stdout.WriteLine(EnvironmentUpdater.ConfigureMahoSdkEnvironment(fullDestination, remove: false, homeDirOverride: homeDirOverride));
                         else if (shouldAsk)
-                            stdout.WriteLine($"Skipped Maho SDK PATH update. To add manually:\n{EnvironmentUpdater.FormatManualInstructions(MiryoBootstrap.MahoHomeEnvVar, fullDestination, MahoPaths.GetShimsDir(fullDestination))}");
+                            stdout.WriteLine($"To add manually:\n{EnvironmentUpdater.FormatManualInstructions(MiryoBootstrap.MahoHomeEnvVar, fullDestination, MahoPaths.GetShimsDir(fullDestination))}");
                     }
 
                     if (!string.IsNullOrWhiteSpace(result.StagedMiryoUpdatePath))
                         return LaunchMiryoUpdater(result.StagedMiryoUpdatePath, result.Version, useColors, stdout, stderr);
 
+                    PrintUpdateHintIfAvailable(VersionString, config, stdout, httpOverride);
                     return 0;
                 }
 
             case "uninstall":
-                if (removePath)
+                var uninstallToolchain = configPath is not null || destRoot is not null ? ResolveEffectiveToolchain(config) : toolchain;
+                string? uninstallRoot = destRoot ?? config.ResolveConfiguredToolchainRoot() ?? (uninstallToolchain as LocalToolchainManager)?.ToolchainRoot;
+
+                if ((removePath || cleanupSdk) && !string.IsNullOrWhiteSpace(uninstallRoot))
+                    stdout.WriteLine(EnvironmentUpdater.ConfigureMahoSdkEnvironment(uninstallRoot, remove: true, homeDirOverride: homeDirOverride));
+
+                if (cleanupSdk)
                 {
-                    string? sdkToRemove = destRoot ?? config.ResolveConfiguredToolchainRoot();
-                    stdout.WriteLine(EnvironmentUpdater.ConfigureMiryoEnvironment(miryoDir, remove: true, homeDirOverride: homeDirOverride));
-                    if (!string.IsNullOrWhiteSpace(sdkToRemove))
-                        stdout.WriteLine(EnvironmentUpdater.ConfigureMahoSdkEnvironment(sdkToRemove, remove: true, homeDirOverride: homeDirOverride));
-                    if (string.IsNullOrWhiteSpace(targetArg))
+                    if (!string.IsNullOrWhiteSpace(uninstallRoot) && Directory.Exists(uninstallRoot))
+                    {
+                        var sdkClean = MiryoBootstrap.CleanupSdkDirectory(uninstallRoot);
+                        if (sdkClean.RemovedDirectory)
+                            stdout.WriteLine($"Removed Maho SDK directory '{uninstallRoot}'.");
+                        else if (sdkClean.RemovedPaths.Count > 0)
+                            stdout.WriteLine($"Removed Maho SDK files from '{uninstallRoot}' (directory kept because other files remain).");
+                        if (sdkClean.DeferredDeletePaths.Count > 0)
+                            stderr.WriteLine($"{FormatError("warning", useColors)}: could not remove {sdkClean.DeferredDeletePaths.Count} locked SDK item(s) under '{uninstallRoot}'.");
+                    }
+
+                    if (string.IsNullOrWhiteSpace(targetArg) || string.Equals(targetArg, "all", StringComparison.OrdinalIgnoreCase))
                         return 0;
                 }
 
+                if (removePath && string.IsNullOrWhiteSpace(targetArg))
+                    return 0;
+
                 if (string.IsNullOrWhiteSpace(targetArg))
                 {
-                    stderr.WriteLine($"{FormatError("error", useColors)}: missing component name. Usage: miryo sdk uninstall <component|all> [--version <ver>] [--root <dir>] [--remove-path]");
+                    stderr.WriteLine($"{FormatError("error", useColors)}: missing component name. Usage: miryo sdk uninstall <component|all> [--version <ver>|--version-all] [--root <dir>] [--remove-path] [--cleanup]");
                     return 1;
                 }
 
-                var uninstallToolchain = configPath is not null || destRoot is not null ? ResolveEffectiveToolchain(config) : toolchain;
-                string? uninstallRoot = destRoot ?? (uninstallToolchain as LocalToolchainManager)?.ToolchainRoot;
                 if (string.IsNullOrWhiteSpace(uninstallRoot))
                 {
                     stderr.WriteLine($"{FormatError("error", useColors)}: no SDK root specified. Pass '--root <dir>' or configure toolchain_root.");
                     return 1;
                 }
 
-                string normVer = MahoPaths.NormalizeVersion(requestedVersion ?? uninstallToolchain.ActiveVersion);
+                var targetVersions = versionAll
+                    ? EnumerateInstalledLayoutVersions(uninstallRoot)
+                    : [MahoPaths.NormalizeVersion(requestedVersion ?? uninstallToolchain.ActiveVersion)];
                 string mahoSubRoot = Directory.Exists(Path.Combine(uninstallRoot, "maho")) ? Path.Combine(uninstallRoot, "maho") : uninstallRoot;
                 string exeExt = OperatingSystem.IsWindows() ? ".exe" : "";
 
-                if (string.Equals(targetArg, "all", StringComparison.OrdinalIgnoreCase))
+                if (versionAll && targetVersions.Count == 0)
                 {
-                    string tDir = MahoPaths.GetToolDir(normVer, mahoSubRoot);
-                    string cDir = MahoPaths.GetCompilerDir(normVer, mahoSubRoot);
-                    if (Directory.Exists(tDir)) Directory.Delete(tDir, true);
-                    if (Directory.Exists(cDir)) Directory.Delete(cDir, true);
-                    stdout.WriteLine($"Uninstalled SDK v{normVer} from '{uninstallRoot}'.");
+                    stdout.WriteLine($"No installed SDK versions found in '{uninstallRoot}'.");
                     return 0;
                 }
 
-                if (string.Equals(targetArg, "compiler", StringComparison.OrdinalIgnoreCase))
+                foreach (string normVer in targetVersions)
                 {
-                    string cDir = MahoPaths.GetCompilerDir(normVer, mahoSubRoot);
-                    if (Directory.Exists(cDir)) Directory.Delete(cDir, true);
-                    stdout.WriteLine($"Uninstalled compiler v{normVer}.");
-                    return 0;
-                }
+                    if (string.Equals(targetArg, "all", StringComparison.OrdinalIgnoreCase))
+                    {
+                        string tDir = MahoPaths.GetToolDir(normVer, mahoSubRoot);
+                        string cDir = MahoPaths.GetCompilerDir(normVer, mahoSubRoot);
+                        if (Directory.Exists(tDir)) Directory.Delete(tDir, true);
+                        if (Directory.Exists(cDir)) Directory.Delete(cDir, true);
+                        stdout.WriteLine($"Uninstalled SDK v{normVer} from '{uninstallRoot}'.");
+                        continue;
+                    }
 
-                string toolBinary = Path.Combine(MahoPaths.GetToolDir(normVer, mahoSubRoot), targetArg + exeExt);
-                string toolDll = Path.Combine(MahoPaths.GetToolDir(normVer, mahoSubRoot), targetArg + ".dll");
-                if (File.Exists(toolBinary)) File.Delete(toolBinary);
-                if (File.Exists(toolDll)) File.Delete(toolDll);
-                stdout.WriteLine($"Uninstalled '{targetArg}' (v{normVer}).");
+                    if (string.Equals(targetArg, "compiler", StringComparison.OrdinalIgnoreCase))
+                    {
+                        string cDir = MahoPaths.GetCompilerDir(normVer, mahoSubRoot);
+                        if (Directory.Exists(cDir)) Directory.Delete(cDir, true);
+                        stdout.WriteLine($"Uninstalled compiler v{normVer}.");
+                        continue;
+                    }
+
+                    string toolBinary = Path.Combine(MahoPaths.GetToolDir(normVer, mahoSubRoot), targetArg + exeExt);
+                    string toolDll = Path.Combine(MahoPaths.GetToolDir(normVer, mahoSubRoot), targetArg + ".dll");
+                    if (File.Exists(toolBinary)) File.Delete(toolBinary);
+                    if (File.Exists(toolDll)) File.Delete(toolDll);
+                    stdout.WriteLine($"Uninstalled '{targetArg}' (v{normVer}).");
+                }
                 return 0;
 
             case "use":
@@ -1434,7 +1542,9 @@ public static partial class MiryoCommandLine
         MiryoInvocation invocation,
         TextWriter stdout,
         TextWriter stderr,
-        System.Net.Http.HttpMessageInvoker? httpOverride = null)
+        System.Net.Http.HttpMessageInvoker? httpOverride = null,
+        IToolchainRepository? repository = null,
+        string? miryoDirOverride = null)
     {
         string? sub = null;
         string? configUrl = null;
@@ -1492,6 +1602,13 @@ public static partial class MiryoCommandLine
                 MiryoBootstrap.PersistConfigString(destPath, "toolchain", "toolchain_root", existingRoot);
 
             stdout.WriteLine($"Refreshed '{destPath}' from '{source}'.");
+
+            MiryoConfiguration refreshedConfig = MiryoConfiguration.Load(destPath);
+            string effectiveMiryoDir = !string.IsNullOrWhiteSpace(miryoDirOverride)
+                ? Path.GetFullPath(miryoDirOverride)
+                : MiryoBootstrap.GetMiryoInstallDirectory();
+            MiryoBootstrap.EnsureMiryoUpdaterInstalled(effectiveMiryoDir, refreshedConfig, repository ?? new ToolchainRepository(httpOverride), stdout);
+            PrintUpdateHintIfAvailable(VersionString, refreshedConfig, stdout, httpOverride);
             return 0;
         }
         catch (Exception ex)
@@ -1501,23 +1618,153 @@ public static partial class MiryoCommandLine
         }
     }
 
-    private static bool PromptYesNo(TextReader reader, TextWriter writer, string prompt)
+    /// <summary>Enumerates all distinct installed layout versions across <c>tools/</c> and <c>compiler/</c> under <paramref name="sdkRoot"/>.</summary>
+    private static IReadOnlyList<string> EnumerateInstalledLayoutVersions(string sdkRoot)
     {
-        writer.Write(prompt);
+        string mahoSubRoot = Directory.Exists(Path.Combine(sdkRoot, "maho")) ? Path.Combine(sdkRoot, "maho") : sdkRoot;
+        var versions = new HashSet<string>(StringComparer.Ordinal);
+        foreach (string subDir in new[] { "tools", "compiler" })
+        {
+            string parent = Path.Combine(mahoSubRoot, subDir);
+            if (!Directory.Exists(parent))
+                continue;
+            foreach (string dir in Directory.GetDirectories(parent))
+            {
+                string name = Path.GetFileName(dir);
+                if (name.Length > 0 && char.IsDigit(name[0]))
+                    versions.Add(MahoPaths.NormalizeVersion(name));
+            }
+        }
+        return versions.OrderBy(v => v, StringComparer.Ordinal).ToList();
+    }
+
+    private static bool PromptYesNo(TextReader reader, TextWriter writer, string question, bool defaultYes = false) =>
+        ReadYesNo(reader, writer, question, defaultYes) ?? defaultYes;
+
+    private static bool? ReadYesNo(TextReader reader, TextWriter writer, string question, bool defaultYes)
+    {
+        string defaultLabel = defaultYes ? "y" : "n";
+        writer.Write($"{question} [y/n] (default: {defaultLabel}): ");
         writer.Flush();
-        string? answer = reader.ReadLine()?.Trim();
-        return answer is not null &&
-               (string.Equals(answer, "y", StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(answer, "yes", StringComparison.OrdinalIgnoreCase));
+        string? raw = reader.ReadLine();
+        if (raw is null)
+            return null;
+        string trimmed = raw.Trim();
+        if (trimmed.Length == 0)
+            return defaultYes;
+        return string.Equals(trimmed, "y", StringComparison.OrdinalIgnoreCase) ||
+               string.Equals(trimmed, "yes", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// Prompts for an installation directory and validates whether it exists, is empty, or matches an expected toolchain layout.
+    /// Returns <see langword="null"/> if input reaches EOF before a valid path is confirmed.
+    /// </summary>
+    internal static string? PromptInstallDirectory(
+        TextReader reader,
+        TextWriter writer,
+        string promptLabel,
+        string suggestedDir,
+        string layoutLabel,
+        Func<string, bool> hasKnownLayout,
+        string? currentSourceDir = null,
+        bool useColors = false)
+    {
+        while (true)
+        {
+            writer.Write($"{promptLabel} [{suggestedDir}] (Enter for default): ");
+            writer.Flush();
+            string? raw = reader.ReadLine();
+            if (raw is null)
+                return null;
+
+            string candidate = string.IsNullOrWhiteSpace(raw) ? suggestedDir : raw.Trim();
+            string fullPath;
+            try
+            {
+                fullPath = Path.GetFullPath(candidate);
+            }
+            catch (Exception ex)
+            {
+                writer.WriteLine($"{FormatError("error", useColors)}: invalid path '{candidate}': {ex.Message}. Please enter a different path.");
+                writer.WriteLine();
+                continue;
+            }
+
+            if (File.Exists(fullPath))
+            {
+                writer.WriteLine($"{FormatError("error", useColors)}: '{fullPath}' is an existing file, not a directory. Please enter a different path.");
+                writer.WriteLine();
+                continue;
+            }
+
+            if (!Directory.Exists(fullPath))
+            {
+                bool? create = ReadYesNo(
+                    reader,
+                    writer,
+                    $"Directory '{fullPath}' does not exist. A new directory will be created at this path. Continue?",
+                    defaultYes: true);
+                if (create is null)
+                    return null;
+                if (create.Value)
+                {
+                    writer.WriteLine($"Selected: {fullPath} (will be created)");
+                    return fullPath;
+                }
+                writer.WriteLine("Selected: choose a different path");
+                writer.WriteLine();
+                continue;
+            }
+
+            bool isEmpty = !Directory.EnumerateFileSystemEntries(fullPath).Any();
+            if (isEmpty)
+            {
+                writer.WriteLine($"Selected: {fullPath}");
+                return fullPath;
+            }
+
+            if (!string.IsNullOrWhiteSpace(currentSourceDir) &&
+                string.Equals(fullPath.TrimEnd('/', '\\'), Path.GetFullPath(currentSourceDir).TrimEnd('/', '\\'), StringComparison.Ordinal))
+            {
+                writer.WriteLine($"Selected: {fullPath}");
+                return fullPath;
+            }
+
+            if (hasKnownLayout(fullPath))
+            {
+                writer.WriteLine($"Selected: {fullPath}");
+                return fullPath;
+            }
+
+            writer.WriteLine($"warning: Directory '{fullPath}' is not empty and does not have a known {layoutLabel} layout. Proceeding may overwrite existing files.");
+            bool? chooseAnother = ReadYesNo(
+                reader,
+                writer,
+                "Enter a different path instead?",
+                defaultYes: true);
+            if (chooseAnother is null)
+                return null;
+            if (!chooseAnother.Value)
+            {
+                writer.WriteLine($"Selected: {fullPath} (overwrite existing files)");
+                return fullPath;
+            }
+            writer.WriteLine("Selected: choose a different path");
+            writer.WriteLine();
+        }
     }
 
     /// <summary> Executes the <c>miryo update</c> command to self-update the Miryo toolchain manager. </summary>
-    private static int ExecuteUpdate(
+    internal static int ExecuteUpdate(
         MiryoInvocation invocation,
         IToolchainManager toolchain,
         TextWriter stdout,
         TextWriter stderr,
-        IToolchainRepository? repository = null)
+        IToolchainRepository? repository = null,
+        System.Net.Http.HttpMessageInvoker? httpOverride = null,
+        string? miryoDirOverride = null,
+        string? currentVersionOverride = null)
     {
         string? stagedPath = null;
         var fromSources = new List<string>();
@@ -1551,53 +1798,546 @@ public static partial class MiryoCommandLine
         }
 
         bool useColors = ShouldUseColors(colorMode);
+        string currentVersion = currentVersionOverride ?? VersionString;
 
         if (stagedPath is not null)
         {
             if (!File.Exists(stagedPath))
             {
-                stdout.WriteLine($"miryo is up to date (version {VersionString}).");
+                stdout.WriteLine($"miryo is up to date (version {currentVersion}).");
                 return 0;
             }
             return LaunchMiryoUpdater(stagedPath, invocation.TargetVersion, useColors, stdout, stderr);
         }
 
-        if (fromSources.Count > 0)
+        var config = MiryoConfiguration.Load(configPath);
+        string miryoDir = !string.IsNullOrWhiteSpace(miryoDirOverride)
+            ? Path.GetFullPath(miryoDirOverride)
+            : MiryoBootstrap.GetMiryoInstallDirectory();
+        repository ??= new ToolchainRepository(httpOverride);
+
+        MiryoBootstrap.EnsureMiryoUpdaterInstalled(miryoDir, config, repository, stdout);
+
+        var repoUrlsOrPaths = config.ResolveRepositorySources(fromSources, "miryo");
+        if (repoUrlsOrPaths.Count > 0)
         {
-            var config = MiryoConfiguration.Load(configPath);
-            var repoUrlsOrPaths = config.ResolveRepositorySources(fromSources, "miryo");
-            if (repoUrlsOrPaths.Count > 0)
+            if (fromSources.Count == 0)
             {
-                string currentExe = Environment.ProcessPath ?? Path.Combine(AppContext.BaseDirectory, "miryo");
-                string exeDir = Path.GetDirectoryName(Path.GetFullPath(currentExe))!;
-                string installRoot = string.Equals(Path.GetFileName(exeDir), "miryo", StringComparison.OrdinalIgnoreCase)
-                    ? (Path.GetDirectoryName(exeDir) ?? exeDir)
-                    : exeDir;
-
-                repository ??= new ToolchainRepository();
-                var res = repository.Install(new ToolchainInstallRequest(
-                    ComponentOrBundle: "miryo",
-                    SourceUrlOrPath: repoUrlsOrPaths[0],
-                    DestinationRoot: installRoot,
-                    VerifyChecksums: config.GetBool("toolchain", "verify_checksums", defaultValue: true),
-                    IncludeDependencies: false,
-                    AdditionalSources: repoUrlsOrPaths.Skip(1).ToList()), stdout);
-
-                if (!res.Success)
+                string? latest = MiryoBootstrap.CheckLatestReleaseVersion(config, httpOverride);
+                if (!string.IsNullOrWhiteSpace(latest) && !MiryoBootstrap.IsNewerVersion(latest, currentVersion))
                 {
-                    stderr.WriteLine($"{FormatError("error", useColors)}: {res.ErrorMessage ?? "failed to update miryo."}");
-                    return 1;
+                    stdout.WriteLine($"miryo is up to date (version {currentVersion}).");
+                    return 0;
                 }
+            }
 
-                if (!string.IsNullOrWhiteSpace(res.StagedMiryoUpdatePath))
-                    return LaunchMiryoUpdater(res.StagedMiryoUpdatePath, res.Version, useColors, stdout, stderr);
+            var res = repository.Install(new ToolchainInstallRequest(
+                ComponentOrBundle: "miryo",
+                SourceUrlOrPath: repoUrlsOrPaths[0],
+                DestinationRoot: miryoDir,
+                VerifyChecksums: config.GetBool("toolchain", "verify_checksums", defaultValue: true),
+                IncludeDependencies: false,
+                AdditionalSources: repoUrlsOrPaths.Skip(1).ToList(),
+                FlatMiryoLayout: true), stdout);
 
-                stdout.WriteLine($"miryo updated (version {res.Version}).");
+            if (!res.Success)
+            {
+                stderr.WriteLine($"{FormatError("error", useColors)}: {res.ErrorMessage ?? "failed to update miryo."}");
+                return 1;
+            }
+
+            if (!string.IsNullOrWhiteSpace(res.StagedMiryoUpdatePath))
+                return LaunchMiryoUpdater(res.StagedMiryoUpdatePath, res.Version, useColors, stdout, stderr);
+
+            stdout.WriteLine($"miryo updated (version {res.Version}).");
+            return 0;
+        }
+
+        stdout.WriteLine($"miryo is up to date (version {currentVersion}).");
+        return 0;
+    }
+
+    private static void PrintUpdateHintIfAvailable(
+        string currentVersion,
+        MiryoConfiguration config,
+        TextWriter stdout,
+        System.Net.Http.HttpMessageInvoker? httpOverride)
+    {
+        string? hint = MiryoBootstrap.FormatUpdateHintIfAvailable(currentVersion, config, httpOverride);
+        if (!string.IsNullOrWhiteSpace(hint))
+        {
+            stdout.WriteLine();
+            stdout.WriteLine(hint);
+        }
+    }
+
+    /// <summary> Executes the top-level <c>miryo init</c> command to initialize Miryo itself (relocation, config, updater, PATH). </summary>
+    internal static int ExecuteInit(
+        MiryoInvocation invocation,
+        TextWriter stdout,
+        TextWriter stderr,
+        IToolchainRepository? repository = null,
+        TextReader? stdin = null,
+        System.Net.Http.HttpMessageInvoker? httpOverride = null,
+        string? homeDirOverride = null,
+        string? currentExeOverride = null)
+    {
+        string? configUrl = null;
+        string? configPath = null;
+        string? destDir = null;
+        bool? modifyPath = null;
+        bool assumeYes = false;
+        bool force = false;
+        bool showHelp = false;
+        string? colorMode = invocation.ColorMode;
+
+        for (int i = 0; i < invocation.Arguments.Length; i++)
+        {
+            string arg = invocation.Arguments[i];
+            switch (arg)
+            {
+                case "--config-url" when i + 1 < invocation.Arguments.Length:
+                    configUrl = invocation.Arguments[++i];
+                    break;
+                case string cu when cu.StartsWith("--config-url=", StringComparison.OrdinalIgnoreCase):
+                    configUrl = cu[(cu.IndexOf('=') + 1)..];
+                    break;
+                case "--config" when i + 1 < invocation.Arguments.Length:
+                    configPath = invocation.Arguments[++i];
+                    break;
+                case "--to" or "--dest" when i + 1 < invocation.Arguments.Length:
+                    destDir = invocation.Arguments[++i];
+                    break;
+                case "--modify-path":
+                    modifyPath = true;
+                    break;
+                case "--no-modify-path":
+                    modifyPath = false;
+                    break;
+                case "-y" or "--yes":
+                    assumeYes = true;
+                    break;
+                case "--force":
+                    force = true;
+                    break;
+                case "--color" when i + 1 < invocation.Arguments.Length && !invocation.Arguments[i + 1].StartsWith('-'):
+                    colorMode = invocation.Arguments[++i].ToLowerInvariant();
+                    break;
+                case "--color":
+                    colorMode = "always";
+                    break;
+                case string c when c.StartsWith("--color=", StringComparison.OrdinalIgnoreCase):
+                    colorMode = c[(c.IndexOf('=') + 1)..].ToLowerInvariant();
+                    break;
+                case "-h" or "--help":
+                    showHelp = true;
+                    break;
+                default:
+                    if (arg.StartsWith('-'))
+                    {
+                        bool errColors = ShouldUseColors(colorMode);
+                        stderr.WriteLine($"{FormatError("error", errColors)}: unknown option '{arg}' for 'miryo init'.");
+                        return 1;
+                    }
+                    break;
+            }
+        }
+
+        if (showHelp)
+        {
+            stdout.WriteLine("Usage: miryo init [options]");
+            stdout.WriteLine();
+            stdout.WriteLine("Initializes Miryo by optionally relocating it, downloading miryo.config, installing miryo-update, and updating MIRYO_HOME/PATH.");
+            stdout.WriteLine();
+            stdout.WriteLine("Options:");
+            stdout.WriteLine("  --to, --dest <dir>       Relocate Miryo into <dir> without prompting");
+            stdout.WriteLine("  --config-url <url|path>  Override bootstrap URL used to download miryo.config");
+            stdout.WriteLine("  --config <path>          Specify configuration file destination");
+            stdout.WriteLine("  --modify-path            Automatically update MIRYO_HOME and PATH without prompting");
+            stdout.WriteLine("  --no-modify-path         Skip updating MIRYO_HOME and PATH");
+            stdout.WriteLine("  --force                  Overwrite existing miryo.config");
+            stdout.WriteLine("  -y, --yes                Accept defaults non-interactively");
+            stdout.WriteLine("  --color <mode>           Control ANSI colored output (auto, always, never)");
+            stdout.WriteLine("  -h, --help               Show this help text");
+            return 0;
+        }
+
+        bool useColors = ShouldUseColors(colorMode);
+        bool isInteractive = stdin is not null || !Console.IsInputRedirected;
+        TextReader inputReader = stdin ?? Console.In;
+
+        var res = RunInitCore(
+            configUrl,
+            configPath,
+            destDir,
+            modifyPath,
+            assumeYes,
+            force,
+            useColors,
+            isInteractive,
+            inputReader,
+            stdout,
+            stderr,
+            repository,
+            httpOverride,
+            homeDirOverride,
+            currentExeOverride,
+            allowRelocation: true);
+        return res.ExitCode;
+    }
+
+    private sealed record MiryoInitResult(int ExitCode, string EffectiveMiryoDir, string ConfigPath);
+
+    private static MiryoInitResult RunInitCore(
+        string? configUrl,
+        string? explicitConfigPath,
+        string? explicitDestDir,
+        bool? modifyPath,
+        bool assumeYes,
+        bool force,
+        bool useColors,
+        bool isInteractive,
+        TextReader inputReader,
+        TextWriter stdout,
+        TextWriter stderr,
+        IToolchainRepository? repository,
+        System.Net.Http.HttpMessageInvoker? httpOverride,
+        string? homeDirOverride,
+        string? currentExeOverride,
+        bool allowRelocation)
+    {
+        string? effectiveCurrentExe = !string.IsNullOrWhiteSpace(currentExeOverride)
+            ? Path.GetFullPath(currentExeOverride)
+            : Environment.ProcessPath;
+        string miryoDir = !string.IsNullOrWhiteSpace(currentExeOverride)
+            ? Path.GetDirectoryName(Path.GetFullPath(currentExeOverride))!
+            : MiryoBootstrap.GetMiryoInstallDirectory();
+
+        string effectiveMiryoDir = miryoDir;
+        string targetConfigPath = !string.IsNullOrWhiteSpace(explicitConfigPath)
+            ? Path.GetFullPath(explicitConfigPath)
+            : Path.Combine(effectiveMiryoDir, "miryo.config");
+        MiryoRelocationResult? relocation = null;
+
+        // 1. Optional relocation (e.g., ~/Downloads/miryo-linux-x64 -> ~/.miryo/miryo)
+        if (allowRelocation)
+        {
+            string? chosenMiryoDir = explicitDestDir;
+            if (string.IsNullOrWhiteSpace(chosenMiryoDir) && isInteractive && !assumeYes)
+            {
+                bool shouldMove = PromptYesNo(
+                    inputReader,
+                    stdout,
+                    $"Move Miryo from '{miryoDir}' to another directory?");
+                stdout.WriteLine(shouldMove
+                    ? "Selected: move Miryo"
+                    : $"Selected: keep Miryo in '{miryoDir}'");
+                stdout.WriteLine();
+
+                if (shouldMove)
+                {
+                    string suggestedMiryoDir = !string.IsNullOrWhiteSpace(homeDirOverride) && !OperatingSystem.IsWindows()
+                        ? Path.Combine(homeDirOverride, ".miryo")
+                        : MiryoBootstrap.GetDefaultMiryoDirectory();
+                    chosenMiryoDir = PromptInstallDirectory(
+                        inputReader,
+                        stdout,
+                        "Miryo installation directory",
+                        suggestedMiryoDir,
+                        "Miryo",
+                        MiryoBootstrap.HasMiryoLayout,
+                        currentSourceDir: miryoDir,
+                        useColors: useColors);
+                    stdout.WriteLine();
+                }
+            }
+
+            if (!string.IsNullOrWhiteSpace(chosenMiryoDir))
+            {
+                try
+                {
+                    relocation = MiryoBootstrap.RelocateMiryo(
+                        miryoDir,
+                        chosenMiryoDir,
+                        currentExePath: effectiveCurrentExe,
+                        configPath: targetConfigPath);
+
+                    if (relocation.Moved)
+                    {
+                        effectiveMiryoDir = relocation.TargetDir;
+                        if (string.IsNullOrWhiteSpace(explicitConfigPath))
+                            targetConfigPath = relocation.TargetConfigPath ?? Path.Combine(effectiveMiryoDir, "miryo.config");
+                        stdout.WriteLine($"Moved Miryo to '{effectiveMiryoDir}'.");
+                    }
+                    else
+                    {
+                        stdout.WriteLine($"Miryo is already located in '{effectiveMiryoDir}'.");
+                    }
+                }
+                catch (Exception ex)
+                {
+                    stderr.WriteLine($"{FormatError("warning", useColors)}: failed to move Miryo to '{chosenMiryoDir}': {ex.Message}");
+                }
+            }
+        }
+
+        // 2. Download miryo.config if missing (or forced / explicit --config-url)
+        if (!File.Exists(targetConfigPath) || force || !string.IsNullOrWhiteSpace(configUrl))
+        {
+            try
+            {
+                string resolvedUrl = MiryoBootstrap.ResolveConfigUrl(configUrl);
+                stdout.WriteLine($"Downloading miryo.config from '{resolvedUrl}'...");
+                var (rawCfg, _, fetchedFrom) = MiryoBootstrap.FetchConfig(resolvedUrl, httpOverride);
+                string? cfgDir = Path.GetDirectoryName(targetConfigPath);
+                if (!string.IsNullOrWhiteSpace(cfgDir))
+                    Directory.CreateDirectory(cfgDir);
+
+                string? existingRoot = File.Exists(targetConfigPath)
+                    ? MiryoConfiguration.Load(targetConfigPath).ResolveConfiguredToolchainRoot()
+                    : null;
+
+                File.WriteAllText(targetConfigPath, rawCfg);
+                if (!string.IsNullOrWhiteSpace(existingRoot))
+                    MiryoBootstrap.PersistConfigString(targetConfigPath, "toolchain", "toolchain_root", existingRoot);
+
+                stdout.WriteLine($"Saved configuration to '{targetConfigPath}' (source: {fetchedFrom}).");
+            }
+            catch (Exception ex)
+            {
+                stderr.WriteLine($"{FormatError("error", useColors)}: failed to fetch miryo.config: {ex.Message}");
+                return new MiryoInitResult(1, effectiveMiryoDir, targetConfigPath);
+            }
+        }
+        else
+        {
+            stdout.WriteLine($"Using existing configuration at '{targetConfigPath}'.");
+        }
+
+        MiryoConfiguration loadedConfig = MiryoConfiguration.Load(targetConfigPath);
+        repository ??= new ToolchainRepository(httpOverride);
+
+        // 3. Download/install miryo-update and ensure manifest.json exists in Miryo's directory (best-effort)
+        MiryoBootstrap.EnsureMiryoUpdaterInstalled(effectiveMiryoDir, loadedConfig, repository, stdout);
+        string binManifestPath = Path.Combine(effectiveMiryoDir, "manifest.json");
+        if (!File.Exists(binManifestPath))
+        {
+            string exeExt = OperatingSystem.IsWindows() ? ".exe" : string.Empty;
+            string channel = loadedConfig.GetString("toolchain", "channel") ?? "stable";
+            new BinManifest(VersionString, "miryo" + exeExt, "miryo-update" + exeExt, channel).Save(binManifestPath);
+            stdout.WriteLine($"Created '{binManifestPath}'.");
+        }
+
+        // 4. Optional MIRYO_HOME / PATH prompt
+        bool shouldAskPath = !modifyPath.HasValue && !assumeYes && isInteractive;
+        bool updateMiryoPath = modifyPath ?? assumeYes;
+        if (shouldAskPath)
+        {
+            stdout.WriteLine();
+            updateMiryoPath = PromptYesNo(
+                inputReader,
+                stdout,
+                $"Add Miryo directory '{effectiveMiryoDir}' (and {MiryoBootstrap.MiryoHomeEnvVar}) to PATH/environment?");
+            stdout.WriteLine(updateMiryoPath
+                ? $"Selected: add '{effectiveMiryoDir}' to PATH"
+                : "Selected: skip Miryo PATH update");
+        }
+
+        if (updateMiryoPath)
+            stdout.WriteLine(EnvironmentUpdater.ConfigureMiryoEnvironment(effectiveMiryoDir, remove: false, homeDirOverride: homeDirOverride));
+        else if (shouldAskPath)
+            stdout.WriteLine($"To add manually:\n{EnvironmentUpdater.FormatManualInstructions(MiryoBootstrap.MiryoHomeEnvVar, effectiveMiryoDir, effectiveMiryoDir)}");
+
+        // 5. Check for newer release version (best-effort)
+        PrintUpdateHintIfAvailable(VersionString, loadedConfig, stdout, httpOverride);
+
+        if (relocation is { DeferredDeletePaths.Count: > 0, TargetExePath: not null })
+            LaunchMovedCleanup(relocation.TargetExePath, relocation.DeferredDeletePaths);
+
+        return new MiryoInitResult(0, effectiveMiryoDir, targetConfigPath);
+    }
+
+    /// <summary> Executes the top-level <c>miryo uninstall</c> command to remove Miryo and optionally purge the SDK and PATH entries. </summary>
+    internal static int ExecuteUninstall(
+        MiryoInvocation invocation,
+        IToolchainManager toolchain,
+        TextWriter stdout,
+        TextWriter stderr,
+        TextReader? stdin = null,
+        string? homeDirOverride = null,
+        string? currentExeOverride = null)
+    {
+        string? configPath = null;
+        string? colorMode = invocation.ColorMode;
+        bool? purgeSdkOpt = null;
+        bool? removePathOpt = null;
+        bool assumeYes = false;
+        bool showHelp = false;
+
+        for (int i = 0; i < invocation.Arguments.Length; i++)
+        {
+            string arg = invocation.Arguments[i];
+            switch (arg)
+            {
+                case "--config" when i + 1 < invocation.Arguments.Length:
+                    configPath = invocation.Arguments[++i];
+                    break;
+                case "--purge-sdk":
+                    purgeSdkOpt = true;
+                    break;
+                case "--no-purge-sdk":
+                    purgeSdkOpt = false;
+                    break;
+                case "--remove-path":
+                    removePathOpt = true;
+                    break;
+                case "--no-remove-path":
+                    removePathOpt = false;
+                    break;
+                case "-y" or "--yes":
+                    assumeYes = true;
+                    break;
+                case "--color" when i + 1 < invocation.Arguments.Length && !invocation.Arguments[i + 1].StartsWith('-'):
+                    colorMode = invocation.Arguments[++i].ToLowerInvariant();
+                    break;
+                case "--color":
+                    colorMode = "always";
+                    break;
+                case string c when c.StartsWith("--color=", StringComparison.OrdinalIgnoreCase):
+                    colorMode = c[(c.IndexOf('=') + 1)..].ToLowerInvariant();
+                    break;
+                case "-h" or "--help":
+                    showHelp = true;
+                    break;
+                default:
+                    if (arg.StartsWith('-'))
+                    {
+                        bool errColors = ShouldUseColors(colorMode);
+                        stderr.WriteLine($"{FormatError("error", errColors)}: unknown option '{arg}' for 'miryo uninstall'.");
+                        return 1;
+                    }
+                    break;
+            }
+        }
+
+        if (showHelp)
+        {
+            stdout.WriteLine("Usage: miryo uninstall [options]");
+            stdout.WriteLine();
+            stdout.WriteLine("Uninstalls Miryo and optionally purges the installed Maho SDK and PATH/environment entries.");
+            stdout.WriteLine();
+            stdout.WriteLine("Options:");
+            stdout.WriteLine("  --purge-sdk              Purge the installed Maho SDK directory without prompting");
+            stdout.WriteLine("  --no-purge-sdk           Keep the installed Maho SDK directory");
+            stdout.WriteLine("  --remove-path            Remove PATH and environment entries without prompting");
+            stdout.WriteLine("  --no-remove-path         Keep PATH and environment entries");
+            stdout.WriteLine("  -y, --yes                Accept defaults non-interactively");
+            stdout.WriteLine("  --config <path>          Specify configuration file (default: miryo.config)");
+            stdout.WriteLine("  --color <mode>           Control ANSI colored output (auto, always, never)");
+            stdout.WriteLine("  -h, --help               Show this help text");
+            return 0;
+        }
+
+        bool useColors = ShouldUseColors(colorMode);
+        bool isInteractive = stdin is not null || !Console.IsInputRedirected;
+        TextReader inputReader = stdin ?? Console.In;
+
+        string? effectiveCurrentExe = !string.IsNullOrWhiteSpace(currentExeOverride)
+            ? Path.GetFullPath(currentExeOverride)
+            : Environment.ProcessPath;
+        string miryoDir = !string.IsNullOrWhiteSpace(currentExeOverride)
+            ? Path.GetDirectoryName(Path.GetFullPath(currentExeOverride))!
+            : MiryoBootstrap.GetMiryoInstallDirectory();
+
+        // Load config before deleting miryo.config so we still know where the SDK is installed.
+        MiryoConfiguration config = MiryoConfiguration.Load(configPath);
+        string? sdkRoot = config.ResolveConfiguredToolchainRoot() ?? (toolchain as LocalToolchainManager)?.ToolchainRoot;
+        bool hasSdkDir = !string.IsNullOrWhiteSpace(sdkRoot) && Directory.Exists(sdkRoot);
+        bool hasSdkRoot = !string.IsNullOrWhiteSpace(sdkRoot);
+
+        bool removeMiryoPath = removePathOpt ?? false;
+        if (!removePathOpt.HasValue && isInteractive && !assumeYes)
+        {
+            removeMiryoPath = PromptYesNo(
+                inputReader,
+                stdout,
+                $"Clean up {MiryoBootstrap.MiryoHomeEnvVar} PATH and environment entries?");
+            stdout.WriteLine(removeMiryoPath
+                ? $"Selected: clean up {MiryoBootstrap.MiryoHomeEnvVar} PATH and environment entries"
+                : $"Selected: keep {MiryoBootstrap.MiryoHomeEnvVar} PATH and environment entries");
+            stdout.WriteLine();
+        }
+
+        bool purgeSdk = purgeSdkOpt ?? false;
+        if (!purgeSdkOpt.HasValue && hasSdkDir && isInteractive && !assumeYes)
+        {
+            purgeSdk = PromptYesNo(
+                inputReader,
+                stdout,
+                $"Purge installed Maho SDK directory '{sdkRoot}'?");
+            stdout.WriteLine(purgeSdk
+                ? $"Selected: purge '{sdkRoot}'"
+                : $"Selected: keep '{sdkRoot}'");
+            stdout.WriteLine();
+        }
+
+        bool removeMahoPath = removePathOpt ?? false;
+        if (!removePathOpt.HasValue && hasSdkRoot && isInteractive && !assumeYes)
+        {
+            removeMahoPath = PromptYesNo(
+                inputReader,
+                stdout,
+                $"Clean up {MiryoBootstrap.MahoHomeEnvVar} PATH and environment entries?");
+            stdout.WriteLine(removeMahoPath
+                ? $"Selected: clean up {MiryoBootstrap.MahoHomeEnvVar} PATH and environment entries"
+                : $"Selected: keep {MiryoBootstrap.MahoHomeEnvVar} PATH and environment entries");
+            stdout.WriteLine();
+        }
+
+        bool removingEverything = removeMiryoPath && (!hasSdkDir || purgeSdk) && (!hasSdkRoot || removeMahoPath);
+        if (removingEverything && isInteractive && !assumeYes)
+        {
+            bool confirmed = PromptYesNo(
+                inputReader,
+                stdout,
+                "This command is destructive and will purge everything related to Miryo and Maho, do you want to proceed?",
+                defaultYes: true);
+            stdout.WriteLine();
+            if (!confirmed)
+            {
+                stdout.WriteLine("Uninstall cancelled.");
                 return 0;
             }
         }
 
-        stdout.WriteLine($"miryo is up to date (version {VersionString}).");
+        if (removeMiryoPath)
+            stdout.WriteLine(EnvironmentUpdater.ConfigureMiryoEnvironment(miryoDir, remove: true, homeDirOverride: homeDirOverride));
+
+        if (purgeSdk && hasSdkDir)
+        {
+            var sdkClean = MiryoBootstrap.CleanupSdkDirectory(sdkRoot!);
+            if (sdkClean.RemovedDirectory)
+                stdout.WriteLine($"Removed Maho SDK directory '{sdkRoot}'.");
+            else if (sdkClean.RemovedPaths.Count > 0)
+                stdout.WriteLine($"Removed Maho SDK files from '{sdkRoot}' (directory kept because other files remain).");
+            if (sdkClean.DeferredDeletePaths.Count > 0)
+                stderr.WriteLine($"{FormatError("warning", useColors)}: could not remove {sdkClean.DeferredDeletePaths.Count} locked SDK item(s) under '{sdkRoot}'.");
+        }
+
+        if (removeMahoPath && hasSdkRoot)
+            stdout.WriteLine(EnvironmentUpdater.ConfigureMahoSdkEnvironment(sdkRoot!, remove: true, homeDirOverride: homeDirOverride));
+
+        if (Directory.Exists(miryoDir))
+        {
+            var miryoClean = MiryoBootstrap.CleanupMiryoDirectory(miryoDir, effectiveCurrentExe);
+            if (miryoClean.RemovedDirectory)
+                stdout.WriteLine($"Removed Miryo directory '{miryoDir}'.");
+            else if (miryoClean.RemovedPaths.Count > 0 || miryoClean.DeferredDeletePaths.Count > 0)
+                stdout.WriteLine($"Removed Miryo files from '{miryoDir}' (directory kept if other files remain).");
+            if (miryoClean.DeferredDeletePaths.Count > 0)
+                LaunchDeferredSelfCleanupWindows(miryoClean.DeferredDeletePaths, miryoDir);
+        }
+
         return 0;
     }
 
@@ -1642,6 +2382,129 @@ public static partial class MiryoCommandLine
 
         pipeServer.DisposeLocalCopyOfClientHandle();
         stdout.WriteLine("Spawning miryo-update and exiting to apply update.");
+
+        return 0;
+    }
+
+    /// <summary>
+    /// On Windows, schedules delayed deletion of locked Miryo executable(s) and attempts a non-recursive
+    /// <c>rmdir</c> (succeeds only when the directory is empty) after the current process exits.
+    /// </summary>
+    private static void LaunchDeferredSelfCleanupWindows(IReadOnlyList<string> pathsToDelete, string miryoDir)
+    {
+        if (!OperatingSystem.IsWindows() || pathsToDelete.Count == 0)
+            return;
+
+        try
+        {
+            var commands = new List<string> { "ping -n 2 127.0.0.1 >nul" };
+            foreach (string path in pathsToDelete)
+                commands.Add($"del /f /q \"{path}\" >nul 2>nul");
+            commands.Add($"rmdir \"{miryoDir}\" >nul 2>nul");
+
+            var psi = new ProcessStartInfo("cmd.exe", $"/c \"{string.Join(" & ", commands)}\"")
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardInput = false,
+                RedirectStandardOutput = false,
+                RedirectStandardError = false
+            };
+            using var _ = Process.Start(psi);
+        }
+        catch
+        {
+            // Best-effort post-exit cleanup on Windows.
+        }
+    }
+
+    /// <summary>
+    /// Spawns the relocated <c>miryo</c> executable with an inherited anonymous pipe handle so it can
+    /// delete locked original files (e.g., running <c>miryo.exe</c> on Windows) immediately after this process exits.
+    /// </summary>
+    private static void LaunchMovedCleanup(string targetExePath, IReadOnlyList<string> pathsToDelete)
+    {
+        try
+        {
+            if (!File.Exists(targetExePath) || pathsToDelete.Count == 0)
+                return;
+
+            using var pipeServer = new AnonymousPipeServerStream(PipeDirection.Out, HandleInheritability.Inheritable);
+            string clientHandle = pipeServer.GetClientHandleAsString();
+            var args = new List<string> { "cleanup-moved", "--pipe-handle", clientHandle };
+            foreach (string path in pathsToDelete)
+            {
+                args.Add("--delete");
+                args.Add(path);
+            }
+
+            var psi = MiryoConfiguration.CreateProcessStartInfo(targetExePath, args);
+            psi.CreateNoWindow = true;
+            using var proc = Process.Start(psi);
+            pipeServer.DisposeLocalCopyOfClientHandle();
+        }
+        catch
+        {
+            // Best-effort cleanup; the relocated binary is already in place.
+        }
+    }
+
+    /// <summary>
+    /// Internal helper invoked by a relocated <c>miryo</c> binary to remove original files once the
+    /// parent process exits and closes the inherited anonymous pipe handle.
+    /// </summary>
+    internal static int ExecuteCleanupMoved(string[] args)
+    {
+        string? pipeHandle = null;
+        var paths = new List<string>();
+
+        for (int i = 0; i < args.Length; i++)
+        {
+            switch (args[i])
+            {
+                case "--pipe-handle" when i + 1 < args.Length:
+                    pipeHandle = args[++i];
+                    break;
+                case "--delete" when i + 1 < args.Length:
+                    paths.Add(args[++i]);
+                    break;
+            }
+        }
+
+        if (string.IsNullOrWhiteSpace(pipeHandle) || paths.Count == 0)
+            return 0;
+
+        try
+        {
+            using var pipe = new AnonymousPipeClientStream(PipeDirection.In, pipeHandle);
+            _ = pipe.ReadByte();
+        }
+        catch
+        {
+            return 0;
+        }
+
+        foreach (string path in paths)
+        {
+            for (int attempt = 0; attempt < 20; attempt++)
+            {
+                try
+                {
+                    if (!File.Exists(path))
+                        break;
+                    File.Delete(path);
+                    break;
+                }
+                catch (IOException)
+                {
+                    System.Threading.Thread.Sleep(100);
+                }
+                catch (UnauthorizedAccessException)
+                {
+                    System.Threading.Thread.Sleep(100);
+                }
+            }
+        }
 
         return 0;
     }

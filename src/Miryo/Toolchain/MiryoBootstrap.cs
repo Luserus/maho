@@ -67,6 +67,30 @@ public static class MiryoBootstrap
         return Path.GetFullPath(AppContext.BaseDirectory);
     }
 
+    /// <summary>Returns <see langword="true"/> if a <c>miryo.config</c> exists at <paramref name="explicitConfigPath"/> or inside <paramref name="miryoDir"/>.</summary>
+    public static bool IsMiryoInitialized(string miryoDir, string? explicitConfigPath = null)
+    {
+        if (!string.IsNullOrWhiteSpace(explicitConfigPath))
+            return File.Exists(Path.GetFullPath(explicitConfigPath));
+
+        return !string.IsNullOrWhiteSpace(miryoDir) &&
+               File.Exists(Path.Combine(Path.GetFullPath(miryoDir), "miryo.config"));
+    }
+
+    /// <summary>Returns the default Miryo installation directory suggested when relocating the single-file bootstrapper.</summary>
+    public static string GetDefaultMiryoDirectory()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            if (!string.IsNullOrWhiteSpace(localAppData))
+                return Path.Combine(localAppData, "Miryo");
+        }
+
+        string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        return Path.Combine(string.IsNullOrWhiteSpace(home) ? Directory.GetCurrentDirectory() : home, ".miryo");
+    }
+
     /// <summary>Returns the default Maho SDK installation directory suggested during interactive setup.</summary>
     public static string GetDefaultSdkDirectory()
     {
@@ -79,6 +103,541 @@ public static class MiryoBootstrap
 
         string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         return Path.Combine(string.IsNullOrWhiteSpace(home) ? Directory.GetCurrentDirectory() : home, ".maho");
+    }
+
+    /// <summary>
+    /// Copies <c>miryo</c> (plus <c>miryo-update</c>, its companion manifest, and <c>miryo.config</c> when present)
+    /// from <paramref name="sourceDir"/> into <paramref name="targetDir"/>, preserving Unix execute permissions.
+    /// Removes the original files immediately when permitted by the OS, or reports locked running executables in
+    /// <see cref="MiryoRelocationResult.DeferredDeletePaths"/> for post-exit cleanup.
+    /// </summary>
+    public static MiryoRelocationResult RelocateMiryo(
+        string sourceDir,
+        string targetDir,
+        string? currentExePath = null,
+        string? configPath = null,
+        bool deleteOldFiles = true,
+        bool? isWindowsOverride = null)
+    {
+        string fullSource = Path.GetFullPath(sourceDir).TrimEnd('/', '\\');
+        string fullTarget = Path.GetFullPath(targetDir).TrimEnd('/', '\\');
+        bool isWindows = isWindowsOverride ?? OperatingSystem.IsWindows();
+        string exeExt = isWindows ? ".exe" : string.Empty;
+        string canonicalExeName = "miryo" + exeExt;
+
+        string? resolvedExe = !string.IsNullOrWhiteSpace(currentExePath) ? Path.GetFullPath(currentExePath) : Environment.ProcessPath;
+        bool isSameDir = string.Equals(fullSource, fullTarget, StringComparison.Ordinal);
+        bool needsRenameInPlace = isSameDir &&
+            !string.IsNullOrWhiteSpace(resolvedExe) &&
+            IsMiryoExecutableName(Path.GetFileNameWithoutExtension(resolvedExe)) &&
+            !string.Equals(Path.GetFileName(resolvedExe), canonicalExeName, StringComparison.Ordinal);
+
+        if (isSameDir && !needsRenameInPlace)
+        {
+            string existingConfig = Path.Combine(fullTarget, "miryo.config");
+            return new MiryoRelocationResult(
+                Moved: false,
+                TargetDir: fullTarget,
+                TargetExePath: currentExePath,
+                TargetConfigPath: File.Exists(existingConfig) ? existingConfig : null,
+                DeferredDeletePaths: []);
+        }
+
+        Directory.CreateDirectory(fullTarget);
+
+        var oldFilesToRemove = new List<string>();
+        string? copiedExePath = null;
+        string? copiedConfigPath = null;
+
+        // 1. Copy and normalize the running miryo* executable (e.g., miryo-linux-x64 -> miryo,
+        //    miryo-win-x64.exe -> miryo.exe); skip if hosted under dotnet.exe / dotnet during dev/tests.
+        string targetExe = Path.Combine(fullTarget, canonicalExeName);
+        if (!string.IsNullOrWhiteSpace(resolvedExe) && File.Exists(resolvedExe))
+        {
+            string exeBaseName = Path.GetFileNameWithoutExtension(resolvedExe);
+            if (IsMiryoExecutableName(exeBaseName))
+            {
+                if (!string.Equals(resolvedExe, targetExe, StringComparison.Ordinal))
+                {
+                    CopyFileWithMode(resolvedExe, targetExe, isWindows);
+                    oldFilesToRemove.Add(resolvedExe);
+                }
+                copiedExePath = targetExe;
+            }
+        }
+        else if (!isSameDir)
+        {
+            string candidateExe = Path.Combine(fullSource, canonicalExeName);
+            if (File.Exists(candidateExe))
+            {
+                CopyFileWithMode(candidateExe, targetExe, isWindows);
+                copiedExePath = targetExe;
+                oldFilesToRemove.Add(candidateExe);
+            }
+        }
+
+        // 2. Copy miryo-update (and its manifest.json only when miryo-update is co-located) if present.
+        if (!isSameDir)
+        {
+            string updaterSource = Path.Combine(fullSource, "miryo-update" + exeExt);
+            if (File.Exists(updaterSource))
+            {
+                string updaterTarget = Path.Combine(fullTarget, Path.GetFileName(updaterSource));
+                CopyFileWithMode(updaterSource, updaterTarget, isWindows);
+                oldFilesToRemove.Add(updaterSource);
+
+                string manifestSource = Path.Combine(fullSource, "manifest.json");
+                if (File.Exists(manifestSource))
+                {
+                    string manifestTarget = Path.Combine(fullTarget, "manifest.json");
+                    CopyFileWithMode(manifestSource, manifestTarget, isWindows);
+                    oldFilesToRemove.Add(manifestSource);
+                }
+            }
+
+            // 3. Copy miryo.config if present in sourceDir (or explicitly specified inside sourceDir).
+            string sourceConfig = !string.IsNullOrWhiteSpace(configPath)
+                ? Path.GetFullPath(configPath)
+                : Path.Combine(fullSource, "miryo.config");
+            if (File.Exists(sourceConfig))
+            {
+                string targetConfig = Path.Combine(fullTarget, "miryo.config");
+                if (!string.Equals(sourceConfig, targetConfig, StringComparison.Ordinal))
+                {
+                    CopyFileWithMode(sourceConfig, targetConfig, isWindows);
+                    copiedConfigPath = targetConfig;
+                    if (string.Equals(Path.GetDirectoryName(sourceConfig)?.TrimEnd('/', '\\'), fullSource, StringComparison.Ordinal))
+                        oldFilesToRemove.Add(sourceConfig);
+                }
+                else
+                {
+                    copiedConfigPath = targetConfig;
+                }
+            }
+        }
+        else
+        {
+            string existingConfig = Path.Combine(fullTarget, "miryo.config");
+            if (File.Exists(existingConfig))
+                copiedConfigPath = existingConfig;
+        }
+
+        // 4. Delete originals. Never delete sourceDir itself (it may be ~/Downloads or a shared folder).
+        var deferredDeletes = new List<string>();
+        if (deleteOldFiles)
+        {
+            foreach (string oldFile in oldFilesToRemove)
+            {
+                if (!File.Exists(oldFile))
+                    continue;
+
+                bool isRunningExe = isWindows &&
+                    !string.IsNullOrWhiteSpace(resolvedExe) &&
+                    string.Equals(Path.GetFullPath(oldFile), Path.GetFullPath(resolvedExe), StringComparison.OrdinalIgnoreCase);
+
+                if (isRunningExe)
+                {
+                    deferredDeletes.Add(oldFile);
+                    continue;
+                }
+
+                try
+                {
+                    File.Delete(oldFile);
+                }
+                catch (IOException)
+                {
+                    deferredDeletes.Add(oldFile);
+                }
+                catch (UnauthorizedAccessException)
+                {
+                    deferredDeletes.Add(oldFile);
+                }
+            }
+        }
+
+        return new MiryoRelocationResult(
+            Moved: true,
+            TargetDir: fullTarget,
+            TargetExePath: copiedExePath,
+            TargetConfigPath: copiedConfigPath,
+            DeferredDeletePaths: deferredDeletes);
+    }
+
+    /// <summary>Returns <see langword="true"/> if <paramref name="dir"/> appears to contain an existing Maho SDK layout.</summary>
+    public static bool HasMahoSdkLayout(string dir)
+    {
+        if (!Directory.Exists(dir))
+            return false;
+
+        if (File.Exists(Path.Combine(dir, "server", "manifest.json")) ||
+            File.Exists(Path.Combine(dir, "manifest.json")))
+        {
+            return true;
+        }
+
+        int markerDirs = 0;
+        if (Directory.Exists(Path.Combine(dir, "tools"))) markerDirs++;
+        if (Directory.Exists(Path.Combine(dir, "compiler"))) markerDirs++;
+        if (Directory.Exists(Path.Combine(dir, "server"))) markerDirs++;
+        if (Directory.Exists(Path.Combine(dir, "shims"))) markerDirs++;
+        return markerDirs >= 2;
+    }
+
+    /// <summary>Returns <see langword="true"/> if <paramref name="dir"/> appears to contain an existing Miryo installation.</summary>
+    public static bool HasMiryoLayout(string dir)
+    {
+        if (!Directory.Exists(dir))
+            return false;
+
+        if (File.Exists(Path.Combine(dir, "miryo")) ||
+            File.Exists(Path.Combine(dir, "miryo.exe")) ||
+            File.Exists(Path.Combine(dir, "miryo.config")) ||
+            File.Exists(Path.Combine(dir, "miryo-update")) ||
+            File.Exists(Path.Combine(dir, "miryo-update.exe")))
+        {
+            return true;
+        }
+
+        foreach (string file in Directory.EnumerateFiles(dir, "miryo-*"))
+        {
+            if (IsMiryoExecutableName(Path.GetFileNameWithoutExtension(file)))
+                return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Removes known Maho SDK layout entries (<c>tools</c>, <c>compiler</c>, <c>server</c>, <c>shims</c>, <c>manifest.json</c>)
+    /// from <paramref name="sdkRoot"/> and deletes <paramref name="sdkRoot"/> itself only if it is empty afterward.
+    /// </summary>
+    public static MiryoCleanupResult CleanupSdkDirectory(string sdkRoot)
+    {
+        string fullRoot = Path.GetFullPath(sdkRoot).TrimEnd('/', '\\');
+        var removed = new List<string>();
+        var deferred = new List<string>();
+        if (!Directory.Exists(fullRoot))
+            return new MiryoCleanupResult(removed, deferred, RemovedDirectory: false);
+
+        string nestedMaho = Path.Combine(fullRoot, "maho");
+        string layoutRoot = Directory.Exists(nestedMaho) ? nestedMaho : fullRoot;
+
+        foreach (string subDir in new[] { "tools", "compiler", "server", "shims" })
+        {
+            string path = Path.Combine(layoutRoot, subDir);
+            if (!Directory.Exists(path))
+                continue;
+            try
+            {
+                Directory.Delete(path, recursive: true);
+                removed.Add(path);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                deferred.Add(path);
+            }
+        }
+
+        string manifestPath = Path.Combine(layoutRoot, "manifest.json");
+        if (File.Exists(manifestPath))
+        {
+            try
+            {
+                File.Delete(manifestPath);
+                removed.Add(manifestPath);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                deferred.Add(manifestPath);
+            }
+        }
+
+        if (!string.Equals(layoutRoot, fullRoot, StringComparison.Ordinal))
+            TryDeleteIfEmpty(layoutRoot, removed);
+
+        bool removedRoot = TryDeleteIfEmpty(fullRoot, removed);
+        return new MiryoCleanupResult(removed, deferred, removedRoot);
+    }
+
+    /// <summary>
+    /// Removes known Miryo files from <paramref name="miryoDir"/> (never deleting unrelated files or <c>dotnet</c>)
+    /// and deletes <paramref name="miryoDir"/> itself only if it is empty afterward. On Windows, a locked running
+    /// <c>miryo*.exe</c> is returned in <see cref="MiryoCleanupResult.DeferredDeletePaths"/> for post-exit removal.
+    /// </summary>
+    public static MiryoCleanupResult CleanupMiryoDirectory(
+        string miryoDir,
+        string? currentExePath = null,
+        bool? isWindowsOverride = null)
+    {
+        string fullDir = Path.GetFullPath(miryoDir).TrimEnd('/', '\\');
+        bool isWindows = isWindowsOverride ?? OperatingSystem.IsWindows();
+        var removed = new List<string>();
+        var deferred = new List<string>();
+        if (!Directory.Exists(fullDir))
+            return new MiryoCleanupResult(removed, deferred, RemovedDirectory: false);
+
+        string exeExt = isWindows ? ".exe" : string.Empty;
+        string? resolvedExe = !string.IsNullOrWhiteSpace(currentExePath) ? Path.GetFullPath(currentExePath) : Environment.ProcessPath;
+
+        var candidates = new HashSet<string>(StringComparer.Ordinal);
+        bool hasUpdater = File.Exists(Path.Combine(fullDir, "miryo-update" + exeExt));
+        foreach (string name in new[] { "miryo", "miryo.exe", "miryo-update", "miryo-update.exe", "miryo.config" })
+        {
+            string p = Path.Combine(fullDir, name);
+            if (File.Exists(p))
+                candidates.Add(p);
+        }
+
+        if (hasUpdater)
+        {
+            string manifestPath = Path.Combine(fullDir, "manifest.json");
+            if (File.Exists(manifestPath))
+                candidates.Add(manifestPath);
+        }
+
+        foreach (string file in Directory.EnumerateFiles(fullDir, "miryo-*"))
+        {
+            if (IsMiryoExecutableName(Path.GetFileNameWithoutExtension(file)))
+                candidates.Add(Path.GetFullPath(file));
+        }
+
+        foreach (string file in candidates)
+        {
+            bool isRunningExe = isWindows &&
+                !string.IsNullOrWhiteSpace(resolvedExe) &&
+                string.Equals(Path.GetFullPath(file), resolvedExe, StringComparison.OrdinalIgnoreCase);
+
+            if (isRunningExe)
+            {
+                deferred.Add(file);
+                continue;
+            }
+
+            try
+            {
+                File.Delete(file);
+                removed.Add(file);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                deferred.Add(file);
+            }
+        }
+
+        bool removedDir = TryDeleteIfEmpty(fullDir, removed);
+        return new MiryoCleanupResult(removed, deferred, removedDir);
+    }
+
+    private static bool TryDeleteIfEmpty(string dir, List<string> removed)
+    {
+        try
+        {
+            if (Directory.Exists(dir) && !Directory.EnumerateFileSystemEntries(dir).Any())
+            {
+                Directory.Delete(dir, recursive: false);
+                removed.Add(dir);
+                return true;
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+        }
+        return false;
+    }
+
+    private static bool IsMiryoExecutableName(string baseName) =>
+        string.Equals(baseName, "miryo", StringComparison.OrdinalIgnoreCase) ||
+        (baseName.StartsWith("miryo-", StringComparison.OrdinalIgnoreCase) &&
+         !string.Equals(baseName, "miryo-update", StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>
+    /// Ensures <c>miryo-update</c> is installed directly inside <paramref name="miryoDir"/> by downloading/building it
+    /// from the configured repository if missing. Failures are non-fatal and return <see langword="false"/>.
+    /// </summary>
+    public static bool EnsureMiryoUpdaterInstalled(
+        string miryoDir,
+        MiryoConfiguration config,
+        IToolchainRepository repository,
+        TextWriter? stdout = null,
+        string? platformRid = null)
+    {
+        if (string.IsNullOrWhiteSpace(miryoDir))
+            return false;
+
+        string fullMiryoDir = Path.GetFullPath(miryoDir);
+        string exeExt = OperatingSystem.IsWindows() ? ".exe" : string.Empty;
+        string updaterPath = Path.Combine(fullMiryoDir, "miryo-update" + exeExt);
+        if (File.Exists(updaterPath))
+            return true;
+
+        var repoSources = config.ResolveRepositorySources();
+        if (repoSources.Count == 0)
+            return false;
+
+        try
+        {
+            var res = repository.Install(new ToolchainInstallRequest(
+                ComponentOrBundle: "miryo-update",
+                SourceUrlOrPath: repoSources[0],
+                DestinationRoot: fullMiryoDir,
+                PlatformRid: platformRid,
+                VerifyChecksums: config.GetBool("toolchain", "verify_checksums", defaultValue: true),
+                IncludeDependencies: false,
+                AdditionalSources: repoSources.Skip(1).ToList(),
+                FlatMiryoLayout: true), stdout);
+
+            if (res.Success && File.Exists(updaterPath))
+            {
+                stdout?.WriteLine($"Installed 'miryo-update' into '{fullMiryoDir}'.");
+                return true;
+            }
+        }
+        catch
+        {
+            // Best-effort helper installation; never fail the primary command if offline or unavailable.
+        }
+
+        return File.Exists(updaterPath);
+    }
+
+    /// <summary>
+    /// Queries the configured GitHub Releases repository for the latest release version (best-effort, short timeout).
+    /// Returns the version string without a leading <c>v</c>, or <see langword="null"/> if unavailable.
+    /// </summary>
+    public static string? CheckLatestReleaseVersion(
+        MiryoConfiguration config,
+        HttpMessageInvoker? httpOverride = null)
+    {
+        var repoSources = config.ResolveRepositorySources();
+        if (repoSources.Count == 0)
+            return null;
+
+        string? apiUrl = null;
+        foreach (string src in repoSources)
+        {
+            if (ToolchainRepository.TryParseGitHubReleasesUrl(src, out string owner, out string repo, out _))
+            {
+                apiUrl = $"https://api.github.com/repos/{owner}/{repo}/releases/latest";
+                break;
+            }
+        }
+
+        if (apiUrl is null)
+            return null;
+
+        try
+        {
+            using var cts = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(5));
+            var invoker = httpOverride ?? SharedHttpClient;
+            using var req = new HttpRequestMessage(HttpMethod.Get, apiUrl);
+            req.Headers.Accept.ParseAdd("application/vnd.github+json");
+            using var resp = invoker.SendAsync(req, cts.Token).GetAwaiter().GetResult();
+            if (!resp.IsSuccessStatusCode)
+                return null;
+
+            string json = resp.Content.ReadAsStringAsync(cts.Token).GetAwaiter().GetResult();
+            using var doc = System.Text.Json.JsonDocument.Parse(json);
+            if (doc.RootElement.TryGetProperty("tag_name", out var tagElem) && tagElem.ValueKind == System.Text.Json.JsonValueKind.String)
+            {
+                string? tag = tagElem.GetString()?.Trim();
+                if (!string.IsNullOrWhiteSpace(tag))
+                    return tag.TrimStart('v', 'V');
+            }
+        }
+        catch
+        {
+            // Non-fatal network / parse failure during background update check.
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// Returns a user-facing hint when a newer release exists than <paramref name="currentVersion"/>,
+    /// or <see langword="null"/> if already up to date or unable to check.
+    /// </summary>
+    public static string? FormatUpdateHintIfAvailable(
+        string currentVersion,
+        MiryoConfiguration config,
+        HttpMessageInvoker? httpOverride = null)
+    {
+        string? latest = CheckLatestReleaseVersion(config, httpOverride);
+        if (string.IsNullOrWhiteSpace(latest) || !IsNewerVersion(latest, currentVersion))
+            return null;
+
+        string cleanCurrent = currentVersion.Trim().TrimStart('v', 'V');
+        return $"hint: A newer version (v{latest}) is available (current: v{cleanCurrent}). Run 'miryo update' to update.";
+    }
+
+    /// <summary>Returns <see langword="true"/> if <paramref name="candidate"/> is strictly newer than <paramref name="current"/> using SemVer-style comparison.</summary>
+    public static bool IsNewerVersion(string candidate, string current)
+    {
+        var (candCore, candPre) = SplitVersionParts(candidate);
+        var (curCore, curPre) = SplitVersionParts(current);
+        if (candCore is null || curCore is null)
+            return false;
+
+        int maxLen = Math.Max(candCore.Length, curCore.Length);
+        for (int i = 0; i < maxLen; i++)
+        {
+            int c1 = i < candCore.Length ? candCore[i] : 0;
+            int c2 = i < curCore.Length ? curCore[i] : 0;
+            if (c1 != c2)
+                return c1 > c2;
+        }
+
+        bool candHasPre = !string.IsNullOrEmpty(candPre);
+        bool curHasPre = !string.IsNullOrEmpty(curPre);
+        if (candHasPre != curHasPre)
+            return !candHasPre; // Stable release > prerelease of the same core version.
+        if (candHasPre)
+            return string.Compare(candPre, curPre, StringComparison.OrdinalIgnoreCase) > 0;
+        return false;
+    }
+
+    private static (int[]? Core, string? PreRelease) SplitVersionParts(string version)
+    {
+        if (string.IsNullOrWhiteSpace(version))
+            return (null, null);
+
+        string cleaned = version.Trim().TrimStart('v', 'V');
+        int plusIdx = cleaned.IndexOf('+');
+        if (plusIdx >= 0)
+            cleaned = cleaned[..plusIdx];
+
+        int dashIdx = cleaned.IndexOf('-');
+        string coreText = dashIdx >= 0 ? cleaned[..dashIdx] : cleaned;
+        string? pre = dashIdx >= 0 ? cleaned[(dashIdx + 1)..] : null;
+
+        string[] segs = coreText.Split('.', StringSplitOptions.RemoveEmptyEntries);
+        if (segs.Length == 0)
+            return (null, null);
+
+        var nums = new int[segs.Length];
+        for (int i = 0; i < segs.Length; i++)
+        {
+            if (!int.TryParse(segs[i], out nums[i]) || nums[i] < 0)
+                return (null, null);
+        }
+
+        return (nums, pre);
+    }
+
+    private static void CopyFileWithMode(string sourcePath, string destinationPath, bool isWindows)
+    {
+        File.Copy(sourcePath, destinationPath, overwrite: true);
+        if (!isWindows && !OperatingSystem.IsWindows())
+        {
+            try
+            {
+                File.SetUnixFileMode(destinationPath, File.GetUnixFileMode(sourcePath));
+            }
+            catch
+            {
+                // Best-effort mode preservation on filesystems that don't expose POSIX modes.
+            }
+        }
     }
 
     /// <summary>Downloads (or reads from disk) and validates a <c>miryo.config</c> document.</summary>
@@ -180,6 +739,28 @@ public static class MiryoBootstrap
         File.WriteAllLines(configPath, lines);
     }
 }
+
+/// <summary>Outcome of relocating <c>miryo</c> and its companion files into a new directory.</summary>
+/// <param name="Moved">Whether files were copied into a different destination directory.</param>
+/// <param name="TargetDir">Resolved destination directory.</param>
+/// <param name="TargetExePath">Path to the relocated <c>miryo</c> executable, if one was copied.</param>
+/// <param name="TargetConfigPath">Path to the relocated <c>miryo.config</c>, if one was present.</param>
+/// <param name="DeferredDeletePaths">Original file paths that could not be removed while running and require post-exit cleanup.</param>
+public sealed record MiryoRelocationResult(
+    bool Moved,
+    string TargetDir,
+    string? TargetExePath,
+    string? TargetConfigPath,
+    IReadOnlyList<string> DeferredDeletePaths);
+
+/// <summary>Outcome of cleaning up a Maho SDK or Miryo directory.</summary>
+/// <param name="RemovedPaths">Files or directories that were deleted immediately.</param>
+/// <param name="DeferredDeletePaths">Files or directories that could not be removed immediately (e.g., locked executable on Windows).</param>
+/// <param name="RemovedDirectory">Whether the root directory itself was empty and deleted.</param>
+public sealed record MiryoCleanupResult(
+    IReadOnlyList<string> RemovedPaths,
+    IReadOnlyList<string> DeferredDeletePaths,
+    bool RemovedDirectory);
 
 /// <summary>
 /// Manages idempotent, reversible user-level <c>PATH</c> and environment variable updates for

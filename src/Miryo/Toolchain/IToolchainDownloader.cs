@@ -22,7 +22,8 @@ public sealed record ToolchainInstallRequest(
     bool IncludeDependencies = true,
     bool Force = false,
     IReadOnlyList<string>? AdditionalSources = null,
-    bool FlatSdkLayout = false)
+    bool FlatSdkLayout = false,
+    bool FlatMiryoLayout = false)
 {
     /// <summary> Ordered, deduplicated list of all repository sources to search. </summary>
     public IReadOnlyList<string> AllSources

@@ -57,7 +57,18 @@ public static partial class MiryoCommandLine
     /// <param name="stdout">Writer for standard output.</param>
     /// <param name="stderr">Writer for standard error diagnostics.</param>
     /// <returns>The process exit code.</returns>
-    public static int Run(string[] args, TextWriter stdout, TextWriter stderr)
+    public static int Run(string[] args, TextWriter stdout, TextWriter stderr) =>
+        RunInternal(args, stdout, stderr, stdin: null, httpOverride: null, homeDirOverride: null, currentExeOverride: null);
+
+    internal static int RunInternal(
+        string[] args,
+        TextWriter stdout,
+        TextWriter stderr,
+        TextReader? stdin,
+        System.Net.Http.HttpMessageInvoker? httpOverride,
+        string? homeDirOverride,
+        string? currentExeOverride,
+        Toolchain.IToolchainRepository? repository = null)
     {
         if (args.Length == 0)
         {
@@ -86,6 +97,65 @@ public static partial class MiryoCommandLine
             return 1;
         }
 
+        bool isInteractive = stdin is not null ||
+            (!Console.IsInputRedirected && !Console.IsOutputRedirected && ReferenceEquals(stdout, Console.Out));
+        string miryoDir = !string.IsNullOrWhiteSpace(currentExeOverride)
+            ? Path.GetDirectoryName(Path.GetFullPath(currentExeOverride))!
+            : MiryoBootstrap.GetMiryoInstallDirectory();
+
+        if (ShouldPromptForInit(invocation, preloadedConfig, explicitConfigPath, miryoDir, isInteractive))
+        {
+            bool useColors = ShouldUseColors(invocation.ColorMode);
+            TextReader inputReader = stdin ?? Console.In;
+            stdout.WriteLine($"Miryo is not initialized yet (no miryo.config found in '{miryoDir}').");
+            bool proceed = PromptYesNo(inputReader, stdout, "Do you want to proceed with initialization?", defaultYes: true);
+            stdout.WriteLine();
+            if (!proceed)
+            {
+                stdout.WriteLine("Initialization skipped. Run 'miryo init' when you are ready.");
+                return 0;
+            }
+
+            var initResult = RunInitCore(
+                configUrl: null,
+                explicitConfigPath: explicitConfigPath,
+                explicitDestDir: null,
+                modifyPath: null,
+                assumeYes: false,
+                force: false,
+                useColors: useColors,
+                isInteractive: true,
+                inputReader: inputReader,
+                stdout: stdout,
+                stderr: stderr,
+                repository: repository,
+                httpOverride: httpOverride,
+                homeDirOverride: homeDirOverride,
+                currentExeOverride: currentExeOverride,
+                allowRelocation: true);
+
+            if (initResult.ExitCode != 0)
+                return initResult.ExitCode;
+
+            stdout.WriteLine();
+            if (!string.IsNullOrWhiteSpace(initResult.ConfigPath) && File.Exists(initResult.ConfigPath))
+            {
+                preloadedConfig = MiryoConfiguration.Load(initResult.ConfigPath);
+                toolchain = new LocalToolchainManager(config: preloadedConfig);
+                if (string.IsNullOrWhiteSpace(explicitConfigPath))
+                {
+                    invocation = new MiryoInvocation(
+                        invocation.Command,
+                        invocation.Properties,
+                        [.. invocation.Arguments, "--config", initResult.ConfigPath],
+                        invocation.TargetVersion,
+                        invocation.ColorMode,
+                        invocation.RelativePaths,
+                        invocation.OptionError);
+                }
+            }
+        }
+
         switch (invocation.Command)
         {
             case "-h" or "--help" or "help":
@@ -95,6 +165,9 @@ public static partial class MiryoCommandLine
             case "-v" or "--version" or "version":
                 stdout.WriteLine(VersionString);
                 return 0;
+
+            case "init":
+                return ExecuteInit(invocation, stdout, stderr, repository, stdin, httpOverride, homeDirOverride, currentExeOverride);
 
             case "compile":
                 return ExecuteCompile(invocation, toolchain, stdout, stderr);
@@ -120,6 +193,9 @@ public static partial class MiryoCommandLine
             case "update":
                 return ExecuteUpdate(invocation, toolchain, stdout, stderr);
 
+            case "uninstall":
+                return ExecuteUninstall(invocation, toolchain, stdout, stderr);
+
             case "new":
                 return ExecuteNew(invocation.Arguments, stdout, stderr, invocation);
 
@@ -135,6 +211,9 @@ public static partial class MiryoCommandLine
             case "resolve-context":
                 return ExecuteResolveContext(invocation.Arguments, invocation.TargetVersion, stdout);
 
+            case "cleanup-moved":
+                return ExecuteCleanupMoved(invocation.Arguments);
+
             default:
                 bool useColors = ShouldUseColors(invocation.ColorMode);
 
@@ -148,6 +227,37 @@ public static partial class MiryoCommandLine
 
                 return 1;
         }
+    }
+
+    private static bool ShouldPromptForInit(
+        MiryoInvocation invocation,
+        MiryoConfiguration? preloadedConfig,
+        string? explicitConfigPath,
+        string miryoDir,
+        bool isInteractive)
+    {
+        if (!isInteractive)
+            return false;
+
+        if (invocation.Command is "-h" or "--help" or "help" or "-v" or "--version" or "version" or "init" or "uninstall" or "cleanup-moved" or "resolve-context")
+            return false;
+
+        if (invocation.Arguments.Any(a => a is "-h" or "--help"))
+            return false;
+
+        if (string.Equals(invocation.Command, "ls", StringComparison.Ordinal) &&
+            invocation.Arguments.Contains("--stdio", StringComparer.Ordinal))
+        {
+            return false;
+        }
+
+        if (!string.IsNullOrWhiteSpace(explicitConfigPath))
+            return false;
+
+        if (preloadedConfig?.IsLoadedFromDisk == true)
+            return false;
+
+        return !MiryoBootstrap.IsMiryoInitialized(miryoDir, explicitConfigPath);
     }
 
     /// <summary> Extracts the value of a named CLI option from <paramref name="args"/> in <c>--opt val</c> or <c>--opt=val</c> form. </summary>
@@ -182,10 +292,6 @@ public static partial class MiryoCommandLine
 
             switch (arg)
             {
-                case "--bin":
-                case "--lib":
-                    stderr.WriteLine($"{FormatError("error", useColors)}: options '--bin' and '--lib' have been removed. Use 'miryo new bin <Name>' or 'miryo new lib <Name>'.");
-                    return 1;
                 case "--root":
                     isRoot = true;
                     break;
@@ -925,9 +1031,11 @@ public static partial class MiryoCommandLine
         writer.WriteLine("  run [path]               Build and execute the program");
         writer.WriteLine("  test [path]              Run test suite for project or directory");
         writer.WriteLine("  ls [options]             Start LSP (--stdio) or query language server via maho-server");
+        writer.WriteLine("  init [options]           Initialize Miryo (move binary, fetch config, install updater, set PATH)");
         writer.WriteLine("  sdk [sub]                Manage Maho SDK installation (install, list, update, uninstall, use, doctor)");
         writer.WriteLine("  config refresh           Download or refresh miryo.config from the bootstrap URL");
         writer.WriteLine("  update [options]         Self-update miryo toolchain manager");
+        writer.WriteLine("  uninstall [options]      Uninstall miryo (optionally purge SDK and PATH entries)");
         writer.WriteLine("  clean [path]             Remove build artifact directories (target/, bin/, obj/)");
         writer.WriteLine("  compiler-server shutdown Stop all compiler daemons owned by this user");
         writer.WriteLine();
@@ -985,26 +1093,28 @@ public static partial class MiryoCommandLine
         writer.WriteLine();
         writer.WriteLine("Subcommands:");
         writer.WriteLine("  list [--available]       List installed SDK versions or available repository packages");
-        writer.WriteLine("  install [comp|sdk|all]   Interactively bootstrap config, install Maho SDK, and update PATH/env");
+        writer.WriteLine("  install [comp|sdk|all]   Install Maho SDK and optionally update MAHO_HOME/PATH");
         writer.WriteLine("  update [comp|sdk|all]    Update installed SDK component(s) or bundle from repository");
-        writer.WriteLine("  uninstall <comp|all>     Remove installed SDK component(s) (pass --remove-path to clean PATH/env)");
+        writer.WriteLine("  uninstall [comp|all]     Remove installed SDK component(s) (defaults to active --version)");
         writer.WriteLine("  use <version>            Switch active SDK version and update shims");
         writer.WriteLine("  doctor                   Inspect and verify Miryo, SDK paths, and external tools");
         writer.WriteLine("  update-shims             Regenerate shims for the active or target version");
         writer.WriteLine();
         writer.WriteLine("Options:");
         writer.WriteLine("  --from, --repo <src>     Repository URL or local path (default from miryo.config)");
-        writer.WriteLine("  --config-url <url|path>  Override bootstrap URL used to download missing miryo.config");
+        writer.WriteLine("  --config-url <url|path>  Override bootstrap URL used to download miryo.config");
         writer.WriteLine("  --to, --dest <dir>       Target SDK directory (skips directory prompt)");
         writer.WriteLine("  --version <ver>          Target package or SDK version");
+        writer.WriteLine("  --version-all            With 'update' or 'uninstall', apply to every installed version");
         writer.WriteLine("  --platform <rid>         Target platform RID (e.g. linux-x64, win-x64)");
         writer.WriteLine("  --build-from-source      Force building from toolchain.build.json source manifest");
-        writer.WriteLine("  --modify-path            Automatically update PATH and MIRYO_HOME/MAHO_HOME without prompting");
+        writer.WriteLine("  --modify-path            Automatically update MAHO_HOME and PATH without prompting");
         writer.WriteLine("  --no-modify-path         Skip updating PATH and environment variables");
         writer.WriteLine("  -y, --yes                Accept defaults non-interactively");
         writer.WriteLine("  --no-deps                Skip installing component dependencies");
         writer.WriteLine("  --force                  Overwrite existing config/components");
-        writer.WriteLine("  --remove-path            With 'uninstall', remove MIRYO_HOME/MAHO_HOME/PATH entries");
+        writer.WriteLine("  --remove-path            With 'uninstall', remove MAHO_HOME/PATH entries");
+        writer.WriteLine("  --cleanup                With 'uninstall', remove MAHO_HOME/PATH and clean the SDK directory");
         writer.WriteLine("  --config <path>          Specify manager configuration file");
         writer.WriteLine("  --color <mode>           Control ANSI colored output (auto, always, never)");
         writer.WriteLine("  -h, --help               Show this help text");

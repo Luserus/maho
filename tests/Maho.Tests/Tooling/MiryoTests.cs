@@ -525,12 +525,12 @@ public sealed class MiryoTests
 
         int exit1 = MiryoCommandLine.Run(["new", "--bin", "MyApp", "--color", "never"], swOut, swErr);
         Assert.Equal(1, exit1);
-        Assert.Contains("have been removed", swErr.ToString());
+        Assert.Contains("unknown option '--bin'", swErr.ToString());
 
         swErr.GetStringBuilder().Clear();
         int exit2 = MiryoCommandLine.Run(["new", "--lib", "MyLib", "--color", "never"], swOut, swErr);
         Assert.Equal(1, exit2);
-        Assert.Contains("miryo new lib", swErr.ToString());
+        Assert.Contains("unknown option '--lib'", swErr.ToString());
     }
 
     [Fact]

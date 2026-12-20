@@ -10,7 +10,7 @@
 
 | Command | Description |
 |---|---|
-| `miryo new [--bin\|--lib] [options] <name>` | Scaffolds a new project (`.mhpr`, source template, optional `.gitignore`). |
+| `miryo new <bin\|lib\|workspace> [name] [options]` | Scaffolds a new project (`.mhpr`, source template, optional `.gitignore`) or workspace (`.mrws`). |
 | `miryo new workspace <name>` | Scaffolds a new `.mrws` workspace. |
 | `miryo build [options] [path]` | Builds or checks a `.mhpr` project, `.mrws` workspace, or source directory. |
 | `miryo run [build-options] [path] [-- [args...]]` | Builds the target project and invokes execution (currently reports lowering/execution not yet implemented). |
