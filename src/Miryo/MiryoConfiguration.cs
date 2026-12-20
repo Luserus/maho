@@ -201,6 +201,16 @@ public sealed class MiryoConfiguration
         };
     }
 
+    /// <summary>Evaluates the entry in <paramref name="section"/> and <paramref name="key"/> as an integer, falling back to <paramref name="defaultValue"/>.</summary>
+    public int GetInt(string section, string key, int defaultValue = 0)
+    {
+        string? raw = GetString(section, key);
+        if (string.IsNullOrWhiteSpace(raw))
+            return defaultValue;
+
+        return int.TryParse(raw.Trim(), out int parsed) ? parsed : defaultValue;
+    }
+
     /// <summary>
     /// Resolves the configured toolchain root directory (if any) from [toolchain] toolchain_root
     /// or the configured environment variable named in toolchain_root_env.
@@ -906,6 +916,14 @@ public sealed class MiryoConfiguration
                     return new ConfigValue.StringLiteral(ParseMultilineStringLiteral());
 
                 return new ConfigValue.StringLiteral(ParseStringLiteral());
+            }
+
+            if (char.IsDigit(ch))
+            {
+                int start = current;
+                while (!IsAtEnd && char.IsDigit(text[current]))
+                    current++;
+                return new ConfigValue.StringLiteral(text[start..current]);
             }
 
             if (char.IsLetter(ch) || ch == '_')

@@ -254,6 +254,9 @@ allow_colocated_tool_binaries = false
 default_url = "https://github.com/Luserus/maho/releases"
 github = "https://github.com/Luserus/maho/releases"
 
+[network]
+max_retries = 3
+
 [tools]
 mahoc = ["../maho/tools/$layoutVersion/mahoc", "../maho/shims/mahoc", "mahoc"]
 mahoc_server = ["../maho/tools/$layoutVersion/maho-server", "../maho/shims/maho-server", "maho-server"]
@@ -350,6 +353,9 @@ allow_colocated_tool_binaries = false
 [repositories]
 default_url = "https://github.com/Luserus/maho/releases"
 github = "https://github.com/Luserus/maho/releases"
+
+[network]
+max_retries = 3
 
 [tools]
 mahoc = [

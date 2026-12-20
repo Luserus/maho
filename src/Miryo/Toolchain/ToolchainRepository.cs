@@ -144,6 +144,7 @@ public sealed class ToolchainRepository : IToolchainRepository
     /// <inheritdoc />
     public ToolchainInstallResult Install(ToolchainInstallRequest request, TextWriter? progressOutput = null)
     {
+        int maxRetries = Math.Max(0, request.MaxRetries);
         string rid = string.IsNullOrWhiteSpace(request.PlatformRid)
             ? MiryoConfiguration.GetHostRid()
             : request.PlatformRid;
@@ -171,7 +172,7 @@ public sealed class ToolchainRepository : IToolchainRepository
             {
                 try
                 {
-                    var resolved = ResolveSource(src, request.RequestedVersion, request.ForceBuildFromSource, progressOutput, channel);
+                    var resolved = ResolveSource(src, request.RequestedVersion, request.ForceBuildFromSource, progressOutput, channel, maxRetries);
                     resolvedSources.Add((src, resolved));
                 }
                 catch (Exception ex)
@@ -414,7 +415,7 @@ public sealed class ToolchainRepository : IToolchainRepository
                         fileName = $"{pkg.Id}.tar.gz";
 
                     string downloadPath = Path.Combine(stagingRoot, fileName);
-                    DownloadFile(artifactUrl, downloadPath);
+                    DownloadFile(artifactUrl, downloadPath, request.MaxRetries, progress);
 
                     if (request.VerifyChecksums && !string.IsNullOrWhiteSpace(artifact.Sha256))
                         VerifySha256(downloadPath, artifact.Sha256);
@@ -648,7 +649,8 @@ public sealed class ToolchainRepository : IToolchainRepository
         string? requestedVersion,
         bool forceBuildFromSource,
         TextWriter? progressOutput,
-        ReleaseChannel channel = ReleaseChannel.Stable)
+        ReleaseChannel channel = ReleaseChannel.Stable,
+        int maxRetries = MiryoBootstrap.DefaultMaxRetries)
     {
         var cleanupDirs = new List<string>();
 
@@ -667,7 +669,7 @@ public sealed class ToolchainRepository : IToolchainRepository
             {
                 string apiUrl = $"https://api.github.com/repos/{owner}/{repo}/releases/tags/{effectiveTag}";
                 progressOutput?.WriteLine($"Querying release metadata from {apiUrl}...");
-                string releaseJson = DownloadString(apiUrl);
+                string releaseJson = DownloadString(apiUrl, maxRetries, progressOutput);
                 using var doc = JsonDocument.Parse(releaseJson);
                 var root = doc.RootElement;
 
@@ -700,7 +702,7 @@ public sealed class ToolchainRepository : IToolchainRepository
                     ? $"https://api.github.com/repos/{owner}/{repo}/releases/latest"
                     : $"https://api.github.com/repos/{owner}/{repo}/releases?per_page=30";
                 progressOutput?.WriteLine($"Querying {MiryoBootstrap.FormatChannelName(channel)} release metadata from {apiUrl}...");
-                var rel = MiryoBootstrap.ResolveLatestGitHubRelease(owner, repo, channel, httpOverride, timeoutSeconds: 30);
+                var rel = MiryoBootstrap.ResolveLatestGitHubRelease(owner, repo, channel, httpOverride, timeoutSeconds: MiryoBootstrap.DefaultConnectTimeoutSeconds, maxRetries: maxRetries, progressOutput: progressOutput);
                 if (rel is null)
                 {
                     string hint = channel == ReleaseChannel.Stable
@@ -721,13 +723,13 @@ public sealed class ToolchainRepository : IToolchainRepository
 
             if (!forceBuildFromSource && indexAssetUrl is not null)
             {
-                var idx = JsonSerializer.Deserialize(DownloadString(indexAssetUrl), MiryoJsonContext.Default.ToolchainRepositoryIndex);
+                var idx = JsonSerializer.Deserialize(DownloadString(indexAssetUrl, maxRetries, progressOutput), MiryoJsonContext.Default.ToolchainRepositoryIndex);
                 return new ResolvedSource(idx, null, null, GetUrlParent(indexAssetUrl), null, fallbackArchive, cleanupDirs, isPrerelease);
             }
 
             if (buildManifestAssetUrl is not null)
             {
-                var bm = JsonSerializer.Deserialize(DownloadString(buildManifestAssetUrl), MiryoJsonContext.Default.ToolchainBuildManifest);
+                var bm = JsonSerializer.Deserialize(DownloadString(buildManifestAssetUrl, maxRetries, progressOutput), MiryoJsonContext.Default.ToolchainBuildManifest);
                 if (bm is not null && !string.IsNullOrWhiteSpace(tagName) && string.IsNullOrWhiteSpace(bm.Version))
                     bm = bm with { Version = tagName.TrimStart('v', 'V') };
                 return new ResolvedSource(null, bm, null, GetUrlParent(buildManifestAssetUrl), null, fallbackArchive, cleanupDirs, isPrerelease);
@@ -741,7 +743,7 @@ public sealed class ToolchainRepository : IToolchainRepository
 
                 string archivePath = Path.Combine(extractDir, tarballUrl is not null ? "source.tar.gz" : "source.zip");
                 progressOutput?.WriteLine($"Downloading source bundle from {fallbackArchive}...");
-                DownloadFile(fallbackArchive, archivePath);
+                DownloadFile(fallbackArchive, archivePath, maxRetries, progressOutput);
                 string srcRoot = ExtractArchiveUnwrappingSingleRoot(archivePath, extractDir);
 
                 string manifestPath = Path.Combine(srcRoot, "toolchain.build.json");
@@ -768,31 +770,31 @@ public sealed class ToolchainRepository : IToolchainRepository
                 cleanupDirs.Add(extractDir);
 
                 string archivePath = Path.Combine(extractDir, Path.GetFileName(new Uri(sourceUrlOrPath).AbsolutePath));
-                DownloadFile(sourceUrlOrPath, archivePath);
+                DownloadFile(sourceUrlOrPath, archivePath, maxRetries, progressOutput);
                 string srcRoot = ExtractArchiveUnwrappingSingleRoot(archivePath, extractDir);
                 return ResolveLocalDirectory(srcRoot, forceBuildFromSource, cleanupDirs);
             }
 
             if (sourceUrlOrPath.EndsWith("toolchain.build.json", StringComparison.OrdinalIgnoreCase))
             {
-                var bm = JsonSerializer.Deserialize(DownloadString(sourceUrlOrPath), MiryoJsonContext.Default.ToolchainBuildManifest);
+                var bm = JsonSerializer.Deserialize(DownloadString(sourceUrlOrPath, maxRetries, progressOutput), MiryoJsonContext.Default.ToolchainBuildManifest);
                 return new ResolvedSource(null, bm, null, GetUrlParent(sourceUrlOrPath), null, null, cleanupDirs);
             }
 
             if (sourceUrlOrPath.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
             {
-                var idx = JsonSerializer.Deserialize(DownloadString(sourceUrlOrPath), MiryoJsonContext.Default.ToolchainRepositoryIndex);
+                var idx = JsonSerializer.Deserialize(DownloadString(sourceUrlOrPath, maxRetries, progressOutput), MiryoJsonContext.Default.ToolchainRepositoryIndex);
                 return new ResolvedSource(idx, null, null, GetUrlParent(sourceUrlOrPath), null, null, cleanupDirs);
             }
 
             // Probe <url>/index.json, then <url>/toolchain.build.json
-            if (!forceBuildFromSource && TryDownloadString(CombineUrl(sourceUrlOrPath, "index.json"), out string? idxJson))
+            if (!forceBuildFromSource && TryDownloadString(CombineUrl(sourceUrlOrPath, "index.json"), out string? idxJson, maxRetries, progressOutput))
             {
                 var idx = JsonSerializer.Deserialize(idxJson!, MiryoJsonContext.Default.ToolchainRepositoryIndex);
                 return new ResolvedSource(idx, null, null, sourceUrlOrPath.TrimEnd('/'), null, null, cleanupDirs);
             }
 
-            if (TryDownloadString(CombineUrl(sourceUrlOrPath, "toolchain.build.json"), out string? bmJson))
+            if (TryDownloadString(CombineUrl(sourceUrlOrPath, "toolchain.build.json"), out string? bmJson, maxRetries, progressOutput))
             {
                 var bm = JsonSerializer.Deserialize(bmJson!, MiryoJsonContext.Default.ToolchainBuildManifest);
                 return new ResolvedSource(null, bm, null, sourceUrlOrPath.TrimEnd('/'), null, null, cleanupDirs);
@@ -1037,7 +1039,7 @@ public sealed class ToolchainRepository : IToolchainRepository
             string ext = sourceUrl.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) ? ".zip" : ".tar.gz";
             string archivePath = Path.Combine(stagingRoot, "source" + ext);
             progress?.WriteLine($"Downloading source archive from {sourceUrl}...");
-            DownloadFile(sourceUrl, archivePath);
+            DownloadFile(sourceUrl, archivePath, MiryoBootstrap.DefaultMaxRetries, progress);
 
             if (verifyChecksums && !string.IsNullOrWhiteSpace(effectiveSource?.Sha256))
                 VerifySha256(archivePath, effectiveSource.Sha256);
@@ -1413,24 +1415,32 @@ public sealed class ToolchainRepository : IToolchainRepository
     private static string NormalizeGitHubTag(string version) =>
         version.StartsWith('v') || version.StartsWith('V') ? version : "v" + version;
 
-    /// <summary> Downloads the response body from <paramref name="url"/> as a UTF-8 string. </summary>
-    private string DownloadString(string url)
+    /// <summary> Downloads the response body from <paramref name="url"/> as a UTF-8 string with retry logic. </summary>
+    private string DownloadString(string url, int maxRetries = MiryoBootstrap.DefaultMaxRetries, TextWriter? progressOutput = null)
     {
-        using var req = new HttpRequestMessage(HttpMethod.Get, url);
-        req.Headers.UserAgent.Add(new ProductInfoHeaderValue("miryo", "1.0"));
-        using var resp = httpOverride is not null
-            ? httpOverride.Send(req, System.Threading.CancellationToken.None)
-            : SharedHttpClient.Send(req, HttpCompletionOption.ResponseContentRead);
+        using var resp = MiryoBootstrap.SendWithRetry(
+            () =>
+            {
+                var req = new HttpRequestMessage(HttpMethod.Get, url);
+                req.Headers.UserAgent.Add(new ProductInfoHeaderValue("miryo", "1.0"));
+                return req;
+            },
+            url,
+            httpOverride,
+            HttpCompletionOption.ResponseContentRead,
+            maxRetries,
+            MiryoBootstrap.DefaultConnectTimeoutSeconds,
+            progressOutput);
         resp.EnsureSuccessStatusCode();
         return resp.Content.ReadAsStringAsync().GetAwaiter().GetResult();
     }
 
     /// <summary> Attempts to download <paramref name="url"/> as a string, returning <c>false</c> on HTTP or network failure. </summary>
-    private bool TryDownloadString(string url, out string? content)
+    private bool TryDownloadString(string url, out string? content, int maxRetries = MiryoBootstrap.DefaultMaxRetries, TextWriter? progressOutput = null)
     {
         try
         {
-            content = DownloadString(url);
+            content = DownloadString(url, maxRetries, progressOutput);
             return true;
         }
         catch
@@ -1440,14 +1450,22 @@ public sealed class ToolchainRepository : IToolchainRepository
         }
     }
 
-    /// <summary> Streams the contents of <paramref name="url"/> to <paramref name="destinationPath"/>. </summary>
-    private void DownloadFile(string url, string destinationPath)
+    /// <summary> Streams the contents of <paramref name="url"/> to <paramref name="destinationPath"/> with retry logic. </summary>
+    private void DownloadFile(string url, string destinationPath, int maxRetries = MiryoBootstrap.DefaultMaxRetries, TextWriter? progressOutput = null)
     {
-        using var req = new HttpRequestMessage(HttpMethod.Get, url);
-        req.Headers.UserAgent.Add(new ProductInfoHeaderValue("miryo", "1.0"));
-        using var resp = httpOverride is not null
-            ? httpOverride.Send(req, System.Threading.CancellationToken.None)
-            : SharedHttpClient.Send(req, HttpCompletionOption.ResponseHeadersRead);
+        using var resp = MiryoBootstrap.SendWithRetry(
+            () =>
+            {
+                var req = new HttpRequestMessage(HttpMethod.Get, url);
+                req.Headers.UserAgent.Add(new ProductInfoHeaderValue("miryo", "1.0"));
+                return req;
+            },
+            url,
+            httpOverride,
+            HttpCompletionOption.ResponseHeadersRead,
+            maxRetries,
+            MiryoBootstrap.DefaultConnectTimeoutSeconds,
+            progressOutput);
         resp.EnsureSuccessStatusCode();
         using var src = resp.Content.ReadAsStream();
         using var dst = File.Create(destinationPath);

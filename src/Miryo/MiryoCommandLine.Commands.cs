@@ -1226,8 +1226,11 @@ public static partial class MiryoCommandLine
                         {
                             string resolvedUrl = MiryoBootstrap.ResolveConfigUrl(configUrl);
                             ReleaseChannel fetchChannel = MiryoBootstrap.ResolveReleaseChannel(config, channelArg);
-                            stdout.WriteLine($"Downloading miryo.config from '{resolvedUrl}'...");
-                            var (rawCfg, _, fetchedFrom) = MiryoBootstrap.FetchConfig(configUrl, httpOverride, fetchChannel);
+                            string downloadLabel = fetchChannel is ReleaseChannel.Alpha or ReleaseChannel.Beta && string.IsNullOrWhiteSpace(configUrl)
+                                ? $"Downloading miryo.config (channel: {MiryoBootstrap.FormatChannelName(fetchChannel)})..."
+                                : $"Downloading miryo.config from '{resolvedUrl}'...";
+                            stdout.WriteLine(downloadLabel);
+                            var (rawCfg, _, fetchedFrom) = MiryoBootstrap.FetchConfig(configUrl, httpOverride, fetchChannel, MiryoBootstrap.ResolveMaxRetries(config), stdout);
                             string? cfgDir = Path.GetDirectoryName(managedConfigPath);
                             if (!string.IsNullOrWhiteSpace(cfgDir))
                                 Directory.CreateDirectory(cfgDir);
@@ -1310,6 +1313,7 @@ public static partial class MiryoCommandLine
                         stdout.WriteLine();
 
                     string effectiveChannelName = MiryoBootstrap.FormatChannelName(MiryoBootstrap.ResolveReleaseChannel(config, channelArg));
+                    int maxRetries = MiryoBootstrap.ResolveMaxRetries(config);
                     bool verifyChecksums = config.GetBool("toolchain", "verify_checksums", defaultValue: true);
                     if (!isInstall && versionAll)
                     {
@@ -1337,7 +1341,8 @@ public static partial class MiryoCommandLine
                                 Force: force,
                                 AdditionalSources: resolvedRepos.Skip(1).ToList(),
                                 FlatSdkLayout: flatSdkLayout,
-                                Channel: effectiveChannelName);
+                                Channel: effectiveChannelName,
+                                MaxRetries: maxRetries);
 
                             var verResult = repository.Install(perVerReq, stdout);
                             if (!verResult.Success)
@@ -1374,7 +1379,8 @@ public static partial class MiryoCommandLine
                         Force: force,
                         AdditionalSources: resolvedRepos.Skip(1).ToList(),
                         FlatSdkLayout: flatSdkLayout,
-                        Channel: effectiveChannelName);
+                        Channel: effectiveChannelName,
+                        MaxRetries: maxRetries);
 
                     var result = repository.Install(installReq, stdout);
                     if (!result.Success)
@@ -1678,7 +1684,7 @@ public static partial class MiryoCommandLine
             string? existingChannel = existing.GetString("toolchain", "channel");
             ReleaseChannel fetchChannel = MiryoBootstrap.ResolveReleaseChannel(existing, channelArg);
 
-            var (rawCfg, _, source) = MiryoBootstrap.FetchConfig(configUrl, httpOverride, fetchChannel);
+            var (rawCfg, _, source) = MiryoBootstrap.FetchConfig(configUrl, httpOverride, fetchChannel, MiryoBootstrap.ResolveMaxRetries(existing), stdout);
 
             string? dir = Path.GetDirectoryName(destPath);
             if (!string.IsNullOrWhiteSpace(dir))
@@ -1938,7 +1944,8 @@ public static partial class MiryoCommandLine
                 IncludeDependencies: false,
                 AdditionalSources: repoUrlsOrPaths.Skip(1).ToList(),
                 FlatMiryoLayout: true,
-                Channel: effectiveChannelName), stdout);
+                Channel: effectiveChannelName,
+                MaxRetries: MiryoBootstrap.ResolveMaxRetries(config)), stdout);
 
             if (!res.Success)
             {
@@ -2135,11 +2142,49 @@ public static partial class MiryoCommandLine
             : Path.Combine(effectiveMiryoDir, "miryo.config");
         MiryoRelocationResult? relocation = null;
 
-        // 1. Optional relocation (e.g., ~/Downloads/miryo-linux-x64 -> ~/.miryo/miryo)
+        // 1. Validate channel and fetch miryo.config into memory BEFORE moving the binary,
+        //    so a failed download (e.g. 404 on stable channel) never relocates Miryo out from under the user.
+        ReleaseChannel? requestedChannel = null;
+        if (!string.IsNullOrWhiteSpace(channelOverride))
+        {
+            if (!MiryoBootstrap.TryParseReleaseChannel(channelOverride, out var parsedCh))
+            {
+                stderr.WriteLine($"{FormatError("error", useColors)}: invalid channel '{channelOverride}'. Expected 'stable', 'beta', or 'alpha'.");
+                return new MiryoInitResult(1, effectiveMiryoDir, targetConfigPath);
+            }
+            requestedChannel = parsedCh;
+        }
+
+        string? downloadedRawConfig = null;
+        string? downloadedFrom = null;
+        bool needConfigDownload = !File.Exists(targetConfigPath) || force || !string.IsNullOrWhiteSpace(configUrl);
+        if (needConfigDownload)
+        {
+            try
+            {
+                int fetchRetries = File.Exists(targetConfigPath)
+                    ? MiryoBootstrap.ResolveMaxRetries(MiryoConfiguration.Load(targetConfigPath))
+                    : MiryoBootstrap.DefaultMaxRetries;
+                string resolvedUrl = MiryoBootstrap.ResolveConfigUrl(configUrl);
+                string downloadLabel = requestedChannel is ReleaseChannel.Alpha or ReleaseChannel.Beta && string.IsNullOrWhiteSpace(configUrl)
+                    ? $"Downloading miryo.config (channel: {MiryoBootstrap.FormatChannelName(requestedChannel.Value)})..."
+                    : $"Downloading miryo.config from '{resolvedUrl}'...";
+                stdout.WriteLine(downloadLabel);
+                (downloadedRawConfig, _, downloadedFrom) = MiryoBootstrap.FetchConfig(configUrl, httpOverride, requestedChannel, fetchRetries, stdout);
+            }
+            catch (Exception ex)
+            {
+                stderr.WriteLine($"{FormatError("error", useColors)}: failed to fetch miryo.config: {ex.Message}");
+                return new MiryoInitResult(1, effectiveMiryoDir, targetConfigPath);
+            }
+        }
+
+        // 2. Optional relocation (skip prompt when already in ~/.miryo / %LOCALAPPDATA%\Miryo or an initialized Miryo directory)
         if (allowRelocation)
         {
             string? chosenMiryoDir = explicitDestDir;
-            if (string.IsNullOrWhiteSpace(chosenMiryoDir) && isInteractive && !assumeYes)
+            bool alreadyInstalled = MiryoBootstrap.IsAlreadyInValidMiryoLocation(miryoDir, homeDirOverride);
+            if (string.IsNullOrWhiteSpace(chosenMiryoDir) && !alreadyInstalled && isInteractive && !assumeYes)
             {
                 bool shouldMove = PromptYesNo(
                     inputReader,
@@ -2197,46 +2242,24 @@ public static partial class MiryoCommandLine
             }
         }
 
-        // 2. Download miryo.config if missing (or forced / explicit --config-url)
-        ReleaseChannel? requestedChannel = null;
-        if (!string.IsNullOrWhiteSpace(channelOverride))
+        // 3. Write miryo.config (in relocated dir if moved) or update channel on existing config
+        if (downloadedRawConfig is not null)
         {
-            if (!MiryoBootstrap.TryParseReleaseChannel(channelOverride, out var parsedCh))
-            {
-                stderr.WriteLine($"{FormatError("error", useColors)}: invalid channel '{channelOverride}'. Expected 'stable', 'beta', or 'alpha'.");
-                return new MiryoInitResult(1, effectiveMiryoDir, targetConfigPath);
-            }
-            requestedChannel = parsedCh;
-        }
+            string? cfgDir = Path.GetDirectoryName(targetConfigPath);
+            if (!string.IsNullOrWhiteSpace(cfgDir))
+                Directory.CreateDirectory(cfgDir);
 
-        if (!File.Exists(targetConfigPath) || force || !string.IsNullOrWhiteSpace(configUrl))
-        {
-            try
-            {
-                string resolvedUrl = MiryoBootstrap.ResolveConfigUrl(configUrl);
-                stdout.WriteLine($"Downloading miryo.config from '{resolvedUrl}'...");
-                var (rawCfg, _, fetchedFrom) = MiryoBootstrap.FetchConfig(configUrl, httpOverride, requestedChannel);
-                string? cfgDir = Path.GetDirectoryName(targetConfigPath);
-                if (!string.IsNullOrWhiteSpace(cfgDir))
-                    Directory.CreateDirectory(cfgDir);
+            string? existingRoot = File.Exists(targetConfigPath)
+                ? MiryoConfiguration.Load(targetConfigPath).ResolveConfiguredToolchainRoot()
+                : null;
 
-                string? existingRoot = File.Exists(targetConfigPath)
-                    ? MiryoConfiguration.Load(targetConfigPath).ResolveConfiguredToolchainRoot()
-                    : null;
+            File.WriteAllText(targetConfigPath, downloadedRawConfig);
+            if (!string.IsNullOrWhiteSpace(existingRoot))
+                MiryoBootstrap.PersistConfigString(targetConfigPath, "toolchain", "toolchain_root", existingRoot);
+            if (requestedChannel.HasValue)
+                MiryoBootstrap.PersistConfigString(targetConfigPath, "toolchain", "channel", MiryoBootstrap.FormatChannelName(requestedChannel.Value));
 
-                File.WriteAllText(targetConfigPath, rawCfg);
-                if (!string.IsNullOrWhiteSpace(existingRoot))
-                    MiryoBootstrap.PersistConfigString(targetConfigPath, "toolchain", "toolchain_root", existingRoot);
-                if (requestedChannel.HasValue)
-                    MiryoBootstrap.PersistConfigString(targetConfigPath, "toolchain", "channel", MiryoBootstrap.FormatChannelName(requestedChannel.Value));
-
-                stdout.WriteLine($"Saved configuration to '{targetConfigPath}' (source: {fetchedFrom}).");
-            }
-            catch (Exception ex)
-            {
-                stderr.WriteLine($"{FormatError("error", useColors)}: failed to fetch miryo.config: {ex.Message}");
-                return new MiryoInitResult(1, effectiveMiryoDir, targetConfigPath);
-            }
+            stdout.WriteLine($"Saved configuration to '{targetConfigPath}' (source: {downloadedFrom}).");
         }
         else
         {

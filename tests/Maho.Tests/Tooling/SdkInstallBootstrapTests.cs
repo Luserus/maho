@@ -1176,4 +1176,124 @@ public sealed class SdkInstallBootstrapTests
             Directory.Delete(tempDir, true);
         }
     }
+
+    [Fact]
+    public void MiryoInit_DoesNotMoveOnFailedFetch_AndSkipsMovePromptWhenAlreadyInCanonicalDir()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), $"maho-init-guard-{Guid.NewGuid():N}");
+        string fakeHome = Path.Combine(tempDir, "home");
+        string downloadDir = Path.Combine(tempDir, "downloads");
+        string canonicalMiryoDir = OperatingSystem.IsWindows()
+            ? MiryoBootstrap.GetDefaultMiryoDirectory()
+            : Path.Combine(fakeHome, ".miryo");
+        string exeExt = OperatingSystem.IsWindows() ? ".exe" : "";
+        string dlExe = Path.Combine(downloadDir, "miryo" + exeExt);
+
+        Directory.CreateDirectory(fakeHome);
+        Directory.CreateDirectory(downloadDir);
+        File.WriteAllText(dlExe, "bin");
+
+        string? prevEnv = Environment.GetEnvironmentVariable(MiryoBootstrap.ConfigUrlEnvVar);
+        try
+        {
+            Environment.SetEnvironmentVariable(MiryoBootstrap.ConfigUrlEnvVar, null);
+
+            // 1. Failed fetch (404) does NOT prompt/move the executable out of downloads.
+            using var failHttp = new HttpClient(new MockHttpHandler(_ => new HttpResponseMessage(HttpStatusCode.NotFound)));
+            using (var stdout = new StringWriter())
+            using (var stderr = new StringWriter())
+            {
+                var inv = new MiryoInvocation("init", new Dictionary<string, string>(), ["--color", "never"], "0.2", "never");
+                int exit = MiryoCommandLine.ExecuteInit(inv, stdout, stderr, stdin: new StringReader("y\n\n\n"), httpOverride: failHttp, homeDirOverride: fakeHome, currentExeOverride: dlExe);
+                Assert.Equal(1, exit);
+                Assert.True(File.Exists(dlExe));
+                Assert.DoesNotContain("Moved Miryo to", stdout.ToString());
+            }
+
+            // 2. When already in ~/.miryo (even without miryo.config), init skips the move prompt completely.
+            Assert.False(MiryoBootstrap.IsAlreadyInValidMiryoLocation(downloadDir, fakeHome));
+            Assert.True(MiryoBootstrap.IsAlreadyInValidMiryoLocation(canonicalMiryoDir, fakeHome));
+
+            if (!OperatingSystem.IsWindows())
+            {
+                Directory.CreateDirectory(canonicalMiryoDir);
+                string installedExe = Path.Combine(canonicalMiryoDir, "miryo");
+                File.WriteAllText(installedExe, "bin");
+
+                using var okHttp = new HttpClient(new MockHttpHandler(_ =>
+                    new HttpResponseMessage(HttpStatusCode.OK)
+                    {
+                        Content = new StringContent("[toolchain]\ndefault_version = \"0.2\"\n", Encoding.UTF8, "text/plain")
+                    }));
+                using var stdout = new StringWriter();
+                using var stderr = new StringWriter();
+                var inv = new MiryoInvocation("init", new Dictionary<string, string>(), ["--no-modify-path", "--color", "never"], "0.2", "never");
+                int exit = MiryoCommandLine.ExecuteInit(inv, stdout, stderr, new RecordingRepository(), new StringReader(""), okHttp, fakeHome, installedExe);
+                Assert.Equal(0, exit);
+                Assert.DoesNotContain("Move Miryo from", stdout.ToString());
+                Assert.True(File.Exists(Path.Combine(canonicalMiryoDir, "miryo.config")));
+            }
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(MiryoBootstrap.ConfigUrlEnvVar, prevEnv);
+            Directory.Delete(tempDir, true);
+        }
+    }
+
+    [Fact]
+    public void SendWithRetry_RetriesTransientErrorsWithProgressCount_AndSkips404()
+    {
+        int transientCalls = 0;
+        using var transientHttp = new HttpClient(new MockHttpHandler(_ =>
+        {
+            transientCalls++;
+            if (transientCalls == 1)
+                throw new HttpRequestException("Connection refused");
+            if (transientCalls == 2)
+                return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable);
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("[toolchain]\ndefault_version = \"0.2\"\n", Encoding.UTF8, "text/plain")
+            };
+        }));
+
+        using (var log = new StringWriter())
+        {
+            var (raw, _, _) = MiryoBootstrap.FetchConfig(
+                "https://example.invalid/miryo.config",
+                transientHttp,
+                maxRetries: 3,
+                progressOutput: log,
+                retryDelayMs: 0);
+            Assert.Equal(3, transientCalls);
+            Assert.Contains("default_version", raw);
+            string logText = log.ToString();
+            Assert.Contains("Couldn't connect to 'https://example.invalid/miryo.config' (Connection refused). Retrying [1/3]...", logText);
+            Assert.Contains("Couldn't connect to 'https://example.invalid/miryo.config' (HTTP 503 Service Unavailable). Retrying [2/3]...", logText);
+        }
+
+        int notFoundCalls = 0;
+        using var notFoundHttp = new HttpClient(new MockHttpHandler(_ =>
+        {
+            notFoundCalls++;
+            return new HttpResponseMessage(HttpStatusCode.NotFound);
+        }));
+
+        using (var log = new StringWriter())
+        {
+            Assert.Throws<InvalidOperationException>(() =>
+                MiryoBootstrap.FetchConfig(
+                    "https://example.invalid/missing.config",
+                    notFoundHttp,
+                    maxRetries: 3,
+                    progressOutput: log,
+                    retryDelayMs: 0));
+            Assert.Equal(1, notFoundCalls);
+            Assert.Equal(string.Empty, log.ToString());
+        }
+
+        var cfg = MiryoConfiguration.Parse("[network]\nmax_retries = 5\n", Path.GetTempPath(), null, isLoadedFromDisk: true);
+        Assert.Equal(5, MiryoBootstrap.ResolveMaxRetries(cfg));
+    }
 }
