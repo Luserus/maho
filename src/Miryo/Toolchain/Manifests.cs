@@ -17,8 +17,6 @@ public sealed record ToolchainRootManifest(
     [JsonIgnore]
     public IReadOnlyList<string> InstalledSdkCompilers => InstalledCompilers;
 
-    private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
-
     /// <summary>
     /// Loads a <see cref="ToolchainRootManifest"/> from <paramref name="path"/>, returning defaults if missing or invalid.
     /// </summary>

@@ -80,6 +80,7 @@ jobs:
           merge-multiple: true
 
       - name: Generate config, manifest, source tarball, and SHA256SUMS
+        id: prep
         shell: bash
         env:
           TAG: ${{ inputs.tag || github.ref_name }}
@@ -218,10 +219,17 @@ jobs:
 
           (cd release-assets && sha256sum * > SHA256SUMS.txt)
 
+          if [[ "$TAG" == *-alpha* || "$TAG" == *-beta* || "$TAG" == *-rc* ]]; then
+            echo "is_prerelease=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "is_prerelease=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ inputs.tag || github.ref_name }}
+          prerelease: ${{ steps.prep.outputs.is_prerelease == 'true' }}
           files: release-assets/*
           generate_release_notes: false
 

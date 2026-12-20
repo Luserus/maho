@@ -893,6 +893,10 @@ public sealed class SdkInstallBootstrapTests
     [InlineData("0.2.0-alpha", "0.2.0", false)]
     [InlineData("0.1.9", "0.2.0", false)]
     [InlineData("0.2.0+build1", "0.2.0", false)]
+    [InlineData("0.2.0-alpha.10", "0.2.0-alpha.2", true)]
+    [InlineData("0.2.0-alpha.2", "0.2.0-alpha.10", false)]
+    [InlineData("0.2.0-beta.1", "0.2.0-alpha.9", true)]
+    [InlineData("0.2.0", "0.2.0-beta.5", true)]
     public void IsNewerVersion_HandlesSemVerAndPrerelease(string candidate, string current, bool expected)
     {
         Assert.Equal(expected, MiryoBootstrap.IsNewerVersion(candidate, current));
@@ -970,6 +974,201 @@ public sealed class SdkInstallBootstrapTests
                 Assert.Equal(0, MiryoCommandLine.ExecuteUpdate(inv, new LocalToolchainManager(), stdout, stderr, recorder, newerHttp, miryoDir, currentVersionOverride: "0.2.0"));
                 Assert.Single(recorder.RequestedVersions);
                 Assert.Contains("miryo updated", stdout.ToString());
+            }
+        }
+        finally
+        {
+            Directory.Delete(tempDir, true);
+        }
+    }
+
+    [Theory]
+    [InlineData("v0.2.0", false, ReleaseChannel.Stable, true)]
+    [InlineData("v0.2.0-beta.1", true, ReleaseChannel.Stable, false)]
+    [InlineData("v0.2.0-alpha.1", true, ReleaseChannel.Stable, false)]
+    [InlineData("v0.2.0", false, ReleaseChannel.Beta, true)]
+    [InlineData("v0.2.0-beta.1", true, ReleaseChannel.Beta, true)]
+    [InlineData("v0.2.0-alpha.1", true, ReleaseChannel.Beta, false)]
+    [InlineData("v0.2.0", false, ReleaseChannel.Alpha, true)]
+    [InlineData("v0.2.0-beta.1", true, ReleaseChannel.Alpha, true)]
+    [InlineData("v0.2.0-alpha.1", true, ReleaseChannel.Alpha, true)]
+    [InlineData("v0.2.0-rc.1", true, ReleaseChannel.Alpha, false)]
+    public void MatchesChannel_EnforcesCumulativeSemVerRules(string tag, bool isPrerelease, ReleaseChannel channel, bool expected)
+    {
+        Assert.Equal(expected, MiryoBootstrap.MatchesChannel(tag, isPrerelease, channel));
+    }
+
+    [Fact]
+    public void PreReleaseChannels_ResolveGitHubReleases_FetchConfig_AndPersistViaConfigCommand()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), $"maho-channels-{Guid.NewGuid():N}");
+        string miryoDir = Path.Combine(tempDir, ".miryo");
+        string cfgPath = Path.Combine(miryoDir, "miryo.config");
+        string fakeHome = Path.Combine(tempDir, "home");
+        string fakeExe = Path.Combine(miryoDir, "miryo" + (OperatingSystem.IsWindows() ? ".exe" : ""));
+        Directory.CreateDirectory(miryoDir);
+        Directory.CreateDirectory(fakeHome);
+        File.WriteAllText(fakeExe, "bin");
+
+        string releasesJson = """
+            [
+              {
+                "tag_name": "v0.4.0-alpha.1",
+                "draft": true,
+                "prerelease": true,
+                "assets": [{ "name": "miryo.config", "browser_download_url": "https://example.invalid/draft/miryo.config" }]
+              },
+              {
+                "tag_name": "v0.3.0-alpha.2",
+                "draft": false,
+                "prerelease": true,
+                "assets": [{ "name": "miryo.config", "browser_download_url": "https://example.invalid/alpha2/miryo.config" }]
+              },
+              {
+                "tag_name": "v0.3.0-alpha.10",
+                "draft": false,
+                "prerelease": true,
+                "assets": [{ "name": "miryo.config", "browser_download_url": "https://example.invalid/alpha10/miryo.config" }]
+              },
+              {
+                "tag_name": "v0.2.1-beta.1",
+                "draft": false,
+                "prerelease": true,
+                "assets": [{ "name": "miryo.config", "browser_download_url": "https://example.invalid/beta1/miryo.config" }]
+              },
+              {
+                "tag_name": "v0.2.0",
+                "draft": false,
+                "prerelease": false,
+                "assets": [{ "name": "miryo.config", "browser_download_url": "https://example.invalid/stable/miryo.config" }]
+              }
+            ]
+            """;
+
+        string alphaCfg = "[toolchain]\ndefault_version = \"0.3\"\nchannel = \"stable\"\n[repositories]\ndefault_url = \"https://github.com/Luserus/maho/releases\"\n";
+
+        using var http = new HttpClient(new MockHttpHandler(req =>
+        {
+            string url = req.RequestUri!.ToString();
+            if (url.Contains("/releases?per_page=30", StringComparison.Ordinal))
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(releasesJson, Encoding.UTF8, "application/json") };
+            if (url.Contains("/releases/latest/download/miryo.config", StringComparison.Ordinal))
+                return new HttpResponseMessage(HttpStatusCode.NotFound);
+            if (url.Contains("/alpha10/miryo.config", StringComparison.Ordinal) || url.Contains("/beta1/miryo.config", StringComparison.Ordinal))
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(alphaCfg, Encoding.UTF8, "text/plain") };
+            return new HttpResponseMessage(HttpStatusCode.NotFound);
+        }));
+
+        try
+        {
+            // 1. Draft skipped; numeric prerelease ordering picks alpha.10 > alpha.2; beta picks beta.1 > stable 0.2.0.
+            var bestAlpha = MiryoBootstrap.ResolveLatestGitHubRelease("Luserus", "maho", ReleaseChannel.Alpha, http);
+            var bestBeta = MiryoBootstrap.ResolveLatestGitHubRelease("Luserus", "maho", ReleaseChannel.Beta, http);
+            Assert.Equal("v0.3.0-alpha.10", bestAlpha?.TagName);
+            Assert.Equal("v0.2.1-beta.1", bestBeta?.TagName);
+
+            // 2. Stable 404 stays strictly stable and hints --channel beta / --channel alpha.
+            string? prevEnv = Environment.GetEnvironmentVariable(MiryoBootstrap.ConfigUrlEnvVar);
+            try
+            {
+                Environment.SetEnvironmentVariable(MiryoBootstrap.ConfigUrlEnvVar, null);
+                var ex = Assert.Throws<InvalidOperationException>(() => MiryoBootstrap.FetchConfig(null, http, ReleaseChannel.Stable));
+                Assert.Contains("--channel beta", ex.Message);
+                Assert.Contains("--channel alpha", ex.Message);
+
+                // 3. Alpha channel fetches miryo.config from v0.3.0-alpha.10 asset URL.
+                var (_, _, srcUrl) = MiryoBootstrap.FetchConfig(null, http, ReleaseChannel.Alpha);
+                Assert.Equal("https://example.invalid/alpha10/miryo.config", srcUrl);
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable(MiryoBootstrap.ConfigUrlEnvVar, prevEnv);
+            }
+
+            // 4. Help text: 'miryo -h' lists only 'config <subcommand>'; 'miryo config -h' lists 'refresh' and 'channel'.
+            using (var stdout = new StringWriter())
+            using (var stderr = new StringWriter())
+            {
+                Assert.Equal(0, MiryoCommandLine.RunInternal(["-h"], stdout, stderr, new StringReader(""), http, fakeHome, fakeExe));
+                string mainHelp = stdout.ToString();
+                Assert.Contains("config <subcommand>", mainHelp);
+                Assert.DoesNotContain("config refresh", mainHelp);
+            }
+            using (var stdout = new StringWriter())
+            using (var stderr = new StringWriter())
+            {
+                var inv = new MiryoInvocation("config", new Dictionary<string, string>(), ["-h"], "0.2", "never");
+                Assert.Equal(0, MiryoCommandLine.ExecuteConfig(inv, stdout, stderr, http, miryoDirOverride: miryoDir));
+                string cfgHelp = stdout.ToString();
+                Assert.Contains("refresh", cfgHelp);
+                Assert.Contains("channel [stable|beta|alpha]", cfgHelp);
+            }
+
+            // 5. 'miryo init --channel alpha -y --no-modify-path' persists channel = "alpha" and prints alpha hint when newer.
+            var recorder = new RecordingRepository();
+            using (var stdout = new StringWriter())
+            using (var stderr = new StringWriter())
+            {
+                var inv = new MiryoInvocation("init", new Dictionary<string, string>(), ["--channel", "alpha", "--config", cfgPath, "--no-modify-path", "-y", "--color", "never"], "0.2", "never");
+                Assert.Equal(0, MiryoCommandLine.ExecuteInit(inv, stdout, stderr, recorder, new StringReader(""), http, fakeHome, fakeExe));
+                Assert.Contains("channel = \"alpha\"", File.ReadAllText(cfgPath));
+            }
+
+            // 6. 'miryo config channel' reads/updates persisted channel and rejects invalid names.
+            using (var stdout = new StringWriter())
+            using (var stderr = new StringWriter())
+            {
+                var getInv = new MiryoInvocation("config", new Dictionary<string, string>(), ["channel", "--config", cfgPath, "--color", "never"], "0.2", "never");
+                Assert.Equal(0, MiryoCommandLine.ExecuteConfig(getInv, stdout, stderr, http, recorder, miryoDir));
+                Assert.Equal("alpha", stdout.ToString().Trim());
+            }
+            using (var stdout = new StringWriter())
+            using (var stderr = new StringWriter())
+            {
+                var setInv = new MiryoInvocation("config", new Dictionary<string, string>(), ["channel", "beta", "--config", cfgPath, "--color", "never"], "0.2", "never");
+                Assert.Equal(0, MiryoCommandLine.ExecuteConfig(setInv, stdout, stderr, http, recorder, miryoDir));
+                Assert.Contains("channel = \"beta\"", File.ReadAllText(cfgPath));
+            }
+            using (var stdout = new StringWriter())
+            using (var stderr = new StringWriter())
+            {
+                var badInv = new MiryoInvocation("config", new Dictionary<string, string>(), ["channel", "nightly", "--config", cfgPath, "--color", "never"], "0.2", "never");
+                Assert.Equal(1, MiryoCommandLine.ExecuteConfig(badInv, stdout, stderr, http, recorder, miryoDir));
+                Assert.Contains("Expected 'stable', 'beta', or 'alpha'", stderr.ToString());
+            }
+
+            // 7. 'miryo update' honors persisted beta channel (checks v0.2.1-beta.1).
+            using (var stdout = new StringWriter())
+            using (var stderr = new StringWriter())
+            {
+                var updInv = new MiryoInvocation("update", new Dictionary<string, string>(), ["--config", cfgPath, "--color", "never"], "0.2", "never");
+                Assert.Equal(0, MiryoCommandLine.ExecuteUpdate(updInv, new LocalToolchainManager(), stdout, stderr, recorder, http, miryoDir, currentVersionOverride: "0.2.1-beta.1"));
+                Assert.Contains("miryo is up to date", stdout.ToString());
+            }
+            using (var stdout = new StringWriter())
+            using (var stderr = new StringWriter())
+            {
+                var updInv = new MiryoInvocation("update", new Dictionary<string, string>(), ["--config", cfgPath, "--color", "never"], "0.2", "never");
+                Assert.Equal(0, MiryoCommandLine.ExecuteUpdate(updInv, new LocalToolchainManager(), stdout, stderr, recorder, http, miryoDir, currentVersionOverride: "0.2.0"));
+                Assert.Contains("miryo updated", stdout.ToString());
+            }
+
+            // 8. 'miryo sdk doctor' prints Release channel.
+            using (var stdout = new StringWriter())
+            using (var stderr = new StringWriter())
+            {
+                var docInv = new MiryoInvocation("sdk", new Dictionary<string, string>(), ["doctor", "--config", cfgPath, "--color", "never"], "0.2", "never");
+                MiryoCommandLine.ExecuteSdk(docInv, new LocalToolchainManager(), stdout, stderr, recorder, httpOverride: http, homeDirOverride: fakeHome, currentExeOverride: fakeExe);
+                Assert.Contains("Release channel:    beta", stdout.ToString());
+            }
+
+            // 9. 'miryo update --channel bogus' fails cleanly.
+            using (var stdout = new StringWriter())
+            using (var stderr = new StringWriter())
+            {
+                var badUpd = new MiryoInvocation("update", new Dictionary<string, string>(), ["--channel", "bogus", "--config", cfgPath, "--color", "never"], "0.2", "never");
+                Assert.Equal(1, MiryoCommandLine.ExecuteUpdate(badUpd, new LocalToolchainManager(), stdout, stderr, recorder, http, miryoDir));
+                Assert.Contains("invalid channel 'bogus'", stderr.ToString());
             }
         }
         finally

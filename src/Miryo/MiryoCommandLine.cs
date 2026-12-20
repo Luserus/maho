@@ -132,7 +132,8 @@ public static partial class MiryoCommandLine
                 httpOverride: httpOverride,
                 homeDirOverride: homeDirOverride,
                 currentExeOverride: currentExeOverride,
-                allowRelocation: true);
+                allowRelocation: true,
+                channelOverride: ExtractOptionValue(args, "--channel"));
 
             if (initResult.ExitCode != 0)
                 return initResult.ExitCode;
@@ -1033,7 +1034,7 @@ public static partial class MiryoCommandLine
         writer.WriteLine("  ls [options]             Start LSP (--stdio) or query language server via maho-server");
         writer.WriteLine("  init [options]           Initialize Miryo (move binary, fetch config, install updater, set PATH)");
         writer.WriteLine("  sdk [sub]                Manage Maho SDK installation (install, list, update, uninstall, use, doctor)");
-        writer.WriteLine("  config refresh           Download or refresh miryo.config from the bootstrap URL");
+        writer.WriteLine("  config <subcommand>      Manage Miryo configuration (refresh, channel)");
         writer.WriteLine("  update [options]         Self-update miryo toolchain manager");
         writer.WriteLine("  uninstall [options]      Uninstall miryo (optionally purge SDK and PATH entries)");
         writer.WriteLine("  clean [path]             Remove build artifact directories (target/, bin/, obj/)");
@@ -1106,6 +1107,7 @@ public static partial class MiryoCommandLine
         writer.WriteLine("  --to, --dest <dir>       Target SDK directory (skips directory prompt)");
         writer.WriteLine("  --version <ver>          Target package or SDK version");
         writer.WriteLine("  --version-all            With 'update' or 'uninstall', apply to every installed version");
+        writer.WriteLine("  --channel <ch>           Release channel (stable, beta, alpha; default from miryo.config)");
         writer.WriteLine("  --platform <rid>         Target platform RID (e.g. linux-x64, win-x64)");
         writer.WriteLine("  --build-from-source      Force building from toolchain.build.json source manifest");
         writer.WriteLine("  --modify-path            Automatically update MAHO_HOME and PATH without prompting");
@@ -1115,6 +1117,24 @@ public static partial class MiryoCommandLine
         writer.WriteLine("  --force                  Overwrite existing config/components");
         writer.WriteLine("  --remove-path            With 'uninstall', remove MAHO_HOME/PATH entries");
         writer.WriteLine("  --cleanup                With 'uninstall', remove MAHO_HOME/PATH and clean the SDK directory");
+        writer.WriteLine("  --config <path>          Specify manager configuration file");
+        writer.WriteLine("  --color <mode>           Control ANSI colored output (auto, always, never)");
+        writer.WriteLine("  -h, --help               Show this help text");
+    }
+
+    /// <summary> Writes CLI usage information for <c>miryo config</c> to <paramref name="writer"/>. </summary>
+    private static void PrintConfigUsage(TextWriter writer)
+    {
+        writer.WriteLine("Usage: miryo config <subcommand> [options]");
+        writer.WriteLine();
+        writer.WriteLine("Subcommands:");
+        writer.WriteLine("  refresh                  Download or refresh miryo.config from the bootstrap URL");
+        writer.WriteLine("  channel [stable|beta|alpha]");
+        writer.WriteLine("                           Show or set the default release channel in miryo.config");
+        writer.WriteLine();
+        writer.WriteLine("Options:");
+        writer.WriteLine("  --channel <ch>           Release channel override (stable, beta, alpha)");
+        writer.WriteLine("  --config-url <url|path>  Override bootstrap URL used to download miryo.config");
         writer.WriteLine("  --config <path>          Specify manager configuration file");
         writer.WriteLine("  --color <mode>           Control ANSI colored output (auto, always, never)");
         writer.WriteLine("  -h, --help               Show this help text");
