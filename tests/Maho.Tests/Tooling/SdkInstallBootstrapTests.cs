@@ -187,8 +187,8 @@ public sealed class SdkInstallBootstrapTests
                 };
             }));
 
-            // Answers: (1) bundle [sdk], (2) SDK dir, (3) Miryo PATH=y, (4) Maho SDK PATH=y
-            using var stdin = new StringReader($"\n{customSdkDir}\ny\ny\n");
+            // Answers: (1) bundle [sdk], (2) SDK dir, (3) create new dir [Y/n]=Enter, (4) Move Miryo [y/N]=n, (5) Miryo PATH=y, (6) Maho SDK PATH=y
+            using var stdin = new StringReader($"\n{customSdkDir}\n\nn\ny\ny\n");
             using var stdout = new StringWriter();
             using var stderr = new StringWriter();
 
@@ -224,9 +224,309 @@ public sealed class SdkInstallBootstrapTests
             string outText = stdout.ToString();
             Assert.Contains("Component or bundle to install [sdk] (Enter for default):", outText);
             Assert.Contains("Maho SDK installation directory", outText);
+            Assert.Contains("Move Miryo from", outText);
             Assert.Contains("(Enter for default):", outText);
             Assert.Contains("MIRYO_HOME", outText);
             Assert.Contains("MAHO_HOME", outText);
+        }
+        finally
+        {
+            Directory.Delete(tempDir, true);
+        }
+    }
+
+    [Fact]
+    public void MiryoBootstrap_RelocateMiryo_CopiesFilesPreservesContentAndHandlesSameDirAndWindowsDefer()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), $"maho-reloc-{Guid.NewGuid():N}");
+        string srcDir = Path.Combine(tempDir, "downloads");
+        string dstUnix = Path.Combine(tempDir, "dot-miryo-unix");
+        string winSrcDir = Path.Combine(tempDir, "win-downloads");
+        string dstWin = Path.Combine(tempDir, "win-miryo");
+        Directory.CreateDirectory(srcDir);
+        Directory.CreateDirectory(winSrcDir);
+
+        try
+        {
+            // Unix-style relocation: normalizes miryo-linux-x64 -> miryo, copies miryo-update, manifest.json, miryo.config; leaves unrelated file untouched.
+            string srcExe = Path.Combine(srcDir, "miryo-linux-x64");
+            string srcUpdater = Path.Combine(srcDir, "miryo-update");
+            string srcManifest = Path.Combine(srcDir, "manifest.json");
+            string srcConfig = Path.Combine(srcDir, "miryo.config");
+            string unrelatedFile = Path.Combine(srcDir, "keep-me.txt");
+            File.WriteAllText(srcExe, "miryo-bin");
+            File.WriteAllText(srcUpdater, "updater-bin");
+            File.WriteAllText(srcManifest, "{\"version\":\"1.0.0\"}");
+            File.WriteAllText(srcConfig, "[toolchain]\ndefault_version = \"0.2\"\n");
+            File.WriteAllText(unrelatedFile, "do not delete");
+
+            var unixRes = MiryoBootstrap.RelocateMiryo(srcDir, dstUnix, currentExePath: srcExe, isWindowsOverride: false);
+            Assert.True(unixRes.Moved);
+            Assert.Empty(unixRes.DeferredDeletePaths);
+            Assert.True(File.Exists(Path.Combine(dstUnix, "miryo")));
+            Assert.False(File.Exists(Path.Combine(dstUnix, "miryo-linux-x64")));
+            Assert.True(File.Exists(Path.Combine(dstUnix, "miryo-update")));
+            Assert.True(File.Exists(Path.Combine(dstUnix, "manifest.json")));
+            Assert.True(File.Exists(Path.Combine(dstUnix, "miryo.config")));
+            Assert.False(File.Exists(srcExe));
+            Assert.False(File.Exists(srcUpdater));
+            Assert.False(File.Exists(srcManifest));
+            Assert.False(File.Exists(srcConfig));
+            Assert.True(File.Exists(unrelatedFile));
+
+            // Same-dir relocation with canonical name is a clean no-op.
+            var sameRes = MiryoBootstrap.RelocateMiryo(dstUnix, dstUnix, currentExePath: Path.Combine(dstUnix, "miryo"), isWindowsOverride: false);
+            Assert.False(sameRes.Moved);
+
+            // Same-dir relocation with platform-suffixed name renames it in place to canonical 'miryo'.
+            string inPlaceSuffixed = Path.Combine(dstUnix, "miryo-osx-arm64");
+            File.WriteAllText(inPlaceSuffixed, "arm64-bin");
+            var renameRes = MiryoBootstrap.RelocateMiryo(dstUnix, dstUnix, currentExePath: inPlaceSuffixed, isWindowsOverride: false);
+            Assert.True(renameRes.Moved);
+            Assert.Equal("arm64-bin", File.ReadAllText(Path.Combine(dstUnix, "miryo")));
+            Assert.False(File.Exists(inPlaceSuffixed));
+
+            // Windows-style relocation: normalizes miryo-win-x64.exe -> miryo.exe and defers deleting the running executable.
+            string winExe = Path.Combine(winSrcDir, "miryo-win-x64.exe");
+            string winConfig = Path.Combine(winSrcDir, "miryo.config");
+            File.WriteAllText(winExe, "win-miryo");
+            File.WriteAllText(winConfig, "[toolchain]\ndefault_version = \"0.2\"\n");
+
+            var winRes = MiryoBootstrap.RelocateMiryo(winSrcDir, dstWin, currentExePath: winExe, isWindowsOverride: true);
+            Assert.True(winRes.Moved);
+            Assert.True(File.Exists(Path.Combine(dstWin, "miryo.exe")));
+            Assert.False(File.Exists(Path.Combine(dstWin, "miryo-win-x64.exe")));
+            Assert.True(File.Exists(Path.Combine(dstWin, "miryo.config")));
+            Assert.False(File.Exists(winConfig));
+            Assert.True(File.Exists(winExe));
+            Assert.Single(winRes.DeferredDeletePaths);
+            Assert.Equal(Path.GetFullPath(winExe), Path.GetFullPath(winRes.DeferredDeletePaths[0]));
+        }
+        finally
+        {
+            Directory.Delete(tempDir, true);
+        }
+    }
+
+    [Fact]
+    public void SdkInstall_Interactive_MovesMiryo_PersistsRootInNewConfig_AndUpdatesMovedMiryoPath()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), $"maho-sdk-move-{Guid.NewGuid():N}");
+        string repoRoot = Path.Combine(tempDir, "repo");
+        string repoTools = Path.Combine(repoRoot, "maho", "tools", "0.2");
+        string repoCompiler = Path.Combine(repoRoot, "maho", "compiler", "0.2");
+        string repoServer = Path.Combine(repoRoot, "maho", "server");
+        string customSdkDir = Path.Combine(tempDir, "sdk");
+        string fakeHome = Path.Combine(tempDir, "home");
+        string downloadDir = Path.Combine(tempDir, "downloads");
+        string targetMiryoDir = Path.Combine(fakeHome, ".miryo");
+        string exeExt = OperatingSystem.IsWindows() ? ".exe" : "";
+        string fakeExe = Path.Combine(downloadDir, "miryo-" + MiryoConfiguration.GetHostRid() + exeExt);
+
+        Directory.CreateDirectory(repoTools);
+        Directory.CreateDirectory(repoCompiler);
+        Directory.CreateDirectory(repoServer);
+        Directory.CreateDirectory(fakeHome);
+        Directory.CreateDirectory(downloadDir);
+
+        try
+        {
+            File.WriteAllText(fakeExe, "fake-miryo-bin");
+            File.WriteAllText(Path.Combine(repoTools, "mahoc" + exeExt), "mahoc-bin");
+            File.WriteAllText(Path.Combine(repoCompiler, "Maho.dll"), "compiler-dll");
+            File.WriteAllText(Path.Combine(repoServer, "server-manager" + exeExt), "sm-bin");
+            new ToolManifest("0.2.0", "0.2", new Dictionary<string, string> { ["mahoc"] = "mahoc" }).Save(Path.Combine(repoTools, "manifest.json"));
+            new CompilerManifest("0.2.0", "Maho.dll").Save(Path.Combine(repoCompiler, "manifest.json"));
+
+            string repoIndexJson = $$"""
+                {
+                  "schemaVersion": 1,
+                  "packages": [
+                    { "id": "compiler", "kind": "compiler", "version": "0.2.0", "layoutVersion": "0.2", "artifacts": { "{{MiryoConfiguration.GetHostRid()}}": { "path": "maho/compiler/0.2/Maho.dll", "layout": "maho/compiler/0.2" } } },
+                    { "id": "mahoc", "kind": "tool", "version": "0.2.0", "layoutVersion": "0.2", "dependsOn": ["compiler"], "artifacts": { "{{MiryoConfiguration.GetHostRid()}}": { "path": "maho/tools/0.2/mahoc{{exeExt}}", "layout": "maho/tools/0.2" } } },
+                    { "id": "server-manager", "kind": "server", "version": "0.2.0", "layoutVersion": "0.2", "artifacts": { "{{MiryoConfiguration.GetHostRid()}}": { "path": "maho/server/server-manager{{exeExt}}", "layout": "maho/server" } } }
+                  ],
+                  "bundles": {
+                    "sdk": ["compiler", "mahoc", "server-manager"]
+                  }
+                }
+                """;
+            File.WriteAllText(Path.Combine(repoRoot, "index.json"), repoIndexJson);
+
+            string remoteConfig = $$"""
+                [toolchain]
+                default_version = "0.2"
+
+                [repositories]
+                default_url = "{{repoRoot.Replace("\\", "\\\\")}}"
+                """;
+
+            using var httpClient = new HttpClient(new MockHttpHandler(_ =>
+                new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(remoteConfig, Encoding.UTF8, "text/plain")
+                }));
+
+            // Answers: (1) bundle [sdk], (2) SDK dir, (3) create SDK dir [Y/n]=Enter, (4) Move Miryo=y, (5) Miryo dir (Enter for default), (6) create Miryo dir [Y/n]=Enter, (7) Miryo PATH=y, (8) Maho SDK PATH=y
+            string moveDirAnswer = OperatingSystem.IsWindows() ? targetMiryoDir : "";
+            using var stdin = new StringReader($"\n{customSdkDir}\n\ny\n{moveDirAnswer}\n\ny\ny\n");
+            using var stdout = new StringWriter();
+            using var stderr = new StringWriter();
+
+            var inv = new MiryoInvocation(
+                "sdk",
+                new Dictionary<string, string>(),
+                ["install", "--config-url", "https://example.invalid/miryo.config", "--color", "never"],
+                "0.2",
+                "never");
+
+            int exit = MiryoCommandLine.ExecuteSdk(
+                inv,
+                new LocalToolchainManager(),
+                stdout,
+                stderr,
+                stdin: stdin,
+                httpOverride: httpClient,
+                homeDirOverride: fakeHome,
+                currentExeOverride: fakeExe);
+
+            Assert.Equal(0, exit);
+            string relocatedConfig = Path.Combine(targetMiryoDir, "miryo.config");
+            Assert.True(File.Exists(Path.Combine(targetMiryoDir, "miryo" + exeExt)));
+            Assert.True(File.Exists(relocatedConfig));
+            Assert.Contains($"toolchain_root = \"{customSdkDir.Replace("\\", "\\\\")}\"", File.ReadAllText(relocatedConfig));
+            Assert.False(File.Exists(Path.Combine(downloadDir, "miryo.config")));
+
+            string outText = stdout.ToString();
+            int movePromptIdx = outText.IndexOf("Move Miryo from", StringComparison.Ordinal);
+            int dirPromptIdx = outText.IndexOf("Miryo installation directory", StringComparison.Ordinal);
+            int envPromptIdx = outText.IndexOf("Add Miryo directory", StringComparison.Ordinal);
+            Assert.True(movePromptIdx >= 0 && dirPromptIdx > movePromptIdx && envPromptIdx > dirPromptIdx);
+            Assert.Contains($"Add Miryo directory '{targetMiryoDir}'", outText);
+        }
+        finally
+        {
+            Directory.Delete(tempDir, true);
+        }
+    }
+
+    [Fact]
+    public async Task ExecuteCleanupMoved_DeletesFilesAfterPipeCloses()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), $"maho-cleanup-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            string victim = Path.Combine(tempDir, "old-miryo.exe");
+            File.WriteAllText(victim, "old");
+
+            using var server = new System.IO.Pipes.AnonymousPipeServerStream(
+                System.IO.Pipes.PipeDirection.Out,
+                HandleInheritability.None);
+            string handle = server.GetClientHandleAsString();
+            var task = Task.Run(() => MiryoCommandLine.ExecuteCleanupMoved(["--pipe-handle", handle, "--delete", victim]));
+            server.Dispose();
+
+            int exit = await task;
+            Assert.Equal(0, exit);
+            Assert.False(File.Exists(victim));
+        }
+        finally
+        {
+            Directory.Delete(tempDir, true);
+        }
+    }
+
+    [Fact]
+    public void PromptInstallDirectory_ValidatesNonExistentFileEmptyUnknownAndKnownLayouts()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), $"maho-prompt-{Guid.NewGuid():N}");
+        string existingFile = Path.Combine(tempDir, "not-a-dir");
+        string unknownDir = Path.Combine(tempDir, ".maho-unknown");
+        string knownSdkDir = Path.Combine(tempDir, ".maho-known");
+        string knownMiryoDir = Path.Combine(tempDir, ".miryo-known");
+        string emptyDir = Path.Combine(tempDir, "empty-dir");
+        string newDir = Path.Combine(tempDir, "brand-new");
+
+        Directory.CreateDirectory(tempDir);
+        Directory.CreateDirectory(unknownDir);
+        Directory.CreateDirectory(Path.Combine(knownSdkDir, "tools"));
+        Directory.CreateDirectory(Path.Combine(knownSdkDir, "compiler"));
+        Directory.CreateDirectory(knownMiryoDir);
+        Directory.CreateDirectory(emptyDir);
+        File.WriteAllText(existingFile, "file");
+        File.WriteAllText(Path.Combine(unknownDir, "notes.txt"), "random user file");
+        File.WriteAllText(Path.Combine(knownMiryoDir, "miryo"), "bin");
+
+        try
+        {
+            Assert.False(MiryoBootstrap.HasMahoSdkLayout(unknownDir));
+            Assert.True(MiryoBootstrap.HasMahoSdkLayout(knownSdkDir));
+            Assert.False(MiryoBootstrap.HasMiryoLayout(unknownDir));
+            Assert.True(MiryoBootstrap.HasMiryoLayout(knownMiryoDir));
+
+            // 1. Rejects file, warns on unknown layout (y retries), rejects creating newDir once, then accepts emptyDir directly.
+            using (var reader = new StringReader($"{existingFile}\n{unknownDir}\ny\n{newDir}\nn\n{emptyDir}\n"))
+            using (var writer = new StringWriter())
+            {
+                string? chosen = MiryoCommandLine.PromptInstallDirectory(
+                    reader,
+                    writer,
+                    "Maho SDK installation directory",
+                    emptyDir,
+                    "Maho SDK",
+                    MiryoBootstrap.HasMahoSdkLayout);
+
+                Assert.Equal(Path.GetFullPath(emptyDir), chosen);
+                string text = writer.ToString();
+                Assert.Contains("is an existing file, not a directory", text);
+                Assert.Contains("does not have a known Maho SDK layout", text);
+                Assert.Contains("Enter a different path instead? [Y/n]:", text);
+                Assert.Contains("A new directory will be created at this path. Continue? [Y/n]:", text);
+            }
+
+            // 2. Unknown layout: answering 'n' to choosing another path accepts overwriting.
+            using (var reader = new StringReader($"{unknownDir}\nn\n"))
+            using (var writer = new StringWriter())
+            {
+                string? chosen = MiryoCommandLine.PromptInstallDirectory(
+                    reader,
+                    writer,
+                    "Miryo installation directory",
+                    unknownDir,
+                    "Miryo",
+                    MiryoBootstrap.HasMiryoLayout);
+                Assert.Equal(Path.GetFullPath(unknownDir), chosen);
+            }
+
+            // 3. Known layout: accepted automatically with no overwrite confirmation prompt (versioned side-by-side/update).
+            using (var reader = new StringReader($"{knownSdkDir}\n"))
+            using (var writer = new StringWriter())
+            {
+                string? chosen = MiryoCommandLine.PromptInstallDirectory(
+                    reader,
+                    writer,
+                    "Maho SDK installation directory",
+                    knownSdkDir,
+                    "Maho SDK",
+                    MiryoBootstrap.HasMahoSdkLayout);
+                Assert.Equal(Path.GetFullPath(knownSdkDir), chosen);
+                Assert.DoesNotContain("Overwrite/update", writer.ToString());
+            }
+
+            // 4. EOF exits cleanly without looping.
+            using (var reader = new StringReader(string.Empty))
+            using (var writer = new StringWriter())
+            {
+                string? chosen = MiryoCommandLine.PromptInstallDirectory(
+                    reader,
+                    writer,
+                    "Maho SDK installation directory",
+                    newDir,
+                    "Maho SDK",
+                    MiryoBootstrap.HasMahoSdkLayout);
+                Assert.Null(chosen);
+            }
         }
         finally
         {

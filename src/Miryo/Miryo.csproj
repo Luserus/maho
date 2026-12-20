@@ -17,4 +17,11 @@
     <InternalsVisibleTo Include="Maho.Tests" />
   </ItemGroup>
 
+  <!-- Workaround for dotnet/runtime#136007: .NET 11.0.1 osx-x64 NativeAOT ships
+       libSystem.Net.Security.Native.a(pal_gssapi.c.o) with an unaligned GSS
+       descriptor that fails to link under Xcode 16's -ld_classic with chained fixups. -->
+  <ItemGroup Condition="'$(RuntimeIdentifier)' == 'osx-x64' and '$(PublishAot)' == 'true'">
+    <LinkerArg Include="-Wl,-no_fixup_chains" />
+  </ItemGroup>
+
 </Project>

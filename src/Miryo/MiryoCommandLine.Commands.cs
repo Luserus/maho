@@ -1000,7 +1000,8 @@ public static partial class MiryoCommandLine
         IToolchainRepository? repository = null,
         TextReader? stdin = null,
         System.Net.Http.HttpMessageInvoker? httpOverride = null,
-        string? homeDirOverride = null)
+        string? homeDirOverride = null,
+        string? currentExeOverride = null)
     {
         string? colorMode = invocation.ColorMode;
         string? sub = null;
@@ -1113,7 +1114,12 @@ public static partial class MiryoCommandLine
         sub ??= "list";
         bool isInteractive = stdin is not null || !Console.IsInputRedirected;
         TextReader inputReader = stdin ?? Console.In;
-        string miryoDir = MiryoBootstrap.GetMiryoInstallDirectory();
+        string? effectiveCurrentExe = !string.IsNullOrWhiteSpace(currentExeOverride)
+            ? Path.GetFullPath(currentExeOverride)
+            : Environment.ProcessPath;
+        string miryoDir = !string.IsNullOrWhiteSpace(currentExeOverride)
+            ? Path.GetDirectoryName(Path.GetFullPath(currentExeOverride))!
+            : MiryoBootstrap.GetMiryoInstallDirectory();
         string managedConfigPath = configPath is not null
             ? Path.GetFullPath(configPath)
             : Path.Combine(miryoDir, "miryo.config");
@@ -1226,10 +1232,14 @@ public static partial class MiryoCommandLine
                         string suggested = MiryoBootstrap.GetDefaultSdkDirectory();
                         if (isInstall && isInteractive && !assumeYes)
                         {
-                            stdout.Write($"Maho SDK installation directory [{suggested}] (Enter for default): ");
-                            stdout.Flush();
-                            string? answer = inputReader.ReadLine();
-                            destination = string.IsNullOrWhiteSpace(answer) ? suggested : answer.Trim();
+                            destination = PromptInstallDirectory(
+                                inputReader,
+                                stdout,
+                                "Maho SDK installation directory",
+                                suggested,
+                                "Maho SDK",
+                                MiryoBootstrap.HasMahoSdkLayout,
+                                useColors: useColors);
                         }
                         else if (isInstall && assumeYes)
                         {
@@ -1273,15 +1283,69 @@ public static partial class MiryoCommandLine
 
                     stdout.WriteLine($"Installed [{string.Join(", ", result.InstalledComponents)}] v{result.Version} into '{fullDestination}'.");
 
-                    // 4. Persist toolchain_root into miryo.config when installing the SDK bundle into an arbitrary dir
+                    // 4. Optional interactive relocation of Miryo itself (e.g., out of ~/Downloads into ~/.miryo)
+                    string effectiveMiryoDir = miryoDir;
                     string targetConfigToPersist = config.ConfigFilePath ?? managedConfigPath;
+                    MiryoRelocationResult? relocation = null;
+
+                    if (isInstall && isInteractive && !assumeYes)
+                    {
+                        bool shouldMove = PromptYesNo(
+                            inputReader,
+                            stdout,
+                            $"Move Miryo from '{miryoDir}' to another directory? [y/N]: ");
+                        if (shouldMove)
+                        {
+                            string suggestedMiryoDir = !string.IsNullOrWhiteSpace(homeDirOverride) && !OperatingSystem.IsWindows()
+                                ? Path.Combine(homeDirOverride, ".miryo")
+                                : MiryoBootstrap.GetDefaultMiryoDirectory();
+                            string? chosenMiryoDir = PromptInstallDirectory(
+                                inputReader,
+                                stdout,
+                                "Miryo installation directory",
+                                suggestedMiryoDir,
+                                "Miryo",
+                                MiryoBootstrap.HasMiryoLayout,
+                                currentSourceDir: miryoDir,
+                                useColors: useColors);
+
+                            if (!string.IsNullOrWhiteSpace(chosenMiryoDir))
+                            {
+                                try
+                                {
+                                    relocation = MiryoBootstrap.RelocateMiryo(
+                                        miryoDir,
+                                        chosenMiryoDir,
+                                        currentExePath: effectiveCurrentExe,
+                                        configPath: targetConfigToPersist);
+
+                                    if (relocation.Moved)
+                                    {
+                                        effectiveMiryoDir = relocation.TargetDir;
+                                        targetConfigToPersist = relocation.TargetConfigPath ?? Path.Combine(effectiveMiryoDir, "miryo.config");
+                                        stdout.WriteLine($"Moved Miryo to '{effectiveMiryoDir}'.");
+                                    }
+                                    else
+                                    {
+                                        stdout.WriteLine($"Miryo is already located in '{effectiveMiryoDir}'.");
+                                    }
+                                }
+                                catch (Exception ex)
+                                {
+                                    stderr.WriteLine($"{FormatError("warning", useColors)}: failed to move Miryo to '{chosenMiryoDir}': {ex.Message}");
+                                }
+                            }
+                        }
+                    }
+
+                    // 5. Persist toolchain_root into miryo.config (in the relocated dir if moved)
                     if (isInstall && flatSdkLayout && (config.IsLoadedFromDisk || File.Exists(targetConfigToPersist)))
                     {
                         MiryoBootstrap.PersistConfigString(targetConfigToPersist, "toolchain", "toolchain_root", fullDestination);
                         stdout.WriteLine($"Recorded toolchain_root = \"{fullDestination}\" in '{targetConfigToPersist}'.");
                     }
 
-                    // 5. Two separate PATH/env prompts: Miryo root and Maho SDK shims
+                    // 6. Two separate PATH/env prompts: Miryo root (relocated if moved) and Maho SDK shims
                     if (isInstall && (modifyPath.HasValue || (isInteractive && (assumeYes || targetArg is null || flatSdkLayout))))
                     {
                         bool shouldAsk = !modifyPath.HasValue && !assumeYes && isInteractive;
@@ -1293,7 +1357,7 @@ public static partial class MiryoCommandLine
                             updateMiryo = PromptYesNo(
                                 inputReader,
                                 stdout,
-                                $"Add Miryo directory '{miryoDir}' (and {MiryoBootstrap.MiryoHomeEnvVar}) to PATH/environment? [y/N]: ");
+                                $"Add Miryo directory '{effectiveMiryoDir}' (and {MiryoBootstrap.MiryoHomeEnvVar}) to PATH/environment? [y/N]: ");
                             updateMaho = PromptYesNo(
                                 inputReader,
                                 stdout,
@@ -1301,15 +1365,18 @@ public static partial class MiryoCommandLine
                         }
 
                         if (updateMiryo)
-                            stdout.WriteLine(EnvironmentUpdater.ConfigureMiryoEnvironment(miryoDir, remove: false, homeDirOverride: homeDirOverride));
+                            stdout.WriteLine(EnvironmentUpdater.ConfigureMiryoEnvironment(effectiveMiryoDir, remove: false, homeDirOverride: homeDirOverride));
                         else if (shouldAsk)
-                            stdout.WriteLine($"Skipped Miryo PATH update. To add manually:\n{EnvironmentUpdater.FormatManualInstructions(MiryoBootstrap.MiryoHomeEnvVar, miryoDir, miryoDir)}");
+                            stdout.WriteLine($"Skipped Miryo PATH update. To add manually:\n{EnvironmentUpdater.FormatManualInstructions(MiryoBootstrap.MiryoHomeEnvVar, effectiveMiryoDir, effectiveMiryoDir)}");
 
                         if (updateMaho)
                             stdout.WriteLine(EnvironmentUpdater.ConfigureMahoSdkEnvironment(fullDestination, remove: false, homeDirOverride: homeDirOverride));
                         else if (shouldAsk)
                             stdout.WriteLine($"Skipped Maho SDK PATH update. To add manually:\n{EnvironmentUpdater.FormatManualInstructions(MiryoBootstrap.MahoHomeEnvVar, fullDestination, MahoPaths.GetShimsDir(fullDestination))}");
                     }
+
+                    if (relocation is { DeferredDeletePaths.Count: > 0, TargetExePath: not null })
+                        LaunchMovedCleanup(relocation.TargetExePath, relocation.DeferredDeletePaths);
 
                     if (!string.IsNullOrWhiteSpace(result.StagedMiryoUpdatePath))
                         return LaunchMiryoUpdater(result.StagedMiryoUpdatePath, result.Version, useColors, stdout, stderr);
@@ -1511,6 +1578,102 @@ public static partial class MiryoCommandLine
                 string.Equals(answer, "yes", StringComparison.OrdinalIgnoreCase));
     }
 
+    private static bool? ReadYesNo(TextReader reader, TextWriter writer, string prompt, bool defaultYes)
+    {
+        writer.Write(prompt);
+        writer.Flush();
+        string? raw = reader.ReadLine();
+        if (raw is null)
+            return null;
+        string trimmed = raw.Trim();
+        if (trimmed.Length == 0)
+            return defaultYes;
+        if (string.Equals(trimmed, "y", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(trimmed, "yes", StringComparison.OrdinalIgnoreCase))
+            return true;
+        return false;
+    }
+
+    /// <summary>
+    /// Prompts for an installation directory and validates whether it exists, is empty, or matches an expected toolchain layout.
+    /// Returns <see langword="null"/> if input reaches EOF before a valid path is confirmed.
+    /// </summary>
+    internal static string? PromptInstallDirectory(
+        TextReader reader,
+        TextWriter writer,
+        string promptLabel,
+        string suggestedDir,
+        string layoutLabel,
+        Func<string, bool> hasKnownLayout,
+        string? currentSourceDir = null,
+        bool useColors = false)
+    {
+        while (true)
+        {
+            writer.Write($"{promptLabel} [{suggestedDir}] (Enter for default): ");
+            writer.Flush();
+            string? raw = reader.ReadLine();
+            if (raw is null)
+                return null;
+
+            string candidate = string.IsNullOrWhiteSpace(raw) ? suggestedDir : raw.Trim();
+            string fullPath;
+            try
+            {
+                fullPath = Path.GetFullPath(candidate);
+            }
+            catch (Exception ex)
+            {
+                writer.WriteLine($"{FormatError("error", useColors)}: invalid path '{candidate}': {ex.Message}. Please enter a different path.");
+                continue;
+            }
+
+            if (File.Exists(fullPath))
+            {
+                writer.WriteLine($"{FormatError("error", useColors)}: '{fullPath}' is an existing file, not a directory. Please enter a different path.");
+                continue;
+            }
+
+            if (!Directory.Exists(fullPath))
+            {
+                bool? create = ReadYesNo(
+                    reader,
+                    writer,
+                    $"Directory '{fullPath}' does not exist. A new directory will be created at this path. Continue? [Y/n]: ",
+                    defaultYes: true);
+                if (create is null)
+                    return null;
+                if (create.Value)
+                    return fullPath;
+                continue;
+            }
+
+            bool isEmpty = !Directory.EnumerateFileSystemEntries(fullPath).Any();
+            if (isEmpty)
+                return fullPath;
+
+            if (!string.IsNullOrWhiteSpace(currentSourceDir) &&
+                string.Equals(fullPath.TrimEnd('/', '\\'), Path.GetFullPath(currentSourceDir).TrimEnd('/', '\\'), StringComparison.Ordinal))
+            {
+                return fullPath;
+            }
+
+            if (hasKnownLayout(fullPath))
+                return fullPath;
+
+            writer.WriteLine($"warning: Directory '{fullPath}' is not empty and does not have a known {layoutLabel} layout. Proceeding may overwrite existing files.");
+            bool? chooseAnother = ReadYesNo(
+                reader,
+                writer,
+                "Enter a different path instead? [Y/n]: ",
+                defaultYes: true);
+            if (chooseAnother is null)
+                return null;
+            if (!chooseAnother.Value)
+                return fullPath;
+        }
+    }
+
     /// <summary> Executes the <c>miryo update</c> command to self-update the Miryo toolchain manager. </summary>
     private static int ExecuteUpdate(
         MiryoInvocation invocation,
@@ -1642,6 +1805,97 @@ public static partial class MiryoCommandLine
 
         pipeServer.DisposeLocalCopyOfClientHandle();
         stdout.WriteLine("Spawning miryo-update and exiting to apply update.");
+
+        return 0;
+    }
+
+    /// <summary>
+    /// Spawns the relocated <c>miryo</c> executable with an inherited anonymous pipe handle so it can
+    /// delete locked original files (e.g., running <c>miryo.exe</c> on Windows) immediately after this process exits.
+    /// </summary>
+    private static void LaunchMovedCleanup(string targetExePath, IReadOnlyList<string> pathsToDelete)
+    {
+        try
+        {
+            if (!File.Exists(targetExePath) || pathsToDelete.Count == 0)
+                return;
+
+            using var pipeServer = new AnonymousPipeServerStream(PipeDirection.Out, HandleInheritability.Inheritable);
+            string clientHandle = pipeServer.GetClientHandleAsString();
+            var args = new List<string> { "cleanup-moved", "--pipe-handle", clientHandle };
+            foreach (string path in pathsToDelete)
+            {
+                args.Add("--delete");
+                args.Add(path);
+            }
+
+            var psi = MiryoConfiguration.CreateProcessStartInfo(targetExePath, args);
+            psi.CreateNoWindow = true;
+            using var proc = Process.Start(psi);
+            pipeServer.DisposeLocalCopyOfClientHandle();
+        }
+        catch
+        {
+            // Best-effort cleanup; the relocated binary is already in place.
+        }
+    }
+
+    /// <summary>
+    /// Internal helper invoked by a relocated <c>miryo</c> binary to remove original files once the
+    /// parent process exits and closes the inherited anonymous pipe handle.
+    /// </summary>
+    internal static int ExecuteCleanupMoved(string[] args)
+    {
+        string? pipeHandle = null;
+        var paths = new List<string>();
+
+        for (int i = 0; i < args.Length; i++)
+        {
+            switch (args[i])
+            {
+                case "--pipe-handle" when i + 1 < args.Length:
+                    pipeHandle = args[++i];
+                    break;
+                case "--delete" when i + 1 < args.Length:
+                    paths.Add(args[++i]);
+                    break;
+            }
+        }
+
+        if (string.IsNullOrWhiteSpace(pipeHandle) || paths.Count == 0)
+            return 0;
+
+        try
+        {
+            using var pipe = new AnonymousPipeClientStream(PipeDirection.In, pipeHandle);
+            _ = pipe.ReadByte();
+        }
+        catch
+        {
+            return 0;
+        }
+
+        foreach (string path in paths)
+        {
+            for (int attempt = 0; attempt < 20; attempt++)
+            {
+                try
+                {
+                    if (!File.Exists(path))
+                        break;
+                    File.Delete(path);
+                    break;
+                }
+                catch (IOException)
+                {
+                    System.Threading.Thread.Sleep(100);
+                }
+                catch (UnauthorizedAccessException)
+                {
+                    System.Threading.Thread.Sleep(100);
+                }
+            }
+        }
 
         return 0;
     }

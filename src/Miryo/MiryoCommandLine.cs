@@ -135,6 +135,9 @@ public static partial class MiryoCommandLine
             case "resolve-context":
                 return ExecuteResolveContext(invocation.Arguments, invocation.TargetVersion, stdout);
 
+            case "cleanup-moved":
+                return ExecuteCleanupMoved(invocation.Arguments);
+
             default:
                 bool useColors = ShouldUseColors(invocation.ColorMode);
 
