@@ -24,7 +24,8 @@ public sealed record ToolchainInstallRequest(
     IReadOnlyList<string>? AdditionalSources = null,
     bool FlatSdkLayout = false,
     bool FlatMiryoLayout = false,
-    string? Channel = null)
+    string? Channel = null,
+    int MaxRetries = MiryoBootstrap.DefaultMaxRetries)
 {
     /// <summary> Ordered, deduplicated list of all repository sources to search. </summary>
     public IReadOnlyList<string> AllSources

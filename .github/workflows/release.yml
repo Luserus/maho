@@ -103,6 +103,9 @@ jobs:
           default_url = "https://github.com/Luserus/maho/releases"
           github = "https://github.com/Luserus/maho/releases"
 
+          [network]
+          max_retries = 3
+
           [tools]
           mahoc = [
               "{toolchain_root}/tools/{version}/mahoc{exe_ext}",

@@ -32,13 +32,106 @@ public static class MiryoBootstrap
     /// <summary>Environment variable pointing to the installed Maho SDK root directory.</summary>
     public const string MahoHomeEnvVar = "MAHO_HOME";
 
+    /// <summary>Default maximum retry attempts for transient network/download failures.</summary>
+    public const int DefaultMaxRetries = 3;
+
+    /// <summary>Default per-attempt timeout in seconds when waiting to connect / receive response headers.</summary>
+    public const int DefaultConnectTimeoutSeconds = 30;
+
     private static readonly HttpClient SharedHttpClient = CreateHttpClient();
 
     private static HttpClient CreateHttpClient()
     {
-        var client = new HttpClient { Timeout = TimeSpan.FromMinutes(2) };
+        var client = new HttpClient { Timeout = System.Threading.Timeout.InfiniteTimeSpan };
         client.DefaultRequestHeaders.UserAgent.Add(new ProductInfoHeaderValue("miryo", "1.0"));
         return client;
+    }
+
+    /// <summary>
+    /// Executes an HTTP request with retry logic for transient connection errors, timeouts, HTTP 429, and 5xx responses.
+    /// Reports retry progress as <c>Couldn't connect to '...' (...). Retrying [N/Max]...</c>.
+    /// </summary>
+    internal static HttpResponseMessage SendWithRetry(
+        Func<HttpRequestMessage> requestFactory,
+        string displayUrl,
+        HttpMessageInvoker? httpOverride = null,
+        HttpCompletionOption completionOption = HttpCompletionOption.ResponseContentRead,
+        int maxRetries = DefaultMaxRetries,
+        int timeoutSeconds = DefaultConnectTimeoutSeconds,
+        TextWriter? progressOutput = null,
+        int retryDelayMs = 1000,
+        System.Threading.CancellationToken cancellationToken = default)
+    {
+        var invoker = httpOverride ?? SharedHttpClient;
+        int clampedRetries = Math.Max(0, maxRetries);
+
+        for (int attempt = 0; ; attempt++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            using var attemptCts = System.Threading.CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            if (timeoutSeconds > 0)
+                attemptCts.CancelAfter(TimeSpan.FromSeconds(timeoutSeconds));
+
+            using var req = requestFactory();
+            HttpResponseMessage? resp = null;
+            string? failureReason = null;
+            Exception? capturedEx = null;
+
+            try
+            {
+                resp = invoker is HttpClient client
+                    ? client.SendAsync(req, completionOption, attemptCts.Token).GetAwaiter().GetResult()
+                    : invoker.SendAsync(req, attemptCts.Token).GetAwaiter().GetResult();
+
+                if (IsTransientStatusCode(resp.StatusCode) && attempt < clampedRetries)
+                {
+                    failureReason = $"HTTP {(int)resp.StatusCode} {resp.ReasonPhrase}".Trim();
+                    resp.Dispose();
+                    resp = null;
+                }
+                else
+                {
+                    return resp;
+                }
+            }
+            catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested)
+            {
+                capturedEx = new TimeoutException($"Timed out after {timeoutSeconds}s connecting to '{displayUrl}'.", ex);
+                failureReason = $"timed out after {timeoutSeconds}s";
+            }
+            catch (HttpRequestException ex)
+            {
+                capturedEx = ex;
+                failureReason = ex.Message;
+            }
+
+            if (attempt >= clampedRetries)
+            {
+                if (capturedEx is not null)
+                    throw capturedEx;
+                return resp!;
+            }
+
+            progressOutput?.WriteLine($"Couldn't connect to '{displayUrl}' ({failureReason}). Retrying [{attempt + 1}/{clampedRetries}]...");
+            if (retryDelayMs > 0)
+            {
+                int delay = retryDelayMs * (attempt + 1);
+                System.Threading.Thread.Sleep(delay);
+            }
+        }
+    }
+
+    private static bool IsTransientStatusCode(System.Net.HttpStatusCode statusCode)
+    {
+        int code = (int)statusCode;
+        return code == 408 || code == 429 || code >= 500;
+    }
+
+    /// <summary>Returns the configured HTTP retry limit from <c>[network] max_retries</c> or <see cref="DefaultMaxRetries"/>.</summary>
+    public static int ResolveMaxRetries(MiryoConfiguration? config)
+    {
+        int configured = config?.GetInt("network", "max_retries", DefaultMaxRetries) ?? DefaultMaxRetries;
+        return Math.Max(0, configured);
     }
 
     /// <summary>Resolves the bootstrap <c>miryo.config</c> URL from explicit CLI override, <c>MIRYO_CONFIG_URL</c>, or <see cref="DefaultConfigUrl"/>.</summary>
@@ -75,6 +168,30 @@ public static class MiryoBootstrap
 
         return !string.IsNullOrWhiteSpace(miryoDir) &&
                File.Exists(Path.Combine(Path.GetFullPath(miryoDir), "miryo.config"));
+    }
+
+    /// <summary>
+    /// Returns <see langword="true"/> if <paramref name="miryoDir"/> is already the canonical Miryo install location
+    /// (e.g., <c>~/.miryo</c> / <c>%LOCALAPPDATA%\Miryo</c>) or already contains companion Miryo install files
+    /// (<c>miryo.config</c>, <c>manifest.json</c>, or <c>miryo-update</c>), so users are not prompted to move it again.
+    /// </summary>
+    public static bool IsAlreadyInValidMiryoLocation(string miryoDir, string? homeDirOverride = null)
+    {
+        if (string.IsNullOrWhiteSpace(miryoDir))
+            return false;
+
+        string fullDir = Path.GetFullPath(miryoDir).TrimEnd('/', '\\');
+        string canonicalDefault = !string.IsNullOrWhiteSpace(homeDirOverride) && !OperatingSystem.IsWindows()
+            ? Path.GetFullPath(Path.Combine(homeDirOverride, ".miryo")).TrimEnd('/', '\\')
+            : Path.GetFullPath(GetDefaultMiryoDirectory()).TrimEnd('/', '\\');
+
+        if (string.Equals(fullDir, canonicalDefault, StringComparison.Ordinal))
+            return true;
+
+        return File.Exists(Path.Combine(fullDir, "miryo.config")) ||
+               File.Exists(Path.Combine(fullDir, "manifest.json")) ||
+               File.Exists(Path.Combine(fullDir, "miryo-update")) ||
+               File.Exists(Path.Combine(fullDir, "miryo-update.exe"));
     }
 
     /// <summary>Returns the default Miryo installation directory suggested when relocating the single-file bootstrapper.</summary>
@@ -487,7 +604,8 @@ public static class MiryoBootstrap
                 IncludeDependencies: false,
                 AdditionalSources: repoSources.Skip(1).ToList(),
                 FlatMiryoLayout: true,
-                Channel: FormatChannelName(ResolveReleaseChannel(config, channelOverride))), stdout);
+                Channel: FormatChannelName(ResolveReleaseChannel(config, channelOverride)),
+                MaxRetries: ResolveMaxRetries(config)), stdout);
 
             if (res.Success && File.Exists(updaterPath))
             {
@@ -580,21 +698,33 @@ public static class MiryoBootstrap
         string repo,
         ReleaseChannel channel,
         HttpMessageInvoker? httpOverride = null,
-        int timeoutSeconds = 5)
+        int timeoutSeconds = 5,
+        int maxRetries = DefaultMaxRetries,
+        TextWriter? progressOutput = null,
+        int retryDelayMs = 1000)
     {
         string apiUrl = channel == ReleaseChannel.Stable
             ? $"https://api.github.com/repos/{owner}/{repo}/releases/latest"
             : $"https://api.github.com/repos/{owner}/{repo}/releases?per_page=30";
 
-        using var cts = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(timeoutSeconds));
-        var invoker = httpOverride ?? SharedHttpClient;
-        using var req = new HttpRequestMessage(HttpMethod.Get, apiUrl);
-        req.Headers.Accept.ParseAdd("application/vnd.github+json");
-        using var resp = invoker.SendAsync(req, cts.Token).GetAwaiter().GetResult();
+        using var resp = SendWithRetry(
+            () =>
+            {
+                var r = new HttpRequestMessage(HttpMethod.Get, apiUrl);
+                r.Headers.Accept.ParseAdd("application/vnd.github+json");
+                return r;
+            },
+            apiUrl,
+            httpOverride,
+            HttpCompletionOption.ResponseContentRead,
+            maxRetries,
+            timeoutSeconds,
+            progressOutput,
+            retryDelayMs);
         if (!resp.IsSuccessStatusCode)
             return null;
 
-        string json = resp.Content.ReadAsStringAsync(cts.Token).GetAwaiter().GetResult();
+        string json = resp.Content.ReadAsStringAsync().GetAwaiter().GetResult();
         using var doc = System.Text.Json.JsonDocument.Parse(json);
 
         if (doc.RootElement.ValueKind == System.Text.Json.JsonValueKind.Object)
@@ -678,7 +808,7 @@ public static class MiryoBootstrap
 
             try
             {
-                var rel = ResolveLatestGitHubRelease(owner, repo, channel, httpOverride, timeoutSeconds: 5);
+                var rel = ResolveLatestGitHubRelease(owner, repo, channel, httpOverride, timeoutSeconds: 5, maxRetries: ResolveMaxRetries(config));
                 if (rel is not null)
                     return rel.TagName.TrimStart('v', 'V');
             }
@@ -810,7 +940,10 @@ public static class MiryoBootstrap
     public static (string RawContent, MiryoConfiguration Parsed, string SourceUrlOrPath) FetchConfig(
         string? explicitUrl = null,
         HttpMessageInvoker? httpOverride = null,
-        ReleaseChannel? channel = null)
+        ReleaseChannel? channel = null,
+        int maxRetries = DefaultMaxRetries,
+        TextWriter? progressOutput = null,
+        int retryDelayMs = 1000)
     {
         string source = ResolveConfigUrl(explicitUrl);
         string raw;
@@ -822,7 +955,7 @@ public static class MiryoBootstrap
             string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(ConfigUrlEnvVar)) &&
             TryParseGitHubLatestConfigAsset(source, out string owner, out string repo))
         {
-            var rel = ResolveLatestGitHubRelease(owner, repo, channel.Value, httpOverride, timeoutSeconds: 30);
+            var rel = ResolveLatestGitHubRelease(owner, repo, channel.Value, httpOverride, timeoutSeconds: DefaultConnectTimeoutSeconds, maxRetries: maxRetries, progressOutput: progressOutput, retryDelayMs: retryDelayMs);
             if (rel is null)
                 throw new InvalidOperationException($"No {FormatChannelName(channel.Value)} release found in '{owner}/{repo}'.");
 
@@ -836,9 +969,15 @@ public static class MiryoBootstrap
         if (source.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
             source.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
         {
-            var invoker = httpOverride ?? SharedHttpClient;
-            using var req = new HttpRequestMessage(HttpMethod.Get, source);
-            using var resp = invoker.SendAsync(req, default).GetAwaiter().GetResult();
+            using var resp = SendWithRetry(
+                () => new HttpRequestMessage(HttpMethod.Get, source),
+                source,
+                httpOverride,
+                HttpCompletionOption.ResponseContentRead,
+                maxRetries,
+                DefaultConnectTimeoutSeconds,
+                progressOutput,
+                retryDelayMs);
             if (!resp.IsSuccessStatusCode)
             {
                 string hint = resp.StatusCode == System.Net.HttpStatusCode.NotFound &&
