@@ -460,7 +460,8 @@ public static class MiryoBootstrap
         MiryoConfiguration config,
         IToolchainRepository repository,
         TextWriter? stdout = null,
-        string? platformRid = null)
+        string? platformRid = null,
+        string? channelOverride = null)
     {
         if (string.IsNullOrWhiteSpace(miryoDir))
             return false;
@@ -485,7 +486,8 @@ public static class MiryoBootstrap
                 VerifyChecksums: config.GetBool("toolchain", "verify_checksums", defaultValue: true),
                 IncludeDependencies: false,
                 AdditionalSources: repoSources.Skip(1).ToList(),
-                FlatMiryoLayout: true), stdout);
+                FlatMiryoLayout: true,
+                Channel: FormatChannelName(ResolveReleaseChannel(config, channelOverride))), stdout);
 
             if (res.Success && File.Exists(updaterPath))
             {
@@ -501,53 +503,190 @@ public static class MiryoBootstrap
         return File.Exists(updaterPath);
     }
 
+    /// <summary>Parses a release channel name (<c>stable</c>, <c>beta</c>, or <c>alpha</c>).</summary>
+    public static bool TryParseReleaseChannel(string? value, out ReleaseChannel channel)
+    {
+        channel = ReleaseChannel.Stable;
+        if (string.IsNullOrWhiteSpace(value))
+            return false;
+
+        switch (value.Trim().ToLowerInvariant())
+        {
+            case "stable":
+                channel = ReleaseChannel.Stable;
+                return true;
+            case "beta":
+                channel = ReleaseChannel.Beta;
+                return true;
+            case "alpha":
+                channel = ReleaseChannel.Alpha;
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    /// <summary>Formats a <see cref="ReleaseChannel"/> as its canonical lowercase config/CLI string.</summary>
+    public static string FormatChannelName(ReleaseChannel channel) => channel switch
+    {
+        ReleaseChannel.Alpha => "alpha",
+        ReleaseChannel.Beta => "beta",
+        _ => "stable"
+    };
+
+    /// <summary>Resolves the effective release channel from an explicit override or <c>[toolchain] channel</c> in <paramref name="config"/>.</summary>
+    public static ReleaseChannel ResolveReleaseChannel(MiryoConfiguration? config, string? explicitChannel = null)
+    {
+        if (!string.IsNullOrWhiteSpace(explicitChannel) && TryParseReleaseChannel(explicitChannel, out var parsedExplicit))
+            return parsedExplicit;
+
+        string? cfgChannel = config?.GetString("toolchain", "channel");
+        if (TryParseReleaseChannel(cfgChannel, out var parsedCfg))
+            return parsedCfg;
+
+        return ReleaseChannel.Stable;
+    }
+
     /// <summary>
-    /// Queries the configured GitHub Releases repository for the latest release version (best-effort, short timeout).
-    /// Returns the version string without a leading <c>v</c>, or <see langword="null"/> if unavailable.
+    /// Returns <see langword="true"/> if a release tag and prerelease flag match <paramref name="channel"/>
+    /// using cumulative SemVer semantics (<c>alpha</c> ⊇ <c>beta</c> ⊇ <c>stable</c>).
+    /// </summary>
+    public static bool MatchesChannel(string tagName, bool isPrerelease, ReleaseChannel channel)
+    {
+        if (!isPrerelease)
+            return true;
+
+        if (channel == ReleaseChannel.Stable)
+            return false;
+
+        string lower = tagName.ToLowerInvariant();
+        bool isAlpha = lower.Contains("-alpha", StringComparison.Ordinal);
+        bool isBeta = lower.Contains("-beta", StringComparison.Ordinal);
+
+        return channel switch
+        {
+            ReleaseChannel.Beta => isBeta,
+            ReleaseChannel.Alpha => isAlpha || isBeta,
+            _ => false
+        };
+    }
+
+    /// <summary>
+    /// Queries GitHub Releases for the highest-version non-draft release matching <paramref name="channel"/>.
+    /// Uses <c>/releases/latest</c> for <see cref="ReleaseChannel.Stable"/> and <c>/releases?per_page=30</c> for prerelease channels.
+    /// </summary>
+    public static GitHubReleaseInfo? ResolveLatestGitHubRelease(
+        string owner,
+        string repo,
+        ReleaseChannel channel,
+        HttpMessageInvoker? httpOverride = null,
+        int timeoutSeconds = 5)
+    {
+        string apiUrl = channel == ReleaseChannel.Stable
+            ? $"https://api.github.com/repos/{owner}/{repo}/releases/latest"
+            : $"https://api.github.com/repos/{owner}/{repo}/releases?per_page=30";
+
+        using var cts = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(timeoutSeconds));
+        var invoker = httpOverride ?? SharedHttpClient;
+        using var req = new HttpRequestMessage(HttpMethod.Get, apiUrl);
+        req.Headers.Accept.ParseAdd("application/vnd.github+json");
+        using var resp = invoker.SendAsync(req, cts.Token).GetAwaiter().GetResult();
+        if (!resp.IsSuccessStatusCode)
+            return null;
+
+        string json = resp.Content.ReadAsStringAsync(cts.Token).GetAwaiter().GetResult();
+        using var doc = System.Text.Json.JsonDocument.Parse(json);
+
+        if (doc.RootElement.ValueKind == System.Text.Json.JsonValueKind.Object)
+        {
+            var single = ParseGitHubReleaseElement(doc.RootElement);
+            return single is not null && !single.IsDraft && MatchesChannel(single.TagName, single.IsPrerelease, channel)
+                ? single
+                : null;
+        }
+
+        if (doc.RootElement.ValueKind != System.Text.Json.JsonValueKind.Array)
+            return null;
+
+        GitHubReleaseInfo? best = null;
+        foreach (var elem in doc.RootElement.EnumerateArray())
+        {
+            var candidate = ParseGitHubReleaseElement(elem);
+            if (candidate is null || candidate.IsDraft || !MatchesChannel(candidate.TagName, candidate.IsPrerelease, channel))
+                continue;
+
+            if (best is null || IsNewerVersion(candidate.TagName, best.TagName))
+                best = candidate;
+        }
+
+        return best;
+    }
+
+    private static GitHubReleaseInfo? ParseGitHubReleaseElement(System.Text.Json.JsonElement elem)
+    {
+        if (elem.ValueKind != System.Text.Json.JsonValueKind.Object)
+            return null;
+
+        string? tagName = elem.TryGetProperty("tag_name", out var tagProp) && tagProp.ValueKind == System.Text.Json.JsonValueKind.String
+            ? tagProp.GetString()
+            : null;
+        if (string.IsNullOrWhiteSpace(tagName))
+            return null;
+
+        bool isDraft = elem.TryGetProperty("draft", out var draftProp) && draftProp.ValueKind == System.Text.Json.JsonValueKind.True;
+        bool isPrerelease = elem.TryGetProperty("prerelease", out var preProp) && preProp.ValueKind == System.Text.Json.JsonValueKind.True;
+        string? tarballUrl = elem.TryGetProperty("tarball_url", out var tarProp) && tarProp.ValueKind == System.Text.Json.JsonValueKind.String
+            ? tarProp.GetString()
+            : null;
+        string? zipballUrl = elem.TryGetProperty("zipball_url", out var zipProp) && zipProp.ValueKind == System.Text.Json.JsonValueKind.String
+            ? zipProp.GetString()
+            : null;
+
+        var assets = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (elem.TryGetProperty("assets", out var assetsProp) && assetsProp.ValueKind == System.Text.Json.JsonValueKind.Array)
+        {
+            foreach (var asset in assetsProp.EnumerateArray())
+            {
+                string? name = asset.TryGetProperty("name", out var n) && n.ValueKind == System.Text.Json.JsonValueKind.String ? n.GetString() : null;
+                string? url = asset.TryGetProperty("browser_download_url", out var u) && u.ValueKind == System.Text.Json.JsonValueKind.String ? u.GetString() : null;
+                if (!string.IsNullOrWhiteSpace(name) && !string.IsNullOrWhiteSpace(url))
+                    assets[name] = url;
+            }
+        }
+
+        return new GitHubReleaseInfo(tagName, isDraft, isPrerelease, tarballUrl, zipballUrl, assets);
+    }
+
+    /// <summary>
+    /// Queries the configured GitHub Releases repository for the latest release version matching <paramref name="channel"/>
+    /// (best-effort, short timeout). Returns the version string without a leading <c>v</c>, or <see langword="null"/> if unavailable.
     /// </summary>
     public static string? CheckLatestReleaseVersion(
         MiryoConfiguration config,
-        HttpMessageInvoker? httpOverride = null)
+        HttpMessageInvoker? httpOverride = null,
+        string? channelOverride = null)
     {
         var repoSources = config.ResolveRepositorySources();
         if (repoSources.Count == 0)
             return null;
 
-        string? apiUrl = null;
+        ReleaseChannel channel = ResolveReleaseChannel(config, channelOverride);
         foreach (string src in repoSources)
         {
-            if (ToolchainRepository.TryParseGitHubReleasesUrl(src, out string owner, out string repo, out _))
+            if (!ToolchainRepository.TryParseGitHubReleasesUrl(src, out string owner, out string repo, out _))
+                continue;
+
+            try
             {
-                apiUrl = $"https://api.github.com/repos/{owner}/{repo}/releases/latest";
-                break;
+                var rel = ResolveLatestGitHubRelease(owner, repo, channel, httpOverride, timeoutSeconds: 5);
+                if (rel is not null)
+                    return rel.TagName.TrimStart('v', 'V');
             }
-        }
-
-        if (apiUrl is null)
-            return null;
-
-        try
-        {
-            using var cts = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(5));
-            var invoker = httpOverride ?? SharedHttpClient;
-            using var req = new HttpRequestMessage(HttpMethod.Get, apiUrl);
-            req.Headers.Accept.ParseAdd("application/vnd.github+json");
-            using var resp = invoker.SendAsync(req, cts.Token).GetAwaiter().GetResult();
-            if (!resp.IsSuccessStatusCode)
-                return null;
-
-            string json = resp.Content.ReadAsStringAsync(cts.Token).GetAwaiter().GetResult();
-            using var doc = System.Text.Json.JsonDocument.Parse(json);
-            if (doc.RootElement.TryGetProperty("tag_name", out var tagElem) && tagElem.ValueKind == System.Text.Json.JsonValueKind.String)
+            catch
             {
-                string? tag = tagElem.GetString()?.Trim();
-                if (!string.IsNullOrWhiteSpace(tag))
-                    return tag.TrimStart('v', 'V');
+                // Non-fatal network / parse failure during background update check.
             }
-        }
-        catch
-        {
-            // Non-fatal network / parse failure during background update check.
+            break;
         }
 
         return null;
@@ -560,14 +699,17 @@ public static class MiryoBootstrap
     public static string? FormatUpdateHintIfAvailable(
         string currentVersion,
         MiryoConfiguration config,
-        HttpMessageInvoker? httpOverride = null)
+        HttpMessageInvoker? httpOverride = null,
+        string? channelOverride = null)
     {
-        string? latest = CheckLatestReleaseVersion(config, httpOverride);
+        ReleaseChannel channel = ResolveReleaseChannel(config, channelOverride);
+        string? latest = CheckLatestReleaseVersion(config, httpOverride, channelOverride);
         if (string.IsNullOrWhiteSpace(latest) || !IsNewerVersion(latest, currentVersion))
             return null;
 
         string cleanCurrent = currentVersion.Trim().TrimStart('v', 'V');
-        return $"hint: A newer version (v{latest}) is available (current: v{cleanCurrent}). Run 'miryo update' to update.";
+        string channelLabel = channel == ReleaseChannel.Stable ? string.Empty : $"{FormatChannelName(channel)} ";
+        return $"hint: A newer {channelLabel}version (v{latest}) is available (current: v{cleanCurrent}). Run 'miryo update' to update.";
     }
 
     /// <summary>Returns <see langword="true"/> if <paramref name="candidate"/> is strictly newer than <paramref name="current"/> using SemVer-style comparison.</summary>
@@ -592,8 +734,32 @@ public static class MiryoBootstrap
         if (candHasPre != curHasPre)
             return !candHasPre; // Stable release > prerelease of the same core version.
         if (candHasPre)
-            return string.Compare(candPre, curPre, StringComparison.OrdinalIgnoreCase) > 0;
+            return ComparePreReleaseIdentifiers(candPre!, curPre!) > 0;
         return false;
+    }
+
+    private static int ComparePreReleaseIdentifiers(string a, string b)
+    {
+        string[] aParts = a.Split('.');
+        string[] bParts = b.Split('.');
+        int minLen = Math.Min(aParts.Length, bParts.Length);
+        for (int i = 0; i < minLen; i++)
+        {
+            bool aIsNum = int.TryParse(aParts[i], out int aNum);
+            bool bIsNum = int.TryParse(bParts[i], out int bNum);
+            if (aIsNum && bIsNum)
+            {
+                if (aNum != bNum)
+                    return aNum.CompareTo(bNum);
+                continue;
+            }
+            if (aIsNum != bIsNum)
+                return aIsNum ? -1 : 1; // SemVer: numeric identifiers have lower precedence than non-numeric.
+            int cmp = string.Compare(aParts[i], bParts[i], StringComparison.OrdinalIgnoreCase);
+            if (cmp != 0)
+                return cmp;
+        }
+        return aParts.Length.CompareTo(bParts.Length);
     }
 
     private static (int[]? Core, string? PreRelease) SplitVersionParts(string version)
@@ -643,10 +809,29 @@ public static class MiryoBootstrap
     /// <summary>Downloads (or reads from disk) and validates a <c>miryo.config</c> document.</summary>
     public static (string RawContent, MiryoConfiguration Parsed, string SourceUrlOrPath) FetchConfig(
         string? explicitUrl = null,
-        HttpMessageInvoker? httpOverride = null)
+        HttpMessageInvoker? httpOverride = null,
+        ReleaseChannel? channel = null)
     {
         string source = ResolveConfigUrl(explicitUrl);
         string raw;
+
+        // When targeting a prerelease channel without an explicit custom URL, resolve miryo.config from
+        // the latest matching GitHub release instead of /releases/latest/download/miryo.config (which ignores prereleases).
+        if (channel is ReleaseChannel.Alpha or ReleaseChannel.Beta &&
+            string.IsNullOrWhiteSpace(explicitUrl) &&
+            string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(ConfigUrlEnvVar)) &&
+            TryParseGitHubLatestConfigAsset(source, out string owner, out string repo))
+        {
+            var rel = ResolveLatestGitHubRelease(owner, repo, channel.Value, httpOverride, timeoutSeconds: 30);
+            if (rel is null)
+                throw new InvalidOperationException($"No {FormatChannelName(channel.Value)} release found in '{owner}/{repo}'.");
+
+            string? cfgAssetUrl = rel.FindAssetUrl("miryo.config");
+            if (string.IsNullOrWhiteSpace(cfgAssetUrl))
+                throw new InvalidOperationException($"Release '{rel.TagName}' does not contain a 'miryo.config' asset.");
+
+            source = cfgAssetUrl;
+        }
 
         if (source.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
             source.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
@@ -655,7 +840,14 @@ public static class MiryoBootstrap
             using var req = new HttpRequestMessage(HttpMethod.Get, source);
             using var resp = invoker.SendAsync(req, default).GetAwaiter().GetResult();
             if (!resp.IsSuccessStatusCode)
-                throw new InvalidOperationException($"Failed to download miryo.config from '{source}' (HTTP {(int)resp.StatusCode} {resp.ReasonPhrase}).");
+            {
+                string hint = resp.StatusCode == System.Net.HttpStatusCode.NotFound &&
+                              (channel is null || channel == ReleaseChannel.Stable) &&
+                              TryParseGitHubLatestConfigAsset(source, out _, out _)
+                    ? " If only pre-release versions are published, retry with '--channel beta' or '--channel alpha'."
+                    : string.Empty;
+                throw new InvalidOperationException($"Failed to download miryo.config from '{source}' (HTTP {(int)resp.StatusCode} {resp.ReasonPhrase}).{hint}");
+            }
             raw = resp.Content.ReadAsStringAsync().GetAwaiter().GetResult();
         }
         else
@@ -675,6 +867,35 @@ public static class MiryoBootstrap
         string parseDir = GetMiryoInstallDirectory();
         var parsed = MiryoConfiguration.Parse(raw, parseDir, configFilePath: null, isLoadedFromDisk: false);
         return (raw, parsed, source);
+    }
+
+    private static bool TryParseGitHubLatestConfigAsset(string url, out string owner, out string repo)
+    {
+        owner = string.Empty;
+        repo = string.Empty;
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri))
+            return false;
+        if (!string.Equals(uri.Host, "github.com", StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        string[] segs = uri.AbsolutePath.Trim('/').Split('/', StringSplitOptions.RemoveEmptyEntries);
+        if (segs.Length == 5 &&
+            string.Equals(segs[2], "releases", StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(segs[3], "latest", StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(segs[4], "download", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+        if (segs.Length == 6 &&
+            string.Equals(segs[2], "releases", StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(segs[3], "latest", StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(segs[4], "download", StringComparison.OrdinalIgnoreCase))
+        {
+            owner = segs[0];
+            repo = segs[1];
+            return true;
+        }
+        return false;
     }
 
     /// <summary>
@@ -752,6 +973,31 @@ public sealed record MiryoRelocationResult(
     string? TargetExePath,
     string? TargetConfigPath,
     IReadOnlyList<string> DeferredDeletePaths);
+
+/// <summary>Release channel controlling which GitHub release tags are considered.</summary>
+public enum ReleaseChannel
+{
+    /// <summary>Non-prerelease releases only.</summary>
+    Stable = 0,
+    /// <summary>Stable and <c>-beta</c> prereleases.</summary>
+    Beta = 1,
+    /// <summary>Stable, <c>-beta</c>, and <c>-alpha</c> prereleases.</summary>
+    Alpha = 2
+}
+
+/// <summary>Metadata parsed from a GitHub Releases API entry.</summary>
+public sealed record GitHubReleaseInfo(
+    string TagName,
+    bool IsDraft,
+    bool IsPrerelease,
+    string? TarballUrl,
+    string? ZipballUrl,
+    IReadOnlyDictionary<string, string> Assets)
+{
+    /// <summary>Returns the browser download URL for <paramref name="assetName"/>, or <see langword="null"/> if missing.</summary>
+    public string? FindAssetUrl(string assetName) =>
+        Assets.TryGetValue(assetName, out string? url) ? url : null;
+}
 
 /// <summary>Outcome of cleaning up a Maho SDK or Miryo directory.</summary>
 /// <param name="RemovedPaths">Files or directories that were deleted immediately.</param>

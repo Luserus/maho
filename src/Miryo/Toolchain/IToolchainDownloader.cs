@@ -23,7 +23,8 @@ public sealed record ToolchainInstallRequest(
     bool Force = false,
     IReadOnlyList<string>? AdditionalSources = null,
     bool FlatSdkLayout = false,
-    bool FlatMiryoLayout = false)
+    bool FlatMiryoLayout = false,
+    string? Channel = null)
 {
     /// <summary> Ordered, deduplicated list of all repository sources to search. </summary>
     public IReadOnlyList<string> AllSources
@@ -66,7 +67,8 @@ public sealed record RepositoryPackageSummary(
     string Version,
     string LayoutVersion,
     IReadOnlyList<string> Platforms,
-    string? Source = null);
+    string? Source = null,
+    bool IsPrerelease = false);
 
 /// <summary>
 /// Abstraction for inspecting, downloading, building from source manifests, and installing toolchains.

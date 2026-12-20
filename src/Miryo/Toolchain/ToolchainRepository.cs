@@ -54,30 +54,36 @@ public sealed class ToolchainRepository : IToolchainRepository
         string? BaseUrl,
         string? ExtractedSourceRoot,
         string? FallbackArchiveUrl,
-        IReadOnlyList<string> CleanupTempDirs);
+        IReadOnlyList<string> CleanupTempDirs,
+        bool IsPrerelease = false);
 
     /// <inheritdoc />
     public IReadOnlyList<RepositoryPackageSummary> ListAvailable(string sourceUrlOrPath, string? requestedVersion = null) =>
-        ListAvailable([sourceUrlOrPath], requestedVersion);
+        ListAvailable([sourceUrlOrPath], requestedVersion, channel: null);
 
     /// <inheritdoc />
-    public IReadOnlyList<RepositoryPackageSummary> ListAvailable(IReadOnlyList<string> sources, string? requestedVersion = null)
+    public IReadOnlyList<RepositoryPackageSummary> ListAvailable(IReadOnlyList<string> sources, string? requestedVersion = null) =>
+        ListAvailable(sources, requestedVersion, channel: null);
+
+    /// <summary>Lists packages, components, and bundles available across multiple sources filtered by <paramref name="channel"/>.</summary>
+    public IReadOnlyList<RepositoryPackageSummary> ListAvailable(IReadOnlyList<string> sources, string? requestedVersion, string? channel)
     {
         var results = new List<RepositoryPackageSummary>();
         var errors = new List<string>();
+        ReleaseChannel parsedChannel = MiryoBootstrap.ResolveReleaseChannel(config: null, channel);
 
         foreach (string src in sources)
         {
             ResolvedSource? resolved = null;
             try
             {
-                resolved = ResolveSource(src, requestedVersion, forceBuildFromSource: false, progressOutput: null);
+                resolved = ResolveSource(src, requestedVersion, forceBuildFromSource: false, progressOutput: null, parsedChannel);
                 if (resolved.Index?.Packages is { } pkgs)
                 {
                     foreach (var pkg in pkgs)
                     {
                         var platforms = pkg.Artifacts?.Keys.ToList() ?? [];
-                        results.Add(new RepositoryPackageSummary(pkg.Id, pkg.Kind, pkg.Version, pkg.LayoutVersion, platforms, src));
+                        results.Add(new RepositoryPackageSummary(pkg.Id, pkg.Kind, pkg.Version, pkg.LayoutVersion, platforms, src, resolved.IsPrerelease));
                     }
                 }
                 else if (resolved.BuildManifest is { } bm)
@@ -90,7 +96,8 @@ public sealed class ToolchainRepository : IToolchainRepository
                             comp.Version ?? bm.Version,
                             bm.LayoutVersion,
                             ["source"],
-                            src));
+                            src,
+                            resolved.IsPrerelease));
                     }
 
                     if (bm.Bundles is not null)
@@ -103,7 +110,8 @@ public sealed class ToolchainRepository : IToolchainRepository
                                 bm.Version,
                                 bm.LayoutVersion,
                                 ["source"],
-                                src));
+                                src,
+                                resolved.IsPrerelease));
                         }
                     }
                 }
@@ -156,13 +164,14 @@ public sealed class ToolchainRepository : IToolchainRepository
         var resolvedSources = new List<(string UrlOrPath, ResolvedSource Source)>();
         var sourceErrors = new List<string>();
 
+        ReleaseChannel channel = MiryoBootstrap.ResolveReleaseChannel(config: null, request.Channel);
         try
         {
             foreach (string src in sources)
             {
                 try
                 {
-                    var resolved = ResolveSource(src, request.RequestedVersion, request.ForceBuildFromSource, progressOutput);
+                    var resolved = ResolveSource(src, request.RequestedVersion, request.ForceBuildFromSource, progressOutput, channel);
                     resolvedSources.Add((src, resolved));
                 }
                 catch (Exception ex)
@@ -638,7 +647,8 @@ public sealed class ToolchainRepository : IToolchainRepository
         string sourceUrlOrPath,
         string? requestedVersion,
         bool forceBuildFromSource,
-        TextWriter? progressOutput)
+        TextWriter? progressOutput,
+        ReleaseChannel channel = ReleaseChannel.Stable)
     {
         var cleanupDirs = new List<string>();
 
@@ -646,51 +656,81 @@ public sealed class ToolchainRepository : IToolchainRepository
         if (TryParseGitHubReleasesUrl(sourceUrlOrPath, out string owner, out string repo, out string? urlTag))
         {
             string? effectiveTag = !string.IsNullOrWhiteSpace(requestedVersion) ? NormalizeGitHubTag(requestedVersion) : urlTag;
-            string apiUrl = string.IsNullOrWhiteSpace(effectiveTag)
-                ? $"https://api.github.com/repos/{owner}/{repo}/releases/latest"
-                : $"https://api.github.com/repos/{owner}/{repo}/releases/tags/{effectiveTag}";
+            string? tagName;
+            bool isPrerelease;
+            string? tarballUrl;
+            string? zipballUrl;
+            string? indexAssetUrl;
+            string? buildManifestAssetUrl;
 
-            progressOutput?.WriteLine($"Querying release metadata from {apiUrl}...");
-            string releaseJson = DownloadString(apiUrl);
-            using var doc = JsonDocument.Parse(releaseJson);
-            var root = doc.RootElement;
+            if (!string.IsNullOrWhiteSpace(effectiveTag))
+            {
+                string apiUrl = $"https://api.github.com/repos/{owner}/{repo}/releases/tags/{effectiveTag}";
+                progressOutput?.WriteLine($"Querying release metadata from {apiUrl}...");
+                string releaseJson = DownloadString(apiUrl);
+                using var doc = JsonDocument.Parse(releaseJson);
+                var root = doc.RootElement;
 
-            string? tagName = root.TryGetProperty("tag_name", out var tagProp) ? tagProp.GetString() : effectiveTag;
-            string? tarballUrl = root.TryGetProperty("tarball_url", out var tarProp) ? tarProp.GetString() : null;
-            string? zipballUrl = root.TryGetProperty("zipball_url", out var zipProp) ? zipProp.GetString() : null;
+                tagName = root.TryGetProperty("tag_name", out var tagProp) ? tagProp.GetString() : effectiveTag;
+                isPrerelease = root.TryGetProperty("prerelease", out var preProp) && preProp.ValueKind == JsonValueKind.True;
+                tarballUrl = root.TryGetProperty("tarball_url", out var tarProp) ? tarProp.GetString() : null;
+                zipballUrl = root.TryGetProperty("zipball_url", out var zipProp) ? zipProp.GetString() : null;
+                indexAssetUrl = null;
+                buildManifestAssetUrl = null;
+
+                if (root.TryGetProperty("assets", out var assets) && assets.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var asset in assets.EnumerateArray())
+                    {
+                        string? assetName = asset.TryGetProperty("name", out var n) ? n.GetString() : null;
+                        string? downloadUrl = asset.TryGetProperty("browser_download_url", out var u) ? u.GetString() : null;
+                        if (string.IsNullOrWhiteSpace(assetName) || string.IsNullOrWhiteSpace(downloadUrl))
+                            continue;
+
+                        if (string.Equals(assetName, "index.json", StringComparison.OrdinalIgnoreCase))
+                            indexAssetUrl = downloadUrl;
+                        else if (string.Equals(assetName, "toolchain.build.json", StringComparison.OrdinalIgnoreCase))
+                            buildManifestAssetUrl = downloadUrl;
+                    }
+                }
+            }
+            else
+            {
+                string apiUrl = channel == ReleaseChannel.Stable
+                    ? $"https://api.github.com/repos/{owner}/{repo}/releases/latest"
+                    : $"https://api.github.com/repos/{owner}/{repo}/releases?per_page=30";
+                progressOutput?.WriteLine($"Querying {MiryoBootstrap.FormatChannelName(channel)} release metadata from {apiUrl}...");
+                var rel = MiryoBootstrap.ResolveLatestGitHubRelease(owner, repo, channel, httpOverride, timeoutSeconds: 30);
+                if (rel is null)
+                {
+                    string hint = channel == ReleaseChannel.Stable
+                        ? " If only pre-release versions are published, retry with '--channel beta' or '--channel alpha'."
+                        : string.Empty;
+                    throw new InvalidOperationException($"No {MiryoBootstrap.FormatChannelName(channel)} release found for '{owner}/{repo}'.{hint}");
+                }
+
+                tagName = rel.TagName;
+                isPrerelease = rel.IsPrerelease;
+                tarballUrl = rel.TarballUrl;
+                zipballUrl = rel.ZipballUrl;
+                indexAssetUrl = rel.FindAssetUrl("index.json");
+                buildManifestAssetUrl = rel.FindAssetUrl("toolchain.build.json");
+            }
+
             string? fallbackArchive = tarballUrl ?? zipballUrl;
 
-            if (root.TryGetProperty("assets", out var assets) && assets.ValueKind == JsonValueKind.Array)
+            if (!forceBuildFromSource && indexAssetUrl is not null)
             {
-                string? indexAssetUrl = null;
-                string? buildManifestAssetUrl = null;
+                var idx = JsonSerializer.Deserialize(DownloadString(indexAssetUrl), MiryoJsonContext.Default.ToolchainRepositoryIndex);
+                return new ResolvedSource(idx, null, null, GetUrlParent(indexAssetUrl), null, fallbackArchive, cleanupDirs, isPrerelease);
+            }
 
-                foreach (var asset in assets.EnumerateArray())
-                {
-                    string? assetName = asset.TryGetProperty("name", out var n) ? n.GetString() : null;
-                    string? downloadUrl = asset.TryGetProperty("browser_download_url", out var u) ? u.GetString() : null;
-                    if (string.IsNullOrWhiteSpace(assetName) || string.IsNullOrWhiteSpace(downloadUrl))
-                        continue;
-
-                    if (string.Equals(assetName, "index.json", StringComparison.OrdinalIgnoreCase))
-                        indexAssetUrl = downloadUrl;
-                    else if (string.Equals(assetName, "toolchain.build.json", StringComparison.OrdinalIgnoreCase))
-                        buildManifestAssetUrl = downloadUrl;
-                }
-
-                if (!forceBuildFromSource && indexAssetUrl is not null)
-                {
-                    var idx = JsonSerializer.Deserialize(DownloadString(indexAssetUrl), MiryoJsonContext.Default.ToolchainRepositoryIndex);
-                    return new ResolvedSource(idx, null, null, GetUrlParent(indexAssetUrl), null, fallbackArchive, cleanupDirs);
-                }
-
-                if (buildManifestAssetUrl is not null)
-                {
-                    var bm = JsonSerializer.Deserialize(DownloadString(buildManifestAssetUrl), MiryoJsonContext.Default.ToolchainBuildManifest);
-                    if (bm is not null && !string.IsNullOrWhiteSpace(tagName) && string.IsNullOrWhiteSpace(bm.Version))
-                        bm = bm with { Version = tagName.TrimStart('v', 'V') };
-                    return new ResolvedSource(null, bm, null, GetUrlParent(buildManifestAssetUrl), null, fallbackArchive, cleanupDirs);
-                }
+            if (buildManifestAssetUrl is not null)
+            {
+                var bm = JsonSerializer.Deserialize(DownloadString(buildManifestAssetUrl), MiryoJsonContext.Default.ToolchainBuildManifest);
+                if (bm is not null && !string.IsNullOrWhiteSpace(tagName) && string.IsNullOrWhiteSpace(bm.Version))
+                    bm = bm with { Version = tagName.TrimStart('v', 'V') };
+                return new ResolvedSource(null, bm, null, GetUrlParent(buildManifestAssetUrl), null, fallbackArchive, cleanupDirs, isPrerelease);
             }
 
             if (!string.IsNullOrWhiteSpace(fallbackArchive))
@@ -708,7 +748,7 @@ public sealed class ToolchainRepository : IToolchainRepository
                 if (File.Exists(manifestPath))
                 {
                     var bm = JsonSerializer.Deserialize(File.ReadAllText(manifestPath), MiryoJsonContext.Default.ToolchainBuildManifest);
-                    return new ResolvedSource(null, bm, srcRoot, null, srcRoot, fallbackArchive, cleanupDirs);
+                    return new ResolvedSource(null, bm, srcRoot, null, srcRoot, fallbackArchive, cleanupDirs, isPrerelease);
                 }
             }
 
