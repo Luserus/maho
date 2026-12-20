@@ -67,6 +67,16 @@ public static class MiryoBootstrap
         return Path.GetFullPath(AppContext.BaseDirectory);
     }
 
+    /// <summary>Returns <see langword="true"/> if a <c>miryo.config</c> exists at <paramref name="explicitConfigPath"/> or inside <paramref name="miryoDir"/>.</summary>
+    public static bool IsMiryoInitialized(string miryoDir, string? explicitConfigPath = null)
+    {
+        if (!string.IsNullOrWhiteSpace(explicitConfigPath))
+            return File.Exists(Path.GetFullPath(explicitConfigPath));
+
+        return !string.IsNullOrWhiteSpace(miryoDir) &&
+               File.Exists(Path.Combine(Path.GetFullPath(miryoDir), "miryo.config"));
+    }
+
     /// <summary>Returns the default Miryo installation directory suggested when relocating the single-file bootstrapper.</summary>
     public static string GetDefaultMiryoDirectory()
     {
@@ -440,6 +450,179 @@ public static class MiryoBootstrap
         string.Equals(baseName, "miryo", StringComparison.OrdinalIgnoreCase) ||
         (baseName.StartsWith("miryo-", StringComparison.OrdinalIgnoreCase) &&
          !string.Equals(baseName, "miryo-update", StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>
+    /// Ensures <c>miryo-update</c> is installed directly inside <paramref name="miryoDir"/> by downloading/building it
+    /// from the configured repository if missing. Failures are non-fatal and return <see langword="false"/>.
+    /// </summary>
+    public static bool EnsureMiryoUpdaterInstalled(
+        string miryoDir,
+        MiryoConfiguration config,
+        IToolchainRepository repository,
+        TextWriter? stdout = null,
+        string? platformRid = null)
+    {
+        if (string.IsNullOrWhiteSpace(miryoDir))
+            return false;
+
+        string fullMiryoDir = Path.GetFullPath(miryoDir);
+        string exeExt = OperatingSystem.IsWindows() ? ".exe" : string.Empty;
+        string updaterPath = Path.Combine(fullMiryoDir, "miryo-update" + exeExt);
+        if (File.Exists(updaterPath))
+            return true;
+
+        var repoSources = config.ResolveRepositorySources();
+        if (repoSources.Count == 0)
+            return false;
+
+        try
+        {
+            var res = repository.Install(new ToolchainInstallRequest(
+                ComponentOrBundle: "miryo-update",
+                SourceUrlOrPath: repoSources[0],
+                DestinationRoot: fullMiryoDir,
+                PlatformRid: platformRid,
+                VerifyChecksums: config.GetBool("toolchain", "verify_checksums", defaultValue: true),
+                IncludeDependencies: false,
+                AdditionalSources: repoSources.Skip(1).ToList(),
+                FlatMiryoLayout: true), stdout);
+
+            if (res.Success && File.Exists(updaterPath))
+            {
+                stdout?.WriteLine($"Installed 'miryo-update' into '{fullMiryoDir}'.");
+                return true;
+            }
+        }
+        catch
+        {
+            // Best-effort helper installation; never fail the primary command if offline or unavailable.
+        }
+
+        return File.Exists(updaterPath);
+    }
+
+    /// <summary>
+    /// Queries the configured GitHub Releases repository for the latest release version (best-effort, short timeout).
+    /// Returns the version string without a leading <c>v</c>, or <see langword="null"/> if unavailable.
+    /// </summary>
+    public static string? CheckLatestReleaseVersion(
+        MiryoConfiguration config,
+        HttpMessageInvoker? httpOverride = null)
+    {
+        var repoSources = config.ResolveRepositorySources();
+        if (repoSources.Count == 0)
+            return null;
+
+        string? apiUrl = null;
+        foreach (string src in repoSources)
+        {
+            if (ToolchainRepository.TryParseGitHubReleasesUrl(src, out string owner, out string repo, out _))
+            {
+                apiUrl = $"https://api.github.com/repos/{owner}/{repo}/releases/latest";
+                break;
+            }
+        }
+
+        if (apiUrl is null)
+            return null;
+
+        try
+        {
+            using var cts = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(5));
+            var invoker = httpOverride ?? SharedHttpClient;
+            using var req = new HttpRequestMessage(HttpMethod.Get, apiUrl);
+            req.Headers.Accept.ParseAdd("application/vnd.github+json");
+            using var resp = invoker.SendAsync(req, cts.Token).GetAwaiter().GetResult();
+            if (!resp.IsSuccessStatusCode)
+                return null;
+
+            string json = resp.Content.ReadAsStringAsync(cts.Token).GetAwaiter().GetResult();
+            using var doc = System.Text.Json.JsonDocument.Parse(json);
+            if (doc.RootElement.TryGetProperty("tag_name", out var tagElem) && tagElem.ValueKind == System.Text.Json.JsonValueKind.String)
+            {
+                string? tag = tagElem.GetString()?.Trim();
+                if (!string.IsNullOrWhiteSpace(tag))
+                    return tag.TrimStart('v', 'V');
+            }
+        }
+        catch
+        {
+            // Non-fatal network / parse failure during background update check.
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// Returns a user-facing hint when a newer release exists than <paramref name="currentVersion"/>,
+    /// or <see langword="null"/> if already up to date or unable to check.
+    /// </summary>
+    public static string? FormatUpdateHintIfAvailable(
+        string currentVersion,
+        MiryoConfiguration config,
+        HttpMessageInvoker? httpOverride = null)
+    {
+        string? latest = CheckLatestReleaseVersion(config, httpOverride);
+        if (string.IsNullOrWhiteSpace(latest) || !IsNewerVersion(latest, currentVersion))
+            return null;
+
+        string cleanCurrent = currentVersion.Trim().TrimStart('v', 'V');
+        return $"hint: A newer version (v{latest}) is available (current: v{cleanCurrent}). Run 'miryo update' to update.";
+    }
+
+    /// <summary>Returns <see langword="true"/> if <paramref name="candidate"/> is strictly newer than <paramref name="current"/> using SemVer-style comparison.</summary>
+    public static bool IsNewerVersion(string candidate, string current)
+    {
+        var (candCore, candPre) = SplitVersionParts(candidate);
+        var (curCore, curPre) = SplitVersionParts(current);
+        if (candCore is null || curCore is null)
+            return false;
+
+        int maxLen = Math.Max(candCore.Length, curCore.Length);
+        for (int i = 0; i < maxLen; i++)
+        {
+            int c1 = i < candCore.Length ? candCore[i] : 0;
+            int c2 = i < curCore.Length ? curCore[i] : 0;
+            if (c1 != c2)
+                return c1 > c2;
+        }
+
+        bool candHasPre = !string.IsNullOrEmpty(candPre);
+        bool curHasPre = !string.IsNullOrEmpty(curPre);
+        if (candHasPre != curHasPre)
+            return !candHasPre; // Stable release > prerelease of the same core version.
+        if (candHasPre)
+            return string.Compare(candPre, curPre, StringComparison.OrdinalIgnoreCase) > 0;
+        return false;
+    }
+
+    private static (int[]? Core, string? PreRelease) SplitVersionParts(string version)
+    {
+        if (string.IsNullOrWhiteSpace(version))
+            return (null, null);
+
+        string cleaned = version.Trim().TrimStart('v', 'V');
+        int plusIdx = cleaned.IndexOf('+');
+        if (plusIdx >= 0)
+            cleaned = cleaned[..plusIdx];
+
+        int dashIdx = cleaned.IndexOf('-');
+        string coreText = dashIdx >= 0 ? cleaned[..dashIdx] : cleaned;
+        string? pre = dashIdx >= 0 ? cleaned[(dashIdx + 1)..] : null;
+
+        string[] segs = coreText.Split('.', StringSplitOptions.RemoveEmptyEntries);
+        if (segs.Length == 0)
+            return (null, null);
+
+        var nums = new int[segs.Length];
+        for (int i = 0; i < segs.Length; i++)
+        {
+            if (!int.TryParse(segs[i], out nums[i]) || nums[i] < 0)
+                return (null, null);
+        }
+
+        return (nums, pre);
+    }
 
     private static void CopyFileWithMode(string sourcePath, string destinationPath, bool isWindows)
     {

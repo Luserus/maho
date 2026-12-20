@@ -58,13 +58,48 @@ bin/
 
 ---
 
+## Installing & Managing the Toolchain
+
+Download a single `miryo` release binary for your platform, then initialize Miryo and install the Maho SDK (requiring the .NET 11 SDK when building components from source):
+
+```bash
+# 1. Initialize Miryo (optionally moves miryo* -> ~/.miryo/miryo, fetches miryo.config,
+#    installs miryo-update + manifest.json, and optionally updates MIRYO_HOME/PATH).
+#    Running any command other than help/version/uninstall without miryo.config also prompts to initialize.
+./miryo init
+
+# 2. Install the Maho SDK (prompts for bundle, install directory [default: ~/.maho], and MAHO_HOME/PATH)
+miryo sdk install
+
+# Update Miryo or installed SDK versions
+miryo update
+miryo sdk update all --version-all
+
+# Refresh miryo.config and check for newer releases
+miryo config refresh
+
+# 3. Uninstall the Maho SDK (active version, all versions, or full .maho + MAHO_HOME cleanup)
+miryo sdk uninstall all
+miryo sdk uninstall all --version-all
+miryo sdk uninstall all --cleanup
+
+# 4. Uninstall Miryo (prompts to clean MIRYO_HOME, purge .maho, and clean MAHO_HOME,
+#    with a final confirmation before purging everything)
+miryo uninstall
+
+# Non-interactive full removal
+miryo uninstall --purge-sdk --remove-path -y
+```
+
+---
+
 ## Quick Start
 
 ### With `miryo` (projects & workspaces)
 ```bash
 # Scaffold a project or workspace
-./bin/miryo/miryo new MyApp
-./bin/miryo/miryo new --lib MyLib
+./bin/miryo/miryo new bin MyApp
+./bin/miryo/miryo new lib MyLib
 ./bin/miryo/miryo new workspace MyWorkspace
 
 # Type-check a project or workspace (e.g., the sample standard library)

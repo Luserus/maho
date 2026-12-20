@@ -368,7 +368,7 @@ public sealed class ToolchainRepository : IToolchainRepository
 
                 progress?.WriteLine($"Installing '{pkg.Id}' v{pkg.Version} ({rid}) from '{item.SourceUrlOrPath}'...");
 
-                string targetDir = ResolveLayoutDestination(destRoot, destMahoRoot, artifact.Layout);
+                string targetDir = ResolveLayoutDestination(destRoot, destMahoRoot, artifact.Layout, request.FlatMiryoLayout);
                 string componentStage = Path.Combine(stagingRoot, "pkg-" + pkg.Id);
                 Directory.CreateDirectory(componentStage);
 
@@ -483,7 +483,7 @@ public sealed class ToolchainRepository : IToolchainRepository
                 if (comp.Manifest is not null)
                     WriteManifestFile(stagedCompDir, comp.Manifest, vars);
 
-                string targetDir = ResolveLayoutDestination(destRoot, destMahoRoot, Substitute(comp.InstallPath, vars));
+                string targetDir = ResolveLayoutDestination(destRoot, destMahoRoot, Substitute(comp.InstallPath, vars), request.FlatMiryoLayout);
                 pendingCommits.Add((item.Id, stagedCompDir, targetDir));
 
                 if (comp.Shims is not null)
@@ -580,7 +580,7 @@ public sealed class ToolchainRepository : IToolchainRepository
                     bool matchesBundle = string.Equals(bundleName, request.ComponentOrBundle, StringComparison.OrdinalIgnoreCase) || isAll;
                     if (matchesBundle && bundle.Manifest is not null && !string.IsNullOrWhiteSpace(bundle.InstallPath))
                     {
-                        string bundleTargetDir = ResolveLayoutDestination(destRoot, destMahoRoot, Substitute(bundle.InstallPath, bVars));
+                        string bundleTargetDir = ResolveLayoutDestination(destRoot, destMahoRoot, Substitute(bundle.InstallPath, bVars), request.FlatMiryoLayout);
                         if (Directory.Exists(bundleTargetDir))
                             WriteManifestFile(bundleTargetDir, bundle.Manifest, bVars);
                     }
@@ -1238,16 +1238,17 @@ public sealed class ToolchainRepository : IToolchainRepository
     }
 
     /// <summary> Maps a manifest layout path (such as <c>maho/...</c> or <c>miryo/...</c>) to its destination directory. </summary>
-    private static string ResolveLayoutDestination(string destRoot, string destMahoRoot, string layout)
+    private static string ResolveLayoutDestination(string destRoot, string destMahoRoot, string layout, bool flatMiryoLayout = false)
     {
         string normalized = layout.Replace('\\', '/').Trim('/');
         if (normalized.StartsWith("maho/", StringComparison.OrdinalIgnoreCase))
             return Path.Combine(destMahoRoot, normalized["maho/".Length..]);
         if (string.Equals(normalized, "maho", StringComparison.OrdinalIgnoreCase))
             return destMahoRoot;
-        if (normalized.StartsWith("miryo/", StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(normalized, "miryo", StringComparison.OrdinalIgnoreCase))
-            return Path.Combine(destRoot, normalized);
+        if (string.Equals(normalized, "miryo", StringComparison.OrdinalIgnoreCase))
+            return flatMiryoLayout ? destRoot : Path.Combine(destRoot, normalized);
+        if (normalized.StartsWith("miryo/", StringComparison.OrdinalIgnoreCase))
+            return flatMiryoLayout ? Path.Combine(destRoot, normalized["miryo/".Length..]) : Path.Combine(destRoot, normalized);
 
         return Path.Combine(destMahoRoot, normalized);
     }
@@ -1346,7 +1347,7 @@ public sealed class ToolchainRepository : IToolchainRepository
     }
 
     /// <summary> Parses a GitHub Releases URL into repository owner, name, and optional release tag. </summary>
-    private static bool TryParseGitHubReleasesUrl(string url, out string owner, out string repo, out string? tag)
+    internal static bool TryParseGitHubReleasesUrl(string url, out string owner, out string repo, out string? tag)
     {
         owner = string.Empty;
         repo = string.Empty;

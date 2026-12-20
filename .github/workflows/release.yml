@@ -47,13 +47,17 @@ jobs:
 
       - name: Publish single-file NativeAOT miryo (${{ matrix.rid }})
         shell: bash
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
         run: |
+          VERSION="${TAG#v}"
           dotnet publish src/Miryo/Miryo.csproj \
             -c Release \
             -r ${{ matrix.rid }} \
             -p:PublishAot=true \
             -p:InvariantGlobalization=true \
             -p:OptimizationPreference=Speed \
+            -p:InformationalVersion="${VERSION}" \
             -o out/${{ matrix.rid }} \
             --nologo
           cp "out/${{ matrix.rid }}/miryo${{ matrix.ext }}" "miryo-${{ matrix.rid }}${{ matrix.ext }}"
