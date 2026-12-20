@@ -298,6 +298,144 @@ public static class MiryoBootstrap
         return false;
     }
 
+    /// <summary>
+    /// Removes known Maho SDK layout entries (<c>tools</c>, <c>compiler</c>, <c>server</c>, <c>shims</c>, <c>manifest.json</c>)
+    /// from <paramref name="sdkRoot"/> and deletes <paramref name="sdkRoot"/> itself only if it is empty afterward.
+    /// </summary>
+    public static MiryoCleanupResult CleanupSdkDirectory(string sdkRoot)
+    {
+        string fullRoot = Path.GetFullPath(sdkRoot).TrimEnd('/', '\\');
+        var removed = new List<string>();
+        var deferred = new List<string>();
+        if (!Directory.Exists(fullRoot))
+            return new MiryoCleanupResult(removed, deferred, RemovedDirectory: false);
+
+        string nestedMaho = Path.Combine(fullRoot, "maho");
+        string layoutRoot = Directory.Exists(nestedMaho) ? nestedMaho : fullRoot;
+
+        foreach (string subDir in new[] { "tools", "compiler", "server", "shims" })
+        {
+            string path = Path.Combine(layoutRoot, subDir);
+            if (!Directory.Exists(path))
+                continue;
+            try
+            {
+                Directory.Delete(path, recursive: true);
+                removed.Add(path);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                deferred.Add(path);
+            }
+        }
+
+        string manifestPath = Path.Combine(layoutRoot, "manifest.json");
+        if (File.Exists(manifestPath))
+        {
+            try
+            {
+                File.Delete(manifestPath);
+                removed.Add(manifestPath);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                deferred.Add(manifestPath);
+            }
+        }
+
+        if (!string.Equals(layoutRoot, fullRoot, StringComparison.Ordinal))
+            TryDeleteIfEmpty(layoutRoot, removed);
+
+        bool removedRoot = TryDeleteIfEmpty(fullRoot, removed);
+        return new MiryoCleanupResult(removed, deferred, removedRoot);
+    }
+
+    /// <summary>
+    /// Removes known Miryo files from <paramref name="miryoDir"/> (never deleting unrelated files or <c>dotnet</c>)
+    /// and deletes <paramref name="miryoDir"/> itself only if it is empty afterward. On Windows, a locked running
+    /// <c>miryo*.exe</c> is returned in <see cref="MiryoCleanupResult.DeferredDeletePaths"/> for post-exit removal.
+    /// </summary>
+    public static MiryoCleanupResult CleanupMiryoDirectory(
+        string miryoDir,
+        string? currentExePath = null,
+        bool? isWindowsOverride = null)
+    {
+        string fullDir = Path.GetFullPath(miryoDir).TrimEnd('/', '\\');
+        bool isWindows = isWindowsOverride ?? OperatingSystem.IsWindows();
+        var removed = new List<string>();
+        var deferred = new List<string>();
+        if (!Directory.Exists(fullDir))
+            return new MiryoCleanupResult(removed, deferred, RemovedDirectory: false);
+
+        string exeExt = isWindows ? ".exe" : string.Empty;
+        string? resolvedExe = !string.IsNullOrWhiteSpace(currentExePath) ? Path.GetFullPath(currentExePath) : Environment.ProcessPath;
+
+        var candidates = new HashSet<string>(StringComparer.Ordinal);
+        bool hasUpdater = File.Exists(Path.Combine(fullDir, "miryo-update" + exeExt));
+        foreach (string name in new[] { "miryo", "miryo.exe", "miryo-update", "miryo-update.exe", "miryo.config" })
+        {
+            string p = Path.Combine(fullDir, name);
+            if (File.Exists(p))
+                candidates.Add(p);
+        }
+
+        if (hasUpdater)
+        {
+            string manifestPath = Path.Combine(fullDir, "manifest.json");
+            if (File.Exists(manifestPath))
+                candidates.Add(manifestPath);
+        }
+
+        foreach (string file in Directory.EnumerateFiles(fullDir, "miryo-*"))
+        {
+            if (IsMiryoExecutableName(Path.GetFileNameWithoutExtension(file)))
+                candidates.Add(Path.GetFullPath(file));
+        }
+
+        foreach (string file in candidates)
+        {
+            bool isRunningExe = isWindows &&
+                !string.IsNullOrWhiteSpace(resolvedExe) &&
+                string.Equals(Path.GetFullPath(file), resolvedExe, StringComparison.OrdinalIgnoreCase);
+
+            if (isRunningExe)
+            {
+                deferred.Add(file);
+                continue;
+            }
+
+            try
+            {
+                File.Delete(file);
+                removed.Add(file);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                deferred.Add(file);
+            }
+        }
+
+        bool removedDir = TryDeleteIfEmpty(fullDir, removed);
+        return new MiryoCleanupResult(removed, deferred, removedDir);
+    }
+
+    private static bool TryDeleteIfEmpty(string dir, List<string> removed)
+    {
+        try
+        {
+            if (Directory.Exists(dir) && !Directory.EnumerateFileSystemEntries(dir).Any())
+            {
+                Directory.Delete(dir, recursive: false);
+                removed.Add(dir);
+                return true;
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+        }
+        return false;
+    }
+
     private static bool IsMiryoExecutableName(string baseName) =>
         string.Equals(baseName, "miryo", StringComparison.OrdinalIgnoreCase) ||
         (baseName.StartsWith("miryo-", StringComparison.OrdinalIgnoreCase) &&
@@ -431,6 +569,15 @@ public sealed record MiryoRelocationResult(
     string? TargetExePath,
     string? TargetConfigPath,
     IReadOnlyList<string> DeferredDeletePaths);
+
+/// <summary>Outcome of cleaning up a Maho SDK or Miryo directory.</summary>
+/// <param name="RemovedPaths">Files or directories that were deleted immediately.</param>
+/// <param name="DeferredDeletePaths">Files or directories that could not be removed immediately (e.g., locked executable on Windows).</param>
+/// <param name="RemovedDirectory">Whether the root directory itself was empty and deleted.</param>
+public sealed record MiryoCleanupResult(
+    IReadOnlyList<string> RemovedPaths,
+    IReadOnlyList<string> DeferredDeletePaths,
+    bool RemovedDirectory);
 
 /// <summary>
 /// Manages idempotent, reversible user-level <c>PATH</c> and environment variable updates for

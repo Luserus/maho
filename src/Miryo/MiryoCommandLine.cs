@@ -990,7 +990,7 @@ public static partial class MiryoCommandLine
         writer.WriteLine("  list [--available]       List installed SDK versions or available repository packages");
         writer.WriteLine("  install [comp|sdk|all]   Interactively bootstrap config, install Maho SDK, and update PATH/env");
         writer.WriteLine("  update [comp|sdk|all]    Update installed SDK component(s) or bundle from repository");
-        writer.WriteLine("  uninstall <comp|all>     Remove installed SDK component(s) (pass --remove-path to clean PATH/env)");
+        writer.WriteLine("  uninstall [comp|all]     Remove installed SDK component(s) (defaults to active --version)");
         writer.WriteLine("  use <version>            Switch active SDK version and update shims");
         writer.WriteLine("  doctor                   Inspect and verify Miryo, SDK paths, and external tools");
         writer.WriteLine("  update-shims             Regenerate shims for the active or target version");
@@ -1000,6 +1000,7 @@ public static partial class MiryoCommandLine
         writer.WriteLine("  --config-url <url|path>  Override bootstrap URL used to download missing miryo.config");
         writer.WriteLine("  --to, --dest <dir>       Target SDK directory (skips directory prompt)");
         writer.WriteLine("  --version <ver>          Target package or SDK version");
+        writer.WriteLine("  --version-all            With 'update' or 'uninstall', apply to every installed version");
         writer.WriteLine("  --platform <rid>         Target platform RID (e.g. linux-x64, win-x64)");
         writer.WriteLine("  --build-from-source      Force building from toolchain.build.json source manifest");
         writer.WriteLine("  --modify-path            Automatically update PATH and MIRYO_HOME/MAHO_HOME without prompting");
@@ -1008,6 +1009,8 @@ public static partial class MiryoCommandLine
         writer.WriteLine("  --no-deps                Skip installing component dependencies");
         writer.WriteLine("  --force                  Overwrite existing config/components");
         writer.WriteLine("  --remove-path            With 'uninstall', remove MIRYO_HOME/MAHO_HOME/PATH entries");
+        writer.WriteLine("  --cleanup-sdk            With 'uninstall', remove MAHO_HOME/PATH and clean the SDK directory only");
+        writer.WriteLine("  --cleanup-all            With 'uninstall', remove MIRYO_HOME/MAHO_HOME/PATH and clean both SDK and Miryo dirs");
         writer.WriteLine("  --config <path>          Specify manager configuration file");
         writer.WriteLine("  --color <mode>           Control ANSI colored output (auto, always, never)");
         writer.WriteLine("  -h, --help               Show this help text");
