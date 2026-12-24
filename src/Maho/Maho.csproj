@@ -10,4 +10,8 @@
     <InvariantGlobalization>true</InvariantGlobalization>
   </PropertyGroup>
 
+  <ItemGroup>
+    <ProjectReference Include="..\EishoCodec\EishoCodec.csproj" />
+  </ItemGroup>
+
 </Project>

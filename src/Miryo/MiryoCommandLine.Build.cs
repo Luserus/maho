@@ -40,6 +40,7 @@ public static partial class MiryoCommandLine
         string? profileName = null;
         bool noProject = false;
         bool stopAtIl = false;
+        string? emitMetaPath = null;
         bool showTimings = false;
         string? outputDir = null;
         string? colorMode = null;
@@ -80,6 +81,14 @@ public static partial class MiryoCommandLine
                     break;
                 case "--stop-at-il" or "--emit-il":
                     stopAtIl = true;
+                    break;
+                case "--emit-meta":
+                    if (i + 1 >= args.Length)
+                    {
+                        stderr.WriteLine($"{FormatError("error", useColors)}: the --emit-meta option requires a file or directory path.");
+                        return 1;
+                    }
+                    emitMetaPath = Path.GetFullPath(args[++i]);
                     break;
                 case "--check":
                     checkOnly = true;
@@ -224,7 +233,8 @@ public static partial class MiryoCommandLine
                     stdout,
                     stderr,
                     miryoConfigLoadTicks,
-                    discoverTicks);
+                    discoverTicks,
+                    emitMetaPath);
             }
 
             if (targetProjects.Count > 0 || targetWorkspaces.Count > 0 || buildAll || excludedProjects.Count > 0)
@@ -263,6 +273,12 @@ public static partial class MiryoCommandLine
             mahocArgs.Add("--check");
         else if (stopAtIl)
             mahocArgs.Add("--emit-il");
+
+        if (emitMetaPath is not null)
+        {
+            mahocArgs.Add("--emit-meta");
+            mahocArgs.Add(emitMetaPath);
+        }
 
         if (showTimings)
             mahocArgs.Add("--profile");
@@ -306,7 +322,7 @@ public static partial class MiryoCommandLine
         {
             string projectFilePath;
 
-            if (File.Exists(fullTargetPath) && string.Equals(Path.GetExtension(fullTargetPath), ".mhpr", StringComparison.OrdinalIgnoreCase))
+            if (File.Exists(fullTargetPath) && MiryoBuildSystem.IsProjectFileExtension(Path.GetExtension(fullTargetPath)))
                 projectFilePath = fullTargetPath;
             else if (Directory.Exists(fullTargetPath))
             {
@@ -319,7 +335,7 @@ public static partial class MiryoCommandLine
                     stdout.Flush();
                     stderr.WriteLine();
                     stderr.WriteLine("project:");
-                    stderr.WriteLine($"{FormatError("error", useColors)}: no project file ('.mhpr') found in '{FormatDisplayPath(fullTargetPath, useRelativePaths)}'. Use --no-project to compile without a project file.");
+                    stderr.WriteLine($"{FormatError("error", useColors)}: no project file ('.mrpr' or '.mhpr') found in '{FormatDisplayPath(fullTargetPath, useRelativePaths)}'. Use --no-project to compile without a project file.");
                     stderr.Flush();
                     stdout.WriteLine();
                     stdout.WriteLine($"build {FormatFailed("failed", useColors)} in {FormatElapsed(buildTimer.Elapsed)}");
@@ -447,7 +463,8 @@ public static partial class MiryoCommandLine
                             depServer,
                             depPackage,
                             compiledKeysByProjectFile,
-                            knownProjectsByFile);
+                            knownProjectsByFile,
+                            emitMetaPath);
 
                         if (showTimings && depResult.Profile is not null)
                             depProfiles!.Add((depProj.ProjectName, depResult.Profile, depResult.MiryoTimings));
@@ -806,7 +823,8 @@ public static partial class MiryoCommandLine
         TextWriter stdout,
         TextWriter stderr,
         long miryoConfigLoadTicks = 0,
-        long workspaceDiscoveryTicks = 0)
+        long workspaceDiscoveryTicks = 0,
+        string? emitMetaPath = null)
     {
         bool useColors = ShouldUseColors(colorMode);
         bool useRelativePaths = invocation?.RelativePaths ?? true;
@@ -1064,7 +1082,8 @@ public static partial class MiryoCommandLine
                 projServer,
                 projCompiler,
                 compiledKeysByProjectFile,
-                knownProjectsByFile);
+                knownProjectsByFile,
+                emitMetaPath);
 
             CompletePipelineStage(stdout, success: compileResult.Success, compileResult.CompileElapsed, useColors);
 
@@ -1335,7 +1354,7 @@ public static partial class MiryoCommandLine
             miryoRows.Add(("miryo config load (pre-ws)", FormatElapsed(TimeSpan.FromTicks(miryoConfigLoadTicks)), "before workspace timer"));
         if (workspaceDiscoveryTicks > 0)
             miryoRows.Add(("workspace discovery (pre-ws)", FormatElapsed(TimeSpan.FromTicks(workspaceDiscoveryTicks)), "before workspace timer"));
-        miryoRows.Add(("workspace load (.mrws/.mhpr)", FormatElapsed(TimeSpan.FromTicks(loadWorkspaceTicks)), null));
+        miryoRows.Add(("workspace load (.mrws/.mrpr)", FormatElapsed(TimeSpan.FromTicks(loadWorkspaceTicks)), null));
         miryoRows.Add(("default toolchain lookup", FormatElapsed(TimeSpan.FromTicks(defaultToolchainTicks)), null));
         miryoRows.Add(("dependency planning", FormatElapsed(TimeSpan.FromTicks(planningTicks)), null));
         miryoRows.Add(("per-project config checks", FormatElapsed(TimeSpan.FromTicks(projConfig)), null));

@@ -243,6 +243,28 @@ public static class MahoServerDaemon
                 foreach (string errMsg in resolvedRefs.Errors)
                     filesList.Add(new CompilerServerFileResult(request.SourcePaths.Length > 0 ? request.SourcePaths[0] : cacheKey, [], errMsg, false));
 
+                if (!string.IsNullOrWhiteSpace(request.EmitMetaPath) && !compilation.HasErrors && resolvedRefs.Errors.Count == 0)
+                {
+                    try
+                    {
+                        string target = ResolveEmitMetaTargetPath(request.EmitMetaPath, request.ProjectName ?? compilation.ProjectName);
+                        string? dir = Path.GetDirectoryName(target);
+                        if (!string.IsNullOrEmpty(dir))
+                            Directory.CreateDirectory(dir);
+                        var emitOpts = ResolveEishoEmitOptions(request.EmitOptions);
+                        byte[] eimBytes = Maho.Lowering.Lowerer.LowerToMetadataBytes(compilation, emitOpts);
+                        File.WriteAllBytes(target, eimBytes);
+                    }
+                    catch (Exception emitEx)
+                    {
+                        filesList.Add(new CompilerServerFileResult(
+                            request.SourcePaths.Length > 0 ? request.SourcePaths[0] : cacheKey,
+                            [],
+                            $"Failed to emit Eisho metadata to '{request.EmitMetaPath}': {emitEx.Message}",
+                            false));
+                    }
+                }
+
                 bool cacheHit = ReferenceEquals(compilation, cachedComp) && resolvedRefs.Errors.Count == 0;
                 CompilerProfileReport? profileReport = null;
                 if (request.Options.Profile)
@@ -320,6 +342,119 @@ public static class MahoServerDaemon
                 Console.Error.WriteLine($"{FormatError("error", useColors)}: connection error: {ex.Message}");
             }
         }
+    }
+
+    /// <summary>Resolves protocol <see cref="CompilerEmitOptions"/> into <see cref="EishoCodec.EishoEmitOptions"/>.</summary>
+    private static EishoCodec.EishoEmitOptions ResolveEishoEmitOptions(CompilerEmitOptions? dto)
+    {
+        if (dto is null)
+            return EishoCodec.EishoEmitOptions.Dev;
+
+        var opts = (dto.Preset?.Trim().ToLowerInvariant()) switch
+        {
+            "minimal" => EishoCodec.EishoEmitOptions.Minimal,
+            "aot-reflect" or "aotreflect" => EishoCodec.EishoEmitOptions.AotReflect,
+            "aot-jit" or "aotjit" => EishoCodec.EishoEmitOptions.AotJit,
+            "portable" => EishoCodec.EishoEmitOptions.Portable,
+            "dev" => EishoCodec.EishoEmitOptions.Dev,
+            _ => EishoCodec.EishoEmitOptions.Dev
+        };
+
+        var emitMode = dto.EmitMode?.Trim().ToLowerInvariant() switch
+        {
+            "native" => EishoCodec.EishoEmitMode.Native,
+            "split" => EishoCodec.EishoEmitMode.Split,
+            "bundle" => EishoCodec.EishoEmitMode.Bundle,
+            _ => opts.EmitMode
+        };
+
+        static EishoCodec.EishoFilterScope ParseFilter(string? s, EishoCodec.EishoFilterScope fallback) =>
+            s?.Trim().ToLowerInvariant() switch
+            {
+                "none" => EishoCodec.EishoFilterScope.None,
+                "exported" => EishoCodec.EishoFilterScope.Exported,
+                "all" => EishoCodec.EishoFilterScope.All,
+                _ => fallback
+            };
+
+        var visibility = dto.Visibility?.Trim().ToLowerInvariant() switch
+        {
+            "public" => EishoCodec.EishoVisibilityScope.Public,
+            "exported" => EishoCodec.EishoVisibilityScope.Exported,
+            "all" => EishoCodec.EishoVisibilityScope.All,
+            _ => opts.Visibility
+        };
+
+        var attrs = dto.Attributes?.Trim().ToLowerInvariant() switch
+        {
+            "none" => EishoCodec.EishoAttributeScope.None,
+            "runtime" => EishoCodec.EishoAttributeScope.Runtime,
+            "all" => EishoCodec.EishoAttributeScope.All,
+            _ => opts.Attributes
+        };
+
+        var debug = dto.DebugLevel?.Trim().ToLowerInvariant() switch
+        {
+            "none" => EishoCodec.EishoDebugLevel.None,
+            "lines" => EishoCodec.EishoDebugLevel.Lines,
+            "full" => EishoCodec.EishoDebugLevel.Full,
+            _ => opts.DebugLevel
+        };
+
+        var compression = dto.Compression?.Trim().ToLowerInvariant() switch
+        {
+            "none" => EishoCodec.EishoCompression.None,
+            "lz4" => EishoCodec.EishoCompression.Lz4,
+            "zstd" => EishoCodec.EishoCompression.Zstd,
+            _ => opts.Compression
+        };
+
+        bool embedIl = dto.EmbedIl ?? opts.EmbedIl;
+        return opts with
+        {
+            EmitMode = emitMode,
+            EmbedMeta = (dto.EmbedMeta ?? opts.EmbedMeta) || embedIl,
+            EmbedIl = embedIl,
+            EmbedDebug = dto.EmbedDebug ?? opts.EmbedDebug,
+            SplitMeta = dto.SplitMeta ?? opts.SplitMeta,
+            SplitIl = dto.SplitIl ?? opts.SplitIl,
+            SplitDebug = dto.SplitDebug ?? opts.SplitDebug,
+            SplitExtensions = dto.SplitExtensions ?? opts.SplitExtensions,
+            IncludeNamespaceIndex = dto.IncludeNamespaceIndex ?? opts.IncludeNamespaceIndex,
+            IncludeLinearizedBases = dto.IncludeLinearizedBases ?? opts.IncludeLinearizedBases,
+            IncludeTypeLayouts = dto.IncludeTypeLayouts ?? opts.IncludeTypeLayouts,
+            IncludeFieldLayouts = dto.IncludeFieldLayouts ?? opts.IncludeFieldLayouts,
+            IncludeVTables = dto.IncludeVTables ?? opts.IncludeVTables,
+            IncludeOwnershipSummaries = dto.IncludeOwnershipSummaries ?? opts.IncludeOwnershipSummaries,
+            Monomorphs = ParseFilter(dto.Monomorphs, opts.Monomorphs),
+            OpenGenerics = ParseFilter(dto.OpenGenerics, opts.OpenGenerics),
+            Visibility = visibility,
+            IncludeParamNames = dto.IncludeParamNames ?? opts.IncludeParamNames,
+            MangledNames = ParseFilter(dto.MangledNames, opts.MangledNames),
+            Attributes = attrs,
+            IncludeIntrinsics = dto.IncludeIntrinsics ?? opts.IncludeIntrinsics,
+            ConstValues = ParseFilter(dto.ConstValues, opts.ConstValues),
+            DebugLevel = debug,
+            Compression = compression,
+            Deterministic = dto.Deterministic ?? opts.Deterministic
+        };
+    }
+
+    private static string ResolveEmitMetaTargetPath(string rawPath, string projectName)
+    {
+        string full = Path.GetFullPath(rawPath);
+        bool looksLikeDir = Directory.Exists(full)
+            || rawPath.EndsWith(Path.DirectorySeparatorChar)
+            || rawPath.EndsWith(Path.AltDirectorySeparatorChar)
+            || rawPath is "." or ".."
+            || string.IsNullOrEmpty(Path.GetExtension(full));
+
+        if (looksLikeDir)
+        {
+            string safeName = string.IsNullOrWhiteSpace(projectName) ? "module" : projectName;
+            return Path.Combine(full, safeName + EishoCodec.EishoFormat.MetadataExtension);
+        }
+        return full;
     }
 
     /// <summary>Converts wire <see cref="CompilerOptions"/> and module identity into compiler-internal <see cref="CompilationOptions"/>.</summary>

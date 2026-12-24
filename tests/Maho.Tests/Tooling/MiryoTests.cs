@@ -87,11 +87,11 @@ public sealed class MiryoTests
 
             string projDir = Path.Combine(tempDir, "SampleApp");
             Assert.True(Directory.Exists(projDir));
-            Assert.True(File.Exists(Path.Combine(projDir, "SampleApp.mhpr")));
+            Assert.True(File.Exists(Path.Combine(projDir, "SampleApp.mrpr")));
             Assert.True(File.Exists(Path.Combine(projDir, "src", "Program.mh")));
             Assert.True(File.Exists(Path.Combine(projDir, ".gitignore")));
 
-            string mhprContent = File.ReadAllText(Path.Combine(projDir, "SampleApp.mhpr"));
+            string mhprContent = File.ReadAllText(Path.Combine(projDir, "SampleApp.mrpr"));
             Assert.Contains("EntryFile", mhprContent);
             Assert.Contains("ImplicitTopLevel", mhprContent);
         }
@@ -118,7 +118,7 @@ public sealed class MiryoTests
 
             string projDir = Path.Combine(tempDir, "SampleLib");
             Assert.True(Directory.Exists(projDir));
-            Assert.True(File.Exists(Path.Combine(projDir, "SampleLib.mhpr")));
+            Assert.True(File.Exists(Path.Combine(projDir, "SampleLib.mrpr")));
             Assert.True(File.Exists(Path.Combine(projDir, "src", "Lib.mh")));
             Assert.True(File.Exists(Path.Combine(projDir, ".gitignore")));
         }
@@ -148,7 +148,7 @@ public sealed class MiryoTests
             Assert.Contains("Created Maho application project 'WarnApp' successfully.", output);
 
             string projDir = Path.Combine(tempDir, "WarnApp");
-            Assert.True(File.Exists(Path.Combine(projDir, "WarnApp.mhpr")));
+            Assert.True(File.Exists(Path.Combine(projDir, "WarnApp.mrpr")));
             Assert.True(File.Exists(Path.Combine(projDir, "src", "Program.mh")));
         }
         finally
@@ -188,7 +188,7 @@ public sealed class MiryoTests
             string projDir = Path.Combine(tempDir, "CustomApp");
             Assert.True(Directory.Exists(projDir));
 
-            string mhprContent = File.ReadAllText(Path.Combine(projDir, "CustomApp.mhpr"));
+            string mhprContent = File.ReadAllText(Path.Combine(projDir, "CustomApp.mrpr"));
             Assert.Equal("Project : \"CustomApp\";\nEntryFile : \"src/Main.mh\";\n", mhprContent);
 
             string sourceContent = File.ReadAllText(Path.Combine(projDir, "src", "Main.mh"));
@@ -227,7 +227,7 @@ public sealed class MiryoTests
 
             string projDir = Path.Combine(tempDir, "FallbackApp");
             Assert.True(Directory.Exists(projDir));
-            Assert.True(File.Exists(Path.Combine(projDir, "FallbackApp.mhpr")));
+            Assert.True(File.Exists(Path.Combine(projDir, "FallbackApp.mrpr")));
             Assert.True(File.Exists(Path.Combine(projDir, "src", "Program.mh")));
         }
         finally
@@ -566,7 +566,7 @@ public sealed class MiryoTests
             int binExit = MiryoCommandLine.Run(["new", "bin", "InnerApp", "--color", "never"], swOut, swErr);
             Assert.Equal(0, binExit);
             string innerDir = Path.Combine(tempDir, "InnerApp");
-            Assert.True(File.Exists(Path.Combine(innerDir, "InnerApp.mhpr")));
+            Assert.True(File.Exists(Path.Combine(innerDir, "InnerApp.mrpr")));
             Assert.False(File.Exists(Path.Combine(innerDir, ".gitignore")));
         }
         finally

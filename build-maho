@@ -8,6 +8,7 @@ SERVER_HOST_PROJECT="$REPO_ROOT/src/MahoServerHost/MahoServerHost.csproj"
 SERVER_PROJECT="$REPO_ROOT/src/MahoServer/MahoServer.csproj"
 SERVER_MANAGER_PROJECT="$REPO_ROOT/src/MahoServerManager/MahoServerManager.csproj"
 COMPILER_PROJECT="$REPO_ROOT/src/Maho/Maho.csproj"
+EISHO_DUMP_PROJECT="$REPO_ROOT/src/EishoDump/EishoDump.csproj"
 MIRYO_PROJECT="$REPO_ROOT/src/Miryo/Miryo.csproj"
 MIRYO_UPDATE_PROJECT="$REPO_ROOT/src/MiryoUpdate/MiryoUpdate.csproj"
 BIN_DIR="$REPO_ROOT/bin"
@@ -38,7 +39,7 @@ Options:
 
 Default behavior:
   Fast incremental publishing for testing (framework-dependent),
-  omitting PDB symbols and dependency JSON files into bin/ (maho/ and miryo/).
+  omitting PDB symbols and dependency JSON files into bin/ (maho/, miryo/, and eisho/).
 EOF
 }
 
@@ -160,6 +161,9 @@ publish_target() {
     local miryo_version
     miryo_version="$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' "$MIRYO_PROJECT" | tr -d ' \r' | head -n 1)"
     miryo_version="${miryo_version:-1.0.0}"
+    local eisho_version
+    eisho_version="$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' "$EISHO_DUMP_PROJECT" | tr -d ' \r' | head -n 1)"
+    eisho_version="${eisho_version:-0.1.0}"
 
     local bin_args=("${debug_props[@]}")
     local tools_args=("${debug_props[@]}")
@@ -194,6 +198,8 @@ publish_target() {
 
     local maho_dir="$out_dir/maho"
     local miryo_dir="$out_dir/miryo"
+    local eisho_dir="$out_dir/eisho"
+    local eisho_tools_dir="$eisho_dir/tools"
     local tools_dir="$maho_dir/tools/$layout_version"
     local shims_dir="$maho_dir/shims"
     local compiler_dir="$maho_dir/compiler/$layout_version"
@@ -201,12 +207,12 @@ publish_target() {
     local maho_runtime_dir="$maho_dir/runtime"
     local miryo_runtime_dir="$miryo_dir/runtime"
 
-    mkdir -p "$miryo_dir" "$tools_dir" "$shims_dir" "$compiler_dir" "$server_dir"
+    mkdir -p "$miryo_dir" "$eisho_tools_dir" "$tools_dir" "$shims_dir" "$compiler_dir" "$server_dir"
 
     if [ "$single_file" = true ]; then
         # Remove stale managed DLLs and bundled runtime directories from prior non-AOT builds.
         rm -rf "$maho_runtime_dir" "$miryo_runtime_dir"
-        rm -f "$miryo_dir"/*.dll "$miryo_dir"/*.runtimeconfig.json "$tools_dir"/*.dll "$tools_dir"/*.runtimeconfig.json "$server_dir"/*.runtimeconfig.json "$server_dir/server-manager.dll"
+        rm -f "$miryo_dir"/*.dll "$miryo_dir"/*.runtimeconfig.json "$eisho_tools_dir"/*.dll "$eisho_tools_dir"/*.runtimeconfig.json "$tools_dir"/*.dll "$tools_dir"/*.runtimeconfig.json "$server_dir"/*.runtimeconfig.json "$server_dir/server-manager.dll"
     fi
 
     # 1. Publish miryo tools: miryo and miryo-update into miryo/
@@ -259,6 +265,17 @@ EOF
 }
 EOF
 
+    # 5b. Publish Eisho runtime tools: eisho-dump into eisho/tools/
+    "$DOTNET_BIN" publish "$EISHO_DUMP_PROJECT" -c "$config" -o "$eisho_tools_dir" "${bin_args[@]}" --nologo -v q
+    cat > "$eisho_tools_dir/manifest.json" <<EOF
+{
+  "version": "$eisho_version",
+  "tools": {
+    "eisho-dump": "eisho-dump"
+  }
+}
+EOF
+
     # 6. Generate shims in maho/shims/
     rm -f "$shims_dir/maho-ls" "$shims_dir/maho-ls.cmd"
     if [[ "$rid" == win-* ]]; then
@@ -295,6 +312,7 @@ mahoc = ["../maho/tools/$layout_version/mahoc", "../maho/shims/mahoc", "mahoc"]
 mahoc_server = ["../maho/tools/$layout_version/maho-server", "../maho/shims/maho-server", "maho-server"]
 mahoc_compiler = ["../maho/compiler/$layout_version"]
 server_manager = ["../maho/server/server-manager", "server-manager"]
+eisho_dump = ["../eisho/tools/eisho-dump", "eisho-dump"]
 
 [templates]
 bin_template = "Name: \"{project_name}\"\nOutputType: bin\nEntryFile: \"src/Program.mh\"\nImplicitTopLevel: true\n"
@@ -520,6 +538,7 @@ elif [ "$build_all" = true ]; then
     host_mahoc="$(find_binary "$BIN_DIR/maho/tools/$LAYOUT_VERSION" "mahoc")"
     host_server="$(find_binary "$BIN_DIR/maho/tools/$LAYOUT_VERSION" "maho-server")"
     host_server_mgr="$(find_binary "$BIN_DIR/maho/server" "server-manager")"
+    host_eisho_dump="$(find_binary "$BIN_DIR/eisho/tools" "eisho-dump")"
 
     echo ""
     echo "Maho toolchain successfully built for all major platforms:"
@@ -527,7 +546,8 @@ elif [ "$build_all" = true ]; then
     echo "  mahoc:          $host_mahoc"
     echo "  maho-server:    $host_server"
     echo "  server-manager: $host_server_mgr"
-    echo "  Layout:         $BIN_DIR (maho/ and miryo/)"
+    echo "  eisho-dump:     $host_eisho_dump"
+    echo "  Layout:         $BIN_DIR (maho/, miryo/, and eisho/)"
 elif [ -n "$target_platform" ]; then
     echo "==> Building Maho toolchain for platform '$target_platform'..."
     target_dir="$BIN_DIR/$target_platform"
@@ -538,6 +558,7 @@ elif [ -n "$target_platform" ]; then
     mahoc_bin="$(find_binary "$target_dir/maho/tools/$LAYOUT_VERSION" "mahoc")"
     server_bin="$(find_binary "$target_dir/maho/tools/$LAYOUT_VERSION" "maho-server")"
     server_mgr_bin="$(find_binary "$target_dir/maho/server" "server-manager")"
+    eisho_dump_bin="$(find_binary "$target_dir/eisho/tools" "eisho-dump")"
 
     echo ""
     echo "Maho toolchain successfully built for $target_platform:"
@@ -545,7 +566,8 @@ elif [ -n "$target_platform" ]; then
     echo "  mahoc:          $mahoc_bin"
     echo "  maho-server:    $server_bin"
     echo "  server-manager: $server_mgr_bin"
-    echo "  Layout:         $target_dir (maho/ and miryo/)"
+    echo "  eisho-dump:     $eisho_dump_bin"
+    echo "  Layout:         $target_dir (maho/, miryo/, and eisho/)"
 else
     echo "==> Building Maho toolchain for host platform ($host_rid)..."
     mkdir -p "$BIN_DIR"
@@ -556,6 +578,7 @@ else
     mahoc_bin="$(find_binary "$BIN_DIR/maho/tools/$LAYOUT_VERSION" "mahoc")"
     server_bin="$(find_binary "$BIN_DIR/maho/tools/$LAYOUT_VERSION" "maho-server")"
     server_mgr_bin="$(find_binary "$BIN_DIR/maho/server" "server-manager")"
+    eisho_dump_bin="$(find_binary "$BIN_DIR/eisho/tools" "eisho-dump")"
 
     echo ""
     echo "Maho toolchain successfully built:"
@@ -563,7 +586,8 @@ else
     echo "  mahoc:          $mahoc_bin"
     echo "  maho-server:    $server_bin"
     echo "  server-manager: $server_mgr_bin"
-    echo "  Layout:         $BIN_DIR (maho/ and miryo/)"
+    echo "  eisho-dump:     $eisho_dump_bin"
+    echo "  Layout:         $BIN_DIR (maho/, miryo/, and eisho/)"
 fi
 
 # Stop any running compiler server daemons so subsequent commands immediately use the newly built binaries

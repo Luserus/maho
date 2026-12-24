@@ -101,7 +101,9 @@ public static partial class CommandLine
         string? TargetArch = null,
         IReadOnlyList<string>? Defines = null,
         IReadOnlyList<CompilerModuleReference>? ModuleReferences = null,
-        bool Profile = false);
+        bool Profile = false,
+        string? EmitMetaPath = null,
+        CompilerEmitOptions? EmitOptions = null);
 
     // Terminal views contain protocol data only, so mahoc does not load a
     // particular compiler assembly merely to render its response.
@@ -213,7 +215,7 @@ public static partial class CommandLine
 
         // Only the build protocol reaches the later-stage boundary. A direct
         // mahoc invocation reports the analysis compilation it actually ran.
-        pipelineError = (options.ResultPipeName is not null || options.EmitIl) && !options.CheckOnly && !analysis.HasErrors
+        pipelineError = (options.ResultPipeName is not null || options.EmitIl) && options.EmitMetaPath is null && !options.CheckOnly && !analysis.HasErrors
             ? "The lowering and code-generation pipeline has not been implemented."
             : null;
 
@@ -379,7 +381,9 @@ public static partial class CommandLine
             [.. files],
             compOptions,
             cliOptions.CheckOnly,
-            requestWatchPaths.Count > 0 ? [.. requestWatchPaths] : null);
+            requestWatchPaths.Count > 0 ? [.. requestWatchPaths] : null,
+            string.IsNullOrWhiteSpace(cliOptions.EmitMetaPath) ? null : Path.GetFullPath(cliOptions.EmitMetaPath),
+            cliOptions.EmitOptions);
         CompilerServerResponse response = CompilerServerClient.Compile(ToolchainVersion, request, out CompilerIpcTimings ipcTimings);
 
         CompilerProfileReport? profile = response.Profile is null
@@ -578,7 +582,9 @@ public static partial class CommandLine
 
         try
         {
-            if (string.Equals(Path.GetExtension(inputPath), ".mhpr", StringComparison.OrdinalIgnoreCase))
+            string ext = Path.GetExtension(inputPath);
+            if (string.Equals(ext, ".mrpr", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(ext, ".mhpr", StringComparison.OrdinalIgnoreCase))
                 return Path.GetDirectoryName(Path.GetFullPath(inputPath)) ?? Directory.GetCurrentDirectory();
 
             if (Directory.Exists(inputPath))
@@ -817,6 +823,8 @@ public static partial class CommandLine
         bool? implicitTopLevel = null;
         bool? allowManaged = null;
         bool emitIl = false;
+        string? emitMetaPath = null;
+        CompilerEmitOptions? emitOptions = null;
         bool checkOnly = false;
         bool profile = false;
         bool noRecurse = false;
@@ -977,6 +985,168 @@ public static partial class CommandLine
 
                 case "--emit-il":
                     emitIl = true;
+                    break;
+
+                case "--emit-meta":
+                    if (!TryReadValue(args, ref index, argument, out emitMetaPath, out errorMessage))
+                    {
+                        options = default;
+                        return false;
+                    }
+                    break;
+
+                case "--emit":
+                    if (!TryReadValue(args, ref index, argument, out string? emitModeVal, out errorMessage))
+                    {
+                        options = default;
+                        return false;
+                    }
+                    emitOptions = (emitOptions ?? new CompilerEmitOptions()) with { EmitMode = emitModeVal };
+                    break;
+
+                case "--emit-preset":
+                    if (!TryReadValue(args, ref index, argument, out string? presetVal, out errorMessage))
+                    {
+                        options = default;
+                        return false;
+                    }
+                    emitOptions = (emitOptions ?? new CompilerEmitOptions()) with { Preset = presetVal };
+                    break;
+
+                case "--embed-meta":
+                    emitOptions = (emitOptions ?? new CompilerEmitOptions()) with { EmbedMeta = true };
+                    break;
+
+                case "--embed-il":
+                    emitOptions = (emitOptions ?? new CompilerEmitOptions()) with { EmbedIl = true, EmbedMeta = true };
+                    break;
+
+                case "--embed-debug":
+                    emitOptions = (emitOptions ?? new CompilerEmitOptions()) with { EmbedDebug = true };
+                    break;
+
+                case "--split-meta":
+                    emitOptions = (emitOptions ?? new CompilerEmitOptions()) with { SplitMeta = true };
+                    break;
+
+                case "--split-il":
+                    emitOptions = (emitOptions ?? new CompilerEmitOptions()) with { SplitIl = true };
+                    break;
+
+                case "--split-debug":
+                    emitOptions = (emitOptions ?? new CompilerEmitOptions()) with { SplitDebug = true };
+                    break;
+
+                case "--split-ext":
+                    emitOptions = (emitOptions ?? new CompilerEmitOptions()) with { SplitExtensions = true };
+                    break;
+
+                case "--debug-info":
+                    if (!TryReadValue(args, ref index, argument, out string? debugInfoVal, out errorMessage))
+                    {
+                        options = default;
+                        return false;
+                    }
+                    emitOptions = (emitOptions ?? new CompilerEmitOptions()) with { DebugLevel = debugInfoVal };
+                    break;
+
+                case "--meta-visibility":
+                    if (!TryReadValue(args, ref index, argument, out string? visVal, out errorMessage))
+                    {
+                        options = default;
+                        return false;
+                    }
+                    emitOptions = (emitOptions ?? new CompilerEmitOptions()) with { Visibility = visVal };
+                    break;
+
+                case "--meta-monomorphs":
+                    if (!TryReadValue(args, ref index, argument, out string? monoVal, out errorMessage))
+                    {
+                        options = default;
+                        return false;
+                    }
+                    emitOptions = (emitOptions ?? new CompilerEmitOptions()) with { Monomorphs = monoVal };
+                    break;
+
+                case "--meta-open-generics":
+                    if (!TryReadValue(args, ref index, argument, out string? openGenVal, out errorMessage))
+                    {
+                        options = default;
+                        return false;
+                    }
+                    emitOptions = (emitOptions ?? new CompilerEmitOptions()) with { OpenGenerics = openGenVal };
+                    break;
+
+                case "--meta-attrs":
+                    if (!TryReadValue(args, ref index, argument, out string? attrsVal, out errorMessage))
+                    {
+                        options = default;
+                        return false;
+                    }
+                    emitOptions = (emitOptions ?? new CompilerEmitOptions()) with { Attributes = attrsVal };
+                    break;
+
+                case "--meta-mangled-names":
+                    if (!TryReadValue(args, ref index, argument, out string? mangledVal, out errorMessage))
+                    {
+                        options = default;
+                        return false;
+                    }
+                    emitOptions = (emitOptions ?? new CompilerEmitOptions()) with { MangledNames = mangledVal };
+                    break;
+
+                case "--meta-const-values":
+                    if (!TryReadValue(args, ref index, argument, out string? constVal, out errorMessage))
+                    {
+                        options = default;
+                        return false;
+                    }
+                    emitOptions = (emitOptions ?? new CompilerEmitOptions()) with { ConstValues = constVal };
+                    break;
+
+                case "--meta-compress":
+                    if (!TryReadValue(args, ref index, argument, out string? compressVal, out errorMessage))
+                    {
+                        options = default;
+                        return false;
+                    }
+                    emitOptions = (emitOptions ?? new CompilerEmitOptions()) with { Compression = compressVal };
+                    break;
+
+                case string f when f.StartsWith("--meta-param-names=", StringComparison.OrdinalIgnoreCase):
+                    emitOptions = (emitOptions ?? new CompilerEmitOptions()) with { IncludeParamNames = ParseSimpleBoolFlag(f) };
+                    break;
+
+                case string f when f.StartsWith("--meta-intrinsics=", StringComparison.OrdinalIgnoreCase):
+                    emitOptions = (emitOptions ?? new CompilerEmitOptions()) with { IncludeIntrinsics = ParseSimpleBoolFlag(f) };
+                    break;
+
+                case string f when f.StartsWith("--meta-deterministic=", StringComparison.OrdinalIgnoreCase):
+                    emitOptions = (emitOptions ?? new CompilerEmitOptions()) with { Deterministic = ParseSimpleBoolFlag(f) };
+                    break;
+
+                case string f when f.StartsWith("--meta-ns-index=", StringComparison.OrdinalIgnoreCase):
+                    emitOptions = (emitOptions ?? new CompilerEmitOptions()) with { IncludeNamespaceIndex = ParseSimpleBoolFlag(f) };
+                    break;
+
+                case string f when f.StartsWith("--meta-linearized-bases=", StringComparison.OrdinalIgnoreCase):
+                    emitOptions = (emitOptions ?? new CompilerEmitOptions()) with { IncludeLinearizedBases = ParseSimpleBoolFlag(f) };
+                    break;
+
+                case string f when f.StartsWith("--meta-type-layouts=", StringComparison.OrdinalIgnoreCase):
+                    emitOptions = (emitOptions ?? new CompilerEmitOptions()) with { IncludeTypeLayouts = ParseSimpleBoolFlag(f) };
+                    break;
+
+                case string f when f.StartsWith("--meta-field-layouts=", StringComparison.OrdinalIgnoreCase):
+                    emitOptions = (emitOptions ?? new CompilerEmitOptions()) with { IncludeFieldLayouts = ParseSimpleBoolFlag(f) };
+                    break;
+
+                case string f when f.StartsWith("--meta-vtables=", StringComparison.OrdinalIgnoreCase):
+                    emitOptions = (emitOptions ?? new CompilerEmitOptions()) with { IncludeVTables = ParseSimpleBoolFlag(f) };
+                    break;
+
+                case string f when f.StartsWith("--meta-ownership=", StringComparison.OrdinalIgnoreCase):
+                    emitOptions = (emitOptions ?? new CompilerEmitOptions()) with { IncludeOwnershipSummaries = ParseSimpleBoolFlag(f) };
                     break;
 
                 case "--check":
@@ -1289,10 +1459,20 @@ public static partial class CommandLine
             targetArch,
             defines.Count > 0 ? defines : null,
             moduleReferences.Count > 0 ? moduleReferences : null,
-            profile);
+            profile,
+            emitMetaPath,
+            emitOptions);
 
         errorMessage = null;
         return true;
+    }
+
+    private static bool ParseSimpleBoolFlag(string flag)
+    {
+        int eq = flag.IndexOf('=');
+        if (eq < 0) return true;
+        string val = flag[(eq + 1)..].Trim();
+        return !string.Equals(val, "false", StringComparison.OrdinalIgnoreCase) && val != "0";
     }
 
     /// <summary>Parses comma-separated <c>alias=target</c> (or <c>alias:target</c>) global type alias entries into <paramref name="target"/>.</summary>
@@ -1434,6 +1614,7 @@ public static partial class CommandLine
         writer.WriteLine();
         writer.WriteLine("Options:");
         writer.WriteLine("  --emit-il                                                   Compile and emit Maho Intermediate Language (IL).");
+        writer.WriteLine("  --emit-meta <file|dir>                                      Emit Eisho binary metadata (.eim) for the module.");
         writer.WriteLine("  --check                                                     Verify syntax and semantics without code generation.");
         writer.WriteLine("  --profile                                                   Print detailed per-stage timing breakdown (I/O, lex, parse, passes, IPC).");
         writer.WriteLine("  --pattern <pattern>                                         File search pattern for directory inputs (default: '*.mh').");

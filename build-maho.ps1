@@ -3,7 +3,7 @@
     Build script for the Maho toolchain (miryo, mahoc, Maho) for Windows and cross-platform PowerShell.
 
 .DESCRIPTION
-    Compiles the Maho toolchain into the bin/ directory with separate maho/ and miryo/ layouts.
+    Compiles the Maho toolchain into the bin/ directory with separate maho/, miryo/, and eisho/ layouts.
     Supports host platform builds, single-file packaging, debug builds, and multi-platform compilation.
 
 .PARAMETER All
@@ -74,6 +74,7 @@ $ServerManagerProject = Join-Path $RepoRoot "src\MahoServerManager\MahoServerMan
 $MiryoProject = Join-Path $RepoRoot "src\Miryo\Miryo.csproj"
 $MiryoUpdateProject = Join-Path $RepoRoot "src\MiryoUpdate\MiryoUpdate.csproj"
 $MahoProject = Join-Path $RepoRoot "src\Maho\Maho.csproj"
+$EishoDumpProject = Join-Path $RepoRoot "src\EishoDump\EishoDump.csproj"
 $BinDir = Join-Path $RepoRoot "bin"
 
 if ($Help) {
@@ -113,6 +114,8 @@ function Publish-Target([string]$rid, [string]$outDir) {
     if (-not $layoutVersion) { $layoutVersion = "0.2" }
     $miryoVersion = (Select-String -Path $MiryoProject -Pattern "<Version>(.*?)</Version>").Matches.Groups[1].Value.Trim()
     if (-not $miryoVersion) { $miryoVersion = "1.0.0" }
+    $eishoVersion = (Select-String -Path $EishoDumpProject -Pattern "<Version>(.*?)</Version>").Matches.Groups[1].Value.Trim()
+    if (-not $eishoVersion) { $eishoVersion = "0.1.0" }
     $baseArgs = @()
 
     if ($Debug) {
@@ -155,6 +158,8 @@ function Publish-Target([string]$rid, [string]$outDir) {
 
     $mahoDir = Join-Path $outDir "maho"
     $miryoDir = Join-Path $outDir "miryo"
+    $eishoDir = Join-Path $outDir "eisho"
+    $eishoToolsDir = Join-Path $eishoDir "tools"
     $toolsDir = Join-Path $mahoDir "tools\$layoutVersion"
     $shimsDir = Join-Path $mahoDir "shims"
     $compilerDir = Join-Path $mahoDir "compiler\$layoutVersion"
@@ -162,7 +167,7 @@ function Publish-Target([string]$rid, [string]$outDir) {
     $mahoRuntimeDir = Join-Path $mahoDir "runtime"
     $miryoRuntimeDir = Join-Path $miryoDir "runtime"
 
-    foreach ($d in @($miryoDir, $toolsDir, $shimsDir, $compilerDir, $serverDir)) {
+    foreach ($d in @($miryoDir, $eishoToolsDir, $toolsDir, $shimsDir, $compilerDir, $serverDir)) {
         if (-not (Test-Path $d)) {
             New-Item -ItemType Directory -Path $d -Force | Out-Null
         }
@@ -173,6 +178,7 @@ function Publish-Target([string]$rid, [string]$outDir) {
         if (Test-Path $mahoRuntimeDir) { Remove-Item -Path $mahoRuntimeDir -Recurse -Force }
         if (Test-Path $miryoRuntimeDir) { Remove-Item -Path $miryoRuntimeDir -Recurse -Force }
         Get-ChildItem -Path $miryoDir -Include *.dll, *.runtimeconfig.json -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+        Get-ChildItem -Path $eishoToolsDir -Include *.dll, *.runtimeconfig.json -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
         Get-ChildItem -Path $toolsDir -Include *.dll, *.runtimeconfig.json -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
         Get-ChildItem -Path $serverDir -Include *.runtimeconfig.json, server-manager.dll -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
     }
@@ -230,6 +236,18 @@ function Publish-Target([string]$rid, [string]$outDir) {
 "@
     Set-Content -Path (Join-Path $serverDir "manifest.json") -Value $rootManifest
 
+    # 5b. Publish Eisho runtime tools: eisho-dump into eisho/tools/
+    dotnet publish "$EishoDumpProject" -c $config -o "$eishoToolsDir" @binArgs --nologo -v q
+    $eishoManifest = @"
+{
+  "version": "$eishoVersion",
+  "tools": {
+    "eisho-dump": "eisho-dump"
+  }
+}
+"@
+    Set-Content -Path (Join-Path $eishoToolsDir "manifest.json") -Value $eishoManifest
+
     # 6. Generate shims in maho/shims/
     if ($rid -like "win-*") {
         Set-Content -Path (Join-Path $shimsDir "mahoc.cmd") -Value "@`"%~dp0..\tools\$layoutVersion\mahoc.exe`" %*"
@@ -262,6 +280,7 @@ mahoc = ["../maho/tools/$layoutVersion/mahoc", "../maho/shims/mahoc", "mahoc"]
 mahoc_server = ["../maho/tools/$layoutVersion/maho-server", "../maho/shims/maho-server", "maho-server"]
 mahoc_compiler = ["../maho/compiler/$layoutVersion"]
 server_manager = ["../maho/server/server-manager", "server-manager"]
+eisho_dump = ["../eisho/tools/eisho-dump", "eisho-dump"]
 
 [templates]
 bin_template = "Name: `"{project_name}`"\nOutputType: bin\nEntryFile: `"src/Program.mh`"\nImplicitTopLevel: true\n"
@@ -508,6 +527,7 @@ elseif ($All) {
     $hostMahoc = Find-Binary (Join-Path $BinDir "maho\tools\$layoutVersion") "mahoc"
     $hostServer = Find-Binary (Join-Path $BinDir "maho\tools\$layoutVersion") "maho-server"
     $hostServerMgr = Find-Binary (Join-Path $BinDir "maho\server") "server-manager"
+    $hostEishoDump = Find-Binary (Join-Path $BinDir "eisho\tools") "eisho-dump"
 
     Write-Host ""
     Write-Host "Maho toolchain successfully built for all major platforms:"
@@ -515,7 +535,8 @@ elseif ($All) {
     Write-Host "  mahoc:          $hostMahoc"
     Write-Host "  maho-server:    $hostServer"
     Write-Host "  server-manager: $hostServerMgr"
-    Write-Host "  Layout:         $BinDir (maho\ and miryo\)"
+    Write-Host "  eisho-dump:     $hostEishoDump"
+    Write-Host "  Layout:         $BinDir (maho\, miryo\, and eisho\)"
 }
 elseif ($Platform) {
     $normRid = Normalize-Rid $Platform
@@ -527,6 +548,7 @@ elseif ($Platform) {
     $mahocBin = Find-Binary (Join-Path $targetDir "maho\tools\$layoutVersion") "mahoc"
     $serverBin = Find-Binary (Join-Path $targetDir "maho\tools\$layoutVersion") "maho-server"
     $serverMgrBin = Find-Binary (Join-Path $targetDir "maho\server") "server-manager"
+    $eishoDumpBin = Find-Binary (Join-Path $targetDir "eisho\tools") "eisho-dump"
 
     Write-Host ""
     Write-Host "Maho toolchain successfully built for $normRid:"
@@ -534,7 +556,8 @@ elseif ($Platform) {
     Write-Host "  mahoc:          $mahocBin"
     Write-Host "  maho-server:    $serverBin"
     Write-Host "  server-manager: $serverMgrBin"
-    Write-Host "  Layout:         $targetDir (maho\ and miryo\)"
+    Write-Host "  eisho-dump:     $eishoDumpBin"
+    Write-Host "  Layout:         $targetDir (maho\, miryo\, and eisho\)"
 }
 else {
     Write-Host "==> Building Maho toolchain for host platform ($hostRid)..." -ForegroundColor Cyan
@@ -544,6 +567,7 @@ else {
     $mahocBin = Find-Binary (Join-Path $BinDir "maho\tools\$layoutVersion") "mahoc"
     $serverBin = Find-Binary (Join-Path $BinDir "maho\tools\$layoutVersion") "maho-server"
     $serverMgrBin = Find-Binary (Join-Path $BinDir "maho\server") "server-manager"
+    $eishoDumpBin = Find-Binary (Join-Path $BinDir "eisho\tools") "eisho-dump"
 
     Write-Host ""
     Write-Host "Maho toolchain successfully built:"
@@ -551,7 +575,8 @@ else {
     Write-Host "  mahoc:          $mahocBin"
     Write-Host "  maho-server:    $serverBin"
     Write-Host "  server-manager: $serverMgrBin"
-    Write-Host "  Layout:         $BinDir (maho\ and miryo\)"
+    Write-Host "  eisho-dump:     $eishoDumpBin"
+    Write-Host "  Layout:         $BinDir (maho\, miryo\, and eisho\)"
 }
 
 # Stop any running compiler server daemons so subsequent commands immediately use the newly built binaries

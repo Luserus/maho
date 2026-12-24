@@ -1164,7 +1164,7 @@ internal sealed partial class DiagnosticsManager
         TextSpan span,
         string message,
         SourceText? source = null) =>
-        BuildError("MH0163", message, span, source)
+        BuildError("MH0167", message, span, source)
             .WithPrimaryLabel(span, "invalid module attribute", source)
             .Report();
 

@@ -170,6 +170,35 @@ public sealed record CompilerDiagnostic(
     public IReadOnlyList<CompilerDiagnosticSuggestion> Suggestions { get; init; } = Suggestions ?? [];
 }
 
+/// <summary>Optional Eisho emission, stripping, accelerator, and debug settings forwarded to <c>maho-server</c>.</summary>
+public sealed record CompilerEmitOptions(
+    string? Preset = null,
+    string? EmitMode = null,
+    bool? EmbedMeta = null,
+    bool? EmbedIl = null,
+    bool? EmbedDebug = null,
+    bool? SplitMeta = null,
+    bool? SplitIl = null,
+    bool? SplitDebug = null,
+    bool? SplitExtensions = null,
+    bool? IncludeNamespaceIndex = null,
+    bool? IncludeLinearizedBases = null,
+    bool? IncludeTypeLayouts = null,
+    bool? IncludeFieldLayouts = null,
+    bool? IncludeVTables = null,
+    bool? IncludeOwnershipSummaries = null,
+    string? Monomorphs = null,
+    string? OpenGenerics = null,
+    string? Visibility = null,
+    bool? IncludeParamNames = null,
+    string? MangledNames = null,
+    string? Attributes = null,
+    bool? IncludeIntrinsics = null,
+    string? ConstValues = null,
+    string? DebugLevel = null,
+    string? Compression = null,
+    bool? Deterministic = null);
+
 /// <summary>Compilation request sent from <c>mahoc</c> to a persistent <c>maho-server</c> daemon.</summary>
 public sealed record CompilerServerRequest(
     int ProtocolVersion,
@@ -179,7 +208,9 @@ public sealed record CompilerServerRequest(
     string[] SourcePaths,
     CompilerOptions Options,
     bool CheckOnly,
-    string[]? WatchPaths = null);
+    string[]? WatchPaths = null,
+    string? EmitMetaPath = null,
+    CompilerEmitOptions? EmitOptions = null);
 
 /// <summary>Per-file analysis result payload carrying diagnostics and any fatal analysis error.</summary>
 public sealed record CompilerServerFileResult(string SourcePath,

@@ -12,6 +12,7 @@ internal static class Program
     {
         var options = new EishoDumpOptions();
         string? inputPath = null;
+        string? outputPath = null;
 
         for (int i = 0; i < args.Length; i++)
         {
@@ -51,12 +52,20 @@ internal static class Program
                     else { Console.Error.WriteLine($"Unsupported format '{fmt}' (expected 'text' or 'json')."); return 2; }
                     break;
                 default:
-                    if (arg.StartsWith('-'))
+                    if (arg != "-" && arg.StartsWith('-'))
                     {
                         Console.Error.WriteLine($"Unknown option: {arg}");
                         return 2;
                     }
-                    inputPath = arg;
+                    if (inputPath is null)
+                        inputPath = arg;
+                    else if (outputPath is null)
+                        outputPath = arg;
+                    else
+                    {
+                        Console.Error.WriteLine($"Unexpected extra argument: {arg}");
+                        return 2;
+                    }
                     break;
             }
         }
@@ -77,27 +86,33 @@ internal static class Program
         {
             byte[] bytes = File.ReadAllBytes(inputPath);
             string fileName = Path.GetFileName(inputPath);
+            string rendered;
+            int exitCode = 0;
             if (bytes.Length >= 4)
             {
                 uint magic = BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(0, 4));
                 if (magic == EishoFormat.MetaMagic)
                 {
                     var reader = new EishoReader(bytes);
-                    Console.Write(EishoTextFormatter.FormatMetadata(reader, options, fileName));
-                    return options.Verify && reader.Validate().Count > 0 ? 1 : 0;
+                    rendered = EishoTextFormatter.FormatMetadata(reader, options, fileName);
+                    exitCode = options.Verify && reader.Validate().Count > 0 ? 1 : 0;
+                    WriteOutput(outputPath, rendered);
+                    return exitCode;
                 }
                 if (magic == EishoFormat.IlMagic || magic == EishoFormat.BundleMagic ||
                     magic == EishoFormat.ExtFileMagic || magic == EishoFormat.DebugMagic)
                 {
                     var container = new ContainerReader(bytes);
-                    Console.Write(EishoTextFormatter.FormatContainer(container, options, fileName));
+                    rendered = EishoTextFormatter.FormatContainer(container, options, fileName);
+                    WriteOutput(outputPath, rendered);
                     return 0;
                 }
             }
 
             if (NativeBinarySectionReader.DetectFormat(bytes) != NativeBinaryKind.Unknown)
             {
-                Console.Write(EishoTextFormatter.FormatNativeBinary(bytes, options, fileName));
+                rendered = EishoTextFormatter.FormatNativeBinary(bytes, options, fileName);
+                WriteOutput(outputPath, rendered);
                 return 0;
             }
 
@@ -111,10 +126,24 @@ internal static class Program
         }
     }
 
+    private static void WriteOutput(string? outputPath, string content)
+    {
+        if (string.IsNullOrEmpty(outputPath) || outputPath == "-")
+        {
+            Console.Write(content);
+            return;
+        }
+        string full = Path.GetFullPath(outputPath);
+        string? dir = Path.GetDirectoryName(full);
+        if (!string.IsNullOrEmpty(dir))
+            Directory.CreateDirectory(dir);
+        File.WriteAllText(full, content);
+    }
+
     private static void PrintUsage()
     {
         Console.WriteLine(
-            "Usage: eisho-dump <file> [options]\n" +
+            "Usage: eisho-dump <file> [output|-] [options]\n" +
             "Inspects .eim, .eil, .eib, .eiext, .eipdb, and ELF64/PE32+/Mach-O 64 .eisho.* sections.\n\n" +
             "Options:\n" +
             "  --header              Show file header summary\n" +

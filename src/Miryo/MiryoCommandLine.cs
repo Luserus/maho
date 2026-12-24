@@ -424,7 +424,7 @@ public static partial class MiryoCommandLine
             string templateKey = isLib ? "lib_template" : "bin_template";
             string projectFileContent = config.GetTemplate(templateKey, templateVars, templatePack);
 
-            string projectFilePath = Path.Combine(targetDir, $"{itemName}.mhpr");
+            string projectFilePath = Path.Combine(targetDir, $"{itemName}.mrpr");
             File.WriteAllText(projectFilePath, projectFileContent);
 
             string sourcePathKey = isLib ? "lib_source_path" : "bin_source_path";
@@ -1151,7 +1151,7 @@ public static partial class MiryoCommandLine
         writer.WriteLine("  --profile <name>        Apply a named profile from .mrws Profiles");
         writer.WriteLine("  --all                   Build all projects in the workspace");
         writer.WriteLine("  --exclude <name>        Exclude specific projects from being built");
-        writer.WriteLine("  -np, --no-project       Compile directory source files without requiring a .mhpr file");
+        writer.WriteLine("  -np, --no-project       Compile directory source files without requiring a .mrpr/.mhpr file");
         writer.WriteLine("  --stop-at-il            Compile up to Maho Intermediate Language (IL) and halt");
         writer.WriteLine("  --check                 Verify syntax and semantics without code generation");
         writer.WriteLine("  --timings               Print detailed per-stage timing breakdown (I/O, lex, parse, passes, IPC)");

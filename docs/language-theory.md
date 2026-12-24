@@ -314,8 +314,8 @@ if-expression           ::= "if" "(" expression ")" expression
                           [ "else" expression ]
 block-expression        ::= "{" { local } [ expression ] "}"
 collection-expression   ::= "[" expression-list "]" [ "with" "(" argument-list ")" ]
-creation-expression     ::= ( "new" | "put" ) type "(" argument-list ")" [ object-with-clause ]
-                          | ( "new" | "put" ) type array-modifier
+creation-expression     ::= ( "new" ) type "(" argument-list ")" [ object-with-clause ]
+                          | ( "new" ) type array-modifier
                             [ type-initializer ] [ object-with-clause ]
 object-with-clause      ::= "with" type-initializer
 type-initializer        ::= "{" expression-list "}"
@@ -427,7 +427,7 @@ The expression pass resolves types, operators, and control-flow invariants:
 - **Operator Overload Resolution**: Operators resolve to explicit trait implementations on operand types (`MH2001`, `MH2002`).
 - **Finalized Frontend Directives & ABI Rules**:
   - `global using` and `global alias` apply compilation-wide (must be top-level; `MH0162`).
-  - `[module: Attribute(...)]` attaches metadata to the entire module (`MH0163`).
+  - `[module: Attribute(...)]` attaches metadata to the entire module (`MH0167`).
   - Instance fields follow binding mutability (`let` vs `let mut`); `readonly` marks instance fields always immutable.
   - `[CallingConvention(CallingAbi.*)]` (`MH0628`) and `[Export]` (`MH0629`) enforce ABI boundaries: foreign ABIs (`C`, `StdCall`, `FastCall`, `SysV64`, `Win64`, `VectorCall`) forbid `this` receivers, generics, and managed parameter/return types on `extern`/`[Export]` declarations (raw `T*` pointers are allowed). `CallingAbi.Maho` permits managed types when `AllowManaged` is enabled.
   - Generic methods on dynamically dispatched trait objects are rejected per call site (`MH0627`). Allocation operators (`New` / `ManagedNew`) forbid type generic parameters (lifetime generics are permitted).

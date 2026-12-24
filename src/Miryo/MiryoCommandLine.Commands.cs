@@ -52,7 +52,8 @@ public static partial class MiryoCommandLine
         List<string> mahocArgs,
         MahoProject project,
         IReadOnlyDictionary<string, string>? compiledKeysByProjectFile = null,
-        IReadOnlyDictionary<string, MahoProject>? knownProjects = null)
+        IReadOnlyDictionary<string, MahoProject>? knownProjects = null,
+        string? emitMetaPath = null)
     {
         if (project.EntryFile is not null)
         {
@@ -113,7 +114,9 @@ public static partial class MiryoCommandLine
                 mahocArgs.Add("--reference-compilation");
                 mahocArgs.Add(new CompilerModuleReference(CompilerReferenceKind.CachedCompilation, compKey, refEntry.Alias, refEntry.Export).FormatSpec());
             }
-            else if (string.Equals(Path.GetExtension(resolvedPath), ".mhmeta", StringComparison.OrdinalIgnoreCase))
+            else if (string.Equals(Path.GetExtension(resolvedPath), ".mhmeta", StringComparison.OrdinalIgnoreCase) ||
+                     string.Equals(Path.GetExtension(resolvedPath), ".eim", StringComparison.OrdinalIgnoreCase) ||
+                     string.Equals(Path.GetExtension(resolvedPath), ".eib", StringComparison.OrdinalIgnoreCase))
             {
                 mahocArgs.Add("--reference");
                 mahocArgs.Add(new CompilerModuleReference(CompilerReferenceKind.NativeMetadata, resolvedPath, refEntry.Alias, refEntry.Export).FormatSpec());
@@ -128,6 +131,8 @@ public static partial class MiryoCommandLine
         foreach (string extraArg in project.CompilerArgs)
             mahocArgs.Add(extraArg);
 
+        AppendProjectEmitArgs(mahocArgs, project);
+
         mahocArgs.Add("--project-name");
         mahocArgs.Add(project.ProjectName);
         mahocArgs.Add("--module-name");
@@ -138,6 +143,77 @@ public static partial class MiryoCommandLine
         {
             mahocArgs.Add("--watch");
             mahocArgs.Add(watchPath);
+        }
+    }
+
+    /// <summary>Forwards explicitly configured Eisho emit/metadata/accelerator manifest options to <c>mahoc</c>.</summary>
+    private static void AppendProjectEmitArgs(List<string> mahocArgs, MahoProject project)
+    {
+        var cfg = project.EmitConfiguration;
+        if (cfg.Emit is null && cfg.Embed is null && cfg.Split is null && cfg.Debug is null && cfg.Metadata is null)
+            return;
+
+        if (cfg.Metadata?.Preset is { } preset)
+        {
+            mahocArgs.Add("--emit-preset");
+            mahocArgs.Add(preset switch
+            {
+                MiryoMetadataPreset.Minimal => "minimal",
+                MiryoMetadataPreset.AotReflect => "aot-reflect",
+                MiryoMetadataPreset.AotJit => "aot-jit",
+                MiryoMetadataPreset.Portable => "portable",
+                MiryoMetadataPreset.Dev => "dev",
+                _ => "dev"
+            });
+        }
+
+        if (cfg.Emit is { } emit)
+        {
+            mahocArgs.Add("--emit");
+            mahocArgs.Add(emit.ToString().ToLowerInvariant());
+        }
+
+        var resolved = project.EmitOptions;
+        if (cfg.Embed is not null)
+        {
+            if (resolved.EmbedMeta) mahocArgs.Add("--embed-meta");
+            if (resolved.EmbedIl) mahocArgs.Add("--embed-il");
+            if (resolved.EmbedDebug) mahocArgs.Add("--embed-debug");
+        }
+        if (cfg.Split is not null)
+        {
+            if (resolved.SplitMeta) mahocArgs.Add("--split-meta");
+            if (resolved.SplitIl) mahocArgs.Add("--split-il");
+            if (resolved.SplitDebug) mahocArgs.Add("--split-debug");
+            if (resolved.SplitExtensions) mahocArgs.Add("--split-ext");
+        }
+        if (cfg.Debug is { } dbg)
+        {
+            mahocArgs.Add("--debug-info");
+            mahocArgs.Add(dbg.ToString().ToLowerInvariant());
+        }
+
+        if (cfg.Metadata is { } meta)
+        {
+            if (meta.Visibility is { } vis) { mahocArgs.Add("--meta-visibility"); mahocArgs.Add(vis.ToString().ToLowerInvariant()); }
+            if (meta.Monomorphs is { } mono) { mahocArgs.Add("--meta-monomorphs"); mahocArgs.Add(mono.ToString().ToLowerInvariant()); }
+            if (meta.OpenGenerics is { } openGen) { mahocArgs.Add("--meta-open-generics"); mahocArgs.Add(openGen.ToString().ToLowerInvariant()); }
+            if (meta.Attributes is { } attrs) { mahocArgs.Add("--meta-attrs"); mahocArgs.Add(attrs.ToString().ToLowerInvariant()); }
+            if (meta.MangledNames is { } mangled) { mahocArgs.Add("--meta-mangled-names"); mahocArgs.Add(mangled.ToString().ToLowerInvariant()); }
+            if (meta.ConstValues is { } consts) { mahocArgs.Add("--meta-const-values"); mahocArgs.Add(consts.ToString().ToLowerInvariant()); }
+            if (meta.Compression is { } comp) { mahocArgs.Add("--meta-compress"); mahocArgs.Add(comp.ToString().ToLowerInvariant()); }
+            if (meta.ParamNames is { } paramNames) mahocArgs.Add($"--meta-param-names={(paramNames ? "true" : "false")}");
+            if (meta.Intrinsics is { } intrinsics) mahocArgs.Add($"--meta-intrinsics={(intrinsics ? "true" : "false")}");
+            if (meta.Deterministic is { } det) mahocArgs.Add($"--meta-deterministic={(det ? "true" : "false")}");
+            if (meta.Accelerators is { } acc)
+            {
+                if (acc.NamespaceIndex is { } ns) mahocArgs.Add($"--meta-ns-index={(ns ? "true" : "false")}");
+                if (acc.LinearizedBases is { } lb) mahocArgs.Add($"--meta-linearized-bases={(lb ? "true" : "false")}");
+                if (acc.TypeLayouts is { } tl) mahocArgs.Add($"--meta-type-layouts={(tl ? "true" : "false")}");
+                if (acc.FieldLayouts is { } fl) mahocArgs.Add($"--meta-field-layouts={(fl ? "true" : "false")}");
+                if (acc.VTables is { } vt) mahocArgs.Add($"--meta-vtables={(vt ? "true" : "false")}");
+                if (acc.OwnershipSummaries is { } os) mahocArgs.Add($"--meta-ownership={(os ? "true" : "false")}");
+            }
         }
     }
 
@@ -157,7 +233,8 @@ public static partial class MiryoCommandLine
         string? serverPath,
         string? compilerPackagePath,
         IReadOnlyDictionary<string, string>? compiledKeysByProjectFile = null,
-        IReadOnlyDictionary<string, MahoProject>? knownProjects = null)
+        IReadOnlyDictionary<string, MahoProject>? knownProjects = null,
+        string? emitMetaPath = null)
     {
         var compileTimer = Stopwatch.StartNew();
         long argBuildTicks = 0;
@@ -174,6 +251,12 @@ public static partial class MiryoCommandLine
             mahocArgs.Add("--check");
         else if (stopAtIl)
             mahocArgs.Add("--emit-il");
+
+        if (emitMetaPath is not null)
+        {
+            mahocArgs.Add("--emit-meta");
+            mahocArgs.Add(emitMetaPath);
+        }
 
         if (showTimings)
             mahocArgs.Add("--profile");
@@ -919,7 +1002,7 @@ public static partial class MiryoCommandLine
             {
                 string resolved = MiryoBuildSystem.ResolveProjectReferencePath(current.ProjectDirectory, refEntry.Path);
                 paths.Add(resolved);
-                if (File.Exists(resolved) && string.Equals(Path.GetExtension(resolved), ".mhpr", StringComparison.OrdinalIgnoreCase))
+                if (File.Exists(resolved) && MiryoBuildSystem.IsProjectFileExtension(Path.GetExtension(resolved)))
                 {
                     if (knownProjects is not null && knownProjects.TryGetValue(resolved, out var knownDep))
                     {

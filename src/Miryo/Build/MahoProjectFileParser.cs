@@ -177,6 +177,12 @@ public sealed class MahoProjectFileParser
         string[] defines = [];
         Dictionary<string, string> globalAliases = [];
         string[] compilerArgs = [];
+        MiryoEmitMode? emit = null;
+        string[]? embed = null;
+        string[]? split = null;
+        MiryoDebugLevel? debug = null;
+        MiryoMetadataConfiguration? metadata = null;
+        Dictionary<string, MiryoExtensionMode>? extensions = null;
         HashSet<string> seenProperties = new(StringComparer.OrdinalIgnoreCase);
 
         while (CurrentChar is not '}')
@@ -249,6 +255,24 @@ public sealed class MahoProjectFileParser
                         throw Error("Shared project references cannot be specified more than once.");
                     references = ParseReferencesArray($"for {key} in Shared");
                     break;
+                case "Emit":
+                    emit = ParseEmitMode($"for Emit in Shared");
+                    break;
+                case "Embed":
+                    embed = ParseStringArray("for Embed in Shared");
+                    break;
+                case "Split":
+                    split = ParseStringArray("for Split in Shared");
+                    break;
+                case "Debug":
+                    debug = ParseDebugLevel("for Debug in Shared");
+                    break;
+                case "Metadata":
+                    metadata = ParseMetadataConfiguration("for Metadata in Shared");
+                    break;
+                case "Extensions":
+                    extensions = ParseExtensionsMap("for Extensions in Shared");
+                    break;
                 default:
                     throw Error($"Unknown property '{key}' in Shared.");
             }
@@ -276,7 +300,13 @@ public sealed class MahoProjectFileParser
             CompilerArgs = compilerArgs,
             TargetOS = targetOS,
             TargetArch = targetArch,
-            References = references
+            References = references,
+            Emit = emit,
+            Embed = embed,
+            Split = split,
+            Debug = debug,
+            Metadata = metadata,
+            Extensions = extensions
         };
     }
 
@@ -304,6 +334,12 @@ public sealed class MahoProjectFileParser
         string[] defines = [];
         string[] compilerArgs = [];
         MahoProjectSourcesConfiguration? sources = null;
+        MiryoEmitMode? emit = null;
+        string[]? embed = null;
+        string[]? split = null;
+        MiryoDebugLevel? debug = null;
+        MiryoMetadataConfiguration? metadata = null;
+        Dictionary<string, MiryoExtensionMode>? extensions = null;
         HashSet<string> seenProperties = new(StringComparer.OrdinalIgnoreCase);
 
         SkipWhitespace();
@@ -391,6 +427,24 @@ public sealed class MahoProjectFileParser
                 case "TargetArch":
                     targetArch = ParseString("for TargetArch");
                     break;
+                case "Emit":
+                    emit = ParseEmitMode("for Emit");
+                    break;
+                case "Embed":
+                    embed = ParseStringArray("for Embed");
+                    break;
+                case "Split":
+                    split = ParseStringArray("for Split");
+                    break;
+                case "Debug":
+                    debug = ParseDebugLevel("for Debug");
+                    break;
+                case "Metadata":
+                    metadata = ParseMetadataConfiguration("for Metadata");
+                    break;
+                case "Extensions":
+                    extensions = ParseExtensionsMap("for Extensions");
+                    break;
                 default:
                     throw Error($"Unknown project property '{propName}'.");
             }
@@ -420,7 +474,13 @@ public sealed class MahoProjectFileParser
             GlobalAliases = globalAliases,
             Defines = defines,
             CompilerArgs = compilerArgs,
-            Sources = sources
+            Sources = sources,
+            Emit = emit,
+            Embed = embed,
+            Split = split,
+            Debug = debug,
+            Metadata = metadata,
+            Extensions = extensions
         };
     }
 
@@ -641,6 +701,326 @@ public sealed class MahoProjectFileParser
             "lib" => MahoOutputType.Lib,
             _ => throw Error($"Expected 'bin' or 'lib' {context}.")
         };
+    }
+
+    private MiryoEmitMode ParseEmitMode(string context)
+    {
+        string value = ParseEnumToken(context);
+        return value.ToLowerInvariant() switch
+        {
+            "native" => MiryoEmitMode.Native,
+            "split" => MiryoEmitMode.Split,
+            "bundle" => MiryoEmitMode.Bundle,
+            _ => throw Error($"Expected 'native', 'split', or 'bundle' {context}.")
+        };
+    }
+
+    private MiryoDebugLevel ParseDebugLevel(string context)
+    {
+        string value = ParseEnumToken(context);
+        return value.ToLowerInvariant() switch
+        {
+            "none" => MiryoDebugLevel.None,
+            "lines" => MiryoDebugLevel.Lines,
+            "full" => MiryoDebugLevel.Full,
+            _ => throw Error($"Expected 'none', 'lines', or 'full' {context}.")
+        };
+    }
+
+    private MiryoFilterScope ParseFilterScope(string context)
+    {
+        string value = ParseEnumToken(context);
+        return value.ToLowerInvariant() switch
+        {
+            "none" => MiryoFilterScope.None,
+            "exported" => MiryoFilterScope.Exported,
+            "all" => MiryoFilterScope.All,
+            _ => throw Error($"Expected 'none', 'exported', or 'all' {context}.")
+        };
+    }
+
+    private MiryoVisibilityScope ParseVisibilityScope(string context)
+    {
+        string value = ParseEnumToken(context);
+        return value.ToLowerInvariant() switch
+        {
+            "public" => MiryoVisibilityScope.Public,
+            "exported" => MiryoVisibilityScope.Exported,
+            "all" => MiryoVisibilityScope.All,
+            _ => throw Error($"Expected 'public', 'exported', or 'all' {context}.")
+        };
+    }
+
+    private MiryoAttributeScope ParseAttributeScope(string context)
+    {
+        string value = ParseEnumToken(context);
+        return value.ToLowerInvariant() switch
+        {
+            "none" => MiryoAttributeScope.None,
+            "runtime" => MiryoAttributeScope.Runtime,
+            "all" => MiryoAttributeScope.All,
+            _ => throw Error($"Expected 'none', 'runtime', or 'all' {context}.")
+        };
+    }
+
+    private MiryoCompression ParseCompression(string context)
+    {
+        string value = ParseEnumToken(context);
+        return value.ToLowerInvariant() switch
+        {
+            "none" => MiryoCompression.None,
+            "lz4" => MiryoCompression.Lz4,
+            "zstd" => MiryoCompression.Zstd,
+            _ => throw Error($"Expected 'none', 'lz4', or 'zstd' {context}.")
+        };
+    }
+
+    private MiryoExtensionMode ParseExtensionMode(string context)
+    {
+        string value = ParseEnumToken(context);
+        return value.ToLowerInvariant() switch
+        {
+            "none" => MiryoExtensionMode.None,
+            "split" => MiryoExtensionMode.Split,
+            "embed" => MiryoExtensionMode.Embed,
+            _ => throw Error($"Expected 'none', 'split', or 'embed' {context}.")
+        };
+    }
+
+    private MiryoMetadataPreset ParseMetadataPreset(string context)
+    {
+        string value = ParseEnumToken(context);
+        return value.ToLowerInvariant() switch
+        {
+            "minimal" => MiryoMetadataPreset.Minimal,
+            "aot-reflect" or "aotreflect" => MiryoMetadataPreset.AotReflect,
+            "aot-jit" or "aotjit" => MiryoMetadataPreset.AotJit,
+            "portable" => MiryoMetadataPreset.Portable,
+            "dev" => MiryoMetadataPreset.Dev,
+            _ => throw Error($"Expected 'minimal', 'aot-reflect', 'aot-jit', 'portable', or 'dev' {context}.")
+        };
+    }
+
+    private string ParseEnumToken(string context)
+    {
+        if (CurrentChar is '"')
+            return ParseString(context);
+
+        if (!CanStartIdentifier(CurrentChar))
+            throw Error($"Expected an identifier or string {context}.");
+
+        int start = current++;
+        while (!IsAtEnd && (char.IsLetterOrDigit(CurrentChar) || CurrentChar is '_' or '-'))
+            current++;
+
+        return text[start..current];
+    }
+
+    private MiryoMetadataConfiguration ParseMetadataConfiguration(string context)
+    {
+        Expect('{', context);
+        SkipWhitespace();
+
+        MiryoMetadataPreset? preset = null;
+        bool? deterministic = null;
+        MiryoVisibilityScope? visibility = null;
+        MiryoFilterScope? monomorphs = null;
+        MiryoFilterScope? openGenerics = null;
+        MiryoAcceleratorsConfiguration? accelerators = null;
+        bool? intrinsics = null;
+        MiryoAttributeScope? attributes = null;
+        bool? paramNames = null;
+        MiryoFilterScope? mangledNames = null;
+        MiryoFilterScope? constValues = null;
+        MiryoCompression? compression = null;
+        HashSet<string> seen = new(StringComparer.OrdinalIgnoreCase);
+
+        while (CurrentChar is not '}')
+        {
+            string key = CurrentChar is '"' ? ParseString("for Metadata property") : ParseIdentifier("for Metadata property");
+            if (!seen.Add(key))
+                throw Error($"Property '{key}' cannot be specified more than once in Metadata.");
+
+            SkipWhitespace();
+            Expect(':', $"after Metadata property '{key}'");
+            SkipWhitespace();
+
+            switch (key)
+            {
+                case "Preset":
+                    preset = ParseMetadataPreset("for Preset in Metadata");
+                    break;
+                case "Deterministic":
+                    deterministic = ParseBoolean("for Deterministic in Metadata");
+                    break;
+                case "Visibility":
+                    visibility = ParseVisibilityScope("for Visibility in Metadata");
+                    break;
+                case "Monomorphs":
+                    monomorphs = ParseFilterScope("for Monomorphs in Metadata");
+                    break;
+                case "OpenGenerics":
+                    openGenerics = ParseFilterScope("for OpenGenerics in Metadata");
+                    break;
+                case "Accelerators":
+                    accelerators = ParseAcceleratorsConfiguration("for Accelerators in Metadata");
+                    break;
+                case "Intrinsics":
+                    intrinsics = ParseBoolean("for Intrinsics in Metadata");
+                    break;
+                case "Attributes":
+                    attributes = ParseAttributeScope("for Attributes in Metadata");
+                    break;
+                case "ParamNames":
+                    paramNames = ParseBoolean("for ParamNames in Metadata");
+                    break;
+                case "MangledNames":
+                    mangledNames = ParseFilterScope("for MangledNames in Metadata");
+                    break;
+                case "ConstValues":
+                    constValues = ParseFilterScope("for ConstValues in Metadata");
+                    break;
+                case "Compression":
+                    compression = ParseCompression("for Compression in Metadata");
+                    break;
+                default:
+                    throw Error($"Unknown property '{key}' in Metadata.");
+            }
+
+            if (!ConsumeOptionalCollectionSeparator('}'))
+                break;
+        }
+
+        Expect('}', context);
+        return new MiryoMetadataConfiguration
+        {
+            Preset = preset,
+            Deterministic = deterministic,
+            Visibility = visibility,
+            Monomorphs = monomorphs,
+            OpenGenerics = openGenerics,
+            Accelerators = accelerators,
+            Intrinsics = intrinsics,
+            Attributes = attributes,
+            ParamNames = paramNames,
+            MangledNames = mangledNames,
+            ConstValues = constValues,
+            Compression = compression
+        };
+    }
+
+    private MiryoAcceleratorsConfiguration ParseAcceleratorsConfiguration(string context)
+    {
+        if (CurrentChar is not '{')
+        {
+            string mode = ParseEnumToken(context).ToLowerInvariant();
+            return mode switch
+            {
+                "all" => new MiryoAcceleratorsConfiguration
+                {
+                    NamespaceIndex = true,
+                    LinearizedBases = true,
+                    TypeLayouts = true,
+                    FieldLayouts = true,
+                    VTables = true,
+                    OwnershipSummaries = true
+                },
+                "none" => new MiryoAcceleratorsConfiguration
+                {
+                    NamespaceIndex = false,
+                    LinearizedBases = false,
+                    TypeLayouts = false,
+                    FieldLayouts = false,
+                    VTables = false,
+                    OwnershipSummaries = false
+                },
+                _ => throw Error($"Expected accelerator block '{{ ... }}', 'all', or 'none' {context}.")
+            };
+        }
+
+        Expect('{', context);
+        SkipWhitespace();
+
+        bool? namespaceIndex = null;
+        bool? linearizedBases = null;
+        bool? typeLayouts = null;
+        bool? fieldLayouts = null;
+        bool? vTables = null;
+        bool? ownershipSummaries = null;
+        HashSet<string> seen = new(StringComparer.OrdinalIgnoreCase);
+
+        while (CurrentChar is not '}')
+        {
+            string key = CurrentChar is '"' ? ParseString("for Accelerators property") : ParseIdentifier("for Accelerators property");
+            if (!seen.Add(key))
+                throw Error($"Property '{key}' cannot be specified more than once in Accelerators.");
+
+            SkipWhitespace();
+            Expect(':', $"after Accelerators property '{key}'");
+            SkipWhitespace();
+
+            switch (key)
+            {
+                case "NamespaceIndex":
+                    namespaceIndex = ParseBoolean("for NamespaceIndex in Accelerators");
+                    break;
+                case "LinearizedBases":
+                    linearizedBases = ParseBoolean("for LinearizedBases in Accelerators");
+                    break;
+                case "TypeLayouts":
+                    typeLayouts = ParseBoolean("for TypeLayouts in Accelerators");
+                    break;
+                case "FieldLayouts":
+                    fieldLayouts = ParseBoolean("for FieldLayouts in Accelerators");
+                    break;
+                case "VTables":
+                    vTables = ParseBoolean("for VTables in Accelerators");
+                    break;
+                case "OwnershipSummaries":
+                    ownershipSummaries = ParseBoolean("for OwnershipSummaries in Accelerators");
+                    break;
+                default:
+                    throw Error($"Unknown property '{key}' in Accelerators.");
+            }
+
+            if (!ConsumeOptionalCollectionSeparator('}'))
+                break;
+        }
+
+        Expect('}', context);
+        return new MiryoAcceleratorsConfiguration
+        {
+            NamespaceIndex = namespaceIndex,
+            LinearizedBases = linearizedBases,
+            TypeLayouts = typeLayouts,
+            FieldLayouts = fieldLayouts,
+            VTables = vTables,
+            OwnershipSummaries = ownershipSummaries
+        };
+    }
+
+    private Dictionary<string, MiryoExtensionMode> ParseExtensionsMap(string context)
+    {
+        Expect('{', context);
+        SkipWhitespace();
+
+        var values = new Dictionary<string, MiryoExtensionMode>(StringComparer.OrdinalIgnoreCase);
+        while (CurrentChar is not '}')
+        {
+            string key = CurrentChar is '"' ? ParseString("for Extensions key") : ParseIdentifier("for Extensions key");
+            SkipWhitespace();
+            Expect(':', $"after Extensions key '{key}'");
+            SkipWhitespace();
+
+            if (!values.TryAdd(key, ParseExtensionMode($"for Extensions.{key}")))
+                throw Error($"Extension '{key}' cannot be specified more than once.");
+
+            if (!ConsumeOptionalCollectionSeparator('}'))
+                break;
+        }
+
+        Expect('}', context);
+        return values;
     }
 
     /// <summary> Parses a boolean literal identifier (<c>true</c> or <c>false</c>). </summary>

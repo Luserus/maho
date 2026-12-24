@@ -55,4 +55,33 @@ public sealed class MiryoWorkspaceSharedConfiguration
 
     /// <summary> Shared project references inherited by member projects. </summary>
     public ProjectReferenceEntry[] References { get; init; } = [];
+
+    /// <summary> Optional output packaging mode (<c>native</c>, <c>split</c>, or <c>bundle</c>). </summary>
+    public MiryoEmitMode? Emit { get; init; }
+
+    /// <summary> Optional list of sections to embed into a native binary. </summary>
+    public string[]? Embed { get; init; }
+
+    /// <summary> Optional list of companion split artifacts to emit next to a native binary. </summary>
+    public string[]? Split { get; init; }
+
+    /// <summary> Optional debug symbol level (<c>none</c>, <c>lines</c>, or <c>full</c>). </summary>
+    public MiryoDebugLevel? Debug { get; init; }
+
+    /// <summary> Optional fine-grained Eisho metadata emission configuration. </summary>
+    public MiryoMetadataConfiguration? Metadata { get; init; }
+
+    /// <summary> Optional <c>EXT\0</c> extension section modes keyed by role or vendor tag. </summary>
+    public Dictionary<string, MiryoExtensionMode>? Extensions { get; init; }
+
+    /// <summary> Returns the combined Eisho emission configuration declared on this shared/profile block. </summary>
+    public MiryoEmitConfiguration ToEmitConfiguration() => new()
+    {
+        Emit = Emit,
+        Embed = Embed,
+        Split = Split,
+        Debug = Debug,
+        Metadata = Metadata,
+        Extensions = Extensions
+    };
 }

@@ -38,6 +38,8 @@ public sealed class MahoProject
     public IReadOnlyList<string> ProjectsReferenced { get; }
     public IReadOnlyList<ProjectReferenceEntry> References { get; }
     public IReadOnlyDictionary<string, string> GlobalAliases { get; }
+    public MiryoEmitConfiguration EmitConfiguration { get; }
+    public MiryoResolvedEmitOptions EmitOptions { get; }
     public string? OwningWorkspaceName { get; }
     public string? OwningWorkspaceBreadcrumb { get; }
 
@@ -72,7 +74,8 @@ public sealed class MahoProject
         string? owningWorkspaceBreadcrumb = null,
         bool allowManaged = true,
         string? targetOS = null,
-        string? targetArch = null)
+        string? targetArch = null,
+        MiryoEmitConfiguration? emitConfiguration = null)
     {
         ProjectName = !string.IsNullOrWhiteSpace(configuration.Name) ? configuration.Name! : projectName;
         ModuleName = NormalizeModuleIdentifier(moduleName ?? configuration.ModuleName ?? ProjectName);
@@ -101,6 +104,8 @@ public sealed class MahoProject
         ProjectsReferenced = projectsReferenced;
         References = references ?? configuration.References;
         GlobalAliases = globalAliases;
+        EmitConfiguration = emitConfiguration ?? configuration.ToEmitConfiguration();
+        EmitOptions = EmitConfiguration.Resolve();
         OwningWorkspaceName = owningWorkspaceName;
         OwningWorkspaceBreadcrumb = owningWorkspaceBreadcrumb;
     }
@@ -368,8 +373,13 @@ public static class MiryoBuildSystem
         return filePath.StartsWith(normalizedDir, StringComparison.Ordinal);
     }
 
+    /// <summary> Returns whether <paramref name="extension"/> is a Miryo project manifest (<c>.mrpr</c> or legacy <c>.mhpr</c>). </summary>
+    public static bool IsProjectFileExtension(string? extension) =>
+        string.Equals(extension, ".mrpr", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(extension, ".mhpr", StringComparison.OrdinalIgnoreCase);
+
     /// <summary>
-    /// Searches a directory for a unique <c>.mhpr</c> project file.
+    /// Searches a directory for a unique <c>.mrpr</c> (or legacy <c>.mhpr</c>) project file.
     /// </summary>
     public static string? FindProjectFile(string directoryPath)
     {
@@ -377,7 +387,9 @@ public static class MiryoBuildSystem
         if (!Directory.Exists(fullDirPath))
             return null;
 
-        string[] projectFiles = Directory.GetFiles(fullDirPath, "*.mhpr");
+        string[] mrprFiles = Directory.GetFiles(fullDirPath, "*.mrpr");
+        string[] mhprFiles = Directory.GetFiles(fullDirPath, "*.mhpr");
+        string[] projectFiles = [.. mrprFiles, .. mhprFiles];
         if (projectFiles.Length == 1)
             return projectFiles[0];
 
@@ -432,7 +444,7 @@ public static class MiryoBuildSystem
             string ext = Path.GetExtension(fullPath);
             if (string.Equals(ext, ".mrws", StringComparison.OrdinalIgnoreCase))
                 return (fullPath, true);
-            if (string.Equals(ext, ".mhpr", StringComparison.OrdinalIgnoreCase))
+            if (IsProjectFileExtension(ext))
                 return (fullPath, false);
             return null;
         }

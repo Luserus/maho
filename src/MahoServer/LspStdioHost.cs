@@ -513,8 +513,11 @@ public sealed class LspStdioHost
 
         string fullChanged = Path.GetFullPath(changedPath);
         string ext = Path.GetExtension(fullChanged);
-        if (ext.Equals(".mhpr", StringComparison.OrdinalIgnoreCase) ||
+        if (ext.Equals(".mrpr", StringComparison.OrdinalIgnoreCase) ||
+            ext.Equals(".mhpr", StringComparison.OrdinalIgnoreCase) ||
             ext.Equals(".mrws", StringComparison.OrdinalIgnoreCase) ||
+            ext.Equals(".eim", StringComparison.OrdinalIgnoreCase) ||
+            ext.Equals(".eib", StringComparison.OrdinalIgnoreCase) ||
             ext.Equals(".mhmeta", StringComparison.OrdinalIgnoreCase) ||
             ext.Equals(".mhproto", StringComparison.OrdinalIgnoreCase))
         {

@@ -56,10 +56,11 @@ Complete registry of active compiler diagnostic codes (`MHxxxx`) emitted by `src
 | `MH0160` | Top-level statements used without `#pragma toplevel enable`. |
 | `MH0161` | Multiple files attempting to declare top-level statements. |
 | `MH0162` | `global using` / `global alias` directive must appear at top level. |
-| `MH0163` | Invalid `[module: ...]` attribute placement or declaration-only intrinsic attribute used on module. |
+| `MH0163` | Invalid `Main` entry point signature. |
 | `MH0164` | Ambiguous `Main` entry point. |
 | `MH0165` | Duplicate static constructor. |
 | `MH0166` | Conflicting `#pragma managed enable` vs `#pragma managed disable` across source files. |
+| `MH0167` | Invalid `[module: ...]` attribute placement or declaration-only intrinsic attribute used on module. |
 | `MH0170` | Extension cannot declare fields. |
 | `MH0171` | Extension cannot specify a base struct/class. |
 | `MH0172` | Ambiguous extension method lookup. |

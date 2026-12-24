@@ -102,6 +102,35 @@ public sealed class MahoProjectConfiguration
     /// <summary> Optional configuration specifying how project source files are discovered and selected. </summary>
     public MahoProjectSourcesConfiguration? Sources { get; init; }
 
+    /// <summary> Optional output packaging mode (<c>native</c>, <c>split</c>, or <c>bundle</c>). </summary>
+    public MiryoEmitMode? Emit { get; init; }
+
+    /// <summary> Optional list of sections to embed into a native binary (e.g. <c>["meta", "il", "debug"]</c>). </summary>
+    public string[]? Embed { get; init; }
+
+    /// <summary> Optional list of companion split artifacts to emit next to a native binary. </summary>
+    public string[]? Split { get; init; }
+
+    /// <summary> Optional debug symbol level (<c>none</c>, <c>lines</c>, or <c>full</c>). </summary>
+    public MiryoDebugLevel? Debug { get; init; }
+
+    /// <summary> Optional fine-grained Eisho metadata emission configuration. </summary>
+    public MiryoMetadataConfiguration? Metadata { get; init; }
+
+    /// <summary> Optional <c>EXT\0</c> extension section modes keyed by role or vendor tag. </summary>
+    public Dictionary<string, MiryoExtensionMode>? Extensions { get; init; }
+
+    /// <summary> Returns the combined Eisho emission configuration declared directly on this project. </summary>
+    public MiryoEmitConfiguration ToEmitConfiguration() => new()
+    {
+        Emit = Emit,
+        Embed = Embed,
+        Split = Split,
+        Debug = Debug,
+        Metadata = Metadata,
+        Extensions = Extensions
+    };
+
     /// <summary> Parses a legacy <c>[Alias=]Path</c> reference string into a <see cref="ProjectReferenceEntry"/>. </summary>
     private static ProjectReferenceEntry ParseLegacyReference(string spec)
     {

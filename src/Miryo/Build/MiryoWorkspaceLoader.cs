@@ -26,7 +26,9 @@ public static class MiryoWorkspaceLoader
         IReadOnlyList<ProjectReferenceEntry> References,
         IReadOnlyList<string> Defines,
         IReadOnlyDictionary<string, string> GlobalAliases,
-        IReadOnlyList<string> CompilerArgs);
+        IReadOnlyList<string> CompilerArgs,
+        MiryoEmitConfiguration? SharedEmit,
+        MiryoEmitConfiguration? ProfileEmit);
 
     /// <summary>
     /// Loads a Miryo workspace from disk, resolving member projects and nested sub-workspaces.
@@ -99,7 +101,7 @@ public static class MiryoWorkspaceLoader
                     foreach (var childProj in childWs.Projects)
                         projects[Path.GetFullPath(childProj.ProjectFilePath)] = childProj;
                 }
-                else if (string.Equals(ext, ".mhpr", StringComparison.OrdinalIgnoreCase))
+                else if (MiryoBuildSystem.IsProjectFileExtension(ext))
                 {
                     var proj = LoadAndApplyInherited(path, effectiveContext, workspaceName, currentBreadcrumb);
                     directProjects.Add(proj);
@@ -128,7 +130,7 @@ public static class MiryoWorkspaceLoader
                     }
                     else
                     {
-                        throw new FileNotFoundException($"No '.mrws' or '.mhpr' file found in workspace member directory: {path}", path);
+                        throw new FileNotFoundException($"No '.mrws', '.mrpr', or legacy '.mhpr' file found in workspace member directory: {path}", path);
                     }
                 }
             }
@@ -193,6 +195,11 @@ public static class MiryoWorkspaceLoader
         var mergedReferences = MergeProjectReferences(context.References, project.References, project.ProjectDirectory);
         string[] mergedRefSpecs = mergedReferences.Select(r => r.ToSpecString()).ToArray();
 
+        // Precedence: built-in defaults -> workspace Shared -> project .mrpr -> active Profile
+        var mergedEmit = MiryoEmitConfiguration.Merge(
+            MiryoEmitConfiguration.Merge(context.SharedEmit, cfg.ToEmitConfiguration()),
+            context.ProfileEmit);
+
         return new MahoProject(
             project.ProjectName,
             project.ProjectDirectory,
@@ -220,7 +227,8 @@ public static class MiryoWorkspaceLoader
             owningWorkspaceBreadcrumb: owningBreadcrumb,
             allowManaged: effectiveAllowManaged,
             targetOS: effectiveTargetOS,
-            targetArch: effectiveTargetArch);
+            targetArch: effectiveTargetArch,
+            emitConfiguration: mergedEmit);
     }
 
     /// <summary>
@@ -269,6 +277,9 @@ public static class MiryoWorkspaceLoader
         var compilerArgs = MergeList(parent?.CompilerArgs, shared?.CompilerArgs, profile?.CompilerArgs);
         var sharedRefs = MergeWorkspaceReferences(parent?.References, shared?.References, profile?.References, workspaceDir);
 
+        var sharedEmit = MiryoEmitConfiguration.Merge(parent?.SharedEmit, shared?.ToEmitConfiguration());
+        var profileEmit = MiryoEmitConfiguration.Merge(parent?.ProfileEmit, profile?.ToEmitConfiguration());
+
         return new WorkspaceInheritanceContext(
             Version: profile?.Version ?? shared?.Version ?? current.Version ?? parent?.Version,
             ToolchainVersion: profile?.ToolchainVersion ?? shared?.ToolchainVersion ?? current.ToolchainVersion ?? parent?.ToolchainVersion,
@@ -285,7 +296,9 @@ public static class MiryoWorkspaceLoader
             References: sharedRefs,
             Defines: defines,
             GlobalAliases: aliases,
-            CompilerArgs: compilerArgs);
+            CompilerArgs: compilerArgs,
+            SharedEmit: sharedEmit,
+            ProfileEmit: profileEmit);
     }
 
     /// <summary> Resolves <paramref name="dir"/> relative to <paramref name="baseDir"/> if not already rooted. </summary>
@@ -475,7 +488,7 @@ public static class MiryoWorkspaceLoader
         foreach (string file in Directory.GetFiles(searchRoot, "*", searchOption))
         {
             string ext = Path.GetExtension(file);
-            if (string.Equals(ext, ".mhpr", StringComparison.OrdinalIgnoreCase) ||
+            if (MiryoBuildSystem.IsProjectFileExtension(ext) ||
                 string.Equals(ext, ".mrws", StringComparison.OrdinalIgnoreCase))
             {
                 string rel = Path.GetRelativePath(baseDir, file).Replace('\\', '/');

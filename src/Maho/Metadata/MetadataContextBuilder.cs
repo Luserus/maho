@@ -23,6 +23,8 @@ internal static class MetadataContextBuilder
         CompilationOptions? baseOptions = null)
     {
         ArgumentNullException.ThrowIfNull(provider);
+        if (provider is EishoSymbolMetadataProvider eishoProvider)
+            return Maho.Lowering.Metadata.MetadataLoader.BuildCompilation(eishoProvider.Reader, referencedCompilations, baseOptions);
         var table = provider.ReadTable();
         var header = table.Header;
 
