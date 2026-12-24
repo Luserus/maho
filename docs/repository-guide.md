@@ -22,6 +22,9 @@ The root [`README.md`](../README.md) covers building, running, and quick-start c
 - You want AST category references → [`syntax-declarations.md`](syntax-declarations.md), [`syntax-expressions.md`](syntax-expressions.md), [`syntax-fragments.md`](syntax-fragments.md), [`syntax-statements.md`](syntax-statements.md)
 - You want formal lexical grammar, precedence, language features, and resolution rules → [`language-theory.md`](language-theory.md)
 - You want the ownership IR, implicit Copy/Move, borrow/escape checks, or drop elaboration → [`lifetime-analysis.md`](lifetime-analysis.md)
+- You want the Eisho binary metadata schema, tables, heaps, or `eisho-dump` → [`eisho-metadata.md`](eisho-metadata.md)
+- You want the EIL bytecode format, opcodes, intrinsics, mangling, or verifier rules → [`eil-specification.md`](eil-specification.md)
+- You want the Maho → Eisho lowering pipeline, `ModuleInit`, or `EIxxxx` diagnostics → [`lowering.md`](lowering.md)
 
 ## End-to-End Frontend Pipeline
 
@@ -49,8 +52,8 @@ The root [`README.md`](../README.md) covers building, running, and quick-start c
      8. `ControlFlowAnalysisPass` *(parallel)* — CFG construction, reachability (`MH3004`), return/divergence checks (`MH1010`, `MH1011`), literal defaulting.
      9. `LifetimeAnalysisPass` *(parallel)* — ownership lowering, move/borrow/escape analysis, and drop elaboration with per-worker `OwnershipTypeClassifier`.
      10. `SafetyAnalysisPass` *(parallel)* — `unsafeonly`/`unsafe` boundary checks (`MH2040`), unused local warnings (`MH3005`), and unused parameter / unnecessary init editor hints (`MH4001`, `MH4002`).
-5. **Lowering & Codegen Boundary**
-   - Stops cleanly under `--check`; otherwise reports `MH9000` at the lowering boundary until MIL → LLVM IR lowering is implemented.
+5. **Lowering Stage (`src/Maho/Lowering/`)**
+   - Stops cleanly under `--check`; otherwise `Lowerer` emits Eisho metadata (`#META`) and unified EIL bytecode (`#IL`) — see [`eisho-metadata.md`](eisho-metadata.md), [`eil-specification.md`](eil-specification.md), and [`lowering.md`](lowering.md).
 6. **Diagnostics & Status Output**
    - Four severities: `Error`, `Warning`, `Info`, and `Hint` (LSP severity `4` with `DiagnosticTag.Unnecessary` for faded editor text; omitted from CLI text/pretty output).
    - `miryo` reports `Errors: <e>, Warnings: <w>, Info: <i>` per project and distinguishes `compiler errors in`, `compiler warnings in`, and `compiler info in` headers.

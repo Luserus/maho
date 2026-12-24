@@ -635,8 +635,8 @@ public sealed partial class SemanticModel
         if (TryResolveTypeSyntaxHover(node, ancestors) is { } typeHover)
             return typeHover;
 
-        // Fall back to expression type hover
-        if (node is Expression expr && ExpressionTypes.TryGetValue(expr, out var exprType))
+        // Fall back to expression type hover (never show raw `<unresolved>` on namespace/incomplete prefixes)
+        if (node is Expression expr && ExpressionTypes.TryGetValue(expr, out var exprType) && !exprType.IsUnresolved)
         {
             string qualType = exprType.ToQualifiedString(Compilation.Context, includeModule: true);
             return new HoverInfo(spanInfo, qualType, qualType, null);
@@ -644,7 +644,7 @@ public sealed partial class SemanticModel
 
         foreach (var ancestor in ancestors.AsEnumerable().Reverse())
         {
-            if (ancestor is Expression aExpr && ExpressionTypes.TryGetValue(aExpr, out var aType))
+            if (ancestor is Expression aExpr && ExpressionTypes.TryGetValue(aExpr, out var aType) && !aType.IsUnresolved)
             {
                 string qualType = aType.ToQualifiedString(Compilation.Context, includeModule: true);
                 return new HoverInfo(spanInfo, qualType, qualType, null);

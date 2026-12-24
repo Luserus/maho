@@ -349,8 +349,6 @@ internal static class MetadataLoader
         var tag = (TypeSigTag)sig[pos++];
         switch (tag)
         {
-            case TypeSigTag.Unit: return TypeRef.EmptyTuple;
-            case TypeSigTag.Never: return TypeRef.Never;
             case TypeSigTag.Nominal:
                 {
                     var tok = new MetaToken(VarInt.ReadUInt32(sig, ref pos));

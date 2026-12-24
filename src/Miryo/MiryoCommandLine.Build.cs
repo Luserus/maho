@@ -41,6 +41,8 @@ public static partial class MiryoCommandLine
         bool noProject = false;
         bool stopAtIl = false;
         string? emitMetaPath = null;
+        string? emitIlPath = null;
+        string? emitBundlePath = null;
         bool showTimings = false;
         string? outputDir = null;
         string? colorMode = null;
@@ -81,6 +83,8 @@ public static partial class MiryoCommandLine
                     break;
                 case "--stop-at-il" or "--emit-il":
                     stopAtIl = true;
+                    if (arg == "--emit-il" && i + 1 < args.Length && !args[i + 1].StartsWith('-') && !args[i + 1].EndsWith(".mh", StringComparison.OrdinalIgnoreCase))
+                        emitIlPath = Path.GetFullPath(args[++i]);
                     break;
                 case "--emit-meta":
                     if (i + 1 >= args.Length)
@@ -89,6 +93,14 @@ public static partial class MiryoCommandLine
                         return 1;
                     }
                     emitMetaPath = Path.GetFullPath(args[++i]);
+                    break;
+                case "--emit-bundle":
+                    if (i + 1 >= args.Length)
+                    {
+                        stderr.WriteLine($"{FormatError("error", useColors)}: the --emit-bundle option requires a file or directory path.");
+                        return 1;
+                    }
+                    emitBundlePath = Path.GetFullPath(args[++i]);
                     break;
                 case "--check":
                     checkOnly = true;
@@ -234,7 +246,9 @@ public static partial class MiryoCommandLine
                     stderr,
                     miryoConfigLoadTicks,
                     discoverTicks,
-                    emitMetaPath);
+                    emitMetaPath,
+                    emitIlPath,
+                    emitBundlePath);
             }
 
             if (targetProjects.Count > 0 || targetWorkspaces.Count > 0 || buildAll || excludedProjects.Count > 0)
@@ -271,6 +285,11 @@ public static partial class MiryoCommandLine
 
         if (checkOnly)
             mahocArgs.Add("--check");
+        else if (emitIlPath is not null)
+        {
+            mahocArgs.Add("--emit-il");
+            mahocArgs.Add(emitIlPath);
+        }
         else if (stopAtIl)
             mahocArgs.Add("--emit-il");
 
@@ -278,6 +297,12 @@ public static partial class MiryoCommandLine
         {
             mahocArgs.Add("--emit-meta");
             mahocArgs.Add(emitMetaPath);
+        }
+
+        if (emitBundlePath is not null)
+        {
+            mahocArgs.Add("--emit-bundle");
+            mahocArgs.Add(emitBundlePath);
         }
 
         if (showTimings)
@@ -464,7 +489,9 @@ public static partial class MiryoCommandLine
                             depPackage,
                             compiledKeysByProjectFile,
                             knownProjectsByFile,
-                            emitMetaPath);
+                            emitMetaPath,
+                            emitIlPath,
+                            emitBundlePath);
 
                         if (showTimings && depResult.Profile is not null)
                             depProfiles!.Add((depProj.ProjectName, depResult.Profile, depResult.MiryoTimings));
@@ -824,7 +851,9 @@ public static partial class MiryoCommandLine
         TextWriter stderr,
         long miryoConfigLoadTicks = 0,
         long workspaceDiscoveryTicks = 0,
-        string? emitMetaPath = null)
+        string? emitMetaPath = null,
+        string? emitIlPath = null,
+        string? emitBundlePath = null)
     {
         bool useColors = ShouldUseColors(colorMode);
         bool useRelativePaths = invocation?.RelativePaths ?? true;
@@ -1083,7 +1112,9 @@ public static partial class MiryoCommandLine
                 projCompiler,
                 compiledKeysByProjectFile,
                 knownProjectsByFile,
-                emitMetaPath);
+                emitMetaPath,
+                emitIlPath,
+                emitBundlePath);
 
             CompletePipelineStage(stdout, success: compileResult.Success, compileResult.CompileElapsed, useColors);
 

@@ -465,10 +465,13 @@ internal sealed class Scope
 
         if (start.Count == 0)
         {
-            var nsNode = ResolveNamespace(scope, name[0]);
-
-            if (nsNode != null)
-                return ResolveInNamespace(scope, nsNode, name, 1).Where(IsTypeSymbol).ToList();
+            var nsNodes = ResolveNamespaces(scope, name[0]);
+            for (int i = 0; i < nsNodes.Count; i++)
+            {
+                var found = ResolveInNamespace(scope, nsNodes[i], name, 1).Where(IsTypeSymbol).ToList();
+                if (found.Count > 0)
+                    return found;
+            }
 
             return [];
         }
@@ -670,11 +673,14 @@ internal sealed class Scope
 
         if (start.Count == 0)
         {
-            // Check if name begins with a namespace (e.g. Std.Int32 or Std.Collections.List)
-            var nsNode = ResolveNamespace(scope, name[0]);
-
-            if (nsNode != null)
-                return ResolveInNamespace(scope, nsNode, name, 1);
+            // Check if name begins with a namespace (e.g. Std.Int32 or IO.Console under `using Std;`)
+            var nsNodes = ResolveNamespaces(scope, name[0]);
+            for (int i = 0; i < nsNodes.Count; i++)
+            {
+                var found = ResolveInNamespace(scope, nsNodes[i], name, 1);
+                if (found.Count > 0)
+                    return found;
+            }
 
             return [];
         }
@@ -701,34 +707,46 @@ internal sealed class Scope
     }
 
     /// <summary> Resolves a leading namespace segment from the macro definition scope (if any) or the call-site scope chain. </summary>
-    private static NamespaceTrieNode? ResolveNamespace(Scope scope, SymbolPart name)
+    internal static NamespaceTrieNode? ResolveNamespace(Scope scope, SymbolPart name)
+    {
+        var nodes = ResolveNamespaces(scope, name);
+        return nodes.Count > 0 ? nodes[0] : null;
+    }
+
+    /// <summary> Resolves all candidate leading namespace nodes matching <paramref name="name"/> across <c>using</c> namespaces and the global root. </summary>
+    internal static List<NamespaceTrieNode> ResolveNamespaces(Scope scope, SymbolPart name)
     {
         var key = name.WithoutSyntaxContext();
+        var result = new List<NamespaceTrieNode>();
+
         var defScope = scope.TryResolveDefinitionScope(name.SyntaxContext);
         if (defScope is not null)
         {
-            var defNs = ResolveNamespaceInChain(defScope, key);
-            if (defNs is not null)
-                return defNs;
+            CollectNamespacesInChain(defScope, key, result);
+            if (result.Count > 0)
+                return result;
         }
 
-        return ResolveNamespaceInChain(scope, key);
+        CollectNamespacesInChain(scope, key, result);
+        return result;
     }
 
-    /// <summary> Looks up a child namespace node in <c>using</c> namespaces along the scope chain or in the root global namespace. </summary>
-    private static NamespaceTrieNode? ResolveNamespaceInChain(Scope scope, SymbolPart key)
+    /// <summary> Collects distinct child namespace nodes in <c>using</c> namespaces along the scope chain and in the root global namespace. </summary>
+    private static void CollectNamespacesInChain(Scope scope, SymbolPart key, List<NamespaceTrieNode> result)
     {
         // 1. Check namespaces imported via using directives in this scope or parent scopes
         for (var current = scope; current != null; current = current.Parent)
+        {
             for (int i = 0; i < current.UsingNamespaces.Count; i++)
-                if (current.UsingNamespaces[i].Next.TryGetValue(key, out var childNs))
-                    return childNs;
+            {
+                if (current.UsingNamespaces[i].Next.TryGetValue(key, out var childNs) && !result.Contains(childNs))
+                    result.Add(childNs);
+            }
+        }
 
         // 2. Check root namespace
-        if (scope.GlobalNamespace != null && scope.GlobalNamespace.Next.TryGetValue(key, out var rootNs))
-            return rootNs;
-
-        return null;
+        if (scope.GlobalNamespace != null && scope.GlobalNamespace.Next.TryGetValue(key, out var rootNs) && !result.Contains(rootNs))
+            result.Add(rootNs);
     }
 
     /// <summary>
@@ -793,6 +811,61 @@ internal sealed class Scope
         }
 
         return [];
+    }
+
+    /// <summary>
+    /// Checks whether a namespace-qualified symbol reference can drop one or more leading qualifier segments
+    /// in <paramref name="scope"/> while still resolving unambiguously to <paramref name="resolvedHandle"/>.
+    /// </summary>
+    internal static bool TryFindSimplifiedName(
+        Scope scope,
+        IReadOnlyList<SymbolPart> qualifierParts,
+        SymbolPart leafPart,
+        SymbolHandle resolvedHandle,
+        bool typesOnly,
+        out int redundantSegmentCount,
+        out string simplifiedName)
+    {
+        redundantSegmentCount = 0;
+        simplifiedName = string.Empty;
+        if (qualifierParts.Count == 0 || !leafPart.SyntaxContext.IsRoot)
+            return false;
+
+        // Try dropping the longest prefix first (e.g. Std.IO.Console -> Console, then IO.Console).
+        for (int drop = qualifierParts.Count; drop >= 1; drop--)
+        {
+            int remain = qualifierParts.Count - drop;
+            var candidateParts = new SymbolPart[remain + 1];
+            for (int i = 0; i < remain; i++)
+                candidateParts[i] = qualifierParts[drop + i];
+            candidateParts[remain] = leafPart;
+
+            var candidateName = new SymbolName(candidateParts);
+            var matches = typesOnly ? ResolveType(scope, candidateName) : Resolve(scope, candidateName);
+            if (matches.Count == 0)
+                continue;
+
+            bool allSame = true;
+            for (int i = 0; i < matches.Count; i++)
+            {
+                if (ResolutionContext.GetHandle(matches[i]) != resolvedHandle)
+                {
+                    allSame = false;
+                    break;
+                }
+            }
+            if (!allSame)
+                continue;
+
+            redundantSegmentCount = drop;
+            var partsText = new string[candidateParts.Length];
+            for (int i = 0; i < candidateParts.Length; i++)
+                partsText[i] = candidateParts[i].Text;
+            simplifiedName = string.Join('.', partsText);
+            return true;
+        }
+
+        return false;
     }
 
     public Symbol? this[SymbolHandle handle] => GetSymbol(handle);

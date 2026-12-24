@@ -103,7 +103,9 @@ public static partial class CommandLine
         IReadOnlyList<CompilerModuleReference>? ModuleReferences = null,
         bool Profile = false,
         string? EmitMetaPath = null,
-        CompilerEmitOptions? EmitOptions = null);
+        CompilerEmitOptions? EmitOptions = null,
+        string? EmitIlPath = null,
+        string? EmitBundlePath = null);
 
     // Terminal views contain protocol data only, so mahoc does not load a
     // particular compiler assembly merely to render its response.
@@ -215,7 +217,8 @@ public static partial class CommandLine
 
         // Only the build protocol reaches the later-stage boundary. A direct
         // mahoc invocation reports the analysis compilation it actually ran.
-        pipelineError = (options.ResultPipeName is not null || options.EmitIl) && options.EmitMetaPath is null && !options.CheckOnly && !analysis.HasErrors
+        bool hasEishoEmit = options.EmitMetaPath is not null || options.EmitIlPath is not null || options.EmitBundlePath is not null;
+        pipelineError = (options.ResultPipeName is not null || options.EmitIl) && !hasEishoEmit && !options.CheckOnly && !analysis.HasErrors
             ? "The lowering and code-generation pipeline has not been implemented."
             : null;
 
@@ -383,7 +386,9 @@ public static partial class CommandLine
             cliOptions.CheckOnly,
             requestWatchPaths.Count > 0 ? [.. requestWatchPaths] : null,
             string.IsNullOrWhiteSpace(cliOptions.EmitMetaPath) ? null : Path.GetFullPath(cliOptions.EmitMetaPath),
-            cliOptions.EmitOptions);
+            cliOptions.EmitOptions,
+            string.IsNullOrWhiteSpace(cliOptions.EmitIlPath) ? null : Path.GetFullPath(cliOptions.EmitIlPath),
+            string.IsNullOrWhiteSpace(cliOptions.EmitBundlePath) ? null : Path.GetFullPath(cliOptions.EmitBundlePath));
         CompilerServerResponse response = CompilerServerClient.Compile(ToolchainVersion, request, out CompilerIpcTimings ipcTimings);
 
         CompilerProfileReport? profile = response.Profile is null
@@ -824,6 +829,8 @@ public static partial class CommandLine
         bool? allowManaged = null;
         bool emitIl = false;
         string? emitMetaPath = null;
+        string? emitIlPath = null;
+        string? emitBundlePath = null;
         CompilerEmitOptions? emitOptions = null;
         bool checkOnly = false;
         bool profile = false;
@@ -985,10 +992,23 @@ public static partial class CommandLine
 
                 case "--emit-il":
                     emitIl = true;
+                    if (index + 1 < args.Length && !args[index + 1].StartsWith('-') && !args[index + 1].EndsWith(".mh", StringComparison.OrdinalIgnoreCase))
+                    {
+                        index++;
+                        emitIlPath = args[index];
+                    }
                     break;
 
                 case "--emit-meta":
                     if (!TryReadValue(args, ref index, argument, out emitMetaPath, out errorMessage))
+                    {
+                        options = default;
+                        return false;
+                    }
+                    break;
+
+                case "--emit-bundle":
+                    if (!TryReadValue(args, ref index, argument, out emitBundlePath, out errorMessage))
                     {
                         options = default;
                         return false;
@@ -1461,7 +1481,9 @@ public static partial class CommandLine
             moduleReferences.Count > 0 ? moduleReferences : null,
             profile,
             emitMetaPath,
-            emitOptions);
+            emitOptions,
+            emitIlPath,
+            emitBundlePath);
 
         errorMessage = null;
         return true;
@@ -1613,8 +1635,9 @@ public static partial class CommandLine
         writer.WriteLine("Usage: mahoc [options] [source-paths...]");
         writer.WriteLine();
         writer.WriteLine("Options:");
-        writer.WriteLine("  --emit-il                                                   Compile and emit Maho Intermediate Language (IL).");
+        writer.WriteLine("  --emit-il [file|dir]                                      Emit Eisho binary IL (.eil) for the module.");
         writer.WriteLine("  --emit-meta <file|dir>                                      Emit Eisho binary metadata (.eim) for the module.");
+        writer.WriteLine("  --emit-bundle <file|dir>                                    Emit portable Eisho bundle (.eib) with META + #IL.");
         writer.WriteLine("  --check                                                     Verify syntax and semantics without code generation.");
         writer.WriteLine("  --profile                                                   Print detailed per-stage timing breakdown (I/O, lex, parse, passes, IPC).");
         writer.WriteLine("  --pattern <pattern>                                         File search pattern for directory inputs (default: '*.mh').");

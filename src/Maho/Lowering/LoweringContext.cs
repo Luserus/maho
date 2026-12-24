@@ -21,6 +21,26 @@ internal sealed class LoweringContext
     public Dictionary<SymbolHandle, MetaToken> ExternalMemberRefs { get; } = [];
     public Dictionary<int, MetaToken> ModuleRefTokens { get; } = [];
     public Dictionary<SymbolHandle, uint> GenericParamIndices { get; } = [];
+    public List<(MetaToken Token, Symbol Symbol)> LoweredFunctions { get; } = [];
+    public List<(MetaToken FuncTok, PropertySymbol Property, Maho.Syntax.PropertyAccessorDeclaration Accessor, bool IsSetter)> PropertyAccessorBodies { get; } = [];
+    public Dictionary<SymbolHandle, (MetaToken Getter, MetaToken Setter)> PropertyAccessors { get; } = [];
+    public Dictionary<SymbolHandle, (MetaToken TraitToken, ushort Slot)> MemberDispatchMap { get; } = [];
+    public Dictionary<uint, MetaToken> TypeSpecCache { get; } = [];
+    public Dictionary<(uint MethodRaw, uint InstBlob), MetaToken> MethodSpecCache { get; } = [];
+    public Dictionary<(uint OwnerRaw, uint FieldRaw, uint InstBlob), MetaToken> FieldSpecCache { get; } = [];
+    public Dictionary<string, MetaToken> IntrinsicTypesByOp { get; } = new(System.StringComparer.Ordinal);
+    public Dictionary<uint, MetaToken> IntrinsicFuncsByOpId { get; } = [];
+    public MetaToken ModuleInitFuncToken { get; set; } = MetaToken.Null;
+    public FunctionSymbol? ModuleInitSymbol { get; set; }
+    public MetaToken TupleTypeDefToken { get; set; } = MetaToken.Null;
+    public MetaToken EmptyTupleTypeInstToken { get; set; } = MetaToken.Null;
+    public MetaToken NeverTypeToken { get; set; } = MetaToken.Null;
+    public MetaToken BoolTypeToken { get; set; } = MetaToken.Null;
+    public MetaToken I32TypeToken { get; set; } = MetaToken.Null;
+    public MetaToken F64TypeToken { get; set; } = MetaToken.Null;
+    public MetaToken StrTypeToken { get; set; } = MetaToken.Null;
+    public MetaToken CharTypeToken { get; set; } = MetaToken.Null;
+    public MetaToken USizeTypeToken { get; set; } = MetaToken.Null;
 
     public LoweringContext(
         ResolutionContext resolution,

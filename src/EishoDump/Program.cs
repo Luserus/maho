@@ -37,6 +37,12 @@ internal static class Program
                 case "--blobs":
                     options.ShowBlobs = true;
                     break;
+                case "--il":
+                    options.ShowIl = true;
+                    break;
+                case "--raw-tokens":
+                    options.RawTokens = true;
+                    break;
                 case "--verify":
                     options.Verify = true;
                     break;
@@ -103,9 +109,9 @@ internal static class Program
                     magic == EishoFormat.ExtFileMagic || magic == EishoFormat.DebugMagic)
                 {
                     var container = new ContainerReader(bytes);
-                    rendered = EishoTextFormatter.FormatContainer(container, options, fileName);
+                    rendered = EishoTextFormatter.FormatContainer(container, options, fileName, out bool hasErrors);
                     WriteOutput(outputPath, rendered);
-                    return 0;
+                    return options.Verify && hasErrors ? 1 : 0;
                 }
             }
 
@@ -152,6 +158,8 @@ internal static class Program
             "  --strings             Dump #Strings heap\n" +
             "  --user-strings        Dump #UserStrings heap\n" +
             "  --blobs               Dump #Blobs heap with signature previews\n" +
+            "  --il                  Disassemble #IL function bodies\n" +
+            "  --raw-tokens          Print Table#N instead of resolved names in --il\n" +
             "  --verify              Validate sentinels, sort order, topology, and ContentHash\n" +
             "  --format <text|json>  Output format (default: text)");
     }

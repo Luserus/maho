@@ -93,19 +93,24 @@ public sealed class HeapAndCodecTests
     public void TypeSignatureEncoderFormatsAndValidatesComplexTypes()
     {
         var listTok = MetaToken.Make(TableId.TypeDef, 1);
+        var i32Tok = MetaToken.Make(TableId.TypeRef, 2);
+        var displayTok = MetaToken.Make(TableId.TypeRef, 3);
         var enc = new TypeSignatureEncoder();
         enc.Function(
             CallingConventionKind.C,
             [
                 e => e.Reference(isMutable: true, LifetimeKind.Param, 0, x => x.Generic(listTok, [a => a.TypeVar(0)])),
-                e => e.Optional(x => x.Array(16, a => a.Primitive(TypeSigTag.I32)))
+                e => e.Optional(x => x.Array(16, a => a.Nominal(i32Tok)))
             ],
-            r => r.Dyn(isExplicit: true, [t => t.Nominal(MetaToken.Make(TableId.TypeRef, 3))]));
+            r => r.Dyn(isExplicit: true, [t => t.Nominal(displayTok)]));
 
         byte[] bytes = enc.ToBytes();
         Assert.True(TypeSignatureFormatter.Validate(bytes));
 
-        string formatted = TypeSignatureFormatter.Format(bytes, tok => tok == listTok ? "List" : "Display");
+        string formatted = TypeSignatureFormatter.Format(bytes, tok =>
+            tok == listTok ? "List" :
+            tok == i32Tok ? "i32" :
+            "Display");
         Assert.Equal("extern(C) fn(List<!T0> mut&'a0, i32[16]?) -> dyn Display", formatted);
     }
 

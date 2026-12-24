@@ -55,7 +55,9 @@ public sealed class RoundTripAndValidationTests
             ParamKind = GenericParameterKind.Type
         });
 
-        uint i32Sig = b.Blobs.Add(new TypeSignatureEncoder().Primitive(TypeSigTag.I32).ToBytes());
+        var i32Tok = MetaToken.Make(TableId.TypeRef, 1);
+        var unitTok = MetaToken.Make(TableId.TypeRef, 2);
+        uint i32Sig = b.Blobs.Add(new TypeSignatureEncoder().Nominal(i32Tok).ToBytes());
         uint tVarSig = b.Blobs.Add(new TypeSignatureEncoder().TypeVar(0).ToBytes());
         uint uVarSig = b.Blobs.Add(new TypeSignatureEncoder().TypeVar(0).ToBytes());
 
@@ -64,9 +66,9 @@ public sealed class RoundTripAndValidationTests
         {
             NameStr = b.Strings.Add("List"),
             Owner = nsCollections,
-            Flags = (TypeFlags)Accessibility.Public | TypeFlags.IsExported,
-            TypeKind = TypeKind.Struct,
-            MetaFlags = TypeMetaFlags.IsGenericDef | TypeMetaFlags.HasGenericFields | TypeMetaFlags.HasLayout,
+            PackedFlags = TypeDefRow.Pack(
+                (TypeFlags)Accessibility.Public | TypeFlags.IsExported | TypeFlags.IsGenericDef | TypeFlags.HasGenericFields | TypeFlags.HasLayout,
+                TypeKind.Struct),
             FirstGenericParam = 0,
             FirstField = 0,
             FirstMethod = 0,
@@ -83,10 +85,10 @@ public sealed class RoundTripAndValidationTests
         {
             NameStr = b.Strings.Add("Result"),
             Owner = nsCollections,
-            Flags = (TypeFlags)Accessibility.Public,
-            TypeKind = TypeKind.Enum,
-            KindFlags = (byte)DiscriminantPrim.U8,
-            MetaFlags = TypeMetaFlags.IsGenericDef,
+            PackedFlags = TypeDefRow.Pack(
+                (TypeFlags)Accessibility.Public | TypeFlags.IsGenericDef,
+                TypeKind.Enum,
+                (byte)DiscriminantPrim.U8),
             FirstGenericParam = 1,
             FirstField = 1,
             FirstMethod = 1,
@@ -114,11 +116,11 @@ public sealed class RoundTripAndValidationTests
         {
             NameStr = b.Strings.Add("Push"),
             Owner = listTok,
-            Flags = (FuncFlags)Accessibility.Public | FuncFlags.Intrinsic,
-            SpecialKind = SpecialFunctionKind.None,
-            CallingConvention = CallingConventionKind.Default,
-            MetaFlags = FuncMetaFlags.HasBody | FuncMetaFlags.IsOpenGenericBody | FuncMetaFlags.HasIntrinsic,
-            SignatureBlob = b.Blobs.Add(new TypeSignatureEncoder().Function(CallingConventionKind.Default, [a => a.TypeVar(0)], r => r.Primitive(TypeSigTag.Unit)).ToBytes()),
+            PackedFlags = FuncDefRow.Pack(
+                (FuncFlags)Accessibility.Public | FuncFlags.Intrinsic | FuncFlags.HasBody | FuncFlags.IsOpenGenericBody,
+                SpecialFunctionKind.None,
+                CallingConventionKind.Default),
+            SignatureBlob = b.Blobs.Add(new TypeSignatureEncoder().Function(CallingConventionKind.Default, [a => a.TypeVar(0)], r => r.Nominal(unitTok)).ToBytes()),
             FirstGenericParam = 0,
             FirstParam = 0,
             BodyRow = 1
@@ -154,7 +156,7 @@ public sealed class RoundTripAndValidationTests
         });
 
         // Monomorphized TypeInst[0] = List<i32> with expanded variadic FieldInst rows
-        uint argsBlob = b.Blobs.Add(new TypeSignatureEncoder().Primitive(TypeSigTag.I32).ToBytes());
+        uint argsBlob = b.Blobs.Add(new TypeSignatureEncoder().Nominal(i32Tok).ToBytes());
         var listI32Tok = b.TypeInsts.Add(new TypeInstRow
         {
             GenericType = listTok,

@@ -104,5 +104,19 @@ public static class VarInt
             shift += 7;
         }
     }
+
+    /// <summary>Appends signed <paramref name="value"/> using ZigZag + ULEB128 encoding.</summary>
+    public static void WriteInt64(List<byte> target, long value)
+    {
+        ulong zigzag = (ulong)((value << 1) ^ (value >> 63));
+        WriteUInt64(target, zigzag);
+    }
+
+    /// <summary>Reads a ZigZag + ULEB128 signed <see cref="long"/> from <paramref name="data"/> starting at <paramref name="offset"/>.</summary>
+    public static long ReadInt64(ReadOnlySpan<byte> data, ref int offset)
+    {
+        ulong zigzag = ReadUInt64(data, ref offset);
+        return (long)(zigzag >> 1) ^ -((long)(zigzag & 1));
+    }
 }
 

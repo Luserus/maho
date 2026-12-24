@@ -53,7 +53,9 @@ public static partial class MiryoCommandLine
         MahoProject project,
         IReadOnlyDictionary<string, string>? compiledKeysByProjectFile = null,
         IReadOnlyDictionary<string, MahoProject>? knownProjects = null,
-        string? emitMetaPath = null)
+        string? emitMetaPath = null,
+        string? emitIlPath = null,
+        string? emitBundlePath = null)
     {
         if (project.EntryFile is not null)
         {
@@ -234,7 +236,9 @@ public static partial class MiryoCommandLine
         string? compilerPackagePath,
         IReadOnlyDictionary<string, string>? compiledKeysByProjectFile = null,
         IReadOnlyDictionary<string, MahoProject>? knownProjects = null,
-        string? emitMetaPath = null)
+        string? emitMetaPath = null,
+        string? emitIlPath = null,
+        string? emitBundlePath = null)
     {
         var compileTimer = Stopwatch.StartNew();
         long argBuildTicks = 0;
@@ -249,6 +253,11 @@ public static partial class MiryoCommandLine
 
         if (checkOnly)
             mahocArgs.Add("--check");
+        else if (emitIlPath is not null)
+        {
+            mahocArgs.Add("--emit-il");
+            mahocArgs.Add(emitIlPath);
+        }
         else if (stopAtIl)
             mahocArgs.Add("--emit-il");
 
@@ -256,6 +265,12 @@ public static partial class MiryoCommandLine
         {
             mahocArgs.Add("--emit-meta");
             mahocArgs.Add(emitMetaPath);
+        }
+
+        if (emitBundlePath is not null)
+        {
+            mahocArgs.Add("--emit-bundle");
+            mahocArgs.Add(emitBundlePath);
         }
 
         if (showTimings)

@@ -1,0 +1,800 @@
+using System;
+using System.Collections.Generic;
+using EishoCodec;
+using EishoCodec.IL;
+using Maho.Lowering.Metadata;
+using Maho.Resolution;
+using Maho.Syntax;
+
+namespace Maho.Lowering.IL;
+
+internal sealed partial class IlLowerer
+{
+    private static EilOperand LowerExpr(LowerState s, ref uint bb, Expression expr)
+    {
+        var res = s.Ctx.Resolution;
+
+        switch (expr)
+        {
+            case LiteralExpression lit:
+                return EmitLiteralValue(s.Ctx, lit);
+
+            case SelfExpression:
+                return s.ReadPlace(EilPlace.Var(0));
+
+            case IdentifierNameExpression id:
+                {
+                    string name = id.Identifier.Value;
+                    if (string.Equals(name, "true", StringComparison.Ordinal))
+                        return EilOperand.Constant(EilConst.Int(s.Ctx.BoolTypeToken, 1));
+                    if (string.Equals(name, "false", StringComparison.Ordinal))
+                        return EilOperand.Constant(EilConst.Int(s.Ctx.BoolTypeToken, 0));
+                    if (string.Equals(name, "null", StringComparison.Ordinal))
+                        return EilOperand.Constant(EilConst.Null(s.Ctx.I32TypeToken));
+                    if (s.ConstParams.TryGetValue(name, out var cp))
+                        return EilOperand.Constant(EilConst.Param(cp.TypeTok, cp.Index));
+
+                    if (res.ResolvedTree.TryGetReference(id, out var handle))
+                    {
+                        if (s.VarByHandle.TryGetValue(handle, out uint slotByH))
+                            return s.ReadPlace(EilPlace.Var(slotByH));
+                        if (handle.Kind == SymbolKind.Constant && s.Ctx.SymbolTokens.TryGetValue(handle, out var cTok))
+                            return EilOperand.Constant(EilConst.Def(cTok));
+                        if (handle.Kind == SymbolKind.GlobalVariable && s.Ctx.SymbolTokens.TryGetValue(handle, out var gTok))
+                            return s.ReadPlace(EilPlace.Global(gTok));
+                        if (handle.Kind is SymbolKind.Function or SymbolKind.Method)
+                        {
+                            var fnTok = MetadataLowerer.ResolveCallableToken(s.Ctx, handle);
+                            if (!fnTok.IsNull)
+                            {
+                                uint tmp = s.AllocTemp(bb);
+                                s.Body.EmitAggFnPtr(bb, EilPlace.Var(tmp), fnTok);
+                                return EilOperand.MoveVar(tmp);
+                            }
+                        }
+                        if (handle.Kind is SymbolKind.EnumVariant or SymbolKind.UnionVariant)
+                        {
+                            var vTok = ResolveVariantToken(s.Ctx, handle);
+                            uint tmp = s.AllocTemp(bb);
+                            s.Body.EmitAggVariant(bb, EilPlace.Var(tmp), vTok, []);
+                            return EilOperand.MoveVar(tmp);
+                        }
+                    }
+
+                    if (s.VarSlots.TryGetValue(name, out uint v))
+                        return s.ReadPlace(EilPlace.Var(v));
+                    if (s.Callables.TryGetValue(name, out var fnByName))
+                    {
+                        uint tmp = s.AllocTemp(bb);
+                        s.Body.EmitAggFnPtr(bb, EilPlace.Var(tmp), fnByName);
+                        return EilOperand.MoveVar(tmp);
+                    }
+                    s.Ctx.Diagnostics.ReportMissingLoweringTarget($"identifier '{name}'", id.GetSpan() ?? default, id.GetSource());
+                    return EilOperand.Constant(EilConst.Null(GetUnitTypeToken(s.Ctx)));
+                }
+
+            case ParenthesizedExpression paren:
+                return LowerExpr(s, ref bb, paren.Expression);
+
+            case UnaryExpression unary:
+                {
+                    if (unary.OperatorToken.Kind == TokenKind.Ampersand)
+                    {
+                        var targetPlace = LowerToPlace(s, ref bb, unary.Operand, out _);
+                        uint ptrVar = s.AllocTemp(bb);
+                        s.Body.EmitBorrow(bb, unary.IsMutableAddressOf, EilPlace.Var(ptrVar), targetPlace, EilBorrowKind.AliasOrRef);
+                        TrackBorrow(s, ptrVar);
+                        return EilOperand.MoveVar(ptrVar);
+                    }
+                    if (unary.OperatorToken.Kind == TokenKind.Asterisk)
+                    {
+                        var derefPlace = LowerToPlace(s, ref bb, unary, out var derefType);
+                        return s.ReadPlace(derefPlace, derefType);
+                    }
+
+                    var operand = LowerExpr(s, ref bb, unary.Operand);
+                    if (s.Body.IsBlockTerminated(bb))
+                        return operand;
+
+                    if (res.ResolvedTree.TryGetReference(unary, out var uHandle))
+                    {
+                        uint tmp = s.AllocTemp(bb);
+                        EmitResolvedCall(s, bb, EilPlace.Var(tmp), uHandle, [operand]);
+                        return EilOperand.MoveVar(tmp);
+                    }
+
+                    uint opId = unary.OperatorToken.Kind switch
+                    {
+                        TokenKind.Minus => EilIntrinsicOps.NegWrap,
+                        TokenKind.ExclamationMark or TokenKind.Tilde => EilIntrinsicOps.BitNot,
+                        _ => EilIntrinsicOps.None
+                    };
+                    if (opId != EilIntrinsicOps.None && s.Ctx.IntrinsicFuncsByOpId.TryGetValue(opId, out var fnTok))
+                    {
+                        uint tmp = s.AllocTemp(bb);
+                        s.Body.EmitCall(bb, EilPlace.Var(tmp), fnTok, [operand]);
+                        return EilOperand.MoveVar(tmp);
+                    }
+                    return operand;
+                }
+
+            case BinaryExpression bin:
+                {
+                    // Short-circuit logical && and ||
+                    if (bin.OperatorToken.Kind is TokenKind.AmpersandAmpersand or TokenKind.VerticalBarVerticalBar)
+                    {
+                        bool isAnd = bin.OperatorToken.Kind == TokenKind.AmpersandAmpersand;
+                        var lhs = LowerExpr(s, ref bb, bin.LeftExpression);
+                        if (s.Body.IsBlockTerminated(bb))
+                            return lhs;
+
+                        uint resVar = s.AllocTemp(bb);
+                        uint rhsBb = s.Body.DefineBlock();
+                        uint shortBb = s.Body.DefineBlock();
+                        uint joinBb = s.Body.DefineBlock();
+
+                        if (isAnd)
+                            s.Body.EmitBrIf(bb, lhs, rhsBb, shortBb);
+                        else
+                            s.Body.EmitBrIf(bb, lhs, shortBb, rhsBb);
+
+                        s.Body.EmitAssignInit(shortBb, EilPlace.Var(resVar), EilOperand.Constant(EilConst.Int(s.Ctx.BoolTypeToken, isAnd ? 0 : 1)));
+                        s.Body.EmitBr(shortBb, joinBb);
+
+                        uint curRhs = rhsBb;
+                        var rhs = LowerExpr(s, ref curRhs, bin.RightExpression);
+                        if (!s.Body.IsBlockTerminated(curRhs))
+                        {
+                            s.Body.EmitAssignInit(curRhs, EilPlace.Var(resVar), rhs);
+                            s.Body.EmitBr(curRhs, joinBb);
+                        }
+                        bb = joinBb;
+                        return EilOperand.MoveVar(resVar);
+                    }
+
+                    var left = LowerExpr(s, ref bb, bin.LeftExpression);
+                    if (s.Body.IsBlockTerminated(bb))
+                        return left;
+                    var right = LowerExpr(s, ref bb, bin.RightExpression);
+                    if (s.Body.IsBlockTerminated(bb))
+                        return right;
+
+                    // Preferred path: per-site resolved operator overload from ResolvedTree.
+                    if (res.ResolvedTree.TryGetReference(bin, out var opHandle))
+                    {
+                        uint tmp = s.AllocTemp(bb);
+                        EmitResolvedCall(s, bb, EilPlace.Var(tmp), opHandle, [left, right]);
+                        return EilOperand.MoveVar(tmp);
+                    }
+
+                    // Fallback: canonical intrinsic op ID if available.
+                    uint opId = bin.OperatorToken.Kind switch
+                    {
+                        TokenKind.Plus => EilIntrinsicOps.AddWrap,
+                        TokenKind.Minus => EilIntrinsicOps.SubWrap,
+                        TokenKind.Asterisk => EilIntrinsicOps.MulWrap,
+                        TokenKind.ForwardSlash => EilIntrinsicOps.DivS,
+                        TokenKind.Percentage => EilIntrinsicOps.RemS,
+                        TokenKind.Ampersand => EilIntrinsicOps.BitAnd,
+                        TokenKind.VerticalBar => EilIntrinsicOps.BitOr,
+                        TokenKind.Caret => EilIntrinsicOps.BitXor,
+                        TokenKind.LessThanLessThanSigns => EilIntrinsicOps.Shl,
+                        TokenKind.GreaterThanGreaterThanSigns => EilIntrinsicOps.ShrA,
+                        TokenKind.EqualsEquals => EilIntrinsicOps.IEq,
+                        TokenKind.ExclamationEquals => EilIntrinsicOps.INe,
+                        TokenKind.LessThanSign => EilIntrinsicOps.SLt,
+                        TokenKind.LessThanEquals => EilIntrinsicOps.SLe,
+                        TokenKind.GreaterThanSign => EilIntrinsicOps.SGt,
+                        TokenKind.GreaterThanEquals => EilIntrinsicOps.SGe,
+                        _ => EilIntrinsicOps.None
+                    };
+                    if (opId != EilIntrinsicOps.None && s.Ctx.IntrinsicFuncsByOpId.TryGetValue(opId, out var intrFn))
+                    {
+                        uint tmp = s.AllocTemp(bb);
+                        s.Body.EmitCall(bb, EilPlace.Var(tmp), intrFn, [left, right]);
+                        return EilOperand.MoveVar(tmp);
+                    }
+                    return left;
+                }
+
+            case AssignmentExpression assign:
+                {
+                    var rhs = LowerExpr(s, ref bb, assign.RhsExpression);
+                    if (s.Body.IsBlockTerminated(bb))
+                        return rhs;
+
+                    // Property setter call
+                    if (assign.LhsExpression is MemberAccessExpression propMa &&
+                        res.ResolvedTree.TryGetReference(propMa, out var propH) &&
+                        propH.Kind == SymbolKind.Property &&
+                        s.Ctx.PropertyAccessors.TryGetValue(propH, out var propAcc) &&
+                        !propAcc.Setter.IsNull)
+                    {
+                        var recvPlace = LowerToPlace(s, ref bb, propMa.Expression, out _);
+                        uint recvPtr = s.AllocTemp(bb);
+                        s.Body.EmitBorrow(bb, isMut: true, EilPlace.Var(recvPtr), recvPlace, EilBorrowKind.EphemeralCall);
+                        uint tmp = s.AllocTemp(bb);
+                        s.Body.EmitCall(bb, EilPlace.Var(tmp), propAcc.Setter, [EilOperand.MoveVar(recvPtr), rhs]);
+                        s.Body.EmitBorrowEnd(bb, recvPtr);
+                        return rhs;
+                    }
+
+                    // Generic indexer setter
+                    if (assign.LhsExpression is GenericIndexExpression gi &&
+                        res.ResolvedTree.TryGetGenericSetterMethod(gi, out var gSet))
+                    {
+                        var recvPlace = LowerToPlace(s, ref bb, gi.Expression, out _);
+                        uint recvPtr = s.AllocTemp(bb);
+                        s.Body.EmitBorrow(bb, isMut: true, EilPlace.Var(recvPtr), recvPlace, EilBorrowKind.EphemeralCall);
+                        uint tmp = s.AllocTemp(bb);
+                        EmitResolvedCall(s, bb, EilPlace.Var(tmp), ResolutionContext.GetHandle(gSet.Method), [EilOperand.MoveVar(recvPtr), rhs]);
+                        s.Body.EmitBorrowEnd(bb, recvPtr);
+                        return rhs;
+                    }
+
+                    // Overloaded indexer setter
+                    if (assign.LhsExpression is IndexExpression idxAssign &&
+                        res.ResolvedTree.TryGetReference(idxAssign, out var setH) &&
+                        setH.Kind is SymbolKind.Method or SymbolKind.Function)
+                    {
+                        var recvPlace = LowerToPlace(s, ref bb, idxAssign.Expression, out _);
+                        uint recvPtr = s.AllocTemp(bb);
+                        s.Body.EmitBorrow(bb, isMut: true, EilPlace.Var(recvPtr), recvPlace, EilBorrowKind.EphemeralCall);
+                        var args = new List<EilOperand>(idxAssign.Arguments.Count + 2) { EilOperand.MoveVar(recvPtr) };
+                        foreach (var a in idxAssign.Arguments)
+                            args.Add(LowerExpr(s, ref bb, a));
+                        args.Add(rhs);
+                        uint tmp = s.AllocTemp(bb);
+                        EmitResolvedCall(s, bb, EilPlace.Var(tmp), setH, args);
+                        s.Body.EmitBorrowEnd(bb, recvPtr);
+                        return rhs;
+                    }
+
+                    // General place assignment (local, global, field, deref, array index, tuple elem)
+                    if (TryLowerPlace(s, ref bb, assign.LhsExpression, out var dstPlace, out var dstType))
+                    {
+                        EmitAssignWithLifecycle(s, bb, dstPlace, rhs, dstType);
+                        return s.ReadPlace(dstPlace, dstType);
+                    }
+
+                    if (assign.LhsExpression is IdentifierNameExpression lhsId)
+                    {
+                        uint slot = s.EnsureVar(bb, lhsId.Identifier.Value);
+                        s.Body.EmitAssign(bb, EilPlace.Var(slot), rhs);
+                        return s.ReadPlace(EilPlace.Var(slot));
+                    }
+
+                    s.Ctx.Diagnostics.ReportMissingLoweringTarget("assignment target", assign.GetSpan() ?? default, assign.GetSource());
+                    return rhs;
+                }
+
+            case MemberAccessExpression ma:
+                {
+                    // Escaping bound method value -> closure wrapping receiver + method
+                    if (res.ResolvedTree.TryGetBoundMethodClosure(ma, out var boundInfo) && !res.ResolvedTree.IsBoundMethodCall(ma))
+                    {
+                        var recvPlace = LowerToPlace(s, ref bb, ma.Expression, out _);
+                        uint capPtr = s.AllocTemp(bb);
+                        s.Body.EmitBorrow(bb, isMut: false, EilPlace.Var(capPtr), recvPlace, EilBorrowKind.AliasOrRef);
+                        var closureTok = MetadataLowerer.GetOrCreateTypeToken(s.Ctx, boundInfo.ClosureTypeHandle);
+                        var methodTok = MetadataLowerer.ResolveCallableToken(s.Ctx, ResolutionContext.GetHandle(boundInfo.Method));
+                        uint dst = s.AllocTemp(bb);
+                        s.Body.EmitAggClosure(bb, EilPlace.Var(dst), closureTok, methodTok, [EilOperand.MoveVar(capPtr)]);
+                        return EilOperand.MoveVar(dst);
+                    }
+
+                    // Property getter call
+                    if (res.ResolvedTree.TryGetReference(ma, out var propH) && propH.Kind == SymbolKind.Property)
+                    {
+                        if (s.Ctx.PropertyAccessors.TryGetValue(propH, out var acc) && !acc.Getter.IsNull)
+                        {
+                            var recvPlace = LowerToPlace(s, ref bb, ma.Expression, out _);
+                            uint recvPtr = s.AllocTemp(bb);
+                            s.Body.EmitBorrow(bb, isMut: false, EilPlace.Var(recvPtr), recvPlace, EilBorrowKind.EphemeralCall);
+                            uint dst = s.AllocTemp(bb);
+                            s.Body.EmitCall(bb, EilPlace.Var(dst), acc.Getter, [EilOperand.MoveVar(recvPtr)]);
+                            s.Body.EmitBorrowEnd(bb, recvPtr);
+                            return EilOperand.MoveVar(dst);
+                        }
+                        if (res.GetPropertySymbol(propH) is { } ps && ps.IntrinsicSignature is not null)
+                        {
+                            // Intrinsic slice/array Length property
+                            if (string.Equals(ps.IntrinsicSignature, "Slice.Length", StringComparison.Ordinal))
+                            {
+                                var recv = LowerExpr(s, ref bb, ma.Expression);
+                                uint dst = s.AllocTemp(bb);
+                                s.Body.EmitAggSliceLen(bb, EilPlace.Var(dst), recv);
+                                return EilOperand.MoveVar(dst);
+                            }
+                            s.Ctx.Diagnostics.ReportMissingLoweringTarget($"intrinsic property '{ps.IntrinsicSignature}'", ma.GetSpan() ?? default, ma.GetSource());
+                            return EilOperand.Constant(EilConst.Null(GetUnitTypeToken(s.Ctx)));
+                        }
+                    }
+
+                    // Enum unit variant accessed as Type.Variant
+                    if (res.ResolvedTree.TryGetReference(ma, out var vh) && vh.Kind is SymbolKind.EnumVariant or SymbolKind.UnionVariant)
+                    {
+                        var vTok = ResolveVariantToken(s.Ctx, vh);
+                        uint dst = s.AllocTemp(bb);
+                        s.Body.EmitAggVariant(bb, EilPlace.Var(dst), vTok, []);
+                        return EilOperand.MoveVar(dst);
+                    }
+
+                    // Constant accessed as Type.Const
+                    if (res.ResolvedTree.TryGetReference(ma, out var ch) && ch.Kind == SymbolKind.Constant && s.Ctx.SymbolTokens.TryGetValue(ch, out var cTok))
+                        return EilOperand.Constant(EilConst.Def(cTok));
+
+                    // Static/free function or method value accessed as Type.Method
+                    if (res.ResolvedTree.TryGetReference(ma, out var mh) && mh.Kind is SymbolKind.Function or SymbolKind.Method)
+                    {
+                        var fnTok = MetadataLowerer.ResolveCallableToken(s.Ctx, mh);
+                        if (!fnTok.IsNull)
+                        {
+                            uint dst = s.AllocTemp(bb);
+                            s.Body.EmitAggFnPtr(bb, EilPlace.Var(dst), fnTok);
+                            return EilOperand.MoveVar(dst);
+                        }
+                    }
+
+                    if (TryLowerPlace(s, ref bb, ma, out var p, out var pt))
+                        return s.ReadPlace(p, pt);
+
+                    s.Ctx.Diagnostics.ReportMissingLoweringTarget($"member access '.{ma.Identifier.Value}'", ma.GetSpan() ?? default, ma.GetSource());
+                    return EilOperand.Constant(EilConst.Null(GetUnitTypeToken(s.Ctx)));
+                }
+
+            case IndexExpression idx:
+                {
+                    if (res.ResolvedTree.TryGetReference(idx, out var getH) && getH.Kind is SymbolKind.Method or SymbolKind.Function)
+                    {
+                        var recvPlace = LowerToPlace(s, ref bb, idx.Expression, out _);
+                        uint recvPtr = s.AllocTemp(bb);
+                        s.Body.EmitBorrow(bb, isMut: false, EilPlace.Var(recvPtr), recvPlace, EilBorrowKind.EphemeralCall);
+                        var args = new List<EilOperand>(idx.Arguments.Count + 1) { EilOperand.MoveVar(recvPtr) };
+                        foreach (var a in idx.Arguments)
+                            args.Add(LowerExpr(s, ref bb, a));
+                        uint dst = s.AllocTemp(bb);
+                        EmitResolvedCall(s, bb, EilPlace.Var(dst), getH, args);
+                        s.Body.EmitBorrowEnd(bb, recvPtr);
+                        return EilOperand.MoveVar(dst);
+                    }
+                    var place = LowerToPlace(s, ref bb, idx, out var elemType);
+                    return s.ReadPlace(place, elemType);
+                }
+
+            case GenericIndexExpression gi:
+                {
+                    if (res.ResolvedTree.TryGetGenericIndexOperator(gi, out var gInfo))
+                    {
+                        var recvPlace = LowerToPlace(s, ref bb, gi.Expression, out _);
+                        uint recvPtr = s.AllocTemp(bb);
+                        s.Body.EmitBorrow(bb, isMut: false, EilPlace.Var(recvPtr), recvPlace, EilBorrowKind.EphemeralCall);
+                        uint dst = s.AllocTemp(bb);
+                        EmitResolvedCall(s, bb, EilPlace.Var(dst), ResolutionContext.GetHandle(gInfo.Method), [EilOperand.MoveVar(recvPtr)]);
+                        s.Body.EmitBorrowEnd(bb, recvPtr);
+                        return EilOperand.MoveVar(dst);
+                    }
+                    s.Ctx.Diagnostics.ReportMissingLoweringTarget("generic index operator", gi.GetSpan() ?? default, gi.GetSource());
+                    return EilOperand.Constant(EilConst.Null(GetUnitTypeToken(s.Ctx)));
+                }
+
+            case PackIndexExpression pi:
+                {
+                    if (TryLowerPlace(s, ref bb, pi, out var p, out var pt))
+                        return s.ReadPlace(p, pt);
+                    s.Ctx.Diagnostics.ReportMissingLoweringTarget("pack index expression", pi.GetSpan() ?? default, pi.GetSource());
+                    return EilOperand.Constant(EilConst.Null(GetUnitTypeToken(s.Ctx)));
+                }
+
+            case ScopeResolutionExpression sr:
+                {
+                    if (res.ResolvedTree.TryGetReference(sr, out var sh))
+                    {
+                        if (sh.Kind == SymbolKind.Constant && s.Ctx.SymbolTokens.TryGetValue(sh, out var cTok))
+                            return EilOperand.Constant(EilConst.Def(cTok));
+                        if (sh.Kind == SymbolKind.GlobalVariable && s.Ctx.SymbolTokens.TryGetValue(sh, out var gTok))
+                            return s.ReadPlace(EilPlace.Global(gTok));
+                        if (sh.Kind is SymbolKind.EnumVariant or SymbolKind.UnionVariant)
+                        {
+                            uint dst = s.AllocTemp(bb);
+                            s.Body.EmitAggVariant(bb, EilPlace.Var(dst), ResolveVariantToken(s.Ctx, sh), []);
+                            return EilOperand.MoveVar(dst);
+                        }
+                        if (sh.Kind is SymbolKind.Function or SymbolKind.Method)
+                        {
+                            var fnTok = MetadataLowerer.ResolveCallableToken(s.Ctx, sh);
+                            uint dst = s.AllocTemp(bb);
+                            s.Body.EmitAggFnPtr(bb, EilPlace.Var(dst), fnTok);
+                            return EilOperand.MoveVar(dst);
+                        }
+                    }
+                    s.Ctx.Diagnostics.ReportMissingLoweringTarget($"scope resolution '{sr.Qualifier.Value}::{sr.Member.Identifier.Value}'", sr.GetSpan() ?? default, sr.GetSource());
+                    return EilOperand.Constant(EilConst.Null(GetUnitTypeToken(s.Ctx)));
+                }
+
+            case CallExpression call:
+                return LowerCallExpr(s, ref bb, call);
+
+            case ConstructorCallExpression ctorCall:
+                return LowerConstructorCall(s, ref bb, ctorCall);
+
+            case ObjectInitializerExpression objInit:
+                return LowerObjectInitializer(s, ref bb, objInit);
+
+            case ArrayCreationExpression arrCreate:
+                return LowerArrayCreation(s, ref bb, arrCreate);
+
+            case VariantCreationExpression varCreate:
+                return LowerVariantCreation(s, ref bb, varCreate);
+
+            case TupleExpression tuple:
+                {
+                    if (tuple.Arguments.Count == 0)
+                    {
+                        var unitTok = GetUnitTypeToken(s.Ctx);
+                        uint u = s.AllocTemp(bb);
+                        s.Body.EmitAggStruct(bb, EilPlace.Var(u), unitTok, []);
+                        return EilOperand.MoveVar(u);
+                    }
+                    var elems = new List<EilOperand>(tuple.Arguments.Count);
+                    foreach (var a in tuple.Arguments)
+                    {
+                        var ev = LowerExpr(s, ref bb, a);
+                        if (s.Body.IsBlockTerminated(bb))
+                            return ev;
+                        elems.Add(ev);
+                    }
+                    uint dst = s.AllocTemp(bb);
+                    s.Body.EmitAggTuple(bb, EilPlace.Var(dst), s.Ctx.TupleTypeDefToken, elems);
+                    return EilOperand.MoveVar(dst);
+                }
+
+            case CollectionExpression coll:
+                {
+                    var elems = new List<EilOperand>(coll.Expressions.Count);
+                    foreach (var e in coll.Expressions)
+                    {
+                        var inner = e is MultiTermExpression mt && mt.Terms.Count > 0 ? mt.Terms[^1] : e;
+                        var ev = LowerExpr(s, ref bb, inner);
+                        if (s.Body.IsBlockTerminated(bb))
+                            return ev;
+                        elems.Add(ev);
+                    }
+                    uint dst = s.AllocTemp(bb);
+                    s.Body.EmitAggArray(bb, EilPlace.Var(dst), GetUnitTypeToken(s.Ctx), elems);
+                    return EilOperand.MoveVar(dst);
+                }
+
+            case MultiTermExpression mt:
+                return mt.Terms.Count > 0 ? LowerExpr(s, ref bb, mt.Terms[^1]) : EilOperand.Constant(EilConst.Null(GetUnitTypeToken(s.Ctx)));
+
+            case NamedArgumentExpression na:
+                return LowerExpr(s, ref bb, na.Value);
+
+            case AsExpression asExpr:
+                {
+                    var val = LowerExpr(s, ref bb, asExpr.Expression);
+                    if (s.Body.IsBlockTerminated(bb))
+                        return val;
+
+                    var targetTok = ResolveTypeToken(s.Ctx, asExpr.Type, s.IsOpenGeneric);
+                    if (res.ResolvedTree.TryGetReference(asExpr, out var castHandle) &&
+                        castHandle.Kind is SymbolKind.Method or SymbolKind.Function)
+                    {
+                        uint dst = s.AllocTemp(bb);
+                        EmitResolvedCall(s, bb, EilPlace.Var(dst), castHandle, [val]);
+                        return EilOperand.MoveVar(dst);
+                    }
+                    if (res.ResolvedTree.TryGetConformance(asExpr, out var conf) && conf is not null)
+                    {
+                        var traitTok = MetadataLowerer.GetOrCreateTypeToken(s.Ctx, conf.TraitHandle);
+                        var ownerTok = MetadataLowerer.ResolveOwnerToken(s.Ctx, conf.OwnerHandle);
+                        uint dst = s.AllocTemp(bb);
+                        s.Body.EmitDynMake(bb, EilPlace.Var(dst), val, ownerTok, traitTok);
+                        return EilOperand.MoveVar(dst);
+                    }
+                    uint cDst = s.AllocTemp(bb);
+                    s.Body.EmitCast(bb, EilOpCode.CastBit, EilPlace.Var(cDst), val, targetTok);
+                    return EilOperand.MoveVar(cDst);
+                }
+
+            case DefaultExpression def:
+                {
+                    var typeTok = def.ExplicitType is not null ? ResolveTypeToken(s.Ctx, def.ExplicitType, s.IsOpenGeneric) : GetUnitTypeToken(s.Ctx);
+                    return EilOperand.Constant(EilConst.Init(EilConstInitKind.Default, typeTok));
+                }
+
+            case NameofExpression no:
+                {
+                    string text = no.Argument switch
+                    {
+                        IdentifierNameExpression id => id.Identifier.Value,
+                        MemberAccessExpression ma => ma.Identifier.Value,
+                        _ => no.Argument.ToString() ?? string.Empty
+                    };
+                    return EilOperand.Constant(EilConst.Str(s.Ctx.StrTypeToken, s.Ctx.Builder.UserStrings.Add(text)));
+                }
+
+            case ConstExpression ce:
+                {
+                    if (s.IsOpenGeneric)
+                    {
+                        uint dst = s.AllocTemp(bb);
+                        s.Body.EmitConstEval(bb, EilPlace.Var(dst), MetaToken.Null);
+                        return EilOperand.MoveVar(dst);
+                    }
+                    return LowerExpr(s, ref bb, ce.Body);
+                }
+
+            case LambdaExpression lam:
+                return LowerLambdaExpr(s, ref bb, lam);
+
+            case BlockExpression block:
+                return LowerBlockExpr(s, ref bb, block);
+
+            case IfExpression ifExpr:
+                return LowerIfExpr(s, ref bb, ifExpr);
+
+            case WhileExpression whileExpr:
+                return LowerWhileExpr(s, ref bb, whileExpr);
+
+            case ForExpression forExpr:
+                return LowerForExpr(s, ref bb, forExpr);
+
+            case MatchExpression matchExpr:
+                return LowerMatchExpr(s, ref bb, matchExpr);
+
+            case TryExpression tryExpr:
+                return LowerTryExpr(s, ref bb, tryExpr);
+
+            case TypeExpression te:
+                {
+                    var tok = ResolveTypeToken(s.Ctx, te.Type, s.IsOpenGeneric);
+                    uint dst = s.AllocTemp(bb);
+                    s.Body.EmitTypeQuery(bb, EilOpCode.TypeToken, EilPlace.Var(dst), tok);
+                    return EilOperand.MoveVar(dst);
+                }
+
+            case TypeAsExpression ta:
+                {
+                    var tok = ResolveTypeToken(s.Ctx, ta.TargetType, s.IsOpenGeneric);
+                    uint dst = s.AllocTemp(bb);
+                    s.Body.EmitTypeQuery(bb, EilOpCode.TypeToken, EilPlace.Var(dst), tok);
+                    return EilOperand.MoveVar(dst);
+                }
+
+            case MacroInvocationExpression macro:
+                s.Ctx.Diagnostics.ReportUnexpandedMacroInLowering(macro.Name.ToString() ?? "$macro", macro.GetSpan() ?? default, macro.GetSource());
+                return EilOperand.Constant(EilConst.Null(GetUnitTypeToken(s.Ctx)));
+
+            default:
+                s.Ctx.Diagnostics.ReportUnloweredExpression(expr.GetType().Name, expr.GetSpan() ?? default, expr.GetSource());
+                return EilOperand.Constant(EilConst.Null(GetUnitTypeToken(s.Ctx)));
+        }
+    }
+
+    private static EilOperand LowerCallExpr(LowerState s, ref uint bb, CallExpression call)
+    {
+        var res = s.Ctx.Resolution;
+        var args = new List<EilOperand>(call.Arguments.Count + 1);
+
+        // Prepend receiver for bound instance method calls (e.g., obj.Method(a)).
+        if (call.Callee is MemberAccessExpression ma && res.ResolvedTree.IsBoundMethodCall(ma))
+        {
+            var recvPlace = LowerToPlace(s, ref bb, ma.Expression, out _);
+            uint recvPtr = s.AllocTemp(bb);
+            s.Body.EmitBorrow(bb, isMut: false, EilPlace.Var(recvPtr), recvPlace, EilBorrowKind.EphemeralCall);
+            args.Add(EilOperand.MoveVar(recvPtr));
+        }
+
+        foreach (var a in call.Arguments)
+        {
+            var argVal = LowerExpr(s, ref bb, a);
+            if (s.Body.IsBlockTerminated(bb))
+                return argVal;
+            args.Add(argVal);
+        }
+
+        // Enum tuple variant constructor call or direct resolved function/method call.
+        SymbolHandle callHandle = default;
+        bool hasCallHandle = res.ResolvedTree.TryGetReference(call, out callHandle);
+        if (!hasCallHandle && call.Callee is MemberAccessExpression calMa)
+            hasCallHandle = res.ResolvedTree.TryGetReference(calMa, out callHandle);
+        if (!hasCallHandle && call.Callee is IdentifierNameExpression calId)
+            hasCallHandle = res.ResolvedTree.TryGetReference(calId, out callHandle);
+        if (!hasCallHandle && call.Callee is ScopeResolutionExpression calSr)
+            hasCallHandle = res.ResolvedTree.TryGetReference(calSr, out callHandle);
+
+        if (hasCallHandle)
+        {
+            if (callHandle.Kind is SymbolKind.EnumVariant or SymbolKind.UnionVariant)
+            {
+                uint vDst = s.AllocTemp(bb);
+                s.Body.EmitAggVariant(bb, EilPlace.Var(vDst), ResolveVariantToken(s.Ctx, callHandle), args);
+                return EilOperand.MoveVar(vDst);
+            }
+            if (callHandle.Kind is SymbolKind.Function or SymbolKind.Method)
+            {
+                uint dst = s.AllocTemp(bb);
+                EmitResolvedCall(s, bb, EilPlace.Var(dst), callHandle, args);
+                return EilOperand.MoveVar(dst);
+            }
+        }
+
+        if (call.Callee is IdentifierNameExpression cid && s.Callables.TryGetValue(cid.Identifier.Value, out var fnTok))
+        {
+            uint dst = s.AllocTemp(bb);
+            s.Body.EmitCall(bb, EilPlace.Var(dst), fnTok, args);
+            return EilOperand.MoveVar(dst);
+        }
+
+        var fnVal = LowerExpr(s, ref bb, call.Callee);
+        if (s.Body.IsBlockTerminated(bb))
+            return fnVal;
+        uint indDst = s.AllocTemp(bb);
+        s.Body.EmitCallIndirect(bb, EilPlace.Var(indDst), fnVal, GetUnitTypeToken(s.Ctx), args);
+        return EilOperand.MoveVar(indDst);
+    }
+
+    private static EilOperand LowerConstructorCall(LowerState s, ref uint bb, ConstructorCallExpression ctorCall)
+    {
+        var res = s.Ctx.Resolution;
+        var typeTok = ResolveTypeToken(s.Ctx, ctorCall.Type, s.IsOpenGeneric);
+        uint objVar = s.AllocTemp(bb);
+
+        bool isClass = res.ResolvedTree.TryGetResolvedType(ctorCall.Type, out var ct) &&
+                       ct.Handle is { } ch &&
+                       res.GetTypeSymbol(ch) is { TypeKind: Maho.Resolution.TypeKind.Class };
+
+        if (res.ResolvedTree.TryGetAllocationOperatorReference(ctorCall, out var allocOp))
+        {
+            var allocArgs = new List<EilOperand>();
+            if (ctorCall.AllocationArguments is { Count: > 0 } aa)
+            {
+                foreach (var a in aa)
+                    allocArgs.Add(LowerExpr(s, ref bb, a));
+            }
+            EmitResolvedCall(s, bb, EilPlace.Var(objVar), allocOp, allocArgs);
+        }
+        else if (isClass)
+        {
+            s.Body.EmitAllocGcObj(bb, EilPlace.Var(objVar), typeTok);
+        }
+        else
+        {
+            s.Body.EmitAggStruct(bb, EilPlace.Var(objVar), typeTok, []);
+        }
+
+        var args = new List<EilOperand>(ctorCall.Arguments.Count + 1);
+        foreach (var a in ctorCall.Arguments)
+        {
+            var av = LowerExpr(s, ref bb, a);
+            if (s.Body.IsBlockTerminated(bb))
+                return av;
+            args.Add(av);
+        }
+
+        if (res.ResolvedTree.TryGetReference(ctorCall, out var ctorHandle) && ctorHandle.Kind is SymbolKind.Method or SymbolKind.Function)
+        {
+            uint ctorPtr = s.AllocTemp(bb);
+            s.Body.EmitBorrow(bb, isMut: true, EilPlace.Var(ctorPtr), EilPlace.Var(objVar), EilBorrowKind.EphemeralCall);
+            args.Insert(0, EilOperand.MoveVar(ctorPtr));
+            uint ignored = s.AllocTemp(bb);
+            EmitResolvedCall(s, bb, EilPlace.Var(ignored), ctorHandle, args);
+            s.Body.EmitBorrowEnd(bb, ctorPtr);
+        }
+
+        if (ctorCall.WithClause is { } wc)
+            ApplyInitializerFields(s, ref bb, EilPlace.Var(objVar), wc.Initializer);
+
+        return EilOperand.MoveVar(objVar);
+    }
+
+    private static EilOperand LowerObjectInitializer(LowerState s, ref uint bb, ObjectInitializerExpression objInit)
+    {
+        var typeTok = ResolveTypeToken(s.Ctx, objInit.Type, s.IsOpenGeneric);
+        uint objVar = s.AllocTemp(bb);
+        s.Body.EmitAggStruct(bb, EilPlace.Var(objVar), typeTok, []);
+        ApplyInitializerFields(s, ref bb, EilPlace.Var(objVar), objInit.Initializer);
+        return EilOperand.MoveVar(objVar);
+    }
+
+    private static EilOperand LowerVariantCreation(LowerState s, ref uint bb, VariantCreationExpression varCreate)
+    {
+        var res = s.Ctx.Resolution;
+        var vTok = res.ResolvedTree.TryGetReference(varCreate.Target, out var vh)
+            ? ResolveVariantToken(s.Ctx, vh)
+            : MetaToken.Null;
+
+        var fields = new List<EilOperand>(varCreate.Initializer.Expressions.Count);
+        foreach (var e in varCreate.Initializer.Expressions)
+        {
+            var valExpr = e is AssignmentExpression ae ? ae.RhsExpression : e;
+            var fv = LowerExpr(s, ref bb, valExpr);
+            if (s.Body.IsBlockTerminated(bb))
+                return fv;
+            fields.Add(fv);
+        }
+        uint dst = s.AllocTemp(bb);
+        s.Body.EmitAggVariant(bb, EilPlace.Var(dst), vTok, fields);
+        return EilOperand.MoveVar(dst);
+    }
+
+    private static EilOperand LowerArrayCreation(LowerState s, ref uint bb, ArrayCreationExpression arrCreate)
+    {
+        var elemTok = ResolveTypeToken(s.Ctx, arrCreate.Type, s.IsOpenGeneric);
+        uint dst = s.AllocTemp(bb);
+        if (arrCreate.Initializer is { } init)
+        {
+            var elems = new List<EilOperand>(init.Expressions.Count);
+            foreach (var e in init.Expressions)
+            {
+                var ev = LowerExpr(s, ref bb, e);
+                if (s.Body.IsBlockTerminated(bb))
+                    return ev;
+                elems.Add(ev);
+            }
+            s.Body.EmitAggArray(bb, EilPlace.Var(dst), elemTok, elems);
+        }
+        else if (arrCreate.Size is { } sizeExpr)
+        {
+            var countOp = LowerExpr(s, ref bb, sizeExpr);
+            s.Body.EmitAllocGcArray(bb, EilPlace.Var(dst), elemTok, countOp);
+        }
+        else
+        {
+            s.Body.EmitAggArray(bb, EilPlace.Var(dst), elemTok, []);
+        }
+        return EilOperand.MoveVar(dst);
+    }
+
+    private static void ApplyInitializerFields(LowerState s, ref uint bb, EilPlace objPlace, TypeInitializer init)
+    {
+        var res = s.Ctx.Resolution;
+        foreach (var e in init.Expressions)
+        {
+            if (e is AssignmentExpression ae)
+            {
+                var rhs = LowerExpr(s, ref bb, ae.RhsExpression);
+                if (s.Body.IsBlockTerminated(bb))
+                    return;
+                if (res.ResolvedTree.TryGetReference(ae.LhsExpression, out var fh) && fh.Kind == SymbolKind.Field)
+                    s.Body.EmitAssignInit(bb, objPlace.WithProj(EilPlaceProj.Field(ResolveFieldToken(s.Ctx, fh))), rhs);
+                else
+                    s.Body.EmitAssignInit(bb, objPlace, rhs);
+            }
+        }
+    }
+
+    private static EilOperand LowerLambdaExpr(LowerState s, ref uint bb, LambdaExpression lam)
+    {
+        var res = s.Ctx.Resolution;
+        var captures = new List<EilOperand>();
+        if (res.ResolvedTree.TryGetLambdaCaptures(lam, out var capList))
+        {
+            foreach (var cap in capList)
+            {
+                var ch = ResolutionContext.GetHandle(cap.Symbol);
+                if (s.VarByHandle.TryGetValue(ch, out uint slot))
+                {
+                    if (cap.IsMove)
+                        captures.Add(EilOperand.MoveVar(slot));
+                    else
+                    {
+                        uint ptrVar = s.AllocTemp(bb);
+                        s.Body.EmitBorrow(bb, cap.IsMutable, EilPlace.Var(ptrVar), EilPlace.Var(slot), EilBorrowKind.AliasOrRef);
+                        captures.Add(EilOperand.MoveVar(ptrVar));
+                    }
+                }
+            }
+        }
+
+        MetaToken closureTok = res.ResolvedTree.TryGetLambdaClosureType(lam, out var cType)
+            ? ResolveTypeRefToken(s.Ctx, cType, s.IsOpenGeneric)
+            : GetUnitTypeToken(s.Ctx);
+        uint dst = s.AllocTemp(bb);
+        s.Body.EmitAggClosure(bb, EilPlace.Var(dst), closureTok, MetaToken.Null, captures);
+        s.LambdaCounter++;
+        return EilOperand.MoveVar(dst);
+    }
+}

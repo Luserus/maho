@@ -22,6 +22,44 @@ internal sealed partial class ExpressionResolutionPass
     /// <returns>The resolved type of the member, or <see cref="TypeRef.Error"/>/<see cref="TypeRef.Unresolved"/> on failure.</returns>
     private readonly Dictionary<MemberAccessExpression, TypeRef> preResolvedMemberReceivers = [];
 
+    private void TryReportSimplifiedNamespaceExpression(MemberAccessExpression access, Scope scope, SymbolPart leafPart, SymbolHandle resolvedHandle)
+    {
+        if (!leafPart.SyntaxContext.IsRoot)
+            return;
+
+        var qualifierParts = new List<SymbolPart>();
+        var dots = new List<Token>();
+        Expression cur = access.Expression;
+        dots.Add(access.Dot);
+        while (cur is MemberAccessExpression ma && namespaceChains.ContainsKey(ma))
+        {
+            qualifierParts.Add(new SymbolPart(ma.Identifier, 0, context.GetSyntaxContext(ma)));
+            dots.Add(ma.Dot);
+            cur = ma.Expression;
+        }
+        if (cur is IdentifierNameExpression rootId && namespaceChains.ContainsKey(rootId))
+        {
+            qualifierParts.Add(new SymbolPart(rootId.Identifier, 0, context.GetSyntaxContext(rootId)));
+        }
+        else
+        {
+            return;
+        }
+
+        qualifierParts.Reverse();
+        dots.Reverse();
+
+        if (!Scope.TryFindSimplifiedName(scope, qualifierParts, leafPart, resolvedHandle, typesOnly: false, out int dropCount, out string simplified))
+            return;
+
+        var startSpan = cur.GetSpan();
+        if (startSpan is null || dropCount <= 0 || dropCount > dots.Count)
+            return;
+        var endSpan = dots[dropCount - 1].Span;
+        var redundantSpan = Maho.Text.TextSpan.FromBounds(startSpan.Value.Start, endSpan.End);
+        context.Diagnostics.ReportNameCanBeSimplified(redundantSpan, simplified, access.GetSource());
+    }
+
     private TypeRef ResolveMemberAccess(MemberAccessExpression access, Scope scope, SymbolHandle containingFunction, TypeRef? receiverTypeOverride = null)
     {
         if (context.ResolvedTree.TryGetReference(access, out var existingRef))
@@ -37,8 +75,157 @@ internal sealed partial class ExpressionResolutionPass
         }
 
         TypeRef? preResolvedReceiver = preResolvedMemberReceivers.Remove(access, out var preRecv) ? preRecv : null;
-        var receiverType = receiverTypeOverride ?? preResolvedReceiver ?? ResolveExpression(access.Expression, scope, containingFunction);
+        TypeRef receiverType;
+        if (receiverTypeOverride is { } rto)
+        {
+            receiverType = rto;
+        }
+        else if (preResolvedReceiver is { } prr)
+        {
+            receiverType = prr;
+        }
+        else
+        {
+            bool addedReceiver = memberAccessReceivers.Add(access.Expression);
+            try
+            {
+                receiverType = ResolveExpression(access.Expression, scope, containingFunction);
+            }
+            finally
+            {
+                if (addedReceiver)
+                    memberAccessReceivers.Remove(access.Expression);
+            }
+        }
         var memberName = access.Identifier.Value;
+
+        // Unqualified / using-relative namespace chain: Std.IO.Console or IO.Console (under `using Std;`)
+        if (namespaceChains.TryGetValue(access.Expression, out var rawNsMatches))
+        {
+            var syntaxContext = context.GetSyntaxContext(access);
+            int arity = access.GenericArguments is { Count: > 0 } gArgs ? gArgs.Count : 0;
+            var part = new SymbolPart(access.Identifier, arity, syntaxContext);
+            var matchedSymbols = new List<Symbol>();
+            var deeperNamespaces = new List<NamespaceTrieNode>();
+            var syntaxContexts = scope.GetSyntaxContexts();
+
+            foreach (var nsNode in rawNsMatches)
+            {
+                var syms = nsNode.GetSymbols(part, syntaxContexts);
+                for (int i = 0; i < syms.Count; i++)
+                {
+                    if (syms[i] is not MacroSymbol && !matchedSymbols.Contains(syms[i]))
+                        matchedSymbols.Add(syms[i]);
+                }
+
+                if (arity == 0 && nsNode.Next.TryGetValue(part.WithoutSyntaxContext(), out var nextNs) && !deeperNamespaces.Contains(nextNs))
+                    deeperNamespaces.Add(nextNs);
+            }
+
+            if (matchedSymbols.Count == 0 && arity == 0)
+            {
+                foreach (var nsNode in rawNsMatches)
+                {
+                    var callables = nsNode.GetCallableSymbolsAnyArity(memberName, syntaxContext, syntaxContexts);
+                    for (int i = 0; i < callables.Count; i++)
+                    {
+                        if (!matchedSymbols.Contains(callables[i]))
+                            matchedSymbols.Add(callables[i]);
+                    }
+                }
+            }
+
+            if (matchedSymbols.Count > 0)
+            {
+                Symbol? sym = null;
+                if (matchedSymbols.Count == 1)
+                {
+                    sym = matchedSymbols[0];
+                }
+                else if (activeCallForCallee.TryGetValue(access, out var nsCallCtx))
+                {
+                    var callableEntries = matchedSymbols
+                        .Where(static s => s is FunctionSymbol or MethodSymbol)
+                        .Select(static s => new CallableOverloadEntry(s))
+                        .ToList();
+                    if (callableEntries.Count > 0)
+                    {
+                        if (!TrySelectCallableOverload(
+                                callableEntries,
+                                nsCallCtx,
+                                isTypeAccess: true,
+                                memberAccess: access,
+                                explicitGenericArgs: access.GenericArguments,
+                                scope,
+                                containingFunction,
+                                out var chosen))
+                        {
+                            return TypeRef.Error;
+                        }
+                        sym = chosen.Symbol;
+                    }
+                }
+
+                if (sym is null)
+                {
+                    var uniqueSyms = matchedSymbols
+                        .GroupBy(static s => ResolutionContext.GetHandle(s))
+                        .Select(static g => g.First())
+                        .ToList();
+                    if (uniqueSyms.Count > 1)
+                    {
+                        bool allCallables = uniqueSyms.All(static s => s is FunctionSymbol or MethodSymbol);
+                        context.Diagnostics.ReportAmbiguousSymbolReference(
+                            access.Identifier.Span,
+                            memberName,
+                            isCall: false,
+                            BuildAmbiguityCandidates(uniqueSyms, includeParamSignature: allCallables),
+                            access.GetSource());
+                        return TypeRef.Error;
+                    }
+                    sym = uniqueSyms[0];
+                }
+
+                var h = ResolutionContext.GetHandle(sym);
+                context.ResolvedTree.AddReference(access, h);
+                if (matchedSymbols.Count == 1 && sym is not FunctionSymbol and not MethodSymbol)
+                    TryReportSimplifiedNamespaceExpression(access, scope, part, h);
+                var resType = GetTypeFromSymbol(sym);
+
+                if (access.GenericArguments is { Count: > 0 } ga)
+                {
+                    var resolvedArgs = new List<TypeRef>(ga.Count);
+                    foreach (var arg in ga)
+                        resolvedArgs.Add(ResolveTypeSyntax(arg, scope));
+                    resType = ValidateAndInstantiateGenericSymbol(
+                        h,
+                        sym,
+                        [.. ga],
+                        resolvedArgs,
+                        resType,
+                        scope,
+                        containingFunction);
+                }
+
+                if (sym is ConstantSymbol c && c.Value.Kind != ConstantValueKind.None)
+                    context.SetConstantValue(access, c.Value);
+                context.SetExpressionType(access, resType);
+                return resType;
+            }
+
+            if (deeperNamespaces.Count > 0)
+            {
+                namespaceChains[access] = deeperNamespaces;
+                return TypeRef.Unresolved;
+            }
+
+            context.Diagnostics.ReportMemberNotFound(
+                access.Identifier.Span,
+                memberName,
+                rawNsMatches[0].Name.Text,
+                source: access.GetSource());
+            return TypeRef.Error;
+        }
 
         // Module-qualified namespace chain: ModA::Ns.Sub.Symbol or global::Ns.Symbol
         if (scopedNamespaceChains.TryGetValue(access.Expression, out var nsMatches))

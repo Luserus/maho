@@ -91,12 +91,9 @@ public sealed class StructLayoutTests
     {
         Assert.Equal(60, (int)Marshal.OffsetOf<MetaFileHeader>(nameof(MetaFileHeader.HeaderCrc32)));
         Assert.Equal(48, (int)Marshal.OffsetOf<ModuleDefRow>(nameof(ModuleDefRow.ConcreteIlEnd)));
-        Assert.Equal(12, (int)Marshal.OffsetOf<TypeDefRow>(nameof(TypeDefRow.TypeKind)));
-        Assert.Equal(13, (int)Marshal.OffsetOf<TypeDefRow>(nameof(TypeDefRow.KindFlags)));
-        Assert.Equal(14, (int)Marshal.OffsetOf<TypeDefRow>(nameof(TypeDefRow.MetaFlags)));
+        Assert.Equal(8, (int)Marshal.OffsetOf<TypeDefRow>(nameof(TypeDefRow.PackedFlags)));
         Assert.Equal(28, (int)Marshal.OffsetOf<TypeDefRow>(nameof(TypeDefRow.FirstVariant)));
-        Assert.Equal(12, (int)Marshal.OffsetOf<FuncDefRow>(nameof(FuncDefRow.SpecialKind)));
-        Assert.Equal(13, (int)Marshal.OffsetOf<FuncDefRow>(nameof(FuncDefRow.CallingConvention)));
+        Assert.Equal(8, (int)Marshal.OffsetOf<FuncDefRow>(nameof(FuncDefRow.PackedFlags)));
         Assert.Equal(28, (int)Marshal.OffsetOf<FuncDefRow>(nameof(FuncDefRow.BodyRow)));
         Assert.Equal(6, (int)Marshal.OffsetOf<VariantDefRow>(nameof(VariantDefRow.MemberCount)));
         Assert.Equal(12, (int)Marshal.OffsetOf<FieldDefRow>(nameof(FieldDefRow.FirstGenericParam)));

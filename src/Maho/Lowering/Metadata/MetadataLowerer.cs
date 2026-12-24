@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using EishoCodec;
 using EishoCodec.Heaps;
+using EishoCodec.IL;
 using EishoCodec.Tables;
 using Maho.Resolution;
 using Maho.Syntax;
@@ -138,14 +139,50 @@ internal sealed class MetadataLowerer
             ctx.SymbolTokens[ResolutionContext.GetHandle(allTypes[i])] = MetaToken.Make(TableId.TypeDef, (uint)i);
         for (int i = 0; i < allFuncs.Count; i++)
             ctx.SymbolTokens[ResolutionContext.GetHandle(allFuncs[i])] = MetaToken.Make(TableId.FuncDef, (uint)i);
-        for (int i = 0; i < res.ExtensionSymbols.Count; i++)
-            ctx.SymbolTokens[ResolutionContext.GetHandle(res.ExtensionSymbols[i])] = MetaToken.Make(TableId.ExtensionDef, (uint)i);
 
         var allAttrs = res.AttributeSymbols.Cast<Symbol>().Concat(res.NestedAttributeSymbols).ToList();
         for (int i = 0; i < allAttrs.Count; i++)
             ctx.SymbolTokens[ResolutionContext.GetHandle(allAttrs[i])] = MetaToken.Make(TableId.AttrDef, (uint)i);
 
+        // Precompute trait/virtual dispatch info from conformances before emitting FuncDefs.
+        var slotCounterByTrait = new Dictionary<MetaToken, ushort>();
+        var slotCounterByOwner = new Dictionary<MetaToken, ushort>();
+        foreach (var conf in res.Conformances)
+        {
+            var traitTok = GetOrCreateTypeToken(ctx, conf.TraitHandle);
+            foreach (var (tm, cm) in conf.MethodMap)
+            {
+                if (!slotCounterByTrait.TryGetValue(traitTok, out ushort slot))
+                    slot = 0;
+                // Deterministic slot assignment per (trait, traitMember)
+                if (!ctx.MemberDispatchMap.TryGetValue(tm, out var existingTm))
+                {
+                    ctx.MemberDispatchMap[tm] = (traitTok, slot);
+                    slotCounterByTrait[traitTok] = (ushort)(slot + 1);
+                    existingTm = (traitTok, slot);
+                }
+                ctx.MemberDispatchMap[cm] = existingTm;
+            }
+        }
+        foreach (var m in memberMethods)
+        {
+            if (m.Flags.HasFlag(FunctionFlags.Virtual) && !m.Flags.HasFlag(FunctionFlags.Override))
+            {
+                var mh = ResolutionContext.GetHandle(m);
+                if (!ctx.MemberDispatchMap.ContainsKey(mh) && m.Parent is { } ph)
+                {
+                    var ownerTok = ResolveOwnerToken(ctx, ph);
+                    ushort s = slotCounterByOwner.TryGetValue(ownerTok, out ushort cur) ? cur : (ushort)0;
+                    ctx.MemberDispatchMap[mh] = (ownerTok, s);
+                    slotCounterByOwner[ownerTok] = (ushort)(s + 1);
+                }
+            }
+        }
+
         // Group children by owner for strictly monotonic sentinel ranges.
+        var orderedExtensions = res.ExtensionSymbols.OrderBy(e => e.ID.Value).ToList();
+        for (int i = 0; i < orderedExtensions.Count; i++)
+            ctx.SymbolTokens[ResolutionContext.GetHandle(orderedExtensions[i])] = MetaToken.Make(TableId.ExtensionDef, (uint)i);
         var fieldsByType = GroupByParent(res.FieldSymbols, f => f.Parent);
         var fieldsByVariant = new Dictionary<SymbolHandle, List<FieldSymbol>>();
         foreach (var f in res.FieldSymbols)
@@ -343,7 +380,7 @@ internal sealed class MetadataLowerer
                         ushort memberCount = 0;
                         if (ev.VariantKind == MahoVariantKind.Tuple)
                         {
-                            payload = (uint)(res.ParameterSymbols.Count + tupleVariantParamsPending.Count);
+                            payload = (uint)tupleVariantParamsPending.Count; // shifted after FuncDef ParamDefs below
                             memberCount = (ushort)ev.Parameters.Count;
                             tupleVariantParamsPending.AddRange(ev.Parameters);
                         }
@@ -407,12 +444,10 @@ internal sealed class MetadataLowerer
             var eishoFlags = MapTypeFlags(rawFlags, acc);
             if (IncludeSymbol(acc))
                 eishoFlags |= EishoCodec.TypeFlags.IsExported;
-
-            var metaFlags = TypeMetaFlags.None;
-            if (gpHandles.Count > 0) metaFlags |= TypeMetaFlags.IsGenericDef;
-            if (hasGenericFields) metaFlags |= TypeMetaFlags.HasGenericFields;
-            if (t.IsMacroGenerated) metaFlags |= TypeMetaFlags.IsMacroGenerated;
-            if (propsByOwner.ContainsKey(th)) metaFlags |= TypeMetaFlags.HasProperties;
+            if (gpHandles.Count > 0) eishoFlags |= EishoCodec.TypeFlags.IsGenericDef;
+            if (hasGenericFields) eishoFlags |= EishoCodec.TypeFlags.HasGenericFields;
+            if (t.IsMacroGenerated) eishoFlags |= EishoCodec.TypeFlags.IsMacroGenerated;
+            if (propsByOwner.ContainsKey(th)) eishoFlags |= EishoCodec.TypeFlags.HasProperties;
 
             List<TypeRef> baseTypes = t switch
             {
@@ -420,7 +455,7 @@ internal sealed class MetadataLowerer
                 NestedTypeSymbol nts => nts.BaseTypes,
                 _ => []
             };
-            if (baseTypes.Count > 0) metaFlags |= TypeMetaFlags.HasBaseClause;
+            if (baseTypes.Count > 0) eishoFlags |= EishoCodec.TypeFlags.HasBaseClause;
 
             List<SymbolHandle> linBases = t switch
             {
@@ -428,7 +463,7 @@ internal sealed class MetadataLowerer
                 NestedTypeSymbol nts => nts.LinearizedBases,
                 _ => []
             };
-            if (opts.IncludeLinearizedBases && linBases.Count > 0) metaFlags |= TypeMetaFlags.HasLinearizedBases;
+            if (opts.IncludeLinearizedBases && linBases.Count > 0) eishoFlags |= EishoCodec.TypeFlags.HasLinearizedBases;
 
             List<SymbolHandle> attrs = t switch
             {
@@ -436,7 +471,40 @@ internal sealed class MetadataLowerer
                 NestedTypeSymbol nts => nts.Attributes,
                 _ => []
             };
-            if (attrs.Count > 0) metaFlags |= TypeMetaFlags.HasCustomAttrs;
+            if (attrs.Count > 0) eishoFlags |= EishoCodec.TypeFlags.HasCustomAttrs;
+
+            bool isManaged = eishoFlags.HasFlag(EishoCodec.TypeFlags.Managed) || tKind == MahoTypeKind.Class;
+            if (!isManaged)
+                eishoFlags |= EishoCodec.TypeFlags.HasImplicitAddrOf;
+
+            string? typeIntrSig = res.DiscoveredIntrinsics.TryGetKind(th, out var intrKind)
+                ? KnownIntrinsics.GetIntrinsicTypeName(intrKind)
+                : null;
+            if (typeIntrSig is not null)
+            {
+                uint opId = EilIntrinsicOps.ResolveId(typeIntrSig);
+                ctx.IntrinsicTypesByOp[typeIntrSig] = typeTok;
+                if (opId == EilIntrinsicOps.TypeTuple) ctx.TupleTypeDefToken = typeTok;
+                else if (opId == EilIntrinsicOps.TypeNever) ctx.NeverTypeToken = typeTok;
+                else if (opId == EilIntrinsicOps.TypeBool) ctx.BoolTypeToken = typeTok;
+                else if (opId == EilIntrinsicOps.TypeI32) ctx.I32TypeToken = typeTok;
+                else if (opId == EilIntrinsicOps.TypeF64) ctx.F64TypeToken = typeTok;
+                else if (opId == EilIntrinsicOps.TypeStr) ctx.StrTypeToken = typeTok;
+                else if (opId == EilIntrinsicOps.TypeChar) ctx.CharTypeToken = typeTok;
+                else if (opId == EilIntrinsicOps.TypeUSize) ctx.USizeTypeToken = typeTok;
+
+                if (opts.IncludeIntrinsics)
+                {
+                    b.IntrinsicBindings.Add(new IntrinsicBindingRow
+                    {
+                        Target = typeTok,
+                        SignatureStr = b.Strings.Add(typeIntrSig),
+                        ConstSignatureStr = 0,
+                        LiteralSuffixStr = 0,
+                        OpOrSysId = opId
+                    });
+                }
+            }
 
             MetaToken ownerTok = t switch
             {
@@ -449,10 +517,7 @@ internal sealed class MetadataLowerer
             {
                 NameStr = b.Strings.Add(t.Name.Text),
                 Owner = ownerTok,
-                Flags = eishoFlags,
-                TypeKind = MapTypeKind(tKind),
-                KindFlags = 0,
-                MetaFlags = metaFlags,
+                PackedFlags = TypeDefRow.Pack(eishoFlags, MapTypeKind(tKind), 0),
                 FirstGenericParam = firstGp,
                 FirstField = firstField,
                 FirstMethod = firstMethod,
@@ -491,6 +556,21 @@ internal sealed class MetadataLowerer
             FirstVariant = (uint)b.VariantDefs.Count
         });
 
+        // Populate cross-module intrinsic type tokens via TypeRef when not defined in this module.
+        MetaToken EnsureIntrinsicType(MetaToken current, IntrinsicTypeKind kind)
+        {
+            if (!current.IsNull) return current;
+            return res.DiscoveredIntrinsics.TryGet(kind, out var ih) ? GetOrCreateTypeToken(ctx, ih) : MetaToken.Null;
+        }
+        ctx.TupleTypeDefToken = EnsureIntrinsicType(ctx.TupleTypeDefToken, IntrinsicTypeKind.Tuple);
+        ctx.NeverTypeToken = EnsureIntrinsicType(ctx.NeverTypeToken, IntrinsicTypeKind.Never);
+        ctx.BoolTypeToken = EnsureIntrinsicType(ctx.BoolTypeToken, IntrinsicTypeKind.Bool);
+        ctx.I32TypeToken = EnsureIntrinsicType(ctx.I32TypeToken, IntrinsicTypeKind.Int32);
+        ctx.F64TypeToken = EnsureIntrinsicType(ctx.F64TypeToken, IntrinsicTypeKind.Float64);
+        ctx.StrTypeToken = EnsureIntrinsicType(ctx.StrTypeToken, IntrinsicTypeKind.Str);
+        ctx.CharTypeToken = EnsureIntrinsicType(ctx.CharTypeToken, IntrinsicTypeKind.Char);
+        ctx.USizeTypeToken = EnsureIntrinsicType(ctx.USizeTypeToken, IntrinsicTypeKind.NUInt);
+
         // Adjust struct-enum variant PayloadRef to follow type fields contiguously.
         uint typeFieldCount = (uint)fieldDefsPending.Count;
         for (int i = 0; i < b.VariantDefs.Count; i++)
@@ -510,8 +590,7 @@ internal sealed class MetadataLowerer
             EmitFieldDef(ctx, vf, EmitGenericParams(vf.GenericParameters, isMethod: false));
         b.FieldDefs.SetSentinel(new FieldDefRow { FirstGenericParam = (uint)b.GenericParamDefs.Count });
 
-        // Remove unused tupleVariantParamsPending variable placeholder; also emit tuple enum variant params after AttrDefs.
-        _ = tupleVariantParamsPending;
+        // Emit FuncDefs (free -> member -> extension -> local), then property accessor FuncDefs
         foreach (var fn in allFuncs)
         {
             var fh = ResolutionContext.GetHandle(fn);
@@ -575,11 +654,9 @@ internal sealed class MetadataLowerer
             string? litSuffix = fn is FunctionSymbol f3 ? f3.LiteralSuffix : ((MethodSymbol)fn).LiteralSuffix;
             SymbolName? explicitTrait = fn is MethodSymbol m1 ? m1.ExplicitTraitName : null;
 
-            var metaFlags = FuncMetaFlags.None;
-            if (gpHandles.Count > 0) metaFlags |= FuncMetaFlags.IsGenericDef;
-            if (fn.IsMacroGenerated) metaFlags |= FuncMetaFlags.IsMacroGenerated;
-            if (intrSig is not null || intrConstSig is not null || litSuffix is not null) metaFlags |= FuncMetaFlags.HasIntrinsic;
-            if (explicitTrait is not null) metaFlags |= FuncMetaFlags.HasDispatchInfo;
+            if (gpHandles.Count > 0) eishoFlags |= EishoCodec.FuncFlags.IsGenericDef;
+            if (fn.IsMacroGenerated) eishoFlags |= EishoCodec.FuncFlags.IsMacroGenerated;
+            if (explicitTrait is not null) eishoFlags |= EishoCodec.FuncFlags.HasDispatchInfo;
 
             TypeRef sigType = fn switch
             {
@@ -598,43 +675,164 @@ internal sealed class MetadataLowerer
             {
                 NameStr = b.Strings.Add(fn.Name.Text),
                 Owner = ownerTok,
-                Flags = eishoFlags,
-                SpecialKind = specialKind,
-                CallingConvention = callingConv,
-                MetaFlags = metaFlags,
+                PackedFlags = FuncDefRow.Pack(eishoFlags, specialKind, callingConv, 0),
                 SignatureBlob = EncodeType(ctx, sigType, isMethod: true),
                 FirstGenericParam = firstGp,
                 FirstParam = firstParam,
                 BodyRow = EishoFormat.NoneIndex
             });
+            ctx.LoweredFunctions.Add((funcTok, fn));
 
-            if (opts.IncludeIntrinsics && (intrSig is not null || intrConstSig is not null || litSuffix is not null))
+            if (intrSig is not null || intrConstSig is not null || litSuffix is not null)
             {
-                b.IntrinsicBindings.Add(new IntrinsicBindingRow
+                uint opId = EilIntrinsicOps.ResolveId(intrSig ?? intrConstSig);
+                if (opId != EilIntrinsicOps.None)
+                    ctx.IntrinsicFuncsByOpId.TryAdd(opId, funcTok);
+                if (opts.IncludeIntrinsics)
                 {
-                    Target = funcTok,
-                    SignatureStr = b.Strings.Add(intrSig),
-                    ConstSignatureStr = b.Strings.Add(intrConstSig),
-                    LiteralSuffixStr = b.Strings.Add(litSuffix),
-                    OpOrSysId = 0
+                    b.IntrinsicBindings.Add(new IntrinsicBindingRow
+                    {
+                        Target = funcTok,
+                        SignatureStr = b.Strings.Add(intrSig),
+                        ConstSignatureStr = b.Strings.Add(intrConstSig),
+                        LiteralSuffixStr = b.Strings.Add(litSuffix),
+                        OpOrSysId = opId
+                    });
+                }
+            }
+
+            if (specialKind == EishoSpecialFunc.ModuleInit && fn is FunctionSymbol modInitSym && modInitSym.Syntax is null)
+            {
+                ctx.ModuleInitFuncToken = funcTok;
+                ctx.ModuleInitSymbol = modInitSym;
+            }
+
+            if (eishoFlags.HasFlag(EishoCodec.FuncFlags.Extern))
+            {
+                b.ExternImports.Add(new ExternImportRow
+                {
+                    FuncToken = funcTok,
+                    LibraryNameStr = 0,
+                    ExportNameStr = b.Strings.Add(fn.Name.Text),
+                    CallingConvention = callingConv,
+                    Flags = 0
                 });
             }
 
-            if (explicitTrait is not null)
+            if (explicitTrait is not null || ctx.MemberDispatchMap.ContainsKey(fh))
             {
+                var (traitTok, slot) = ctx.MemberDispatchMap.TryGetValue(fh, out var info)
+                    ? info
+                    : (MetaToken.Null, EishoFormat.NoneSlot);
+                if (!eishoFlags.HasFlag(EishoCodec.FuncFlags.HasDispatchInfo))
+                {
+                    var fRow = b.FuncDefs[(int)funcTok.Row];
+                    fRow.SetPacked(fRow.Flags | EishoCodec.FuncFlags.HasDispatchInfo, fRow.SpecialKind, fRow.CallingConvention, fRow.KindSpecific);
+                    b.FuncDefs[(int)funcTok.Row] = fRow;
+                }
                 b.MemberDispatchInfos.Add(new MemberDispatchInfoRow
                 {
                     MemberToken = funcTok,
-                    ExplicitTraitToken = MetaToken.Null,
-                    VTableSlot = EishoFormat.NoneSlot
+                    ExplicitTraitToken = traitTok,
+                    VTableSlot = slot
                 });
             }
         }
+
+        // Emit property getter/setter FuncDef rows so PropertyDef links to real callable tokens.
+        foreach (var prop in res.PropertySymbols)
+        {
+            var propHandle = ResolutionContext.GetHandle(prop);
+            var ownerTok = prop.Parent is { } ph ? ResolveOwnerToken(ctx, ph) : MetaToken.Null;
+            var getterTok = MetaToken.Null;
+            var setterTok = MetaToken.Null;
+            if (prop.Syntax?.Body?.Accessors is { Count: > 0 } accessors)
+            {
+                string[] ownerPath = BuildOwnerPath(res, prop.Parent);
+                foreach (var acc in accessors)
+                {
+                    bool isSetter = acc.Kind == PropertyAccessorKind.Set;
+                    var rawFlags = isSetter ? prop.SetterFlags : prop.GetterFlags;
+                    var eAcc = AccessibilityExtensions.FromFunctionFlags(rawFlags, isTopLevel: false);
+                    var eFlags = MapFuncFlags(rawFlags, eAcc);
+                    if (acc.Body is not FunctionEmptyBody)
+                        eFlags |= EishoCodec.FuncFlags.HasBody;
+
+                    uint firstParam = (uint)b.ParamDefs.Count;
+                    if (!rawFlags.HasFlag(FunctionFlags.Static) && prop.Parent is { } recvOwner)
+                    {
+                        var recvType = TypeRef.Reference(TypeRef.Resolved(recvOwner), isSetter);
+                        b.ParamDefs.Add(new ParamDefRow
+                        {
+                            NameStr = opts.IncludeParamNames ? b.Strings.Add("this") : 0,
+                            Flags = FlagHelpers.WithSubKind(VarFlags.None, (byte)(isSetter ? EishoReceiverKind.MutReference : EishoReceiverKind.Reference)),
+                            TypeBlob = EncodeType(ctx, recvType, isMethod: true)
+                        });
+                    }
+                    if (isSetter)
+                    {
+                        b.ParamDefs.Add(new ParamDefRow
+                        {
+                            NameStr = opts.IncludeParamNames ? b.Strings.Add("value") : 0,
+                            Flags = VarFlags.None,
+                            TypeBlob = EncodeType(ctx, prop.Type, isMethod: true)
+                        });
+                    }
+
+                    string mangled = isSetter
+                        ? EilMangler.MangleSetter(ownerPath, prop.Name.Text)
+                        : EilMangler.MangleGetter(ownerPath, prop.Name.Text);
+                    var fTok = b.FuncDefs.Add(new FuncDefRow
+                    {
+                        NameStr = b.Strings.Add(mangled),
+                        Owner = ownerTok,
+                        PackedFlags = FuncDefRow.Pack(eFlags, EishoSpecialFunc.None, EishoCallingConv.Default, 0),
+                        SignatureBlob = EncodeType(ctx, prop.Type, isMethod: true),
+                        FirstGenericParam = (uint)b.GenericParamDefs.Count,
+                        FirstParam = firstParam,
+                        BodyRow = EishoFormat.NoneIndex
+                    });
+                    if (isSetter) setterTok = fTok;
+                    else getterTok = fTok;
+                    ctx.PropertyAccessorBodies.Add((fTok, prop, acc, isSetter));
+                }
+            }
+            ctx.PropertyAccessors[propHandle] = (getterTok, setterTok);
+        }
+
         b.FuncDefs.SetSentinel(new FuncDefRow
         {
             FirstGenericParam = (uint)b.GenericParamDefs.Count,
             FirstParam = (uint)b.ParamDefs.Count
         });
+
+        // Emit tuple enum variant payload ParamDefs after FuncDef sentinel and patch PayloadRef.
+        uint tupleParamBase = (uint)b.ParamDefs.Count;
+        foreach (var ph in tupleVariantParamsPending)
+        {
+            if (res.GetParameterSymbol(ph) is { } ps)
+            {
+                b.ParamDefs.Add(new ParamDefRow
+                {
+                    NameStr = opts.IncludeParamNames ? b.Strings.Add(ps.Name.Text) : 0,
+                    Flags = MapVarFlags(ps.Flags, AccessibilityExtensions.FromVariableFlags(ps.Flags, isTopLevel: false)),
+                    TypeBlob = EncodeType(ctx, ps.Type, isMethod: false)
+                });
+            }
+            else
+            {
+                b.ParamDefs.Add(new ParamDefRow());
+            }
+        }
+        for (int i = 0; i < b.VariantDefs.Count; i++)
+        {
+            var vd = b.VariantDefs[i];
+            if (vd.VariantKind == EishoVariantKind.EnumTuple)
+            {
+                vd.PayloadRef += tupleParamBase;
+                b.VariantDefs[i] = vd;
+            }
+        }
 
         // 6. Emit AttrDefs + Attribute ParamDefs
         foreach (var attr in allAttrs)
@@ -684,19 +882,52 @@ internal sealed class MetadataLowerer
         b.AttrDefs.SetSentinel(new AttrDefRow { FirstParam = (uint)b.ParamDefs.Count });
 
         // 7. Emit Properties, Aliases, Constants, Globals, Extensions
-        foreach (var prop in res.PropertySymbols)
+        var extMethodStart = new Dictionary<SymbolHandle, uint>();
+        uint extMethodCursor = (uint)(freeFuncs.Count + memberMethods.Count);
+        foreach (var ext in orderedExtensions)
         {
+            var eh = ResolutionContext.GetHandle(ext);
+            extMethodStart[eh] = extMethodCursor;
+            if (methodsByExt.TryGetValue(eh, out var ems))
+                extMethodCursor += (uint)ems.Count;
+        }
+        var extPropStart = new Dictionary<SymbolHandle, uint>();
+        var propsByExt = new Dictionary<SymbolHandle, List<PropertySymbol>>();
+        var nonExtProps = new List<PropertySymbol>();
+        foreach (var p in res.PropertySymbols)
+        {
+            if (p.Parent is { Kind: SymbolKind.Extension } eh)
+                GetOrCreate(propsByExt, eh).Add(p);
+            else
+                nonExtProps.Add(p);
+        }
+        var orderedProps = new List<PropertySymbol>(res.PropertySymbols.Count);
+        orderedProps.AddRange(nonExtProps.OrderBy(p => p.Parent?.ID.Value ?? 0).ThenBy(p => p.ID.Value));
+        foreach (var ext in orderedExtensions)
+        {
+            var eh = ResolutionContext.GetHandle(ext);
+            extPropStart[eh] = (uint)orderedProps.Count;
+            if (propsByExt.TryGetValue(eh, out var eps))
+                orderedProps.AddRange(eps.OrderBy(p => p.ID.Value));
+        }
+        foreach (var prop in orderedProps)
+        {
+            var ph = ResolutionContext.GetHandle(prop);
+            var (getterTok, setterTok) = ctx.PropertyAccessors.TryGetValue(ph, out var accs)
+                ? accs
+                : (MetaToken.Null, MetaToken.Null);
             var pAcc = AccessibilityExtensions.FromFunctionFlags(prop.Flags, isTopLevel: false);
-            b.PropertyDefs.Add(new PropertyDefRow
+            var pTok = b.PropertyDefs.Add(new PropertyDefRow
             {
                 NameStr = b.Strings.Add(prop.Name.Text),
-                Owner = prop.Parent is { } ph ? ResolveOwnerToken(ctx, ph) : MetaToken.Null,
-                Flags = MapFuncFlags(prop.Flags, pAcc),
+                Owner = prop.Parent is { } ownerH ? ResolveOwnerToken(ctx, ownerH) : MetaToken.Null,
+                Flags = (uint)MapFuncFlags(prop.Flags, pAcc),
                 TypeBlob = EncodeType(ctx, prop.Type, isMethod: false),
                 BackingField = prop.BackingField is { } bf ? ResolveOwnerToken(ctx, bf) : MetaToken.Null,
-                GetterFunc = MetaToken.Null,
-                SetterFunc = MetaToken.Null
+                GetterFunc = getterTok,
+                SetterFunc = setterTok
             });
+            ctx.SymbolTokens[ph] = pTok;
         }
 
         foreach (var alias in res.AliasSymbols)
@@ -803,9 +1034,12 @@ internal sealed class MetadataLowerer
         }
         b.GlobalDefs.SetSentinel(new GlobalDefRow { FirstGenericParam = (uint)b.GenericParamDefs.Count });
 
-        foreach (var ext in res.ExtensionSymbols)
+        foreach (var ext in orderedExtensions)
         {
+            var eh = ResolutionContext.GetHandle(ext);
             uint firstGp = EmitGenericParams(ext.GenericParameters, isMethod: false);
+            uint firstMethod = extMethodStart.TryGetValue(eh, out uint fm) ? fm : extMethodCursor;
+            uint firstProp = extPropStart.TryGetValue(eh, out uint fp) ? fp : (uint)orderedProps.Count;
             b.ExtensionDefs.Add(new ExtensionDefRow
             {
                 Owner = MetaToken.Make(TableId.Namespace, 0),
@@ -813,11 +1047,16 @@ internal sealed class MetadataLowerer
                 TargetTypeBlob = EncodeType(ctx, ext.TargetTypeRef, isMethod: false),
                 TargetTypeToken = ext.TargetTypeHandle is { } th ? GetOrCreateTypeToken(ctx, th) : MetaToken.Null,
                 FirstGenericParam = firstGp,
-                FirstMethod = 0,
-                FirstProperty = 0
+                FirstMethod = firstMethod,
+                FirstProperty = firstProp
             });
         }
-        b.ExtensionDefs.SetSentinel(new ExtensionDefRow { FirstGenericParam = (uint)b.GenericParamDefs.Count });
+        b.ExtensionDefs.SetSentinel(new ExtensionDefRow
+        {
+            FirstGenericParam = (uint)b.GenericParamDefs.Count,
+            FirstMethod = extMethodCursor,
+            FirstProperty = (uint)orderedProps.Count
+        });
 
         // 8. Emit TraitConformances & ConformanceMemberMaps
         foreach (var conf in res.Conformances)
@@ -989,18 +1228,118 @@ internal sealed class MetadataLowerer
         return MetaToken.Null;
     }
 
-    private static uint EncodeType(LoweringContext ctx, TypeRef type, bool isMethod)
+    internal static uint EncodeType(LoweringContext ctx, TypeRef type, bool isMethod)
     {
         var enc = new TypeSignatureEncoder();
         WriteType(ctx, enc, type, isMethod);
         return ctx.Builder.Blobs.Add(enc.ToBytes());
     }
 
+    internal static MetaToken GetOrCreateTypeSpec(LoweringContext ctx, TypeRef type, bool isMethod)
+    {
+        var enc = new TypeSignatureEncoder();
+        WriteType(ctx, enc, type, isMethod);
+        byte[] bytes = enc.ToBytes();
+        uint hash = EishoFormat.ComputeHash32(bytes);
+        if (ctx.TypeSpecCache.TryGetValue(hash, out var existing))
+            return existing;
+        uint blobOff = ctx.Builder.Blobs.Add(bytes);
+        var tok = ctx.Builder.TypeSpecs.Add(new TypeSpecRow { SignatureBlob = blobOff, Hash32 = hash });
+        ctx.TypeSpecCache[hash] = tok;
+        return tok;
+    }
+
+    internal static MetaToken GetOrCreateMethodSpec(LoweringContext ctx, MetaToken methodTok, IReadOnlyList<TypeRef> typeArgs, bool isMethod)
+    {
+        var enc = new TypeSignatureEncoder();
+        foreach (var a in typeArgs)
+            WriteType(ctx, enc, a, isMethod);
+        uint instBlob = ctx.Builder.Blobs.Add(enc.ToBytes());
+        var key = (methodTok.Raw, instBlob);
+        if (ctx.MethodSpecCache.TryGetValue(key, out var existing))
+            return existing;
+        var tok = ctx.Builder.MethodSpecs.Add(new MethodSpecRow { MethodToken = methodTok, InstantiationBlob = instBlob });
+        ctx.MethodSpecCache[key] = tok;
+        return tok;
+    }
+
+    internal static MetaToken GetOrCreateFieldSpec(LoweringContext ctx, MetaToken ownerTok, MetaToken fieldTok, IReadOnlyList<TypeRef> typeArgs, bool isMethod)
+    {
+        var enc = new TypeSignatureEncoder();
+        foreach (var a in typeArgs)
+            WriteType(ctx, enc, a, isMethod);
+        uint instBlob = ctx.Builder.Blobs.Add(enc.ToBytes());
+        var key = (ownerTok.Raw, fieldTok.Raw, instBlob);
+        if (ctx.FieldSpecCache.TryGetValue(key, out var existing))
+            return existing;
+        var tok = ctx.Builder.FieldSpecs.Add(new FieldSpecRow { OwnerType = ownerTok, FieldOrGlobalToken = fieldTok, InstantiationBlob = instBlob });
+        ctx.FieldSpecCache[key] = tok;
+        return tok;
+    }
+
+    internal static MetaToken ResolveCallableToken(LoweringContext ctx, SymbolHandle handle)
+    {
+        if (ctx.SymbolTokens.TryGetValue(handle, out var local))
+            return local;
+        if (ctx.ExternalMemberRefs.TryGetValue(handle, out var existing))
+            return existing;
+
+        var sym = ctx.Resolution.GetSymbol(handle);
+        if (sym is null)
+            return MetaToken.Null;
+
+        MetaToken parentTok = sym switch
+        {
+            MethodSymbol ms when ms.Parent is { } ph => ResolveOwnerToken(ctx, ph),
+            FunctionSymbol fs when ctx.ModuleRefTokens.TryGetValue(fs.ProjectId, out var mr) => mr,
+            _ => MetaToken.Null
+        };
+        TypeRef sigType = sym switch
+        {
+            FunctionSymbol fs => fs.Type,
+            MethodSymbol ms => ms.Type,
+            _ => TypeRef.Unresolved
+        };
+        uint sigBlob = sigType.IsResolved ? EncodeType(ctx, sigType, isMethod: true) : 0;
+        var refTok = ctx.Builder.MemberRefs.Add(new MemberRefRow
+        {
+            Parent = parentTok,
+            NameStr = ctx.Builder.Strings.Add(sym.Name.Text),
+            SignatureBlob = sigBlob,
+            TargetKind = (ushort)TableId.FuncDef,
+            GenericArity = (ushort)sym.Name.Arity
+        });
+        ctx.ExternalMemberRefs[handle] = refTok;
+        return refTok;
+    }
+
+    private static string[] BuildOwnerPath(ResolutionContext res, SymbolHandle? owner)
+    {
+        var parts = new List<string>();
+        SymbolHandle? cur = owner;
+        while (cur is { } h)
+        {
+            var sym = res.GetSymbol(h);
+            if (sym is null) break;
+            parts.Add(sym.Name.Text);
+            cur = sym switch
+            {
+                NestedTypeSymbol nts => nts.Parent,
+                FieldSymbol fs => fs.Parent,
+                MethodSymbol ms => ms.Parent,
+                _ => null
+            };
+        }
+        parts.Reverse();
+        return [.. parts];
+    }
+
     private static void WriteType(LoweringContext ctx, TypeSignatureEncoder enc, TypeRef type, bool isMethod)
     {
         if (type.Kind == TypeRefKind.Never)
         {
-            enc.Primitive(TypeSigTag.Never);
+            if (!ctx.NeverTypeToken.IsNull) enc.Nominal(ctx.NeverTypeToken);
+            else enc.Tuple([]);
             return;
         }
 
@@ -1027,7 +1366,13 @@ internal sealed class MetadataLowerer
                     enc.Optional(e => WriteType(ctx, e, opt.ElementType, isMethod));
                     return;
                 case TupleSemanticType tup:
-                    if (tup.Elements.Count == 0) { enc.Primitive(TypeSigTag.Unit); return; }
+                    if (tup.Elements.Count == 0)
+                    {
+                        if (!ctx.EmptyTupleTypeInstToken.IsNull) enc.Nominal(ctx.EmptyTupleTypeInstToken);
+                        else if (!ctx.TupleTypeDefToken.IsNull) enc.Generic(ctx.TupleTypeDefToken, []);
+                        else enc.Tuple([]);
+                        return;
+                    }
                     enc.Tuple(tup.Elements.Select<TupleElement, Action<TypeSignatureEncoder>>(el => e => WriteType(ctx, e, el.Type, isMethod)).ToList());
                     return;
                 case UnionSemanticType u:
@@ -1094,10 +1439,12 @@ internal sealed class MetadataLowerer
             return;
         }
 
-        enc.Primitive(TypeSigTag.Unit);
+        if (!ctx.EmptyTupleTypeInstToken.IsNull) enc.Nominal(ctx.EmptyTupleTypeInstToken);
+        else if (!ctx.TupleTypeDefToken.IsNull) enc.Generic(ctx.TupleTypeDefToken, []);
+        else enc.Tuple([]);
     }
 
-    private static MetaToken ResolveOwnerToken(LoweringContext ctx, SymbolHandle handle)
+    internal static MetaToken ResolveOwnerToken(LoweringContext ctx, SymbolHandle handle)
     {
         if (ctx.SymbolTokens.TryGetValue(handle, out var tok))
             return tok;
@@ -1110,7 +1457,7 @@ internal sealed class MetadataLowerer
         return MetaToken.Null;
     }
 
-    private static MetaToken GetOrCreateTypeToken(LoweringContext ctx, SymbolHandle handle)
+    internal static MetaToken GetOrCreateTypeToken(LoweringContext ctx, SymbolHandle handle)
     {
         if (ctx.SymbolTokens.TryGetValue(handle, out var local))
             return local;
@@ -1211,39 +1558,39 @@ internal sealed class MetadataLowerer
 
     private static EishoCodec.TypeFlags MapTypeFlags(MahoTypeFlags raw, MahoAccessibility acc)
     {
-        uint f = (uint)MapAccessibility(acc);
-        if (raw.HasFlag(MahoTypeFlags.Static)) f |= (uint)EishoCodec.TypeFlags.Static;
-        if (raw.HasFlag(MahoTypeFlags.Sealed)) f |= (uint)EishoCodec.TypeFlags.Sealed;
-        if (raw.HasFlag(MahoTypeFlags.Readonly)) f |= (uint)EishoCodec.TypeFlags.Readonly;
-        if (raw.HasFlag(MahoTypeFlags.Unsafe)) f |= (uint)EishoCodec.TypeFlags.Unsafe;
-        if (raw.HasFlag(MahoTypeFlags.Intrinsic)) f |= (uint)EishoCodec.TypeFlags.Intrinsic;
-        if (raw.HasFlag(MahoTypeFlags.Partial)) f |= (uint)EishoCodec.TypeFlags.Partial;
-        if (raw.HasFlag(MahoTypeFlags.Closed)) f |= (uint)EishoCodec.TypeFlags.Closed;
-        if (raw.HasFlag(MahoTypeFlags.NonInherit)) f |= (uint)EishoCodec.TypeFlags.NonInherit;
-        if (raw.HasFlag(MahoTypeFlags.Const)) f |= (uint)EishoCodec.TypeFlags.Const;
-        if (raw.HasFlag(MahoTypeFlags.ConstOnly)) f |= (uint)EishoCodec.TypeFlags.ConstOnly;
-        if (raw.HasFlag(MahoTypeFlags.Managed)) f |= (uint)EishoCodec.TypeFlags.Managed;
+        ulong f = (ulong)MapAccessibility(acc);
+        if (raw.HasFlag(MahoTypeFlags.Static)) f |= (ulong)EishoCodec.TypeFlags.Static;
+        if (raw.HasFlag(MahoTypeFlags.Sealed)) f |= (ulong)EishoCodec.TypeFlags.Sealed;
+        if (raw.HasFlag(MahoTypeFlags.Readonly)) f |= (ulong)EishoCodec.TypeFlags.Readonly;
+        if (raw.HasFlag(MahoTypeFlags.Unsafe)) f |= (ulong)EishoCodec.TypeFlags.Unsafe;
+        if (raw.HasFlag(MahoTypeFlags.Intrinsic)) f |= (ulong)EishoCodec.TypeFlags.Intrinsic;
+        if (raw.HasFlag(MahoTypeFlags.Partial)) f |= (ulong)EishoCodec.TypeFlags.Partial;
+        if (raw.HasFlag(MahoTypeFlags.Closed)) f |= (ulong)EishoCodec.TypeFlags.Closed;
+        if (raw.HasFlag(MahoTypeFlags.NonInherit)) f |= (ulong)EishoCodec.TypeFlags.NonInherit;
+        if (raw.HasFlag(MahoTypeFlags.Const)) f |= (ulong)EishoCodec.TypeFlags.Const;
+        if (raw.HasFlag(MahoTypeFlags.ConstOnly)) f |= (ulong)EishoCodec.TypeFlags.ConstOnly;
+        if (raw.HasFlag(MahoTypeFlags.Managed)) f |= (ulong)EishoCodec.TypeFlags.Managed;
         return (EishoCodec.TypeFlags)f;
     }
 
     private static EishoCodec.FuncFlags MapFuncFlags(FunctionFlags raw, MahoAccessibility acc)
     {
-        uint f = (uint)MapAccessibility(acc);
-        if (raw.HasFlag(FunctionFlags.Static)) f |= (uint)EishoCodec.FuncFlags.Static;
-        if (raw.HasFlag(FunctionFlags.Virtual)) f |= (uint)EishoCodec.FuncFlags.Virtual;
-        if (raw.HasFlag(FunctionFlags.Override)) f |= (uint)EishoCodec.FuncFlags.Override;
-        if (raw.HasFlag(FunctionFlags.Readonly)) f |= (uint)EishoCodec.FuncFlags.Readonly;
-        if (raw.HasFlag(FunctionFlags.Unsafe)) f |= (uint)EishoCodec.FuncFlags.Unsafe;
-        if (raw.HasFlag(FunctionFlags.UnsafeOnly)) f |= (uint)EishoCodec.FuncFlags.UnsafeOnly;
-        if (raw.HasFlag(FunctionFlags.Const)) f |= (uint)EishoCodec.FuncFlags.Const;
-        if (raw.HasFlag(FunctionFlags.ConstOnly)) f |= (uint)EishoCodec.FuncFlags.ConstOnly;
-        if (raw.HasFlag(FunctionFlags.Extern)) f |= (uint)EishoCodec.FuncFlags.Extern;
-        if (raw.HasFlag(FunctionFlags.Exported)) f |= (uint)EishoCodec.FuncFlags.Exported;
-        if (raw.HasFlag(FunctionFlags.TraitScoped)) f |= (uint)EishoCodec.FuncFlags.TraitScoped;
-        if (raw.HasFlag(FunctionFlags.Intrinsic)) f |= (uint)EishoCodec.FuncFlags.Intrinsic;
-        if (raw.HasFlag(FunctionFlags.Partial)) f |= (uint)EishoCodec.FuncFlags.Partial;
-        if (raw.HasFlag(FunctionFlags.Untagged)) f |= (uint)EishoCodec.FuncFlags.Untagged;
-        if (raw.HasFlag(FunctionFlags.Literal)) f |= (uint)EishoCodec.FuncFlags.Literal;
+        ulong f = (ulong)MapAccessibility(acc);
+        if (raw.HasFlag(FunctionFlags.Static)) f |= (ulong)EishoCodec.FuncFlags.Static;
+        if (raw.HasFlag(FunctionFlags.Virtual)) f |= (ulong)EishoCodec.FuncFlags.Virtual;
+        if (raw.HasFlag(FunctionFlags.Override)) f |= (ulong)EishoCodec.FuncFlags.Override;
+        if (raw.HasFlag(FunctionFlags.Readonly)) f |= (ulong)EishoCodec.FuncFlags.Readonly;
+        if (raw.HasFlag(FunctionFlags.Unsafe)) f |= (ulong)EishoCodec.FuncFlags.Unsafe;
+        if (raw.HasFlag(FunctionFlags.UnsafeOnly)) f |= (ulong)EishoCodec.FuncFlags.UnsafeOnly;
+        if (raw.HasFlag(FunctionFlags.Const)) f |= (ulong)EishoCodec.FuncFlags.Const;
+        if (raw.HasFlag(FunctionFlags.ConstOnly)) f |= (ulong)EishoCodec.FuncFlags.ConstOnly;
+        if (raw.HasFlag(FunctionFlags.Extern)) f |= (ulong)EishoCodec.FuncFlags.Extern;
+        if (raw.HasFlag(FunctionFlags.Exported)) f |= (ulong)EishoCodec.FuncFlags.Exported;
+        if (raw.HasFlag(FunctionFlags.TraitScoped)) f |= (ulong)EishoCodec.FuncFlags.TraitScoped;
+        if (raw.HasFlag(FunctionFlags.Intrinsic)) f |= (ulong)EishoCodec.FuncFlags.Intrinsic;
+        if (raw.HasFlag(FunctionFlags.Partial)) f |= (ulong)EishoCodec.FuncFlags.Partial;
+        if (raw.HasFlag(FunctionFlags.Untagged)) f |= (ulong)EishoCodec.FuncFlags.Untagged;
+        if (raw.HasFlag(FunctionFlags.Literal)) f |= (ulong)EishoCodec.FuncFlags.Literal;
         return (EishoCodec.FuncFlags)f;
     }
 
@@ -1261,6 +1608,7 @@ internal sealed class MetadataLowerer
     private static EishoSpecialFunc MapSpecialFunc(MahoSpecialFunc kind) => kind switch
     {
         MahoSpecialFunc.Literal => EishoSpecialFunc.Literal,
+        MahoSpecialFunc.ModuleInit => EishoSpecialFunc.ModuleInit,
         _ => EishoSpecialFunc.None
     };
 

@@ -52,20 +52,33 @@ public struct ExportedTypeRow
     [FieldOffset(12)] public uint Flags;
 }
 
-/// <summary>Hot 32-byte nominal type row (2 rows per 64-byte cache line).</summary>
+/// <summary>Hot 32-byte nominal type row (2 rows per 64-byte cache line) with unified 64-bit <see cref="PackedFlags"/>.</summary>
 [StructLayout(LayoutKind.Explicit, Size = 32)]
 public struct TypeDefRow
 {
+    public const ulong CommonFlagsMask = 0x0000_FFFF_FFFF_FFFFUL;
+    public const int KindSpecificShift = 48;
+    public const int TypeKindShift = 56;
+
     [FieldOffset(0)] public uint NameStr;
     [FieldOffset(4)] public MetaToken Owner;
-    [FieldOffset(8)] public TypeFlags Flags;
-    [FieldOffset(12)] public TypeKind TypeKind;
-    [FieldOffset(13)] public byte KindFlags;
-    [FieldOffset(14)] public TypeMetaFlags MetaFlags;
+    [FieldOffset(8)] public ulong PackedFlags;
     [FieldOffset(16)] public uint FirstGenericParam;
     [FieldOffset(20)] public uint FirstField;
     [FieldOffset(24)] public uint FirstMethod;
     [FieldOffset(28)] public uint FirstVariant;
+
+    public readonly TypeFlags Flags => (TypeFlags)(PackedFlags & CommonFlagsMask);
+    public readonly byte KindFlags => (byte)((PackedFlags >> KindSpecificShift) & 0xFFUL);
+    public readonly TypeKind TypeKind => (TypeKind)((PackedFlags >> TypeKindShift) & 0xFFUL);
+
+    public static ulong Pack(TypeFlags flags, TypeKind kind, byte kindFlags = 0) =>
+        ((ulong)flags & CommonFlagsMask) |
+        ((ulong)kindFlags << KindSpecificShift) |
+        ((ulong)kind << TypeKindShift);
+
+    public void SetPacked(TypeFlags flags, TypeKind kind, byte kindFlags = 0) =>
+        PackedFlags = Pack(flags, kind, kindFlags);
 }
 
 [StructLayout(LayoutKind.Explicit, Size = 20)]
@@ -78,20 +91,44 @@ public struct AttrDefRow
     [FieldOffset(16)] public uint AllowedTargetsMask;
 }
 
-/// <summary>Hot 32-byte callable row (2 rows per 64-byte cache line).</summary>
+/// <summary>Hot 32-byte callable row (2 rows per 64-byte cache line) with unified 64-bit <see cref="PackedFlags"/>.</summary>
 [StructLayout(LayoutKind.Explicit, Size = 32)]
 public struct FuncDefRow
 {
+    public const ulong CommonFlagsMask = 0x0000_FFFF_FFFF_FFFFUL;
+    public const int KindSpecificShift = 48;
+    public const int CallingConvShift = 52;
+    public const int SpecialKindShift = 56;
+
     [FieldOffset(0)] public uint NameStr;
     [FieldOffset(4)] public MetaToken Owner;
-    [FieldOffset(8)] public FuncFlags Flags;
-    [FieldOffset(12)] public SpecialFunctionKind SpecialKind;
-    [FieldOffset(13)] public CallingConventionKind CallingConvention;
-    [FieldOffset(14)] public FuncMetaFlags MetaFlags;
+    [FieldOffset(8)] public ulong PackedFlags;
     [FieldOffset(16)] public uint SignatureBlob;
     [FieldOffset(20)] public uint FirstGenericParam;
     [FieldOffset(24)] public uint FirstParam;
     [FieldOffset(28)] public uint BodyRow;
+
+    public readonly FuncFlags Flags => (FuncFlags)(PackedFlags & CommonFlagsMask);
+    public readonly byte KindSpecific => (byte)((PackedFlags >> KindSpecificShift) & 0xFUL);
+    public readonly CallingConventionKind CallingConvention => (CallingConventionKind)((PackedFlags >> CallingConvShift) & 0xFUL);
+    public readonly SpecialFunctionKind SpecialKind => (SpecialFunctionKind)((PackedFlags >> SpecialKindShift) & 0xFFUL);
+
+    public static ulong Pack(
+        FuncFlags flags,
+        SpecialFunctionKind specialKind = SpecialFunctionKind.None,
+        CallingConventionKind callingConvention = CallingConventionKind.Default,
+        byte kindSpecific = 0) =>
+        ((ulong)flags & CommonFlagsMask) |
+        (((ulong)kindSpecific & 0xFUL) << KindSpecificShift) |
+        (((ulong)callingConvention & 0xFUL) << CallingConvShift) |
+        ((ulong)specialKind << SpecialKindShift);
+
+    public void SetPacked(
+        FuncFlags flags,
+        SpecialFunctionKind specialKind = SpecialFunctionKind.None,
+        CallingConventionKind callingConvention = CallingConventionKind.Default,
+        byte kindSpecific = 0) =>
+        PackedFlags = Pack(flags, specialKind, callingConvention, kindSpecific);
 }
 
 [StructLayout(LayoutKind.Explicit, Size = 28)]
@@ -99,7 +136,7 @@ public struct PropertyDefRow
 {
     [FieldOffset(0)] public uint NameStr;
     [FieldOffset(4)] public MetaToken Owner;
-    [FieldOffset(8)] public FuncFlags Flags;
+    [FieldOffset(8)] public uint Flags;
     [FieldOffset(12)] public uint TypeBlob;
     [FieldOffset(16)] public MetaToken BackingField;
     [FieldOffset(20)] public MetaToken GetterFunc;

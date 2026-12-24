@@ -18,17 +18,18 @@ public sealed class SymbolDiscoveryTests
 
         ResolutionContext context = new Resolver().Resolve(SyntaxTree.CreateSingleRoot(root));
 
-        FunctionSymbol main = Assert.Single(context.FunctionSymbols);
-        Assert.Equal("Main", main.Name.ToString());
-        Assert.Null(main.Syntax);
+        FunctionSymbol moduleInit = Assert.Single(context.FunctionSymbols);
+        Assert.Equal("<ModuleInit>", moduleInit.Name.ToString());
+        Assert.Equal(SpecialFunctionKind.ModuleInit, moduleInit.SpecialKind);
+        Assert.Null(moduleInit.Syntax);
         Assert.Empty(context.GlobalVariableSymbols);
 
         LocalVariableSymbol scriptValue = Assert.Single(context.LocalVariableSymbols);
         Assert.Equal("scriptValue", scriptValue.Name.ToString());
-        Assert.Equal(ResolutionContext.GetHandle(main), scriptValue.Parent);
-        Assert.Same(scriptValue, Assert.Single(main.LocalVariables));
-        Assert.Same(scriptValue, main[0]);
-        Assert.Same(scriptValue, main[scriptValue.ID]);
+        Assert.Equal(ResolutionContext.GetHandle(moduleInit), scriptValue.Parent);
+        Assert.Same(scriptValue, Assert.Single(moduleInit.LocalVariables));
+        Assert.Same(scriptValue, moduleInit[0]);
+        Assert.Same(scriptValue, moduleInit[scriptValue.ID]);
     }
 
     [Fact]
@@ -50,7 +51,7 @@ public sealed class SymbolDiscoveryTests
             SyntaxTree.CreateSingleRoot(ordinaryRoot, "ordinary.mh")
         ]);
 
-        Assert.Single(context.FunctionSymbols, symbol => symbol.Name.ToString() == "Main" && symbol.Syntax is null);
+        Assert.Single(context.FunctionSymbols, symbol => symbol.SpecialKind == SpecialFunctionKind.ModuleInit && symbol.Syntax is null);
         Assert.Single(context.LocalVariableSymbols, symbol => symbol.Name.ToString() == "scriptValue");
         Assert.Single(context.GlobalVariableSymbols, symbol => symbol.Name.ToString() == "globalValue");
     }

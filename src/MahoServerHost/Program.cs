@@ -243,24 +243,35 @@ public static class MahoServerDaemon
                 foreach (string errMsg in resolvedRefs.Errors)
                     filesList.Add(new CompilerServerFileResult(request.SourcePaths.Length > 0 ? request.SourcePaths[0] : cacheKey, [], errMsg, false));
 
-                if (!string.IsNullOrWhiteSpace(request.EmitMetaPath) && !compilation.HasErrors && resolvedRefs.Errors.Count == 0)
+                bool wantsEmit = !string.IsNullOrWhiteSpace(request.EmitMetaPath) ||
+                                 !string.IsNullOrWhiteSpace(request.EmitIlPath) ||
+                                 !string.IsNullOrWhiteSpace(request.EmitBundlePath);
+                if (wantsEmit && !compilation.HasErrors && resolvedRefs.Errors.Count == 0)
                 {
                     try
                     {
-                        string target = ResolveEmitMetaTargetPath(request.EmitMetaPath, request.ProjectName ?? compilation.ProjectName);
-                        string? dir = Path.GetDirectoryName(target);
-                        if (!string.IsNullOrEmpty(dir))
-                            Directory.CreateDirectory(dir);
+                        string projName = request.ProjectName ?? compilation.ProjectName;
                         var emitOpts = ResolveEishoEmitOptions(request.EmitOptions);
-                        byte[] eimBytes = Maho.Lowering.Lowerer.LowerToMetadataBytes(compilation, emitOpts);
-                        File.WriteAllBytes(target, eimBytes);
+                        if (!string.IsNullOrWhiteSpace(request.EmitIlPath))
+                            emitOpts = emitOpts with { SplitIl = true };
+                        if (!string.IsNullOrWhiteSpace(request.EmitBundlePath))
+                            emitOpts = emitOpts with { EmitMode = EishoCodec.EishoEmitMode.Bundle };
+
+                        var lowered = Maho.Lowering.Lowerer.Lower(compilation, emitOpts);
+
+                        if (!string.IsNullOrWhiteSpace(request.EmitMetaPath))
+                            WriteEmitArtifact(request.EmitMetaPath, projName, EishoCodec.EishoFormat.MetadataExtension, lowered.MetadataBytes);
+                        if (!string.IsNullOrWhiteSpace(request.EmitIlPath) && lowered.IlBytes is not null)
+                            WriteEmitArtifact(request.EmitIlPath, projName, EishoCodec.EishoFormat.IlExtension, lowered.IlBytes);
+                        if (!string.IsNullOrWhiteSpace(request.EmitBundlePath) && lowered.BundleBytes is not null)
+                            WriteEmitArtifact(request.EmitBundlePath, projName, EishoCodec.EishoFormat.BundleExtension, lowered.BundleBytes);
                     }
                     catch (Exception emitEx)
                     {
                         filesList.Add(new CompilerServerFileResult(
                             request.SourcePaths.Length > 0 ? request.SourcePaths[0] : cacheKey,
                             [],
-                            $"Failed to emit Eisho metadata to '{request.EmitMetaPath}': {emitEx.Message}",
+                            $"Failed to emit Eisho output: {emitEx.Message}",
                             false));
                     }
                 }
@@ -440,7 +451,16 @@ public static class MahoServerDaemon
         };
     }
 
-    private static string ResolveEmitMetaTargetPath(string rawPath, string projectName)
+    private static void WriteEmitArtifact(string rawPath, string projectName, string defaultExtension, byte[] bytes)
+    {
+        string target = ResolveEmitTargetPath(rawPath, projectName, defaultExtension);
+        string? dir = Path.GetDirectoryName(target);
+        if (!string.IsNullOrEmpty(dir))
+            Directory.CreateDirectory(dir);
+        File.WriteAllBytes(target, bytes);
+    }
+
+    private static string ResolveEmitTargetPath(string rawPath, string projectName, string defaultExtension)
     {
         string full = Path.GetFullPath(rawPath);
         bool looksLikeDir = Directory.Exists(full)
@@ -452,7 +472,7 @@ public static class MahoServerDaemon
         if (looksLikeDir)
         {
             string safeName = string.IsNullOrWhiteSpace(projectName) ? "module" : projectName;
-            return Path.Combine(full, safeName + EishoCodec.EishoFormat.MetadataExtension);
+            return Path.Combine(full, safeName + defaultExtension);
         }
         return full;
     }

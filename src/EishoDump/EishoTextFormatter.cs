@@ -1,10 +1,12 @@
 using System;
+using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.IO;
 using System.Text;
 using EishoCodec;
 using EishoCodec.Container;
 using EishoCodec.Heaps;
+using EishoCodec.IL;
 using EishoCodec.Tables;
 
 namespace EishoDump;
@@ -16,12 +18,14 @@ public sealed class EishoDumpOptions
     public bool ShowStrings { get; set; }
     public bool ShowUserStrings { get; set; }
     public bool ShowBlobs { get; set; }
+    public bool ShowIl { get; set; }
+    public bool RawTokens { get; set; }
     public bool Verify { get; set; }
     public string? TableFilter { get; set; }
     public bool Json { get; set; }
 
     public bool HasExplicitSectionFilter =>
-        ShowHeader || ShowSections || ShowStrings || ShowUserStrings || ShowBlobs || TableFilter is not null;
+        ShowHeader || ShowSections || ShowStrings || ShowUserStrings || ShowBlobs || ShowIl || TableFilter is not null;
 }
 
 /// <summary>Renders Eisho metadata images and containers as aligned human-readable tables or JSON.</summary>
@@ -115,7 +119,11 @@ public static class EishoTextFormatter
     }
 
     public static string FormatContainer(ContainerReader container, EishoDumpOptions options, string label = "container")
+        => FormatContainer(container, options, label, out _);
+
+    public static string FormatContainer(ContainerReader container, EishoDumpOptions options, string label, out bool hasVerificationErrors)
     {
+        hasVerificationErrors = false;
         var sb = new StringBuilder();
         var h = container.Header;
         if (!options.Json)
@@ -160,7 +168,25 @@ public static class EishoTextFormatter
         if (container.TryGetSection(EishoFormat.SectionMeta, out var metaBytes))
         {
             var reader = new EishoReader(metaBytes.ToArray());
+            if (options.Verify && reader.Validate().Count > 0)
+                hasVerificationErrors = true;
             sb.Append(FormatMetadata(reader, options, $"{label}:META"));
+            if ((options.ShowIl || !options.HasExplicitSectionFilter) &&
+                !options.Json &&
+                container.TryGetSection(EishoFormat.SectionIl, out var ilBytes) &&
+                ilBytes.Length > 0 &&
+                reader.HasTable(TableId.FunctionBody))
+            {
+                if (AppendIlDisassembly(sb, reader, ilBytes, options.RawTokens, options.Verify) > 0 && options.Verify)
+                    hasVerificationErrors = true;
+            }
+        }
+        else if (container.TryGetSection(EishoFormat.SectionIl, out var standaloneIlBytes) &&
+                 !options.Json &&
+                 (options.ShowIl || !options.HasExplicitSectionFilter))
+        {
+            if (AppendRawIlDisassembly(sb, standaloneIlBytes, options.Verify) > 0 && options.Verify)
+                hasVerificationErrors = true;
         }
         else if (options.Json)
         {
@@ -168,6 +194,131 @@ public static class EishoTextFormatter
         }
 
         return sb.ToString();
+    }
+
+    private static int AppendIlDisassembly(StringBuilder sb, EishoReader r, ReadOnlySpan<byte> ilBytes, bool rawTokens, bool verify)
+    {
+        int errorCount = 0;
+        sb.AppendLine("=== IL (#IL) ===");
+        ulong concreteEnd = r.ModuleDefs.Length > 0 ? r.ModuleDefs[0].ConcreteIlEnd : (ulong)ilBytes.Length;
+        string ResolveToken(MetaToken tok)
+        {
+            if (tok.IsNull) return "Null";
+            if (tok.Table == TableId.TypeDef && tok.Row < r.TypeDefs.Length)
+                return r.Strings.GetString(r.TypeDefs[(int)tok.Row].NameStr);
+            if (tok.Table == TableId.FuncDef && tok.Row < r.FuncDefs.Length)
+                return r.Strings.GetString(r.FuncDefs[(int)tok.Row].NameStr);
+            if (tok.Table == TableId.FieldDef && tok.Row < r.FieldDefs.Length)
+                return r.Strings.GetString(r.FieldDefs[(int)tok.Row].NameStr);
+            if (tok.Table == TableId.VariantDef && tok.Row < r.VariantDefs.Length)
+                return r.Strings.GetString(r.VariantDefs[(int)tok.Row].NameStr);
+            if (tok.Table == TableId.FuncInst && tok.Row < r.FuncInsts.Length)
+                return r.Strings.GetString(r.FuncInsts[(int)tok.Row].MangledNameStr);
+            if (tok.Table == TableId.TypeInst && tok.Row < r.TypeInsts.Length)
+                return r.Strings.GetString(r.TypeInsts[(int)tok.Row].MangledNameStr);
+            return tok.ToNamedString();
+        }
+
+        if (r.HasTable(TableId.FuncDef))
+        {
+            for (int i = 0; i < r.FuncDefs.Length; i++)
+            {
+                var fd = r.FuncDefs[i];
+                if (fd.BodyRow == EishoFormat.NoneIndex || fd.BodyRow >= r.FunctionBodies.Length)
+                    continue;
+                var fb = r.FunctionBodies[(int)fd.BodyRow];
+                if (fb.IlLength == 0 || fb.IlOffset + fb.IlLength > (ulong)ilBytes.Length)
+                    continue;
+                var slice = ilBytes.Slice((int)fb.IlOffset, (int)fb.IlLength);
+                var body = EilReader.Decode(slice);
+                string fnName = r.Strings.GetString(fd.NameStr);
+                sb.Append(EilTextFormatter.FormatBody(body, fnName, ResolveToken, off => r.UserStrings.GetString(off), rawTokens));
+                if (verify)
+                {
+                    bool isConcrete = fb.IlOffset < concreteEnd;
+                    var errs = EilVerifier.Verify(body, isConcrete);
+                    foreach (var err in errs)
+                    {
+                        sb.AppendLine($"  [IL-VERIFY ERROR] {err}");
+                        errorCount++;
+                    }
+                }
+                sb.AppendLine();
+            }
+        }
+        return errorCount;
+    }
+
+    private static int AppendRawIlDisassembly(StringBuilder sb, ReadOnlySpan<byte> ilBytes, bool verify)
+    {
+        sb.AppendLine("=== IL (#IL, standalone) ===");
+        int errorCount = 0;
+        int pos = 0;
+        int bodyIndex = 0;
+        while (pos < ilBytes.Length)
+        {
+            pos = EishoFormat.AlignUp(pos, 4);
+            if (pos + EilBodyHeader.ByteSize > ilBytes.Length)
+                break;
+
+            // Skip 4-byte zero padding introduced when ConcreteIlEnd aligns up to 8 bytes.
+            ushort version = BinaryPrimitives.ReadUInt16LittleEndian(ilBytes.Slice(pos, 2));
+            if (version == 0)
+            {
+                pos += 4;
+                continue;
+            }
+
+            EilBody body;
+            int bytesRead;
+            try
+            {
+                body = EilReader.Decode(ilBytes[pos..], out bytesRead);
+            }
+            catch (InvalidDataException ex)
+            {
+                sb.AppendLine($"  [IL-DECODE ERROR @ 0x{pos:X}] {ex.Message}");
+                errorCount++;
+                break;
+            }
+
+            if (bytesRead <= 0)
+            {
+                sb.AppendLine($"  [IL-DECODE ERROR @ 0x{pos:X}] zero-length EIL body");
+                errorCount++;
+                break;
+            }
+
+            bool isOpen = body.Header.Flags.HasFlag(EilBodyFlags.IsOpenGeneric);
+            string kind = isOpen ? "open-generic" : "concrete";
+            sb.Append(EilTextFormatter.FormatBody(body, $"body[{bodyIndex}]@0x{pos:X} ({kind})", tokenResolver: null, userStringResolver: null, rawTokens: true));
+            if (verify)
+            {
+                var errs = EilVerifier.Verify(body, isConcrete: !isOpen);
+                foreach (var err in errs)
+                {
+                    sb.AppendLine($"  [IL-VERIFY ERROR] {err}");
+                    errorCount++;
+                }
+            }
+            sb.AppendLine();
+            pos += bytesRead;
+            bodyIndex++;
+        }
+
+        if (bodyIndex == 0 && errorCount == 0)
+            sb.AppendLine("(empty)");
+
+        if (verify)
+        {
+            sb.AppendLine("=== IL Verification ===");
+            sb.AppendLine(errorCount == 0
+                ? $"OK — {bodyIndex} body(s) decoded and verified."
+                : $"FAILED — {errorCount} error(s) across {bodyIndex} body(s).");
+            sb.AppendLine();
+        }
+
+        return errorCount;
     }
 
     public static string FormatNativeBinary(ReadOnlySpan<byte> image, EishoDumpOptions options, string label = "native")
@@ -259,14 +410,14 @@ public static class EishoTextFormatter
                     t.Owner.ToNamedString(),
                     t.TypeKind.ToString(),
                     $"{FlagHelpers.GetAccessibility((uint)t.Flags)}, {t.Flags & ~TypeFlags.AccessibilityMask}",
-                    t.MetaFlags.ToString(),
+                    t.KindFlags == 0 ? "-" : $"0x{t.KindFlags:X2}",
                     $"[{t.FirstGenericParam}..{n.FirstGenericParam})",
                     $"[{t.FirstField}..{n.FirstField})",
                     $"[{t.FirstMethod}..{n.FirstMethod})",
                     $"[{t.FirstVariant}..{n.FirstVariant})"
                 ]);
             }
-            AppendSectionTable(sb, r, TableId.TypeDef, ["Token", "Name", "Owner", "Kind", "Flags", "Meta", "GParams", "Fields", "Methods", "Variants"], rows);
+            AppendSectionTable(sb, r, TableId.TypeDef, ["Token", "Name", "Owner", "Kind", "Flags", "KindFlags", "GParams", "Fields", "Methods", "Variants"], rows);
         }
 
         if (r.HasTable(TableId.FuncDef) && Matches(TableId.FuncDef))
@@ -283,13 +434,13 @@ public static class EishoTextFormatter
                     f.Owner.ToNamedString(),
                     f.SpecialKind.ToString(),
                     f.CallingConvention.ToString(),
-                    f.MetaFlags.ToString(),
+                    $"{FlagHelpers.GetAccessibility((uint)f.Flags)}, {f.Flags & ~FuncFlags.AccessibilityMask}",
                     Sig(f.SignatureBlob),
                     $"[{f.FirstParam}..{n.FirstParam})",
                     f.BodyRow == EishoFormat.NoneIndex ? "-" : f.BodyRow.ToString()
                 ]);
             }
-            AppendSectionTable(sb, r, TableId.FuncDef, ["Token", "Name", "Owner", "Special", "Abi", "Meta", "Signature", "Params", "Body"], rows);
+            AppendSectionTable(sb, r, TableId.FuncDef, ["Token", "Name", "Owner", "Special", "Abi", "Flags", "Signature", "Params", "Body"], rows);
         }
 
         if (r.HasTable(TableId.FieldDef) && Matches(TableId.FieldDef))

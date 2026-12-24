@@ -105,30 +105,51 @@ public enum TypeKind : byte
     Enum = 5
 }
 
-/// <summary>Common flags stored in <c>TypeDefRow.Flags</c> (bits 0..1 reserved for <see cref="Accessibility"/>).</summary>
+/// <summary>
+/// Common type flags packed into bits <c>0..47</c> of <c>TypeDefRow.PackedFlags</c>
+/// (bits <c>48..55</c> = <c>KindSpecific</c>, bits <c>56..63</c> = <see cref="TypeKind"/>).
+/// Identical bit positions across all <see cref="TypeKind"/> values.
+/// </summary>
 [Flags]
-public enum TypeFlags : uint
+public enum TypeFlags : ulong
 {
     None = 0,
-    AccessibilityMask = 0x3u,
-    Static = 1u << 2,
-    Sealed = 1u << 3,
-    Readonly = 1u << 4,
-    Unsafe = 1u << 5,
-    Intrinsic = 1u << 6,
-    Partial = 1u << 7,
-    Closed = 1u << 8,
-    NonInherit = 1u << 9,
-    Const = 1u << 10,
-    ConstOnly = 1u << 11,
-    Managed = 1u << 12,
-    IsCopy = 1u << 13,
-    IsMove = 1u << 14,
-    IsTriviallyDrop = 1u << 15,
-    IsUnsized = 1u << 16,
-    IsBlittable = 1u << 17,
-    IsReprC = 1u << 18,
-    IsExported = 1u << 19
+    AccessibilityMask = 0x3UL,
+    Static = 1UL << 2,
+    Sealed = 1UL << 3,
+    Readonly = 1UL << 4,
+    Unsafe = 1UL << 5,
+    Intrinsic = 1UL << 6,
+    Partial = 1UL << 7,
+    Closed = 1UL << 8,
+    NonInherit = 1UL << 9,
+    Const = 1UL << 10,
+    ConstOnly = 1UL << 11,
+    Managed = 1UL << 12,
+    IsCopy = 1UL << 13,
+    IsMove = 1UL << 14,
+    IsTriviallyCopy = 1UL << 15,
+    IsTriviallyMove = 1UL << 16,
+    IsTriviallyDrop = 1UL << 17,
+    HasImplicitAddrOf = 1UL << 18,
+    HasCustomNew = 1UL << 19,
+    IsUnsized = 1UL << 20,
+    IsExported = 1UL << 21,
+    IsGenericDef = 1UL << 22,
+    HasGenericFields = 1UL << 23,
+    IsMacroGenerated = 1UL << 24,
+    HasBaseClause = 1UL << 25,
+    HasLinearizedBases = 1UL << 26,
+    HasProperties = 1UL << 27,
+    HasNestedTypes = 1UL << 28,
+    HasLayout = 1UL << 29,
+    HasVTable = 1UL << 30,
+    HasCustomAttrs = 1UL << 31,
+    HasGenericConstraints = 1UL << 32,
+    // Compatibility aliases for layout flags stored in KindSpecific (kept readable during transition)
+    IsBlittable = 1UL << 33,
+    IsReprC = 1UL << 34,
+    IsClosureEnv = 1UL << 35
 }
 
 public enum DiscriminantPrim : byte
@@ -151,53 +172,87 @@ public enum DiscriminantPrim : byte
     CustomBlob = 15
 }
 
+/// <summary>Per-kind flags stored in <c>TypeDefRow.PackedFlags</c> bits <c>48..55</c> (interpreted strictly by <see cref="TypeKind"/>).</summary>
 [Flags]
-public enum TypeMetaFlags : ushort
+public enum StructKindFlags : byte
 {
     None = 0,
-    IsGenericDef = 1 << 0,
-    HasGenericFields = 1 << 1,
+    IsReprC = 1 << 0,
+    IsBlittable = 1 << 1,
     IsClosureEnv = 1 << 2,
-    IsMacroGenerated = 1 << 3,
-    HasBaseClause = 1 << 4,
-    HasLinearizedBases = 1 << 5,
-    HasProperties = 1 << 6,
-    HasNestedTypes = 1 << 7,
-    HasLayout = 1 << 8,
-    HasVTable = 1 << 9,
-    HasCustomAttrs = 1 << 10,
-    HasIntrinsic = 1 << 11,
-    HasGenericConstraints = 1 << 12
+    IsPacked = 1 << 3
 }
 
-/// <summary>Common flags stored in <c>FuncDefRow.Flags</c> (bits 0..1 reserved for <see cref="Accessibility"/>).</summary>
 [Flags]
-public enum FuncFlags : uint
+public enum ClassKindFlags : byte
 {
     None = 0,
-    AccessibilityMask = 0x3u,
-    Static = 1u << 2,
-    Virtual = 1u << 3,
-    Override = 1u << 4,
-    Abstract = 1u << 5,
-    Readonly = 1u << 6,
-    Unsafe = 1u << 7,
-    UnsafeOnly = 1u << 8,
-    Const = 1u << 9,
-    ConstOnly = 1u << 10,
-    Extern = 1u << 11,
-    Exported = 1u << 12,
-    TraitScoped = 1u << 13,
-    Intrinsic = 1u << 14,
-    Partial = 1u << 15,
-    Untagged = 1u << 16,
-    Literal = 1u << 17,
-    NoReturn = 1u << 18,
-    VarArgs = 1u << 19,
-    AlwaysInline = 1u << 20,
-    NoInline = 1u << 21,
-    Cold = 1u << 22,
-    AsyncOrGen = 1u << 23
+    IsAbstract = 1 << 0,
+    HasFinalizer = 1 << 1,
+    HasVirtualMethods = 1 << 2
+}
+
+[Flags]
+public enum TraitKindFlags : byte
+{
+    None = 0,
+    IsObjectSafe = 1 << 0,
+    IsMarker = 1 << 1,
+    IsUnsealed = 1 << 2
+}
+
+[Flags]
+public enum AttrKindFlags : byte
+{
+    None = 0,
+    Repeatable = 1 << 0,
+    Inherited = 1 << 1,
+    ModuleLevel = 1 << 2,
+    CompileTimeOnly = 1 << 3
+}
+
+/// <summary>
+/// Common callable flags packed into bits <c>0..47</c> of <c>FuncDefRow.PackedFlags</c>
+/// (bits <c>48..51</c> = <c>KindSpecific</c>, bits <c>52..55</c> = <see cref="CallingConventionKind"/>,
+/// bits <c>56..63</c> = <see cref="SpecialFunctionKind"/>).
+/// </summary>
+[Flags]
+public enum FuncFlags : ulong
+{
+    None = 0,
+    AccessibilityMask = 0x3UL,
+    Static = 1UL << 2,
+    Virtual = 1UL << 3,
+    Override = 1UL << 4,
+    Abstract = 1UL << 5,
+    Readonly = 1UL << 6,
+    Unsafe = 1UL << 7,
+    UnsafeOnly = 1UL << 8,
+    Const = 1UL << 9,
+    ConstOnly = 1UL << 10,
+    Extern = 1UL << 11,
+    Exported = 1UL << 12,
+    TraitScoped = 1UL << 13,
+    Intrinsic = 1UL << 14,
+    Partial = 1UL << 15,
+    Untagged = 1UL << 16,
+    Literal = 1UL << 17,
+    NoReturn = 1UL << 18,
+    VarArgs = 1UL << 19,
+    AlwaysInline = 1UL << 20,
+    NoInline = 1UL << 21,
+    Cold = 1UL << 22,
+    AsyncOrGen = 1UL << 23,
+    IsGenericDef = 1UL << 24,
+    HasBody = 1UL << 25,
+    IsOpenGenericBody = 1UL << 26,
+    HasCustomAttrs = 1UL << 27,
+    UsesManaged = 1UL << 28,
+    HasOwnershipSummary = 1UL << 29,
+    HasDispatchInfo = 1UL << 30,
+    HasGenericConstraints = 1UL << 31,
+    HasExceptionClauses = 1UL << 32,
+    IsMacroGenerated = 1UL << 33
 }
 
 public enum SpecialFunctionKind : byte
@@ -211,7 +266,10 @@ public enum SpecialFunctionKind : byte
     Operator = 6,
     Lambda = 7,
     DropGlue = 8,
-    Thunk = 9
+    Thunk = 9,
+    CopyGlue = 10,
+    MoveGlue = 11,
+    ModuleInit = 12
 }
 
 public enum CallingConventionKind : byte
@@ -223,22 +281,6 @@ public enum CallingConventionKind : byte
     SysV64 = 4,
     Win64 = 5,
     VectorCall = 6
-}
-
-[Flags]
-public enum FuncMetaFlags : ushort
-{
-    None = 0,
-    IsGenericDef = 1 << 0,
-    HasBody = 1 << 1,
-    IsOpenGenericBody = 1 << 2,
-    HasCustomAttrs = 1 << 3,
-    HasIntrinsic = 1 << 4,
-    HasOwnershipSummary = 1 << 5,
-    HasDispatchInfo = 1 << 6,
-    HasGenericConstraints = 1 << 7,
-    HasExceptionClauses = 1 << 8,
-    IsMacroGenerated = 1 << 9
 }
 
 /// <summary>Packed flags for <c>FieldDefRow</c>, <c>ParamDefRow</c>, <c>ConstDefRow</c>, and <c>GlobalDefRow</c>.</summary>
@@ -283,8 +325,7 @@ public enum AttrFlags : uint
     ModuleLevel = 1u << 6,
     CompileTimeOnly = 1u << 7,
     HasCustomAttrs = 1u << 8,
-    HasIntrinsic = 1u << 9,
-    IsMacroGenerated = 1u << 10
+    IsMacroGenerated = 1u << 9
 }
 
 public enum ReceiverKind : byte

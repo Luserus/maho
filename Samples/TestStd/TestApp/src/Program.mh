@@ -8,8 +8,6 @@ using Std.Text;
 using Std.IO;
 using Std.Macros;
 
-// TODO: Fix using declarations works but not explicit Std.IO.Console.WriteLine()
-
 public trait Measurable
 {
     func Metric(this&) -> Int32;
@@ -73,6 +71,6 @@ public func RunDemo() -> Int32
 let exprText: Str& = $Stringify(RunDemo());
 let filePath: Str& = $File();
 let lineNum: Int32 = $Line();
-Console.WriteLine(filePath);
-Console.WriteLine(exprText);
+Std.IO.Console.WriteLine(filePath);
+IO.Console.WriteLine(exprText);
 let finalResult: Int32 = RunDemo();

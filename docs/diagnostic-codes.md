@@ -263,7 +263,7 @@ Complete registry of active compiler diagnostic codes (`MHxxxx`) emitted by `src
 
 ---
 
-## 8. Editor Hints (`MH4001`–`MH4002`)
+## 8. Editor Hints (`MH4001`–`MH4003`)
 
 Emitted with `Hint` severity (LSP severity `4`, `DiagnosticTag.Unnecessary`); omitted from CLI text/pretty output.
 
@@ -271,6 +271,7 @@ Emitted with `Hint` severity (LSP severity `4`, `DiagnosticTag.Unnecessary`); om
 | :--- | :--- |
 | `MH4001` | Unused parameter can be removed (excluding `_`-prefixed, receiver, `[Export]`, override, and trait methods). |
 | `MH4002` | Unnecessary pure initialization overwritten before read. |
+| `MH4003` | Name can be simplified (redundant namespace qualifier prefix in expression or type position). |
 
 ---
 

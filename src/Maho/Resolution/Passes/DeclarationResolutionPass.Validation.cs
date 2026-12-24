@@ -1145,6 +1145,17 @@ internal sealed partial class DeclarationResolutionPass
         {
             context.EntryPoint = ResolutionContext.GetHandle(validMainCandidates[0]);
         }
+        else if (validMainCandidates.Count == 0)
+        {
+            foreach (var fn in context.FunctionSymbols)
+            {
+                if (fn.SpecialKind == SpecialFunctionKind.ModuleInit && fn.Syntax is null)
+                {
+                    context.EntryPoint = ResolutionContext.GetHandle(fn);
+                    break;
+                }
+            }
+        }
         else if (validMainCandidates.Count > 1)
         {
             var entryFileOption = context.Options.EntryFile;

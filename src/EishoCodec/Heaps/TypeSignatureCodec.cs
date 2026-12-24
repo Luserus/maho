@@ -5,32 +5,14 @@ using System.Text;
 
 namespace EishoCodec.Heaps;
 
-/// <summary>Single-byte tags used inside <c>#Blobs</c> type signatures (see specification Section 8).</summary>
+/// <summary>
+/// Single-byte tags used inside <c>#Blobs</c> type signatures.
+/// All concrete/intrinsic types (including <c>Tuple&lt;&gt;</c>, <c>Never</c>, <c>bool</c>, and scalars)
+/// are encoded strictly as <see cref="Nominal"/> metadata table tokens.
+/// </summary>
 public enum TypeSigTag : byte
 {
     End = 0x00,
-    Unit = 0x01,
-    Never = 0x02,
-
-    Bool = 0x03,
-    I8 = 0x04,
-    U8 = 0x05,
-    I16 = 0x06,
-    U16 = 0x07,
-    I32 = 0x08,
-    U32 = 0x09,
-    I64 = 0x0A,
-    U64 = 0x0B,
-    I128 = 0x0C,
-    U128 = 0x0D,
-    ISize = 0x0E,
-    USize = 0x0F,
-    F16 = 0x10,
-    F32 = 0x11,
-    F64 = 0x12,
-    Char = 0x13,
-    Str = 0x14,
-    Object = 0x15,
 
     Nominal = 0x20,
     TypeVar = 0x21,
@@ -68,14 +50,6 @@ public sealed class TypeSignatureEncoder
     public void Clear() => buffer.Clear();
     public byte[] ToBytes() => [.. buffer];
     public ReadOnlySpan<byte> AsSpan() => System.Runtime.InteropServices.CollectionsMarshal.AsSpan(buffer);
-
-    public TypeSignatureEncoder Primitive(TypeSigTag tag)
-    {
-        if (tag is < TypeSigTag.Unit or > TypeSigTag.Object)
-            throw new ArgumentOutOfRangeException(nameof(tag), tag, "Expected primitive or Unit/Never tag.");
-        buffer.Add((byte)tag);
-        return this;
-    }
 
     public TypeSignatureEncoder Nominal(MetaToken token)
     {
@@ -331,27 +305,6 @@ public static class TypeSignatureFormatter
         var tag = (TypeSigTag)sig[pos++];
         switch (tag)
         {
-            case TypeSigTag.Unit: sb.Append("()"); break;
-            case TypeSigTag.Never: sb.Append("never"); break;
-            case TypeSigTag.Bool: sb.Append("bool"); break;
-            case TypeSigTag.I8: sb.Append("i8"); break;
-            case TypeSigTag.U8: sb.Append("u8"); break;
-            case TypeSigTag.I16: sb.Append("i16"); break;
-            case TypeSigTag.U16: sb.Append("u16"); break;
-            case TypeSigTag.I32: sb.Append("i32"); break;
-            case TypeSigTag.U32: sb.Append("u32"); break;
-            case TypeSigTag.I64: sb.Append("i64"); break;
-            case TypeSigTag.U64: sb.Append("u64"); break;
-            case TypeSigTag.I128: sb.Append("i128"); break;
-            case TypeSigTag.U128: sb.Append("u128"); break;
-            case TypeSigTag.ISize: sb.Append("isize"); break;
-            case TypeSigTag.USize: sb.Append("usize"); break;
-            case TypeSigTag.F16: sb.Append("f16"); break;
-            case TypeSigTag.F32: sb.Append("f32"); break;
-            case TypeSigTag.F64: sb.Append("f64"); break;
-            case TypeSigTag.Char: sb.Append("char"); break;
-            case TypeSigTag.Str: sb.Append("str"); break;
-            case TypeSigTag.Object: sb.Append("object"); break;
             case TypeSigTag.Self: sb.Append("Self"); break;
 
             case TypeSigTag.Nominal:
