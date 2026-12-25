@@ -849,6 +849,38 @@ public sealed class SdkInstallBootstrapTests
                 int confirmIdx = outText.IndexOf("This command is destructive and will remove Miryo, Maho, and Eisho", StringComparison.Ordinal);
                 Assert.True(miryoEnvIdx >= 0 && eishoWarnIdx > miryoEnvIdx && eishoPurgeIdx > eishoWarnIdx && eishoEnvIdx > eishoPurgeIdx && confirmIdx > eishoEnvIdx);
             }
+
+            // 6. On Unix, relative symlink shims (including ones that dangle once maho/tools is deleted) must all be removed.
+            if (!OperatingSystem.IsWindows())
+            {
+                Directory.CreateDirectory(Path.Combine(mahoDir, "tools", "v0.3"));
+                Directory.CreateDirectory(Path.Combine(mahoDir, "server"));
+                Directory.CreateDirectory(miryoBinDir);
+                Directory.CreateDirectory(shimsDir);
+                File.WriteAllText(Path.Combine(mahoDir, "tools", "v0.3", "mahoc"), "bin");
+                File.WriteAllText(Path.Combine(mahoDir, "tools", "v0.3", "maho-server"), "bin");
+                File.WriteAllText(Path.Combine(mahoDir, "server", "server-manager"), "bin");
+                File.WriteAllText(fakeMiryoExe, "miryo-bin");
+                File.WriteAllText(Path.Combine(miryoBinDir, "miryo-update"), "upd");
+                File.WriteAllText(Path.Combine(miryoBinDir, "manifest.json"), "{}");
+                File.WriteAllText(cfgPath, $"[toolchain]\ntoolchain_root = \"{mahoDir.Replace("\\", "\\\\")}\"\n");
+
+                File.CreateSymbolicLink(Path.Combine(shimsDir, "mahoc"), "../maho/tools/v0.3/mahoc");
+                File.CreateSymbolicLink(Path.Combine(shimsDir, "maho-server"), "../maho/tools/v0.3/maho-server");
+                File.CreateSymbolicLink(Path.Combine(shimsDir, "server-manager"), "../maho/server/server-manager");
+                File.CreateSymbolicLink(Path.Combine(shimsDir, "miryo"), "../miryo/miryo");
+                File.CreateSymbolicLink(Path.Combine(shimsDir, "miryo-update"), "../miryo/miryo-update");
+
+                using var stdin = new StringReader("y\n\n");
+                using var stdout = new StringWriter();
+                using var stderr = new StringWriter();
+                var inv = new MiryoInvocation("uninstall", new Dictionary<string, string>(), [$"--config={cfgPath}", "--color=never"], "0.3", "never");
+                Assert.Equal(0, MiryoCommandLine.ExecuteUninstall(inv, new LocalToolchainManager(), stdout, stderr, stdin: stdin, homeDirOverride: fakeHome, currentExeOverride: fakeMiryoExe));
+                Assert.False(Directory.Exists(shimsDir));
+                Assert.False(Directory.Exists(mahoDir));
+                Assert.False(Directory.Exists(miryoBinDir));
+                Assert.False(Directory.Exists(miryoHome));
+            }
         }
         finally
         {
@@ -1264,7 +1296,9 @@ public sealed class SdkInstallBootstrapTests
                 Assert.DoesNotContain("Moved Miryo to", stdout.ToString());
             }
 
-            // 2. When already in ~/.miryo (even without miryo.config), init skips the move prompt completely.
+            // 2. Extracted release archive dir (miryo + miryo-update + manifest.json, NO miryo.config) is NOT yet installed.
+            File.WriteAllText(Path.Combine(downloadDir, "miryo-update" + exeExt), "upd");
+            File.WriteAllText(Path.Combine(downloadDir, "manifest.json"), "{}");
             Assert.False(MiryoBootstrap.IsAlreadyInValidMiryoLocation(downloadDir, fakeHome));
             Assert.True(MiryoBootstrap.IsAlreadyInValidMiryoLocation(canonicalMiryoDir, fakeHome));
 

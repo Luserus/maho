@@ -147,13 +147,22 @@ public static class MiryoBootstrap
         return DefaultConfigUrl;
     }
 
-    /// <summary>Returns Miryo's own root directory (the directory containing the running <c>miryo</c> binary).</summary>
+    /// <summary>Returns Miryo's own root directory (the directory containing the real <c>miryo</c> binary, following symlinks).</summary>
     public static string GetMiryoInstallDirectory()
     {
         string? procPath = Environment.ProcessPath;
         if (!string.IsNullOrWhiteSpace(procPath))
         {
-            string? dir = Path.GetDirectoryName(Path.GetFullPath(procPath));
+            string fullProc = Path.GetFullPath(procPath);
+            try
+            {
+                var target = File.ResolveLinkTarget(fullProc, returnFinalTarget: true);
+                if (target is not null)
+                    fullProc = target.FullName;
+            }
+            catch { }
+
+            string? dir = Path.GetDirectoryName(fullProc);
             if (!string.IsNullOrWhiteSpace(dir))
                 return dir;
         }
@@ -201,7 +210,9 @@ public static class MiryoBootstrap
 
     /// <summary>
     /// Returns <see langword="true"/> if <paramref name="miryoDir"/> is already inside the canonical Miryo home
-    /// (e.g., <c>~/.miryo</c> / <c>~/.miryo/miryo</c>) or already contains companion Miryo install files.
+    /// (e.g., <c>~/.miryo</c> / <c>~/.miryo/miryo</c>) or already contains an initialized <c>miryo.config</c>.
+    /// Extracted release archives that only contain <c>miryo-update</c> / <c>manifest.json</c> return <see langword="false"/>
+    /// so <c>miryo init</c> still prompts to relocate into <c>~/.miryo</c>.
     /// </summary>
     public static bool IsAlreadyInValidMiryoLocation(string miryoDir, string? homeDirOverride = null)
     {
@@ -219,10 +230,7 @@ public static class MiryoBootstrap
             return true;
 
         return File.Exists(Path.Combine(fullDir, "miryo.config")) ||
-               File.Exists(Path.Combine(fullDir, "miryo", "miryo.config")) ||
-               File.Exists(Path.Combine(fullDir, "manifest.json")) ||
-               File.Exists(Path.Combine(fullDir, "miryo-update")) ||
-               File.Exists(Path.Combine(fullDir, "miryo-update.exe"));
+               File.Exists(Path.Combine(fullDir, "miryo", "miryo.config"));
     }
 
     /// <summary>Returns the default unified Miryo/Maho home directory (<c>~/.miryo</c> / <c>%LOCALAPPDATA%\Miryo</c>).</summary>
@@ -526,13 +534,15 @@ public static class MiryoBootstrap
         }
 
         // Remove Maho tool shims from unified shims/ without removing miryo/miryo-update shims.
+        // Note: use FileOrSymlinkExists because deleting maho/tools first turns Unix shims into dangling symlinks,
+        // for which File.Exists() returns false.
         string shimsDir = MahoPaths.GetShimsDir(fullRoot);
         if (Directory.Exists(shimsDir))
         {
             foreach (string shimName in new[] { "mahoc", "mahoc.cmd", "maho-server", "maho-server.cmd", "server-manager", "server-manager.cmd" })
             {
                 string shimPath = Path.Combine(shimsDir, shimName);
-                if (!File.Exists(shimPath))
+                if (!FileOrSymlinkExists(shimPath))
                     continue;
                 try
                 {
@@ -658,7 +668,7 @@ public static class MiryoBootstrap
             foreach (string shimName in new[] { "miryo", "miryo.cmd", "miryo-update", "miryo-update.cmd" })
             {
                 string shimPath = Path.Combine(shimsDir, shimName);
-                if (File.Exists(shimPath))
+                if (FileOrSymlinkExists(shimPath))
                     candidates.Add(shimPath);
             }
         }
@@ -693,6 +703,20 @@ public static class MiryoBootstrap
 
         bool removedDir = TryDeleteIfEmpty(homeRoot, removed);
         return new MiryoCleanupResult(removed, deferred, removedDir);
+    }
+
+    private static bool FileOrSymlinkExists(string path)
+    {
+        if (File.Exists(path))
+            return true;
+        try
+        {
+            return new FileInfo(path).LinkTarget is not null;
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     private static bool TryDeleteIfEmpty(string dir, List<string> removed)
