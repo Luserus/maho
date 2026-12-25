@@ -329,7 +329,7 @@ public sealed class WorkspaceBuildTests
             using var swOut = new StringWriter();
             using var swErr = new StringWriter();
             // Default target is "App" which references "Lib". "Extra" should be skipped.
-            int exitCode = MiryoCommandLine.Run(["build", "--color", "never", "--check", "--config", configFile, wsFile], swOut, swErr);
+            int exitCode = MiryoCommandLine.Run(["build", "--color=never", "--check", $"--config={configFile}", wsFile], swOut, swErr);
 
             Assert.Equal(0, exitCode);
             string output = swOut.ToString();
@@ -395,7 +395,7 @@ public sealed class WorkspaceBuildTests
 
             using var swOut = new StringWriter();
             using var swErr = new StringWriter();
-            int exitCode = MiryoCommandLine.Run(["build", "--all", "--check", "--config", configFile, wsFile], swOut, swErr);
+            int exitCode = MiryoCommandLine.Run(["build", "--all", "--check", $"--config={configFile}", wsFile], swOut, swErr);
 
             Assert.Equal(0, exitCode);
             string output = swOut.ToString();
@@ -490,7 +490,7 @@ public sealed class WorkspaceBuildTests
 
             using var swOut = new StringWriter();
             using var swErr = new StringWriter();
-            int exitCode = MiryoCommandLine.Run(["build", "--color", "never", "--check", "--config", configFile, wsFile], swOut, swErr);
+            int exitCode = MiryoCommandLine.Run(["build", "--color=never", "--check", $"--config={configFile}", wsFile], swOut, swErr);
 
             Assert.Equal(1, exitCode);
             string output = swOut.ToString();
@@ -560,7 +560,7 @@ public sealed class WorkspaceBuildTests
 
             using var swOut = new StringWriter();
             using var swErr = new StringWriter();
-            int exitCode = MiryoCommandLine.Run(["build", "-p", "B", "--color", "never", "--check", "--config", configFile, wsFile], swOut, swErr);
+            int exitCode = MiryoCommandLine.Run(["build", "-p", "B", "--color=never", "--check", $"--config={configFile}", wsFile], swOut, swErr);
 
             Assert.Equal(0, exitCode);
             string output = swOut.ToString();
@@ -614,7 +614,7 @@ public sealed class WorkspaceBuildTests
 
             using var swOut = new StringWriter();
             using var swErr = new StringWriter();
-            int exitCode = MiryoCommandLine.Run(["build", "--all", "--exclude", "P2", "--color", "never", "--check", "--config", configFile, wsFile], swOut, swErr);
+            int exitCode = MiryoCommandLine.Run(["build", "--all", "--exclude=P2", "--color=never", "--check", $"--config={configFile}", wsFile], swOut, swErr);
 
             Assert.Equal(0, exitCode);
             string output = swOut.ToString();
@@ -694,7 +694,7 @@ public sealed class WorkspaceBuildTests
                 Int: "Std.Int32"
             }
             Defines: [ "CLI", "RELEASE" ]
-            CompilerArgs: [ "--diagnostic-paths", "project" ]
+            CompilerArgs: [ "--diagnostic-paths=project" ]
             Sources: {
                 Directory: "src"
                 Include: [ "**/*.mh" ]
@@ -719,7 +719,7 @@ public sealed class WorkspaceBuildTests
         Assert.True(cfg.References[1].Export);
         Assert.Equal(["../Log/Log.mhpr", "Core=../Core/Core.mhpr"], cfg.ProjectsReferenced);
         Assert.Equal(["CLI", "RELEASE"], cfg.Defines);
-        Assert.Equal(["--diagnostic-paths", "project"], cfg.CompilerArgs);
+        Assert.Equal(["--diagnostic-paths=project"], cfg.CompilerArgs);
         Assert.NotNull(cfg.Sources);
         Assert.Equal(["**/*.mh"], cfg.Sources!.Include);
         Assert.Equal(["Scratch.mh"], cfg.Sources.Exclude);
@@ -852,7 +852,7 @@ public sealed class WorkspaceBuildTests
 
             using var swOut = new StringWriter();
             using var swErr = new StringWriter();
-            int exitCode = MiryoCommandLine.Run(["build", "--color", "never", "--check", "--config", configFile, rootWs], swOut, swErr);
+            int exitCode = MiryoCommandLine.Run(["build", "--color=never", "--check", $"--config={configFile}", rootWs], swOut, swErr);
 
             Assert.Equal(0, exitCode);
             string output = swOut.ToString();

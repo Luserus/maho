@@ -195,7 +195,7 @@ public sealed class SdkInstallBootstrapTests
             var inv = new MiryoInvocation(
                 "sdk",
                 new Dictionary<string, string>(),
-                ["install", "--config-url", "https://example.invalid/miryo.config", "--config", cfgPath, "--color", "never"],
+                ["install", "--config-url=https://example.invalid/miryo.config", $"--config={cfgPath}", "--color=never"],
                 "0.2",
                 "never");
 
@@ -361,7 +361,7 @@ public sealed class SdkInstallBootstrapTests
             var inv = new MiryoInvocation(
                 "init",
                 new Dictionary<string, string>(),
-                ["--config-url", "https://example.invalid/miryo.config", "--color", "never"],
+                ["--config-url=https://example.invalid/miryo.config", "--color=never"],
                 "0.2",
                 "never");
 
@@ -437,7 +437,7 @@ public sealed class SdkInstallBootstrapTests
             using (var stdout = new StringWriter())
             using (var stderr = new StringWriter())
             {
-                int exit = MiryoCommandLine.RunInternal(["sdk", "list", "--color", "never"], stdout, stderr, stdin, httpOverride: null, fakeHome, fakeExe);
+                int exit = MiryoCommandLine.RunInternal(["sdk", "list", "--color=never"], stdout, stderr, stdin, httpOverride: null, fakeHome, fakeExe);
                 Assert.Equal(0, exit);
                 Assert.Contains("Miryo is not initialized yet", stdout.ToString());
                 Assert.Contains("Initialization skipped", stdout.ToString());
@@ -464,7 +464,7 @@ public sealed class SdkInstallBootstrapTests
                 System.IO.Pipes.PipeDirection.Out,
                 HandleInheritability.None);
             string handle = server.GetClientHandleAsString();
-            var task = Task.Run(() => MiryoCommandLine.ExecuteCleanupMoved(["--pipe-handle", handle, "--delete", victim]));
+            var task = Task.Run(() => MiryoCommandLine.ExecuteCleanupMoved([$"--pipe-handle={handle}", $"--delete={victim}"]));
             server.Dispose();
 
             int exit = await task;
@@ -593,7 +593,7 @@ public sealed class SdkInstallBootstrapTests
 
             using var stdout = new StringWriter();
             using var stderr = new StringWriter();
-            var inv = new MiryoInvocation("config", new Dictionary<string, string>(), ["refresh", "--config-url", "https://example.invalid/miryo.config", "--config", cfgPath, "--color", "never"], "0.2", "never");
+            var inv = new MiryoInvocation("config", new Dictionary<string, string>(), ["refresh", "--config-url=https://example.invalid/miryo.config", $"--config={cfgPath}", "--color=never"], "0.2", "never");
 
             int exit = MiryoCommandLine.ExecuteConfig(inv, stdout, stderr, httpClient);
             Assert.Equal(0, exit);
@@ -726,7 +726,7 @@ public sealed class SdkInstallBootstrapTests
             using (var stdout = new StringWriter())
             using (var stderr = new StringWriter())
             {
-                var badInv = new MiryoInvocation("sdk", new Dictionary<string, string>(), ["uninstall", "--cleanup-all", "--config", cfgPath, "--color", "never"], "0.2", "never");
+                var badInv = new MiryoInvocation("sdk", new Dictionary<string, string>(), ["uninstall", "--cleanup-all", $"--config={cfgPath}", "--color=never"], "0.2", "never");
                 Assert.Equal(1, MiryoCommandLine.ExecuteSdk(badInv, new LocalToolchainManager(), stdout, stderr, homeDirOverride: fakeHome, currentExeOverride: fakeMiryoExe));
                 Assert.Contains("unknown option '--cleanup-all'", stderr.ToString());
             }
@@ -737,7 +737,7 @@ public sealed class SdkInstallBootstrapTests
             using (var stdout = new StringWriter())
             using (var stderr = new StringWriter())
             {
-                var mahoOnlyInv = new MiryoInvocation("sdk", new Dictionary<string, string>(), ["uninstall", "--cleanup", "--config", cfgPath, "--color", "never"], "0.2", "never");
+                var mahoOnlyInv = new MiryoInvocation("sdk", new Dictionary<string, string>(), ["uninstall", "--cleanup", $"--config={cfgPath}", "--color=never"], "0.2", "never");
                 Assert.Equal(0, MiryoCommandLine.ExecuteSdk(mahoOnlyInv, new LocalToolchainManager(), stdout, stderr, homeDirOverride: fakeHome, currentExeOverride: fakeMiryoExe));
                 Assert.False(Directory.Exists(sdkDir));
                 Assert.True(Directory.Exists(miryoDir));
@@ -753,7 +753,7 @@ public sealed class SdkInstallBootstrapTests
             using (var stdout = new StringWriter())
             using (var stderr = new StringWriter())
             {
-                var cancelInv = new MiryoInvocation("uninstall", new Dictionary<string, string>(), ["--config", cfgPath, "--color", "never"], "0.2", "never");
+                var cancelInv = new MiryoInvocation("uninstall", new Dictionary<string, string>(), [$"--config={cfgPath}", "--color=never"], "0.2", "never");
                 Assert.Equal(0, MiryoCommandLine.ExecuteUninstall(cancelInv, new LocalToolchainManager(), stdout, stderr, stdin: stdin, homeDirOverride: fakeHome, currentExeOverride: fakeMiryoExe));
                 Assert.True(Directory.Exists(sdkDir));
                 Assert.True(Directory.Exists(miryoDir));
@@ -769,7 +769,7 @@ public sealed class SdkInstallBootstrapTests
                 var inv = new MiryoInvocation(
                     "uninstall",
                     new Dictionary<string, string>(),
-                    ["--config", cfgPath, "--color", "never"],
+                    [$"--config={cfgPath}", "--color=never"],
                     "0.2",
                     "never");
 
@@ -839,7 +839,7 @@ public sealed class SdkInstallBootstrapTests
             using (var stdout = new StringWriter())
             using (var stderr = new StringWriter())
             {
-                var inv = new MiryoInvocation("sdk", new Dictionary<string, string>(), ["update", "--version", "0.2", "--version-all", "--config", cfgPath, "--color", "never"], "0.2", "never");
+                var inv = new MiryoInvocation("sdk", new Dictionary<string, string>(), ["update", "--version=0.2", "--version-all", $"--config={cfgPath}", "--color=never"], "0.2", "never");
                 Assert.Equal(1, MiryoCommandLine.ExecuteSdk(inv, new LocalToolchainManager(), stdout, stderr));
                 Assert.Contains("cannot combine", stderr.ToString());
             }
@@ -848,7 +848,7 @@ public sealed class SdkInstallBootstrapTests
             using (var stdout = new StringWriter())
             using (var stderr = new StringWriter())
             {
-                var inv = new MiryoInvocation("sdk", new Dictionary<string, string>(), ["list", "--version-all", "--config", cfgPath, "--color", "never"], "0.2", "never");
+                var inv = new MiryoInvocation("sdk", new Dictionary<string, string>(), ["list", "--version-all", $"--config={cfgPath}", "--color=never"], "0.2", "never");
                 Assert.Equal(1, MiryoCommandLine.ExecuteSdk(inv, new LocalToolchainManager(), stdout, stderr));
                 Assert.Contains("only supported with", stderr.ToString());
             }
@@ -858,7 +858,7 @@ public sealed class SdkInstallBootstrapTests
             using (var stdout = new StringWriter())
             using (var stderr = new StringWriter())
             {
-                var inv = new MiryoInvocation("sdk", new Dictionary<string, string>(), ["update", "sdk", "--version-all", "--config", cfgPath, "--color", "never"], "0.2", "never");
+                var inv = new MiryoInvocation("sdk", new Dictionary<string, string>(), ["update", "sdk", "--version-all", $"--config={cfgPath}", "--color=never"], "0.2", "never");
                 Assert.Equal(0, MiryoCommandLine.ExecuteSdk(inv, new LocalToolchainManager(), stdout, stderr, repository: recorder));
                 Assert.Equal(["0.1", "0.2", "0.3"], recorder.Requests.Where(r => r.Component == "sdk").Select(r => r.Version));
             }
@@ -867,7 +867,7 @@ public sealed class SdkInstallBootstrapTests
             using (var stdout = new StringWriter())
             using (var stderr = new StringWriter())
             {
-                var inv = new MiryoInvocation("sdk", new Dictionary<string, string>(), ["uninstall", "all", "--version-all", "--config", cfgPath, "--color", "never"], "0.2", "never");
+                var inv = new MiryoInvocation("sdk", new Dictionary<string, string>(), ["uninstall", "all", "--version-all", $"--config={cfgPath}", "--color=never"], "0.2", "never");
                 Assert.Equal(0, MiryoCommandLine.ExecuteSdk(inv, new LocalToolchainManager(), stdout, stderr));
                 Assert.False(Directory.Exists(Path.Combine(sdkDir, "tools", "v0.1")));
                 Assert.False(Directory.Exists(Path.Combine(sdkDir, "tools", "v0.2")));
@@ -950,7 +950,7 @@ public sealed class SdkInstallBootstrapTests
             using (var stdout = new StringWriter())
             using (var stderr = new StringWriter())
             {
-                var inv = new MiryoInvocation("config", new Dictionary<string, string>(), ["refresh", "--config-url", "https://example.invalid/miryo.config", "--config", cfgPath, "--color", "never"], "0.2", "never");
+                var inv = new MiryoInvocation("config", new Dictionary<string, string>(), ["refresh", "--config-url=https://example.invalid/miryo.config", $"--config={cfgPath}", "--color=never"], "0.2", "never");
                 Assert.Equal(0, MiryoCommandLine.ExecuteConfig(inv, stdout, stderr, newerHttp, recorder, miryoDir));
                 Assert.Contains("hint: A newer version (v99.0.0) is available", stdout.ToString());
                 Assert.Contains("miryo update", stdout.ToString());
@@ -960,7 +960,7 @@ public sealed class SdkInstallBootstrapTests
             using (var stdout = new StringWriter())
             using (var stderr = new StringWriter())
             {
-                var inv = new MiryoInvocation("update", new Dictionary<string, string>(), ["--config", cfgPath, "--color", "never"], "99.0", "never");
+                var inv = new MiryoInvocation("update", new Dictionary<string, string>(), [$"--config={cfgPath}", "--color=never"], "99.0", "never");
                 Assert.Equal(0, MiryoCommandLine.ExecuteUpdate(inv, new LocalToolchainManager(), stdout, stderr, recorder, newerHttp, miryoDir, currentVersionOverride: "99.0.0"));
                 Assert.Contains("miryo is up to date (version 99.0.0)", stdout.ToString());
                 Assert.Empty(recorder.RequestedVersions);
@@ -970,7 +970,7 @@ public sealed class SdkInstallBootstrapTests
             using (var stdout = new StringWriter())
             using (var stderr = new StringWriter())
             {
-                var inv = new MiryoInvocation("update", new Dictionary<string, string>(), ["--config", cfgPath, "--color", "never"], "0.2", "never");
+                var inv = new MiryoInvocation("update", new Dictionary<string, string>(), [$"--config={cfgPath}", "--color=never"], "0.2", "never");
                 Assert.Equal(0, MiryoCommandLine.ExecuteUpdate(inv, new LocalToolchainManager(), stdout, stderr, recorder, newerHttp, miryoDir, currentVersionOverride: "0.2.0"));
                 Assert.Single(recorder.RequestedVersions);
                 Assert.Contains("miryo updated", stdout.ToString());
@@ -1109,7 +1109,7 @@ public sealed class SdkInstallBootstrapTests
             using (var stdout = new StringWriter())
             using (var stderr = new StringWriter())
             {
-                var inv = new MiryoInvocation("init", new Dictionary<string, string>(), ["--channel", "alpha", "--config", cfgPath, "--no-modify-path", "-y", "--color", "never"], "0.2", "never");
+                var inv = new MiryoInvocation("init", new Dictionary<string, string>(), ["--channel=alpha", $"--config={cfgPath}", "--no-modify-path", "-y", "--color=never"], "0.2", "never");
                 Assert.Equal(0, MiryoCommandLine.ExecuteInit(inv, stdout, stderr, recorder, new StringReader(""), http, fakeHome, fakeExe));
                 Assert.Contains("channel = \"alpha\"", File.ReadAllText(cfgPath));
             }
@@ -1118,21 +1118,21 @@ public sealed class SdkInstallBootstrapTests
             using (var stdout = new StringWriter())
             using (var stderr = new StringWriter())
             {
-                var getInv = new MiryoInvocation("config", new Dictionary<string, string>(), ["channel", "--config", cfgPath, "--color", "never"], "0.2", "never");
+                var getInv = new MiryoInvocation("config", new Dictionary<string, string>(), ["channel", $"--config={cfgPath}", "--color=never"], "0.2", "never");
                 Assert.Equal(0, MiryoCommandLine.ExecuteConfig(getInv, stdout, stderr, http, recorder, miryoDir));
                 Assert.Equal("alpha", stdout.ToString().Trim());
             }
             using (var stdout = new StringWriter())
             using (var stderr = new StringWriter())
             {
-                var setInv = new MiryoInvocation("config", new Dictionary<string, string>(), ["channel", "beta", "--config", cfgPath, "--color", "never"], "0.2", "never");
+                var setInv = new MiryoInvocation("config", new Dictionary<string, string>(), ["channel", "beta", $"--config={cfgPath}", "--color=never"], "0.2", "never");
                 Assert.Equal(0, MiryoCommandLine.ExecuteConfig(setInv, stdout, stderr, http, recorder, miryoDir));
                 Assert.Contains("channel = \"beta\"", File.ReadAllText(cfgPath));
             }
             using (var stdout = new StringWriter())
             using (var stderr = new StringWriter())
             {
-                var badInv = new MiryoInvocation("config", new Dictionary<string, string>(), ["channel", "nightly", "--config", cfgPath, "--color", "never"], "0.2", "never");
+                var badInv = new MiryoInvocation("config", new Dictionary<string, string>(), ["channel", "nightly", $"--config={cfgPath}", "--color=never"], "0.2", "never");
                 Assert.Equal(1, MiryoCommandLine.ExecuteConfig(badInv, stdout, stderr, http, recorder, miryoDir));
                 Assert.Contains("Expected 'stable', 'beta', or 'alpha'", stderr.ToString());
             }
@@ -1141,14 +1141,14 @@ public sealed class SdkInstallBootstrapTests
             using (var stdout = new StringWriter())
             using (var stderr = new StringWriter())
             {
-                var updInv = new MiryoInvocation("update", new Dictionary<string, string>(), ["--config", cfgPath, "--color", "never"], "0.2", "never");
+                var updInv = new MiryoInvocation("update", new Dictionary<string, string>(), [$"--config={cfgPath}", "--color=never"], "0.2", "never");
                 Assert.Equal(0, MiryoCommandLine.ExecuteUpdate(updInv, new LocalToolchainManager(), stdout, stderr, recorder, http, miryoDir, currentVersionOverride: "0.2.1-beta.1"));
                 Assert.Contains("miryo is up to date", stdout.ToString());
             }
             using (var stdout = new StringWriter())
             using (var stderr = new StringWriter())
             {
-                var updInv = new MiryoInvocation("update", new Dictionary<string, string>(), ["--config", cfgPath, "--color", "never"], "0.2", "never");
+                var updInv = new MiryoInvocation("update", new Dictionary<string, string>(), [$"--config={cfgPath}", "--color=never"], "0.2", "never");
                 Assert.Equal(0, MiryoCommandLine.ExecuteUpdate(updInv, new LocalToolchainManager(), stdout, stderr, recorder, http, miryoDir, currentVersionOverride: "0.2.0"));
                 Assert.Contains("miryo updated", stdout.ToString());
             }
@@ -1157,7 +1157,7 @@ public sealed class SdkInstallBootstrapTests
             using (var stdout = new StringWriter())
             using (var stderr = new StringWriter())
             {
-                var docInv = new MiryoInvocation("sdk", new Dictionary<string, string>(), ["doctor", "--config", cfgPath, "--color", "never"], "0.2", "never");
+                var docInv = new MiryoInvocation("sdk", new Dictionary<string, string>(), ["doctor", $"--config={cfgPath}", "--color=never"], "0.2", "never");
                 MiryoCommandLine.ExecuteSdk(docInv, new LocalToolchainManager(), stdout, stderr, recorder, httpOverride: http, homeDirOverride: fakeHome, currentExeOverride: fakeExe);
                 Assert.Contains("Release channel:    beta", stdout.ToString());
             }
@@ -1166,7 +1166,7 @@ public sealed class SdkInstallBootstrapTests
             using (var stdout = new StringWriter())
             using (var stderr = new StringWriter())
             {
-                var badUpd = new MiryoInvocation("update", new Dictionary<string, string>(), ["--channel", "bogus", "--config", cfgPath, "--color", "never"], "0.2", "never");
+                var badUpd = new MiryoInvocation("update", new Dictionary<string, string>(), ["--channel=bogus", $"--config={cfgPath}", "--color=never"], "0.2", "never");
                 Assert.Equal(1, MiryoCommandLine.ExecuteUpdate(badUpd, new LocalToolchainManager(), stdout, stderr, recorder, http, miryoDir));
                 Assert.Contains("invalid channel 'bogus'", stderr.ToString());
             }
@@ -1203,7 +1203,7 @@ public sealed class SdkInstallBootstrapTests
             using (var stdout = new StringWriter())
             using (var stderr = new StringWriter())
             {
-                var inv = new MiryoInvocation("init", new Dictionary<string, string>(), ["--color", "never"], "0.2", "never");
+                var inv = new MiryoInvocation("init", new Dictionary<string, string>(), ["--color=never"], "0.2", "never");
                 int exit = MiryoCommandLine.ExecuteInit(inv, stdout, stderr, stdin: new StringReader("y\n\n\n"), httpOverride: failHttp, homeDirOverride: fakeHome, currentExeOverride: dlExe);
                 Assert.Equal(1, exit);
                 Assert.True(File.Exists(dlExe));
@@ -1227,7 +1227,7 @@ public sealed class SdkInstallBootstrapTests
                     }));
                 using var stdout = new StringWriter();
                 using var stderr = new StringWriter();
-                var inv = new MiryoInvocation("init", new Dictionary<string, string>(), ["--no-modify-path", "--color", "never"], "0.2", "never");
+                var inv = new MiryoInvocation("init", new Dictionary<string, string>(), ["--no-modify-path", "--color=never"], "0.2", "never");
                 int exit = MiryoCommandLine.ExecuteInit(inv, stdout, stderr, new RecordingRepository(), new StringReader(""), okHttp, fakeHome, installedExe);
                 Assert.Equal(0, exit);
                 Assert.DoesNotContain("Move Miryo from", stdout.ToString());

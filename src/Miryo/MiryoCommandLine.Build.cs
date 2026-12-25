@@ -33,7 +33,8 @@ public static partial class MiryoCommandLine
         TextWriter stderr,
         bool checkOnly = false,
         MiryoInvocation? invocation = null,
-        IToolchainManager? toolchain = null)
+        IToolchainManager? toolchain = null,
+        MiryoVerbosity defaultVerbosity = MiryoVerbosity.Verbose)
     {
         string? targetPath = null;
         string? configPath = null;
@@ -46,6 +47,7 @@ public static partial class MiryoCommandLine
         bool emitLl = false;
         bool showTimings = false;
         bool? explicitRelease = null;
+        MiryoVerbosity? explicitVerbosity = invocation?.Verbosity;
         string? outputDir = null;
         string? colorMode = null;
         bool buildAll = false;
@@ -60,22 +62,11 @@ public static partial class MiryoCommandLine
 
             switch (arg)
             {
-                case "--config":
-                    if (i + 1 >= args.Length || args[i + 1].StartsWith('-'))
-                    {
-                        stderr.WriteLine($"{FormatError("error", useColors)}: the --config option requires a configuration file path.");
-                        return 1;
-                    }
-
-                    configPath = args[++i];
-                    break;
-                case "--profile":
-                    if (i + 1 >= args.Length || args[i + 1].StartsWith('-'))
-                    {
-                        stderr.WriteLine($"{FormatError("error", useColors)}: the --profile option requires a profile name.");
-                        return 1;
-                    }
-                    profileName = args[++i];
+                case "--config" or "--profile" or "--verbosity" or "--project" or "--workspace" or "--exclude" or "--output":
+                    stderr.WriteLine($"{FormatError("error", useColors)}: option '{arg}' requires '=' syntax (use {arg}=<value>).");
+                    return 1;
+                case string cfg when cfg.StartsWith("--config=", StringComparison.OrdinalIgnoreCase):
+                    configPath = cfg[(cfg.IndexOf('=') + 1)..];
                     break;
                 case string prof when prof.StartsWith("--profile=", StringComparison.OrdinalIgnoreCase):
                     profileName = prof[(prof.IndexOf('=') + 1)..];
@@ -106,13 +97,28 @@ public static partial class MiryoCommandLine
                 case "--debug":
                     explicitRelease = false;
                     break;
+                case string vFlag when vFlag.StartsWith("--verbosity=", StringComparison.OrdinalIgnoreCase):
+                    string vRaw = vFlag[(vFlag.IndexOf('=') + 1)..];
+                    if (!MiryoInvocation.TryParseVerbosity(vRaw, out var parsedEqVerb))
+                    {
+                        stderr.WriteLine($"{FormatError("error", useColors)}: invalid value '{vRaw}' for --verbosity. Expected 'none' or 'verbose'.");
+                        return 1;
+                    }
+                    explicitVerbosity = parsedEqVerb;
+                    break;
+                case "--verbose":
+                    explicitVerbosity = MiryoVerbosity.Verbose;
+                    break;
+                case "--quiet" or "-q":
+                    explicitVerbosity = MiryoVerbosity.None;
+                    break;
                 case "--timings" or "--timing":
                     showTimings = true;
                     break;
-                case "-p" or "--project":
+                case "-p":
                     if (i + 1 >= args.Length || args[i + 1].StartsWith('-'))
                     {
-                        stderr.WriteLine($"{FormatError("error", useColors)}: the -p/--project option requires a project name.");
+                        stderr.WriteLine($"{FormatError("error", useColors)}: the -p option requires a project name.");
                         return 1;
                     }
 
@@ -125,10 +131,10 @@ public static partial class MiryoCommandLine
                     foreach (var proj in pVal.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
                         targetProjects.Add(proj);
                     break;
-                case "-w" or "--workspace":
+                case "-w":
                     if (i + 1 >= args.Length || args[i + 1].StartsWith('-'))
                     {
-                        stderr.WriteLine($"{FormatError("error", useColors)}: the -w/--workspace option requires a workspace name.");
+                        stderr.WriteLine($"{FormatError("error", useColors)}: the -w option requires a workspace name.");
                         return 1;
                     }
                     string wsArg = args[++i];
@@ -143,42 +149,30 @@ public static partial class MiryoCommandLine
                 case "--all":
                     buildAll = true;
                     break;
-                case "--exclude":
-                    if (i + 1 >= args.Length || args[i + 1].StartsWith('-'))
-                    {
-                        stderr.WriteLine($"{FormatError("error", useColors)}: the --exclude option requires a project name.");
-                        return 1;
-                    }
-
-                    string exclArg = args[++i];
-                    foreach (var p in exclArg.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
-                        excludedProjects.Add(p);
-                    break;
                 case string e when e.StartsWith("--exclude=", StringComparison.OrdinalIgnoreCase):
                     string eVal = e[(e.IndexOf('=') + 1)..];
                     foreach (var proj in eVal.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
                         excludedProjects.Add(proj);
                     break;
                 case "--color":
-                    if (i + 1 < args.Length && !args[i + 1].StartsWith('-'))
-                        colorMode = args[++i].ToLowerInvariant();
-                    else
-                        colorMode = "always";
-
+                    colorMode = "always";
                     useColors = ShouldUseColors(colorMode);
                     break;
                 case string c when c.StartsWith("--color=", StringComparison.OrdinalIgnoreCase):
                     colorMode = c[(c.IndexOf('=') + 1)..].ToLowerInvariant();
                     useColors = ShouldUseColors(colorMode);
                     break;
-                case "-o" or "--output":
+                case "-o":
                     if (i + 1 >= args.Length || args[i + 1].StartsWith('-'))
                     {
-                        stderr.WriteLine($"{FormatError("error", useColors)}: the -o/--output option requires a destination path.");
+                        stderr.WriteLine($"{FormatError("error", useColors)}: the -o option requires a destination path.");
                         return 1;
                     }
 
                     outputDir = args[++i];
+                    break;
+                case string o when o.StartsWith("--output=", StringComparison.OrdinalIgnoreCase):
+                    outputDir = o[(o.IndexOf('=') + 1)..];
                     break;
                 case "-h" or "--help":
                     PrintBuildUsage(stdout);
@@ -220,6 +214,12 @@ public static partial class MiryoCommandLine
             ? new LocalToolchainManager(config: config)
             : (toolchain ?? new LocalToolchainManager(config: config));
         long miryoConfigLoadTicks = showTimings ? Stopwatch.GetElapsedTime(configLoadStart).Ticks : 0;
+
+        MiryoVerbosity effectiveVerbosity = explicitVerbosity ?? defaultVerbosity;
+        bool isInteractive = ReferenceEquals(stdout, Console.Out) && !Console.IsOutputRedirected;
+        using var progress = new MiryoBuildProgress(stdout, effectiveVerbosity, isInteractive);
+        progress.Start();
+        TextWriter buildOut = progress.IsVerbose ? stdout : TextWriter.Null;
 
         bool isRelease = explicitRelease ?? string.Equals(profileName, "release", StringComparison.OrdinalIgnoreCase);
         bool wantsNativeBuild = !checkOnly && !stopAtIl && !emitMeta && !emitIl && !emitBundle;
@@ -272,7 +272,7 @@ public static partial class MiryoCommandLine
                         config,
                         effectiveToolchain,
                         invocation,
-                        stdout,
+                        buildOut,
                         stderr,
                         miryoConfigLoadTicks,
                         discoverTicks,
@@ -282,7 +282,8 @@ public static partial class MiryoCommandLine
                         keepLlDir,
                         emitLlOnly: emitLl,
                         runNativeLink: wantsNativeBuild && !emitLl,
-                        isRelease: isRelease);
+                        isRelease: isRelease,
+                        progress: progress);
                 }
             }
 
@@ -291,11 +292,12 @@ public static partial class MiryoCommandLine
                 emitMeta, emitIl, emitBundle, emitLl, wantsNativeBuild, tempBundleDir,
                 emitMetaPath, emitIlPath, emitBundlePath, keepLlDir,
                 showTimings, outputDir, colorMode, targetProjects, targetWorkspaces, excludedProjects, buildAll,
-                useColors, invocation?.RelativePaths ?? true, effectiveToolchain, config, invocation, stdout, stderr,
-                buildTimer, miryoConfigLoadTicks, isRelease);
+                useColors, invocation?.RelativePaths ?? true, effectiveToolchain, config, invocation, buildOut, stderr,
+                buildTimer, miryoConfigLoadTicks, isRelease, progress);
         }
         finally
         {
+            progress.Clear();
             if (tempBundleDir is not null && preExistingBundles is not null && Directory.Exists(tempBundleDir))
             {
                 foreach (string eib in Directory.EnumerateFiles(tempBundleDir, "*.eib"))
@@ -351,7 +353,8 @@ public static partial class MiryoCommandLine
         TextWriter stderr,
         Stopwatch buildTimer,
         long miryoConfigLoadTicks,
-        bool isRelease = false)
+        bool isRelease = false,
+        MiryoBuildProgress? progress = null)
     {
         if (!noProject)
         {
@@ -386,10 +389,8 @@ public static partial class MiryoCommandLine
         useColors = ShouldUseColors(colorMode);
         MahoProject? loadedSingleProject = null;
 
-        mahocArgs.Add("--color");
-        mahocArgs.Add(useColors ? "always" : "never");
-        mahocArgs.Add("--diagnostic-paths");
-        mahocArgs.Add(useRelativePaths ? "relative" : "full");
+        mahocArgs.Add($"--color={(useColors ? "always" : "never")}");
+        mahocArgs.Add($"--diagnostic-paths={(useRelativePaths ? "relative" : "full")}");
 
         if (checkOnly)
             mahocArgs.Add("--check");
@@ -633,16 +634,10 @@ public static partial class MiryoCommandLine
         }
 
         if (serverPath is not null)
-        {
-            mahocArgs.Add("--server-path");
-            mahocArgs.Add(serverPath);
-        }
+            mahocArgs.Add($"--server-path={serverPath}");
 
         if (compilerPackagePath is not null)
-        {
-            mahocArgs.Add("--compiler-package");
-            mahocArgs.Add(compilerPackagePath);
-        }
+            mahocArgs.Add($"--compiler-package={compilerPackagePath}");
 
         configurationTimer.Stop();
         CompletePipelineStage(stdout, success: true, configurationTimer.Elapsed, useColors);
@@ -659,8 +654,7 @@ public static partial class MiryoCommandLine
             psi.RedirectStandardError = true;
 
             string resultPipeName = $"miryo-result-{Guid.NewGuid():N}";
-            psi.ArgumentList.Add("--result-pipe");
-            psi.ArgumentList.Add(resultPipeName);
+            psi.ArgumentList.Add($"--result-pipe={resultPipeName}");
             long argBuildTicks = stepTimer.Elapsed.Ticks;
 
             stepTimer.Restart();
@@ -802,6 +796,7 @@ public static partial class MiryoCommandLine
 
             if (!string.IsNullOrWhiteSpace(diagnostics))
             {
+                progress?.Clear();
                 stdout.Flush();
                 stderr.WriteLine();
                 stderr.WriteLine("compiler:");
@@ -853,6 +848,7 @@ public static partial class MiryoCommandLine
 
                     if (!string.IsNullOrWhiteSpace(lowerResult.Diagnostics))
                     {
+                        progress?.Clear();
                         stdout.Flush();
                         stderr.WriteLine(lowerResult.Diagnostics);
                         stderr.Flush();
@@ -883,6 +879,7 @@ public static partial class MiryoCommandLine
                             onComplete: (ok, elapsed, cached) => CompletePipelineStage(stdout, ok, elapsed, useColors, cached));
                         if (!string.IsNullOrWhiteSpace(linkResult.Diagnostics))
                         {
+                            progress?.Clear();
                             stdout.Flush();
                             stderr.WriteLine(linkResult.Diagnostics);
                             stderr.Flush();
@@ -957,8 +954,6 @@ public static partial class MiryoCommandLine
     {
         for (int i = 0; i < args.Length; i++)
         {
-            if (args[i] == "--color" && i + 1 < args.Length && !args[i + 1].StartsWith('-'))
-                return args[i + 1].ToLowerInvariant();
             if (args[i] == "--color")
                 return "always";
             if (args[i].StartsWith("--color=", StringComparison.OrdinalIgnoreCase))
@@ -1032,7 +1027,8 @@ public static partial class MiryoCommandLine
         string? keepLlDir = null,
         bool emitLlOnly = false,
         bool runNativeLink = false,
-        bool isRelease = false)
+        bool isRelease = false,
+        MiryoBuildProgress? progress = null)
     {
         bool useColors = ShouldUseColors(colorMode);
         bool useRelativePaths = invocation?.RelativePaths ?? true;
@@ -1440,6 +1436,7 @@ public static partial class MiryoCommandLine
 
         if (projectDiagnostics.Count > 0)
         {
+            progress?.Clear();
             stdout.Flush();
             foreach (var (proj, diags, errCount, warnCount, _) in projectDiagnostics)
             {
@@ -1466,7 +1463,7 @@ public static partial class MiryoCommandLine
                 if (!loweredBins.TryGetValue(project, out var entry))
                     continue;
 
-                string linkLabel = binCount > 1 ? $"Linking '{workspace.Name} ({project.ProjectName})'..." : $"Linking '{workspace.Name}'...";
+                string linkLabel = binCount > 1 ? $"Linking modules ({project.ProjectName})..." : "Linking modules...";
                 StartPipelineStage(stdout, linkLabel);
                 var linkResult = MiryoNativeLinker.LinkExecutable(
                     entry.ModuleLlPath,
@@ -1485,6 +1482,7 @@ public static partial class MiryoCommandLine
                     onComplete: (ok, elapsed, cached) => CompletePipelineStage(stdout, ok, elapsed, useColors, cached));
                 if (!string.IsNullOrWhiteSpace(linkResult.Diagnostics))
                 {
+                    progress?.Clear();
                     stdout.Flush();
                     stderr.WriteLine(linkResult.Diagnostics);
                     stderr.Flush();

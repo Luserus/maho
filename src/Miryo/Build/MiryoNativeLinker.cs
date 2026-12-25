@@ -158,10 +158,7 @@ public static class MiryoNativeLinker
             "--verify-ir"
         };
         if (rtLlPath is not null)
-        {
-            eilArgs.Add("--emit-rt");
-            eilArgs.Add(rtLlPath);
-        }
+            eilArgs.Add($"--emit-rt={rtLlPath}");
 
         var eilRes = RunProcess(eil2llvmir, eilArgs);
         if (eilRes.ExitCode != 0)

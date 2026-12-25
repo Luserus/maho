@@ -105,7 +105,8 @@ public static partial class CommandLine
         string? EmitMetaPath = null,
         CompilerEmitOptions? EmitOptions = null,
         string? EmitIlPath = null,
-        string? EmitBundlePath = null);
+        string? EmitBundlePath = null,
+        bool Verbose = false);
 
     // Terminal views contain protocol data only, so mahoc does not load a
     // particular compiler assembly merely to render its response.
@@ -122,6 +123,74 @@ public static partial class CommandLine
         public CompilerProfileReport? Profile { get; } = profile;
     }
 
+    private sealed class LiveStatusLine : IDisposable
+    {
+        private readonly TextWriter _writer;
+        private readonly bool _enabled;
+        private readonly string _label;
+        private readonly object _lock = new();
+        private System.Diagnostics.Stopwatch? _stopwatch;
+        private System.Threading.Timer? _timer;
+        private bool _hasActiveLine;
+        private bool _stopped;
+
+        public LiveStatusLine(TextWriter writer, bool enabled, string label)
+        {
+            _writer = writer;
+            _enabled = enabled;
+            _label = label;
+        }
+
+        public void Start()
+        {
+            if (!_enabled)
+                return;
+
+            lock (_lock)
+            {
+                if (_stopped || _timer is not null)
+                    return;
+                _stopwatch = System.Diagnostics.Stopwatch.StartNew();
+                RenderLocked();
+                _timer = new System.Threading.Timer(_ =>
+                {
+                    lock (_lock)
+                    {
+                        if (_stopped)
+                            return;
+                        RenderLocked();
+                    }
+                }, null, dueTime: 100, period: 100);
+            }
+        }
+
+        public void Dispose()
+        {
+            lock (_lock)
+            {
+                _stopped = true;
+                _timer?.Dispose();
+                _timer = null;
+                if (!_hasActiveLine)
+                    return;
+                _writer.Write("\r\u001b[2K");
+                _writer.Flush();
+                _hasActiveLine = false;
+            }
+        }
+
+        private void RenderLocked()
+        {
+            TimeSpan elapsed = _stopwatch?.Elapsed ?? TimeSpan.Zero;
+            string formatted = elapsed.TotalSeconds >= 60
+                ? $"{(int)elapsed.TotalMinutes}m {elapsed.Seconds:00}s"
+                : $"{elapsed.TotalSeconds:0.0}s";
+            _writer.Write($"\r\u001b[2K{_label} ({formatted})");
+            _writer.Flush();
+            _hasActiveLine = true;
+        }
+    }
+
     private const string AnsiReset = "\u001b[0m";
     private const string AnsiRed = "\u001b[31;1m";
 
@@ -133,8 +202,6 @@ public static partial class CommandLine
     {
         for (int i = 0; i < args.Length; i++)
         {
-            if (args[i] == "--color" && i + 1 < args.Length && !args[i + 1].StartsWith('-'))
-                return args[i + 1].ToLowerInvariant();
             if (args[i] == "--color")
                 return "always";
             if (args[i].StartsWith("--color=", StringComparison.OrdinalIgnoreCase))
@@ -205,6 +272,11 @@ public static partial class CommandLine
 
         try
         {
+            using var status = new LiveStatusLine(
+                Console.Error,
+                enabled: options.ResultPipeName is null && !options.Verbose && !Console.IsErrorRedirected,
+                label: "Compiling");
+            status.Start();
             analysis = Compile(options);
         }
 
@@ -259,6 +331,9 @@ public static partial class CommandLine
             (options.WarningsAsErrors && analysis.Files.Any(f => f.Diagnostics.Any(d => d.Severity == DiagnosticSeverity.Warning)));
 
         bool failed = hasErrors || pipelineError is not null || writeFailed;
+        if (options.Verbose && options.ResultPipeName is null)
+            Console.Error.WriteLine($"info: compiled '{primaryInput}' ({(hasErrors ? "failed" : "succeeded")}) in {FormatDuration(analysis.Elapsed.Ticks)}");
+
         return failed ? 1 : 0;
     }
 
@@ -800,9 +875,6 @@ public static partial class CommandLine
 
 
 
-    /// <summary>Returns whether <paramref name="arg"/> is the output flag (<c>-o</c> or <c>--output</c>).</summary>
-    private static bool IsOutputOption(string arg) => arg is "-o" or "--output";
-
     /// <summary>
     /// Parses CLI arguments into a <see cref="CliOptions"/> value, reporting any syntax or validation error.
     /// </summary>
@@ -833,6 +905,7 @@ public static partial class CommandLine
         CompilerEmitOptions? emitOptions = null;
         bool checkOnly = false;
         bool profile = false;
+        bool verbose = false;
         bool noRecurse = false;
         var globalAliases = new Dictionary<string, string>(StringComparer.Ordinal);
         var referencedProjects = new List<string>();
@@ -873,7 +946,6 @@ public static partial class CommandLine
                     break;
 
                 case "-o":
-                case "--output":
                     if (generalOutput is not null)
                     {
                         options = default;
@@ -884,12 +956,69 @@ public static partial class CommandLine
                     if (index + 1 >= args.Length || (args[index + 1] != "-" && args[index + 1].StartsWith('-')))
                     {
                         options = default;
-                        errorMessage = "The -o/--output option requires a destination path or '-'.";
+                        errorMessage = "The -o option requires a destination path or '-'.";
                         return false;
                     }
 
                     index++;
                     generalOutput = ParseDestination(args[index]);
+                    break;
+
+                case "--output":
+                case "--diagnostic-paths":
+                case "--pattern":
+                case "--entry":
+                case "--emit":
+                case "--emit-preset":
+                case "--debug-info":
+                case "--meta-visibility":
+                case "--meta-monomorphs":
+                case "--meta-open-generics":
+                case "--meta-attrs":
+                case "--meta-mangled-names":
+                case "--meta-const-values":
+                case "--meta-compress":
+                case "--verbosity":
+                case "--result-pipe":
+                case "--project-name":
+                case "--module-name":
+                case "--project-directory":
+                case "--reference-project":
+                case "--reference-compilation":
+                case "--reference-protocol":
+                case "--reference":
+                case "--define":
+                case "--output-type":
+                case "--optimization":
+                case "--target-os":
+                case "--target-arch":
+                case "--server-path":
+                case "--compiler-server-path":
+                case "--compiler-package":
+                case "--compiler-package-path":
+                case "--watch":
+                case "--watch-path":
+                case "--alias":
+                case "--global-alias":
+                    options = default;
+                    errorMessage = $"Option '{argument}' requires '=' syntax (use {argument}=<value>).";
+                    return false;
+
+                case string outEq when outEq.StartsWith("--output=", StringComparison.OrdinalIgnoreCase):
+                    if (generalOutput is not null)
+                    {
+                        options = default;
+                        errorMessage = "The -o/--output option can only be specified once.";
+                        return false;
+                    }
+                    string outVal = outEq["--output=".Length..];
+                    if (string.IsNullOrEmpty(outVal))
+                    {
+                        options = default;
+                        errorMessage = "The --output= option requires a destination path or '-'.";
+                        return false;
+                    }
+                    generalOutput = ParseDestination(outVal);
                     break;
 
                 case "--diagnostics":
@@ -899,32 +1028,39 @@ public static partial class CommandLine
                         errorMessage = "The --diagnostics option can only be specified once.";
                         return false;
                     }
+                    diagnosticsFormat = DiagnosticsFormat.Pretty;
+                    diagnosticsRequested = true;
+                    break;
 
-                    if (!TryReadDiagnosticsRequest(args, ref index, out diagnosticsFormat, out diagnosticsDestination, out errorMessage))
+                case string diagEq when diagEq.StartsWith("--diagnostics=", StringComparison.OrdinalIgnoreCase):
+                    if (diagnosticsRequested)
                     {
                         options = default;
+                        errorMessage = "The --diagnostics option can only be specified once.";
                         return false;
                     }
-
+                    string diagVal = diagEq["--diagnostics=".Length..].ToLowerInvariant();
+                    switch (diagVal)
+                    {
+                        case "pretty":
+                            diagnosticsFormat = DiagnosticsFormat.Pretty;
+                            break;
+                        case "text":
+                            diagnosticsFormat = DiagnosticsFormat.Text;
+                            break;
+                        case "json":
+                            diagnosticsFormat = DiagnosticsFormat.Json;
+                            break;
+                        default:
+                            options = default;
+                            errorMessage = $"Unknown diagnostics format '{diagVal}'. Expected 'pretty', 'text', or 'json'.";
+                            return false;
+                    }
                     diagnosticsRequested = true;
                     break;
 
                 case "--color":
-                    if (index + 1 < args.Length && !args[index + 1].StartsWith('-'))
-                    {
-                        index++;
-                        colorMode = args[index].ToLowerInvariant() switch
-                        {
-                            "auto" => DiagnosticColorMode.Auto,
-                            "always" => DiagnosticColorMode.Always,
-                            "never" => DiagnosticColorMode.Never,
-                            _ => (DiagnosticColorMode?)null
-                        } ?? throw new ArgumentException($"Invalid color mode '{args[index]}'. Expected auto, always, or never.");
-                    }
-                    else
-                    {
-                        colorMode = DiagnosticColorMode.Always;
-                    }
+                    colorMode = DiagnosticColorMode.Always;
                     break;
 
                 case string c when c.StartsWith("--color=", StringComparison.OrdinalIgnoreCase):
@@ -938,15 +1074,9 @@ public static partial class CommandLine
                     } ?? throw new ArgumentException($"Invalid color mode '{modeStr}'. Expected auto, always, or never.");
                     break;
 
-                case "--diagnostic-paths":
-                    if (index + 1 >= args.Length || (args[index + 1] != "-" && args[index + 1].StartsWith('-')))
-                    {
-                        options = default;
-                        errorMessage = "The --diagnostic-paths option requires 'relative', 'project', or 'full'.";
-                        return false;
-                    }
-                    index++;
-                    var parsedStyle = args[index].ToLowerInvariant() switch
+                case string dpEq when dpEq.StartsWith("--diagnostic-paths=", StringComparison.OrdinalIgnoreCase):
+                    string dpVal = dpEq["--diagnostic-paths=".Length..];
+                    var parsedStyle = dpVal.ToLowerInvariant() switch
                     {
                         "relative" or "cwd" => DiagnosticPathStyle.Relative,
                         "project" or "project-relative" => DiagnosticPathStyle.ProjectRelative,
@@ -956,7 +1086,7 @@ public static partial class CommandLine
                     if (parsedStyle is null)
                     {
                         options = default;
-                        errorMessage = $"Invalid path style '{args[index]}'. Expected relative, project, or full.";
+                        errorMessage = $"Invalid path style '{dpVal}'. Expected relative, project, or full.";
                         return false;
                     }
                     pathStyle = parsedStyle.Value;
@@ -967,26 +1097,20 @@ public static partial class CommandLine
                     warningsAsErrors = true;
                     break;
 
-                case "--pattern":
-                    if (index + 1 >= args.Length || (args[index + 1] != "-" && args[index + 1].StartsWith('-')))
+                case string patEq when patEq.StartsWith("--pattern=", StringComparison.OrdinalIgnoreCase):
+                    if (!TryGetEqValue(patEq, out pattern, out errorMessage))
                     {
                         options = default;
-                        errorMessage = "The --pattern option requires a search pattern (e.g. '*.mh').";
                         return false;
                     }
-                    index++;
-                    pattern = args[index];
                     break;
 
-                case "--entry":
-                    if (index + 1 >= args.Length || (args[index + 1] != "-" && args[index + 1].StartsWith('-')))
+                case string entryEq when entryEq.StartsWith("--entry=", StringComparison.OrdinalIgnoreCase):
+                    if (!TryGetEqValue(entryEq, out entryFile, out errorMessage))
                     {
                         options = default;
-                        errorMessage = "The --entry option requires a source file path.";
                         return false;
                     }
-                    index++;
-                    entryFile = args[index];
                     break;
 
                 case "--emit-il":
@@ -1001,8 +1125,8 @@ public static partial class CommandLine
                     emitBundle = true;
                     break;
 
-                case "--emit":
-                    if (!TryReadValue(args, ref index, argument, out string? emitModeVal, out errorMessage))
+                case string emitEq when emitEq.StartsWith("--emit=", StringComparison.OrdinalIgnoreCase):
+                    if (!TryGetEqValue(emitEq, out string? emitModeVal, out errorMessage))
                     {
                         options = default;
                         return false;
@@ -1010,8 +1134,8 @@ public static partial class CommandLine
                     emitOptions = (emitOptions ?? new CompilerEmitOptions()) with { EmitMode = emitModeVal };
                     break;
 
-                case "--emit-preset":
-                    if (!TryReadValue(args, ref index, argument, out string? presetVal, out errorMessage))
+                case string presetEq when presetEq.StartsWith("--emit-preset=", StringComparison.OrdinalIgnoreCase):
+                    if (!TryGetEqValue(presetEq, out string? presetVal, out errorMessage))
                     {
                         options = default;
                         return false;
@@ -1047,8 +1171,8 @@ public static partial class CommandLine
                     emitOptions = (emitOptions ?? new CompilerEmitOptions()) with { SplitExtensions = true };
                     break;
 
-                case "--debug-info":
-                    if (!TryReadValue(args, ref index, argument, out string? debugInfoVal, out errorMessage))
+                case string dbgEq when dbgEq.StartsWith("--debug-info=", StringComparison.OrdinalIgnoreCase):
+                    if (!TryGetEqValue(dbgEq, out string? debugInfoVal, out errorMessage))
                     {
                         options = default;
                         return false;
@@ -1056,8 +1180,8 @@ public static partial class CommandLine
                     emitOptions = (emitOptions ?? new CompilerEmitOptions()) with { DebugLevel = debugInfoVal };
                     break;
 
-                case "--meta-visibility":
-                    if (!TryReadValue(args, ref index, argument, out string? visVal, out errorMessage))
+                case string mvEq when mvEq.StartsWith("--meta-visibility=", StringComparison.OrdinalIgnoreCase):
+                    if (!TryGetEqValue(mvEq, out string? visVal, out errorMessage))
                     {
                         options = default;
                         return false;
@@ -1065,8 +1189,8 @@ public static partial class CommandLine
                     emitOptions = (emitOptions ?? new CompilerEmitOptions()) with { Visibility = visVal };
                     break;
 
-                case "--meta-monomorphs":
-                    if (!TryReadValue(args, ref index, argument, out string? monoVal, out errorMessage))
+                case string mmEq when mmEq.StartsWith("--meta-monomorphs=", StringComparison.OrdinalIgnoreCase):
+                    if (!TryGetEqValue(mmEq, out string? monoVal, out errorMessage))
                     {
                         options = default;
                         return false;
@@ -1074,8 +1198,8 @@ public static partial class CommandLine
                     emitOptions = (emitOptions ?? new CompilerEmitOptions()) with { Monomorphs = monoVal };
                     break;
 
-                case "--meta-open-generics":
-                    if (!TryReadValue(args, ref index, argument, out string? openGenVal, out errorMessage))
+                case string mogEq when mogEq.StartsWith("--meta-open-generics=", StringComparison.OrdinalIgnoreCase):
+                    if (!TryGetEqValue(mogEq, out string? openGenVal, out errorMessage))
                     {
                         options = default;
                         return false;
@@ -1083,8 +1207,8 @@ public static partial class CommandLine
                     emitOptions = (emitOptions ?? new CompilerEmitOptions()) with { OpenGenerics = openGenVal };
                     break;
 
-                case "--meta-attrs":
-                    if (!TryReadValue(args, ref index, argument, out string? attrsVal, out errorMessage))
+                case string maEq when maEq.StartsWith("--meta-attrs=", StringComparison.OrdinalIgnoreCase):
+                    if (!TryGetEqValue(maEq, out string? attrsVal, out errorMessage))
                     {
                         options = default;
                         return false;
@@ -1092,8 +1216,8 @@ public static partial class CommandLine
                     emitOptions = (emitOptions ?? new CompilerEmitOptions()) with { Attributes = attrsVal };
                     break;
 
-                case "--meta-mangled-names":
-                    if (!TryReadValue(args, ref index, argument, out string? mangledVal, out errorMessage))
+                case string mmnEq when mmnEq.StartsWith("--meta-mangled-names=", StringComparison.OrdinalIgnoreCase):
+                    if (!TryGetEqValue(mmnEq, out string? mangledVal, out errorMessage))
                     {
                         options = default;
                         return false;
@@ -1101,8 +1225,8 @@ public static partial class CommandLine
                     emitOptions = (emitOptions ?? new CompilerEmitOptions()) with { MangledNames = mangledVal };
                     break;
 
-                case "--meta-const-values":
-                    if (!TryReadValue(args, ref index, argument, out string? constVal, out errorMessage))
+                case string mcvEq when mcvEq.StartsWith("--meta-const-values=", StringComparison.OrdinalIgnoreCase):
+                    if (!TryGetEqValue(mcvEq, out string? constVal, out errorMessage))
                     {
                         options = default;
                         return false;
@@ -1110,8 +1234,8 @@ public static partial class CommandLine
                     emitOptions = (emitOptions ?? new CompilerEmitOptions()) with { ConstValues = constVal };
                     break;
 
-                case "--meta-compress":
-                    if (!TryReadValue(args, ref index, argument, out string? compressVal, out errorMessage))
+                case string mcEq when mcEq.StartsWith("--meta-compress=", StringComparison.OrdinalIgnoreCase):
+                    if (!TryGetEqValue(mcEq, out string? compressVal, out errorMessage))
                     {
                         options = default;
                         return false;
@@ -1163,6 +1287,28 @@ public static partial class CommandLine
                     profile = true;
                     break;
 
+                case string vf when vf.StartsWith("--verbosity=", StringComparison.OrdinalIgnoreCase):
+                    string vEq = vf["--verbosity=".Length..];
+                    if (vEq.Equals("verbose", StringComparison.OrdinalIgnoreCase))
+                        verbose = true;
+                    else if (vEq.Equals("none", StringComparison.OrdinalIgnoreCase) || vEq.Equals("quiet", StringComparison.OrdinalIgnoreCase))
+                        verbose = false;
+                    else
+                    {
+                        options = default;
+                        errorMessage = $"Invalid value '{vEq}' for --verbosity. Expected 'none' or 'verbose'.";
+                        return false;
+                    }
+                    break;
+
+                case "--verbose":
+                    verbose = true;
+                    break;
+
+                case "--quiet" or "-q":
+                    verbose = false;
+                    break;
+
                 case "--no-recurse":
                     noRecurse = true;
                     break;
@@ -1171,40 +1317,40 @@ public static partial class CommandLine
                     sourcePathsStdin = true;
                     break;
 
-                case "--result-pipe":
-                    if (!TryReadValue(args, ref index, argument, out resultPipeName, out errorMessage))
+                case string rpEq when rpEq.StartsWith("--result-pipe=", StringComparison.OrdinalIgnoreCase):
+                    if (!TryGetEqValue(rpEq, out resultPipeName, out errorMessage))
                     {
                         options = default;
                         return false;
                     }
                     break;
 
-                case "--project-name":
-                    if (!TryReadValue(args, ref index, argument, out projectName, out errorMessage))
+                case string pnEq when pnEq.StartsWith("--project-name=", StringComparison.OrdinalIgnoreCase):
+                    if (!TryGetEqValue(pnEq, out projectName, out errorMessage))
                     {
                         options = default;
                         return false;
                     }
                     break;
 
-                case "--module-name":
-                    if (!TryReadValue(args, ref index, argument, out moduleName, out errorMessage))
+                case string mnEq when mnEq.StartsWith("--module-name=", StringComparison.OrdinalIgnoreCase):
+                    if (!TryGetEqValue(mnEq, out moduleName, out errorMessage))
                     {
                         options = default;
                         return false;
                     }
                     break;
 
-                case "--project-directory":
-                    if (!TryReadValue(args, ref index, argument, out projectDirectory, out errorMessage))
+                case string pdEq when pdEq.StartsWith("--project-directory=", StringComparison.OrdinalIgnoreCase):
+                    if (!TryGetEqValue(pdEq, out projectDirectory, out errorMessage))
                     {
                         options = default;
                         return false;
                     }
                     break;
 
-                case "--reference-project":
-                    if (!TryReadValue(args, ref index, argument, out string? referenceProject, out errorMessage))
+                case string refProjEq when refProjEq.StartsWith("--reference-project=", StringComparison.OrdinalIgnoreCase):
+                    if (!TryGetEqValue(refProjEq, out string? referenceProject, out errorMessage))
                     {
                         options = default;
                         return false;
@@ -1212,8 +1358,8 @@ public static partial class CommandLine
                     referencedProjects.Add(referenceProject!);
                     break;
 
-                case "--reference-compilation":
-                    if (!TryReadValue(args, ref index, argument, out string? compRefSpec, out errorMessage))
+                case string refCompEq when refCompEq.StartsWith("--reference-compilation=", StringComparison.OrdinalIgnoreCase):
+                    if (!TryGetEqValue(refCompEq, out string? compRefSpec, out errorMessage))
                     {
                         options = default;
                         return false;
@@ -1222,8 +1368,8 @@ public static partial class CommandLine
                     moduleReferences.Add(new CompilerModuleReference(CompilerReferenceKind.CachedCompilation, compKey, compAlias, compExport));
                     break;
 
-                case "--reference-protocol":
-                    if (!TryReadValue(args, ref index, argument, out string? protoRefSpec, out errorMessage))
+                case string refProtoEq when refProtoEq.StartsWith("--reference-protocol=", StringComparison.OrdinalIgnoreCase):
+                    if (!TryGetEqValue(refProtoEq, out string? protoRefSpec, out errorMessage))
                     {
                         options = default;
                         return false;
@@ -1232,7 +1378,6 @@ public static partial class CommandLine
                     moduleReferences.Add(new CompilerModuleReference(CompilerReferenceKind.ProtocolMetadata, protoPath, protoAlias, protoExport));
                     break;
 
-                case "--reference":
                 case "-r":
                     if (!TryReadValue(args, ref index, argument, out string? metaRefSpec, out errorMessage))
                     {
@@ -1243,8 +1388,18 @@ public static partial class CommandLine
                     moduleReferences.Add(new CompilerModuleReference(CompilerReferenceKind.NativeMetadata, metaPath, metaAlias, metaExport));
                     break;
 
-                case "--define":
-                    if (!TryReadValue(args, ref index, argument, out string? defVal, out errorMessage))
+                case string refEq when refEq.StartsWith("--reference=", StringComparison.OrdinalIgnoreCase):
+                    if (!TryGetEqValue(refEq, out string? metaRefSpecEq, out errorMessage))
+                    {
+                        options = default;
+                        return false;
+                    }
+                    CompilerModuleReference.ParseSpec(metaRefSpecEq!, out bool metaExportEq, out string? metaAliasEq, out string metaPathEq);
+                    moduleReferences.Add(new CompilerModuleReference(CompilerReferenceKind.NativeMetadata, metaPathEq, metaAliasEq, metaExportEq));
+                    break;
+
+                case string arg when arg.StartsWith("--define=", StringComparison.OrdinalIgnoreCase):
+                    if (!TryGetEqValue(arg, out string? defVal, out errorMessage))
                     {
                         options = default;
                         return false;
@@ -1252,20 +1407,16 @@ public static partial class CommandLine
                     defines.Add(defVal!);
                     break;
 
-                case string arg when arg.StartsWith("--define=", StringComparison.OrdinalIgnoreCase):
-                    defines.Add(arg["--define=".Length..]);
-                    break;
-
-                case "--output-type":
-                    if (!TryReadValue(args, ref index, argument, out outputType, out errorMessage))
+                case string otEq when otEq.StartsWith("--output-type=", StringComparison.OrdinalIgnoreCase):
+                    if (!TryGetEqValue(otEq, out outputType, out errorMessage))
                     {
                         options = default;
                         return false;
                     }
                     break;
 
-                case "--optimization":
-                    if (!TryReadValue(args, ref index, argument, out optimization, out errorMessage))
+                case string optEq when optEq.StartsWith("--optimization=", StringComparison.OrdinalIgnoreCase):
+                    if (!TryGetEqValue(optEq, out optimization, out errorMessage))
                     {
                         options = default;
                         return false;
@@ -1276,16 +1427,16 @@ public static partial class CommandLine
                     optimization = argument[1..];
                     break;
 
-                case "--target-os":
-                    if (!TryReadValue(args, ref index, argument, out targetOS, out errorMessage))
+                case string osEq when osEq.StartsWith("--target-os=", StringComparison.OrdinalIgnoreCase):
+                    if (!TryGetEqValue(osEq, out targetOS, out errorMessage))
                     {
                         options = default;
                         return false;
                     }
                     break;
 
-                case "--target-arch":
-                    if (!TryReadValue(args, ref index, argument, out targetArch, out errorMessage))
+                case string archEq when archEq.StartsWith("--target-arch=", StringComparison.OrdinalIgnoreCase):
+                    if (!TryGetEqValue(archEq, out targetArch, out errorMessage))
                     {
                         options = default;
                         return false;
@@ -1310,33 +1461,22 @@ public static partial class CommandLine
                     }
                     break;
 
-                case "--server-path":
-                case "--compiler-server-path":
-                    if (!TryReadValue(args, ref index, argument, out serverPath, out errorMessage))
+                case string srvEq when srvEq.StartsWith("--server-path=", StringComparison.OrdinalIgnoreCase) ||
+                                       srvEq.StartsWith("--compiler-server-path=", StringComparison.OrdinalIgnoreCase):
+                    if (!TryGetEqValue(srvEq, out serverPath, out errorMessage))
                     {
                         options = default;
                         return false;
                     }
                     break;
 
-                case "--compiler-package":
-                case "--compiler-package-path":
-                    if (!TryReadValue(args, ref index, argument, out compilerPackagePath, out errorMessage))
+                case string pkgEq when pkgEq.StartsWith("--compiler-package=", StringComparison.OrdinalIgnoreCase) ||
+                                       pkgEq.StartsWith("--compiler-package-path=", StringComparison.OrdinalIgnoreCase):
+                    if (!TryGetEqValue(pkgEq, out compilerPackagePath, out errorMessage))
                     {
                         options = default;
                         return false;
                     }
-                    break;
-
-                case "--watch":
-                case "--watch-path":
-                    if (!TryReadValue(args, ref index, argument, out string? watchPath, out errorMessage))
-                    {
-                        options = default;
-                        return false;
-                    }
-                    if (!string.IsNullOrWhiteSpace(watchPath))
-                        watchPaths.Add(watchPath);
                     break;
 
                 case string arg when arg.StartsWith("--watch=", StringComparison.OrdinalIgnoreCase) ||
@@ -1385,22 +1525,6 @@ public static partial class CommandLine
 
                 case "--allow-managed":
                     allowManaged = true;
-                    break;
-
-                case "--alias":
-                case "--global-alias":
-                    if (index + 1 >= args.Length || (args[index + 1] != "-" && args[index + 1].StartsWith('-')))
-                    {
-                        options = default;
-                        errorMessage = $"The {argument} option requires an alias declaration in the format 'alias=target' (e.g. 'int32=Std.Int32').";
-                        return false;
-                    }
-                    index++;
-                    if (!TryParseAlias(args[index], globalAliases, out errorMessage))
-                    {
-                        options = default;
-                        return false;
-                    }
                     break;
 
                 case string arg when arg.StartsWith("--alias=", StringComparison.OrdinalIgnoreCase) ||
@@ -1476,7 +1600,8 @@ public static partial class CommandLine
             emitMetaPath,
             emitOptions,
             emitIlPath,
-            emitBundlePath);
+            emitBundlePath,
+            verbose);
 
         errorMessage = null;
         return true;
@@ -1525,6 +1650,23 @@ public static partial class CommandLine
         return true;
     }
 
+    /// <summary>Extracts a non-empty value from a <c>--flag=value</c> token.</summary>
+    private static bool TryGetEqValue(string optionToken, out string? value, out string? errorMessage)
+    {
+        int eq = optionToken.IndexOf('=');
+        string name = optionToken[..eq];
+        string val = optionToken[(eq + 1)..];
+        if (string.IsNullOrEmpty(val))
+        {
+            value = null;
+            errorMessage = $"The {name}= option requires a value.";
+            return false;
+        }
+        value = val;
+        errorMessage = null;
+        return true;
+    }
+
     /// <summary>Reads the required value argument following <paramref name="option"/> and advances <paramref name="index"/>.</summary>
     private static bool TryReadValue(string[] args, ref int index, string option, out string? value, out string? errorMessage)
     {
@@ -1535,48 +1677,6 @@ public static partial class CommandLine
             return false;
         }
         value = args[++index];
-        errorMessage = null;
-        return true;
-    }
-
-    /// <summary>Parses the <c>--diagnostics</c> format selectors and required <c>-o/--output</c> destination.</summary>
-    private static bool TryReadDiagnosticsRequest(string[] args, ref int index, out DiagnosticsFormat format, out string? destination, out string? errorMessage)
-    {
-        format = DiagnosticsFormat.Pretty;
-        destination = null;
-
-        while (++index < args.Length && !IsOutputOption(args[index]))
-        {
-            switch (args[index].ToLowerInvariant())
-            {
-                case "pretty":
-                    format = DiagnosticsFormat.Pretty;
-                    break;
-                case "text":
-                    format = DiagnosticsFormat.Text;
-                    break;
-                case "json":
-                    format = DiagnosticsFormat.Json;
-                    break;
-                default:
-                    errorMessage = $"Unknown diagnostics selector '{args[index]}'.";
-                    return false;
-            }
-        }
-
-        if (index >= args.Length)
-        {
-            errorMessage = "The --diagnostics option requires -o or --output followed by a destination path or '-'.";
-            return false;
-        }
-
-        if (++index >= args.Length || (args[index] != "-" && args[index].StartsWith('-')))
-        {
-            errorMessage = "The --diagnostics option requires a destination path or '-' after -o or --output.";
-            return false;
-        }
-
-        destination = ParseDestination(args[index]);
         errorMessage = null;
         return true;
     }
@@ -1633,31 +1733,33 @@ public static partial class CommandLine
         writer.WriteLine("  --emit-bundle                                             Emit portable Eisho bundle (.eib) to -o/--output.");
         writer.WriteLine("  --check                                                     Verify syntax and semantics without code generation.");
         writer.WriteLine("  --profile                                                   Print detailed per-stage timing breakdown (I/O, lex, parse, passes, IPC).");
-        writer.WriteLine("  --pattern <pattern>                                         File search pattern for directory inputs (default: '*.mh').");
+        writer.WriteLine("  --pattern=<pattern>                                         File search pattern for directory inputs (default: '*.mh').");
         writer.WriteLine("  --no-recurse                                                Do not search subdirectories recursively when directory is passed.");
         writer.WriteLine("  --source-paths-stdin                                        Read explicit source paths, one per line, from standard input.");
-        writer.WriteLine("  --project-name <PascalCase>                                 Project identity supplied by the build system.");
-        writer.WriteLine("  --module-name <PascalCase>                                  Symbolic module identity supplied by the build system.");
-        writer.WriteLine("  --project-directory <path>                                  Directory watched by the compiler server.");
-        writer.WriteLine("  --watch <path>                                              Arbitrary file or directory watched for cache invalidation (repeatable).");
-        writer.WriteLine("  --server-path <path>                                        Compiler server executable; defaults beside mahoc.");
-        writer.WriteLine("  --compiler-package <path>                                   Compiler package directory or compiler.json manifest.");
+        writer.WriteLine("  --project-name=<PascalCase>                                 Project identity supplied by the build system.");
+        writer.WriteLine("  --module-name=<PascalCase>                                  Symbolic module identity supplied by the build system.");
+        writer.WriteLine("  --project-directory=<path>                                  Directory watched by the compiler server.");
+        writer.WriteLine("  --watch=<path>                                              Arbitrary file or directory watched for cache invalidation (repeatable).");
+        writer.WriteLine("  --server-path=<path>                                        Compiler server executable; defaults beside mahoc.");
+        writer.WriteLine("  --compiler-package=<path>                                   Compiler package directory or compiler.json manifest.");
         writer.WriteLine("  --shutdown-servers                                          Stop all compiler daemons owned by this user.");
-        writer.WriteLine("  -r, --reference [export:][Alias=]<path>                    Native metadata symbol-table reference.");
-        writer.WriteLine("  --reference-protocol [export:][Alias=]<path>               Canonical compiler protocol metadata table reference.");
-        writer.WriteLine("  --reference-compilation [export:][Alias=]<key>              Upstream cached compilation key owned by maho-server.");
-        writer.WriteLine("  --define <KEY[=VAL]>                                        Define a conditional compilation symbol.");
-        writer.WriteLine("  --output-type <bin|lib>                                     Output artifact kind hint.");
-        writer.WriteLine("  --optimization <level>, -O0..-O3                            Optimization level hint.");
-        writer.WriteLine("  --target-os <os>                                            Optional target OS hint (linux|windows|macos|host).");
-        writer.WriteLine("  --target-arch <arch>                                        Optional target CPU architecture hint (x64|arm64|host).");
+        writer.WriteLine("  -r <spec>, --reference=[export:][Alias=]<path>              Native metadata symbol-table reference.");
+        writer.WriteLine("  --reference-protocol=[export:][Alias=]<path>                Canonical compiler protocol metadata table reference.");
+        writer.WriteLine("  --reference-compilation=[export:][Alias=]<key>              Upstream cached compilation key owned by maho-server.");
+        writer.WriteLine("  --define=<KEY[=VAL]>                                        Define a conditional compilation symbol.");
+        writer.WriteLine("  --output-type=<bin|lib>                                     Output artifact kind hint.");
+        writer.WriteLine("  --optimization=<level>, -O0..-O3                            Optimization level hint.");
+        writer.WriteLine("  --target-os=<os>                                            Optional target OS hint (linux|windows|macos|host).");
+        writer.WriteLine("  --target-arch=<arch>                                        Optional target CPU architecture hint (x64|arm64|host).");
         writer.WriteLine("  --global-unsafe[=true|false]                                Allow unsafe operations module-wide.");
-        writer.WriteLine("  --entry <file>                                              Specify the explicit entry point source file.");
-        writer.WriteLine("  --alias <name=target>                                       Define a global type alias (e.g. 'int32=Std.Int32').");
-        writer.WriteLine("  --diagnostics [pretty|text|json] (-o|--output) <file|->     Write diagnostics to a file or stderr (default: pretty).");
-        writer.WriteLine("  -o, --output <file|->                                       Output destination path (or '-' for stdout).");
-        writer.WriteLine("  --color [auto|always|never]                                 Control ANSI colored diagnostics.");
-        writer.WriteLine("  --diagnostic-paths (relative|project|full)                  Choose relative (CWD), project-relative, or full paths in diagnostics.");
+        writer.WriteLine("  --entry=<file>                                              Specify the explicit entry point source file.");
+        writer.WriteLine("  --alias=<name=target>                                       Define a global type alias (e.g. 'int32=Std.Int32').");
+        writer.WriteLine("  --diagnostics[=pretty|text|json]                            Write diagnostics to -o/--output=<file|-> (default: pretty).");
+        writer.WriteLine("  -o <file|->, --output=<file|->                              Output destination path (or '-' for stdout).");
+        writer.WriteLine("  --color[=auto|always|never]                                 Control ANSI colored diagnostics (bare --color means always).");
+        writer.WriteLine("  --verbosity=<none|verbose>                                  Control CLI status output (default: none).");
+        writer.WriteLine("  --verbose / --quiet, -q                                     Shorthand for --verbosity=verbose / none.");
+        writer.WriteLine("  --diagnostic-paths=<relative|project|full>                  Choose relative (CWD), project-relative, or full paths in diagnostics.");
         writer.WriteLine("  --implicit-toplevel[=true|false]                            Allow implicit top-level statements for entry files.");
         writer.WriteLine("  --allow-managed[=true|false]                                Allow managed types and GC runtime usage (default: true).");
         writer.WriteLine("  -Werror, --warnings-as-errors                               Treat compiler warnings as errors.");

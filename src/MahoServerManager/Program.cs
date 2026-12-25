@@ -46,28 +46,19 @@ internal static class Program
             switch (arg)
             {
                 case "--color":
-                    if (i + 1 < args.Length && !args[i + 1].StartsWith('-'))
-                        colorMode = args[++i].ToLowerInvariant();
-                    else
-                        colorMode = "always";
+                    colorMode = "always";
                     break;
                 case string c when c.StartsWith("--color=", StringComparison.OrdinalIgnoreCase):
                     colorMode = c[(c.IndexOf('=') + 1)..].ToLowerInvariant();
                     break;
-                case "--version" when i + 1 < args.Length:
-                    targetVersion = args[++i];
-                    break;
+                case "--version" or "--maho-home" or "--context-cmd":
+                    Console.Error.WriteLine($"{FormatError("error", ShouldUseColors(colorMode))}: option '{arg}' requires '=' syntax (use {arg}=<value>).");
+                    return 1;
                 case string v when v.StartsWith("--version=", StringComparison.OrdinalIgnoreCase):
                     targetVersion = v[(v.IndexOf('=') + 1)..];
                     break;
-                case "--maho-home" when i + 1 < args.Length:
-                    mahoHome = args[++i];
-                    break;
                 case string h when h.StartsWith("--maho-home=", StringComparison.OrdinalIgnoreCase):
                     mahoHome = h[(h.IndexOf('=') + 1)..];
-                    break;
-                case "--context-cmd" when i + 1 < args.Length:
-                    contextCmd = args[++i];
                     break;
                 case string cc when cc.StartsWith("--context-cmd=", StringComparison.OrdinalIgnoreCase):
                     contextCmd = cc[(cc.IndexOf('=') + 1)..];
@@ -188,8 +179,7 @@ internal static class Program
             };
             psi.ArgumentList.Add("resolve-context");
             psi.ArgumentList.Add(filePath);
-            psi.ArgumentList.Add("--version");
-            psi.ArgumentList.Add(defaultVersion);
+            psi.ArgumentList.Add($"--version={defaultVersion}");
 
             using var proc = Process.Start(psi);
             if (proc is null)
@@ -219,8 +209,8 @@ internal static class Program
         writer.WriteLine("Usage: server-manager <command> [options]");
         writer.WriteLine();
         writer.WriteLine("Commands:");
-        writer.WriteLine("  shutdown [version]                                        Stop one or all running compiler server daemons.");
-        writer.WriteLine("  lsp --version <ver> [--maho-home <dir>] [--context-cmd]   Run an LSP 3.17 stdio session routed to maho-server.");
-        writer.WriteLine("  query --version <ver> [--maho-home <dir>]                 Execute one JSON tooling query from stdin.");
+        writer.WriteLine("  shutdown [version]                                          Stop one or all running compiler server daemons.");
+        writer.WriteLine("  lsp --version=<ver> [--maho-home=<dir>] [--context-cmd=<c>] Run an LSP 3.17 stdio session routed to maho-server.");
+        writer.WriteLine("  query --version=<ver> [--maho-home=<dir>]                   Execute one JSON tooling query from stdin.");
     }
 }

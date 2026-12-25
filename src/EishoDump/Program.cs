@@ -13,6 +13,7 @@ internal static class Program
         var options = new EishoDumpOptions();
         string? inputPath = null;
         string? outputPath = null;
+        bool verbose = false;
 
         for (int i = 0; i < args.Length; i++)
         {
@@ -43,20 +44,38 @@ internal static class Program
                 case "--raw-tokens":
                     options.RawTokens = true;
                     break;
+                case "--verbosity" or "--table" or "--output" or "--format":
+                    Console.Error.WriteLine($"Option '{arg}' requires '=' syntax (use {arg}=<value>).");
+                    return 2;
+                case string vEq when vEq.StartsWith("--verbosity=", StringComparison.OrdinalIgnoreCase):
+                    string vVal = vEq["--verbosity=".Length..];
+                    if (vVal.Equals("verbose", StringComparison.OrdinalIgnoreCase)) verbose = true;
+                    else if (vVal.Equals("none", StringComparison.OrdinalIgnoreCase) || vVal.Equals("quiet", StringComparison.OrdinalIgnoreCase)) verbose = false;
+                    else { Console.Error.WriteLine($"Invalid value '{vVal}' for --verbosity (expected 'none' or 'verbose')."); return 2; }
+                    break;
+                case "--verbose":
+                    verbose = true;
+                    break;
+                case "--quiet" or "-q":
+                    verbose = false;
+                    break;
                 case "--verify":
                     options.Verify = true;
                     break;
-                case "--table":
-                    if (i + 1 >= args.Length) { Console.Error.WriteLine("Missing value for --table."); return 2; }
-                    options.TableFilter = args[++i];
+                case string tEq when tEq.StartsWith("--table=", StringComparison.Ordinal):
+                    options.TableFilter = tEq["--table=".Length..];
+                    if (string.IsNullOrEmpty(options.TableFilter)) { Console.Error.WriteLine("Missing value for --table=."); return 2; }
                     break;
-                case "-o" or "--output":
-                    if (i + 1 >= args.Length) { Console.Error.WriteLine("Missing value for -o/--output."); return 2; }
+                case "-o":
+                    if (i + 1 >= args.Length) { Console.Error.WriteLine("Missing value for -o."); return 2; }
                     outputPath = args[++i];
                     break;
-                case "--format":
-                    if (i + 1 >= args.Length) { Console.Error.WriteLine("Missing value for --format."); return 2; }
-                    string fmt = args[++i];
+                case string oEq when oEq.StartsWith("--output=", StringComparison.Ordinal):
+                    outputPath = oEq["--output=".Length..];
+                    if (string.IsNullOrEmpty(outputPath)) { Console.Error.WriteLine("Missing value for --output=."); return 2; }
+                    break;
+                case string fEq when fEq.StartsWith("--format=", StringComparison.OrdinalIgnoreCase):
+                    string fmt = fEq["--format=".Length..];
                     if (fmt.Equals("json", StringComparison.OrdinalIgnoreCase)) options.Json = true;
                     else if (fmt.Equals("text", StringComparison.OrdinalIgnoreCase)) options.Json = false;
                     else { Console.Error.WriteLine($"Unsupported format '{fmt}' (expected 'text' or 'json')."); return 2; }
@@ -104,6 +123,8 @@ internal static class Program
                     var reader = new EishoReader(bytes);
                     rendered = EishoTextFormatter.FormatMetadata(reader, options, fileName);
                     exitCode = options.Verify && reader.Validate().Count > 0 ? 1 : 0;
+                    if (verbose)
+                        Console.Error.WriteLine($"info: dumped metadata '{fileName}' ({bytes.Length} bytes, exit={exitCode})");
                     WriteOutput(outputPath, rendered);
                     return exitCode;
                 }
@@ -112,6 +133,8 @@ internal static class Program
                 {
                     var container = new ContainerReader(bytes);
                     rendered = EishoTextFormatter.FormatContainer(container, options, fileName, out bool hasErrors);
+                    if (verbose)
+                        Console.Error.WriteLine($"info: dumped container '{fileName}' ({bytes.Length} bytes, errors={hasErrors})");
                     WriteOutput(outputPath, rendered);
                     return options.Verify && hasErrors ? 1 : 0;
                 }
@@ -154,17 +177,19 @@ internal static class Program
             "Usage: eisho-dump <file> [options]\n" +
             "Inspects .eim, .eil, .eib, .eiext, .eipdb, and ELF64/PE32+/Mach-O 64 .eisho.* sections.\n\n" +
             "Options:\n" +
-            "  -o, --output <path|-> Output file path (default: stdout)\n" +
+            "  -o <path|->, --output=<path|-> Output file path (default: stdout)\n" +
             "  --header              Show file header summary\n" +
             "  --sections            Show section directory\n" +
-            "  --table <name|0xID>   Show only the specified table\n" +
+            "  --table=<name|0xID>   Show only the specified table\n" +
             "  --strings             Dump #Strings heap\n" +
             "  --user-strings        Dump #UserStrings heap\n" +
             "  --blobs               Dump #Blobs heap with signature previews\n" +
             "  --il                  Disassemble #IL function bodies\n" +
             "  --raw-tokens          Print Table#N instead of resolved names in --il\n" +
             "  --verify              Validate sentinels, sort order, topology, and ContentHash\n" +
-            "  --format <text|json>  Output format (default: text)");
+            "  --format=<text|json>  Output format (default: text)\n" +
+            "  --verbosity=<none|verbose> Control informational output on stderr (default: none)\n" +
+            "  --verbose / --quiet, -q  Shorthand for --verbosity=verbose / none");
     }
 }
 

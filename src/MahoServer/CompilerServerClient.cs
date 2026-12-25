@@ -378,10 +378,8 @@ public static class CompilerServerClient
         else
             startInfo.FileName = serverExe;
 
-        startInfo.ArgumentList.Add("--pipe");
-        startInfo.ArgumentList.Add(pipeName);
-        startInfo.ArgumentList.Add("--version");
-        startInfo.ArgumentList.Add(version);
+        startInfo.ArgumentList.Add($"--pipe={pipeName}");
+        startInfo.ArgumentList.Add($"--version={version}");
 
         using Process process = Process.Start(startInfo) ?? throw new IOException($"Failed to launch maho-server for version {version}.");
     }

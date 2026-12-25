@@ -4,6 +4,13 @@ using System.Text;
 
 namespace Miryo.Toolchain;
 
+/// <summary>Verbosity level for CLI output across Miryo commands.</summary>
+public enum MiryoVerbosity : byte
+{
+    None,
+    Verbose
+}
+
 /// <summary>
 /// Parsed representation of a Miryo command-line invocation, supporting optional
 /// bracketed toolchain properties (e.g. [v: 1.0, target: release]) alongside
@@ -18,6 +25,7 @@ public sealed class MiryoInvocation
     public string? ColorMode { get; }
     public bool RelativePaths { get; }
     public string? OptionError { get; }
+    public MiryoVerbosity? Verbosity { get; }
 
     /// <summary>
     /// Initializes a new <see cref="MiryoInvocation"/> with parsed command metadata and arguments.
@@ -29,6 +37,7 @@ public sealed class MiryoInvocation
     /// <param name="colorMode">Optional color output mode specified via flag or property.</param>
     /// <param name="relativePaths">Whether Miryo displays file paths relative to the current working directory (defaults to <see langword="true"/>).</param>
     /// <param name="optionError">Optional option validation error message encountered during parsing.</param>
+    /// <param name="verbosity">Optional explicit verbosity override (<c>none</c> or <c>verbose</c>).</param>
     public MiryoInvocation(
         string command,
         IReadOnlyDictionary<string, string> properties,
@@ -36,7 +45,8 @@ public sealed class MiryoInvocation
         string targetVersion,
         string? colorMode = null,
         bool relativePaths = true,
-        string? optionError = null)
+        string? optionError = null,
+        MiryoVerbosity? verbosity = null)
     {
         Command = command;
         Properties = properties;
@@ -45,6 +55,7 @@ public sealed class MiryoInvocation
         ColorMode = colorMode;
         RelativePaths = relativePaths;
         OptionError = optionError;
+        Verbosity = verbosity;
     }
 
     /// <summary>
@@ -59,6 +70,7 @@ public sealed class MiryoInvocation
         string? command = null;
         string? colorMode = null;
         bool relativePaths = true;
+        MiryoVerbosity? verbosity = null;
         string? optionError = null;
 
         int i = 0;
@@ -100,16 +112,8 @@ public sealed class MiryoInvocation
 
             if (token == "--relative-paths")
             {
-                if (i + 1 < args.Length && TryParseBoolToken(args[i + 1], out bool parsedNext))
-                {
-                    relativePaths = parsedNext;
-                    i += 2;
-                }
-                else
-                {
-                    relativePaths = true;
-                    i++;
-                }
+                relativePaths = true;
+                i++;
                 continue;
             }
 
@@ -131,23 +135,43 @@ public sealed class MiryoInvocation
                 continue;
             }
 
+            if (token == "--verbosity")
+            {
+                optionError ??= "option '--verbosity' requires '=' syntax (use --verbosity=<none|verbose>).";
+                i++;
+                continue;
+            }
+
+            if (token.StartsWith("--verbosity=", StringComparison.OrdinalIgnoreCase))
+            {
+                string rawVerb = token[(token.IndexOf('=') + 1)..];
+                if (TryParseVerbosity(rawVerb, out var parsedEqVerb))
+                    verbosity = parsedEqVerb;
+                else
+                    optionError ??= $"invalid value '{rawVerb}' for --verbosity. Expected 'none' or 'verbose'.";
+                i++;
+                continue;
+            }
+
+            if (token == "--verbose")
+            {
+                verbosity = MiryoVerbosity.Verbose;
+                i++;
+                continue;
+            }
+
+            if (token is "--quiet" or "-q")
+            {
+                verbosity = MiryoVerbosity.None;
+                i++;
+                continue;
+            }
+
             if (token == "--color")
             {
-                if (i + 1 < args.Length && !args[i + 1].StartsWith('-'))
-                {
-                    colorMode = args[++i].ToLowerInvariant();
-                    if (command is not null)
-                    {
-                        remaining.Add(token);
-                        remaining.Add(args[i]);
-                    }
-                }
-                else
-                {
-                    colorMode = "always";
-                    if (command is not null)
-                        remaining.Add(token);
-                }
+                colorMode = "always";
+                if (command is not null)
+                    remaining.Add(token);
                 i++;
                 continue;
             }
@@ -202,7 +226,28 @@ public sealed class MiryoInvocation
         else
             version = "0.2";
 
-        return new MiryoInvocation(command.ToLowerInvariant(), properties, remaining.ToArray(), version, colorMode, relativePaths, optionError);
+        return new MiryoInvocation(command.ToLowerInvariant(), properties, remaining.ToArray(), version, colorMode, relativePaths, optionError, verbosity);
+    }
+
+    public static bool TryParseVerbosity(string value, out MiryoVerbosity result)
+    {
+        if (string.Equals(value, "none", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(value, "quiet", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(value, "silent", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(value, "off", StringComparison.OrdinalIgnoreCase))
+        {
+            result = MiryoVerbosity.None;
+            return true;
+        }
+        if (string.Equals(value, "verbose", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(value, "normal", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(value, "detailed", StringComparison.OrdinalIgnoreCase))
+        {
+            result = MiryoVerbosity.Verbose;
+            return true;
+        }
+        result = MiryoVerbosity.None;
+        return false;
     }
 
     private static bool TryParseBoolToken(string value, out bool result)

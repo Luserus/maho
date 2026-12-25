@@ -58,10 +58,7 @@ public static partial class MiryoCommandLine
         string? emitBundlePath = null)
     {
         if (project.EntryFile is not null)
-        {
-            mahocArgs.Add("--entry");
-            mahocArgs.Add(project.EntryFile);
-        }
+            mahocArgs.Add($"--entry={project.EntryFile}");
 
         mahocArgs.Add($"--implicit-toplevel={(project.ImplicitTopLevel ? "true" : "false")}");
         mahocArgs.Add($"--allow-managed={(project.AllowManaged ? "true" : "false")}");
@@ -72,61 +69,42 @@ public static partial class MiryoCommandLine
         if (project.WarningsAsErrors)
             mahocArgs.Add("--warnings-as-errors");
 
-        mahocArgs.Add("--output-type");
-        mahocArgs.Add(project.OutputType == MahoOutputType.Lib ? "lib" : "bin");
+        mahocArgs.Add($"--output-type={(project.OutputType == MahoOutputType.Lib ? "lib" : "bin")}");
 
         if (!string.IsNullOrWhiteSpace(project.Optimization))
-        {
-            mahocArgs.Add("--optimization");
-            mahocArgs.Add(project.Optimization);
-        }
+            mahocArgs.Add($"--optimization={project.Optimization}");
 
         if (!string.IsNullOrWhiteSpace(project.TargetOS))
-        {
-            mahocArgs.Add("--target-os");
-            mahocArgs.Add(project.TargetOS);
-        }
+            mahocArgs.Add($"--target-os={project.TargetOS}");
 
         if (!string.IsNullOrWhiteSpace(project.TargetArch))
-        {
-            mahocArgs.Add("--target-arch");
-            mahocArgs.Add(project.TargetArch);
-        }
+            mahocArgs.Add($"--target-arch={project.TargetArch}");
 
         foreach (string def in project.Defines)
         {
             if (!string.IsNullOrWhiteSpace(def))
-            {
-                mahocArgs.Add("--define");
-                mahocArgs.Add(def);
-            }
+                mahocArgs.Add($"--define={def}");
         }
 
         foreach (var (aliasName, target) in project.GlobalAliases)
-        {
-            mahocArgs.Add("--alias");
-            mahocArgs.Add($"{aliasName}={target}");
-        }
+            mahocArgs.Add($"--alias={aliasName}={target}");
 
         foreach (var refEntry in EnumerateEffectiveReferences(project))
         {
             string resolvedPath = MiryoBuildSystem.ResolveProjectReferencePath(project.ProjectDirectory, refEntry.Path);
             if (compiledKeysByProjectFile is not null && compiledKeysByProjectFile.TryGetValue(resolvedPath, out string? compKey))
             {
-                mahocArgs.Add("--reference-compilation");
-                mahocArgs.Add(new CompilerModuleReference(CompilerReferenceKind.CachedCompilation, compKey, refEntry.Alias, refEntry.Export).FormatSpec());
+                mahocArgs.Add($"--reference-compilation={new CompilerModuleReference(CompilerReferenceKind.CachedCompilation, compKey, refEntry.Alias, refEntry.Export).FormatSpec()}");
             }
             else if (string.Equals(Path.GetExtension(resolvedPath), ".mhmeta", StringComparison.OrdinalIgnoreCase) ||
                      string.Equals(Path.GetExtension(resolvedPath), ".eim", StringComparison.OrdinalIgnoreCase) ||
                      string.Equals(Path.GetExtension(resolvedPath), ".eib", StringComparison.OrdinalIgnoreCase))
             {
-                mahocArgs.Add("--reference");
-                mahocArgs.Add(new CompilerModuleReference(CompilerReferenceKind.NativeMetadata, resolvedPath, refEntry.Alias, refEntry.Export).FormatSpec());
+                mahocArgs.Add($"--reference={new CompilerModuleReference(CompilerReferenceKind.NativeMetadata, resolvedPath, refEntry.Alias, refEntry.Export).FormatSpec()}");
             }
             else if (string.Equals(Path.GetExtension(resolvedPath), ".mhproto", StringComparison.OrdinalIgnoreCase))
             {
-                mahocArgs.Add("--reference-protocol");
-                mahocArgs.Add(new CompilerModuleReference(CompilerReferenceKind.ProtocolMetadata, resolvedPath, refEntry.Alias, refEntry.Export).FormatSpec());
+                mahocArgs.Add($"--reference-protocol={new CompilerModuleReference(CompilerReferenceKind.ProtocolMetadata, resolvedPath, refEntry.Alias, refEntry.Export).FormatSpec()}");
             }
         }
 
@@ -135,17 +113,11 @@ public static partial class MiryoCommandLine
 
         AppendProjectEmitArgs(mahocArgs, project);
 
-        mahocArgs.Add("--project-name");
-        mahocArgs.Add(project.ProjectName);
-        mahocArgs.Add("--module-name");
-        mahocArgs.Add(project.ModuleName);
-        mahocArgs.Add("--project-directory");
-        mahocArgs.Add(project.ProjectDirectory);
+        mahocArgs.Add($"--project-name={project.ProjectName}");
+        mahocArgs.Add($"--module-name={project.ModuleName}");
+        mahocArgs.Add($"--project-directory={project.ProjectDirectory}");
         foreach (string watchPath in CollectProjectWatchPaths(project, knownProjects))
-        {
-            mahocArgs.Add("--watch");
-            mahocArgs.Add(watchPath);
-        }
+            mahocArgs.Add($"--watch={watchPath}");
     }
 
     /// <summary>Forwards explicitly configured Eisho emit/metadata/accelerator manifest options to <c>mahoc</c>.</summary>
@@ -157,8 +129,7 @@ public static partial class MiryoCommandLine
 
         if (cfg.Metadata?.Preset is { } preset)
         {
-            mahocArgs.Add("--emit-preset");
-            mahocArgs.Add(preset switch
+            string presetStr = preset switch
             {
                 MiryoMetadataPreset.Minimal => "minimal",
                 MiryoMetadataPreset.AotReflect => "aot-reflect",
@@ -166,14 +137,12 @@ public static partial class MiryoCommandLine
                 MiryoMetadataPreset.Portable => "portable",
                 MiryoMetadataPreset.Dev => "dev",
                 _ => "dev"
-            });
+            };
+            mahocArgs.Add($"--emit-preset={presetStr}");
         }
 
         if (cfg.Emit is { } emit)
-        {
-            mahocArgs.Add("--emit");
-            mahocArgs.Add(emit.ToString().ToLowerInvariant());
-        }
+            mahocArgs.Add($"--emit={emit.ToString().ToLowerInvariant()}");
 
         var resolved = project.EmitOptions;
         if (cfg.Embed is not null)
@@ -190,20 +159,17 @@ public static partial class MiryoCommandLine
             if (resolved.SplitExtensions) mahocArgs.Add("--split-ext");
         }
         if (cfg.Debug is { } dbg)
-        {
-            mahocArgs.Add("--debug-info");
-            mahocArgs.Add(dbg.ToString().ToLowerInvariant());
-        }
+            mahocArgs.Add($"--debug-info={dbg.ToString().ToLowerInvariant()}");
 
         if (cfg.Metadata is { } meta)
         {
-            if (meta.Visibility is { } vis) { mahocArgs.Add("--meta-visibility"); mahocArgs.Add(vis.ToString().ToLowerInvariant()); }
-            if (meta.Monomorphs is { } mono) { mahocArgs.Add("--meta-monomorphs"); mahocArgs.Add(mono.ToString().ToLowerInvariant()); }
-            if (meta.OpenGenerics is { } openGen) { mahocArgs.Add("--meta-open-generics"); mahocArgs.Add(openGen.ToString().ToLowerInvariant()); }
-            if (meta.Attributes is { } attrs) { mahocArgs.Add("--meta-attrs"); mahocArgs.Add(attrs.ToString().ToLowerInvariant()); }
-            if (meta.MangledNames is { } mangled) { mahocArgs.Add("--meta-mangled-names"); mahocArgs.Add(mangled.ToString().ToLowerInvariant()); }
-            if (meta.ConstValues is { } consts) { mahocArgs.Add("--meta-const-values"); mahocArgs.Add(consts.ToString().ToLowerInvariant()); }
-            if (meta.Compression is { } comp) { mahocArgs.Add("--meta-compress"); mahocArgs.Add(comp.ToString().ToLowerInvariant()); }
+            if (meta.Visibility is { } vis) mahocArgs.Add($"--meta-visibility={vis.ToString().ToLowerInvariant()}");
+            if (meta.Monomorphs is { } mono) mahocArgs.Add($"--meta-monomorphs={mono.ToString().ToLowerInvariant()}");
+            if (meta.OpenGenerics is { } openGen) mahocArgs.Add($"--meta-open-generics={openGen.ToString().ToLowerInvariant()}");
+            if (meta.Attributes is { } attrs) mahocArgs.Add($"--meta-attrs={attrs.ToString().ToLowerInvariant()}");
+            if (meta.MangledNames is { } mangled) mahocArgs.Add($"--meta-mangled-names={mangled.ToString().ToLowerInvariant()}");
+            if (meta.ConstValues is { } consts) mahocArgs.Add($"--meta-const-values={consts.ToString().ToLowerInvariant()}");
+            if (meta.Compression is { } comp) mahocArgs.Add($"--meta-compress={comp.ToString().ToLowerInvariant()}");
             if (meta.ParamNames is { } paramNames) mahocArgs.Add($"--meta-param-names={(paramNames ? "true" : "false")}");
             if (meta.Intrinsics is { } intrinsics) mahocArgs.Add($"--meta-intrinsics={(intrinsics ? "true" : "false")}");
             if (meta.Deterministic is { } det) mahocArgs.Add($"--meta-deterministic={(det ? "true" : "false")}");
@@ -245,10 +211,8 @@ public static partial class MiryoCommandLine
 
         var mahocArgs = new List<string>
         {
-            "--color",
-            useColors ? "always" : "never",
-            "--diagnostic-paths",
-            useRelativePaths ? "relative" : "full"
+            $"--color={(useColors ? "always" : "never")}",
+            $"--diagnostic-paths={(useRelativePaths ? "relative" : "full")}"
         };
 
         if (checkOnly)
@@ -273,16 +237,10 @@ public static partial class MiryoCommandLine
         mahocArgs.Add("--source-paths-stdin");
 
         if (serverPath is not null)
-        {
-            mahocArgs.Add("--server-path");
-            mahocArgs.Add(serverPath);
-        }
+            mahocArgs.Add($"--server-path={serverPath}");
 
         if (compilerPackagePath is not null)
-        {
-            mahocArgs.Add("--compiler-package");
-            mahocArgs.Add(compilerPackagePath);
-        }
+            mahocArgs.Add($"--compiler-package={compilerPackagePath}");
 
         var psi = MiryoConfiguration.CreateProcessStartInfo(mahocPath, mahocArgs);
         psi.RedirectStandardInput = true;
@@ -290,8 +248,7 @@ public static partial class MiryoCommandLine
         psi.RedirectStandardError = true;
 
         string resultPipeName = $"miryo-result-{Guid.NewGuid():N}";
-        psi.ArgumentList.Add("--result-pipe");
-        psi.ArgumentList.Add(resultPipeName);
+        psi.ArgumentList.Add($"--result-pipe={resultPipeName}");
         argBuildTicks = compileTimer.Elapsed.Ticks;
 
         var stepTimer = Stopwatch.StartNew();
@@ -494,7 +451,12 @@ public static partial class MiryoCommandLine
 
         for (int i = 0; i < buildArgs.Length; i++)
         {
-            if ((buildArgs[i] == "-p" || buildArgs[i] == "--project") && i + 1 < buildArgs.Length)
+            if (buildArgs[i] is "--project" or "--profile" or "--output")
+            {
+                stderr.WriteLine($"{FormatError("error", useColors)}: option '{buildArgs[i]}' requires '=' syntax (use {buildArgs[i]}=<value>).");
+                return 1;
+            }
+            if (buildArgs[i] == "-p" && i + 1 < buildArgs.Length)
             {
                 projectArg = buildArgs[i + 1];
                 i++;
@@ -503,19 +465,18 @@ public static partial class MiryoCommandLine
             {
                 projectArg = buildArgs[i][(buildArgs[i].IndexOf('=') + 1)..];
             }
-            else if (buildArgs[i] == "--profile" && i + 1 < buildArgs.Length)
-            {
-                profileArg = buildArgs[i + 1];
-                i++;
-            }
             else if (buildArgs[i].StartsWith("--profile=", StringComparison.OrdinalIgnoreCase))
             {
                 profileArg = buildArgs[i][(buildArgs[i].IndexOf('=') + 1)..];
             }
-            else if ((buildArgs[i] == "-o" || buildArgs[i] == "--output") && i + 1 < buildArgs.Length)
+            else if (buildArgs[i] == "-o" && i + 1 < buildArgs.Length)
             {
                 outputDir = buildArgs[i + 1];
                 i++;
+            }
+            else if (buildArgs[i].StartsWith("--output=", StringComparison.OrdinalIgnoreCase))
+            {
+                outputDir = buildArgs[i][(buildArgs[i].IndexOf('=') + 1)..];
             }
             else if (buildArgs[i] == "--release")
             {
@@ -607,7 +568,7 @@ public static partial class MiryoCommandLine
             }
         }
 
-        int buildExit = ExecuteBuild(buildArgs, stdout, stderr, checkOnly: false, invocation: invocation, toolchain: toolchain);
+        int buildExit = ExecuteBuild(buildArgs, stdout, stderr, checkOnly: false, invocation: invocation, toolchain: toolchain, defaultVerbosity: MiryoVerbosity.None);
 
         if (buildExit != 0)
             return buildExit;
@@ -639,7 +600,8 @@ public static partial class MiryoCommandLine
             return 1;
         }
 
-        stdout.WriteLine();
+        if (invocation?.Verbosity == MiryoVerbosity.Verbose)
+            stdout.WriteLine();
         stdout.Flush();
 
         try
@@ -684,8 +646,9 @@ public static partial class MiryoCommandLine
     /// <summary> Executes the <c>miryo test</c> command by running a check-only build for the target. </summary>
     private static int ExecuteTest(MiryoInvocation invocation, IToolchainManager toolchain, TextWriter stdout, TextWriter stderr)
     {
-        stdout.WriteLine($"Running tests with toolchain v{invocation.TargetVersion}...");
-        return ExecuteBuild(invocation.Arguments, stdout, stderr, checkOnly: true, invocation: invocation, toolchain: toolchain);
+        if (invocation.Verbosity == MiryoVerbosity.Verbose)
+            stdout.WriteLine($"Running tests with toolchain v{invocation.TargetVersion}...");
+        return ExecuteBuild(invocation.Arguments, stdout, stderr, checkOnly: true, invocation: invocation, toolchain: toolchain, defaultVerbosity: MiryoVerbosity.None);
     }
 
     /// <summary> Executes the <c>miryo ls</c> command in either stdio LSP server mode or one-shot query mode. </summary>
@@ -714,13 +677,14 @@ public static partial class MiryoCommandLine
                 case "-h" or "--help" or "help":
                     showHelp = true;
                     break;
-                case "--color" when i + 1 < invocation.Arguments.Length && !invocation.Arguments[i + 1].StartsWith('-'):
-                    i++;
+                case "--color":
                     break;
                 case string c when c.StartsWith("--color=", StringComparison.OrdinalIgnoreCase):
                     break;
-                case "--config" when i + 1 < invocation.Arguments.Length:
-                    i++;
+                case "--config":
+                    stderr.WriteLine($"{FormatError("error", useColors)}: option '--config' requires '=' syntax (use --config=<path>).");
+                    return 1;
+                case string cfg when cfg.StartsWith("--config=", StringComparison.OrdinalIgnoreCase):
                     break;
                 default:
                     if (arg.StartsWith('-'))
@@ -758,9 +722,7 @@ public static partial class MiryoCommandLine
         string version = defaultVersion;
         for (int i = 0; i < args.Length; i++)
         {
-            if (args[i] == "--version" && i + 1 < args.Length)
-                version = args[++i];
-            else if (args[i].StartsWith("--version=", StringComparison.OrdinalIgnoreCase))
+            if (args[i].StartsWith("--version=", StringComparison.OrdinalIgnoreCase))
                 version = args[i][(args[i].IndexOf('=') + 1)..];
             else if (!args[i].StartsWith('-') && filePath is null)
                 filePath = args[i];
@@ -782,17 +744,11 @@ public static partial class MiryoCommandLine
         if (serverManager is null)
             return 1;
 
-        var smArgs = new List<string> { "lsp", "--version", targetVersion };
+        var smArgs = new List<string> { "lsp", $"--version={targetVersion}" };
         if (!string.IsNullOrWhiteSpace(mahoHome))
-        {
-            smArgs.Add("--maho-home");
-            smArgs.Add(mahoHome);
-        }
+            smArgs.Add($"--maho-home={mahoHome}");
         if (!string.IsNullOrWhiteSpace(Environment.ProcessPath))
-        {
-            smArgs.Add("--context-cmd");
-            smArgs.Add(Environment.ProcessPath);
-        }
+            smArgs.Add($"--context-cmd={Environment.ProcessPath}");
 
         var psi = MiryoConfiguration.CreateProcessStartInfo(serverManager, smArgs);
         psi.UseShellExecute = false;
@@ -903,12 +859,9 @@ public static partial class MiryoCommandLine
             return 1;
         }
 
-        var smArgs = new List<string> { "query", "--version", queryVersion };
+        var smArgs = new List<string> { "query", $"--version={queryVersion}" };
         if (!string.IsNullOrWhiteSpace(mahoHome))
-        {
-            smArgs.Add("--maho-home");
-            smArgs.Add(mahoHome);
-        }
+            smArgs.Add($"--maho-home={mahoHome}");
 
         var psi = MiryoConfiguration.CreateProcessStartInfo(serverManager, smArgs);
         psi.UseShellExecute = false;
@@ -1199,7 +1152,7 @@ public static partial class MiryoCommandLine
         writer.WriteLine();
         writer.WriteLine("Options:");
         writer.WriteLine("  --json                           Force JSON formatted output");
-        writer.WriteLine("  --color <mode>                   Control ANSI colored output (auto, always, never)");
+        writer.WriteLine("  --color[=<mode>]                 Control ANSI colored output (auto, always, never)");
         writer.WriteLine("  -h, --help                       Show this help text");
     }
 
@@ -1246,50 +1199,42 @@ public static partial class MiryoCommandLine
 
             switch (arg)
             {
-                case "--color" when i + 1 < invocation.Arguments.Length && !invocation.Arguments[i + 1].StartsWith('-'):
-                    colorMode = invocation.Arguments[++i].ToLowerInvariant();
-                    break;
+                case "--from" or "--repo" or "--config-url" or "--channel" or "--to" or "--dest" or "--root" or "--version" or "--platform" or "--config":
+                    stderr.WriteLine($"{FormatError("error", ShouldUseColors(colorMode))}: option '{arg}' requires '=' syntax (use {arg}=<value>).");
+                    return 1;
                 case "--color":
                     colorMode = "always";
                     break;
                 case string c when c.StartsWith("--color=", StringComparison.OrdinalIgnoreCase):
                     colorMode = c[(c.IndexOf('=') + 1)..].ToLowerInvariant();
                     break;
-                case "--from" or "--repo" when i + 1 < invocation.Arguments.Length:
-                    foreach (string s in invocation.Arguments[++i].Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
-                        fromSources.Add(s);
-                    break;
                 case string f when f.StartsWith("--from=", StringComparison.OrdinalIgnoreCase) || f.StartsWith("--repo=", StringComparison.OrdinalIgnoreCase):
                     foreach (string s in f[(f.IndexOf('=') + 1)..].Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
                         fromSources.Add(s);
                     break;
-                case "--config-url" when i + 1 < invocation.Arguments.Length:
-                    configUrl = invocation.Arguments[++i];
-                    break;
                 case string cu when cu.StartsWith("--config-url=", StringComparison.OrdinalIgnoreCase):
                     configUrl = cu[(cu.IndexOf('=') + 1)..];
-                    break;
-                case "--channel" when i + 1 < invocation.Arguments.Length:
-                    channelArg = invocation.Arguments[++i];
                     break;
                 case string ch when ch.StartsWith("--channel=", StringComparison.OrdinalIgnoreCase):
                     channelArg = ch[(ch.IndexOf('=') + 1)..];
                     break;
-                case "--to" or "--dest" or "--root" when i + 1 < invocation.Arguments.Length:
-                    destRoot = invocation.Arguments[++i];
+                case string dst when dst.StartsWith("--to=", StringComparison.OrdinalIgnoreCase) ||
+                                     dst.StartsWith("--dest=", StringComparison.OrdinalIgnoreCase) ||
+                                     dst.StartsWith("--root=", StringComparison.OrdinalIgnoreCase):
+                    destRoot = dst[(dst.IndexOf('=') + 1)..];
                     break;
-                case "--version" when i + 1 < invocation.Arguments.Length:
-                    requestedVersion = invocation.Arguments[++i];
+                case string ver when ver.StartsWith("--version=", StringComparison.OrdinalIgnoreCase):
+                    requestedVersion = ver[(ver.IndexOf('=') + 1)..];
                     explicitVersion = true;
                     break;
                 case "--version-all":
                     versionAll = true;
                     break;
-                case "--platform" when i + 1 < invocation.Arguments.Length:
-                    platformRid = invocation.Arguments[++i];
+                case string plat when plat.StartsWith("--platform=", StringComparison.OrdinalIgnoreCase):
+                    platformRid = plat[(plat.IndexOf('=') + 1)..];
                     break;
-                case "--config" when i + 1 < invocation.Arguments.Length:
-                    configPath = invocation.Arguments[++i];
+                case string cfg when cfg.StartsWith("--config=", StringComparison.OrdinalIgnoreCase):
+                    configPath = cfg[(cfg.IndexOf('=') + 1)..];
                     break;
                 case "--available":
                     availableOnly = true;
@@ -1389,7 +1334,7 @@ public static partial class MiryoCommandLine
                     var repoSources = config.ResolveRepositorySources(fromSources, targetArg);
                     if (repoSources.Count == 0)
                     {
-                        stderr.WriteLine($"{FormatError("error", useColors)}: no repository URL or path configured. Pass '--from <url|path>' or configure [repositories] default_url in miryo.config.");
+                        stderr.WriteLine($"{FormatError("error", useColors)}: no repository URL or path configured. Pass '--from=<url|path>' or configure [repositories] default_url in miryo.config.");
                         return 1;
                     }
 
@@ -1485,7 +1430,7 @@ public static partial class MiryoCommandLine
                     var resolvedRepos = config.ResolveRepositorySources(fromSources, component);
                     if (resolvedRepos.Count == 0)
                     {
-                        stderr.WriteLine($"{FormatError("error", useColors)}: no repository URL or path configured. Run 'miryo init' first, pass '--from <url|path>', or configure [repositories] default_url in miryo.config.");
+                        stderr.WriteLine($"{FormatError("error", useColors)}: no repository URL or path configured. Run 'miryo init' first, pass '--from=<url|path>', or configure [repositories] default_url in miryo.config.");
                         return 1;
                     }
 
@@ -1517,7 +1462,7 @@ public static partial class MiryoCommandLine
 
                     if (string.IsNullOrWhiteSpace(destination))
                     {
-                        stderr.WriteLine($"{FormatError("error", useColors)}: no target SDK destination specified. Pass '--to <dir>' or configure toolchain_root in miryo.config.");
+                        stderr.WriteLine($"{FormatError("error", useColors)}: no target SDK destination specified. Pass '--to=<dir>' or configure toolchain_root in miryo.config.");
                         return 1;
                     }
 
@@ -1674,13 +1619,13 @@ public static partial class MiryoCommandLine
 
                 if (string.IsNullOrWhiteSpace(targetArg))
                 {
-                    stderr.WriteLine($"{FormatError("error", useColors)}: missing component name. Usage: miryo sdk uninstall <component|all> [--version <ver>|--version-all] [--root <dir>] [--remove-path] [--cleanup]");
+                    stderr.WriteLine($"{FormatError("error", useColors)}: missing component name. Usage: miryo sdk uninstall <component|all> [--version=<ver>|--version-all] [--root=<dir>] [--remove-path] [--cleanup]");
                     return 1;
                 }
 
                 if (string.IsNullOrWhiteSpace(uninstallRoot))
                 {
-                    stderr.WriteLine($"{FormatError("error", useColors)}: no SDK root specified. Pass '--root <dir>' or configure toolchain_root.");
+                    stderr.WriteLine($"{FormatError("error", useColors)}: no SDK root specified. Pass '--root=<dir>' or configure toolchain_root.");
                     return 1;
                 }
 
@@ -1727,7 +1672,7 @@ public static partial class MiryoCommandLine
             case "use":
                 if (string.IsNullOrWhiteSpace(targetArg))
                 {
-                    stderr.WriteLine($"{FormatError("error", useColors)}: missing version. Usage: miryo sdk use <version> [--root <dir>]");
+                    stderr.WriteLine($"{FormatError("error", useColors)}: missing version. Usage: miryo sdk use <version> [--root=<dir>]");
                     return 1;
                 }
 
@@ -1805,23 +1750,23 @@ public static partial class MiryoCommandLine
             string arg = invocation.Arguments[i];
             switch (arg)
             {
-                case "--config-url" when i + 1 < invocation.Arguments.Length:
-                    configUrl = invocation.Arguments[++i];
-                    break;
+                case "--config-url" or "--channel" or "--config":
+                    stderr.WriteLine($"{FormatError("error", ShouldUseColors(colorMode))}: option '{arg}' requires '=' syntax (use {arg}=<value>).");
+                    return 1;
                 case string cu when cu.StartsWith("--config-url=", StringComparison.OrdinalIgnoreCase):
                     configUrl = cu[(cu.IndexOf('=') + 1)..];
-                    break;
-                case "--channel" when i + 1 < invocation.Arguments.Length:
-                    channelArg = invocation.Arguments[++i];
                     break;
                 case string ch when ch.StartsWith("--channel=", StringComparison.OrdinalIgnoreCase):
                     channelArg = ch[(ch.IndexOf('=') + 1)..];
                     break;
-                case "--config" when i + 1 < invocation.Arguments.Length:
-                    configPath = invocation.Arguments[++i];
+                case string cfg when cfg.StartsWith("--config=", StringComparison.OrdinalIgnoreCase):
+                    configPath = cfg[(cfg.IndexOf('=') + 1)..];
                     break;
-                case "--color" when i + 1 < invocation.Arguments.Length && !invocation.Arguments[i + 1].StartsWith('-'):
-                    colorMode = invocation.Arguments[++i].ToLowerInvariant();
+                case "--color":
+                    colorMode = "always";
+                    break;
+                case string c when c.StartsWith("--color=", StringComparison.OrdinalIgnoreCase):
+                    colorMode = c[(c.IndexOf('=') + 1)..].ToLowerInvariant();
                     break;
                 case "-h" or "--help":
                     showHelp = true;
@@ -2087,26 +2032,22 @@ public static partial class MiryoCommandLine
         {
             string arg = invocation.Arguments[i];
 
-            if (arg == "--source" && i + 1 < invocation.Arguments.Length)
-                stagedPath = invocation.Arguments[++i];
-            else if ((arg == "--from" || arg == "--repo") && i + 1 < invocation.Arguments.Length)
+            if (arg is "--source" or "--from" or "--repo" or "--channel" or "--config")
             {
-                foreach (string s in invocation.Arguments[++i].Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
-                    fromSources.Add(s);
+                stderr.WriteLine($"{FormatError("error", ShouldUseColors(colorMode))}: option '{arg}' requires '=' syntax (use {arg}=<value>).");
+                return 1;
             }
+            if (arg.StartsWith("--source=", StringComparison.OrdinalIgnoreCase))
+                stagedPath = arg[(arg.IndexOf('=') + 1)..];
             else if (arg.StartsWith("--from=", StringComparison.OrdinalIgnoreCase) || arg.StartsWith("--repo=", StringComparison.OrdinalIgnoreCase))
             {
                 foreach (string s in arg[(arg.IndexOf('=') + 1)..].Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
                     fromSources.Add(s);
             }
-            else if (arg == "--channel" && i + 1 < invocation.Arguments.Length)
-                channelArg = invocation.Arguments[++i];
             else if (arg.StartsWith("--channel=", StringComparison.OrdinalIgnoreCase))
                 channelArg = arg[(arg.IndexOf('=') + 1)..];
-            else if (arg == "--config" && i + 1 < invocation.Arguments.Length)
-                configPath = invocation.Arguments[++i];
-            else if (arg == "--color" && i + 1 < invocation.Arguments.Length && !invocation.Arguments[i + 1].StartsWith('-'))
-                colorMode = invocation.Arguments[++i].ToLowerInvariant();
+            else if (arg.StartsWith("--config=", StringComparison.OrdinalIgnoreCase))
+                configPath = arg[(arg.IndexOf('=') + 1)..];
             else if (arg == "--color")
                 colorMode = "always";
             else if (arg.StartsWith("--color=", StringComparison.OrdinalIgnoreCase))
@@ -2222,23 +2163,20 @@ public static partial class MiryoCommandLine
             string arg = invocation.Arguments[i];
             switch (arg)
             {
-                case "--config-url" when i + 1 < invocation.Arguments.Length:
-                    configUrl = invocation.Arguments[++i];
-                    break;
+                case "--config-url" or "--channel" or "--config" or "--to" or "--dest":
+                    stderr.WriteLine($"{FormatError("error", ShouldUseColors(colorMode))}: option '{arg}' requires '=' syntax (use {arg}=<value>).");
+                    return 1;
                 case string cu when cu.StartsWith("--config-url=", StringComparison.OrdinalIgnoreCase):
                     configUrl = cu[(cu.IndexOf('=') + 1)..];
-                    break;
-                case "--channel" when i + 1 < invocation.Arguments.Length:
-                    channelArg = invocation.Arguments[++i];
                     break;
                 case string ch when ch.StartsWith("--channel=", StringComparison.OrdinalIgnoreCase):
                     channelArg = ch[(ch.IndexOf('=') + 1)..];
                     break;
-                case "--config" when i + 1 < invocation.Arguments.Length:
-                    configPath = invocation.Arguments[++i];
+                case string cfg when cfg.StartsWith("--config=", StringComparison.OrdinalIgnoreCase):
+                    configPath = cfg[(cfg.IndexOf('=') + 1)..];
                     break;
-                case "--to" or "--dest" when i + 1 < invocation.Arguments.Length:
-                    destDir = invocation.Arguments[++i];
+                case string dst when dst.StartsWith("--to=", StringComparison.OrdinalIgnoreCase) || dst.StartsWith("--dest=", StringComparison.OrdinalIgnoreCase):
+                    destDir = dst[(dst.IndexOf('=') + 1)..];
                     break;
                 case "--modify-path":
                     modifyPath = true;
@@ -2251,9 +2189,6 @@ public static partial class MiryoCommandLine
                     break;
                 case "--force":
                     force = true;
-                    break;
-                case "--color" when i + 1 < invocation.Arguments.Length && !invocation.Arguments[i + 1].StartsWith('-'):
-                    colorMode = invocation.Arguments[++i].ToLowerInvariant();
                     break;
                 case "--color":
                     colorMode = "always";
@@ -2282,15 +2217,15 @@ public static partial class MiryoCommandLine
             stdout.WriteLine("Initializes Miryo by optionally relocating it, downloading miryo.config, installing miryo-update, and updating MIRYO_HOME/PATH.");
             stdout.WriteLine();
             stdout.WriteLine("Options:");
-            stdout.WriteLine("  --to, --dest <dir>       Relocate Miryo into <dir> without prompting");
-            stdout.WriteLine("  --channel <ch>           Release channel (stable, beta, alpha; persisted to miryo.config)");
-            stdout.WriteLine("  --config-url <url|path>  Override bootstrap URL used to download miryo.config");
-            stdout.WriteLine("  --config <path>          Specify configuration file destination");
+            stdout.WriteLine("  --to=<dir>, --dest=<dir> Relocate Miryo into <dir> without prompting");
+            stdout.WriteLine("  --channel=<ch>           Release channel (stable, beta, alpha; persisted to miryo.config)");
+            stdout.WriteLine("  --config-url=<url|path>  Override bootstrap URL used to download miryo.config");
+            stdout.WriteLine("  --config=<path>          Specify configuration file destination");
             stdout.WriteLine("  --modify-path            Automatically update MIRYO_HOME and PATH without prompting");
             stdout.WriteLine("  --no-modify-path         Skip updating MIRYO_HOME and PATH");
             stdout.WriteLine("  --force                  Overwrite existing miryo.config");
             stdout.WriteLine("  -y, --yes                Accept defaults non-interactively");
-            stdout.WriteLine("  --color <mode>           Control ANSI colored output (auto, always, never)");
+            stdout.WriteLine("  --color[=<mode>]         Control ANSI colored output (auto, always, never)");
             stdout.WriteLine("  -h, --help               Show this help text");
             return 0;
         }
@@ -2550,8 +2485,11 @@ public static partial class MiryoCommandLine
             string arg = invocation.Arguments[i];
             switch (arg)
             {
-                case "--config" when i + 1 < invocation.Arguments.Length:
-                    configPath = invocation.Arguments[++i];
+                case "--config":
+                    stderr.WriteLine($"{FormatError("error", ShouldUseColors(colorMode))}: option '--config' requires '=' syntax (use --config=<path>).");
+                    return 1;
+                case string cfg when cfg.StartsWith("--config=", StringComparison.OrdinalIgnoreCase):
+                    configPath = cfg[(cfg.IndexOf('=') + 1)..];
                     break;
                 case "--purge-sdk":
                     purgeSdkOpt = true;
@@ -2567,9 +2505,6 @@ public static partial class MiryoCommandLine
                     break;
                 case "-y" or "--yes":
                     assumeYes = true;
-                    break;
-                case "--color" when i + 1 < invocation.Arguments.Length && !invocation.Arguments[i + 1].StartsWith('-'):
-                    colorMode = invocation.Arguments[++i].ToLowerInvariant();
                     break;
                 case "--color":
                     colorMode = "always";
@@ -2603,8 +2538,8 @@ public static partial class MiryoCommandLine
             stdout.WriteLine("  --remove-path            Remove PATH and environment entries without prompting");
             stdout.WriteLine("  --no-remove-path         Keep PATH and environment entries");
             stdout.WriteLine("  -y, --yes                Accept defaults non-interactively");
-            stdout.WriteLine("  --config <path>          Specify configuration file (default: miryo.config)");
-            stdout.WriteLine("  --color <mode>           Control ANSI colored output (auto, always, never)");
+            stdout.WriteLine("  --config=<path>          Specify configuration file (default: miryo.config)");
+            stdout.WriteLine("  --color[=<mode>]         Control ANSI colored output (auto, always, never)");
             stdout.WriteLine("  -h, --help               Show this help text");
             return 0;
         }
@@ -2737,11 +2672,11 @@ public static partial class MiryoCommandLine
         string clientHandle = pipeServer.GetClientHandleAsString();
 
         var psi = MiryoConfiguration.CreateProcessStartInfo(updaterPath, [
-            "--pipe-handle", clientHandle,
-            "--target", currentExe,
-            "--source", stagedPath,
-            "--version", targetVersion,
-            "--color", useColors ? "always" : "never"
+            $"--pipe-handle={clientHandle}",
+            $"--target={currentExe}",
+            $"--source={stagedPath}",
+            $"--version={targetVersion}",
+            $"--color={(useColors ? "always" : "never")}"
         ]);
 
         using var updateProc = Process.Start(psi);
@@ -2802,12 +2737,9 @@ public static partial class MiryoCommandLine
 
             using var pipeServer = new AnonymousPipeServerStream(PipeDirection.Out, HandleInheritability.Inheritable);
             string clientHandle = pipeServer.GetClientHandleAsString();
-            var args = new List<string> { "cleanup-moved", "--pipe-handle", clientHandle };
+            var args = new List<string> { "cleanup-moved", $"--pipe-handle={clientHandle}" };
             foreach (string path in pathsToDelete)
-            {
-                args.Add("--delete");
-                args.Add(path);
-            }
+                args.Add($"--delete={path}");
 
             var psi = MiryoConfiguration.CreateProcessStartInfo(targetExePath, args);
             psi.CreateNoWindow = true;
@@ -2831,15 +2763,10 @@ public static partial class MiryoCommandLine
 
         for (int i = 0; i < args.Length; i++)
         {
-            switch (args[i])
-            {
-                case "--pipe-handle" when i + 1 < args.Length:
-                    pipeHandle = args[++i];
-                    break;
-                case "--delete" when i + 1 < args.Length:
-                    paths.Add(args[++i]);
-                    break;
-            }
+            if (args[i].StartsWith("--pipe-handle=", StringComparison.OrdinalIgnoreCase))
+                pipeHandle = args[i][(args[i].IndexOf('=') + 1)..];
+            else if (args[i].StartsWith("--delete=", StringComparison.OrdinalIgnoreCase))
+                paths.Add(args[i][(args[i].IndexOf('=') + 1)..]);
         }
 
         if (string.IsNullOrWhiteSpace(pipeHandle) || paths.Count == 0)

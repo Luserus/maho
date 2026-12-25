@@ -868,22 +868,42 @@ public static class MahoServerDaemon
         {
             switch (args[i])
             {
-                case "--pipe" when i + 1 < args.Length:
-                    pipeName = args[++i];
+                case "--pipe" or "--version" or "--idle-timeout":
+                    useColors = ShouldUseColors(colorMode);
+                    Console.Error.WriteLine($"{FormatError("error", useColors)}: option '{args[i]}' requires '=' syntax (use {args[i]}=<value>).");
+                    return false;
+                case string p when p.StartsWith("--pipe=", StringComparison.OrdinalIgnoreCase):
+                    pipeName = p[(p.IndexOf('=') + 1)..];
+                    if (string.IsNullOrEmpty(pipeName))
+                    {
+                        useColors = ShouldUseColors(colorMode);
+                        Console.Error.WriteLine($"{FormatError("error", useColors)}: missing value for --pipe=.");
+                        return false;
+                    }
                     break;
-                case "--version" when i + 1 < args.Length:
-                    version = args[++i];
+                case string v when v.StartsWith("--version=", StringComparison.OrdinalIgnoreCase):
+                    version = v[(v.IndexOf('=') + 1)..];
+                    if (string.IsNullOrEmpty(version))
+                    {
+                        useColors = ShouldUseColors(colorMode);
+                        Console.Error.WriteLine($"{FormatError("error", useColors)}: missing value for --version=.");
+                        return false;
+                    }
                     break;
-                case "--idle-timeout" when i + 1 < args.Length && int.TryParse(args[++i], out int seconds) && seconds >= 0:
+                case string t when t.StartsWith("--idle-timeout=", StringComparison.OrdinalIgnoreCase):
+                    string timeoutStr = t[(t.IndexOf('=') + 1)..];
+                    if (!int.TryParse(timeoutStr, out int seconds) || seconds < 0)
+                    {
+                        useColors = ShouldUseColors(colorMode);
+                        Console.Error.WriteLine($"{FormatError("error", useColors)}: invalid value '{timeoutStr}' for --idle-timeout= (expected non-negative integer seconds).");
+                        return false;
+                    }
                     oneShot = seconds == 0;
                     idleTimeout = oneShot ? null : TimeSpan.FromSeconds(seconds);
                     break;
                 case "--no-timeout":
                     idleTimeout = null;
                     oneShot = false;
-                    break;
-                case "--color" when i + 1 < args.Length && !args[i + 1].StartsWith('-'):
-                    colorMode = args[++i].ToLowerInvariant();
                     break;
                 case "--color":
                     colorMode = "always";
@@ -893,7 +913,7 @@ public static class MahoServerDaemon
                     break;
                 default:
                     useColors = ShouldUseColors(colorMode);
-                    Console.Error.WriteLine($"{FormatError("error", useColors)}: invalid arguments. Usage: maho-server --pipe <name> [--version <major.minor>] [--idle-timeout <seconds>|--no-timeout] [--color <mode>]");
+                    Console.Error.WriteLine($"{FormatError("error", useColors)}: invalid arguments. Usage: maho-server --pipe=<name> [--version=<major.minor>] [--idle-timeout=<seconds>|--no-timeout] [--color[=<mode>]]");
                     return false;
             }
         }

@@ -69,7 +69,7 @@ public sealed class ProjectReferencesAndMetadataTests
             using var swOut = new StringWriter();
             using var swErr = new StringWriter();
             int exitCode = MiryoCommandLine.Run(
-                ["build", "--color", "never", "--check", "--config", configFile, Path.Combine(appDir, "App.mhpr")],
+                ["build", "--color=never", "--check", $"--config={configFile}", Path.Combine(appDir, "App.mhpr")],
                 swOut,
                 swErr);
 
@@ -83,7 +83,7 @@ public sealed class ProjectReferencesAndMetadataTests
             using var swOutBad = new StringWriter();
             using var swErrBad = new StringWriter();
             int badExit = MiryoCommandLine.Run(
-                ["build", "--color", "never", "--check", "--config", configFile, Path.Combine(appDir, "App.mhpr")],
+                ["build", "--color=never", "--check", $"--config={configFile}", Path.Combine(appDir, "App.mhpr")],
                 swOutBad,
                 swErrBad);
 
@@ -153,7 +153,7 @@ public sealed class ProjectReferencesAndMetadataTests
             using var swOut = new StringWriter();
             using var swErr = new StringWriter();
             int exitCode = MiryoCommandLine.Run(
-                ["build", "--color", "never", "--check", "--config", configFile, Path.Combine(tempDir, "Suite.mrws")],
+                ["build", "--color=never", "--check", $"--config={configFile}", Path.Combine(tempDir, "Suite.mrws")],
                 swOut,
                 swErr);
 

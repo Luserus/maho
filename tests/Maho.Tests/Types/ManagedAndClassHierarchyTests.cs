@@ -175,7 +175,7 @@ public sealed class ManagedAndClassHierarchyTests
             Assert.False(loaded.AllowManaged);
 
             string diagFile = Path.Combine(tempDir, "diag.json");
-            int cliExit = CommandLine.Run(["--allow-managed=false", "--check", "--color", "never", "--diagnostics", "json", "-o", diagFile, mhFile]);
+            int cliExit = CommandLine.Run(["--allow-managed=false", "--check", "--color=never", "--diagnostics=json", "-o", diagFile, mhFile]);
             Assert.NotEqual(0, cliExit);
             Assert.Contains("MH2047", File.ReadAllText(diagFile));
         }

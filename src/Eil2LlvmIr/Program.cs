@@ -23,6 +23,7 @@ public static class Program
         string? entryModeArg = null;
         bool verifyIr = false;
         bool dumpMono = false;
+        bool verbose = false;
         bool moduleTimingsFlag = false;
         var searchPaths = new List<string>();
 
@@ -34,47 +35,71 @@ public static class Program
                 case "-h" or "--help":
                     PrintUsage();
                     return 0;
-                case "-o" or "--output":
-                    if (i + 1 >= args.Length) { Console.Error.WriteLine($"error {DiagnosticCodes.InvalidTargetOrOption}: Missing value for {arg}."); return 2; }
+                case "-o":
+                    if (i + 1 >= args.Length) { Console.Error.WriteLine($"error {DiagnosticCodes.InvalidTargetOrOption}: Missing value for -o."); return 2; }
                     outputPath = args[++i];
                     break;
-                case "--il":
-                    if (i + 1 >= args.Length) { Console.Error.WriteLine($"error {DiagnosticCodes.InvalidTargetOrOption}: Missing value for --il."); return 2; }
-                    ilPath = args[++i];
-                    break;
-                case "--emit-rt":
-                    if (i + 1 >= args.Length) { Console.Error.WriteLine($"error {DiagnosticCodes.InvalidTargetOrOption}: Missing value for --emit-rt."); return 2; }
-                    emitRtPath = args[++i];
-                    break;
-                case "-L" or "--search-path":
-                    if (i + 1 >= args.Length) { Console.Error.WriteLine($"error {DiagnosticCodes.InvalidTargetOrOption}: Missing value for {arg}."); return 2; }
+                case "-L":
+                    if (i + 1 >= args.Length) { Console.Error.WriteLine($"error {DiagnosticCodes.InvalidTargetOrOption}: Missing value for -L."); return 2; }
                     searchPaths.Add(args[++i]);
                     break;
-                case "--target":
-                    if (i + 1 >= args.Length) { Console.Error.WriteLine($"error {DiagnosticCodes.InvalidTargetOrOption}: Missing value for --target."); return 2; }
-                    targetTriple = args[++i];
+                case "--output" or "--il" or "--emit-rt" or "--search-path" or "--target" or "--sys-mode" or "--eh" or "--gc" or "--entry-mode" or "--verbosity":
+                    Console.Error.WriteLine($"error {DiagnosticCodes.InvalidTargetOrOption}: Option '{arg}' requires '=' syntax (use {arg}=<value>).");
+                    return 2;
+                case string opt when opt.StartsWith("--output=", StringComparison.Ordinal):
+                    outputPath = opt["--output=".Length..];
+                    if (string.IsNullOrEmpty(outputPath)) { Console.Error.WriteLine($"error {DiagnosticCodes.InvalidTargetOrOption}: Missing value for --output=."); return 2; }
                     break;
-                case "--sys-mode":
-                    if (i + 1 >= args.Length) { Console.Error.WriteLine($"error {DiagnosticCodes.InvalidTargetOrOption}: Missing value for --sys-mode."); return 2; }
-                    sysModeArg = args[++i];
+                case string opt when opt.StartsWith("--il=", StringComparison.Ordinal):
+                    ilPath = opt["--il=".Length..];
+                    if (string.IsNullOrEmpty(ilPath)) { Console.Error.WriteLine($"error {DiagnosticCodes.InvalidTargetOrOption}: Missing value for --il=."); return 2; }
                     break;
-                case "--eh":
-                    if (i + 1 >= args.Length) { Console.Error.WriteLine($"error {DiagnosticCodes.InvalidTargetOrOption}: Missing value for --eh."); return 2; }
-                    ehArg = args[++i];
+                case string opt when opt.StartsWith("--emit-rt=", StringComparison.Ordinal):
+                    emitRtPath = opt["--emit-rt=".Length..];
+                    if (string.IsNullOrEmpty(emitRtPath)) { Console.Error.WriteLine($"error {DiagnosticCodes.InvalidTargetOrOption}: Missing value for --emit-rt=."); return 2; }
                     break;
-                case "--gc":
-                    if (i + 1 >= args.Length) { Console.Error.WriteLine($"error {DiagnosticCodes.InvalidTargetOrOption}: Missing value for --gc."); return 2; }
-                    gcArg = args[++i];
+                case string opt when opt.StartsWith("--search-path=", StringComparison.Ordinal):
+                    string sp = opt["--search-path=".Length..];
+                    if (string.IsNullOrEmpty(sp)) { Console.Error.WriteLine($"error {DiagnosticCodes.InvalidTargetOrOption}: Missing value for --search-path=."); return 2; }
+                    searchPaths.Add(sp);
                     break;
-                case "--entry-mode":
-                    if (i + 1 >= args.Length) { Console.Error.WriteLine($"error {DiagnosticCodes.InvalidTargetOrOption}: Missing value for --entry-mode."); return 2; }
-                    entryModeArg = args[++i];
+                case string opt when opt.StartsWith("--target=", StringComparison.Ordinal):
+                    targetTriple = opt["--target=".Length..];
+                    if (string.IsNullOrEmpty(targetTriple)) { Console.Error.WriteLine($"error {DiagnosticCodes.InvalidTargetOrOption}: Missing value for --target=."); return 2; }
+                    break;
+                case string opt when opt.StartsWith("--sys-mode=", StringComparison.Ordinal):
+                    sysModeArg = opt["--sys-mode=".Length..];
+                    if (string.IsNullOrEmpty(sysModeArg)) { Console.Error.WriteLine($"error {DiagnosticCodes.InvalidTargetOrOption}: Missing value for --sys-mode=."); return 2; }
+                    break;
+                case string opt when opt.StartsWith("--eh=", StringComparison.Ordinal):
+                    ehArg = opt["--eh=".Length..];
+                    if (string.IsNullOrEmpty(ehArg)) { Console.Error.WriteLine($"error {DiagnosticCodes.InvalidTargetOrOption}: Missing value for --eh=."); return 2; }
+                    break;
+                case string opt when opt.StartsWith("--gc=", StringComparison.Ordinal):
+                    gcArg = opt["--gc=".Length..];
+                    if (string.IsNullOrEmpty(gcArg)) { Console.Error.WriteLine($"error {DiagnosticCodes.InvalidTargetOrOption}: Missing value for --gc=."); return 2; }
+                    break;
+                case string opt when opt.StartsWith("--entry-mode=", StringComparison.Ordinal):
+                    entryModeArg = opt["--entry-mode=".Length..];
+                    if (string.IsNullOrEmpty(entryModeArg)) { Console.Error.WriteLine($"error {DiagnosticCodes.InvalidTargetOrOption}: Missing value for --entry-mode=."); return 2; }
                     break;
                 case "--verify-ir":
                     verifyIr = true;
                     break;
                 case "--dump-mono":
                     dumpMono = true;
+                    break;
+                case string vEq when vEq.StartsWith("--verbosity=", StringComparison.OrdinalIgnoreCase):
+                    string vVal = vEq["--verbosity=".Length..];
+                    if (vVal.Equals("verbose", StringComparison.OrdinalIgnoreCase)) verbose = true;
+                    else if (vVal.Equals("none", StringComparison.OrdinalIgnoreCase) || vVal.Equals("quiet", StringComparison.OrdinalIgnoreCase)) verbose = false;
+                    else { Console.Error.WriteLine($"error {DiagnosticCodes.InvalidTargetOrOption}: Invalid value '{vVal}' for --verbosity (expected 'none' or 'verbose')."); return 2; }
+                    break;
+                case "--verbose":
+                    verbose = true;
+                    break;
+                case "--quiet" or "-q":
+                    verbose = false;
                     break;
                 case "--module-timings":
                     moduleTimingsFlag = true;
@@ -204,7 +229,7 @@ public static class Program
             if (hasErrors)
                 return 1;
 
-            if (dumpMono)
+            if (dumpMono || verbose)
             {
                 Console.Error.WriteLine($"info: module='{graph.Root.ModuleName}', deps={graph.Dependencies.Count}, target='{target.Triple}', sys-mode={sysMode}");
                 foreach (var dep in graph.Dependencies)
@@ -274,17 +299,20 @@ public static class Program
             "Lowers Eisho bundles/split metadata+IL into deterministic textual LLVM IR (.ll).\n" +
             "Never invokes clang/llc/lld directly; miryo runs the LLVM toolchain as a separate step.\n\n" +
             "Options:\n" +
-            "  -o, --output <path|->         Output .ll file (default: <input>.ll)\n" +
-            "  --il <path>                   Explicit .eil file when input is .eim\n" +
-            "  -L, --search-path <dir>       Search path for transitive ModuleRef dependencies\n" +
-            "  --target <triple>             Target LLVM triple (default: host)\n" +
-            "  --sys-mode <libc|syscall|win32|wasi>\n" +
+            "  -o <path|->, --output=<path|->\n" +
+            "                                Output .ll file (default: <input>.ll)\n" +
+            "  --il=<path>                   Explicit .eil file when input is .eim\n" +
+            "  -L <dir>, --search-path=<dir> Search path for transitive ModuleRef dependencies\n" +
+            "  --target=<triple>             Target LLVM triple (default: host)\n" +
+            "  --verbosity=<none|verbose>    Control informational output (default: none)\n" +
+            "  --verbose / --quiet, -q       Shorthand for --verbosity=verbose / none\n" +
+            "  --sys-mode=<libc|syscall|win32|wasi>\n" +
             "                                OS primitive lowering mode (default: libc on Linux/macOS)\n" +
-            "  --eh <abort|itanium|seh>      Exception handling strategy (default: abort)\n" +
-            "  --gc <none|stub|boehm>        GC lowering strategy (default: none)\n" +
-            "  --entry-mode <exe|lib|freestanding>\n" +
+            "  --eh=<abort|itanium|seh>      Exception handling strategy (default: abort)\n" +
+            "  --gc=<none|stub|boehm>        GC lowering strategy (default: none)\n" +
+            "  --entry-mode=<exe|lib|freestanding>\n" +
             "                                Entry wrapper mode for eirt.ll (default: exe)\n" +
-            "  --emit-rt <path>              Emit companion pure LLVM IR core runtime (eirt.ll / libeirt)\n" +
+            "  --emit-rt=<path>              Emit companion pure LLVM IR core runtime (eirt.ll / libeirt)\n" +
             "  --verify-ir                   Run structural LLVM IR verification checks\n" +
             "  --dump-mono                   Print monomorphization / graph summary\n" +
             "  -h, --help                    Show this help");
