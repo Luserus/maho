@@ -7,8 +7,7 @@ namespace Miryo.Build;
 public enum MiryoEmitMode
 {
     Native,
-    Split,
-    Bundle
+    Split
 }
 
 /// <summary>Debug symbol emission level.</summary>
@@ -262,7 +261,7 @@ public sealed record MiryoEmitConfiguration
             },
             MiryoMetadataPreset.Portable => new MiryoResolvedEmitOptions
             {
-                Emit = MiryoEmitMode.Bundle,
+                Emit = MiryoEmitMode.Split,
                 EmbedMeta = true,
                 EmbedIl = true,
                 IncludeNamespaceIndex = true,
@@ -338,14 +337,10 @@ public sealed record MiryoEmitConfiguration
             }
         }
 
-        bool splitMeta = resolved.SplitMeta;
-        bool splitIl = resolved.SplitIl;
         bool splitDebug = resolved.SplitDebug;
         bool splitExtensions = resolved.SplitExtensions;
         if (Split is not null)
         {
-            splitMeta = false;
-            splitIl = false;
             splitDebug = false;
             splitExtensions = false;
             foreach (string raw in Split)
@@ -353,18 +348,8 @@ public sealed record MiryoEmitConfiguration
                 switch (raw.Trim().ToLowerInvariant())
                 {
                     case "all":
-                        splitMeta = true;
-                        splitIl = true;
                         splitDebug = true;
                         splitExtensions = true;
-                        break;
-                    case "meta":
-                    case "metadata":
-                        splitMeta = true;
-                        break;
-                    case "il":
-                    case "eil":
-                        splitIl = true;
                         break;
                     case "debug":
                     case "dbg":
@@ -391,8 +376,6 @@ public sealed record MiryoEmitConfiguration
             EmbedIl = embedIl,
             EmbedDebug = embedDebug,
             EmbedExtensions = [.. embedExtensions],
-            SplitMeta = splitMeta,
-            SplitIl = splitIl,
             SplitDebug = splitDebug,
             SplitExtensions = splitExtensions,
             Debug = Debug ?? resolved.Debug,
@@ -425,8 +408,6 @@ public sealed record MiryoResolvedEmitOptions
     public bool EmbedIl { get; init; }
     public bool EmbedDebug { get; init; }
     public string[] EmbedExtensions { get; init; } = [];
-    public bool SplitMeta { get; init; }
-    public bool SplitIl { get; init; }
     public bool SplitDebug { get; init; }
     public bool SplitExtensions { get; init; }
     public bool IncludeNamespaceIndex { get; init; }

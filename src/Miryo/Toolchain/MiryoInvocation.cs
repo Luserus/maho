@@ -224,7 +224,7 @@ public sealed class MiryoInvocation
         else if (!string.IsNullOrWhiteSpace(defaultVersion))
             version = MahoPaths.NormalizeVersion(defaultVersion);
         else
-            version = "0.2";
+            version = MahoPaths.DefaultFrontendVersion;
 
         return new MiryoInvocation(command.ToLowerInvariant(), properties, remaining.ToArray(), version, colorMode, relativePaths, optionError, verbosity);
     }

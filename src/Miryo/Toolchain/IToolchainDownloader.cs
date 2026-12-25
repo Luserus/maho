@@ -2,13 +2,12 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Text.Json;
 using System.Text.Json.Serialization;
 
 namespace Miryo.Toolchain;
 
 /// <summary>
-/// Options for installing or updating toolchain components from a repository URL or local path.
+/// Options for installing or updating prebuilt toolchain components from a repository URL or local path.
 /// </summary>
 public sealed record ToolchainInstallRequest(
     string ComponentOrBundle,
@@ -17,7 +16,6 @@ public sealed record ToolchainInstallRequest(
     string? RequestedVersion = null,
     string? PlatformRid = null,
     string Configuration = "Release",
-    bool ForceBuildFromSource = false,
     bool VerifyChecksums = true,
     bool IncludeDependencies = true,
     bool Force = false,
@@ -25,7 +23,8 @@ public sealed record ToolchainInstallRequest(
     bool FlatSdkLayout = false,
     bool FlatMiryoLayout = false,
     string? Channel = null,
-    int MaxRetries = MiryoBootstrap.DefaultMaxRetries)
+    int MaxRetries = MiryoBootstrap.DefaultMaxRetries,
+    string? EishoDestinationRoot = null)
 {
     /// <summary> Ordered, deduplicated list of all repository sources to search. </summary>
     public IReadOnlyList<string> AllSources
@@ -39,7 +38,7 @@ public sealed record ToolchainInstallRequest(
             {
                 foreach (string src in AdditionalSources)
                 {
-                    if (!string.IsNullOrWhiteSpace(src) && !list.Contains(src, System.StringComparer.OrdinalIgnoreCase))
+                    if (!string.IsNullOrWhiteSpace(src) && !list.Contains(src, StringComparer.OrdinalIgnoreCase))
                         list.Add(src);
                 }
             }
@@ -72,34 +71,24 @@ public sealed record RepositoryPackageSummary(
     bool IsPrerelease = false);
 
 /// <summary>
-/// Abstraction for inspecting, downloading, building from source manifests, and installing toolchains.
-/// Supports both prebuilt package repositories (<c>index.json</c> / unpacked <c>bin/</c> layouts)
-/// and runtime-agnostic source build-manifest repositories (<c>toolchain.build.json</c>) across one or multiple sources.
+/// Abstraction for inspecting, downloading, and installing prebuilt toolchains from
+/// <c>index.json</c> package repositories or unpacked local toolchain layouts.
 /// </summary>
 public interface IToolchainRepository
 {
     /// <summary>
     /// Lists packages, components, and bundles available in a single repository source.
     /// </summary>
-    /// <param name="sourceUrlOrPath">The repository URL or local filesystem path.</param>
-    /// <param name="requestedVersion">Optional version or tag filter used when querying releases.</param>
-    /// <returns>The list of available package summaries discovered in the source.</returns>
     IReadOnlyList<RepositoryPackageSummary> ListAvailable(string sourceUrlOrPath, string? requestedVersion = null);
 
     /// <summary>
     /// Lists packages, components, and bundles available across multiple repository sources.
     /// </summary>
-    /// <param name="sources">Ordered list of repository URLs or local filesystem paths.</param>
-    /// <param name="requestedVersion">Optional version or tag filter used when querying releases.</param>
-    /// <returns>The aggregated list of available package summaries.</returns>
     IReadOnlyList<RepositoryPackageSummary> ListAvailable(IReadOnlyList<string> sources, string? requestedVersion = null);
 
     /// <summary>
-    /// Installs or updates the requested toolchain component or bundle according to <paramref name="request"/>.
+    /// Installs or updates the requested prebuilt toolchain component or bundle according to <paramref name="request"/>.
     /// </summary>
-    /// <param name="request">Installation options, source locations, and destination root.</param>
-    /// <param name="progressOutput">Optional writer receiving progress messages during download and build steps.</param>
-    /// <returns>The result describing success, resolved versions, installed components, and any staged self-update path.</returns>
     ToolchainInstallResult Install(ToolchainInstallRequest request, TextWriter? progressOutput = null);
 }
 
@@ -108,12 +97,7 @@ public interface IToolchainRepository
 /// </summary>
 public interface IToolchainDownloader
 {
-    /// <summary>
-    /// Checks whether a newer toolchain version is available relative to <paramref name="currentVersion"/>.
-    /// </summary>
-    /// <param name="currentVersion">The currently installed toolchain version.</param>
-    /// <param name="latestVersion">When this method returns <c>true</c>, contains the latest available version.</param>
-    /// <returns><c>true</c> if a newer version is available; otherwise, <c>false</c>.</returns>
+    /// <summary> Checks whether a newer toolchain version is available relative to <paramref name="currentVersion"/>. </summary>
     bool CheckForUpdates(string currentVersion, out string? latestVersion);
 
     /// <summary> Downloads the specified toolchain version and returns the local path if available. </summary>
@@ -142,7 +126,7 @@ public sealed class LocalToolchainDownloader : IToolchainDownloader
     public string? DownloadLibrary(string name, string version) => null;
 }
 
-#region Repository Index & Source Build Manifest Models
+#region Repository Index Models
 
 /// <summary>Root index document listing channels, packages, and bundles available in a toolchain repository.</summary>
 public sealed record ToolchainRepositoryIndex(
@@ -165,59 +149,5 @@ public sealed record ToolchainIndexArtifact(
     [property: JsonPropertyName("path")] string Path,
     [property: JsonPropertyName("sha256")] string? Sha256,
     [property: JsonPropertyName("layout")] string Layout);
-
-/// <summary>Source build manifest defining components, steps, and bundles for building a toolchain from source.</summary>
-public sealed record ToolchainBuildManifest(
-    [property: JsonPropertyName("schemaVersion")] int SchemaVersion,
-    [property: JsonPropertyName("name")] string Name,
-    [property: JsonPropertyName("version")] string Version,
-    [property: JsonPropertyName("layoutVersion")] string LayoutVersion,
-    [property: JsonPropertyName("miryoVersion")] string? MiryoVersion,
-    [property: JsonPropertyName("source")] ToolchainManifestSource? Source,
-    [property: JsonPropertyName("components")] Dictionary<string, ToolchainBuildComponent> Components,
-    [property: JsonPropertyName("bundles")] Dictionary<string, ToolchainBuildBundle>? Bundles);
-
-/// <summary>Source origin metadata (type, URL, digest, git ref) for a toolchain build manifest or component.</summary>
-public sealed record ToolchainManifestSource(
-    [property: JsonPropertyName("type")] string Type,
-    [property: JsonPropertyName("url")] string? Url,
-    [property: JsonPropertyName("sha256")] string? Sha256,
-    [property: JsonPropertyName("ref")] string? Ref);
-
-/// <summary>Component build recipe including dependencies, prerequisite checks, steps, install path, and shims.</summary>
-public sealed record ToolchainBuildComponent(
-    [property: JsonPropertyName("version")] string? Version,
-    [property: JsonPropertyName("dependsOn")] List<string>? DependsOn,
-    [property: JsonPropertyName("checks")] List<ToolchainBuildCheck>? Checks,
-    [property: JsonPropertyName("steps")] List<ToolchainBuildStep> Steps,
-    [property: JsonPropertyName("installPath")] string InstallPath,
-    [property: JsonPropertyName("cleanupPatterns")] List<string>? CleanupPatterns,
-    [property: JsonPropertyName("shims")] List<string>? Shims,
-    [property: JsonPropertyName("manifest")] ToolchainBuildOutputManifest? Manifest,
-    [property: JsonPropertyName("source")] ToolchainManifestSource? Source = null);
-
-/// <summary>Prerequisite tool/version check executed before building a component.</summary>
-public sealed record ToolchainBuildCheck(
-    [property: JsonPropertyName("command")] string Command,
-    [property: JsonPropertyName("args")] List<string>? Args,
-    [property: JsonPropertyName("minVersion")] string? MinVersion);
-
-/// <summary>Single command execution step inside a toolchain component build recipe.</summary>
-public sealed record ToolchainBuildStep(
-    [property: JsonPropertyName("command")] string Command,
-    [property: JsonPropertyName("args")] List<string>? Args,
-    [property: JsonPropertyName("workingDir")] string? WorkingDir,
-    [property: JsonPropertyName("env")] Dictionary<string, string>? Env);
-
-/// <summary>Manifest JSON file emitted after installing a built component or bundle.</summary>
-public sealed record ToolchainBuildOutputManifest(
-    [property: JsonPropertyName("file")] string File,
-    [property: JsonPropertyName("content")] JsonElement Content);
-
-/// <summary>Named bundle grouping multiple toolchain components under one install path.</summary>
-public sealed record ToolchainBuildBundle(
-    [property: JsonPropertyName("components")] List<string> Components,
-    [property: JsonPropertyName("installPath")] string? InstallPath,
-    [property: JsonPropertyName("manifest")] ToolchainBuildOutputManifest? Manifest);
 
 #endregion

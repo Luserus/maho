@@ -10,7 +10,7 @@ public sealed class MiryoTests
         string ini = """
             # Toolchain configuration
             [tools]
-            mahoc = ["../maho/tools/v0.2/mahoc", "mahoc"]
+            mahoc = ["../maho/tools/v0.3/mahoc", "mahoc"]
             il2llvmir = ["./il2llvmir"]
 
             [templates]
@@ -21,7 +21,7 @@ public sealed class MiryoTests
         var candidates = config.GetToolCandidates("mahoc");
 
         Assert.Equal(2, candidates.Count);
-        Assert.Equal("../maho/tools/v0.2/mahoc", candidates[0]);
+        Assert.Equal("../maho/tools/v0.3/mahoc", candidates[0]);
         Assert.Equal("mahoc", candidates[1]);
 
         string tmpl = config.GetTemplate("bin_template");

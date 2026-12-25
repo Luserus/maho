@@ -34,6 +34,7 @@ public sealed class LlvmVTableEmitter
     private readonly Dictionary<string, VTableRecord> emittedVTables = new(StringComparer.Ordinal);
     private readonly HashSet<string> registeredFuncSymbols = new(StringComparer.Ordinal);
 
+    /// <summary>Metadata record describing an emitted <c>%__eisho_TypeInfo</c> descriptor.</summary>
     public sealed record TypeInfoRecord(
         LoadedModule Module,
         int TypeRow,
@@ -43,6 +44,7 @@ public sealed class LlvmVTableEmitter
         int Align,
         string? DropFnSymbol);
 
+    /// <summary>Metadata record describing an emitted vtable (<c>[type_info, drop_fn, data_offset, slots...]</c>).</summary>
     public sealed record VTableRecord(
         string Symbol,
         string TypeInfoSymbol,
@@ -64,6 +66,7 @@ public sealed class LlvmVTableEmitter
         this.onFuncReferenced = onFuncReferenced;
     }
 
+    /// <summary>Computes the stable 64-bit RTTI type identifier hash for a <c>TypeDef</c> row.</summary>
     public static ulong ComputeTypeId(LoadedModule mod, int typeRow)
     {
         string name = typeRow >= 0 && typeRow < mod.Meta.TypeDefs.Length
@@ -76,6 +79,7 @@ public sealed class LlvmVTableEmitter
         return EilMangler.ComputeInstHash(canonical);
     }
 
+    /// <summary>Computes or resolves the 64-bit RTTI type identifier for <paramref name="typeTok"/>.</summary>
     public ulong GetTypeId(LoadedModule mod, MetaToken typeTok)
     {
         if (TryResolveTypeDef(mod, typeTok, out var rt))
@@ -84,6 +88,7 @@ public sealed class LlvmVTableEmitter
         return EilMangler.ComputeInstHash($"{mod.ModuleName}::{name}");
     }
 
+    /// <summary>Returns the LLVM global symbol name for a type's <c>TypeInfo</c> descriptor.</summary>
     public string GetTypeInfoSymbol(LoadedModule mod, MetaToken typeTok)
     {
         if (TryResolveTypeDef(mod, typeTok, out var rt))
@@ -91,6 +96,7 @@ public sealed class LlvmVTableEmitter
         return "@__eisho_ti_" + LlvmIrBuilder.SanitizeId($"{mod.ModuleName}.{mod.GetTypeName(typeTok)}");
     }
 
+    /// <summary>Returns the LLVM global symbol name for a concrete type's vtable implementing <paramref name="traitType"/>.</summary>
     public string GetVTableSymbol(LoadedModule mod, MetaToken concreteType, MetaToken traitType)
     {
         if (TryResolveTypeDef(mod, concreteType, out var ct) && TryResolveTypeDef(mod, traitType, out var tr))
@@ -104,6 +110,7 @@ public sealed class LlvmVTableEmitter
         return "@__eisho_vt_" + LlvmIrBuilder.SanitizeId($"{mod.ModuleName}.{mod.GetTypeName(concreteType)}__{mod.GetTypeName(traitType)}");
     }
 
+    /// <summary>Returns the LLVM global symbol name for a class's primary vtable.</summary>
     public string GetClassVTableSymbol(LoadedModule mod, MetaToken classType)
     {
         if (TryResolveTypeDef(mod, classType, out var ct) && classVTableSymbols.TryGetValue((ct.Module, ct.TypeRow), out var sym))
@@ -111,6 +118,7 @@ public sealed class LlvmVTableEmitter
         return "@__eisho_vt_" + LlvmIrBuilder.SanitizeId($"{mod.ModuleName}.{mod.GetTypeName(classType)}");
     }
 
+    /// <summary>Looks up the byte offset of a base subobject within <paramref name="derivedTok"/>.</summary>
     public bool TryGetBaseOffset(LoadedModule mod, MetaToken derivedTok, MetaToken baseTok, out long offset)
     {
         offset = 0;
@@ -119,6 +127,7 @@ public sealed class LlvmVTableEmitter
         return baseOffsets.TryGetValue((ComputeTypeId(d.Module, d.TypeRow), ComputeTypeId(b.Module, b.TypeRow)), out offset);
     }
 
+    /// <summary>Resolves the zero-based virtual dispatch slot index for a trait member token.</summary>
     public int ResolveTraitSlot(LoadedModule mod, MetaToken traitMemberTok)
     {
         if (graph is not null && graph.TryResolveFunc(mod, traitMemberTok, out var rf))

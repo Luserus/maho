@@ -1,6 +1,6 @@
 # Maho Diagnostic Code Registry
 
-Complete registry of active compiler diagnostic codes (`MHxxxx`) emitted by `src/` and `DiagnosticsManager`.
+Complete registry of active compiler diagnostic codes (`MHxxxx`) emitted by `src/` and `DiagnosticsManager`. For Eisho lowering and `eil2llvmir` backend codes (`EI0xxx`–`EI1xxx`), see [`lowering.md`](lowering.md#4-eisho-diagnostics-eixxxx).
 
 ## Severity Summary
 - **Error**: Fails compilation (exit code `1`).

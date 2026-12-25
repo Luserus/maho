@@ -8,13 +8,14 @@ using Eil2LlvmIr.Target;
 
 namespace Eil2LlvmIr;
 
+/// <summary>CLI entry point for <c>eil2llvmir</c> (lowers unified <c>.eim</c> modules to LLVM IR and <c>eirt.ll</c>).</summary>
 public static class Program
 {
+    /// <summary>Parses CLI arguments and runs the <c>eil2llvmir</c> lowering pipeline.</summary>
     public static int Main(string[] args)
     {
         string? inputPath = null;
         string? outputPath = null;
-        string? ilPath = null;
         string? emitRtPath = null;
         string? targetTriple = null;
         string? sysModeArg = null;
@@ -43,16 +44,12 @@ public static class Program
                     if (i + 1 >= args.Length) { Console.Error.WriteLine($"error {DiagnosticCodes.InvalidTargetOrOption}: Missing value for -L."); return 2; }
                     searchPaths.Add(args[++i]);
                     break;
-                case "--output" or "--il" or "--emit-rt" or "--search-path" or "--target" or "--sys-mode" or "--eh" or "--gc" or "--entry-mode" or "--verbosity":
+                case "--output" or "--emit-rt" or "--search-path" or "--target" or "--sys-mode" or "--eh" or "--gc" or "--entry-mode" or "--verbosity":
                     Console.Error.WriteLine($"error {DiagnosticCodes.InvalidTargetOrOption}: Option '{arg}' requires '=' syntax (use {arg}=<value>).");
                     return 2;
                 case string opt when opt.StartsWith("--output=", StringComparison.Ordinal):
                     outputPath = opt["--output=".Length..];
                     if (string.IsNullOrEmpty(outputPath)) { Console.Error.WriteLine($"error {DiagnosticCodes.InvalidTargetOrOption}: Missing value for --output=."); return 2; }
-                    break;
-                case string opt when opt.StartsWith("--il=", StringComparison.Ordinal):
-                    ilPath = opt["--il=".Length..];
-                    if (string.IsNullOrEmpty(ilPath)) { Console.Error.WriteLine($"error {DiagnosticCodes.InvalidTargetOrOption}: Missing value for --il=."); return 2; }
                     break;
                 case string opt when opt.StartsWith("--emit-rt=", StringComparison.Ordinal):
                     emitRtPath = opt["--emit-rt=".Length..];
@@ -199,7 +196,7 @@ public static class Program
 
         try
         {
-            var graph = ModuleGraph.Load(inputPath, ilPath, searchPaths);
+            var graph = ModuleGraph.Load(inputPath, searchPaths);
             var diagnostics = new List<Eil2LlvmIrDiagnostic>();
 
             var moduleEmitter = new LlvmModuleEmitter();
@@ -295,13 +292,12 @@ public static class Program
     private static void PrintUsage()
     {
         Console.WriteLine(
-            "Usage: eil2llvmir <input.eib|input.eim> [options]\n" +
-            "Lowers Eisho bundles/split metadata+IL into deterministic textual LLVM IR (.ll).\n" +
+            "Usage: eil2llvmir <input.eim> [options]\n" +
+            "Lowers unified Eisho modules (.eim: metadata + binary IL) into deterministic textual LLVM IR (.ll).\n" +
             "Never invokes clang/llc/lld directly; miryo runs the LLVM toolchain as a separate step.\n\n" +
             "Options:\n" +
             "  -o <path|->, --output=<path|->\n" +
             "                                Output .ll file (default: <input>.ll)\n" +
-            "  --il=<path>                   Explicit .eil file when input is .eim\n" +
             "  -L <dir>, --search-path=<dir> Search path for transitive ModuleRef dependencies\n" +
             "  --target=<triple>             Target LLVM triple (default: host)\n" +
             "  --verbosity=<none|verbose>    Control informational output (default: none)\n" +

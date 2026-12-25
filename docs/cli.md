@@ -20,19 +20,20 @@ build-maho
 ```
 
 Flags:
-- Default: Release build into `bin/` (`bin/maho/` and `bin/miryo/`).
+- Default: Release build into `bin/` (`miryo/`, `maho/`, `shims/`, and `eisho/`).
 - `-s` / `--single-file`: Self-contained NativeAOT executables.
 - `-d` / `--debug`: Debug build with `.pdb` symbols and `.deps.json`.
-- `--all`: Cross-platform release builds (`linux-x64`, `linux-arm64`, `win-x64`, `osx-x64`, `osx-arm64`).
+- `--all`: Cross-platform builds (`linux-x64`, `linux-arm64`, `win-x64`, `osx-x64`, `osx-arm64`).
+- `--install` / `-i`: Install into `~/.miryo/` and `~/.eisho/`.
 
 ---
 
 ## 2. Running `mahoc`
 
 ```bash
-./bin/maho/shims/mahoc [options] [source-paths...]
+./bin/shims/mahoc [options] [source-paths...]
 # or versioned directly:
-./bin/maho/tools/0.2/mahoc [options] [source-paths...]
+./bin/maho/tools/v0.3/mahoc [options] [source-paths...]
 ```
 
 `source-paths` may be a single `.mh` file, multiple files, or directories (recursive by default; pass `--no-recurse` for shallow scan). When omitted, `mahoc` scans the current working directory.
@@ -41,11 +42,15 @@ Flags:
 
 ## 3. Command-Line Options
 
+All value-taking long options require `--flag=<value>` syntax (short flags like `-o` remain space-separated).
+
 | Option | Values / Format | Description |
 |---|---|---|
 | `--check` | Flag | Runs full frontend analysis without lowering or code generation. |
-| `--emit-il` | Flag | Requests intermediate language (`.mil`) emission. |
+| `--emit-meta` | Flag | Emits unified Eisho module (`.eim`: metadata + binary `#IL`). |
+| `--emit-il` | Flag | Emits human-readable EIL text (`.eil`). |
 | `--profile` | Flag | Records and emits per-stage I/O, lex, parse, IPC, pass, decl-check, and ownership timings. |
+| `--verbosity=<lvl>` | `none`, `verbose` | Output verbosity (shows live TTY `Compiling (0.0s)` progress when appropriate). |
 | `--entry` | `<file>` | Explicit entry-point source file. |
 | `--no-recurse` | Flag | Do not recurse into subdirectories when scanning directories. |
 | `--pattern` | `<glob>` | Source file glob pattern (default: `*.mh`). |

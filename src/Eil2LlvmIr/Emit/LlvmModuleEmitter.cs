@@ -19,6 +19,7 @@ namespace Eil2LlvmIr.Emit;
 /// </summary>
 public sealed class LlvmModuleEmitter
 {
+    /// <summary>Emits the complete LLVM IR text for <paramref name="module"/> using the specified target and lowering modes.</summary>
     public string Emit(
         LoadedModule module,
         TargetSpec target,

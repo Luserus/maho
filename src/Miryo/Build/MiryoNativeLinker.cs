@@ -8,12 +8,14 @@ using Miryo.Toolchain;
 
 namespace Miryo.Build;
 
+/// <summary>Outcome of linking LLVM IR modules into a native executable via <c>clang</c>.</summary>
 public sealed record NativeBuildResult(
     bool Success,
     string? ArtifactPath,
     string? Diagnostics,
     bool WasCached = false);
 
+/// <summary>Outcome of lowering a unified <c>.eim</c> module to LLVM IR via <c>eil2llvmir</c>.</summary>
 public sealed record LowerResult(
     bool Success,
     string? ModuleLlPath,
@@ -23,11 +25,12 @@ public sealed record LowerResult(
 
 /// <summary>
 /// Orchestrates the post-frontend native pipeline inside <c>miryo</c>:
-/// <c>.eib</c> bundles → <c>eil2llvmir</c> (<c>.ll</c> + <c>eirt.ll</c>) → <c>clang</c>/<c>lld</c> native executable.
-/// Deletes temporary <c>.eib</c>, <c>.ll</c>, and <c>eirt.ll</c> files unless the user explicitly requested them.
+/// unified <c>.eim</c> modules (metadata + IL) → <c>eil2llvmir</c> (<c>.ll</c> + <c>eirt.ll</c>) → <c>clang</c>/<c>lld</c> native executable.
+/// Deletes temporary <c>.eim</c>, <c>.ll</c>, and <c>eirt.ll</c> files unless the user explicitly requested them.
 /// </summary>
 public static class MiryoNativeLinker
 {
+    /// <summary>Converts a PascalCase, snake_case, or dot-separated project name to kebab-case for output binaries.</summary>
     public static string ToKebabCase(string name)
     {
         if (string.IsNullOrWhiteSpace(name))
@@ -69,6 +72,7 @@ public static class MiryoNativeLinker
         return result.Length == 0 ? "output" : result;
     }
 
+    /// <summary>Returns the full output executable path for <paramref name="projectName"/> (honoring <paramref name="artifactName"/>).</summary>
     public static string GetArtifactPath(string outputDir, string projectName, string? artifactName = null)
     {
         string baseName = !string.IsNullOrWhiteSpace(artifactName)
@@ -78,15 +82,17 @@ public static class MiryoNativeLinker
         return Path.Combine(outputDir, baseName + exeExt);
     }
 
+    /// <summary>Locates the emitted unified <c>.eim</c> module for <paramref name="projectName"/> inside <paramref name="bundleDir"/>.</summary>
     public static string? FindBundlePath(string bundleDir, string projectName)
     {
-        string primary = Path.Combine(bundleDir, projectName + ".eib");
+        string primary = Path.Combine(bundleDir, projectName + ".eim");
         if (File.Exists(primary))
             return primary;
-        string alt = Path.Combine(bundleDir, projectName.Replace(".", "", StringComparison.Ordinal) + ".eib");
+        string alt = Path.Combine(bundleDir, projectName.Replace(".", "", StringComparison.Ordinal) + ".eim");
         return File.Exists(alt) ? alt : null;
     }
 
+    /// <summary>Returns <see langword="true"/> when the cached native executable stamp matches all current inputs and tools.</summary>
     public static bool IsLinkCacheValid(
         string rootBundlePath,
         string bundleSearchDir,
@@ -114,6 +120,7 @@ public static class MiryoNativeLinker
         return IsCacheHit(stampPath, key, artifactPath);
     }
 
+    /// <summary>Invokes <c>eil2llvmir</c> to lower a <c>.eim</c> module (and optional <c>eirt.ll</c> runtime) with lowering-cache support.</summary>
     public static LowerResult LowerBundle(
         string rootBundlePath,
         string bundleSearchDir,
@@ -177,6 +184,7 @@ public static class MiryoNativeLinker
         return new LowerResult(true, moduleLlPath, rtLlPath, diag, WasCached: false);
     }
 
+    /// <summary>Invokes <c>clang</c> to link lowered LLVM IR modules into a native executable with link-cache support.</summary>
     public static NativeBuildResult LinkExecutable(
         string? moduleLlPath,
         string? rtLlPath,
@@ -409,13 +417,13 @@ public static class MiryoNativeLinker
 
         if (Directory.Exists(bundleSearchDir))
         {
-            var eibs = Directory.GetFiles(bundleSearchDir, "*.eib");
-            Array.Sort(eibs, StringComparer.Ordinal);
+            var eims = Directory.GetFiles(bundleSearchDir, "*.eim");
+            Array.Sort(eims, StringComparer.Ordinal);
             byte[] buffer = new byte[64 * 1024];
-            foreach (string eib in eibs)
+            foreach (string eim in eims)
             {
-                HashString(Path.GetFileName(eib));
-                using var fs = File.OpenRead(eib);
+                HashString(Path.GetFileName(eim));
+                using var fs = File.OpenRead(eim);
                 int read;
                 while ((read = fs.Read(buffer, 0, buffer.Length)) > 0)
                     hasher.AppendData(buffer.AsSpan(0, read));

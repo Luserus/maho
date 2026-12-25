@@ -418,17 +418,22 @@ public static class CompilerServerClient
         string normVersion = CompilerServerEndpoint.NormalizeVersion(version);
         string? home = ResolveMahoHome(mahoHome);
         string exeName = OperatingSystem.IsWindows() ? "maho-server.exe" : "maho-server";
-        string toolDir = home is not null ? Path.Combine(home, "tools", normVersion) : AppContext.BaseDirectory;
+        string versionDir = $"v{normVersion}";
+        string toolDir = home is not null ? Path.Combine(home, "tools", versionDir) : AppContext.BaseDirectory;
 
         if (home is not null)
         {
-            string toolPath = Path.Combine(toolDir, exeName);
-            if (File.Exists(toolPath))
-                return toolPath;
+            string[] candidateDirs = [toolDir, Path.Combine(home, "tools", normVersion)];
+            foreach (string dir in candidateDirs)
+            {
+                string toolPath = Path.Combine(dir, exeName);
+                if (File.Exists(toolPath))
+                    return toolPath;
 
-            string dllPath = Path.Combine(toolDir, "maho-server.dll");
-            if (File.Exists(dllPath))
-                return dllPath;
+                string dllPath = Path.Combine(dir, "maho-server.dll");
+                if (File.Exists(dllPath))
+                    return dllPath;
+            }
         }
 
         // Check PATH for independently installed maho-server

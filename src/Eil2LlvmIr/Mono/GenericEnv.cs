@@ -40,6 +40,7 @@ public sealed class GenericEnv
         }
     }
 
+    /// <summary>Appends this instantiation's deterministic hash suffix to <paramref name="baseLlvmName"/>.</summary>
     public string FormatMangled(string baseLlvmName) => baseLlvmName + LlvmSuffix;
 
     /// <summary>

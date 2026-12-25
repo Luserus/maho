@@ -91,8 +91,8 @@ internal static class Program
         return command switch
         {
             "shutdown" => RunShutdown(targetVersion, useColors),
-            "lsp" => RunLsp(targetVersion ?? "0.2", mahoHome, contextCmd),
-            "query" => RunQuery(targetVersion ?? "0.2", mahoHome, useColors),
+            "lsp" => RunLsp(targetVersion ?? "0.3", mahoHome, contextCmd),
+            "query" => RunQuery(targetVersion ?? "0.3", mahoHome, useColors),
             _ => UnknownCommand(command, useColors)
         };
     }

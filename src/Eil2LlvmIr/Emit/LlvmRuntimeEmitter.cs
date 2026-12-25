@@ -14,6 +14,7 @@ namespace Eil2LlvmIr.Emit;
 /// </summary>
 public sealed class LlvmRuntimeEmitter
 {
+    /// <summary>Emits the pure LLVM IR <c>eirt.ll</c> runtime module for the loaded module graph.</summary>
     public static string Emit(
         ModuleGraph graph,
         TargetSpec target,

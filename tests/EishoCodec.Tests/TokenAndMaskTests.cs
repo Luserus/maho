@@ -10,8 +10,6 @@ public sealed class TokenAndMaskTests
     public void MagicBytesAndFourCcsMatchExpectedLittleEndianValues()
     {
         Assert.Equal(0x444D_4945u, EishoFormat.MetaMagic);
-        Assert.Equal(0x4C49_4945u, EishoFormat.IlMagic);
-        Assert.Equal(0x4E42_4945u, EishoFormat.BundleMagic);
         Assert.Equal(0x5845_4945u, EishoFormat.ExtFileMagic);
         Assert.Equal(0x4244_4945u, EishoFormat.DebugMagic);
 

@@ -699,8 +699,7 @@ public sealed class MahoProjectFileParser
         {
             "native" => MiryoEmitMode.Native,
             "split" => MiryoEmitMode.Split,
-            "bundle" => MiryoEmitMode.Bundle,
-            _ => throw Error($"Expected 'native', 'split', or 'bundle' {context}.")
+            _ => throw Error($"Expected 'native' or 'split' {context}.")
         };
     }
 

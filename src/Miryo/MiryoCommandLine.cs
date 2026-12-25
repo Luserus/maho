@@ -525,7 +525,7 @@ public static partial class MiryoCommandLine
             var templateVars = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
             {
                 ["workspace_name"] = effectiveName,
-                ["toolchain_version"] = invocation?.TargetVersion ?? config.GetString("toolchain", "default_version") ?? "0.2"
+                ["toolchain_version"] = invocation?.TargetVersion ?? config.GetString("toolchain", "default_version") ?? MahoPaths.DefaultFrontendVersion
             };
 
             string templateKey = isRoot ? "workspace_root_template" : "workspace_template";
@@ -1079,30 +1079,33 @@ public static partial class MiryoCommandLine
         writer.WriteLine();
         writer.WriteLine("Subcommands:");
         writer.WriteLine("  list [--available]       List installed SDK versions or available repository packages");
-        writer.WriteLine("  install [comp|sdk|all]   Install Maho SDK and optionally update MAHO_HOME/PATH");
-        writer.WriteLine("  update [comp|sdk|all]    Update installed SDK component(s) or bundle from repository");
-        writer.WriteLine("  uninstall [comp|all]     Remove installed SDK component(s) (defaults to active --version)");
-        writer.WriteLine("  use <version>            Switch active SDK version and update shims");
-        writer.WriteLine("  doctor                   Inspect and verify Miryo, SDK paths, and external tools");
+        writer.WriteLine("  install [comp|frontend|eisho|sdk|all]");
+        writer.WriteLine("                           Install Maho frontend and/or Eisho runtime (default: sdk)");
+        writer.WriteLine("  update [comp|frontend|eisho|sdk|all]");
+        writer.WriteLine("                           Update installed component(s) or bundle from repository");
+        writer.WriteLine("  uninstall [comp|eisho|frontend|all]");
+        writer.WriteLine("                           Remove installed component(s) (defaults to active --version)");
+        writer.WriteLine("  use <version>            Switch active frontend SDK version and update shims");
+        writer.WriteLine("  doctor                   Inspect and verify Miryo, Maho, Eisho paths, and external tools");
         writer.WriteLine("  update-shims             Regenerate shims for the active or target version");
         writer.WriteLine();
         writer.WriteLine("Options:");
         writer.WriteLine("  --from=<src>, --repo=<src>  Repository URL or local path (default from miryo.config)");
         writer.WriteLine("  --config-url=<url|path>  Override bootstrap URL used to download miryo.config");
-        writer.WriteLine("  --to=<dir>, --dest=<dir> Target SDK directory (skips directory prompt)");
+        writer.WriteLine("  --to=<dir>, --dest=<dir> Target Miryo/Maho home directory (default: ~/.miryo)");
         writer.WriteLine("  --root=<dir>             Alias for --to=<dir>");
+        writer.WriteLine("  --eisho-root=<dir>       Target independent Eisho directory (default: ~/.eisho)");
         writer.WriteLine("  --version=<ver>          Target package or SDK version");
         writer.WriteLine("  --version-all            With 'update' or 'uninstall', apply to every installed version");
         writer.WriteLine("  --channel=<ch>           Release channel (stable, beta, alpha; default from miryo.config)");
         writer.WriteLine("  --platform=<rid>         Target platform RID (e.g. linux-x64, win-x64)");
-        writer.WriteLine("  --build-from-source      Force building from toolchain.build.json source manifest");
-        writer.WriteLine("  --modify-path            Automatically update MAHO_HOME and PATH without prompting");
+        writer.WriteLine("  --modify-path            Automatically update PATH and environment variables without prompting");
         writer.WriteLine("  --no-modify-path         Skip updating PATH and environment variables");
         writer.WriteLine("  -y, --yes                Accept defaults non-interactively");
         writer.WriteLine("  --no-deps                Skip installing component dependencies");
         writer.WriteLine("  --force                  Overwrite existing config/components");
-        writer.WriteLine("  --remove-path            With 'uninstall', remove MAHO_HOME/PATH entries");
-        writer.WriteLine("  --cleanup                With 'uninstall', remove MAHO_HOME/PATH and clean the SDK directory");
+        writer.WriteLine("  --remove-path            With 'uninstall', remove PATH and environment entries");
+        writer.WriteLine("  --cleanup                With 'uninstall', remove PATH entries and clean installed directories");
         writer.WriteLine("  --config=<path>          Specify manager configuration file");
         writer.WriteLine("  --color[=<mode>]         Control ANSI colored output (auto, always, never)");
         writer.WriteLine("  --verbosity=<lvl>        Output verbosity: none or verbose (default: verbose for build, none otherwise)");
@@ -1145,9 +1148,8 @@ public static partial class MiryoCommandLine
         writer.WriteLine("  --exclude=<name>        Exclude specific projects from being built");
         writer.WriteLine("  -np, --no-project       Compile directory source files without requiring a .mrpr/.mhpr file");
         writer.WriteLine("  --stop-at-il            Compile up to Maho Intermediate Language (IL) and halt");
-        writer.WriteLine("  --emit-meta             Emit Eisho metadata (.eim) into bin/meta/ (or -o/--output=)");
-        writer.WriteLine("  --emit-il               Emit Eisho binary IL (.eil) into bin/meta/ (or -o/--output=)");
-        writer.WriteLine("  --emit-bundle           Emit portable Eisho bundle (.eib) into bin/meta/ (or -o/--output=)");
+        writer.WriteLine("  --emit-meta             Emit unified Eisho module (.eim: metadata + binary IL) into bin/meta/ (or -o/--output=)");
+        writer.WriteLine("  --emit-il               Emit human-readable Eisho IL text (.eil) into bin/meta/ (or -o/--output=)");
         writer.WriteLine("  --emit-ll               Emit LLVM IR (.ll + eirt.ll) into bin/meta/ (or -o/--output=, skipping native link)");
         writer.WriteLine("  --check                 Verify syntax and semantics without code generation");
         writer.WriteLine("  --timings               Print detailed per-stage timing breakdown (I/O, lex, parse, passes, IPC)");

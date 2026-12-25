@@ -66,13 +66,13 @@ public sealed class MiryoConfiguration
     /// <summary>
     /// Loads and layers Miryo manager configuration in ascending precedence:
     /// 1. Built-in defaults
-    /// 2. Colocated miryo.config beside the miryo executable
-    /// 3. Optional CWD ./miryo.config (if distinct from exeDir)
-    /// 4. Explicit --config &lt;path&gt; (highest priority)
+    /// 2. Colocated miryo.config beside the miryo executable (&lt;miryo_home&gt;/miryo/miryo.config)
+    /// 3. Optional CWD ./miryo.config (if distinct from exe dir)
+    /// 4. Explicit --config=&lt;path&gt; (highest priority)
     /// </summary>
     public static MiryoConfiguration Load(string? explicitConfigPath = null)
     {
-        string exeDir = AppContext.BaseDirectory;
+        string exeDir = AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
         var config = CreateDefault(exeDir, isLoadedFromDisk: false);
 
         string exeConfig = Path.GetFullPath(Path.Combine(exeDir, "miryo.config"));
@@ -234,6 +234,28 @@ public sealed class MiryoConfiguration
             if (!string.IsNullOrWhiteSpace(envVal))
                 return Path.GetFullPath(envVal);
         }
+
+        return null;
+    }
+
+    /// <summary>
+    /// Resolves the configured independent Eisho root directory (if any) from <c>[toolchain] eisho_root</c>.
+    /// </summary>
+    public string? ResolveConfiguredEishoRoot()
+    {
+        string? explicitRoot = GetString("toolchain", "eisho_root");
+        if (!string.IsNullOrWhiteSpace(explicitRoot))
+        {
+            string expanded = Environment.ExpandEnvironmentVariables(explicitRoot);
+            string baseDir = GetEntry("toolchain", "eisho_root")?.SourceDirectory ?? ConfigDirectory;
+            return Path.IsPathRooted(expanded)
+                ? Path.GetFullPath(expanded)
+                : Path.GetFullPath(Path.Combine(baseDir, expanded));
+        }
+
+        string? envVal = Environment.GetEnvironmentVariable(Toolchain.MiryoBootstrap.EishoHomeEnvVar);
+        if (!string.IsNullOrWhiteSpace(envVal))
+            return Path.GetFullPath(envVal);
 
         return null;
     }
@@ -473,8 +495,8 @@ public sealed class MiryoConfiguration
             ["config_dir"] = configDir,
             ["exe_ext"] = OperatingSystem.IsWindows() ? ".exe" : string.Empty,
             ["rid"] = GetHostRid(),
-            ["toolchain_version"] = GetString("toolchain", "default_version") ?? "0.2",
-            ["version"] = GetString("toolchain", "default_version") ?? "0.2"
+            ["toolchain_version"] = GetString("toolchain", "default_version") ?? Toolchain.MahoPaths.DefaultFrontendVersion,
+            ["version"] = GetString("toolchain", "default_version") ?? Toolchain.MahoPaths.DefaultFrontendVersion
         };
 
         string? root = ResolveConfiguredToolchainRoot();

@@ -19,11 +19,11 @@ namespace Maho.Lowering.Metadata;
 
 /// <summary>
 /// Hydrates a read-only Maho <see cref="ResolutionContext"/> (<c>IsMetadataOnly = true</c>)
-/// directly from a zero-copy Eisho <see cref="EishoReader"/> (<c>.eim</c> or <c>.eib</c>).
+/// directly from a zero-copy Eisho <see cref="EishoReader"/> (<c>.eim</c>).
 /// </summary>
 internal static class MetadataLoader
 {
-    /// <summary>Loads an <c>.eim</c> metadata file or <c>.eib</c> bundle into a metadata-backed <see cref="Compilation"/>.</summary>
+    /// <summary>Loads an <c>.eim</c> module file into a metadata-backed <see cref="Compilation"/>.</summary>
     public static Compilation BuildCompilation(
         EishoReader reader,
         IReadOnlyList<Compilation>? referencedCompilations = null,
@@ -60,6 +60,7 @@ internal static class MetadataLoader
             []);
     }
 
+    /// <summary>Reconstructs a metadata-only <see cref="ResolutionContext"/> from a decoded <see cref="EishoReader"/>.</summary>
     public static ResolutionContext BuildContext(
         EishoReader reader,
         CompilationOptions options,

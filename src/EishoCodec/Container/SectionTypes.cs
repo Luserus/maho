@@ -26,7 +26,7 @@ public struct NativeCodeMapEntry
     [FieldOffset(8)] public ulong Rva;
 }
 
-/// <summary>Fixed 32-byte header for standalone Eisho container files (<c>.eib</c>, <c>.eil</c>, <c>.eiext</c>, <c>.eipdb</c>).</summary>
+/// <summary>Fixed 32-byte header for standalone Eisho container files (<c>.eiext</c>, <c>.eipdb</c>).</summary>
 [StructLayout(LayoutKind.Explicit, Size = 32)]
 public struct ContainerHeader
 {
@@ -85,7 +85,7 @@ public readonly record struct ExtensionSectionHeader(
     }
 }
 
-/// <summary>Builds multi-section Eisho containers (<c>.eib</c>, <c>.eil</c>, <c>.eiext</c>, <c>.eipdb</c>).</summary>
+/// <summary>Builds multi-section Eisho containers (<c>.eiext</c>, <c>.eipdb</c>).</summary>
 public sealed class ContainerBuilder
 {
     private readonly List<(uint FourCc, SectionFlags Flags, byte[] Data)> sections = [];
@@ -177,7 +177,7 @@ public sealed class ContainerBuilder
     }
 }
 
-/// <summary>Zero-copy reader over standalone Eisho containers (<c>.eib</c>, <c>.eil</c>, <c>.eiext</c>, <c>.eipdb</c>).</summary>
+/// <summary>Zero-copy reader over standalone Eisho containers (<c>.eiext</c>, <c>.eipdb</c>).</summary>
 public sealed class ContainerReader
 {
     private readonly ReadOnlyMemory<byte> memory;

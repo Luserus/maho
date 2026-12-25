@@ -536,6 +536,7 @@ internal sealed partial class IlLowerer
         }
     }
 
+    /// <summary>Deferred exception-clause range recorded in basic-block coordinates before byte-offset patching.</summary>
     internal readonly record struct PendingExceptionClause(
         ExceptionClauseKind Kind,
         uint TryStartBb,
@@ -544,6 +545,7 @@ internal sealed partial class IlLowerer
         uint HandlerEndBb,
         MetaToken CatchTypeToken);
 
+    /// <summary>Per-function mutable lowering state tracking variable slots, temps, scopes, labels, and unwind drops.</summary>
     internal sealed class LowerState(
         LoweringContext ctx,
         OwnershipTypeClassifier classifier,
@@ -571,6 +573,7 @@ internal sealed partial class IlLowerer
         public List<ScopeFrame> Scopes { get; } = [];
         public int LambdaCounter { get; set; }
 
+        /// <summary>Allocates a declared/persistent local variable slot (<c>$N</c>) and emits <c>var.live</c>.</summary>
         public uint AllocLocal(uint bb, TypeRef? type = null)
         {
             uint v = Body.AddVar();
@@ -580,6 +583,7 @@ internal sealed partial class IlLowerer
             return v;
         }
 
+        /// <summary>Allocates an inline compiler temporary slot (<c>%N</c>) omitted from top-level <c>var</c> declarations.</summary>
         public uint AllocTemp(uint bb, TypeRef? type = null)
         {
             uint v = Body.AddTemp();
@@ -588,6 +592,7 @@ internal sealed partial class IlLowerer
             return v;
         }
 
+        /// <summary>Returns the existing variable slot for a symbol/name or allocates a new local slot.</summary>
         public uint EnsureVar(uint bb, string name, SymbolHandle? handle = null, TypeRef? type = null)
         {
             if (handle is { } h && VarByHandle.TryGetValue(h, out uint byH))
@@ -601,6 +606,7 @@ internal sealed partial class IlLowerer
             return v;
         }
 
+        /// <summary>Wraps <paramref name="place"/> as <c>copy</c>, <c>move</c>, or <c>copy_or_move</c> based on ownership classification.</summary>
         public EilOperand ReadPlace(EilPlace place, TypeRef? type = null)
         {
             if (IsOpenGeneric)
@@ -612,7 +618,9 @@ internal sealed partial class IlLowerer
             return EilOperand.Copy(place);
         }
 
+        /// <summary>Pushes a new lexical scope frame for tracking borrows and drops.</summary>
         public void PushScope() => Scopes.Add(new ScopeFrame());
+        /// <summary>Pops the top lexical scope frame without emitting drops (caller already emitted them).</summary>
         public void PopScopeOnly() { if (Scopes.Count > 0) Scopes.RemoveAt(Scopes.Count - 1); }
     }
 

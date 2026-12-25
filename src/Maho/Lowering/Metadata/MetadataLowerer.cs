@@ -1343,6 +1343,7 @@ internal sealed class MetadataLowerer
         return MetaToken.Null;
     }
 
+    /// <summary>Encodes <paramref name="type"/> into the <c>#Blobs</c> heap and returns its blob offset.</summary>
     internal static uint EncodeType(LoweringContext ctx, TypeRef type, bool isMethod)
     {
         var enc = new TypeSignatureEncoder();
@@ -1350,6 +1351,7 @@ internal sealed class MetadataLowerer
         return ctx.Builder.Blobs.Add(enc.ToBytes());
     }
 
+    /// <summary>Interns a constructed or compound <paramref name="type"/> into the <c>TypeSpec</c> table.</summary>
     internal static MetaToken GetOrCreateTypeSpec(LoweringContext ctx, TypeRef type, bool isMethod)
     {
         var enc = new TypeSignatureEncoder();
@@ -1364,6 +1366,7 @@ internal sealed class MetadataLowerer
         return tok;
     }
 
+    /// <summary>Interns a generic method instantiation into the <c>MethodSpec</c> table.</summary>
     internal static MetaToken GetOrCreateMethodSpec(LoweringContext ctx, MetaToken methodTok, IReadOnlyList<TypeRef> typeArgs, bool isMethod)
     {
         var enc = new TypeSignatureEncoder();
@@ -1378,6 +1381,7 @@ internal sealed class MetadataLowerer
         return tok;
     }
 
+    /// <summary>Interns a generic field instantiation into the <c>FieldSpec</c> table.</summary>
     internal static MetaToken GetOrCreateFieldSpec(LoweringContext ctx, MetaToken ownerTok, MetaToken fieldTok, IReadOnlyList<TypeRef> typeArgs, bool isMethod)
     {
         var enc = new TypeSignatureEncoder();
@@ -1392,6 +1396,7 @@ internal sealed class MetadataLowerer
         return tok;
     }
 
+    /// <summary>Resolves a callable symbol handle to a local <c>FuncDef</c> or external <c>MemberRef</c> token.</summary>
     internal static MetaToken ResolveCallableToken(LoweringContext ctx, SymbolHandle handle)
     {
         if (ctx.SymbolTokens.TryGetValue(handle, out var local))
@@ -1585,6 +1590,7 @@ internal sealed class MetadataLowerer
         else enc.Tuple([]);
     }
 
+    /// <summary>Resolves an owner symbol handle to its <c>TypeDef</c>, <c>TypeRef</c>, or <c>MemberRef</c> token.</summary>
     internal static MetaToken ResolveOwnerToken(LoweringContext ctx, SymbolHandle handle)
     {
         if (ctx.SymbolTokens.TryGetValue(handle, out var tok))
@@ -1600,6 +1606,7 @@ internal sealed class MetadataLowerer
         return MetaToken.Null;
     }
 
+    /// <summary>Resolves a type symbol handle to a local <c>TypeDef</c> or external <c>TypeRef</c> token.</summary>
     internal static MetaToken GetOrCreateTypeToken(LoweringContext ctx, SymbolHandle handle)
     {
         if (ctx.SymbolTokens.TryGetValue(handle, out var local))

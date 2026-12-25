@@ -31,6 +31,7 @@ public sealed class LlvmIntrinsicLowerer
         this.diagnostics = diagnostics;
     }
 
+    /// <summary>Attempts to lower an <c>IntrinsicBinding</c> ALU, conversion, or OS syscall <paramref name="opId"/> directly to LLVM IR.</summary>
     public bool TryEmitCall(
         LlvmIrBuilder ir,
         uint opId,

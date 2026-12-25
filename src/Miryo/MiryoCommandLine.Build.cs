@@ -43,7 +43,6 @@ public static partial class MiryoCommandLine
         bool stopAtIl = false;
         bool emitMeta = false;
         bool emitIl = false;
-        bool emitBundle = false;
         bool emitLl = false;
         bool showTimings = false;
         bool? explicitRelease = null;
@@ -81,9 +80,6 @@ public static partial class MiryoCommandLine
                     break;
                 case "--emit-meta":
                     emitMeta = true;
-                    break;
-                case "--emit-bundle":
-                    emitBundle = true;
                     break;
                 case "--emit-ll":
                     emitLl = true;
@@ -222,29 +218,26 @@ public static partial class MiryoCommandLine
         TextWriter buildOut = progress.IsVerbose ? stdout : TextWriter.Null;
 
         bool isRelease = explicitRelease ?? string.Equals(profileName, "release", StringComparison.OrdinalIgnoreCase);
-        bool wantsNativeBuild = !checkOnly && !stopAtIl && !emitMeta && !emitIl && !emitBundle;
-        bool needsBundleDir = wantsNativeBuild || emitLl || emitBundle;
+        bool wantsNativeBuild = !checkOnly && !stopAtIl && !emitMeta && !emitIl;
+        bool needsModuleDir = wantsNativeBuild || emitLl;
         string? effectiveEmitDir = outputDir is null ? null : Path.GetFullPath(outputDir);
         string targetRootDir = Directory.Exists(fullTargetPath) ? fullTargetPath : (Path.GetDirectoryName(fullTargetPath) ?? Directory.GetCurrentDirectory());
         string defaultMetaDir = Path.Combine(targetRootDir, "bin", "meta");
-        string? tempBundleDir = null;
+        string? tempMetaDir = null;
         bool createdMetaDir = false;
-        if (needsBundleDir && !emitBundle)
+        if (needsModuleDir && !emitMeta)
         {
             string baseDir = effectiveEmitDir ?? defaultMetaDir;
             createdMetaDir = !Directory.Exists(baseDir);
-            tempBundleDir = baseDir;
-            Directory.CreateDirectory(tempBundleDir);
+            tempMetaDir = baseDir;
+            Directory.CreateDirectory(tempMetaDir);
         }
 
-        string? emitMetaPath = emitMeta ? (effectiveEmitDir ?? defaultMetaDir) : null;
+        string? emitMetaPath = emitMeta ? (effectiveEmitDir ?? defaultMetaDir) : tempMetaDir;
         string? emitIlPath = emitIl ? (effectiveEmitDir ?? defaultMetaDir) : null;
-        string? emitBundlePath = emitBundle
-            ? (effectiveEmitDir ?? defaultMetaDir)
-            : tempBundleDir;
         string? keepLlDir = emitLl ? (effectiveEmitDir ?? defaultMetaDir) : null;
-        HashSet<string>? preExistingBundles = tempBundleDir is not null
-            ? new HashSet<string>(Directory.EnumerateFiles(tempBundleDir, "*.eib"), StringComparer.OrdinalIgnoreCase)
+        HashSet<string>? preExistingModules = tempMetaDir is not null
+            ? new HashSet<string>(Directory.EnumerateFiles(tempMetaDir, "*.eim"), StringComparer.OrdinalIgnoreCase)
             : null;
 
         try
@@ -278,7 +271,6 @@ public static partial class MiryoCommandLine
                         discoverTicks,
                         emitMetaPath,
                         emitIlPath,
-                        emitBundlePath,
                         keepLlDir,
                         emitLlOnly: emitLl,
                         runNativeLink: wantsNativeBuild && !emitLl,
@@ -289,8 +281,8 @@ public static partial class MiryoCommandLine
 
             return ExecuteSingleBuildCore(
                 targetPath, fullTargetPath, configPath, profileName, noProject, checkOnly, stopAtIl,
-                emitMeta, emitIl, emitBundle, emitLl, wantsNativeBuild, tempBundleDir,
-                emitMetaPath, emitIlPath, emitBundlePath, keepLlDir,
+                emitMeta, emitIl, emitLl, wantsNativeBuild, tempMetaDir,
+                emitMetaPath, emitIlPath, keepLlDir,
                 showTimings, outputDir, colorMode, targetProjects, targetWorkspaces, excludedProjects, buildAll,
                 useColors, invocation?.RelativePaths ?? true, effectiveToolchain, config, invocation, buildOut, stderr,
                 buildTimer, miryoConfigLoadTicks, isRelease, progress);
@@ -298,21 +290,21 @@ public static partial class MiryoCommandLine
         finally
         {
             progress.Clear();
-            if (tempBundleDir is not null && preExistingBundles is not null && Directory.Exists(tempBundleDir))
+            if (tempMetaDir is not null && preExistingModules is not null && Directory.Exists(tempMetaDir))
             {
-                foreach (string eib in Directory.EnumerateFiles(tempBundleDir, "*.eib"))
+                foreach (string eim in Directory.EnumerateFiles(tempMetaDir, "*.eim"))
                 {
-                    if (preExistingBundles.Contains(eib))
+                    if (preExistingModules.Contains(eim))
                         continue;
-                    try { File.Delete(eib); }
+                    try { File.Delete(eim); }
                     catch (IOException) { }
                 }
 
                 // Clean up temporary bin/meta/ if nothing was explicitly emitted into it.
-                if (createdMetaDir && !emitMeta && !emitIl && !emitBundle && !emitLl &&
-                    !Directory.EnumerateFileSystemEntries(tempBundleDir).Any())
+                if (createdMetaDir && !emitMeta && !emitIl && !emitLl &&
+                    !Directory.EnumerateFileSystemEntries(tempMetaDir).Any())
                 {
-                    try { Directory.Delete(tempBundleDir); }
+                    try { Directory.Delete(tempMetaDir); }
                     catch (IOException) { }
                 }
             }
@@ -329,13 +321,11 @@ public static partial class MiryoCommandLine
         bool stopAtIl,
         bool emitMeta,
         bool emitIl,
-        bool emitBundle,
         bool emitLl,
         bool wantsNativeBuild,
-        string? tempBundleDir,
+        string? tempMetaDir,
         string? emitMetaPath,
         string? emitIlPath,
-        string? emitBundlePath,
         string? keepLlDir,
         bool showTimings,
         string? outputDir,
@@ -394,22 +384,20 @@ public static partial class MiryoCommandLine
 
         if (checkOnly)
             mahocArgs.Add("--check");
-        else if (emitIl || stopAtIl)
+        else if (emitIlPath is not null || emitIl || stopAtIl)
             mahocArgs.Add("--emit-il");
 
-        if (emitMeta)
+        if (emitMetaPath is not null || emitMeta)
             mahocArgs.Add("--emit-meta");
-
-        if (emitBundle)
-            mahocArgs.Add("--emit-bundle");
 
         if (showTimings)
             mahocArgs.Add("--profile");
 
-        if (outputDir is not null)
+        string? effectiveMahocOutDir = emitMetaPath ?? emitIlPath ?? outputDir;
+        if (effectiveMahocOutDir is not null)
         {
             mahocArgs.Add("-o");
-            mahocArgs.Add(outputDir);
+            mahocArgs.Add(effectiveMahocOutDir);
         }
 
         stdout.WriteLine($"Building '{displayProjectName}'");
@@ -583,8 +571,7 @@ public static partial class MiryoCommandLine
                             compiledKeysByProjectFile,
                             knownProjectsByFile,
                             emitMetaPath,
-                            emitIlPath,
-                            emitBundlePath);
+                            emitIlPath);
 
                         if (showTimings && depResult.Profile is not null)
                             depProfiles!.Add((depProj.ProjectName, depResult.Profile, depResult.MiryoTimings));
@@ -809,31 +796,44 @@ public static partial class MiryoCommandLine
 
             bool buildSuccessful = process.ExitCode == 0 && !laterStagesNotImplemented;
 
-            if (buildSuccessful && (emitLl || (wantsNativeBuild && loadedSingleProject is { OutputType: MahoOutputType.Bin })) && emitBundlePath is not null)
+            if (buildSuccessful && (emitLl || (wantsNativeBuild && loadedSingleProject is { OutputType: MahoOutputType.Bin })) && emitMetaPath is not null)
             {
                 string projName = loadedSingleProject?.ProjectName ?? displayProjectName;
-                string? rootBundle = MiryoNativeLinker.FindBundlePath(emitBundlePath, projName);
-                if (rootBundle is not null)
+                string? rootModule = MiryoNativeLinker.FindBundlePath(emitMetaPath, projName);
+                if (rootModule is not null)
                 {
-                    string baseBinDir = loadedSingleProject?.BinDirectory ?? Path.Combine(Path.GetDirectoryName(fullTargetPath) ?? Directory.GetCurrentDirectory(), "bin");
+                    string fallbackProjDir = Directory.Exists(fullTargetPath)
+                        ? fullTargetPath
+                        : (Path.GetDirectoryName(fullTargetPath) ?? Directory.GetCurrentDirectory());
+                    string projDir = loadedSingleProject?.ProjectDirectory ?? fallbackProjDir;
+                    string baseBinDir = loadedSingleProject?.BinDirectory ?? Path.Combine(projDir, "bin");
                     string configSubdir = GetBuildBinSubdir(isRelease, effectiveVersion);
                     string finalOutDir = outputDir is not null
                         ? Path.GetFullPath(outputDir)
                         : Path.Combine(baseBinDir, configSubdir);
                     string? cacheDir = outputDir is null ? Path.Combine(baseBinDir, ".cache") : null;
-                    string workDir = keepLlDir is not null ? Path.GetFullPath(keepLlDir) : Path.GetFullPath(emitBundlePath);
-                    string projDir = loadedSingleProject?.ProjectDirectory ?? Path.GetDirectoryName(fullTargetPath) ?? Directory.GetCurrentDirectory();
+                    string workDir = keepLlDir is not null ? Path.GetFullPath(keepLlDir) : Path.GetFullPath(emitMetaPath);
                     bool keepLl = keepLlDir is not null;
                     bool linkCacheHit = !emitLl && !keepLl && MiryoNativeLinker.IsLinkCacheValid(
-                        rootBundle, emitBundlePath, finalOutDir, projName, loadedSingleProject?.Configuration.ArtifactName,
+                        rootModule, emitMetaPath, finalOutDir, projName, loadedSingleProject?.Configuration.ArtifactName,
                         projDir, loadedSingleProject?.Configuration.Link, config, cacheDir, configSubdir);
+
+                    var depModulePaths = new List<string>();
+                    if (Directory.Exists(emitMetaPath))
+                    {
+                        foreach (string eim in Directory.EnumerateFiles(emitMetaPath, "*.eim"))
+                        {
+                            if (!string.Equals(Path.GetFullPath(eim), Path.GetFullPath(rootModule), StringComparison.OrdinalIgnoreCase))
+                                depModulePaths.Add(eim);
+                        }
+                    }
 
                     StartPipelineStage(stdout, emitLl ? "Emitting LLVM IR..." : "Lowering...");
                     var lowerTimer = Stopwatch.StartNew();
                     var lowerResult = MiryoNativeLinker.LowerBundle(
-                        rootBundle,
-                        emitBundlePath,
-                        dependencyBundlePaths: null,
+                        rootModule,
+                        emitMetaPath,
+                        depModulePaths,
                         workDir,
                         projName,
                         loadedSingleProject?.Configuration.ArtifactName,
@@ -861,12 +861,12 @@ public static partial class MiryoCommandLine
                     }
                     else if (!emitLl)
                     {
-                        StartPipelineStage(stdout, "Linking...");
+                        StartPipelineStage(stdout, "Linking modules...");
                         var linkResult = MiryoNativeLinker.LinkExecutable(
                             lowerResult.ModuleLlPath,
                             lowerResult.RtLlPath,
-                            rootBundle,
-                            emitBundlePath,
+                            rootModule,
+                            emitMetaPath,
                             finalOutDir,
                             projName,
                             loadedSingleProject?.Configuration.ArtifactName,
@@ -1023,7 +1023,6 @@ public static partial class MiryoCommandLine
         long workspaceDiscoveryTicks = 0,
         string? emitMetaPath = null,
         string? emitIlPath = null,
-        string? emitBundlePath = null,
         string? keepLlDir = null,
         bool emitLlOnly = false,
         bool runNativeLink = false,
@@ -1292,25 +1291,24 @@ public static partial class MiryoCommandLine
                 compiledKeysByProjectFile,
                 knownProjectsByFile,
                 emitMetaPath,
-                emitIlPath,
-                emitBundlePath);
+                emitIlPath);
 
             CompletePipelineStage(stdout, success: compileResult.Success, compileResult.CompileElapsed, useColors);
 
             bool lowerFailed = false;
             int lowerErrorCount = 0;
             string? lowerDiag = null;
-            if (compileResult.Success && (emitLlOnly || runNativeLink) && emitBundlePath is not null)
+            if (compileResult.Success && (emitLlOnly || runNativeLink) && emitMetaPath is not null)
             {
-                string? rootBundle = MiryoNativeLinker.FindBundlePath(emitBundlePath, project.ProjectName);
-                if (rootBundle is not null)
+                string? rootModule = MiryoNativeLinker.FindBundlePath(emitMetaPath, project.ProjectName);
+                if (rootModule is not null)
                 {
-                    var depBundlePaths = new List<string>();
+                    var depModulePaths = new List<string>();
                     foreach (var dep in deps)
                     {
-                        string? depBundle = MiryoNativeLinker.FindBundlePath(emitBundlePath, dep.ProjectName);
-                        if (depBundle is not null)
-                            depBundlePaths.Add(depBundle);
+                        string? depMod = MiryoNativeLinker.FindBundlePath(emitMetaPath, dep.ProjectName);
+                        if (depMod is not null)
+                            depModulePaths.Add(depMod);
                     }
 
                     bool isBin = project.OutputType == MahoOutputType.Bin;
@@ -1324,22 +1322,22 @@ public static partial class MiryoCommandLine
                         ? Path.GetFullPath(outputDir)
                         : Path.Combine(baseBinDir, configSubdir);
                     string? cacheDir = outputDir is null ? Path.Combine(baseBinDir, ".cache") : null;
-                    string workDir = keepLl ? Path.GetFullPath(keepLlDir!) : Path.GetFullPath(emitBundlePath);
+                    string workDir = keepLl ? Path.GetFullPath(keepLlDir!) : Path.GetFullPath(emitMetaPath);
 
                     bool forceRun = false;
                     if (isBin && !emitLlOnly && !keepLl)
                     {
                         forceRun = !MiryoNativeLinker.IsLinkCacheValid(
-                            rootBundle, emitBundlePath, finalOutDir, project.ProjectName, project.Configuration.ArtifactName,
+                            rootModule, emitMetaPath, finalOutDir, project.ProjectName, project.Configuration.ArtifactName,
                             project.ProjectDirectory, project.Configuration.Link, config, cacheDir, configSubdir);
                     }
 
                     StartPipelineStage(stdout, emitLlOnly ? "Emitting LLVM IR..." : "Lowering...");
                     var lowerTimer = Stopwatch.StartNew();
                     var lowerResult = MiryoNativeLinker.LowerBundle(
-                        rootBundle,
-                        emitBundlePath,
-                        depBundlePaths,
+                        rootModule,
+                        emitMetaPath,
+                        depModulePaths,
                         workDir,
                         project.ProjectName,
                         project.Configuration.ArtifactName,
@@ -1360,7 +1358,7 @@ public static partial class MiryoCommandLine
                     }
                     else if (isBin && runNativeLink)
                     {
-                        loweredBins[project] = (rootBundle, lowerResult.ModuleLlPath, lowerResult.RtLlPath, finalOutDir, cacheDir, configSubdir);
+                        loweredBins[project] = (rootModule, lowerResult.ModuleLlPath, lowerResult.RtLlPath, finalOutDir, cacheDir, configSubdir);
                         if (!keepLl)
                         {
                             if (!string.IsNullOrEmpty(lowerResult.ModuleLlPath))
@@ -1455,7 +1453,7 @@ public static partial class MiryoCommandLine
 
         allSuccess = failedCount == 0;
 
-        if (allSuccess && runNativeLink && emitBundlePath is not null)
+        if (allSuccess && runNativeLink && emitMetaPath is not null)
         {
             int binCount = loweredBins.Count;
             foreach (var (project, _) in plan)
@@ -1469,7 +1467,7 @@ public static partial class MiryoCommandLine
                     entry.ModuleLlPath,
                     entry.RtLlPath,
                     entry.RootBundle,
-                    emitBundlePath,
+                    emitMetaPath,
                     entry.FinalOutDir,
                     project.ProjectName,
                     project.Configuration.ArtifactName,

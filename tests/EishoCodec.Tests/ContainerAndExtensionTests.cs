@@ -12,28 +12,26 @@ namespace EishoCodec.Tests;
 public sealed class ContainerAndExtensionTests
 {
     [Fact]
-    public void BundleRoundTripSupportsExtensionsAndUnknownVendorSkipping()
+    public void UnifiedModuleCarriesIlAndExtensionContainerSupportsUnknownVendorSkipping()
     {
         var b = new EishoBuilder();
         b.ModuleDefs.Add(new ModuleDefRow { NameStr = b.Strings.Add("App"), Flags = ModuleDefFlags.IsExecutable | ModuleDefFlags.IsPortable });
         b.Il.AppendConcrete([0xDE, 0xAD, 0xBE, 0xEF]);
 
-        byte[] bundle = b.BuildBundle(
-            EishoEmitOptions.Portable,
-            [
-                ("maho.macros", 1, 2, ExtensionFlags.CompilerOnly | ExtensionFlags.Ignorable, Encoding.UTF8.GetBytes("macro_payload")),
-                ("langb.custom", 3, 0, ExtensionFlags.Ignorable, [1, 2, 3, 4])
-            ]);
-
-        var reader = new ContainerReader(bundle);
-        Assert.Equal(EishoFormat.BundleMagic, reader.Header.Magic);
-        Assert.True(reader.TryGetSection(EishoFormat.SectionMeta, out var metaBytes));
-        Assert.True(reader.TryGetSection(EishoFormat.SectionIl, out var ilBytes));
-        Assert.Equal(0xDE, ilBytes[0]);
-
-        var eimReader = new EishoReader(metaBytes.ToArray());
+        byte[] eim = b.BuildMetadata(EishoEmitOptions.Portable);
+        var eimReader = new EishoReader(eim);
+        Assert.Empty(eimReader.Validate());
         Assert.Equal("App", eimReader.Strings.GetString(eimReader.ModuleDefs[0].NameStr));
+        Assert.True(eimReader.HasIl);
+        Assert.Equal(0xDE, eimReader.Il[0]);
 
+        byte[] extContainer = new ContainerBuilder(EishoFormat.ExtFileMagic, BundleFlags.Deterministic)
+            .AddExtension("maho.macros", 1, 2, ExtensionFlags.CompilerOnly | ExtensionFlags.Ignorable, Encoding.UTF8.GetBytes("macro_payload"))
+            .AddExtension("langb.custom", 3, 0, ExtensionFlags.Ignorable, [1, 2, 3, 4])
+            .Build();
+
+        var reader = new ContainerReader(extContainer);
+        Assert.Equal(EishoFormat.ExtFileMagic, reader.Header.Magic);
         Assert.True(reader.TryGetExtension("maho.macros", out var extHdr, out var payload));
         Assert.Equal((ushort)1, extHdr.SchemaMajor);
         Assert.Equal((ushort)2, extHdr.SchemaMinor);
@@ -53,7 +51,7 @@ public sealed class ContainerAndExtensionTests
         var raw = new byte[16];
         MemoryMarshal.Write(raw, in entry);
 
-        var cb = new ContainerBuilder(EishoFormat.BundleMagic)
+        var cb = new ContainerBuilder(EishoFormat.ExtFileMagic)
             .AddSection(EishoFormat.SectionNativeMap, SectionFlags.AllocReadOnly, raw);
         var cr = new ContainerReader(cb.Build());
 

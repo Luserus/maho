@@ -15,8 +15,10 @@ internal sealed class DropUnwindBuilder
 
     public bool HasActiveDrops => liveDrops.Count > 0;
 
+    /// <summary>Registers a variable (and optional drop flag) to be dropped on unwind.</summary>
     public void Register(uint varIndex, uint? dropFlagVar = null) => liveDrops.Add((varIndex, dropFlagVar));
 
+    /// <summary>Removes the most recent active unwind drop registration for <paramref name="varIndex"/>.</summary>
     public void Unregister(uint varIndex)
     {
         for (int i = liveDrops.Count - 1; i >= 0; i--)

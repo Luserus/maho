@@ -10,6 +10,7 @@ using Eil2LlvmIr.Target;
 
 namespace Eil2LlvmIr.Layout;
 
+/// <summary>Resolved LLVM IR type representation together with target byte size, alignment, and semantic flags.</summary>
 public sealed record LlvmTypeInfo(
     string LlvmType,
     int Size,
@@ -23,9 +24,11 @@ public sealed record LlvmTypeInfo(
     bool IsDyn = false,
     bool IsTrait = false)
 {
+    /// <summary>Returns the zero-sized <c>void</c> descriptor (optionally flagged as diverging <c>Never</c>).</summary>
     public static LlvmTypeInfo Void(bool isNever = false) => new("void", 0, 1, IsZst: true, IsNever: isNever);
 }
 
+/// <summary>Resolved LLVM function signature (return type, parameter types, calling convention, and varargs flag).</summary>
 public sealed record LlvmFuncSignature(
     LlvmTypeInfo ReturnType,
     LlvmTypeInfo[] ParamTypes,
@@ -65,6 +68,7 @@ public sealed class TargetLayoutEngine
         OptionalPtrType = new LlvmTypeInfo("{ i1, ptr }", ptrBytes * 2, ptrBytes);
     }
 
+    /// <summary>Resolves a metadata type token into its target-specific <see cref="LlvmTypeInfo"/>.</summary>
     public LlvmTypeInfo ResolveToken(MetaToken token, IReadOnlyList<LlvmTypeInfo>? genericArgInfos = null)
     {
         if (token.IsNull)
@@ -181,6 +185,7 @@ public sealed class TargetLayoutEngine
         return PtrType;
     }
 
+    /// <summary>Decodes a <c>#Blobs</c> type signature at <paramref name="blobOffset"/> into its LLVM type descriptor.</summary>
     public LlvmTypeInfo ResolveBlobType(uint blobOffset, IReadOnlyList<ResolvedType>? typeArgs = null, IReadOnlyList<LlvmTypeInfo>? genericArgInfos = null)
     {
         if (blobOffset == 0)
@@ -197,6 +202,7 @@ public sealed class TargetLayoutEngine
         }
     }
 
+    /// <summary>Extracts the pointee <see cref="LlvmTypeInfo"/> for pointer/reference/<c>Box</c>/<c>Ptr</c> signatures.</summary>
     public LlvmTypeInfo? ResolveBlobPointeeType(uint blobOffset, IReadOnlyList<ResolvedType>? typeArgs = null)
     {
         if (blobOffset == 0)
@@ -213,6 +219,7 @@ public sealed class TargetLayoutEngine
         }
     }
 
+    /// <summary>Extracts the element <see cref="LlvmTypeInfo"/> for slice signatures.</summary>
     public LlvmTypeInfo? ResolveBlobSliceElemType(uint blobOffset, IReadOnlyList<ResolvedType>? typeArgs = null)
     {
         if (blobOffset == 0)
@@ -278,6 +285,7 @@ public sealed class TargetLayoutEngine
         }
     }
 
+    /// <summary>Extracts the pointee type from a function's return signature, if pointer-like.</summary>
     public LlvmTypeInfo? ResolveFuncReturnPointeeType(int funcRow, IReadOnlyList<ResolvedType>? typeArgs = null)
     {
         if (funcRow < 0 || funcRow >= module.Meta.FuncDefs.Length)
@@ -302,6 +310,7 @@ public sealed class TargetLayoutEngine
         }
     }
 
+    /// <summary>Maps parameter indices to their pointee types for pointer-like parameters.</summary>
     public Dictionary<uint, LlvmTypeInfo> ResolveFuncParamPointeeTypes(int funcRow, IReadOnlyList<ResolvedType>? typeArgs = null)
     {
         var result = new Dictionary<uint, LlvmTypeInfo>();
@@ -332,6 +341,7 @@ public sealed class TargetLayoutEngine
         return result;
     }
 
+    /// <summary>Extracts the element type from a function's return slice signature, if applicable.</summary>
     public LlvmTypeInfo? ResolveFuncReturnSliceElemType(int funcRow, IReadOnlyList<ResolvedType>? typeArgs = null)
     {
         if (funcRow < 0 || funcRow >= module.Meta.FuncDefs.Length)
@@ -374,6 +384,7 @@ public sealed class TargetLayoutEngine
         }
     }
 
+    /// <summary>Returns parameter indices that pass a thin reference (<c>ptr</c>) directly.</summary>
     public HashSet<uint> GetThinRefParamIndices(int funcRow, IReadOnlyList<ResolvedType>? typeArgs = null)
     {
         var result = new HashSet<uint>();
@@ -410,6 +421,7 @@ public sealed class TargetLayoutEngine
         return result;
     }
 
+    /// <summary>Decodes a <c>FuncDef</c> row's signature blob into a concrete <see cref="LlvmFuncSignature"/>.</summary>
     public LlvmFuncSignature ResolveFuncSignature(int funcRow, IReadOnlyList<ResolvedType>? typeArgs = null)
     {
         var fd = module.Meta.FuncDefs[funcRow];

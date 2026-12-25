@@ -10,9 +10,8 @@ Every Eisho artifact starts with a 4-byte ASCII FourCC magic value stored little
 
 | Extension | Magic FourCC | Constant | Purpose |
 | --- | --- | --- | --- |
-| `.eim` | `EIMD` | `EishoFormat.MetaMagic` | Standalone metadata image (tables + heaps) |
-| `.eil` | `EIIL` | `EishoFormat.IlMagic` | Standalone IL container (`IL\0\0` section) |
-| `.eib` | `EIBN` | `EishoFormat.BundleMagic` | Portable bundle (`META`, `IL\0\0`, optional `DBG\0`, optional `EXT\0`) |
+| `.eim` | `EIMD` | `EishoFormat.MetaMagic` | Unified Eisho module container (`META`, `IL\0\0`, optional `DBG\0`, optional `EXT\0`) |
+| `.eil` | *(text)* | — | Human-readable EIL disassembly text emitted by `--emit-il` / `EishoBuilder.BuildIlText` |
 | `.eiext` | `EIEX` | `EishoFormat.ExtFileMagic` | Standalone extension / language-specific sidecar |
 | `.eipdb` | `EIDB` | `EishoFormat.DebugMagic` | Standalone debug info container (`SRCF`, `SPNS`, `SQPT`, `LSCP`, heaps) |
 
@@ -177,15 +176,15 @@ Every cross-table reference is a fixed 4-byte unsigned little-endian integer (`M
 ## 7. Inspection Tool (`eisho-dump`)
 
 ```bash
-bin/eisho/tools/eisho-dump <file> [options]
+bin/eisho/shims/eisho-dump <file> [options]
 ```
 
-Supports `.eim`, `.eil`, `.eib`, `.eiext`, `.eipdb`, and native ELF64/PE32+/Mach-O 64 binaries with embedded Eisho sections.
+Supports `.eim`, `.eiext`, `.eipdb`, and native ELF64/PE32+/Mach-O 64 binaries with embedded Eisho sections.
 
-Key flags:
-- `--header`, `--sections`, `--table <name|0xID>`
+Key flags (all value-taking long options use `--flag=<value>`):
+- `--header`, `--sections`, `--table=<name|0xID>`
 - `--strings`, `--user-strings`, `--blobs`
 - `--il`, `--raw-tokens`
 - `--verify` (validates sentinels, sort order, topology, `ContentHash`, and EIL bodies; exits `1` on failure)
-- `--format <text|json>`
+- `--format=<text|json>`
 

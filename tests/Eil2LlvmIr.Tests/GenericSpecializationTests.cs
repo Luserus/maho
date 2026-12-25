@@ -63,9 +63,9 @@ public sealed class GenericSpecializationTests
         Directory.CreateDirectory(tempDir);
         try
         {
-            string eibPath = Path.Combine(tempDir, "ExtMod.eib");
-            File.WriteAllBytes(eibPath, b.BuildBundle());
-            var graph = ModuleGraph.Load(eibPath, null, []);
+            string eibPath = Path.Combine(tempDir, "ExtMod.eim");
+            File.WriteAllBytes(eibPath, b.BuildMetadata());
+            var graph = ModuleGraph.Load(eibPath, []);
             var target = TargetSpec.Parse("x86_64-unknown-linux-gnu");
             var diags = new List<Eil2LlvmIrDiagnostic>();
             string modIr = new LlvmModuleEmitter().Emit(graph.Root, target, SysMode.Libc, EhMode.Abort, GcMode.None, diags, graph);
@@ -143,9 +143,9 @@ public sealed class GenericSpecializationTests
         Directory.CreateDirectory(tempDir);
         try
         {
-            string eibPath = Path.Combine(tempDir, "RefMod.eib");
-            File.WriteAllBytes(eibPath, b.BuildBundle());
-            var graph = ModuleGraph.Load(eibPath, null, []);
+            string eibPath = Path.Combine(tempDir, "RefMod.eim");
+            File.WriteAllBytes(eibPath, b.BuildMetadata());
+            var graph = ModuleGraph.Load(eibPath, []);
             var target = TargetSpec.Parse("x86_64-unknown-linux-gnu");
             var diags = new List<Eil2LlvmIrDiagnostic>();
             string modIr = new LlvmModuleEmitter().Emit(graph.Root, target, SysMode.Libc, EhMode.Abort, GcMode.None, diags, graph);
@@ -233,9 +233,9 @@ public sealed class GenericSpecializationTests
         Directory.CreateDirectory(tempDir);
         try
         {
-            string eibPath = Path.Combine(tempDir, "OptMod.eib");
-            File.WriteAllBytes(eibPath, b.BuildBundle());
-            var graph = ModuleGraph.Load(eibPath, null, []);
+            string eibPath = Path.Combine(tempDir, "OptMod.eim");
+            File.WriteAllBytes(eibPath, b.BuildMetadata());
+            var graph = ModuleGraph.Load(eibPath, []);
             var target = TargetSpec.Parse("x86_64-unknown-linux-gnu");
             var diags = new List<Eil2LlvmIrDiagnostic>();
             string modIr = new LlvmModuleEmitter().Emit(graph.Root, target, SysMode.Libc, EhMode.Abort, GcMode.None, diags, graph);

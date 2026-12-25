@@ -87,33 +87,26 @@ public sealed class EishoMetadataLoweringTests
         var comp = MahoCompiler.CompileSource(source, "MetaOnly.mh", options: new CompilationOptions { ModuleName = "MetaOnly" });
         Assert.DoesNotContain(comp.Diagnostics, d => d.Severity == DiagnosticSeverity.Error);
 
-        var result = Lowerer.Lower(comp, EishoEmitOptions.Portable);
+        var result = Lowerer.Lower(comp, EishoEmitOptions.Portable, emitIlText: true);
+        Assert.NotNull(result.IlText);
+        Assert.Contains("; Eisho IL (.eil)", result.IlText);
 
-        Assert.NotNull(result.BundleBytes);
-        var container = new ContainerReader(result.BundleBytes!);
-        Assert.Equal(EishoFormat.BundleMagic, container.Header.Magic);
-        Assert.True(container.TryGetSection(EishoFormat.SectionMeta, out var metaBytes));
-
-        var reader = new EishoReader(metaBytes.ToArray());
+        var reader = new EishoReader(result.MetadataBytes);
         Assert.Empty(reader.Validate());
         Assert.True(reader.ModuleDefs[0].Flags.HasFlag(ModuleDefFlags.HasCustomAttrs));
         var modAttrs = reader.GetModuleAttributes();
         Assert.Equal(1, modAttrs.Length);
 
-        // Round-trip through MetadataReaderRegistry on disk as .eim and .eib
+        // Round-trip through MetadataReaderRegistry on disk as unified .eim
         string tempDir = Path.Combine(Path.GetTempPath(), $"eisho_meta_{Guid.NewGuid():N}");
         Directory.CreateDirectory(tempDir);
         try
         {
             string eimPath = Path.Combine(tempDir, "MetaOnly.eim");
-            string eibPath = Path.Combine(tempDir, "MetaOnly.eib");
             File.WriteAllBytes(eimPath, result.MetadataBytes);
-            File.WriteAllBytes(eibPath, result.BundleBytes!);
 
             var p1 = MetadataReaderRegistry.Default.Open(eimPath);
-            var p2 = MetadataReaderRegistry.Default.Open(eibPath);
             Assert.Equal("MetaOnly", p1.ReadHeader().ModuleName);
-            Assert.Equal("MetaOnly", p2.ReadHeader().ModuleName);
         }
         finally
         {

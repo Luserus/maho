@@ -177,8 +177,6 @@ public sealed record CompilerEmitOptions(
     bool? EmbedMeta = null,
     bool? EmbedIl = null,
     bool? EmbedDebug = null,
-    bool? SplitMeta = null,
-    bool? SplitIl = null,
     bool? SplitDebug = null,
     bool? SplitExtensions = null,
     bool? IncludeNamespaceIndex = null,
@@ -211,8 +209,7 @@ public sealed record CompilerServerRequest(
     string[]? WatchPaths = null,
     string? EmitMetaPath = null,
     CompilerEmitOptions? EmitOptions = null,
-    string? EmitIlPath = null,
-    string? EmitBundlePath = null);
+    string? EmitIlPath = null);
 
 /// <summary>Per-file analysis result payload carrying diagnostics and any fatal analysis error.</summary>
 public sealed record CompilerServerFileResult(string SourcePath,
@@ -358,7 +355,7 @@ public static class CompilerServerEndpoint
     public static string NormalizeVersion(string version)
     {
         if (string.IsNullOrWhiteSpace(version))
-            return "0.2";
+            return "0.3";
 
         version = version.Trim();
 

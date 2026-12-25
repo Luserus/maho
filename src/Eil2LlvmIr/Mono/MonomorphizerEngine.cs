@@ -28,17 +28,21 @@ public sealed record MonomorphResult(string MangledName, ulong InstHash, EilBody
 /// </summary>
 public sealed class MonomorphizerEngine
 {
+    /// <summary>Maximum allowed generic specialization recursion depth before emitting <c>EI1008</c>.</summary>
     public int MaxDepth { get; }
     private readonly Dictionary<string, MonomorphResult> cache = new(StringComparer.Ordinal);
     private readonly Stack<string> activeStack = new();
 
+    /// <summary>Cached specialized bodies keyed by mangled function name.</summary>
     public IReadOnlyDictionary<string, MonomorphResult> Cache => cache;
 
+    /// <summary>Creates a new <see cref="MonomorphizerEngine"/> with the given recursion depth limit.</summary>
     public MonomorphizerEngine(int maxDepth = 128)
     {
         MaxDepth = Math.Max(1, maxDepth);
     }
 
+    /// <summary>Specializes an open-generic <paramref name="openBody"/> for <paramref name="request"/>, caching by mangled symbol name.</summary>
     public MonomorphResult? Specialize(
         EilBody openBody,
         MonomorphRequest request,

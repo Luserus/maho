@@ -10,12 +10,14 @@ using Eil2LlvmIr.Emit;
 
 namespace Eil2LlvmIr.Graph;
 
+/// <summary>Reference to a resolved <c>TypeDef</c> row inside a specific <see cref="LoadedModule"/>.</summary>
 public readonly record struct ResolvedType(LoadedModule Module, int TypeRow)
 {
     public MetaToken Token => MetaToken.Make(TableId.TypeDef, (uint)TypeRow);
     public TypeDefRow Row => Module.Meta.TypeDefs[TypeRow];
 }
 
+/// <summary>Reference to a resolved <c>FuncDef</c> row inside a specific <see cref="LoadedModule"/>.</summary>
 public readonly record struct ResolvedFunc(LoadedModule Module, int FuncRow)
 {
     public MetaToken Token => MetaToken.Make(TableId.FuncDef, (uint)FuncRow);
@@ -24,7 +26,7 @@ public readonly record struct ResolvedFunc(LoadedModule Module, int FuncRow)
 }
 
 /// <summary>
-/// Loaded Eisho module graph (root <c>.eib</c> or <c>.eim</c> + <c>.eil</c>, plus transitively resolved <c>ModuleRef</c>s).
+/// Loaded Eisho module graph (root <c>.eim</c>, plus transitively resolved <c>ModuleRef</c>s).
 /// Supports cross-module <c>TypeRef</c> / <c>MemberRef</c> resolution and <c>IntrinsicBinding</c> propagation.
 /// </summary>
 public sealed class LoadedModule
@@ -47,9 +49,12 @@ public sealed class LoadedModule
     public Dictionary<string, List<int>> FuncRowsByName { get; } = new(StringComparer.Ordinal);
     public Dictionary<int, string> OverloadedLlvmSuffix { get; } = new();
 
+    /// <summary>Reads a UTF-8 string from the module's <c>#Strings</c> heap.</summary>
     public string GetString(uint offset) => offset == 0 ? string.Empty : Meta.Strings.GetString(offset);
+    /// <summary>Reads a string literal from the module's <c>#UserStrings</c> heap.</summary>
     public string GetUserString(uint offset) => Meta.UserStrings.GetString(offset);
 
+    /// <summary>Reconstructs the dot-separated namespace path for a <c>Namespace</c> table token.</summary>
     public string GetNamespacePath(MetaToken nsTok)
     {
         if (nsTok.IsNull || nsTok.Table != TableId.Namespace || nsTok.Row >= Meta.Namespaces.Length)
@@ -70,6 +75,7 @@ public sealed class LoadedModule
         return string.Join('.', parts);
     }
 
+    /// <summary>Returns the display name of a type token (<c>TypeDef</c>, <c>TypeInst</c>, or <c>TypeRef</c>).</summary>
     public string GetTypeName(MetaToken tok)
     {
         if (tok.IsNull) return "Null";
@@ -86,6 +92,7 @@ public sealed class LoadedModule
         return tok.ToNamedString();
     }
 
+    /// <summary>Returns the display name of a callable token (<c>FuncDef</c>, <c>FuncInst</c>, or <c>MemberRef</c>).</summary>
     public string GetFuncName(MetaToken tok)
     {
         if (tok.IsNull) return "Null";
@@ -102,6 +109,7 @@ public sealed class LoadedModule
         return tok.ToNamedString();
     }
 
+    /// <summary>Computes the sanitized LLVM global symbol name for <paramref name="funcRow"/>, handling externs, exports, ModuleInit, and overloads.</summary>
     public string GetFullFuncLlvmName(int funcRow)
     {
         var fd = Meta.FuncDefs[funcRow];
@@ -145,9 +153,11 @@ public sealed class LoadedModule
         return LlvmIrBuilder.SanitizeId(baseName + suffix);
     }
 
+    /// <summary>Returns the canonical LLVM symbol name for a module's <c>&lt;ModuleInit&gt;</c> function.</summary>
     public static string GetLlvmModuleInitName(string moduleName)
         => "__eisho_init_" + LlvmIrBuilder.SanitizeId(moduleName);
 
+    /// <summary>Decodes and caches the EIL body for <paramref name="funcRow"/> if one is present.</summary>
     public bool TryGetBody(int funcRow, out EilBody? body)
     {
         if (DecodedBodiesByFuncRow.TryGetValue((uint)funcRow, out body))
@@ -171,6 +181,7 @@ public sealed class LoadedModule
         return true;
     }
 
+    /// <summary>Populates lookup dictionaries for types, methods, extensions, overloads, intrinsics, and extern imports.</summary>
     public void BuildIndices()
     {
         if (Meta.HasTable(TableId.TypeDef))
@@ -424,13 +435,13 @@ public sealed class ModuleGraph
         }
     }
 
-    public static ModuleGraph Load(string inputPath, string? explicitIlPath, IReadOnlyList<string> searchPaths)
+    public static ModuleGraph Load(string inputPath, IReadOnlyList<string> searchPaths)
     {
         string full = System.IO.Path.GetFullPath(inputPath);
         if (!File.Exists(full))
             throw new FileNotFoundException($"Input file not found: {full}", full);
 
-        var root = LoadSingleModule(full, explicitIlPath);
+        var root = LoadSingleModule(full);
         var graph = new ModuleGraph { Root = root };
         graph.ByName[root.ModuleName] = root;
 
@@ -448,7 +459,7 @@ public sealed class ModuleGraph
             }
         }
 
-        // Index available .eib/.eim files by logical ModuleDef.NameStr (handles Std.Core.eib -> StdCore!).
+        // Index available .eim modules by logical ModuleDef.NameStr (handles Std.Core.eim -> StdCore).
         var availableByModuleName = IndexSearchDirs(dirs);
 
         var queue = new Queue<LoadedModule>();
@@ -467,7 +478,7 @@ public sealed class ModuleGraph
                 if (!availableByModuleName.TryGetValue(depName, out string? depPath) &&
                     !availableByModuleName.TryGetValue(NormalizeModuleKey(depName), out depPath))
                     continue;
-                var depMod = LoadSingleModule(depPath, null);
+                var depMod = LoadSingleModule(depPath);
                 graph.ByName[depMod.ModuleName] = depMod;
                 graph.ByName.TryAdd(depName, depMod);
                 graph.Dependencies.Add(depMod);
@@ -776,20 +787,17 @@ public sealed class ModuleGraph
         foreach (string dir in dirs)
         {
             if (!Directory.Exists(dir)) continue;
-            foreach (string ext in new[] { "*.eib", "*.eim" })
+            foreach (string file in Directory.EnumerateFiles(dir, "*.eim"))
             {
-                foreach (string file in Directory.EnumerateFiles(dir, ext))
-                {
-                    string stem = System.IO.Path.GetFileNameWithoutExtension(file);
-                    map.TryAdd(stem, file);
-                    map.TryAdd(NormalizeModuleKey(stem), file);
+                string stem = System.IO.Path.GetFileNameWithoutExtension(file);
+                map.TryAdd(stem, file);
+                map.TryAdd(NormalizeModuleKey(stem), file);
 
-                    string? modName = TryPeekModuleName(file);
-                    if (!string.IsNullOrEmpty(modName))
-                    {
-                        map.TryAdd(modName, file);
-                        map.TryAdd(NormalizeModuleKey(modName), file);
-                    }
+                string? modName = TryPeekModuleName(file);
+                if (!string.IsNullOrEmpty(modName))
+                {
+                    map.TryAdd(modName, file);
+                    map.TryAdd(NormalizeModuleKey(modName), file);
                 }
             }
         }
@@ -805,18 +813,9 @@ public sealed class ModuleGraph
             byte[] bytes = File.ReadAllBytes(path);
             if (bytes.Length < 4) return null;
             uint magic = BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(0, 4));
-            EishoReader? meta = null;
-            if (magic == EishoFormat.BundleMagic)
-            {
-                var container = new ContainerReader(bytes);
-                if (container.TryGetSection(EishoFormat.SectionMeta, out var metaSpan))
-                    meta = new EishoReader(metaSpan.ToArray(), verifyCrc: false);
-            }
-            else if (magic == EishoFormat.MetaMagic)
-            {
-                meta = new EishoReader(bytes, verifyCrc: false);
-            }
-            if (meta is { ModuleDefs.Length: > 0 })
+            if (magic != EishoFormat.MetaMagic) return null;
+            var meta = new EishoReader(bytes, verifyCrc: false);
+            if (meta.ModuleDefs.Length > 0)
                 return meta.Strings.GetString(meta.ModuleDefs[0].NameStr);
         }
         catch (Exception ex) when (ex is InvalidDataException or IOException)
@@ -825,47 +824,18 @@ public sealed class ModuleGraph
         return null;
     }
 
-    private static LoadedModule LoadSingleModule(string path, string? explicitIlPath)
+    private static LoadedModule LoadSingleModule(string path)
     {
         byte[] bytes = File.ReadAllBytes(path);
         if (bytes.Length < 4)
             throw new InvalidDataException($"File too small to be a valid Eisho module: {path}");
 
         uint magic = BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(0, 4));
-        EishoReader meta;
-        byte[] ilBytes = [];
+        if (magic != EishoFormat.MetaMagic)
+            throw new InvalidDataException($"Unsupported input magic in '{path}' (expected unified .eim module).");
 
-        if (magic == EishoFormat.BundleMagic)
-        {
-            var container = new ContainerReader(bytes);
-            if (!container.TryGetSection(EishoFormat.SectionMeta, out var metaSpan))
-                throw new InvalidDataException($"Bundle '{path}' is missing META section.");
-            meta = new EishoReader(metaSpan.ToArray());
-            if (container.TryGetSection(EishoFormat.SectionIl, out var ilSpan))
-                ilBytes = ilSpan.ToArray();
-        }
-        else if (magic == EishoFormat.MetaMagic)
-        {
-            meta = new EishoReader(bytes);
-            string? ilPath = explicitIlPath;
-            if (string.IsNullOrEmpty(ilPath))
-            {
-                string sibling = System.IO.Path.ChangeExtension(path, ".eil");
-                if (File.Exists(sibling))
-                    ilPath = sibling;
-            }
-            if (!string.IsNullOrEmpty(ilPath) && File.Exists(ilPath))
-            {
-                byte[] ilContainerBytes = File.ReadAllBytes(ilPath);
-                var container = new ContainerReader(ilContainerBytes);
-                if (container.TryGetSection(EishoFormat.SectionIl, out var ilSpan))
-                    ilBytes = ilSpan.ToArray();
-            }
-        }
-        else
-        {
-            throw new InvalidDataException($"Unsupported input magic in '{path}' (expected .eib bundle or .eim metadata).");
-        }
+        var meta = new EishoReader(bytes);
+        byte[] ilBytes = meta.HasIl ? meta.Il.ToArray() : [];
 
         string modName = meta.ModuleDefs.Length > 0
             ? meta.Strings.GetString(meta.ModuleDefs[0].NameStr)

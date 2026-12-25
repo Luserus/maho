@@ -11,32 +11,41 @@ public sealed class LlvmIrBuilder
     private readonly StringBuilder sb = new(4096);
     private int indent;
 
+    /// <summary>Current character length of the generated LLVM IR text.</summary>
     public int Length => sb.Length;
 
+    /// <summary>Appends a single-line LLVM IR comment (<c>; ...</c>).</summary>
     public void Comment(string text)
     {
         WriteIndent();
         sb.Append("; ").AppendLine(text);
     }
 
+    /// <summary>Appends a blank line.</summary>
     public void BlankLine() => sb.AppendLine();
 
+    /// <summary>Appends an indented LLVM IR line.</summary>
     public void Line(string text)
     {
         WriteIndent();
         sb.AppendLine(text);
     }
 
+    /// <summary>Appends a basic block label line (<c>name:</c>).</summary>
     public void Label(string name)
     {
         sb.Append(name).AppendLine(":");
     }
 
+    /// <summary>Increases the current indentation level by one step.</summary>
     public void Indent() => indent++;
+    /// <summary>Decreases the current indentation level by one step (clamped at zero).</summary>
     public void Dedent() { if (indent > 0) indent--; }
 
+    /// <summary>Appends raw text without indentation or trailing newline.</summary>
     public void Raw(string text) => sb.Append(text);
 
+    /// <summary>Returns the complete emitted LLVM IR text.</summary>
     public override string ToString() => sb.ToString();
 
     private void WriteIndent()
@@ -45,10 +54,12 @@ public sealed class LlvmIrBuilder
             sb.Append("  ");
     }
 
-    /// <summary>Formats an LLVM global (<c>@name</c>) or local (<c>%name</c>) identifier, quoting if it contains special chars.</summary>
+    /// <summary>Formats an LLVM global identifier (<c>@name</c>), quoting if it contains special characters.</summary>
     public static string Global(string name) => "@" + QuoteIfNeeded(name);
+    /// <summary>Formats an LLVM local identifier (<c>%name</c>), quoting if it contains special characters.</summary>
     public static string Local(string name) => "%" + QuoteIfNeeded(name);
 
+    /// <summary>Quotes and escapes <paramref name="name"/> when it is not a bare LLVM identifier.</summary>
     public static string QuoteIfNeeded(string name)
     {
         if (string.IsNullOrEmpty(name))

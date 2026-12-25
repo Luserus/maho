@@ -26,6 +26,8 @@ public sealed class EishoReader
     public BlobHeapReader Blobs => new(GetHeapBytes(EishoFormat.SectionBlobs));
     public GuidHeapReader Guids => new(GetHeapBytes(EishoFormat.SectionGuids));
     public ReadOnlySpan<byte> Data => GetHeapBytes(EishoFormat.SectionData);
+    public ReadOnlySpan<byte> Il => GetHeapBytes(EishoFormat.SectionIl);
+    public bool HasIl => !GetHeapBytes(EishoFormat.SectionIl).IsEmpty;
 
     public EishoReader(ReadOnlyMemory<byte> memory, bool verifyCrc = true)
     {

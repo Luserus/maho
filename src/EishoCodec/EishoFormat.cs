@@ -14,7 +14,6 @@ public static class EishoFormat
     // File extensions
     public const string MetadataExtension = ".eim";
     public const string IlExtension = ".eil";
-    public const string BundleExtension = ".eib";
     public const string ExtensionFileExtension = ".eiext";
     public const string DebugExtension = ".eipdb";
 
@@ -36,8 +35,6 @@ public static class EishoFormat
 
     // Standalone file magics (4-byte ASCII, little-endian uint32)
     public static readonly uint MetaMagic = FourCc("EIMD"u8);
-    public static readonly uint IlMagic = FourCc("EIIL"u8);
-    public static readonly uint BundleMagic = FourCc("EIBN"u8);
     public static readonly uint ExtFileMagic = FourCc("EIEX"u8);
     public static readonly uint DebugMagic = FourCc("EIDB"u8);
 

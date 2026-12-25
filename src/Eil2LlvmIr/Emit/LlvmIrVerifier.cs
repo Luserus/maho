@@ -10,6 +10,7 @@ namespace Eil2LlvmIr.Emit;
 /// </summary>
 public static class LlvmIrVerifier
 {
+    /// <summary>Validates structural invariants of emitted textual LLVM IR and returns any <c>EI1009</c> diagnostics.</summary>
     public static List<Eil2LlvmIrDiagnostic> Verify(string llvmIr, string context)
     {
         var diags = new List<Eil2LlvmIrDiagnostic>();

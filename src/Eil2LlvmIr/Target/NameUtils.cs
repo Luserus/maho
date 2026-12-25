@@ -6,6 +6,7 @@ namespace Eil2LlvmIr.Target;
 /// <summary>Shared naming helpers (logical module names stay PascalCase; output artifact files default to kebab-case).</summary>
 public static class NameUtils
 {
+    /// <summary>Converts a PascalCase, snake_case, or dot-separated name into kebab-case for output artifact filenames.</summary>
     public static string ToKebabCase(string name)
     {
         if (string.IsNullOrWhiteSpace(name))

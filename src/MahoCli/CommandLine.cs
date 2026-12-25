@@ -105,7 +105,6 @@ public static partial class CommandLine
         string? EmitMetaPath = null,
         CompilerEmitOptions? EmitOptions = null,
         string? EmitIlPath = null,
-        string? EmitBundlePath = null,
         bool Verbose = false);
 
     // Terminal views contain protocol data only, so mahoc does not load a
@@ -289,7 +288,7 @@ public static partial class CommandLine
 
         // Only the build protocol reaches the later-stage boundary. A direct
         // mahoc invocation reports the analysis compilation it actually ran.
-        bool hasEishoEmit = options.EmitMetaPath is not null || options.EmitIlPath is not null || options.EmitBundlePath is not null;
+        bool hasEishoEmit = options.EmitMetaPath is not null || options.EmitIlPath is not null;
         pipelineError = (options.ResultPipeName is not null || options.EmitIl) && !hasEishoEmit && !options.CheckOnly && !analysis.HasErrors
             ? "The lowering and code-generation pipeline has not been implemented."
             : null;
@@ -462,8 +461,7 @@ public static partial class CommandLine
             requestWatchPaths.Count > 0 ? [.. requestWatchPaths] : null,
             string.IsNullOrWhiteSpace(cliOptions.EmitMetaPath) ? null : Path.GetFullPath(cliOptions.EmitMetaPath),
             cliOptions.EmitOptions,
-            string.IsNullOrWhiteSpace(cliOptions.EmitIlPath) ? null : Path.GetFullPath(cliOptions.EmitIlPath),
-            string.IsNullOrWhiteSpace(cliOptions.EmitBundlePath) ? null : Path.GetFullPath(cliOptions.EmitBundlePath));
+            string.IsNullOrWhiteSpace(cliOptions.EmitIlPath) ? null : Path.GetFullPath(cliOptions.EmitIlPath));
         CompilerServerResponse response = CompilerServerClient.Compile(ToolchainVersion, request, out CompilerIpcTimings ipcTimings);
 
         CompilerProfileReport? profile = response.Profile is null
@@ -901,7 +899,6 @@ public static partial class CommandLine
         bool? allowManaged = null;
         bool emitIl = false;
         bool emitMeta = false;
-        bool emitBundle = false;
         CompilerEmitOptions? emitOptions = null;
         bool checkOnly = false;
         bool profile = false;
@@ -1121,10 +1118,6 @@ public static partial class CommandLine
                     emitMeta = true;
                     break;
 
-                case "--emit-bundle":
-                    emitBundle = true;
-                    break;
-
                 case string emitEq when emitEq.StartsWith("--emit=", StringComparison.OrdinalIgnoreCase):
                     if (!TryGetEqValue(emitEq, out string? emitModeVal, out errorMessage))
                     {
@@ -1153,14 +1146,6 @@ public static partial class CommandLine
 
                 case "--embed-debug":
                     emitOptions = (emitOptions ?? new CompilerEmitOptions()) with { EmbedDebug = true };
-                    break;
-
-                case "--split-meta":
-                    emitOptions = (emitOptions ?? new CompilerEmitOptions()) with { SplitMeta = true };
-                    break;
-
-                case "--split-il":
-                    emitOptions = (emitOptions ?? new CompilerEmitOptions()) with { SplitIl = true };
                     break;
 
                 case "--split-debug":
@@ -1553,12 +1538,11 @@ public static partial class CommandLine
         if (resultPipeName is null && projectDirectory is null && !sourcePathsStdin)
             diagnosticsDestination ??= generalOutput;
 
-        string? emitOutDir = emitMeta || emitBundle || emitIl
+        string? emitOutDir = emitMeta || emitIl
             ? (string.IsNullOrWhiteSpace(generalOutput) ? "." : generalOutput)
             : null;
         string? emitMetaPath = emitMeta ? emitOutDir : null;
         string? emitIlPath = emitIl ? emitOutDir : null;
-        string? emitBundlePath = emitBundle ? emitOutDir : null;
 
         options = new CliOptions(
             diagnosticsRequested,
@@ -1600,7 +1584,6 @@ public static partial class CommandLine
             emitMetaPath,
             emitOptions,
             emitIlPath,
-            emitBundlePath,
             verbose);
 
         errorMessage = null;
@@ -1728,9 +1711,8 @@ public static partial class CommandLine
         writer.WriteLine("Usage: mahoc [options] [source-paths...]");
         writer.WriteLine();
         writer.WriteLine("Options:");
-        writer.WriteLine("  --emit-il                                                 Emit Eisho binary IL (.eil) to -o/--output.");
-        writer.WriteLine("  --emit-meta                                               Emit Eisho binary metadata (.eim) to -o/--output.");
-        writer.WriteLine("  --emit-bundle                                             Emit portable Eisho bundle (.eib) to -o/--output.");
+        writer.WriteLine("  --emit-meta                                               Emit unified Eisho module (.eim: metadata + binary IL) to -o/--output=.");
+        writer.WriteLine("  --emit-il                                                 Emit human-readable Eisho IL text (.eil) to -o/--output=.");
         writer.WriteLine("  --check                                                     Verify syntax and semantics without code generation.");
         writer.WriteLine("  --profile                                                   Print detailed per-stage timing breakdown (I/O, lex, parse, passes, IPC).");
         writer.WriteLine("  --pattern=<pattern>                                         File search pattern for directory inputs (default: '*.mh').");

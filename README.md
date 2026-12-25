@@ -4,7 +4,7 @@ The compiler, language server, and toolchain for the Maho programming language.
 
 [![.NET](https://github.com/Luserus/maho/actions/workflows/dotnet.yml/badge.svg?branch=develop)](https://github.com/Luserus/maho/actions/workflows/dotnet.yml)
 
-Maho is a systems-first language with an unmanaged default model, zero-cost borrow/lifetime checking, hygienic syntactic and procedural macros, traits, and an opt-in managed runtime (`class`, `managed struct`/`enum`/`union`/`trait`). The frontend is complete through static semantic analysis, safety/visibility checks, incremental body re-resolution, and LSP tooling; backend lowering and native code generation (MIL → LLVM IR) are next.
+Maho is a systems-first language with an unmanaged default model, zero-cost borrow/lifetime checking, hygienic syntactic and procedural macros, traits, and an opt-in managed runtime (`class`, `managed struct`/`enum`/`union`/`trait`). The compiler lowers resolved Maho code to unified Eisho modules (`.eim`: metadata + binary `#IL`), and `eil2llvmir` lowers Eisho modules to LLVM IR (`.ll` + `eirt.ll`) for native linking via `clang`.
 
 ---
 
@@ -49,27 +49,36 @@ bin/
 │   ├── miryo-update           # Toolchain updater
 │   ├── miryo.config           # Tool search paths & project templates
 │   └── manifest.json
-└── maho/                      # Compiler toolchain & daemon
-    ├── tools/<version>/       # mahoc, maho-server, manifest.json
-    ├── compiler/<version>/    # Maho.dll & manifest.json
-    ├── server/                # server-manager (daemon & LSP launcher)
-    └── shims/                 # PATH-friendly shims (mahoc, maho-server, maho-ls)
+├── maho/                      # Compiler frontend & daemon (v0.3)
+│   ├── tools/v0.3/            # mahoc, maho-server, manifest.json
+│   ├── compiler/v0.3/         # Maho.dll, EishoCodec.dll & manifest.json
+│   └── server/                # server-manager, MahoServer.dll & manifest.json
+├── shims/                     # Unified PATH shims (miryo, miryo-update, mahoc, maho-server, server-manager)
+└── eisho/                     # Independent Eisho runtime tools (v0.1)
+    ├── tools/v0.1/            # eil2llvmir, eisho-dump, manifest.json
+    ├── codec/v0.1/            # EishoCodec.dll & manifest.json
+    ├── shims/                 # Eisho PATH shims (eil2llvmir, eisho-dump)
+    └── manifest.json
 ```
 
 ---
 
 ## Installing & Managing the Toolchain
 
-Download a single `miryo` release binary for your platform, then initialize Miryo and install the Maho SDK (requiring the .NET 11 SDK when building components from source):
+Download a single prebuilt `miryo` release binary for your platform, initialize Miryo, and install the prebuilt Maho frontend + Eisho runtime packages (no .NET SDK required):
 
 ```bash
-# 1. Initialize Miryo (optionally moves miryo* -> ~/.miryo/miryo, fetches miryo.config,
-#    installs miryo-update + manifest.json, and optionally updates MIRYO_HOME/PATH).
-#    Running any command other than help/version/uninstall without miryo.config also prompts to initialize.
+# 1. Initialize Miryo (optionally moves miryo* -> ~/.miryo/miryo/, fetches miryo.config,
+#    installs miryo-update + manifest.json, writes unified shims in ~/.miryo/shims/,
+#    and optionally updates MIRYO_HOME/PATH).
 ./miryo init
 
-# 2. Install the Maho SDK (prompts for bundle, install directory [default: ~/.maho], and MAHO_HOME/PATH)
+# 2. Install the Maho frontend (~/.miryo/maho/) and Eisho runtime (~/.eisho/)
 miryo sdk install
+
+# Install components independently if desired
+miryo sdk install frontend
+miryo sdk install eisho
 
 # Update Miryo or installed SDK versions
 miryo update
@@ -78,17 +87,12 @@ miryo sdk update all --version-all
 # Refresh miryo.config and check for newer releases
 miryo config refresh
 
-# 3. Uninstall the Maho SDK (active version, all versions, or full .maho + MAHO_HOME cleanup)
-miryo sdk uninstall all
-miryo sdk uninstall all --version-all
-miryo sdk uninstall all --cleanup
-
-# 4. Uninstall Miryo (prompts to clean MIRYO_HOME, purge .maho, and clean MAHO_HOME,
-#    with a final confirmation before purging everything)
+# 3. Uninstall Miryo and its managed Maho toolchain (~/.miryo/)
+#    Prompts separately (with a warning) before removing independent ~/.eisho/
 miryo uninstall
 
-# Non-interactive full removal
-miryo uninstall --purge-sdk --remove-path -y
+# Non-interactive full removal including Eisho
+miryo uninstall --purge-eisho --remove-path -y
 ```
 
 ---
@@ -98,34 +102,41 @@ miryo uninstall --purge-sdk --remove-path -y
 ### With `miryo` (projects & workspaces)
 ```bash
 # Scaffold a project or workspace
-./bin/miryo/miryo new bin MyApp
-./bin/miryo/miryo new lib MyLib
-./bin/miryo/miryo new workspace MyWorkspace
+./bin/shims/miryo new bin MyApp
+./bin/shims/miryo new lib MyLib
+./bin/shims/miryo new workspace MyWorkspace
 
-# Type-check a project or workspace (e.g., the sample standard library)
-./bin/miryo/miryo build --check Samples/TestStd/TestStd.mrws
+# Build and run the standalone sample application
+./bin/shims/miryo run Samples/TestApp
+
+# Type-check a workspace (e.g., the sample standard library)
+./bin/shims/miryo build --check Samples/TestStd/TestStd.mrws
 
 # Type-check with detailed per-stage timings
-./bin/miryo/miryo build --check --timings Samples/TestStd/TestStd.mrws
+./bin/shims/miryo build --check --timings Samples/TestStd/TestStd.mrws
+
+# Emit unified Eisho modules (.eim) or human-readable IL (.eil)
+./bin/shims/miryo build Samples/TestStd --emit-meta -o ./out
+./bin/shims/miryo build Samples/TestStd --emit-il -o ./out
 
 # Launch the stdio LSP server
-./bin/miryo/miryo ls --stdio
+./bin/shims/miryo ls --stdio
 
 # Stop background compiler servers
-./bin/miryo/miryo compiler-server shutdown
+./bin/shims/miryo compiler-server shutdown
 ```
 
 ### With `mahoc` (direct compiler driver)
 ```bash
 # Type-check a file or directory
-./bin/maho/shims/mahoc --check src/Program.mh
-./bin/maho/shims/mahoc --check src/
+./bin/shims/mahoc --check src/Program.mh
+./bin/shims/mahoc --check src/
 
 # Profile compilation passes
-./bin/maho/shims/mahoc --check --profile src/
+./bin/shims/mahoc --check --profile src/
 
 # Emit JSON diagnostics
-./bin/maho/shims/mahoc --diagnostics json -o - src/
+./bin/shims/mahoc --diagnostics=json -o - src/
 ```
 
 For full CLI flags, `.mhpr` project files, and `.mrws` workspace configuration, see [`docs/miryo.md`](docs/miryo.md) and [`docs/cli.md`](docs/cli.md).
@@ -146,6 +157,9 @@ For full CLI flags, `.mhpr` project files, and `.mrws` workspace configuration, 
 ### Language Features & Compiler Internals
 - [`docs/language-theory.md`](docs/language-theory.md) — Language grammar, precedence table, types, traits, generics, managed/unmanaged rules, and resolution semantics.
 - [`docs/compiler-library.md`](docs/compiler-library.md) — Core `Maho` architecture, all 10 semantic resolution passes, parallel execution, and incremental body re-resolution.
+- [`docs/lowering.md`](docs/lowering.md) — Maho → Eisho → LLVM lowering pipeline, `eil2llvmir` architecture, and `EIxxxx` diagnostics.
+- [`docs/eisho-metadata.md`](docs/eisho-metadata.md) — Normative Eisho binary metadata schema (`.eim`), tables, heaps, and `eisho-dump`.
+- [`docs/eil-specification.md`](docs/eil-specification.md) — EIL v1.0 bytecode specification, opcodes, intrinsics, mangling, and verifier rules.
 - [`docs/lifetime-analysis.md`](docs/lifetime-analysis.md) — Ownership IR, implicit Copy/Move, borrow checking, escape analysis, and drop elaboration.
 - [`docs/source-text.md`](docs/source-text.md) — UTF-8 text representation, line indexing, and span math.
 - [`docs/syntax.md`](docs/syntax.md) — Syntax tree architecture, zero-reflection child visitors, and AST category guides:

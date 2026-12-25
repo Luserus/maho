@@ -5,8 +5,7 @@ namespace EishoCodec;
 public enum EishoEmitMode : byte
 {
     Native = 0,
-    Split = 1,
-    Bundle = 2
+    Split = 1
 }
 
 public enum EishoFilterScope : byte
@@ -64,9 +63,7 @@ public sealed record EishoEmitOptions
     public bool EmbedDebug { get; init; }
     public List<string> EmbedExtensions { get; init; } = [];
 
-    // Companion split files next to a native binary
-    public bool SplitMeta { get; init; }
-    public bool SplitIl { get; init; }
+    // Companion split files next to a native binary (metadata + IL live together in .eim; .eil is human-readable text)
     public bool SplitDebug { get; init; }
     public bool SplitExtensions { get; init; }
 
@@ -127,10 +124,10 @@ public sealed record EishoEmitOptions
         Attributes = EishoAttributeScope.Runtime
     };
 
-    /// <summary>Portable single-file <c>.eib</c> bundle (metadata + EIL, no native machine code).</summary>
+    /// <summary>Portable single-file <c>.eim</c> module (unified metadata + IL, no native machine code).</summary>
     public static EishoEmitOptions Portable => new()
     {
-        EmitMode = EishoEmitMode.Bundle,
+        EmitMode = EishoEmitMode.Split,
         EmbedMeta = true,
         EmbedIl = true,
         IncludeNamespaceIndex = true,

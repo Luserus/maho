@@ -60,8 +60,10 @@ internal sealed partial class IlLowerer
     }
 }
 
+/// <summary>Ownership and lexical scope drop helpers for <see cref="IlLowerer.LowerState"/>.</summary>
 internal static class LowerStateOwnershipExtensions
 {
+    /// <summary>Emits borrow-end and LIFO drop instructions for the top <paramref name="popCount"/> scopes and pops them.</summary>
     public static void EmitScopeExit(this IlLowerer.LowerState s, uint bb, int popCount)
     {
         s.EmitScopeExitNoPop(bb, popCount);
@@ -69,6 +71,7 @@ internal static class LowerStateOwnershipExtensions
             s.Scopes.RemoveAt(s.Scopes.Count - 1);
     }
 
+    /// <summary>Emits borrow-end and LIFO drop instructions for the top <paramref name="depthCount"/> scopes without popping them.</summary>
     public static void EmitScopeExitNoPop(this IlLowerer.LowerState s, uint bb, int depthCount)
     {
         int start = s.Scopes.Count - 1;

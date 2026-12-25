@@ -58,7 +58,7 @@ public sealed class LocalToolchainManager : IToolchainManager
             if (!string.IsNullOrWhiteSpace(cfgVer))
                 return MahoPaths.NormalizeVersion(cfgVer);
 
-            return "0.2";
+            return MahoPaths.DefaultFrontendVersion;
         }
     }
 
@@ -92,7 +92,7 @@ public sealed class LocalToolchainManager : IToolchainManager
     private string ActiveVersionFallback()
     {
         string? cfgVer = config?.GetString("toolchain", "default_version");
-        return !string.IsNullOrWhiteSpace(cfgVer) ? MahoPaths.NormalizeVersion(cfgVer) : "0.2";
+        return !string.IsNullOrWhiteSpace(cfgVer) ? MahoPaths.NormalizeVersion(cfgVer) : MahoPaths.DefaultFrontendVersion;
     }
 
     /// <summary>
@@ -232,54 +232,95 @@ public sealed class LocalToolchainManager : IToolchainManager
     }
 
     /// <summary>
-    /// Creates or updates platform shims (symlinks, shell wrappers, or <c>.cmd</c> scripts) for standard toolchain binaries.
+    /// Creates or updates unified platform shims (symlinks, shell wrappers, or <c>.cmd</c> scripts)
+    /// inside <c>&lt;miryo_home&gt;/shims/</c> for both Miryo and Maho tools.
     /// </summary>
     /// <param name="version">Optional toolchain version to target; defaults to <see cref="ActiveVersion"/>.</param>
     public void UpdateShims(string? version = null)
     {
         string targetVersion = MahoPaths.NormalizeVersion(version ?? ActiveVersion);
-        string root = MahoHome;
-        string shimsDir = MahoPaths.GetShimsDir(root);
+        string mahoRoot = MahoHome;
+        string miryoHome = MahoPaths.GetShimsDir(mahoRoot);
+        string shimsDir = miryoHome;
+        string homeRoot = Path.GetDirectoryName(shimsDir) ?? mahoRoot;
         Directory.CreateDirectory(shimsDir);
 
-        string[] standardTools = ["mahoc", "maho-server"];
-        string toolDir = MahoPaths.GetToolDir(targetVersion, root);
+        string exeExt = OperatingSystem.IsWindows() ? ".exe" : string.Empty;
+        string toolDir = MahoPaths.GetToolDir(targetVersion, mahoRoot);
+        string serverDir = MahoPaths.GetServerDir(mahoRoot);
+        string miryoBinDir = Path.Combine(homeRoot, "miryo");
 
-        foreach (string tool in standardTools)
+        var targets = new List<(string Name, string Path)>
         {
-            string targetBinary = Path.Combine(toolDir, OperatingSystem.IsWindows() ? tool + ".exe" : tool);
+            ("mahoc", Path.Combine(toolDir, "mahoc" + exeExt)),
+            ("maho-server", Path.Combine(toolDir, "maho-server" + exeExt)),
+            ("server-manager", Path.Combine(serverDir, "server-manager" + exeExt)),
+            ("miryo", Path.Combine(miryoBinDir, "miryo" + exeExt)),
+            ("miryo-update", Path.Combine(miryoBinDir, "miryo-update" + exeExt))
+        };
 
-            if (OperatingSystem.IsWindows())
-            {
-                string cmdPath = Path.Combine(shimsDir, tool + ".cmd");
-                string content = $"@\"{targetBinary}\" %*\n";
-                File.WriteAllText(cmdPath, content);
-            }
-            else
-            {
-                string shimPath = Path.Combine(shimsDir, tool);
-                try
-                {
-                    if (File.Exists(shimPath))
-                        File.Delete(shimPath);
+        foreach (var (name, targetBinary) in targets)
+        {
+            // Keep existing shim targets if a sibling binary hasn't been installed yet.
+            if (!File.Exists(targetBinary) && name is "miryo" or "miryo-update" or "server-manager")
+                continue;
+            WriteShim(shimsDir, name, targetBinary);
+        }
+    }
 
-                    File.CreateSymbolicLink(shimPath, targetBinary);
-                }
-                catch
-                {
-                    string script = $"#!/usr/bin/env sh\nexec \"{targetBinary}\" \"$@\"\n";
-                    File.WriteAllText(shimPath, script);
-                    try
-                    {
-                        File.SetUnixFileMode(shimPath, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute |
-                                                      UnixFileMode.GroupRead | UnixFileMode.GroupExecute |
-                                                      UnixFileMode.OtherRead | UnixFileMode.OtherExecute);
-                    }
-                    catch
-                    {
-                    }
-                }
+    /// <summary>
+    /// Creates or updates platform shims inside <c>&lt;eisho_home&gt;/shims/</c> for <c>eil2llvmir</c> and <c>eisho-dump</c>.
+    /// </summary>
+    public static void UpdateEishoShims(string eishoHome, string version)
+    {
+        string normVer = MahoPaths.NormalizeVersion(version);
+        string shimsDir = MahoPaths.GetEishoShimsDir(eishoHome);
+        string toolDir = MahoPaths.GetEishoToolDir(normVer, eishoHome);
+        Directory.CreateDirectory(shimsDir);
+
+        string exeExt = OperatingSystem.IsWindows() ? ".exe" : string.Empty;
+        foreach (string tool in new[] { "eil2llvmir", "eisho-dump" })
+        {
+            string targetBinary = Path.Combine(toolDir, tool + exeExt);
+            if (!File.Exists(targetBinary))
+                continue;
+            WriteShim(shimsDir, tool, targetBinary);
+        }
+    }
+
+    private static void WriteShim(string shimsDir, string tool, string targetBinary)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            string cmdPath = Path.Combine(shimsDir, tool + ".cmd");
+            File.WriteAllText(cmdPath, $"@\"{targetBinary}\" %*\n");
+            return;
+        }
+
+        string shimPath = Path.Combine(shimsDir, tool);
+        try
+        {
+            if (File.Exists(shimPath) || File.ResolveLinkTarget(shimPath, returnFinalTarget: false) is not null)
+                File.Delete(shimPath);
+        }
+        catch { }
+
+        try
+        {
+            string relTarget = Path.GetRelativePath(shimsDir, targetBinary);
+            File.CreateSymbolicLink(shimPath, relTarget);
+        }
+        catch
+        {
+            string script = $"#!/usr/bin/env sh\nexec \"{targetBinary}\" \"$@\"\n";
+            File.WriteAllText(shimPath, script);
+            try
+            {
+                File.SetUnixFileMode(shimPath, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute |
+                                              UnixFileMode.GroupRead | UnixFileMode.GroupExecute |
+                                              UnixFileMode.OtherRead | UnixFileMode.OtherExecute);
             }
+            catch { }
         }
     }
 

@@ -73,6 +73,7 @@ public sealed class LlvmFunctionEmitter
     private Dictionary<uint, LlvmTypeInfo> currentSlotPointeeTypes = [];
     private Dictionary<uint, LlvmTypeInfo> currentSlotSliceElemTypes = [];
 
+    /// <summary>Lowers an EIL <paramref name="body"/> for <paramref name="funcRow"/> into an LLVM IR <c>define</c> block.</summary>
     public void EmitFunction(LlvmIrBuilder ir, int funcRow, EilBody body, string? overrideLlvmName = null)
     {
         var fd = module.Meta.FuncDefs[funcRow];

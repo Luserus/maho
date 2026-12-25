@@ -2,14 +2,17 @@ using System;
 using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
+using System.Text;
 using EishoCodec.Container;
 using EishoCodec.Heaps;
+using EishoCodec.IL;
 using EishoCodec.Tables;
 
 namespace EishoCodec;
 
 /// <summary>
-/// High-level builder for constructing and serializing Eisho <c>.eim</c>, <c>.eil</c>, <c>.eiext</c>, <c>.eipdb</c>, and <c>.eib</c> artifacts.
+/// High-level builder for constructing and serializing Eisho <c>.eim</c> (unified metadata + IL),
+/// human-readable <c>.eil</c>, <c>.eiext</c>, and <c>.eipdb</c> artifacts.
 /// </summary>
 public sealed class EishoBuilder
 {
@@ -190,10 +193,12 @@ public sealed class EishoBuilder
         byte[] blobBytes = Blobs.ToBytes();
         byte[] guidBytes = Guids.ToBytes();
         byte[] dataBytes = Data.ToBytes();
+        var (ilBytes, _) = Il.Build(options.OpenGenerics != EishoFilterScope.None);
+        bool hasIlSection = ilBytes.Length > 0;
 
         int headerSize = 96;
         int dirSize = entries.Count * 16;
-        int secCount = 5; // STR, US, BLOB, GUID, DATA
+        int secCount = hasIlSection ? 6 : 5; // STR, US, BLOB, GUID, DATA [, IL]
         int secDirSize = secCount * 24;
         int cursor = EishoFormat.AlignUp(headerSize + dirSize + secDirSize, EishoFormat.SectionAlignment);
 
@@ -222,6 +227,12 @@ public sealed class EishoBuilder
         cursor += guidBytes.Length;
         uint dataOff = (uint)(cursor = EishoFormat.AlignUp(cursor, EishoFormat.SectionAlignment));
         cursor += dataBytes.Length;
+        uint ilOff = 0;
+        if (hasIlSection)
+        {
+            ilOff = (uint)(cursor = EishoFormat.AlignUp(cursor, EishoFormat.SectionAlignment));
+            cursor += ilBytes.Length;
+        }
 
         int totalSize = EishoFormat.AlignUp(cursor, EishoFormat.SectionAlignment);
         var output = new byte[totalSize];
@@ -250,6 +261,8 @@ public sealed class EishoBuilder
         blobBytes.CopyTo(output, (int)blobOff);
         guidBytes.CopyTo(output, (int)guidOff);
         dataBytes.CopyTo(output, (int)dataOff);
+        if (hasIlSection)
+            ilBytes.CopyTo(output, (int)ilOff);
 
         Span<byte> hash16 = stackalloc byte[16];
         int payloadStart = EishoFormat.AlignUp(headerSize + dirSize + secDirSize, EishoFormat.SectionAlignment);
@@ -283,19 +296,79 @@ public sealed class EishoBuilder
         secDescs[2] = new SectionDescriptor { FourCc = EishoFormat.SectionBlobs, Flags = SectionFlags.Required | SectionFlags.AllocReadOnly, FileOffset = blobOff, ByteLength = (ulong)blobBytes.Length };
         secDescs[3] = new SectionDescriptor { FourCc = EishoFormat.SectionGuids, Flags = SectionFlags.Required | SectionFlags.AllocReadOnly, FileOffset = guidOff, ByteLength = (ulong)guidBytes.Length };
         secDescs[4] = new SectionDescriptor { FourCc = EishoFormat.SectionData, Flags = SectionFlags.AllocReadOnly, FileOffset = dataOff, ByteLength = (ulong)dataBytes.Length };
+        if (hasIlSection)
+            secDescs[5] = new SectionDescriptor { FourCc = EishoFormat.SectionIl, Flags = SectionFlags.Required | SectionFlags.AllocReadOnly | SectionFlags.Portable, FileOffset = ilOff, ByteLength = (ulong)ilBytes.Length };
 
         uint crc = ComputeMetaHeaderCrc(output.AsSpan(0, headerSize + dirSize + secDirSize));
         BinaryPrimitives.WriteUInt32LittleEndian(output.AsSpan(60, 4), crc);
         return output;
     }
 
-    /// <summary>Serializes a standalone <c>.eil</c> container holding the <c>#IL</c> section.</summary>
-    public byte[] BuildIl(bool includeOpenGeneric = true)
+    /// <summary>Formats the module's EIL function bodies into human-readable <c>.eil</c> text.</summary>
+    public string BuildIlText(bool includeOpenGeneric = true, bool rawTokens = false)
     {
-        var (ilBytes, _) = Il.Build(includeOpenGeneric);
-        return new ContainerBuilder(EishoFormat.IlMagic, BundleFlags.Deterministic)
-            .AddSection(EishoFormat.SectionIl, SectionFlags.Required | SectionFlags.AllocReadOnly | SectionFlags.Portable, ilBytes)
-            .Build();
+        byte[] eim = BuildMetadata(new EishoEmitOptions
+        {
+            OpenGenerics = includeOpenGeneric ? EishoFilterScope.All : EishoFilterScope.None,
+            Monomorphs = EishoFilterScope.All,
+            Attributes = EishoAttributeScope.All,
+            ConstValues = EishoFilterScope.All,
+            IncludeIntrinsics = true,
+            IncludeParamNames = true
+        });
+        return FormatIlText(new EishoReader(eim, verifyCrc: false), rawTokens);
+    }
+
+    /// <summary>Formats the <c>#IL</c> section of an <see cref="EishoReader"/> (<c>.eim</c>) into human-readable <c>.eil</c> text.</summary>
+    public static string FormatIlText(EishoReader reader, bool rawTokens = false)
+    {
+        var sb = new StringBuilder();
+        string modName = reader.ModuleDefs.Length > 0 ? reader.Strings.GetString(reader.ModuleDefs[0].NameStr) : "Module";
+        sb.AppendLine($"; Eisho IL (.eil) — module {modName}");
+        sb.AppendLine();
+
+        var ilBytes = reader.Il;
+        if (ilBytes.IsEmpty)
+            return sb.ToString();
+
+        string ResolveToken(MetaToken tok)
+        {
+            if (tok.IsNull) return "Null";
+            if (tok.Table == TableId.TypeDef && tok.Row < reader.TypeDefs.Length)
+                return reader.Strings.GetString(reader.TypeDefs[(int)tok.Row].NameStr);
+            if (tok.Table == TableId.FuncDef && tok.Row < reader.FuncDefs.Length)
+                return reader.Strings.GetString(reader.FuncDefs[(int)tok.Row].NameStr);
+            if (tok.Table == TableId.FieldDef && tok.Row < reader.FieldDefs.Length)
+                return reader.Strings.GetString(reader.FieldDefs[(int)tok.Row].NameStr);
+            if (tok.Table == TableId.VariantDef && tok.Row < reader.VariantDefs.Length)
+                return reader.Strings.GetString(reader.VariantDefs[(int)tok.Row].NameStr);
+            if (tok.Table == TableId.FuncInst && tok.Row < reader.FuncInsts.Length)
+                return reader.Strings.GetString(reader.FuncInsts[(int)tok.Row].MangledNameStr);
+            if (tok.Table == TableId.TypeInst && tok.Row < reader.TypeInsts.Length)
+                return reader.Strings.GetString(reader.TypeInsts[(int)tok.Row].MangledNameStr);
+            return tok.ToNamedString();
+        }
+
+        if (reader.HasTable(TableId.FuncDef) && reader.HasTable(TableId.FunctionBody))
+        {
+            var funcs = reader.FuncDefs;
+            var bodies = reader.FunctionBodies;
+            for (int i = 0; i < funcs.Length; i++)
+            {
+                var fd = funcs[i];
+                if (fd.BodyRow == EishoFormat.NoneIndex || fd.BodyRow >= bodies.Length)
+                    continue;
+                var fb = bodies[(int)fd.BodyRow];
+                if (fb.IlLength == 0 || fb.IlOffset + fb.IlLength > (ulong)ilBytes.Length)
+                    continue;
+                var body = EilReader.Decode(ilBytes.Slice((int)fb.IlOffset, (int)fb.IlLength));
+                string fnName = reader.Strings.GetString(fd.NameStr);
+                sb.Append(EilTextFormatter.FormatBody(body, fnName, ResolveToken, off => reader.UserStrings.GetString(off), rawTokens));
+                sb.AppendLine();
+            }
+        }
+
+        return sb.ToString();
     }
 
     /// <summary>Serializes a standalone <c>.eipdb</c> debug container with debug tables and string heap.</summary>
@@ -327,36 +400,6 @@ public sealed class EishoBuilder
         cb.AddSection(EishoFormat.SectionStrings, SectionFlags.Strippable, strData);
         cb.AddSection(EishoFormat.SectionBlobs, SectionFlags.Strippable, blobData);
         cb.AddSection(EishoFormat.SectionGuids, SectionFlags.Strippable, guidData);
-        return cb.Build();
-    }
-
-    /// <summary>Serializes a portable <c>.eib</c> bundle combining <c>META</c>, <c>IL\0\0</c>, optional <c>DBG\0</c>, and <c>EXT\0</c> sections.</summary>
-    public byte[] BuildBundle(
-        EishoEmitOptions? options = null,
-        IReadOnlyList<(string VendorTag, ushort Major, ushort Minor, ExtensionFlags Flags, byte[] Payload)>? extensions = null)
-    {
-        options ??= EishoEmitOptions.Portable;
-        byte[] meta = BuildMetadata(options);
-        var (ilBytes, _) = Il.Build(options.OpenGenerics != EishoFilterScope.None);
-
-        var bundleFlags = BundleFlags.IsPortable;
-        if (options.Deterministic) bundleFlags |= BundleFlags.Deterministic;
-        if (ModuleDefs.Count > 0 && ModuleDefs[0].Flags.HasFlag(ModuleDefFlags.IsExecutable))
-            bundleFlags |= BundleFlags.IsExecutable;
-
-        var cb = new ContainerBuilder(EishoFormat.BundleMagic, bundleFlags)
-            .AddSection(EishoFormat.SectionMeta, SectionFlags.Required | SectionFlags.AllocReadOnly | SectionFlags.Portable, meta)
-            .AddSection(EishoFormat.SectionIl, SectionFlags.Required | SectionFlags.AllocReadOnly | SectionFlags.Portable, ilBytes);
-
-        if (options.DebugLevel != EishoDebugLevel.None)
-            cb.AddSection(EishoFormat.SectionDebug, SectionFlags.Strippable, BuildDebug(options.DebugLevel));
-
-        if (extensions is not null)
-        {
-            foreach (var ext in extensions)
-                cb.AddExtension(ext.VendorTag, ext.Major, ext.Minor, ext.Flags, ext.Payload);
-        }
-
         return cb.Build();
     }
 

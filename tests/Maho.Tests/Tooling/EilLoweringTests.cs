@@ -30,15 +30,15 @@ public sealed class EilLoweringTests
         var comp = MahoCompiler.CompileSource(source, "IlDemo.mh", options: new CompilationOptions { ModuleName = "IlDemo" });
         Assert.DoesNotContain(comp.Diagnostics, d => d.Severity == DiagnosticSeverity.Error);
 
-        var result = Lowerer.Lower(comp, EishoEmitOptions.AotJit);
-        Assert.NotNull(result.IlBytes);
-
-        var ilContainer = new ContainerReader(result.IlBytes!);
-        Assert.Equal(EishoFormat.IlMagic, ilContainer.Header.Magic);
-        Assert.True(ilContainer.TryGetSection(EishoFormat.SectionIl, out var ilStream));
+        var result = Lowerer.Lower(comp, EishoEmitOptions.AotJit, emitIlText: true);
+        Assert.NotNull(result.IlText);
+        Assert.Contains("; Eisho IL (.eil)", result.IlText);
+        Assert.Contains("func Constant", result.IlText);
 
         var reader = new EishoReader(result.MetadataBytes);
         Assert.Empty(reader.Validate());
+        Assert.True(reader.HasIl);
+        var ilStream = reader.Il;
         ulong concreteEnd = reader.ModuleDefs[0].ConcreteIlEnd;
 
         int constIdx = Enumerable.Range(0, reader.FuncDefs.Length)
@@ -108,13 +108,10 @@ public sealed class EilLoweringTests
         Assert.DoesNotContain(comp.Diagnostics, d => d.Severity == DiagnosticSeverity.Error);
 
         var result = Lowerer.Lower(comp, EishoEmitOptions.AotJit);
-        Assert.NotNull(result.IlBytes);
-
-        var ilContainer = new ContainerReader(result.IlBytes!);
-        Assert.True(ilContainer.TryGetSection(EishoFormat.SectionIl, out var ilStream));
-
         var reader = new EishoReader(result.MetadataBytes);
         Assert.Empty(reader.Validate());
+        Assert.True(reader.HasIl);
+        var ilStream = reader.Il;
 
         foreach (string name in new[] { "Abs", "Choose" })
         {
@@ -155,12 +152,10 @@ public sealed class EilLoweringTests
         Assert.DoesNotContain(comp.Diagnostics, d => d.Severity == DiagnosticSeverity.Error);
 
         var result = Lowerer.Lower(comp, EishoEmitOptions.AotJit);
-        Assert.NotNull(result.IlBytes);
-        var ilContainer = new ContainerReader(result.IlBytes!);
-        Assert.True(ilContainer.TryGetSection(EishoFormat.SectionIl, out var ilStream));
-
         var reader = new EishoReader(result.MetadataBytes);
         Assert.Empty(reader.Validate());
+        Assert.True(reader.HasIl);
+        var ilStream = reader.Il;
         Assert.True(reader.PropertyDefs.Length >= 2);
         for (int i = 0; i < reader.PropertyDefs.Length; i++)
             Assert.False(reader.PropertyDefs[i].GetterFunc.IsNull);
@@ -208,12 +203,10 @@ public sealed class EilLoweringTests
         Assert.DoesNotContain(comp.Diagnostics, d => d.Severity == DiagnosticSeverity.Error);
 
         var result = Lowerer.Lower(comp, EishoEmitOptions.AotJit);
-        Assert.NotNull(result.IlBytes);
-        var ilContainer = new ContainerReader(result.IlBytes!);
-        Assert.True(ilContainer.TryGetSection(EishoFormat.SectionIl, out var ilStream));
-
         var reader = new EishoReader(result.MetadataBytes);
         Assert.Empty(reader.Validate());
+        Assert.True(reader.HasIl);
+        var ilStream = reader.Il;
 
         // EntryPoint points to synthetic ModuleInit
         var entryTok = reader.ModuleDefs[0].EntryPointFunc;
@@ -262,12 +255,10 @@ public sealed class EilLoweringTests
         Assert.DoesNotContain(comp.Diagnostics, d => d.Severity == DiagnosticSeverity.Error);
 
         var result = Lowerer.Lower(comp, EishoEmitOptions.AotJit);
-        Assert.NotNull(result.IlBytes);
-        var ilContainer = new ContainerReader(result.IlBytes!);
-        Assert.True(ilContainer.TryGetSection(EishoFormat.SectionIl, out var ilStream));
-
         var reader = new EishoReader(result.MetadataBytes);
         Assert.Empty(reader.Validate());
+        Assert.True(reader.HasIl);
+        var ilStream = reader.Il;
 
         bool sawVariantProj = false;
         for (int i = 0; i < reader.FuncDefs.Length; i++)

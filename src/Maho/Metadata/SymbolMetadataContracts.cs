@@ -332,7 +332,7 @@ public sealed class ProtocolMetadataTableReader : IMetadataFormatReader
 }
 
 /// <summary>
-/// Provider backed by a zero-copy Eisho binary metadata image (<c>.eim</c>) or portable bundle (<c>.eib</c>).
+/// Provider backed by a zero-copy Eisho module image (<c>.eim</c>: unified metadata + binary IL).
 /// </summary>
 public sealed class EishoSymbolMetadataProvider : ISymbolMetadataProvider
 {
@@ -343,17 +343,7 @@ public sealed class EishoSymbolMetadataProvider : ISymbolMetadataProvider
     public EishoSymbolMetadataProvider(byte[] rawBytes, string? canonicalIdentity = null)
     {
         ArgumentNullException.ThrowIfNull(rawBytes);
-        if (rawBytes.Length >= 4 && BinaryPrimitives.ReadUInt32LittleEndian(rawBytes.AsSpan(0, 4)) == EishoFormat.BundleMagic)
-        {
-            var container = new ContainerReader(rawBytes);
-            if (!container.TryGetSection(EishoFormat.SectionMeta, out var metaBytes))
-                throw new InvalidDataException("Eisho bundle (.eib) does not contain a required META section.");
-            reader = new EishoReader(metaBytes.ToArray());
-        }
-        else
-        {
-            reader = new EishoReader(rawBytes);
-        }
+        reader = new EishoReader(rawBytes);
 
         string modName = reader.ModuleDefs.Length > 0 ? reader.Strings.GetString(reader.ModuleDefs[0].NameStr) : "Unknown";
         CanonicalIdentity = canonicalIdentity ?? $"eisho:{modName}:{reader.Header.ContentHashLo:X16}{reader.Header.ContentHashHi:X16}";
@@ -388,21 +378,17 @@ public sealed class EishoSymbolMetadataProvider : ISymbolMetadataProvider
     public CompilerMetadataTable ReadTable() => new() { Header = ReadHeader() };
 }
 
-/// <summary>Reader for Eisho binary metadata (<c>.eim</c>) and portable bundle (<c>.eib</c>) artifacts.</summary>
+/// <summary>Reader for unified Eisho module (<c>.eim</c>) artifacts.</summary>
 public sealed class EishoMetadataReader : IMetadataFormatReader
 {
     public bool CanRead(string path, ReadOnlySpan<byte> headerBytes)
     {
         string ext = Path.GetExtension(path);
-        if (string.Equals(ext, EishoFormat.MetadataExtension, StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(ext, EishoFormat.BundleExtension, StringComparison.OrdinalIgnoreCase))
+        if (string.Equals(ext, EishoFormat.MetadataExtension, StringComparison.OrdinalIgnoreCase))
             return true;
 
         if (headerBytes.Length >= 4)
-        {
-            uint magic = BinaryPrimitives.ReadUInt32LittleEndian(headerBytes[..4]);
-            return magic == EishoFormat.MetaMagic || magic == EishoFormat.BundleMagic;
-        }
+            return BinaryPrimitives.ReadUInt32LittleEndian(headerBytes[..4]) == EishoFormat.MetaMagic;
         return false;
     }
 
@@ -414,7 +400,7 @@ public sealed class EishoMetadataReader : IMetadataFormatReader
 }
 
 /// <summary>
-/// Placeholder reader for legacy <c>.mhmeta</c> files (use <c>.eim</c>/<c>.eib</c> via <see cref="EishoMetadataReader"/>).
+/// Placeholder reader for legacy <c>.mhmeta</c> files (use <c>.eim</c> via <see cref="EishoMetadataReader"/>).
 /// </summary>
 public sealed class StubNativeMetadataReader : IMetadataFormatReader
 {
@@ -426,7 +412,7 @@ public sealed class StubNativeMetadataReader : IMetadataFormatReader
     public ISymbolMetadataProvider Open(string path) =>
         throw new NotSupportedException(
             $"Native binary metadata symbol tables ('{Path.GetFileName(path)}') are not yet implemented because the on-disk schema has not been finalized. " +
-            "Pass an Eisho metadata artifact (.eim/.eib), a canonical protocol table (.mhproto), or an analyzed Compilation instead.");
+            "Pass an Eisho module (.eim), a canonical protocol table (.mhproto), or an analyzed Compilation instead.");
 }
 
 /// <summary>

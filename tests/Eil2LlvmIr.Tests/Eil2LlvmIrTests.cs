@@ -59,10 +59,10 @@ public sealed class Eil2LlvmIrTests
         Directory.CreateDirectory(tempDir);
         try
         {
-            string bundlePath = Path.Combine(tempDir, "HelloApp.eib");
+            string bundlePath = Path.Combine(tempDir, "HelloApp.eim");
             File.WriteAllBytes(bundlePath, BuildHelloBundle("Hello, Eisho!\n"));
 
-            var graph = ModuleGraph.Load(bundlePath, null, []);
+            var graph = ModuleGraph.Load(bundlePath, []);
             var target = TargetSpec.Parse("x86_64-unknown-linux-gnu");
 
             foreach (var sysMode in new[] { SysMode.Libc, SysMode.Syscall })
@@ -137,10 +137,10 @@ public sealed class Eil2LlvmIrTests
         Directory.CreateDirectory(tempDir);
         try
         {
-            string bundlePath = Path.Combine(tempDir, "DynApp.eib");
+            string bundlePath = Path.Combine(tempDir, "DynApp.eim");
             File.WriteAllBytes(bundlePath, BuildDynDispatchBundle());
 
-            var graph = ModuleGraph.Load(bundlePath, null, []);
+            var graph = ModuleGraph.Load(bundlePath, []);
             var target = TargetSpec.Parse("x86_64-unknown-linux-gnu");
             var diags = new List<Eil2LlvmIrDiagnostic>();
             string modIr = new LlvmModuleEmitter().Emit(graph.Root, target, SysMode.Libc, EhMode.Abort, GcMode.None, diags, graph);
@@ -183,10 +183,10 @@ public sealed class Eil2LlvmIrTests
         Directory.CreateDirectory(tempDir);
         try
         {
-            string bundlePath = Path.Combine(tempDir, "VirtApp.eib");
+            string bundlePath = Path.Combine(tempDir, "VirtApp.eim");
             File.WriteAllBytes(bundlePath, BuildClassVirtBundle());
 
-            var graph = ModuleGraph.Load(bundlePath, null, []);
+            var graph = ModuleGraph.Load(bundlePath, []);
             var target = TargetSpec.Parse("x86_64-unknown-linux-gnu");
             var diags = new List<Eil2LlvmIrDiagnostic>();
             string modIr = new LlvmModuleEmitter().Emit(graph.Root, target, SysMode.Libc, EhMode.Abort, GcMode.None, diags, graph);
@@ -225,10 +225,10 @@ public sealed class Eil2LlvmIrTests
         Directory.CreateDirectory(tempDir);
         try
         {
-            string bundlePath = Path.Combine(tempDir, "RttiApp.eib");
+            string bundlePath = Path.Combine(tempDir, "RttiApp.eim");
             File.WriteAllBytes(bundlePath, BuildRttiCastBundle());
 
-            var graph = ModuleGraph.Load(bundlePath, null, []);
+            var graph = ModuleGraph.Load(bundlePath, []);
             var target = TargetSpec.Parse("x86_64-unknown-linux-gnu");
             var diags = new List<Eil2LlvmIrDiagnostic>();
             string modIr = new LlvmModuleEmitter().Emit(graph.Root, target, SysMode.Libc, EhMode.Abort, GcMode.None, diags, graph);
@@ -271,9 +271,9 @@ public sealed class Eil2LlvmIrTests
         Directory.CreateDirectory(tempDir);
         try
         {
-            string bundlePath = Path.Combine(tempDir, "HelloApp.eib");
+            string bundlePath = Path.Combine(tempDir, "HelloApp.eim");
             File.WriteAllBytes(bundlePath, BuildHelloBundle("hi"));
-            var graph = ModuleGraph.Load(bundlePath, null, []);
+            var graph = ModuleGraph.Load(bundlePath, []);
             var target = TargetSpec.Parse("x86_64-unknown-linux-gnu");
 
             string freeIr = LlvmRuntimeEmitter.Emit(graph, target, SysMode.Syscall, EhMode.Abort, EntryMode.Freestanding);
@@ -344,7 +344,7 @@ public sealed class Eil2LlvmIrTests
         Directory.CreateDirectory(tempDir);
         try
         {
-            // Build Std.Core.eib whose internal ModuleDef.NameStr is "StdCore" (no dot).
+            // Build Std.Core.eim whose internal ModuleDef.NameStr is "StdCore" (no dot).
             var core = new EishoBuilder();
             uint coreModName = core.Strings.Add("StdCore");
             uint i32Name = core.Strings.Add("Int32");
@@ -356,9 +356,9 @@ public sealed class Eil2LlvmIrTests
             core.TypeDefs.SetSentinel(default);
             core.FuncDefs.SetSentinel(default);
             core.ModuleDefs.Add(new ModuleDefRow { NameStr = coreModName, ConcreteIlEnd = core.Il.ConcreteLength });
-            File.WriteAllBytes(Path.Combine(tempDir, "Std.Core.eib"), core.BuildBundle());
+            File.WriteAllBytes(Path.Combine(tempDir, "Std.Core.eim"), core.BuildMetadata());
 
-            // Build App.eib referencing "StdCore" via ModuleRef and calling Helper via MemberRef.
+            // Build App.eim referencing "StdCore" via ModuleRef and calling Helper via MemberRef.
             var app = new EishoBuilder();
             var modRefTok = MetaToken.Make(TableId.ModuleRef, 0);
             app.ModuleRefs.Add(new ModuleRefRow { CanonicalNameStr = app.Strings.Add("StdCore"), Flags = ModuleRefFlags.Direct });
@@ -377,10 +377,10 @@ public sealed class Eil2LlvmIrTests
             app.TypeDefs.SetSentinel(default);
             app.FuncDefs.SetSentinel(default);
             app.ModuleDefs.Add(new ModuleDefRow { NameStr = app.Strings.Add("App"), EntryPointFunc = MetaToken.Make(TableId.FuncDef, 0), ConcreteIlEnd = app.Il.ConcreteLength });
-            string appPath = Path.Combine(tempDir, "App.eib");
-            File.WriteAllBytes(appPath, app.BuildBundle());
+            string appPath = Path.Combine(tempDir, "App.eim");
+            File.WriteAllBytes(appPath, app.BuildMetadata());
 
-            var graph = ModuleGraph.Load(appPath, null, []);
+            var graph = ModuleGraph.Load(appPath, []);
             Assert.Single(graph.Dependencies);
             Assert.Equal("StdCore", graph.Dependencies[0].ModuleName);
 
@@ -419,9 +419,9 @@ public sealed class Eil2LlvmIrTests
         Directory.CreateDirectory(tempDir);
         try
         {
-            string p = Path.Combine(tempDir, "TagApp.eib");
-            File.WriteAllBytes(p, b.BuildBundle());
-            var graph = ModuleGraph.Load(p, null, []);
+            string p = Path.Combine(tempDir, "TagApp.eim");
+            File.WriteAllBytes(p, b.BuildMetadata());
+            var graph = ModuleGraph.Load(p, []);
             var diags = new List<Eil2LlvmIrDiagnostic>();
             string ir = new LlvmModuleEmitter().Emit(graph.Root, TargetSpec.Parse("x86_64-unknown-linux-gnu"), SysMode.Libc, EhMode.Abort, GcMode.None, diags, graph);
             Assert.Empty(diags);
@@ -454,7 +454,7 @@ public sealed class Eil2LlvmIrTests
             lib.TypeDefs.SetSentinel(default);
             lib.FuncDefs.SetSentinel(default);
             lib.ModuleDefs.Add(new ModuleDefRow { NameStr = lib.Strings.Add("LogLib"), ConcreteIlEnd = lib.Il.ConcreteLength });
-            File.WriteAllBytes(Path.Combine(tempDir, "LogLib.eib"), lib.BuildBundle());
+            File.WriteAllBytes(Path.Combine(tempDir, "LogLib.eim"), lib.BuildMetadata());
 
             var app = new EishoBuilder();
             var mr0 = MetaToken.Make(TableId.MemberRef, 0);
@@ -479,10 +479,10 @@ public sealed class Eil2LlvmIrTests
             app.TypeDefs.SetSentinel(default);
             app.FuncDefs.SetSentinel(default);
             app.ModuleDefs.Add(new ModuleDefRow { NameStr = app.Strings.Add("OvlApp"), EntryPointFunc = MetaToken.Make(TableId.FuncDef, 0), ConcreteIlEnd = app.Il.ConcreteLength });
-            string appPath = Path.Combine(tempDir, "OvlApp.eib");
-            File.WriteAllBytes(appPath, app.BuildBundle());
+            string appPath = Path.Combine(tempDir, "OvlApp.eim");
+            File.WriteAllBytes(appPath, app.BuildMetadata());
 
-            var graph = ModuleGraph.Load(appPath, null, []);
+            var graph = ModuleGraph.Load(appPath, []);
             var diags = new List<Eil2LlvmIrDiagnostic>();
             string ir = new LlvmModuleEmitter().Emit(graph.Root, TargetSpec.Parse("x86_64-unknown-linux-gnu"), SysMode.Libc, EhMode.Abort, GcMode.None, diags, graph);
             Assert.Empty(diags);
@@ -530,9 +530,9 @@ public sealed class Eil2LlvmIrTests
         Directory.CreateDirectory(tempDir);
         try
         {
-            string p = Path.Combine(tempDir, "M3App.eib");
-            File.WriteAllBytes(p, b.BuildBundle());
-            var graph = ModuleGraph.Load(p, null, []);
+            string p = Path.Combine(tempDir, "M3App.eim");
+            File.WriteAllBytes(p, b.BuildMetadata());
+            var graph = ModuleGraph.Load(p, []);
             var diags = new List<Eil2LlvmIrDiagnostic>();
             string ir = new LlvmModuleEmitter().Emit(graph.Root, TargetSpec.Parse("x86_64-unknown-linux-gnu"), SysMode.Libc, EhMode.Abort, GcMode.None, diags, graph);
             Assert.Empty(diags);
@@ -653,7 +653,7 @@ public sealed class Eil2LlvmIrTests
             ConcreteIlEnd = b.Il.ConcreteLength
         });
 
-        return b.BuildBundle();
+        return b.BuildMetadata();
     }
 
     private static byte[] BuildDynDispatchBundle()
@@ -711,7 +711,7 @@ public sealed class Eil2LlvmIrTests
         b.TypeDefs.SetSentinel(new TypeDefRow { FirstMethod = 2 });
         b.FuncDefs.SetSentinel(default);
         b.ModuleDefs.Add(new ModuleDefRow { NameStr = modName, EntryPointFunc = mainTok, ConcreteIlEnd = b.Il.ConcreteLength });
-        return b.BuildBundle();
+        return b.BuildMetadata();
     }
 
     private static byte[] BuildClassVirtBundle()
@@ -768,7 +768,7 @@ public sealed class Eil2LlvmIrTests
         b.TypeDefs.SetSentinel(new TypeDefRow { FirstMethod = 2 });
         b.FuncDefs.SetSentinel(default);
         b.ModuleDefs.Add(new ModuleDefRow { NameStr = modName, EntryPointFunc = mainTok, ConcreteIlEnd = b.Il.ConcreteLength });
-        return b.BuildBundle();
+        return b.BuildMetadata();
     }
 
     private static byte[] BuildRttiCastBundle()
@@ -856,7 +856,7 @@ public sealed class Eil2LlvmIrTests
         b.TypeDefs.SetSentinel(default);
         b.FuncDefs.SetSentinel(default);
         b.ModuleDefs.Add(new ModuleDefRow { NameStr = modName, EntryPointFunc = mainTok, ConcreteIlEnd = b.Il.ConcreteLength });
-        return b.BuildBundle();
+        return b.BuildMetadata();
     }
 
     private static (int ExitCode, string StdOut, string StdErr) RunProcess(string fileName, string arguments)

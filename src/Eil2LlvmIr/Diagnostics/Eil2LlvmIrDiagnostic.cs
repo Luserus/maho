@@ -1,5 +1,6 @@
 namespace Eil2LlvmIr.Diagnostics;
 
+/// <summary>Severity level for diagnostics emitted by <c>eil2llvmir</c>.</summary>
 public enum DiagnosticSeverity
 {
     Info,
@@ -14,6 +15,7 @@ public readonly record struct Eil2LlvmIrDiagnostic(
     string Message,
     string? Context = null)
 {
+    /// <summary>Formats the diagnostic as <c>severity code [context]: message</c>.</summary>
     public override string ToString()
     {
         string sev = Severity switch
@@ -28,6 +30,7 @@ public readonly record struct Eil2LlvmIrDiagnostic(
     }
 }
 
+/// <summary>Canonical unified <c>EI1xxx</c> diagnostic codes for the <c>eil2llvmir</c> backend.</summary>
 public static class DiagnosticCodes
 {
     public const string InputError = "EI1001";

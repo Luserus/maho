@@ -11,6 +11,7 @@ using EishoCodec.Tables;
 
 namespace EishoDump;
 
+/// <summary>Display and verification options for <c>eisho-dump</c>.</summary>
 public sealed class EishoDumpOptions
 {
     public bool ShowHeader { get; set; }
@@ -31,8 +32,14 @@ public sealed class EishoDumpOptions
 /// <summary>Renders Eisho metadata images and containers as aligned human-readable tables or JSON.</summary>
 public static class EishoTextFormatter
 {
+    /// <summary>Formats a decoded Eisho metadata image as aligned text or JSON.</summary>
     public static string FormatMetadata(EishoReader reader, EishoDumpOptions options, string label = ".eim")
+        => FormatMetadata(reader, options, label, out _);
+
+    /// <summary>Formats a decoded Eisho metadata image and reports whether verification found errors.</summary>
+    public static string FormatMetadata(EishoReader reader, EishoDumpOptions options, string label, out bool hasVerificationErrors)
     {
+        hasVerificationErrors = false;
         if (options.Json)
             return FormatMetadataJson(reader, options, label);
 
@@ -62,6 +69,8 @@ public static class EishoTextFormatter
         if (options.Verify || showAll)
         {
             var errors = reader.Validate();
+            if (options.Verify && errors.Count > 0)
+                hasVerificationErrors = true;
             if (options.Verify || errors.Count > 0)
             {
                 sb.AppendLine("=== Verification ===");
@@ -115,12 +124,20 @@ public static class EishoTextFormatter
             sb.AppendLine();
         }
 
+        if ((options.ShowIl || showAll) && reader.HasIl && reader.HasTable(TableId.FunctionBody))
+        {
+            if (AppendIlDisassembly(sb, reader, reader.Il, options.RawTokens, options.Verify) > 0 && options.Verify)
+                hasVerificationErrors = true;
+        }
+
         return sb.ToString();
     }
 
+    /// <summary>Formats an Eisho container header, section table, and optional metadata/IL disassembly.</summary>
     public static string FormatContainer(ContainerReader container, EishoDumpOptions options, string label = "container")
         => FormatContainer(container, options, label, out _);
 
+    /// <summary>Formats an Eisho container and reports whether verification found errors.</summary>
     public static string FormatContainer(ContainerReader container, EishoDumpOptions options, string label, out bool hasVerificationErrors)
     {
         hasVerificationErrors = false;
@@ -168,11 +185,12 @@ public static class EishoTextFormatter
         if (container.TryGetSection(EishoFormat.SectionMeta, out var metaBytes))
         {
             var reader = new EishoReader(metaBytes.ToArray());
-            if (options.Verify && reader.Validate().Count > 0)
+            sb.Append(FormatMetadata(reader, options, $"{label}:META", out bool metaErrors));
+            if (metaErrors)
                 hasVerificationErrors = true;
-            sb.Append(FormatMetadata(reader, options, $"{label}:META"));
             if ((options.ShowIl || !options.HasExplicitSectionFilter) &&
                 !options.Json &&
+                !reader.HasIl &&
                 container.TryGetSection(EishoFormat.SectionIl, out var ilBytes) &&
                 ilBytes.Length > 0 &&
                 reader.HasTable(TableId.FunctionBody))
@@ -180,13 +198,6 @@ public static class EishoTextFormatter
                 if (AppendIlDisassembly(sb, reader, ilBytes, options.RawTokens, options.Verify) > 0 && options.Verify)
                     hasVerificationErrors = true;
             }
-        }
-        else if (container.TryGetSection(EishoFormat.SectionIl, out var standaloneIlBytes) &&
-                 !options.Json &&
-                 (options.ShowIl || !options.HasExplicitSectionFilter))
-        {
-            if (AppendRawIlDisassembly(sb, standaloneIlBytes, options.Verify) > 0 && options.Verify)
-                hasVerificationErrors = true;
         }
         else if (options.Json)
         {
@@ -230,8 +241,18 @@ public static class EishoTextFormatter
                 if (fb.IlLength == 0 || fb.IlOffset + fb.IlLength > (ulong)ilBytes.Length)
                     continue;
                 var slice = ilBytes.Slice((int)fb.IlOffset, (int)fb.IlLength);
-                var body = EilReader.Decode(slice);
                 string fnName = r.Strings.GetString(fd.NameStr);
+                EilBody body;
+                try
+                {
+                    body = EilReader.Decode(slice);
+                }
+                catch (InvalidDataException ex)
+                {
+                    sb.AppendLine($"  [IL-DECODE ERROR] {fnName}: {ex.Message}");
+                    errorCount++;
+                    continue;
+                }
                 sb.Append(EilTextFormatter.FormatBody(body, fnName, ResolveToken, off => r.UserStrings.GetString(off), rawTokens));
                 if (verify)
                 {
@@ -249,78 +270,7 @@ public static class EishoTextFormatter
         return errorCount;
     }
 
-    private static int AppendRawIlDisassembly(StringBuilder sb, ReadOnlySpan<byte> ilBytes, bool verify)
-    {
-        sb.AppendLine("=== IL (#IL, standalone) ===");
-        int errorCount = 0;
-        int pos = 0;
-        int bodyIndex = 0;
-        while (pos < ilBytes.Length)
-        {
-            pos = EishoFormat.AlignUp(pos, 4);
-            if (pos + EilBodyHeader.ByteSize > ilBytes.Length)
-                break;
-
-            // Skip 4-byte zero padding introduced when ConcreteIlEnd aligns up to 8 bytes.
-            ushort version = BinaryPrimitives.ReadUInt16LittleEndian(ilBytes.Slice(pos, 2));
-            if (version == 0)
-            {
-                pos += 4;
-                continue;
-            }
-
-            EilBody body;
-            int bytesRead;
-            try
-            {
-                body = EilReader.Decode(ilBytes[pos..], out bytesRead);
-            }
-            catch (InvalidDataException ex)
-            {
-                sb.AppendLine($"  [IL-DECODE ERROR @ 0x{pos:X}] {ex.Message}");
-                errorCount++;
-                break;
-            }
-
-            if (bytesRead <= 0)
-            {
-                sb.AppendLine($"  [IL-DECODE ERROR @ 0x{pos:X}] zero-length EIL body");
-                errorCount++;
-                break;
-            }
-
-            bool isOpen = body.Header.Flags.HasFlag(EilBodyFlags.IsOpenGeneric);
-            string kind = isOpen ? "open-generic" : "concrete";
-            sb.Append(EilTextFormatter.FormatBody(body, $"body[{bodyIndex}]@0x{pos:X} ({kind})", tokenResolver: null, userStringResolver: null, rawTokens: true));
-            if (verify)
-            {
-                var errs = EilVerifier.Verify(body, isConcrete: !isOpen);
-                foreach (var err in errs)
-                {
-                    sb.AppendLine($"  [IL-VERIFY ERROR] {err}");
-                    errorCount++;
-                }
-            }
-            sb.AppendLine();
-            pos += bytesRead;
-            bodyIndex++;
-        }
-
-        if (bodyIndex == 0 && errorCount == 0)
-            sb.AppendLine("(empty)");
-
-        if (verify)
-        {
-            sb.AppendLine("=== IL Verification ===");
-            sb.AppendLine(errorCount == 0
-                ? $"OK — {bodyIndex} body(s) decoded and verified."
-                : $"FAILED — {errorCount} error(s) across {bodyIndex} body(s).");
-            sb.AppendLine();
-        }
-
-        return errorCount;
-    }
-
+    /// <summary>Formats Eisho sections embedded inside a native ELF64, PE32+, or Mach-O 64 binary.</summary>
     public static string FormatNativeBinary(ReadOnlySpan<byte> image, EishoDumpOptions options, string label = "native")
     {
         var kind = NativeBinarySectionReader.DetectFormat(image);

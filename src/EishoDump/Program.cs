@@ -6,8 +6,10 @@ using EishoCodec.Container;
 
 namespace EishoDump;
 
+/// <summary>CLI entry point for <c>eisho-dump</c> (inspects and verifies Eisho images and native embedded sections).</summary>
 internal static class Program
 {
+    /// <summary>Parses CLI arguments and prints or writes formatted metadata/IL output.</summary>
     public static int Main(string[] args)
     {
         var options = new EishoDumpOptions();
@@ -121,15 +123,14 @@ internal static class Program
                 if (magic == EishoFormat.MetaMagic)
                 {
                     var reader = new EishoReader(bytes);
-                    rendered = EishoTextFormatter.FormatMetadata(reader, options, fileName);
-                    exitCode = options.Verify && reader.Validate().Count > 0 ? 1 : 0;
+                    rendered = EishoTextFormatter.FormatMetadata(reader, options, fileName, out bool hasErrors);
+                    exitCode = options.Verify && hasErrors ? 1 : 0;
                     if (verbose)
-                        Console.Error.WriteLine($"info: dumped metadata '{fileName}' ({bytes.Length} bytes, exit={exitCode})");
+                        Console.Error.WriteLine($"info: dumped module '{fileName}' ({bytes.Length} bytes, exit={exitCode})");
                     WriteOutput(outputPath, rendered);
                     return exitCode;
                 }
-                if (magic == EishoFormat.IlMagic || magic == EishoFormat.BundleMagic ||
-                    magic == EishoFormat.ExtFileMagic || magic == EishoFormat.DebugMagic)
+                if (magic == EishoFormat.ExtFileMagic || magic == EishoFormat.DebugMagic)
                 {
                     var container = new ContainerReader(bytes);
                     rendered = EishoTextFormatter.FormatContainer(container, options, fileName, out bool hasErrors);
@@ -138,6 +139,12 @@ internal static class Program
                     WriteOutput(outputPath, rendered);
                     return options.Verify && hasErrors ? 1 : 0;
                 }
+            }
+
+            if (string.Equals(Path.GetExtension(inputPath), EishoFormat.IlExtension, StringComparison.OrdinalIgnoreCase))
+            {
+                Console.Error.WriteLine($"'{fileName}' is human-readable Eisho IL text (.eil). Open it directly or inspect the corresponding .eim module.");
+                return 1;
             }
 
             if (NativeBinarySectionReader.DetectFormat(bytes) != NativeBinaryKind.Unknown)
@@ -175,7 +182,8 @@ internal static class Program
     {
         Console.WriteLine(
             "Usage: eisho-dump <file> [options]\n" +
-            "Inspects .eim, .eil, .eib, .eiext, .eipdb, and ELF64/PE32+/Mach-O 64 .eisho.* sections.\n\n" +
+            "Inspects .eim (metadata + IL), .eiext, .eipdb, and ELF64/PE32+/Mach-O 64 .eisho.* sections.\n" +
+            "Note: .eil files are human-readable text IL.\n\n" +
             "Options:\n" +
             "  -o <path|->, --output=<path|-> Output file path (default: stdout)\n" +
             "  --header              Show file header summary\n" +

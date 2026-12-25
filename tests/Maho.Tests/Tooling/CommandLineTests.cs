@@ -748,6 +748,9 @@ public sealed class CommandLineTests
 
             int exitCode = CommandLine.Run(["--emit-il", "-o", outDir, sourceFile]);
             Assert.Equal(0, exitCode);
+            string eilPath = Directory.GetFiles(outDir, "*.eil").Single();
+            string text = File.ReadAllText(eilPath);
+            Assert.Contains("; Eisho IL (.eil)", text);
         }
         finally
         {

@@ -13,29 +13,37 @@
 | `miryo new <bin\|lib\|workspace> [name] [options]` | Scaffolds a new project (`.mhpr`, source template, optional `.gitignore`) or workspace (`.mrws`). |
 | `miryo new workspace <name>` | Scaffolds a new `.mrws` workspace. |
 | `miryo build [options] [path]` | Builds or checks a `.mhpr` project, `.mrws` workspace, or source directory. |
-| `miryo run [build-options] [path] [-- [args...]]` | Builds the target project and invokes execution (currently reports lowering/execution not yet implemented). |
+| `miryo run [build-options] [path] [-- [args...]]` | Builds the target project (quietly with live TTY progress by default) and executes the compiled binary. |
 | `miryo test [build-options] [path]` | Runs check-only build for the target. |
 | `miryo ls --stdio` | Starts the LSP server via `server-manager lsp --context-cmd`, caching project context from `miryo resolve-context`. |
 | `miryo resolve-context <path>` | Resolves project/workspace compilation options as JSON for `server-manager` / LSP caching. |
 | `miryo clean [path]` | Removes `target/`, `bin/`, and `obj/` artifacts. |
-| `miryo sdk [sub]` | Interactive Maho SDK manager (`install`, `list`, `update`, `uninstall`, `use`, `doctor`, `update-shims`). |
-| `miryo config refresh` | Re-downloads `miryo.config` from the hardcoded bootstrap URL (or `--config-url` / `MIRYO_CONFIG_URL`). |
-| `miryo update` | Self-updates `miryo` / `miryo-update` in Miryo's own install directory. |
+| `miryo sdk [sub]` | Manages prebuilt Maho frontend (`~/.miryo/maho/`) and independent Eisho runtime (`~/.eisho/`) packages (`install`, `list`, `update`, `uninstall`, `use`, `doctor`, `update-shims`). |
+| `miryo config refresh` | Re-downloads `miryo.config` from the hardcoded bootstrap URL (or `--config-url=<url>` / `MIRYO_CONFIG_URL`). |
+| `miryo update` | Self-updates `miryo` / `miryo-update` in `~/.miryo/miryo/`. |
+| `miryo uninstall [options]` | Removes Miryo and its managed Maho toolchain (`~/.miryo/`), and optionally removes independent Eisho (`~/.eisho/`) with a dependency warning (`--purge-eisho` / `--no-purge-eisho`). |
 | `miryo workspace ...` | Workspace inspection/management helpers. |
 | `miryo compile <mahoc-args...>` | Forwards raw arguments directly to `mahoc`. |
 | `miryo compiler-server shutdown` | Gracefully stops active `maho-server` daemons via `server-manager`. |
 
 ### Key `miryo build` Options
-- `-p`, `--project <name>`: Build a single project and its transitive dependencies inside a workspace.
+All value-taking long options require `--flag=<value>` syntax (short flags like `-p`, `-o`, `-w` remain space-separated):
+- `-p <name>`, `--project=<name>`: Build a single project and its transitive dependencies inside a workspace.
+- `--profile=<name>`: Apply a named profile from `.mrws` `Profiles`.
+- `--debug` / `--release`: Emit native binaries into `bin/v<version>/debug/` (default) or `bin/v<version>/release/`.
 - `--all`: Build all workspace members, ignoring `Default`.
-- `--exclude <name>`: Skip matching projects.
+- `--exclude=<name>`: Skip matching projects.
 - `--check`: Frontend type-check without lowering.
-- `--stop-at-il` / `--emit-il`: Request `.mil` emission.
-- `--timings` / `--timing` / `--profile`: Show aligned per-step Miryo, IPC, syntax, pass, decl-check, and ownership timings plus workspace summary.
-- `--color <auto|always|never>`: Control ANSI colors.
+- `--stop-at-il`: Compile up to IL without native linking.
+- `--emit-meta`: Emit unified Eisho modules (`.eim`: metadata + binary `#IL`) into `bin/meta/` (or `-o` / `--output=<dir>`).
+- `--emit-il`: Emit human-readable EIL text (`.eil`) into `bin/meta/` (or `-o` / `--output=<dir>`).
+- `--emit-ll`: Emit LLVM IR (`.ll` + `eirt.ll`) into `bin/meta/` (skipping native link).
+- `--timings`: Show aligned per-step Miryo, IPC, syntax, pass, decl-check, and ownership timings plus workspace summary.
+- `--verbosity=<none|verbose>` (shorthand `--quiet`/`-q`, `--verbose`): Default `verbose` for `build`, `none` for `run`/`test` (with single-line live TTY `Building (0.0s)` progress).
+- `--color[=<auto|always|never>]`: Control ANSI colors.
 - `-np`, `--no-project`: Compile a directory directly without `.mhpr`/`.mrws`.
-- `-o`, `--output <dir>`: Output directory (defaults to `target/`).
-- `--config <path>`: Custom `miryo.config`.
+- `-o <dir>`, `--output=<dir>`: Output directory destination.
+- `--config=<path>`: Custom `miryo.config`.
 
 ---
 
@@ -95,11 +103,19 @@ Default : [ "TestApp" ];
 
 ---
 
-## 5. Configuration File (`miryo.config`) & Separated SDK Bootstrap
+## 5. Configuration File (`miryo.config`) & Unified Layout
 
-Miryo and the Maho SDK are **completely separated**:
-- **Miryo directory (`MIRYO_HOME`)**: wherever the single-file `miryo` executable lives (contains `miryo`, `miryo.config`, and `miryo-update`).
-- **Maho SDK directory (`MAHO_HOME`)**: any arbitrary directory chosen during `miryo sdk install` (contains `tools/<version>/`, `compiler/<version>/`, `server/`, `shims/`).
-- Only a single bootstrap URL (`https://github.com/Luserus/maho/releases/latest/download/miryo.config`) is hardcoded in `miryo` (overridable via `--config-url` or `MIRYO_CONFIG_URL`). Running **`miryo sdk install`** with no flags automatically downloads `miryo.config` if missing, prompts for the SDK directory, installs the `sdk` bundle from `toolchain.build.json` / `index.json`, persists `toolchain_root` in `miryo.config`, and asks two separate prompts to add `MIRYO_HOME` + `<miryo-dir>` and `MAHO_HOME` + `<sdk-dir>/shims` to `PATH`.
+Toolchain installations are split into two roots so Eisho remains frontend-independent:
+- **Unified Miryo/Maho home (`MIRYO_HOME`, default `~/.miryo`)**:
+  - `miryo/` — `miryo`, `miryo-update`, `miryo.config`, `manifest.json`
+  - `maho/` — `tools/v0.3/`, `compiler/v0.3/`, `server/`
+  - `shims/` — unified `PATH` directory containing `miryo`, `miryo-update`, `mahoc`, `maho-server`, and `server-manager`
+- **Independent Eisho home (`EISHO_HOME`, default `~/.eisho`)**:
+  - `tools/v0.1/` — `eil2llvmir`, `eisho-dump`, `manifest.json`
+  - `codec/v0.1/` — `EishoCodec.dll`, `manifest.json`
+  - `shims/` — `eil2llvmir`, `eisho-dump`
+  - `manifest.json` — active and installed Eisho versions
 
-Miryo searches for `miryo.config` in `--config <path>`, `./miryo.config`, then `<miryo-dir>/miryo.config`. It configures repositories, `toolchain_root`, tool search paths (`mahoc`, `maho_server`, `mahoc_compiler`, `server_manager`, future LLVM tools), and `miryo new` templates.
+All packages are downloaded as **prebuilt binaries** via `index.json` (source builds are retired). Only the single bootstrap URL (`https://github.com/Luserus/maho/releases/latest/download/miryo.config`) is hardcoded in `miryo` (overridable via `--config-url=<url>` or `MIRYO_CONFIG_URL`).
+
+Miryo searches for `miryo.config` in `--config=<path>`, `./miryo.config`, then `<miryo-exe-dir>/miryo.config` (`~/.miryo/miryo/miryo.config`). It configures repositories, `toolchain_root`, `eisho_root`, tool search paths (`mahoc`, `mahoc_server`, `mahoc_compiler`, `server_manager`, `eil2llvmir`, `eisho_dump`, `llvm_opt`, `llvm_clang`), and `miryo new` templates.

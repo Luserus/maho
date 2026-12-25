@@ -25,21 +25,21 @@ public sealed record ToolchainRootManifest(
     public static ToolchainRootManifest Load(string path)
     {
         if (!File.Exists(path))
-            return new ToolchainRootManifest("0.2", [], []);
+            return new ToolchainRootManifest("0.3", [], []);
         try
         {
             string json = File.ReadAllText(path);
             var parsed = JsonSerializer.Deserialize(json, MiryoManifestJsonContext.Default.ToolchainRootManifest);
             if (parsed is null)
-                return new ToolchainRootManifest("0.2", [], []);
+                return new ToolchainRootManifest("0.3", [], []);
             return new ToolchainRootManifest(
-                string.IsNullOrWhiteSpace(parsed.ActiveCompilerVersion) ? "0.2" : parsed.ActiveCompilerVersion,
+                string.IsNullOrWhiteSpace(parsed.ActiveCompilerVersion) ? "0.3" : parsed.ActiveCompilerVersion,
                 parsed.InstalledTools ?? [],
                 parsed.InstalledCompilers ?? []);
         }
         catch (JsonException)
         {
-            return new ToolchainRootManifest("0.2", [], []);
+            return new ToolchainRootManifest("0.3", [], []);
         }
     }
 
@@ -75,10 +75,10 @@ public sealed record BinManifest(
     public static BinManifest Load(string path)
     {
         if (!File.Exists(path))
-            return new BinManifest("1.0.0", "miryo", "miryo-update", "stable");
+            return new BinManifest("0.3.0", "miryo", "miryo-update", "stable");
         string json = File.ReadAllText(path);
         return JsonSerializer.Deserialize(json, MiryoManifestJsonContext.Default.BinManifest)
-            ?? new BinManifest("1.0.0", "miryo", "miryo-update", "stable");
+            ?? new BinManifest("0.3.0", "miryo", "miryo-update", "stable");
     }
 
     /// <summary>
@@ -113,7 +113,7 @@ public sealed record ToolManifest(
     {
         if (!File.Exists(path))
         {
-            return new ToolManifest("0.2.0", "0.2", new Dictionary<string, string>
+            return new ToolManifest("0.3.0", "0.3", new Dictionary<string, string>
             {
                 ["mahoc"] = "mahoc",
                 ["maho-server"] = "maho-server"
@@ -121,7 +121,7 @@ public sealed record ToolManifest(
         }
         string json = File.ReadAllText(path);
         return JsonSerializer.Deserialize(json, MiryoManifestJsonContext.Default.ToolManifest)
-            ?? new ToolManifest("0.2.0", "0.2", new Dictionary<string, string>());
+            ?? new ToolManifest("0.3.0", "0.3", new Dictionary<string, string>());
     }
 
     /// <summary>
@@ -154,10 +154,10 @@ public sealed record CompilerManifest(
     public static CompilerManifest Load(string path)
     {
         if (!File.Exists(path))
-            return new CompilerManifest("0.2.0", "Maho.dll");
+            return new CompilerManifest("0.3.0", "Maho.dll");
         string json = File.ReadAllText(path);
         return JsonSerializer.Deserialize(json, MiryoManifestJsonContext.Default.CompilerManifest)
-            ?? new CompilerManifest("0.2.0", "Maho.dll");
+            ?? new CompilerManifest("0.3.0", "Maho.dll");
     }
 
     /// <summary>
@@ -170,5 +170,41 @@ public sealed record CompilerManifest(
         if (!string.IsNullOrEmpty(dir))
             Directory.CreateDirectory(dir);
         File.WriteAllText(path, JsonSerializer.Serialize(this, MiryoManifestJsonContext.Default.CompilerManifest));
+    }
+}
+
+/// <summary>
+/// Eisho runtime root manifest (&lt;eisho_home&gt;/manifest.json) describing active and installed Eisho versions.
+/// </summary>
+public sealed record EishoRootManifest(
+    [property: JsonPropertyName("activeVersion")] string ActiveVersion,
+    [property: JsonPropertyName("installedVersions")] IReadOnlyList<string> InstalledVersions)
+{
+    public static EishoRootManifest Load(string path)
+    {
+        if (!File.Exists(path))
+            return new EishoRootManifest(MahoPaths.DefaultEishoVersion, []);
+        try
+        {
+            string json = File.ReadAllText(path);
+            var parsed = JsonSerializer.Deserialize(json, MiryoManifestJsonContext.Default.EishoRootManifest);
+            if (parsed is null)
+                return new EishoRootManifest(MahoPaths.DefaultEishoVersion, []);
+            return new EishoRootManifest(
+                string.IsNullOrWhiteSpace(parsed.ActiveVersion) ? MahoPaths.DefaultEishoVersion : parsed.ActiveVersion,
+                parsed.InstalledVersions ?? []);
+        }
+        catch (JsonException)
+        {
+            return new EishoRootManifest(MahoPaths.DefaultEishoVersion, []);
+        }
+    }
+
+    public void Save(string path)
+    {
+        string? dir = Path.GetDirectoryName(path);
+        if (!string.IsNullOrEmpty(dir))
+            Directory.CreateDirectory(dir);
+        File.WriteAllText(path, JsonSerializer.Serialize(this, MiryoManifestJsonContext.Default.EishoRootManifest));
     }
 }

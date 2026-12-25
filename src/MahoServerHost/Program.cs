@@ -244,27 +244,21 @@ public static class MahoServerDaemon
                     filesList.Add(new CompilerServerFileResult(request.SourcePaths.Length > 0 ? request.SourcePaths[0] : cacheKey, [], errMsg, false));
 
                 bool wantsEmit = !string.IsNullOrWhiteSpace(request.EmitMetaPath) ||
-                                 !string.IsNullOrWhiteSpace(request.EmitIlPath) ||
-                                 !string.IsNullOrWhiteSpace(request.EmitBundlePath);
+                                 !string.IsNullOrWhiteSpace(request.EmitIlPath);
                 if (wantsEmit && !compilation.HasErrors && resolvedRefs.Errors.Count == 0)
                 {
                     try
                     {
                         string projName = request.ProjectName ?? compilation.ProjectName;
                         var emitOpts = ResolveEishoEmitOptions(request.EmitOptions);
-                        if (!string.IsNullOrWhiteSpace(request.EmitIlPath))
-                            emitOpts = emitOpts with { SplitIl = true };
-                        if (!string.IsNullOrWhiteSpace(request.EmitBundlePath))
-                            emitOpts = emitOpts with { EmitMode = EishoCodec.EishoEmitMode.Bundle };
+                        bool emitIlText = !string.IsNullOrWhiteSpace(request.EmitIlPath);
 
-                        var lowered = Maho.Lowering.Lowerer.Lower(compilation, emitOpts);
+                        var lowered = Maho.Lowering.Lowerer.Lower(compilation, emitOpts, emitIlText);
 
                         if (!string.IsNullOrWhiteSpace(request.EmitMetaPath))
                             WriteEmitArtifact(request.EmitMetaPath, projName, EishoCodec.EishoFormat.MetadataExtension, lowered.MetadataBytes);
-                        if (!string.IsNullOrWhiteSpace(request.EmitIlPath) && lowered.IlBytes is not null)
-                            WriteEmitArtifact(request.EmitIlPath, projName, EishoCodec.EishoFormat.IlExtension, lowered.IlBytes);
-                        if (!string.IsNullOrWhiteSpace(request.EmitBundlePath) && lowered.BundleBytes is not null)
-                            WriteEmitArtifact(request.EmitBundlePath, projName, EishoCodec.EishoFormat.BundleExtension, lowered.BundleBytes);
+                        if (emitIlText && lowered.IlText is not null)
+                            WriteEmitArtifact(request.EmitIlPath!, projName, EishoCodec.EishoFormat.IlExtension, Encoding.UTF8.GetBytes(lowered.IlText));
                     }
                     catch (Exception emitEx)
                     {
@@ -377,7 +371,6 @@ public static class MahoServerDaemon
         {
             "native" => EishoCodec.EishoEmitMode.Native,
             "split" => EishoCodec.EishoEmitMode.Split,
-            "bundle" => EishoCodec.EishoEmitMode.Bundle,
             _ => opts.EmitMode
         };
 
@@ -429,8 +422,6 @@ public static class MahoServerDaemon
             EmbedMeta = (dto.EmbedMeta ?? opts.EmbedMeta) || embedIl,
             EmbedIl = embedIl,
             EmbedDebug = dto.EmbedDebug ?? opts.EmbedDebug,
-            SplitMeta = dto.SplitMeta ?? opts.SplitMeta,
-            SplitIl = dto.SplitIl ?? opts.SplitIl,
             SplitDebug = dto.SplitDebug ?? opts.SplitDebug,
             SplitExtensions = dto.SplitExtensions ?? opts.SplitExtensions,
             IncludeNamespaceIndex = dto.IncludeNamespaceIndex ?? opts.IncludeNamespaceIndex,
