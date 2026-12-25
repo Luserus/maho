@@ -1222,7 +1222,9 @@ internal sealed partial class ExpressionResolutionPass
                             break;
                         }
                     }
-                    else if (!effParamType.IsAssignableFrom(ctorArgTypes[i], context))
+                    else if (!effParamType.IsAssignableFrom(ctorArgTypes[i], context) &&
+                             !(ctorArgTypes[i].SpecialType is ReferenceSemanticType ctorArgRef &&
+                               effParamType.IsAssignableFrom(ctorArgRef.ElementType, context)))
                     {
                         matches = false;
                         break;

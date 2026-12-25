@@ -50,6 +50,10 @@ internal static class Program
                     if (i + 1 >= args.Length) { Console.Error.WriteLine("Missing value for --table."); return 2; }
                     options.TableFilter = args[++i];
                     break;
+                case "-o" or "--output":
+                    if (i + 1 >= args.Length) { Console.Error.WriteLine("Missing value for -o/--output."); return 2; }
+                    outputPath = args[++i];
+                    break;
                 case "--format":
                     if (i + 1 >= args.Length) { Console.Error.WriteLine("Missing value for --format."); return 2; }
                     string fmt = args[++i];
@@ -58,18 +62,16 @@ internal static class Program
                     else { Console.Error.WriteLine($"Unsupported format '{fmt}' (expected 'text' or 'json')."); return 2; }
                     break;
                 default:
-                    if (arg != "-" && arg.StartsWith('-'))
+                    if (arg.StartsWith('-'))
                     {
                         Console.Error.WriteLine($"Unknown option: {arg}");
                         return 2;
                     }
                     if (inputPath is null)
                         inputPath = arg;
-                    else if (outputPath is null)
-                        outputPath = arg;
                     else
                     {
-                        Console.Error.WriteLine($"Unexpected extra argument: {arg}");
+                        Console.Error.WriteLine($"Unexpected extra argument: {arg} (use -o/--output <path> to specify an output file).");
                         return 2;
                     }
                     break;
@@ -149,9 +151,10 @@ internal static class Program
     private static void PrintUsage()
     {
         Console.WriteLine(
-            "Usage: eisho-dump <file> [output|-] [options]\n" +
+            "Usage: eisho-dump <file> [options]\n" +
             "Inspects .eim, .eil, .eib, .eiext, .eipdb, and ELF64/PE32+/Mach-O 64 .eisho.* sections.\n\n" +
             "Options:\n" +
+            "  -o, --output <path|-> Output file path (default: stdout)\n" +
             "  --header              Show file header summary\n" +
             "  --sections            Show section directory\n" +
             "  --table <name|0xID>   Show only the specified table\n" +

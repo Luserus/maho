@@ -971,11 +971,10 @@ public static partial class MiryoCommandLine
                     }
                 }
 
-                TryClean(ws.TargetDirectory);
+                TryClean(ws.BinDirectory);
 
                 foreach (var proj in ws.Projects)
                 {
-                    TryClean(Path.Combine(proj.ProjectDirectory, "target"));
                     TryClean(Path.Combine(proj.ProjectDirectory, "bin"));
                     TryClean(Path.Combine(proj.ProjectDirectory, "obj"));
                 }
@@ -991,7 +990,7 @@ public static partial class MiryoCommandLine
         }
 
         string cleanBaseDir = Directory.Exists(targetDir) ? targetDir : (Path.GetDirectoryName(targetDir) ?? targetDir);
-        string[] cleanTargets = ["target", "bin", "obj"];
+        string[] cleanTargets = ["bin", "obj"];
         int cleanedCount = 0;
 
         foreach (string target in cleanTargets)
@@ -1149,10 +1148,16 @@ public static partial class MiryoCommandLine
         writer.WriteLine("  -p, --project <name>    Build only the specified project and its dependencies");
         writer.WriteLine("  -w, --workspace <name>  Build all projects within a specific nested workspace");
         writer.WriteLine("  --profile <name>        Apply a named profile from .mrws Profiles");
+        writer.WriteLine("  --debug                 Build debug binaries into bin/v<version>/debug/ (default)");
+        writer.WriteLine("  --release               Build release binaries into bin/v<version>/release/");
         writer.WriteLine("  --all                   Build all projects in the workspace");
         writer.WriteLine("  --exclude <name>        Exclude specific projects from being built");
         writer.WriteLine("  -np, --no-project       Compile directory source files without requiring a .mrpr/.mhpr file");
         writer.WriteLine("  --stop-at-il            Compile up to Maho Intermediate Language (IL) and halt");
+        writer.WriteLine("  --emit-meta             Emit Eisho metadata (.eim) into bin/meta/ (or -o/--output)");
+        writer.WriteLine("  --emit-il               Emit Eisho binary IL (.eil) into bin/meta/ (or -o/--output)");
+        writer.WriteLine("  --emit-bundle           Emit portable Eisho bundle (.eib) into bin/meta/ (or -o/--output)");
+        writer.WriteLine("  --emit-ll               Emit LLVM IR (.ll + eirt.ll) into bin/meta/ (or -o/--output, skipping native link)");
         writer.WriteLine("  --check                 Verify syntax and semantics without code generation");
         writer.WriteLine("  --timings               Print detailed per-stage timing breakdown (I/O, lex, parse, passes, IPC)");
         writer.WriteLine("  -o, --output <dir>      Set output directory destination");
@@ -1219,6 +1224,10 @@ public static partial class MiryoCommandLine
         string text = success ? "succeeded" : "failed";
         return success ? FormatSuccess(text, useColors) : FormatFailed(text, useColors);
     }
+
+    /// <summary> Returns the unified bin output subdirectory for a build configuration (e.g. <c>v0.2/debug</c> or <c>v0.2/release</c>). </summary>
+    private static string GetBuildBinSubdir(bool isRelease, string runtimeVersion) =>
+        Path.Combine(MahoPaths.FormatVersionDir(runtimeVersion), isRelease ? "release" : "debug");
 
     /// <summary> Writes a padded pipeline stage label to <paramref name="writer"/> without a trailing newline. </summary>
     private static void StartPipelineStage(TextWriter writer, string stage)

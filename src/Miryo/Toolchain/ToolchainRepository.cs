@@ -900,7 +900,7 @@ public sealed class ToolchainRepository : IToolchainRepository
         {
             foreach (string verDir in Directory.GetDirectories(compilerRoot))
             {
-                string layoutVer = Path.GetFileName(verDir);
+                string layoutVer = MahoPaths.NormalizeVersion(Path.GetFileName(verDir));
                 var cm = CompilerManifest.Load(Path.Combine(verDir, "manifest.json"));
                 packages.Add(new ToolchainIndexPackage(
                     "compiler",
@@ -910,7 +910,7 @@ public sealed class ToolchainRepository : IToolchainRepository
                     null,
                     new Dictionary<string, ToolchainIndexArtifact>
                     {
-                        ["any"] = new ToolchainIndexArtifact(Path.GetRelativePath(rootDir, verDir), null, $"compiler/{layoutVer}")
+                        ["any"] = new ToolchainIndexArtifact(Path.GetRelativePath(rootDir, verDir), null, $"compiler/{MahoPaths.FormatVersionDir(layoutVer)}")
                     }));
             }
         }
@@ -936,7 +936,7 @@ public sealed class ToolchainRepository : IToolchainRepository
         {
             foreach (string verDir in Directory.GetDirectories(toolsRoot))
             {
-                string layoutVer = Path.GetFileName(verDir);
+                string layoutVer = MahoPaths.NormalizeVersion(Path.GetFileName(verDir));
                 var tm = ToolManifest.Load(Path.Combine(verDir, "manifest.json"));
                 string relDir = Path.GetRelativePath(rootDir, verDir);
 
@@ -948,7 +948,7 @@ public sealed class ToolchainRepository : IToolchainRepository
                     ["compiler", "server"],
                     new Dictionary<string, ToolchainIndexArtifact>
                     {
-                        [rid] = new ToolchainIndexArtifact(relDir, null, $"tools/{layoutVer}")
+                        [rid] = new ToolchainIndexArtifact(relDir, null, $"tools/{MahoPaths.FormatVersionDir(layoutVer)}")
                     }));
 
                 foreach (var toolName in new[] { "mahoc", "maho-server" })
@@ -968,7 +968,7 @@ public sealed class ToolchainRepository : IToolchainRepository
                             ["compiler", "server"],
                             new Dictionary<string, ToolchainIndexArtifact>
                             {
-                                [rid] = new ToolchainIndexArtifact(relTarget, null, $"tools/{layoutVer}")
+                                [rid] = new ToolchainIndexArtifact(relTarget, null, $"tools/{MahoPaths.FormatVersionDir(layoutVer)}")
                             }));
                     }
                 }

@@ -37,6 +37,8 @@ internal sealed class LoweringContext
     public MetaToken NeverTypeToken { get; set; } = MetaToken.Null;
     public MetaToken BoolTypeToken { get; set; } = MetaToken.Null;
     public MetaToken I32TypeToken { get; set; } = MetaToken.Null;
+    public MetaToken I64TypeToken { get; set; } = MetaToken.Null;
+    public MetaToken U64TypeToken { get; set; } = MetaToken.Null;
     public MetaToken F64TypeToken { get; set; } = MetaToken.Null;
     public MetaToken StrTypeToken { get; set; } = MetaToken.Null;
     public MetaToken CharTypeToken { get; set; } = MetaToken.Null;

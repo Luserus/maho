@@ -482,6 +482,16 @@ internal sealed partial class IlLowerer
                 }
             case EnumVariantPattern evp:
                 {
+                    if (evp.Kind == EnumVariantKind.Unit &&
+                        evp.TypeQualifier is null &&
+                        res.ResolvedTree.TryGetReference(evp, out var evh) &&
+                        evh.Kind == SymbolKind.Variable)
+                    {
+                        uint slot = s.EnsureVar(bb, evp.Name.ToString() ?? "_", evh);
+                        s.Body.EmitAssignInit(bb, EilPlace.Var(slot), s.ReadPlace(scrutPlace));
+                        RegisterLocalDropIfNeeded(s, bb, slot);
+                        break;
+                    }
                     var vTok = res.ResolvedTree.TryGetReference(evp, out var vh) ? ResolveVariantToken(s.Ctx, vh) : MetaToken.Null;
                     if (evp.SubPatterns is { } subs)
                     {

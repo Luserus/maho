@@ -17,7 +17,22 @@ public struct UInt16 : Addition<UInt16, UInt16>,
                 LessThanOrEqual<Bool, UInt16>,
                 GreaterThan<Bool, UInt16>,
                 GreaterThanOrEqual<Bool, UInt16>,
-                BitwiseNot<UInt16>
+                BitwiseNot<UInt16>,
+               ImplicitCast<Int32>,
+               ImplicitCast<Int64>,
+               ImplicitCast<Int128>,
+               ImplicitCast<NInt>,
+               ImplicitCast<UInt32>,
+               ImplicitCast<UInt64>,
+               ImplicitCast<UInt128>,
+               ImplicitCast<NUInt>,
+               ImplicitCast<Float32>,
+               ImplicitCast<Float64>,
+               ImplicitCast<Float128>,
+               ExplicitCast<Int8>,
+               ExplicitCast<Int16>,
+               ExplicitCast<UInt8>,
+               ExplicitCast<Float16>
 {
     [IntrinsicFunction("UInt16.Add(UInt16, UInt16)")]
     func Addition.Add(this, rhs: UInt16) -> UInt16;
@@ -56,4 +71,50 @@ public struct UInt16 : Addition<UInt16, UInt16>,
 
     [IntrinsicFunction("UInt16.<u16>")]
     public literal u16(v: int);
+
+    [IntrinsicFunction("UInt16.Cast<Int32>()")]
+    func ImplicitCast.ImplicitCast(this&) -> Int32;
+
+    [IntrinsicFunction("UInt16.Cast<Int64>()")]
+    func ImplicitCast.ImplicitCast(this&) -> Int64;
+
+    [IntrinsicFunction("UInt16.Cast<Int128>()")]
+    func ImplicitCast.ImplicitCast(this&) -> Int128;
+
+    [IntrinsicFunction("UInt16.Cast<NInt>()")]
+    func ImplicitCast.ImplicitCast(this&) -> NInt;
+
+    [IntrinsicFunction("UInt16.Cast<UInt32>()")]
+    func ImplicitCast.ImplicitCast(this&) -> UInt32;
+
+    [IntrinsicFunction("UInt16.Cast<UInt64>()")]
+    func ImplicitCast.ImplicitCast(this&) -> UInt64;
+
+    [IntrinsicFunction("UInt16.Cast<UInt128>()")]
+    func ImplicitCast.ImplicitCast(this&) -> UInt128;
+
+    [IntrinsicFunction("UInt16.Cast<NUInt>()")]
+    func ImplicitCast.ImplicitCast(this&) -> NUInt;
+
+    [IntrinsicFunction("UInt16.Cast<Float32>()")]
+    func ImplicitCast.ImplicitCast(this&) -> Float32;
+
+    [IntrinsicFunction("UInt16.Cast<Float64>()")]
+    func ImplicitCast.ImplicitCast(this&) -> Float64;
+
+    [IntrinsicFunction("UInt16.Cast<Float128>()")]
+    func ImplicitCast.ImplicitCast(this&) -> Float128;
+
+    [IntrinsicFunction("UInt16.Cast<Int8>()")]
+    func ExplicitCast.Cast(this&) -> Int8;
+
+    [IntrinsicFunction("UInt16.Cast<Int16>()")]
+    func ExplicitCast.Cast(this&) -> Int16;
+
+    [IntrinsicFunction("UInt16.Cast<UInt8>()")]
+    func ExplicitCast.Cast(this&) -> UInt8;
+
+    [IntrinsicFunction("UInt16.Cast<Float16>()")]
+    func ExplicitCast.Cast(this&) -> Float16;
+
 }

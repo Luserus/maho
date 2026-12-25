@@ -113,17 +113,25 @@ public sealed class EilOperand
 /// <summary>Builds a single EIL function body into the canonical binary <c>#IL</c> encoding.</summary>
 public sealed class EilBodyBuilder
 {
+    /// <summary>Sentinel bit marking temporary slots (<c>%N</c>) during body construction before final remapping.</summary>
+    public const uint TempVarBase = 0x8000_0000u;
+
     private sealed class BlockBuffer
     {
         public readonly List<byte> Bytes = [];
+        public readonly List<(int Offset, uint TempIdx)> TempPatches = [];
         public int InstCount;
         public bool IsTerminated;
     }
 
     private readonly List<BlockBuffer> blocks = [];
+    private BlockBuffer? activeBlock;
+    private bool tempsFinalized;
     public EilBodyFlags Flags { get; set; }
     public ushort ParamCount { get; set; }
     public ushort VarCount { get; set; }
+    public ushort TempCount { get; private set; }
+    public ushort TotalVarCount => checked((ushort)(VarCount + TempCount));
     public int BlockCount => blocks.Count;
     public bool IsBlockTerminated(uint bb) => blocks[(int)bb].IsTerminated;
 
@@ -143,9 +151,24 @@ public sealed class EilBodyBuilder
 
     public ushort AddVar()
     {
+        if (tempsFinalized)
+            throw new InvalidOperationException("Cannot add variables after EIL body has been finalized.");
         ushort id = VarCount;
         VarCount++;
         return id;
+    }
+
+    /// <summary>
+    /// Allocates a temporary local slot (<c>%N</c>) that is stored contiguously after declared variables
+    /// and omitted from top-level <c>var</c> declarations.
+    /// </summary>
+    public uint AddTemp()
+    {
+        if (tempsFinalized)
+            throw new InvalidOperationException("Cannot add temporaries after EIL body has been finalized.");
+        uint idx = TempCount;
+        TempCount++;
+        return TempVarBase | idx;
     }
 
     private BlockBuffer GetBlock(uint bb) => blocks[(int)bb];
@@ -201,13 +224,13 @@ public sealed class EilBodyBuilder
     public void EmitVarLive(uint bb, uint varIdx)
     {
         var b = Begin(bb, EilOpCode.VarLive);
-        VarInt.WriteUInt32(b, varIdx);
+        WriteVarIndex(b, varIdx, activeBlock?.TempPatches);
     }
 
     public void EmitVarDead(uint bb, uint varIdx)
     {
         var b = Begin(bb, EilOpCode.VarDead);
-        VarInt.WriteUInt32(b, varIdx);
+        WriteVarIndex(b, varIdx, activeBlock?.TempPatches);
     }
 
     public void EmitAssignInit(uint bb, EilPlace dst, EilOperand src)
@@ -254,7 +277,7 @@ public sealed class EilBodyBuilder
     public void EmitBorrowEnd(uint bb, uint loanVar)
     {
         var b = Begin(bb, EilOpCode.BorrowEnd);
-        VarInt.WriteUInt32(b, loanVar);
+        WriteVarIndex(b, loanVar, activeBlock?.TempPatches);
     }
 
     public void EmitAddrOf(uint bb, EilPlace dst, EilPlace target, bool isMut)
@@ -276,7 +299,7 @@ public sealed class EilBodyBuilder
     {
         var b = Begin(bb, EilOpCode.DropCond);
         WritePlace(b, place);
-        VarInt.WriteUInt32(b, flagVar);
+        WriteVarIndex(b, flagVar, activeBlock?.TempPatches);
         Flags |= EilBodyFlags.HasHiddenDropFlags;
     }
 
@@ -289,7 +312,7 @@ public sealed class EilBodyBuilder
     public void EmitDropFlagSet(uint bb, uint flagVar, bool isLive)
     {
         var b = Begin(bb, EilOpCode.DropFlagSet);
-        VarInt.WriteUInt32(b, flagVar);
+        WriteVarIndex(b, flagVar, activeBlock?.TempPatches);
         b.Add(isLive ? (byte)1 : (byte)0);
         Flags |= EilBodyFlags.HasHiddenDropFlags;
     }
@@ -419,6 +442,27 @@ public sealed class EilBodyBuilder
         WriteOperand(b, dataPtr);
         WriteToken(b, ownerType);
         WriteToken(b, traitType);
+    }
+
+    public void EmitDynData(uint bb, EilPlace dst, EilOperand fat)
+    {
+        var b = Begin(bb, EilOpCode.DynData);
+        WritePlace(b, dst);
+        WriteOperand(b, fat);
+    }
+
+    public void EmitDynVTable(uint bb, EilPlace dst, EilOperand fat)
+    {
+        var b = Begin(bb, EilOpCode.DynVTable);
+        WritePlace(b, dst);
+        WriteOperand(b, fat);
+    }
+
+    public void EmitOptIsSome(uint bb, EilPlace dst, EilOperand opt)
+    {
+        var b = Begin(bb, EilOpCode.OptIsSome);
+        WritePlace(b, dst);
+        WriteOperand(b, opt);
     }
 
     public void EmitCmpIsNull(uint bb, EilPlace dst, EilOperand value)
@@ -670,14 +714,16 @@ public sealed class EilBodyBuilder
     /// <summary>Serializes header and basic block stream into finalized EIL bytecode bytes.</summary>
     public byte[] ToBytes()
     {
+        FinalizeTemps();
         var outBytes = new List<byte>(EilBodyHeader.ByteSize + blocks.Count * 16);
         var hdr = new EilBodyHeader
         {
             Version = EilBodyHeader.CurrentVersion,
             Flags = Flags,
             ParamCount = ParamCount,
-            VarCount = VarCount,
+            VarCount = TotalVarCount,
             BlockCount = (uint)blocks.Count,
+            TempCount = TempCount,
             Reserved = 0
         };
         Span<byte> hdrBytes = stackalloc byte[EilBodyHeader.ByteSize];
@@ -695,6 +741,7 @@ public sealed class EilBodyBuilder
     /// <summary>Returns the current byte offset of each basic block relative to the start of the serialized body.</summary>
     public uint[] ComputeBlockOffsets()
     {
+        FinalizeTemps();
         var offsets = new uint[blocks.Count];
         uint pos = EilBodyHeader.ByteSize;
         var tmp = new List<byte>(4);
@@ -708,11 +755,44 @@ public sealed class EilBodyBuilder
         return offsets;
     }
 
+    private void FinalizeTemps()
+    {
+        if (tempsFinalized)
+            return;
+        tempsFinalized = true;
+        if (TempCount == 0)
+            return;
+
+        uint tempBase = VarCount;
+        foreach (var blk in blocks)
+        {
+            if (blk.TempPatches.Count == 0)
+                continue;
+
+            var rebuilt = new List<byte>(blk.Bytes.Count);
+            int cursor = 0;
+            foreach (var (offset, tempIdx) in blk.TempPatches)
+            {
+                if (offset > cursor)
+                    rebuilt.AddRange(blk.Bytes.GetRange(cursor, offset - cursor));
+                VarInt.WriteUInt32(rebuilt, tempBase + tempIdx);
+                cursor = offset + 5;
+            }
+            if (cursor < blk.Bytes.Count)
+                rebuilt.AddRange(blk.Bytes.GetRange(cursor, blk.Bytes.Count - cursor));
+
+            blk.Bytes.Clear();
+            blk.Bytes.AddRange(rebuilt);
+            blk.TempPatches.Clear();
+        }
+    }
+
     private void EmitOpOnly(uint bb, EilOpCode op) => _ = Begin(bb, op);
 
     private List<byte> Begin(uint bb, EilOpCode op)
     {
         var blk = GetBlock(bb);
+        activeBlock = blk;
         blk.InstCount++;
         blk.Bytes.Add((byte)op);
         if (EilOpCodeInfo.IsTerminator(op))
@@ -720,14 +800,14 @@ public sealed class EilBodyBuilder
         return blk.Bytes;
     }
 
-    private static void WriteArgs(List<byte> b, IReadOnlyList<EilOperand> args)
+    private void WriteArgs(List<byte> b, IReadOnlyList<EilOperand> args)
     {
         VarInt.WriteUInt32(b, (uint)args.Count);
         for (int i = 0; i < args.Count; i++)
             WriteOperand(b, args[i]);
     }
 
-    internal static void WritePlace(List<byte> b, EilPlace place)
+    private void WritePlace(List<byte> b, EilPlace place)
     {
         var projs = place.Projections ?? [];
         int count = projs.Length;
@@ -737,7 +817,7 @@ public sealed class EilBodyBuilder
             VarInt.WriteUInt32(b, (uint)count);
 
         if (place.RootKind == EilPlaceRootKind.Var)
-            VarInt.WriteUInt32(b, place.VarIndex);
+            WriteVarIndex(b, place.VarIndex, activeBlock?.TempPatches);
         else
             WriteToken(b, place.GlobalToken);
 
@@ -778,7 +858,7 @@ public sealed class EilBodyBuilder
         }
     }
 
-    internal static void WriteOperand(List<byte> b, EilOperand op)
+    private void WriteOperand(List<byte> b, EilOperand op)
     {
         b.Add((byte)op.Kind);
         switch (op.Kind)
@@ -796,6 +876,23 @@ public sealed class EilBodyBuilder
                 WriteConst(b, op.Const);
                 break;
         }
+    }
+
+    private static void WriteVarIndex(List<byte> b, uint varIndex, List<(int Offset, uint TempIdx)>? tempPatches)
+    {
+        if ((varIndex & TempVarBase) != 0)
+        {
+            if (tempPatches is null)
+                throw new InvalidOperationException("Temporary variable emitted outside an active basic block.");
+            tempPatches.Add((b.Count, varIndex & ~TempVarBase));
+            b.Add(0);
+            b.Add(0);
+            b.Add(0);
+            b.Add(0);
+            b.Add(0);
+            return;
+        }
+        VarInt.WriteUInt32(b, varIndex);
     }
 
     internal static void WriteConst(List<byte> b, EilConst c)

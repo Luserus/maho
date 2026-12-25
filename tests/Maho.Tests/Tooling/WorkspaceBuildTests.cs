@@ -17,7 +17,7 @@ public sealed class WorkspaceBuildTests
             ];
             Default : [ "Cli" ];
             Exclude : [ "samples/Broken" ];
-            TargetDirectory : "build/out";
+            BinDirectory : "build/bin";
             Shared : {
                 GlobalAliases : {
                     Int : "Std.Int32",
@@ -38,7 +38,7 @@ public sealed class WorkspaceBuildTests
         Assert.Equal("Cli", config.Default[0]);
         Assert.Single(config.Exclude);
         Assert.Equal("samples/Broken", config.Exclude[0]);
-        Assert.Equal("build/out", config.TargetDirectory);
+        Assert.Equal("build/bin", config.BinDirectory);
         Assert.NotNull(config.Shared);
         Assert.True(config.Shared!.GlobalUnsafeEnabled);
         Assert.Equal(2, config.Shared.GlobalAliases.Count);
@@ -109,7 +109,7 @@ public sealed class WorkspaceBuildTests
             Assert.Equal(2, ws.Projects.Count);
             Assert.NotNull(ws.DependencyGraph.FindProject("Core"));
             Assert.NotNull(ws.DependencyGraph.FindProject("App"));
-            Assert.Equal(Path.Combine(tempDir, "target"), ws.TargetDirectory);
+            Assert.Equal(Path.Combine(tempDir, "bin"), ws.BinDirectory);
         }
         finally
         {
@@ -425,7 +425,7 @@ public sealed class WorkspaceBuildTests
             File.WriteAllText(Path.Combine(projDir, "A.mh"), "public struct A;");
 
             // Create fake build directories
-            Directory.CreateDirectory(Path.Combine(tempDir, "target"));
+            Directory.CreateDirectory(Path.Combine(tempDir, "bin"));
             Directory.CreateDirectory(Path.Combine(projDir, "bin"));
             Directory.CreateDirectory(Path.Combine(projDir, "obj"));
 
@@ -440,7 +440,7 @@ public sealed class WorkspaceBuildTests
             int exitCode = MiryoCommandLine.Run(["clean", wsFile], swOut, swErr);
 
             Assert.Equal(0, exitCode);
-            Assert.False(Directory.Exists(Path.Combine(tempDir, "target")));
+            Assert.False(Directory.Exists(Path.Combine(tempDir, "bin")));
             Assert.False(Directory.Exists(Path.Combine(projDir, "bin")));
             Assert.False(Directory.Exists(Path.Combine(projDir, "obj")));
             Assert.Contains("cleaned 3 build artifact directories", swOut.ToString());
@@ -659,7 +659,7 @@ public sealed class WorkspaceBuildTests
             int exitCode = MiryoCommandLine.Run(["run", wsFile], swOut, swErr);
 
             Assert.Equal(1, exitCode);
-            Assert.Contains("workspace 'MultiWs' contains multiple projects. Specify which project to run using '-p <project_name>'", swErr.ToString());
+            Assert.Contains("workspace 'MultiWs' contains multiple executable projects (P1, P2). Specify which project to run using '-p <project_name>'", swErr.ToString());
         }
         finally
         {
@@ -685,7 +685,6 @@ public sealed class WorkspaceBuildTests
             GlobalUnsafeEnabled: false
             WarningsAsErrors: true
             Optimization: "O2"
-            TargetDirectory: "target"
             BinDirectory: "../../bin"
             References: [
                 "../Log/Log.mhpr",

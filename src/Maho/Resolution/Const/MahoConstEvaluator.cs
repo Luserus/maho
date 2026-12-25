@@ -372,6 +372,7 @@ internal sealed class ConstVal
 internal sealed partial class MahoConstEvaluator : IProcMacroEvaluator
 {
     private readonly ResolutionContext context;
+    private ResolutionContext activeContext;
     private DiagnosticsManager diagnostics;
     private MacroExpander? activeExpander;
     private readonly int maxSteps;
@@ -456,6 +457,7 @@ internal sealed partial class MahoConstEvaluator : IProcMacroEvaluator
         bool reportErrors = true)
     {
         this.context = context;
+        this.activeContext = context;
         this.diagnostics = diagnostics ?? context.Diagnostics;
         this.activeExpander = activeExpander;
         this.maxSteps = maxSteps;
@@ -500,30 +502,39 @@ internal sealed partial class MahoConstEvaluator : IProcMacroEvaluator
             activeOrigin = origin;
             currentSource = procMacro.GetSource() ?? callSource;
 
-            var resolvedSymbol = FindProcMacroSymbol(procMacro);
-            var effectiveDecl = resolvedSymbol?.Syntax ?? procMacro;
-            currentSource = effectiveDecl.GetSource() ?? callSource;
-            var env = new EvalEnv();
+            var (resolvedSymbol, ownerCtx) = FindProcMacroSymbolWithContext(procMacro);
+            var prevActiveContext = activeContext;
+            activeContext = ownerCtx;
+            try
+            {
+                var effectiveDecl = resolvedSymbol?.Syntax ?? procMacro;
+                currentSource = effectiveDecl.GetSource() ?? callSource;
+                var env = new EvalEnv();
 
-            if (effectiveDecl.MacroKind == ProcMacroKind.Attribute && effectiveDecl.Parameters.Count == 1 && arguments.Count == 2)
-            {
-                BindProcParam(env, effectiveDecl, resolvedSymbol, 0, arguments[1]);
-            }
-            else
-            {
-                for (int i = 0; i < effectiveDecl.Parameters.Count; i++)
+                if (effectiveDecl.MacroKind == ProcMacroKind.Attribute && effectiveDecl.Parameters.Count == 1 && arguments.Count == 2)
                 {
-                    var argTokens = i < arguments.Count ? arguments[i] : TokenStream.Empty;
-                    BindProcParam(env, effectiveDecl, resolvedSymbol, i, argTokens);
+                    BindProcParam(env, effectiveDecl, resolvedSymbol, 0, arguments[1]);
                 }
+                else
+                {
+                    for (int i = 0; i < effectiveDecl.Parameters.Count; i++)
+                    {
+                        var argTokens = i < arguments.Count ? arguments[i] : TokenStream.Empty;
+                        BindProcParam(env, effectiveDecl, resolvedSymbol, i, argTokens);
+                    }
+                }
+
+                ConstVal result = EvaluateBody(effectiveDecl.Body, env);
+                if (aborted)
+                    return null;
+
+                var unwrapped = result.Deref();
+                return unwrapped.Kind == ConstValKind.TokenStream ? unwrapped.Tokens : null;
             }
-
-            ConstVal result = EvaluateBody(effectiveDecl.Body, env);
-            if (aborted)
-                return null;
-
-            var unwrapped = result.Deref();
-            return unwrapped.Kind == ConstValKind.TokenStream ? unwrapped.Tokens : null;
+            finally
+            {
+                activeContext = prevActiveContext;
+            }
         }
         finally
         {
@@ -532,19 +543,19 @@ internal sealed partial class MahoConstEvaluator : IProcMacroEvaluator
     }
 
     /// <summary> Resolves the <see cref="ProcMacroSymbol"/> matching a procedural macro AST declaration across current and referenced projects. </summary>
-    private ProcMacroSymbol? FindProcMacroSymbol(ProcMacroDeclaration decl)
+    private (ProcMacroSymbol? Symbol, ResolutionContext Owner) FindProcMacroSymbolWithContext(ProcMacroDeclaration decl)
     {
         foreach (var sym in context.ProcMacroSymbols)
         {
             if (ReferenceEquals(sym.Syntax, decl))
-                return sym;
+                return (sym, context);
         }
         foreach (var proj in context.ReferencedProjects)
         {
             foreach (var sym in proj.ProcMacroSymbols)
             {
                 if (ReferenceEquals(sym.Syntax, decl))
-                    return sym;
+                    return (sym, proj);
             }
         }
         // Phase-1 re-parsed syntax trees allocate fresh ProcMacroDeclaration instances with identical kind/name/span.
@@ -554,9 +565,20 @@ internal sealed partial class MahoConstEvaluator : IProcMacroEvaluator
                 sym.Syntax.Name.Span.Start == decl.Name.Span.Start &&
                 sym.Syntax.Name.Span.Length == decl.Name.Span.Length &&
                 sym.Name.MatchesText(decl.Name.AsSpan()))
-                return sym;
+                return (sym, context);
         }
-        return null;
+        foreach (var proj in context.ReferencedProjects)
+        {
+            foreach (var sym in proj.ProcMacroSymbols)
+            {
+                if (sym.MacroKind == decl.MacroKind &&
+                    sym.Syntax.Name.Span.Start == decl.Name.Span.Start &&
+                    sym.Syntax.Name.Span.Length == decl.Name.Span.Length &&
+                    sym.Name.MatchesText(decl.Name.AsSpan()))
+                    return (sym, proj);
+            }
+        }
+        return (null, context);
     }
 
     /// <summary> Binds one procedural macro parameter in <paramref name="env"/> as a <c>TokenStream</c> cell. </summary>
@@ -809,14 +831,14 @@ internal sealed partial class MahoConstEvaluator : IProcMacroEvaluator
             return env.FindThisCell() is { } tc ? tc.Value : ConstVal.NoneVal;
 
         string varName = named.Identifier.Value;
-        context.ResolvedTree.TryGetReference(named, out var handle);
+        activeContext.ResolvedTree.TryGetReference(named, out var handle);
 
         if (env.TryGetCell(handle, varName, out var cell))
             return cell.Value;
 
         if (handle != default)
         {
-            var sym = context.GetSymbol(handle);
+            var sym = activeContext.GetSymbol(handle);
             switch (sym)
             {
                 case ConstantSymbol constSym:
@@ -859,7 +881,7 @@ internal sealed partial class MahoConstEvaluator : IProcMacroEvaluator
                     if (named.Identifier.MatchingKind is MatchingKeywordKind.This)
                         return env.FindThisCell();
 
-                    context.ResolvedTree.TryGetReference(named, out var handle);
+                    activeContext.ResolvedTree.TryGetReference(named, out var handle);
                     return env.TryGetCell(handle, named.Identifier.Value, out var cell) ? cell : null;
                 }
 
@@ -1320,7 +1342,7 @@ internal sealed partial class MahoConstEvaluator : IProcMacroEvaluator
         {
             var iv = EvalExpr(init.Initializer, ifScope, out flow).Deref();
             if (aborted || flow != FlowControl.None) return iv;
-            var h = context.ResolvedTree.TryGetReference(decl, out var symH) ? symH : default;
+            var h = activeContext.ResolvedTree.TryGetReference(decl, out var symH) ? symH : default;
             ifScope.SetBinding(h, decl.Declarator.Identifier.ToString() ?? "", new ConstCell(iv));
         }
 
@@ -1345,7 +1367,7 @@ internal sealed partial class MahoConstEvaluator : IProcMacroEvaluator
         {
             var iv = EvalExpr(init.Initializer, loopScope, out flow).Deref();
             if (aborted || flow != FlowControl.None) return iv;
-            var h = context.ResolvedTree.TryGetReference(decl, out var symH) ? symH : default;
+            var h = activeContext.ResolvedTree.TryGetReference(decl, out var symH) ? symH : default;
             loopScope.SetBinding(h, decl.Declarator.Identifier.ToString() ?? "", new ConstCell(iv));
         }
 
@@ -1571,9 +1593,9 @@ internal sealed partial class MahoConstEvaluator : IProcMacroEvaluator
             return ConstVal.NoneVal;
         }
 
-        if (context.ResolvedTree.TryGetReference(access, out var memHandle))
+        if (activeContext.ResolvedTree.TryGetReference(access, out var memHandle))
         {
-            var memSym = context.GetSymbol(memHandle);
+            var memSym = activeContext.GetSymbol(memHandle);
             if (memSym is FieldSymbol fs && fs.Flags.HasFlag(VariableFlags.Const) && fs.Syntax?.Declarator.Initializer?.Initializer is { } fi)
                 return EvalExpr(fi, new EvalEnv(), out flow).Deref();
             if (memSym is PropertySymbol ps && (ps.IntrinsicConstSignature is not null || ps.IntrinsicSignature is not null || ps.Syntax is not null))
@@ -1773,12 +1795,12 @@ internal sealed partial class MahoConstEvaluator : IProcMacroEvaluator
             return EvalBuiltInConstLiteralMethod(builtinAccess, env, out flow);
         }
 
-        if (context.ResolvedTree.TryGetReference(call, out var callHandle))
-            calleeSym = context.GetSymbol(callHandle);
-        else if (call.Callee is MemberAccessExpression ma && context.ResolvedTree.TryGetReference(ma, out var maHandle))
-            calleeSym = context.GetSymbol(maHandle);
-        else if (call.Callee is NamedExpression && context.ResolvedTree.TryGetReference(call.Callee, out var neHandle))
-            calleeSym = context.GetSymbol(neHandle);
+        if (activeContext.ResolvedTree.TryGetReference(call, out var callHandle))
+            calleeSym = activeContext.GetSymbol(callHandle);
+        else if (call.Callee is MemberAccessExpression ma && activeContext.ResolvedTree.TryGetReference(ma, out var maHandle))
+            calleeSym = activeContext.GetSymbol(maHandle);
+        else if (call.Callee is NamedExpression && activeContext.ResolvedTree.TryGetReference(call.Callee, out var neHandle))
+            calleeSym = activeContext.GetSymbol(neHandle);
 
         if (calleeSym is null && call.Callee is MemberAccessExpression fallbackBuiltinAccess)
         {

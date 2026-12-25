@@ -1,7 +1,6 @@
 using System.Collections.Generic;
 using EishoCodec.IL;
 using Maho.Resolution;
-using Maho.Resolution.Ownership;
 
 namespace Maho.Lowering.IL;
 
@@ -32,7 +31,7 @@ internal sealed partial class IlLowerer
         uint? dropFlagVar = null;
         if (s.Scopes.Count > 1)
         {
-            uint df = s.AllocTemp(bb);
+            uint df = s.AllocLocal(bb);
             s.Body.EmitDropFlagSet(bb, df, isLive: true);
             dropFlagVar = df;
         }

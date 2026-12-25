@@ -182,7 +182,12 @@ internal sealed class MetadataLowerer
         // Group children by owner for strictly monotonic sentinel ranges.
         var orderedExtensions = res.ExtensionSymbols.OrderBy(e => e.ID.Value).ToList();
         for (int i = 0; i < orderedExtensions.Count; i++)
+        {
             ctx.SymbolTokens[ResolutionContext.GetHandle(orderedExtensions[i])] = MetaToken.Make(TableId.ExtensionDef, (uint)i);
+            var extGps = orderedExtensions[i].GenericParameters;
+            for (int j = 0; j < extGps.Count; j++)
+                ctx.GenericParamIndices[extGps[j]] = (uint)j;
+        }
         var fieldsByType = GroupByParent(res.FieldSymbols, f => f.Parent);
         var fieldsByVariant = new Dictionary<SymbolHandle, List<FieldSymbol>>();
         foreach (var f in res.FieldSymbols)
@@ -372,10 +377,28 @@ internal sealed class MetadataLowerer
             uint firstVariant = (uint)b.VariantDefs.Count;
             if (variantsByType.TryGetValue(th, out var vs))
             {
+                int nextEnumDisc = 0;
                 foreach (var v in vs)
                 {
                     if (v is EnumVariantSymbol ev)
                     {
+                        if (ev.ExplicitValue is LiteralExpression lit &&
+                            int.TryParse(lit.ValueWithoutSuffix.Replace("_", ""), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out int explicitDisc))
+                        {
+                            ev.DiscriminantValue = explicitDisc;
+                            nextEnumDisc = explicitDisc + 1;
+                        }
+                        else if (ev.ExplicitValue is UnaryExpression { OperatorToken.Kind: TokenKind.Minus, Operand: LiteralExpression negLit } &&
+                            int.TryParse(negLit.ValueWithoutSuffix.Replace("_", ""), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out int negDisc))
+                        {
+                            ev.DiscriminantValue = -negDisc;
+                            nextEnumDisc = -negDisc + 1;
+                        }
+                        else
+                        {
+                            ev.DiscriminantValue = nextEnumDisc++;
+                        }
+
                         uint payload = 0;
                         ushort memberCount = 0;
                         if (ev.VariantKind == MahoVariantKind.Tuple)
@@ -488,6 +511,8 @@ internal sealed class MetadataLowerer
                 else if (opId == EilIntrinsicOps.TypeNever) ctx.NeverTypeToken = typeTok;
                 else if (opId == EilIntrinsicOps.TypeBool) ctx.BoolTypeToken = typeTok;
                 else if (opId == EilIntrinsicOps.TypeI32) ctx.I32TypeToken = typeTok;
+                else if (opId == EilIntrinsicOps.TypeI64) ctx.I64TypeToken = typeTok;
+                else if (opId == EilIntrinsicOps.TypeU64) ctx.U64TypeToken = typeTok;
                 else if (opId == EilIntrinsicOps.TypeF64) ctx.F64TypeToken = typeTok;
                 else if (opId == EilIntrinsicOps.TypeStr) ctx.StrTypeToken = typeTok;
                 else if (opId == EilIntrinsicOps.TypeChar) ctx.CharTypeToken = typeTok;
@@ -566,6 +591,8 @@ internal sealed class MetadataLowerer
         ctx.NeverTypeToken = EnsureIntrinsicType(ctx.NeverTypeToken, IntrinsicTypeKind.Never);
         ctx.BoolTypeToken = EnsureIntrinsicType(ctx.BoolTypeToken, IntrinsicTypeKind.Bool);
         ctx.I32TypeToken = EnsureIntrinsicType(ctx.I32TypeToken, IntrinsicTypeKind.Int32);
+        ctx.I64TypeToken = EnsureIntrinsicType(ctx.I64TypeToken, IntrinsicTypeKind.Int64);
+        ctx.U64TypeToken = EnsureIntrinsicType(ctx.U64TypeToken, IntrinsicTypeKind.UInt64);
         ctx.F64TypeToken = EnsureIntrinsicType(ctx.F64TypeToken, IntrinsicTypeKind.Float64);
         ctx.StrTypeToken = EnsureIntrinsicType(ctx.StrTypeToken, IntrinsicTypeKind.Str);
         ctx.CharTypeToken = EnsureIntrinsicType(ctx.CharTypeToken, IntrinsicTypeKind.Char);
@@ -709,10 +736,11 @@ internal sealed class MetadataLowerer
 
             if (eishoFlags.HasFlag(EishoCodec.FuncFlags.Extern))
             {
+                string? importLib = TryExtractImportLibrary(fn);
                 b.ExternImports.Add(new ExternImportRow
                 {
                     FuncToken = funcTok,
-                    LibraryNameStr = 0,
+                    LibraryNameStr = importLib is not null ? b.Strings.Add(importLib) : 0,
                     ExportNameStr = b.Strings.Add(fn.Name.Text),
                     CallingConvention = callingConv,
                     Flags = 0
@@ -759,7 +787,8 @@ internal sealed class MetadataLowerer
                         eFlags |= EishoCodec.FuncFlags.HasBody;
 
                     uint firstParam = (uint)b.ParamDefs.Count;
-                    if (!rawFlags.HasFlag(FunctionFlags.Static) && prop.Parent is { } recvOwner)
+                    bool isStaticAccessor = rawFlags.HasFlag(FunctionFlags.Static) || prop.Flags.HasFlag(FunctionFlags.Static);
+                    if (!isStaticAccessor && prop.Parent is { } recvOwner)
                     {
                         var recvType = TypeRef.Reference(TypeRef.Resolved(recvOwner), isSetter);
                         b.ParamDefs.Add(new ParamDefRow
@@ -779,6 +808,27 @@ internal sealed class MetadataLowerer
                         });
                     }
 
+                    var accSigEnc = new TypeSignatureEncoder();
+                    var accParamWriters = new List<Action<TypeSignatureEncoder>>();
+                    if (!isStaticAccessor && prop.Parent is { } recvOwnerSig)
+                    {
+                        var recvTypeSig = TypeRef.Reference(TypeRef.Resolved(recvOwnerSig), isSetter);
+                        accParamWriters.Add(e => WriteType(ctx, e, recvTypeSig, isMethod: true));
+                    }
+                    if (isSetter)
+                        accParamWriters.Add(e => WriteType(ctx, e, prop.Type, isMethod: true));
+                    accSigEnc.Function(
+                        EishoCallingConv.Default,
+                        accParamWriters,
+                        ret =>
+                        {
+                            if (isSetter)
+                                ret.Tuple([]);
+                            else
+                                WriteType(ctx, ret, prop.Type, isMethod: true);
+                        });
+                    uint accSigBlob = b.Blobs.Add(accSigEnc.ToBytes());
+
                     string mangled = isSetter
                         ? EilMangler.MangleSetter(ownerPath, prop.Name.Text)
                         : EilMangler.MangleGetter(ownerPath, prop.Name.Text);
@@ -787,7 +837,7 @@ internal sealed class MetadataLowerer
                         NameStr = b.Strings.Add(mangled),
                         Owner = ownerTok,
                         PackedFlags = FuncDefRow.Pack(eFlags, EishoSpecialFunc.None, EishoCallingConv.Default, 0),
-                        SignatureBlob = EncodeType(ctx, prop.Type, isMethod: true),
+                        SignatureBlob = accSigBlob,
                         FirstGenericParam = (uint)b.GenericParamDefs.Count,
                         FirstParam = firstParam,
                         BodyRow = EishoFormat.NoneIndex
@@ -798,6 +848,37 @@ internal sealed class MetadataLowerer
                 }
             }
             ctx.PropertyAccessors[propHandle] = (getterTok, setterTok);
+        }
+
+        // Synthesize a ModuleInit FuncDef when a module has static field initializers but no explicit ModuleInit.
+        if (ctx.ModuleInitFuncToken.IsNull)
+        {
+            bool hasStaticInit = false;
+            foreach (var f in res.FieldSymbols)
+            {
+                if (f.Flags.HasFlag(VariableFlags.Static) &&
+                    f.Syntax?.Declarator.Initializer is not null &&
+                    !(f.Parent is { } fp && res.GetTypeSymbol(fp) is { GenericParameters.Count: > 0 }))
+                {
+                    hasStaticInit = true;
+                    break;
+                }
+            }
+            if (hasStaticInit)
+            {
+                var unitSigEnc = new TypeSignatureEncoder();
+                unitSigEnc.Function(EishoCallingConv.Default, [], r => r.Tuple([]));
+                ctx.ModuleInitFuncToken = b.FuncDefs.Add(new FuncDefRow
+                {
+                    NameStr = b.Strings.Add("<ModuleInit>"),
+                    Owner = MetaToken.Null,
+                    PackedFlags = FuncDefRow.Pack(EishoCodec.FuncFlags.Static | EishoCodec.FuncFlags.HasBody, EishoSpecialFunc.ModuleInit, EishoCallingConv.Default, 0),
+                    SignatureBlob = b.Blobs.Add(unitSigEnc.ToBytes()),
+                    FirstGenericParam = (uint)b.GenericParamDefs.Count,
+                    FirstParam = (uint)b.ParamDefs.Count,
+                    BodyRow = EishoFormat.NoneIndex
+                });
+            }
         }
 
         b.FuncDefs.SetSentinel(new FuncDefRow
@@ -1191,6 +1272,40 @@ internal sealed class MetadataLowerer
         });
     }
 
+    private static string? TryExtractImportLibrary(Symbol fn)
+    {
+        var attrLists = fn switch
+        {
+            FunctionSymbol fs => fs.Syntax?.Attributes,
+            MethodSymbol ms => ms.Syntax?.Attributes,
+            _ => null
+        };
+        if (attrLists is null)
+            return null;
+
+        for (int i = 0; i < attrLists.Count; i++)
+        {
+            var attrs = attrLists[i].Attributes;
+            for (int j = 0; j < attrs.Count; j++)
+            {
+                var app = attrs[j];
+                string name = app.Name.ToString() ?? string.Empty;
+                int dot = name.LastIndexOf('.');
+                if (dot >= 0) name = name[(dot + 1)..];
+                if (!string.Equals(name, "Import", StringComparison.Ordinal))
+                    continue;
+                if (app.Arguments.Count > 0 && app.Arguments[0] is LiteralExpression lit)
+                {
+                    string raw = lit.ValueWithoutSuffix;
+                    if (raw.Length >= 2 && raw[0] == '"' && raw[^1] == '"')
+                        return raw[1..^1];
+                    return raw;
+                }
+            }
+        }
+        return null;
+    }
+
     private static uint EncodeAttributeApplication(LoweringContext ctx, AttributeApplication app)
     {
         var b = ctx.Builder;
@@ -1201,7 +1316,7 @@ internal sealed class MetadataLowerer
             {
                 posArgs.Add(lit.Literal.Kind switch
                 {
-                    TokenKind.String => AttrTypedValue.FromStr(b.UserStrings.Add(lit.Literal.Value.Trim('"'))),
+                    TokenKind.String => AttrTypedValue.FromStr(b.UserStrings.Add(Maho.Resolution.Macros.MacroExpander.UnquoteStringLiteral(lit.Literal.Value))),
                     TokenKind.Integer when int.TryParse(lit.ValueWithoutSuffix, out int iv) => AttrTypedValue.FromI32(iv),
                     TokenKind.Float when double.TryParse(lit.ValueWithoutSuffix, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double dv) => AttrTypedValue.FromF64(dv),
                     _ when lit.Literal.Value == "true" => AttrTypedValue.FromBool(true),
@@ -1310,6 +1425,32 @@ internal sealed class MetadataLowerer
             GenericArity = (ushort)sym.Name.Arity
         });
         ctx.ExternalMemberRefs[handle] = refTok;
+        return refTok;
+    }
+
+    internal static MetaToken ResolvePropertyAccessorToken(LoweringContext ctx, SymbolHandle propHandle, bool isSetter)
+    {
+        if (ctx.PropertyAccessors.TryGetValue(propHandle, out var accs))
+            return isSetter ? accs.Setter : accs.Getter;
+
+        var prop = ctx.Resolution.GetPropertySymbol(propHandle);
+        if (prop is null)
+            return MetaToken.Null;
+
+        var ownerTok = prop.Parent is { } ph ? ResolveOwnerToken(ctx, ph) : MetaToken.Null;
+        string[] ownerPath = BuildOwnerPath(ctx.Resolution, prop.Parent);
+        string mangled = isSetter
+            ? EilMangler.MangleSetter(ownerPath, prop.Name.Text)
+            : EilMangler.MangleGetter(ownerPath, prop.Name.Text);
+        var refTok = ctx.Builder.MemberRefs.Add(new MemberRefRow
+        {
+            Parent = ownerTok,
+            NameStr = ctx.Builder.Strings.Add(mangled),
+            SignatureBlob = prop.Type.IsResolved ? EncodeType(ctx, prop.Type, isMethod: true) : 0,
+            TargetKind = (ushort)TableId.FuncDef
+        });
+        var prev = ctx.PropertyAccessors.TryGetValue(propHandle, out var existing) ? existing : (Getter: MetaToken.Null, Setter: MetaToken.Null);
+        ctx.PropertyAccessors[propHandle] = isSetter ? (prev.Getter, refTok) : (refTok, prev.Setter);
         return refTok;
     }
 
@@ -1452,6 +1593,8 @@ internal sealed class MetadataLowerer
             return tr;
         if (ctx.ExternalMemberRefs.TryGetValue(handle, out var mr))
             return mr;
+        if (ctx.Resolution.GetTypeSymbol(handle) is not null)
+            return GetOrCreateTypeToken(ctx, handle);
         if (handle.ProjectId != 0 && handle.ProjectId != ctx.Resolution.ProjectId)
             return GetOrCreateTypeToken(ctx, handle);
         return MetaToken.Null;

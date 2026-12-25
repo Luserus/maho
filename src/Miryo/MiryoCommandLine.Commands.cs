@@ -253,31 +253,21 @@ public static partial class MiryoCommandLine
 
         if (checkOnly)
             mahocArgs.Add("--check");
-        else if (emitIlPath is not null)
-        {
-            mahocArgs.Add("--emit-il");
-            mahocArgs.Add(emitIlPath);
-        }
-        else if (stopAtIl)
+        else if (emitIlPath is not null || stopAtIl)
             mahocArgs.Add("--emit-il");
 
         if (emitMetaPath is not null)
-        {
             mahocArgs.Add("--emit-meta");
-            mahocArgs.Add(emitMetaPath);
-        }
 
         if (emitBundlePath is not null)
-        {
             mahocArgs.Add("--emit-bundle");
-            mahocArgs.Add(emitBundlePath);
-        }
 
         if (showTimings)
             mahocArgs.Add("--profile");
 
+        string effectiveOutputDir = emitBundlePath ?? emitIlPath ?? emitMetaPath ?? outputDir;
         mahocArgs.Add("-o");
-        mahocArgs.Add(outputDir);
+        mahocArgs.Add(effectiveOutputDir);
 
         AppendProjectCompilerArgs(mahocArgs, project, compiledKeysByProjectFile, knownProjects);
         mahocArgs.Add("--source-paths-stdin");
@@ -498,6 +488,9 @@ public static partial class MiryoCommandLine
 
         string? targetPath = null;
         string? projectArg = null;
+        string? profileArg = null;
+        string? outputDir = null;
+        bool? explicitRelease = null;
 
         for (int i = 0; i < buildArgs.Length; i++)
         {
@@ -510,11 +503,43 @@ public static partial class MiryoCommandLine
             {
                 projectArg = buildArgs[i][(buildArgs[i].IndexOf('=') + 1)..];
             }
+            else if (buildArgs[i] == "--profile" && i + 1 < buildArgs.Length)
+            {
+                profileArg = buildArgs[i + 1];
+                i++;
+            }
+            else if (buildArgs[i].StartsWith("--profile=", StringComparison.OrdinalIgnoreCase))
+            {
+                profileArg = buildArgs[i][(buildArgs[i].IndexOf('=') + 1)..];
+            }
+            else if ((buildArgs[i] == "-o" || buildArgs[i] == "--output") && i + 1 < buildArgs.Length)
+            {
+                outputDir = buildArgs[i + 1];
+                i++;
+            }
+            else if (buildArgs[i] == "--release")
+            {
+                explicitRelease = true;
+            }
+            else if (buildArgs[i] == "--debug")
+            {
+                explicitRelease = false;
+            }
             else if (!buildArgs[i].StartsWith('-') && targetPath is null)
             {
                 targetPath = buildArgs[i];
             }
         }
+
+        bool isRelease = explicitRelease ?? string.Equals(profileArg, "release", StringComparison.OrdinalIgnoreCase);
+        bool hasExplicitCliVersion = invocation is not null &&
+            (invocation.Properties.ContainsKey("v") || invocation.Properties.ContainsKey("version"));
+        string defaultRuntimeVer = hasExplicitCliVersion
+            ? invocation!.TargetVersion
+            : (toolchain?.ActiveVersion ?? ToolchainVersion);
+
+        MahoProject? runProject = null;
+        MiryoWorkspace? runWorkspace = null;
 
         targetPath ??= Directory.GetCurrentDirectory();
         if (Directory.Exists(targetPath) || File.Exists(targetPath))
@@ -525,7 +550,8 @@ public static partial class MiryoCommandLine
                 MiryoWorkspace ws;
                 try
                 {
-                    ws = MiryoBuildSystem.LoadWorkspace(wsInfo.FilePath);
+                    ws = MiryoBuildSystem.LoadWorkspace(wsInfo.FilePath, profileArg);
+                    runWorkspace = ws;
                 }
                 catch (Exception ex)
                 {
@@ -545,11 +571,38 @@ public static partial class MiryoCommandLine
                     }
                     else
                     {
-                        stderr.WriteLine($"{FormatError("error", useColors)}: workspace '{ws.Name}' contains multiple projects. Specify which project to run using '-p <project_name>'.");
-                        return 1;
+                        var binProjects = ws.Projects.Where(p => p.OutputType == MahoOutputType.Bin).ToList();
+                        if (binProjects.Count == 1)
+                        {
+                            projectArg = binProjects[0].ProjectName;
+                        }
+                        else if (binProjects.Count == 0)
+                        {
+                            stderr.WriteLine($"{FormatError("error", useColors)}: workspace '{ws.Name}' contains no executable ('OutputType: bin') projects to run.");
+                            return 1;
+                        }
+                        else
+                        {
+                            stderr.WriteLine($"{FormatError("error", useColors)}: workspace '{ws.Name}' contains multiple executable projects ({string.Join(", ", binProjects.Select(p => p.ProjectName))}). Specify which project to run using '-p <project_name>'.");
+                            return 1;
+                        }
                     }
 
                     buildArgs = [.. buildArgs, "-p", projectArg];
+                }
+
+                ws.ProjectsByName.TryGetValue(projectArg, out runProject);
+            }
+            else if (wsOrProj is { IsWorkspace: false } projInfo)
+            {
+                try
+                {
+                    runProject = MiryoBuildSystem.LoadProject(projInfo.FilePath);
+                }
+                catch (Exception ex)
+                {
+                    stderr.WriteLine($"{FormatError("error", useColors)}: failed to load project '{FormatDisplayPath(projInfo.FilePath, invocation)}': {ex.Message}");
+                    return 1;
                 }
             }
         }
@@ -559,9 +612,73 @@ public static partial class MiryoCommandLine
         if (buildExit != 0)
             return buildExit;
 
-        stderr.WriteLine($"{FormatError("error", useColors)}: run {FormatFailed("failed", useColors)}: Native code execution pipeline not implemented yet.");
+        if (runProject is null)
+        {
+            stderr.WriteLine($"{FormatError("error", useColors)}: run {FormatFailed("failed", useColors)}: could not locate built executable project.");
+            return 1;
+        }
 
-        return 1;
+        if (runProject.OutputType != MahoOutputType.Bin)
+        {
+            stderr.WriteLine($"{FormatError("error", useColors)}: project '{runProject.ProjectName}' is a library and cannot be executed.");
+            return 1;
+        }
+
+        string effectiveVer = hasExplicitCliVersion
+            ? invocation!.TargetVersion
+            : (runProject.ToolchainVersion is not null ? MahoPaths.NormalizeVersion(runProject.ToolchainVersion) : defaultRuntimeVer);
+        string baseBinDir = runProject.BinDirectory ?? runWorkspace?.BinDirectory ?? Path.Combine(runProject.ProjectDirectory, "bin");
+        string artifactDir = outputDir is not null
+            ? Path.GetFullPath(outputDir)
+            : Path.Combine(baseBinDir, GetBuildBinSubdir(isRelease, effectiveVer));
+        string exePath = MiryoNativeLinker.GetArtifactPath(artifactDir, runProject.ProjectName, runProject.Configuration.ArtifactName);
+
+        if (!File.Exists(exePath))
+        {
+            stderr.WriteLine($"{FormatError("error", useColors)}: run {FormatFailed("failed", useColors)}: compiled binary not found at '{FormatDisplayPath(exePath, invocation)}'.");
+            return 1;
+        }
+
+        stdout.WriteLine();
+        stdout.Flush();
+
+        try
+        {
+            bool inheritStdIo = ReferenceEquals(stdout, Console.Out) && ReferenceEquals(stderr, Console.Error);
+            var psi = new ProcessStartInfo
+            {
+                FileName = exePath,
+                WorkingDirectory = Directory.GetCurrentDirectory(),
+                UseShellExecute = false,
+                RedirectStandardOutput = !inheritStdIo,
+                RedirectStandardError = !inheritStdIo
+            };
+            foreach (string rArg in runtimeArgs)
+                psi.ArgumentList.Add(rArg);
+
+            using var proc = Process.Start(psi);
+            if (proc is null)
+            {
+                stderr.WriteLine($"{FormatError("error", useColors)}: failed to start '{FormatDisplayPath(exePath, invocation)}'.");
+                return 1;
+            }
+
+            if (!inheritStdIo)
+            {
+                stdout.Write(proc.StandardOutput.ReadToEnd());
+                stderr.Write(proc.StandardError.ReadToEnd());
+                stdout.Flush();
+                stderr.Flush();
+            }
+
+            proc.WaitForExit();
+            return proc.ExitCode;
+        }
+        catch (Exception ex)
+        {
+            stderr.WriteLine($"{FormatError("error", useColors)}: failed executing '{FormatDisplayPath(exePath, invocation)}': {ex.Message}");
+            return 1;
+        }
     }
 
     /// <summary> Executes the <c>miryo test</c> command by running a check-only build for the target. </summary>
@@ -1823,7 +1940,9 @@ public static partial class MiryoCommandLine
             foreach (string dir in Directory.GetDirectories(parent))
             {
                 string name = Path.GetFileName(dir);
-                if (name.Length > 0 && char.IsDigit(name[0]))
+                bool isVersionDir = name.Length > 0 &&
+                    (char.IsDigit(name[0]) || (name.Length > 1 && (name[0] is 'v' or 'V') && char.IsDigit(name[1])));
+                if (isVersionDir)
                     versions.Add(MahoPaths.NormalizeVersion(name));
             }
         }

@@ -42,7 +42,6 @@ public sealed class MahoProjectFileParser
         string[] defaultProjects = [];
         string[] exclude = [];
         MiryoWorkspaceSharedConfiguration? shared = null;
-        string? targetDirectory = null;
         string? binDirectory = null;
         Dictionary<string, MiryoWorkspaceSharedConfiguration> profiles = [];
         HashSet<string> seenProperties = new(StringComparer.OrdinalIgnoreCase);
@@ -88,10 +87,6 @@ public sealed class MahoProjectFileParser
                 case "Shared":
                     shared = ParseSharedConfiguration("for Shared");
                     break;
-                case "TargetDirectory":
-                case "TargetDir":
-                    targetDirectory = ParseString($"for {propName}");
-                    break;
                 case "BinDirectory":
                 case "BinDir":
                     binDirectory = ParseString($"for {propName}");
@@ -116,7 +111,6 @@ public sealed class MahoProjectFileParser
             Default = defaultProjects,
             Exclude = exclude,
             Shared = shared,
-            TargetDirectory = targetDirectory,
             BinDirectory = binDirectory,
             Profiles = profiles
         };
@@ -164,7 +158,6 @@ public sealed class MahoProjectFileParser
         string? version = null;
         string? toolchainVersion = null;
         MahoOutputType? outputType = null;
-        string? targetDirectory = null;
         string? binDirectory = null;
         bool? implicitTopLevel = null;
         bool? allowManaged = null;
@@ -183,6 +176,7 @@ public sealed class MahoProjectFileParser
         MiryoDebugLevel? debug = null;
         MiryoMetadataConfiguration? metadata = null;
         Dictionary<string, MiryoExtensionMode>? extensions = null;
+        MiryoLinkConfiguration? link = null;
         HashSet<string> seenProperties = new(StringComparer.OrdinalIgnoreCase);
 
         while (CurrentChar is not '}')
@@ -209,10 +203,6 @@ public sealed class MahoProjectFileParser
                     break;
                 case "OutputType":
                     outputType = ParseOutputType("for OutputType in Shared");
-                    break;
-                case "TargetDirectory":
-                case "TargetDir":
-                    targetDirectory = ParseString($"for {key} in Shared");
                     break;
                 case "BinDirectory":
                 case "BinDir":
@@ -288,7 +278,6 @@ public sealed class MahoProjectFileParser
             Version = version,
             ToolchainVersion = toolchainVersion,
             OutputType = outputType,
-            TargetDirectory = targetDirectory,
             BinDirectory = binDirectory,
             ImplicitTopLevel = implicitTopLevel,
             AllowManaged = allowManaged,
@@ -306,7 +295,8 @@ public sealed class MahoProjectFileParser
             Split = split,
             Debug = debug,
             Metadata = metadata,
-            Extensions = extensions
+            Extensions = extensions,
+            Link = link
         };
     }
 
@@ -327,7 +317,6 @@ public sealed class MahoProjectFileParser
         string? optimization = null;
         string? targetOS = null;
         string? targetArch = null;
-        string? targetDirectory = null;
         string? binDirectory = null;
         ProjectReferenceEntry[] references = [];
         Dictionary<string, string> globalAliases = [];
@@ -340,6 +329,7 @@ public sealed class MahoProjectFileParser
         MiryoDebugLevel? debug = null;
         MiryoMetadataConfiguration? metadata = null;
         Dictionary<string, MiryoExtensionMode>? extensions = null;
+        MiryoLinkConfiguration? link = null;
         HashSet<string> seenProperties = new(StringComparer.OrdinalIgnoreCase);
 
         SkipWhitespace();
@@ -395,10 +385,6 @@ public sealed class MahoProjectFileParser
                 case "Optimization":
                     optimization = ParseString("for Optimization");
                     break;
-                case "TargetDirectory":
-                case "TargetDir":
-                    targetDirectory = ParseString($"for {propName}");
-                    break;
                 case "BinDirectory":
                 case "BinDir":
                     binDirectory = ParseString($"for {propName}");
@@ -445,6 +431,9 @@ public sealed class MahoProjectFileParser
                 case "Extensions":
                     extensions = ParseExtensionsMap("for Extensions");
                     break;
+                case "Link":
+                    link = ParseLinkConfiguration("for Link");
+                    break;
                 default:
                     throw Error($"Unknown project property '{propName}'.");
             }
@@ -468,7 +457,6 @@ public sealed class MahoProjectFileParser
             Optimization = optimization,
             TargetOS = targetOS,
             TargetArch = targetArch,
-            TargetDirectory = targetDirectory,
             BinDirectory = binDirectory,
             References = references,
             GlobalAliases = globalAliases,
@@ -480,7 +468,8 @@ public sealed class MahoProjectFileParser
             Split = split,
             Debug = debug,
             Metadata = metadata,
-            Extensions = extensions
+            Extensions = extensions,
+            Link = link
         };
     }
 
@@ -1021,6 +1010,83 @@ public sealed class MahoProjectFileParser
 
         Expect('}', context);
         return values;
+    }
+
+    private MiryoLinkMode ParseLinkMode(string context)
+    {
+        string token = ParseEnumToken(context);
+        return token.ToLowerInvariant() switch
+        {
+            "dynamic" => MiryoLinkMode.Dynamic,
+            "static" => MiryoLinkMode.Static,
+            _ => throw Error($"Invalid link mode '{token}' {context}. Expected 'dynamic' or 'static'.")
+        };
+    }
+
+    private MiryoLinkConfiguration ParseLinkConfiguration(string context)
+    {
+        Expect('{', context);
+        SkipWhitespace();
+
+        MiryoLinkMode? defaultMode = null;
+        string[]? searchPaths = null;
+        string[]? rpath = null;
+        Dictionary<string, MiryoLinkMode>? libraries = null;
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        while (CurrentChar is not '}')
+        {
+            string key = ParseIdentifier("for Link property name");
+            if (!seen.Add(key))
+                throw Error($"Link property '{key}' cannot be specified more than once.");
+            SkipWhitespace();
+            Expect(':', $"after Link property '{key}'");
+            SkipWhitespace();
+
+            switch (key)
+            {
+                case "Default":
+                    defaultMode = ParseLinkMode("for Link.Default");
+                    break;
+                case "SearchPaths":
+                    searchPaths = ParseStringArray("for Link.SearchPaths");
+                    break;
+                case "RPath":
+                    rpath = ParseStringArray("for Link.RPath");
+                    break;
+                case "Libraries":
+                    Expect('{', "for Link.Libraries");
+                    SkipWhitespace();
+                    libraries = new Dictionary<string, MiryoLinkMode>(StringComparer.OrdinalIgnoreCase);
+                    while (CurrentChar is not '}')
+                    {
+                        string libName = CurrentChar is '"' ? ParseString("for Link.Libraries key") : ParseIdentifier("for Link.Libraries key");
+                        SkipWhitespace();
+                        Expect(':', $"after Link.Libraries key '{libName}'");
+                        SkipWhitespace();
+                        if (!libraries.TryAdd(libName, ParseLinkMode($"for Link.Libraries.{libName}")))
+                            throw Error($"Library '{libName}' cannot be specified more than once.");
+                        if (!ConsumeOptionalCollectionSeparator('}'))
+                            break;
+                    }
+                    Expect('}', "for Link.Libraries");
+                    break;
+                default:
+                    throw Error($"Unknown Link property '{key}'.");
+            }
+
+            if (!ConsumeOptionalCollectionSeparator('}'))
+                break;
+        }
+
+        Expect('}', context);
+        return new MiryoLinkConfiguration
+        {
+            Default = defaultMode,
+            SearchPaths = searchPaths,
+            RPath = rpath,
+            Libraries = libraries
+        };
     }
 
     /// <summary> Parses a boolean literal identifier (<c>true</c> or <c>false</c>). </summary>

@@ -10,7 +10,7 @@ public sealed class MiryoTests
         string ini = """
             # Toolchain configuration
             [tools]
-            mahoc = ["../maho/tools/0.2/mahoc", "mahoc"]
+            mahoc = ["../maho/tools/v0.2/mahoc", "mahoc"]
             il2llvmir = ["./il2llvmir"]
 
             [templates]
@@ -21,7 +21,7 @@ public sealed class MiryoTests
         var candidates = config.GetToolCandidates("mahoc");
 
         Assert.Equal(2, candidates.Count);
-        Assert.Equal("../maho/tools/0.2/mahoc", candidates[0]);
+        Assert.Equal("../maho/tools/v0.2/mahoc", candidates[0]);
         Assert.Equal("mahoc", candidates[1]);
 
         string tmpl = config.GetTemplate("bin_template");
@@ -384,11 +384,10 @@ public sealed class MiryoTests
     }
 
     [Fact]
-    public void MiryoCommandLine_Clean_RemovesTargetBinAndObjDirectories()
+    public void MiryoCommandLine_Clean_RemovesBinAndObjDirectories()
     {
         string tempDir = Path.Combine(Path.GetTempPath(), "Miryo_Clean_" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(tempDir);
-        Directory.CreateDirectory(Path.Combine(tempDir, "target"));
         Directory.CreateDirectory(Path.Combine(tempDir, "bin"));
         Directory.CreateDirectory(Path.Combine(tempDir, "obj"));
 
@@ -398,7 +397,6 @@ public sealed class MiryoTests
             int exitCode = MiryoCommandLine.Run(["clean", tempDir], sw, sw);
             Assert.Equal(0, exitCode);
 
-            Assert.False(Directory.Exists(Path.Combine(tempDir, "target")));
             Assert.False(Directory.Exists(Path.Combine(tempDir, "bin")));
             Assert.False(Directory.Exists(Path.Combine(tempDir, "obj")));
         }

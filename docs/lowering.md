@@ -33,9 +33,11 @@ When a file enables `#pragma toplevel enable`, `SymbolDiscoveryPass` synthesizes
 
 ---
 
-## 3. Lowering Diagnostics (`EIxxxx`)
+## 3. Eisho Diagnostics (`EIxxxx`)
 
-Defined in [DiagnosticsManager.Lowering.cs](../src/Maho/Diagnostics/DiagnosticsManager.Lowering.cs):
+Unified prefix across the Eisho toolchain (`EI0xxx` lowerer, `EI1xxx` `eil2llvmir`, `EI2xxx` codec/dump reserved, `EI3xxx` runtime reserved).
+
+Maho lowerer diagnostics (`EI0xxx`), defined in [DiagnosticsManager.Lowering.cs](../src/Maho/Diagnostics/DiagnosticsManager.Lowering.cs):
 
 | Code | Severity | Meaning |
 | --- | --- | --- |
@@ -46,6 +48,22 @@ Defined in [DiagnosticsManager.Lowering.cs](../src/Maho/Diagnostics/DiagnosticsM
 | `EI0005` | Error | Missing resolved symbol/metadata token during lowering |
 | `EI0006` | Warning | Lossy or incomplete metadata emitted during lowering |
 
+`eil2llvmir` backend diagnostics (`EI1xxx`), defined in [Eil2LlvmIrDiagnostic.cs](../src/Eil2LlvmIr/Diagnostics/Eil2LlvmIrDiagnostic.cs):
+
+| Code | Severity | Meaning |
+| --- | --- | --- |
+| `EI1001` | Error | Input file / container error |
+| `EI1002` | Error | Missing referenced module (`.eib`/`.eim`) |
+| `EI1003` | Error | Invalid target triple or CLI option |
+| `EI1004` | Warning/Error | Unresolved metadata token |
+| `EI1005` | Error | Unsupported EIL opcode |
+| `EI1006` | Error | Unsupported syscall for target |
+| `EI1007` | Error | GC operation encountered with `--gc=none` |
+| `EI1008` | Error | Monomorphization recursion depth exceeded |
+| `EI1009` | Error | LLVM IR verification failed |
+| `EI1010` | Error | Deferred dynamic feature |
+| `EI1011` | Error | Exception handling mode unsupported |
+
 *(Stdlib iterators such as `SliceIterator<T, D>` and `Array<T, N, D>` are ordinary structs implementing `Iterator<T>` / `Iterable<T, TIterator>` and do not use `yield`.)*
 
 ---
@@ -53,14 +71,14 @@ Defined in [DiagnosticsManager.Lowering.cs](../src/Maho/Diagnostics/DiagnosticsM
 ## 4. Emitting & Inspecting Artifacts
 
 CLI / `miryo` flags:
-- `--emit-meta [file|dir]` → `.eim`
-- `--emit-il [file|dir]` → `.eil`
-- `--emit-bundle <file|dir>` → `.eib`
+- `--emit-meta` → `.eim` (written to `-o/--output`, default `.`)
+- `--emit-il` → `.eil` (written to `-o/--output`, default `.`)
+- `--emit-bundle` → `.eib` (written to `-o/--output`, default `.`)
 
 Inspect and verify output:
 ```bash
-bin/miryo/miryo build Samples/TestStd --emit-bundle ./out
-bin/eisho/tools/eisho-dump ./out/Std.Core.eib - --il --verify
-bin/eisho/tools/eisho-dump ./out/Std.Core.eil - --verify
+bin/miryo/miryo build Samples/TestStd --emit-bundle -o ./out
+bin/eisho/tools/eisho-dump ./out/Std.Core.eib --il --verify
+bin/eisho/tools/eisho-dump ./out/Std.Core.eil --verify
 ```
 

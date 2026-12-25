@@ -61,9 +61,9 @@ public static class MahoPaths
     /// <summary> Tools root directory: &lt;root&gt;/tools </summary>
     public static string GetToolsDir(string? home = null) => Path.Combine(home ?? GetMahoHome(), "tools");
 
-    /// <summary> Specific versioned tools directory: &lt;root&gt;/tools/{version} </summary>
+    /// <summary> Specific versioned tools directory: &lt;root&gt;/tools/v{version} </summary>
     public static string GetToolDir(string version, string? home = null) =>
-        Path.Combine(GetToolsDir(home), NormalizeVersion(version));
+        Path.Combine(GetToolsDir(home), FormatVersionDir(version));
 
     /// <summary> Shims directory: &lt;root&gt;/shims </summary>
     public static string GetShimsDir(string? home = null) => Path.Combine(home ?? GetMahoHome(), "shims");
@@ -71,9 +71,9 @@ public static class MahoPaths
     /// <summary> Compiler root directory: &lt;root&gt;/compiler </summary>
     public static string GetCompilerDir(string? home = null) => Path.Combine(home ?? GetMahoHome(), "compiler");
 
-    /// <summary> Specific versioned compiler directory: &lt;root&gt;/compiler/{version} </summary>
+    /// <summary> Specific versioned compiler directory: &lt;root&gt;/compiler/v{version} </summary>
     public static string GetCompilerDir(string version, string? home = null) =>
-        Path.Combine(GetCompilerDir(home), NormalizeVersion(version));
+        Path.Combine(GetCompilerDir(home), FormatVersionDir(version));
 
     /// <summary> Specific versioned compiler directory (alias): &lt;root&gt;/compiler/{version} </summary>
     public static string GetCompilerSdkDir(string version, string? home = null) =>
@@ -111,6 +111,78 @@ public static class MahoPaths
         return null;
     }
 
+    /// <summary> Locates <c>eil2llvmir</c> inside sibling <c>eisho/tools/</c> or next to <c>miryo</c>. </summary>
+    public static string? FindEil2LlvmIr(MiryoConfiguration? config = null, string? home = null)
+    {
+        string exeName = OperatingSystem.IsWindows() ? "eil2llvmir.exe" : "eil2llvmir";
+
+        if (config is not null)
+        {
+            foreach (string candidate in config.GetToolCandidates("eil2llvmir"))
+            {
+                if (!string.IsNullOrWhiteSpace(candidate) && File.Exists(candidate))
+                    return Path.GetFullPath(candidate);
+            }
+        }
+
+        string baseDir = AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        string? parentDir = Path.GetDirectoryName(baseDir);
+        if (!string.IsNullOrEmpty(parentDir))
+        {
+            string sibling = Path.Combine(parentDir, "eisho", "tools", exeName);
+            if (File.Exists(sibling))
+                return Path.GetFullPath(sibling);
+        }
+
+        if (!string.IsNullOrEmpty(home))
+        {
+            string? homeParent = Path.GetDirectoryName(home.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+            if (!string.IsNullOrEmpty(homeParent))
+            {
+                string underRoot = Path.Combine(homeParent, "eisho", "tools", exeName);
+                if (File.Exists(underRoot))
+                    return Path.GetFullPath(underRoot);
+            }
+        }
+
+        string colocated = Path.Combine(baseDir, exeName);
+        return File.Exists(colocated) ? colocated : null;
+    }
+
+    /// <summary> Finds a host <c>clang</c> driver (<c>clang</c>, <c>clang-22</c>, ..., <c>clang-19</c>) on <c>PATH</c> or <c>/usr/bin</c>. </summary>
+    public static string? FindClangLinker()
+    {
+        string[] names = OperatingSystem.IsWindows()
+            ? ["clang.exe", "clang-22.exe", "clang-21.exe", "clang-20.exe", "clang-19.exe"]
+            : ["clang", "clang-22", "clang-21", "clang-20", "clang-19"];
+
+        string? pathEnv = Environment.GetEnvironmentVariable("PATH");
+        if (!string.IsNullOrEmpty(pathEnv))
+        {
+            foreach (string dir in pathEnv.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
+            {
+                foreach (string name in names)
+                {
+                    string candidate = Path.Combine(dir, name);
+                    if (File.Exists(candidate))
+                        return candidate;
+                }
+            }
+        }
+
+        if (!OperatingSystem.IsWindows())
+        {
+            foreach (string name in names)
+            {
+                string candidate = Path.Combine("/usr/bin", name);
+                if (File.Exists(candidate))
+                    return candidate;
+            }
+        }
+
+        return null;
+    }
+
     /// <summary> Server manifest path: &lt;root&gt;/server/manifest.json </summary>
     public static string GetServerManifestPath(string? home = null) =>
         Path.Combine(GetServerDir(home), "manifest.json");
@@ -137,6 +209,9 @@ public static class MahoPaths
     /// <summary> Compiler manifest path: &lt;root&gt;/compiler/{version}/manifest.json </summary>
     public static string GetCompilerManifestPath(string version, string? home = null) =>
         Path.Combine(GetCompilerDir(version, home), "manifest.json");
+
+    /// <summary> Formats a toolchain version as a <c>v</c>-prefixed directory name (e.g. <c>"0.2"</c> -&gt; <c>"v0.2"</c>). </summary>
+    public static string FormatVersionDir(string version) => $"v{NormalizeVersion(version)}";
 
     /// <summary>
     /// Normalizes a version string to major.minor format (e.g., "0.2.0" -> "0.2", "v0.2" -> "0.2", "1.0.0" -> "1.0").

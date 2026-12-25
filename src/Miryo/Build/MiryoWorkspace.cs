@@ -41,10 +41,7 @@ public sealed class MiryoWorkspace
     /// <summary> Map of project names to member projects. </summary>
     public IReadOnlyDictionary<string, MahoProject> ProjectsByName { get; }
 
-    /// <summary> Target directory for intermediate build artifacts produced within this workspace. </summary>
-    public string TargetDirectory { get; }
-
-    /// <summary> Ultimate bin directory where final compiled artifacts are collected. </summary>
+    /// <summary> Unified bin directory where compiled outputs and metadata are collected. </summary>
     public string BinDirectory { get; }
 
     /// <summary> Dependency graph and topological build scheduler for member projects. </summary>
@@ -64,11 +61,9 @@ public sealed class MiryoWorkspace
         MiryoWorkspaceConfiguration configuration,
         IReadOnlyList<MahoProject> projects,
         IReadOnlyList<MiryoWorkspace> childWorkspaces,
-        string? customTargetDirectory = null,
         IReadOnlyList<MahoProject>? directProjects = null,
         string? effectiveVersion = null,
         string? effectiveToolchainVersion = null,
-        string? effectiveTargetDirectory = null,
         string? effectiveBinDirectory = null)
     {
         Name = name;
@@ -86,15 +81,6 @@ public sealed class MiryoWorkspace
         foreach (var p in projects)
             byName[p.ProjectName] = p;
         ProjectsByName = byName;
-
-        string target = customTargetDirectory
-            ?? effectiveTargetDirectory
-            ?? configuration.TargetDirectory
-            ?? "target";
-
-        TargetDirectory = Path.IsPathRooted(target)
-            ? Path.GetFullPath(target)
-            : Path.GetFullPath(Path.Combine(workspaceDirectory, target));
 
         string binDir = effectiveBinDirectory
             ?? configuration.BinDirectory

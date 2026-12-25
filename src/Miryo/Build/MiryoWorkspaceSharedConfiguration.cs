@@ -17,10 +17,7 @@ public sealed class MiryoWorkspaceSharedConfiguration
     /// <summary> Default output type (<c>bin</c> or <c>lib</c>) inherited by member projects. </summary>
     public MahoOutputType? OutputType { get; init; }
 
-    /// <summary> Default intermediate target directory inherited by inner workspaces and projects. </summary>
-    public string? TargetDirectory { get; init; }
-
-    /// <summary> Default ultimate bin directory inherited by inner workspaces and projects. </summary>
+    /// <summary> Default unified bin directory inherited by inner workspaces and projects. </summary>
     public string? BinDirectory { get; init; }
 
     /// <summary> Default implicit top-level setting for member projects. </summary>
@@ -73,6 +70,7 @@ public sealed class MiryoWorkspaceSharedConfiguration
 
     /// <summary> Optional <c>EXT\0</c> extension section modes keyed by role or vendor tag. </summary>
     public Dictionary<string, MiryoExtensionMode>? Extensions { get; init; }
+    public MiryoLinkConfiguration? Link { get; init; }
 
     /// <summary> Returns the combined Eisho emission configuration declared on this shared/profile block. </summary>
     public MiryoEmitConfiguration ToEmitConfiguration() => new()

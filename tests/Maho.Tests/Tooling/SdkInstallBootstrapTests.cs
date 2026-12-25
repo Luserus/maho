@@ -129,8 +129,8 @@ public sealed class SdkInstallBootstrapTests
     {
         string tempDir = Path.Combine(Path.GetTempPath(), $"maho-sdk-int-{Guid.NewGuid():N}");
         string repoRoot = Path.Combine(tempDir, "repo");
-        string repoTools = Path.Combine(repoRoot, "maho", "tools", "0.2");
-        string repoCompiler = Path.Combine(repoRoot, "maho", "compiler", "0.2");
+        string repoTools = Path.Combine(repoRoot, "maho", "tools", "v0.2");
+        string repoCompiler = Path.Combine(repoRoot, "maho", "compiler", "v0.2");
         string repoServer = Path.Combine(repoRoot, "maho", "server");
         string customSdkDir = Path.Combine(tempDir, "arbitrary-sdk");
         string fakeHome = Path.Combine(tempDir, "home");
@@ -158,9 +158,9 @@ public sealed class SdkInstallBootstrapTests
                 {
                   "schemaVersion": 1,
                   "packages": [
-                    { "id": "compiler", "kind": "compiler", "version": "0.2.0", "layoutVersion": "0.2", "artifacts": { "{{MiryoConfiguration.GetHostRid()}}": { "path": "maho/compiler/0.2/Maho.dll", "layout": "maho/compiler/0.2" } } },
-                    { "id": "mahoc", "kind": "tool", "version": "0.2.0", "layoutVersion": "0.2", "dependsOn": ["compiler"], "artifacts": { "{{MiryoConfiguration.GetHostRid()}}": { "path": "maho/tools/0.2/mahoc{{exeExt}}", "layout": "maho/tools/0.2" } } },
-                    { "id": "maho-server", "kind": "tool", "version": "0.2.0", "layoutVersion": "0.2", "dependsOn": ["compiler"], "artifacts": { "{{MiryoConfiguration.GetHostRid()}}": { "path": "maho/tools/0.2/maho-server{{exeExt}}", "layout": "maho/tools/0.2" } } },
+                    { "id": "compiler", "kind": "compiler", "version": "0.2.0", "layoutVersion": "0.2", "artifacts": { "{{MiryoConfiguration.GetHostRid()}}": { "path": "maho/compiler/v0.2/Maho.dll", "layout": "maho/compiler/v0.2" } } },
+                    { "id": "mahoc", "kind": "tool", "version": "0.2.0", "layoutVersion": "0.2", "dependsOn": ["compiler"], "artifacts": { "{{MiryoConfiguration.GetHostRid()}}": { "path": "maho/tools/v0.2/mahoc{{exeExt}}", "layout": "maho/tools/v0.2" } } },
+                    { "id": "maho-server", "kind": "tool", "version": "0.2.0", "layoutVersion": "0.2", "dependsOn": ["compiler"], "artifacts": { "{{MiryoConfiguration.GetHostRid()}}": { "path": "maho/tools/v0.2/maho-server{{exeExt}}", "layout": "maho/tools/v0.2" } } },
                     { "id": "server-manager", "kind": "server", "version": "0.2.0", "layoutVersion": "0.2", "artifacts": { "{{MiryoConfiguration.GetHostRid()}}": { "path": "maho/server/server-manager{{exeExt}}", "layout": "maho/server" } } }
                   ],
                   "bundles": {
@@ -213,8 +213,8 @@ public sealed class SdkInstallBootstrapTests
             Assert.Contains($"toolchain_root = \"{customSdkDir.Replace("\\", "\\\\")}\"", File.ReadAllText(cfgPath));
 
             // Flat SDK layout directly inside customSdkDir (no extra nested maho/ folder)
-            Assert.True(File.Exists(Path.Combine(customSdkDir, "tools", "0.2", "mahoc" + exeExt)));
-            Assert.True(File.Exists(Path.Combine(customSdkDir, "compiler", "0.2", "Maho.dll")));
+            Assert.True(File.Exists(Path.Combine(customSdkDir, "tools", "v0.2", "mahoc" + exeExt)));
+            Assert.True(File.Exists(Path.Combine(customSdkDir, "compiler", "v0.2", "Maho.dll")));
             Assert.True(File.Exists(Path.Combine(customSdkDir, "server", "server-manager" + exeExt)));
 
             // LocalToolchainManager resolves the installed SDK strictly from saved miryo.config
@@ -623,15 +623,15 @@ public sealed class SdkInstallBootstrapTests
         string okDest = Path.Combine(tempDir, "ok-sdk");
         string failDest = Path.Combine(tempDir, "fail-sdk");
         string exeExt = OperatingSystem.IsWindows() ? ".exe" : "";
-        Directory.CreateDirectory(Path.Combine(repoDir, "maho", "compiler", "0.2"));
+        Directory.CreateDirectory(Path.Combine(repoDir, "maho", "compiler", "v0.2"));
         Directory.CreateDirectory(Path.Combine(repoDir, "maho", "server"));
-        Directory.CreateDirectory(Path.Combine(repoDir, "maho", "tools", "0.2"));
+        Directory.CreateDirectory(Path.Combine(repoDir, "maho", "tools", "v0.2"));
 
         try
         {
             // Simulate the exact colliding server-manager manifest that previously triggered ArgumentNullException ('source')
-            File.WriteAllText(Path.Combine(repoDir, "maho", "compiler", "0.2", "Maho.dll"), "dll");
-            File.WriteAllText(Path.Combine(repoDir, "maho", "tools", "0.2", "mahoc" + exeExt), "bin");
+            File.WriteAllText(Path.Combine(repoDir, "maho", "compiler", "v0.2", "Maho.dll"), "dll");
+            File.WriteAllText(Path.Combine(repoDir, "maho", "tools", "v0.2", "mahoc" + exeExt), "bin");
             File.WriteAllText(Path.Combine(repoDir, "maho", "server", "server-manager" + exeExt), "sm");
             File.WriteAllText(Path.Combine(repoDir, "maho", "server", "manifest.json"),
                 "{\"id\":\"server-manager\",\"version\":\"0.2.0\",\"layoutVersion\":\"0.2\",\"executable\":\"server-manager\"}");
@@ -640,10 +640,10 @@ public sealed class SdkInstallBootstrapTests
                 {
                   "schemaVersion": 1,
                   "packages": [
-                    { "id": "maho-compiler", "kind": "compiler", "version": "0.2.0", "layoutVersion": "0.2", "artifacts": { "{{MiryoConfiguration.GetHostRid()}}": { "path": "maho/compiler/0.2", "layout": "maho/compiler/0.2" } } },
-                    { "id": "mahoc", "kind": "tool", "version": "0.2.0", "layoutVersion": "0.2", "artifacts": { "{{MiryoConfiguration.GetHostRid()}}": { "path": "maho/tools/0.2", "layout": "maho/tools/0.2" } } },
+                    { "id": "maho-compiler", "kind": "compiler", "version": "0.2.0", "layoutVersion": "0.2", "artifacts": { "{{MiryoConfiguration.GetHostRid()}}": { "path": "maho/compiler/v0.2", "layout": "maho/compiler/v0.2" } } },
+                    { "id": "mahoc", "kind": "tool", "version": "0.2.0", "layoutVersion": "0.2", "artifacts": { "{{MiryoConfiguration.GetHostRid()}}": { "path": "maho/tools/v0.2", "layout": "maho/tools/v0.2" } } },
                     { "id": "server-manager", "kind": "server", "version": "0.2.0", "layoutVersion": "0.2", "artifacts": { "{{MiryoConfiguration.GetHostRid()}}": { "path": "maho/server", "layout": "maho/server" } } },
-                    { "id": "broken-tool", "kind": "tool", "version": "0.2.0", "layoutVersion": "0.2", "artifacts": { "{{MiryoConfiguration.GetHostRid()}}": { "path": "maho/does-not-exist", "layout": "maho/tools/0.2" } } }
+                    { "id": "broken-tool", "kind": "tool", "version": "0.2.0", "layoutVersion": "0.2", "artifacts": { "{{MiryoConfiguration.GetHostRid()}}": { "path": "maho/does-not-exist", "layout": "maho/tools/v0.2" } } }
                   ],
                   "bundles": {
                     "ok": ["maho-compiler", "mahoc", "server-manager"],
@@ -827,10 +827,10 @@ public sealed class SdkInstallBootstrapTests
         string tempDir = Path.Combine(Path.GetTempPath(), $"maho-ver-all-{Guid.NewGuid():N}");
         string sdkDir = Path.Combine(tempDir, "sdk");
         string cfgPath = Path.Combine(tempDir, "miryo.config");
-        Directory.CreateDirectory(Path.Combine(sdkDir, "tools", "0.1"));
-        Directory.CreateDirectory(Path.Combine(sdkDir, "tools", "0.2"));
-        Directory.CreateDirectory(Path.Combine(sdkDir, "compiler", "0.1"));
-        Directory.CreateDirectory(Path.Combine(sdkDir, "compiler", "0.3"));
+        Directory.CreateDirectory(Path.Combine(sdkDir, "tools", "v0.1"));
+        Directory.CreateDirectory(Path.Combine(sdkDir, "tools", "v0.2"));
+        Directory.CreateDirectory(Path.Combine(sdkDir, "compiler", "v0.1"));
+        Directory.CreateDirectory(Path.Combine(sdkDir, "compiler", "v0.3"));
         File.WriteAllText(cfgPath, $"[toolchain]\ntoolchain_root = \"{sdkDir.Replace("\\", "\\\\")}\"\n[repositories]\ndefault_url = \"https://example.invalid/releases\"\n");
 
         try
@@ -869,10 +869,10 @@ public sealed class SdkInstallBootstrapTests
             {
                 var inv = new MiryoInvocation("sdk", new Dictionary<string, string>(), ["uninstall", "all", "--version-all", "--config", cfgPath, "--color", "never"], "0.2", "never");
                 Assert.Equal(0, MiryoCommandLine.ExecuteSdk(inv, new LocalToolchainManager(), stdout, stderr));
-                Assert.False(Directory.Exists(Path.Combine(sdkDir, "tools", "0.1")));
-                Assert.False(Directory.Exists(Path.Combine(sdkDir, "tools", "0.2")));
-                Assert.False(Directory.Exists(Path.Combine(sdkDir, "compiler", "0.1")));
-                Assert.False(Directory.Exists(Path.Combine(sdkDir, "compiler", "0.3")));
+                Assert.False(Directory.Exists(Path.Combine(sdkDir, "tools", "v0.1")));
+                Assert.False(Directory.Exists(Path.Combine(sdkDir, "tools", "v0.2")));
+                Assert.False(Directory.Exists(Path.Combine(sdkDir, "compiler", "v0.1")));
+                Assert.False(Directory.Exists(Path.Combine(sdkDir, "compiler", "v0.3")));
                 Assert.Contains("Uninstalled SDK v0.1", stdout.ToString());
                 Assert.Contains("Uninstalled SDK v0.2", stdout.ToString());
                 Assert.Contains("Uninstalled SDK v0.3", stdout.ToString());

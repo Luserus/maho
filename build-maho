@@ -9,6 +9,7 @@ SERVER_PROJECT="$REPO_ROOT/src/MahoServer/MahoServer.csproj"
 SERVER_MANAGER_PROJECT="$REPO_ROOT/src/MahoServerManager/MahoServerManager.csproj"
 COMPILER_PROJECT="$REPO_ROOT/src/Maho/Maho.csproj"
 EISHO_DUMP_PROJECT="$REPO_ROOT/src/EishoDump/EishoDump.csproj"
+EIL2LLVMIR_PROJECT="$REPO_ROOT/src/Eil2LlvmIr/Eil2LlvmIr.csproj"
 MIRYO_PROJECT="$REPO_ROOT/src/Miryo/Miryo.csproj"
 MIRYO_UPDATE_PROJECT="$REPO_ROOT/src/MiryoUpdate/MiryoUpdate.csproj"
 BIN_DIR="$REPO_ROOT/bin"
@@ -200,9 +201,11 @@ publish_target() {
     local miryo_dir="$out_dir/miryo"
     local eisho_dir="$out_dir/eisho"
     local eisho_tools_dir="$eisho_dir/tools"
-    local tools_dir="$maho_dir/tools/$layout_version"
+    local tools_dir="$maho_dir/tools/v$layout_version"
     local shims_dir="$maho_dir/shims"
-    local compiler_dir="$maho_dir/compiler/$layout_version"
+    local compiler_dir="$maho_dir/compiler/v$layout_version"
+    # Clean up legacy unprefixed version directories if present.
+    rm -rf "$maho_dir/tools/$layout_version" "$maho_dir/compiler/$layout_version"
     local server_dir="$maho_dir/server"
     local maho_runtime_dir="$maho_dir/runtime"
     local miryo_runtime_dir="$miryo_dir/runtime"
@@ -227,7 +230,7 @@ publish_target() {
 }
 EOF
 
-    # 2. Publish versioned tools: mahoc and maho-server into maho/tools/{version}
+    # 2. Publish versioned tools: mahoc and maho-server into maho/tools/v{version}
     "$DOTNET_BIN" publish "$CLI_PROJECT" -c "$config" -o "$tools_dir" "${tools_args[@]}" --nologo -v q
     "$DOTNET_BIN" publish "$SERVER_HOST_PROJECT" -c "$config" -o "$tools_dir" "${tools_args[@]}" --nologo -v q
 
@@ -243,7 +246,7 @@ EOF
 EOF
     rm -f "$tools_dir/maho-ls" "$tools_dir/maho-ls.cmd"
 
-    # 3. Publish compiler library: Maho.dll into maho/compiler/{version}
+    # 3. Publish compiler library: Maho.dll into maho/compiler/v{version}
     "$DOTNET_BIN" publish "$COMPILER_PROJECT" -c "$config" -o "$compiler_dir" "${debug_props[@]}" --nologo -v q
     cat > "$compiler_dir/manifest.json" <<EOF
 {
@@ -265,13 +268,15 @@ EOF
 }
 EOF
 
-    # 5b. Publish Eisho runtime tools: eisho-dump into eisho/tools/
+    # 5b. Publish Eisho runtime tools: eisho-dump and eil2llvmir into eisho/tools/
     "$DOTNET_BIN" publish "$EISHO_DUMP_PROJECT" -c "$config" -o "$eisho_tools_dir" "${bin_args[@]}" --nologo -v q
+    "$DOTNET_BIN" publish "$EIL2LLVMIR_PROJECT" -c "$config" -o "$eisho_tools_dir" "${bin_args[@]}" --nologo -v q
     cat > "$eisho_tools_dir/manifest.json" <<EOF
 {
   "version": "$eisho_version",
   "tools": {
-    "eisho-dump": "eisho-dump"
+    "eisho-dump": "eisho-dump",
+    "eil2llvmir": "eil2llvmir"
   }
 }
 EOF
@@ -280,14 +285,14 @@ EOF
     rm -f "$shims_dir/maho-ls" "$shims_dir/maho-ls.cmd"
     if [[ "$rid" == win-* ]]; then
         cat > "$shims_dir/mahoc.cmd" <<EOF
-@"%~dp0..\tools\\$layout_version\mahoc.exe" %*
+@"%~dp0..\tools\v$layout_version\mahoc.exe" %*
 EOF
         cat > "$shims_dir/maho-server.cmd" <<EOF
-@"%~dp0..\tools\\$layout_version\maho-server.exe" %*
+@"%~dp0..\tools\v$layout_version\maho-server.exe" %*
 EOF
     else
-        ln -sf "../tools/$layout_version/mahoc" "$shims_dir/mahoc"
-        ln -sf "../tools/$layout_version/maho-server" "$shims_dir/maho-server"
+        ln -sf "../tools/v$layout_version/mahoc" "$shims_dir/mahoc"
+        ln -sf "../tools/v$layout_version/maho-server" "$shims_dir/maho-server"
     fi
 
     # 7. Generate miryo.config inside miryo folder alongside miryo
@@ -308,11 +313,12 @@ github = "https://github.com/Luserus/maho/releases"
 max_retries = 3
 
 [tools]
-mahoc = ["../maho/tools/$layout_version/mahoc", "../maho/shims/mahoc", "mahoc"]
-mahoc_server = ["../maho/tools/$layout_version/maho-server", "../maho/shims/maho-server", "maho-server"]
-mahoc_compiler = ["../maho/compiler/$layout_version"]
+mahoc = ["../maho/tools/v$layout_version/mahoc", "../maho/shims/mahoc", "mahoc"]
+mahoc_server = ["../maho/tools/v$layout_version/maho-server", "../maho/shims/maho-server", "maho-server"]
+mahoc_compiler = ["../maho/compiler/v$layout_version"]
 server_manager = ["../maho/server/server-manager", "server-manager"]
 eisho_dump = ["../eisho/tools/eisho-dump", "eisho-dump"]
+eil2llvmir = ["../eisho/tools/eil2llvmir", "eil2llvmir"]
 
 [templates]
 bin_template = "Name: \"{project_name}\"\nOutputType: bin\nEntryFile: \"src/Program.mh\"\nImplicitTopLevel: true\n"
@@ -322,8 +328,8 @@ bin_source = "println(\"Hello from {project_name}!\");\n"
 lib_source_path = "src/Lib.mh"
 lib_source = "public struct {module_name};\n"
 workspace_template = "Name: \"{workspace_name}\"\nVersion: \"0.1.0\"\nToolchainVersion: \"{toolchain_version}\"\n\nMembers: []\n"
-workspace_root_template = "Name: \"{workspace_name}\"\nRoot: true\nVersion: \"0.1.0\"\nToolchainVersion: \"{toolchain_version}\"\n\nMembers: []\nTargetDirectory: \"target\"\nBinDirectory: \"bin\"\n"
-gitignore = "target/\nbin/\nobj/\n"
+workspace_root_template = "Name: \"{workspace_name}\"\nRoot: true\nVersion: \"0.1.0\"\nToolchainVersion: \"{toolchain_version}\"\n\nMembers: []\nBinDirectory: \"bin\"\n"
+gitignore = "bin/\nobj/\n"
 EOF
 
     if [ "$debug_mode" = false ]; then
@@ -394,17 +400,17 @@ max_retries = 3
 
 [tools]
 mahoc = [
-    "{toolchain_root}/tools/{version}/mahoc{exe_ext}",
+    "{toolchain_root}/tools/v{version}/mahoc{exe_ext}",
     "{toolchain_root}/shims/mahoc{exe_ext}",
     "mahoc"
 ]
 mahoc_server = [
-    "{toolchain_root}/tools/{version}/maho-server{exe_ext}",
+    "{toolchain_root}/tools/v{version}/maho-server{exe_ext}",
     "{toolchain_root}/shims/maho-server{exe_ext}",
     "maho-server"
 ]
 mahoc_compiler = [
-    "{toolchain_root}/compiler/{version}"
+    "{toolchain_root}/compiler/v{version}"
 ]
 server_manager = [
     "{toolchain_root}/server/server-manager{exe_ext}",
@@ -415,7 +421,6 @@ llvm_opt = ["opt", "/usr/bin/opt"]
 llvm_clang = ["clang", "/usr/bin/clang"]
 
 [build]
-default_target_dir = "target"
 default_bin_dir = "bin"
 use_compiler_server = true
 
@@ -427,8 +432,8 @@ bin_source = "println(\"Hello from {project_name}!\");\n"
 lib_source_path = "src/Lib.mh"
 lib_source = "public struct {module_name};\n"
 workspace_template = "Name: \"{workspace_name}\"\nVersion: \"0.1.0\"\nToolchainVersion: \"{toolchain_version}\"\n\nMembers: []\n"
-workspace_root_template = "Name: \"{workspace_name}\"\nRoot: true\nVersion: \"0.1.0\"\nToolchainVersion: \"{toolchain_version}\"\n\nMembers: []\nTargetDirectory: \"target\"\nBinDirectory: \"bin\"\n"
-gitignore = "target/\nbin/\nobj/\n"
+workspace_root_template = "Name: \"{workspace_name}\"\nRoot: true\nVersion: \"0.1.0\"\nToolchainVersion: \"{toolchain_version}\"\n\nMembers: []\nBinDirectory: \"bin\"\n"
+gitignore = "bin/\nobj/\n"
 EOF
 
     git -C "$REPO_ROOT" archive --format=tar.gz --prefix="maho-${CLI_VERSION}/" -o "$release_dir/maho-${CLI_VERSION}-src.tar.gz" HEAD
@@ -450,8 +455,8 @@ EOF
     "maho-compiler": {
       "version": "${CLI_VERSION}",
       "checks": [{ "command": "dotnet", "args": ["--version"], "minVersion": "11.0" }],
-      "steps": [{ "command": "dotnet", "args": ["publish", "src/Maho/Maho.csproj", "-c", "{config}", "-o", "{stage}/maho/compiler/{layoutVersion}", "--nologo", "-v", "q"] }],
-      "installPath": "maho/compiler/{layoutVersion}",
+      "steps": [{ "command": "dotnet", "args": ["publish", "src/Maho/Maho.csproj", "-c", "{config}", "-o", "{stage}/maho/compiler/v{layoutVersion}", "--nologo", "-v", "q"] }],
+      "installPath": "maho/compiler/v{layoutVersion}",
       "cleanupPatterns": ["*.pdb"],
       "manifest": { "file": "manifest.json", "content": { "id": "maho-compiler", "version": "{version}", "layoutVersion": "{layoutVersion}", "assembly": "Maho.dll" } }
     },
@@ -459,8 +464,8 @@ EOF
       "version": "${CLI_VERSION}",
       "dependsOn": ["maho-compiler"],
       "checks": [{ "command": "dotnet", "args": ["--version"], "minVersion": "11.0" }],
-      "steps": [{ "command": "dotnet", "args": ["publish", "src/MahoCli/MahoCli.csproj", "-c", "{config}", "-r", "{rid}", "-o", "{stage}/maho/tools/{layoutVersion}", "--nologo", "-v", "q"] }],
-      "installPath": "maho/tools/{layoutVersion}",
+      "steps": [{ "command": "dotnet", "args": ["publish", "src/MahoCli/MahoCli.csproj", "-c", "{config}", "-r", "{rid}", "-o", "{stage}/maho/tools/v{layoutVersion}", "--nologo", "-v", "q"] }],
+      "installPath": "maho/tools/v{layoutVersion}",
       "cleanupPatterns": ["*.pdb"],
       "shims": ["mahoc"]
     },
@@ -468,8 +473,8 @@ EOF
       "version": "${CLI_VERSION}",
       "dependsOn": ["maho-compiler"],
       "checks": [{ "command": "dotnet", "args": ["--version"], "minVersion": "11.0" }],
-      "steps": [{ "command": "dotnet", "args": ["publish", "src/MahoServerHost/MahoServerHost.csproj", "-c", "{config}", "-r", "{rid}", "-o", "{stage}/maho/tools/{layoutVersion}", "--nologo", "-v", "q"] }],
-      "installPath": "maho/tools/{layoutVersion}",
+      "steps": [{ "command": "dotnet", "args": ["publish", "src/MahoServerHost/MahoServerHost.csproj", "-c", "{config}", "-r", "{rid}", "-o", "{stage}/maho/tools/v{layoutVersion}", "--nologo", "-v", "q"] }],
+      "installPath": "maho/tools/v{layoutVersion}",
       "cleanupPatterns": ["*.pdb"],
       "shims": ["maho-server"]
     },
@@ -535,10 +540,11 @@ elif [ "$build_all" = true ]; then
     publish_target "$host_rid" "$BIN_DIR"
 
     host_miryo="$(find_binary "$BIN_DIR/miryo" "miryo")"
-    host_mahoc="$(find_binary "$BIN_DIR/maho/tools/$LAYOUT_VERSION" "mahoc")"
-    host_server="$(find_binary "$BIN_DIR/maho/tools/$LAYOUT_VERSION" "maho-server")"
+    host_mahoc="$(find_binary "$BIN_DIR/maho/tools/v$LAYOUT_VERSION" "mahoc")"
+    host_server="$(find_binary "$BIN_DIR/maho/tools/v$LAYOUT_VERSION" "maho-server")"
     host_server_mgr="$(find_binary "$BIN_DIR/maho/server" "server-manager")"
     host_eisho_dump="$(find_binary "$BIN_DIR/eisho/tools" "eisho-dump")"
+    host_eil2llvmir="$(find_binary "$BIN_DIR/eisho/tools" "eil2llvmir")"
 
     echo ""
     echo "Maho toolchain successfully built for all major platforms:"
@@ -547,6 +553,7 @@ elif [ "$build_all" = true ]; then
     echo "  maho-server:    $host_server"
     echo "  server-manager: $host_server_mgr"
     echo "  eisho-dump:     $host_eisho_dump"
+    echo "  eil2llvmir:     $host_eil2llvmir"
     echo "  Layout:         $BIN_DIR (maho/, miryo/, and eisho/)"
 elif [ -n "$target_platform" ]; then
     echo "==> Building Maho toolchain for platform '$target_platform'..."
@@ -555,10 +562,11 @@ elif [ -n "$target_platform" ]; then
     publish_target "$target_platform" "$target_dir"
 
     miryo_bin="$(find_binary "$target_dir/miryo" "miryo")"
-    mahoc_bin="$(find_binary "$target_dir/maho/tools/$LAYOUT_VERSION" "mahoc")"
-    server_bin="$(find_binary "$target_dir/maho/tools/$LAYOUT_VERSION" "maho-server")"
+    mahoc_bin="$(find_binary "$target_dir/maho/tools/v$LAYOUT_VERSION" "mahoc")"
+    server_bin="$(find_binary "$target_dir/maho/tools/v$LAYOUT_VERSION" "maho-server")"
     server_mgr_bin="$(find_binary "$target_dir/maho/server" "server-manager")"
     eisho_dump_bin="$(find_binary "$target_dir/eisho/tools" "eisho-dump")"
+    eil2llvmir_bin="$(find_binary "$target_dir/eisho/tools" "eil2llvmir")"
 
     echo ""
     echo "Maho toolchain successfully built for $target_platform:"
@@ -567,6 +575,7 @@ elif [ -n "$target_platform" ]; then
     echo "  maho-server:    $server_bin"
     echo "  server-manager: $server_mgr_bin"
     echo "  eisho-dump:     $eisho_dump_bin"
+    echo "  eil2llvmir:     $eil2llvmir_bin"
     echo "  Layout:         $target_dir (maho/, miryo/, and eisho/)"
 else
     echo "==> Building Maho toolchain for host platform ($host_rid)..."
@@ -575,10 +584,11 @@ else
     publish_target "$host_rid" "$BIN_DIR"
 
     miryo_bin="$(find_binary "$BIN_DIR/miryo" "miryo")"
-    mahoc_bin="$(find_binary "$BIN_DIR/maho/tools/$LAYOUT_VERSION" "mahoc")"
-    server_bin="$(find_binary "$BIN_DIR/maho/tools/$LAYOUT_VERSION" "maho-server")"
+    mahoc_bin="$(find_binary "$BIN_DIR/maho/tools/v$LAYOUT_VERSION" "mahoc")"
+    server_bin="$(find_binary "$BIN_DIR/maho/tools/v$LAYOUT_VERSION" "maho-server")"
     server_mgr_bin="$(find_binary "$BIN_DIR/maho/server" "server-manager")"
     eisho_dump_bin="$(find_binary "$BIN_DIR/eisho/tools" "eisho-dump")"
+    eil2llvmir_bin="$(find_binary "$BIN_DIR/eisho/tools" "eil2llvmir")"
 
     echo ""
     echo "Maho toolchain successfully built:"
@@ -587,6 +597,7 @@ else
     echo "  maho-server:    $server_bin"
     echo "  server-manager: $server_mgr_bin"
     echo "  eisho-dump:     $eisho_dump_bin"
+    echo "  eil2llvmir:     $eil2llvmir_bin"
     echo "  Layout:         $BIN_DIR (maho/, miryo/, and eisho/)"
 fi
 

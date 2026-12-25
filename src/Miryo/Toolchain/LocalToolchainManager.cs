@@ -77,7 +77,9 @@ public sealed class LocalToolchainManager : IToolchainManager
             foreach (string dir in Directory.GetDirectories(toolsDir))
             {
                 string name = Path.GetFileName(dir);
-                if (name.Length > 0 && char.IsDigit(name[0]))
+                bool isVersionDir = name.Length > 0 &&
+                    (char.IsDigit(name[0]) || (name.Length > 1 && (name[0] is 'v' or 'V') && char.IsDigit(name[1])));
+                if (isVersionDir)
                     list.Add(MahoPaths.NormalizeVersion(name));
             }
 

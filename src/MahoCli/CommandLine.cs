@@ -828,9 +828,8 @@ public static partial class CommandLine
         bool? implicitTopLevel = null;
         bool? allowManaged = null;
         bool emitIl = false;
-        string? emitMetaPath = null;
-        string? emitIlPath = null;
-        string? emitBundlePath = null;
+        bool emitMeta = false;
+        bool emitBundle = false;
         CompilerEmitOptions? emitOptions = null;
         bool checkOnly = false;
         bool profile = false;
@@ -992,27 +991,14 @@ public static partial class CommandLine
 
                 case "--emit-il":
                     emitIl = true;
-                    if (index + 1 < args.Length && !args[index + 1].StartsWith('-') && !args[index + 1].EndsWith(".mh", StringComparison.OrdinalIgnoreCase))
-                    {
-                        index++;
-                        emitIlPath = args[index];
-                    }
                     break;
 
                 case "--emit-meta":
-                    if (!TryReadValue(args, ref index, argument, out emitMetaPath, out errorMessage))
-                    {
-                        options = default;
-                        return false;
-                    }
+                    emitMeta = true;
                     break;
 
                 case "--emit-bundle":
-                    if (!TryReadValue(args, ref index, argument, out emitBundlePath, out errorMessage))
-                    {
-                        options = default;
-                        return false;
-                    }
+                    emitBundle = true;
                     break;
 
                 case "--emit":
@@ -1443,6 +1429,13 @@ public static partial class CommandLine
         if (resultPipeName is null && projectDirectory is null && !sourcePathsStdin)
             diagnosticsDestination ??= generalOutput;
 
+        string? emitOutDir = emitMeta || emitBundle || emitIl
+            ? (string.IsNullOrWhiteSpace(generalOutput) ? "." : generalOutput)
+            : null;
+        string? emitMetaPath = emitMeta ? emitOutDir : null;
+        string? emitIlPath = emitIl ? emitOutDir : null;
+        string? emitBundlePath = emitBundle ? emitOutDir : null;
+
         options = new CliOptions(
             diagnosticsRequested,
             diagnosticsFormat,
@@ -1635,9 +1628,9 @@ public static partial class CommandLine
         writer.WriteLine("Usage: mahoc [options] [source-paths...]");
         writer.WriteLine();
         writer.WriteLine("Options:");
-        writer.WriteLine("  --emit-il [file|dir]                                      Emit Eisho binary IL (.eil) for the module.");
-        writer.WriteLine("  --emit-meta <file|dir>                                      Emit Eisho binary metadata (.eim) for the module.");
-        writer.WriteLine("  --emit-bundle <file|dir>                                    Emit portable Eisho bundle (.eib) with META + #IL.");
+        writer.WriteLine("  --emit-il                                                 Emit Eisho binary IL (.eil) to -o/--output.");
+        writer.WriteLine("  --emit-meta                                               Emit Eisho binary metadata (.eim) to -o/--output.");
+        writer.WriteLine("  --emit-bundle                                             Emit portable Eisho bundle (.eib) to -o/--output.");
         writer.WriteLine("  --check                                                     Verify syntax and semantics without code generation.");
         writer.WriteLine("  --profile                                                   Print detailed per-stage timing breakdown (I/O, lex, parse, passes, IPC).");
         writer.WriteLine("  --pattern <pattern>                                         File search pattern for directory inputs (default: '*.mh').");

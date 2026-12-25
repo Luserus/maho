@@ -1,0 +1,902 @@
+using System;
+using System.Buffers.Binary;
+using System.Collections.Generic;
+using System.IO;
+using EishoCodec;
+using EishoCodec.Container;
+using EishoCodec.IL;
+using EishoCodec.Tables;
+using Eil2LlvmIr.Emit;
+
+namespace Eil2LlvmIr.Graph;
+
+public readonly record struct ResolvedType(LoadedModule Module, int TypeRow)
+{
+    public MetaToken Token => MetaToken.Make(TableId.TypeDef, (uint)TypeRow);
+    public TypeDefRow Row => Module.Meta.TypeDefs[TypeRow];
+}
+
+public readonly record struct ResolvedFunc(LoadedModule Module, int FuncRow)
+{
+    public MetaToken Token => MetaToken.Make(TableId.FuncDef, (uint)FuncRow);
+    public FuncDefRow Row => Module.Meta.FuncDefs[FuncRow];
+    public string LlvmName => Module.GetFullFuncLlvmName(FuncRow);
+}
+
+/// <summary>
+/// Loaded Eisho module graph (root <c>.eib</c> or <c>.eim</c> + <c>.eil</c>, plus transitively resolved <c>ModuleRef</c>s).
+/// Supports cross-module <c>TypeRef</c> / <c>MemberRef</c> resolution and <c>IntrinsicBinding</c> propagation.
+/// </summary>
+public sealed class LoadedModule
+{
+    public required string Path { get; init; }
+    public required string ModuleName { get; init; }
+    public required EishoReader Meta { get; init; }
+    public required byte[] IlBytes { get; init; }
+    public ulong ConcreteIlEnd { get; init; }
+
+    public Dictionary<MetaToken, uint> IntrinsicOpByTarget { get; } = new();
+    public Dictionary<MetaToken, ExternImportRow> ExternImportByFunc { get; } = new();
+    public Dictionary<uint, EilBody> DecodedBodiesByFuncRow { get; } = new();
+
+    // Fast lookup indices built on load for cross-module ref resolution.
+    public Dictionary<(string Ns, string Name), List<int>> TypeRowsByNsName { get; } = new();
+    public Dictionary<string, List<int>> TypeRowsByName { get; } = new(StringComparer.Ordinal);
+    public Dictionary<(int OwnerTypeRow, string Name), List<int>> MethodRowsByOwnerName { get; } = new();
+    public Dictionary<(string TargetTypeName, string MethodName), List<int>> ExtensionMethodsByTargetName { get; } = new();
+    public Dictionary<string, List<int>> FuncRowsByName { get; } = new(StringComparer.Ordinal);
+    public Dictionary<int, string> OverloadedLlvmSuffix { get; } = new();
+
+    public string GetString(uint offset) => offset == 0 ? string.Empty : Meta.Strings.GetString(offset);
+    public string GetUserString(uint offset) => Meta.UserStrings.GetString(offset);
+
+    public string GetNamespacePath(MetaToken nsTok)
+    {
+        if (nsTok.IsNull || nsTok.Table != TableId.Namespace || nsTok.Row >= Meta.Namespaces.Length)
+            return string.Empty;
+        var parts = new Stack<string>();
+        uint cur = nsTok.Row;
+        int guard = 0;
+        while (cur < Meta.Namespaces.Length && guard++ < 32)
+        {
+            var ns = Meta.Namespaces[(int)cur];
+            string seg = GetString(ns.NameStr);
+            if (!string.IsNullOrEmpty(seg))
+                parts.Push(seg);
+            if (ns.ParentNs == EishoFormat.NoneIndex || ns.ParentNs == cur)
+                break;
+            cur = ns.ParentNs;
+        }
+        return string.Join('.', parts);
+    }
+
+    public string GetTypeName(MetaToken tok)
+    {
+        if (tok.IsNull) return "Null";
+        if (tok.Table == TableId.TypeDef && tok.Row < Meta.TypeDefs.Length)
+            return GetString(Meta.TypeDefs[(int)tok.Row].NameStr);
+        if (tok.Table == TableId.TypeInst && tok.Row < Meta.TypeInsts.Length)
+        {
+            string m = GetString(Meta.TypeInsts[(int)tok.Row].MangledNameStr);
+            if (!string.IsNullOrEmpty(m)) return m;
+            return GetTypeName(Meta.TypeInsts[(int)tok.Row].GenericType);
+        }
+        if (tok.Table == TableId.TypeRef && tok.Row < Meta.TypeRefs.Length)
+            return GetString(Meta.TypeRefs[(int)tok.Row].NameStr);
+        return tok.ToNamedString();
+    }
+
+    public string GetFuncName(MetaToken tok)
+    {
+        if (tok.IsNull) return "Null";
+        if (tok.Table == TableId.FuncDef && tok.Row < Meta.FuncDefs.Length)
+            return GetString(Meta.FuncDefs[(int)tok.Row].NameStr);
+        if (tok.Table == TableId.FuncInst && tok.Row < Meta.FuncInsts.Length)
+        {
+            string m = GetString(Meta.FuncInsts[(int)tok.Row].MangledNameStr);
+            if (!string.IsNullOrEmpty(m)) return m;
+            return GetFuncName(Meta.FuncInsts[(int)tok.Row].GenericFunc);
+        }
+        if (tok.Table == TableId.MemberRef && tok.Row < Meta.MemberRefs.Length)
+            return GetString(Meta.MemberRefs[(int)tok.Row].NameStr);
+        return tok.ToNamedString();
+    }
+
+    public string GetFullFuncLlvmName(int funcRow)
+    {
+        var fd = Meta.FuncDefs[funcRow];
+        if (fd.SpecialKind == SpecialFunctionKind.ModuleInit)
+            return GetLlvmModuleInitName(ModuleName);
+        if (fd.Flags.HasFlag(FuncFlags.Extern))
+        {
+            var tok = MetaToken.Make(TableId.FuncDef, (uint)funcRow);
+            if (ExternImportByFunc.TryGetValue(tok, out var ext))
+            {
+                string exp = GetString(ext.ExportNameStr);
+                if (!string.IsNullOrEmpty(exp)) return exp;
+            }
+            return GetString(fd.NameStr);
+        }
+        if (fd.Flags.HasFlag(FuncFlags.Exported))
+            return GetString(fd.NameStr);
+
+        string owner = string.Empty;
+        if (!fd.Owner.IsNull)
+        {
+            if (fd.Owner.Table == TableId.TypeDef)
+            {
+                owner = GetTypeName(fd.Owner);
+            }
+            else if (fd.Owner.Table == TableId.ExtensionDef && fd.Owner.Row < Meta.ExtensionDefs.Length)
+            {
+                var extRow = Meta.ExtensionDefs[(int)fd.Owner.Row];
+                owner = GetTypeName(extRow.TargetTypeToken);
+                if (string.IsNullOrEmpty(owner) || owner.StartsWith("Type", StringComparison.Ordinal))
+                    owner = ExtractExtensionTargetNameFromBlob(extRow.TargetTypeBlob);
+                if (string.IsNullOrEmpty(owner))
+                    owner = ExtractReceiverTypeNameFromFuncSig(fd.SignatureBlob);
+            }
+        }
+        string name = GetString(fd.NameStr);
+        string baseName = string.IsNullOrEmpty(owner)
+            ? $"{ModuleName}.{name}"
+            : $"{ModuleName}.{owner}.{name}";
+        string suffix = OverloadedLlvmSuffix.TryGetValue(funcRow, out string? s) ? s : string.Empty;
+        return LlvmIrBuilder.SanitizeId(baseName + suffix);
+    }
+
+    public static string GetLlvmModuleInitName(string moduleName)
+        => "__eisho_init_" + LlvmIrBuilder.SanitizeId(moduleName);
+
+    public bool TryGetBody(int funcRow, out EilBody? body)
+    {
+        if (DecodedBodiesByFuncRow.TryGetValue((uint)funcRow, out body))
+            return true;
+
+        var fd = Meta.FuncDefs[funcRow];
+        if (fd.BodyRow == EishoFormat.NoneIndex || fd.BodyRow >= Meta.FunctionBodies.Length)
+        {
+            body = null;
+            return false;
+        }
+        var fb = Meta.FunctionBodies[(int)fd.BodyRow];
+        if (fb.IlLength == 0 || fb.IlOffset + fb.IlLength > (ulong)IlBytes.Length)
+        {
+            body = null;
+            return false;
+        }
+        var slice = IlBytes.AsSpan((int)fb.IlOffset, (int)fb.IlLength);
+        body = EilReader.Decode(slice);
+        DecodedBodiesByFuncRow[(uint)funcRow] = body;
+        return true;
+    }
+
+    public void BuildIndices()
+    {
+        if (Meta.HasTable(TableId.TypeDef))
+        {
+            var types = Meta.TypeDefs;
+            for (int i = 0; i < types.Length; i++)
+            {
+                string name = GetString(types[i].NameStr);
+                if (string.IsNullOrEmpty(name)) continue;
+                string ns = GetNamespacePath(types[i].Owner);
+                var key = (ns, name);
+                if (!TypeRowsByNsName.TryGetValue(key, out var list))
+                    TypeRowsByNsName[key] = list = [];
+                list.Add(i);
+
+                if (!TypeRowsByName.TryGetValue(name, out var byName))
+                    TypeRowsByName[name] = byName = [];
+                byName.Add(i);
+            }
+        }
+
+        if (Meta.HasTable(TableId.FuncDef))
+        {
+            var funcs = Meta.FuncDefs;
+            for (int i = 0; i < funcs.Length; i++)
+            {
+                string name = GetString(funcs[i].NameStr);
+                if (string.IsNullOrEmpty(name)) continue;
+
+                if (funcs[i].Owner.Table == TableId.TypeDef)
+                {
+                    var key = ((int)funcs[i].Owner.Row, name);
+                    if (!MethodRowsByOwnerName.TryGetValue(key, out var list))
+                        MethodRowsByOwnerName[key] = list = [];
+                    list.Add(i);
+                }
+                else if (funcs[i].Owner.Table == TableId.ExtensionDef && funcs[i].Owner.Row < Meta.ExtensionDefs.Length)
+                {
+                    var ext = Meta.ExtensionDefs[(int)funcs[i].Owner.Row];
+                    string targetName = GetTypeName(ext.TargetTypeToken);
+                    if (string.IsNullOrEmpty(targetName) || targetName.StartsWith("Type", StringComparison.Ordinal))
+                        targetName = ExtractExtensionTargetNameFromBlob(ext.TargetTypeBlob);
+                    if (string.IsNullOrEmpty(targetName))
+                        targetName = ExtractReceiverTypeNameFromFuncSig(funcs[i].SignatureBlob);
+                    if (!string.IsNullOrEmpty(targetName))
+                    {
+                        var key = (targetName, name);
+                        if (!ExtensionMethodsByTargetName.TryGetValue(key, out var extList))
+                            ExtensionMethodsByTargetName[key] = extList = [];
+                        extList.Add(i);
+                    }
+                }
+
+                if (!FuncRowsByName.TryGetValue(name, out var byName))
+                    FuncRowsByName[name] = byName = [];
+                byName.Add(i);
+            }
+
+            // Compute deterministic overload suffixes for any (owner, name) group with >1 FuncDef.
+            var grouped = new Dictionary<(MetaToken Owner, string Name), List<int>>();
+            for (int i = 0; i < funcs.Length; i++)
+            {
+                if (funcs[i].SpecialKind == SpecialFunctionKind.ModuleInit ||
+                    funcs[i].Flags.HasFlag(FuncFlags.Extern) ||
+                    funcs[i].Flags.HasFlag(FuncFlags.Exported))
+                    continue;
+                string name = GetString(funcs[i].NameStr);
+                if (string.IsNullOrEmpty(name)) continue;
+                var key = (funcs[i].Owner, name);
+                if (!grouped.TryGetValue(key, out var list))
+                    grouped[key] = list = [];
+                list.Add(i);
+            }
+
+            foreach (var (_, rows) in grouped)
+            {
+                if (rows.Count <= 1) continue;
+                var seenSuffix = new HashSet<string>(StringComparer.Ordinal);
+                foreach (int r in rows)
+                {
+                    uint sigBlob = funcs[r].SignatureBlob;
+                    string sfx = BuildOverloadSuffix(sigBlob, r);
+                    if (!seenSuffix.Add(sfx))
+                        sfx = $"{sfx}_{r}";
+                    OverloadedLlvmSuffix[r] = sfx;
+                }
+            }
+        }
+    }
+
+    private string BuildOverloadSuffix(uint sigBlob, int fallbackRow)
+    {
+        if (sigBlob == 0)
+            return $"__r{fallbackRow}";
+        try
+        {
+            var raw = Meta.Blobs.GetBlob(sigBlob);
+            ulong h = EilMangler.ComputeInstHash(Convert.ToHexString(raw));
+            return $"__s{h:x8}";
+        }
+        catch (InvalidDataException)
+        {
+            return $"__r{fallbackRow}";
+        }
+    }
+
+    public string ExtractExtensionTargetNameFromBlob(uint blobOffset)
+    {
+        if (blobOffset == 0) return string.Empty;
+        try
+        {
+            var sig = Meta.Blobs.GetBlob(blobOffset);
+            int pos = 0;
+            return ExtractTypeNameOne(sig, ref pos);
+        }
+        catch (InvalidDataException) { return string.Empty; }
+    }
+
+    public string ExtractReceiverTypeNameFromFuncSig(uint sigBlob)
+    {
+        if (sigBlob == 0) return string.Empty;
+        try
+        {
+            var sig = Meta.Blobs.GetBlob(sigBlob);
+            int pos = 0;
+            if (pos >= sig.Length || (EishoCodec.Heaps.TypeSigTag)sig[pos++] != EishoCodec.Heaps.TypeSigTag.Function)
+                return string.Empty;
+            pos++; // abi
+            uint pc = EishoCodec.Heaps.VarInt.ReadUInt32(sig, ref pos);
+            if (pc == 0) return string.Empty;
+            return ExtractTypeNameOne(sig, ref pos);
+        }
+        catch (InvalidDataException) { return string.Empty; }
+    }
+
+    public string ExtractReturnTypeNameFromFuncSig(uint sigBlob)
+    {
+        if (sigBlob == 0) return string.Empty;
+        try
+        {
+            var sig = Meta.Blobs.GetBlob(sigBlob);
+            int pos = 0;
+            if (pos >= sig.Length || (EishoCodec.Heaps.TypeSigTag)sig[pos++] != EishoCodec.Heaps.TypeSigTag.Function)
+                return string.Empty;
+            pos++; // abi
+            uint pc = EishoCodec.Heaps.VarInt.ReadUInt32(sig, ref pos);
+            for (uint i = 0; i < pc; i++)
+                _ = ExtractTypeNameOne(sig, ref pos);
+            return ExtractTypeNameOne(sig, ref pos);
+        }
+        catch (InvalidDataException) { return string.Empty; }
+    }
+
+    private string ExtractTypeNameOne(ReadOnlySpan<byte> sig, ref int pos)
+    {
+        if ((uint)pos >= (uint)sig.Length) return string.Empty;
+        var tag = (EishoCodec.Heaps.TypeSigTag)sig[pos++];
+        switch (tag)
+        {
+            case EishoCodec.Heaps.TypeSigTag.Nominal:
+                return GetTypeName(new MetaToken(EishoCodec.Heaps.VarInt.ReadUInt32(sig, ref pos)));
+            case EishoCodec.Heaps.TypeSigTag.Generic:
+                return GetTypeName(new MetaToken(EishoCodec.Heaps.VarInt.ReadUInt32(sig, ref pos)));
+            case EishoCodec.Heaps.TypeSigTag.Pointer:
+            case EishoCodec.Heaps.TypeSigTag.ManagedReference:
+                pos++;
+                return ExtractTypeNameOne(sig, ref pos);
+            case EishoCodec.Heaps.TypeSigTag.Reference:
+            {
+                byte flags = sig[pos++];
+                if ((flags & 2) != 0)
+                    _ = ExtractTypeNameOne(sig, ref pos);
+                return ExtractTypeNameOne(sig, ref pos);
+            }
+            case EishoCodec.Heaps.TypeSigTag.LifetimeVar:
+            {
+                var lk = (LifetimeKind)sig[pos++];
+                if (lk is LifetimeKind.Param or LifetimeKind.Elided)
+                    _ = EishoCodec.Heaps.VarInt.ReadUInt32(sig, ref pos);
+                return string.Empty;
+            }
+            default:
+                return string.Empty;
+        }
+    }
+
+    public int GetFuncParamCount(int funcRow)
+    {
+        var fd = Meta.FuncDefs[funcRow];
+        if (fd.SignatureBlob == 0)
+            return 0;
+        try
+        {
+            var sig = Meta.Blobs.GetBlob(fd.SignatureBlob);
+            int pos = 0;
+            if (pos >= sig.Length || (EishoCodec.Heaps.TypeSigTag)sig[pos++] != EishoCodec.Heaps.TypeSigTag.Function)
+                return 0;
+            pos++; // calling conv
+            return (int)EishoCodec.Heaps.VarInt.ReadUInt32(sig, ref pos);
+        }
+        catch (InvalidDataException)
+        {
+            return 0;
+        }
+    }
+
+    public MetaToken? FindModuleInitFunc()
+    {
+        var funcs = Meta.FuncDefs;
+        for (int i = 0; i < funcs.Length; i++)
+        {
+            if (funcs[i].SpecialKind == SpecialFunctionKind.ModuleInit)
+                return MetaToken.Make(TableId.FuncDef, (uint)i);
+        }
+        return null;
+    }
+
+    public MetaToken? FindEntryPointFunc()
+    {
+        if (Meta.ModuleDefs.Length == 0)
+            return null;
+        var ep = Meta.ModuleDefs[0].EntryPointFunc;
+        return ep.IsNull ? null : ep;
+    }
+
+    public MetaToken? FindUserMainFunc()
+    {
+        var ep = FindEntryPointFunc();
+        if (ep is { Table: TableId.FuncDef } tok && tok.Row < Meta.FuncDefs.Length)
+        {
+            if (Meta.FuncDefs[(int)tok.Row].SpecialKind != SpecialFunctionKind.ModuleInit)
+                return tok;
+        }
+        return null;
+    }
+}
+
+public sealed class ModuleGraph
+{
+    public required LoadedModule Root { get; init; }
+    public List<LoadedModule> Dependencies { get; } = [];
+    public Dictionary<string, LoadedModule> ByName { get; } = new(StringComparer.Ordinal);
+
+    public IEnumerable<LoadedModule> AllModules
+    {
+        get
+        {
+            yield return Root;
+            foreach (var d in Dependencies)
+                yield return d;
+        }
+    }
+
+    public static ModuleGraph Load(string inputPath, string? explicitIlPath, IReadOnlyList<string> searchPaths)
+    {
+        string full = System.IO.Path.GetFullPath(inputPath);
+        if (!File.Exists(full))
+            throw new FileNotFoundException($"Input file not found: {full}", full);
+
+        var root = LoadSingleModule(full, explicitIlPath);
+        var graph = new ModuleGraph { Root = root };
+        graph.ByName[root.ModuleName] = root;
+
+        var dirs = new List<string>();
+        string? inputDir = System.IO.Path.GetDirectoryName(full);
+        if (!string.IsNullOrEmpty(inputDir))
+            dirs.Add(inputDir);
+        foreach (string p in searchPaths)
+        {
+            if (!string.IsNullOrWhiteSpace(p))
+            {
+                string dp = System.IO.Path.GetFullPath(p);
+                if (!dirs.Contains(dp))
+                    dirs.Add(dp);
+            }
+        }
+
+        // Index available .eib/.eim files by logical ModuleDef.NameStr (handles Std.Core.eib -> StdCore!).
+        var availableByModuleName = IndexSearchDirs(dirs);
+
+        var queue = new Queue<LoadedModule>();
+        queue.Enqueue(root);
+        while (queue.Count > 0)
+        {
+            var cur = queue.Dequeue();
+            if (!cur.Meta.HasTable(TableId.ModuleRef))
+                continue;
+            var refs = cur.Meta.ModuleRefs;
+            for (int i = 0; i < refs.Length; i++)
+            {
+                string depName = cur.GetString(refs[i].CanonicalNameStr);
+                if (string.IsNullOrEmpty(depName) || graph.ByName.ContainsKey(depName))
+                    continue;
+                if (!availableByModuleName.TryGetValue(depName, out string? depPath) &&
+                    !availableByModuleName.TryGetValue(NormalizeModuleKey(depName), out depPath))
+                    continue;
+                var depMod = LoadSingleModule(depPath, null);
+                graph.ByName[depMod.ModuleName] = depMod;
+                graph.ByName.TryAdd(depName, depMod);
+                graph.Dependencies.Add(depMod);
+                queue.Enqueue(depMod);
+            }
+        }
+
+        return graph;
+    }
+
+    public bool TryResolveType(LoadedModule fromModule, MetaToken token, out ResolvedType resolved)
+    {
+        resolved = default;
+        if (token.IsNull)
+            return false;
+
+        if (token.Table == TableId.TypeDef && token.Row < fromModule.Meta.TypeDefs.Length)
+        {
+            resolved = new ResolvedType(fromModule, (int)token.Row);
+            return true;
+        }
+
+        if (token.Table == TableId.TypeInst && token.Row < fromModule.Meta.TypeInsts.Length)
+            return TryResolveType(fromModule, fromModule.Meta.TypeInsts[(int)token.Row].GenericType, out resolved);
+
+        if (token.Table == TableId.TypeSpec && token.Row < fromModule.Meta.TypeSpecs.Length)
+        {
+            var ts = fromModule.Meta.TypeSpecs[(int)token.Row];
+            if (ts.SignatureBlob != 0)
+            {
+                try
+                {
+                    var sig = fromModule.Meta.Blobs.GetBlob(ts.SignatureBlob);
+                    int pos = 0;
+                    if (pos < sig.Length)
+                    {
+                        var tag = (EishoCodec.Heaps.TypeSigTag)sig[pos++];
+                        if (tag is EishoCodec.Heaps.TypeSigTag.Generic or EishoCodec.Heaps.TypeSigTag.Nominal)
+                        {
+                            var baseTok = new MetaToken(EishoCodec.Heaps.VarInt.ReadUInt32(sig, ref pos));
+                            return TryResolveType(fromModule, baseTok, out resolved);
+                        }
+                    }
+                }
+                catch (InvalidDataException) { }
+            }
+        }
+
+        if (token.Table == TableId.TypeRef && token.Row < fromModule.Meta.TypeRefs.Length)
+        {
+            var tr = fromModule.Meta.TypeRefs[(int)token.Row];
+            string ns = fromModule.GetString(tr.NamespaceStr);
+            string name = fromModule.GetString(tr.NameStr);
+
+            if (tr.ResolutionScope.Table == TableId.ModuleRef && tr.ResolutionScope.Row < fromModule.Meta.ModuleRefs.Length)
+            {
+                string modName = fromModule.GetString(fromModule.Meta.ModuleRefs[(int)tr.ResolutionScope.Row].CanonicalNameStr);
+                if (ByName.TryGetValue(modName, out var targetMod) && TryFindTypeInModule(targetMod, ns, name, out int row))
+                {
+                    resolved = new ResolvedType(targetMod, row);
+                    return true;
+                }
+            }
+            else if (tr.ResolutionScope.Table == TableId.TypeRef)
+            {
+                if (TryResolveType(fromModule, tr.ResolutionScope, out var parentType) &&
+                    TryFindTypeInModule(parentType.Module, string.Empty, name, out int row))
+                {
+                    resolved = new ResolvedType(parentType.Module, row);
+                    return true;
+                }
+            }
+
+            // Fallback: search all loaded modules by (ns, name) then by name.
+            foreach (var m in AllModules)
+            {
+                if (TryFindTypeInModule(m, ns, name, out int row))
+                {
+                    resolved = new ResolvedType(m, row);
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    public bool TryResolveFunc(LoadedModule fromModule, MetaToken token, out ResolvedFunc resolved, int? callArgCount = null)
+    {
+        resolved = default;
+        if (token.IsNull)
+            return false;
+
+        if (token.Table == TableId.FuncDef && token.Row < fromModule.Meta.FuncDefs.Length)
+        {
+            resolved = new ResolvedFunc(fromModule, (int)token.Row);
+            return true;
+        }
+
+        if (token.Table == TableId.MethodSpec && token.Row < fromModule.Meta.MethodSpecs.Length)
+            return TryResolveFunc(fromModule, fromModule.Meta.MethodSpecs[(int)token.Row].MethodToken, out resolved, callArgCount);
+
+        if (token.Table == TableId.FuncInst && token.Row < fromModule.Meta.FuncInsts.Length)
+            return TryResolveFunc(fromModule, fromModule.Meta.FuncInsts[(int)token.Row].GenericFunc, out resolved, callArgCount);
+
+        if (token.Table == TableId.MemberRef && token.Row < fromModule.Meta.MemberRefs.Length)
+        {
+            var mr = fromModule.Meta.MemberRefs[(int)token.Row];
+            string name = fromModule.GetString(mr.NameStr);
+
+            if (mr.Parent.Table == TableId.ModuleRef && mr.Parent.Row < fromModule.Meta.ModuleRefs.Length)
+            {
+                string modName = fromModule.GetString(fromModule.Meta.ModuleRefs[(int)mr.Parent.Row].CanonicalNameStr);
+                if (ByName.TryGetValue(modName, out var targetMod) &&
+                    targetMod.FuncRowsByName.TryGetValue(name, out var rows) && rows.Count > 0)
+                {
+                    int picked = PickBestOverload(fromModule, mr, targetMod, rows, callArgCount);
+                    resolved = new ResolvedFunc(targetMod, picked);
+                    return true;
+                }
+            }
+            else if (mr.Parent.Table is TableId.TypeRef or TableId.TypeDef or TableId.TypeInst or TableId.TypeSpec)
+            {
+                if (TryResolveType(fromModule, mr.Parent, out var ownerType))
+                {
+                    if (ownerType.Module.MethodRowsByOwnerName.TryGetValue((ownerType.TypeRow, name), out var mRows) && mRows.Count > 0)
+                    {
+                        int picked = PickBestOverload(fromModule, mr, ownerType.Module, mRows, callArgCount);
+                        resolved = new ResolvedFunc(ownerType.Module, picked);
+                        return true;
+                    }
+                    string ownerName = ownerType.Module.GetTypeName(ownerType.Token);
+                    foreach (var m in AllModules)
+                    {
+                        if (m.ExtensionMethodsByTargetName.TryGetValue((ownerName, name), out var extRows) && extRows.Count > 0)
+                        {
+                            int picked = PickBestOverload(fromModule, mr, m, extRows, callArgCount);
+                            resolved = new ResolvedFunc(m, picked);
+                            return true;
+                        }
+                    }
+                    if (ownerType.Module.FuncRowsByName.TryGetValue(name, out var fRows) && fRows.Count > 0)
+                    {
+                        int picked = PickBestOverload(fromModule, mr, ownerType.Module, fRows, callArgCount);
+                        resolved = new ResolvedFunc(ownerType.Module, picked);
+                        return true;
+                    }
+                }
+                // Handle synthetic cross-module extension TypeRefs (e.g. "$ext_1722" for Int32.ToString, "$ext_3422" for List.PushSliceCopy).
+                if (mr.Parent.Table == TableId.TypeRef && mr.Parent.Row < fromModule.Meta.TypeRefs.Length)
+                {
+                    var tr = fromModule.Meta.TypeRefs[(int)mr.Parent.Row];
+                    string parentName = fromModule.GetString(tr.NameStr);
+                    if (parentName.StartsWith("$ext_", StringComparison.Ordinal))
+                    {
+                        string[] candidateTargets =
+                        [
+                            fromModule.ExtractReceiverTypeNameFromFuncSig(mr.SignatureBlob),
+                            fromModule.ExtractReturnTypeNameFromFuncSig(mr.SignatureBlob)
+                        ];
+                        foreach (string targetTypeName in candidateTargets)
+                        {
+                            if (string.IsNullOrEmpty(targetTypeName))
+                                continue;
+                            if (tr.ResolutionScope.Table == TableId.ModuleRef && tr.ResolutionScope.Row < fromModule.Meta.ModuleRefs.Length)
+                            {
+                                string modName = fromModule.GetString(fromModule.Meta.ModuleRefs[(int)tr.ResolutionScope.Row].CanonicalNameStr);
+                                if (ByName.TryGetValue(modName, out var scopeMod) &&
+                                    scopeMod.ExtensionMethodsByTargetName.TryGetValue((targetTypeName, name), out var scopedExt) && scopedExt.Count > 0)
+                                {
+                                    int picked = PickBestOverload(fromModule, mr, scopeMod, scopedExt, callArgCount);
+                                    resolved = new ResolvedFunc(scopeMod, picked);
+                                    return true;
+                                }
+                            }
+                            foreach (var m in AllModules)
+                            {
+                                if (m.ExtensionMethodsByTargetName.TryGetValue((targetTypeName, name), out var extRows) && extRows.Count > 0)
+                                {
+                                    int picked = PickBestOverload(fromModule, mr, m, extRows, callArgCount);
+                                    resolved = new ResolvedFunc(m, picked);
+                                    return true;
+                                }
+                            }
+                        }
+                    }
+                }
+                return false;
+            }
+
+            // Only allow unscoped fallback for exact extension receiver match or global free functions.
+            if (mr.Parent.IsNull)
+            {
+                string recvName = fromModule.ExtractReceiverTypeNameFromFuncSig(mr.SignatureBlob);
+                if (!string.IsNullOrEmpty(recvName))
+                {
+                    foreach (var m in AllModules)
+                    {
+                        if (m.ExtensionMethodsByTargetName.TryGetValue((recvName, name), out var extRows) && extRows.Count > 0)
+                        {
+                            int picked = PickBestOverload(fromModule, mr, m, extRows, callArgCount);
+                            resolved = new ResolvedFunc(m, picked);
+                            return true;
+                        }
+                    }
+                }
+                foreach (var m in AllModules)
+                {
+                    if (m.FuncRowsByName.TryGetValue(name, out var rows) && rows.Count > 0)
+                    {
+                        int picked = PickBestOverload(fromModule, mr, m, rows, callArgCount);
+                        resolved = new ResolvedFunc(m, picked);
+                        return true;
+                    }
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private static int PickBestOverload(
+        LoadedModule fromModule,
+        MemberRefRow mr,
+        LoadedModule targetModule,
+        List<int> candidates,
+        int? callArgCount)
+    {
+        if (candidates.Count == 1)
+            return candidates[0];
+
+        // 1. Exact MemberRef signature blob match (when target shares canonical encoding).
+        if (mr.SignatureBlob != 0)
+        {
+            try
+            {
+                var refSig = fromModule.Meta.Blobs.GetBlob(mr.SignatureBlob);
+                foreach (int r in candidates)
+                {
+                    uint cBlob = targetModule.Meta.FuncDefs[r].SignatureBlob;
+                    if (cBlob == 0) continue;
+                    var candSig = targetModule.Meta.Blobs.GetBlob(cBlob);
+                    if (refSig.SequenceEqual(candSig))
+                        return r;
+                }
+            }
+            catch (InvalidDataException) { }
+        }
+
+        // 2. Match exact parameter count from call site.
+        if (callArgCount.HasValue)
+        {
+            int arity = callArgCount.Value;
+            foreach (int r in candidates)
+            {
+                if (targetModule.GetFuncParamCount(r) == arity)
+                    return r;
+            }
+        }
+
+        return candidates[0];
+    }
+
+    public bool TryResolveIntrinsicOp(LoadedModule fromModule, MetaToken token, out uint opId)
+    {
+        if (fromModule.IntrinsicOpByTarget.TryGetValue(token, out opId) && opId != EilIntrinsicOps.None)
+            return true;
+
+        if (token.Table is TableId.TypeRef or TableId.TypeDef or TableId.TypeInst &&
+            TryResolveType(fromModule, token, out var rt))
+        {
+            if (rt.Module.IntrinsicOpByTarget.TryGetValue(rt.Token, out opId) && opId != EilIntrinsicOps.None)
+                return true;
+        }
+
+        if (token.Table is TableId.MemberRef or TableId.FuncDef or TableId.MethodSpec or TableId.FuncInst &&
+            TryResolveFunc(fromModule, token, out var rf))
+        {
+            if (rf.Module.IntrinsicOpByTarget.TryGetValue(rf.Token, out opId) && opId != EilIntrinsicOps.None)
+                return true;
+        }
+
+        opId = EilIntrinsicOps.None;
+        return false;
+    }
+
+    private static bool TryFindTypeInModule(LoadedModule m, string ns, string name, out int typeRow)
+    {
+        if (!string.IsNullOrEmpty(ns) && m.TypeRowsByNsName.TryGetValue((ns, name), out var exact) && exact.Count > 0)
+        {
+            typeRow = exact[0];
+            return true;
+        }
+        if (m.TypeRowsByName.TryGetValue(name, out var byName) && byName.Count > 0)
+        {
+            typeRow = byName[0];
+            return true;
+        }
+        typeRow = -1;
+        return false;
+    }
+
+    private static Dictionary<string, string> IndexSearchDirs(List<string> dirs)
+    {
+        var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (string dir in dirs)
+        {
+            if (!Directory.Exists(dir)) continue;
+            foreach (string ext in new[] { "*.eib", "*.eim" })
+            {
+                foreach (string file in Directory.EnumerateFiles(dir, ext))
+                {
+                    string stem = System.IO.Path.GetFileNameWithoutExtension(file);
+                    map.TryAdd(stem, file);
+                    map.TryAdd(NormalizeModuleKey(stem), file);
+
+                    string? modName = TryPeekModuleName(file);
+                    if (!string.IsNullOrEmpty(modName))
+                    {
+                        map.TryAdd(modName, file);
+                        map.TryAdd(NormalizeModuleKey(modName), file);
+                    }
+                }
+            }
+        }
+        return map;
+    }
+
+    private static string NormalizeModuleKey(string name) => name.Replace(".", string.Empty, StringComparison.Ordinal);
+
+    private static string? TryPeekModuleName(string path)
+    {
+        try
+        {
+            byte[] bytes = File.ReadAllBytes(path);
+            if (bytes.Length < 4) return null;
+            uint magic = BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(0, 4));
+            EishoReader? meta = null;
+            if (magic == EishoFormat.BundleMagic)
+            {
+                var container = new ContainerReader(bytes);
+                if (container.TryGetSection(EishoFormat.SectionMeta, out var metaSpan))
+                    meta = new EishoReader(metaSpan.ToArray(), verifyCrc: false);
+            }
+            else if (magic == EishoFormat.MetaMagic)
+            {
+                meta = new EishoReader(bytes, verifyCrc: false);
+            }
+            if (meta is { ModuleDefs.Length: > 0 })
+                return meta.Strings.GetString(meta.ModuleDefs[0].NameStr);
+        }
+        catch (Exception ex) when (ex is InvalidDataException or IOException)
+        {
+        }
+        return null;
+    }
+
+    private static LoadedModule LoadSingleModule(string path, string? explicitIlPath)
+    {
+        byte[] bytes = File.ReadAllBytes(path);
+        if (bytes.Length < 4)
+            throw new InvalidDataException($"File too small to be a valid Eisho module: {path}");
+
+        uint magic = BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(0, 4));
+        EishoReader meta;
+        byte[] ilBytes = [];
+
+        if (magic == EishoFormat.BundleMagic)
+        {
+            var container = new ContainerReader(bytes);
+            if (!container.TryGetSection(EishoFormat.SectionMeta, out var metaSpan))
+                throw new InvalidDataException($"Bundle '{path}' is missing META section.");
+            meta = new EishoReader(metaSpan.ToArray());
+            if (container.TryGetSection(EishoFormat.SectionIl, out var ilSpan))
+                ilBytes = ilSpan.ToArray();
+        }
+        else if (magic == EishoFormat.MetaMagic)
+        {
+            meta = new EishoReader(bytes);
+            string? ilPath = explicitIlPath;
+            if (string.IsNullOrEmpty(ilPath))
+            {
+                string sibling = System.IO.Path.ChangeExtension(path, ".eil");
+                if (File.Exists(sibling))
+                    ilPath = sibling;
+            }
+            if (!string.IsNullOrEmpty(ilPath) && File.Exists(ilPath))
+            {
+                byte[] ilContainerBytes = File.ReadAllBytes(ilPath);
+                var container = new ContainerReader(ilContainerBytes);
+                if (container.TryGetSection(EishoFormat.SectionIl, out var ilSpan))
+                    ilBytes = ilSpan.ToArray();
+            }
+        }
+        else
+        {
+            throw new InvalidDataException($"Unsupported input magic in '{path}' (expected .eib bundle or .eim metadata).");
+        }
+
+        string modName = meta.ModuleDefs.Length > 0
+            ? meta.Strings.GetString(meta.ModuleDefs[0].NameStr)
+            : System.IO.Path.GetFileNameWithoutExtension(path);
+        if (string.IsNullOrEmpty(modName))
+            modName = System.IO.Path.GetFileNameWithoutExtension(path);
+
+        var loaded = new LoadedModule
+        {
+            Path = path,
+            ModuleName = modName,
+            Meta = meta,
+            IlBytes = ilBytes,
+            ConcreteIlEnd = meta.ModuleDefs.Length > 0 ? meta.ModuleDefs[0].ConcreteIlEnd : (ulong)ilBytes.Length
+        };
+
+        if (meta.HasTable(TableId.IntrinsicBinding))
+        {
+            var bindings = meta.IntrinsicBindings;
+            for (int i = 0; i < bindings.Length; i++)
+                loaded.IntrinsicOpByTarget[bindings[i].Target] = bindings[i].OpOrSysId;
+        }
+
+        if (meta.HasTable(TableId.ExternImport))
+        {
+            var imports = meta.ExternImports;
+            for (int i = 0; i < imports.Length; i++)
+                loaded.ExternImportByFunc[imports[i].FuncToken] = imports[i];
+        }
+
+        loaded.BuildIndices();
+        return loaded;
+    }
+}

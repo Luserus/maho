@@ -229,6 +229,20 @@ public sealed partial class MacroTests
             """, "CustomSource.mh");
 
         Assert.False(okCompilation.HasErrors, string.Join("\n", okCompilation.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
+        var lowered = Maho.Lowering.Lowerer.Lower(okCompilation, EishoCodec.EishoEmitOptions.Dev);
+        Assert.Contains("1 + 2", System.Text.Encoding.UTF8.GetString(lowered.MetadataBytes));
+
+        var topComp = Compilation.FromSource($$"""
+            #pragma toplevel enable
+            {{MacroPrelude}}
+            {{ProcMacroPrelude}}
+            public func RunDemo() -> int32 { return 42; }
+            let exprText: Str& = $Stringify(RunDemo());
+            """, "TopLevel.mh");
+        Assert.False(topComp.HasErrors, string.Join("\n", topComp.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
+        var topLowered = Maho.Lowering.Lowerer.Lower(topComp, EishoCodec.EishoEmitOptions.Dev);
+        var topMeta = new EishoCodec.EishoReader(topLowered.MetadataBytes);
+        Assert.Equal("RunDemo()", topMeta.UserStrings.GetString(1));
 
         var errCompilation = Compilation.FromSource($$"""
             {{MacroPrelude}}

@@ -60,10 +60,7 @@ public sealed class MahoProjectConfiguration
     /// <summary> Optional optimization level (e.g. none, debug, O2, O3). </summary>
     public string? Optimization { get; init; }
 
-    /// <summary> Optional intermediate artifact target directory. </summary>
-    public string? TargetDirectory { get; init; }
-
-    /// <summary> Optional ultimate bin directory where final outputs are staged. </summary>
+    /// <summary> Optional unified bin directory where outputs and metadata are staged (defaults to <c>bin</c>). </summary>
     public string? BinDirectory { get; init; }
 
     /// <summary> Optional target OS hint (for future IL lowering / target-dependent layout). </summary>
@@ -119,6 +116,9 @@ public sealed class MahoProjectConfiguration
 
     /// <summary> Optional <c>EXT\0</c> extension section modes keyed by role or vendor tag. </summary>
     public Dictionary<string, MiryoExtensionMode>? Extensions { get; init; }
+
+    /// <summary> Optional native library linking configuration (<c>Default</c>, <c>SearchPaths</c>, <c>RPath</c>, <c>Libraries</c>). </summary>
+    public MiryoLinkConfiguration? Link { get; init; }
 
     /// <summary> Returns the combined Eisho emission configuration declared directly on this project. </summary>
     public MiryoEmitConfiguration ToEmitConfiguration() => new()

@@ -75,6 +75,7 @@ $MiryoProject = Join-Path $RepoRoot "src\Miryo\Miryo.csproj"
 $MiryoUpdateProject = Join-Path $RepoRoot "src\MiryoUpdate\MiryoUpdate.csproj"
 $MahoProject = Join-Path $RepoRoot "src\Maho\Maho.csproj"
 $EishoDumpProject = Join-Path $RepoRoot "src\EishoDump\EishoDump.csproj"
+$Eil2LlvmIrProject = Join-Path $RepoRoot "src\Eil2LlvmIr\Eil2LlvmIr.csproj"
 $BinDir = Join-Path $RepoRoot "bin"
 
 if ($Help) {
@@ -236,13 +237,15 @@ function Publish-Target([string]$rid, [string]$outDir) {
 "@
     Set-Content -Path (Join-Path $serverDir "manifest.json") -Value $rootManifest
 
-    # 5b. Publish Eisho runtime tools: eisho-dump into eisho/tools/
+    # 5b. Publish Eisho runtime tools: eisho-dump and eil2llvmir into eisho/tools/
     dotnet publish "$EishoDumpProject" -c $config -o "$eishoToolsDir" @binArgs --nologo -v q
+    dotnet publish "$Eil2LlvmIrProject" -c $config -o "$eishoToolsDir" @binArgs --nologo -v q
     $eishoManifest = @"
 {
   "version": "$eishoVersion",
   "tools": {
-    "eisho-dump": "eisho-dump"
+    "eisho-dump": "eisho-dump",
+    "eil2llvmir": "eil2llvmir"
   }
 }
 "@
@@ -281,6 +284,7 @@ mahoc_server = ["../maho/tools/$layoutVersion/maho-server", "../maho/shims/maho-
 mahoc_compiler = ["../maho/compiler/$layoutVersion"]
 server_manager = ["../maho/server/server-manager", "server-manager"]
 eisho_dump = ["../eisho/tools/eisho-dump", "eisho-dump"]
+eil2llvmir = ["../eisho/tools/eil2llvmir", "eil2llvmir"]
 
 [templates]
 bin_template = "Name: `"{project_name}`"\nOutputType: bin\nEntryFile: `"src/Program.mh`"\nImplicitTopLevel: true\n"
@@ -528,6 +532,7 @@ elseif ($All) {
     $hostServer = Find-Binary (Join-Path $BinDir "maho\tools\$layoutVersion") "maho-server"
     $hostServerMgr = Find-Binary (Join-Path $BinDir "maho\server") "server-manager"
     $hostEishoDump = Find-Binary (Join-Path $BinDir "eisho\tools") "eisho-dump"
+    $hostEil2LlvmIr = Find-Binary (Join-Path $BinDir "eisho\tools") "eil2llvmir"
 
     Write-Host ""
     Write-Host "Maho toolchain successfully built for all major platforms:"
@@ -536,6 +541,7 @@ elseif ($All) {
     Write-Host "  maho-server:    $hostServer"
     Write-Host "  server-manager: $hostServerMgr"
     Write-Host "  eisho-dump:     $hostEishoDump"
+    Write-Host "  eil2llvmir:     $hostEil2LlvmIr"
     Write-Host "  Layout:         $BinDir (maho\, miryo\, and eisho\)"
 }
 elseif ($Platform) {
@@ -549,6 +555,7 @@ elseif ($Platform) {
     $serverBin = Find-Binary (Join-Path $targetDir "maho\tools\$layoutVersion") "maho-server"
     $serverMgrBin = Find-Binary (Join-Path $targetDir "maho\server") "server-manager"
     $eishoDumpBin = Find-Binary (Join-Path $targetDir "eisho\tools") "eisho-dump"
+    $eil2LlvmIrBin = Find-Binary (Join-Path $targetDir "eisho\tools") "eil2llvmir"
 
     Write-Host ""
     Write-Host "Maho toolchain successfully built for $normRid:"
@@ -557,6 +564,7 @@ elseif ($Platform) {
     Write-Host "  maho-server:    $serverBin"
     Write-Host "  server-manager: $serverMgrBin"
     Write-Host "  eisho-dump:     $eishoDumpBin"
+    Write-Host "  eil2llvmir:     $eil2LlvmIrBin"
     Write-Host "  Layout:         $targetDir (maho\, miryo\, and eisho\)"
 }
 else {
@@ -568,6 +576,7 @@ else {
     $serverBin = Find-Binary (Join-Path $BinDir "maho\tools\$layoutVersion") "maho-server"
     $serverMgrBin = Find-Binary (Join-Path $BinDir "maho\server") "server-manager"
     $eishoDumpBin = Find-Binary (Join-Path $BinDir "eisho\tools") "eisho-dump"
+    $eil2LlvmIrBin = Find-Binary (Join-Path $BinDir "eisho\tools") "eil2llvmir"
 
     Write-Host ""
     Write-Host "Maho toolchain successfully built:"
@@ -576,6 +585,7 @@ else {
     Write-Host "  maho-server:    $serverBin"
     Write-Host "  server-manager: $serverMgrBin"
     Write-Host "  eisho-dump:     $eishoDumpBin"
+    Write-Host "  eil2llvmir:     $eil2LlvmIrBin"
     Write-Host "  Layout:         $BinDir (maho\, miryo\, and eisho\)"
 }
 

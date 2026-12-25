@@ -51,6 +51,48 @@ public enum MiryoCompression
     Zstd
 }
 
+/// <summary>Native library linking mode for <c>Link: { ... }</c> in <c>.mrpr</c> / <c>.mrws</c>.</summary>
+public enum MiryoLinkMode
+{
+    Dynamic,
+    Static
+}
+
+/// <summary>Native library linking configuration (<c>Link: { Default, SearchPaths, RPath, Libraries }</c>).</summary>
+public sealed record MiryoLinkConfiguration
+{
+    public MiryoLinkMode? Default { get; init; }
+    public string[]? SearchPaths { get; init; }
+    public string[]? RPath { get; init; }
+    public Dictionary<string, MiryoLinkMode>? Libraries { get; init; }
+
+    public static MiryoLinkConfiguration? Merge(
+        MiryoLinkConfiguration? lower,
+        MiryoLinkConfiguration? higher)
+    {
+        if (lower is null) return higher;
+        if (higher is null) return lower;
+
+        Dictionary<string, MiryoLinkMode>? libs = null;
+        if (lower.Libraries is not null || higher.Libraries is not null)
+        {
+            libs = new Dictionary<string, MiryoLinkMode>(StringComparer.OrdinalIgnoreCase);
+            if (lower.Libraries is not null)
+                foreach (var (k, v) in lower.Libraries) libs[k] = v;
+            if (higher.Libraries is not null)
+                foreach (var (k, v) in higher.Libraries) libs[k] = v;
+        }
+
+        return new MiryoLinkConfiguration
+        {
+            Default = higher.Default ?? lower.Default,
+            SearchPaths = higher.SearchPaths ?? lower.SearchPaths,
+            RPath = higher.RPath ?? lower.RPath,
+            Libraries = libs
+        };
+    }
+}
+
 /// <summary>Placement mode for <c>EXT\0</c> extension sections.</summary>
 public enum MiryoExtensionMode
 {

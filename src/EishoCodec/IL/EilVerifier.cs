@@ -14,6 +14,8 @@ public static class EilVerifier
 
         if (hdr.ParamCount > hdr.VarCount)
             errors.Add($"ParamCount ({hdr.ParamCount}) exceeds VarCount ({hdr.VarCount}).");
+        if (hdr.ParamCount + hdr.TempCount > hdr.VarCount)
+            errors.Add($"ParamCount ({hdr.ParamCount}) + TempCount ({hdr.TempCount}) exceeds VarCount ({hdr.VarCount}).");
         if (body.Blocks.Count == 0)
         {
             errors.Add("EIL body must contain at least one basic block (@0).");

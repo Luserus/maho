@@ -552,19 +552,480 @@ public static class EishoTextFormatter
             AppendSectionTable(sb, r, TableId.IntrinsicBinding, ["Target", "Signature", "ConstSig", "LitSuffix", "OpOrSysId"], rows);
         }
 
-        // Generic summary line for any other present tables matching the filter
-        for (int id = 1; id < 0x33; id++)
+        string OptIdx(uint v) => v == EishoFormat.NoneIndex ? "-" : v.ToString();
+        string BlobPrev(uint off) => off == 0 ? "-" : HexPreview(r.Blobs.GetBlob(off), 16);
+        string RangeStr(uint start, uint end, bool hasSentinel) => hasSentinel ? $"[{start}..{end})" : $"{start}";
+
+        if (r.HasTable(TableId.ExportedType) && Matches(TableId.ExportedType))
+        {
+            var rows = new List<string[]>();
+            for (int i = 0; i < r.ExportedTypes.Length; i++)
+            {
+                var et = r.ExportedTypes[i];
+                rows.Add([MetaToken.Make(TableId.ExportedType, (uint)i).ToString(), s.GetString(et.NameStr), et.Namespace.ToNamedString(), et.Target.ToNamedString(), $"0x{et.Flags:X8}"]);
+            }
+            AppendSectionTable(sb, r, TableId.ExportedType, ["Token", "Name", "Namespace", "Target", "Flags"], rows);
+        }
+
+        if (r.HasTable(TableId.AttrDef) && Matches(TableId.AttrDef))
+        {
+            var rows = new List<string[]>();
+            var attrs = r.GetTableWithSentinel<AttrDefRow>(TableId.AttrDef);
+            bool sent = attrs.Length > r.AttrDefs.Length;
+            for (int i = 0; i < r.AttrDefs.Length; i++)
+            {
+                var a = attrs[i];
+                rows.Add([
+                    MetaToken.Make(TableId.AttrDef, (uint)i).ToString(),
+                    s.GetString(a.NameStr),
+                    a.Owner.ToNamedString(),
+                    a.Flags.ToString(),
+                    RangeStr(a.FirstParam, sent ? attrs[i + 1].FirstParam : a.FirstParam, sent),
+                    $"0x{a.AllowedTargetsMask:X8}"
+                ]);
+            }
+            AppendSectionTable(sb, r, TableId.AttrDef, ["Token", "Name", "Owner", "Flags", "Params", "TargetsMask"], rows);
+        }
+
+        if (r.HasTable(TableId.PropertyDef) && Matches(TableId.PropertyDef))
+        {
+            var rows = new List<string[]>();
+            for (int i = 0; i < r.PropertyDefs.Length; i++)
+            {
+                var p = r.PropertyDefs[i];
+                rows.Add([
+                    MetaToken.Make(TableId.PropertyDef, (uint)i).ToString(),
+                    s.GetString(p.NameStr),
+                    p.Owner.ToNamedString(),
+                    Sig(p.TypeBlob),
+                    $"0x{p.Flags:X8}",
+                    p.BackingField.ToNamedString(),
+                    p.GetterFunc.ToNamedString(),
+                    p.SetterFunc.ToNamedString()
+                ]);
+            }
+            AppendSectionTable(sb, r, TableId.PropertyDef, ["Token", "Name", "Owner", "Type", "Flags", "Backing", "Getter", "Setter"], rows);
+        }
+
+        if (r.HasTable(TableId.GenericParamDef) && Matches(TableId.GenericParamDef))
+        {
+            var rows = new List<string[]>();
+            for (int i = 0; i < r.GenericParamDefs.Length; i++)
+            {
+                var gp = r.GenericParamDefs[i];
+                rows.Add([
+                    MetaToken.Make(TableId.GenericParamDef, (uint)i).ToString(),
+                    s.GetString(gp.NameStr),
+                    gp.ParamKind.ToString(),
+                    gp.ConstraintFlags.ToString(),
+                    gp.ExtraFlags.ToString(),
+                    Sig(gp.ConstTypeBlob),
+                    Sig(gp.DefaultTypeBlob),
+                    OptIdx(gp.FirstConstraint)
+                ]);
+            }
+            AppendSectionTable(sb, r, TableId.GenericParamDef, ["Token", "Name", "Kind", "Constraints", "Extra", "ConstType", "DefaultType", "FirstConstr"], rows);
+        }
+
+        if (r.HasTable(TableId.AliasDef) && Matches(TableId.AliasDef))
+        {
+            var rows = new List<string[]>();
+            var aliases = r.GetTableWithSentinel<AliasDefRow>(TableId.AliasDef);
+            bool sent = aliases.Length > r.AliasDefs.Length;
+            for (int i = 0; i < r.AliasDefs.Length; i++)
+            {
+                var a = aliases[i];
+                rows.Add([
+                    MetaToken.Make(TableId.AliasDef, (uint)i).ToString(),
+                    s.GetString(a.NameStr),
+                    a.Owner.ToNamedString(),
+                    a.Flags.ToString(),
+                    Sig(a.TargetTypeBlob),
+                    RangeStr(a.FirstGenericParam, sent ? aliases[i + 1].FirstGenericParam : a.FirstGenericParam, sent)
+                ]);
+            }
+            AppendSectionTable(sb, r, TableId.AliasDef, ["Token", "Name", "Owner", "Flags", "TargetType", "GParams"], rows);
+        }
+
+        if (r.HasTable(TableId.ConstDef) && Matches(TableId.ConstDef))
+        {
+            var rows = new List<string[]>();
+            for (int i = 0; i < r.ConstDefs.Length; i++)
+            {
+                var c = r.ConstDefs[i];
+                rows.Add([MetaToken.Make(TableId.ConstDef, (uint)i).ToString(), s.GetString(c.NameStr), c.Owner.ToNamedString(), c.Flags.ToString(), Sig(c.TypeBlob), OptIdx(c.InlineOrConstRow)]);
+            }
+            AppendSectionTable(sb, r, TableId.ConstDef, ["Token", "Name", "Owner", "Flags", "Type", "ConstRow"], rows);
+        }
+
+        if (r.HasTable(TableId.GlobalDef) && Matches(TableId.GlobalDef))
+        {
+            var rows = new List<string[]>();
+            var globals = r.GetTableWithSentinel<GlobalDefRow>(TableId.GlobalDef);
+            bool sent = globals.Length > r.GlobalDefs.Length;
+            for (int i = 0; i < r.GlobalDefs.Length; i++)
+            {
+                var g = globals[i];
+                rows.Add([
+                    MetaToken.Make(TableId.GlobalDef, (uint)i).ToString(),
+                    s.GetString(g.NameStr),
+                    g.NamespaceRow.ToString(),
+                    g.Flags.ToString(),
+                    Sig(g.TypeBlob),
+                    RangeStr(g.FirstGenericParam, sent ? globals[i + 1].FirstGenericParam : g.FirstGenericParam, sent),
+                    OptIdx(g.InitOrConstRef)
+                ]);
+            }
+            AppendSectionTable(sb, r, TableId.GlobalDef, ["Token", "Name", "NsRow", "Flags", "Type", "GParams", "InitRef"], rows);
+        }
+
+        if (r.HasTable(TableId.ExtensionDef) && Matches(TableId.ExtensionDef))
+        {
+            var rows = new List<string[]>();
+            var exts = r.GetTableWithSentinel<ExtensionDefRow>(TableId.ExtensionDef);
+            bool sent = exts.Length > r.ExtensionDefs.Length;
+            for (int i = 0; i < r.ExtensionDefs.Length; i++)
+            {
+                var ex = exts[i];
+                rows.Add([
+                    MetaToken.Make(TableId.ExtensionDef, (uint)i).ToString(),
+                    ex.Owner.ToNamedString(),
+                    $"0x{ex.Flags:X8}",
+                    ex.TargetTypeToken.ToNamedString(),
+                    Sig(ex.TargetTypeBlob),
+                    RangeStr(ex.FirstGenericParam, sent ? exts[i + 1].FirstGenericParam : ex.FirstGenericParam, sent),
+                    RangeStr(ex.FirstMethod, sent ? exts[i + 1].FirstMethod : ex.FirstMethod, sent),
+                    RangeStr(ex.FirstProperty, sent ? exts[i + 1].FirstProperty : ex.FirstProperty, sent)
+                ]);
+            }
+            AppendSectionTable(sb, r, TableId.ExtensionDef, ["Token", "Owner", "Flags", "TargetTok", "TargetType", "GParams", "Methods", "Props"], rows);
+        }
+
+        if (r.HasTable(TableId.BaseClause) && Matches(TableId.BaseClause))
+        {
+            var rows = new List<string[]>();
+            for (int i = 0; i < r.BaseClauses.Length; i++)
+            {
+                var b = r.BaseClauses[i];
+                rows.Add([b.Owner.ToNamedString(), b.BaseToken.ToNamedString(), Sig(b.TypeBlob), b.Flags.ToString()]);
+            }
+            AppendSectionTable(sb, r, TableId.BaseClause, ["Owner", "Base", "Type", "Flags"], rows);
+        }
+
+        if (r.HasTable(TableId.TraitConformance) && Matches(TableId.TraitConformance))
+        {
+            var rows = new List<string[]>();
+            var tcs = r.GetTableWithSentinel<TraitConformanceRow>(TableId.TraitConformance);
+            bool sent = tcs.Length > r.TraitConformances.Length;
+            for (int i = 0; i < r.TraitConformances.Length; i++)
+            {
+                var tc = tcs[i];
+                rows.Add([
+                    MetaToken.Make(TableId.TraitConformance, (uint)i).ToString(),
+                    tc.SerialId.ToString(),
+                    Sig(tc.TargetTypeBlob),
+                    tc.TraitToken.ToNamedString(),
+                    Sig(tc.TraitTypeBlob),
+                    tc.OwnerToken.ToNamedString(),
+                    tc.Accessibility.ToString(),
+                    tc.Flags.ToString(),
+                    OptIdx(tc.DerivedOrInherited),
+                    RangeStr(tc.FirstMemberMap, sent ? tcs[i + 1].FirstMemberMap : tc.FirstMemberMap, sent)
+                ]);
+            }
+            AppendSectionTable(sb, r, TableId.TraitConformance, ["Token", "Serial", "Target", "TraitTok", "TraitType", "Owner", "Access", "Flags", "Derived", "MemberMaps"], rows);
+        }
+
+        if (r.HasTable(TableId.ConformanceMemberMap) && Matches(TableId.ConformanceMemberMap))
+        {
+            var rows = new List<string[]>();
+            for (int i = 0; i < r.ConformanceMemberMaps.Length; i++)
+            {
+                var m = r.ConformanceMemberMaps[i];
+                rows.Add([i.ToString(), m.TraitMemberToken.ToNamedString(), r.ResolveTokenName(m.TraitMemberToken), m.ConcreteMemberToken.ToNamedString(), r.ResolveTokenName(m.ConcreteMemberToken)]);
+            }
+            AppendSectionTable(sb, r, TableId.ConformanceMemberMap, ["Row", "TraitMember", "TraitName", "ConcreteMember", "ConcreteName"], rows);
+        }
+
+        if (r.HasTable(TableId.GenericConstraint) && Matches(TableId.GenericConstraint))
+        {
+            var rows = new List<string[]>();
+            for (int i = 0; i < r.GenericConstraints.Length; i++)
+            {
+                var gc = r.GenericConstraints[i];
+                rows.Add([gc.Owner.ToNamedString(), gc.ConstraintKind.ToString(), gc.LifetimeKind.ToString(), gc.TargetBlobOrLifetime.ToString(), gc.SecondaryToken.ToNamedString()]);
+            }
+            AppendSectionTable(sb, r, TableId.GenericConstraint, ["Owner", "Kind", "Lifetime", "TargetOrLt", "Secondary"], rows);
+        }
+
+        if (r.HasTable(TableId.TypeRef) && Matches(TableId.TypeRef))
+        {
+            var rows = new List<string[]>();
+            for (int i = 0; i < r.TypeRefs.Length; i++)
+            {
+                var tr = r.TypeRefs[i];
+                rows.Add([MetaToken.Make(TableId.TypeRef, (uint)i).ToString(), tr.ResolutionScope.ToNamedString(), s.GetString(tr.NamespaceStr), s.GetString(tr.NameStr), tr.GenericArity.ToString(), $"0x{tr.Flags:X4}"]);
+            }
+            AppendSectionTable(sb, r, TableId.TypeRef, ["Token", "Scope", "Namespace", "Name", "Arity", "Flags"], rows);
+        }
+
+        if (r.HasTable(TableId.MemberRef) && Matches(TableId.MemberRef))
+        {
+            var rows = new List<string[]>();
+            for (int i = 0; i < r.MemberRefs.Length; i++)
+            {
+                var mr = r.MemberRefs[i];
+                rows.Add([MetaToken.Make(TableId.MemberRef, (uint)i).ToString(), mr.Parent.ToNamedString(), s.GetString(mr.NameStr), Sig(mr.SignatureBlob), ((TableId)mr.TargetKind).ToString(), mr.GenericArity.ToString()]);
+            }
+            AppendSectionTable(sb, r, TableId.MemberRef, ["Token", "Parent", "Name", "Signature", "TargetKind", "Arity"], rows);
+        }
+
+        if (r.HasTable(TableId.TypeSpec) && Matches(TableId.TypeSpec))
+        {
+            var rows = new List<string[]>();
+            for (int i = 0; i < r.TypeSpecs.Length; i++)
+            {
+                var ts = r.TypeSpecs[i];
+                rows.Add([MetaToken.Make(TableId.TypeSpec, (uint)i).ToString(), Sig(ts.SignatureBlob), $"0x{ts.Hash32:X8}"]);
+            }
+            AppendSectionTable(sb, r, TableId.TypeSpec, ["Token", "Signature", "Hash32"], rows);
+        }
+
+        if (r.HasTable(TableId.MethodSpec) && Matches(TableId.MethodSpec))
+        {
+            var rows = new List<string[]>();
+            for (int i = 0; i < r.MethodSpecs.Length; i++)
+            {
+                var ms = r.MethodSpecs[i];
+                rows.Add([MetaToken.Make(TableId.MethodSpec, (uint)i).ToString(), ms.MethodToken.ToNamedString(), r.ResolveTokenName(ms.MethodToken), BlobPrev(ms.InstantiationBlob)]);
+            }
+            AppendSectionTable(sb, r, TableId.MethodSpec, ["Token", "Method", "Name", "InstBlob"], rows);
+        }
+
+        if (r.HasTable(TableId.FieldSpec) && Matches(TableId.FieldSpec))
+        {
+            var rows = new List<string[]>();
+            for (int i = 0; i < r.FieldSpecs.Length; i++)
+            {
+                var fs = r.FieldSpecs[i];
+                rows.Add([MetaToken.Make(TableId.FieldSpec, (uint)i).ToString(), fs.OwnerType.ToNamedString(), fs.FieldOrGlobalToken.ToNamedString(), BlobPrev(fs.InstantiationBlob)]);
+            }
+            AppendSectionTable(sb, r, TableId.FieldSpec, ["Token", "OwnerType", "FieldOrGlobal", "InstBlob"], rows);
+        }
+
+        if (r.HasTable(TableId.ExternImport) && Matches(TableId.ExternImport))
+        {
+            var rows = new List<string[]>();
+            for (int i = 0; i < r.ExternImports.Length; i++)
+            {
+                var ei = r.ExternImports[i];
+                rows.Add([ei.FuncToken.ToNamedString(), s.GetString(ei.LibraryNameStr), s.GetString(ei.ExportNameStr), ei.CallingConvention.ToString(), $"0x{ei.Flags:X4}"]);
+            }
+            AppendSectionTable(sb, r, TableId.ExternImport, ["Func", "Library", "Export", "Abi", "Flags"], rows);
+        }
+
+        if (r.HasTable(TableId.ConstValue) && Matches(TableId.ConstValue))
+        {
+            var rows = new List<string[]>();
+            for (int i = 0; i < r.ConstValues.Length; i++)
+            {
+                var cv = r.ConstValues[i];
+                rows.Add([MetaToken.Make(TableId.ConstValue, (uint)i).ToString(), cv.Kind.ToString(), $"0x{cv.Flags:X2}", $"0x{cv.PayloadBlobOrDataOff:X8}"]);
+            }
+            AppendSectionTable(sb, r, TableId.ConstValue, ["Token", "Kind", "Flags", "PayloadOrOff"], rows);
+        }
+
+        if (r.HasTable(TableId.ModuleDirective) && Matches(TableId.ModuleDirective))
+        {
+            var rows = new List<string[]>();
+            for (int i = 0; i < r.ModuleDirectives.Length; i++)
+            {
+                var md = r.ModuleDirectives[i];
+                rows.Add([i.ToString(), md.DirectiveKind.ToString(), s.GetString(md.KeyStr), $"0x{md.ValueBlobOrStr:X8}"]);
+            }
+            AppendSectionTable(sb, r, TableId.ModuleDirective, ["Row", "Kind", "Key", "ValueRef"], rows);
+        }
+
+        if (r.HasTable(TableId.FunctionBody) && Matches(TableId.FunctionBody))
+        {
+            var rows = new List<string[]>();
+            for (int i = 0; i < r.FunctionBodies.Length; i++)
+            {
+                var fb = r.FunctionBodies[i];
+                rows.Add([
+                    i.ToString(),
+                    $"0x{fb.IlOffset:X}",
+                    fb.IlLength.ToString(),
+                    fb.MaxStackOrRegs.ToString(),
+                    fb.BodyFlags.ToString(),
+                    OptIdx(fb.FirstLocalVar),
+                    OptIdx(fb.FirstExceptionClause),
+                    OptIdx(fb.FirstLocalFunc),
+                    OptIdx(fb.FirstLocalType),
+                    OptIdx(fb.DeferredConstRow)
+                ]);
+            }
+            AppendSectionTable(sb, r, TableId.FunctionBody, ["Row", "IlOff", "IlLen", "MaxVars", "Flags", "Locals", "EhClauses", "LocalFuncs", "LocalTypes", "DeferredConst"], rows);
+        }
+
+        if (r.HasTable(TableId.LocalVarDef) && Matches(TableId.LocalVarDef))
+        {
+            var rows = new List<string[]>();
+            for (int i = 0; i < r.LocalVarDefs.Length; i++)
+            {
+                var lv = r.LocalVarDefs[i];
+                rows.Add([i.ToString(), Sig(lv.TypeBlob), lv.Flags.ToString()]);
+            }
+            AppendSectionTable(sb, r, TableId.LocalVarDef, ["Row", "Type", "Flags"], rows);
+        }
+
+        if (r.HasTable(TableId.ExceptionClause) && Matches(TableId.ExceptionClause))
+        {
+            var rows = new List<string[]>();
+            for (int i = 0; i < r.ExceptionClauses.Length; i++)
+            {
+                var ec = r.ExceptionClauses[i];
+                rows.Add([i.ToString(), ec.Kind.ToString(), $"0x{ec.TryOffset:X}+{ec.TryLength}", $"0x{ec.HandlerOffset:X}+{ec.HandlerLength}", ec.CatchTypeToken.ToNamedString()]);
+            }
+            AppendSectionTable(sb, r, TableId.ExceptionClause, ["Row", "Kind", "Try", "Handler", "CatchType"], rows);
+        }
+
+        if (r.HasTable(TableId.GlobalInst) && Matches(TableId.GlobalInst))
+        {
+            var rows = new List<string[]>();
+            for (int i = 0; i < r.GlobalInsts.Length; i++)
+            {
+                var gi = r.GlobalInsts[i];
+                rows.Add([MetaToken.Make(TableId.GlobalInst, (uint)i).ToString(), gi.GenericGlobal.ToNamedString(), Sig(gi.ConcreteTypeBlob), s.GetString(gi.MangledNameStr), $"0x{gi.InstHash:X16}", gi.Flags.ToString()]);
+            }
+            AppendSectionTable(sb, r, TableId.GlobalInst, ["Token", "GenericGlobal", "ConcreteType", "Mangled", "InstHash", "Flags"], rows);
+        }
+
+        if (r.HasTable(TableId.NamespaceIndex) && Matches(TableId.NamespaceIndex))
+        {
+            var rows = new List<string[]>();
+            for (int i = 0; i < r.NamespaceIndices.Length; i++)
+            {
+                var ni = r.NamespaceIndices[i];
+                rows.Add([ni.NamespaceRow.ToString(), s.GetString(ni.NameStr), ni.Symbol.ToNamedString(), r.ResolveTokenName(ni.Symbol)]);
+            }
+            AppendSectionTable(sb, r, TableId.NamespaceIndex, ["NsRow", "Name", "Symbol", "Resolved"], rows);
+        }
+
+        if (r.HasTable(TableId.LinearizedBase) && Matches(TableId.LinearizedBase))
+        {
+            var rows = new List<string[]>();
+            for (int i = 0; i < r.LinearizedBases.Length; i++)
+            {
+                var lb = r.LinearizedBases[i];
+                rows.Add([lb.TypeToken.ToNamedString(), r.ResolveTokenName(lb.TypeToken), lb.BaseToken.ToNamedString(), r.ResolveTokenName(lb.BaseToken)]);
+            }
+            AppendSectionTable(sb, r, TableId.LinearizedBase, ["Type", "TypeName", "Base", "BaseName"], rows);
+        }
+
+        if (r.HasTable(TableId.TypeLayout) && Matches(TableId.TypeLayout))
+        {
+            var rows = new List<string[]>();
+            for (int i = 0; i < r.TypeLayouts.Length; i++)
+            {
+                var tl = r.TypeLayouts[i];
+                rows.Add([tl.TypeToken.ToNamedString(), r.ResolveTokenName(tl.TypeToken), tl.Size.ToString(), tl.Alignment.ToString(), tl.Stride.ToString(), tl.Flags.ToString(), tl.DropGlueFunc.ToNamedString(), BlobPrev(tl.GcBitmapBlob)]);
+            }
+            AppendSectionTable(sb, r, TableId.TypeLayout, ["Type", "Name", "Size", "Align", "Stride", "Flags", "DropGlue", "GcBitmap"], rows);
+        }
+
+        if (r.HasTable(TableId.FieldLayout) && Matches(TableId.FieldLayout))
+        {
+            var rows = new List<string[]>();
+            for (int i = 0; i < r.FieldLayouts.Length; i++)
+            {
+                var fl = r.FieldLayouts[i];
+                rows.Add([fl.FieldToken.ToNamedString(), r.ResolveTokenName(fl.FieldToken), fl.ByteOffset.ToString()]);
+            }
+            AppendSectionTable(sb, r, TableId.FieldLayout, ["Field", "Name", "ByteOffset"], rows);
+        }
+
+        if (r.HasTable(TableId.VTableLayout) && Matches(TableId.VTableLayout))
+        {
+            var rows = new List<string[]>();
+            for (int i = 0; i < r.VTableLayouts.Length; i++)
+            {
+                var vl = r.VTableLayouts[i];
+                string slots = vl.SlotBlob == 0 ? "-" : FormatVTableSlots(r, vl.SlotBlob);
+                rows.Add([vl.OwnerType.ToNamedString(), r.ResolveTokenName(vl.OwnerType), vl.TraitToken.ToNamedString(), r.ResolveTokenName(vl.TraitToken), slots]);
+            }
+            AppendSectionTable(sb, r, TableId.VTableLayout, ["OwnerType", "OwnerName", "Trait", "TraitName", "Slots"], rows);
+        }
+
+        if (r.HasTable(TableId.OwnershipSummary) && Matches(TableId.OwnershipSummary))
+        {
+            var rows = new List<string[]>();
+            for (int i = 0; i < r.OwnershipSummaries.Length; i++)
+            {
+                var os = r.OwnershipSummaries[i];
+                rows.Add([os.FuncToken.ToNamedString(), r.ResolveTokenName(os.FuncToken), $"0x{os.BorrowEffectMask:X8}", BlobPrev(os.SummaryBlob), $"0x{os.Flags:X8}"]);
+            }
+            AppendSectionTable(sb, r, TableId.OwnershipSummary, ["Func", "Name", "BorrowMask", "Summary", "Flags"], rows);
+        }
+
+        if (r.HasTable(TableId.ConstExprTemplate) && Matches(TableId.ConstExprTemplate))
+        {
+            var rows = new List<string[]>();
+            for (int i = 0; i < r.ConstExprTemplates.Length; i++)
+            {
+                var ct = r.ConstExprTemplates[i];
+                rows.Add([ct.OwnerToken.ToNamedString(), Sig(ct.ResultTypeBlob), $"0x{ct.PayloadOffset:X}", ct.PayloadLength.ToString(), $"0x{ct.Flags:X8}"]);
+            }
+            AppendSectionTable(sb, r, TableId.ConstExprTemplate, ["Owner", "ResultType", "Offset", "Length", "Flags"], rows);
+        }
+
+        if (r.HasTable(TableId.MemberDispatchInfo) && Matches(TableId.MemberDispatchInfo))
+        {
+            var rows = new List<string[]>();
+            for (int i = 0; i < r.MemberDispatchInfos.Length; i++)
+            {
+                var md = r.MemberDispatchInfos[i];
+                rows.Add([md.MemberToken.ToNamedString(), r.ResolveTokenName(md.MemberToken), md.ExplicitTraitToken.ToNamedString(), md.VTableSlot.ToString(), $"0x{md.Flags:X4}"]);
+            }
+            AppendSectionTable(sb, r, TableId.MemberDispatchInfo, ["Member", "Name", "ExplicitTrait", "VTableSlot", "Flags"], rows);
+        }
+
+        if (r.HasTable(TableId.DefaultInit) && Matches(TableId.DefaultInit))
+        {
+            var rows = new List<string[]>();
+            for (int i = 0; i < r.DefaultInits.Length; i++)
+            {
+                var di = r.DefaultInits[i];
+                rows.Add([di.Target.ToNamedString(), di.Kind.ToString(), $"0x{di.Flags:X4}", $"0x{di.PayloadOrConstRef:X8}", di.Length.ToString()]);
+            }
+            AppendSectionTable(sb, r, TableId.DefaultInit, ["Target", "Kind", "Flags", "PayloadOrRef", "Length"], rows);
+        }
+
+        // Generic fallback for debug/future tables (0x2F+) not handled above
+        for (int id = 0x2F; id < 0x33; id++)
         {
             var tid = (TableId)id;
             if (!r.HasTable(tid) || !Matches(tid))
                 continue;
-            if (tid is TableId.ModuleDef or TableId.ModuleRef or TableId.Namespace or TableId.TypeDef or TableId.FuncDef
-                or TableId.FieldDef or TableId.ParamDef or TableId.VariantDef or TableId.CustomAttribute
-                or TableId.TypeInst or TableId.FuncInst or TableId.FieldInst or TableId.IntrinsicBinding)
-                continue;
             if (r.TryGetDirectoryEntry(tid, out var entry))
                 sb.AppendLine($"=== Table: {tid} (0x{(byte)tid:X2}) [{entry.RowCount} rows, stride={entry.RowStride}, flags={entry.Flags}] ===");
         }
+    }
+
+    private static string FormatVTableSlots(EishoReader r, uint blobOff)
+    {
+        var bytes = r.Blobs.GetBlob(blobOff);
+        if (bytes.Length == 0 || (bytes.Length % 4) != 0)
+            return HexPreview(bytes, 24);
+        int count = bytes.Length / 4;
+        var parts = new string[count];
+        for (int i = 0; i < count; i++)
+        {
+            uint raw = System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(bytes.Slice(i * 4, 4));
+            var tok = new MetaToken(raw);
+            parts[i] = $"[{i}]={tok.ToNamedString()}({r.ResolveTokenName(tok)})";
+        }
+        return string.Join(", ", parts);
     }
 
     private static string FormatMetadataJson(EishoReader r, EishoDumpOptions options, string label)

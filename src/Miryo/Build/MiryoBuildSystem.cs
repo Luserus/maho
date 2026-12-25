@@ -31,7 +31,6 @@ public sealed class MahoProject
     public string? Optimization { get; }
     public string? TargetOS { get; }
     public string? TargetArch { get; }
-    public string? TargetDirectory { get; }
     public string? BinDirectory { get; }
     public IReadOnlyList<string> Defines { get; }
     public IReadOnlyList<string> CompilerArgs { get; }
@@ -65,7 +64,6 @@ public sealed class MahoProject
         MahoOutputType? outputType = null,
         bool warningsAsErrors = false,
         string? optimization = null,
-        string? targetDirectory = null,
         string? binDirectory = null,
         IReadOnlyList<string>? defines = null,
         IReadOnlyList<string>? compilerArgs = null,
@@ -97,7 +95,6 @@ public sealed class MahoProject
         Optimization = optimization ?? configuration.Optimization;
         TargetOS = targetOS ?? configuration.TargetOS;
         TargetArch = targetArch ?? configuration.TargetArch;
-        TargetDirectory = targetDirectory ?? configuration.TargetDirectory;
         BinDirectory = binDirectory ?? configuration.BinDirectory;
         Defines = defines ?? configuration.Defines;
         CompilerArgs = compilerArgs ?? configuration.CompilerArgs;
@@ -320,15 +317,6 @@ public static class MiryoBuildSystem
         string projectDir,
         MahoProjectConfiguration? config)
     {
-        if (config?.TargetDirectory is { } targetDir && !string.IsNullOrWhiteSpace(targetDir))
-        {
-            string fullTarget = Path.IsPathRooted(targetDir)
-                ? Path.GetFullPath(targetDir)
-                : Path.GetFullPath(Path.Combine(projectDir, targetDir));
-            if (IsPathUnderDirectory(fullFilePath, fullTarget))
-                return true;
-        }
-
         if (config?.BinDirectory is { } binDir && !string.IsNullOrWhiteSpace(binDir))
         {
             string fullBin = Path.IsPathRooted(binDir)
@@ -428,9 +416,9 @@ public static class MiryoBuildSystem
     /// Loads a domain-specific <c>.mrws</c> workspace file, parsing configuration, loading members,
     /// and building the topological dependency graph.
     /// </summary>
-    public static MiryoWorkspace LoadWorkspace(string workspaceFilePath, string? customTargetDirectory = null, string? profileName = null)
+    public static MiryoWorkspace LoadWorkspace(string workspaceFilePath, string? profileName = null)
     {
-        return MiryoWorkspaceLoader.Load(workspaceFilePath, customTargetDirectory, profileName);
+        return MiryoWorkspaceLoader.Load(workspaceFilePath, profileName);
     }
 
     /// <summary>
@@ -482,10 +470,6 @@ public static class MiryoBuildSystem
             ? (Path.IsPathRooted(config.EntryFile) ? config.EntryFile : Path.GetFullPath(Path.Combine(projectDir, config.EntryFile)))
             : null;
 
-        string? resolvedTarget = config.TargetDirectory is not null
-            ? (Path.IsPathRooted(config.TargetDirectory) ? Path.GetFullPath(config.TargetDirectory) : Path.GetFullPath(Path.Combine(projectDir, config.TargetDirectory)))
-            : null;
-
         string? resolvedBin = config.BinDirectory is not null
             ? (Path.IsPathRooted(config.BinDirectory) ? Path.GetFullPath(config.BinDirectory) : Path.GetFullPath(Path.Combine(projectDir, config.BinDirectory)))
             : null;
@@ -506,7 +490,6 @@ public static class MiryoBuildSystem
             outputType: config.OutputType,
             warningsAsErrors: config.WarningsAsErrors ?? false,
             optimization: config.Optimization,
-            targetDirectory: resolvedTarget,
             binDirectory: resolvedBin,
             defines: config.Defines,
             compilerArgs: config.CompilerArgs,

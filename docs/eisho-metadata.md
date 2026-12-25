@@ -177,7 +177,7 @@ Every cross-table reference is a fixed 4-byte unsigned little-endian integer (`M
 ## 7. Inspection Tool (`eisho-dump`)
 
 ```bash
-bin/eisho/tools/eisho-dump <file> [output|-] [options]
+bin/eisho/tools/eisho-dump <file> [options]
 ```
 
 Supports `.eim`, `.eil`, `.eib`, `.eiext`, `.eipdb`, and native ELF64/PE32+/Mach-O 64 binaries with embedded Eisho sections.

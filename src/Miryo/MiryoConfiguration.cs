@@ -437,8 +437,8 @@ public sealed class MiryoConfiguration
                 "lib_source_path" => "src/Lib.mh",
                 "lib_source" or "lib_source_template" => "public struct {module_name};\n",
                 "workspace_template" => "Name: \"{workspace_name}\"\nVersion: \"0.1.0\"\nToolchainVersion: \"{toolchain_version}\"\n\nMembers: []\n",
-                "workspace_root_template" => "Name: \"{workspace_name}\"\nRoot: true\nVersion: \"0.1.0\"\nToolchainVersion: \"{toolchain_version}\"\n\nMembers: []\nTargetDirectory: \"target\"\nBinDirectory: \"bin\"\n",
-                "gitignore" or "gitignore_template" => "target/\nbin/\nobj/\n",
+                "workspace_root_template" => "Name: \"{workspace_name}\"\nRoot: true\nVersion: \"0.1.0\"\nToolchainVersion: \"{toolchain_version}\"\n\nMembers: []\nBinDirectory: \"bin\"\n",
+                "gitignore" or "gitignore_template" => "bin/\nobj/\n",
                 _ => string.Empty
             };
             return ConfigValue.EvaluateStringTemplate(fallback, effectiveVars);

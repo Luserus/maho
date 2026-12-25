@@ -239,7 +239,7 @@ public static class MahoServerDaemon
 
                 CompilationCache[cacheKey] = new CachedCompilationEntry(compilation, watchGen);
 
-                var filesList = BuildFileResults(compilation);
+                var filesList = new List<CompilerServerFileResult>();
                 foreach (string errMsg in resolvedRefs.Errors)
                     filesList.Add(new CompilerServerFileResult(request.SourcePaths.Length > 0 ? request.SourcePaths[0] : cacheKey, [], errMsg, false));
 
@@ -275,6 +275,8 @@ public static class MahoServerDaemon
                             false));
                     }
                 }
+
+                filesList.InsertRange(0, BuildFileResults(compilation));
 
                 bool cacheHit = ReferenceEquals(compilation, cachedComp) && resolvedRefs.Errors.Count == 0;
                 CompilerProfileReport? profileReport = null;

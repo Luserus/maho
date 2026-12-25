@@ -5,7 +5,12 @@ using Std.Collections;
 
 namespace Std.Text;
 
-public extension UInt64
+public unsealed trait Numeric
+{
+    func ToString(this&) -> String;
+}
+
+public extension UInt64 : Numeric
 {
     public func ToString(this&) -> String
     {
@@ -33,19 +38,59 @@ public extension UInt64
     }
 }
 
-public extension Int32
+public extension UInt32 : Numeric
+{
+    public func ToString(this&) -> String => ((*this) as UInt64).ToString();
+}
+
+public extension UInt16 : Numeric
+{
+    public func ToString(this&) -> String => ((*this) as UInt64).ToString();
+}
+
+public extension UInt8 : Numeric
+{
+    public func ToString(this&) -> String => ((*this) as UInt64).ToString();
+}
+
+public extension NUInt : Numeric
+{
+    public func ToString(this&) -> String => ((*this) as UInt64).ToString();
+}
+
+public extension Int64 : Numeric
 {
     public func ToString(this&) -> String
     {
-        let v: Int64 = (*this) as Int64;
+        let v: Int64 = *this;
         if (v < 0)
         {
             let mut s: String = String.FromStr("-");
-            let mag: UInt64 = (-v) as UInt64;
+            let mag: UInt64 = (0 as UInt64) - (v as UInt64);
             let magStr: String = mag.ToString();
             s.PushBytes(magStr.AsBytes());
             return s;
         }
         return (v as UInt64).ToString();
     }
+}
+
+public extension Int32 : Numeric
+{
+    public func ToString(this&) -> String => ((*this) as Int64).ToString();
+}
+
+public extension Int16 : Numeric
+{
+    public func ToString(this&) -> String => ((*this) as Int64).ToString();
+}
+
+public extension Int8 : Numeric
+{
+    public func ToString(this&) -> String => ((*this) as Int64).ToString();
+}
+
+public extension NInt : Numeric
+{
+    public func ToString(this&) -> String => ((*this) as Int64).ToString();
 }

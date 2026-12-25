@@ -14,5 +14,4 @@ Members: [
     "Macros",
     "TestApp"
 ]
-TargetDirectory: "target"
 BinDirectory: "bin"

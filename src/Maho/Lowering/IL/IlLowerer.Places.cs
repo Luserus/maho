@@ -15,6 +15,19 @@ internal sealed partial class IlLowerer
         var res = s.Ctx.Resolution;
         placeType = TypeRef.Unresolved;
 
+        // Check static field BEFORE lowering `ma.Expression` so we don't emit a dummy temp for the type receiver!
+        if (expr is MemberAccessExpression staticMa &&
+            res.ResolvedTree.TryGetReference(staticMa, out var staticMh) &&
+            staticMh.Kind == SymbolKind.Field &&
+            res.GetFieldSymbol(staticMh) is { } staticFs &&
+            staticFs.Flags.HasFlag(VariableFlags.Static))
+        {
+            var sfTok = ResolveFieldToken(s.Ctx, staticMh);
+            place = EilPlace.Global(sfTok);
+            placeType = staticFs.Type;
+            return !sfTok.IsNull;
+        }
+
         switch (expr)
         {
             case ParenthesizedExpression paren:
@@ -135,8 +148,14 @@ internal sealed partial class IlLowerer
                         if (memberHandle.Kind == SymbolKind.Field)
                         {
                             var fTok = ResolveFieldToken(s.Ctx, memberHandle);
-                            if (res.GetFieldSymbol(memberHandle) is { } fs)
+                            var fs = res.GetFieldSymbol(memberHandle);
+                            if (fs is not null)
                                 placeType = fs.Type;
+                            if (fs is not null && fs.Flags.HasFlag(VariableFlags.Static))
+                            {
+                                place = EilPlace.Global(fTok);
+                                return !fTok.IsNull;
+                            }
                             place = basePlace.WithProj(EilPlaceProj.Field(fTok));
                             return !fTok.IsNull;
                         }
@@ -279,6 +298,8 @@ internal sealed partial class IlLowerer
     {
         if (tref.IsEmptyTuple)
             return GetUnitTypeToken(ctx);
+        if (tref.SpecialType is not null)
+            return MetadataLowerer.GetOrCreateTypeSpec(ctx, tref, isMethod);
         if (tref.Handle is { } h)
             return MetadataLowerer.GetOrCreateTypeToken(ctx, h);
         if (tref.IsResolved)
@@ -291,7 +312,8 @@ internal sealed partial class IlLowerer
         uint bb,
         EilPlace dst,
         SymbolHandle handle,
-        IReadOnlyList<EilOperand> args)
+        IReadOnlyList<EilOperand> args,
+        IReadOnlyList<TypeRef>? typeArgs = null)
     {
         var tok = MetadataLowerer.ResolveCallableToken(s.Ctx, handle);
         if (tok.IsNull)
@@ -320,6 +342,9 @@ internal sealed partial class IlLowerer
             return;
         }
 
+        if (typeArgs is { Count: > 0 })
+            tok = MetadataLowerer.GetOrCreateMethodSpec(s.Ctx, tok, typeArgs, s.IsOpenGeneric);
+
         s.Body.EmitCall(bb, dst, tok, args);
     }
 
@@ -346,38 +371,120 @@ internal sealed partial class IlLowerer
     {
         if (lit.Literal.Kind is TokenKind.Integer or TokenKind.SuffixedInteger)
         {
-            var typeTok = ctx.I32TypeToken;
             if (intrSig is not null && intrSig.StartsWith("Float", StringComparison.Ordinal))
                 return EilOperand.Constant(EilConst.Float64(ctx.F64TypeToken, double.TryParse(lit.ValueWithoutSuffix.Replace("_", ""), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double dv) ? dv : 0.0));
-            return EilOperand.Constant(EilConst.Int(typeTok, TryParseInt(lit.ValueWithoutSuffix, out long v) ? v : 0));
+            if (TryParseInt(lit.ValueWithoutSuffix, out long v, out bool isUnsignedWide))
+            {
+                MetaToken typeTok;
+                if (isUnsignedWide && !ctx.U64TypeToken.IsNull)
+                    typeTok = ctx.U64TypeToken;
+                else if (v is > int.MaxValue or < int.MinValue && !ctx.I64TypeToken.IsNull)
+                    typeTok = ctx.I64TypeToken;
+                else
+                    typeTok = ctx.I32TypeToken;
+                return EilOperand.Constant(EilConst.Int(typeTok, v));
+            }
+            return EilOperand.Constant(EilConst.Int(ctx.I32TypeToken, 0));
         }
         if (lit.Literal.Kind is TokenKind.Float or TokenKind.SuffixedFloat)
             return EilOperand.Constant(EilConst.Float64(ctx.F64TypeToken, double.TryParse(lit.ValueWithoutSuffix.Replace("_", ""), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double d) ? d : 0.0));
         if (lit.Literal.Kind is TokenKind.Char or TokenKind.SuffixedChar)
-            return EilOperand.Constant(EilConst.Int(ctx.CharTypeToken, lit.ValueWithoutSuffix.Length > 0 ? char.ConvertToUtf32(lit.ValueWithoutSuffix, 0) : 0));
+        {
+            string ch = UnquoteLiteral(lit.ValueWithoutSuffix, '\'');
+            return EilOperand.Constant(EilConst.Int(ctx.CharTypeToken, ch.Length > 0 ? char.ConvertToUtf32(ch, 0) : 0));
+        }
         if (lit.Literal.Kind is TokenKind.String or TokenKind.SuffixedString)
-            return EilOperand.Constant(EilConst.Str(ctx.StrTypeToken, ctx.Builder.UserStrings.Add(lit.ValueWithoutSuffix)));
+            return EilOperand.Constant(EilConst.Str(ctx.StrTypeToken, ctx.Builder.UserStrings.Add(UnquoteLiteral(lit.ValueWithoutSuffix, '"'))));
         return EilOperand.Constant(EilConst.Null(ctx.I32TypeToken));
     }
 
-    private static bool TryParseInt(string raw, out long value)
+    private static string UnquoteLiteral(string raw, char quote)
     {
+        if (raw.Length >= 2 && raw[0] == quote && raw[^1] == quote)
+            raw = raw[1..^1];
+        if (!raw.Contains('\\'))
+            return raw;
+
+        var sb = new System.Text.StringBuilder(raw.Length);
+        for (int i = 0; i < raw.Length; i++)
+        {
+            char c = raw[i];
+            if (c == '\\' && i + 1 < raw.Length)
+            {
+                char next = raw[++i];
+                switch (next)
+                {
+                    case 'n': sb.Append('\n'); break;
+                    case 'r': sb.Append('\r'); break;
+                    case 't': sb.Append('\t'); break;
+                    case '0': sb.Append('\0'); break;
+                    case '\\': sb.Append('\\'); break;
+                    case '"': sb.Append('"'); break;
+                    case '\'': sb.Append('\''); break;
+                    case 'x' when i + 2 < raw.Length &&
+                        byte.TryParse(raw.AsSpan(i + 1, 2), System.Globalization.NumberStyles.HexNumber, System.Globalization.CultureInfo.InvariantCulture, out byte hb):
+                        sb.Append((char)hb);
+                        i += 2;
+                        break;
+                    default:
+                        sb.Append(next);
+                        break;
+                }
+            }
+            else
+            {
+                sb.Append(c);
+            }
+        }
+        return sb.ToString();
+    }
+
+    private static bool TryParseInt(string raw, out long value, out bool isUnsignedWide)
+    {
+        isUnsignedWide = false;
         string cleaned = raw.Replace("_", "");
         if (cleaned.StartsWith("0x", StringComparison.OrdinalIgnoreCase))
-            return long.TryParse(cleaned[2..], System.Globalization.NumberStyles.HexNumber, System.Globalization.CultureInfo.InvariantCulture, out value);
+        {
+            if (ulong.TryParse(cleaned[2..], System.Globalization.NumberStyles.HexNumber, System.Globalization.CultureInfo.InvariantCulture, out ulong hu))
+            {
+                isUnsignedWide = hu > long.MaxValue;
+                value = unchecked((long)hu);
+                return true;
+            }
+            value = 0;
+            return false;
+        }
         if (cleaned.StartsWith("0b", StringComparison.OrdinalIgnoreCase))
         {
-            value = 0;
+            ulong bu = 0;
             string bits = cleaned[2..];
-            if (bits.Length == 0 || bits.Length > 64) return false;
+            if (bits.Length == 0 || bits.Length > 64)
+            {
+                value = 0;
+                return false;
+            }
             foreach (char c in bits)
             {
-                if (c is not ('0' or '1')) return false;
-                value = (value << 1) | (uint)(c - '0');
+                if (c is not ('0' or '1'))
+                {
+                    value = 0;
+                    return false;
+                }
+                bu = (bu << 1) | (uint)(c - '0');
             }
+            isUnsignedWide = bu > long.MaxValue;
+            value = unchecked((long)bu);
             return true;
         }
-        return long.TryParse(cleaned, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out value);
+        if (long.TryParse(cleaned, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out value))
+            return true;
+        if (ulong.TryParse(cleaned, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out ulong uv))
+        {
+            isUnsignedWide = true;
+            value = unchecked((long)uv);
+            return true;
+        }
+        return false;
     }
 }
 

@@ -736,29 +736,18 @@ public sealed class CommandLineTests
     }
 
     [Fact]
-    public void CommandLine_EmitIlFlag_ExplicitlyFailsWithMH9000()
+    public void CommandLine_EmitIlFlag_WritesEilToOutputDirectory()
     {
         string tempDir = Path.Combine(Path.GetTempPath(), "Maho_CliEmitIl_" + Guid.NewGuid().ToString("N"));
+        string outDir = Path.Combine(tempDir, "out");
         Directory.CreateDirectory(tempDir);
         try
         {
             string sourceFile = Path.Combine(tempDir, "Program.mh");
             File.WriteAllText(sourceFile, "public struct Widget;");
 
-            using var sw = new StringWriter();
-            var originalError = Console.Error;
-            try
-            {
-                Console.SetError(sw);
-                int exitCode = CommandLine.Run(["--emit-il", sourceFile]);
-                Assert.Equal(1, exitCode);
-                string output = sw.ToString();
-                Assert.Contains("MH9000", output);
-            }
-            finally
-            {
-                Console.SetError(originalError);
-            }
+            int exitCode = CommandLine.Run(["--emit-il", "-o", outDir, sourceFile]);
+            Assert.Equal(0, exitCode);
         }
         finally
         {

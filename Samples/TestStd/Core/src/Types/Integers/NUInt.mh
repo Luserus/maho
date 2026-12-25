@@ -18,12 +18,23 @@ public struct NUInt : Addition<NUInt, NUInt>,
                GreaterThan<Bool, NUInt>,
                GreaterThanOrEqual<Bool, NUInt>,
                BitwiseNot<NUInt>,
-               ExplicitCast<UInt8>,
-               ExplicitCast<Int32>,
-               ExplicitCast<UInt32>,
-               ExplicitCast<UInt64>,
                Hashable,
-               Equatable<NUInt>
+               Equatable<NUInt>,
+               ImplicitCast<Int128>,
+               ImplicitCast<UInt64>,
+               ImplicitCast<UInt128>,
+               ImplicitCast<Float128>,
+               ExplicitCast<Int8>,
+               ExplicitCast<Int16>,
+               ExplicitCast<Int32>,
+               ExplicitCast<Int64>,
+               ExplicitCast<NInt>,
+               ExplicitCast<UInt8>,
+               ExplicitCast<UInt16>,
+               ExplicitCast<UInt32>,
+               ExplicitCast<Float16>,
+               ExplicitCast<Float32>,
+               ExplicitCast<Float64>
 {
     [IntrinsicFunction("NUInt.Add(NUInt, NUInt)")]
     func Addition.Add(this, rhs: NUInt) -> NUInt;
@@ -75,19 +86,6 @@ public struct NUInt : Addition<NUInt, NUInt>,
 
     [IntrinsicFunction("NUInt.BitwiseNot(NUInt)")]
     func BitwiseNot.BitwiseNot(this) -> NUInt;
-
-    [IntrinsicFunction("NUInt.Cast<UInt8>()")]
-    func ExplicitCast.Cast(this&) -> UInt8;
-
-    [IntrinsicFunction("NUInt.Cast<Int32>()")]
-    func ExplicitCast.Cast(this&) -> Int32;
-
-    [IntrinsicFunction("NUInt.Cast<UInt32>()")]
-    func ExplicitCast.Cast(this&) -> UInt32;
-
-    [IntrinsicFunction("NUInt.Cast<UInt64>()")]
-    func ExplicitCast.Cast(this&) -> UInt64;
-
     func Hashable.Hash(this&) -> UInt64
     {
         return ((*this) as UInt64) * 11400714819323198485;
@@ -100,4 +98,50 @@ public struct NUInt : Addition<NUInt, NUInt>,
 
     [IntrinsicFunction("NUInt.<nu>")]
     public literal nu(v: int);
+
+    [IntrinsicFunction("NUInt.Cast<Int128>()")]
+    func ImplicitCast.ImplicitCast(this&) -> Int128;
+
+    [IntrinsicFunction("NUInt.Cast<UInt64>()")]
+    func ImplicitCast.ImplicitCast(this&) -> UInt64;
+
+    [IntrinsicFunction("NUInt.Cast<UInt128>()")]
+    func ImplicitCast.ImplicitCast(this&) -> UInt128;
+
+    [IntrinsicFunction("NUInt.Cast<Float128>()")]
+    func ImplicitCast.ImplicitCast(this&) -> Float128;
+
+    [IntrinsicFunction("NUInt.Cast<Int8>()")]
+    func ExplicitCast.Cast(this&) -> Int8;
+
+    [IntrinsicFunction("NUInt.Cast<Int16>()")]
+    func ExplicitCast.Cast(this&) -> Int16;
+
+    [IntrinsicFunction("NUInt.Cast<Int32>()")]
+    func ExplicitCast.Cast(this&) -> Int32;
+
+    [IntrinsicFunction("NUInt.Cast<Int64>()")]
+    func ExplicitCast.Cast(this&) -> Int64;
+
+    [IntrinsicFunction("NUInt.Cast<NInt>()")]
+    func ExplicitCast.Cast(this&) -> NInt;
+
+    [IntrinsicFunction("NUInt.Cast<UInt8>()")]
+    func ExplicitCast.Cast(this&) -> UInt8;
+
+    [IntrinsicFunction("NUInt.Cast<UInt16>()")]
+    func ExplicitCast.Cast(this&) -> UInt16;
+
+    [IntrinsicFunction("NUInt.Cast<UInt32>()")]
+    func ExplicitCast.Cast(this&) -> UInt32;
+
+    [IntrinsicFunction("NUInt.Cast<Float16>()")]
+    func ExplicitCast.Cast(this&) -> Float16;
+
+    [IntrinsicFunction("NUInt.Cast<Float32>()")]
+    func ExplicitCast.Cast(this&) -> Float32;
+
+    [IntrinsicFunction("NUInt.Cast<Float64>()")]
+    func ExplicitCast.Cast(this&) -> Float64;
+
 }

@@ -6,7 +6,7 @@ EIL is a language-agnostic, **non-SSA, mutable-place CFG** bytecode stored insid
 
 ## 1. Core Design Principles
 
-1. **Non-SSA mutable places:** Variables (`$0, $1, ...`) are typed mutable storage slots that may live in registers or on the stack. Basic blocks (`@0, @1, ...`) have **zero block parameters and no `phi` nodes**.
+1. **Non-SSA mutable places & 3-sigil grammar:** Basic blocks are `@0, @1, ...` (zero block parameters and no `phi` nodes). Parameters and declared source locals/drop flags are `$0, $1, ...` (declared with `var $N` at the top). Compiler temporaries are `%0, %1, ...` (omitted from top-level `var` declarations and written inline, non-SSA by rule so frontends may reuse temp slots).
 2. **Unified table-token type system:** Every type reference—including `Std::Tuple<>` (Maho's unit type), `Never`, `Bool`, integers, and floats—is a 4-byte LE `MetaToken`. There is no `ret.void` or `const.unit`.
 3. **Intrinsics via ordinary `call`:** Pure ALU, bitwise, comparison, numeric conversion, and OS syscall operations are lowered as ordinary `call` instructions targeting `FuncDef`/`MemberRef` rows bound in `IntrinsicBinding` (`0x2B`) with canonical `OpOrSysId` codes.
 4. **Concrete vs. Open-Generic split:** Concrete bodies occupy `[0 .. ConcreteIlEnd)` (4-byte aligned between bodies, 8-byte aligned at `ConcreteIlEnd`). Open/parametric generic bodies occupy the strippable tail `[ConcreteIlEnd .. Total)`.
@@ -23,9 +23,10 @@ EIL is a language-agnostic, **non-SSA, mutable-place CFG** bytecode stored insid
 | `0` | 2 B | `Version` | Current version: `1` |
 | `2` | 2 B | `Flags` | `EilBodyFlags` bitmask |
 | `4` | 2 B | `ParamCount` | Number of parameters (`$0 .. $ParamCount-1`) |
-| `6` | 2 B | `VarCount` | Total variables (params + locals + temps + drop flags) |
+| `6` | 2 B | `VarCount` | Total slots (`params + locals + drop flags + temps`) |
 | `8` | 4 B | `BlockCount` | Number of basic blocks (`@0 .. @BlockCount-1`) |
-| `12` | 4 B | `Reserved` | Must be `0` |
+| `12` | 2 B | `TempCount` | Trailing temporary slots (`%0 .. %TempCount-1`), at indices `[VarCount - TempCount .. VarCount)` |
+| `14` | 2 B | `Reserved` | Must be `0` |
 
 `EilBodyFlags`: `IsOpenGeneric (1<<0)`, `HasHiddenDropFlags (1<<1)`, `HasLoans (1<<2)`, `HasGcOps (1<<3)`, `HasUnsafeOps (1<<4)`, `HasDebugMarkers (1<<5)`, `IsAsyncOrGen (1<<6)`, `HasVarArgs (1<<7)`.
 

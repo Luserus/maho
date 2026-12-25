@@ -71,46 +71,6 @@ public sealed class EilLoweringTests
     }
 
     [Fact]
-    public void Monomorphizer_SpecializesOpenGenericAndGeneratesMangledFuncInst()
-    {
-        var tTok = MetaToken.Make(TableId.TypeDef, 5);
-        var i32Tok = MetaToken.Make(TableId.TypeDef, 3);
-        var fnTok = MetaToken.Make(TableId.FuncDef, 10);
-
-        var open = new EilBodyBuilder(paramCount: 1, varCount: 2, EilBodyFlags.IsOpenGeneric);
-        uint bb = open.DefineBlock();
-        open.EmitVarLive(bb, 1);
-        open.EmitAssignInit(bb, EilPlace.Var(1), EilOperand.CopyOrMoveVar(0));
-        open.EmitDropAuto(bb, EilPlace.Var(0));
-        open.EmitRet(bb, EilOperand.CopyOrMoveVar(1));
-        var openBody = EilReader.Decode(open.ToBytes());
-
-        var comp = MahoCompiler.CompileSource(CompilerTestBed.FullPrelude + "\npublic struct Placeholder;", "Mono.mh", options: new CompilationOptions { ModuleName = "Mono" });
-        var ctx = new LoweringContext(comp.Context, EishoEmitOptions.AotJit);
-        var instTok = Monomorphizer.SpecializeFunction(ctx, openBody, new MonomorphSpec
-        {
-            GenericFuncToken = fnTok,
-            GenericFuncPath = ["App", "Id"],
-            Args = [EilMangleArg.Type("Std", "int32")],
-            ArgsAreTriviallyCopy = true,
-            ArgsAreTriviallyDrop = true,
-            TypeSubstitutions = new() { [tTok] = i32Tok }
-        });
-
-        Assert.Equal(TableId.FuncInst, instTok.Table);
-        var fi = ctx.Builder.FuncInsts[(int)instTok.Row];
-        var strReader = new StringHeapReader(ctx.Builder.Strings.ToBytes());
-        Assert.Equal("_E3App2IdI3Std5int32E", strReader.GetString(fi.MangledNameStr));
-        Assert.True(fi.Flags.HasFlag(FuncInstFlags.IsComdat | FuncInstFlags.HasBody));
-
-        var (ilBytes, _) = ctx.Builder.Il.Build(includeOpenGeneric: false);
-        var fb = ctx.Builder.FunctionBodies[(int)fi.BodyRow];
-        var concreteDecoded = EilReader.Decode(ilBytes.AsSpan((int)fb.IlOffset, (int)fb.IlLength));
-        Assert.Empty(EilVerifier.Verify(concreteDecoded, isConcrete: true));
-        Assert.DoesNotContain(concreteDecoded.Blocks[0].Instructions, i => i.OpCode == EilOpCode.DropAuto);
-    }
-
-    [Fact]
     public void IntrinsicBinding_PopulatesCanonicalOpOrSysIdForScalarTypes()
     {
         var comp = MahoCompiler.CompileSource(CompilerTestBed.FullPrelude + "\npublic struct Dummy;", "Intr.mh", options: new CompilationOptions { ModuleName = "Intr" });
@@ -175,6 +135,48 @@ public sealed class EilLoweringTests
     }
 
     [Fact]
+    public void ExpressionBodiedComputedProperty_ParsesResolvesAndLowersCleanly()
+    {
+        string source = CompilerTestBed.FullPrelude + """
+
+            public struct Boxed {
+                public value: int32;
+                public Doubled: int32 => this->value;
+                public static Zero: int32 => 0;
+            }
+
+            public func Use(b: Boxed&) -> int32 {
+                let z: int32 = Boxed.Zero;
+                return b->Doubled;
+            }
+            """;
+
+        var comp = MahoCompiler.CompileSource(source, "ExprProp.mh", options: new CompilationOptions { ModuleName = "ExprProp" });
+        Assert.DoesNotContain(comp.Diagnostics, d => d.Severity == DiagnosticSeverity.Error);
+
+        var result = Lowerer.Lower(comp, EishoEmitOptions.AotJit);
+        Assert.NotNull(result.IlBytes);
+        var ilContainer = new ContainerReader(result.IlBytes!);
+        Assert.True(ilContainer.TryGetSection(EishoFormat.SectionIl, out var ilStream));
+
+        var reader = new EishoReader(result.MetadataBytes);
+        Assert.Empty(reader.Validate());
+        Assert.True(reader.PropertyDefs.Length >= 2);
+        for (int i = 0; i < reader.PropertyDefs.Length; i++)
+            Assert.False(reader.PropertyDefs[i].GetterFunc.IsNull);
+
+        for (int i = 0; i < reader.FuncDefs.Length; i++)
+        {
+            var fd = reader.FuncDefs[i];
+            if (fd.BodyRow == EishoFormat.NoneIndex) continue;
+            var fb = reader.FunctionBodies[(int)fd.BodyRow];
+            if (fb.IlLength == 0) continue;
+            var body = EilReader.Decode(ilStream.Slice((int)fb.IlOffset, (int)fb.IlLength));
+            Assert.Empty(EilVerifier.Verify(body, isConcrete: fb.IlOffset < reader.ModuleDefs[0].ConcreteIlEnd));
+        }
+    }
+
+    [Fact]
     public void Lowerer_LowersModuleInitMatchLoopsObjectInitAndGotoCleanly()
     {
         string source = CompilerTestBed.FullPrelude + """
@@ -227,5 +229,72 @@ public sealed class EilLoweringTests
             var body = EilReader.Decode(ilStream.Slice((int)fb.IlOffset, (int)fb.IlLength));
             Assert.Empty(EilVerifier.Verify(body, isConcrete: fb.IlOffset < reader.ModuleDefs[0].ConcreteIlEnd));
         }
+    }
+
+    [Fact]
+    public void Lowerer_EmitsVariantPayloadBindingAndDefaultGenericMethodSpec()
+    {
+        string source = CompilerTestBed.FullPrelude + """
+
+            public enum Maybe<T> {
+                Some(value: T),
+                None
+            }
+
+            public struct DefaultAlloc {}
+
+            public struct Boxed<T, A = DefaultAlloc> {
+                public value: T;
+                public func Make() -> int32 { return 7; }
+            }
+
+            public func UnwrapOrZero(m: Maybe<int32>) -> int32 {
+                let res: int32 = match (m) {
+                    Some(x) => x,
+                    None => 0
+                };
+                let b: int32 = Boxed<int32>.Make();
+                return res;
+            }
+            """;
+
+        var comp = MahoCompiler.CompileSource(source, "Milestone5.mh", options: new CompilationOptions { ModuleName = "Milestone5" });
+        Assert.DoesNotContain(comp.Diagnostics, d => d.Severity == DiagnosticSeverity.Error);
+
+        var result = Lowerer.Lower(comp, EishoEmitOptions.AotJit);
+        Assert.NotNull(result.IlBytes);
+        var ilContainer = new ContainerReader(result.IlBytes!);
+        Assert.True(ilContainer.TryGetSection(EishoFormat.SectionIl, out var ilStream));
+
+        var reader = new EishoReader(result.MetadataBytes);
+        Assert.Empty(reader.Validate());
+
+        bool sawVariantProj = false;
+        for (int i = 0; i < reader.FuncDefs.Length; i++)
+        {
+            var fd = reader.FuncDefs[i];
+            if (fd.BodyRow == EishoFormat.NoneIndex) continue;
+            var fb = reader.FunctionBodies[(int)fd.BodyRow];
+            if (fb.IlLength == 0) continue;
+            var body = EilReader.Decode(ilStream.Slice((int)fb.IlOffset, (int)fb.IlLength));
+            Assert.Empty(EilVerifier.Verify(body, isConcrete: fb.IlOffset < reader.ModuleDefs[0].ConcreteIlEnd));
+            foreach (var blk in body.Blocks)
+            {
+                foreach (var inst in blk.Instructions)
+                {
+                    if (inst.OpCode is EilOpCode.AssignInit or EilOpCode.Assign &&
+                        inst.Operands.Length > 0 &&
+                        inst.Operands[0].Kind != EilOperandKind.Const &&
+                        inst.Operands[0].Place.Projections is { Length: > 0 } ps &&
+                        ps[0].Kind == EilPlaceProjKind.Variant)
+                    {
+                        sawVariantProj = true;
+                    }
+                }
+            }
+        }
+
+        Assert.True(sawVariantProj, "Expected match arm Some(x) to emit an AssignInit reading the Variant payload projection.");
+        Assert.True(reader.MethodSpecs.Length >= 1, "Expected MethodSpec for Boxed<int32>.Make() with defaulted generic type argument.");
     }
 }
