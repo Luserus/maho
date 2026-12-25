@@ -1158,14 +1158,14 @@ public sealed class SdkInstallBootstrapTests
             Assert.Equal("v0.3.0-alpha.10", bestAlpha?.TagName);
             Assert.Equal("v0.2.1-beta.1", bestBeta?.TagName);
 
-            // 2. Stable 404 stays strictly stable and hints --channel beta / --channel alpha.
+            // 2. Stable 404 stays strictly stable and hints --channel=beta / --channel=alpha.
             string? prevEnv = Environment.GetEnvironmentVariable(MiryoBootstrap.ConfigUrlEnvVar);
             try
             {
                 Environment.SetEnvironmentVariable(MiryoBootstrap.ConfigUrlEnvVar, null);
                 var ex = Assert.Throws<InvalidOperationException>(() => MiryoBootstrap.FetchConfig(null, http, ReleaseChannel.Stable));
-                Assert.Contains("--channel beta", ex.Message);
-                Assert.Contains("--channel alpha", ex.Message);
+                Assert.Contains("--channel=beta", ex.Message);
+                Assert.Contains("--channel=alpha", ex.Message);
 
                 // 3. Alpha channel fetches miryo.config from v0.3.0-alpha.10 asset URL.
                 var (_, _, srcUrl) = MiryoBootstrap.FetchConfig(null, http, ReleaseChannel.Alpha);

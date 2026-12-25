@@ -1157,7 +1157,7 @@ public static class MiryoBootstrap
                 string hint = resp.StatusCode == System.Net.HttpStatusCode.NotFound &&
                               (channel is null || channel == ReleaseChannel.Stable) &&
                               TryParseGitHubLatestConfigAsset(source, out _, out _)
-                    ? " If only pre-release versions are published, retry with '--channel beta' or '--channel alpha'."
+                    ? " If only pre-release versions are published, retry with '--channel=beta' or '--channel=alpha'."
                     : string.Empty;
                 throw new InvalidOperationException($"Failed to download miryo.config from '{source}' (HTTP {(int)resp.StatusCode} {resp.ReasonPhrase}).{hint}");
             }

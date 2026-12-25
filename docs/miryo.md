@@ -99,7 +99,7 @@ Default : [ "TestApp" ];
 | `AllowManaged` | bool | Enables or forbids GC-managed types/allocations up front (default: `true`; overridden by `#pragma managed`). |
 | `TargetOs` / `TargetArch` | string (optional) | Target platform hints forwarded to `mahoc` for future lowering. |
 | `ProjectsReferenced` | array of strings / objects | Referenced `.mhpr` projects (`Export` defaults to `false`). |
-| `GlobalAliases` | map of string: string | Global aliases forwarded as `--alias <name>=<target>`. |
+| `GlobalAliases` | map of string: string | Global aliases forwarded as `--alias=<name>=<target>`. |
 | `Sources` | object (optional) | Source discovery rules (`Directory`, `SourceFiles`, `ByName`). |
 
 ---
