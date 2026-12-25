@@ -72,16 +72,16 @@ public sealed class SdkInstallBootstrapTests
     }
 
     [Theory]
-    [InlineData("/bin/bash", ".bashrc", "export MIRYO_HOME=\"$HOME/miryo\"", "export MAHO_HOME=\"$HOME/.maho\"", "export PATH=\"$PATH:$MIRYO_HOME\"", "export PATH=\"$PATH:$MAHO_HOME/shims\"")]
-    [InlineData("/bin/zsh", ".zshrc", "export MIRYO_HOME=\"$HOME/miryo\"", "export MAHO_HOME=\"$HOME/.maho\"", "export PATH=\"$PATH:$MIRYO_HOME\"", "export PATH=\"$PATH:$MAHO_HOME/shims\"")]
-    [InlineData("/usr/bin/fish", ".config/fish/config.fish", "set -gx MIRYO_HOME \"$HOME/miryo\"", "set -gx MAHO_HOME \"$HOME/.maho\"", "fish_add_path -g -a \"$MIRYO_HOME\"", "fish_add_path -g -a \"$MAHO_HOME/shims\"")]
+    [InlineData("/bin/bash", ".bashrc", "export MIRYO_HOME=\"$HOME/.miryo\"", "export EISHO_HOME=\"$HOME/.eisho\"", "export PATH=\"$PATH:$MIRYO_HOME/shims\"", "export PATH=\"$PATH:$EISHO_HOME/shims\"")]
+    [InlineData("/bin/zsh", ".zshrc", "export MIRYO_HOME=\"$HOME/.miryo\"", "export EISHO_HOME=\"$HOME/.eisho\"", "export PATH=\"$PATH:$MIRYO_HOME/shims\"", "export PATH=\"$PATH:$EISHO_HOME/shims\"")]
+    [InlineData("/usr/bin/fish", ".config/fish/config.fish", "set -gx MIRYO_HOME \"$HOME/.miryo\"", "set -gx EISHO_HOME \"$HOME/.eisho\"", "fish_add_path -g -a \"$MIRYO_HOME/shims\"", "fish_add_path -g -a \"$EISHO_HOME/shims\"")]
     public void EnvironmentUpdater_ManagesSeparateMarkedBlocksIdempotentlyAndRemovesCleanly(
         string shell,
         string relativeProfile,
         string miryoToken,
-        string mahoToken,
+        string eishoToken,
         string miryoPathToken,
-        string mahoPathToken)
+        string eishoPathToken)
     {
         string fakeHome = Path.Combine(Path.GetTempPath(), $"maho-env-{Guid.NewGuid():N}");
         Directory.CreateDirectory(fakeHome);
@@ -91,14 +91,14 @@ public sealed class SdkInstallBootstrapTests
             if (shell.Contains("bash"))
                 File.WriteAllText(bashProfile, "if [ -f \"$HOME/.bashrc\" ]; then . \"$HOME/.bashrc\"; fi\n");
 
-            string miryoDir = Path.Combine(fakeHome, "miryo");
-            string mahoDir = Path.Combine(fakeHome, ".maho");
+            string miryoDir = Path.Combine(fakeHome, ".miryo");
+            string eishoDir = Path.Combine(fakeHome, ".eisho");
             string miryoMsg = EnvironmentUpdater.ConfigureMiryoEnvironment(miryoDir, remove: false, homeDirOverride: fakeHome, shellOverride: shell, isWindowsOverride: false);
             EnvironmentUpdater.ConfigureMiryoEnvironment(miryoDir, remove: false, homeDirOverride: fakeHome, shellOverride: shell, isWindowsOverride: false);
-            string mahoMsg = EnvironmentUpdater.ConfigureMahoSdkEnvironment(mahoDir, remove: false, homeDirOverride: fakeHome, shellOverride: shell, isWindowsOverride: false);
+            string eishoMsg = EnvironmentUpdater.ConfigureEishoEnvironment(eishoDir, remove: false, homeDirOverride: fakeHome, shellOverride: shell, isWindowsOverride: false);
 
             Assert.Contains("source ", miryoMsg);
-            Assert.Contains("source ", mahoMsg);
+            Assert.Contains("source ", eishoMsg);
 
             if (shell.Contains("bash"))
                 Assert.DoesNotContain("# >>> miryo initialize >>>", File.ReadAllText(bashProfile));
@@ -106,17 +106,17 @@ public sealed class SdkInstallBootstrapTests
             string profilePath = Path.Combine(fakeHome, relativeProfile);
             string text = File.ReadAllText(profilePath);
             Assert.Contains(miryoToken, text);
-            Assert.Contains(mahoToken, text);
+            Assert.Contains(eishoToken, text);
             Assert.Contains(miryoPathToken, text);
-            Assert.Contains(mahoPathToken, text);
+            Assert.Contains(eishoPathToken, text);
             Assert.Single(text.Split("# >>> miryo initialize >>>", StringSplitOptions.None).Skip(1));
-            Assert.Single(text.Split("# >>> maho sdk initialize >>>", StringSplitOptions.None).Skip(1));
+            Assert.Single(text.Split("# >>> eisho initialize >>>", StringSplitOptions.None).Skip(1));
 
             EnvironmentUpdater.ConfigureMiryoEnvironment("/opt/miryo", remove: true, homeDirOverride: fakeHome, shellOverride: shell, isWindowsOverride: false);
-            EnvironmentUpdater.ConfigureMahoSdkEnvironment("/opt/maho-sdk", remove: true, homeDirOverride: fakeHome, shellOverride: shell, isWindowsOverride: false);
+            EnvironmentUpdater.ConfigureEishoEnvironment("/opt/eisho", remove: true, homeDirOverride: fakeHome, shellOverride: shell, isWindowsOverride: false);
             string cleaned = File.ReadAllText(profilePath);
             Assert.DoesNotContain("# >>> miryo initialize >>>", cleaned);
-            Assert.DoesNotContain("# >>> maho sdk initialize >>>", cleaned);
+            Assert.DoesNotContain("# >>> eisho initialize >>>", cleaned);
         }
         finally
         {
@@ -125,46 +125,55 @@ public sealed class SdkInstallBootstrapTests
     }
 
     [Fact]
-    public void SdkInstall_Interactive_FetchesConfig_InstallsFlatSdk_PersistsRoot_AndUpdatesTwoPaths()
+    public void SdkInstall_Interactive_FetchesConfig_InstallsUnifiedMahoAndIndependentEisho_AndUpdatesPaths()
     {
         string tempDir = Path.Combine(Path.GetTempPath(), $"maho-sdk-int-{Guid.NewGuid():N}");
         string repoRoot = Path.Combine(tempDir, "repo");
-        string repoTools = Path.Combine(repoRoot, "maho", "tools", "0.2");
-        string repoCompiler = Path.Combine(repoRoot, "maho", "compiler", "0.2");
+        string repoTools = Path.Combine(repoRoot, "maho", "tools", "v0.3");
+        string repoCompiler = Path.Combine(repoRoot, "maho", "compiler", "v0.3");
         string repoServer = Path.Combine(repoRoot, "maho", "server");
-        string customSdkDir = Path.Combine(tempDir, "arbitrary-sdk");
+        string repoEishoTools = Path.Combine(repoRoot, "eisho", "tools", "v0.1");
+        string repoEishoCodec = Path.Combine(repoRoot, "eisho", "codec", "v0.1");
+        string customHomeDir = Path.Combine(tempDir, "custom-miryo");
+        string customEishoDir = Path.Combine(tempDir, "custom-eisho");
         string fakeHome = Path.Combine(tempDir, "home");
-        string cfgDir = Path.Combine(tempDir, "miryo-dir");
+        string cfgDir = Path.Combine(tempDir, "miryo-dir", "miryo");
         string cfgPath = Path.Combine(cfgDir, "miryo.config");
         string exeExt = OperatingSystem.IsWindows() ? ".exe" : "";
 
         Directory.CreateDirectory(repoTools);
         Directory.CreateDirectory(repoCompiler);
         Directory.CreateDirectory(repoServer);
+        Directory.CreateDirectory(repoEishoTools);
+        Directory.CreateDirectory(repoEishoCodec);
         Directory.CreateDirectory(fakeHome);
 
         try
         {
             File.WriteAllText(Path.Combine(repoTools, "mahoc" + exeExt), "mahoc-bin");
             File.WriteAllText(Path.Combine(repoTools, "maho-server" + exeExt), "server-bin");
-            new ToolManifest("0.2.0", "0.2", new Dictionary<string, string> { ["mahoc"] = "mahoc", ["maho-server"] = "maho-server" }).Save(Path.Combine(repoTools, "manifest.json"));
+            new ToolManifest("0.3.0", "0.3", new Dictionary<string, string> { ["mahoc"] = "mahoc", ["maho-server"] = "maho-server" }).Save(Path.Combine(repoTools, "manifest.json"));
             File.WriteAllText(Path.Combine(repoCompiler, "Maho.dll"), "compiler-dll");
-            new CompilerManifest("0.2.0", "Maho.dll").Save(Path.Combine(repoCompiler, "manifest.json"));
+            new CompilerManifest("0.3.0", "Maho.dll").Save(Path.Combine(repoCompiler, "manifest.json"));
             File.WriteAllText(Path.Combine(repoServer, "server-manager" + exeExt), "sm-bin");
-            new ToolchainRootManifest("0.2", ["0.2"], ["0.2"]).Save(Path.Combine(repoServer, "manifest.json"));
+            new ToolchainRootManifest("0.3", ["0.3"], ["0.3"]).Save(Path.Combine(repoServer, "manifest.json"));
+            File.WriteAllText(Path.Combine(repoEishoTools, "eil2llvmir" + exeExt), "eil-bin");
+            File.WriteAllText(Path.Combine(repoEishoTools, "eisho-dump" + exeExt), "dump-bin");
+            File.WriteAllText(Path.Combine(repoEishoCodec, "EishoCodec.dll"), "codec-dll");
+            new EishoRootManifest("0.1", ["0.1"]).Save(Path.Combine(repoRoot, "eisho", "manifest.json"));
 
-            // Serve an index.json pointing to the local repo layout for the 'sdk' bundle.
+            string rid = MiryoConfiguration.GetHostRid();
             string repoIndexJson = $$"""
                 {
                   "schemaVersion": 1,
                   "packages": [
-                    { "id": "compiler", "kind": "compiler", "version": "0.2.0", "layoutVersion": "0.2", "artifacts": { "{{MiryoConfiguration.GetHostRid()}}": { "path": "maho/compiler/0.2/Maho.dll", "layout": "maho/compiler/0.2" } } },
-                    { "id": "mahoc", "kind": "tool", "version": "0.2.0", "layoutVersion": "0.2", "dependsOn": ["compiler"], "artifacts": { "{{MiryoConfiguration.GetHostRid()}}": { "path": "maho/tools/0.2/mahoc{{exeExt}}", "layout": "maho/tools/0.2" } } },
-                    { "id": "maho-server", "kind": "tool", "version": "0.2.0", "layoutVersion": "0.2", "dependsOn": ["compiler"], "artifacts": { "{{MiryoConfiguration.GetHostRid()}}": { "path": "maho/tools/0.2/maho-server{{exeExt}}", "layout": "maho/tools/0.2" } } },
-                    { "id": "server-manager", "kind": "server", "version": "0.2.0", "layoutVersion": "0.2", "artifacts": { "{{MiryoConfiguration.GetHostRid()}}": { "path": "maho/server/server-manager{{exeExt}}", "layout": "maho/server" } } }
+                    { "id": "maho-frontend", "kind": "frontend", "version": "0.3.0", "layoutVersion": "0.3", "dependsOn": ["eisho-runtime"], "artifacts": { "{{rid}}": { "path": "maho", "layout": "maho" } } },
+                    { "id": "eisho-runtime", "kind": "runtime", "version": "0.1.0", "layoutVersion": "0.1", "artifacts": { "{{rid}}": { "path": "eisho", "layout": "eisho" } } }
                   ],
                   "bundles": {
-                    "sdk": ["compiler", "mahoc", "maho-server", "server-manager"]
+                    "frontend": ["maho-frontend"],
+                    "eisho": ["eisho-runtime"],
+                    "sdk": ["maho-frontend", "eisho-runtime"]
                   }
                 }
                 """;
@@ -172,7 +181,7 @@ public sealed class SdkInstallBootstrapTests
 
             string remoteConfig = $$"""
                 [toolchain]
-                default_version = "0.2"
+                default_version = "0.3"
 
                 [repositories]
                 default_url = "{{repoRoot.Replace("\\", "\\\\")}}"
@@ -187,16 +196,16 @@ public sealed class SdkInstallBootstrapTests
                 };
             }));
 
-            // Answers: (1) bundle [sdk], (2) SDK dir, (3) create new dir [y/n]=Enter, (4) Maho SDK PATH=y
-            using var stdin = new StringReader($"\n{customSdkDir}\n\ny\n");
+            // Answers: (1) bundle [sdk], (2) Miryo/Maho dir, (3) create y, (4) Eisho dir, (5) create y, (6) Miryo/Maho PATH=y, (7) Eisho PATH=y
+            using var stdin = new StringReader($"\n{customHomeDir}\n\n{customEishoDir}\n\ny\ny\n");
             using var stdout = new StringWriter();
             using var stderr = new StringWriter();
 
             var inv = new MiryoInvocation(
                 "sdk",
                 new Dictionary<string, string>(),
-                ["install", "--config-url", "https://example.invalid/miryo.config", "--config", cfgPath, "--color", "never"],
-                "0.2",
+                ["install", "--config-url=https://example.invalid/miryo.config", $"--config={cfgPath}", "--color=never"],
+                "0.3",
                 "never");
 
             int exit = MiryoCommandLine.ExecuteSdk(
@@ -210,23 +219,27 @@ public sealed class SdkInstallBootstrapTests
 
             Assert.Equal(0, exit);
             Assert.True(File.Exists(cfgPath));
-            Assert.Contains($"toolchain_root = \"{customSdkDir.Replace("\\", "\\\\")}\"", File.ReadAllText(cfgPath));
+            string expectedMahoRoot = Path.Combine(customHomeDir, "maho");
+            Assert.Contains($"toolchain_root = \"{expectedMahoRoot.Replace("\\", "\\\\")}\"", File.ReadAllText(cfgPath));
+            Assert.Contains($"eisho_root = \"{customEishoDir.Replace("\\", "\\\\")}\"", File.ReadAllText(cfgPath));
 
-            // Flat SDK layout directly inside customSdkDir (no extra nested maho/ folder)
-            Assert.True(File.Exists(Path.Combine(customSdkDir, "tools", "0.2", "mahoc" + exeExt)));
-            Assert.True(File.Exists(Path.Combine(customSdkDir, "compiler", "0.2", "Maho.dll")));
-            Assert.True(File.Exists(Path.Combine(customSdkDir, "server", "server-manager" + exeExt)));
+            Assert.True(File.Exists(Path.Combine(expectedMahoRoot, "tools", "v0.3", "mahoc" + exeExt)));
+            Assert.True(File.Exists(Path.Combine(expectedMahoRoot, "compiler", "v0.3", "Maho.dll")));
+            Assert.True(File.Exists(Path.Combine(expectedMahoRoot, "server", "server-manager" + exeExt)));
+            Assert.False(Directory.Exists(Path.Combine(expectedMahoRoot, "shims")));
+            Assert.True(Directory.Exists(Path.Combine(customHomeDir, "shims")));
 
-            // LocalToolchainManager resolves the installed SDK strictly from saved miryo.config
-            var reloaded = MiryoConfiguration.Load(cfgPath);
-            Assert.Equal(Path.GetFullPath(customSdkDir), Path.GetFullPath(reloaded.ResolveConfiguredToolchainRoot()!));
+            Assert.True(File.Exists(Path.Combine(customEishoDir, "tools", "v0.1", "eil2llvmir" + exeExt)));
+            Assert.True(File.Exists(Path.Combine(customEishoDir, "codec", "v0.1", "EishoCodec.dll")));
+            Assert.True(Directory.Exists(Path.Combine(customEishoDir, "shims")));
 
             string outText = stdout.ToString();
             Assert.Contains("Component or bundle to install [sdk] (Enter for default):", outText);
-            Assert.Contains("Maho SDK installation directory", outText);
-            Assert.DoesNotContain("Move Miryo from", outText);
-            Assert.DoesNotContain("MIRYO_HOME", outText);
-            Assert.Contains("MAHO_HOME", outText);
+            Assert.Contains("Miryo/Maho home directory", outText);
+            Assert.Contains("Eisho runtime directory", outText);
+            Assert.Contains("MIRYO_HOME", outText);
+            Assert.Contains("EISHO_HOME", outText);
+            Assert.DoesNotContain(".maho", outText);
         }
         finally
         {
@@ -235,19 +248,20 @@ public sealed class SdkInstallBootstrapTests
     }
 
     [Fact]
-    public void MiryoBootstrap_RelocateMiryo_CopiesFilesPreservesContentAndHandlesSameDirAndWindowsDefer()
+    public void MiryoBootstrap_RelocateMiryo_CopiesIntoMiryoSubdirAndKeepsConfigColocated()
     {
         string tempDir = Path.Combine(Path.GetTempPath(), $"maho-reloc-{Guid.NewGuid():N}");
         string srcDir = Path.Combine(tempDir, "downloads");
         string dstUnix = Path.Combine(tempDir, "dot-miryo-unix");
+        string dstUnixMiryo = Path.Combine(dstUnix, "miryo");
         string winSrcDir = Path.Combine(tempDir, "win-downloads");
         string dstWin = Path.Combine(tempDir, "win-miryo");
+        string dstWinMiryo = Path.Combine(dstWin, "miryo");
         Directory.CreateDirectory(srcDir);
         Directory.CreateDirectory(winSrcDir);
 
         try
         {
-            // Unix-style relocation: normalizes miryo-linux-x64 -> miryo, copies miryo-update, manifest.json, miryo.config; leaves unrelated file untouched.
             string srcExe = Path.Combine(srcDir, "miryo-linux-x64");
             string srcUpdater = Path.Combine(srcDir, "miryo-update");
             string srcManifest = Path.Combine(srcDir, "manifest.json");
@@ -255,18 +269,19 @@ public sealed class SdkInstallBootstrapTests
             string unrelatedFile = Path.Combine(srcDir, "keep-me.txt");
             File.WriteAllText(srcExe, "miryo-bin");
             File.WriteAllText(srcUpdater, "updater-bin");
-            File.WriteAllText(srcManifest, "{\"version\":\"1.0.0\"}");
-            File.WriteAllText(srcConfig, "[toolchain]\ndefault_version = \"0.2\"\n");
+            File.WriteAllText(srcManifest, "{\"version\":\"0.3.0\"}");
+            File.WriteAllText(srcConfig, "[toolchain]\ndefault_version = \"0.3\"\n");
             File.WriteAllText(unrelatedFile, "do not delete");
 
             var unixRes = MiryoBootstrap.RelocateMiryo(srcDir, dstUnix, currentExePath: srcExe, isWindowsOverride: false);
             Assert.True(unixRes.Moved);
             Assert.Empty(unixRes.DeferredDeletePaths);
-            Assert.True(File.Exists(Path.Combine(dstUnix, "miryo")));
-            Assert.False(File.Exists(Path.Combine(dstUnix, "miryo-linux-x64")));
-            Assert.True(File.Exists(Path.Combine(dstUnix, "miryo-update")));
-            Assert.True(File.Exists(Path.Combine(dstUnix, "manifest.json")));
-            Assert.True(File.Exists(Path.Combine(dstUnix, "miryo.config")));
+            Assert.True(File.Exists(Path.Combine(dstUnixMiryo, "miryo")));
+            Assert.False(File.Exists(Path.Combine(dstUnixMiryo, "miryo-linux-x64")));
+            Assert.True(File.Exists(Path.Combine(dstUnixMiryo, "miryo-update")));
+            Assert.True(File.Exists(Path.Combine(dstUnixMiryo, "manifest.json")));
+            Assert.True(File.Exists(Path.Combine(dstUnixMiryo, "miryo.config")));
+            Assert.False(File.Exists(Path.Combine(dstUnix, "miryo.config")));
             Assert.False(File.Exists(srcExe));
             Assert.False(File.Exists(srcUpdater));
             Assert.False(File.Exists(srcManifest));
@@ -274,28 +289,29 @@ public sealed class SdkInstallBootstrapTests
             Assert.True(File.Exists(unrelatedFile));
 
             // Same-dir relocation with canonical name is a clean no-op.
-            var sameRes = MiryoBootstrap.RelocateMiryo(dstUnix, dstUnix, currentExePath: Path.Combine(dstUnix, "miryo"), isWindowsOverride: false);
+            var sameRes = MiryoBootstrap.RelocateMiryo(dstUnixMiryo, dstUnix, currentExePath: Path.Combine(dstUnixMiryo, "miryo"), isWindowsOverride: false);
             Assert.False(sameRes.Moved);
 
             // Same-dir relocation with platform-suffixed name renames it in place to canonical 'miryo'.
-            string inPlaceSuffixed = Path.Combine(dstUnix, "miryo-osx-arm64");
+            string inPlaceSuffixed = Path.Combine(dstUnixMiryo, "miryo-osx-arm64");
             File.WriteAllText(inPlaceSuffixed, "arm64-bin");
-            var renameRes = MiryoBootstrap.RelocateMiryo(dstUnix, dstUnix, currentExePath: inPlaceSuffixed, isWindowsOverride: false);
+            var renameRes = MiryoBootstrap.RelocateMiryo(dstUnixMiryo, dstUnix, currentExePath: inPlaceSuffixed, isWindowsOverride: false);
             Assert.True(renameRes.Moved);
-            Assert.Equal("arm64-bin", File.ReadAllText(Path.Combine(dstUnix, "miryo")));
+            Assert.Equal("arm64-bin", File.ReadAllText(Path.Combine(dstUnixMiryo, "miryo")));
             Assert.False(File.Exists(inPlaceSuffixed));
 
             // Windows-style relocation: normalizes miryo-win-x64.exe -> miryo.exe and defers deleting the running executable.
             string winExe = Path.Combine(winSrcDir, "miryo-win-x64.exe");
             string winConfig = Path.Combine(winSrcDir, "miryo.config");
             File.WriteAllText(winExe, "win-miryo");
-            File.WriteAllText(winConfig, "[toolchain]\ndefault_version = \"0.2\"\n");
+            File.WriteAllText(winConfig, "[toolchain]\ndefault_version = \"0.3\"\n");
 
             var winRes = MiryoBootstrap.RelocateMiryo(winSrcDir, dstWin, currentExePath: winExe, isWindowsOverride: true);
             Assert.True(winRes.Moved);
-            Assert.True(File.Exists(Path.Combine(dstWin, "miryo.exe")));
-            Assert.False(File.Exists(Path.Combine(dstWin, "miryo-win-x64.exe")));
-            Assert.True(File.Exists(Path.Combine(dstWin, "miryo.config")));
+            Assert.True(File.Exists(Path.Combine(dstWinMiryo, "miryo.exe")));
+            Assert.False(File.Exists(Path.Combine(dstWinMiryo, "miryo-win-x64.exe")));
+            Assert.True(File.Exists(Path.Combine(dstWinMiryo, "miryo.config")));
+            Assert.False(File.Exists(Path.Combine(dstWin, "miryo.config")));
             Assert.False(File.Exists(winConfig));
             Assert.True(File.Exists(winExe));
             Assert.Single(winRes.DeferredDeletePaths);
@@ -308,13 +324,14 @@ public sealed class SdkInstallBootstrapTests
     }
 
     [Fact]
-    public void MiryoInit_Interactive_MovesMiryo_FetchesConfig_WritesManifest_AndUpdatesMiryoPath()
+    public void MiryoInit_Interactive_MovesMiryo_FetchesConfig_WritesManifestAndShims_AndUpdatesMiryoPath()
     {
         string tempDir = Path.Combine(Path.GetTempPath(), $"maho-miryo-init-{Guid.NewGuid():N}");
         string repoRoot = Path.Combine(tempDir, "repo");
         string fakeHome = Path.Combine(tempDir, "home");
         string downloadDir = Path.Combine(tempDir, "downloads");
-        string targetMiryoDir = Path.Combine(fakeHome, ".miryo");
+        string targetMiryoHome = Path.Combine(fakeHome, ".miryo");
+        string targetMiryoBin = Path.Combine(targetMiryoHome, "miryo");
         string exeExt = OperatingSystem.IsWindows() ? ".exe" : "";
         string fakeExe = Path.Combine(downloadDir, "miryo-" + MiryoConfiguration.GetHostRid() + exeExt);
 
@@ -330,7 +347,7 @@ public sealed class SdkInstallBootstrapTests
                 {
                   "schemaVersion": 1,
                   "packages": [
-                    { "id": "miryo-update", "kind": "tool", "version": "0.2.0", "layoutVersion": "0.2", "artifacts": { "{{MiryoConfiguration.GetHostRid()}}": { "path": "miryo/miryo-update{{exeExt}}", "layout": "miryo" } } }
+                    { "id": "miryo-update", "kind": "tool", "version": "0.3.0", "layoutVersion": "0.3", "artifacts": { "{{MiryoConfiguration.GetHostRid()}}": { "path": "miryo/miryo-update{{exeExt}}", "layout": "miryo" } } }
                   ],
                   "bundles": {}
                 }
@@ -339,7 +356,7 @@ public sealed class SdkInstallBootstrapTests
 
             string remoteConfig = $$"""
                 [toolchain]
-                default_version = "0.2"
+                default_version = "0.3"
                 channel = "stable"
 
                 [repositories]
@@ -353,7 +370,7 @@ public sealed class SdkInstallBootstrapTests
                 }));
 
             // Answers: (1) Move Miryo=y, (2) Miryo dir (Enter for default), (3) create Miryo dir [y/n]=Enter, (4) Miryo PATH=y
-            string moveDirAnswer = OperatingSystem.IsWindows() ? targetMiryoDir : "";
+            string moveDirAnswer = OperatingSystem.IsWindows() ? targetMiryoHome : "";
             using var stdin = new StringReader($"y\n{moveDirAnswer}\n\ny\n");
             using var stdout = new StringWriter();
             using var stderr = new StringWriter();
@@ -361,8 +378,8 @@ public sealed class SdkInstallBootstrapTests
             var inv = new MiryoInvocation(
                 "init",
                 new Dictionary<string, string>(),
-                ["--config-url", "https://example.invalid/miryo.config", "--color", "never"],
-                "0.2",
+                ["--config-url=https://example.invalid/miryo.config", "--color=never"],
+                "0.3",
                 "never");
 
             int exit = MiryoCommandLine.ExecuteInit(
@@ -375,19 +392,19 @@ public sealed class SdkInstallBootstrapTests
                 currentExeOverride: fakeExe);
 
             Assert.Equal(0, exit);
-            string relocatedConfig = Path.Combine(targetMiryoDir, "miryo.config");
-            Assert.True(File.Exists(Path.Combine(targetMiryoDir, "miryo" + exeExt)));
-            Assert.True(File.Exists(Path.Combine(targetMiryoDir, "miryo-update" + exeExt)));
-            Assert.True(File.Exists(Path.Combine(targetMiryoDir, "manifest.json")));
-            Assert.True(File.Exists(relocatedConfig));
+            Assert.True(File.Exists(Path.Combine(targetMiryoBin, "miryo" + exeExt)));
+            Assert.True(File.Exists(Path.Combine(targetMiryoBin, "miryo-update" + exeExt)));
+            Assert.True(File.Exists(Path.Combine(targetMiryoBin, "manifest.json")));
+            Assert.True(File.Exists(Path.Combine(targetMiryoBin, "miryo.config")));
+            Assert.False(File.Exists(Path.Combine(targetMiryoHome, "miryo.config")));
+            Assert.True(Directory.Exists(Path.Combine(targetMiryoHome, "shims")));
             Assert.False(File.Exists(Path.Combine(downloadDir, "miryo.config")));
 
             string outText = stdout.ToString();
             int movePromptIdx = outText.IndexOf("Move Miryo from", StringComparison.Ordinal);
-            int dirPromptIdx = outText.IndexOf("Miryo installation directory", StringComparison.Ordinal);
-            int envPromptIdx = outText.IndexOf("Add Miryo directory", StringComparison.Ordinal);
+            int dirPromptIdx = outText.IndexOf("Miryo/Maho home directory", StringComparison.Ordinal);
+            int envPromptIdx = outText.IndexOf("Add unified shims directory", StringComparison.Ordinal);
             Assert.True(movePromptIdx >= 0 && dirPromptIdx > movePromptIdx && envPromptIdx > dirPromptIdx);
-            Assert.Contains($"Add Miryo directory '{targetMiryoDir}'", outText);
         }
         finally
         {
@@ -437,7 +454,7 @@ public sealed class SdkInstallBootstrapTests
             using (var stdout = new StringWriter())
             using (var stderr = new StringWriter())
             {
-                int exit = MiryoCommandLine.RunInternal(["sdk", "list", "--color", "never"], stdout, stderr, stdin, httpOverride: null, fakeHome, fakeExe);
+                int exit = MiryoCommandLine.RunInternal(["sdk", "list", "--color=never"], stdout, stderr, stdin, httpOverride: null, fakeHome, fakeExe);
                 Assert.Equal(0, exit);
                 Assert.Contains("Miryo is not initialized yet", stdout.ToString());
                 Assert.Contains("Initialization skipped", stdout.ToString());
@@ -464,7 +481,7 @@ public sealed class SdkInstallBootstrapTests
                 System.IO.Pipes.PipeDirection.Out,
                 HandleInheritability.None);
             string handle = server.GetClientHandleAsString();
-            var task = Task.Run(() => MiryoCommandLine.ExecuteCleanupMoved(["--pipe-handle", handle, "--delete", victim]));
+            var task = Task.Run(() => MiryoCommandLine.ExecuteCleanupMoved([$"--pipe-handle={handle}", $"--delete={victim}"]));
             server.Dispose();
 
             int exit = await task;
@@ -593,7 +610,7 @@ public sealed class SdkInstallBootstrapTests
 
             using var stdout = new StringWriter();
             using var stderr = new StringWriter();
-            var inv = new MiryoInvocation("config", new Dictionary<string, string>(), ["refresh", "--config-url", "https://example.invalid/miryo.config", "--config", cfgPath, "--color", "never"], "0.2", "never");
+            var inv = new MiryoInvocation("config", new Dictionary<string, string>(), ["refresh", "--config-url=https://example.invalid/miryo.config", $"--config={cfgPath}", "--color=never"], "0.2", "never");
 
             int exit = MiryoCommandLine.ExecuteConfig(inv, stdout, stderr, httpClient);
             Assert.Equal(0, exit);
@@ -623,15 +640,15 @@ public sealed class SdkInstallBootstrapTests
         string okDest = Path.Combine(tempDir, "ok-sdk");
         string failDest = Path.Combine(tempDir, "fail-sdk");
         string exeExt = OperatingSystem.IsWindows() ? ".exe" : "";
-        Directory.CreateDirectory(Path.Combine(repoDir, "maho", "compiler", "0.2"));
+        Directory.CreateDirectory(Path.Combine(repoDir, "maho", "compiler", "v0.2"));
         Directory.CreateDirectory(Path.Combine(repoDir, "maho", "server"));
-        Directory.CreateDirectory(Path.Combine(repoDir, "maho", "tools", "0.2"));
+        Directory.CreateDirectory(Path.Combine(repoDir, "maho", "tools", "v0.2"));
 
         try
         {
             // Simulate the exact colliding server-manager manifest that previously triggered ArgumentNullException ('source')
-            File.WriteAllText(Path.Combine(repoDir, "maho", "compiler", "0.2", "Maho.dll"), "dll");
-            File.WriteAllText(Path.Combine(repoDir, "maho", "tools", "0.2", "mahoc" + exeExt), "bin");
+            File.WriteAllText(Path.Combine(repoDir, "maho", "compiler", "v0.2", "Maho.dll"), "dll");
+            File.WriteAllText(Path.Combine(repoDir, "maho", "tools", "v0.2", "mahoc" + exeExt), "bin");
             File.WriteAllText(Path.Combine(repoDir, "maho", "server", "server-manager" + exeExt), "sm");
             File.WriteAllText(Path.Combine(repoDir, "maho", "server", "manifest.json"),
                 "{\"id\":\"server-manager\",\"version\":\"0.2.0\",\"layoutVersion\":\"0.2\",\"executable\":\"server-manager\"}");
@@ -640,10 +657,10 @@ public sealed class SdkInstallBootstrapTests
                 {
                   "schemaVersion": 1,
                   "packages": [
-                    { "id": "maho-compiler", "kind": "compiler", "version": "0.2.0", "layoutVersion": "0.2", "artifacts": { "{{MiryoConfiguration.GetHostRid()}}": { "path": "maho/compiler/0.2", "layout": "maho/compiler/0.2" } } },
-                    { "id": "mahoc", "kind": "tool", "version": "0.2.0", "layoutVersion": "0.2", "artifacts": { "{{MiryoConfiguration.GetHostRid()}}": { "path": "maho/tools/0.2", "layout": "maho/tools/0.2" } } },
+                    { "id": "maho-compiler", "kind": "compiler", "version": "0.2.0", "layoutVersion": "0.2", "artifacts": { "{{MiryoConfiguration.GetHostRid()}}": { "path": "maho/compiler/v0.2", "layout": "maho/compiler/v0.2" } } },
+                    { "id": "mahoc", "kind": "tool", "version": "0.2.0", "layoutVersion": "0.2", "artifacts": { "{{MiryoConfiguration.GetHostRid()}}": { "path": "maho/tools/v0.2", "layout": "maho/tools/v0.2" } } },
                     { "id": "server-manager", "kind": "server", "version": "0.2.0", "layoutVersion": "0.2", "artifacts": { "{{MiryoConfiguration.GetHostRid()}}": { "path": "maho/server", "layout": "maho/server" } } },
-                    { "id": "broken-tool", "kind": "tool", "version": "0.2.0", "layoutVersion": "0.2", "artifacts": { "{{MiryoConfiguration.GetHostRid()}}": { "path": "maho/does-not-exist", "layout": "maho/tools/0.2" } } }
+                    { "id": "broken-tool", "kind": "tool", "version": "0.2.0", "layoutVersion": "0.2", "artifacts": { "{{MiryoConfiguration.GetHostRid()}}": { "path": "maho/does-not-exist", "layout": "maho/tools/v0.2" } } }
                   ],
                   "bundles": {
                     "ok": ["maho-compiler", "mahoc", "server-manager"],
@@ -677,33 +694,44 @@ public sealed class SdkInstallBootstrapTests
     public void SdkUninstall_Cleanup_RemovesKnownFilesAndEmptyDirs_PreservesUnrelatedFiles()
     {
         string tempDir = Path.Combine(Path.GetTempPath(), $"maho-uninst-clean-{Guid.NewGuid():N}");
-        string sdkDir = Path.Combine(tempDir, ".maho");
+        string miryoHome = Path.Combine(tempDir, ".miryo");
+        string miryoBinDir = Path.Combine(miryoHome, "miryo");
+        string mahoDir = Path.Combine(miryoHome, "maho");
+        string shimsDir = Path.Combine(miryoHome, "shims");
+        string eishoDir = Path.Combine(tempDir, ".eisho");
         string sdkWithExtra = Path.Combine(tempDir, ".maho-extra");
-        string miryoDir = Path.Combine(tempDir, ".miryo");
-        string winMiryoDir = Path.Combine(tempDir, "win-miryo");
+        string winMiryoHome = Path.Combine(tempDir, "win-miryo");
+        string winMiryoBin = Path.Combine(winMiryoHome, "miryo");
         string fakeHome = Path.Combine(tempDir, "home");
 
-        Directory.CreateDirectory(Path.Combine(sdkDir, "tools", "0.2"));
-        Directory.CreateDirectory(Path.Combine(sdkDir, "compiler", "0.2"));
-        Directory.CreateDirectory(Path.Combine(sdkDir, "server"));
-        Directory.CreateDirectory(Path.Combine(sdkDir, "shims"));
-        Directory.CreateDirectory(Path.Combine(sdkWithExtra, "tools", "0.2"));
-        Directory.CreateDirectory(miryoDir);
-        Directory.CreateDirectory(winMiryoDir);
+        Directory.CreateDirectory(Path.Combine(mahoDir, "tools", "v0.3"));
+        Directory.CreateDirectory(Path.Combine(mahoDir, "compiler", "v0.3"));
+        Directory.CreateDirectory(Path.Combine(mahoDir, "server"));
+        Directory.CreateDirectory(shimsDir);
+        Directory.CreateDirectory(miryoBinDir);
+        Directory.CreateDirectory(Path.Combine(eishoDir, "tools", "v0.1"));
+        Directory.CreateDirectory(Path.Combine(eishoDir, "codec", "v0.1"));
+        Directory.CreateDirectory(Path.Combine(eishoDir, "shims"));
+        Directory.CreateDirectory(Path.Combine(sdkWithExtra, "tools", "v0.3"));
+        Directory.CreateDirectory(winMiryoBin);
         Directory.CreateDirectory(fakeHome);
 
         try
         {
             string exeExt = OperatingSystem.IsWindows() ? ".exe" : "";
-            string fakeMiryoExe = Path.Combine(miryoDir, "miryo" + exeExt);
-            string cfgPath = Path.Combine(miryoDir, "miryo.config");
-            File.WriteAllText(Path.Combine(sdkDir, "tools", "0.2", "mahoc"), "bin");
-            File.WriteAllText(Path.Combine(sdkDir, "compiler", "0.2", "Maho.dll"), "dll");
-            File.WriteAllText(Path.Combine(sdkDir, "manifest.json"), "{}");
-            File.WriteAllText(Path.Combine(sdkWithExtra, "tools", "0.2", "mahoc"), "bin");
+            string fakeMiryoExe = Path.Combine(miryoBinDir, "miryo" + exeExt);
+            string cfgPath = Path.Combine(miryoBinDir, "miryo.config");
+            File.WriteAllText(Path.Combine(mahoDir, "tools", "v0.3", "mahoc"), "bin");
+            File.WriteAllText(Path.Combine(mahoDir, "compiler", "v0.3", "Maho.dll"), "dll");
+            File.WriteAllText(Path.Combine(mahoDir, "manifest.json"), "{}");
+            File.WriteAllText(Path.Combine(shimsDir, "mahoc"), "shim");
+            File.WriteAllText(Path.Combine(shimsDir, "miryo"), "shim");
+            File.WriteAllText(Path.Combine(eishoDir, "tools", "v0.1", "eil2llvmir"), "bin");
+            File.WriteAllText(Path.Combine(eishoDir, "manifest.json"), "{}");
+            File.WriteAllText(Path.Combine(sdkWithExtra, "tools", "v0.3", "mahoc"), "bin");
             File.WriteAllText(Path.Combine(sdkWithExtra, "keep.txt"), "user file");
             File.WriteAllText(fakeMiryoExe, "miryo-bin");
-            File.WriteAllText(cfgPath, $"[toolchain]\ntoolchain_root = \"{sdkDir.Replace("\\", "\\\\")}\"\n");
+            File.WriteAllText(cfgPath, $"[toolchain]\ntoolchain_root = \"{mahoDir.Replace("\\", "\\\\")}\"\neisho_root = \"{eishoDir.Replace("\\", "\\\\")}\"\n");
 
             // 1. SDK dir with unrelated file keeps the unrelated file and directory.
             var extraRes = MiryoBootstrap.CleanupSdkDirectory(sdkWithExtra);
@@ -712,56 +740,81 @@ public sealed class SdkInstallBootstrapTests
             Assert.True(File.Exists(Path.Combine(sdkWithExtra, "keep.txt")));
 
             // 2. Windows Miryo cleanup defers locked running executable while removing config.
-            string winExe = Path.Combine(winMiryoDir, "miryo.exe");
+            string winExe = Path.Combine(winMiryoBin, "miryo.exe");
             File.WriteAllText(winExe, "exe");
-            File.WriteAllText(Path.Combine(winMiryoDir, "miryo.config"), "cfg");
-            File.WriteAllText(Path.Combine(winMiryoDir, "keep.txt"), "keep");
-            var winRes = MiryoBootstrap.CleanupMiryoDirectory(winMiryoDir, currentExePath: winExe, isWindowsOverride: true);
+            File.WriteAllText(Path.Combine(winMiryoBin, "miryo.config"), "cfg");
+            File.WriteAllText(Path.Combine(winMiryoBin, "keep.txt"), "keep");
+            var winRes = MiryoBootstrap.CleanupMiryoDirectory(winMiryoBin, currentExePath: winExe, isWindowsOverride: true);
             Assert.False(winRes.RemovedDirectory);
             Assert.Single(winRes.DeferredDeletePaths);
-            Assert.False(File.Exists(Path.Combine(winMiryoDir, "miryo.config")));
-            Assert.True(File.Exists(Path.Combine(winMiryoDir, "keep.txt")));
+            Assert.False(File.Exists(Path.Combine(winMiryoBin, "miryo.config")));
+            Assert.True(File.Exists(Path.Combine(winMiryoBin, "keep.txt")));
 
             // 3. '--cleanup-all' is no longer accepted on 'miryo sdk uninstall'.
             using (var stdout = new StringWriter())
             using (var stderr = new StringWriter())
             {
-                var badInv = new MiryoInvocation("sdk", new Dictionary<string, string>(), ["uninstall", "--cleanup-all", "--config", cfgPath, "--color", "never"], "0.2", "never");
+                var badInv = new MiryoInvocation("sdk", new Dictionary<string, string>(), ["uninstall", "--cleanup-all", $"--config={cfgPath}", "--color=never"], "0.3", "never");
                 Assert.Equal(1, MiryoCommandLine.ExecuteSdk(badInv, new LocalToolchainManager(), stdout, stderr, homeDirOverride: fakeHome, currentExeOverride: fakeMiryoExe));
                 Assert.Contains("unknown option '--cleanup-all'", stderr.ToString());
             }
 
-            // 4. '--cleanup' deletes .maho only and leaves .miryo intact.
-            EnvironmentUpdater.ConfigureMiryoEnvironment(miryoDir, remove: false, homeDirOverride: fakeHome, shellOverride: "/bin/bash", isWindowsOverride: false);
-            EnvironmentUpdater.ConfigureMahoSdkEnvironment(sdkDir, remove: false, homeDirOverride: fakeHome, shellOverride: "/bin/bash", isWindowsOverride: false);
+            // 4. '--cleanup' removes maho/ and maho shims while leaving miryo/, miryo shim, and eisho/ intact.
+            EnvironmentUpdater.ConfigureMiryoEnvironment(miryoHome, remove: false, homeDirOverride: fakeHome, shellOverride: "/bin/bash", isWindowsOverride: false);
+            EnvironmentUpdater.ConfigureEishoEnvironment(eishoDir, remove: false, homeDirOverride: fakeHome, shellOverride: "/bin/bash", isWindowsOverride: false);
             using (var stdout = new StringWriter())
             using (var stderr = new StringWriter())
             {
-                var mahoOnlyInv = new MiryoInvocation("sdk", new Dictionary<string, string>(), ["uninstall", "--cleanup", "--config", cfgPath, "--color", "never"], "0.2", "never");
+                var mahoOnlyInv = new MiryoInvocation("sdk", new Dictionary<string, string>(), ["uninstall", "--cleanup", $"--config={cfgPath}", "--color=never"], "0.3", "never");
                 Assert.Equal(0, MiryoCommandLine.ExecuteSdk(mahoOnlyInv, new LocalToolchainManager(), stdout, stderr, homeDirOverride: fakeHome, currentExeOverride: fakeMiryoExe));
-                Assert.False(Directory.Exists(sdkDir));
-                Assert.True(Directory.Exists(miryoDir));
+                Assert.False(Directory.Exists(mahoDir));
+                Assert.False(File.Exists(Path.Combine(shimsDir, "mahoc")));
+                Assert.True(File.Exists(Path.Combine(shimsDir, "miryo")));
                 Assert.True(File.Exists(fakeMiryoExe));
-                Assert.True(File.Exists(cfgPath));
-                Assert.Contains("Removed Maho SDK directory", stdout.ToString());
-                Assert.DoesNotContain("Removed Miryo directory", stdout.ToString());
+                Assert.True(Directory.Exists(eishoDir));
+                Assert.Contains("Removed Maho frontend directory", stdout.ToString());
             }
 
-            // 5. Top-level 'miryo uninstall' prompts in order: (1) MIRYO_HOME env, (2) purge SDK, (3) MAHO_HOME env, (4) final destructive confirm.
-            Directory.CreateDirectory(Path.Combine(sdkDir, "tools", "0.2"));
+            // 5. Top-level 'miryo uninstall' always removes nested maho/ without asking; prompts for:
+            //    (1) MIRYO_HOME env, (2) Eisho (with warning), (3) EISHO_HOME env (only if Eisho selected), (4) destructive confirm.
+            Directory.CreateDirectory(Path.Combine(mahoDir, "tools", "v0.3"));
             using (var stdin = new StringReader("y\ny\ny\nn\n"))
             using (var stdout = new StringWriter())
             using (var stderr = new StringWriter())
             {
-                var cancelInv = new MiryoInvocation("uninstall", new Dictionary<string, string>(), ["--config", cfgPath, "--color", "never"], "0.2", "never");
+                var cancelInv = new MiryoInvocation("uninstall", new Dictionary<string, string>(), [$"--config={cfgPath}", "--color=never"], "0.3", "never");
                 Assert.Equal(0, MiryoCommandLine.ExecuteUninstall(cancelInv, new LocalToolchainManager(), stdout, stderr, stdin: stdin, homeDirOverride: fakeHome, currentExeOverride: fakeMiryoExe));
-                Assert.True(Directory.Exists(sdkDir));
-                Assert.True(Directory.Exists(miryoDir));
-                Assert.Contains("This command is destructive and will purge everything related to Miryo and Maho, do you want to proceed? [y/n] (default: y):", stdout.ToString());
-                Assert.Contains("Uninstall cancelled.", stdout.ToString());
+                Assert.True(Directory.Exists(mahoDir));
+                Assert.True(Directory.Exists(eishoDir));
+                Assert.True(Directory.Exists(miryoHome));
+                string cancelOut = stdout.ToString();
+                Assert.DoesNotContain("Purge installed Maho frontend directory", cancelOut);
+                Assert.Contains("Existing applications and toolchains that depend on Eisho will stop working", cancelOut);
+                Assert.Contains("Uninstall cancelled.", cancelOut);
             }
 
-            // Pressing Enter on the final confirmation proceeds (default: y).
+            // Keeping Eisho (answer 'n') still removes nested maho/ and miryo/ without asking about EISHO_HOME.
+            using (var stdin = new StringReader("y\nn\n\n"))
+            using (var stdout = new StringWriter())
+            using (var stderr = new StringWriter())
+            {
+                var keepEishoInv = new MiryoInvocation("uninstall", new Dictionary<string, string>(), [$"--config={cfgPath}", "--color=never"], "0.3", "never");
+                Assert.Equal(0, MiryoCommandLine.ExecuteUninstall(keepEishoInv, new LocalToolchainManager(), stdout, stderr, stdin: stdin, homeDirOverride: fakeHome, currentExeOverride: fakeMiryoExe));
+                Assert.False(Directory.Exists(mahoDir));
+                Assert.True(Directory.Exists(eishoDir));
+                if (!OperatingSystem.IsWindows())
+                    Assert.False(Directory.Exists(miryoHome));
+                string keepOut = stdout.ToString();
+                Assert.DoesNotContain("Purge installed Maho frontend directory", keepOut);
+                Assert.DoesNotContain("Clean up EISHO_HOME", keepOut);
+                Assert.Contains("Existing applications and toolchains that depend on Eisho will stop working", keepOut);
+            }
+
+            // Recreate and verify full removal including Eisho (answers: MIRYO_HOME=y, Eisho=y, EISHO_HOME=y, confirm=Enter).
+            Directory.CreateDirectory(Path.Combine(mahoDir, "tools", "v0.3"));
+            Directory.CreateDirectory(miryoBinDir);
+            File.WriteAllText(fakeMiryoExe, "miryo-bin");
+            File.WriteAllText(cfgPath, $"[toolchain]\ntoolchain_root = \"{mahoDir.Replace("\\", "\\\\")}\"\neisho_root = \"{eishoDir.Replace("\\", "\\\\")}\"\n");
             using (var stdin = new StringReader("y\ny\ny\n\n"))
             using (var stdout = new StringWriter())
             using (var stderr = new StringWriter())
@@ -769,8 +822,8 @@ public sealed class SdkInstallBootstrapTests
                 var inv = new MiryoInvocation(
                     "uninstall",
                     new Dictionary<string, string>(),
-                    ["--config", cfgPath, "--color", "never"],
-                    "0.2",
+                    [$"--config={cfgPath}", "--color=never"],
+                    "0.3",
                     "never");
 
                 int exit = MiryoCommandLine.ExecuteUninstall(
@@ -783,17 +836,18 @@ public sealed class SdkInstallBootstrapTests
                     currentExeOverride: fakeMiryoExe);
 
                 Assert.Equal(0, exit);
-                Assert.False(Directory.Exists(sdkDir));
+                Assert.False(Directory.Exists(mahoDir));
+                Assert.False(Directory.Exists(eishoDir));
                 if (!OperatingSystem.IsWindows())
-                    Assert.False(Directory.Exists(miryoDir));
+                    Assert.False(Directory.Exists(miryoHome));
 
                 string outText = stdout.ToString();
-                int miryoEnvIdx = outText.IndexOf("Clean up MIRYO_HOME PATH and environment entries?", StringComparison.Ordinal);
-                int sdkPurgeIdx = outText.IndexOf("Purge installed Maho SDK directory", StringComparison.Ordinal);
-                int mahoEnvIdx = outText.IndexOf("Clean up MAHO_HOME PATH and environment entries?", StringComparison.Ordinal);
-                int confirmIdx = outText.IndexOf("This command is destructive and will purge everything related to Miryo and Maho, do you want to proceed?", StringComparison.Ordinal);
-                Assert.True(miryoEnvIdx >= 0 && sdkPurgeIdx > miryoEnvIdx && mahoEnvIdx > sdkPurgeIdx && confirmIdx > mahoEnvIdx);
-                Assert.Contains("Removed Maho SDK directory", outText);
+                int miryoEnvIdx = outText.IndexOf("Clean up MIRYO_HOME", StringComparison.Ordinal);
+                int eishoWarnIdx = outText.IndexOf("Existing applications and toolchains that depend on Eisho will stop working", StringComparison.Ordinal);
+                int eishoPurgeIdx = outText.IndexOf("Remove independent Eisho runtime directory", StringComparison.Ordinal);
+                int eishoEnvIdx = outText.IndexOf("Clean up EISHO_HOME", StringComparison.Ordinal);
+                int confirmIdx = outText.IndexOf("This command is destructive and will remove Miryo, Maho, and Eisho", StringComparison.Ordinal);
+                Assert.True(miryoEnvIdx >= 0 && eishoWarnIdx > miryoEnvIdx && eishoPurgeIdx > eishoWarnIdx && eishoEnvIdx > eishoPurgeIdx && confirmIdx > eishoEnvIdx);
             }
         }
         finally
@@ -827,10 +881,10 @@ public sealed class SdkInstallBootstrapTests
         string tempDir = Path.Combine(Path.GetTempPath(), $"maho-ver-all-{Guid.NewGuid():N}");
         string sdkDir = Path.Combine(tempDir, "sdk");
         string cfgPath = Path.Combine(tempDir, "miryo.config");
-        Directory.CreateDirectory(Path.Combine(sdkDir, "tools", "0.1"));
-        Directory.CreateDirectory(Path.Combine(sdkDir, "tools", "0.2"));
-        Directory.CreateDirectory(Path.Combine(sdkDir, "compiler", "0.1"));
-        Directory.CreateDirectory(Path.Combine(sdkDir, "compiler", "0.3"));
+        Directory.CreateDirectory(Path.Combine(sdkDir, "tools", "v0.1"));
+        Directory.CreateDirectory(Path.Combine(sdkDir, "tools", "v0.2"));
+        Directory.CreateDirectory(Path.Combine(sdkDir, "compiler", "v0.1"));
+        Directory.CreateDirectory(Path.Combine(sdkDir, "compiler", "v0.3"));
         File.WriteAllText(cfgPath, $"[toolchain]\ntoolchain_root = \"{sdkDir.Replace("\\", "\\\\")}\"\n[repositories]\ndefault_url = \"https://example.invalid/releases\"\n");
 
         try
@@ -839,7 +893,7 @@ public sealed class SdkInstallBootstrapTests
             using (var stdout = new StringWriter())
             using (var stderr = new StringWriter())
             {
-                var inv = new MiryoInvocation("sdk", new Dictionary<string, string>(), ["update", "--version", "0.2", "--version-all", "--config", cfgPath, "--color", "never"], "0.2", "never");
+                var inv = new MiryoInvocation("sdk", new Dictionary<string, string>(), ["update", "--version=0.2", "--version-all", $"--config={cfgPath}", "--color=never"], "0.2", "never");
                 Assert.Equal(1, MiryoCommandLine.ExecuteSdk(inv, new LocalToolchainManager(), stdout, stderr));
                 Assert.Contains("cannot combine", stderr.ToString());
             }
@@ -848,7 +902,7 @@ public sealed class SdkInstallBootstrapTests
             using (var stdout = new StringWriter())
             using (var stderr = new StringWriter())
             {
-                var inv = new MiryoInvocation("sdk", new Dictionary<string, string>(), ["list", "--version-all", "--config", cfgPath, "--color", "never"], "0.2", "never");
+                var inv = new MiryoInvocation("sdk", new Dictionary<string, string>(), ["list", "--version-all", $"--config={cfgPath}", "--color=never"], "0.2", "never");
                 Assert.Equal(1, MiryoCommandLine.ExecuteSdk(inv, new LocalToolchainManager(), stdout, stderr));
                 Assert.Contains("only supported with", stderr.ToString());
             }
@@ -858,7 +912,7 @@ public sealed class SdkInstallBootstrapTests
             using (var stdout = new StringWriter())
             using (var stderr = new StringWriter())
             {
-                var inv = new MiryoInvocation("sdk", new Dictionary<string, string>(), ["update", "sdk", "--version-all", "--config", cfgPath, "--color", "never"], "0.2", "never");
+                var inv = new MiryoInvocation("sdk", new Dictionary<string, string>(), ["update", "sdk", "--version-all", $"--config={cfgPath}", "--color=never"], "0.2", "never");
                 Assert.Equal(0, MiryoCommandLine.ExecuteSdk(inv, new LocalToolchainManager(), stdout, stderr, repository: recorder));
                 Assert.Equal(["0.1", "0.2", "0.3"], recorder.Requests.Where(r => r.Component == "sdk").Select(r => r.Version));
             }
@@ -867,12 +921,12 @@ public sealed class SdkInstallBootstrapTests
             using (var stdout = new StringWriter())
             using (var stderr = new StringWriter())
             {
-                var inv = new MiryoInvocation("sdk", new Dictionary<string, string>(), ["uninstall", "all", "--version-all", "--config", cfgPath, "--color", "never"], "0.2", "never");
+                var inv = new MiryoInvocation("sdk", new Dictionary<string, string>(), ["uninstall", "all", "--version-all", $"--config={cfgPath}", "--color=never"], "0.2", "never");
                 Assert.Equal(0, MiryoCommandLine.ExecuteSdk(inv, new LocalToolchainManager(), stdout, stderr));
-                Assert.False(Directory.Exists(Path.Combine(sdkDir, "tools", "0.1")));
-                Assert.False(Directory.Exists(Path.Combine(sdkDir, "tools", "0.2")));
-                Assert.False(Directory.Exists(Path.Combine(sdkDir, "compiler", "0.1")));
-                Assert.False(Directory.Exists(Path.Combine(sdkDir, "compiler", "0.3")));
+                Assert.False(Directory.Exists(Path.Combine(sdkDir, "tools", "v0.1")));
+                Assert.False(Directory.Exists(Path.Combine(sdkDir, "tools", "v0.2")));
+                Assert.False(Directory.Exists(Path.Combine(sdkDir, "compiler", "v0.1")));
+                Assert.False(Directory.Exists(Path.Combine(sdkDir, "compiler", "v0.3")));
                 Assert.Contains("Uninstalled SDK v0.1", stdout.ToString());
                 Assert.Contains("Uninstalled SDK v0.2", stdout.ToString());
                 Assert.Contains("Uninstalled SDK v0.3", stdout.ToString());
@@ -907,14 +961,15 @@ public sealed class SdkInstallBootstrapTests
     {
         string tempDir = Path.Combine(Path.GetTempPath(), $"maho-updater-{Guid.NewGuid():N}");
         string repoRoot = Path.Combine(tempDir, "repo");
-        string miryoDir = Path.Combine(tempDir, ".miryo");
+        string miryoHome = Path.Combine(tempDir, ".miryo");
+        string miryoDir = Path.Combine(miryoHome, "miryo");
         string exeExt = OperatingSystem.IsWindows() ? ".exe" : "";
         Directory.CreateDirectory(Path.Combine(repoRoot, "miryo"));
         Directory.CreateDirectory(miryoDir);
 
         try
         {
-            // 1. Flat miryo-update installation into ~/.miryo (no nested miryo/ subfolder).
+            // 1. miryo-update installs into ~/.miryo/miryo/.
             File.WriteAllText(Path.Combine(repoRoot, "miryo", "miryo-update" + exeExt), "updater-bin");
             string idxJson = $$"""
                 {
@@ -932,9 +987,8 @@ public sealed class SdkInstallBootstrapTests
             File.WriteAllText(cfgPath, localCfg);
             var parsedLocalCfg = MiryoConfiguration.Load(cfgPath);
 
-            Assert.True(MiryoBootstrap.EnsureMiryoUpdaterInstalled(miryoDir, parsedLocalCfg, new ToolchainRepository()));
+            Assert.True(MiryoBootstrap.EnsureMiryoUpdaterInstalled(miryoHome, parsedLocalCfg, new ToolchainRepository()));
             Assert.True(File.Exists(Path.Combine(miryoDir, "miryo-update" + exeExt)));
-            Assert.False(Directory.Exists(Path.Combine(miryoDir, "miryo")));
 
             // 2. Mock GitHub releases/latest returning v99.0.0 -> config refresh emits update hint.
             string ghConfig = "[toolchain]\ndefault_version = \"99.0\"\n[repositories]\ndefault_url = \"https://github.com/Luserus/maho/releases\"\n";
@@ -950,7 +1004,7 @@ public sealed class SdkInstallBootstrapTests
             using (var stdout = new StringWriter())
             using (var stderr = new StringWriter())
             {
-                var inv = new MiryoInvocation("config", new Dictionary<string, string>(), ["refresh", "--config-url", "https://example.invalid/miryo.config", "--config", cfgPath, "--color", "never"], "0.2", "never");
+                var inv = new MiryoInvocation("config", new Dictionary<string, string>(), ["refresh", "--config-url=https://example.invalid/miryo.config", $"--config={cfgPath}", "--color=never"], "0.2", "never");
                 Assert.Equal(0, MiryoCommandLine.ExecuteConfig(inv, stdout, stderr, newerHttp, recorder, miryoDir));
                 Assert.Contains("hint: A newer version (v99.0.0) is available", stdout.ToString());
                 Assert.Contains("miryo update", stdout.ToString());
@@ -960,7 +1014,7 @@ public sealed class SdkInstallBootstrapTests
             using (var stdout = new StringWriter())
             using (var stderr = new StringWriter())
             {
-                var inv = new MiryoInvocation("update", new Dictionary<string, string>(), ["--config", cfgPath, "--color", "never"], "99.0", "never");
+                var inv = new MiryoInvocation("update", new Dictionary<string, string>(), [$"--config={cfgPath}", "--color=never"], "99.0", "never");
                 Assert.Equal(0, MiryoCommandLine.ExecuteUpdate(inv, new LocalToolchainManager(), stdout, stderr, recorder, newerHttp, miryoDir, currentVersionOverride: "99.0.0"));
                 Assert.Contains("miryo is up to date (version 99.0.0)", stdout.ToString());
                 Assert.Empty(recorder.RequestedVersions);
@@ -970,7 +1024,7 @@ public sealed class SdkInstallBootstrapTests
             using (var stdout = new StringWriter())
             using (var stderr = new StringWriter())
             {
-                var inv = new MiryoInvocation("update", new Dictionary<string, string>(), ["--config", cfgPath, "--color", "never"], "0.2", "never");
+                var inv = new MiryoInvocation("update", new Dictionary<string, string>(), [$"--config={cfgPath}", "--color=never"], "0.2", "never");
                 Assert.Equal(0, MiryoCommandLine.ExecuteUpdate(inv, new LocalToolchainManager(), stdout, stderr, recorder, newerHttp, miryoDir, currentVersionOverride: "0.2.0"));
                 Assert.Single(recorder.RequestedVersions);
                 Assert.Contains("miryo updated", stdout.ToString());
@@ -1109,7 +1163,7 @@ public sealed class SdkInstallBootstrapTests
             using (var stdout = new StringWriter())
             using (var stderr = new StringWriter())
             {
-                var inv = new MiryoInvocation("init", new Dictionary<string, string>(), ["--channel", "alpha", "--config", cfgPath, "--no-modify-path", "-y", "--color", "never"], "0.2", "never");
+                var inv = new MiryoInvocation("init", new Dictionary<string, string>(), ["--channel=alpha", $"--config={cfgPath}", "--no-modify-path", "-y", "--color=never"], "0.2", "never");
                 Assert.Equal(0, MiryoCommandLine.ExecuteInit(inv, stdout, stderr, recorder, new StringReader(""), http, fakeHome, fakeExe));
                 Assert.Contains("channel = \"alpha\"", File.ReadAllText(cfgPath));
             }
@@ -1118,21 +1172,21 @@ public sealed class SdkInstallBootstrapTests
             using (var stdout = new StringWriter())
             using (var stderr = new StringWriter())
             {
-                var getInv = new MiryoInvocation("config", new Dictionary<string, string>(), ["channel", "--config", cfgPath, "--color", "never"], "0.2", "never");
+                var getInv = new MiryoInvocation("config", new Dictionary<string, string>(), ["channel", $"--config={cfgPath}", "--color=never"], "0.2", "never");
                 Assert.Equal(0, MiryoCommandLine.ExecuteConfig(getInv, stdout, stderr, http, recorder, miryoDir));
                 Assert.Equal("alpha", stdout.ToString().Trim());
             }
             using (var stdout = new StringWriter())
             using (var stderr = new StringWriter())
             {
-                var setInv = new MiryoInvocation("config", new Dictionary<string, string>(), ["channel", "beta", "--config", cfgPath, "--color", "never"], "0.2", "never");
+                var setInv = new MiryoInvocation("config", new Dictionary<string, string>(), ["channel", "beta", $"--config={cfgPath}", "--color=never"], "0.2", "never");
                 Assert.Equal(0, MiryoCommandLine.ExecuteConfig(setInv, stdout, stderr, http, recorder, miryoDir));
                 Assert.Contains("channel = \"beta\"", File.ReadAllText(cfgPath));
             }
             using (var stdout = new StringWriter())
             using (var stderr = new StringWriter())
             {
-                var badInv = new MiryoInvocation("config", new Dictionary<string, string>(), ["channel", "nightly", "--config", cfgPath, "--color", "never"], "0.2", "never");
+                var badInv = new MiryoInvocation("config", new Dictionary<string, string>(), ["channel", "nightly", $"--config={cfgPath}", "--color=never"], "0.2", "never");
                 Assert.Equal(1, MiryoCommandLine.ExecuteConfig(badInv, stdout, stderr, http, recorder, miryoDir));
                 Assert.Contains("Expected 'stable', 'beta', or 'alpha'", stderr.ToString());
             }
@@ -1141,14 +1195,14 @@ public sealed class SdkInstallBootstrapTests
             using (var stdout = new StringWriter())
             using (var stderr = new StringWriter())
             {
-                var updInv = new MiryoInvocation("update", new Dictionary<string, string>(), ["--config", cfgPath, "--color", "never"], "0.2", "never");
+                var updInv = new MiryoInvocation("update", new Dictionary<string, string>(), [$"--config={cfgPath}", "--color=never"], "0.2", "never");
                 Assert.Equal(0, MiryoCommandLine.ExecuteUpdate(updInv, new LocalToolchainManager(), stdout, stderr, recorder, http, miryoDir, currentVersionOverride: "0.2.1-beta.1"));
                 Assert.Contains("miryo is up to date", stdout.ToString());
             }
             using (var stdout = new StringWriter())
             using (var stderr = new StringWriter())
             {
-                var updInv = new MiryoInvocation("update", new Dictionary<string, string>(), ["--config", cfgPath, "--color", "never"], "0.2", "never");
+                var updInv = new MiryoInvocation("update", new Dictionary<string, string>(), [$"--config={cfgPath}", "--color=never"], "0.2", "never");
                 Assert.Equal(0, MiryoCommandLine.ExecuteUpdate(updInv, new LocalToolchainManager(), stdout, stderr, recorder, http, miryoDir, currentVersionOverride: "0.2.0"));
                 Assert.Contains("miryo updated", stdout.ToString());
             }
@@ -1157,7 +1211,7 @@ public sealed class SdkInstallBootstrapTests
             using (var stdout = new StringWriter())
             using (var stderr = new StringWriter())
             {
-                var docInv = new MiryoInvocation("sdk", new Dictionary<string, string>(), ["doctor", "--config", cfgPath, "--color", "never"], "0.2", "never");
+                var docInv = new MiryoInvocation("sdk", new Dictionary<string, string>(), ["doctor", $"--config={cfgPath}", "--color=never"], "0.2", "never");
                 MiryoCommandLine.ExecuteSdk(docInv, new LocalToolchainManager(), stdout, stderr, recorder, httpOverride: http, homeDirOverride: fakeHome, currentExeOverride: fakeExe);
                 Assert.Contains("Release channel:    beta", stdout.ToString());
             }
@@ -1166,7 +1220,7 @@ public sealed class SdkInstallBootstrapTests
             using (var stdout = new StringWriter())
             using (var stderr = new StringWriter())
             {
-                var badUpd = new MiryoInvocation("update", new Dictionary<string, string>(), ["--channel", "bogus", "--config", cfgPath, "--color", "never"], "0.2", "never");
+                var badUpd = new MiryoInvocation("update", new Dictionary<string, string>(), ["--channel=bogus", $"--config={cfgPath}", "--color=never"], "0.2", "never");
                 Assert.Equal(1, MiryoCommandLine.ExecuteUpdate(badUpd, new LocalToolchainManager(), stdout, stderr, recorder, http, miryoDir));
                 Assert.Contains("invalid channel 'bogus'", stderr.ToString());
             }
@@ -1203,7 +1257,7 @@ public sealed class SdkInstallBootstrapTests
             using (var stdout = new StringWriter())
             using (var stderr = new StringWriter())
             {
-                var inv = new MiryoInvocation("init", new Dictionary<string, string>(), ["--color", "never"], "0.2", "never");
+                var inv = new MiryoInvocation("init", new Dictionary<string, string>(), ["--color=never"], "0.2", "never");
                 int exit = MiryoCommandLine.ExecuteInit(inv, stdout, stderr, stdin: new StringReader("y\n\n\n"), httpOverride: failHttp, homeDirOverride: fakeHome, currentExeOverride: dlExe);
                 Assert.Equal(1, exit);
                 Assert.True(File.Exists(dlExe));
@@ -1227,7 +1281,7 @@ public sealed class SdkInstallBootstrapTests
                     }));
                 using var stdout = new StringWriter();
                 using var stderr = new StringWriter();
-                var inv = new MiryoInvocation("init", new Dictionary<string, string>(), ["--no-modify-path", "--color", "never"], "0.2", "never");
+                var inv = new MiryoInvocation("init", new Dictionary<string, string>(), ["--no-modify-path", "--color=never"], "0.2", "never");
                 int exit = MiryoCommandLine.ExecuteInit(inv, stdout, stderr, new RecordingRepository(), new StringReader(""), okHttp, fakeHome, installedExe);
                 Assert.Equal(0, exit);
                 Assert.DoesNotContain("Move Miryo from", stdout.ToString());

@@ -37,8 +37,18 @@ internal sealed partial class ResolutionContext
     internal void RegisterConstructorMethod(SymbolHandle methodHandle) => ConstructorMethods.Add(methodHandle);
 
     /// <summary> Returns whether <paramref name="method"/> is a registered <c>Constructor</c> or <c>ManagedConstructor</c> method. </summary>
-    internal static bool IsConstructorMethod(ResolutionContext context, MethodSymbol method) =>
-        context.ConstructorMethods.Contains(GetHandle(method));
+    internal static bool IsConstructorMethod(ResolutionContext context, MethodSymbol method)
+    {
+        var handle = GetHandle(method);
+        if (context.ConstructorMethods.Contains(handle))
+            return true;
+        foreach (var mod in context.GetAllModules())
+        {
+            if (mod.ConstructorMethods.Contains(handle))
+                return true;
+        }
+        return false;
+    }
     public SymbolHandle? EntryPoint { get; internal set; }
     public List<ParameterSymbol> ParameterSymbols { get; } = [];
     private readonly List<LocalVariableSymbol> standaloneLocalVariables = [];

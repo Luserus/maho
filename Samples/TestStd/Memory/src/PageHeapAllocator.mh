@@ -67,7 +67,7 @@ public struct PageHeapAllocator : Constructor<>, Allocator
 
             let mapSize: NUInt = ((reqSize + pg) - 1) & ~(pg - 1);
             let mut mapped: Struct mut* = PtrFromAddressMut::<Struct>(0); // TODO: Use null pointer.
-            let err: SysError = SysVirtualAlloc(PtrFromAddressMut::<Struct>(0), mapSize, MemProt.ReadWrite, mapped as (Struct mut*) mut*);
+            let err: SysError = SysVirtualAlloc(PtrFromAddressMut::<Struct>(0), mapSize, MemProt.ReadWrite, (&mapped) as (Struct mut*) mut*);
             return match (err)
             {
                 Ok =>

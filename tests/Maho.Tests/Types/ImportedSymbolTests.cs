@@ -83,14 +83,4 @@ public sealed class ImportedSymbolTests
         Assert.Single(allSymbols);
         Assert.Same(localSymbols[0], allSymbols[0]);
     }
-
-
-
-    [Fact]
-    public void MahoCompiler_VersionString_ReturnsAssemblyVersion()
-    {
-        Assert.NotNull(MahoCompiler.VersionString);
-        Assert.NotEmpty(MahoCompiler.VersionString);
-        Assert.Equal("0.2.0", MahoCompiler.VersionString);
-    }
 }

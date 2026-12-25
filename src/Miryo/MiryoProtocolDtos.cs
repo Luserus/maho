@@ -73,6 +73,7 @@ public sealed record CompilerOptions
     public string? TargetArch { get; init; }
     public IReadOnlyList<string> Defines { get; init; } = [];
     public string? RootDirectory { get; init; }
+    public string? ModuleVersion { get; init; }
     public IReadOnlyList<string> ReferencedProjects { get; init; } = [];
     public IReadOnlyList<CompilerModuleReference> ModuleReferences { get; init; } = [];
     public IReadOnlyDictionary<string, string> GlobalAliases { get; init; } = new Dictionary<string, string>();

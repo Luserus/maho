@@ -1,6 +1,6 @@
 # Maho Diagnostic Code Registry
 
-Complete registry of active compiler diagnostic codes (`MHxxxx`) emitted by `src/` and `DiagnosticsManager`.
+Complete registry of active compiler diagnostic codes (`MHxxxx`) emitted by `src/` and `DiagnosticsManager`. For Eisho lowering and `eil2llvmir` backend codes (`EI0xxx`–`EI1xxx`), see [`lowering.md`](lowering.md#4-eisho-diagnostics-eixxxx).
 
 ## Severity Summary
 - **Error**: Fails compilation (exit code `1`).
@@ -56,10 +56,11 @@ Complete registry of active compiler diagnostic codes (`MHxxxx`) emitted by `src
 | `MH0160` | Top-level statements used without `#pragma toplevel enable`. |
 | `MH0161` | Multiple files attempting to declare top-level statements. |
 | `MH0162` | `global using` / `global alias` directive must appear at top level. |
-| `MH0163` | Invalid `[module: ...]` attribute placement or declaration-only intrinsic attribute used on module. |
+| `MH0163` | Invalid `Main` entry point signature. |
 | `MH0164` | Ambiguous `Main` entry point. |
 | `MH0165` | Duplicate static constructor. |
 | `MH0166` | Conflicting `#pragma managed enable` vs `#pragma managed disable` across source files. |
+| `MH0167` | Invalid `[module: ...]` attribute placement or declaration-only intrinsic attribute used on module. |
 | `MH0170` | Extension cannot declare fields. |
 | `MH0171` | Extension cannot specify a base struct/class. |
 | `MH0172` | Ambiguous extension method lookup. |
@@ -262,7 +263,7 @@ Complete registry of active compiler diagnostic codes (`MHxxxx`) emitted by `src
 
 ---
 
-## 8. Editor Hints (`MH4001`–`MH4002`)
+## 8. Editor Hints (`MH4001`–`MH4003`)
 
 Emitted with `Hint` severity (LSP severity `4`, `DiagnosticTag.Unnecessary`); omitted from CLI text/pretty output.
 
@@ -270,6 +271,7 @@ Emitted with `Hint` severity (LSP severity `4`, `DiagnosticTag.Unnecessary`); om
 | :--- | :--- |
 | `MH4001` | Unused parameter can be removed (excluding `_`-prefixed, receiver, `[Export]`, override, and trait methods). |
 | `MH4002` | Unnecessary pure initialization overwritten before read. |
+| `MH4003` | Name can be simplified (redundant namespace qualifier prefix in expression or type position). |
 
 ---
 

@@ -10,6 +10,7 @@ namespace Miryo.Toolchain;
 [JsonSerializable(typeof(BinManifest))]
 [JsonSerializable(typeof(ToolManifest))]
 [JsonSerializable(typeof(CompilerManifest))]
+[JsonSerializable(typeof(EishoRootManifest))]
 internal partial class MiryoManifestJsonContext : JsonSerializerContext
 {
 }
@@ -20,7 +21,6 @@ internal partial class MiryoManifestJsonContext : JsonSerializerContext
     PropertyNameCaseInsensitive = true,
     WriteIndented = true)]
 [JsonSerializable(typeof(ToolchainRepositoryIndex))]
-[JsonSerializable(typeof(ToolchainBuildManifest))]
 [JsonSerializable(typeof(JsonElement))]
 [JsonSerializable(typeof(CompilerServerFileResult[]))]
 [JsonSerializable(typeof(CompilerStageTiming))]

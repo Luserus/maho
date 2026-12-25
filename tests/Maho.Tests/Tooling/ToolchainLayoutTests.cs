@@ -44,8 +44,8 @@ public sealed class ToolchainLayoutTests
         Assert.Matches(@"^\d+\.\d+\.\d+", MiryoCommandLine.VersionString);
 
         // Toolchain directory version matches major.minor
-        Assert.Equal("0.2", CommandLine.ToolchainVersion);
-        Assert.Equal("1.0", MiryoCommandLine.ToolchainVersion);
+        Assert.Equal("0.3", CommandLine.ToolchainVersion);
+        Assert.Equal("0.3", MiryoCommandLine.ToolchainVersion);
     }
 
     [Fact]
@@ -68,13 +68,14 @@ public sealed class ToolchainLayoutTests
         {
             Assert.Equal(Path.Combine(tempHome, "bin"), MahoPaths.GetBinDir(tempHome));
             Assert.Equal(Path.Combine(tempHome, "tools"), MahoPaths.GetToolsDir(tempHome));
-            Assert.Equal(Path.Combine(tempHome, "tools", "0.2"), MahoPaths.GetToolDir("0.2", tempHome));
-            Assert.Equal(Path.Combine(tempHome, "tools", "0.2"), MahoPaths.GetToolDir("0.2.0", tempHome));
+            Assert.Equal(Path.Combine(tempHome, "tools", "v0.3"), MahoPaths.GetToolDir("0.3", tempHome));
+            Assert.Equal(Path.Combine(tempHome, "tools", "v0.3"), MahoPaths.GetToolDir("0.3.0", tempHome));
             Assert.Equal(Path.Combine(tempHome, "shims"), MahoPaths.GetShimsDir(tempHome));
-            Assert.Equal(Path.Combine(tempHome, "compiler", "0.2"), MahoPaths.GetCompilerDir("0.2", tempHome));
-            Assert.Equal(Path.Combine(tempHome, "compiler", "0.2"), MahoPaths.GetCompilerDir("0.2.0", tempHome));
-            Assert.Equal(Path.Combine(tempHome, "compiler", "0.2"), MahoPaths.GetCompilerSdkDir("0.2", tempHome));
-            Assert.Equal(Path.Combine(tempHome, "compiler", "0.2"), MahoPaths.GetCompilerSdkDir("0.2.0", tempHome));
+            Assert.Equal(Path.Combine(tempHome, "shims"), MahoPaths.GetShimsDir(Path.Combine(tempHome, "maho")));
+            Assert.Equal(Path.Combine(tempHome, "compiler", "v0.3"), MahoPaths.GetCompilerDir("0.3", tempHome));
+            Assert.Equal(Path.Combine(tempHome, "compiler", "v0.3"), MahoPaths.GetCompilerDir("0.3.0", tempHome));
+            Assert.Equal(Path.Combine(tempHome, "compiler", "v0.3"), MahoPaths.GetCompilerSdkDir("0.3", tempHome));
+            Assert.Equal(Path.Combine(tempHome, "compiler", "v0.3"), MahoPaths.GetCompilerSdkDir("0.3.0", tempHome));
             Assert.Equal(Path.Combine(tempHome, "runtime"), MahoPaths.GetRuntimeDir(tempHome));
             Assert.Equal(Path.Combine(tempHome, "server"), MahoPaths.GetServerDir(tempHome));
             Assert.Equal(Path.Combine(tempHome, "server", "manifest.json"), MahoPaths.GetServerManifestPath(tempHome));
@@ -155,13 +156,13 @@ public sealed class ToolchainLayoutTests
     [Fact]
     public void MiryoInvocation_ParsesBracketedPropertiesAndFlags()
     {
-        string[] args = ["compile", "[v: 0.2]", "--check", "--color", "never"];
+        string[] args = ["compile", "[v: 0.2]", "--check", "--color=never"];
         var inv = MiryoInvocation.Parse(args, defaultVersion: "0.2");
 
         Assert.Equal("compile", inv.Command);
         Assert.Equal("0.2", inv.TargetVersion);
         Assert.Equal("0.2", inv.Properties["v"]);
-        Assert.Equal(["--check", "--color", "never"], inv.Arguments);
+        Assert.Equal(["--check", "--color=never"], inv.Arguments);
     }
 
     [Fact]
@@ -191,27 +192,35 @@ public sealed class ToolchainLayoutTests
     public void LocalToolchainManager_CreatesShims()
     {
         string tempHome = Path.Combine(Path.GetTempPath(), "maho_shims_" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(tempHome);
+        string mahoDir = Path.Combine(tempHome, "maho");
+        string toolsDir = Path.Combine(mahoDir, "tools", "v0.3");
+        string serverDir = Path.Combine(mahoDir, "server");
+        string miryoDir = Path.Combine(tempHome, "miryo");
+        Directory.CreateDirectory(toolsDir);
+        Directory.CreateDirectory(serverDir);
+        Directory.CreateDirectory(miryoDir);
+        string exeExt = OperatingSystem.IsWindows() ? ".exe" : "";
+        File.WriteAllText(Path.Combine(toolsDir, "mahoc" + exeExt), "bin");
+        File.WriteAllText(Path.Combine(toolsDir, "maho-server" + exeExt), "bin");
+        File.WriteAllText(Path.Combine(serverDir, "server-manager" + exeExt), "bin");
+        File.WriteAllText(Path.Combine(miryoDir, "miryo" + exeExt), "bin");
+        File.WriteAllText(Path.Combine(miryoDir, "miryo-update" + exeExt), "bin");
         try
         {
-            var mgr = new LocalToolchainManager(tempHome);
-            mgr.UpdateShims("0.2");
+            var mgr = new LocalToolchainManager(mahoDir);
+            mgr.UpdateShims("0.3");
 
-            string shimsDir = MahoPaths.GetShimsDir(tempHome);
+            string shimsDir = Path.Combine(tempHome, "shims");
             Assert.True(Directory.Exists(shimsDir));
+            Assert.False(Directory.Exists(Path.Combine(mahoDir, "shims")));
 
-            if (OperatingSystem.IsWindows())
-            {
-                Assert.True(File.Exists(Path.Combine(shimsDir, "mahoc.cmd")));
-                Assert.True(File.Exists(Path.Combine(shimsDir, "maho-server.cmd")));
-                Assert.False(File.Exists(Path.Combine(shimsDir, "maho-ls.cmd")));
-            }
-            else
-            {
-                Assert.True(File.Exists(Path.Combine(shimsDir, "mahoc")));
-                Assert.True(File.Exists(Path.Combine(shimsDir, "maho-server")));
-                Assert.False(File.Exists(Path.Combine(shimsDir, "maho-ls")));
-            }
+            string ext = OperatingSystem.IsWindows() ? ".cmd" : "";
+            Assert.True(File.Exists(Path.Combine(shimsDir, "mahoc" + ext)));
+            Assert.True(File.Exists(Path.Combine(shimsDir, "maho-server" + ext)));
+            Assert.True(File.Exists(Path.Combine(shimsDir, "server-manager" + ext)));
+            Assert.True(File.Exists(Path.Combine(shimsDir, "miryo" + ext)));
+            Assert.True(File.Exists(Path.Combine(shimsDir, "miryo-update" + ext)));
+            Assert.False(File.Exists(Path.Combine(shimsDir, "maho-ls" + ext)));
         }
         finally
         {
@@ -229,8 +238,8 @@ public sealed class ToolchainLayoutTests
             string cfgPath = Path.Combine(tempDir, "miryo.config");
             File.WriteAllText(cfgPath, @"
 [tools]
-mahoc = [""../tools/0.2/mahoc""]
-mahoc_server = [""../tools/0.2/maho-server""]
+mahoc = [""../tools/v0.2/mahoc""]
+mahoc_server = [""../tools/v0.2/maho-server""]
 
 [templates]
 bin_template = ""EntryFile : \""src/Program.mh\"";\n""
@@ -251,7 +260,7 @@ bin_template = ""EntryFile : \""src/Program.mh\"";\n""
     public void MiryoConfiguration_ResolvesCustomToolchainRootEnvVar()
     {
         string tempDir = Path.Combine(Path.GetTempPath(), "miryo_env_" + Guid.NewGuid().ToString("N"));
-        string fakeToolDir = Path.Combine(tempDir, "tools", "0.2");
+        string fakeToolDir = Path.Combine(tempDir, "tools", "v0.2");
         Directory.CreateDirectory(fakeToolDir);
         string exeName = OperatingSystem.IsWindows() ? "mahoc.exe" : "mahoc";
         string fakeMahoc = Path.Combine(fakeToolDir, exeName);
@@ -289,52 +298,65 @@ bin_template = ""EntryFile : \""src/Program.mh\"";\n""
         {
             // Create synthetic bin/-style repo layout
             string exeExt = OperatingSystem.IsWindows() ? ".exe" : "";
-            string repoTools = Path.Combine(repoRoot, "maho", "tools", "0.2");
-            string repoCompiler = Path.Combine(repoRoot, "maho", "compiler", "0.2");
+            string repoTools = Path.Combine(repoRoot, "maho", "tools", "v0.3");
+            string repoCompiler = Path.Combine(repoRoot, "maho", "compiler", "v0.3");
             string repoServer = Path.Combine(repoRoot, "maho", "server");
             string repoMiryo = Path.Combine(repoRoot, "miryo");
+            string repoEishoTools = Path.Combine(repoRoot, "eisho", "tools", "v0.1");
+            string repoEishoCodec = Path.Combine(repoRoot, "eisho", "codec", "v0.1");
+            string destEisho = Path.Combine(tempDir, "dest-eisho");
             Directory.CreateDirectory(repoTools);
             Directory.CreateDirectory(repoCompiler);
             Directory.CreateDirectory(repoServer);
             Directory.CreateDirectory(repoMiryo);
+            Directory.CreateDirectory(repoEishoTools);
+            Directory.CreateDirectory(repoEishoCodec);
 
             File.WriteAllText(Path.Combine(repoTools, "mahoc" + exeExt), "mahoc-bin");
             File.WriteAllText(Path.Combine(repoTools, "maho-server" + exeExt), "server-bin");
-            new ToolManifest("0.2.0", "0.2", new Dictionary<string, string> { ["mahoc"] = "mahoc", ["maho-server"] = "maho-server" })
+            new ToolManifest("0.3.0", "0.3", new Dictionary<string, string> { ["mahoc"] = "mahoc", ["maho-server"] = "maho-server" })
                 .Save(Path.Combine(repoTools, "manifest.json"));
 
             File.WriteAllText(Path.Combine(repoCompiler, "Maho.dll"), "compiler-dll");
-            new CompilerManifest("0.2.0", "Maho.dll").Save(Path.Combine(repoCompiler, "manifest.json"));
+            new CompilerManifest("0.3.0", "Maho.dll").Save(Path.Combine(repoCompiler, "manifest.json"));
 
             File.WriteAllText(Path.Combine(repoServer, "server-manager" + exeExt), "sm-bin");
-            new ToolchainRootManifest("0.2", ["0.2"], ["0.2"]).Save(Path.Combine(repoServer, "manifest.json"));
+            new ToolchainRootManifest("0.3", ["0.3"], ["0.3"]).Save(Path.Combine(repoServer, "manifest.json"));
 
             File.WriteAllText(Path.Combine(repoMiryo, "miryo" + exeExt), "miryo-bin");
-            new BinManifest("1.0.0", "miryo", "miryo-update", "stable").Save(Path.Combine(repoMiryo, "manifest.json"));
+            new BinManifest("0.3.0", "miryo", "miryo-update", "stable").Save(Path.Combine(repoMiryo, "manifest.json"));
+
+            File.WriteAllText(Path.Combine(repoEishoTools, "eil2llvmir" + exeExt), "eil-bin");
+            File.WriteAllText(Path.Combine(repoEishoTools, "eisho-dump" + exeExt), "dump-bin");
+            File.WriteAllText(Path.Combine(repoEishoCodec, "EishoCodec.dll"), "codec-dll");
+            new EishoRootManifest("0.1", ["0.1"]).Save(Path.Combine(repoRoot, "eisho", "manifest.json"));
 
             using var swOut = new StringWriter();
             using var swErr = new StringWriter();
 
             // 1. Install single component via CLI
             int singleExit = MiryoCommandLine.Run(
-                ["sdk", "install", "mahoc", "--from", repoRoot, "--to", destIndividual, "--no-deps", "--color", "never"],
+                ["sdk", "install", "mahoc", $"--from={repoRoot}", $"--to={destIndividual}", $"--eisho-root={destEisho}", "--no-deps", "--color=never"],
                 swOut,
                 swErr);
             Assert.Equal(0, singleExit);
-            Assert.True(File.Exists(Path.Combine(destIndividual, "maho", "tools", "0.2", "mahoc" + exeExt)));
-            Assert.False(File.Exists(Path.Combine(destIndividual, "maho", "compiler", "0.2", "Maho.dll")));
+            Assert.True(File.Exists(Path.Combine(destIndividual, "maho", "tools", "v0.3", "mahoc" + exeExt)));
+            Assert.False(File.Exists(Path.Combine(destIndividual, "maho", "compiler", "v0.3", "Maho.dll")));
 
-            // 2. Install entire 'all' package via CLI
+            // 2. Install entire 'all' package via CLI (Maho/Miryo in destAll, Eisho in destEisho)
             int allExit = MiryoCommandLine.Run(
-                ["sdk", "install", "all", "--from", repoRoot, "--to", destAll, "--color", "never"],
+                ["sdk", "install", "all", $"--from={repoRoot}", $"--to={destAll}", $"--eisho-root={destEisho}", "--color=never"],
                 swOut,
                 swErr);
             Assert.Equal(0, allExit);
-            Assert.True(File.Exists(Path.Combine(destAll, "maho", "tools", "0.2", "mahoc" + exeExt)));
-            Assert.True(File.Exists(Path.Combine(destAll, "maho", "tools", "0.2", "maho-server" + exeExt)));
-            Assert.True(File.Exists(Path.Combine(destAll, "maho", "compiler", "0.2", "Maho.dll")));
+            Assert.True(File.Exists(Path.Combine(destAll, "maho", "tools", "v0.3", "mahoc" + exeExt)));
+            Assert.True(File.Exists(Path.Combine(destAll, "maho", "tools", "v0.3", "maho-server" + exeExt)));
+            Assert.True(File.Exists(Path.Combine(destAll, "maho", "compiler", "v0.3", "Maho.dll")));
             Assert.True(File.Exists(Path.Combine(destAll, "maho", "server", "server-manager" + exeExt)));
             Assert.True(File.Exists(Path.Combine(destAll, "miryo", "miryo" + exeExt)));
+            Assert.False(Directory.Exists(Path.Combine(destAll, "maho", "eisho")));
+            Assert.True(File.Exists(Path.Combine(destEisho, "tools", "v0.1", "eil2llvmir" + exeExt)));
+            Assert.True(File.Exists(Path.Combine(destEisho, "codec", "v0.1", "EishoCodec.dll")));
         }
         finally
         {
@@ -343,61 +365,51 @@ bin_template = ""EntryFile : \""src/Program.mh\"";\n""
     }
 
     [Fact]
-    public void ToolchainRepository_BuildsAndInstallsFromSourceBuildManifest()
+    public void ToolchainRepository_FailsClearlyWithoutIndexJsonOrMatchingRid()
     {
-        if (OperatingSystem.IsWindows())
-            return; // Test uses sh for runtime-agnostic build manifest verification
-
-        string tempDir = Path.Combine(Path.GetTempPath(), "miryo_srcbuild_" + Guid.NewGuid().ToString("N"));
-        string srcRepo = Path.Combine(tempDir, "src-repo");
+        string tempDir = Path.Combine(Path.GetTempPath(), "miryo_no_srcbuild_" + Guid.NewGuid().ToString("N"));
+        string emptyRepo = Path.Combine(tempDir, "empty-repo");
+        string ridRepo = Path.Combine(tempDir, "rid-repo");
         string destDir = Path.Combine(tempDir, "installed");
-        Directory.CreateDirectory(Path.Combine(srcRepo, "src"));
+        Directory.CreateDirectory(emptyRepo);
+        Directory.CreateDirectory(ridRepo);
 
         try
         {
-            File.WriteAllText(Path.Combine(srcRepo, "src", "dummy.txt"), "hello-maho");
-            File.WriteAllText(Path.Combine(srcRepo, "toolchain.build.json"), """
+            var repo = new ToolchainRepository();
+
+            // 1. Directory without index.json or recognized prebuilt layout fails cleanly (never invokes dotnet).
+            var missingIdx = repo.Install(new ToolchainInstallRequest("mahoc", emptyRepo, destDir));
+            Assert.False(missingIdx.Success);
+            Assert.Contains("index.json", missingIdx.ErrorMessage);
+
+            // 2. index.json without matching host RID fails clearly.
+            File.WriteAllText(Path.Combine(ridRepo, "index.json"), """
                 {
                   "schemaVersion": 1,
-                  "name": "test-toolchain",
-                  "version": "0.3.0",
-                  "layoutVersion": "0.3",
-                  "components": {
-                    "mahoc": {
-                      "steps": [
-                        {
-                          "command": "sh",
-                          "args": ["-c", "mkdir -p \"$1\" && cp src/dummy.txt \"$1/mahoc\"", "_", "{stage}/maho/tools/{layoutVersion}"]
-                        }
-                      ],
-                      "installPath": "maho/tools/{layoutVersion}",
-                      "shims": ["mahoc"],
-                      "manifest": {
-                        "file": "manifest.json",
-                        "content": {
-                          "version": "{version}",
-                          "targetCompilerVersion": "{layoutVersion}",
-                          "tools": { "mahoc": "mahoc" }
-                        }
+                  "packages": [
+                    {
+                      "id": "maho-frontend",
+                      "kind": "frontend",
+                      "version": "0.3.0",
+                      "layoutVersion": "0.3",
+                      "artifacts": {
+                        "bogus-os-arch": { "path": "maho-frontend.tar.gz", "layout": "maho" }
                       }
                     }
-                  }
+                  ]
                 }
                 """);
+            var missingRid = repo.Install(new ToolchainInstallRequest("maho-frontend", ridRepo, destDir));
+            Assert.False(missingRid.Success);
+            Assert.Contains("no prebuilt artifact for platform", missingRid.ErrorMessage);
 
-            var repo = new ToolchainRepository();
-            var result = repo.Install(new ToolchainInstallRequest(
-                ComponentOrBundle: "mahoc",
-                SourceUrlOrPath: srcRepo,
-                DestinationRoot: destDir));
-
-            Assert.True(result.Success, result.ErrorMessage);
-            Assert.Equal("0.3.0", result.Version);
-            Assert.Equal("0.3", result.LayoutVersion);
-            Assert.True(File.Exists(Path.Combine(destDir, "maho", "tools", "0.3", "mahoc")));
-            Assert.Equal("hello-maho", File.ReadAllText(Path.Combine(destDir, "maho", "tools", "0.3", "mahoc")));
-            Assert.True(File.Exists(Path.Combine(destDir, "maho", "tools", "0.3", "manifest.json")));
-            Assert.True(File.Exists(Path.Combine(destDir, "maho", "shims", "mahoc")));
+            // 3. --build-from-source CLI flag is completely retired.
+            using var swOut = new StringWriter();
+            using var swErr = new StringWriter();
+            int flagExit = MiryoCommandLine.Run(["sdk", "install", "--build-from-source", "--color=never"], swOut, swErr);
+            Assert.Equal(1, flagExit);
+            Assert.Contains("unknown option '--build-from-source'", swErr.ToString());
         }
         finally
         {
@@ -419,18 +431,18 @@ bin_template = ""EntryFile : \""src/Program.mh\"";\n""
         try
         {
             // Repo A: compiler + server
-            Directory.CreateDirectory(Path.Combine(repoA, "maho", "compiler", "0.2"));
+            Directory.CreateDirectory(Path.Combine(repoA, "maho", "compiler", "v0.2"));
             Directory.CreateDirectory(Path.Combine(repoA, "maho", "server"));
-            File.WriteAllText(Path.Combine(repoA, "maho", "compiler", "0.2", "Maho.dll"), "compiler-a");
-            new CompilerManifest("0.2.0", "Maho.dll").Save(Path.Combine(repoA, "maho", "compiler", "0.2", "manifest.json"));
+            File.WriteAllText(Path.Combine(repoA, "maho", "compiler", "v0.2", "Maho.dll"), "compiler-a");
+            new CompilerManifest("0.2.0", "Maho.dll").Save(Path.Combine(repoA, "maho", "compiler", "v0.2", "manifest.json"));
             File.WriteAllText(Path.Combine(repoA, "maho", "server", "server-manager" + exeExt), "sm-a");
             new ToolchainRootManifest("0.2", ["0.2"], ["0.2"]).Save(Path.Combine(repoA, "maho", "server", "manifest.json"));
 
             // Repo B: mahoc only (depends on compiler & server from Repo A!)
-            Directory.CreateDirectory(Path.Combine(repoB, "maho", "tools", "0.2"));
-            File.WriteAllText(Path.Combine(repoB, "maho", "tools", "0.2", "mahoc" + exeExt), "mahoc-b");
+            Directory.CreateDirectory(Path.Combine(repoB, "maho", "tools", "v0.2"));
+            File.WriteAllText(Path.Combine(repoB, "maho", "tools", "v0.2", "mahoc" + exeExt), "mahoc-b");
             new ToolManifest("0.2.0", "0.2", new Dictionary<string, string> { ["mahoc"] = "mahoc" })
-                .Save(Path.Combine(repoB, "maho", "tools", "0.2", "manifest.json"));
+                .Save(Path.Combine(repoB, "maho", "tools", "v0.2", "manifest.json"));
 
             // Repo C: miryo only
             Directory.CreateDirectory(Path.Combine(repoC, "miryo"));
@@ -452,28 +464,28 @@ bin_template = ""EntryFile : \""src/Program.mh\"";\n""
 
             // 1. CLI --from repeated: install mahoc from repoB while pulling compiler & server dependencies from repoA
             int cliExit = MiryoCommandLine.Run(
-                ["sdk", "install", "mahoc", "--from", repoB, "--from", repoA, "--to", destCli, "--color", "never"],
+                ["sdk", "install", "mahoc", $"--from={repoB}", $"--from={repoA}", $"--to={destCli}", "--color=never"],
                 swOut,
                 swErr);
             Assert.Equal(0, cliExit);
-            Assert.True(File.Exists(Path.Combine(destCli, "maho", "tools", "0.2", "mahoc" + exeExt)));
-            Assert.True(File.Exists(Path.Combine(destCli, "maho", "compiler", "0.2", "Maho.dll")));
+            Assert.True(File.Exists(Path.Combine(destCli, "maho", "tools", "v0.2", "mahoc" + exeExt)));
+            Assert.True(File.Exists(Path.Combine(destCli, "maho", "compiler", "v0.2", "Maho.dll")));
             Assert.True(File.Exists(Path.Combine(destCli, "maho", "server", "server-manager" + exeExt)));
 
             // 2. Config-driven multi-repo install all (pulls across repoA + repoB + repoC)
             int allExit = MiryoCommandLine.Run(
-                ["sdk", "install", "all", "--config", cfgPath, "--to", destAll, "--color", "never"],
+                ["sdk", "install", "all", $"--config={cfgPath}", $"--to={destAll}", "--color=never"],
                 swOut,
                 swErr);
             Assert.Equal(0, allExit);
-            Assert.True(File.Exists(Path.Combine(destAll, "maho", "compiler", "0.2", "Maho.dll")));
-            Assert.True(File.Exists(Path.Combine(destAll, "maho", "tools", "0.2", "mahoc" + exeExt)));
+            Assert.True(File.Exists(Path.Combine(destAll, "maho", "compiler", "v0.2", "Maho.dll")));
+            Assert.True(File.Exists(Path.Combine(destAll, "maho", "tools", "v0.2", "mahoc" + exeExt)));
             Assert.True(File.Exists(Path.Combine(destAll, "miryo", "miryo" + exeExt)));
 
             // 3. List available across all configured sources
             swOut.GetStringBuilder().Clear();
             int listExit = MiryoCommandLine.Run(
-                ["sdk", "list", "--available", "--config", cfgPath, "--color", "never"],
+                ["sdk", "list", "--available", $"--config={cfgPath}", "--color=never"],
                 swOut,
                 swErr);
             Assert.Equal(0, listExit);

@@ -14,7 +14,6 @@ public static class MiryoWorkspaceLoader
         string? Version,
         string? ToolchainVersion,
         MahoOutputType? OutputType,
-        string? TargetDirectory,
         string? BinDirectory,
         bool? ImplicitTopLevel,
         bool? AllowManaged,
@@ -26,19 +25,21 @@ public static class MiryoWorkspaceLoader
         IReadOnlyList<ProjectReferenceEntry> References,
         IReadOnlyList<string> Defines,
         IReadOnlyDictionary<string, string> GlobalAliases,
-        IReadOnlyList<string> CompilerArgs);
+        IReadOnlyList<string> CompilerArgs,
+        MiryoEmitConfiguration? SharedEmit,
+        MiryoEmitConfiguration? ProfileEmit);
 
     /// <summary>
     /// Loads a Miryo workspace from disk, resolving member projects and nested sub-workspaces.
     /// </summary>
-    public static MiryoWorkspace Load(string workspaceFilePath, string? customTargetDirectory = null, string? profileName = null)
+    public static MiryoWorkspace Load(string workspaceFilePath, string? profileName = null)
     {
         string fullPath = Path.GetFullPath(workspaceFilePath);
         if (!File.Exists(fullPath))
             throw new FileNotFoundException($"Workspace file not found: {fullPath}", fullPath);
 
         var callStack = new HashSet<string>(StringComparer.Ordinal);
-        return LoadInternal(fullPath, callStack, parentContext: null, breadcrumb: null, depth: 0, customTargetDirectory: customTargetDirectory, profileName: profileName);
+        return LoadInternal(fullPath, callStack, parentContext: null, breadcrumb: null, depth: 0, profileName: profileName);
     }
 
     /// <summary>
@@ -51,7 +52,6 @@ public static class MiryoWorkspaceLoader
         WorkspaceInheritanceContext? parentContext,
         string? breadcrumb,
         int depth,
-        string? customTargetDirectory,
         string? profileName)
     {
         string canonicalPath = Path.GetFullPath(workspaceFilePath);
@@ -93,13 +93,13 @@ public static class MiryoWorkspaceLoader
                 string ext = Path.GetExtension(path);
                 if (string.Equals(ext, ".mrws", StringComparison.OrdinalIgnoreCase))
                 {
-                    var childWs = LoadInternal(path, callStack, effectiveContext, currentBreadcrumb, depth + 1, customTargetDirectory, profileName);
+                    var childWs = LoadInternal(path, callStack, effectiveContext, currentBreadcrumb, depth + 1, profileName);
                     childWorkspaces.Add(childWs);
 
                     foreach (var childProj in childWs.Projects)
                         projects[Path.GetFullPath(childProj.ProjectFilePath)] = childProj;
                 }
-                else if (string.Equals(ext, ".mhpr", StringComparison.OrdinalIgnoreCase))
+                else if (MiryoBuildSystem.IsProjectFileExtension(ext))
                 {
                     var proj = LoadAndApplyInherited(path, effectiveContext, workspaceName, currentBreadcrumb);
                     directProjects.Add(proj);
@@ -111,7 +111,7 @@ public static class MiryoWorkspaceLoader
                 string? wsFile = MiryoBuildSystem.FindWorkspaceFile(path);
                 if (wsFile != null)
                 {
-                    var childWs = LoadInternal(wsFile, callStack, effectiveContext, currentBreadcrumb, depth + 1, customTargetDirectory, profileName);
+                    var childWs = LoadInternal(wsFile, callStack, effectiveContext, currentBreadcrumb, depth + 1, profileName);
                     childWorkspaces.Add(childWs);
 
                     foreach (var childProj in childWs.Projects)
@@ -128,7 +128,7 @@ public static class MiryoWorkspaceLoader
                     }
                     else
                     {
-                        throw new FileNotFoundException($"No '.mrws' or '.mhpr' file found in workspace member directory: {path}", path);
+                        throw new FileNotFoundException($"No '.mrws', '.mrpr', or legacy '.mhpr' file found in workspace member directory: {path}", path);
                     }
                 }
             }
@@ -148,11 +148,9 @@ public static class MiryoWorkspaceLoader
             config,
             projectList,
             childWorkspaces,
-            customTargetDirectory,
             directProjects,
             effectiveContext.Version,
             effectiveContext.ToolchainVersion,
-            effectiveContext.TargetDirectory,
             effectiveContext.BinDirectory);
     }
 
@@ -187,11 +185,15 @@ public static class MiryoWorkspaceLoader
         string? effectiveOptimization = cfg.Optimization ?? context.Optimization;
         string? effectiveTargetOS = cfg.TargetOS ?? context.TargetOS;
         string? effectiveTargetArch = cfg.TargetArch ?? context.TargetArch;
-        string? effectiveTargetDir = project.TargetDirectory ?? context.TargetDirectory;
         string? effectiveBinDir = project.BinDirectory ?? context.BinDirectory;
 
         var mergedReferences = MergeProjectReferences(context.References, project.References, project.ProjectDirectory);
         string[] mergedRefSpecs = mergedReferences.Select(r => r.ToSpecString()).ToArray();
+
+        // Precedence: built-in defaults -> workspace Shared -> project .mrpr -> active Profile
+        var mergedEmit = MiryoEmitConfiguration.Merge(
+            MiryoEmitConfiguration.Merge(context.SharedEmit, cfg.ToEmitConfiguration()),
+            context.ProfileEmit);
 
         return new MahoProject(
             project.ProjectName,
@@ -211,7 +213,6 @@ public static class MiryoWorkspaceLoader
             outputType: effectiveOutputType,
             warningsAsErrors: effectiveWarningsAsErrors,
             optimization: effectiveOptimization,
-            targetDirectory: effectiveTargetDir,
             binDirectory: effectiveBinDir,
             defines: mergedDefines,
             compilerArgs: mergedCompilerArgs,
@@ -220,7 +221,8 @@ public static class MiryoWorkspaceLoader
             owningWorkspaceBreadcrumb: owningBreadcrumb,
             allowManaged: effectiveAllowManaged,
             targetOS: effectiveTargetOS,
-            targetArch: effectiveTargetArch);
+            targetArch: effectiveTargetArch,
+            emitConfiguration: mergedEmit);
     }
 
     /// <summary>
@@ -237,11 +239,6 @@ public static class MiryoWorkspaceLoader
         MiryoWorkspaceSharedConfiguration? profile = null;
         if (!string.IsNullOrWhiteSpace(profileName) && current.Profiles.TryGetValue(profileName, out var foundProfile))
             profile = foundProfile;
-
-        string? ownTargetRaw = profile?.TargetDirectory ?? shared?.TargetDirectory ?? current.TargetDirectory;
-        string? resolvedTarget = ownTargetRaw is not null
-            ? ResolveDir(workspaceDir, ownTargetRaw)
-            : parent?.TargetDirectory;
 
         string? ownBinRaw = profile?.BinDirectory ?? shared?.BinDirectory ?? current.BinDirectory;
         string? resolvedBin = ownBinRaw is not null
@@ -269,11 +266,13 @@ public static class MiryoWorkspaceLoader
         var compilerArgs = MergeList(parent?.CompilerArgs, shared?.CompilerArgs, profile?.CompilerArgs);
         var sharedRefs = MergeWorkspaceReferences(parent?.References, shared?.References, profile?.References, workspaceDir);
 
+        var sharedEmit = MiryoEmitConfiguration.Merge(parent?.SharedEmit, shared?.ToEmitConfiguration());
+        var profileEmit = MiryoEmitConfiguration.Merge(parent?.ProfileEmit, profile?.ToEmitConfiguration());
+
         return new WorkspaceInheritanceContext(
             Version: profile?.Version ?? shared?.Version ?? current.Version ?? parent?.Version,
             ToolchainVersion: profile?.ToolchainVersion ?? shared?.ToolchainVersion ?? current.ToolchainVersion ?? parent?.ToolchainVersion,
             OutputType: profile?.OutputType ?? shared?.OutputType ?? parent?.OutputType,
-            TargetDirectory: resolvedTarget,
             BinDirectory: resolvedBin,
             ImplicitTopLevel: profile?.ImplicitTopLevel ?? shared?.ImplicitTopLevel ?? parent?.ImplicitTopLevel,
             AllowManaged: profile?.AllowManaged ?? shared?.AllowManaged ?? parent?.AllowManaged,
@@ -285,7 +284,9 @@ public static class MiryoWorkspaceLoader
             References: sharedRefs,
             Defines: defines,
             GlobalAliases: aliases,
-            CompilerArgs: compilerArgs);
+            CompilerArgs: compilerArgs,
+            SharedEmit: sharedEmit,
+            ProfileEmit: profileEmit);
     }
 
     /// <summary> Resolves <paramref name="dir"/> relative to <paramref name="baseDir"/> if not already rooted. </summary>
@@ -475,7 +476,7 @@ public static class MiryoWorkspaceLoader
         foreach (string file in Directory.GetFiles(searchRoot, "*", searchOption))
         {
             string ext = Path.GetExtension(file);
-            if (string.Equals(ext, ".mhpr", StringComparison.OrdinalIgnoreCase) ||
+            if (MiryoBuildSystem.IsProjectFileExtension(ext) ||
                 string.Equals(ext, ".mrws", StringComparison.OrdinalIgnoreCase))
             {
                 string rel = Path.GetRelativePath(baseDir, file).Replace('\\', '/');

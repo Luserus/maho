@@ -1164,7 +1164,7 @@ internal sealed partial class DiagnosticsManager
         TextSpan span,
         string message,
         SourceText? source = null) =>
-        BuildError("MH0163", message, span, source)
+        BuildError("MH0167", message, span, source)
             .WithPrimaryLabel(span, "invalid module attribute", source)
             .Report();
 
@@ -1211,5 +1211,13 @@ internal sealed partial class DiagnosticsManager
         BuildHint("MH4002", $"initial value assigned to '{name}' is never read before being overwritten; consider moving the assignment into its initializer", span, source)
             .WithPrimaryLabel(span, $"initial value of '{name}' is overwritten before being read", source)
             .WithHelp($"initialize '{name}' directly with the later value")
+            .Report();
+
+    /// <summary> Reports a namespace-qualified name whose leading qualifier prefix is redundant in the current scope (Hint severity). </summary>
+    public void ReportNameCanBeSimplified(TextSpan redundantSpan, string simplifiedName, SourceText? source = null) =>
+        BuildHint("MH4003", "name can be simplified", redundantSpan, source)
+            .WithPrimaryLabel(redundantSpan, $"can be simplified to '{simplifiedName}'", source)
+            .WithHelp($"simplify to '{simplifiedName}'")
+            .WithSuggestion($"simplify to '{simplifiedName}'", redundantSpan, string.Empty, source)
             .Report();
 }

@@ -45,6 +45,8 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
         visitedBodies.Clear();
         visitedDeclarations.Clear();
         scopedNamespaceChains.Clear();
+        namespaceChains.Clear();
+        memberAccessReceivers.Clear();
         reportedUnresolvedNames.Clear();
         uncollapsedLocals.Clear();
         expectedExpressionTypes.Clear();
@@ -65,6 +67,12 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
 
     /// <summary>Tracks intermediate module-rooted namespace chains (<c>ModA::Ns</c> or <c>ModA::Ns.Sub</c>) across member access steps.</summary>
     private readonly Dictionary<Expression, List<(ResolutionContext Module, NamespaceTrieNode Node)>> scopedNamespaceChains = [];
+
+    /// <summary>Tracks intermediate unqualified/using-relative namespace chains (<c>Std</c>, <c>Std.IO</c>, or <c>IO</c> under <c>using Std;</c>) across member access steps.</summary>
+    private readonly Dictionary<Expression, List<NamespaceTrieNode>> namespaceChains = [];
+
+    /// <summary>Tracks expressions currently being resolved as the receiver of a <see cref="MemberAccessExpression"/>.</summary>
+    private readonly HashSet<Expression> memberAccessReceivers = [];
 
     /// <summary>Tracks identifier expressions that already reported <c>MH2017</c> to avoid duplicate diagnostics on re-evaluation.</summary>
     private readonly HashSet<SyntaxNode> reportedUnresolvedNames = [];
@@ -117,6 +125,8 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
         inFinallyBlock = false;
         assignedTopLevelLocals.Clear();
         loopDeclaredLocals.Clear();
+        namespaceChains.Clear();
+        memberAccessReceivers.Clear();
         CacheIntrinsicHandles();
 
         // 1. Resolve top-level statements / main scope locals

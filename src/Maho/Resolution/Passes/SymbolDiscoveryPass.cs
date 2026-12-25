@@ -147,7 +147,8 @@ internal sealed partial class SymbolDiscoveryPass : ResolutionPass
         if (unit.EnablesTopLevelStatements && allowTopLevelMain)
         {
             topLevelMainScope = context.CreateScope(fileScope);
-            topLevelMain = context.CreateFunctionSymbol(fileScope, new SymbolPart("Main"), context.GlobalNamespace, syntax: null);
+            topLevelMain = context.CreateFunctionSymbol(fileScope, new SymbolPart("<ModuleInit>"), context.GlobalNamespace, syntax: null);
+            topLevelMain.SpecialKind = SpecialFunctionKind.ModuleInit;
             ResolutionContext.BindChildScope(fileScope, topLevelMain, topLevelMainScope);
         }
 

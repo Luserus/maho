@@ -1423,6 +1423,46 @@ public sealed partial class SemanticModel
             }
         }
 
+        // Fall back to `using`-relative namespaces in the enclosing lexical scope (e.g. `IO` in `IO.Console` under `using Std;`).
+        if (string.IsNullOrEmpty(explicitModQualifier))
+        {
+            Scope scope = context.GetSyntaxScope(SyntaxTree.Root, context.GlobalScope);
+            for (int i = 0; i < ancestors.Count; i++)
+                scope = context.GetSyntaxScope(ancestors[i], scope);
+            scope = context.GetSyntaxScope(node, scope);
+
+            var candidates = Scope.ResolveNamespaces(scope, new SymbolPart(parts[0]));
+            foreach (var startNs in candidates)
+            {
+                NamespaceTrieNode? cur = startNs;
+                for (int i = 1; i < parts.Count && cur is not null; i++)
+                    cur = cur.Next.TryGetValue(new SymbolPart(parts[i]), out var next) ? next : null;
+
+                if (cur is null)
+                    continue;
+
+                var fullParts = new List<string>();
+                for (var n = cur; n is not null && n.Parent is not null; n = n.Parent)
+                    fullParts.Add(n.Name.Text);
+                fullParts.Reverse();
+                string fullPath = string.Join(".", fullParts);
+
+                string display = $"namespace {fullPath}";
+                foreach (var mod in GetAllSearchModules(context))
+                {
+                    if (WalkNamespaceNode(mod.GlobalNamespace, fullParts) is { } modNode &&
+                        ResolutionContext.HasOwnedSymbolsInSubtree(modNode, mod.ProjectId))
+                    {
+                        display = mod.ProjectId != context.ProjectId
+                            ? $"namespace {mod.ModuleName}::{fullPath}"
+                            : $"namespace {fullPath}";
+                        break;
+                    }
+                }
+                return new HoverInfo(TextSpanInfo.FromSpan(idTok.Span, text), display, null, null);
+            }
+        }
+
         return null;
     }
 

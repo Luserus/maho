@@ -1,0 +1,2328 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using EishoCodec;
+using EishoCodec.IL;
+using EishoCodec.Tables;
+using Eil2LlvmIr.Diagnostics;
+using Eil2LlvmIr.Graph;
+using Eil2LlvmIr.Intrinsics;
+using Eil2LlvmIr.Layout;
+using Eil2LlvmIr.Mono;
+using Eil2LlvmIr.Target;
+
+namespace Eil2LlvmIr.Emit;
+
+/// <summary>
+/// Lowers a decoded concrete <see cref="EilBody"/> into textual LLVM IR.
+/// Respects the 3-sigil EIL slot layout: <c>$0..$(ParamCount-1)</c> parameters,
+/// <c>$ParamCount..$(NamedVarCount-1)</c> declared locals/drop flags (entry-block <c>alloca</c>),
+/// and <c>%0..$(TempCount-1)</c> temporaries (SSA directly when single-write &amp; block-local, otherwise entry-block <c>alloca</c>).
+/// </summary>
+public sealed class LlvmFunctionEmitter
+{
+    private readonly LoadedModule module;
+    private readonly ModuleGraph? graph;
+    private readonly TargetLayoutEngine layout;
+    private readonly LlvmIntrinsicLowerer intrinsics;
+    private readonly EhMode ehMode;
+    private readonly GcMode gcMode;
+    private readonly List<Eil2LlvmIrDiagnostic> diagnostics;
+    private readonly Func<string, string> internStringLiteral;
+    private readonly HashSet<string> neededDeclares;
+    private readonly Action<ResolvedFunc>? onFuncReferenced;
+    private readonly LlvmVTableEmitter? vtables;
+    private readonly Dictionary<string, LlvmTypeInfo>? neededStaticGlobals;
+    private readonly Action<ResolvedFunc, GenericEnv?>? onSpecReferenced;
+    private readonly GenericEnv? genericEnv;
+
+    public LlvmFunctionEmitter(
+        LoadedModule module,
+        TargetLayoutEngine layout,
+        LlvmIntrinsicLowerer intrinsics,
+        EhMode ehMode,
+        GcMode gcMode,
+        List<Eil2LlvmIrDiagnostic> diagnostics,
+        Func<string, string> internStringLiteral,
+        HashSet<string> neededDeclares,
+        ModuleGraph? graph = null,
+        Action<ResolvedFunc>? onFuncReferenced = null,
+        LlvmVTableEmitter? vtables = null,
+        Dictionary<string, LlvmTypeInfo>? neededStaticGlobals = null,
+        Action<ResolvedFunc, GenericEnv?>? onSpecReferenced = null,
+        GenericEnv? genericEnv = null)
+    {
+        this.module = module;
+        this.graph = graph;
+        this.layout = layout;
+        this.intrinsics = intrinsics;
+        this.ehMode = ehMode;
+        this.gcMode = gcMode;
+        this.diagnostics = diagnostics;
+        this.internStringLiteral = internStringLiteral;
+        this.neededDeclares = neededDeclares;
+        this.onFuncReferenced = onFuncReferenced;
+        this.vtables = vtables;
+        this.neededStaticGlobals = neededStaticGlobals;
+        this.onSpecReferenced = onSpecReferenced;
+        this.genericEnv = genericEnv;
+    }
+
+    private HashSet<uint> currentThinRefParams = [];
+    private HashSet<uint> currentDirectRefVars = [];
+    private Dictionary<uint, LlvmTypeInfo> currentSlotPointeeTypes = [];
+    private Dictionary<uint, LlvmTypeInfo> currentSlotSliceElemTypes = [];
+
+    /// <summary>Lowers an EIL <paramref name="body"/> for <paramref name="funcRow"/> into an LLVM IR <c>define</c> block.</summary>
+    public void EmitFunction(LlvmIrBuilder ir, int funcRow, EilBody body, string? overrideLlvmName = null)
+    {
+        var fd = module.Meta.FuncDefs[funcRow];
+        string llvmName = string.IsNullOrEmpty(overrideLlvmName) ? module.GetFullFuncLlvmName(funcRow) : overrideLlvmName;
+        string ctx = $"{module.ModuleName}::{module.GetString(fd.NameStr)}";
+        var typeArgs = genericEnv is not null && !genericEnv.IsEmpty ? genericEnv.TypeArgs : null;
+        currentThinRefParams = layout.GetThinRefParamIndices(funcRow, typeArgs);
+        currentDirectRefVars = [];
+        currentSlotPointeeTypes = [];
+        currentSlotSliceElemTypes = [];
+
+        if (body.Header.Flags.HasFlag(EilBodyFlags.HasGcOps) && gcMode == GcMode.None)
+        {
+            diagnostics.Add(new Eil2LlvmIrDiagnostic(
+                DiagnosticCodes.GcDisabled,
+                DiagnosticSeverity.Error,
+                "Function contains GC operations but --gc=none was specified.",
+                ctx));
+            return;
+        }
+
+        var sig = layout.ResolveFuncSignature(funcRow, typeArgs);
+        bool isModuleInit = fd.SpecialKind == SpecialFunctionKind.ModuleInit;
+        bool isVoidRet = isModuleInit || sig.ReturnType.IsZst || sig.ReturnType.IsNever;
+        string retLlvm = isVoidRet ? "void" : sig.ReturnType.LlvmType;
+
+        // Build LLVM parameter list (omitting ZST parameters).
+        var paramDecls = new List<string>();
+        var paramSlotToArg = new Dictionary<uint, (string Name, LlvmTypeInfo Type)>();
+        for (int p = 0; p < body.Header.ParamCount; p++)
+        {
+            var pt = p < sig.ParamTypes.Length ? sig.ParamTypes[p] : layout.PtrType;
+            if (pt.IsZst) continue;
+            string argName = $"%arg_{p}";
+            paramDecls.Add($"{pt.LlvmType} {argName}");
+            paramSlotToArg[(uint)p] = (argName, pt);
+        }
+
+        if (isModuleInit)
+        {
+            ir.Line($"@__eisho_init_done_{LlvmIrBuilder.SanitizeId(module.ModuleName)} = internal global i1 false, align 1");
+        }
+
+        string attrs = sig.ReturnType.IsNever ? " noreturn" : string.Empty;
+        ir.Line($"define {retLlvm} {LlvmIrBuilder.Global(llvmName)}({string.Join(", ", paramDecls)}){attrs} {{");
+
+        // Analyze slots to decide which ones need entry-block allocas vs direct SSA values.
+        var slotInfo = AnalyzeSlots(body);
+        var slotType = new Dictionary<uint, LlvmTypeInfo>();
+        var ssaValues = new Dictionary<uint, (string Value, LlvmTypeInfo Type)>();
+        int tempCounter = 0;
+        string NextTemp() => $"%t{tempCounter++}";
+
+        // Assign initial known types to params.
+        foreach (var (slot, (_, pt)) in paramSlotToArg)
+            slotType[slot] = pt;
+
+        // Infer types and minimum byte sizes for slots from LocalVarDef metadata and instructions.
+        var minSlotBytes = new Dictionary<uint, int>();
+        InferSlotTypes(body, funcRow, slotType, minSlotBytes, sig.ReturnType);
+
+        // Entry block: allocas + param spills + optional ModuleInit idempotency guard.
+        ir.Label("entry");
+        ir.Indent();
+        foreach (uint slot in slotInfo.NeedsAlloca)
+        {
+            if (slot < body.Header.ParamCount && !paramSlotToArg.ContainsKey(slot))
+                continue;
+            var ty = slotType.TryGetValue(slot, out var t) ? t : InferDefaultSlotType(slotInfo, slot);
+            if (ty.IsZst)
+            {
+                if (slot < body.Header.ParamCount)
+                    continue;
+                ty = layout.PtrType;
+            }
+            string allocaName = SlotAllocaName(body.Header, slot);
+            if (minSlotBytes.TryGetValue(slot, out int minBytes) && minBytes > ty.Size)
+            {
+                ir.Line($"{allocaName} = alloca [{minBytes} x i8], align 8");
+                if (!slotInfo.DropFlags.Contains(slot) && !paramSlotToArg.ContainsKey(slot))
+                {
+                    neededDeclares.Add("declare void @llvm.memset.p0.i64(ptr, i8, i64, i1)");
+                    ir.Line($"call void @llvm.memset.p0.i64(ptr {allocaName}, i8 0, i64 {minBytes}, i1 false)");
+                }
+            }
+            else
+            {
+                ir.Line($"{allocaName} = alloca {ty.LlvmType}");
+                if (!slotInfo.DropFlags.Contains(slot) && !paramSlotToArg.ContainsKey(slot))
+                    ir.Line($"store {ty.LlvmType} {DefaultValue(ty)}, ptr {allocaName}");
+            }
+            if (slotInfo.DropFlags.Contains(slot))
+                ir.Line($"store i1 false, ptr {allocaName}");
+            if (paramSlotToArg.TryGetValue(slot, out var pArg))
+                ir.Line($"store {pArg.Type.LlvmType} {pArg.Name}, ptr {allocaName}");
+        }
+
+        if (isModuleInit)
+        {
+            string guard = $"@__eisho_init_done_{LlvmIrBuilder.SanitizeId(module.ModuleName)}";
+            ir.Line($"%init_done = load i1, ptr {guard}, align 1");
+            ir.Line("br i1 %init_done, label %init_skip, label %init_run");
+            ir.Dedent();
+            ir.Label("init_skip");
+            ir.Indent();
+            ir.Line("ret void");
+            ir.Dedent();
+            ir.Label("init_run");
+            ir.Indent();
+            ir.Line($"store i1 true, ptr {guard}, align 1");
+        }
+
+        if (body.Blocks.Count > 0)
+            ir.Line("br label %bb0");
+        else
+            ir.Line(isVoidRet ? "ret void" : $"ret {sig.ReturnType.LlvmType} {DefaultValue(sig.ReturnType)}");
+        ir.Dedent();
+
+        // Emit each EIL basic block.
+        foreach (var blk in body.Blocks)
+        {
+            ir.Label($"bb{blk.Index}");
+            ir.Indent();
+            bool terminated = false;
+            foreach (var inst in blk.Instructions)
+            {
+                if (terminated)
+                    break;
+                terminated = EmitInstruction(
+                    ir, body.Header, inst, sig, isVoidRet, slotInfo, slotType, ssaValues, NextTemp, ctx);
+            }
+            if (!terminated)
+                ir.Line("unreachable");
+            ir.Dedent();
+        }
+
+        ir.Line("}");
+        ir.BlankLine();
+    }
+
+    private bool EmitInstruction(
+        LlvmIrBuilder ir,
+        EilBodyHeader hdr,
+        EilInstruction inst,
+        LlvmFuncSignature curSig,
+        bool isVoidRet,
+        SlotAnalysis slotInfo,
+        Dictionary<uint, LlvmTypeInfo> slotType,
+        Dictionary<uint, (string Value, LlvmTypeInfo Type)> ssaValues,
+        Func<string> nextTemp,
+        string ctx)
+    {
+        switch (inst.OpCode)
+        {
+            case EilOpCode.DynMake:
+            {
+                var (dataVal, _) = EvalOperand(ir, hdr, inst.Operands[0], slotInfo, slotType, ssaValues, nextTemp);
+                string vtSym = vtables is not null
+                    ? vtables.GetVTableSymbol(module, inst.Token, inst.SecondaryToken)
+                    : "@__eisho_vt_unknown";
+                string d0 = nextTemp();
+                string d1 = nextTemp();
+                ir.Line($"{d0} = insertvalue {layout.DynType.LlvmType} poison, ptr {dataVal}, 0");
+                ir.Line($"{d1} = insertvalue {layout.DynType.LlvmType} {d0}, ptr {vtSym}, 1");
+                StoreToPlace(ir, hdr, inst.Dst, d1, layout.DynType, slotInfo, slotType, ssaValues, nextTemp);
+                return false;
+            }
+
+            case EilOpCode.DynData:
+            {
+                var (fatVal, fatTy) = EvalOperand(ir, hdr, inst.Operands[0], slotInfo, slotType, ssaValues, nextTemp);
+                string dataPtr = ExtractDynField(ir, fatVal, fatTy, 0, nextTemp);
+                StoreToPlace(ir, hdr, inst.Dst, dataPtr, layout.PtrType, slotInfo, slotType, ssaValues, nextTemp);
+                return false;
+            }
+
+            case EilOpCode.DynVTable:
+            {
+                var (fatVal, fatTy) = EvalOperand(ir, hdr, inst.Operands[0], slotInfo, slotType, ssaValues, nextTemp);
+                string vtPtr = ExtractDynField(ir, fatVal, fatTy, 1, nextTemp);
+                StoreToPlace(ir, hdr, inst.Dst, vtPtr, layout.PtrType, slotInfo, slotType, ssaValues, nextTemp);
+                return false;
+            }
+
+            case EilOpCode.CallDyn:
+            {
+                if (inst.Operands.Length == 0)
+                    return false;
+                var (fatVal, fatTy) = EvalOperand(ir, hdr, inst.Operands[0], slotInfo, slotType, ssaValues, nextTemp);
+                var extraArgs = new List<(string Value, LlvmTypeInfo Type)>(inst.Operands.Length - 1);
+                for (int i = 1; i < inst.Operands.Length; i++)
+                    extraArgs.Add(EvalOperand(ir, hdr, inst.Operands[i], slotInfo, slotType, ssaValues, nextTemp));
+                var retTy = ResolveTraitMethodReturnType(inst.Token, inst.Slot);
+                EmitDynCallCore(ir, hdr, inst.Dst, fatVal, fatTy, inst.Slot, extraArgs, retTy, slotInfo, slotType, ssaValues, nextTemp);
+                return false;
+            }
+
+            case EilOpCode.CallVirt:
+            {
+                if (inst.Operands.Length == 0)
+                    return false;
+                var (objVal, _) = EvalOperand(ir, hdr, inst.Operands[0], slotInfo, slotType, ssaValues, nextTemp);
+                var extraArgs = new List<(string Value, LlvmTypeInfo Type)>(inst.Operands.Length - 1);
+                for (int i = 1; i < inst.Operands.Length; i++)
+                    extraArgs.Add(EvalOperand(ir, hdr, inst.Operands[i], slotInfo, slotType, ssaValues, nextTemp));
+                var retTy = ResolveTraitMethodReturnType(inst.Token, inst.Slot);
+                // Primary class vtable pointer sits at offset 0 of the class object header.
+                string vtPtr = nextTemp();
+                ir.Line($"{vtPtr} = load ptr, ptr {objVal}, align {layout.Target.PointerBytes}");
+                EmitVTableSlotCall(ir, hdr, inst.Dst, objVal, vtPtr, inst.Slot, extraArgs, retTy, slotInfo, slotType, ssaValues, nextTemp);
+                return false;
+            }
+
+            case EilOpCode.CastUpcast:
+            {
+                var (val, valTy) = EvalOperand(ir, hdr, inst.Operands[0], slotInfo, slotType, ssaValues, nextTemp);
+                if (valTy.IsDyn || valTy.LlvmType == "{ ptr, ptr }")
+                {
+                    // dyn SubTrait -> dyn SuperTrait: preserve data pointer, swap vtable pointer when concrete known.
+                    StoreToPlace(ir, hdr, inst.Dst, val, layout.DynType, slotInfo, slotType, ssaValues, nextTemp);
+                    return false;
+                }
+                // class -> base class: adjust by base_offset (0 for primary base).
+                long offset = 0;
+                if (inst.Operands[0].Kind != EilOperandKind.Const && vtables is not null)
+                    _ = vtables.TryGetBaseOffset(module, MetaToken.Null, inst.Token, out offset);
+                if (offset != 0)
+                {
+                    string adj = nextTemp();
+                    ir.Line($"{adj} = getelementptr inbounds i8, ptr {val}, i64 {offset}");
+                    StoreToPlace(ir, hdr, inst.Dst, adj, layout.PtrType, slotInfo, slotType, ssaValues, nextTemp);
+                }
+                else
+                {
+                    StoreToPlace(ir, hdr, inst.Dst, val, layout.PtrType, slotInfo, slotType, ssaValues, nextTemp);
+                }
+                return false;
+            }
+
+            case EilOpCode.CastIsType:
+            {
+                var (val, valTy) = EvalOperand(ir, hdr, inst.Operands[0], slotInfo, slotType, ssaValues, nextTemp);
+                string hit = EmitIsTypeCheck(ir, val, valTy, inst.Token, nextTemp);
+                StoreToPlace(ir, hdr, inst.Dst, hit, new LlvmTypeInfo("i1", 1, 1), slotInfo, slotType, ssaValues, nextTemp);
+                return false;
+            }
+
+            case EilOpCode.CastDowncast:
+            {
+                var (val, valTy) = EvalOperand(ir, hdr, inst.Operands[0], slotInfo, slotType, ssaValues, nextTemp);
+                string dataPtr = (valTy.IsDyn || valTy.LlvmType == "{ ptr, ptr }")
+                    ? ExtractDynField(ir, val, valTy, 0, nextTemp)
+                    : val;
+                if (inst.Flags == 0)
+                {
+                    // Unchecked downcast: return raw data pointer directly.
+                    StoreToPlace(ir, hdr, inst.Dst, dataPtr, layout.PtrType, slotInfo, slotType, ssaValues, nextTemp);
+                    return false;
+                }
+                // Checked downcast: return Optional<T> ({ i1, ptr }), never traps.
+                string hit = EmitIsTypeCheck(ir, val, valTy, inst.Token, nextTemp);
+                string optData = nextTemp();
+                string s0 = nextTemp();
+                string s1 = nextTemp();
+                ir.Line($"{optData} = select i1 {hit}, ptr {dataPtr}, ptr null");
+                ir.Line($"{s0} = insertvalue {layout.OptionalPtrType.LlvmType} zeroinitializer, i1 {hit}, 0");
+                ir.Line($"{s1} = insertvalue {layout.OptionalPtrType.LlvmType} {s0}, ptr {optData}, 1");
+                StoreToPlace(ir, hdr, inst.Dst, s1, layout.OptionalPtrType, slotInfo, slotType, ssaValues, nextTemp);
+                return false;
+            }
+
+            case EilOpCode.Nop:
+            case EilOpCode.VarLive:
+            case EilOpCode.VarDead:
+            case EilOpCode.BorrowEnd:
+            case EilOpCode.HintBranch:
+            case EilOpCode.HintInline:
+            case EilOpCode.HintGcSafe:
+            case EilOpCode.DebugLoc:
+            case EilOpCode.AssertInit:
+            case EilOpCode.Assume:
+                return false;
+
+            case EilOpCode.Unreachable:
+                ir.Line("unreachable");
+                return true;
+
+            case EilOpCode.Trap:
+                neededDeclares.Add("declare void @__eisho_rt_abort() noreturn");
+                ir.Line($"call void @__eisho_rt_abort() ; trap {(EilTrapReason)inst.Flags}");
+                ir.Line("unreachable");
+                return true;
+
+            case EilOpCode.Throw:
+            case EilOpCode.Rethrow:
+            case EilOpCode.Resume:
+                if (ehMode == EhMode.Abort)
+                {
+                    neededDeclares.Add("declare void @__eisho_rt_abort() noreturn");
+                    ir.Line("call void @__eisho_rt_abort()");
+                    ir.Line("unreachable");
+                    return true;
+                }
+                diagnostics.Add(new Eil2LlvmIrDiagnostic(
+                    DiagnosticCodes.EhUnsupported,
+                    DiagnosticSeverity.Error,
+                    $"EH mode '{ehMode}' is not yet implemented for '{EilOpCodeInfo.GetMnemonic(inst.OpCode)}'.",
+                    ctx));
+                ir.Line("unreachable");
+                return true;
+
+            case EilOpCode.DropFlagSet:
+            {
+                if (slotInfo.NeedsAlloca.Contains(inst.VarIndex))
+                {
+                    string p = SlotAllocaName(hdr, inst.VarIndex);
+                    ir.Line($"store i1 {(inst.Flags != 0 ? 1 : 0)}, ptr {p}");
+                }
+                return false;
+            }
+
+            case EilOpCode.Drop:
+            case EilOpCode.DropAuto:
+            case EilOpCode.DropCond:
+                // Static Milestone 1: trivial / no-op drop (custom Drop glue wiring arrives in Milestone 3).
+                return false;
+
+            case EilOpCode.AssignInit:
+            case EilOpCode.Assign:
+            case EilOpCode.AssignRaw:
+            {
+                var (val, valType) = EvalOperand(ir, hdr, inst.Operands[0], slotInfo, slotType, ssaValues, nextTemp);
+                if (!valType.IsZst)
+                    StoreToPlace(ir, hdr, inst.Dst, val, valType, slotInfo, slotType, ssaValues, nextTemp);
+                return false;
+            }
+
+            case EilOpCode.BorrowShared:
+            case EilOpCode.BorrowMut:
+            case EilOpCode.Reborrow:
+            {
+                if (inst.TargetPlace.RootKind == EilPlaceRootKind.Var &&
+                    (inst.TargetPlace.Projections is null || inst.TargetPlace.Projections.Length == 0) &&
+                    currentThinRefParams.Contains(inst.TargetPlace.VarIndex))
+                {
+                    // Target is already a thin T&/T mut& pointer parameter: load the T* directly (never &%var_0!).
+                    var (refVal, _) = EvalOperand(ir, hdr, EilOperand.Copy(inst.TargetPlace), slotInfo, slotType, ssaValues, nextTemp);
+                    StoreToPlace(ir, hdr, inst.Dst, refVal, layout.PtrType, slotInfo, slotType, ssaValues, nextTemp);
+                    if (inst.Dst.RootKind == EilPlaceRootKind.Var && (inst.Dst.Projections is null || inst.Dst.Projections.Length == 0))
+                        currentDirectRefVars.Add(inst.Dst.VarIndex);
+                    return false;
+                }
+                string addr = ComputePlaceAddress(ir, hdr, inst.TargetPlace, slotInfo, slotType, ssaValues, nextTemp);
+                StoreToPlace(ir, hdr, inst.Dst, addr, layout.PtrType, slotInfo, slotType, ssaValues, nextTemp);
+                return false;
+            }
+            case EilOpCode.AddrOf:
+            {
+                string addr = ComputePlaceAddress(ir, hdr, inst.TargetPlace, slotInfo, slotType, ssaValues, nextTemp);
+                StoreToPlace(ir, hdr, inst.Dst, addr, layout.PtrType, slotInfo, slotType, ssaValues, nextTemp);
+                return false;
+            }
+
+            case EilOpCode.Br:
+                ir.Line($"br label %bb{inst.TargetBb}");
+                return true;
+
+            case EilOpCode.BrIf:
+            {
+                var (condVal, condType) = EvalOperand(ir, hdr, inst.Operands[0], slotInfo, slotType, ssaValues, nextTemp);
+                string condBool = condType.LlvmType == "i1" ? condVal : EmitToBool(ir, condVal, condType.LlvmType, nextTemp);
+                ir.Line($"br i1 {condBool}, label %bb{inst.TargetBb}, label %bb{inst.ElseBb}");
+                return true;
+            }
+
+            case EilOpCode.Switch:
+            {
+                var (val, ty) = EvalOperand(ir, hdr, inst.Operands[0], slotInfo, slotType, ssaValues, nextTemp);
+                string intTy = ty.LlvmType.StartsWith('i') ? ty.LlvmType : "i32";
+                ir.Line($"switch {intTy} {val}, label %bb{inst.TargetBb} [");
+                ir.Indent();
+                foreach (var (caseVal, targetBb) in inst.SwitchCases)
+                    ir.Line($"{intTy} {caseVal}, label %bb{targetBb}");
+                ir.Dedent();
+                ir.Line("]");
+                return true;
+            }
+
+            case EilOpCode.Select:
+            {
+                var (cVal, cTy) = EvalOperand(ir, hdr, inst.Operands[0], slotInfo, slotType, ssaValues, nextTemp);
+                var (tVal, tTy) = EvalOperand(ir, hdr, inst.Operands[1], slotInfo, slotType, ssaValues, nextTemp);
+                var (fVal, _) = EvalOperand(ir, hdr, inst.Operands[2], slotInfo, slotType, ssaValues, nextTemp);
+                string cBool = cTy.LlvmType == "i1" ? cVal : EmitToBool(ir, cVal, cTy.LlvmType, nextTemp);
+                string res = nextTemp();
+                ir.Line($"{res} = select i1 {cBool}, {tTy.LlvmType} {tVal}, {tTy.LlvmType} {fVal}");
+                StoreToPlace(ir, hdr, inst.Dst, res, tTy, slotInfo, slotType, ssaValues, nextTemp);
+                return false;
+            }
+
+            case EilOpCode.Ret:
+            {
+                if (isVoidRet)
+                {
+                    ir.Line("ret void");
+                    return true;
+                }
+                var (retVal, retTy) = EvalOperand(ir, hdr, inst.Operands[0], slotInfo, slotType, ssaValues, nextTemp);
+                if (retTy.IsZst)
+                {
+                    ir.Line($"ret {curSig.ReturnType.LlvmType} {DefaultValue(curSig.ReturnType)}");
+                    return true;
+                }
+                if (retTy.LlvmType != curSig.ReturnType.LlvmType)
+                {
+                    string expected = curSig.ReturnType.LlvmType;
+                    if (expected == $"{{ {retTy.LlvmType} }}")
+                    {
+                        string wrapped = nextTemp();
+                        ir.Line($"{wrapped} = insertvalue {expected} undef, {retTy.LlvmType} {retVal}, 0");
+                        retVal = wrapped;
+                    }
+                    else if (retTy.LlvmType == $"{{ {expected} }}")
+                    {
+                        string unwrapped = nextTemp();
+                        ir.Line($"{unwrapped} = extractvalue {retTy.LlvmType} {retVal}, 0");
+                        retVal = unwrapped;
+                    }
+                    else if (retTy.IsPointerLike && expected.StartsWith('i'))
+                    {
+                        string cast = nextTemp();
+                        ir.Line($"{cast} = ptrtoint ptr {retVal} to {expected}");
+                        retVal = cast;
+                    }
+                    else if (expected == "ptr" && retTy.LlvmType.StartsWith('i'))
+                    {
+                        string cast = nextTemp();
+                        ir.Line($"{cast} = inttoptr {retTy.LlvmType} {retVal} to ptr");
+                        retVal = cast;
+                    }
+                    else
+                    {
+                        ir.Line($"ret {curSig.ReturnType.LlvmType} {DefaultValue(curSig.ReturnType)}");
+                        return true;
+                    }
+                }
+                ir.Line($"ret {curSig.ReturnType.LlvmType} {retVal}");
+                return true;
+            }
+
+            case EilOpCode.AggStruct:
+            case EilOpCode.AggTuple:
+            {
+                var resolvedTy = layout.ResolveToken(inst.Token);
+                if (inst.Operands.Length == 0 && resolvedTy.IsZst)
+                    return false;
+
+                var nonZstOps = new List<(string Value, LlvmTypeInfo Type)>(inst.Operands.Length);
+                for (int i = 0; i < inst.Operands.Length; i++)
+                {
+                    var evaluated = EvalOperand(ir, hdr, inst.Operands[i], slotInfo, slotType, ssaValues, nextTemp);
+                    if (!evaluated.Type.IsZst)
+                        nonZstOps.Add(evaluated);
+                }
+
+                if (nonZstOps.Count == 0)
+                {
+                    var zTy = resolvedTy.IsZst ? LlvmTypeInfo.Void() : resolvedTy;
+                    if (inst.Dst.RootKind == EilPlaceRootKind.Var &&
+                        (inst.Dst.Projections is null || inst.Dst.Projections.Length == 0) &&
+                        !slotInfo.NeedsAlloca.Contains(inst.Dst.VarIndex))
+                    {
+                        ssaValues[inst.Dst.VarIndex] = (zTy.IsZst ? "undef" : DefaultValue(zTy), zTy);
+                    }
+                    else if (!zTy.IsZst)
+                    {
+                        StoreToPlace(ir, hdr, inst.Dst, DefaultValue(zTy), zTy, slotInfo, slotType, ssaValues, nextTemp);
+                    }
+                    return false;
+                }
+
+                // Construct the exact concrete LLVM struct type from non-ZST operands (handles generic tuples/structs).
+                int totalSize = 0;
+                int maxAlign = 1;
+                var fieldTypes = new List<string>(nonZstOps.Count);
+                foreach (var (_, et) in nonZstOps)
+                {
+                    int align = Math.Max(1, et.Align);
+                    totalSize = TargetLayoutEngine.AlignUp(totalSize, align) + et.Size;
+                    if (align > maxAlign) maxAlign = align;
+                    fieldTypes.Add(et.LlvmType);
+                }
+                var aggTy = new LlvmTypeInfo($"{{ {string.Join(", ", fieldTypes)} }}", TargetLayoutEngine.AlignUp(totalSize, maxAlign), maxAlign);
+
+                string cur = "undef";
+                for (int i = 0; i < nonZstOps.Count; i++)
+                {
+                    var (ev, et) = nonZstOps[i];
+                    string next = nextTemp();
+                    ir.Line($"{next} = insertvalue {aggTy.LlvmType} {cur}, {et.LlvmType} {ev}, {i}");
+                    cur = next;
+                }
+                StoreToPlace(ir, hdr, inst.Dst, cur, aggTy, slotInfo, slotType, ssaValues, nextTemp);
+                return false;
+            }
+
+            case EilOpCode.AggSlice:
+            {
+                var (ptrVal, _) = EvalOperand(ir, hdr, inst.Operands[0], slotInfo, slotType, ssaValues, nextTemp);
+                var (lenVal, lenTy) = EvalOperand(ir, hdr, inst.Operands[1], slotInfo, slotType, ssaValues, nextTemp);
+                string s0 = nextTemp();
+                string s1 = nextTemp();
+                ir.Line($"{s0} = insertvalue {layout.SliceType.LlvmType} poison, ptr {ptrVal}, 0");
+                string szLen = lenTy.LlvmType == layout.Target.SizeIntType ? lenVal : lenVal;
+                ir.Line($"{s1} = insertvalue {layout.SliceType.LlvmType} {s0}, {layout.Target.SizeIntType} {szLen}, 1");
+                StoreToPlace(ir, hdr, inst.Dst, s1, layout.SliceType, slotInfo, slotType, ssaValues, nextTemp);
+                return false;
+            }
+
+            case EilOpCode.AggSlicePtr:
+            {
+                var (sv, st) = EvalOperand(ir, hdr, inst.Operands[0], slotInfo, slotType, ssaValues, nextTemp);
+                string p;
+                if (st.IsSlice || st.LlvmType == layout.SliceType.LlvmType)
+                {
+                    p = nextTemp();
+                    ir.Line($"{p} = extractvalue {layout.SliceType.LlvmType} {sv}, 0");
+                }
+                else if (st.IsPointerLike)
+                {
+                    string s = nextTemp();
+                    ir.Line($"{s} = load {layout.SliceType.LlvmType}, ptr {sv}, align {layout.Target.PointerBytes}");
+                    p = nextTemp();
+                    ir.Line($"{p} = extractvalue {layout.SliceType.LlvmType} {s}, 0");
+                }
+                else
+                {
+                    p = nextTemp();
+                    ir.Line($"{p} = inttoptr {st.LlvmType} {sv} to ptr");
+                }
+                StoreToPlace(ir, hdr, inst.Dst, p, layout.PtrType, slotInfo, slotType, ssaValues, nextTemp);
+                return false;
+            }
+
+            case EilOpCode.AggSliceLen:
+            {
+                var (sv, st) = EvalOperand(ir, hdr, inst.Operands[0], slotInfo, slotType, ssaValues, nextTemp);
+                string l;
+                if (st.IsSlice || st.LlvmType == layout.SliceType.LlvmType)
+                {
+                    l = nextTemp();
+                    ir.Line($"{l} = extractvalue {layout.SliceType.LlvmType} {sv}, 1");
+                }
+                else if (st.IsPointerLike)
+                {
+                    string s = nextTemp();
+                    ir.Line($"{s} = load {layout.SliceType.LlvmType}, ptr {sv}, align {layout.Target.PointerBytes}");
+                    l = nextTemp();
+                    ir.Line($"{l} = extractvalue {layout.SliceType.LlvmType} {s}, 1");
+                }
+                else
+                {
+                    l = CoerceIntSimple(ir, sv, st.LlvmType, layout.Target.SizeIntType, nextTemp);
+                }
+                StoreToPlace(ir, hdr, inst.Dst, l, layout.SizeIntType, slotInfo, slotType, ssaValues, nextTemp);
+                return false;
+            }
+
+            case EilOpCode.AggArray:
+            {
+                var aggTy = layout.ResolveToken(inst.Token);
+                if (aggTy.IsZst)
+                    return false;
+                string cur = "undef";
+                for (int i = 0; i < inst.Operands.Length; i++)
+                {
+                    var (ev, et) = EvalOperand(ir, hdr, inst.Operands[i], slotInfo, slotType, ssaValues, nextTemp);
+                    if (et.IsZst) continue;
+                    string next = nextTemp();
+                    ir.Line($"{next} = insertvalue {aggTy.LlvmType} {cur}, {et.LlvmType} {ev}, {i}");
+                    cur = next;
+                }
+                StoreToPlace(ir, hdr, inst.Dst, cur, aggTy, slotInfo, slotType, ssaValues, nextTemp);
+                return false;
+            }
+
+            case EilOpCode.AggArrayRepeat:
+            {
+                var (val, valTy) = EvalOperand(ir, hdr, inst.Operands[0], slotInfo, slotType, ssaValues, nextTemp);
+                var arrTy = layout.ResolveToken(inst.Token);
+                if (arrTy.IsZst)
+                    return false;
+                string cur = "undef";
+                int count = inst.Operands.Length >= 2 && inst.Operands[1].Kind == EilOperandKind.Const
+                    ? (int)Math.Clamp(inst.Operands[1].Const.IntValue, 0, 256)
+                    : 1;
+                string llvmArr = arrTy.LlvmType.StartsWith('[') ? arrTy.LlvmType : $"[{count} x {valTy.LlvmType}]";
+                for (int i = 0; i < count; i++)
+                {
+                    string next = nextTemp();
+                    ir.Line($"{next} = insertvalue {llvmArr} {cur}, {valTy.LlvmType} {val}, {i}");
+                    cur = next;
+                }
+                StoreToPlace(ir, hdr, inst.Dst, cur, new LlvmTypeInfo(llvmArr, valTy.Size * count, valTy.Align), slotInfo, slotType, ssaValues, nextTemp);
+                return false;
+            }
+
+            case EilOpCode.AggUntagged:
+            {
+                var (val, valTy) = EvalOperand(ir, hdr, inst.Operands[0], slotInfo, slotType, ssaValues, nextTemp);
+                StoreToPlace(ir, hdr, inst.Dst, val, valTy, slotInfo, slotType, ssaValues, nextTemp);
+                return false;
+            }
+
+            case EilOpCode.AggFnPtr:
+            {
+                string sym = ResolveCalleeSymbol(inst.Token);
+                StoreToPlace(ir, hdr, inst.Dst, LlvmIrBuilder.Global(sym), layout.PtrType, slotInfo, slotType, ssaValues, nextTemp);
+                return false;
+            }
+
+            case EilOpCode.AggClosure:
+            {
+                string fnSym = ResolveCalleeSymbol(inst.Token);
+                string envPtr = "null";
+                if (inst.Operands.Length > 0)
+                {
+                    var (ev, et) = EvalOperand(ir, hdr, inst.Operands[0], slotInfo, slotType, ssaValues, nextTemp);
+                    envPtr = et.IsPointerLike ? ev : "null";
+                }
+                var closureTy = new LlvmTypeInfo("{ ptr, ptr }", layout.Target.PointerBytes * 2, layout.Target.PointerBytes);
+                string c0 = nextTemp();
+                string c1 = nextTemp();
+                ir.Line($"{c0} = insertvalue {{ ptr, ptr }} poison, ptr {LlvmIrBuilder.Global(fnSym)}, 0");
+                ir.Line($"{c1} = insertvalue {{ ptr, ptr }} {c0}, ptr {envPtr}, 1");
+                StoreToPlace(ir, hdr, inst.Dst, c1, closureTy, slotInfo, slotType, ssaValues, nextTemp);
+                return false;
+            }
+
+            case EilOpCode.CallIndirect:
+            {
+                var (fnVal, _) = EvalOperand(ir, hdr, inst.Operands[0], slotInfo, slotType, ssaValues, nextTemp);
+                if (fnVal == "undef" || fnVal == "null")
+                {
+                    ir.Line($"; indirect call to {fnVal} skipped");
+                    return false;
+                }
+                var callArgs = new List<string>(Math.Max(0, inst.Operands.Length - 1));
+                for (int i = 1; i < inst.Operands.Length; i++)
+                {
+                    var (av, at) = EvalOperand(ir, hdr, inst.Operands[i], slotInfo, slotType, ssaValues, nextTemp);
+                    if (!at.IsZst) callArgs.Add($"{at.LlvmType} {av}");
+                }
+                var fnSigTy = layout.ResolveToken(inst.Token);
+                if (fnSigTy.IsZst)
+                {
+                    ir.Line($"call void {fnVal}({string.Join(", ", callArgs)})");
+                }
+                else
+                {
+                    string res = nextTemp();
+                    ir.Line($"{res} = call {fnSigTy.LlvmType} {fnVal}({string.Join(", ", callArgs)})");
+                    StoreToPlace(ir, hdr, inst.Dst, res, fnSigTy, slotInfo, slotType, ssaValues, nextTemp);
+                }
+                return false;
+            }
+
+            case EilOpCode.AllocStack:
+            {
+                var elemTy = layout.ResolveToken(inst.Token);
+                string llvmElem = elemTy.IsZst ? "i8" : elemTy.LlvmType;
+                string cntStr = "1";
+                if (inst.Operands.Length > 0)
+                {
+                    var (cv, _) = EvalOperand(ir, hdr, inst.Operands[0], slotInfo, slotType, ssaValues, nextTemp);
+                    cntStr = cv;
+                }
+                string p = nextTemp();
+                ir.Line($"{p} = alloca {llvmElem}, {layout.Target.SizeIntType} {cntStr}");
+                StoreToPlace(ir, hdr, inst.Dst, p, layout.PtrType, slotInfo, slotType, ssaValues, nextTemp);
+                return false;
+            }
+
+            case EilOpCode.MemCopy:
+            case EilOpCode.MemMove:
+            {
+                bool isMove = inst.OpCode == EilOpCode.MemMove;
+                string intrinsic = isMove ? "@llvm.memmove.p0.p0.i64" : "@llvm.memcpy.p0.p0.i64";
+                neededDeclares.Add($"declare void {intrinsic}(ptr, ptr, i64, i1)");
+                var (dstP, _) = EvalOperand(ir, hdr, inst.Operands[0], slotInfo, slotType, ssaValues, nextTemp);
+                var (srcP, _) = EvalOperand(ir, hdr, inst.Operands[1], slotInfo, slotType, ssaValues, nextTemp);
+                var (len, lenTy) = EvalOperand(ir, hdr, inst.Operands[2], slotInfo, slotType, ssaValues, nextTemp);
+                string len64 = lenTy.LlvmType == "i64" ? len : CoerceIntSimple(ir, len, lenTy.LlvmType, "i64", nextTemp);
+                ir.Line($"call void {intrinsic}(ptr {dstP}, ptr {srcP}, i64 {len64}, i1 {((inst.Flags & 1) != 0 ? "true" : "false")})");
+                return false;
+            }
+
+            case EilOpCode.MemFill:
+            {
+                neededDeclares.Add("declare void @llvm.memset.p0.i64(ptr, i8, i64, i1)");
+                var (dstP, _) = EvalOperand(ir, hdr, inst.Operands[0], slotInfo, slotType, ssaValues, nextTemp);
+                var (val, valTy) = EvalOperand(ir, hdr, inst.Operands[1], slotInfo, slotType, ssaValues, nextTemp);
+                var (len, lenTy) = EvalOperand(ir, hdr, inst.Operands[2], slotInfo, slotType, ssaValues, nextTemp);
+                string val8 = valTy.LlvmType == "i8" ? val : CoerceIntSimple(ir, val, valTy.LlvmType, "i8", nextTemp);
+                string len64 = lenTy.LlvmType == "i64" ? len : CoerceIntSimple(ir, len, lenTy.LlvmType, "i64", nextTemp);
+                ir.Line($"call void @llvm.memset.p0.i64(ptr {dstP}, i8 {val8}, i64 {len64}, i1 false)");
+                return false;
+            }
+
+            case EilOpCode.MemFence:
+                ir.Line($"fence {MapAtomicOrder((EilMemoryOrder)inst.Flags)}");
+                return false;
+
+            case EilOpCode.AtomicLoadStore:
+            {
+                bool isStore = (inst.Flags & 1) != 0;
+                string ord = MapAtomicOrder((EilMemoryOrder)(inst.Flags >> 1));
+                if (!isStore)
+                {
+                    var (ptrVal, _) = EvalOperand(ir, hdr, inst.Operands[0], slotInfo, slotType, ssaValues, nextTemp);
+                    var ty = slotType.TryGetValue(inst.Dst.VarIndex, out var dt) ? dt : new LlvmTypeInfo("i64", 8, 8);
+                    string res = nextTemp();
+                    ir.Line($"{res} = load atomic {ty.LlvmType}, ptr {ptrVal} {ord}, align {Math.Max(1, ty.Align)}");
+                    StoreToPlace(ir, hdr, inst.Dst, res, ty, slotInfo, slotType, ssaValues, nextTemp);
+                }
+                else
+                {
+                    var (ptrVal, _) = EvalOperand(ir, hdr, inst.Operands[0], slotInfo, slotType, ssaValues, nextTemp);
+                    var (val, valTy) = EvalOperand(ir, hdr, inst.Operands[1], slotInfo, slotType, ssaValues, nextTemp);
+                    ir.Line($"store atomic {valTy.LlvmType} {val}, ptr {ptrVal} {ord}, align {Math.Max(1, valTy.Align)}");
+                }
+                return false;
+            }
+
+            case EilOpCode.AtomicRmwCas:
+            {
+                var aop = (EilAtomicOp)(inst.Flags & 0x0F);
+                string ord = MapAtomicOrder((EilMemoryOrder)(inst.Flags >> 4));
+                var (ptrVal, _) = EvalOperand(ir, hdr, inst.Operands[0], slotInfo, slotType, ssaValues, nextTemp);
+                var (val, valTy) = EvalOperand(ir, hdr, inst.Operands[1], slotInfo, slotType, ssaValues, nextTemp);
+                if (aop == EilAtomicOp.Cas && inst.Operands.Length >= 3)
+                {
+                    var (exp, _) = EvalOperand(ir, hdr, inst.Operands[2], slotInfo, slotType, ssaValues, nextTemp);
+                    string res = nextTemp();
+                    string oldV = nextTemp();
+                    ir.Line($"{res} = cmpxchg ptr {ptrVal}, {valTy.LlvmType} {exp}, {valTy.LlvmType} {val} {ord} {ord}");
+                    ir.Line($"{oldV} = extractvalue {{ {valTy.LlvmType}, i1 }} {res}, 0");
+                    StoreToPlace(ir, hdr, inst.Dst, oldV, valTy, slotInfo, slotType, ssaValues, nextTemp);
+                }
+                else
+                {
+                    string opName = aop switch
+                    {
+                        EilAtomicOp.Add => "add",
+                        EilAtomicOp.Sub => "sub",
+                        EilAtomicOp.And => "and",
+                        EilAtomicOp.Or => "or",
+                        EilAtomicOp.Xor => "xor",
+                        EilAtomicOp.Min => "min",
+                        EilAtomicOp.Max => "max",
+                        _ => "xchg"
+                    };
+                    string res = nextTemp();
+                    ir.Line($"{res} = atomicrmw {opName} ptr {ptrVal}, {valTy.LlvmType} {val} {ord}");
+                    StoreToPlace(ir, hdr, inst.Dst, res, valTy, slotInfo, slotType, ssaValues, nextTemp);
+                }
+                return false;
+            }
+
+            case EilOpCode.PtrOffset:
+            {
+                var (basePtr, _) = EvalOperand(ir, hdr, inst.Operands[0], slotInfo, slotType, ssaValues, nextTemp);
+                var (idxVal, idxTy) = EvalOperand(ir, hdr, inst.Operands[1], slotInfo, slotType, ssaValues, nextTemp);
+                var elemTy = layout.ResolveToken(inst.Token);
+                string gepTy = elemTy.IsZst ? "i8" : elemTy.LlvmType;
+                string res = nextTemp();
+                ir.Line($"{res} = getelementptr inbounds {gepTy}, ptr {basePtr}, {idxTy.LlvmType} {idxVal}");
+                StoreToPlace(ir, hdr, inst.Dst, res, layout.PtrType, slotInfo, slotType, ssaValues, nextTemp);
+                return false;
+            }
+
+            case EilOpCode.PtrDiff:
+            {
+                var (p1, _) = EvalOperand(ir, hdr, inst.Operands[0], slotInfo, slotType, ssaValues, nextTemp);
+                var (p2, _) = EvalOperand(ir, hdr, inst.Operands[1], slotInfo, slotType, ssaValues, nextTemp);
+                var elemTy = layout.ResolveToken(inst.Token);
+                int stride = Math.Max(1, elemTy.Size);
+                string i1 = nextTemp();
+                string i2 = nextTemp();
+                string diff = nextTemp();
+                ir.Line($"{i1} = ptrtoint ptr {p1} to {layout.Target.SizeIntType}");
+                ir.Line($"{i2} = ptrtoint ptr {p2} to {layout.Target.SizeIntType}");
+                ir.Line($"{diff} = sub {layout.Target.SizeIntType} {i1}, {i2}");
+                if (stride > 1)
+                {
+                    string q = nextTemp();
+                    ir.Line($"{q} = sdiv {layout.Target.SizeIntType} {diff}, {stride}");
+                    StoreToPlace(ir, hdr, inst.Dst, q, layout.SizeIntType, slotInfo, slotType, ssaValues, nextTemp);
+                }
+                else
+                {
+                    StoreToPlace(ir, hdr, inst.Dst, diff, layout.SizeIntType, slotInfo, slotType, ssaValues, nextTemp);
+                }
+                return false;
+            }
+
+            case EilOpCode.OptSome:
+            {
+                var (val, valTy) = EvalOperand(ir, hdr, inst.Operands[0], slotInfo, slotType, ssaValues, nextTemp);
+                var optTy = new LlvmTypeInfo($"{{ i1, {valTy.LlvmType} }}", 8 + valTy.Size, Math.Max(1, valTy.Align));
+                string s0 = nextTemp();
+                string s1 = nextTemp();
+                ir.Line($"{s0} = insertvalue {optTy.LlvmType} zeroinitializer, i1 true, 0");
+                ir.Line($"{s1} = insertvalue {optTy.LlvmType} {s0}, {valTy.LlvmType} {val}, 1");
+                StoreToPlace(ir, hdr, inst.Dst, s1, optTy, slotInfo, slotType, ssaValues, nextTemp);
+                return false;
+            }
+
+            case EilOpCode.OptIsSome:
+            {
+                var (val, valTy) = EvalOperand(ir, hdr, inst.Operands[0], slotInfo, slotType, ssaValues, nextTemp);
+                string res = nextTemp();
+                if (valTy.LlvmType.StartsWith("{ i1,", StringComparison.Ordinal))
+                    ir.Line($"{res} = extractvalue {valTy.LlvmType} {val}, 0");
+                else if (valTy.IsPointerLike)
+                    ir.Line($"{res} = icmp ne ptr {val}, null");
+                else
+                    ir.Line($"{res} = icmp ne {valTy.LlvmType} {val}, 0");
+                StoreToPlace(ir, hdr, inst.Dst, res, new LlvmTypeInfo("i1", 1, 1), slotInfo, slotType, ssaValues, nextTemp);
+                return false;
+            }
+
+            case EilOpCode.OptUnwrap:
+            {
+                var (val, valTy) = EvalOperand(ir, hdr, inst.Operands[0], slotInfo, slotType, ssaValues, nextTemp);
+                if (valTy.LlvmType.StartsWith("{ i1,", StringComparison.Ordinal))
+                {
+                    string res = nextTemp();
+                    ir.Line($"{res} = extractvalue {valTy.LlvmType} {val}, 1");
+                    StoreToPlace(ir, hdr, inst.Dst, res, layout.PtrType, slotInfo, slotType, ssaValues, nextTemp);
+                }
+                else
+                {
+                    StoreToPlace(ir, hdr, inst.Dst, val, valTy, slotInfo, slotType, ssaValues, nextTemp);
+                }
+                return false;
+            }
+
+            case EilOpCode.TypeOffsetOf:
+                StoreToPlace(ir, hdr, inst.Dst, "0", layout.SizeIntType, slotInfo, slotType, ssaValues, nextTemp);
+                return false;
+
+            case EilOpCode.TypeTraitQuery:
+                StoreToPlace(ir, hdr, inst.Dst, "true", new LlvmTypeInfo("i1", 1, 1), slotInfo, slotType, ssaValues, nextTemp);
+                return false;
+
+            case EilOpCode.TypeToken:
+            case EilOpCode.FuncToken:
+            case EilOpCode.FieldToken:
+                StoreToPlace(ir, hdr, inst.Dst, inst.Token.Raw.ToString(CultureInfo.InvariantCulture), new LlvmTypeInfo("i32", 4, 4), slotInfo, slotType, ssaValues, nextTemp);
+                return false;
+
+            case EilOpCode.Call:
+            case EilOpCode.CallExtern:
+            case EilOpCode.TailCall:
+                return EmitCall(ir, hdr, inst, slotInfo, slotType, ssaValues, nextTemp, ctx);
+
+            case EilOpCode.TypeSizeOf:
+            {
+                var t = layout.ResolveToken(inst.Token);
+                StoreToPlace(ir, hdr, inst.Dst, t.Size.ToString(CultureInfo.InvariantCulture), layout.SizeIntType, slotInfo, slotType, ssaValues, nextTemp);
+                return false;
+            }
+            case EilOpCode.TypeAlignOf:
+            case EilOpCode.TypeStrideOf:
+            {
+                var t = layout.ResolveToken(inst.Token);
+                StoreToPlace(ir, hdr, inst.Dst, t.Align.ToString(CultureInfo.InvariantCulture), layout.SizeIntType, slotInfo, slotType, ssaValues, nextTemp);
+                return false;
+            }
+
+            case EilOpCode.AggDiscriminant:
+            {
+                if (inst.TargetPlace.RootKind == EilPlaceRootKind.Var &&
+                    (inst.TargetPlace.Projections is null || inst.TargetPlace.Projections.Length == 0) &&
+                    !slotInfo.NeedsAlloca.Contains(inst.TargetPlace.VarIndex) &&
+                    ssaValues.TryGetValue(inst.TargetPlace.VarIndex, out var sv))
+                {
+                    if (sv.Type.LlvmType.StartsWith('{'))
+                    {
+                        string tag = nextTemp();
+                        ir.Line($"{tag} = extractvalue {sv.Type.LlvmType} {sv.Value}, 0");
+                        if (sv.Type.LlvmType.StartsWith("{ i1,", StringComparison.Ordinal))
+                        {
+                            string z = nextTemp();
+                            ir.Line($"{z} = zext i1 {tag} to i32");
+                            tag = z;
+                        }
+                        StoreToPlace(ir, hdr, inst.Dst, tag, new LlvmTypeInfo("i32", 4, 4), slotInfo, slotType, ssaValues, nextTemp);
+                        return false;
+                    }
+                    if (!sv.Type.IsPointerLike)
+                    {
+                        string tag = sv.Type.LlvmType == "i32"
+                            ? sv.Value
+                            : CoerceIntSimple(ir, sv.Value, sv.Type.LlvmType, "i32", nextTemp);
+                        StoreToPlace(ir, hdr, inst.Dst, tag, new LlvmTypeInfo("i32", 4, 4), slotInfo, slotType, ssaValues, nextTemp);
+                        return false;
+                    }
+                }
+                string addr = ComputePlaceAddress(ir, hdr, inst.TargetPlace, slotInfo, slotType, ssaValues, nextTemp);
+                string tagVal = nextTemp();
+                ir.Line($"{tagVal} = load i32, ptr {addr}");
+                StoreToPlace(ir, hdr, inst.Dst, tagVal, new LlvmTypeInfo("i32", 4, 4), slotInfo, slotType, ssaValues, nextTemp);
+                return false;
+            }
+
+            case EilOpCode.AggDiscriminantSet:
+            {
+                string addr = ComputePlaceAddress(ir, hdr, inst.TargetPlace, slotInfo, slotType, ssaValues, nextTemp);
+                uint disc = 0;
+                if (inst.Token.Table == TableId.VariantDef && inst.Token.Row < module.Meta.VariantDefs.Length)
+                    disc = module.Meta.VariantDefs[(int)inst.Token.Row].DiscriminantOrIndex;
+                ir.Line($"store i32 {disc}, ptr {addr}");
+                return false;
+            }
+
+            case EilOpCode.AggVariant:
+            {
+                uint disc = ResolveVariantDiscriminant(inst.Token);
+                var vTy = new LlvmTypeInfo("{ i32, [8 x i8] }", 12, 4);
+                string cur = nextTemp();
+                ir.Line($"{cur} = insertvalue {vTy.LlvmType} zeroinitializer, i32 {disc}, 0");
+                if (inst.Operands.Length > 0)
+                {
+                    var (pv, pt) = EvalOperand(ir, hdr, inst.Operands[0], slotInfo, slotType, ssaValues, nextTemp);
+                    if (!pt.IsZst && pt.Size > 0 && pt.Size <= 8)
+                    {
+                        string tmpBuf = nextTemp();
+                        string payPtr = nextTemp();
+                        ir.Line($"{tmpBuf} = alloca {vTy.LlvmType}, align 4");
+                        ir.Line($"store {vTy.LlvmType} {cur}, ptr {tmpBuf}");
+                        ir.Line($"{payPtr} = getelementptr inbounds i8, ptr {tmpBuf}, i64 4");
+                        ir.Line($"store {pt.LlvmType} {pv}, ptr {payPtr}");
+                        string reloaded = nextTemp();
+                        ir.Line($"{reloaded} = load {vTy.LlvmType}, ptr {tmpBuf}");
+                        cur = reloaded;
+                    }
+                }
+                StoreToPlace(ir, hdr, inst.Dst, cur, vTy, slotInfo, slotType, ssaValues, nextTemp);
+                return false;
+            }
+
+            case EilOpCode.CmpIsNull:
+            {
+                var (val, ty) = EvalOperand(ir, hdr, inst.Operands[0], slotInfo, slotType, ssaValues, nextTemp);
+                string res = nextTemp();
+                ir.Line(ty.IsPointerLike
+                    ? $"{res} = icmp eq ptr {val}, null"
+                    : $"{res} = icmp eq {ty.LlvmType} {val}, 0");
+                StoreToPlace(ir, hdr, inst.Dst, res, new LlvmTypeInfo("i1", 1, 1), slotInfo, slotType, ssaValues, nextTemp);
+                return false;
+            }
+
+            case EilOpCode.CastPtr:
+            {
+                var (val, _) = EvalOperand(ir, hdr, inst.Operands[0], slotInfo, slotType, ssaValues, nextTemp);
+                StoreToPlace(ir, hdr, inst.Dst, val, layout.PtrType, slotInfo, slotType, ssaValues, nextTemp);
+                return false;
+            }
+
+            case EilOpCode.CastPtrInt:
+            {
+                var (val, ty) = EvalOperand(ir, hdr, inst.Operands[0], slotInfo, slotType, ssaValues, nextTemp);
+                string res = nextTemp();
+                if (ty.IsPointerLike)
+                    ir.Line($"{res} = ptrtoint ptr {val} to {layout.Target.SizeIntType}");
+                else
+                    ir.Line($"{res} = inttoptr {ty.LlvmType} {val} to ptr");
+                var outTy = ty.IsPointerLike ? layout.SizeIntType : layout.PtrType;
+                StoreToPlace(ir, hdr, inst.Dst, res, outTy, slotInfo, slotType, ssaValues, nextTemp);
+                return false;
+            }
+
+            case EilOpCode.CastBit:
+            {
+                var (val, srcTy) = EvalOperand(ir, hdr, inst.Operands[0], slotInfo, slotType, ssaValues, nextTemp);
+                var dstTy = layout.ResolveToken(inst.Token);
+                if (srcTy.LlvmType == dstTy.LlvmType)
+                {
+                    StoreToPlace(ir, hdr, inst.Dst, val, dstTy, slotInfo, slotType, ssaValues, nextTemp);
+                    return false;
+                }
+                string res = nextTemp();
+                if (srcTy.LlvmType.StartsWith('i') && dstTy.LlvmType.StartsWith('i'))
+                {
+                    if (dstTy.Size > srcTy.Size)
+                        ir.Line($"{res} = {(srcTy.IsSigned ? "sext" : "zext")} {srcTy.LlvmType} {val} to {dstTy.LlvmType}");
+                    else
+                        ir.Line($"{res} = trunc {srcTy.LlvmType} {val} to {dstTy.LlvmType}");
+                }
+                else if (srcTy.IsPointerLike && dstTy.LlvmType.StartsWith('i'))
+                {
+                    ir.Line($"{res} = ptrtoint ptr {val} to {dstTy.LlvmType}");
+                }
+                else if (srcTy.LlvmType.StartsWith('i') && dstTy.IsPointerLike)
+                {
+                    ir.Line($"{res} = inttoptr {srcTy.LlvmType} {val} to ptr");
+                }
+                else
+                {
+                    ir.Line($"{res} = bitcast {srcTy.LlvmType} {val} to {dstTy.LlvmType}");
+                }
+                StoreToPlace(ir, hdr, inst.Dst, res, dstTy, slotInfo, slotType, ssaValues, nextTemp);
+                return false;
+            }
+
+            default:
+                diagnostics.Add(new Eil2LlvmIrDiagnostic(
+                    DiagnosticCodes.UnsupportedOpcode,
+                    DiagnosticSeverity.Error,
+                    $"Opcode '{EilOpCodeInfo.GetMnemonic(inst.OpCode)}' is not yet implemented in Milestone 1.",
+                    ctx));
+                ir.Line($"; unimplemented opcode: {EilOpCodeInfo.GetMnemonic(inst.OpCode)}");
+                return false;
+        }
+    }
+
+    private bool EmitCall(
+        LlvmIrBuilder ir,
+        EilBodyHeader hdr,
+        EilInstruction inst,
+        SlotAnalysis slotInfo,
+        Dictionary<uint, LlvmTypeInfo> slotType,
+        Dictionary<uint, (string Value, LlvmTypeInfo Type)> ssaValues,
+        Func<string> nextTemp,
+        string ctx)
+    {
+        var args = new List<(string Value, LlvmTypeInfo Type)>(inst.Operands.Length);
+        foreach (var op in inst.Operands)
+        {
+            var evaluated = EvalOperand(ir, hdr, op, slotInfo, slotType, ssaValues, nextTemp);
+            if (!evaluated.Type.IsZst)
+                args.Add(evaluated);
+        }
+
+        // 1. Intercept IntrinsicBinding calls (same-module or resolved cross-module).
+        uint opId = EilIntrinsicOps.None;
+        bool isIntrinsic = graph is not null
+            ? graph.TryResolveIntrinsicOp(module, inst.Token, out opId)
+            : module.IntrinsicOpByTarget.TryGetValue(inst.Token, out opId) && opId != EilIntrinsicOps.None;
+        if (isIntrinsic)
+        {
+            LlvmTypeInfo retTy = layout.PtrType;
+            if (graph is not null && graph.TryResolveFunc(module, inst.Token, out var irf))
+                retTy = new TargetLayoutEngine(layout.Target, irf.Module, graph).ResolveFuncSignature(irf.FuncRow).ReturnType;
+            else if (inst.Token.Table == TableId.FuncDef && inst.Token.Row < module.Meta.FuncDefs.Length)
+                retTy = layout.ResolveFuncSignature((int)inst.Token.Row).ReturnType;
+
+            bool isNever = retTy.IsNever || opId is EilIntrinsicOps.SysExit or EilIntrinsicOps.SysTrap;
+            string? dstTmp = retTy.IsZst || isNever ? null : nextTemp();
+            if (intrinsics.TryEmitCall(ir, opId, dstTmp, retTy, args, nextTemp, ctx, out var emittedTy))
+            {
+                if (isNever)
+                    return true;
+                if (dstTmp is not null)
+                    StoreToPlace(ir, hdr, inst.Dst, dstTmp, emittedTy, slotInfo, slotType, ssaValues, nextTemp);
+                return false;
+            }
+        }
+
+        // 2. Direct call to FuncDef (same-module or resolved across ModuleGraph), with MethodSpec specialization.
+        string calleeName;
+        LlvmFuncSignature calleeSig;
+        if (graph is not null && graph.TryResolveFunc(module, inst.Token, out var rf, args.Count))
+        {
+            var calleeEnv = GenericEnv.DecodeMethodSpec(module, graph, inst.Token, genericEnv);
+            var effEnv = calleeEnv ?? genericEnv;
+
+            // Inline zero-body core/runtime intrinsics (Reference.Arrow, Slice.FromRawParts, PtrByteOffset, Metadata.SizeOf/AlignOf).
+            if (rf.Row.Flags.HasFlag(FuncFlags.Intrinsic) && !rf.Module.TryGetBody(rf.FuncRow, out _))
+            {
+                string fnSimple = rf.Module.GetString(rf.Row.NameStr);
+                string ownerSimple = rf.Row.Owner.Table == TableId.TypeDef ? rf.Module.GetTypeName(rf.Row.Owner) : string.Empty;
+                if (ownerSimple == "Metadata" && fnSimple is "SizeOf" or "AlignOf" &&
+                    effEnv is not null && effEnv.TryGetMetadataSizeAlign(layout.Target, graph, out int metaSize, out int metaAlign))
+                {
+                    int val = fnSimple == "SizeOf" ? metaSize : metaAlign;
+                    StoreToPlace(ir, hdr, inst.Dst, val.ToString(CultureInfo.InvariantCulture), layout.SizeIntType, slotInfo, slotType, ssaValues, nextTemp);
+                    return false;
+                }
+                if (fnSimple is "Arrow" or "ArrowMut" && args.Count >= 1)
+                {
+                    StoreToPlace(ir, hdr, inst.Dst, args[0].Value, args[0].Type, slotInfo, slotType, ssaValues, nextTemp);
+                    if (inst.Dst.RootKind == EilPlaceRootKind.Var &&
+                        (inst.Dst.Projections is null || inst.Dst.Projections.Length == 0) &&
+                        inst.Operands.Length > 0 && inst.Operands[0].Kind != EilOperandKind.Const &&
+                        inst.Operands[0].Place.RootKind == EilPlaceRootKind.Var &&
+                        currentDirectRefVars.Contains(inst.Operands[0].Place.VarIndex))
+                    {
+                        currentDirectRefVars.Add(inst.Dst.VarIndex);
+                    }
+                    return false;
+                }
+                if (fnSimple is "FromRawParts" or "FromRawPartsMut" && args.Count >= 2)
+                {
+                    string len64 = CoerceIntSimple(ir, args[1].Value, args[1].Type.LlvmType, layout.Target.SizeIntType, nextTemp);
+                    string s0 = nextTemp();
+                    string s1 = nextTemp();
+                    ir.Line($"{s0} = insertvalue {layout.SliceType.LlvmType} poison, ptr {args[0].Value}, 0");
+                    ir.Line($"{s1} = insertvalue {layout.SliceType.LlvmType} {s0}, {layout.Target.SizeIntType} {len64}, 1");
+                    StoreToPlace(ir, hdr, inst.Dst, s1, layout.SliceType, slotInfo, slotType, ssaValues, nextTemp);
+                    return false;
+                }
+                if (fnSimple is "PtrByteOffset" or "PtrByteOffsetMut" && args.Count >= 2)
+                {
+                    string off = CoerceIntSimple(ir, args[1].Value, args[1].Type.LlvmType, layout.Target.SizeIntType, nextTemp);
+                    string p = nextTemp();
+                    ir.Line($"{p} = getelementptr inbounds i8, ptr {args[0].Value}, {layout.Target.SizeIntType} {off}");
+                    StoreToPlace(ir, hdr, inst.Dst, p, layout.PtrType, slotInfo, slotType, ssaValues, nextTemp);
+                    return false;
+                }
+                if (fnSimple is "PtrFromAddress" or "PtrFromAddressMut" && args.Count >= 1)
+                {
+                    string addrInt = CoerceIntSimple(ir, args[0].Value, args[0].Type.LlvmType, layout.Target.SizeIntType, nextTemp);
+                    string p = nextTemp();
+                    if (args[0].Type.IsPointerLike)
+                        ir.Line($"{p} = select i1 true, ptr {args[0].Value}, ptr {args[0].Value}");
+                    else
+                        ir.Line($"{p} = inttoptr {layout.Target.SizeIntType} {addrInt} to ptr");
+                    StoreToPlace(ir, hdr, inst.Dst, p, layout.PtrType, slotInfo, slotType, ssaValues, nextTemp);
+                    return false;
+                }
+                if (fnSimple == "WriteUninit" && args.Count >= 2)
+                {
+                    if (!args[1].Type.IsZst)
+                        ir.Line($"store {args[1].Type.LlvmType} {args[1].Value}, ptr {args[0].Value}");
+                    return false;
+                }
+                if (fnSimple == "PtrRead" && args.Count >= 1)
+                {
+                    var retTy = inst.Dst.RootKind == EilPlaceRootKind.Var && slotType.TryGetValue(inst.Dst.VarIndex, out var rt) ? rt : layout.PtrType;
+                    if (!retTy.IsZst)
+                    {
+                        string v = nextTemp();
+                        ir.Line($"{v} = load {retTy.LlvmType}, ptr {args[0].Value}");
+                        StoreToPlace(ir, hdr, inst.Dst, v, retTy, slotInfo, slotType, ssaValues, nextTemp);
+                    }
+                    return false;
+                }
+                if (fnSimple == "DropInPlace")
+                {
+                    return false;
+                }
+            }
+
+            // Static trait-bound dispatch (e.g. Allocator.Allocate / Hashable.Hash / Equatable.Equals inside a specialized body),
+            // falling through to dynamic vtable dispatch for true dyn Trait fat pointers (e.g. Console.Out: Writer mut&).
+            if (rf.Row.Owner.Table == TableId.TypeDef &&
+                rf.Row.Owner.Row < rf.Module.Meta.TypeDefs.Length &&
+                rf.Module.Meta.TypeDefs[(int)rf.Row.Owner.Row].TypeKind == TypeKind.Trait)
+            {
+                bool resolvedStatic = false;
+                if (effEnv is not null && effEnv.TryResolveTraitMethod(rf, out var concreteTraitImpl))
+                {
+                    rf = concreteTraitImpl;
+                    resolvedStatic = true;
+                }
+                if (!resolvedStatic)
+                {
+                    if (vtables is null || args.Count == 0)
+                    {
+                        diagnostics.Add(new Eil2LlvmIrDiagnostic(
+                            DiagnosticCodes.DynamicFeatureDeferred,
+                            DiagnosticSeverity.Error,
+                            $"Dynamic trait dispatch call '{rf.LlvmName}' requires vtable emitter and receiver argument.",
+                            ctx));
+                        ir.Line($"; deferred dynamic trait dispatch: {rf.LlvmName}");
+                        return false;
+                    }
+                    int slot = vtables.ResolveTraitSlot(rf.Module, rf.Token);
+                    var tLayout = new TargetLayoutEngine(layout.Target, rf.Module, graph);
+                    var tSig = tLayout.ResolveFuncSignature(rf.FuncRow);
+                    var restArgs = args.GetRange(1, args.Count - 1);
+                    EmitDynCallCore(ir, hdr, inst.Dst, args[0].Value, args[0].Type, slot, restArgs, tSig.ReturnType, slotInfo, slotType, ssaValues, nextTemp);
+                    return false;
+                }
+            }
+
+            bool isOpenTarget = rf.Row.Flags.HasFlag(FuncFlags.IsOpenGenericBody) ||
+                                rf.Row.Owner.Table == TableId.ExtensionDef ||
+                                (rf.Module.TryGetBody(rf.FuncRow, out var targetBody) && targetBody is not null && targetBody.Header.Flags.HasFlag(EilBodyFlags.IsOpenGeneric));
+            var callSpecEnv = isOpenTarget && calleeEnv is not null && !calleeEnv.IsEmpty ? calleeEnv : null;
+            calleeName = callSpecEnv is not null ? callSpecEnv.FormatMangled(rf.LlvmName) : rf.LlvmName;
+            var defLayout = new TargetLayoutEngine(layout.Target, rf.Module, graph);
+            calleeSig = defLayout.ResolveFuncSignature(rf.FuncRow, callSpecEnv?.TypeArgs);
+            bool willEmitBody = false;
+            if (!rf.Row.Flags.HasFlag(FuncFlags.Extern) &&
+                rf.Module.TryGetBody(rf.FuncRow, out var depBody) &&
+                depBody is not null)
+            {
+                if (onSpecReferenced is not null)
+                    onSpecReferenced(rf, callSpecEnv);
+                else
+                    onFuncReferenced?.Invoke(rf);
+                willEmitBody = true;
+            }
+
+            if (!willEmitBody && !ReferenceEquals(rf.Module, module))
+            {
+                string declRet = calleeSig.ReturnType.IsZst || calleeSig.ReturnType.IsNever ? "void" : calleeSig.ReturnType.LlvmType;
+                var declParams = new List<string>(args.Count);
+                foreach (var (_, t) in args)
+                    declParams.Add(t.LlvmType);
+                string declPrefix = $"declare {declRet} {LlvmIrBuilder.Global(calleeName)}(";
+                if (!HasDeclareForSymbol(LlvmIrBuilder.Global(calleeName)))
+                {
+                    string decl = $"{declPrefix}{string.Join(", ", declParams)})";
+                    if (calleeSig.ReturnType.IsNever) decl += " noreturn";
+                    neededDeclares.Add(decl);
+                }
+            }
+        }
+        else if (inst.Token.Table == TableId.FuncDef && inst.Token.Row < module.Meta.FuncDefs.Length)
+        {
+            calleeName = module.GetFullFuncLlvmName((int)inst.Token.Row);
+            calleeSig = layout.ResolveFuncSignature((int)inst.Token.Row);
+        }
+        else
+        {
+            calleeName = LlvmIrBuilder.SanitizeId(module.GetFuncName(inst.Token));
+            calleeSig = new LlvmFuncSignature(LlvmTypeInfo.Void(), []);
+            var declParams = new List<string>(args.Count);
+            foreach (var (_, t) in args)
+                declParams.Add(t.LlvmType);
+            if (!HasDeclareForSymbol(LlvmIrBuilder.Global(calleeName)))
+                neededDeclares.Add($"declare void {LlvmIrBuilder.Global(calleeName)}({string.Join(", ", declParams)})");
+            diagnostics.Add(new Eil2LlvmIrDiagnostic(
+                DiagnosticCodes.UnresolvedToken,
+                DiagnosticSeverity.Warning,
+                $"Unresolved call target '{inst.Token.ToNamedString()}' lowered as extern declaration.",
+                ctx));
+        }
+
+        var llvmArgs = new List<string>(args.Count);
+        foreach (var (v, t) in args)
+            llvmArgs.Add($"{t.LlvmType} {v}");
+
+        bool isVoid = calleeSig.ReturnType.IsZst || calleeSig.ReturnType.IsNever;
+        string retTypeStr = isVoid ? "void" : calleeSig.ReturnType.LlvmType;
+        string callPrefix = inst.OpCode == EilOpCode.TailCall ? "tail call" : "call";
+        if (isVoid)
+        {
+            ir.Line($"{callPrefix} void {LlvmIrBuilder.Global(calleeName)}({string.Join(", ", llvmArgs)})");
+            if (calleeSig.ReturnType.IsNever)
+            {
+                ir.Line("unreachable");
+                return true;
+            }
+            if (inst.OpCode == EilOpCode.TailCall)
+            {
+                ir.Line("ret void");
+                return true;
+            }
+        }
+        else
+        {
+            string res = nextTemp();
+            ir.Line($"{res} = {callPrefix} {retTypeStr} {LlvmIrBuilder.Global(calleeName)}({string.Join(", ", llvmArgs)})");
+            if (inst.OpCode == EilOpCode.TailCall)
+            {
+                ir.Line($"ret {retTypeStr} {res}");
+                return true;
+            }
+            StoreToPlace(ir, hdr, inst.Dst, res, calleeSig.ReturnType, slotInfo, slotType, ssaValues, nextTemp);
+        }
+
+        return false;
+    }
+
+    private (string Value, LlvmTypeInfo Type) EvalOperand(
+        LlvmIrBuilder ir,
+        EilBodyHeader hdr,
+        EilOperand op,
+        SlotAnalysis slotInfo,
+        Dictionary<uint, LlvmTypeInfo> slotType,
+        Dictionary<uint, (string Value, LlvmTypeInfo Type)> ssaValues,
+        Func<string> nextTemp)
+    {
+        if (op.Kind == EilOperandKind.Const)
+            return EvalConst(ir, op.Const, nextTemp);
+
+        var place = op.Place;
+        if (place.RootKind == EilPlaceRootKind.Var && (place.Projections is null || place.Projections.Length == 0))
+        {
+            if (ssaValues.TryGetValue(place.VarIndex, out var ssa))
+                return ssa;
+            var ty = slotType.TryGetValue(place.VarIndex, out var st) ? st : layout.PtrType;
+            if (ty.IsZst || !slotInfo.NeedsAlloca.Contains(place.VarIndex))
+                return ("undef", ty);
+            string loaded = nextTemp();
+            ir.Line($"{loaded} = load {ty.LlvmType}, ptr {SlotAllocaName(hdr, place.VarIndex)}");
+            return (loaded, ty);
+        }
+
+        // Intercept Pointer.address (both `p.address` and `deref_ptr(p).address`) -> ptrtoint (never dereference!).
+        if (place.Projections is { Length: > 0 } pArr &&
+            pArr[^1].Kind is EilPlaceProjKind.Field or EilPlaceProjKind.FieldSpec &&
+            IsPointerAddressField(pArr[^1].Token))
+        {
+            int stripLen = pArr.Length - 1;
+            if (stripLen > 0 && pArr[stripLen - 1].Kind is EilPlaceProjKind.DerefPtr or EilPlaceProjKind.DerefRef)
+                stripLen--;
+            var basePlace = new EilPlace
+            {
+                RootKind = place.RootKind,
+                VarIndex = place.VarIndex,
+                GlobalToken = place.GlobalToken,
+                Projections = stripLen == 0 ? [] : pArr[..stripLen]
+            };
+            var (baseVal, baseTy) = EvalOperand(ir, hdr, EilOperand.Copy(basePlace), slotInfo, slotType, ssaValues, nextTemp);
+            string pInt = nextTemp();
+            if (baseTy.IsPointerLike)
+                ir.Line($"{pInt} = ptrtoint ptr {baseVal} to {layout.Target.SizeIntType}");
+            else if (baseTy.IsSlice)
+            {
+                string bp = nextTemp();
+                ir.Line($"{bp} = extractvalue {baseTy.LlvmType} {baseVal}, 0");
+                ir.Line($"{pInt} = ptrtoint ptr {bp} to {layout.Target.SizeIntType}");
+            }
+            else
+                ir.Line($"{pInt} = add {layout.Target.SizeIntType} 0, 0");
+            return (pInt, layout.SizeIntType);
+        }
+
+        string addr = ComputePlaceAddress(ir, hdr, place, slotInfo, slotType, ssaValues, nextTemp);
+        var pTy = ResolvePlaceType(place, slotType);
+        if (pTy.IsZst)
+            return ("undef", pTy);
+        string val = nextTemp();
+        ir.Line($"{val} = load {pTy.LlvmType}, ptr {addr}");
+        return (val, pTy);
+    }
+
+    private bool IsPointerAddressField(MetaToken tok)
+    {
+        if (tok.Table == TableId.FieldDef && tok.Row < module.Meta.FieldDefs.Length)
+            return module.GetString(module.Meta.FieldDefs[(int)tok.Row].NameStr) == "address";
+        if (tok.Table == TableId.MemberRef && tok.Row < module.Meta.MemberRefs.Length)
+            return module.GetString(module.Meta.MemberRefs[(int)tok.Row].NameStr) == "address";
+        return false;
+    }
+
+    private LlvmTypeInfo ResolvePlaceType(EilPlace place, Dictionary<uint, LlvmTypeInfo> slotType)
+    {
+        if (place.Projections is { Length: > 0 } projs)
+        {
+            var last = projs[^1];
+            if (last.Kind is EilPlaceProjKind.Field or EilPlaceProjKind.FieldSpec &&
+                last.Token.Table == TableId.FieldDef && last.Token.Row < module.Meta.FieldDefs.Length)
+            {
+                var typeArgs = genericEnv is not null && !genericEnv.IsEmpty ? genericEnv.TypeArgs : null;
+                var ft = layout.ResolveBlobType(module.Meta.FieldDefs[(int)last.Token.Row].TypeBlob, typeArgs);
+                return ft;
+            }
+            if (last.Kind is EilPlaceProjKind.DerefRef or EilPlaceProjKind.DerefPtr)
+            {
+                if (place.RootKind == EilPlaceRootKind.Var &&
+                    currentSlotPointeeTypes.TryGetValue(place.VarIndex, out var pt) &&
+                    !pt.IsZst)
+                    return pt;
+                return layout.PtrType;
+            }
+            if (last.Kind == EilPlaceProjKind.Index)
+            {
+                if (place.RootKind == EilPlaceRootKind.Var &&
+                    currentSlotSliceElemTypes.TryGetValue(place.VarIndex, out var et) &&
+                    !et.IsZst)
+                    return et;
+                if (place.RootKind == EilPlaceRootKind.Var &&
+                    slotType.TryGetValue(place.VarIndex, out var st) && st.IsSlice)
+                    return new LlvmTypeInfo("i8", 1, 1);
+                return layout.PtrType;
+            }
+            if (last.Kind == EilPlaceProjKind.Variant)
+                return layout.PtrType;
+            if (last.Kind == EilPlaceProjKind.TupleElem &&
+                place.RootKind == EilPlaceRootKind.Var &&
+                slotType.TryGetValue(place.VarIndex, out var tupTy) &&
+                tupTy.LlvmType.StartsWith("{ ") && tupTy.LlvmType.EndsWith(" }"))
+            {
+                var elemParts = SplitTopLevelTupleTypes(tupTy.LlvmType[2..^2]);
+                if (last.Index < (uint)elemParts.Count)
+                {
+                    string ep = elemParts[(int)last.Index];
+                    if (ep == "i32") return new LlvmTypeInfo("i32", 4, 4, IsSigned: true);
+                    if (ep == "i64") return new LlvmTypeInfo("i64", 8, 8, IsSigned: true);
+                    if (ep == "i8") return new LlvmTypeInfo("i8", 1, 1);
+                    if (ep == "i1") return new LlvmTypeInfo("i1", 1, 1);
+                    if (ep == "ptr") return layout.PtrType;
+                    if (ep == layout.SliceType.LlvmType) return layout.SliceType;
+                }
+            }
+        }
+
+        if (place.RootKind == EilPlaceRootKind.Global)
+        {
+            if (place.GlobalToken.Table == TableId.FieldDef && place.GlobalToken.Row < module.Meta.FieldDefs.Length)
+            {
+                var ft = layout.ResolveBlobType(module.Meta.FieldDefs[(int)place.GlobalToken.Row].TypeBlob);
+                if (!ft.IsZst) return ft;
+            }
+            if (place.GlobalToken.Table == TableId.GlobalDef && place.GlobalToken.Row < module.Meta.GlobalDefs.Length)
+            {
+                var gt = layout.ResolveBlobType(module.Meta.GlobalDefs[(int)place.GlobalToken.Row].TypeBlob);
+                if (!gt.IsZst) return gt;
+            }
+            return layout.PtrType;
+        }
+
+        return slotType.TryGetValue(place.VarIndex, out var t) ? t : layout.PtrType;
+    }
+
+    private static List<string> SplitTopLevelTupleTypes(string inner)
+    {
+        var parts = new List<string>();
+        int depth = 0;
+        int start = 0;
+        for (int i = 0; i < inner.Length; i++)
+        {
+            char c = inner[i];
+            if (c is '{' or '[' or '<') depth++;
+            else if (c is '}' or ']' or '>') depth--;
+            else if (c == ',' && depth == 0)
+            {
+                parts.Add(inner[start..i].Trim());
+                start = i + 1;
+            }
+        }
+        if (start < inner.Length)
+            parts.Add(inner[start..].Trim());
+        return parts;
+    }
+
+    private (string Value, LlvmTypeInfo Type) EvalConst(LlvmIrBuilder ir, EilConst c, Func<string> nextTemp)
+    {
+        switch (c.Kind)
+        {
+            case EilConstKind.Int:
+            {
+                var ty = layout.ResolveToken(c.TypeToken);
+                if (ty.IsZst)
+                    return ("undef", ty);
+                if (ty.LlvmType == "i1")
+                    return (c.IntValue != 0 ? "true" : "false", ty);
+                return (c.IntValue.ToString(CultureInfo.InvariantCulture), ty);
+            }
+            case EilConstKind.Float:
+            {
+                var ty = layout.ResolveToken(c.TypeToken);
+                int w = c.FloatWidth is 2 or 4 or 8 ? c.FloatWidth : (ty.Size is 2 or 4 or 8 ? ty.Size : 8);
+                return (LlvmIrBuilder.FormatFloatConst(c.FloatValue, w), ty);
+            }
+            case EilConstKind.Str:
+            {
+                string text = module.GetUserString(c.UserStringOffset);
+                string globalName = internStringLiteral(text);
+                int byteLen = System.Text.Encoding.UTF8.GetByteCount(text);
+                string s0 = nextTemp();
+                string s1 = nextTemp();
+                ir.Line($"{s0} = insertvalue {layout.SliceType.LlvmType} poison, ptr {LlvmIrBuilder.Global(globalName)}, 0");
+                ir.Line($"{s1} = insertvalue {layout.SliceType.LlvmType} {s0}, {layout.Target.SizeIntType} {byteLen}, 1");
+                return (s1, layout.SliceType);
+            }
+            case EilConstKind.Null:
+            {
+                var ty = layout.ResolveToken(c.TypeToken);
+                if (ty.IsZst)
+                    return ("undef", ty);
+                return (DefaultValue(ty), ty);
+            }
+            default:
+                return ("null", layout.PtrType);
+        }
+    }
+
+    private void StoreToPlace(
+        LlvmIrBuilder ir,
+        EilBodyHeader hdr,
+        EilPlace dst,
+        string val,
+        LlvmTypeInfo valType,
+        SlotAnalysis slotInfo,
+        Dictionary<uint, LlvmTypeInfo> slotType,
+        Dictionary<uint, (string Value, LlvmTypeInfo Type)> ssaValues,
+        Func<string> nextTemp)
+    {
+        if (valType.IsZst)
+            return;
+            if (dst.RootKind == EilPlaceRootKind.Var && (dst.Projections is null || dst.Projections.Length == 0))
+            {
+                var existing = slotType.TryGetValue(dst.VarIndex, out var et) ? et : valType;
+                if (slotInfo.NeedsAlloca.Contains(dst.VarIndex))
+                {
+                    if (val == "null" && !existing.IsPointerLike)
+                    {
+                        ir.Line($"store {existing.LlvmType} {DefaultValue(existing)}, ptr {SlotAllocaName(hdr, dst.VarIndex)}");
+                        return;
+                    }
+                    if (existing.LlvmType != valType.LlvmType && valType.IsPointerLike && existing.LlvmType.StartsWith('{'))
+                    {
+                        ir.Line($"store {existing.LlvmType} {DefaultValue(existing)}, ptr {SlotAllocaName(hdr, dst.VarIndex)}");
+                        return;
+                    }
+                    // Coerce narrower integer constants to match declared alloca width (e.g. i32 0 -> i64 0 for NUInt).
+                    if (existing.LlvmType.StartsWith('i') && valType.LlvmType.StartsWith('i') && existing.Size > valType.Size)
+                    {
+                        string widened = CoerceIntSimple(ir, val, valType.LlvmType, existing.LlvmType, nextTemp);
+                        ir.Line($"store {existing.LlvmType} {widened}, ptr {SlotAllocaName(hdr, dst.VarIndex)}");
+                        return;
+                    }
+                    // Never shrink a declared/wider slot type (prevents stack overwrite from 12B Result / 8B i64 stores).
+                    if (valType.Size > existing.Size)
+                        ir.Line($"store {existing.LlvmType} {DefaultValue(existing)}, ptr {SlotAllocaName(hdr, dst.VarIndex)}");
+                    else
+                        ir.Line($"store {valType.LlvmType} {val}, ptr {SlotAllocaName(hdr, dst.VarIndex)}");
+                    return;
+                }
+                slotType[dst.VarIndex] = valType;
+                ssaValues[dst.VarIndex] = (val, valType);
+                return;
+            }
+        if (dst.Projections is { Length: > 0 } && ResolvePlaceType(dst, slotType).IsZst)
+            return;
+        string addr = ComputePlaceAddress(ir, hdr, dst, slotInfo, slotType, ssaValues, nextTemp);
+        ir.Line($"store {valType.LlvmType} {val}, ptr {addr}");
+    }
+
+    private string ComputePlaceAddress(
+        LlvmIrBuilder ir,
+        EilBodyHeader hdr,
+        EilPlace place,
+        SlotAnalysis slotInfo,
+        Dictionary<uint, LlvmTypeInfo> slotType,
+        Dictionary<uint, (string Value, LlvmTypeInfo Type)> ssaValues,
+        Func<string> nextTemp)
+    {
+        string addr;
+        if (place.RootKind == EilPlaceRootKind.Var)
+        {
+            addr = slotInfo.NeedsAlloca.Contains(place.VarIndex)
+                ? SlotAllocaName(hdr, place.VarIndex)
+                : (ssaValues.TryGetValue(place.VarIndex, out var sv) ? sv.Value : SlotAllocaName(hdr, place.VarIndex));
+        }
+        else
+        {
+            string gName;
+            LlvmTypeInfo gTy = layout.PtrType;
+            if (place.GlobalToken.Table == TableId.GlobalDef && place.GlobalToken.Row < module.Meta.GlobalDefs.Length)
+            {
+                gName = LlvmIrBuilder.SanitizeId($"{module.ModuleName}.{module.GetString(module.Meta.GlobalDefs[(int)place.GlobalToken.Row].NameStr)}");
+                gTy = layout.ResolveBlobType(module.Meta.GlobalDefs[(int)place.GlobalToken.Row].TypeBlob);
+            }
+            else if (place.GlobalToken.Table == TableId.FieldDef && place.GlobalToken.Row < module.Meta.FieldDefs.Length)
+            {
+                var fd = module.Meta.FieldDefs[(int)place.GlobalToken.Row];
+                gName = LlvmIrBuilder.SanitizeId($"{module.ModuleName}.__sf_{place.GlobalToken.Row}_{module.GetString(fd.NameStr)}");
+                var resolved = layout.ResolveBlobType(fd.TypeBlob);
+                if (!resolved.IsZst) gTy = resolved;
+                neededStaticGlobals?.TryAdd(gName, gTy);
+            }
+            else
+            {
+                gName = LlvmIrBuilder.SanitizeId($"{module.ModuleName}.{place.GlobalToken.ToNamedString()}");
+                neededStaticGlobals?.TryAdd(gName, gTy);
+            }
+            addr = LlvmIrBuilder.Global(gName);
+        }
+
+        if (place.Projections is null)
+            return addr;
+
+        bool skipFirstDeref = place.RootKind == EilPlaceRootKind.Var && currentDirectRefVars.Contains(place.VarIndex);
+        foreach (var proj in place.Projections)
+        {
+            switch (proj.Kind)
+            {
+                case EilPlaceProjKind.DerefRef:
+                case EilPlaceProjKind.DerefPtr:
+                {
+                    if (skipFirstDeref)
+                    {
+                        skipFirstDeref = false;
+                        // For direct ref vars, load the T* from the alloca once (or use SSA value directly).
+                        if (slotInfo.NeedsAlloca.Contains(place.VarIndex))
+                        {
+                            string next = nextTemp();
+                            ir.Line($"{next} = load ptr, ptr {addr}");
+                            addr = next;
+                        }
+                        break;
+                    }
+                    string nextD = nextTemp();
+                    ir.Line($"{nextD} = load ptr, ptr {addr}");
+                    addr = nextD;
+                    break;
+                }
+                case EilPlaceProjKind.Field:
+                case EilPlaceProjKind.FieldSpec:
+                {
+                    int byteOffset = ComputeFieldByteOffset(proj.Token);
+                    string next = nextTemp();
+                    ir.Line($"{next} = getelementptr inbounds i8, ptr {addr}, i64 {byteOffset}");
+                    addr = next;
+                    break;
+                }
+                case EilPlaceProjKind.TupleElem:
+                {
+                    string next = nextTemp();
+                    ir.Line($"{next} = getelementptr inbounds i8, ptr {addr}, i64 {proj.Index * (uint)layout.Target.PointerBytes}");
+                    addr = next;
+                    break;
+                }
+                case EilPlaceProjKind.Index:
+                {
+                    if (proj.IndexOperand is not null)
+                    {
+                        var (iv, it) = EvalOperand(ir, hdr, proj.IndexOperand, slotInfo, slotType, ssaValues, nextTemp);
+                        string idx64 = it.LlvmType == layout.Target.SizeIntType
+                            ? iv
+                            : CoerceIntSimple(ir, iv, it.LlvmType, layout.Target.SizeIntType, nextTemp);
+                        bool isSliceBase = place.RootKind == EilPlaceRootKind.Var &&
+                            slotType.TryGetValue(place.VarIndex, out var baseSt) && baseSt.IsSlice;
+                        string dataPtr = addr;
+                        if (isSliceBase)
+                        {
+                            string sliceHdr = slotInfo.NeedsAlloca.Contains(place.VarIndex)
+                                ? nextTemp()
+                                : addr;
+                            if (slotInfo.NeedsAlloca.Contains(place.VarIndex))
+                                ir.Line($"{sliceHdr} = load {layout.SliceType.LlvmType}, ptr {addr}");
+                            dataPtr = nextTemp();
+                            ir.Line($"{dataPtr} = extractvalue {layout.SliceType.LlvmType} {sliceHdr}, 0");
+                        }
+                        string elemLlvm = place.RootKind == EilPlaceRootKind.Var &&
+                            currentSlotSliceElemTypes.TryGetValue(place.VarIndex, out var elemInfo) && !elemInfo.IsZst
+                            ? elemInfo.LlvmType
+                            : (isSliceBase ? "i8" : "ptr");
+                        string next = nextTemp();
+                        ir.Line($"{next} = getelementptr inbounds {elemLlvm}, ptr {dataPtr}, {layout.Target.SizeIntType} {idx64}");
+                        addr = next;
+                    }
+                    break;
+                }
+                case EilPlaceProjKind.Variant:
+                {
+                    // Tagged enum payload starts immediately after 4-byte i32 discriminant.
+                    string next = nextTemp();
+                    ir.Line($"{next} = getelementptr inbounds i8, ptr {addr}, i64 4");
+                    addr = next;
+                    break;
+                }
+            }
+        }
+        return addr;
+    }
+
+    private uint ResolveVariantDiscriminant(MetaToken token)
+    {
+        if (token.Table == TableId.VariantDef && token.Row < module.Meta.VariantDefs.Length)
+            return module.Meta.VariantDefs[(int)token.Row].DiscriminantOrIndex;
+        if (token.Table == TableId.MemberRef && token.Row < module.Meta.MemberRefs.Length && graph is not null)
+        {
+            var mr = module.Meta.MemberRefs[(int)token.Row];
+            string vName = module.GetString(mr.NameStr);
+            if (graph.TryResolveType(module, mr.Parent, out var ownerType))
+            {
+                var variants = ownerType.Module.Meta.GetVariantsOfType(ownerType.TypeRow);
+                for (int i = 0; i < variants.Length; i++)
+                {
+                    if (ownerType.Module.GetString(variants[i].NameStr) == vName)
+                        return variants[i].DiscriminantOrIndex;
+                }
+            }
+        }
+        return 0;
+    }
+
+    private string ResolveCalleeSymbol(MetaToken token)
+    {
+        if (graph is not null && graph.TryResolveFunc(module, token, out var rf))
+        {
+            if (onFuncReferenced is not null && !rf.Row.Flags.HasFlag(FuncFlags.Extern) && rf.Module.TryGetBody(rf.FuncRow, out var b) && b is not null)
+                onFuncReferenced(rf);
+            return rf.LlvmName;
+        }
+        if (token.Table == TableId.FuncDef && token.Row < module.Meta.FuncDefs.Length)
+        {
+            var rfLocal = new ResolvedFunc(module, (int)token.Row);
+            if (onFuncReferenced is not null && !rfLocal.Row.Flags.HasFlag(FuncFlags.Extern) && module.TryGetBody(rfLocal.FuncRow, out var b) && b is not null)
+                onFuncReferenced(rfLocal);
+            return module.GetFullFuncLlvmName((int)token.Row);
+        }
+        return LlvmIrBuilder.SanitizeId(module.GetFuncName(token));
+    }
+
+    private bool HasDeclareForSymbol(string globalSym)
+    {
+        string needle = $" {globalSym}(";
+        foreach (string d in neededDeclares)
+        {
+            if (d.Contains(needle, StringComparison.Ordinal))
+                return true;
+        }
+        return false;
+    }
+
+    private static string MapAtomicOrder(EilMemoryOrder order) => order switch
+    {
+        EilMemoryOrder.Acquire => "acquire",
+        EilMemoryOrder.Release => "release",
+        EilMemoryOrder.AcqRel => "acq_rel",
+        EilMemoryOrder.SeqCst => "seq_cst",
+        _ => "monotonic"
+    };
+
+    private static string CoerceIntSimple(LlvmIrBuilder ir, string value, string fromType, string toType, Func<string> nextTemp)
+    {
+        if (fromType == toType || !fromType.StartsWith('i') || !toType.StartsWith('i'))
+            return value;
+        int fromBits = int.Parse(fromType[1..]);
+        int toBits = int.Parse(toType[1..]);
+        string tmp = nextTemp();
+        ir.Line(toBits > fromBits
+            ? $"{tmp} = zext {fromType} {value} to {toType}"
+            : $"{tmp} = trunc {fromType} {value} to {toType}");
+        return tmp;
+    }
+
+    private string ExtractDynField(LlvmIrBuilder ir, string fatVal, LlvmTypeInfo fatTy, int fieldIndex, Func<string> nextTemp)
+    {
+        string loadedFat = fatVal;
+        if (!fatTy.IsDyn && fatTy.LlvmType != layout.DynType.LlvmType)
+        {
+            loadedFat = nextTemp();
+            ir.Line($"{loadedFat} = load {layout.DynType.LlvmType}, ptr {fatVal}, align {layout.Target.PointerBytes}");
+        }
+        string res = nextTemp();
+        ir.Line($"{res} = extractvalue {layout.DynType.LlvmType} {loadedFat}, {fieldIndex}");
+        return res;
+    }
+
+    private void EmitDynCallCore(
+        LlvmIrBuilder ir,
+        EilBodyHeader hdr,
+        EilPlace dst,
+        string fatVal,
+        LlvmTypeInfo fatTy,
+        int slot,
+        List<(string Value, LlvmTypeInfo Type)> extraArgs,
+        LlvmTypeInfo retTy,
+        SlotAnalysis slotInfo,
+        Dictionary<uint, LlvmTypeInfo> slotType,
+        Dictionary<uint, (string Value, LlvmTypeInfo Type)> ssaValues,
+        Func<string> nextTemp)
+    {
+        string loadedFat = fatVal;
+        if (!fatTy.IsDyn && fatTy.LlvmType != layout.DynType.LlvmType)
+        {
+            loadedFat = nextTemp();
+            ir.Line($"{loadedFat} = load {layout.DynType.LlvmType}, ptr {fatVal}, align {layout.Target.PointerBytes}");
+        }
+        string dataPtr = nextTemp();
+        string vtPtr = nextTemp();
+        ir.Line($"{dataPtr} = extractvalue {layout.DynType.LlvmType} {loadedFat}, 0");
+        ir.Line($"{vtPtr} = extractvalue {layout.DynType.LlvmType} {loadedFat}, 1");
+
+        // Apply vtable header data_offset (+0x10 on 64-bit) to recover true object start.
+        string offPtr = nextTemp();
+        string offVal = nextTemp();
+        string selfPtr = nextTemp();
+        ir.Line($"{offPtr} = getelementptr inbounds i8, ptr {vtPtr}, i64 {LlvmVTableEmitter.DataOffsetByteOffset}");
+        ir.Line($"{offVal} = load i64, ptr {offPtr}, align 8");
+        ir.Line($"{selfPtr} = getelementptr inbounds i8, ptr {dataPtr}, i64 {offVal}");
+
+        EmitVTableSlotCall(ir, hdr, dst, selfPtr, vtPtr, slot, extraArgs, retTy, slotInfo, slotType, ssaValues, nextTemp);
+    }
+
+    private void EmitVTableSlotCall(
+        LlvmIrBuilder ir,
+        EilBodyHeader hdr,
+        EilPlace dst,
+        string selfPtr,
+        string vtPtr,
+        int slot,
+        List<(string Value, LlvmTypeInfo Type)> extraArgs,
+        LlvmTypeInfo retTy,
+        SlotAnalysis slotInfo,
+        Dictionary<uint, LlvmTypeInfo> slotType,
+        Dictionary<uint, (string Value, LlvmTypeInfo Type)> ssaValues,
+        Func<string> nextTemp)
+    {
+        int rawSlot = LlvmVTableEmitter.VTableHeaderSlots + slot;
+        string slotPtr = nextTemp();
+        string fnPtr = nextTemp();
+        ir.Line($"{slotPtr} = getelementptr inbounds ptr, ptr {vtPtr}, i64 {rawSlot}");
+        ir.Line($"{fnPtr} = load ptr, ptr {slotPtr}, align {layout.Target.PointerBytes}");
+
+        var callArgs = new List<string>(extraArgs.Count + 1) { $"ptr {selfPtr}" };
+        foreach (var (v, t) in extraArgs)
+            callArgs.Add($"{t.LlvmType} {v}");
+
+        if (retTy.IsZst || retTy.IsNever)
+        {
+            ir.Line($"call void {fnPtr}({string.Join(", ", callArgs)})");
+            if (retTy.IsNever)
+                ir.Line("unreachable");
+        }
+        else
+        {
+            string res = nextTemp();
+            ir.Line($"{res} = call {retTy.LlvmType} {fnPtr}({string.Join(", ", callArgs)})");
+            StoreToPlace(ir, hdr, dst, res, retTy, slotInfo, slotType, ssaValues, nextTemp);
+        }
+    }
+
+    private string EmitIsTypeCheck(LlvmIrBuilder ir, string val, LlvmTypeInfo valTy, MetaToken targetTok, Func<string> nextTemp)
+    {
+        string vtPtr;
+        if (valTy.IsDyn || valTy.LlvmType == layout.DynType.LlvmType)
+        {
+            vtPtr = ExtractDynField(ir, val, valTy, 1, nextTemp);
+        }
+        else
+        {
+            vtPtr = nextTemp();
+            ir.Line($"{vtPtr} = load ptr, ptr {val}, align {layout.Target.PointerBytes}");
+        }
+        string tiPtr = nextTemp();
+        string actualId = nextTemp();
+        ir.Line($"{tiPtr} = load ptr, ptr {vtPtr}, align {layout.Target.PointerBytes}");
+        ir.Line($"{actualId} = load i64, ptr {tiPtr}, align 8");
+
+        ulong targetId = vtables is not null ? vtables.GetTypeId(module, targetTok) : 0;
+        string exact = nextTemp();
+        ir.Line($"{exact} = icmp eq i64 {actualId}, {unchecked((long)targetId)}");
+
+        if (vtables is null)
+            return exact;
+
+        bool targetIsTrait = false;
+        if (graph is not null && graph.TryResolveType(module, targetTok, out var rt))
+            targetIsTrait = rt.Row.TypeKind == TypeKind.Trait;
+        else if (targetTok.Table == TableId.TypeDef && targetTok.Row < module.Meta.TypeDefs.Length)
+            targetIsTrait = module.Meta.TypeDefs[(int)targetTok.Row].TypeKind == TypeKind.Trait;
+
+        if (targetIsTrait && vtables.HasTraitMap)
+        {
+            string foundVt = nextTemp();
+            string isTrait = nextTemp();
+            string hit = nextTemp();
+            ir.Line($"{foundVt} = call ptr @__eisho_rt_find_trait(i64 {actualId}, i64 {unchecked((long)targetId)})");
+            ir.Line($"{isTrait} = icmp ne ptr {foundVt}, null");
+            ir.Line($"{hit} = or i1 {exact}, {isTrait}");
+            return hit;
+        }
+        if (vtables.HasBaseMap)
+        {
+            string baseOff = nextTemp();
+            string isBase = nextTemp();
+            string hit = nextTemp();
+            ir.Line($"{baseOff} = call i64 @__eisho_rt_base_offset(i64 {actualId}, i64 {unchecked((long)targetId)})");
+            ir.Line($"{isBase} = icmp sge i64 {baseOff}, 0");
+            ir.Line($"{hit} = or i1 {exact}, {isBase}");
+            return hit;
+        }
+        return exact;
+    }
+
+    private LlvmTypeInfo ResolveTraitMethodReturnType(MetaToken ownerTok, ushort slot)
+    {
+        LoadedModule defMod = module;
+        int typeRow = -1;
+        if (graph is not null && graph.TryResolveType(module, ownerTok, out var rt))
+        {
+            defMod = rt.Module;
+            typeRow = rt.TypeRow;
+        }
+        else if (ownerTok.Table == TableId.TypeDef && ownerTok.Row < module.Meta.TypeDefs.Length)
+        {
+            typeRow = (int)ownerTok.Row;
+        }
+
+        if (typeRow >= 0 && typeRow < defMod.Meta.TypeDefs.Length)
+        {
+            var td = defMod.Meta.TypeDefs[typeRow];
+            var methods = defMod.Meta.GetMethodsOfType(typeRow);
+            int curSlot = 0;
+            for (int i = 0; i < methods.Length; i++)
+            {
+                if (methods[i].Flags.HasFlag(FuncFlags.Static))
+                    continue;
+                int fRow = (int)td.FirstMethod + i;
+                var fTok = MetaToken.Make(TableId.FuncDef, (uint)fRow);
+                int mSlot = defMod.Meta.TryFindDispatchInfo(fTok, out var di) ? di.VTableSlot : curSlot;
+                if (mSlot == slot)
+                    return new TargetLayoutEngine(layout.Target, defMod, graph).ResolveFuncSignature(fRow).ReturnType;
+                curSlot = Math.Max(curSlot, mSlot + 1);
+            }
+        }
+        return layout.PtrType;
+    }
+
+    private static string SlotAllocaName(EilBodyHeader hdr, uint slot)
+    {
+        ushort namedEnd = hdr.NamedVarCount;
+        return slot < namedEnd ? $"%var_{slot}" : $"%tmp_{slot - namedEnd}";
+    }
+
+    private static string EmitToBool(LlvmIrBuilder ir, string val, string ty, Func<string> nextTemp)
+    {
+        string res = nextTemp();
+        ir.Line(ty == "ptr"
+            ? $"{res} = icmp ne ptr {val}, null"
+            : $"{res} = icmp ne {ty} {val}, 0");
+        return res;
+    }
+
+    private static string DefaultValue(LlvmTypeInfo ty)
+    {
+        if (ty.IsPointerLike) return "null";
+        if (ty.IsFloat) return "0.0";
+        if (ty.LlvmType.StartsWith('i')) return "0";
+        return "zeroinitializer";
+    }
+
+    private LlvmTypeInfo InferDefaultSlotType(SlotAnalysis info, uint slot)
+        => info.DropFlags.Contains(slot) ? new LlvmTypeInfo("i1", 1, 1) : layout.PtrType;
+
+    private int ComputeFieldByteOffset(MetaToken fieldTok)
+    {
+        if (fieldTok.Table != TableId.FieldDef || fieldTok.Row >= module.Meta.FieldDefs.Length)
+            return 0;
+
+        uint targetRow = fieldTok.Row;
+        if (module.Meta.HasTable(TableId.TypeDef))
+        {
+            var types = module.Meta.GetTableWithSentinel<TypeDefRow>(TableId.TypeDef);
+            bool hasSent = types.Length > module.Meta.TypeDefs.Length;
+            for (int t = 0; t < module.Meta.TypeDefs.Length; t++)
+            {
+                uint start = types[t].FirstField;
+                uint end = hasSent ? types[t + 1].FirstField : (uint)module.Meta.FieldDefs.Length;
+                if (targetRow >= start && targetRow < end)
+                {
+                    var typeArgs = genericEnv is not null && !genericEnv.IsEmpty ? genericEnv.TypeArgs : null;
+                    int offset = types[t].TypeKind == TypeKind.Class ? layout.Target.PointerBytes * 2 : 0;
+                    for (uint r = start; r < targetRow; r++)
+                    {
+                        var f = module.Meta.FieldDefs[(int)r];
+                        if (f.Flags.HasFlag(VarFlags.Static))
+                            continue;
+                        var ft = layout.ResolveBlobType(f.TypeBlob, typeArgs);
+                        if (ft.IsZst) continue;
+                        int align = Math.Max(1, ft.Align);
+                        offset = TargetLayoutEngine.AlignUp(offset, align) + ft.Size;
+                    }
+                    var tf = layout.ResolveBlobType(module.Meta.FieldDefs[(int)targetRow].TypeBlob, typeArgs);
+                    return TargetLayoutEngine.AlignUp(offset, Math.Max(1, tf.Align));
+                }
+            }
+        }
+        return 0;
+    }
+
+    private void InferSlotTypes(EilBody body, int funcRow, Dictionary<uint, LlvmTypeInfo> slotType, Dictionary<uint, int> minSlotBytes, LlvmTypeInfo returnType)
+    {
+        void BumpSize(uint varIdx, int bytes)
+        {
+            if (bytes <= 0) return;
+            if (!minSlotBytes.TryGetValue(varIdx, out int cur) || bytes > cur)
+                minSlotBytes[varIdx] = bytes;
+        }
+
+        var typeArgs = genericEnv is not null && !genericEnv.IsEmpty ? genericEnv.TypeArgs : null;
+
+        // Seed parameter pointee types so deref_ref($param) loads the exact pointee width (e.g. i32 for Int32&).
+        if (funcRow >= 0 && funcRow < module.Meta.FuncDefs.Length)
+        {
+            foreach (var (pSlot, pPt) in layout.ResolveFuncParamPointeeTypes(funcRow, typeArgs))
+                currentSlotPointeeTypes[pSlot] = pPt;
+        }
+
+        // Seed exact declared local types (plus pointee / slice-element metadata) from FunctionBody.FirstLocalVar -> LocalVarDef.
+        if (funcRow >= 0 && funcRow < module.Meta.FuncDefs.Length)
+        {
+            var fd = module.Meta.FuncDefs[funcRow];
+            if (fd.BodyRow != EishoFormat.NoneIndex && fd.BodyRow < module.Meta.FunctionBodies.Length)
+            {
+                var fb = module.Meta.FunctionBodies[(int)fd.BodyRow];
+                if (fb.FirstLocalVar != EishoFormat.NoneIndex && module.Meta.HasTable(TableId.LocalVarDef))
+                {
+                    uint localCount = (uint)Math.Max(0, body.Header.NamedVarCount - body.Header.ParamCount);
+                    var lvds = module.Meta.LocalVarDefs;
+                    for (uint i = 0; i < localCount; i++)
+                    {
+                        uint idx = fb.FirstLocalVar + i;
+                        if (idx >= (uint)lvds.Length) break;
+                        uint blob = lvds[(int)idx].TypeBlob;
+                        if (blob == 0) continue;
+                        uint slot = (uint)body.Header.ParamCount + i;
+                        var lt = layout.ResolveBlobType(blob, typeArgs);
+                        if (!lt.IsZst)
+                            slotType[slot] = lt;
+                        if (layout.ResolveBlobPointeeType(blob, typeArgs) is { IsZst: false } pt)
+                            currentSlotPointeeTypes[slot] = pt;
+                        if (layout.ResolveBlobSliceElemType(blob, typeArgs) is { IsZst: false } se)
+                            currentSlotSliceElemTypes[slot] = se;
+                    }
+                }
+            }
+        }
+
+        for (int pass = 0; pass < 4; pass++)
+        foreach (var blk in body.Blocks)
+        {
+            foreach (var inst in blk.Instructions)
+            {
+                if (inst.OpCode is EilOpCode.AssignInit or EilOpCode.Assign or EilOpCode.AssignRaw
+                    && inst.Dst.RootKind == EilPlaceRootKind.Var
+                    && (inst.Dst.Projections is null || inst.Dst.Projections.Length == 0)
+                    && inst.Operands.Length > 0
+                    && inst.Operands[0].Kind != EilOperandKind.Const
+                    && inst.Operands[0].Place.RootKind == EilPlaceRootKind.Var
+                    && (inst.Operands[0].Place.Projections is null || inst.Operands[0].Place.Projections.Length == 0)
+                    && slotType.TryGetValue(inst.Operands[0].Place.VarIndex, out var srcSlotTy)
+                    && !srcSlotTy.IsZst)
+                {
+                    if (srcSlotTy.Size > (slotType.TryGetValue(inst.Dst.VarIndex, out var curDstTy) ? curDstTy.Size : -1))
+                        slotType[inst.Dst.VarIndex] = srcSlotTy;
+                    if (currentSlotPointeeTypes.TryGetValue(inst.Operands[0].Place.VarIndex, out var srcPt))
+                        currentSlotPointeeTypes.TryAdd(inst.Dst.VarIndex, srcPt);
+                    if (currentSlotSliceElemTypes.TryGetValue(inst.Operands[0].Place.VarIndex, out var srcSe))
+                        currentSlotSliceElemTypes.TryAdd(inst.Dst.VarIndex, srcSe);
+                }
+                if (inst.OpCode is EilOpCode.CallDyn or EilOpCode.CallVirt
+                    && inst.Dst.RootKind == EilPlaceRootKind.Var
+                    && (inst.Dst.Projections is null || inst.Dst.Projections.Length == 0))
+                {
+                    var rt = ResolveTraitMethodReturnType(inst.Token, inst.Slot);
+                    if (!rt.IsZst)
+                        slotType[inst.Dst.VarIndex] = rt;
+                }
+                // Ensure any direct field/tuple projection on a root var has enough alloca bytes to hold the field.
+                if (inst.Dst.RootKind == EilPlaceRootKind.Var &&
+                    inst.Dst.Projections is { Length: > 0 } projs &&
+                    projs[0].Kind is EilPlaceProjKind.Field or EilPlaceProjKind.FieldSpec)
+                {
+                    int off = ComputeFieldByteOffset(projs[0].Token);
+                    int fSz = 8;
+                    if (projs[0].Token.Table == TableId.FieldDef && projs[0].Token.Row < module.Meta.FieldDefs.Length)
+                    {
+                        var ft = layout.ResolveBlobType(module.Meta.FieldDefs[(int)projs[0].Token.Row].TypeBlob);
+                        if (!ft.IsZst) fSz = Math.Max(fSz, ft.Size);
+                    }
+                    BumpSize(inst.Dst.VarIndex, off + fSz);
+                }
+                if (inst.Dst.RootKind == EilPlaceRootKind.Var &&
+                    inst.Dst.Projections is { Length: > 0 } dProjs &&
+                    dProjs[0].Kind is EilPlaceProjKind.Field or EilPlaceProjKind.FieldSpec &&
+                    inst.Operands.Length > 0 && inst.Operands[0].Kind != EilOperandKind.Const &&
+                    inst.Operands[0].Place.RootKind == EilPlaceRootKind.Var &&
+                    slotType.TryGetValue(inst.Operands[0].Place.VarIndex, out var srcTy))
+                {
+                    BumpSize(inst.Dst.VarIndex, ComputeFieldByteOffset(dProjs[0].Token) + srcTy.Size);
+                }
+                if (inst.OpCode == EilOpCode.Ret && !returnType.IsZst &&
+                    inst.Operands.Length > 0 && inst.Operands[0].Kind != EilOperandKind.Const &&
+                    inst.Operands[0].Place.RootKind == EilPlaceRootKind.Var &&
+                    (inst.Operands[0].Place.Projections is null || inst.Operands[0].Place.Projections.Length == 0))
+                {
+                    slotType[inst.Operands[0].Place.VarIndex] = returnType;
+                }
+
+                if (inst.OpCode == EilOpCode.DropFlagSet)
+                    slotType[inst.VarIndex] = new LlvmTypeInfo("i1", 1, 1);
+
+                if (inst.OpCode is EilOpCode.AssignInit or EilOpCode.Assign or EilOpCode.AssignRaw
+                    && inst.Dst.RootKind == EilPlaceRootKind.Var
+                    && (inst.Dst.Projections is null || inst.Dst.Projections.Length == 0)
+                    && inst.Operands.Length > 0
+                    && inst.Operands[0].Kind == EilOperandKind.Const)
+                {
+                    var ct = layout.ResolveToken(inst.Operands[0].Const.TypeToken);
+                    if (!ct.IsZst)
+                        // Never shrink a wider slot type from LocalVarDef (e.g. NUInt i64 assigned const.int i32 0).
+                    if (!slotType.TryGetValue(inst.Dst.VarIndex, out var prevTy) || ct.Size >= prevTy.Size)
+                        slotType[inst.Dst.VarIndex] = ct;
+                }
+                else if (inst.OpCode is EilOpCode.Call or EilOpCode.CallExtern
+                    && inst.Dst.RootKind == EilPlaceRootKind.Var
+                    && (inst.Dst.Projections is null || inst.Dst.Projections.Length == 0))
+                {
+                    if (inst.Token.Table == TableId.FuncDef && inst.Token.Row < module.Meta.FuncDefs.Length)
+                    {
+                        var rt = layout.ResolveFuncSignature((int)inst.Token.Row, typeArgs).ReturnType;
+                        if (!rt.IsZst && (!slotType.TryGetValue(inst.Dst.VarIndex, out var p) || rt.Size >= p.Size))
+                            slotType[inst.Dst.VarIndex] = rt;
+                        if (layout.ResolveFuncReturnPointeeType((int)inst.Token.Row, typeArgs) is { IsZst: false } rpt)
+                            currentSlotPointeeTypes[inst.Dst.VarIndex] = rpt;
+                        if (layout.ResolveFuncReturnSliceElemType((int)inst.Token.Row, typeArgs) is { IsZst: false } rse)
+                            currentSlotSliceElemTypes[inst.Dst.VarIndex] = rse;
+                    }
+                    else if (graph is not null && graph.TryResolveFunc(module, inst.Token, out var rfSig))
+                    {
+                        var calleeEnv = GenericEnv.DecodeMethodSpec(module, graph, inst.Token, genericEnv);
+                        var cArgs = (calleeEnv ?? genericEnv)?.TypeArgs;
+                        var rLayout = new TargetLayoutEngine(layout.Target, rfSig.Module, graph);
+                        var rt = rLayout.ResolveFuncSignature(rfSig.FuncRow, cArgs).ReturnType;
+                        if (!rt.IsZst && (!slotType.TryGetValue(inst.Dst.VarIndex, out var p) || rt.Size >= p.Size))
+                            slotType[inst.Dst.VarIndex] = rt;
+                        if (rLayout.ResolveFuncReturnPointeeType(rfSig.FuncRow, cArgs) is { IsZst: false } rpt)
+                            currentSlotPointeeTypes[inst.Dst.VarIndex] = rpt;
+                        if (rLayout.ResolveFuncReturnSliceElemType(rfSig.FuncRow, cArgs) is { IsZst: false } rse)
+                            currentSlotSliceElemTypes[inst.Dst.VarIndex] = rse;
+                    }
+                }
+                else if (inst.OpCode is EilOpCode.BorrowShared or EilOpCode.BorrowMut or EilOpCode.Reborrow or EilOpCode.AddrOf
+                    && inst.Dst.RootKind == EilPlaceRootKind.Var)
+                {
+                    slotType[inst.Dst.VarIndex] = layout.PtrType;
+                }
+                else if (inst.OpCode is EilOpCode.AggStruct or EilOpCode.AggTuple
+                    && inst.Dst.RootKind == EilPlaceRootKind.Var
+                    && (inst.Dst.Projections is null || inst.Dst.Projections.Length == 0))
+                {
+                    var st = layout.ResolveToken(inst.Token);
+                    if (!st.IsZst)
+                        slotType[inst.Dst.VarIndex] = st;
+                }
+                else if (inst.OpCode == EilOpCode.AggVariant && inst.Dst.RootKind == EilPlaceRootKind.Var)
+                {
+                    slotType[inst.Dst.VarIndex] = new LlvmTypeInfo("{ i32, [8 x i8] }", 12, 4);
+                }
+                else if (inst.OpCode == EilOpCode.AggSlice && inst.Dst.RootKind == EilPlaceRootKind.Var)
+                {
+                    slotType[inst.Dst.VarIndex] = layout.SliceType;
+                }
+                else if (inst.OpCode == EilOpCode.DynMake && inst.Dst.RootKind == EilPlaceRootKind.Var)
+                {
+                    slotType[inst.Dst.VarIndex] = layout.DynType;
+                }
+                else if (inst.OpCode is EilOpCode.DynData or EilOpCode.DynVTable && inst.Dst.RootKind == EilPlaceRootKind.Var)
+                {
+                    slotType[inst.Dst.VarIndex] = layout.PtrType;
+                }
+                else if (inst.OpCode == EilOpCode.CastIsType && inst.Dst.RootKind == EilPlaceRootKind.Var)
+                {
+                    slotType[inst.Dst.VarIndex] = new LlvmTypeInfo("i1", 1, 1);
+                }
+                else if (inst.OpCode == EilOpCode.CastDowncast && inst.Dst.RootKind == EilPlaceRootKind.Var)
+                {
+                    slotType[inst.Dst.VarIndex] = inst.Flags != 0 ? layout.OptionalPtrType : layout.PtrType;
+                }
+            }
+        }
+    }
+
+    private sealed class SlotAnalysis
+    {
+        public HashSet<uint> NeedsAlloca { get; } = [];
+        public HashSet<uint> DropFlags { get; } = [];
+    }
+
+    private static SlotAnalysis AnalyzeSlots(EilBody body)
+    {
+        var analysis = new SlotAnalysis();
+        ushort namedEnd = body.Header.NamedVarCount;
+        var writeCount = new Dictionary<uint, int>();
+        var writeBlock = new Dictionary<uint, uint>();
+        var readOutsideBlock = new HashSet<uint>();
+        var addrTaken = new HashSet<uint>();
+
+        // Parameters and declared locals ($N) always get entry-block allocas.
+        for (uint s = 0; s < namedEnd; s++)
+            analysis.NeedsAlloca.Add(s);
+
+        foreach (var blk in body.Blocks)
+        {
+            foreach (var inst in blk.Instructions)
+            {
+                if (inst.OpCode is EilOpCode.DropFlagSet or EilOpCode.DropCond)
+                {
+                    analysis.DropFlags.Add(inst.VarIndex);
+                    analysis.NeedsAlloca.Add(inst.VarIndex);
+                }
+                if (inst.OpCode is EilOpCode.BorrowShared or EilOpCode.BorrowMut or EilOpCode.Reborrow or EilOpCode.AddrOf
+                    or EilOpCode.AggDiscriminant or EilOpCode.AggDiscriminantSet
+                    && inst.TargetPlace.RootKind == EilPlaceRootKind.Var)
+                {
+                    addrTaken.Add(inst.TargetPlace.VarIndex);
+                }
+
+                if (inst.Dst.RootKind == EilPlaceRootKind.Var && HasDstWrite(inst.OpCode))
+                {
+                    uint v = inst.Dst.VarIndex;
+                    writeCount[v] = writeCount.TryGetValue(v, out int c) ? c + 1 : 1;
+                    writeBlock[v] = blk.Index;
+                }
+
+                foreach (var op in inst.Operands)
+                {
+                    if (op.Kind != EilOperandKind.Const && op.Place.RootKind == EilPlaceRootKind.Var)
+                    {
+                        uint v = op.Place.VarIndex;
+                        if (op.Place.Projections is { Length: > 0 })
+                            addrTaken.Add(v);
+                        if (writeBlock.TryGetValue(v, out uint wb) && wb != blk.Index)
+                            readOutsideBlock.Add(v);
+                        else if (!writeBlock.ContainsKey(v))
+                            readOutsideBlock.Add(v);
+                    }
+                }
+            }
+        }
+
+        // Any temp (%N) that is address-taken, multi-written, or read across basic blocks gets an entry-block alloca.
+        for (uint s = namedEnd; s < body.Header.VarCount; s++)
+        {
+            bool multiWrite = writeCount.TryGetValue(s, out int wc) && wc > 1;
+            if (addrTaken.Contains(s) || multiWrite || readOutsideBlock.Contains(s))
+                analysis.NeedsAlloca.Add(s);
+        }
+        return analysis;
+    }
+
+    private static bool HasDstWrite(EilOpCode op) => op is
+        EilOpCode.AssignInit or EilOpCode.Assign or EilOpCode.AssignRaw
+        or EilOpCode.BorrowShared or EilOpCode.BorrowMut or EilOpCode.Reborrow or EilOpCode.AddrOf
+        or EilOpCode.Select or EilOpCode.Call or EilOpCode.CallExtern or EilOpCode.CallVirt or EilOpCode.CallDyn or EilOpCode.CallIndirect
+        or EilOpCode.AggStruct or EilOpCode.AggTuple or EilOpCode.AggArray or EilOpCode.AggArrayRepeat
+        or EilOpCode.AggVariant or EilOpCode.AggDiscriminant or EilOpCode.AggSlice or EilOpCode.AggSlicePtr or EilOpCode.AggSliceLen
+        or EilOpCode.AggUntagged or EilOpCode.AggClosure or EilOpCode.AggFnPtr
+        or EilOpCode.AllocStack or EilOpCode.AtomicLoadStore or EilOpCode.AtomicRmwCas
+        or EilOpCode.PtrOffset or EilOpCode.PtrDiff or EilOpCode.OptSome or EilOpCode.OptIsSome or EilOpCode.OptUnwrap
+        or EilOpCode.CastBit or EilOpCode.CastPtr or EilOpCode.CastPtrInt or EilOpCode.CastUpcast
+        or EilOpCode.CastIsType or EilOpCode.CastDowncast or EilOpCode.DynMake or EilOpCode.DynData or EilOpCode.DynVTable
+        or EilOpCode.CmpIsNull
+        or EilOpCode.TypeSizeOf or EilOpCode.TypeAlignOf or EilOpCode.TypeStrideOf or EilOpCode.TypeOffsetOf or EilOpCode.TypeTraitQuery
+        or EilOpCode.TypeToken or EilOpCode.FuncToken or EilOpCode.FieldToken;
+}
+

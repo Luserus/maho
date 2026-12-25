@@ -10,7 +10,7 @@ public sealed class MiryoTests
         string ini = """
             # Toolchain configuration
             [tools]
-            mahoc = ["../maho/tools/0.2/mahoc", "mahoc"]
+            mahoc = ["../maho/tools/v0.3/mahoc", "mahoc"]
             il2llvmir = ["./il2llvmir"]
 
             [templates]
@@ -21,7 +21,7 @@ public sealed class MiryoTests
         var candidates = config.GetToolCandidates("mahoc");
 
         Assert.Equal(2, candidates.Count);
-        Assert.Equal("../maho/tools/0.2/mahoc", candidates[0]);
+        Assert.Equal("../maho/tools/v0.3/mahoc", candidates[0]);
         Assert.Equal("mahoc", candidates[1]);
 
         string tmpl = config.GetTemplate("bin_template");
@@ -87,11 +87,11 @@ public sealed class MiryoTests
 
             string projDir = Path.Combine(tempDir, "SampleApp");
             Assert.True(Directory.Exists(projDir));
-            Assert.True(File.Exists(Path.Combine(projDir, "SampleApp.mhpr")));
+            Assert.True(File.Exists(Path.Combine(projDir, "SampleApp.mrpr")));
             Assert.True(File.Exists(Path.Combine(projDir, "src", "Program.mh")));
             Assert.True(File.Exists(Path.Combine(projDir, ".gitignore")));
 
-            string mhprContent = File.ReadAllText(Path.Combine(projDir, "SampleApp.mhpr"));
+            string mhprContent = File.ReadAllText(Path.Combine(projDir, "SampleApp.mrpr"));
             Assert.Contains("EntryFile", mhprContent);
             Assert.Contains("ImplicitTopLevel", mhprContent);
         }
@@ -118,7 +118,7 @@ public sealed class MiryoTests
 
             string projDir = Path.Combine(tempDir, "SampleLib");
             Assert.True(Directory.Exists(projDir));
-            Assert.True(File.Exists(Path.Combine(projDir, "SampleLib.mhpr")));
+            Assert.True(File.Exists(Path.Combine(projDir, "SampleLib.mrpr")));
             Assert.True(File.Exists(Path.Combine(projDir, "src", "Lib.mh")));
             Assert.True(File.Exists(Path.Combine(projDir, ".gitignore")));
         }
@@ -148,7 +148,7 @@ public sealed class MiryoTests
             Assert.Contains("Created Maho application project 'WarnApp' successfully.", output);
 
             string projDir = Path.Combine(tempDir, "WarnApp");
-            Assert.True(File.Exists(Path.Combine(projDir, "WarnApp.mhpr")));
+            Assert.True(File.Exists(Path.Combine(projDir, "WarnApp.mrpr")));
             Assert.True(File.Exists(Path.Combine(projDir, "src", "Program.mh")));
         }
         finally
@@ -178,7 +178,7 @@ public sealed class MiryoTests
                 """);
 
             using var sw = new StringWriter();
-            int exitCode = MiryoCommandLine.Run(["new", "bin", "CustomApp", "--config", configFile], sw, sw);
+            int exitCode = MiryoCommandLine.Run(["new", "bin", "CustomApp", $"--config={configFile}"], sw, sw);
             Assert.Equal(0, exitCode);
 
             string output = sw.ToString();
@@ -188,7 +188,7 @@ public sealed class MiryoTests
             string projDir = Path.Combine(tempDir, "CustomApp");
             Assert.True(Directory.Exists(projDir));
 
-            string mhprContent = File.ReadAllText(Path.Combine(projDir, "CustomApp.mhpr"));
+            string mhprContent = File.ReadAllText(Path.Combine(projDir, "CustomApp.mrpr"));
             Assert.Equal("Project : \"CustomApp\";\nEntryFile : \"src/Main.mh\";\n", mhprContent);
 
             string sourceContent = File.ReadAllText(Path.Combine(projDir, "src", "Main.mh"));
@@ -217,7 +217,7 @@ public sealed class MiryoTests
             string missingConfig = Path.Combine(tempDir, "non_existent.config");
 
             using var sw = new StringWriter();
-            int exitCode = MiryoCommandLine.Run(["new", "bin", "FallbackApp", "--config", missingConfig], sw, sw);
+            int exitCode = MiryoCommandLine.Run(["new", "bin", "FallbackApp", $"--config={missingConfig}"], sw, sw);
             Assert.Equal(0, exitCode);
 
             string output = sw.ToString();
@@ -227,7 +227,7 @@ public sealed class MiryoTests
 
             string projDir = Path.Combine(tempDir, "FallbackApp");
             Assert.True(Directory.Exists(projDir));
-            Assert.True(File.Exists(Path.Combine(projDir, "FallbackApp.mhpr")));
+            Assert.True(File.Exists(Path.Combine(projDir, "FallbackApp.mrpr")));
             Assert.True(File.Exists(Path.Combine(projDir, "src", "Program.mh")));
         }
         finally
@@ -262,7 +262,7 @@ public sealed class MiryoTests
 
             using var swOut = new StringWriter();
             using var swErr = new StringWriter();
-            int exitCode = MiryoCommandLine.Run(["build", "--color", "never", "--config", configFile, tempDir], swOut, swErr);
+            int exitCode = MiryoCommandLine.Run(["build", "--color=never", $"--config={configFile}", tempDir], swOut, swErr);
 
             // Per specification: lowering pipeline not implemented -> exit code 1
             Assert.Equal(1, exitCode);
@@ -303,7 +303,7 @@ public sealed class MiryoTests
 
             using var swOut = new StringWriter();
             using var swErr = new StringWriter();
-            int exitCode = MiryoCommandLine.Run(["build", "--check", "--color", "never", "--config", configFile, tempDir], swOut, swErr);
+            int exitCode = MiryoCommandLine.Run(["build", "--check", "--color=never", $"--config={configFile}", tempDir], swOut, swErr);
 
             Assert.Equal(0, exitCode);
             string output = swOut.ToString();
@@ -344,7 +344,7 @@ public sealed class MiryoTests
 
             using var swOut = new StringWriter();
             using var swErr = new StringWriter();
-            int exitCode = MiryoCommandLine.Run(["build", "--check", "--color", "never", "--config", configFile, tempDir], swOut, swErr);
+            int exitCode = MiryoCommandLine.Run(["build", "--check", "--color=never", $"--config={configFile}", tempDir], swOut, swErr);
 
             Assert.Equal(1, exitCode);
             string output = swOut.ToString();
@@ -352,7 +352,7 @@ public sealed class MiryoTests
 
             // Pipeline stages
             Assert.Contains("Analyzing project configuration...", output);
-            Assert.Contains("Executing core compile...", output);
+            Assert.Contains("Compiling project...", output);
             Assert.Contains("failed    |", output);
 
             // End build status and stats
@@ -384,11 +384,10 @@ public sealed class MiryoTests
     }
 
     [Fact]
-    public void MiryoCommandLine_Clean_RemovesTargetBinAndObjDirectories()
+    public void MiryoCommandLine_Clean_RemovesBinAndObjDirectories()
     {
         string tempDir = Path.Combine(Path.GetTempPath(), "Miryo_Clean_" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(tempDir);
-        Directory.CreateDirectory(Path.Combine(tempDir, "target"));
         Directory.CreateDirectory(Path.Combine(tempDir, "bin"));
         Directory.CreateDirectory(Path.Combine(tempDir, "obj"));
 
@@ -398,7 +397,6 @@ public sealed class MiryoTests
             int exitCode = MiryoCommandLine.Run(["clean", tempDir], sw, sw);
             Assert.Equal(0, exitCode);
 
-            Assert.False(Directory.Exists(Path.Combine(tempDir, "target")));
             Assert.False(Directory.Exists(Path.Combine(tempDir, "bin")));
             Assert.False(Directory.Exists(Path.Combine(tempDir, "obj")));
         }
@@ -457,7 +455,7 @@ public sealed class MiryoTests
     {
         using var swOut = new StringWriter();
         using var swErr = new StringWriter();
-        int exitCode = MiryoCommandLine.Run(["--color", "never", "unknown-command"], swOut, swErr);
+        int exitCode = MiryoCommandLine.Run(["--color=never", "unknown-command"], swOut, swErr);
 
         Assert.Equal(1, exitCode);
         string errOutput = swErr.ToString();
@@ -470,7 +468,7 @@ public sealed class MiryoTests
     {
         using var swOut = new StringWriter();
         using var swErr = new StringWriter();
-        int exitCode = MiryoCommandLine.Run(["new", "--color", "never"], swOut, swErr);
+        int exitCode = MiryoCommandLine.Run(["new", "--color=never"], swOut, swErr);
 
         Assert.Equal(1, exitCode);
         string errOutput = swErr.ToString();
@@ -483,7 +481,7 @@ public sealed class MiryoTests
     {
         using var swOut = new StringWriter();
         using var swErr = new StringWriter();
-        int exitCode = MiryoCommandLine.Run(["clean", "/nonexistent_path_test_123", "--color", "never"], swOut, swErr);
+        int exitCode = MiryoCommandLine.Run(["clean", "/nonexistent_path_test_123", "--color=never"], swOut, swErr);
 
         Assert.Equal(1, exitCode);
         string errOutput = swErr.ToString();
@@ -496,7 +494,7 @@ public sealed class MiryoTests
     {
         using var swOut = new StringWriter();
         using var swErr = new StringWriter();
-        int exitCode = MiryoCommandLine.Run(["sdk", "invalid-sub", "--color", "never"], swOut, swErr);
+        int exitCode = MiryoCommandLine.Run(["sdk", "invalid-sub", "--color=never"], swOut, swErr);
 
         Assert.Equal(1, exitCode);
         string errOutput = swErr.ToString();
@@ -509,7 +507,7 @@ public sealed class MiryoTests
     {
         using var swOut = new StringWriter();
         using var swErr = new StringWriter();
-        int exitCode = MiryoCommandLine.Run(["compiler-server", "invalid", "--color", "never"], swOut, swErr);
+        int exitCode = MiryoCommandLine.Run(["compiler-server", "invalid", "--color=never"], swOut, swErr);
 
         Assert.Equal(1, exitCode);
         string errOutput = swErr.ToString();
@@ -523,12 +521,12 @@ public sealed class MiryoTests
         using var swOut = new StringWriter();
         using var swErr = new StringWriter();
 
-        int exit1 = MiryoCommandLine.Run(["new", "--bin", "MyApp", "--color", "never"], swOut, swErr);
+        int exit1 = MiryoCommandLine.Run(["new", "--bin", "MyApp", "--color=never"], swOut, swErr);
         Assert.Equal(1, exit1);
         Assert.Contains("unknown option '--bin'", swErr.ToString());
 
         swErr.GetStringBuilder().Clear();
-        int exit2 = MiryoCommandLine.Run(["new", "--lib", "MyLib", "--color", "never"], swOut, swErr);
+        int exit2 = MiryoCommandLine.Run(["new", "--lib", "MyLib", "--color=never"], swOut, swErr);
         Assert.Equal(1, exit2);
         Assert.Contains("unknown option '--lib'", swErr.ToString());
     }
@@ -547,14 +545,14 @@ public sealed class MiryoTests
             using var swErr = new StringWriter();
 
             // Non-root workspace creates subdir without .gitignore
-            int subExit = MiryoCommandLine.Run(["new", "workspace", "SubSuite", "--color", "never"], swOut, swErr);
+            int subExit = MiryoCommandLine.Run(["new", "workspace", "SubSuite", "--color=never"], swOut, swErr);
             Assert.Equal(0, subExit);
             string subDir = Path.Combine(tempDir, "SubSuite");
             Assert.True(File.Exists(Path.Combine(subDir, "SubSuite.mrws")));
             Assert.False(File.Exists(Path.Combine(subDir, ".gitignore")));
 
             // Root workspace initializes in CWD and creates .gitignore + Root: true
-            int rootExit = MiryoCommandLine.Run(["new", "workspace", "Example", "--root", "--color", "never"], swOut, swErr);
+            int rootExit = MiryoCommandLine.Run(["new", "workspace", "Example", "--root", "--color=never"], swOut, swErr);
             Assert.Equal(0, rootExit);
             string rootWsFile = Path.Combine(tempDir, "Example.mrws");
             Assert.True(File.Exists(rootWsFile));
@@ -563,10 +561,10 @@ public sealed class MiryoTests
             Assert.Contains("Root: true", rootWsText);
 
             // Creating a project inside a workspace skips redundant .gitignore unless --add-gitignore
-            int binExit = MiryoCommandLine.Run(["new", "bin", "InnerApp", "--color", "never"], swOut, swErr);
+            int binExit = MiryoCommandLine.Run(["new", "bin", "InnerApp", "--color=never"], swOut, swErr);
             Assert.Equal(0, binExit);
             string innerDir = Path.Combine(tempDir, "InnerApp");
-            Assert.True(File.Exists(Path.Combine(innerDir, "InnerApp.mhpr")));
+            Assert.True(File.Exists(Path.Combine(innerDir, "InnerApp.mrpr")));
             Assert.False(File.Exists(Path.Combine(innerDir, ".gitignore")));
         }
         finally
@@ -598,7 +596,7 @@ public sealed class MiryoTests
 
             using var swOut = new StringWriter();
             using var swErr = new StringWriter();
-            int okExit = MiryoCommandLine.Run(["workspace", "setroot", standaloneDir, "--add-gitignore", "--color", "never"], swOut, swErr);
+            int okExit = MiryoCommandLine.Run(["workspace", "setroot", standaloneDir, "--add-gitignore", "--color=never"], swOut, swErr);
             Assert.Equal(0, okExit);
             Assert.Contains("Root: true", File.ReadAllText(standaloneWs));
             Assert.True(File.Exists(Path.Combine(standaloneDir, ".gitignore")));
@@ -618,7 +616,7 @@ public sealed class MiryoTests
                 """);
 
             swErr.GetStringBuilder().Clear();
-            int failExit = MiryoCommandLine.Run(["workspace", "setroot", childDir, "--add-gitignore", "--color", "never"], swOut, swErr);
+            int failExit = MiryoCommandLine.Run(["workspace", "setroot", childDir, "--add-gitignore", "--color=never"], swOut, swErr);
             Assert.Equal(1, failExit);
             Assert.Contains("nested by enclosing workspace 'Parent'", swErr.ToString());
             Assert.False(File.Exists(Path.Combine(childDir, ".gitignore")));
@@ -736,7 +734,7 @@ public sealed class MiryoTests
             // Default behavior prints relative paths rather than exposing tempDir's full path prefix.
             using var swOutRel = new StringWriter();
             using var swErrRel = new StringWriter();
-            int relExit = MiryoCommandLine.Run(["build", "--check", "--color", "never", "--config", configFile, projDir], swOutRel, swErrRel);
+            int relExit = MiryoCommandLine.Run(["build", "--check", "--color=never", $"--config={configFile}", projDir], swOutRel, swErrRel);
             Assert.Equal(1, relExit);
             Assert.Contains("From: App", swOutRel.ToString());
             Assert.DoesNotContain(tempDir, swOutRel.ToString());
@@ -745,14 +743,14 @@ public sealed class MiryoTests
             // --relative-paths=false and --full-paths both switch to full paths cleanly.
             using var swOutFull = new StringWriter();
             using var swErrFull = new StringWriter();
-            int fullExit = MiryoCommandLine.Run(["build", "--check", "--relative-paths=false", "--color", "never", "--config", configFile, projDir], swOutFull, swErrFull);
+            int fullExit = MiryoCommandLine.Run(["build", "--check", "--relative-paths=false", "--color=never", $"--config={configFile}", projDir], swOutFull, swErrFull);
             Assert.Equal(1, fullExit);
             Assert.Contains($"From: {projDir}", swOutFull.ToString());
             Assert.Contains(tempDir, swErrFull.ToString());
 
             using var swOutAlias = new StringWriter();
             using var swErrAlias = new StringWriter();
-            int aliasExit = MiryoCommandLine.Run(["build", "--check", "--full-paths", "--color", "never", "--config", configFile, projDir], swOutAlias, swErrAlias);
+            int aliasExit = MiryoCommandLine.Run(["build", "--check", "--full-paths", "--color=never", $"--config={configFile}", projDir], swOutAlias, swErrAlias);
             Assert.Equal(1, aliasExit);
             Assert.Contains($"From: {projDir}", swOutAlias.ToString());
 
@@ -762,6 +760,14 @@ public sealed class MiryoTests
             int badExit = MiryoCommandLine.Run(["build", "--relative-paths=maybe", projDir], swOutBad, swErrBad);
             Assert.Equal(1, badExit);
             Assert.Contains("--relative-paths", swErrBad.ToString());
+
+            // Space-separated long options reject with '=' guidance.
+            using var swOutSpace = new StringWriter();
+            using var swErrSpace = new StringWriter();
+            int spaceExit = MiryoCommandLine.Run(["build", "--profile", "release", projDir], swOutSpace, swErrSpace);
+            Assert.Equal(1, spaceExit);
+            Assert.Contains("requires '=' syntax", swErrSpace.ToString());
+            Assert.Contains("--profile=<value>", swErrSpace.ToString());
         }
         finally
         {

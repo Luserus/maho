@@ -8,8 +8,9 @@ namespace Maho.Resolution;
 
 internal sealed partial class DeclarationResolutionPass
 {
-    private static readonly HashSet<string> DeclarationOnlyIntrinsicAttributes = new(StringComparer.Ordinal)
-    {
+    private static readonly HashSet<string> DeclarationOnlyIntrinsicAttributes =
+    [
+        with(StringComparer.Ordinal),
         KnownIntrinsics.IntrinsicTypeAttribute,
         KnownIntrinsics.OperatorFunctionAttribute,
         KnownIntrinsics.IntrinsicFunctionAttribute,
@@ -21,7 +22,7 @@ internal sealed partial class DeclarationResolutionPass
         KnownIntrinsics.IntrinsicConstPropertyAttribute,
         KnownIntrinsics.CallingConventionAttribute,
         KnownIntrinsics.ExportAttribute
-    };
+    ];
 
     /// <summary> Resolves and validates <c>[module: ...]</c> attributes across all compilation units. </summary>
     private void ResolveAndValidateModuleAttributes()
@@ -38,13 +39,15 @@ internal sealed partial class DeclarationResolutionPass
                     app.GetSource());
             }
 
-            // Resolve attribute argument expressions so diagnostics/types/hover work on module attributes.
-            var dummyFunc = context.FunctionSymbols.FirstOrDefault();
-            var ownerHandle = dummyFunc is not null ? ResolutionContext.GetHandle(dummyFunc) : default;
+            // Resolve attribute argument expressions so diagnostics/types/hover work even in types-only modules (zero functions).
+            var dummyOwner = context.FunctionSymbols.FirstOrDefault() is { } df
+                ? ResolutionContext.GetHandle(df)
+                : context.TypeSymbols.FirstOrDefault() is { } dt
+                    ? ResolutionContext.GetHandle(dt)
+                    : default;
             foreach (var arg in app.Arguments)
             {
-                if (dummyFunc is not null)
-                    ResolveExpression(arg, scope, ownerHandle);
+                ResolveExpression(arg, scope, dummyOwner);
             }
         }
     }

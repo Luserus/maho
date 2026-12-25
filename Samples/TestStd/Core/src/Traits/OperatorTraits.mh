@@ -6,6 +6,12 @@ public unsealed trait OwningDeref<TReturn>
     func OwningDeref(this mut&) -> TReturn;
 }
 
+public unsealed trait ImplicitCast<TTarget>
+{
+    [OperatorFunction("ImplicitCast")]
+    func ImplicitCast(this&) -> TTarget;
+}
+
 public unsealed trait ExplicitCast<TTarget>
 {
     [OperatorFunction("ExplicitCast")]

@@ -91,7 +91,7 @@ public sealed class CommandLineTests
             File.WriteAllText(sourceFile, "let x = 1;");
 
             string diagFile = Path.Combine(tempDir, "diag.json");
-            CommandLine.Run(["--diagnostics", "json", "-o", diagFile, sourceFile]);
+            CommandLine.Run(["--diagnostics=json", "-o", diagFile, sourceFile]);
 
             Assert.True(File.Exists(diagFile));
             string json = File.ReadAllText(diagFile);
@@ -118,7 +118,7 @@ public sealed class CommandLineTests
             try
             {
                 Console.SetError(sw);
-                int exitCode = CommandLine.Run(["--color", "never", sourceFile]);
+                int exitCode = CommandLine.Run(["--color=never", sourceFile]);
                 Assert.Equal(1, exitCode);
                 string output = sw.ToString();
                 Assert.Contains("compilation failed due to 1 error", output);
@@ -151,7 +151,7 @@ public sealed class CommandLineTests
             try
             {
                 Console.SetError(sw);
-                int exitCode = CommandLine.Run(["--color", "always", sourceFile]);
+                int exitCode = CommandLine.Run(["--color=always", sourceFile]);
                 Assert.Equal(1, exitCode);
                 string output = sw.ToString();
                 Assert.Contains("compilation \u001b[31;1mfailed\u001b[0m due to 1 error", output);
@@ -182,7 +182,7 @@ public sealed class CommandLineTests
             try
             {
                 Console.SetError(sw);
-                int exitCode = CommandLine.Run(["--color", "never", sourceFile]);
+                int exitCode = CommandLine.Run(["--color=never", sourceFile]);
                 Assert.Equal(1, exitCode);
                 string output = sw.ToString();
                 Assert.Contains("compilation failed due to 2 errors", output);
@@ -261,7 +261,7 @@ public sealed class CommandLineTests
             using var sw = new StringWriter();
             Console.SetError(sw);
 
-            int exitCode = CommandLine.Run(["--diagnostic-paths", "project", "SubDir"]);
+            int exitCode = CommandLine.Run(["--diagnostic-paths=project", "SubDir"]);
             string output = sw.ToString();
 
             // Should be relative to project root (Program.mh), NOT SubDir/Program.mh
@@ -299,7 +299,7 @@ public sealed class CommandLineTests
             using var sw = new StringWriter();
             Console.SetError(sw);
 
-            int exitCode = CommandLine.Run(["--diagnostic-paths", "full", Path.Combine("SubDir", "Program.mh")]);
+            int exitCode = CommandLine.Run(["--diagnostic-paths=full", Path.Combine("SubDir", "Program.mh")]);
             string output = sw.ToString();
 
             Assert.Contains(Path.GetFullPath(sourceFile), output);
@@ -552,7 +552,7 @@ public sealed class CommandLineTests
             try
             {
                 Console.SetError(sw);
-                int exitCode = CommandLine.Run(["--color", "never", sourceFile]);
+                int exitCode = CommandLine.Run(["--color=never", sourceFile]);
                 Assert.Equal(1, exitCode);
                 string output = sw.ToString();
                 Assert.Contains("error [MH0530]", output);
@@ -594,7 +594,7 @@ public sealed class CommandLineTests
             try
             {
                 Console.SetError(sw);
-                int exitCode = CommandLine.Run(["--color", "never", sourceFile]);
+                int exitCode = CommandLine.Run(["--color=never", sourceFile]);
                 Assert.Equal(1, exitCode);
                 string output = sw.ToString();
                 Assert.Contains("└── from this macro invocation", output);
@@ -736,29 +736,21 @@ public sealed class CommandLineTests
     }
 
     [Fact]
-    public void CommandLine_EmitIlFlag_ExplicitlyFailsWithMH9000()
+    public void CommandLine_EmitIlFlag_WritesEilToOutputDirectory()
     {
         string tempDir = Path.Combine(Path.GetTempPath(), "Maho_CliEmitIl_" + Guid.NewGuid().ToString("N"));
+        string outDir = Path.Combine(tempDir, "out");
         Directory.CreateDirectory(tempDir);
         try
         {
             string sourceFile = Path.Combine(tempDir, "Program.mh");
             File.WriteAllText(sourceFile, "public struct Widget;");
 
-            using var sw = new StringWriter();
-            var originalError = Console.Error;
-            try
-            {
-                Console.SetError(sw);
-                int exitCode = CommandLine.Run(["--emit-il", sourceFile]);
-                Assert.Equal(1, exitCode);
-                string output = sw.ToString();
-                Assert.Contains("MH9000", output);
-            }
-            finally
-            {
-                Console.SetError(originalError);
-            }
+            int exitCode = CommandLine.Run(["--emit-il", "-o", outDir, sourceFile]);
+            Assert.Equal(0, exitCode);
+            string eilPath = Directory.GetFiles(outDir, "*.eil").Single();
+            string text = File.ReadAllText(eilPath);
+            Assert.Contains("; Eisho IL (.eil)", text);
         }
         finally
         {
@@ -781,7 +773,7 @@ public sealed class CommandLineTests
             try
             {
                 Console.SetError(sw);
-                int exitCode = CommandLine.Run(["--color", "never", scriptFile]);
+                int exitCode = CommandLine.Run(["--color=never", scriptFile]);
                 Assert.Equal(1, exitCode);
                 string output = sw.ToString();
                 Assert.Contains("error [MH0530]", output);
@@ -813,7 +805,7 @@ public sealed class CommandLineTests
             try
             {
                 Console.SetError(sw);
-                int exitCode = CommandLine.Run(["--check", "--pattern", "*.custom", tempDir]);
+                int exitCode = CommandLine.Run(["--check", "--pattern=*.custom", tempDir]);
                 Assert.Equal(0, exitCode);
             }
             finally
@@ -904,7 +896,7 @@ public sealed class CommandLineTests
             try
             {
                 Console.SetError(sw);
-                int exitCode = CommandLine.Run(["--check", "--color", "never", "--alias", "MyFoo=Lib.Foo", sourceA, sourceB]);
+                int exitCode = CommandLine.Run(["--check", "--color=never", "--alias=MyFoo=Lib.Foo", sourceA, sourceB]);
                 Assert.Equal(0, exitCode);
                 string output = sw.ToString();
                 Assert.Empty(output);
@@ -931,11 +923,31 @@ public sealed class CommandLineTests
             Console.SetOut(sw);
             int exitCode = CommandLine.Run(["-h"]);
             Assert.Equal(0, exitCode);
-            Assert.Contains("--watch <path>", sw.ToString());
+            Assert.Contains("--watch=<path>", sw.ToString());
         }
         finally
         {
             Console.SetOut(originalOut);
+        }
+    }
+
+    [Fact]
+    public void CommandLine_SpaceSeparatedLongOption_ReturnsEqualsSyntaxError()
+    {
+        using var sw = new StringWriter();
+        var originalError = Console.Error;
+
+        try
+        {
+            Console.SetError(sw);
+            int exitCode = CommandLine.Run(["--pattern", "*.mh", "Program.mh"]);
+            Assert.Equal(1, exitCode);
+            Assert.Contains("requires '=' syntax", sw.ToString());
+            Assert.Contains("--pattern=<value>", sw.ToString());
+        }
+        finally
+        {
+            Console.SetError(originalError);
         }
     }
 

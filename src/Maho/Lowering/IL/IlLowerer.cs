@@ -1,0 +1,683 @@
+using System;
+using System.Collections.Generic;
+using EishoCodec;
+using EishoCodec.IL;
+using EishoCodec.Tables;
+using Maho.Lowering.Metadata;
+using Maho.Resolution;
+using Maho.Resolution.Ownership;
+using Maho.Syntax;
+
+namespace Maho.Lowering.IL;
+
+/// <summary>
+/// Lowers Maho functions, methods, property accessors, lambdas, and <c>ModuleInit</c> into EIL bytecode
+/// conforming to the unified non-SSA mutable-place CFG specification.
+/// </summary>
+internal sealed partial class IlLowerer
+{
+    public static void Lower(LoweringContext ctx)
+    {
+        var b = ctx.Builder;
+        var res = ctx.Resolution;
+        bool includeOpenGenerics = ctx.Options.OpenGenerics != EishoFilterScope.None;
+        var classifier = new OwnershipTypeClassifier(res);
+
+        // Materialize Std::Tuple<> TypeInst if Tuple<TElements...> exists in this compilation.
+        if (!ctx.TupleTypeDefToken.IsNull && ctx.EmptyTupleTypeInstToken.IsNull)
+        {
+            ctx.EmptyTupleTypeInstToken = GetOrCreateEmptyTupleTypeInst(ctx, ctx.TupleTypeDefToken);
+        }
+
+        // Map callable simple names to FuncDef tokens as a last-resort lookup only when ResolvedTree lacks a binding.
+        var callableByName = new Dictionary<string, MetaToken>(StringComparer.Ordinal);
+        foreach (var (tok, sym) in ctx.LoweredFunctions)
+        {
+            if (sym.Name.Text is { Length: > 0 } name)
+                callableByName.TryAdd(name, tok);
+        }
+
+        // Track open generic bodies so we can patch their offsets past ConcreteIlEnd.
+        var pendingOpenOffsets = new List<(uint BodyRowIndex, uint RelativeOffset)>();
+
+        // 1. Lower regular functions, methods, and synthetic ModuleInit.
+        foreach (var (funcTok, symbol) in ctx.LoweredFunctions)
+        {
+            if (symbol is FunctionSymbol modInitSym &&
+                modInitSym.SpecialKind == Maho.Syntax.SpecialFunctionKind.ModuleInit &&
+                modInitSym.Syntax is null)
+            {
+                LowerModuleInit(ctx, classifier, funcTok, modInitSym, callableByName, pendingOpenOffsets);
+                continue;
+            }
+
+            FunctionDeclaration? syntax = symbol switch
+            {
+                FunctionSymbol fs => fs.Syntax,
+                MethodSymbol ms => ms.Syntax,
+                _ => null
+            };
+            if (syntax is null || syntax.Body is FunctionEmptyBody)
+                continue;
+
+            bool isOpenGeneric = symbol switch
+            {
+                FunctionSymbol fs => fs.GenericParameters.Count > 0,
+                MethodSymbol ms => ms.GenericParameters.Count > 0 || IsOwnerGeneric(res, ms.Parent),
+                _ => false
+            };
+
+            if (isOpenGeneric && !includeOpenGenerics)
+                continue;
+
+            bool callModuleInit = symbol is FunctionSymbol ef &&
+                                  res.EntryPoint is { } ep &&
+                                  ResolutionContext.GetHandle(ef) == ep &&
+                                  !ctx.ModuleInitFuncToken.IsNull &&
+                                  funcTok != ctx.ModuleInitFuncToken;
+
+            LowerCallable(ctx, classifier, funcTok, symbol, syntax.Body, isOpenGeneric, callModuleInit, callableByName, pendingOpenOffsets);
+        }
+
+        // 2. Lower property getter/setter accessors linked from PropertyDef rows.
+        foreach (var (funcTok, prop, accessor, isSetter) in ctx.PropertyAccessorBodies)
+        {
+            if (accessor.Body is FunctionEmptyBody)
+                continue;
+
+            bool isOpenGeneric = prop.GenericParameters.Count > 0 || IsOwnerGeneric(res, prop.Parent);
+            if (isOpenGeneric && !includeOpenGenerics)
+                continue;
+
+            LowerPropertyAccessor(ctx, classifier, funcTok, prop, accessor, isSetter, isOpenGeneric, callableByName, pendingOpenOffsets);
+        }
+
+        // 2b. Lower synthetic static-field-only ModuleInit if MetadataLowerer created one without a FunctionSymbol.
+        if (!ctx.ModuleInitFuncToken.IsNull && ctx.ModuleInitSymbol is null)
+            LowerModuleInit(ctx, classifier, ctx.ModuleInitFuncToken, null, callableByName, pendingOpenOffsets);
+
+        // 3. Align ConcreteIlEnd and shift open-generic body offsets past ConcreteIlEnd.
+        ulong concreteIlEnd = (ulong)EishoFormat.AlignUp((int)b.Il.ConcreteLength, EishoFormat.SectionAlignment);
+        foreach (var (bodyRowIndex, relOffset) in pendingOpenOffsets)
+        {
+            var fb = b.FunctionBodies[(int)bodyRowIndex];
+            fb.IlOffset = checked((uint)concreteIlEnd + relOffset);
+            b.FunctionBodies[(int)bodyRowIndex] = fb;
+        }
+
+        if (b.ModuleDefs.Count > 0)
+        {
+            var mod = b.ModuleDefs[0];
+            mod.ConcreteIlEnd = concreteIlEnd;
+            b.ModuleDefs[0] = mod;
+        }
+
+        if (b.TypeInsts.Count > 0)
+        {
+            b.TypeInsts.SetSentinel(new TypeInstRow
+            {
+                FirstFieldInst = (uint)b.FieldInsts.Count,
+                FirstMethodInst = (uint)b.FuncInsts.Count,
+                FirstConformance = (uint)b.TraitConformances.Count,
+                FirstNestedInst = (uint)b.TypeInsts.Count
+            });
+        }
+    }
+
+    private static void LowerCallable(
+        LoweringContext ctx,
+        OwnershipTypeClassifier classifier,
+        MetaToken funcTok,
+        Symbol symbol,
+        FunctionBody fnBody,
+        bool isOpenGeneric,
+        bool callModuleInitAtEntry,
+        Dictionary<string, MetaToken> callableByName,
+        List<(uint BodyRowIndex, uint RelativeOffset)> pendingOpenOffsets)
+    {
+        var res = ctx.Resolution;
+        var b = ctx.Builder;
+
+        var parameters = symbol switch
+        {
+            FunctionSymbol fs => fs.Parameters,
+            MethodSymbol ms => ms.Parameters,
+            _ => []
+        };
+        var locals = symbol switch
+        {
+            FunctionSymbol fs => fs.LocalVariables,
+            MethodSymbol ms => ms.LocalVariables,
+            _ => []
+        };
+        var gpHandles = symbol switch
+        {
+            FunctionSymbol fs => fs.GenericParameters,
+            MethodSymbol ms => ms.GenericParameters,
+            _ => []
+        };
+
+        bool isUnsafe = symbol switch
+        {
+            FunctionSymbol fs => fs.Flags.HasFlag(FunctionFlags.Unsafe) || fs.Flags.HasFlag(FunctionFlags.UnsafeOnly),
+            MethodSymbol ms => ms.Flags.HasFlag(FunctionFlags.Unsafe) || ms.Flags.HasFlag(FunctionFlags.UnsafeOnly),
+            _ => false
+        };
+
+        var bodyFlags = isOpenGeneric ? EilBodyFlags.IsOpenGeneric : EilBodyFlags.None;
+        if (isUnsafe) bodyFlags |= EilBodyFlags.HasUnsafeOps;
+
+        var body = new EilBodyBuilder((ushort)parameters.Count, (ushort)(parameters.Count + locals.Count), bodyFlags);
+        var varSlots = new Dictionary<string, uint>(StringComparer.Ordinal);
+        var varByHandle = new Dictionary<SymbolHandle, uint>();
+        var varTypes = new Dictionary<uint, TypeRef>();
+        var constGenericIndices = new Dictionary<string, (uint Index, MetaToken TypeTok)>(StringComparer.Ordinal);
+
+        for (int i = 0; i < gpHandles.Count; i++)
+        {
+            if (res.GetGenericParameterSymbol(gpHandles[i]) is { } gp &&
+                gp.ParameterKind is Maho.Syntax.GenericParameterKind.Constant or Maho.Syntax.GenericParameterKind.Integer or Maho.Syntax.GenericParameterKind.Float)
+            {
+                var tTok = gp.ConstantType.Handle is { } ch && ctx.SymbolTokens.TryGetValue(ch, out var ct)
+                    ? ct
+                    : ctx.I32TypeToken;
+                constGenericIndices[gp.Name.Text] = ((uint)i, tTok);
+            }
+        }
+
+        // Parameters occupy $0 .. $ParamCount-1 (already live & initialized on entry to @0).
+        for (int i = 0; i < parameters.Count; i++)
+        {
+            if (res.GetParameterSymbol(parameters[i]) is { } p)
+            {
+                varSlots[p.Name.Text] = (uint)i;
+                varByHandle[parameters[i]] = (uint)i;
+                varTypes[(uint)i] = p.Type;
+            }
+        }
+
+        uint firstLocalVar = locals.Count > 0 ? (uint)b.LocalVarDefs.Count : EishoFormat.NoneIndex;
+        for (int i = 0; i < locals.Count; i++)
+        {
+            uint slot = (uint)(parameters.Count + i);
+            var localSym = locals[i];
+            varSlots[localSym.Name.Text] = slot;
+            varByHandle[ResolutionContext.GetHandle(localSym)] = slot;
+            varTypes[slot] = localSym.Type;
+
+            uint typeBlob = localSym.Type.IsResolved
+                ? MetadataLowerer.EncodeType(ctx, localSym.Type, isOpenGeneric)
+                : 0;
+            var lFlags = VarFlags.None;
+            if (localSym.Flags.HasFlag(VariableFlags.Mut)) lFlags |= VarFlags.Mut;
+            if (localSym.Flags.HasFlag(VariableFlags.Readonly)) lFlags |= VarFlags.Readonly;
+            b.LocalVarDefs.Add(new LocalVarDefRow { TypeBlob = typeBlob, Flags = lFlags });
+        }
+
+        uint entryBb = body.DefineBlock();
+        uint curBb = entryBb;
+        var state = new LowerState(ctx, classifier, body, varSlots, varByHandle, varTypes, callableByName, constGenericIndices, isOpenGeneric);
+
+        if (callModuleInitAtEntry)
+        {
+            uint initRes = state.AllocTemp(curBb);
+            body.EmitCall(curBb, EilPlace.Var(initRes), ctx.ModuleInitFuncToken, []);
+        }
+
+        for (int i = 0; i < locals.Count; i++)
+            body.EmitVarLive(curBb, (uint)(parameters.Count + i));
+
+        if (fnBody is FunctionBlockBody blockBody)
+            PredeclareLabels(state, blockBody.Locals);
+
+        state.PushScope();
+        bool terminated = LowerFunctionBody(state, ref curBb, fnBody);
+        if (!terminated && !body.IsBlockTerminated(curBb))
+        {
+            state.EmitScopeExit(curBb, popCount: 1);
+            EmitUnitReturn(state, curBb);
+        }
+        else
+        {
+            state.PopScopeOnly();
+        }
+
+        FinalizeBody(ctx, funcTok, body, firstLocalVar, isOpenGeneric, state.PendingClauses, pendingOpenOffsets);
+    }
+
+    private static void LowerPropertyAccessor(
+        LoweringContext ctx,
+        OwnershipTypeClassifier classifier,
+        MetaToken funcTok,
+        PropertySymbol prop,
+        PropertyAccessorDeclaration accessor,
+        bool isSetter,
+        bool isOpenGeneric,
+        Dictionary<string, MetaToken> callableByName,
+        List<(uint BodyRowIndex, uint RelativeOffset)> pendingOpenOffsets)
+    {
+        var b = ctx.Builder;
+        bool isStatic = prop.Flags.HasFlag(FunctionFlags.Static) ||
+                        (isSetter ? prop.SetterFlags : prop.GetterFlags).HasFlag(FunctionFlags.Static);
+        ushort paramCount = (ushort)((isStatic ? 0 : 1) + (isSetter ? 1 : 0));
+        var locals = isSetter ? prop.SetterLocalVariables : prop.GetterLocalVariables;
+
+        var body = new EilBodyBuilder(paramCount, (ushort)(paramCount + locals.Count), isOpenGeneric ? EilBodyFlags.IsOpenGeneric : EilBodyFlags.None);
+        var varSlots = new Dictionary<string, uint>(StringComparer.Ordinal);
+        var varByHandle = new Dictionary<SymbolHandle, uint>();
+        var varTypes = new Dictionary<uint, TypeRef>();
+
+        uint pIdx = 0;
+        if (!isStatic)
+        {
+            varSlots["this"] = pIdx;
+            if (prop.Parent is { } ph)
+                varTypes[pIdx] = TypeRef.Reference(TypeRef.Resolved(ph), isSetter);
+            pIdx++;
+        }
+        if (isSetter)
+        {
+            varSlots["value"] = pIdx;
+            varTypes[pIdx] = prop.Type;
+        }
+
+        uint firstLocalVar = locals.Count > 0 ? (uint)b.LocalVarDefs.Count : EishoFormat.NoneIndex;
+        for (int i = 0; i < locals.Count; i++)
+        {
+            uint slot = (uint)(paramCount + i);
+            if (ctx.Resolution.GetSymbol(locals[i]) is LocalVariableSymbol ls)
+            {
+                varSlots[ls.Name.Text] = slot;
+                varByHandle[locals[i]] = slot;
+                varTypes[slot] = ls.Type;
+                b.LocalVarDefs.Add(new LocalVarDefRow
+                {
+                    TypeBlob = ls.Type.IsResolved ? MetadataLowerer.EncodeType(ctx, ls.Type, isOpenGeneric) : 0,
+                    Flags = VarFlags.None
+                });
+            }
+            else
+            {
+                b.LocalVarDefs.Add(new LocalVarDefRow());
+            }
+        }
+
+        uint curBb = body.DefineBlock();
+        var state = new LowerState(ctx, classifier, body, varSlots, varByHandle, varTypes, callableByName, new(), isOpenGeneric);
+        for (int i = 0; i < locals.Count; i++)
+            body.EmitVarLive(curBb, (uint)(paramCount + i));
+
+        if (accessor.Body is FunctionBlockBody blk)
+            PredeclareLabels(state, blk.Locals);
+
+        state.PushScope();
+        bool terminated = LowerFunctionBody(state, ref curBb, accessor.Body);
+        if (!terminated && !body.IsBlockTerminated(curBb))
+        {
+            state.EmitScopeExit(curBb, popCount: 1);
+            EmitUnitReturn(state, curBb);
+        }
+        else
+        {
+            state.PopScopeOnly();
+        }
+
+        FinalizeBody(ctx, funcTok, body, firstLocalVar, isOpenGeneric, state.PendingClauses, pendingOpenOffsets);
+    }
+
+    private static void LowerModuleInit(
+        LoweringContext ctx,
+        OwnershipTypeClassifier classifier,
+        MetaToken funcTok,
+        FunctionSymbol? modInitSym,
+        Dictionary<string, MetaToken> callableByName,
+        List<(uint BodyRowIndex, uint RelativeOffset)> pendingOpenOffsets)
+    {
+        var res = ctx.Resolution;
+        var b = ctx.Builder;
+        IReadOnlyList<LocalVariableSymbol> locals = modInitSym?.LocalVariables ?? [];
+
+        var body = new EilBodyBuilder(0, (ushort)locals.Count, EilBodyFlags.None);
+        var varSlots = new Dictionary<string, uint>(StringComparer.Ordinal);
+        var varByHandle = new Dictionary<SymbolHandle, uint>();
+        var varTypes = new Dictionary<uint, TypeRef>();
+
+        uint firstLocalVar = locals.Count > 0 ? (uint)b.LocalVarDefs.Count : EishoFormat.NoneIndex;
+        for (int i = 0; i < locals.Count; i++)
+        {
+            uint slot = (uint)i;
+            var ls = locals[i];
+            varSlots[ls.Name.Text] = slot;
+            varByHandle[ResolutionContext.GetHandle(ls)] = slot;
+            varTypes[slot] = ls.Type;
+            b.LocalVarDefs.Add(new LocalVarDefRow
+            {
+                TypeBlob = ls.Type.IsResolved ? MetadataLowerer.EncodeType(ctx, ls.Type, isMethod: false) : 0,
+                Flags = ls.Flags.HasFlag(VariableFlags.Mut) ? VarFlags.Mut : VarFlags.None
+            });
+        }
+
+        uint curBb = body.DefineBlock();
+        var state = new LowerState(ctx, classifier, body, varSlots, varByHandle, varTypes, callableByName, new(), isOpenGeneric: false);
+        for (int i = 0; i < locals.Count; i++)
+            body.EmitVarLive(curBb, (uint)i);
+
+        state.PushScope();
+
+        // Initialize non-generic static fields with initializers (e.g., Console.stdinBacking / outBacking) in declaration order.
+        foreach (var f in res.FieldSymbols)
+        {
+            if (!f.Flags.HasFlag(VariableFlags.Static) || f.Syntax?.Declarator.Initializer is not { } fInit)
+                continue;
+            if (f.Parent is { } fp && res.GetTypeSymbol(fp) is { GenericParameters.Count: > 0 })
+                continue;
+            var fHandle = ResolutionContext.GetHandle(f);
+            if (!ctx.SymbolTokens.TryGetValue(fHandle, out var fTok))
+                continue;
+
+            var val = LowerExpr(state, ref curBb, fInit.Initializer);
+            if (body.IsBlockTerminated(curBb))
+                break;
+
+            // Wrap concrete reference into dyn Trait fat pointer when a static field has trait-ref type (e.g., Writer mut& = Console.Stdout).
+            if (TryUnwrapTraitTarget(res, f.Type, out var traitHandle) &&
+                TryResolveConcreteTypeOfExpr(res, fInit.Initializer, out var concreteHandle))
+            {
+                var traitTok = MetadataLowerer.GetOrCreateTypeToken(ctx, traitHandle);
+                var concreteTok = MetadataLowerer.GetOrCreateTypeToken(ctx, concreteHandle);
+                if (!traitTok.IsNull && !concreteTok.IsNull)
+                {
+                    uint dynTmp = state.AllocTemp(curBb, f.Type);
+                    body.EmitDynMake(curBb, EilPlace.Var(dynTmp), val, concreteTok, traitTok);
+                    val = EilOperand.MoveVar(dynTmp);
+                }
+            }
+            body.EmitAssignInit(curBb, EilPlace.Global(fTok), val);
+        }
+
+        // Initialize any non-const global variables with dynamic initializers next.
+        foreach (var g in res.GlobalVariableSymbols)
+        {
+            if (g.Syntax?.Declarator.Initializer is { } init &&
+                ctx.SymbolTokens.TryGetValue(ResolutionContext.GetHandle(g), out var gTok))
+            {
+                var val = LowerExpr(state, ref curBb, init.Initializer);
+                if (!body.IsBlockTerminated(curBb))
+                    body.EmitAssignInit(curBb, EilPlace.Global(gTok), val);
+            }
+        }
+
+        // Execute top-level statements from the #pragma toplevel enable compilation unit.
+        foreach (var tree in res.SyntaxTrees)
+        {
+            if (tree.Root is not CompilationUnit unit || !unit.EnablesTopLevelStatements)
+                continue;
+            foreach (var member in unit.Members)
+            {
+                if (body.IsBlockTerminated(curBb))
+                    break;
+                LowerTopLevelMember(state, ref curBb, member);
+            }
+        }
+
+        if (!body.IsBlockTerminated(curBb))
+        {
+            state.EmitScopeExit(curBb, popCount: 1);
+            EmitUnitReturn(state, curBb);
+        }
+        else
+        {
+            state.PopScopeOnly();
+        }
+
+        FinalizeBody(ctx, funcTok, body, firstLocalVar, isOpenGeneric: false, state.PendingClauses, pendingOpenOffsets);
+    }
+
+    private static bool TryUnwrapTraitTarget(ResolutionContext res, TypeRef type, out SymbolHandle traitHandle)
+    {
+        traitHandle = default;
+        var cur = type;
+        if (cur.SpecialType is ReferenceSemanticType r) cur = r.ElementType;
+        if (cur.Handle is { } h && res.GetTypeSymbol(h) is { TypeKind: Maho.Resolution.TypeKind.Trait })
+        {
+            traitHandle = h;
+            return true;
+        }
+        return false;
+    }
+
+    private static bool TryResolveConcreteTypeOfExpr(ResolutionContext res, Expression expr, out SymbolHandle concreteHandle)
+    {
+        concreteHandle = default;
+        TypeRef? ty = null;
+        if (res.ResolvedTree.TryGetReference(expr, out var rh) && res.GetFieldSymbol(rh) is { } fs)
+            ty = fs.Type;
+        if (ty is not { IsResolved: true } t)
+            return false;
+        var cur = t;
+        if (cur.SpecialType is ReferenceSemanticType r) cur = r.ElementType;
+        if (cur.Handle is { } h && res.GetTypeSymbol(h) is { TypeKind: not Maho.Resolution.TypeKind.Trait })
+        {
+            concreteHandle = h;
+            return true;
+        }
+        return false;
+    }
+
+    private static void FinalizeBody(
+        LoweringContext ctx,
+        MetaToken funcTok,
+        EilBodyBuilder body,
+        uint firstLocalVar,
+        bool isOpenGeneric,
+        List<PendingExceptionClause> pendingClauses,
+        List<(uint BodyRowIndex, uint RelativeOffset)> pendingOpenOffsets)
+    {
+        var b = ctx.Builder;
+        byte[] bytecode = body.ToBytes();
+        var (relOffset, length) = isOpenGeneric
+            ? b.Il.AppendOpenGeneric(bytecode)
+            : b.Il.AppendConcrete(bytecode);
+
+        uint firstExc = EishoFormat.NoneIndex;
+        if (pendingClauses.Count > 0)
+        {
+            firstExc = (uint)b.ExceptionClauses.Count;
+            uint[] blockOffsets = body.ComputeBlockOffsets();
+            foreach (var c in pendingClauses)
+            {
+                uint tryStart = blockOffsets[c.TryStartBb];
+                uint tryEnd = c.TryEndBb < blockOffsets.Length ? blockOffsets[c.TryEndBb] : length;
+                uint hStart = blockOffsets[c.HandlerBb];
+                uint hEnd = c.HandlerEndBb < blockOffsets.Length ? blockOffsets[c.HandlerEndBb] : length;
+                b.ExceptionClauses.Add(new ExceptionClauseRow
+                {
+                    Kind = c.Kind,
+                    TryOffset = tryStart,
+                    TryLength = tryEnd > tryStart ? tryEnd - tryStart : 0,
+                    HandlerOffset = hStart,
+                    HandlerLength = hEnd > hStart ? hEnd - hStart : 0,
+                    CatchTypeToken = c.CatchTypeToken
+                });
+            }
+        }
+
+        var fbFlags = FunctionBodyFlags.None;
+        if (isOpenGeneric) fbFlags |= FunctionBodyFlags.IsOpenGeneric;
+        if (firstExc != EishoFormat.NoneIndex) fbFlags |= FunctionBodyFlags.HasExceptionClauses;
+
+        uint bodyRowIndex = (uint)b.FunctionBodies.Count;
+        b.FunctionBodies.Add(new FunctionBodyRow
+        {
+            IlOffset = relOffset,
+            IlLength = length,
+            MaxStackOrRegs = body.TotalVarCount,
+            BodyFlags = fbFlags,
+            FirstLocalVar = firstLocalVar,
+            FirstExceptionClause = firstExc,
+            FirstLocalFunc = EishoFormat.NoneIndex,
+            FirstLocalType = EishoFormat.NoneIndex,
+            DeferredConstRow = EishoFormat.NoneIndex
+        });
+
+        if (isOpenGeneric)
+            pendingOpenOffsets.Add((bodyRowIndex, relOffset));
+
+        int funcRowIdx = (int)funcTok.Row;
+        if (funcRowIdx >= 0 && funcRowIdx < b.FuncDefs.Count)
+        {
+            var row = b.FuncDefs[funcRowIdx];
+            var updatedFlags = row.Flags | EishoCodec.FuncFlags.HasBody;
+            if (isOpenGeneric) updatedFlags |= EishoCodec.FuncFlags.IsOpenGenericBody;
+            if (body.Flags.HasFlag(EilBodyFlags.HasGcOps)) updatedFlags |= EishoCodec.FuncFlags.UsesManaged;
+            row.SetPacked(updatedFlags, row.SpecialKind, row.CallingConvention, row.KindSpecific);
+            row.BodyRow = bodyRowIndex;
+            b.FuncDefs[funcRowIdx] = row;
+        }
+    }
+
+    /// <summary>Deferred exception-clause range recorded in basic-block coordinates before byte-offset patching.</summary>
+    internal readonly record struct PendingExceptionClause(
+        ExceptionClauseKind Kind,
+        uint TryStartBb,
+        uint TryEndBb,
+        uint HandlerBb,
+        uint HandlerEndBb,
+        MetaToken CatchTypeToken);
+
+    /// <summary>Per-function mutable lowering state tracking variable slots, temps, scopes, labels, and unwind drops.</summary>
+    internal sealed class LowerState(
+        LoweringContext ctx,
+        OwnershipTypeClassifier classifier,
+        EilBodyBuilder body,
+        Dictionary<string, uint> varSlots,
+        Dictionary<SymbolHandle, uint> varByHandle,
+        Dictionary<uint, TypeRef> varTypes,
+        Dictionary<string, MetaToken> callables,
+        Dictionary<string, (uint Index, MetaToken TypeTok)> constParams,
+        bool isOpenGeneric)
+    {
+        public LoweringContext Ctx { get; } = ctx;
+        public OwnershipTypeClassifier Classifier { get; } = classifier;
+        public EilBodyBuilder Body { get; } = body;
+        public Dictionary<string, uint> VarSlots { get; } = varSlots;
+        public Dictionary<SymbolHandle, uint> VarByHandle { get; } = varByHandle;
+        public Dictionary<uint, TypeRef> VarTypes { get; } = varTypes;
+        public Dictionary<string, MetaToken> Callables { get; } = callables;
+        public Dictionary<string, (uint Index, MetaToken TypeTok)> ConstParams { get; } = constParams;
+        public bool IsOpenGeneric { get; } = isOpenGeneric;
+        public Dictionary<string, uint> Labels { get; } = new(StringComparer.Ordinal);
+        public Stack<(uint ContinueBb, uint BreakBb, int ScopeDepth)> Loops { get; } = new();
+        public List<PendingExceptionClause> PendingClauses { get; } = [];
+        public DropUnwindBuilder DropUnwind { get; } = new();
+        public List<ScopeFrame> Scopes { get; } = [];
+        public int LambdaCounter { get; set; }
+
+        /// <summary>Allocates a declared/persistent local variable slot (<c>$N</c>) and emits <c>var.live</c>.</summary>
+        public uint AllocLocal(uint bb, TypeRef? type = null)
+        {
+            uint v = Body.AddVar();
+            Body.EmitVarLive(bb, v);
+            if (type is { IsResolved: true } t)
+                VarTypes[v] = t;
+            return v;
+        }
+
+        /// <summary>Allocates an inline compiler temporary slot (<c>%N</c>) omitted from top-level <c>var</c> declarations.</summary>
+        public uint AllocTemp(uint bb, TypeRef? type = null)
+        {
+            uint v = Body.AddTemp();
+            if (type is { IsResolved: true } t)
+                VarTypes[v] = t;
+            return v;
+        }
+
+        /// <summary>Returns the existing variable slot for a symbol/name or allocates a new local slot.</summary>
+        public uint EnsureVar(uint bb, string name, SymbolHandle? handle = null, TypeRef? type = null)
+        {
+            if (handle is { } h && VarByHandle.TryGetValue(h, out uint byH))
+                return byH;
+            if (VarSlots.TryGetValue(name, out uint existing))
+                return existing;
+            uint v = AllocLocal(bb, type);
+            VarSlots[name] = v;
+            if (handle is { } nh)
+                VarByHandle[nh] = v;
+            return v;
+        }
+
+        /// <summary>Wraps <paramref name="place"/> as <c>copy</c>, <c>move</c>, or <c>copy_or_move</c> based on ownership classification.</summary>
+        public EilOperand ReadPlace(EilPlace place, TypeRef? type = null)
+        {
+            if (IsOpenGeneric)
+                return EilOperand.CopyOrMove(place);
+
+            TypeRef effective = type ?? (place.RootKind == EilPlaceRootKind.Var && VarTypes.TryGetValue(place.VarIndex, out var vt) ? vt : TypeRef.Unresolved);
+            if (effective.IsResolved && Classifier.Classify(effective) == OwnershipKind.Move)
+                return EilOperand.Move(place);
+            return EilOperand.Copy(place);
+        }
+
+        /// <summary>Pushes a new lexical scope frame for tracking borrows and drops.</summary>
+        public void PushScope() => Scopes.Add(new ScopeFrame());
+        /// <summary>Pops the top lexical scope frame without emitting drops (caller already emitted them).</summary>
+        public void PopScopeOnly() { if (Scopes.Count > 0) Scopes.RemoveAt(Scopes.Count - 1); }
+    }
+
+    private static MetaToken GetOrCreateEmptyTupleTypeInst(LoweringContext ctx, MetaToken tupleTypeDefToken)
+    {
+        var b = ctx.Builder;
+        string mangled = EilMangler.Mangle(["Std", "Tuple"], []);
+        ulong instHash = EilMangler.ComputeInstHash(mangled);
+        uint mangledOff = b.Strings.Add(mangled);
+
+        for (int i = 0; i < b.TypeInsts.Count; i++)
+        {
+            var existing = b.TypeInsts[i];
+            if (existing.InstHash == instHash &&
+                existing.GenericType == tupleTypeDefToken &&
+                existing.MangledNameStr == mangledOff)
+            {
+                return MetaToken.Make(TableId.TypeInst, (uint)i);
+            }
+        }
+
+        return b.TypeInsts.Add(new TypeInstRow
+        {
+            GenericType = tupleTypeDefToken,
+            GenericArgsBlob = 0,
+            MangledNameStr = mangledOff,
+            Flags = TypeInstFlags.IsFullySpecialized | TypeInstFlags.IsComdat | TypeInstFlags.IsCopy | TypeInstFlags.IsTriviallyDrop,
+            InstHash = instHash,
+            LayoutRow = EishoFormat.NoneIndex,
+            VTableRow = EishoFormat.NoneIndex,
+            FirstFieldInst = (uint)b.FieldInsts.Count,
+            FirstMethodInst = (uint)b.FuncInsts.Count,
+            FirstConformance = (uint)b.TraitConformances.Count,
+            FirstNestedInst = (uint)b.TypeInsts.Count
+        });
+    }
+
+    private static MetaToken GetUnitTypeToken(LoweringContext ctx)
+        => !ctx.EmptyTupleTypeInstToken.IsNull ? ctx.EmptyTupleTypeInstToken : ctx.TupleTypeDefToken;
+
+    private static bool IsOwnerGeneric(ResolutionContext res, SymbolHandle? owner)
+        => owner is { } h && (
+            res.GetTypeSymbol(h) is { GenericParameters.Count: > 0 } ||
+            res.GetExtensionSymbol(h) is { GenericParameters.Count: > 0 });
+
+    private static void EmitUnitReturn(LowerState s, uint bb)
+    {
+        var unitTok = GetUnitTypeToken(s.Ctx);
+        if (!unitTok.IsNull)
+        {
+            uint u = s.AllocTemp(bb);
+            s.Body.EmitAggStruct(bb, EilPlace.Var(u), unitTok, []);
+            s.Body.EmitRet(bb, EilOperand.MoveVar(u));
+        }
+        else
+        {
+            s.Body.EmitRet(bb, EilOperand.Constant(EilConst.Int(s.Ctx.I32TypeToken, 0)));
+        }
+    }
+}

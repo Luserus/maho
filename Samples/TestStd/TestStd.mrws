@@ -1,7 +1,7 @@
 Name: "TestStd"
 Root: true
 Version: "0.1.0"
-ToolchainVersion: "0.2"
+ToolchainVersion: "0.3"
 
 Members: [
     "Core",
@@ -11,8 +11,6 @@ Members: [
     "Collections",
     "Text",
     "IO",
-    "Macros",
-    "TestApp"
+    "Macros"
 ]
-TargetDirectory: "target"
 BinDirectory: "bin"

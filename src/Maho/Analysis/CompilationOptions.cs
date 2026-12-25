@@ -99,6 +99,9 @@ public sealed record CompilationOptions
     /// <summary> Canonical PascalCase symbolic module name (used for <c>Module::Symbol</c> resolution). </summary>
     public string? ModuleName { get; init; }
 
+    /// <summary> Optional semantic module version (inherited from <c>.mrws</c> or set in <c>.mrpr</c>), emitted into <c>ModuleDef.ModuleVersionStr</c>. </summary>
+    public string? ModuleVersion { get; init; }
+
     /// <summary> Legacy positional project reference specs. </summary>
     public IReadOnlyList<string> ReferencedProjects { get; init; } = [];
 
@@ -225,6 +228,7 @@ public sealed record CompilationOptions
         if (!string.Equals(RootDirectory, other.RootDirectory, StringComparison.Ordinal)) return true;
         if (!string.Equals(ProjectFilePath, other.ProjectFilePath, StringComparison.Ordinal)) return true;
         if (!string.Equals(ModuleName, other.ModuleName, StringComparison.Ordinal)) return true;
+        if (!string.Equals(ModuleVersion, other.ModuleVersion, StringComparison.Ordinal)) return true;
 
         if (Defines.Count != other.Defines.Count) return true;
         for (int i = 0; i < Defines.Count; i++)

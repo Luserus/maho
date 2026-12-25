@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v0.2.0)"
+        description: "Release tag (e.g. v0.3.0)"
         required: true
         type: string
 
@@ -15,7 +15,7 @@ permissions:
   contents: write
 
 jobs:
-  build-miryo:
+  build-platform:
     strategy:
       fail-fast: false
       matrix:
@@ -23,18 +23,23 @@ jobs:
           - os: ubuntu-latest
             rid: linux-x64
             ext: ""
+            archive: "tar.gz"
           - os: ubuntu-24.04-arm
             rid: linux-arm64
             ext: ""
+            archive: "tar.gz"
           - os: windows-latest
             rid: win-x64
             ext: ".exe"
+            archive: "zip"
           - os: macos-latest
             rid: osx-arm64
             ext: ""
+            archive: "tar.gz"
           - os: macos-15-intel
             rid: osx-x64
             ext: ""
+            archive: "tar.gz"
 
     runs-on: ${{ matrix.os }}
     steps:
@@ -45,56 +50,170 @@ jobs:
         with:
           dotnet-version: 11.0.x
 
-      - name: Publish single-file NativeAOT miryo (${{ matrix.rid }})
+      - name: Build and package prebuilt archives (${{ matrix.rid }})
         shell: bash
         env:
           TAG: ${{ inputs.tag || github.ref_name }}
+          RID: ${{ matrix.rid }}
+          EXT: ${{ matrix.ext }}
+          ARCHIVE: ${{ matrix.archive }}
         run: |
-          VERSION="${TAG#v}"
-          dotnet publish src/Miryo/Miryo.csproj \
-            -c Release \
-            -r ${{ matrix.rid }} \
-            -p:PublishAot=true \
-            -p:InvariantGlobalization=true \
-            -p:OptimizationPreference=Speed \
-            -p:InformationalVersion="${VERSION}" \
-            -o out/${{ matrix.rid }} \
+          set -euo pipefail
+          FRONTEND_VER="${TAG#v}"
+          LAYOUT_VER="$(echo "$FRONTEND_VER" | cut -d. -f1,2)"
+          EISHO_VER="$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' src/EishoDump/EishoDump.csproj | tr -d ' \r' | head -n 1)"
+          EISHO_VER="${EISHO_VER:-0.1.0}"
+          EISHO_LAYOUT="$(echo "$EISHO_VER" | cut -d. -f1,2)"
+
+          STAGE="stage-${RID}"
+          OUT="out-assets"
+          mkdir -p "$STAGE/miryo" \
+                   "$STAGE/maho/tools/v${LAYOUT_VER}" \
+                   "$STAGE/maho/compiler/v${LAYOUT_VER}" \
+                   "$STAGE/maho/server" \
+                   "$STAGE/eisho/tools/v${EISHO_LAYOUT}" \
+                   "$STAGE/eisho/codec/v${EISHO_LAYOUT}" \
+                   "$OUT"
+
+          AOT_ARGS=(
+            -c Release
+            -r "$RID"
+            --self-contained
+            -p:PublishAot=true
+            -p:TrimMode=full
+            -p:OptimizationPreference=Speed
+            -p:InvariantGlobalization=true
+            -p:StripSymbols=true
+            -p:UseSystemResourceKeys=true
+            -p:DebugType=None
+            -p:GenerateDependencyFile=false
             --nologo
-          cp "out/${{ matrix.rid }}/miryo${{ matrix.ext }}" "miryo-${{ matrix.rid }}${{ matrix.ext }}"
+            -v q
+          )
+
+          # 1. Miryo (miryo + miryo-update)
+          dotnet publish src/Miryo/Miryo.csproj "${AOT_ARGS[@]}" -p:InformationalVersion="$FRONTEND_VER" -o "$STAGE/miryo"
+          dotnet publish src/MiryoUpdate/MiryoUpdate.csproj "${AOT_ARGS[@]}" -p:InformationalVersion="$FRONTEND_VER" -o "$STAGE/miryo"
+          cat > "$STAGE/miryo/manifest.json" <<EOF
+          {
+            "version": "${FRONTEND_VER}",
+            "miryo": "miryo${EXT}",
+            "miryoUpdate": "miryo-update${EXT}",
+            "channel": "stable"
+          }
+          EOF
+
+          # 2. Maho frontend (mahoc, maho-server, server-manager + libraries Maho.dll, EishoCodec.dll, MahoServer.dll)
+          dotnet publish src/MahoCli/MahoCli.csproj "${AOT_ARGS[@]}" -p:InformationalVersion="$FRONTEND_VER" -o "$STAGE/maho/tools/v${LAYOUT_VER}"
+          dotnet publish src/MahoServerHost/MahoServerHost.csproj "${AOT_ARGS[@]}" -p:InformationalVersion="$FRONTEND_VER" -o "$STAGE/maho/tools/v${LAYOUT_VER}"
+          cat > "$STAGE/maho/tools/v${LAYOUT_VER}/manifest.json" <<EOF
+          {
+            "version": "${FRONTEND_VER}",
+            "targetCompilerVersion": "${LAYOUT_VER}",
+            "tools": {
+              "mahoc": "mahoc${EXT}",
+              "maho-server": "maho-server${EXT}"
+            }
+          }
+          EOF
+
+          dotnet publish src/Maho/Maho.csproj -c Release -p:DebugType=None -p:GenerateDependencyFile=false -o "$STAGE/maho/compiler/v${LAYOUT_VER}" --nologo -v q
+          cat > "$STAGE/maho/compiler/v${LAYOUT_VER}/manifest.json" <<EOF
+          {
+            "version": "${FRONTEND_VER}",
+            "assembly": "Maho.dll"
+          }
+          EOF
+
+          dotnet publish src/MahoServer/MahoServer.csproj -c Release -p:DebugType=None -p:GenerateDependencyFile=false -o "$STAGE/maho/server" --nologo -v q
+          dotnet publish src/MahoServerManager/MahoServerManager.csproj "${AOT_ARGS[@]}" -p:InformationalVersion="$FRONTEND_VER" -o "$STAGE/maho/server"
+          cat > "$STAGE/maho/server/manifest.json" <<EOF
+          {
+            "activeCompilerVersion": "${LAYOUT_VER}",
+            "installedTools": ["${LAYOUT_VER}"],
+            "installedCompilers": ["${LAYOUT_VER}"]
+          }
+          EOF
+
+          # 3. Eisho runtime (eil2llvmir, eisho-dump + EishoCodec.dll library)
+          dotnet publish src/Eil2LlvmIr/Eil2LlvmIr.csproj "${AOT_ARGS[@]}" -p:InformationalVersion="$EISHO_VER" -o "$STAGE/eisho/tools/v${EISHO_LAYOUT}"
+          dotnet publish src/EishoDump/EishoDump.csproj "${AOT_ARGS[@]}" -p:InformationalVersion="$EISHO_VER" -o "$STAGE/eisho/tools/v${EISHO_LAYOUT}"
+          cat > "$STAGE/eisho/tools/v${EISHO_LAYOUT}/manifest.json" <<EOF
+          {
+            "version": "${EISHO_VER}",
+            "tools": {
+              "eisho-dump": "eisho-dump${EXT}",
+              "eil2llvmir": "eil2llvmir${EXT}"
+            }
+          }
+          EOF
+
+          dotnet publish src/EishoCodec/EishoCodec.csproj -c Release -p:DebugType=None -p:GenerateDependencyFile=false -o "$STAGE/eisho/codec/v${EISHO_LAYOUT}" --nologo -v q
+          cat > "$STAGE/eisho/codec/v${EISHO_LAYOUT}/manifest.json" <<EOF
+          {
+            "version": "${EISHO_VER}",
+            "assembly": "EishoCodec.dll"
+          }
+          EOF
+
+          cat > "$STAGE/eisho/manifest.json" <<EOF
+          {
+            "activeVersion": "${EISHO_LAYOUT}",
+            "installedVersions": ["${EISHO_LAYOUT}"]
+          }
+          EOF
+
+          find "$STAGE" \( -name "*.pdb" -o -name "*.dbg" -o -name "*.deps.json" \) -delete 2>/dev/null || true
+
+          # Package 3 archives per RID
+          pack_dir() {
+            local src_dir="$1"
+            local out_name="$2"
+            if [ "$ARCHIVE" = "zip" ]; then
+              (cd "$STAGE" && 7z a -tzip "../${OUT}/${out_name}.zip" "$src_dir" >/dev/null 2>&1 || powershell -Command "Compress-Archive -Path '${src_dir}' -DestinationPath '../${OUT}/${out_name}.zip' -Force")
+            else
+              tar -C "$STAGE" -czf "${OUT}/${out_name}.tar.gz" "$src_dir"
+            fi
+          }
+
+          pack_dir "miryo" "miryo-${RID}"
+          pack_dir "maho"  "maho-frontend-${FRONTEND_VER}-${RID}"
+          pack_dir "eisho" "eisho-runtime-${EISHO_VER}-${RID}"
 
       - uses: actions/upload-artifact@v4
         with:
-          name: miryo-${{ matrix.rid }}
-          path: miryo-${{ matrix.rid }}${{ matrix.ext }}
+          name: release-${{ matrix.rid }}
+          path: out-assets/*
 
   publish-release:
-    needs: build-miryo
+    needs: build-platform
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
-      - name: Download built miryo binaries
+      - name: Download platform archives
         uses: actions/download-artifact@v4
         with:
           path: release-assets
           merge-multiple: true
 
-      - name: Generate config, manifest, source tarball, and SHA256SUMS
+      - name: Generate miryo.config, index.json, and SHA256SUMS.txt
         id: prep
         shell: bash
         env:
           TAG: ${{ inputs.tag || github.ref_name }}
         run: |
-          VERSION="${TAG#v}"
-          LAYOUT_VERSION="$(echo "$VERSION" | cut -d. -f1,2)"
-          mkdir -p release-assets
-          git archive --format=tar.gz --prefix="maho-${VERSION}/" -o "release-assets/maho-${VERSION}-src.tar.gz" HEAD
-          SRC_SHA=$(sha256sum "release-assets/maho-${VERSION}-src.tar.gz" | awk '{print $1}')
+          set -euo pipefail
+          FRONTEND_VER="${TAG#v}"
+          LAYOUT_VER="$(echo "$FRONTEND_VER" | cut -d. -f1,2)"
+          EISHO_VER="$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' src/EishoDump/EishoDump.csproj | tr -d ' \r' | head -n 1)"
+          EISHO_VER="${EISHO_VER:-0.1.0}"
+          EISHO_LAYOUT="$(echo "$EISHO_VER" | cut -d. -f1,2)"
 
           cat > release-assets/miryo.config <<EOF
-          # Canonical release configuration for Miryo.
+          # Canonical release configuration for Miryo (stored in ~/.miryo/miryo/miryo.config).
           [toolchain]
-          default_version = "${LAYOUT_VERSION}"
+          default_version = "${LAYOUT_VER}"
           channel = "stable"
           verify_checksums = true
           allow_colocated_tool_binaries = false
@@ -108,28 +227,29 @@ jobs:
 
           [tools]
           mahoc = [
-              "{toolchain_root}/tools/{version}/mahoc{exe_ext}",
-              "{toolchain_root}/shims/mahoc{exe_ext}",
+              "{toolchain_root}/tools/v{version}/mahoc{exe_ext}",
+              "{toolchain_root}/../shims/mahoc{exe_ext}",
               "mahoc"
           ]
           mahoc_server = [
-              "{toolchain_root}/tools/{version}/maho-server{exe_ext}",
-              "{toolchain_root}/shims/maho-server{exe_ext}",
+              "{toolchain_root}/tools/v{version}/maho-server{exe_ext}",
+              "{toolchain_root}/../shims/maho-server{exe_ext}",
               "maho-server"
           ]
           mahoc_compiler = [
-              "{toolchain_root}/compiler/{version}"
+              "{toolchain_root}/compiler/v{version}"
           ]
           server_manager = [
               "{toolchain_root}/server/server-manager{exe_ext}",
+              "{toolchain_root}/../shims/server-manager{exe_ext}",
               "server-manager"
           ]
-          il2llvmir = ["./il2llvmir", "il2llvmir"]
+          eil2llvmir = ["eil2llvmir"]
+          eisho_dump = ["eisho-dump"]
           llvm_opt = ["opt", "/usr/bin/opt"]
           llvm_clang = ["clang", "/usr/bin/clang"]
 
           [build]
-          default_target_dir = "target"
           default_bin_dir = "bin"
           use_compiler_server = true
 
@@ -141,84 +261,71 @@ jobs:
           lib_source_path = "src/Lib.mh"
           lib_source = "public struct {module_name};\n"
           workspace_template = "Name: \"{workspace_name}\"\nVersion: \"0.1.0\"\nToolchainVersion: \"{toolchain_version}\"\n\nMembers: []\n"
-          workspace_root_template = "Name: \"{workspace_name}\"\nRoot: true\nVersion: \"0.1.0\"\nToolchainVersion: \"{toolchain_version}\"\n\nMembers: []\nTargetDirectory: \"target\"\nBinDirectory: \"bin\"\n"
-          gitignore = "target/\nbin/\nobj/\n"
+          workspace_root_template = "Name: \"{workspace_name}\"\nRoot: true\nVersion: \"0.1.0\"\nToolchainVersion: \"{toolchain_version}\"\n\nMembers: []\nBinDirectory: \"bin\"\n"
+          gitignore = "bin/\nobj/\n"
           EOF
 
-          cat > release-assets/toolchain.build.json <<EOF
-          {
-            "schemaVersion": 1,
-            "name": "maho-toolchain",
-            "version": "${VERSION}",
-            "layoutVersion": "${LAYOUT_VERSION}",
-            "miryoVersion": "${VERSION}",
-            "source": {
-              "type": "tarball",
-              "url": "https://github.com/Luserus/maho/releases/download/v${VERSION}/maho-${VERSION}-src.tar.gz",
-              "sha256": "${SRC_SHA}"
-            },
-            "components": {
-              "maho-compiler": {
-                "version": "${VERSION}",
-                "checks": [{ "command": "dotnet", "args": ["--version"], "minVersion": "11.0" }],
-                "steps": [{ "command": "dotnet", "args": ["publish", "src/Maho/Maho.csproj", "-c", "{config}", "-o", "{stage}/maho/compiler/{layoutVersion}", "--nologo", "-v", "q"] }],
-                "installPath": "maho/compiler/{layoutVersion}",
-                "cleanupPatterns": ["*.pdb"],
-                "manifest": { "file": "manifest.json", "content": { "id": "maho-compiler", "version": "{version}", "layoutVersion": "{layoutVersion}", "assembly": "Maho.dll" } }
+          python3 - "$FRONTEND_VER" "$LAYOUT_VER" "$EISHO_VER" "$EISHO_LAYOUT" <<'PY'
+          import hashlib, json, os, sys
+          fver, flayout, ever, elayout = sys.argv[1:5]
+          rids = ["linux-x64", "linux-arm64", "win-x64", "osx-arm64", "osx-x64"]
+
+          def sha256(path):
+              h = hashlib.sha256()
+              with open(path, "rb") as f:
+                  for chunk in iter(lambda: f.read(65536), b""):
+                      h.update(chunk)
+              return h.hexdigest()
+
+          def artifacts_for(prefix, layout):
+              out = {}
+              for rid in rids:
+                  ext = "zip" if rid.startswith("win-") else "tar.gz"
+                  name = f"{prefix}-{rid}.{ext}"
+                  full = os.path.join("release-assets", name)
+                  if os.path.exists(full):
+                      out[rid] = {"path": name, "sha256": sha256(full), "layout": layout}
+              return out
+
+          index = {
+              "schemaVersion": 1,
+              "channels": {"stable": {"maho-frontend": fver, "miryo": fver, "eisho-runtime": ever}},
+              "packages": [
+                  {
+                      "id": "miryo",
+                      "kind": "manager",
+                      "version": fver,
+                      "layoutVersion": flayout,
+                      "artifacts": artifacts_for("miryo", "miryo"),
+                  },
+                  {
+                      "id": "maho-frontend",
+                      "kind": "frontend",
+                      "version": fver,
+                      "layoutVersion": flayout,
+                      "dependsOn": ["eisho-runtime"],
+                      "artifacts": artifacts_for(f"maho-frontend-{fver}", "maho"),
+                  },
+                  {
+                      "id": "eisho-runtime",
+                      "kind": "runtime",
+                      "version": ever,
+                      "layoutVersion": elayout,
+                      "artifacts": artifacts_for(f"eisho-runtime-{ever}", "eisho"),
+                  },
+              ],
+              "bundles": {
+                  "miryo": ["miryo"],
+                  "frontend": ["maho-frontend"],
+                  "eisho": ["eisho-runtime"],
+                  "sdk": ["maho-frontend", "eisho-runtime"],
+                  "all": ["miryo", "maho-frontend", "eisho-runtime"],
               },
-              "mahoc": {
-                "version": "${VERSION}",
-                "dependsOn": ["maho-compiler"],
-                "checks": [{ "command": "dotnet", "args": ["--version"], "minVersion": "11.0" }],
-                "steps": [{ "command": "dotnet", "args": ["publish", "src/MahoCli/MahoCli.csproj", "-c", "{config}", "-r", "{rid}", "-o", "{stage}/maho/tools/{layoutVersion}", "--nologo", "-v", "q"] }],
-                "installPath": "maho/tools/{layoutVersion}",
-                "cleanupPatterns": ["*.pdb"],
-                "shims": ["mahoc"]
-              },
-              "maho-server": {
-                "version": "${VERSION}",
-                "dependsOn": ["maho-compiler"],
-                "checks": [{ "command": "dotnet", "args": ["--version"], "minVersion": "11.0" }],
-                "steps": [{ "command": "dotnet", "args": ["publish", "src/MahoServerHost/MahoServerHost.csproj", "-c", "{config}", "-r", "{rid}", "-o", "{stage}/maho/tools/{layoutVersion}", "--nologo", "-v", "q"] }],
-                "installPath": "maho/tools/{layoutVersion}",
-                "cleanupPatterns": ["*.pdb"],
-                "shims": ["maho-server"]
-              },
-              "server-manager": {
-                "version": "${VERSION}",
-                "checks": [{ "command": "dotnet", "args": ["--version"], "minVersion": "11.0" }],
-                "steps": [{ "command": "dotnet", "args": ["publish", "src/MahoServerManager/MahoServerManager.csproj", "-c", "{config}", "-r", "{rid}", "-o", "{stage}/maho/server", "--nologo", "-v", "q"] }],
-                "installPath": "maho/server",
-                "cleanupPatterns": ["*.pdb"],
-                "manifest": { "file": "server-manager.manifest.json", "content": { "id": "server-manager", "version": "{version}", "layoutVersion": "{layoutVersion}", "executable": "server-manager{exeExt}" } }
-              },
-              "miryo-update": {
-                "version": "${VERSION}",
-                "checks": [{ "command": "dotnet", "args": ["--version"], "minVersion": "11.0" }],
-                "steps": [{ "command": "dotnet", "args": ["publish", "src/MiryoUpdate/MiryoUpdate.csproj", "-c", "{config}", "-r", "{rid}", "-o", "{stage}/miryo", "--nologo", "-v", "q"] }],
-                "installPath": "miryo",
-                "cleanupPatterns": ["*.pdb"]
-              },
-              "miryo": {
-                "version": "${VERSION}",
-                "dependsOn": ["miryo-update"],
-                "checks": [{ "command": "dotnet", "args": ["--version"], "minVersion": "11.0" }],
-                "steps": [{ "command": "dotnet", "args": ["publish", "src/Miryo/Miryo.csproj", "-c", "{config}", "-r", "{rid}", "-o", "{stage}/miryo", "--nologo", "-v", "q"] }],
-                "installPath": "miryo",
-                "cleanupPatterns": ["*.pdb"]
-              }
-            },
-            "bundles": {
-              "sdk": {
-                "components": ["maho-compiler", "mahoc", "maho-server", "server-manager"],
-                "installPath": "maho",
-                "manifest": { "file": "manifest.json", "content": { "id": "maho-sdk", "version": "{version}", "layoutVersion": "{layoutVersion}", "platform": "{rid}" } }
-              },
-              "tools": { "components": ["mahoc", "maho-server", "server-manager"] },
-              "all": { "components": ["sdk", "miryo-update", "miryo"] }
-            }
           }
-          EOF
+          with open("release-assets/index.json", "w") as f:
+              json.dump(index, f, indent=2)
+              f.write("\n")
+          PY
 
           (cd release-assets && sha256sum * > SHA256SUMS.txt)
 
@@ -235,4 +342,3 @@ jobs:
           prerelease: ${{ steps.prep.outputs.is_prerelease == 'true' }}
           files: release-assets/*
           generate_release_notes: false
-

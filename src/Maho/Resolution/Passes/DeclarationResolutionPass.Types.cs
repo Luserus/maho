@@ -231,6 +231,54 @@ internal sealed partial class DeclarationResolutionPass
     /// Resolves a <see cref="TypeSyntax"/> node into a semantic <see cref="TypeRef"/>,
     /// caching eligible results and recording the resolved type in <see cref="ResolutionContext.ResolvedTree"/>.
     /// </summary>
+    private void TryReportSimplifiedQualifiedType(QualifiedType qualified, Scope scope, SymbolHandle resolvedHandle)
+    {
+        var segments = new List<(SymbolPart Part, TypeSyntax Syntax)>();
+        var dots = new List<Token>();
+        bool Flatten(TypeSyntax node)
+        {
+            switch (node)
+            {
+                case QualifiedType qt:
+                    if (!Flatten(qt.Left)) return false;
+                    dots.Add(qt.Dot);
+                    return Flatten(qt.Right);
+                case GenericType gt:
+                    segments.Add((new SymbolPart(gt.Name, gt.GenericArguments.Count, context.GetSyntaxContext(gt)), gt));
+                    return true;
+                case SimpleType st:
+                    segments.Add((new SymbolPart(st.Name, 0, context.GetSyntaxContext(st)), st));
+                    return true;
+                default:
+                    return false;
+            }
+        }
+        if (!Flatten(qualified) || segments.Count < 2 || dots.Count != segments.Count - 1)
+            return;
+
+        var leafPart = segments[^1].Part;
+        if (!leafPart.SyntaxContext.IsRoot)
+            return;
+
+        var qualifierParts = new List<SymbolPart>(segments.Count - 1);
+        for (int i = 0; i < segments.Count - 1; i++)
+            qualifierParts.Add(segments[i].Part);
+
+        // Only simplify pure namespace prefixes (skip if the leading name already resolves as a type, e.g. Outer.Inner).
+        if (scope.GetTypeSymbols(qualifierParts[0]).Count > 0)
+            return;
+
+        if (!Scope.TryFindSimplifiedName(scope, qualifierParts, leafPart, resolvedHandle, typesOnly: true, out int dropCount, out string simplified))
+            return;
+
+        var startSpan = segments[0].Syntax.GetSpan();
+        if (startSpan is null || dropCount <= 0 || dropCount > dots.Count)
+            return;
+        var endSpan = dots[dropCount - 1].Span;
+        var redundantSpan = Maho.Text.TextSpan.FromBounds(startSpan.Value.Start, endSpan.End);
+        context.Diagnostics.ReportNameCanBeSimplified(redundantSpan, simplified, qualified.GetSource());
+    }
+
     private TypeRef ResolveType(TypeSyntax syntax, Scope scope, bool reportDiagnostics = true, bool allowInference = false, bool isUntaggedContext = false, bool isTraitBoundContext = false, bool isDynTargetContext = false, TypeRef? implicitThisTarget = null, bool isConformanceOrConstraintContext = false, AliasAllowance allowAlias = AliasAllowance.None)
     {
         bool canCache = implicitThisTarget is null && !isConformanceOrConstraintContext;
@@ -583,7 +631,11 @@ internal sealed partial class DeclarationResolutionPass
                 TypeRef target = ResolveTypeName(syntax, scope, reportDiagnostics);
 
                 if (target.Handle is { } handle)
+                {
                     context.ResolvedTree.AddReference(qualifiedGeneric, handle);
+                    if (reportDiagnostics)
+                        TryReportSimplifiedQualifiedType(qualified, scope, handle);
+                }
 
                 ResolveGenericArguments(qualifiedGeneric, target.Handle, scope);
                 CheckUntaggedUsage(target, syntax, isUntaggedContext, reportDiagnostics);
@@ -605,7 +657,11 @@ internal sealed partial class DeclarationResolutionPass
             TypeRef result = ResolveTypeName(syntax, scope, reportDiagnostics);
 
             if (result.Handle is { } rightHandle)
+            {
                 context.ResolvedTree.AddReference(qualified.Right, rightHandle);
+                if (reportDiagnostics)
+                    TryReportSimplifiedQualifiedType(qualified, scope, rightHandle);
+            }
 
             return FinalizeNonGenericType(result, syntax, isUntaggedContext, isTraitBoundContext, isDynTargetContext, implicitThisTarget, reportDiagnostics);
         }

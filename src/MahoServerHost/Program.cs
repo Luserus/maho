@@ -239,9 +239,38 @@ public static class MahoServerDaemon
 
                 CompilationCache[cacheKey] = new CachedCompilationEntry(compilation, watchGen);
 
-                var filesList = BuildFileResults(compilation);
+                var filesList = new List<CompilerServerFileResult>();
                 foreach (string errMsg in resolvedRefs.Errors)
                     filesList.Add(new CompilerServerFileResult(request.SourcePaths.Length > 0 ? request.SourcePaths[0] : cacheKey, [], errMsg, false));
+
+                bool wantsEmit = !string.IsNullOrWhiteSpace(request.EmitMetaPath) ||
+                                 !string.IsNullOrWhiteSpace(request.EmitIlPath);
+                if (wantsEmit && !compilation.HasErrors && resolvedRefs.Errors.Count == 0)
+                {
+                    try
+                    {
+                        string projName = request.ProjectName ?? compilation.ProjectName;
+                        var emitOpts = ResolveEishoEmitOptions(request.EmitOptions);
+                        bool emitIlText = !string.IsNullOrWhiteSpace(request.EmitIlPath);
+
+                        var lowered = Maho.Lowering.Lowerer.Lower(compilation, emitOpts, emitIlText);
+
+                        if (!string.IsNullOrWhiteSpace(request.EmitMetaPath))
+                            WriteEmitArtifact(request.EmitMetaPath, projName, EishoCodec.EishoFormat.MetadataExtension, lowered.MetadataBytes);
+                        if (emitIlText && lowered.IlText is not null)
+                            WriteEmitArtifact(request.EmitIlPath!, projName, EishoCodec.EishoFormat.IlExtension, Encoding.UTF8.GetBytes(lowered.IlText));
+                    }
+                    catch (Exception emitEx)
+                    {
+                        filesList.Add(new CompilerServerFileResult(
+                            request.SourcePaths.Length > 0 ? request.SourcePaths[0] : cacheKey,
+                            [],
+                            $"Failed to emit Eisho output: {emitEx.Message}",
+                            false));
+                    }
+                }
+
+                filesList.InsertRange(0, BuildFileResults(compilation));
 
                 bool cacheHit = ReferenceEquals(compilation, cachedComp) && resolvedRefs.Errors.Count == 0;
                 CompilerProfileReport? profileReport = null;
@@ -322,6 +351,125 @@ public static class MahoServerDaemon
         }
     }
 
+    /// <summary>Resolves protocol <see cref="CompilerEmitOptions"/> into <see cref="EishoCodec.EishoEmitOptions"/>.</summary>
+    private static EishoCodec.EishoEmitOptions ResolveEishoEmitOptions(CompilerEmitOptions? dto)
+    {
+        if (dto is null)
+            return EishoCodec.EishoEmitOptions.Dev;
+
+        var opts = (dto.Preset?.Trim().ToLowerInvariant()) switch
+        {
+            "minimal" => EishoCodec.EishoEmitOptions.Minimal,
+            "aot-reflect" or "aotreflect" => EishoCodec.EishoEmitOptions.AotReflect,
+            "aot-jit" or "aotjit" => EishoCodec.EishoEmitOptions.AotJit,
+            "portable" => EishoCodec.EishoEmitOptions.Portable,
+            "dev" => EishoCodec.EishoEmitOptions.Dev,
+            _ => EishoCodec.EishoEmitOptions.Dev
+        };
+
+        var emitMode = dto.EmitMode?.Trim().ToLowerInvariant() switch
+        {
+            "native" => EishoCodec.EishoEmitMode.Native,
+            "split" => EishoCodec.EishoEmitMode.Split,
+            _ => opts.EmitMode
+        };
+
+        static EishoCodec.EishoFilterScope ParseFilter(string? s, EishoCodec.EishoFilterScope fallback) =>
+            s?.Trim().ToLowerInvariant() switch
+            {
+                "none" => EishoCodec.EishoFilterScope.None,
+                "exported" => EishoCodec.EishoFilterScope.Exported,
+                "all" => EishoCodec.EishoFilterScope.All,
+                _ => fallback
+            };
+
+        var visibility = dto.Visibility?.Trim().ToLowerInvariant() switch
+        {
+            "public" => EishoCodec.EishoVisibilityScope.Public,
+            "exported" => EishoCodec.EishoVisibilityScope.Exported,
+            "all" => EishoCodec.EishoVisibilityScope.All,
+            _ => opts.Visibility
+        };
+
+        var attrs = dto.Attributes?.Trim().ToLowerInvariant() switch
+        {
+            "none" => EishoCodec.EishoAttributeScope.None,
+            "runtime" => EishoCodec.EishoAttributeScope.Runtime,
+            "all" => EishoCodec.EishoAttributeScope.All,
+            _ => opts.Attributes
+        };
+
+        var debug = dto.DebugLevel?.Trim().ToLowerInvariant() switch
+        {
+            "none" => EishoCodec.EishoDebugLevel.None,
+            "lines" => EishoCodec.EishoDebugLevel.Lines,
+            "full" => EishoCodec.EishoDebugLevel.Full,
+            _ => opts.DebugLevel
+        };
+
+        var compression = dto.Compression?.Trim().ToLowerInvariant() switch
+        {
+            "none" => EishoCodec.EishoCompression.None,
+            "lz4" => EishoCodec.EishoCompression.Lz4,
+            "zstd" => EishoCodec.EishoCompression.Zstd,
+            _ => opts.Compression
+        };
+
+        bool embedIl = dto.EmbedIl ?? opts.EmbedIl;
+        return opts with
+        {
+            EmitMode = emitMode,
+            EmbedMeta = (dto.EmbedMeta ?? opts.EmbedMeta) || embedIl,
+            EmbedIl = embedIl,
+            EmbedDebug = dto.EmbedDebug ?? opts.EmbedDebug,
+            SplitDebug = dto.SplitDebug ?? opts.SplitDebug,
+            SplitExtensions = dto.SplitExtensions ?? opts.SplitExtensions,
+            IncludeNamespaceIndex = dto.IncludeNamespaceIndex ?? opts.IncludeNamespaceIndex,
+            IncludeLinearizedBases = dto.IncludeLinearizedBases ?? opts.IncludeLinearizedBases,
+            IncludeTypeLayouts = dto.IncludeTypeLayouts ?? opts.IncludeTypeLayouts,
+            IncludeFieldLayouts = dto.IncludeFieldLayouts ?? opts.IncludeFieldLayouts,
+            IncludeVTables = dto.IncludeVTables ?? opts.IncludeVTables,
+            IncludeOwnershipSummaries = dto.IncludeOwnershipSummaries ?? opts.IncludeOwnershipSummaries,
+            Monomorphs = ParseFilter(dto.Monomorphs, opts.Monomorphs),
+            OpenGenerics = ParseFilter(dto.OpenGenerics, opts.OpenGenerics),
+            Visibility = visibility,
+            IncludeParamNames = dto.IncludeParamNames ?? opts.IncludeParamNames,
+            MangledNames = ParseFilter(dto.MangledNames, opts.MangledNames),
+            Attributes = attrs,
+            IncludeIntrinsics = dto.IncludeIntrinsics ?? opts.IncludeIntrinsics,
+            ConstValues = ParseFilter(dto.ConstValues, opts.ConstValues),
+            DebugLevel = debug,
+            Compression = compression,
+            Deterministic = dto.Deterministic ?? opts.Deterministic
+        };
+    }
+
+    private static void WriteEmitArtifact(string rawPath, string projectName, string defaultExtension, byte[] bytes)
+    {
+        string target = ResolveEmitTargetPath(rawPath, projectName, defaultExtension);
+        string? dir = Path.GetDirectoryName(target);
+        if (!string.IsNullOrEmpty(dir))
+            Directory.CreateDirectory(dir);
+        File.WriteAllBytes(target, bytes);
+    }
+
+    private static string ResolveEmitTargetPath(string rawPath, string projectName, string defaultExtension)
+    {
+        string full = Path.GetFullPath(rawPath);
+        bool looksLikeDir = Directory.Exists(full)
+            || rawPath.EndsWith(Path.DirectorySeparatorChar)
+            || rawPath.EndsWith(Path.AltDirectorySeparatorChar)
+            || rawPath is "." or ".."
+            || string.IsNullOrEmpty(Path.GetExtension(full));
+
+        if (looksLikeDir)
+        {
+            string safeName = string.IsNullOrWhiteSpace(projectName) ? "module" : projectName;
+            return Path.Combine(full, safeName + defaultExtension);
+        }
+        return full;
+    }
+
     /// <summary>Converts wire <see cref="CompilerOptions"/> and module identity into compiler-internal <see cref="CompilationOptions"/>.</summary>
     private static CompilationOptions BuildCompilationOptions(CompilerOptions opts, string? moduleName) => new()
     {
@@ -340,6 +488,7 @@ public static class MahoServerDaemon
         TargetArch = ParseTargetArch(opts.TargetArch),
         RootDirectory = opts.RootDirectory,
         ModuleName = string.IsNullOrWhiteSpace(moduleName) ? null : moduleName,
+        ModuleVersion = string.IsNullOrWhiteSpace(opts.ModuleVersion) ? null : opts.ModuleVersion,
         ReferencedProjects = opts.ReferencedProjects,
         GlobalAliases = opts.GlobalAliases,
         ProjectFilePath = opts.ProjectFilePath,
@@ -711,22 +860,42 @@ public static class MahoServerDaemon
         {
             switch (args[i])
             {
-                case "--pipe" when i + 1 < args.Length:
-                    pipeName = args[++i];
+                case "--pipe" or "--version" or "--idle-timeout":
+                    useColors = ShouldUseColors(colorMode);
+                    Console.Error.WriteLine($"{FormatError("error", useColors)}: option '{args[i]}' requires '=' syntax (use {args[i]}=<value>).");
+                    return false;
+                case string p when p.StartsWith("--pipe=", StringComparison.OrdinalIgnoreCase):
+                    pipeName = p[(p.IndexOf('=') + 1)..];
+                    if (string.IsNullOrEmpty(pipeName))
+                    {
+                        useColors = ShouldUseColors(colorMode);
+                        Console.Error.WriteLine($"{FormatError("error", useColors)}: missing value for --pipe=.");
+                        return false;
+                    }
                     break;
-                case "--version" when i + 1 < args.Length:
-                    version = args[++i];
+                case string v when v.StartsWith("--version=", StringComparison.OrdinalIgnoreCase):
+                    version = v[(v.IndexOf('=') + 1)..];
+                    if (string.IsNullOrEmpty(version))
+                    {
+                        useColors = ShouldUseColors(colorMode);
+                        Console.Error.WriteLine($"{FormatError("error", useColors)}: missing value for --version=.");
+                        return false;
+                    }
                     break;
-                case "--idle-timeout" when i + 1 < args.Length && int.TryParse(args[++i], out int seconds) && seconds >= 0:
+                case string t when t.StartsWith("--idle-timeout=", StringComparison.OrdinalIgnoreCase):
+                    string timeoutStr = t[(t.IndexOf('=') + 1)..];
+                    if (!int.TryParse(timeoutStr, out int seconds) || seconds < 0)
+                    {
+                        useColors = ShouldUseColors(colorMode);
+                        Console.Error.WriteLine($"{FormatError("error", useColors)}: invalid value '{timeoutStr}' for --idle-timeout= (expected non-negative integer seconds).");
+                        return false;
+                    }
                     oneShot = seconds == 0;
                     idleTimeout = oneShot ? null : TimeSpan.FromSeconds(seconds);
                     break;
                 case "--no-timeout":
                     idleTimeout = null;
                     oneShot = false;
-                    break;
-                case "--color" when i + 1 < args.Length && !args[i + 1].StartsWith('-'):
-                    colorMode = args[++i].ToLowerInvariant();
                     break;
                 case "--color":
                     colorMode = "always";
@@ -736,7 +905,7 @@ public static class MahoServerDaemon
                     break;
                 default:
                     useColors = ShouldUseColors(colorMode);
-                    Console.Error.WriteLine($"{FormatError("error", useColors)}: invalid arguments. Usage: maho-server --pipe <name> [--version <major.minor>] [--idle-timeout <seconds>|--no-timeout] [--color <mode>]");
+                    Console.Error.WriteLine($"{FormatError("error", useColors)}: invalid arguments. Usage: maho-server --pipe=<name> [--version=<major.minor>] [--idle-timeout=<seconds>|--no-timeout] [--color[=<mode>]]");
                     return false;
             }
         }

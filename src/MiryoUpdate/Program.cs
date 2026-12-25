@@ -41,20 +41,20 @@ internal static class Program
         {
             switch (args[i])
             {
-                case "--pipe-handle" when i + 1 < args.Length:
-                    pipeHandle = args[++i];
+                case "--pipe-handle" or "--target" or "--source" or "--version":
+                    Console.Error.WriteLine($"{FormatError("error", ShouldUseColors(colorMode))}: option '{args[i]}' requires '=' syntax (use {args[i]}=<value>).");
+                    return 1;
+                case string ph when ph.StartsWith("--pipe-handle=", StringComparison.OrdinalIgnoreCase):
+                    pipeHandle = ph[(ph.IndexOf('=') + 1)..];
                     break;
-                case "--target" when i + 1 < args.Length:
-                    targetPath = args[++i];
+                case string tgt when tgt.StartsWith("--target=", StringComparison.OrdinalIgnoreCase):
+                    targetPath = tgt[(tgt.IndexOf('=') + 1)..];
                     break;
-                case "--source" when i + 1 < args.Length:
-                    sourcePath = args[++i];
+                case string src when src.StartsWith("--source=", StringComparison.OrdinalIgnoreCase):
+                    sourcePath = src[(src.IndexOf('=') + 1)..];
                     break;
-                case "--version" when i + 1 < args.Length:
-                    newVersion = args[++i];
-                    break;
-                case "--color" when i + 1 < args.Length && !args[i + 1].StartsWith('-'):
-                    colorMode = args[++i].ToLowerInvariant();
+                case string ver when ver.StartsWith("--version=", StringComparison.OrdinalIgnoreCase):
+                    newVersion = ver[(ver.IndexOf('=') + 1)..];
                     break;
                 case "--color":
                     colorMode = "always";
@@ -62,6 +62,9 @@ internal static class Program
                 case string c when c.StartsWith("--color=", StringComparison.OrdinalIgnoreCase):
                     colorMode = c[(c.IndexOf('=') + 1)..].ToLowerInvariant();
                     break;
+                default:
+                    Console.Error.WriteLine($"{FormatError("error", ShouldUseColors(colorMode))}: unknown option '{args[i]}' for miryo-update.");
+                    return 1;
             }
         }
 

@@ -31,13 +31,14 @@ public sealed class MahoProject
     public string? Optimization { get; }
     public string? TargetOS { get; }
     public string? TargetArch { get; }
-    public string? TargetDirectory { get; }
     public string? BinDirectory { get; }
     public IReadOnlyList<string> Defines { get; }
     public IReadOnlyList<string> CompilerArgs { get; }
     public IReadOnlyList<string> ProjectsReferenced { get; }
     public IReadOnlyList<ProjectReferenceEntry> References { get; }
     public IReadOnlyDictionary<string, string> GlobalAliases { get; }
+    public MiryoEmitConfiguration EmitConfiguration { get; }
+    public MiryoResolvedEmitOptions EmitOptions { get; }
     public string? OwningWorkspaceName { get; }
     public string? OwningWorkspaceBreadcrumb { get; }
 
@@ -63,7 +64,6 @@ public sealed class MahoProject
         MahoOutputType? outputType = null,
         bool warningsAsErrors = false,
         string? optimization = null,
-        string? targetDirectory = null,
         string? binDirectory = null,
         IReadOnlyList<string>? defines = null,
         IReadOnlyList<string>? compilerArgs = null,
@@ -72,7 +72,8 @@ public sealed class MahoProject
         string? owningWorkspaceBreadcrumb = null,
         bool allowManaged = true,
         string? targetOS = null,
-        string? targetArch = null)
+        string? targetArch = null,
+        MiryoEmitConfiguration? emitConfiguration = null)
     {
         ProjectName = !string.IsNullOrWhiteSpace(configuration.Name) ? configuration.Name! : projectName;
         ModuleName = NormalizeModuleIdentifier(moduleName ?? configuration.ModuleName ?? ProjectName);
@@ -94,13 +95,14 @@ public sealed class MahoProject
         Optimization = optimization ?? configuration.Optimization;
         TargetOS = targetOS ?? configuration.TargetOS;
         TargetArch = targetArch ?? configuration.TargetArch;
-        TargetDirectory = targetDirectory ?? configuration.TargetDirectory;
         BinDirectory = binDirectory ?? configuration.BinDirectory;
         Defines = defines ?? configuration.Defines;
         CompilerArgs = compilerArgs ?? configuration.CompilerArgs;
         ProjectsReferenced = projectsReferenced;
         References = references ?? configuration.References;
         GlobalAliases = globalAliases;
+        EmitConfiguration = emitConfiguration ?? configuration.ToEmitConfiguration();
+        EmitOptions = EmitConfiguration.Resolve();
         OwningWorkspaceName = owningWorkspaceName;
         OwningWorkspaceBreadcrumb = owningWorkspaceBreadcrumb;
     }
@@ -315,15 +317,6 @@ public static class MiryoBuildSystem
         string projectDir,
         MahoProjectConfiguration? config)
     {
-        if (config?.TargetDirectory is { } targetDir && !string.IsNullOrWhiteSpace(targetDir))
-        {
-            string fullTarget = Path.IsPathRooted(targetDir)
-                ? Path.GetFullPath(targetDir)
-                : Path.GetFullPath(Path.Combine(projectDir, targetDir));
-            if (IsPathUnderDirectory(fullFilePath, fullTarget))
-                return true;
-        }
-
         if (config?.BinDirectory is { } binDir && !string.IsNullOrWhiteSpace(binDir))
         {
             string fullBin = Path.IsPathRooted(binDir)
@@ -368,8 +361,13 @@ public static class MiryoBuildSystem
         return filePath.StartsWith(normalizedDir, StringComparison.Ordinal);
     }
 
+    /// <summary> Returns whether <paramref name="extension"/> is a Miryo project manifest (<c>.mrpr</c> or legacy <c>.mhpr</c>). </summary>
+    public static bool IsProjectFileExtension(string? extension) =>
+        string.Equals(extension, ".mrpr", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(extension, ".mhpr", StringComparison.OrdinalIgnoreCase);
+
     /// <summary>
-    /// Searches a directory for a unique <c>.mhpr</c> project file.
+    /// Searches a directory for a unique <c>.mrpr</c> (or legacy <c>.mhpr</c>) project file.
     /// </summary>
     public static string? FindProjectFile(string directoryPath)
     {
@@ -377,7 +375,9 @@ public static class MiryoBuildSystem
         if (!Directory.Exists(fullDirPath))
             return null;
 
-        string[] projectFiles = Directory.GetFiles(fullDirPath, "*.mhpr");
+        string[] mrprFiles = Directory.GetFiles(fullDirPath, "*.mrpr");
+        string[] mhprFiles = Directory.GetFiles(fullDirPath, "*.mhpr");
+        string[] projectFiles = [.. mrprFiles, .. mhprFiles];
         if (projectFiles.Length == 1)
             return projectFiles[0];
 
@@ -416,9 +416,9 @@ public static class MiryoBuildSystem
     /// Loads a domain-specific <c>.mrws</c> workspace file, parsing configuration, loading members,
     /// and building the topological dependency graph.
     /// </summary>
-    public static MiryoWorkspace LoadWorkspace(string workspaceFilePath, string? customTargetDirectory = null, string? profileName = null)
+    public static MiryoWorkspace LoadWorkspace(string workspaceFilePath, string? profileName = null)
     {
-        return MiryoWorkspaceLoader.Load(workspaceFilePath, customTargetDirectory, profileName);
+        return MiryoWorkspaceLoader.Load(workspaceFilePath, profileName);
     }
 
     /// <summary>
@@ -432,7 +432,7 @@ public static class MiryoBuildSystem
             string ext = Path.GetExtension(fullPath);
             if (string.Equals(ext, ".mrws", StringComparison.OrdinalIgnoreCase))
                 return (fullPath, true);
-            if (string.Equals(ext, ".mhpr", StringComparison.OrdinalIgnoreCase))
+            if (IsProjectFileExtension(ext))
                 return (fullPath, false);
             return null;
         }
@@ -470,10 +470,6 @@ public static class MiryoBuildSystem
             ? (Path.IsPathRooted(config.EntryFile) ? config.EntryFile : Path.GetFullPath(Path.Combine(projectDir, config.EntryFile)))
             : null;
 
-        string? resolvedTarget = config.TargetDirectory is not null
-            ? (Path.IsPathRooted(config.TargetDirectory) ? Path.GetFullPath(config.TargetDirectory) : Path.GetFullPath(Path.Combine(projectDir, config.TargetDirectory)))
-            : null;
-
         string? resolvedBin = config.BinDirectory is not null
             ? (Path.IsPathRooted(config.BinDirectory) ? Path.GetFullPath(config.BinDirectory) : Path.GetFullPath(Path.Combine(projectDir, config.BinDirectory)))
             : null;
@@ -494,7 +490,6 @@ public static class MiryoBuildSystem
             outputType: config.OutputType,
             warningsAsErrors: config.WarningsAsErrors ?? false,
             optimization: config.Optimization,
-            targetDirectory: resolvedTarget,
             binDirectory: resolvedBin,
             defines: config.Defines,
             compilerArgs: config.CompilerArgs,

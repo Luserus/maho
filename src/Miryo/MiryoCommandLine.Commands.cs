@@ -52,13 +52,12 @@ public static partial class MiryoCommandLine
         List<string> mahocArgs,
         MahoProject project,
         IReadOnlyDictionary<string, string>? compiledKeysByProjectFile = null,
-        IReadOnlyDictionary<string, MahoProject>? knownProjects = null)
+        IReadOnlyDictionary<string, MahoProject>? knownProjects = null,
+        string? emitMetaPath = null,
+        string? emitIlPath = null)
     {
         if (project.EntryFile is not null)
-        {
-            mahocArgs.Add("--entry");
-            mahocArgs.Add(project.EntryFile);
-        }
+            mahocArgs.Add($"--entry={project.EntryFile}");
 
         mahocArgs.Add($"--implicit-toplevel={(project.ImplicitTopLevel ? "true" : "false")}");
         mahocArgs.Add($"--allow-managed={(project.AllowManaged ? "true" : "false")}");
@@ -69,75 +68,118 @@ public static partial class MiryoCommandLine
         if (project.WarningsAsErrors)
             mahocArgs.Add("--warnings-as-errors");
 
-        mahocArgs.Add("--output-type");
-        mahocArgs.Add(project.OutputType == MahoOutputType.Lib ? "lib" : "bin");
+        mahocArgs.Add($"--output-type={(project.OutputType == MahoOutputType.Lib ? "lib" : "bin")}");
 
         if (!string.IsNullOrWhiteSpace(project.Optimization))
-        {
-            mahocArgs.Add("--optimization");
-            mahocArgs.Add(project.Optimization);
-        }
+            mahocArgs.Add($"--optimization={project.Optimization}");
 
         if (!string.IsNullOrWhiteSpace(project.TargetOS))
-        {
-            mahocArgs.Add("--target-os");
-            mahocArgs.Add(project.TargetOS);
-        }
+            mahocArgs.Add($"--target-os={project.TargetOS}");
 
         if (!string.IsNullOrWhiteSpace(project.TargetArch))
-        {
-            mahocArgs.Add("--target-arch");
-            mahocArgs.Add(project.TargetArch);
-        }
+            mahocArgs.Add($"--target-arch={project.TargetArch}");
 
         foreach (string def in project.Defines)
         {
             if (!string.IsNullOrWhiteSpace(def))
-            {
-                mahocArgs.Add("--define");
-                mahocArgs.Add(def);
-            }
+                mahocArgs.Add($"--define={def}");
         }
 
         foreach (var (aliasName, target) in project.GlobalAliases)
-        {
-            mahocArgs.Add("--alias");
-            mahocArgs.Add($"{aliasName}={target}");
-        }
+            mahocArgs.Add($"--alias={aliasName}={target}");
 
         foreach (var refEntry in EnumerateEffectiveReferences(project))
         {
             string resolvedPath = MiryoBuildSystem.ResolveProjectReferencePath(project.ProjectDirectory, refEntry.Path);
             if (compiledKeysByProjectFile is not null && compiledKeysByProjectFile.TryGetValue(resolvedPath, out string? compKey))
             {
-                mahocArgs.Add("--reference-compilation");
-                mahocArgs.Add(new CompilerModuleReference(CompilerReferenceKind.CachedCompilation, compKey, refEntry.Alias, refEntry.Export).FormatSpec());
+                mahocArgs.Add($"--reference-compilation={new CompilerModuleReference(CompilerReferenceKind.CachedCompilation, compKey, refEntry.Alias, refEntry.Export).FormatSpec()}");
             }
-            else if (string.Equals(Path.GetExtension(resolvedPath), ".mhmeta", StringComparison.OrdinalIgnoreCase))
+            else if (string.Equals(Path.GetExtension(resolvedPath), ".mhmeta", StringComparison.OrdinalIgnoreCase) ||
+                     string.Equals(Path.GetExtension(resolvedPath), ".eim", StringComparison.OrdinalIgnoreCase))
             {
-                mahocArgs.Add("--reference");
-                mahocArgs.Add(new CompilerModuleReference(CompilerReferenceKind.NativeMetadata, resolvedPath, refEntry.Alias, refEntry.Export).FormatSpec());
+                mahocArgs.Add($"--reference={new CompilerModuleReference(CompilerReferenceKind.NativeMetadata, resolvedPath, refEntry.Alias, refEntry.Export).FormatSpec()}");
             }
             else if (string.Equals(Path.GetExtension(resolvedPath), ".mhproto", StringComparison.OrdinalIgnoreCase))
             {
-                mahocArgs.Add("--reference-protocol");
-                mahocArgs.Add(new CompilerModuleReference(CompilerReferenceKind.ProtocolMetadata, resolvedPath, refEntry.Alias, refEntry.Export).FormatSpec());
+                mahocArgs.Add($"--reference-protocol={new CompilerModuleReference(CompilerReferenceKind.ProtocolMetadata, resolvedPath, refEntry.Alias, refEntry.Export).FormatSpec()}");
             }
         }
 
         foreach (string extraArg in project.CompilerArgs)
             mahocArgs.Add(extraArg);
 
-        mahocArgs.Add("--project-name");
-        mahocArgs.Add(project.ProjectName);
-        mahocArgs.Add("--module-name");
-        mahocArgs.Add(project.ModuleName);
-        mahocArgs.Add("--project-directory");
-        mahocArgs.Add(project.ProjectDirectory);
+        AppendProjectEmitArgs(mahocArgs, project);
+
+        mahocArgs.Add($"--project-name={project.ProjectName}");
+        mahocArgs.Add($"--module-name={project.ModuleName}");
+        if (!string.IsNullOrWhiteSpace(project.Version))
+            mahocArgs.Add($"--module-version={project.Version}");
+        mahocArgs.Add($"--project-directory={project.ProjectDirectory}");
         foreach (string watchPath in CollectProjectWatchPaths(project, knownProjects))
+            mahocArgs.Add($"--watch={watchPath}");
+    }
+
+    /// <summary>Forwards explicitly configured Eisho emit/metadata/accelerator manifest options to <c>mahoc</c>.</summary>
+    private static void AppendProjectEmitArgs(List<string> mahocArgs, MahoProject project)
+    {
+        var cfg = project.EmitConfiguration;
+        if (cfg.Emit is null && cfg.Embed is null && cfg.Split is null && cfg.Debug is null && cfg.Metadata is null)
+            return;
+
+        if (cfg.Metadata?.Preset is { } preset)
         {
-            mahocArgs.Add("--watch");
-            mahocArgs.Add(watchPath);
+            string presetStr = preset switch
+            {
+                MiryoMetadataPreset.Minimal => "minimal",
+                MiryoMetadataPreset.AotReflect => "aot-reflect",
+                MiryoMetadataPreset.AotJit => "aot-jit",
+                MiryoMetadataPreset.Portable => "portable",
+                MiryoMetadataPreset.Dev => "dev",
+                _ => "dev"
+            };
+            mahocArgs.Add($"--emit-preset={presetStr}");
+        }
+
+        if (cfg.Emit is { } emit)
+            mahocArgs.Add($"--emit={emit.ToString().ToLowerInvariant()}");
+
+        var resolved = project.EmitOptions;
+        if (cfg.Embed is not null)
+        {
+            if (resolved.EmbedMeta) mahocArgs.Add("--embed-meta");
+            if (resolved.EmbedIl) mahocArgs.Add("--embed-il");
+            if (resolved.EmbedDebug) mahocArgs.Add("--embed-debug");
+        }
+        if (cfg.Split is not null)
+        {
+            if (resolved.SplitDebug) mahocArgs.Add("--split-debug");
+            if (resolved.SplitExtensions) mahocArgs.Add("--split-ext");
+        }
+        if (cfg.Debug is { } dbg)
+            mahocArgs.Add($"--debug-info={dbg.ToString().ToLowerInvariant()}");
+
+        if (cfg.Metadata is { } meta)
+        {
+            if (meta.Visibility is { } vis) mahocArgs.Add($"--meta-visibility={vis.ToString().ToLowerInvariant()}");
+            if (meta.Monomorphs is { } mono) mahocArgs.Add($"--meta-monomorphs={mono.ToString().ToLowerInvariant()}");
+            if (meta.OpenGenerics is { } openGen) mahocArgs.Add($"--meta-open-generics={openGen.ToString().ToLowerInvariant()}");
+            if (meta.Attributes is { } attrs) mahocArgs.Add($"--meta-attrs={attrs.ToString().ToLowerInvariant()}");
+            if (meta.MangledNames is { } mangled) mahocArgs.Add($"--meta-mangled-names={mangled.ToString().ToLowerInvariant()}");
+            if (meta.ConstValues is { } consts) mahocArgs.Add($"--meta-const-values={consts.ToString().ToLowerInvariant()}");
+            if (meta.Compression is { } comp) mahocArgs.Add($"--meta-compress={comp.ToString().ToLowerInvariant()}");
+            if (meta.ParamNames is { } paramNames) mahocArgs.Add($"--meta-param-names={(paramNames ? "true" : "false")}");
+            if (meta.Intrinsics is { } intrinsics) mahocArgs.Add($"--meta-intrinsics={(intrinsics ? "true" : "false")}");
+            if (meta.Deterministic is { } det) mahocArgs.Add($"--meta-deterministic={(det ? "true" : "false")}");
+            if (meta.Accelerators is { } acc)
+            {
+                if (acc.NamespaceIndex is { } ns) mahocArgs.Add($"--meta-ns-index={(ns ? "true" : "false")}");
+                if (acc.LinearizedBases is { } lb) mahocArgs.Add($"--meta-linearized-bases={(lb ? "true" : "false")}");
+                if (acc.TypeLayouts is { } tl) mahocArgs.Add($"--meta-type-layouts={(tl ? "true" : "false")}");
+                if (acc.FieldLayouts is { } fl) mahocArgs.Add($"--meta-field-layouts={(fl ? "true" : "false")}");
+                if (acc.VTables is { } vt) mahocArgs.Add($"--meta-vtables={(vt ? "true" : "false")}");
+                if (acc.OwnershipSummaries is { } os) mahocArgs.Add($"--meta-ownership={(os ? "true" : "false")}");
+            }
         }
     }
 
@@ -157,44 +199,42 @@ public static partial class MiryoCommandLine
         string? serverPath,
         string? compilerPackagePath,
         IReadOnlyDictionary<string, string>? compiledKeysByProjectFile = null,
-        IReadOnlyDictionary<string, MahoProject>? knownProjects = null)
+        IReadOnlyDictionary<string, MahoProject>? knownProjects = null,
+        string? emitMetaPath = null,
+        string? emitIlPath = null)
     {
         var compileTimer = Stopwatch.StartNew();
         long argBuildTicks = 0;
 
         var mahocArgs = new List<string>
         {
-            "--color",
-            useColors ? "always" : "never",
-            "--diagnostic-paths",
-            useRelativePaths ? "relative" : "full"
+            $"--color={(useColors ? "always" : "never")}",
+            $"--diagnostic-paths={(useRelativePaths ? "relative" : "full")}"
         };
 
         if (checkOnly)
             mahocArgs.Add("--check");
-        else if (stopAtIl)
+        else if (emitIlPath is not null || stopAtIl)
             mahocArgs.Add("--emit-il");
+
+        if (emitMetaPath is not null)
+            mahocArgs.Add("--emit-meta");
 
         if (showTimings)
             mahocArgs.Add("--profile");
 
+        string effectiveOutputDir = emitMetaPath ?? emitIlPath ?? outputDir;
         mahocArgs.Add("-o");
-        mahocArgs.Add(outputDir);
+        mahocArgs.Add(effectiveOutputDir);
 
         AppendProjectCompilerArgs(mahocArgs, project, compiledKeysByProjectFile, knownProjects);
         mahocArgs.Add("--source-paths-stdin");
 
         if (serverPath is not null)
-        {
-            mahocArgs.Add("--server-path");
-            mahocArgs.Add(serverPath);
-        }
+            mahocArgs.Add($"--server-path={serverPath}");
 
         if (compilerPackagePath is not null)
-        {
-            mahocArgs.Add("--compiler-package");
-            mahocArgs.Add(compilerPackagePath);
-        }
+            mahocArgs.Add($"--compiler-package={compilerPackagePath}");
 
         var psi = MiryoConfiguration.CreateProcessStartInfo(mahocPath, mahocArgs);
         psi.RedirectStandardInput = true;
@@ -202,8 +242,7 @@ public static partial class MiryoCommandLine
         psi.RedirectStandardError = true;
 
         string resultPipeName = $"miryo-result-{Guid.NewGuid():N}";
-        psi.ArgumentList.Add("--result-pipe");
-        psi.ArgumentList.Add(resultPipeName);
+        psi.ArgumentList.Add($"--result-pipe={resultPipeName}");
         argBuildTicks = compileTimer.Elapsed.Ticks;
 
         var stepTimer = Stopwatch.StartNew();
@@ -400,10 +439,18 @@ public static partial class MiryoCommandLine
 
         string? targetPath = null;
         string? projectArg = null;
+        string? profileArg = null;
+        string? outputDir = null;
+        bool? explicitRelease = null;
 
         for (int i = 0; i < buildArgs.Length; i++)
         {
-            if ((buildArgs[i] == "-p" || buildArgs[i] == "--project") && i + 1 < buildArgs.Length)
+            if (buildArgs[i] is "--project" or "--profile" or "--output")
+            {
+                stderr.WriteLine($"{FormatError("error", useColors)}: option '{buildArgs[i]}' requires '=' syntax (use {buildArgs[i]}=<value>).");
+                return 1;
+            }
+            if (buildArgs[i] == "-p" && i + 1 < buildArgs.Length)
             {
                 projectArg = buildArgs[i + 1];
                 i++;
@@ -412,11 +459,42 @@ public static partial class MiryoCommandLine
             {
                 projectArg = buildArgs[i][(buildArgs[i].IndexOf('=') + 1)..];
             }
+            else if (buildArgs[i].StartsWith("--profile=", StringComparison.OrdinalIgnoreCase))
+            {
+                profileArg = buildArgs[i][(buildArgs[i].IndexOf('=') + 1)..];
+            }
+            else if (buildArgs[i] == "-o" && i + 1 < buildArgs.Length)
+            {
+                outputDir = buildArgs[i + 1];
+                i++;
+            }
+            else if (buildArgs[i].StartsWith("--output=", StringComparison.OrdinalIgnoreCase))
+            {
+                outputDir = buildArgs[i][(buildArgs[i].IndexOf('=') + 1)..];
+            }
+            else if (buildArgs[i] == "--release")
+            {
+                explicitRelease = true;
+            }
+            else if (buildArgs[i] == "--debug")
+            {
+                explicitRelease = false;
+            }
             else if (!buildArgs[i].StartsWith('-') && targetPath is null)
             {
                 targetPath = buildArgs[i];
             }
         }
+
+        bool isRelease = explicitRelease ?? string.Equals(profileArg, "release", StringComparison.OrdinalIgnoreCase);
+        bool hasExplicitCliVersion = invocation is not null &&
+            (invocation.Properties.ContainsKey("v") || invocation.Properties.ContainsKey("version"));
+        string defaultRuntimeVer = hasExplicitCliVersion
+            ? invocation!.TargetVersion
+            : (toolchain?.ActiveVersion ?? ToolchainVersion);
+
+        MahoProject? runProject = null;
+        MiryoWorkspace? runWorkspace = null;
 
         targetPath ??= Directory.GetCurrentDirectory();
         if (Directory.Exists(targetPath) || File.Exists(targetPath))
@@ -427,7 +505,8 @@ public static partial class MiryoCommandLine
                 MiryoWorkspace ws;
                 try
                 {
-                    ws = MiryoBuildSystem.LoadWorkspace(wsInfo.FilePath);
+                    ws = MiryoBuildSystem.LoadWorkspace(wsInfo.FilePath, profileArg);
+                    runWorkspace = ws;
                 }
                 catch (Exception ex)
                 {
@@ -447,30 +526,123 @@ public static partial class MiryoCommandLine
                     }
                     else
                     {
-                        stderr.WriteLine($"{FormatError("error", useColors)}: workspace '{ws.Name}' contains multiple projects. Specify which project to run using '-p <project_name>'.");
-                        return 1;
+                        var binProjects = ws.Projects.Where(p => p.OutputType == MahoOutputType.Bin).ToList();
+                        if (binProjects.Count == 1)
+                        {
+                            projectArg = binProjects[0].ProjectName;
+                        }
+                        else if (binProjects.Count == 0)
+                        {
+                            stderr.WriteLine($"{FormatError("error", useColors)}: workspace '{ws.Name}' contains no executable ('OutputType: bin') projects to run.");
+                            return 1;
+                        }
+                        else
+                        {
+                            stderr.WriteLine($"{FormatError("error", useColors)}: workspace '{ws.Name}' contains multiple executable projects ({string.Join(", ", binProjects.Select(p => p.ProjectName))}). Specify which project to run using '-p <project_name>'.");
+                            return 1;
+                        }
                     }
 
                     buildArgs = [.. buildArgs, "-p", projectArg];
                 }
+
+                ws.ProjectsByName.TryGetValue(projectArg, out runProject);
+            }
+            else if (wsOrProj is { IsWorkspace: false } projInfo)
+            {
+                try
+                {
+                    runProject = MiryoBuildSystem.LoadProject(projInfo.FilePath);
+                }
+                catch (Exception ex)
+                {
+                    stderr.WriteLine($"{FormatError("error", useColors)}: failed to load project '{FormatDisplayPath(projInfo.FilePath, invocation)}': {ex.Message}");
+                    return 1;
+                }
             }
         }
 
-        int buildExit = ExecuteBuild(buildArgs, stdout, stderr, checkOnly: false, invocation: invocation, toolchain: toolchain);
+        int buildExit = ExecuteBuild(buildArgs, stdout, stderr, checkOnly: false, invocation: invocation, toolchain: toolchain, defaultVerbosity: MiryoVerbosity.None);
 
         if (buildExit != 0)
             return buildExit;
 
-        stderr.WriteLine($"{FormatError("error", useColors)}: run {FormatFailed("failed", useColors)}: Native code execution pipeline not implemented yet.");
+        if (runProject is null)
+        {
+            stderr.WriteLine($"{FormatError("error", useColors)}: run {FormatFailed("failed", useColors)}: could not locate built executable project.");
+            return 1;
+        }
 
-        return 1;
+        if (runProject.OutputType != MahoOutputType.Bin)
+        {
+            stderr.WriteLine($"{FormatError("error", useColors)}: project '{runProject.ProjectName}' is a library and cannot be executed.");
+            return 1;
+        }
+
+        string effectiveVer = hasExplicitCliVersion
+            ? invocation!.TargetVersion
+            : (runProject.ToolchainVersion is not null ? MahoPaths.NormalizeVersion(runProject.ToolchainVersion) : defaultRuntimeVer);
+        string baseBinDir = runProject.BinDirectory ?? runWorkspace?.BinDirectory ?? Path.Combine(runProject.ProjectDirectory, "bin");
+        string artifactDir = outputDir is not null
+            ? Path.GetFullPath(outputDir)
+            : Path.Combine(baseBinDir, GetBuildBinSubdir(isRelease, effectiveVer));
+        string exePath = MiryoNativeLinker.GetArtifactPath(artifactDir, runProject.ProjectName, runProject.Configuration.ArtifactName);
+
+        if (!File.Exists(exePath))
+        {
+            stderr.WriteLine($"{FormatError("error", useColors)}: run {FormatFailed("failed", useColors)}: compiled binary not found at '{FormatDisplayPath(exePath, invocation)}'.");
+            return 1;
+        }
+
+        if (invocation?.Verbosity == MiryoVerbosity.Verbose)
+            stdout.WriteLine();
+        stdout.Flush();
+
+        try
+        {
+            bool inheritStdIo = ReferenceEquals(stdout, Console.Out) && ReferenceEquals(stderr, Console.Error);
+            var psi = new ProcessStartInfo
+            {
+                FileName = exePath,
+                WorkingDirectory = Directory.GetCurrentDirectory(),
+                UseShellExecute = false,
+                RedirectStandardOutput = !inheritStdIo,
+                RedirectStandardError = !inheritStdIo
+            };
+            foreach (string rArg in runtimeArgs)
+                psi.ArgumentList.Add(rArg);
+
+            using var proc = Process.Start(psi);
+            if (proc is null)
+            {
+                stderr.WriteLine($"{FormatError("error", useColors)}: failed to start '{FormatDisplayPath(exePath, invocation)}'.");
+                return 1;
+            }
+
+            if (!inheritStdIo)
+            {
+                stdout.Write(proc.StandardOutput.ReadToEnd());
+                stderr.Write(proc.StandardError.ReadToEnd());
+                stdout.Flush();
+                stderr.Flush();
+            }
+
+            proc.WaitForExit();
+            return proc.ExitCode;
+        }
+        catch (Exception ex)
+        {
+            stderr.WriteLine($"{FormatError("error", useColors)}: failed executing '{FormatDisplayPath(exePath, invocation)}': {ex.Message}");
+            return 1;
+        }
     }
 
     /// <summary> Executes the <c>miryo test</c> command by running a check-only build for the target. </summary>
     private static int ExecuteTest(MiryoInvocation invocation, IToolchainManager toolchain, TextWriter stdout, TextWriter stderr)
     {
-        stdout.WriteLine($"Running tests with toolchain v{invocation.TargetVersion}...");
-        return ExecuteBuild(invocation.Arguments, stdout, stderr, checkOnly: true, invocation: invocation, toolchain: toolchain);
+        if (invocation.Verbosity == MiryoVerbosity.Verbose)
+            stdout.WriteLine($"Running tests with toolchain v{invocation.TargetVersion}...");
+        return ExecuteBuild(invocation.Arguments, stdout, stderr, checkOnly: true, invocation: invocation, toolchain: toolchain, defaultVerbosity: MiryoVerbosity.None);
     }
 
     /// <summary> Executes the <c>miryo ls</c> command in either stdio LSP server mode or one-shot query mode. </summary>
@@ -499,13 +671,14 @@ public static partial class MiryoCommandLine
                 case "-h" or "--help" or "help":
                     showHelp = true;
                     break;
-                case "--color" when i + 1 < invocation.Arguments.Length && !invocation.Arguments[i + 1].StartsWith('-'):
-                    i++;
+                case "--color":
                     break;
                 case string c when c.StartsWith("--color=", StringComparison.OrdinalIgnoreCase):
                     break;
-                case "--config" when i + 1 < invocation.Arguments.Length:
-                    i++;
+                case "--config":
+                    stderr.WriteLine($"{FormatError("error", useColors)}: option '--config' requires '=' syntax (use --config=<path>).");
+                    return 1;
+                case string cfg when cfg.StartsWith("--config=", StringComparison.OrdinalIgnoreCase):
                     break;
                 default:
                     if (arg.StartsWith('-'))
@@ -543,9 +716,7 @@ public static partial class MiryoCommandLine
         string version = defaultVersion;
         for (int i = 0; i < args.Length; i++)
         {
-            if (args[i] == "--version" && i + 1 < args.Length)
-                version = args[++i];
-            else if (args[i].StartsWith("--version=", StringComparison.OrdinalIgnoreCase))
+            if (args[i].StartsWith("--version=", StringComparison.OrdinalIgnoreCase))
                 version = args[i][(args[i].IndexOf('=') + 1)..];
             else if (!args[i].StartsWith('-') && filePath is null)
                 filePath = args[i];
@@ -567,17 +738,11 @@ public static partial class MiryoCommandLine
         if (serverManager is null)
             return 1;
 
-        var smArgs = new List<string> { "lsp", "--version", targetVersion };
+        var smArgs = new List<string> { "lsp", $"--version={targetVersion}" };
         if (!string.IsNullOrWhiteSpace(mahoHome))
-        {
-            smArgs.Add("--maho-home");
-            smArgs.Add(mahoHome);
-        }
+            smArgs.Add($"--maho-home={mahoHome}");
         if (!string.IsNullOrWhiteSpace(Environment.ProcessPath))
-        {
-            smArgs.Add("--context-cmd");
-            smArgs.Add(Environment.ProcessPath);
-        }
+            smArgs.Add($"--context-cmd={Environment.ProcessPath}");
 
         var psi = MiryoConfiguration.CreateProcessStartInfo(serverManager, smArgs);
         psi.UseShellExecute = false;
@@ -688,12 +853,9 @@ public static partial class MiryoCommandLine
             return 1;
         }
 
-        var smArgs = new List<string> { "query", "--version", queryVersion };
+        var smArgs = new List<string> { "query", $"--version={queryVersion}" };
         if (!string.IsNullOrWhiteSpace(mahoHome))
-        {
-            smArgs.Add("--maho-home");
-            smArgs.Add(mahoHome);
-        }
+            smArgs.Add($"--maho-home={mahoHome}");
 
         var psi = MiryoConfiguration.CreateProcessStartInfo(serverManager, smArgs);
         psi.UseShellExecute = false;
@@ -805,6 +967,7 @@ public static partial class MiryoCommandLine
         TargetArch = proj.TargetArch,
         Defines = proj.Defines,
         RootDirectory = proj.ProjectDirectory,
+        ModuleVersion = proj.Version,
         ReferencedProjects = proj.ProjectsReferenced,
         ModuleReferences = moduleRefs,
         GlobalAliases = proj.GlobalAliases,
@@ -919,7 +1082,7 @@ public static partial class MiryoCommandLine
             {
                 string resolved = MiryoBuildSystem.ResolveProjectReferencePath(current.ProjectDirectory, refEntry.Path);
                 paths.Add(resolved);
-                if (File.Exists(resolved) && string.Equals(Path.GetExtension(resolved), ".mhpr", StringComparison.OrdinalIgnoreCase))
+                if (File.Exists(resolved) && MiryoBuildSystem.IsProjectFileExtension(Path.GetExtension(resolved)))
                 {
                     if (knownProjects is not null && knownProjects.TryGetValue(resolved, out var knownDep))
                     {
@@ -984,7 +1147,7 @@ public static partial class MiryoCommandLine
         writer.WriteLine();
         writer.WriteLine("Options:");
         writer.WriteLine("  --json                           Force JSON formatted output");
-        writer.WriteLine("  --color <mode>                   Control ANSI colored output (auto, always, never)");
+        writer.WriteLine("  --color[=<mode>]                 Control ANSI colored output (auto, always, never)");
         writer.WriteLine("  -h, --help                       Show this help text");
     }
 
@@ -1008,6 +1171,7 @@ public static partial class MiryoCommandLine
         string? targetArg = null;
         var fromSources = new List<string>();
         string? destRoot = null;
+        string? eishoRootArg = null;
         string? requestedVersion = invocation.Properties.TryGetValue("v", out string? propV) ? propV : null;
         bool explicitVersion = requestedVersion is not null;
         bool versionAll = false;
@@ -1016,7 +1180,6 @@ public static partial class MiryoCommandLine
         string? configUrl = null;
         string? channelArg = null;
         bool availableOnly = false;
-        bool buildFromSource = false;
         bool noDeps = false;
         bool force = false;
         bool assumeYes = false;
@@ -1031,56 +1194,48 @@ public static partial class MiryoCommandLine
 
             switch (arg)
             {
-                case "--color" when i + 1 < invocation.Arguments.Length && !invocation.Arguments[i + 1].StartsWith('-'):
-                    colorMode = invocation.Arguments[++i].ToLowerInvariant();
-                    break;
+                case "--from" or "--repo" or "--config-url" or "--channel" or "--to" or "--dest" or "--root" or "--eisho-root" or "--version" or "--platform" or "--config":
+                    stderr.WriteLine($"{FormatError("error", ShouldUseColors(colorMode))}: option '{arg}' requires '=' syntax (use {arg}=<value>).");
+                    return 1;
                 case "--color":
                     colorMode = "always";
                     break;
                 case string c when c.StartsWith("--color=", StringComparison.OrdinalIgnoreCase):
                     colorMode = c[(c.IndexOf('=') + 1)..].ToLowerInvariant();
                     break;
-                case "--from" or "--repo" when i + 1 < invocation.Arguments.Length:
-                    foreach (string s in invocation.Arguments[++i].Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
-                        fromSources.Add(s);
-                    break;
                 case string f when f.StartsWith("--from=", StringComparison.OrdinalIgnoreCase) || f.StartsWith("--repo=", StringComparison.OrdinalIgnoreCase):
                     foreach (string s in f[(f.IndexOf('=') + 1)..].Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
                         fromSources.Add(s);
                     break;
-                case "--config-url" when i + 1 < invocation.Arguments.Length:
-                    configUrl = invocation.Arguments[++i];
-                    break;
                 case string cu when cu.StartsWith("--config-url=", StringComparison.OrdinalIgnoreCase):
                     configUrl = cu[(cu.IndexOf('=') + 1)..];
-                    break;
-                case "--channel" when i + 1 < invocation.Arguments.Length:
-                    channelArg = invocation.Arguments[++i];
                     break;
                 case string ch when ch.StartsWith("--channel=", StringComparison.OrdinalIgnoreCase):
                     channelArg = ch[(ch.IndexOf('=') + 1)..];
                     break;
-                case "--to" or "--dest" or "--root" when i + 1 < invocation.Arguments.Length:
-                    destRoot = invocation.Arguments[++i];
+                case string dst when dst.StartsWith("--to=", StringComparison.OrdinalIgnoreCase) ||
+                                     dst.StartsWith("--dest=", StringComparison.OrdinalIgnoreCase) ||
+                                     dst.StartsWith("--root=", StringComparison.OrdinalIgnoreCase):
+                    destRoot = dst[(dst.IndexOf('=') + 1)..];
                     break;
-                case "--version" when i + 1 < invocation.Arguments.Length:
-                    requestedVersion = invocation.Arguments[++i];
+                case string er when er.StartsWith("--eisho-root=", StringComparison.OrdinalIgnoreCase):
+                    eishoRootArg = er[(er.IndexOf('=') + 1)..];
+                    break;
+                case string ver when ver.StartsWith("--version=", StringComparison.OrdinalIgnoreCase):
+                    requestedVersion = ver[(ver.IndexOf('=') + 1)..];
                     explicitVersion = true;
                     break;
                 case "--version-all":
                     versionAll = true;
                     break;
-                case "--platform" when i + 1 < invocation.Arguments.Length:
-                    platformRid = invocation.Arguments[++i];
+                case string plat when plat.StartsWith("--platform=", StringComparison.OrdinalIgnoreCase):
+                    platformRid = plat[(plat.IndexOf('=') + 1)..];
                     break;
-                case "--config" when i + 1 < invocation.Arguments.Length:
-                    configPath = invocation.Arguments[++i];
+                case string cfg when cfg.StartsWith("--config=", StringComparison.OrdinalIgnoreCase):
+                    configPath = cfg[(cfg.IndexOf('=') + 1)..];
                     break;
                 case "--available":
                     availableOnly = true;
-                    break;
-                case "--build-from-source":
-                    buildFromSource = true;
                     break;
                 case "--no-deps":
                     noDeps = true;
@@ -1145,7 +1300,7 @@ public static partial class MiryoCommandLine
             stderr.WriteLine($"{FormatError("error", useColors)}: '--version-all' is only supported with 'miryo sdk update' and 'miryo sdk uninstall'.");
             return 1;
         }
-        bool isInteractive = stdin is not null || !Console.IsInputRedirected;
+        bool isInteractive = stdin is not null || (!Console.IsInputRedirected && !Console.IsOutputRedirected && ReferenceEquals(stdout, Console.Out));
         TextReader inputReader = stdin ?? Console.In;
         string? effectiveCurrentExe = !string.IsNullOrWhiteSpace(currentExeOverride)
             ? Path.GetFullPath(currentExeOverride)
@@ -1174,7 +1329,7 @@ public static partial class MiryoCommandLine
                     var repoSources = config.ResolveRepositorySources(fromSources, targetArg);
                     if (repoSources.Count == 0)
                     {
-                        stderr.WriteLine($"{FormatError("error", useColors)}: no repository URL or path configured. Pass '--from <url|path>' or configure [repositories] default_url in miryo.config.");
+                        stderr.WriteLine($"{FormatError("error", useColors)}: no repository URL or path configured. Pass '--from=<url|path>' or configure [repositories] default_url in miryo.config.");
                         return 1;
                     }
 
@@ -1257,6 +1412,7 @@ public static partial class MiryoCommandLine
                     {
                         stdout.WriteLine();
                         stdout.WriteLine("Press Enter to accept the default shown in brackets or parentheses.");
+                        stdout.WriteLine("Available bundles: sdk (frontend + eisho), frontend, eisho, all.");
                         stdout.WriteLine();
                         stdout.Write($"Component or bundle to install [{component}] (Enter for default): ");
                         stdout.Flush();
@@ -1267,47 +1423,92 @@ public static partial class MiryoCommandLine
                         stdout.WriteLine();
                     }
 
+                    bool targetsFrontend = !string.Equals(component, "eisho", StringComparison.OrdinalIgnoreCase) &&
+                                           !string.Equals(component, "eisho-runtime", StringComparison.OrdinalIgnoreCase) &&
+                                           !string.Equals(component, "eil2llvmir", StringComparison.OrdinalIgnoreCase) &&
+                                           !string.Equals(component, "eisho-dump", StringComparison.OrdinalIgnoreCase) &&
+                                           !string.Equals(component, "eisho-codec", StringComparison.OrdinalIgnoreCase);
+                    bool targetsEisho = string.Equals(component, "sdk", StringComparison.OrdinalIgnoreCase) ||
+                                        string.Equals(component, "all", StringComparison.OrdinalIgnoreCase) ||
+                                        string.Equals(component, "eisho", StringComparison.OrdinalIgnoreCase) ||
+                                        string.Equals(component, "eisho-runtime", StringComparison.OrdinalIgnoreCase) ||
+                                        string.Equals(component, "eil2llvmir", StringComparison.OrdinalIgnoreCase) ||
+                                        string.Equals(component, "eisho-dump", StringComparison.OrdinalIgnoreCase) ||
+                                        string.Equals(component, "eisho-codec", StringComparison.OrdinalIgnoreCase);
+
                     var resolvedRepos = config.ResolveRepositorySources(fromSources, component);
                     if (resolvedRepos.Count == 0)
                     {
-                        stderr.WriteLine($"{FormatError("error", useColors)}: no repository URL or path configured. Run 'miryo init' first, pass '--from <url|path>', or configure [repositories] default_url in miryo.config.");
+                        stderr.WriteLine($"{FormatError("error", useColors)}: no repository URL or path configured. Run 'miryo init' first, pass '--from=<url|path>', or configure [repositories] default_url in miryo.config.");
                         return 1;
                     }
 
-                    // 3. Resolve arbitrary SDK destination directory (interactively if omitted)
+                    // 3. Resolve unified Miryo/Maho home (default ~/.miryo) and independent Eisho home (default ~/.eisho)
                     string? destination = destRoot ?? config.ResolveConfiguredToolchainRoot();
                     if (string.IsNullOrWhiteSpace(destination))
                     {
-                        string suggested = MiryoBootstrap.GetDefaultSdkDirectory();
-                        if (isInstall && isInteractive && !assumeYes)
+                        string suggestedHome = !string.IsNullOrWhiteSpace(homeDirOverride) && !OperatingSystem.IsWindows()
+                            ? Path.Combine(homeDirOverride, ".miryo")
+                            : MiryoBootstrap.GetDefaultMiryoDirectory();
+                        if (isInstall && targetsFrontend && isInteractive && !assumeYes)
                         {
                             destination = PromptInstallDirectory(
                                 inputReader,
                                 stdout,
-                                "Maho SDK installation directory",
-                                suggested,
-                                "Maho SDK",
-                                MiryoBootstrap.HasMahoSdkLayout,
+                                "Miryo/Maho home directory (contains maho/ and shims/)",
+                                suggestedHome,
+                                "Miryo/Maho",
+                                dir => MiryoBootstrap.HasMiryoLayout(dir) || MiryoBootstrap.HasMahoSdkLayout(dir),
                                 useColors: useColors);
                         }
                         else if (isInstall && assumeYes)
                         {
-                            destination = suggested;
+                            destination = suggestedHome;
                         }
                         else
                         {
-                            destination = (ResolveEffectiveToolchain(config) as LocalToolchainManager)?.ToolchainRoot;
+                            destination = (ResolveEffectiveToolchain(config) as LocalToolchainManager)?.ToolchainRoot ?? suggestedHome;
                         }
                     }
 
                     if (string.IsNullOrWhiteSpace(destination))
                     {
-                        stderr.WriteLine($"{FormatError("error", useColors)}: no target SDK destination specified. Pass '--to <dir>' or configure toolchain_root in miryo.config.");
+                        stderr.WriteLine($"{FormatError("error", useColors)}: no target Miryo/Maho home directory specified. Pass '--to=<dir>' or configure toolchain_root in miryo.config.");
                         return 1;
                     }
 
                     string fullDestination = Path.GetFullPath(destination);
-                    bool flatSdkLayout = string.Equals(component, "sdk", StringComparison.OrdinalIgnoreCase);
+                    string fullHomeRoot = MiryoBootstrap.GetMiryoHomeRoot(fullDestination);
+                    if (string.Equals(Path.GetFileName(fullDestination.TrimEnd('/', '\\')), "maho", StringComparison.OrdinalIgnoreCase))
+                        fullHomeRoot = Path.GetDirectoryName(fullDestination.TrimEnd('/', '\\')) ?? fullDestination;
+
+                    string? eishoDestination = eishoRootArg ?? config.ResolveConfiguredEishoRoot();
+                    if (string.IsNullOrWhiteSpace(eishoDestination))
+                    {
+                        string suggestedEisho = !string.IsNullOrWhiteSpace(homeDirOverride) && !OperatingSystem.IsWindows()
+                            ? Path.Combine(homeDirOverride, ".eisho")
+                            : MiryoBootstrap.GetDefaultEishoDirectory();
+                        if (isInstall && targetsEisho && isInteractive && !assumeYes)
+                        {
+                            eishoDestination = PromptInstallDirectory(
+                                inputReader,
+                                stdout,
+                                "Eisho runtime directory (independent of Maho; contains tools/, codec/, shims/)",
+                                suggestedEisho,
+                                "Eisho",
+                                MiryoBootstrap.HasEishoLayout,
+                                useColors: useColors);
+                        }
+                        else
+                        {
+                            eishoDestination = suggestedEisho;
+                        }
+                    }
+
+                    string fullEishoRoot = Path.GetFullPath(eishoDestination ?? MiryoBootstrap.GetDefaultEishoDirectory());
+                    bool isBundleSdk = string.Equals(component, "sdk", StringComparison.OrdinalIgnoreCase) ||
+                                       string.Equals(component, "frontend", StringComparison.OrdinalIgnoreCase) ||
+                                       string.Equals(component, "all", StringComparison.OrdinalIgnoreCase);
 
                     if (isInstall && isInteractive && !assumeYes)
                         stdout.WriteLine();
@@ -1317,10 +1518,10 @@ public static partial class MiryoCommandLine
                     bool verifyChecksums = config.GetBool("toolchain", "verify_checksums", defaultValue: true);
                     if (!isInstall && versionAll)
                     {
-                        var installedVersions = EnumerateInstalledLayoutVersions(fullDestination);
+                        var installedVersions = EnumerateInstalledLayoutVersions(fullHomeRoot);
                         if (installedVersions.Count == 0)
                         {
-                            stderr.WriteLine($"{FormatError("error", useColors)}: no installed SDK versions found in '{fullDestination}'.");
+                            stderr.WriteLine($"{FormatError("error", useColors)}: no installed SDK versions found in '{fullHomeRoot}'.");
                             return 1;
                         }
 
@@ -1332,17 +1533,17 @@ public static partial class MiryoCommandLine
                             var perVerReq = new ToolchainInstallRequest(
                                 ComponentOrBundle: component,
                                 SourceUrlOrPath: resolvedRepos[0],
-                                DestinationRoot: fullDestination,
+                                DestinationRoot: fullHomeRoot,
                                 RequestedVersion: ver,
                                 PlatformRid: platformRid,
-                                ForceBuildFromSource: buildFromSource,
                                 VerifyChecksums: verifyChecksums,
                                 IncludeDependencies: !noDeps,
                                 Force: force,
                                 AdditionalSources: resolvedRepos.Skip(1).ToList(),
-                                FlatSdkLayout: flatSdkLayout,
+                                FlatSdkLayout: false,
                                 Channel: effectiveChannelName,
-                                MaxRetries: maxRetries);
+                                MaxRetries: maxRetries,
+                                EishoDestinationRoot: fullEishoRoot);
 
                             var verResult = repository.Install(perVerReq, stdout);
                             if (!verResult.Success)
@@ -1352,7 +1553,7 @@ public static partial class MiryoCommandLine
                                 continue;
                             }
 
-                            stdout.WriteLine($"Updated [{string.Join(", ", verResult.InstalledComponents)}] v{verResult.Version} in '{fullDestination}'.");
+                            stdout.WriteLine($"Updated [{string.Join(", ", verResult.InstalledComponents)}] v{verResult.Version}.");
                             if (!string.IsNullOrWhiteSpace(verResult.StagedMiryoUpdatePath))
                             {
                                 lastStagedUpdater = verResult.StagedMiryoUpdatePath;
@@ -1370,17 +1571,17 @@ public static partial class MiryoCommandLine
                     var installReq = new ToolchainInstallRequest(
                         ComponentOrBundle: component,
                         SourceUrlOrPath: resolvedRepos[0],
-                        DestinationRoot: fullDestination,
+                        DestinationRoot: fullHomeRoot,
                         RequestedVersion: requestedVersion,
                         PlatformRid: platformRid,
-                        ForceBuildFromSource: buildFromSource,
                         VerifyChecksums: verifyChecksums,
                         IncludeDependencies: !noDeps,
                         Force: force,
                         AdditionalSources: resolvedRepos.Skip(1).ToList(),
-                        FlatSdkLayout: flatSdkLayout,
+                        FlatSdkLayout: false,
                         Channel: effectiveChannelName,
-                        MaxRetries: maxRetries);
+                        MaxRetries: maxRetries,
+                        EishoDestinationRoot: fullEishoRoot);
 
                     var result = repository.Install(installReq, stdout);
                     if (!result.Success)
@@ -1389,38 +1590,76 @@ public static partial class MiryoCommandLine
                         return 1;
                     }
 
-                    stdout.WriteLine($"Installed [{string.Join(", ", result.InstalledComponents)}] v{result.Version} into '{fullDestination}'.");
+                    string installedTargets = targetsFrontend && targetsEisho
+                        ? $"Maho: '{Path.Combine(fullHomeRoot, "maho")}', Eisho: '{fullEishoRoot}'"
+                        : targetsEisho ? $"Eisho: '{fullEishoRoot}'" : $"Maho: '{Path.Combine(fullHomeRoot, "maho")}'";
+                    stdout.WriteLine($"Installed [{string.Join(", ", result.InstalledComponents)}] v{result.Version} ({installedTargets}).");
 
-                    // 4. Persist toolchain_root into existing miryo.config when installing the SDK bundle
+                    // 4. Persist toolchain_root / eisho_root into existing miryo.config
                     string targetConfigToPersist = config.ConfigFilePath ?? managedConfigPath;
-                    if (isInstall && flatSdkLayout && (config.IsLoadedFromDisk || File.Exists(targetConfigToPersist)))
+                    if (isInstall && (config.IsLoadedFromDisk || File.Exists(targetConfigToPersist)))
                     {
-                        MiryoBootstrap.PersistConfigString(targetConfigToPersist, "toolchain", "toolchain_root", fullDestination);
-                        stdout.WriteLine($"Recorded toolchain_root = \"{fullDestination}\" in '{targetConfigToPersist}'.");
+                        if (targetsFrontend && isBundleSdk)
+                        {
+                            string mahoRoot = Path.Combine(fullHomeRoot, "maho");
+                            MiryoBootstrap.PersistConfigString(targetConfigToPersist, "toolchain", "toolchain_root", mahoRoot);
+                            stdout.WriteLine($"Recorded toolchain_root = \"{mahoRoot}\" in '{targetConfigToPersist}'.");
+                        }
+                        if (targetsEisho)
+                        {
+                            MiryoBootstrap.PersistConfigString(targetConfigToPersist, "toolchain", "eisho_root", fullEishoRoot);
+                            stdout.WriteLine($"Recorded eisho_root = \"{fullEishoRoot}\" in '{targetConfigToPersist}'.");
+                        }
                     }
 
-                    // 5. Optional MAHO_HOME / shims PATH prompt (MIRYO_HOME is managed by 'miryo init')
-                    if (isInstall && (modifyPath.HasValue || (isInteractive && (assumeYes || targetArg is null || flatSdkLayout))))
+                    // 5. Optional PATH / environment updates for MIRYO_HOME (~/.miryo/shims) and EISHO_HOME (~/.eisho/shims)
+                    if (isInstall && (modifyPath.HasValue || (isInteractive && (assumeYes || targetArg is null || isBundleSdk || targetsEisho))))
                     {
                         bool shouldAsk = !modifyPath.HasValue && !assumeYes && isInteractive;
-                        bool updateMaho = modifyPath ?? assumeYes;
 
-                        if (shouldAsk)
+                        if (targetsFrontend)
                         {
-                            stdout.WriteLine();
-                            updateMaho = PromptYesNo(
-                                inputReader,
-                                stdout,
-                                $"Add Maho SDK shims '{MahoPaths.GetShimsDir(fullDestination)}' (and {MiryoBootstrap.MahoHomeEnvVar}) to PATH/environment?");
-                            stdout.WriteLine(updateMaho
-                                ? $"Selected: add '{MahoPaths.GetShimsDir(fullDestination)}' to PATH"
-                                : "Selected: skip Maho SDK PATH update");
+                            bool updateMiryo = modifyPath ?? assumeYes;
+                            string miryoShims = MahoPaths.GetShimsDir(fullHomeRoot);
+                            if (shouldAsk)
+                            {
+                                stdout.WriteLine();
+                                updateMiryo = PromptYesNo(
+                                    inputReader,
+                                    stdout,
+                                    $"Add unified Miryo/Maho shims '{miryoShims}' (and {MiryoBootstrap.MiryoHomeEnvVar}) to PATH/environment?");
+                                stdout.WriteLine(updateMiryo
+                                    ? $"Selected: add '{miryoShims}' to PATH"
+                                    : "Selected: skip Miryo/Maho PATH update");
+                            }
+
+                            if (updateMiryo)
+                                stdout.WriteLine(EnvironmentUpdater.ConfigureMiryoEnvironment(fullHomeRoot, remove: false, homeDirOverride: homeDirOverride));
+                            else if (shouldAsk)
+                                stdout.WriteLine($"To add manually:\n{EnvironmentUpdater.FormatManualInstructions(MiryoBootstrap.MiryoHomeEnvVar, fullHomeRoot, miryoShims)}");
                         }
 
-                        if (updateMaho)
-                            stdout.WriteLine(EnvironmentUpdater.ConfigureMahoSdkEnvironment(fullDestination, remove: false, homeDirOverride: homeDirOverride));
-                        else if (shouldAsk)
-                            stdout.WriteLine($"To add manually:\n{EnvironmentUpdater.FormatManualInstructions(MiryoBootstrap.MahoHomeEnvVar, fullDestination, MahoPaths.GetShimsDir(fullDestination))}");
+                        if (targetsEisho)
+                        {
+                            bool updateEisho = modifyPath ?? assumeYes;
+                            string eishoShims = MahoPaths.GetEishoShimsDir(fullEishoRoot);
+                            if (shouldAsk)
+                            {
+                                stdout.WriteLine();
+                                updateEisho = PromptYesNo(
+                                    inputReader,
+                                    stdout,
+                                    $"Add Eisho shims '{eishoShims}' (and {MiryoBootstrap.EishoHomeEnvVar}) to PATH/environment?");
+                                stdout.WriteLine(updateEisho
+                                    ? $"Selected: add '{eishoShims}' to PATH"
+                                    : "Selected: skip Eisho PATH update");
+                            }
+
+                            if (updateEisho)
+                                stdout.WriteLine(EnvironmentUpdater.ConfigureEishoEnvironment(fullEishoRoot, remove: false, homeDirOverride: homeDirOverride));
+                            else if (shouldAsk)
+                                stdout.WriteLine($"To add manually:\n{EnvironmentUpdater.FormatManualInstructions(MiryoBootstrap.EishoHomeEnvVar, fullEishoRoot, eishoShims)}");
+                        }
                     }
 
                     if (!string.IsNullOrWhiteSpace(result.StagedMiryoUpdatePath))
@@ -1433,24 +1672,41 @@ public static partial class MiryoCommandLine
             case "uninstall":
                 var uninstallToolchain = configPath is not null || destRoot is not null ? ResolveEffectiveToolchain(config) : toolchain;
                 string? uninstallRoot = destRoot ?? config.ResolveConfiguredToolchainRoot() ?? (uninstallToolchain as LocalToolchainManager)?.ToolchainRoot;
+                string uninstallEishoRoot = eishoRootArg ?? config.ResolveConfiguredEishoRoot() ?? MiryoBootstrap.GetDefaultEishoDirectory();
+                bool isUninstallEisho = string.Equals(targetArg, "eisho", StringComparison.OrdinalIgnoreCase) ||
+                                        string.Equals(targetArg, "eisho-runtime", StringComparison.OrdinalIgnoreCase);
 
-                if ((removePath || cleanupSdk) && !string.IsNullOrWhiteSpace(uninstallRoot))
-                    stdout.WriteLine(EnvironmentUpdater.ConfigureMahoSdkEnvironment(uninstallRoot, remove: true, homeDirOverride: homeDirOverride));
+                if (removePath || cleanupSdk)
+                {
+                    if (isUninstallEisho || string.Equals(targetArg, "all", StringComparison.OrdinalIgnoreCase))
+                        stdout.WriteLine(EnvironmentUpdater.ConfigureEishoEnvironment(uninstallEishoRoot, remove: true, homeDirOverride: homeDirOverride));
+                    if (!isUninstallEisho && !string.IsNullOrWhiteSpace(uninstallRoot))
+                        stdout.WriteLine(EnvironmentUpdater.ConfigureMiryoEnvironment(MiryoBootstrap.GetMiryoHomeRoot(uninstallRoot), remove: true, homeDirOverride: homeDirOverride));
+                }
 
                 if (cleanupSdk)
                 {
-                    if (!string.IsNullOrWhiteSpace(uninstallRoot) && Directory.Exists(uninstallRoot))
+                    if ((isUninstallEisho || string.Equals(targetArg, "all", StringComparison.OrdinalIgnoreCase)) && Directory.Exists(uninstallEishoRoot))
+                    {
+                        var eishoClean = MiryoBootstrap.CleanupEishoDirectory(uninstallEishoRoot);
+                        if (eishoClean.RemovedDirectory)
+                            stdout.WriteLine($"Removed Eisho directory '{uninstallEishoRoot}'.");
+                        else if (eishoClean.RemovedPaths.Count > 0)
+                            stdout.WriteLine($"Removed Eisho files from '{uninstallEishoRoot}' (directory kept because other files remain).");
+                    }
+
+                    if (!isUninstallEisho && !string.IsNullOrWhiteSpace(uninstallRoot) && Directory.Exists(uninstallRoot))
                     {
                         var sdkClean = MiryoBootstrap.CleanupSdkDirectory(uninstallRoot);
                         if (sdkClean.RemovedDirectory)
-                            stdout.WriteLine($"Removed Maho SDK directory '{uninstallRoot}'.");
+                            stdout.WriteLine($"Removed Maho frontend directory '{uninstallRoot}'.");
                         else if (sdkClean.RemovedPaths.Count > 0)
-                            stdout.WriteLine($"Removed Maho SDK files from '{uninstallRoot}' (directory kept because other files remain).");
+                            stdout.WriteLine($"Removed Maho frontend files from '{uninstallRoot}' (directory kept because other files remain).");
                         if (sdkClean.DeferredDeletePaths.Count > 0)
                             stderr.WriteLine($"{FormatError("warning", useColors)}: could not remove {sdkClean.DeferredDeletePaths.Count} locked SDK item(s) under '{uninstallRoot}'.");
                     }
 
-                    if (string.IsNullOrWhiteSpace(targetArg) || string.Equals(targetArg, "all", StringComparison.OrdinalIgnoreCase))
+                    if (string.IsNullOrWhiteSpace(targetArg) || isUninstallEisho || string.Equals(targetArg, "all", StringComparison.OrdinalIgnoreCase))
                         return 0;
                 }
 
@@ -1459,13 +1715,27 @@ public static partial class MiryoCommandLine
 
                 if (string.IsNullOrWhiteSpace(targetArg))
                 {
-                    stderr.WriteLine($"{FormatError("error", useColors)}: missing component name. Usage: miryo sdk uninstall <component|all> [--version <ver>|--version-all] [--root <dir>] [--remove-path] [--cleanup]");
+                    stderr.WriteLine($"{FormatError("error", useColors)}: missing component name. Usage: miryo sdk uninstall <component|frontend|eisho|all> [--version=<ver>|--version-all] [--root=<dir>] [--eisho-root=<dir>] [--remove-path] [--cleanup]");
                     return 1;
+                }
+
+                if (isUninstallEisho)
+                {
+                    if (Directory.Exists(uninstallEishoRoot))
+                    {
+                        MiryoBootstrap.CleanupEishoDirectory(uninstallEishoRoot);
+                        stdout.WriteLine($"Uninstalled Eisho from '{uninstallEishoRoot}'.");
+                    }
+                    else
+                    {
+                        stdout.WriteLine($"Eisho directory '{uninstallEishoRoot}' does not exist.");
+                    }
+                    return 0;
                 }
 
                 if (string.IsNullOrWhiteSpace(uninstallRoot))
                 {
-                    stderr.WriteLine($"{FormatError("error", useColors)}: no SDK root specified. Pass '--root <dir>' or configure toolchain_root.");
+                    stderr.WriteLine($"{FormatError("error", useColors)}: no SDK root specified. Pass '--root=<dir>' or configure toolchain_root.");
                     return 1;
                 }
 
@@ -1512,7 +1782,7 @@ public static partial class MiryoCommandLine
             case "use":
                 if (string.IsNullOrWhiteSpace(targetArg))
                 {
-                    stderr.WriteLine($"{FormatError("error", useColors)}: missing version. Usage: miryo sdk use <version> [--root <dir>]");
+                    stderr.WriteLine($"{FormatError("error", useColors)}: missing version. Usage: miryo sdk use <version> [--root=<dir>]");
                     return 1;
                 }
 
@@ -1534,11 +1804,17 @@ public static partial class MiryoCommandLine
                 string activeVer = requestedVersion is not null
                     ? MahoPaths.NormalizeVersion(requestedVersion)
                     : docToolchain.ActiveVersion;
+                string? miryoHomeDir = MahoPaths.TryResolveMiryoHome(config, destRoot);
+                string? mahoRootDir = (docToolchain as LocalToolchainManager)?.ToolchainRoot;
+                string? eishoHomeDir = MahoPaths.TryResolveEishoRoot(config, eishoRootArg);
                 var (mahocExe, serverExe, compilerDir) = ResolveCompilerToolchain(activeVer, config, docToolchain);
                 string? smExe = docToolchain.FindTool("server-manager", activeVer) ?? config.FindTool("server_manager");
+                string? eilExe = MahoPaths.FindEil2LlvmIr(config, eishoHomeDir);
+                string? dumpExe = MahoPaths.FindEishoTool("eisho-dump", config, eishoHomeDir);
 
                 var configuredRepos = config.ResolveRepositorySources();
                 stdout.WriteLine($"Miryo version:      {VersionString}");
+                stdout.WriteLine($"Miryo home:         {miryoHomeDir ?? "(not set)"}");
                 stdout.WriteLine($"Miryo dir:          {miryoDir}");
                 stdout.WriteLine($"Config file:        {config.ConfigFilePath ?? "(built-in defaults)"}");
                 stdout.WriteLine($"Release channel:    {MiryoBootstrap.FormatChannelName(MiryoBootstrap.ResolveReleaseChannel(config, channelArg))}");
@@ -1547,11 +1823,15 @@ public static partial class MiryoCommandLine
                 if (configuredRepos.Count > 1)
                     stdout.WriteLine($"Repositories:       {string.Join(", ", configuredRepos)}");
                 stdout.WriteLine($"Active SDK:         v{activeVer}");
-                stdout.WriteLine($"SDK root:           {(docToolchain as LocalToolchainManager)?.ToolchainRoot ?? "(not set; using path/config)"}");
+                stdout.WriteLine($"Maho root:          {mahoRootDir ?? "(not set; using path/config)"}");
+                stdout.WriteLine($"Shims:              {(miryoHomeDir is not null ? MahoPaths.GetShimsDir(miryoHomeDir) : "(not set)")}");
+                stdout.WriteLine($"Eisho home:         {eishoHomeDir ?? "(not set)"}");
                 stdout.WriteLine($"mahoc:              {mahocExe ?? "(not found)"}");
                 stdout.WriteLine($"maho-server:        {serverExe ?? "(not found)"}");
                 stdout.WriteLine($"compiler package:   {compilerDir ?? "(not found)"}");
                 stdout.WriteLine($"server-manager:     {smExe ?? "(not found)"}");
+                stdout.WriteLine($"eil2llvmir:         {eilExe ?? "(not found)"}");
+                stdout.WriteLine($"eisho-dump:         {dumpExe ?? "(not found)"}");
                 stdout.WriteLine($"clang:              {config.FindTool("llvm_clang") ?? "(not found)"}");
                 stdout.WriteLine($"opt:                {config.FindTool("llvm_opt") ?? "(not found)"}");
                 return mahocExe is not null ? 0 : 1;
@@ -1590,23 +1870,23 @@ public static partial class MiryoCommandLine
             string arg = invocation.Arguments[i];
             switch (arg)
             {
-                case "--config-url" when i + 1 < invocation.Arguments.Length:
-                    configUrl = invocation.Arguments[++i];
-                    break;
+                case "--config-url" or "--channel" or "--config":
+                    stderr.WriteLine($"{FormatError("error", ShouldUseColors(colorMode))}: option '{arg}' requires '=' syntax (use {arg}=<value>).");
+                    return 1;
                 case string cu when cu.StartsWith("--config-url=", StringComparison.OrdinalIgnoreCase):
                     configUrl = cu[(cu.IndexOf('=') + 1)..];
-                    break;
-                case "--channel" when i + 1 < invocation.Arguments.Length:
-                    channelArg = invocation.Arguments[++i];
                     break;
                 case string ch when ch.StartsWith("--channel=", StringComparison.OrdinalIgnoreCase):
                     channelArg = ch[(ch.IndexOf('=') + 1)..];
                     break;
-                case "--config" when i + 1 < invocation.Arguments.Length:
-                    configPath = invocation.Arguments[++i];
+                case string cfg when cfg.StartsWith("--config=", StringComparison.OrdinalIgnoreCase):
+                    configPath = cfg[(cfg.IndexOf('=') + 1)..];
                     break;
-                case "--color" when i + 1 < invocation.Arguments.Length && !invocation.Arguments[i + 1].StartsWith('-'):
-                    colorMode = invocation.Arguments[++i].ToLowerInvariant();
+                case "--color":
+                    colorMode = "always";
+                    break;
+                case string c when c.StartsWith("--color=", StringComparison.OrdinalIgnoreCase):
+                    colorMode = c[(c.IndexOf('=') + 1)..].ToLowerInvariant();
                     break;
                 case "-h" or "--help":
                     showHelp = true;
@@ -1725,7 +2005,9 @@ public static partial class MiryoCommandLine
             foreach (string dir in Directory.GetDirectories(parent))
             {
                 string name = Path.GetFileName(dir);
-                if (name.Length > 0 && char.IsDigit(name[0]))
+                bool isVersionDir = name.Length > 0 &&
+                    (char.IsDigit(name[0]) || (name.Length > 1 && (name[0] is 'v' or 'V') && char.IsDigit(name[1])));
+                if (isVersionDir)
                     versions.Add(MahoPaths.NormalizeVersion(name));
             }
         }
@@ -1870,26 +2152,22 @@ public static partial class MiryoCommandLine
         {
             string arg = invocation.Arguments[i];
 
-            if (arg == "--source" && i + 1 < invocation.Arguments.Length)
-                stagedPath = invocation.Arguments[++i];
-            else if ((arg == "--from" || arg == "--repo") && i + 1 < invocation.Arguments.Length)
+            if (arg is "--source" or "--from" or "--repo" or "--channel" or "--config")
             {
-                foreach (string s in invocation.Arguments[++i].Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
-                    fromSources.Add(s);
+                stderr.WriteLine($"{FormatError("error", ShouldUseColors(colorMode))}: option '{arg}' requires '=' syntax (use {arg}=<value>).");
+                return 1;
             }
+            if (arg.StartsWith("--source=", StringComparison.OrdinalIgnoreCase))
+                stagedPath = arg[(arg.IndexOf('=') + 1)..];
             else if (arg.StartsWith("--from=", StringComparison.OrdinalIgnoreCase) || arg.StartsWith("--repo=", StringComparison.OrdinalIgnoreCase))
             {
                 foreach (string s in arg[(arg.IndexOf('=') + 1)..].Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
                     fromSources.Add(s);
             }
-            else if (arg == "--channel" && i + 1 < invocation.Arguments.Length)
-                channelArg = invocation.Arguments[++i];
             else if (arg.StartsWith("--channel=", StringComparison.OrdinalIgnoreCase))
                 channelArg = arg[(arg.IndexOf('=') + 1)..];
-            else if (arg == "--config" && i + 1 < invocation.Arguments.Length)
-                configPath = invocation.Arguments[++i];
-            else if (arg == "--color" && i + 1 < invocation.Arguments.Length && !invocation.Arguments[i + 1].StartsWith('-'))
-                colorMode = invocation.Arguments[++i].ToLowerInvariant();
+            else if (arg.StartsWith("--config=", StringComparison.OrdinalIgnoreCase))
+                configPath = arg[(arg.IndexOf('=') + 1)..];
             else if (arg == "--color")
                 colorMode = "always";
             else if (arg.StartsWith("--color=", StringComparison.OrdinalIgnoreCase))
@@ -1939,11 +2217,11 @@ public static partial class MiryoCommandLine
             var res = repository.Install(new ToolchainInstallRequest(
                 ComponentOrBundle: "miryo",
                 SourceUrlOrPath: repoUrlsOrPaths[0],
-                DestinationRoot: miryoDir,
+                DestinationRoot: MiryoBootstrap.GetMiryoHomeRoot(miryoDir),
                 VerifyChecksums: config.GetBool("toolchain", "verify_checksums", defaultValue: true),
                 IncludeDependencies: false,
                 AdditionalSources: repoUrlsOrPaths.Skip(1).ToList(),
-                FlatMiryoLayout: true,
+                FlatMiryoLayout: false,
                 Channel: effectiveChannelName,
                 MaxRetries: MiryoBootstrap.ResolveMaxRetries(config)), stdout);
 
@@ -2005,23 +2283,20 @@ public static partial class MiryoCommandLine
             string arg = invocation.Arguments[i];
             switch (arg)
             {
-                case "--config-url" when i + 1 < invocation.Arguments.Length:
-                    configUrl = invocation.Arguments[++i];
-                    break;
+                case "--config-url" or "--channel" or "--config" or "--to" or "--dest":
+                    stderr.WriteLine($"{FormatError("error", ShouldUseColors(colorMode))}: option '{arg}' requires '=' syntax (use {arg}=<value>).");
+                    return 1;
                 case string cu when cu.StartsWith("--config-url=", StringComparison.OrdinalIgnoreCase):
                     configUrl = cu[(cu.IndexOf('=') + 1)..];
-                    break;
-                case "--channel" when i + 1 < invocation.Arguments.Length:
-                    channelArg = invocation.Arguments[++i];
                     break;
                 case string ch when ch.StartsWith("--channel=", StringComparison.OrdinalIgnoreCase):
                     channelArg = ch[(ch.IndexOf('=') + 1)..];
                     break;
-                case "--config" when i + 1 < invocation.Arguments.Length:
-                    configPath = invocation.Arguments[++i];
+                case string cfg when cfg.StartsWith("--config=", StringComparison.OrdinalIgnoreCase):
+                    configPath = cfg[(cfg.IndexOf('=') + 1)..];
                     break;
-                case "--to" or "--dest" when i + 1 < invocation.Arguments.Length:
-                    destDir = invocation.Arguments[++i];
+                case string dst when dst.StartsWith("--to=", StringComparison.OrdinalIgnoreCase) || dst.StartsWith("--dest=", StringComparison.OrdinalIgnoreCase):
+                    destDir = dst[(dst.IndexOf('=') + 1)..];
                     break;
                 case "--modify-path":
                     modifyPath = true;
@@ -2034,9 +2309,6 @@ public static partial class MiryoCommandLine
                     break;
                 case "--force":
                     force = true;
-                    break;
-                case "--color" when i + 1 < invocation.Arguments.Length && !invocation.Arguments[i + 1].StartsWith('-'):
-                    colorMode = invocation.Arguments[++i].ToLowerInvariant();
                     break;
                 case "--color":
                     colorMode = "always";
@@ -2062,18 +2334,18 @@ public static partial class MiryoCommandLine
         {
             stdout.WriteLine("Usage: miryo init [options]");
             stdout.WriteLine();
-            stdout.WriteLine("Initializes Miryo by optionally relocating it, downloading miryo.config, installing miryo-update, and updating MIRYO_HOME/PATH.");
+            stdout.WriteLine("Initializes Miryo under ~/.miryo (miryo/, miryo/miryo.config, shims/), installs miryo-update, and updates MIRYO_HOME/PATH.");
             stdout.WriteLine();
             stdout.WriteLine("Options:");
-            stdout.WriteLine("  --to, --dest <dir>       Relocate Miryo into <dir> without prompting");
-            stdout.WriteLine("  --channel <ch>           Release channel (stable, beta, alpha; persisted to miryo.config)");
-            stdout.WriteLine("  --config-url <url|path>  Override bootstrap URL used to download miryo.config");
-            stdout.WriteLine("  --config <path>          Specify configuration file destination");
+            stdout.WriteLine("  --to=<dir>, --dest=<dir> Relocate Miryo into <dir> without prompting");
+            stdout.WriteLine("  --channel=<ch>           Release channel (stable, beta, alpha; persisted to miryo.config)");
+            stdout.WriteLine("  --config-url=<url|path>  Override bootstrap URL used to download miryo.config");
+            stdout.WriteLine("  --config=<path>          Specify configuration file destination");
             stdout.WriteLine("  --modify-path            Automatically update MIRYO_HOME and PATH without prompting");
             stdout.WriteLine("  --no-modify-path         Skip updating MIRYO_HOME and PATH");
             stdout.WriteLine("  --force                  Overwrite existing miryo.config");
             stdout.WriteLine("  -y, --yes                Accept defaults non-interactively");
-            stdout.WriteLine("  --color <mode>           Control ANSI colored output (auto, always, never)");
+            stdout.WriteLine("  --color[=<mode>]         Control ANSI colored output (auto, always, never)");
             stdout.WriteLine("  -h, --help               Show this help text");
             return 0;
         }
@@ -2084,7 +2356,7 @@ public static partial class MiryoCommandLine
             stderr.WriteLine($"{FormatError("error", useColors)}: invalid channel '{channelArg}'. Expected 'stable', 'beta', or 'alpha'.");
             return 1;
         }
-        bool isInteractive = stdin is not null || !Console.IsInputRedirected;
+        bool isInteractive = stdin is not null || (!Console.IsInputRedirected && !Console.IsOutputRedirected && ReferenceEquals(stdout, Console.Out));
         TextReader inputReader = stdin ?? Console.In;
 
         var res = RunInitCore(
@@ -2136,10 +2408,11 @@ public static partial class MiryoCommandLine
             ? Path.GetDirectoryName(Path.GetFullPath(currentExeOverride))!
             : MiryoBootstrap.GetMiryoInstallDirectory();
 
-        string effectiveMiryoDir = miryoDir;
+        string effectiveMiryoHome = MiryoBootstrap.GetMiryoHomeRoot(miryoDir);
+        string effectiveMiryoBinDir = miryoDir;
         string targetConfigPath = !string.IsNullOrWhiteSpace(explicitConfigPath)
             ? Path.GetFullPath(explicitConfigPath)
-            : Path.Combine(effectiveMiryoDir, "miryo.config");
+            : Path.Combine(effectiveMiryoBinDir, "miryo.config");
         MiryoRelocationResult? relocation = null;
 
         // 1. Validate channel and fetch miryo.config into memory BEFORE moving the binary,
@@ -2150,7 +2423,7 @@ public static partial class MiryoCommandLine
             if (!MiryoBootstrap.TryParseReleaseChannel(channelOverride, out var parsedCh))
             {
                 stderr.WriteLine($"{FormatError("error", useColors)}: invalid channel '{channelOverride}'. Expected 'stable', 'beta', or 'alpha'.");
-                return new MiryoInitResult(1, effectiveMiryoDir, targetConfigPath);
+                return new MiryoInitResult(1, effectiveMiryoHome, targetConfigPath);
             }
             requestedChannel = parsedCh;
         }
@@ -2175,7 +2448,7 @@ public static partial class MiryoCommandLine
             catch (Exception ex)
             {
                 stderr.WriteLine($"{FormatError("error", useColors)}: failed to fetch miryo.config: {ex.Message}");
-                return new MiryoInitResult(1, effectiveMiryoDir, targetConfigPath);
+                return new MiryoInitResult(1, effectiveMiryoHome, targetConfigPath);
             }
         }
 
@@ -2189,7 +2462,7 @@ public static partial class MiryoCommandLine
                 bool shouldMove = PromptYesNo(
                     inputReader,
                     stdout,
-                    $"Move Miryo from '{miryoDir}' to another directory?");
+                    $"Move Miryo from '{miryoDir}' into unified home layout ('~/.miryo/miryo/' with shims in '~/.miryo/shims/')?");
                 stdout.WriteLine(shouldMove
                     ? "Selected: move Miryo"
                     : $"Selected: keep Miryo in '{miryoDir}'");
@@ -2203,9 +2476,9 @@ public static partial class MiryoCommandLine
                     chosenMiryoDir = PromptInstallDirectory(
                         inputReader,
                         stdout,
-                        "Miryo installation directory",
+                        "Miryo/Maho home directory (will place miryo/ and shims/ inside)",
                         suggestedMiryoDir,
-                        "Miryo",
+                        "Miryo/Maho",
                         MiryoBootstrap.HasMiryoLayout,
                         currentSourceDir: miryoDir,
                         useColors: useColors);
@@ -2225,14 +2498,15 @@ public static partial class MiryoCommandLine
 
                     if (relocation.Moved)
                     {
-                        effectiveMiryoDir = relocation.TargetDir;
+                        effectiveMiryoHome = relocation.TargetDir;
+                        effectiveMiryoBinDir = Path.Combine(effectiveMiryoHome, "miryo");
                         if (string.IsNullOrWhiteSpace(explicitConfigPath))
-                            targetConfigPath = relocation.TargetConfigPath ?? Path.Combine(effectiveMiryoDir, "miryo.config");
-                        stdout.WriteLine($"Moved Miryo to '{effectiveMiryoDir}'.");
+                            targetConfigPath = relocation.TargetConfigPath ?? Path.Combine(effectiveMiryoBinDir, "miryo.config");
+                        stdout.WriteLine($"Moved Miryo to '{effectiveMiryoBinDir}'.");
                     }
                     else
                     {
-                        stdout.WriteLine($"Miryo is already located in '{effectiveMiryoDir}'.");
+                        stdout.WriteLine($"Miryo is already located in '{effectiveMiryoBinDir}'.");
                     }
                 }
                 catch (Exception ex)
@@ -2242,7 +2516,7 @@ public static partial class MiryoCommandLine
             }
         }
 
-        // 3. Write miryo.config (in relocated dir if moved) or update channel on existing config
+        // 3. Write miryo.config (in miryo/ subdir alongside the binary) or update channel on existing config
         if (downloadedRawConfig is not null)
         {
             string? cfgDir = Path.GetDirectoryName(targetConfigPath);
@@ -2271,9 +2545,10 @@ public static partial class MiryoCommandLine
         MiryoConfiguration loadedConfig = MiryoConfiguration.Load(targetConfigPath);
         repository ??= new ToolchainRepository(httpOverride);
 
-        // 3. Download/install miryo-update and ensure manifest.json exists in Miryo's directory (best-effort)
-        MiryoBootstrap.EnsureMiryoUpdaterInstalled(effectiveMiryoDir, loadedConfig, repository, stdout, channelOverride: channelOverride);
-        string binManifestPath = Path.Combine(effectiveMiryoDir, "manifest.json");
+        // 4. Download/install miryo-update, write manifest.json in miryo/, and create unified shims in <miryo_home>/shims/
+        MiryoBootstrap.EnsureMiryoUpdaterInstalled(effectiveMiryoHome, loadedConfig, repository, stdout, channelOverride: channelOverride);
+        Directory.CreateDirectory(effectiveMiryoBinDir);
+        string binManifestPath = Path.Combine(effectiveMiryoBinDir, "manifest.json");
         if (!File.Exists(binManifestPath))
         {
             string exeExt = OperatingSystem.IsWindows() ? ".exe" : string.Empty;
@@ -2281,8 +2556,10 @@ public static partial class MiryoCommandLine
             new BinManifest(VersionString, "miryo" + exeExt, "miryo-update" + exeExt, channel).Save(binManifestPath);
             stdout.WriteLine($"Created '{binManifestPath}'.");
         }
+        new LocalToolchainManager(Path.Combine(effectiveMiryoHome, "maho"), loadedConfig).UpdateShims(MahoPaths.DefaultFrontendVersion);
 
-        // 4. Optional MIRYO_HOME / PATH prompt
+        // 5. Optional MIRYO_HOME / unified shims PATH prompt
+        string shimsDir = MahoPaths.GetShimsDir(effectiveMiryoHome);
         bool shouldAskPath = !modifyPath.HasValue && !assumeYes && isInteractive;
         bool updateMiryoPath = modifyPath ?? assumeYes;
         if (shouldAskPath)
@@ -2291,24 +2568,24 @@ public static partial class MiryoCommandLine
             updateMiryoPath = PromptYesNo(
                 inputReader,
                 stdout,
-                $"Add Miryo directory '{effectiveMiryoDir}' (and {MiryoBootstrap.MiryoHomeEnvVar}) to PATH/environment?");
+                $"Add unified shims directory '{shimsDir}' (and {MiryoBootstrap.MiryoHomeEnvVar}='{effectiveMiryoHome}') to PATH/environment?");
             stdout.WriteLine(updateMiryoPath
-                ? $"Selected: add '{effectiveMiryoDir}' to PATH"
+                ? $"Selected: add '{shimsDir}' to PATH"
                 : "Selected: skip Miryo PATH update");
         }
 
         if (updateMiryoPath)
-            stdout.WriteLine(EnvironmentUpdater.ConfigureMiryoEnvironment(effectiveMiryoDir, remove: false, homeDirOverride: homeDirOverride));
+            stdout.WriteLine(EnvironmentUpdater.ConfigureMiryoEnvironment(effectiveMiryoHome, remove: false, homeDirOverride: homeDirOverride));
         else if (shouldAskPath)
-            stdout.WriteLine($"To add manually:\n{EnvironmentUpdater.FormatManualInstructions(MiryoBootstrap.MiryoHomeEnvVar, effectiveMiryoDir, effectiveMiryoDir)}");
+            stdout.WriteLine($"To add manually:\n{EnvironmentUpdater.FormatManualInstructions(MiryoBootstrap.MiryoHomeEnvVar, effectiveMiryoHome, shimsDir)}");
 
-        // 5. Check for newer release version (best-effort)
+        // 6. Check for newer release version (best-effort)
         PrintUpdateHintIfAvailable(VersionString, loadedConfig, stdout, httpOverride, channelOverride);
 
         if (relocation is { DeferredDeletePaths.Count: > 0, TargetExePath: not null })
             LaunchMovedCleanup(relocation.TargetExePath, relocation.DeferredDeletePaths);
 
-        return new MiryoInitResult(0, effectiveMiryoDir, targetConfigPath);
+        return new MiryoInitResult(0, effectiveMiryoHome, targetConfigPath);
     }
 
     /// <summary> Executes the top-level <c>miryo uninstall</c> command to remove Miryo and optionally purge the SDK and PATH entries. </summary>
@@ -2323,7 +2600,7 @@ public static partial class MiryoCommandLine
     {
         string? configPath = null;
         string? colorMode = invocation.ColorMode;
-        bool? purgeSdkOpt = null;
+        bool? purgeEishoOpt = null;
         bool? removePathOpt = null;
         bool assumeYes = false;
         bool showHelp = false;
@@ -2333,14 +2610,17 @@ public static partial class MiryoCommandLine
             string arg = invocation.Arguments[i];
             switch (arg)
             {
-                case "--config" when i + 1 < invocation.Arguments.Length:
-                    configPath = invocation.Arguments[++i];
+                case "--config":
+                    stderr.WriteLine($"{FormatError("error", ShouldUseColors(colorMode))}: option '--config' requires '=' syntax (use --config=<path>).");
+                    return 1;
+                case string cfg when cfg.StartsWith("--config=", StringComparison.OrdinalIgnoreCase):
+                    configPath = cfg[(cfg.IndexOf('=') + 1)..];
                     break;
-                case "--purge-sdk":
-                    purgeSdkOpt = true;
+                case "--purge-eisho":
+                    purgeEishoOpt = true;
                     break;
-                case "--no-purge-sdk":
-                    purgeSdkOpt = false;
+                case "--no-purge-eisho":
+                    purgeEishoOpt = false;
                     break;
                 case "--remove-path":
                     removePathOpt = true;
@@ -2350,9 +2630,6 @@ public static partial class MiryoCommandLine
                     break;
                 case "-y" or "--yes":
                     assumeYes = true;
-                    break;
-                case "--color" when i + 1 < invocation.Arguments.Length && !invocation.Arguments[i + 1].StartsWith('-'):
-                    colorMode = invocation.Arguments[++i].ToLowerInvariant();
                     break;
                 case "--color":
                     colorMode = "always";
@@ -2378,22 +2655,22 @@ public static partial class MiryoCommandLine
         {
             stdout.WriteLine("Usage: miryo uninstall [options]");
             stdout.WriteLine();
-            stdout.WriteLine("Uninstalls Miryo and optionally purges the installed Maho SDK and PATH/environment entries.");
+            stdout.WriteLine("Uninstalls Miryo and its managed Maho toolchain (~/.miryo/), and optionally removes Eisho (~/.eisho/).");
             stdout.WriteLine();
             stdout.WriteLine("Options:");
-            stdout.WriteLine("  --purge-sdk              Purge the installed Maho SDK directory without prompting");
-            stdout.WriteLine("  --no-purge-sdk           Keep the installed Maho SDK directory");
+            stdout.WriteLine("  --purge-eisho            Remove the independent Eisho runtime directory without prompting");
+            stdout.WriteLine("  --no-purge-eisho         Keep the independent Eisho runtime directory");
             stdout.WriteLine("  --remove-path            Remove PATH and environment entries without prompting");
             stdout.WriteLine("  --no-remove-path         Keep PATH and environment entries");
             stdout.WriteLine("  -y, --yes                Accept defaults non-interactively");
-            stdout.WriteLine("  --config <path>          Specify configuration file (default: miryo.config)");
-            stdout.WriteLine("  --color <mode>           Control ANSI colored output (auto, always, never)");
+            stdout.WriteLine("  --config=<path>          Specify configuration file (default: miryo.config)");
+            stdout.WriteLine("  --color[=<mode>]         Control ANSI colored output (auto, always, never)");
             stdout.WriteLine("  -h, --help               Show this help text");
             return 0;
         }
 
         bool useColors = ShouldUseColors(colorMode);
-        bool isInteractive = stdin is not null || !Console.IsInputRedirected;
+        bool isInteractive = stdin is not null || (!Console.IsInputRedirected && !Console.IsOutputRedirected && ReferenceEquals(stdout, Console.Out));
         TextReader inputReader = stdin ?? Console.In;
 
         string? effectiveCurrentExe = !string.IsNullOrWhiteSpace(currentExeOverride)
@@ -2403,11 +2680,12 @@ public static partial class MiryoCommandLine
             ? Path.GetDirectoryName(Path.GetFullPath(currentExeOverride))!
             : MiryoBootstrap.GetMiryoInstallDirectory();
 
-        // Load config before deleting miryo.config so we still know where the SDK is installed.
+        // Load config before deleting miryo.config so we still know where Maho and Eisho are installed.
         MiryoConfiguration config = MiryoConfiguration.Load(configPath);
-        string? sdkRoot = config.ResolveConfiguredToolchainRoot() ?? (toolchain as LocalToolchainManager)?.ToolchainRoot;
-        bool hasSdkDir = !string.IsNullOrWhiteSpace(sdkRoot) && Directory.Exists(sdkRoot);
-        bool hasSdkRoot = !string.IsNullOrWhiteSpace(sdkRoot);
+        string miryoHomeRoot = MiryoBootstrap.GetMiryoHomeRoot(miryoDir);
+        string? eishoRoot = config.ResolveConfiguredEishoRoot() ?? MahoPaths.TryResolveEishoRoot(config);
+        bool hasEishoDir = !string.IsNullOrWhiteSpace(eishoRoot) && Directory.Exists(eishoRoot);
+        bool hasEishoRoot = !string.IsNullOrWhiteSpace(eishoRoot);
 
         bool removeMiryoPath = removePathOpt ?? false;
         if (!removePathOpt.HasValue && isInteractive && !assumeYes)
@@ -2415,46 +2693,47 @@ public static partial class MiryoCommandLine
             removeMiryoPath = PromptYesNo(
                 inputReader,
                 stdout,
-                $"Clean up {MiryoBootstrap.MiryoHomeEnvVar} PATH and environment entries?");
+                $"Clean up {MiryoBootstrap.MiryoHomeEnvVar} ('{MahoPaths.GetShimsDir(miryoHomeRoot)}') PATH and environment entries?");
             stdout.WriteLine(removeMiryoPath
                 ? $"Selected: clean up {MiryoBootstrap.MiryoHomeEnvVar} PATH and environment entries"
                 : $"Selected: keep {MiryoBootstrap.MiryoHomeEnvVar} PATH and environment entries");
             stdout.WriteLine();
         }
 
-        bool purgeSdk = purgeSdkOpt ?? false;
-        if (!purgeSdkOpt.HasValue && hasSdkDir && isInteractive && !assumeYes)
+        bool purgeEisho = purgeEishoOpt ?? false;
+        if (!purgeEishoOpt.HasValue && hasEishoDir && isInteractive && !assumeYes)
         {
-            purgeSdk = PromptYesNo(
+            stdout.WriteLine($"{FormatError("warning", useColors)}: Existing applications and toolchains that depend on Eisho will stop working after uninstalling it.");
+            purgeEisho = PromptYesNo(
                 inputReader,
                 stdout,
-                $"Purge installed Maho SDK directory '{sdkRoot}'?");
-            stdout.WriteLine(purgeSdk
-                ? $"Selected: purge '{sdkRoot}'"
-                : $"Selected: keep '{sdkRoot}'");
+                $"Remove independent Eisho runtime directory '{eishoRoot}'?");
+            stdout.WriteLine(purgeEisho
+                ? $"Selected: remove '{eishoRoot}'"
+                : $"Selected: keep '{eishoRoot}'");
             stdout.WriteLine();
         }
 
-        bool removeMahoPath = removePathOpt ?? false;
-        if (!removePathOpt.HasValue && hasSdkRoot && isInteractive && !assumeYes)
+        bool removeEishoPath = removePathOpt ?? false;
+        if (!removePathOpt.HasValue && purgeEisho && hasEishoRoot && isInteractive && !assumeYes)
         {
-            removeMahoPath = PromptYesNo(
+            removeEishoPath = PromptYesNo(
                 inputReader,
                 stdout,
-                $"Clean up {MiryoBootstrap.MahoHomeEnvVar} PATH and environment entries?");
-            stdout.WriteLine(removeMahoPath
-                ? $"Selected: clean up {MiryoBootstrap.MahoHomeEnvVar} PATH and environment entries"
-                : $"Selected: keep {MiryoBootstrap.MahoHomeEnvVar} PATH and environment entries");
+                $"Clean up {MiryoBootstrap.EishoHomeEnvVar} ('{MahoPaths.GetEishoShimsDir(eishoRoot!)}') PATH and environment entries?");
+            stdout.WriteLine(removeEishoPath
+                ? $"Selected: clean up {MiryoBootstrap.EishoHomeEnvVar} PATH and environment entries"
+                : $"Selected: keep {MiryoBootstrap.EishoHomeEnvVar} PATH and environment entries");
             stdout.WriteLine();
         }
 
-        bool removingEverything = removeMiryoPath && (!hasSdkDir || purgeSdk) && (!hasSdkRoot || removeMahoPath);
-        if (removingEverything && isInteractive && !assumeYes)
+        if (isInteractive && !assumeYes)
         {
+            string scope = purgeEisho ? "Miryo, Maho, and Eisho" : "Miryo and its managed Maho toolchain";
             bool confirmed = PromptYesNo(
                 inputReader,
                 stdout,
-                "This command is destructive and will purge everything related to Miryo and Maho, do you want to proceed?",
+                $"This command is destructive and will remove {scope}. Do you want to proceed?",
                 defaultYes: true);
             stdout.WriteLine();
             if (!confirmed)
@@ -2465,29 +2744,39 @@ public static partial class MiryoCommandLine
         }
 
         if (removeMiryoPath)
-            stdout.WriteLine(EnvironmentUpdater.ConfigureMiryoEnvironment(miryoDir, remove: true, homeDirOverride: homeDirOverride));
+            stdout.WriteLine(EnvironmentUpdater.ConfigureMiryoEnvironment(miryoHomeRoot, remove: true, homeDirOverride: homeDirOverride));
 
-        if (purgeSdk && hasSdkDir)
+        // Always remove the Maho toolchain managed under ~/.miryo (maho/ + Maho shims) without asking separately.
+        if (Directory.Exists(Path.Combine(miryoHomeRoot, "maho")))
         {
-            var sdkClean = MiryoBootstrap.CleanupSdkDirectory(sdkRoot!);
-            if (sdkClean.RemovedDirectory)
-                stdout.WriteLine($"Removed Maho SDK directory '{sdkRoot}'.");
-            else if (sdkClean.RemovedPaths.Count > 0)
-                stdout.WriteLine($"Removed Maho SDK files from '{sdkRoot}' (directory kept because other files remain).");
+            var sdkClean = MiryoBootstrap.CleanupSdkDirectory(miryoHomeRoot);
+            if (sdkClean.RemovedPaths.Count > 0)
+                stdout.WriteLine($"Removed managed Maho toolchain from '{Path.Combine(miryoHomeRoot, "maho")}'.");
             if (sdkClean.DeferredDeletePaths.Count > 0)
-                stderr.WriteLine($"{FormatError("warning", useColors)}: could not remove {sdkClean.DeferredDeletePaths.Count} locked SDK item(s) under '{sdkRoot}'.");
+                stderr.WriteLine($"{FormatError("warning", useColors)}: could not remove {sdkClean.DeferredDeletePaths.Count} locked Maho item(s) under '{miryoHomeRoot}'.");
         }
 
-        if (removeMahoPath && hasSdkRoot)
-            stdout.WriteLine(EnvironmentUpdater.ConfigureMahoSdkEnvironment(sdkRoot!, remove: true, homeDirOverride: homeDirOverride));
+        if (purgeEisho && hasEishoDir)
+        {
+            var eishoClean = MiryoBootstrap.CleanupEishoDirectory(eishoRoot!);
+            if (eishoClean.RemovedDirectory)
+                stdout.WriteLine($"Removed Eisho directory '{eishoRoot}'.");
+            else if (eishoClean.RemovedPaths.Count > 0)
+                stdout.WriteLine($"Removed Eisho files from '{eishoRoot}' (directory kept because other files remain).");
+            if (eishoClean.DeferredDeletePaths.Count > 0)
+                stderr.WriteLine($"{FormatError("warning", useColors)}: could not remove {eishoClean.DeferredDeletePaths.Count} locked Eisho item(s) under '{eishoRoot}'.");
+        }
 
-        if (Directory.Exists(miryoDir))
+        if (removeEishoPath && hasEishoRoot)
+            stdout.WriteLine(EnvironmentUpdater.ConfigureEishoEnvironment(eishoRoot!, remove: true, homeDirOverride: homeDirOverride));
+
+        if (Directory.Exists(miryoDir) || Directory.Exists(miryoHomeRoot))
         {
             var miryoClean = MiryoBootstrap.CleanupMiryoDirectory(miryoDir, effectiveCurrentExe);
             if (miryoClean.RemovedDirectory)
-                stdout.WriteLine($"Removed Miryo directory '{miryoDir}'.");
+                stdout.WriteLine($"Removed Miryo directory '{miryoHomeRoot}'.");
             else if (miryoClean.RemovedPaths.Count > 0 || miryoClean.DeferredDeletePaths.Count > 0)
-                stdout.WriteLine($"Removed Miryo files from '{miryoDir}' (directory kept if other files remain).");
+                stdout.WriteLine($"Removed Miryo files from '{miryoHomeRoot}' (directory kept if other files remain).");
             if (miryoClean.DeferredDeletePaths.Count > 0)
                 LaunchDeferredSelfCleanupWindows(miryoClean.DeferredDeletePaths, miryoDir);
         }
@@ -2520,11 +2809,11 @@ public static partial class MiryoCommandLine
         string clientHandle = pipeServer.GetClientHandleAsString();
 
         var psi = MiryoConfiguration.CreateProcessStartInfo(updaterPath, [
-            "--pipe-handle", clientHandle,
-            "--target", currentExe,
-            "--source", stagedPath,
-            "--version", targetVersion,
-            "--color", useColors ? "always" : "never"
+            $"--pipe-handle={clientHandle}",
+            $"--target={currentExe}",
+            $"--source={stagedPath}",
+            $"--version={targetVersion}",
+            $"--color={(useColors ? "always" : "never")}"
         ]);
 
         using var updateProc = Process.Start(psi);
@@ -2585,12 +2874,9 @@ public static partial class MiryoCommandLine
 
             using var pipeServer = new AnonymousPipeServerStream(PipeDirection.Out, HandleInheritability.Inheritable);
             string clientHandle = pipeServer.GetClientHandleAsString();
-            var args = new List<string> { "cleanup-moved", "--pipe-handle", clientHandle };
+            var args = new List<string> { "cleanup-moved", $"--pipe-handle={clientHandle}" };
             foreach (string path in pathsToDelete)
-            {
-                args.Add("--delete");
-                args.Add(path);
-            }
+                args.Add($"--delete={path}");
 
             var psi = MiryoConfiguration.CreateProcessStartInfo(targetExePath, args);
             psi.CreateNoWindow = true;
@@ -2614,15 +2900,10 @@ public static partial class MiryoCommandLine
 
         for (int i = 0; i < args.Length; i++)
         {
-            switch (args[i])
-            {
-                case "--pipe-handle" when i + 1 < args.Length:
-                    pipeHandle = args[++i];
-                    break;
-                case "--delete" when i + 1 < args.Length:
-                    paths.Add(args[++i]);
-                    break;
-            }
+            if (args[i].StartsWith("--pipe-handle=", StringComparison.OrdinalIgnoreCase))
+                pipeHandle = args[i][(args[i].IndexOf('=') + 1)..];
+            else if (args[i].StartsWith("--delete=", StringComparison.OrdinalIgnoreCase))
+                paths.Add(args[i][(args[i].IndexOf('=') + 1)..]);
         }
 
         if (string.IsNullOrWhiteSpace(pipeHandle) || paths.Count == 0)

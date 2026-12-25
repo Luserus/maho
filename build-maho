@@ -8,13 +8,15 @@ SERVER_HOST_PROJECT="$REPO_ROOT/src/MahoServerHost/MahoServerHost.csproj"
 SERVER_PROJECT="$REPO_ROOT/src/MahoServer/MahoServer.csproj"
 SERVER_MANAGER_PROJECT="$REPO_ROOT/src/MahoServerManager/MahoServerManager.csproj"
 COMPILER_PROJECT="$REPO_ROOT/src/Maho/Maho.csproj"
+EISHO_CODEC_PROJECT="$REPO_ROOT/src/EishoCodec/EishoCodec.csproj"
+EISHO_DUMP_PROJECT="$REPO_ROOT/src/EishoDump/EishoDump.csproj"
+EIL2LLVMIR_PROJECT="$REPO_ROOT/src/Eil2LlvmIr/Eil2LlvmIr.csproj"
 MIRYO_PROJECT="$REPO_ROOT/src/Miryo/Miryo.csproj"
 MIRYO_UPDATE_PROJECT="$REPO_ROOT/src/MiryoUpdate/MiryoUpdate.csproj"
 BIN_DIR="$REPO_ROOT/bin"
 CLI_VERSION="$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' "$CLI_PROJECT" | tr -d ' \r' | head -n 1)"
-CLI_VERSION="${CLI_VERSION:-0.2.0}"
+CLI_VERSION="${CLI_VERSION:-0.3.0}"
 
-# Find dotnet executable
 DOTNET_BIN="$(which dotnet 2>/dev/null || true)"
 if [ -z "$DOTNET_BIN" ] && [ -x "/home/luserus/Runtimes/dotnet/dotnet" ]; then
     DOTNET_BIN="/home/luserus/Runtimes/dotnet/dotnet"
@@ -25,20 +27,20 @@ show_help() {
     cat <<EOF
 Usage: ./build-maho [options]
 
-Build script for the Maho toolchain (miryo, mahoc, Maho).
+Build script for the Maho toolchain (miryo, mahoc, Maho) and Eisho runtime tools.
 
 Options:
   --all, all                     Build toolchain for all major platforms (linux-x64, linux-arm64, win-x64, osx-x64, osx-arm64)
-  --miryo-release, miryo-release Build publishable single-file miryo binaries + release assets into bin/release/
   --platform, -p <platform>      Build toolchain for a specific platform (e.g. linux-arm64, win-x64, osx-arm64)
   --single-file, -s, single      Produce self-contained trimmed NativeAOT executables (no bundled .NET runtime, no JIT)
   --debug, -d                    Build with debug configuration and emit PDB symbol files
-  --install, -i                  Install built toolchain to ~/.maho/
+  --install, -i                  Install built toolchain to ~/.miryo/ and ~/.eisho/
   -h, --help                     Show this help message
 
 Default behavior:
   Fast incremental publishing for testing (framework-dependent),
-  omitting PDB symbols and dependency JSON files into bin/ (maho/ and miryo/).
+  omitting PDB symbols and dependency JSON files into bin/
+  (miryo/, maho/, shims/, and eisho/).
 EOF
 }
 
@@ -74,7 +76,6 @@ normalize_rid() {
 }
 
 build_all=false
-build_miryo_release=false
 target_platform=""
 single_file=false
 debug_mode=false
@@ -84,10 +85,6 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --all|all)
             build_all=true
-            shift
-            ;;
-        --miryo-release|miryo-release)
-            build_miryo_release=true
             shift
             ;;
         --platform|-p|platform)
@@ -131,10 +128,6 @@ if [ "$build_all" = true ] && [ -n "$target_platform" ]; then
     echo "Error: Cannot specify both --all and --platform" >&2
     exit 1
 fi
-if [ "$build_miryo_release" = true ] && { [ "$build_all" = true ] || [ -n "$target_platform" ]; }; then
-    echo "Error: Cannot combine --miryo-release with --all or --platform" >&2
-    exit 1
-fi
 
 if [ -n "$target_platform" ]; then
     target_platform="$(normalize_rid "$target_platform")"
@@ -153,13 +146,19 @@ publish_target() {
     local out_dir="$2"
     local tool_version
     tool_version="$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' "$CLI_PROJECT" | tr -d ' \r' | head -n 1)"
-    tool_version="${tool_version:-0.2.0}"
+    tool_version="${tool_version:-0.3.0}"
     local layout_version
     layout_version="$(echo "$tool_version" | cut -d. -f1,2)"
-    layout_version="${layout_version:-0.2}"
+    layout_version="${layout_version:-0.3}"
     local miryo_version
     miryo_version="$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' "$MIRYO_PROJECT" | tr -d ' \r' | head -n 1)"
-    miryo_version="${miryo_version:-1.0.0}"
+    miryo_version="${miryo_version:-0.3.0}"
+    local eisho_version
+    eisho_version="$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' "$EISHO_DUMP_PROJECT" | tr -d ' \r' | head -n 1)"
+    eisho_version="${eisho_version:-0.1.0}"
+    local eisho_layout
+    eisho_layout="$(echo "$eisho_version" | cut -d. -f1,2)"
+    eisho_layout="${eisho_layout:-0.1}"
 
     local bin_args=("${debug_props[@]}")
     local tools_args=("${debug_props[@]}")
@@ -194,19 +193,24 @@ publish_target() {
 
     local maho_dir="$out_dir/maho"
     local miryo_dir="$out_dir/miryo"
-    local tools_dir="$maho_dir/tools/$layout_version"
-    local shims_dir="$maho_dir/shims"
-    local compiler_dir="$maho_dir/compiler/$layout_version"
+    local shims_dir="$out_dir/shims"
+    local eisho_dir="$out_dir/eisho"
+    local eisho_tools_dir="$eisho_dir/tools/v$eisho_layout"
+    local eisho_codec_dir="$eisho_dir/codec/v$eisho_layout"
+    local eisho_shims_dir="$eisho_dir/shims"
+    local tools_dir="$maho_dir/tools/v$layout_version"
+    local compiler_dir="$maho_dir/compiler/v$layout_version"
     local server_dir="$maho_dir/server"
-    local maho_runtime_dir="$maho_dir/runtime"
-    local miryo_runtime_dir="$miryo_dir/runtime"
 
-    mkdir -p "$miryo_dir" "$tools_dir" "$shims_dir" "$compiler_dir" "$server_dir"
+    # Clean up legacy layout directories if present.
+    rm -rf "$maho_dir/tools/v0.2" "$maho_dir/compiler/v0.2" "$maho_dir/tools/$layout_version" "$maho_dir/compiler/$layout_version" "$maho_dir/shims"
+    rm -f "$eisho_dir/tools/eil2llvmir" "$eisho_dir/tools/eisho-dump" "$eisho_dir/tools/manifest.json" "$eisho_dir/tools/"*.dll "$eisho_dir/tools/"*.runtimeconfig.json 2>/dev/null || true
+
+    mkdir -p "$miryo_dir" "$shims_dir" "$tools_dir" "$compiler_dir" "$server_dir" "$eisho_tools_dir" "$eisho_codec_dir" "$eisho_shims_dir"
 
     if [ "$single_file" = true ]; then
-        # Remove stale managed DLLs and bundled runtime directories from prior non-AOT builds.
-        rm -rf "$maho_runtime_dir" "$miryo_runtime_dir"
-        rm -f "$miryo_dir"/*.dll "$miryo_dir"/*.runtimeconfig.json "$tools_dir"/*.dll "$tools_dir"/*.runtimeconfig.json "$server_dir"/*.runtimeconfig.json "$server_dir/server-manager.dll"
+        rm -rf "$maho_dir/runtime" "$miryo_dir/runtime"
+        rm -f "$miryo_dir"/*.dll "$miryo_dir"/*.runtimeconfig.json "$eisho_tools_dir"/*.dll "$eisho_tools_dir"/*.runtimeconfig.json "$tools_dir"/*.dll "$tools_dir"/*.runtimeconfig.json "$server_dir"/*.runtimeconfig.json "$server_dir/server-manager.dll"
     fi
 
     # 1. Publish miryo tools: miryo and miryo-update into miryo/
@@ -221,10 +225,9 @@ publish_target() {
 }
 EOF
 
-    # 2. Publish versioned tools: mahoc and maho-server into maho/tools/{version}
+    # 2. Publish versioned tools: mahoc and maho-server into maho/tools/v{version}
     "$DOTNET_BIN" publish "$CLI_PROJECT" -c "$config" -o "$tools_dir" "${tools_args[@]}" --nologo -v q
     "$DOTNET_BIN" publish "$SERVER_HOST_PROJECT" -c "$config" -o "$tools_dir" "${tools_args[@]}" --nologo -v q
-
     cat > "$tools_dir/manifest.json" <<EOF
 {
   "version": "$tool_version",
@@ -235,9 +238,8 @@ EOF
   }
 }
 EOF
-    rm -f "$tools_dir/maho-ls" "$tools_dir/maho-ls.cmd"
 
-    # 3. Publish compiler library: Maho.dll into maho/compiler/{version}
+    # 3. Publish compiler library: Maho.dll (+ EishoCodec.dll) into maho/compiler/v{version}
     "$DOTNET_BIN" publish "$COMPILER_PROJECT" -c "$config" -o "$compiler_dir" "${debug_props[@]}" --nologo -v q
     cat > "$compiler_dir/manifest.json" <<EOF
 {
@@ -246,9 +248,7 @@ EOF
 }
 EOF
 
-    # 4. NativeAOT (-s) executables are self-contained and require no bundled .NET runtime.
-
-    # 5. Publish server components: MahoServer.dll and server-manager into maho/server/
+    # 4. Publish server components: MahoServer.dll and server-manager into maho/server/
     "$DOTNET_BIN" publish "$SERVER_PROJECT" -c "$config" -o "$server_dir" "${debug_props[@]}" --nologo -v q
     "$DOTNET_BIN" publish "$SERVER_MANAGER_PROJECT" -c "$config" -o "$server_dir" "${server_mgr_args[@]}" --nologo -v q
     cat > "$server_dir/manifest.json" <<EOF
@@ -259,21 +259,69 @@ EOF
 }
 EOF
 
-    # 6. Generate shims in maho/shims/
-    rm -f "$shims_dir/maho-ls" "$shims_dir/maho-ls.cmd"
+    # 5. Publish independent Eisho runtime tools and codec library into eisho/
+    "$DOTNET_BIN" publish "$EISHO_DUMP_PROJECT" -c "$config" -o "$eisho_tools_dir" "${bin_args[@]}" --nologo -v q
+    "$DOTNET_BIN" publish "$EIL2LLVMIR_PROJECT" -c "$config" -o "$eisho_tools_dir" "${bin_args[@]}" --nologo -v q
+    cat > "$eisho_tools_dir/manifest.json" <<EOF
+{
+  "version": "$eisho_version",
+  "tools": {
+    "eisho-dump": "eisho-dump",
+    "eil2llvmir": "eil2llvmir"
+  }
+}
+EOF
+
+    "$DOTNET_BIN" publish "$EISHO_CODEC_PROJECT" -c "$config" -o "$eisho_codec_dir" "${debug_props[@]}" --nologo -v q
+    cat > "$eisho_codec_dir/manifest.json" <<EOF
+{
+  "version": "$eisho_version",
+  "assembly": "EishoCodec.dll"
+}
+EOF
+
+    cat > "$eisho_dir/manifest.json" <<EOF
+{
+  "activeVersion": "$eisho_layout",
+  "installedVersions": ["$eisho_layout"]
+}
+EOF
+
+    # 6. Generate unified frontend shims in shims/ and independent Eisho shims in eisho/shims/
+    rm -f "$shims_dir"/* "$eisho_shims_dir"/*
     if [[ "$rid" == win-* ]]; then
+        cat > "$shims_dir/miryo.cmd" <<EOF
+@"%~dp0..\miryo\miryo.exe" %*
+EOF
+        cat > "$shims_dir/miryo-update.cmd" <<EOF
+@"%~dp0..\miryo\miryo-update.exe" %*
+EOF
         cat > "$shims_dir/mahoc.cmd" <<EOF
-@"%~dp0..\tools\\$layout_version\mahoc.exe" %*
+@"%~dp0..\maho\tools\v$layout_version\mahoc.exe" %*
 EOF
         cat > "$shims_dir/maho-server.cmd" <<EOF
-@"%~dp0..\tools\\$layout_version\maho-server.exe" %*
+@"%~dp0..\maho\tools\v$layout_version\maho-server.exe" %*
+EOF
+        cat > "$shims_dir/server-manager.cmd" <<EOF
+@"%~dp0..\maho\server\server-manager.exe" %*
+EOF
+        cat > "$eisho_shims_dir/eil2llvmir.cmd" <<EOF
+@"%~dp0..\tools\v$eisho_layout\eil2llvmir.exe" %*
+EOF
+        cat > "$eisho_shims_dir/eisho-dump.cmd" <<EOF
+@"%~dp0..\tools\v$eisho_layout\eisho-dump.exe" %*
 EOF
     else
-        ln -sf "../tools/$layout_version/mahoc" "$shims_dir/mahoc"
-        ln -sf "../tools/$layout_version/maho-server" "$shims_dir/maho-server"
+        ln -sf "../miryo/miryo" "$shims_dir/miryo"
+        ln -sf "../miryo/miryo-update" "$shims_dir/miryo-update"
+        ln -sf "../maho/tools/v$layout_version/mahoc" "$shims_dir/mahoc"
+        ln -sf "../maho/tools/v$layout_version/maho-server" "$shims_dir/maho-server"
+        ln -sf "../maho/server/server-manager" "$shims_dir/server-manager"
+        ln -sf "../tools/v$eisho_layout/eil2llvmir" "$eisho_shims_dir/eil2llvmir"
+        ln -sf "../tools/v$eisho_layout/eisho-dump" "$eisho_shims_dir/eisho-dump"
     fi
 
-    # 7. Generate miryo.config inside miryo folder alongside miryo
+    # 7. Generate miryo.config inside miryo/ alongside miryo
     cat > "$miryo_dir/miryo.config" <<EOF
 # Miryo Manager Configuration
 
@@ -291,10 +339,12 @@ github = "https://github.com/Luserus/maho/releases"
 max_retries = 3
 
 [tools]
-mahoc = ["../maho/tools/$layout_version/mahoc", "../maho/shims/mahoc", "mahoc"]
-mahoc_server = ["../maho/tools/$layout_version/maho-server", "../maho/shims/maho-server", "maho-server"]
-mahoc_compiler = ["../maho/compiler/$layout_version"]
-server_manager = ["../maho/server/server-manager", "server-manager"]
+mahoc = ["../maho/tools/v$layout_version/mahoc", "../shims/mahoc", "mahoc"]
+mahoc_server = ["../maho/tools/v$layout_version/maho-server", "../shims/maho-server", "maho-server"]
+mahoc_compiler = ["../maho/compiler/v$layout_version"]
+server_manager = ["../maho/server/server-manager", "../shims/server-manager", "server-manager"]
+eisho_dump = ["../eisho/tools/v$eisho_layout/eisho-dump", "../eisho/shims/eisho-dump", "eisho-dump"]
+eil2llvmir = ["../eisho/tools/v$eisho_layout/eil2llvmir", "../eisho/shims/eil2llvmir", "eil2llvmir"]
 
 [templates]
 bin_template = "Name: \"{project_name}\"\nOutputType: bin\nEntryFile: \"src/Program.mh\"\nImplicitTopLevel: true\n"
@@ -304,12 +354,12 @@ bin_source = "println(\"Hello from {project_name}!\");\n"
 lib_source_path = "src/Lib.mh"
 lib_source = "public struct {module_name};\n"
 workspace_template = "Name: \"{workspace_name}\"\nVersion: \"0.1.0\"\nToolchainVersion: \"{toolchain_version}\"\n\nMembers: []\n"
-workspace_root_template = "Name: \"{workspace_name}\"\nRoot: true\nVersion: \"0.1.0\"\nToolchainVersion: \"{toolchain_version}\"\n\nMembers: []\nTargetDirectory: \"target\"\nBinDirectory: \"bin\"\n"
-gitignore = "target/\nbin/\nobj/\n"
+workspace_root_template = "Name: \"{workspace_name}\"\nRoot: true\nVersion: \"0.1.0\"\nToolchainVersion: \"{toolchain_version}\"\n\nMembers: []\nBinDirectory: \"bin\"\n"
+gitignore = "bin/\nobj/\n"
 EOF
 
     if [ "$debug_mode" = false ]; then
-        find "$out_dir" -maxdepth 4 \( -name "*.deps.json" -o -name "*.pdb" -o -name "*.dbg" \) -delete 2>/dev/null || true
+        find "$out_dir" -maxdepth 5 \( -name "*.deps.json" -o -name "*.pdb" -o -name "*.dbg" \) -delete 2>/dev/null || true
     fi
 }
 
@@ -327,181 +377,13 @@ find_binary() {
 
 host_rid="$(detect_host_rid)"
 LAYOUT_VERSION="$(echo "$CLI_VERSION" | cut -d. -f1,2)"
-LAYOUT_VERSION="${LAYOUT_VERSION:-0.2}"
+LAYOUT_VERSION="${LAYOUT_VERSION:-0.3}"
+EISHO_VERSION="$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' "$EISHO_DUMP_PROJECT" | tr -d ' \r' | head -n 1)"
+EISHO_VERSION="${EISHO_VERSION:-0.1.0}"
+EISHO_LAYOUT="$(echo "$EISHO_VERSION" | cut -d. -f1,2)"
+EISHO_LAYOUT="${EISHO_LAYOUT:-0.1}"
 
-if [ "$build_miryo_release" = true ]; then
-    platforms=("linux-x64" "linux-arm64" "win-x64" "osx-x64" "osx-arm64")
-    release_dir="$BIN_DIR/release"
-    echo "==> Building publishable miryo release assets ($CLI_VERSION) into $release_dir..."
-    rm -rf "$release_dir"
-    mkdir -p "$release_dir"
-
-    for rid in "${platforms[@]}"; do
-        echo "  -> Publishing miryo for $rid..."
-        tmp_out="$BIN_DIR/.miryo-release-tmp/$rid"
-        rm -rf "$tmp_out"
-        mkdir -p "$tmp_out"
-
-        ext=""
-        [[ "$rid" == win-* ]] && ext=".exe"
-
-        if [ "$rid" = "$host_rid" ] && [ "$single_file" = true ]; then
-            publish_args=("-p:PublishAot=true" "-p:InvariantGlobalization=true" "-p:OptimizationPreference=Speed" "-p:DebugType=None" "-p:GenerateDependencyFile=false")
-        else
-            publish_args=("-p:PublishSingleFile=true" "--self-contained" "true" "-p:IncludeNativeLibrariesForSelfExtract=true" "-p:DebugType=None" "-p:GenerateDependencyFile=false")
-        fi
-
-        "$DOTNET_BIN" publish "$MIRYO_PROJECT" -c Release -r "$rid" "${publish_args[@]}" -o "$tmp_out" --nologo -v q
-        cp "$tmp_out/miryo$ext" "$release_dir/miryo-$rid$ext"
-    done
-    rm -rf "$BIN_DIR/.miryo-release-tmp"
-
-    cat > "$release_dir/miryo.config" <<EOF
-# Canonical release configuration for Miryo.
-# Published alongside GitHub Releases and downloaded automatically by \`miryo sdk install\`
-# when no local miryo.config is present.
-
-[toolchain]
-default_version = "$LAYOUT_VERSION"
-channel = "stable"
-verify_checksums = true
-allow_colocated_tool_binaries = false
-
-[repositories]
-default_url = "https://github.com/Luserus/maho/releases"
-github = "https://github.com/Luserus/maho/releases"
-
-[network]
-max_retries = 3
-
-[tools]
-mahoc = [
-    "{toolchain_root}/tools/{version}/mahoc{exe_ext}",
-    "{toolchain_root}/shims/mahoc{exe_ext}",
-    "mahoc"
-]
-mahoc_server = [
-    "{toolchain_root}/tools/{version}/maho-server{exe_ext}",
-    "{toolchain_root}/shims/maho-server{exe_ext}",
-    "maho-server"
-]
-mahoc_compiler = [
-    "{toolchain_root}/compiler/{version}"
-]
-server_manager = [
-    "{toolchain_root}/server/server-manager{exe_ext}",
-    "server-manager"
-]
-il2llvmir = ["./il2llvmir", "il2llvmir"]
-llvm_opt = ["opt", "/usr/bin/opt"]
-llvm_clang = ["clang", "/usr/bin/clang"]
-
-[build]
-default_target_dir = "target"
-default_bin_dir = "bin"
-use_compiler_server = true
-
-[templates]
-bin_template = "Name: \"{project_name}\"\nOutputType: bin\nEntryFile: \"src/Program.mh\"\nImplicitTopLevel: true\n"
-lib_template = "Name: \"{project_name}\"\nOutputType: lib\nEntryFile: \"src/Lib.mh\"\nImplicitTopLevel: false\n"
-bin_source_path = "src/Program.mh"
-bin_source = "println(\"Hello from {project_name}!\");\n"
-lib_source_path = "src/Lib.mh"
-lib_source = "public struct {module_name};\n"
-workspace_template = "Name: \"{workspace_name}\"\nVersion: \"0.1.0\"\nToolchainVersion: \"{toolchain_version}\"\n\nMembers: []\n"
-workspace_root_template = "Name: \"{workspace_name}\"\nRoot: true\nVersion: \"0.1.0\"\nToolchainVersion: \"{toolchain_version}\"\n\nMembers: []\nTargetDirectory: \"target\"\nBinDirectory: \"bin\"\n"
-gitignore = "target/\nbin/\nobj/\n"
-EOF
-
-    git -C "$REPO_ROOT" archive --format=tar.gz --prefix="maho-${CLI_VERSION}/" -o "$release_dir/maho-${CLI_VERSION}-src.tar.gz" HEAD
-    src_sha="$(sha256sum "$release_dir/maho-${CLI_VERSION}-src.tar.gz" | awk '{print $1}')"
-
-    cat > "$release_dir/toolchain.build.json" <<EOF
-{
-  "schemaVersion": 1,
-  "name": "maho-toolchain",
-  "version": "${CLI_VERSION}",
-  "layoutVersion": "${LAYOUT_VERSION}",
-  "miryoVersion": "${CLI_VERSION}",
-  "source": {
-    "type": "tarball",
-    "url": "https://github.com/Luserus/maho/releases/download/v${CLI_VERSION}/maho-${CLI_VERSION}-src.tar.gz",
-    "sha256": "${src_sha}"
-  },
-  "components": {
-    "maho-compiler": {
-      "version": "${CLI_VERSION}",
-      "checks": [{ "command": "dotnet", "args": ["--version"], "minVersion": "11.0" }],
-      "steps": [{ "command": "dotnet", "args": ["publish", "src/Maho/Maho.csproj", "-c", "{config}", "-o", "{stage}/maho/compiler/{layoutVersion}", "--nologo", "-v", "q"] }],
-      "installPath": "maho/compiler/{layoutVersion}",
-      "cleanupPatterns": ["*.pdb"],
-      "manifest": { "file": "manifest.json", "content": { "id": "maho-compiler", "version": "{version}", "layoutVersion": "{layoutVersion}", "assembly": "Maho.dll" } }
-    },
-    "mahoc": {
-      "version": "${CLI_VERSION}",
-      "dependsOn": ["maho-compiler"],
-      "checks": [{ "command": "dotnet", "args": ["--version"], "minVersion": "11.0" }],
-      "steps": [{ "command": "dotnet", "args": ["publish", "src/MahoCli/MahoCli.csproj", "-c", "{config}", "-r", "{rid}", "-o", "{stage}/maho/tools/{layoutVersion}", "--nologo", "-v", "q"] }],
-      "installPath": "maho/tools/{layoutVersion}",
-      "cleanupPatterns": ["*.pdb"],
-      "shims": ["mahoc"]
-    },
-    "maho-server": {
-      "version": "${CLI_VERSION}",
-      "dependsOn": ["maho-compiler"],
-      "checks": [{ "command": "dotnet", "args": ["--version"], "minVersion": "11.0" }],
-      "steps": [{ "command": "dotnet", "args": ["publish", "src/MahoServerHost/MahoServerHost.csproj", "-c", "{config}", "-r", "{rid}", "-o", "{stage}/maho/tools/{layoutVersion}", "--nologo", "-v", "q"] }],
-      "installPath": "maho/tools/{layoutVersion}",
-      "cleanupPatterns": ["*.pdb"],
-      "shims": ["maho-server"]
-    },
-    "server-manager": {
-      "version": "${CLI_VERSION}",
-      "checks": [{ "command": "dotnet", "args": ["--version"], "minVersion": "11.0" }],
-      "steps": [{ "command": "dotnet", "args": ["publish", "src/MahoServerManager/MahoServerManager.csproj", "-c", "{config}", "-r", "{rid}", "-o", "{stage}/maho/server", "--nologo", "-v", "q"] }],
-      "installPath": "maho/server",
-      "cleanupPatterns": ["*.pdb"],
-      "manifest": { "file": "server-manager.manifest.json", "content": { "id": "server-manager", "version": "{version}", "layoutVersion": "{layoutVersion}", "executable": "server-manager{exeExt}" } }
-    },
-    "miryo-update": {
-      "version": "${CLI_VERSION}",
-      "checks": [{ "command": "dotnet", "args": ["--version"], "minVersion": "11.0" }],
-      "steps": [{ "command": "dotnet", "args": ["publish", "src/MiryoUpdate/MiryoUpdate.csproj", "-c", "{config}", "-r", "{rid}", "-o", "{stage}/miryo", "--nologo", "-v", "q"] }],
-      "installPath": "miryo",
-      "cleanupPatterns": ["*.pdb"]
-    },
-    "miryo": {
-      "version": "${CLI_VERSION}",
-      "dependsOn": ["miryo-update"],
-      "checks": [{ "command": "dotnet", "args": ["--version"], "minVersion": "11.0" }],
-      "steps": [{ "command": "dotnet", "args": ["publish", "src/Miryo/Miryo.csproj", "-c", "{config}", "-r", "{rid}", "-o", "{stage}/miryo", "--nologo", "-v", "q"] }],
-      "installPath": "miryo",
-      "cleanupPatterns": ["*.pdb"]
-    }
-  },
-  "bundles": {
-    "sdk": {
-      "components": ["maho-compiler", "mahoc", "maho-server", "server-manager"],
-      "installPath": "maho",
-      "manifest": { "file": "manifest.json", "content": { "id": "maho-sdk", "version": "{version}", "layoutVersion": "{layoutVersion}", "platform": "{rid}" } }
-    },
-    "tools": { "components": ["mahoc", "maho-server", "server-manager"] },
-    "all": { "components": ["sdk", "miryo-update", "miryo"] }
-  }
-}
-EOF
-
-    (cd "$release_dir" && sha256sum * > SHA256SUMS.txt)
-
-    echo ""
-    echo "Release assets ready in $release_dir:"
-    ls -lh "$release_dir"
-    if [ "$single_file" = true ]; then
-        echo ""
-        echo "Note: NativeAOT (-s) was used for host ($host_rid); cross-OS targets used self-contained single-file."
-        echo "      Use .github/workflows/release.yml to build NativeAOT binaries on every OS natively."
-    fi
-elif [ "$build_all" = true ]; then
+if [ "$build_all" = true ]; then
     platforms=("linux-x64" "linux-arm64" "win-x64" "osx-x64" "osx-arm64")
 
     echo "==> Building Maho toolchain for all major platforms..."
@@ -516,68 +398,45 @@ elif [ "$build_all" = true ]; then
     echo "  -> Publishing for host platform into $BIN_DIR..."
     publish_target "$host_rid" "$BIN_DIR"
 
-    host_miryo="$(find_binary "$BIN_DIR/miryo" "miryo")"
-    host_mahoc="$(find_binary "$BIN_DIR/maho/tools/$LAYOUT_VERSION" "mahoc")"
-    host_server="$(find_binary "$BIN_DIR/maho/tools/$LAYOUT_VERSION" "maho-server")"
-    host_server_mgr="$(find_binary "$BIN_DIR/maho/server" "server-manager")"
-
     echo ""
-    echo "Maho toolchain successfully built for all major platforms:"
-    echo "  miryo:          $host_miryo"
-    echo "  mahoc:          $host_mahoc"
-    echo "  maho-server:    $host_server"
-    echo "  server-manager: $host_server_mgr"
-    echo "  Layout:         $BIN_DIR (maho/ and miryo/)"
+    echo "Maho toolchain successfully built for all major platforms in $BIN_DIR (miryo/, maho/, shims/, eisho/)."
 elif [ -n "$target_platform" ]; then
     echo "==> Building Maho toolchain for platform '$target_platform'..."
     target_dir="$BIN_DIR/$target_platform"
     mkdir -p "$target_dir"
     publish_target "$target_platform" "$target_dir"
-
-    miryo_bin="$(find_binary "$target_dir/miryo" "miryo")"
-    mahoc_bin="$(find_binary "$target_dir/maho/tools/$LAYOUT_VERSION" "mahoc")"
-    server_bin="$(find_binary "$target_dir/maho/tools/$LAYOUT_VERSION" "maho-server")"
-    server_mgr_bin="$(find_binary "$target_dir/maho/server" "server-manager")"
-
     echo ""
-    echo "Maho toolchain successfully built for $target_platform:"
-    echo "  miryo:          $miryo_bin"
-    echo "  mahoc:          $mahoc_bin"
-    echo "  maho-server:    $server_bin"
-    echo "  server-manager: $server_mgr_bin"
-    echo "  Layout:         $target_dir (maho/ and miryo/)"
+    echo "Maho toolchain successfully built for $target_platform in $target_dir (miryo/, maho/, shims/, eisho/)."
 else
     echo "==> Building Maho toolchain for host platform ($host_rid)..."
     mkdir -p "$BIN_DIR"
-
     publish_target "$host_rid" "$BIN_DIR"
-
-    miryo_bin="$(find_binary "$BIN_DIR/miryo" "miryo")"
-    mahoc_bin="$(find_binary "$BIN_DIR/maho/tools/$LAYOUT_VERSION" "mahoc")"
-    server_bin="$(find_binary "$BIN_DIR/maho/tools/$LAYOUT_VERSION" "maho-server")"
-    server_mgr_bin="$(find_binary "$BIN_DIR/maho/server" "server-manager")"
 
     echo ""
     echo "Maho toolchain successfully built:"
-    echo "  miryo:          $miryo_bin"
-    echo "  mahoc:          $mahoc_bin"
-    echo "  maho-server:    $server_bin"
-    echo "  server-manager: $server_mgr_bin"
-    echo "  Layout:         $BIN_DIR (maho/ and miryo/)"
+    echo "  miryo:          $(find_binary "$BIN_DIR/miryo" "miryo")"
+    echo "  mahoc:          $(find_binary "$BIN_DIR/maho/tools/v$LAYOUT_VERSION" "mahoc")"
+    echo "  maho-server:    $(find_binary "$BIN_DIR/maho/tools/v$LAYOUT_VERSION" "maho-server")"
+    echo "  server-manager: $(find_binary "$BIN_DIR/maho/server" "server-manager")"
+    echo "  eisho-dump:     $(find_binary "$BIN_DIR/eisho/tools/v$EISHO_LAYOUT" "eisho-dump")"
+    echo "  eil2llvmir:     $(find_binary "$BIN_DIR/eisho/tools/v$EISHO_LAYOUT" "eil2llvmir")"
+    echo "  Layout:         $BIN_DIR (miryo/, maho/, shims/, eisho/)"
 fi
 
-# Stop any running compiler server daemons so subsequent commands immediately use the newly built binaries
 if [ -x "$BIN_DIR/miryo/miryo" ]; then
     "$BIN_DIR/miryo/miryo" compiler-server shutdown >/dev/null 2>&1 || true
 fi
 
 if [ "$install_to_home" = true ]; then
-    target_home="${MAHO_HOME:-$HOME/.maho}"
+    miryo_home="${MIRYO_HOME:-$HOME/.miryo}"
+    eisho_home="${EISHO_HOME:-$HOME/.eisho}"
     echo ""
-    echo "==> Installing Maho toolchain to $target_home..."
-    mkdir -p "$target_home/bin"
-    cp -r "$BIN_DIR/maho"/* "$target_home/"
-    cp -r "$BIN_DIR/miryo"/* "$target_home/bin/"
+    echo "==> Installing Miryo/Maho to $miryo_home and Eisho to $eisho_home..."
+    mkdir -p "$miryo_home/miryo" "$miryo_home/maho" "$miryo_home/shims" "$eisho_home"
+    cp -r "$BIN_DIR/miryo"/* "$miryo_home/miryo/"
+    cp -r "$BIN_DIR/maho"/* "$miryo_home/maho/"
+    cp -af "$BIN_DIR/shims"/* "$miryo_home/shims/"
+    cp -r "$BIN_DIR/eisho"/* "$eisho_home/"
     echo "Installation complete!"
-    echo "Add '$target_home/bin' and '$target_home/shims' to your PATH to use miryo and mahoc directly."
+    echo "Add '$miryo_home/shims' and '$eisho_home/shims' to your PATH."
 fi

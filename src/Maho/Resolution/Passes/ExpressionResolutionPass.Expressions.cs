@@ -800,6 +800,19 @@ internal sealed partial class ExpressionResolutionPass
         if (context.ResolvedTree.TryGetReference(named, out var handle))
             return GetTypeFromHandle(handle);
 
+        // 5. Namespace chain root when used as receiver of a member access (e.g. `Std.IO.Console` or `IO.Console` under `using Std;`)
+        if (named is IdentifierNameExpression &&
+            memberAccessReceivers.Contains(named) &&
+            !directCallCallees.Contains(named))
+        {
+            var nsNodes = Scope.ResolveNamespaces(scope, part);
+            if (nsNodes.Count > 0)
+            {
+                namespaceChains[named] = nsNodes;
+                return TypeRef.Unresolved;
+            }
+        }
+
         if (named.Identifier.Matches("_"))
             return TypeRef.Unresolved;
 

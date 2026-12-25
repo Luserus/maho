@@ -103,11 +103,11 @@ public sealed class FinalFrontendFeaturesTests
 
         var afterDecl = MahoCompiler.CompileSource(
             CompilerTestBed.FullPrelude + "\n" + AbiPrelude + "\npublic struct S;\n[module: Std.Meta(\"late\")]\n");
-        Assert.Contains(afterDecl.Diagnostics, d => d.Code == "MH0163");
+        Assert.Contains(afterDecl.Diagnostics, d => d.Code == "MH0167");
 
         var intrinsicTarget = MahoCompiler.CompileSource(
             "[module: Std.IntrinsicType(\"Nope\")]\n" + CompilerTestBed.FullPrelude + "\n" + AbiPrelude);
-        Assert.Contains(intrinsicTarget.Diagnostics, d => d.Code == "MH0163");
+        Assert.Contains(intrinsicTarget.Diagnostics, d => d.Code == "MH0167");
     }
 
     [Fact]

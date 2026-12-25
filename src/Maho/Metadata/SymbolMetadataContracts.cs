@@ -1,8 +1,10 @@
 using System;
+using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.IO;
 using System.Text.Json;
-using System.Text.Json.Serialization;
+using EishoCodec;
+using EishoCodec.Container;
 using Maho.Resolution;
 
 namespace Maho.Metadata;
@@ -22,58 +24,58 @@ public enum MetadataTypeKind : byte
 [Flags]
 public enum MetadataTypeModifiers : ulong
 {
-    None       = 0,
-    Public     = 1UL << 0,
-    Internal   = 1UL << 1,
-    Private    = 1UL << 2,
-    Protected  = 1UL << 3,
-    Static     = 1UL << 4,
-    Sealed     = 1UL << 5,
-    Readonly   = 1UL << 6,
-    Unsafe     = 1UL << 7,
-    Intrinsic  = 1UL << 8,
-    Untagged   = 1UL << 9,
-    Closed     = 1UL << 10,
+    None = 0,
+    Public = 1UL << 0,
+    Internal = 1UL << 1,
+    Private = 1UL << 2,
+    Protected = 1UL << 3,
+    Static = 1UL << 4,
+    Sealed = 1UL << 5,
+    Readonly = 1UL << 6,
+    Unsafe = 1UL << 7,
+    Intrinsic = 1UL << 8,
+    Untagged = 1UL << 9,
+    Closed = 1UL << 10,
     NonInherit = 1UL << 11,
-    Const      = 1UL << 12,
-    ConstOnly  = 1UL << 13,
-    Managed    = 1UL << 14
+    Const = 1UL << 12,
+    ConstOnly = 1UL << 13,
+    Managed = 1UL << 14
 }
 
 /// <summary> Visibility and semantic modifiers for callables exported over the metadata symbol-table protocol. </summary>
 [Flags]
 public enum MetadataFunctionModifiers : ulong
 {
-    None       = 0,
-    Public     = 1UL << 0,
-    Internal   = 1UL << 1,
-    Private    = 1UL << 2,
-    Protected  = 1UL << 3,
-    Static     = 1UL << 4,
-    Virtual    = 1UL << 5,
-    Override   = 1UL << 6,
-    Readonly   = 1UL << 7,
-    Unsafe     = 1UL << 8,
+    None = 0,
+    Public = 1UL << 0,
+    Internal = 1UL << 1,
+    Private = 1UL << 2,
+    Protected = 1UL << 3,
+    Static = 1UL << 4,
+    Virtual = 1UL << 5,
+    Override = 1UL << 6,
+    Readonly = 1UL << 7,
+    Unsafe = 1UL << 8,
     UnsafeOnly = 1UL << 9,
-    Intrinsic  = 1UL << 10,
-    Const      = 1UL << 11,
-    ConstOnly  = 1UL << 12,
-    Extern     = 1UL << 13
+    Intrinsic = 1UL << 10,
+    Const = 1UL << 11,
+    ConstOnly = 1UL << 12,
+    Extern = 1UL << 13
 }
 
 /// <summary> Visibility and mutability modifiers for fields, globals, and constants in protocol metadata. </summary>
 [Flags]
 public enum MetadataVariableModifiers : ulong
 {
-    None      = 0,
-    Public    = 1UL << 0,
-    Internal  = 1UL << 1,
-    Private   = 1UL << 2,
+    None = 0,
+    Public = 1UL << 0,
+    Internal = 1UL << 1,
+    Private = 1UL << 2,
     Protected = 1UL << 3,
-    Static    = 1UL << 4,
-    Readonly  = 1UL << 5,
-    Const     = 1UL << 6,
-    Mut       = 1UL << 8
+    Static = 1UL << 4,
+    Readonly = 1UL << 5,
+    Const = 1UL << 6,
+    Mut = 1UL << 8
 }
 
 /// <summary> Kind of compile-time generic parameter in protocol metadata. </summary>
@@ -198,7 +200,7 @@ public sealed record MetadataAliasDescriptor(
 public sealed record MetadataTraitConformanceDescriptor(
     string TargetTypeName,
     string TraitTypeName,
-    Accessibility Accessibility = Accessibility.Public);
+    Resolution.Accessibility Accessibility = Resolution.Accessibility.Public);
 
 /// <summary>
 /// Canonical, serialization-agnostic compiler metadata symbol-table protocol.
@@ -330,7 +332,75 @@ public sealed class ProtocolMetadataTableReader : IMetadataFormatReader
 }
 
 /// <summary>
-/// Placeholder reader for Maho's future native binary metadata format (<c>.mhmeta</c>) before its binary schema is finalized.
+/// Provider backed by a zero-copy Eisho module image (<c>.eim</c>: unified metadata + binary IL).
+/// </summary>
+public sealed class EishoSymbolMetadataProvider : ISymbolMetadataProvider
+{
+    private readonly EishoReader reader;
+
+    public EishoReader Reader => reader;
+
+    public EishoSymbolMetadataProvider(byte[] rawBytes, string? canonicalIdentity = null)
+    {
+        ArgumentNullException.ThrowIfNull(rawBytes);
+        reader = new EishoReader(rawBytes);
+
+        string modName = reader.ModuleDefs.Length > 0 ? reader.Strings.GetString(reader.ModuleDefs[0].NameStr) : "Unknown";
+        CanonicalIdentity = canonicalIdentity ?? $"eisho:{modName}:{reader.Header.ContentHashLo:X16}{reader.Header.ContentHashHi:X16}";
+    }
+
+    public string CanonicalIdentity { get; }
+
+    public MetadataModuleHeader ReadHeader()
+    {
+        var mod = reader.ModuleDefs.Length > 0 ? reader.ModuleDefs[0] : default;
+        string modName = mod.NameStr != 0 ? reader.Strings.GetString(mod.NameStr) : "Unknown";
+        string projName = modName;
+        var deps = new List<MetadataDependencyRef>(reader.ModuleRefs.Length);
+        for (int i = 0; i < reader.ModuleRefs.Length; i++)
+        {
+            var mr = reader.ModuleRefs[i];
+            deps.Add(new MetadataDependencyRef(
+                reader.Strings.GetString(mr.CanonicalNameStr),
+                mr.AliasStr != 0 ? reader.Strings.GetString(mr.AliasStr) : null,
+                mr.Flags.HasFlag(ModuleRefFlags.Export)));
+        }
+
+        return new MetadataModuleHeader(
+            ProtocolVersion: CompilerMetadataTable.CurrentProtocolVersion,
+            ProjectName: projName,
+            ModuleName: modName,
+            AllowManaged: mod.Flags.HasFlag(ModuleDefFlags.AllowManaged),
+            Fingerprint: $"{reader.Header.ContentHashLo:X16}{reader.Header.ContentHashHi:X16}",
+            Dependencies: deps);
+    }
+
+    public CompilerMetadataTable ReadTable() => new() { Header = ReadHeader() };
+}
+
+/// <summary>Reader for unified Eisho module (<c>.eim</c>) artifacts.</summary>
+public sealed class EishoMetadataReader : IMetadataFormatReader
+{
+    public bool CanRead(string path, ReadOnlySpan<byte> headerBytes)
+    {
+        string ext = Path.GetExtension(path);
+        if (string.Equals(ext, EishoFormat.MetadataExtension, StringComparison.OrdinalIgnoreCase))
+            return true;
+
+        if (headerBytes.Length >= 4)
+            return BinaryPrimitives.ReadUInt32LittleEndian(headerBytes[..4]) == EishoFormat.MetaMagic;
+        return false;
+    }
+
+    public ISymbolMetadataProvider Open(string path)
+    {
+        string fullPath = Path.GetFullPath(path);
+        return new EishoSymbolMetadataProvider(File.ReadAllBytes(fullPath), fullPath);
+    }
+}
+
+/// <summary>
+/// Placeholder reader for legacy <c>.mhmeta</c> files (use <c>.eim</c> via <see cref="EishoMetadataReader"/>).
 /// </summary>
 public sealed class StubNativeMetadataReader : IMetadataFormatReader
 {
@@ -342,7 +412,7 @@ public sealed class StubNativeMetadataReader : IMetadataFormatReader
     public ISymbolMetadataProvider Open(string path) =>
         throw new NotSupportedException(
             $"Native binary metadata symbol tables ('{Path.GetFileName(path)}') are not yet implemented because the on-disk schema has not been finalized. " +
-            "Pass a canonical protocol table (.mhproto) produced by the build system or an analyzed Compilation instead.");
+            "Pass an Eisho module (.eim), a canonical protocol table (.mhproto), or an analyzed Compilation instead.");
 }
 
 /// <summary>
@@ -361,6 +431,7 @@ public sealed class MetadataReaderRegistry
         var registry = new MetadataReaderRegistry();
         registry.Register(new ProtocolMetadataTableReader());
         registry.Register(new StubNativeMetadataReader());
+        registry.Register(new EishoMetadataReader());
         return registry;
     }
 

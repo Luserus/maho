@@ -316,7 +316,8 @@ internal sealed class SemanticTokenClassifier
             case PropertyAccessorDeclaration acc:
                 ClassifyAttributeLists(acc.Attributes);
                 ClassifyModifierTokens(acc.Modifiers);
-                AddToken(acc.Keyword, "keyword", priority: 110);
+                if (acc.Keyword.Kind is not TokenKind.EqualsGreaterThan)
+                    AddToken(acc.Keyword, "keyword", priority: 110);
                 if (acc.Receiver is not null)
                     CollectAstDeclarationsAndKeywords(acc.Receiver);
                 CollectChildren(acc.Body);
@@ -734,7 +735,10 @@ internal sealed class SemanticTokenClassifier
                 return;
 
             case ReturnStatement retStmt:
-                AddToken(retStmt.Keyword, "keyword", ControlKeywordModifiers, priority: 110);
+                if (retStmt.Keyword.Kind is TokenKind.EqualsGreaterThan)
+                    AddToken(retStmt.Keyword, "operator", priority: 100);
+                else
+                    AddToken(retStmt.Keyword, "keyword", ControlKeywordModifiers, priority: 110);
                 if (retStmt.Expression is not null)
                     CollectAstDeclarationsAndKeywords(retStmt.Expression);
                 return;

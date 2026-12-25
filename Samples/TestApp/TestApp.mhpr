@@ -1,0 +1,14 @@
+Name: "TestApp"
+OutputType: bin
+EntryFile: "src/Program.mh"
+ImplicitTopLevel: true
+References: [
+    "../TestStd/Core",
+    "../TestStd/Meta",
+    "../TestStd/Runtime",
+    "../TestStd/Memory",
+    "../TestStd/Collections",
+    "../TestStd/Text",
+    "../TestStd/IO",
+    "../TestStd/Macros"
+]

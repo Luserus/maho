@@ -794,7 +794,7 @@ internal sealed partial class Parser
         var colonToken = ExpectToken(TokenKind.Colon, "':'", "after the member name");
         var type = ParseTypeSyntax();
 
-        if (ellipsis is null && CurrentToken.Kind is TokenKind.LeftBrace)
+        if (ellipsis is null && (CurrentToken.Kind is TokenKind.LeftBrace || IsArrow()))
             return ParseMemberPropertyDeclaration(attributes, modifiers, type, identifier, colonToken);
 
         AssignmentClause? initializer = null;
@@ -811,11 +811,24 @@ internal sealed partial class Parser
         return new MemberFieldDeclaration(declaration, semicolon);
     }
 
-    /// <summary> Parses one property declaration inside a type body. </summary>
+    /// <summary> Parses one property declaration inside a type body (braced accessor list or expression-bodied <c>=&gt; expr;</c>). </summary>
     private MemberPropertyDeclaration ParseMemberPropertyDeclaration(IReadOnlyList<AttributeListSyntax> attributes, IReadOnlyList<Token> modifiers, TypeSyntax type, NamedSyntax identifier, Token? colonToken = null)
     {
-        PropertyAccessorList body = ParsePropertyAccessorList();
+        PropertyAccessorList body = IsArrow()
+            ? ParseExpressionBodyPropertyAccessorList()
+            : ParsePropertyAccessorList();
         return new MemberPropertyDeclaration(attributes, modifiers, type, identifier, body, colonToken);
+    }
+
+    /// <summary> Desugars an expression-bodied read-only property (<c>Prop: T =&gt; expr;</c>) into a single <c>get</c> accessor. </summary>
+    private PropertyAccessorList ParseExpressionBodyPropertyAccessorList()
+    {
+        Token arrow = ConsumeArrow();
+        Expression expr = ParseExpectedExpression("after '=>' in the computed property body", MissingTokenAnchor.AfterPrevious);
+        Token semicolon = ExpectToken(TokenKind.Semicolon, "';'", "after computed property expression", MissingTokenAnchor.AfterPrevious);
+        var lambdaBody = new FunctionLambdaBody(arrow, new LocalReturnStatement(new ReturnStatement(arrow, expr, semicolon)));
+        var getter = new PropertyAccessorDeclaration([], [], arrow, PropertyAccessorKind.Get, lambdaBody);
+        return new PropertyAccessorList(arrow, [getter], semicolon);
     }
 
     /// <summary> Parses a local block expression or local declaration statement. </summary>

@@ -513,8 +513,11 @@ public sealed class LspStdioHost
 
         string fullChanged = Path.GetFullPath(changedPath);
         string ext = Path.GetExtension(fullChanged);
-        if (ext.Equals(".mhpr", StringComparison.OrdinalIgnoreCase) ||
+        if (ext.Equals(".mrpr", StringComparison.OrdinalIgnoreCase) ||
+            ext.Equals(".mhpr", StringComparison.OrdinalIgnoreCase) ||
             ext.Equals(".mrws", StringComparison.OrdinalIgnoreCase) ||
+            ext.Equals(".eim", StringComparison.OrdinalIgnoreCase) ||
+            ext.Equals(".eib", StringComparison.OrdinalIgnoreCase) ||
             ext.Equals(".mhmeta", StringComparison.OrdinalIgnoreCase) ||
             ext.Equals(".mhproto", StringComparison.OrdinalIgnoreCase))
         {
@@ -632,7 +635,7 @@ public sealed class LspStdioHost
         {
             if (pathSet.Contains(docPath))
             {
-                map ??= new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                map ??= [with(StringComparer.OrdinalIgnoreCase)];
                 map[docPath] = text;
             }
         }
@@ -718,7 +721,7 @@ public sealed class LspStdioHost
             }, ct).ConfigureAwait(false);
         }
 
-        var prevUris = publishedUrisByProject.GetOrAdd(projectKey, _ => new HashSet<string>(StringComparer.Ordinal));
+        var prevUris = publishedUrisByProject.GetOrAdd(projectKey, _ => [with(StringComparer.Ordinal)]);
         foreach (string staleUri in prevUris)
         {
             if (!currentUris.Contains(staleUri))
@@ -779,7 +782,21 @@ public sealed class LspStdioHost
             return null;
 
         if (Uri.TryCreate(uri, UriKind.Absolute, out var parsed) && parsed.IsFile)
-            return Path.GetFullPath(parsed.LocalPath);
+        {
+            string localPath = parsed.LocalPath;
+            // VS Code serializes Windows file URIs with the drive colon escaped
+            // (for example, file:///d%3A/Code/file.mh). On Windows, Uri.LocalPath
+            // decodes that as /d:/Code/file.mh. Remove the URI's leading slash
+            // before asking Path.GetFullPath to normalize the drive path.
+            if (OperatingSystem.IsWindows() && localPath.Length >= 3 &&
+                (localPath[0] == Path.DirectorySeparatorChar || localPath[0] == Path.AltDirectorySeparatorChar) &&
+                char.IsAsciiLetter(localPath[1]) && localPath[2] == ':')
+            {
+                localPath = localPath[1..];
+            }
+
+            return Path.GetFullPath(localPath);
+        }
 
         return Path.GetFullPath(uri);
     }

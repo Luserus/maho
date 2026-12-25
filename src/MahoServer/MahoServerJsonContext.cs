@@ -10,6 +10,7 @@ namespace Maho.Server;
     PropertyNameCaseInsensitive = true)]
 [JsonSerializable(typeof(CompilerServerRegistration))]
 [JsonSerializable(typeof(CompilerServerRequest))]
+[JsonSerializable(typeof(CompilerEmitOptions))]
 [JsonSerializable(typeof(CompilerServerResponse))]
 [JsonSerializable(typeof(CompilerServerControlRequest))]
 [JsonSerializable(typeof(CompilerServerControlResponse))]
