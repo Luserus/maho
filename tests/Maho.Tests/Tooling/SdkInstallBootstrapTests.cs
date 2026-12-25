@@ -397,7 +397,12 @@ public sealed class SdkInstallBootstrapTests
             Assert.True(File.Exists(Path.Combine(targetMiryoBin, "manifest.json")));
             Assert.True(File.Exists(Path.Combine(targetMiryoBin, "miryo.config")));
             Assert.False(File.Exists(Path.Combine(targetMiryoHome, "miryo.config")));
-            Assert.True(Directory.Exists(Path.Combine(targetMiryoHome, "shims")));
+            string shimsDir = Path.Combine(targetMiryoHome, "shims");
+            string shimExt = OperatingSystem.IsWindows() ? ".cmd" : "";
+            Assert.True(Directory.Exists(shimsDir));
+            Assert.True(File.Exists(Path.Combine(shimsDir, "miryo" + shimExt)));
+            Assert.True(File.Exists(Path.Combine(shimsDir, "miryo-update" + shimExt)));
+            Assert.DoesNotContain(Directory.GetFileSystemEntries(shimsDir).Select(Path.GetFileName), n => n is "mahoc" or "mahoc.cmd" or "maho-server" or "maho-server.cmd" or "server-manager" or "server-manager.cmd");
             Assert.False(File.Exists(Path.Combine(downloadDir, "miryo.config")));
 
             string outText = stdout.ToString();
