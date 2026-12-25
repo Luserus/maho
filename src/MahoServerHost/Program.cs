@@ -488,6 +488,7 @@ public static class MahoServerDaemon
         TargetArch = ParseTargetArch(opts.TargetArch),
         RootDirectory = opts.RootDirectory,
         ModuleName = string.IsNullOrWhiteSpace(moduleName) ? null : moduleName,
+        ModuleVersion = string.IsNullOrWhiteSpace(opts.ModuleVersion) ? null : opts.ModuleVersion,
         ReferencedProjects = opts.ReferencedProjects,
         GlobalAliases = opts.GlobalAliases,
         ProjectFilePath = opts.ProjectFilePath,

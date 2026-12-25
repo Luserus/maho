@@ -66,17 +66,10 @@ public sealed class LlvmVTableEmitter
         this.onFuncReferenced = onFuncReferenced;
     }
 
-    /// <summary>Computes the stable 64-bit RTTI type identifier hash for a <c>TypeDef</c> row.</summary>
+    /// <summary>Computes the stable 64-bit RTTI type identifier hash over the canonical <see cref="EilMangler"/> path of a <c>TypeDef</c> row.</summary>
     public static ulong ComputeTypeId(LoadedModule mod, int typeRow)
     {
-        string name = typeRow >= 0 && typeRow < mod.Meta.TypeDefs.Length
-            ? mod.GetString(mod.Meta.TypeDefs[typeRow].NameStr)
-            : $"Type{typeRow}";
-        string ns = typeRow >= 0 && typeRow < mod.Meta.TypeDefs.Length
-            ? mod.GetNamespacePath(mod.Meta.TypeDefs[typeRow].Owner)
-            : string.Empty;
-        string canonical = string.IsNullOrEmpty(ns) ? $"{mod.ModuleName}::{name}" : $"{mod.ModuleName}::{ns}::{name}";
-        return EilMangler.ComputeInstHash(canonical);
+        return EilMangler.ComputeInstHash(FormatTypeMangle(mod, typeRow));
     }
 
     /// <summary>Computes or resolves the 64-bit RTTI type identifier for <paramref name="typeTok"/>.</summary>
@@ -85,18 +78,18 @@ public sealed class LlvmVTableEmitter
         if (TryResolveTypeDef(mod, typeTok, out var rt))
             return ComputeTypeId(rt.Module, rt.TypeRow);
         string name = mod.GetTypeName(typeTok);
-        return EilMangler.ComputeInstHash($"{mod.ModuleName}::{name}");
+        return EilMangler.ComputeInstHash(EilMangler.Mangle(BuildModuleSegments(mod, name)));
     }
 
-    /// <summary>Returns the LLVM global symbol name for a type's <c>TypeInfo</c> descriptor.</summary>
+    /// <summary>Returns the collision-free LLVM global symbol name for a type's <c>TypeInfo</c> descriptor.</summary>
     public string GetTypeInfoSymbol(LoadedModule mod, MetaToken typeTok)
     {
         if (TryResolveTypeDef(mod, typeTok, out var rt))
             return GetOrCreateTypeInfo(rt.Module, rt.TypeRow).Symbol;
-        return "@__eisho_ti_" + LlvmIrBuilder.SanitizeId($"{mod.ModuleName}.{mod.GetTypeName(typeTok)}");
+        return "@__eisho_ti_" + EilMangler.Mangle(BuildModuleSegments(mod, mod.GetTypeName(typeTok)));
     }
 
-    /// <summary>Returns the LLVM global symbol name for a concrete type's vtable implementing <paramref name="traitType"/>.</summary>
+    /// <summary>Returns the collision-free LLVM global symbol name for a concrete type's vtable implementing <paramref name="traitType"/>.</summary>
     public string GetVTableSymbol(LoadedModule mod, MetaToken concreteType, MetaToken traitType)
     {
         if (TryResolveTypeDef(mod, concreteType, out var ct) && TryResolveTypeDef(mod, traitType, out var tr))
@@ -105,17 +98,19 @@ public sealed class LlvmVTableEmitter
             ulong trid = ComputeTypeId(tr.Module, tr.TypeRow);
             if (traitVTables.TryGetValue((tid, trid), out var existing))
                 return existing.Symbol;
-            return "@__eisho_vt_" + FormatTypeMangle(ct.Module, ct.TypeRow) + "__" + FormatTypeMangle(tr.Module, tr.TypeRow);
+            return "@__eisho_vt_" + FormatTraitVTableMangle(ct.Module, ct.TypeRow, tr.Module, tr.TypeRow);
         }
-        return "@__eisho_vt_" + LlvmIrBuilder.SanitizeId($"{mod.ModuleName}.{mod.GetTypeName(concreteType)}__{mod.GetTypeName(traitType)}");
+        return "@__eisho_vt_" + EilMangler.Mangle(
+            BuildModuleSegments(mod, mod.GetTypeName(concreteType)),
+            [EilMangleArg.Type(BuildModuleSegments(mod, mod.GetTypeName(traitType)))]);
     }
 
-    /// <summary>Returns the LLVM global symbol name for a class's primary vtable.</summary>
+    /// <summary>Returns the collision-free LLVM global symbol name for a class's primary vtable.</summary>
     public string GetClassVTableSymbol(LoadedModule mod, MetaToken classType)
     {
         if (TryResolveTypeDef(mod, classType, out var ct) && classVTableSymbols.TryGetValue((ct.Module, ct.TypeRow), out var sym))
             return sym;
-        return "@__eisho_vt_" + LlvmIrBuilder.SanitizeId($"{mod.ModuleName}.{mod.GetTypeName(classType)}");
+        return "@__eisho_vt_" + EilMangler.Mangle(BuildModuleSegments(mod, mod.GetTypeName(classType)));
     }
 
     /// <summary>Looks up the byte offset of a base subobject within <paramref name="derivedTok"/>.</summary>
@@ -487,7 +482,7 @@ public sealed class LlvmVTableEmitter
     {
         var ti = GetOrCreateTypeInfo(concrete.Module, concrete.TypeRow);
         ulong traitId = ComputeTypeId(trait.Module, trait.TypeRow);
-        string vtSym = "@__eisho_vt_" + FormatTypeMangle(concrete.Module, concrete.TypeRow) + "__" + FormatTypeMangle(trait.Module, trait.TypeRow);
+        string vtSym = "@__eisho_vt_" + FormatTraitVTableMangle(concrete.Module, concrete.TypeRow, trait.Module, trait.TypeRow);
 
         var slots = new Dictionary<int, string>();
         int maxSlot = -1;
@@ -530,7 +525,7 @@ public sealed class LlvmVTableEmitter
 
         var ti = GetOrCreateTypeInfo(owner.Module, owner.TypeRow);
         ulong traitId = ComputeTypeId(trait.Module, trait.TypeRow);
-        string vtSym = "@__eisho_vt_" + FormatTypeMangle(owner.Module, owner.TypeRow) + "__" + FormatTypeMangle(trait.Module, trait.TypeRow);
+        string vtSym = "@__eisho_vt_" + FormatTraitVTableMangle(owner.Module, owner.TypeRow, trait.Module, trait.TypeRow);
 
         int count = bytes.Length / 4;
         var slotList = new List<string?>(count);
@@ -644,9 +639,37 @@ public sealed class LlvmVTableEmitter
         return list;
     }
 
-    private static string FormatTypeMangle(LoadedModule mod, int typeRow)
+    private static string[] BuildModuleSegments(LoadedModule mod, string typeName)
     {
-        string name = mod.GetString(mod.Meta.TypeDefs[typeRow].NameStr);
-        return LlvmIrBuilder.SanitizeId($"{mod.ModuleName}.{name}");
+        string idSeg = mod.GetIdentitySegment();
+        return string.IsNullOrEmpty(typeName) ? [idSeg] : [idSeg, typeName];
     }
+
+    private static string[] BuildTypeSegments(LoadedModule mod, int typeRow)
+    {
+        var segs = new List<string> { mod.GetIdentitySegment() };
+        if (typeRow >= 0 && typeRow < mod.Meta.TypeDefs.Length)
+        {
+            string ns = mod.GetNamespacePath(mod.Meta.TypeDefs[typeRow].Owner);
+            if (!string.IsNullOrEmpty(ns))
+            {
+                foreach (string part in ns.Split('.', StringSplitOptions.RemoveEmptyEntries))
+                    segs.Add(part);
+            }
+            string name = mod.GetString(mod.Meta.TypeDefs[typeRow].NameStr);
+            if (!string.IsNullOrEmpty(name))
+                segs.Add(name);
+        }
+        else
+        {
+            segs.Add($"Type{typeRow}");
+        }
+        return [.. segs];
+    }
+
+    private static string FormatTypeMangle(LoadedModule mod, int typeRow)
+        => EilMangler.Mangle(BuildTypeSegments(mod, typeRow));
+
+    private static string FormatTraitVTableMangle(LoadedModule concreteMod, int concreteRow, LoadedModule traitMod, int traitRow)
+        => EilMangler.Mangle(BuildTypeSegments(concreteMod, concreteRow), [EilMangleArg.Type(BuildTypeSegments(traitMod, traitRow))]);
 }

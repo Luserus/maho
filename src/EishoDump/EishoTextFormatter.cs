@@ -313,9 +313,9 @@ public static class EishoTextFormatter
             for (int i = 0; i < r.ModuleDefs.Length; i++)
             {
                 var m = r.ModuleDefs[i];
-                rows.Add([MetaToken.Make(TableId.ModuleDef, (uint)i).ToString(), s.GetString(m.NameStr), s.GetString(m.ProjectNameStr), m.Flags.ToString(), m.EntryPointFunc.ToString(), m.ConcreteIlEnd.ToString()]);
+                rows.Add([MetaToken.Make(TableId.ModuleDef, (uint)i).ToString(), s.GetString(m.NameStr), s.GetString(m.ModuleVersionStr), m.Flags.ToString(), m.EntryPointFunc.ToString(), m.ConcreteIlEnd.ToString()]);
             }
-            AppendSectionTable(sb, r, TableId.ModuleDef, ["Token", "Name", "Project", "Flags", "EntryPoint", "ConcreteIlEnd"], rows);
+            AppendSectionTable(sb, r, TableId.ModuleDef, ["Token", "Name", "Version", "Flags", "EntryPoint", "ConcreteIlEnd"], rows);
         }
 
         if (r.HasTable(TableId.ModuleRef) && Matches(TableId.ModuleRef))

@@ -1234,10 +1234,13 @@ internal sealed class MetadataLowerer
         if (res.ModuleAttributes.Count > 0 && opts.Attributes != EishoAttributeScope.None) modFlags |= ModuleDefFlags.HasCustomAttrs;
 
         MetaToken entryTok = res.EntryPoint is { } ep && ctx.SymbolTokens.TryGetValue(ep, out var et) ? et : MetaToken.Null;
+        uint moduleVersionStr = !string.IsNullOrWhiteSpace(res.Options.ModuleVersion)
+            ? b.Strings.Add(res.Options.ModuleVersion.Trim())
+            : 0u;
         b.ModuleDefs.Add(new ModuleDefRow
         {
             NameStr = b.Strings.Add(res.ModuleName),
-            ProjectNameStr = b.Strings.Add(res.ModuleName),
+            ModuleVersionStr = moduleVersionStr,
             Flags = modFlags,
             EntryPointFunc = entryTok,
             FingerprintGuid = 0,

@@ -113,6 +113,8 @@ public static partial class MiryoCommandLine
 
         mahocArgs.Add($"--project-name={project.ProjectName}");
         mahocArgs.Add($"--module-name={project.ModuleName}");
+        if (!string.IsNullOrWhiteSpace(project.Version))
+            mahocArgs.Add($"--module-version={project.Version}");
         mahocArgs.Add($"--project-directory={project.ProjectDirectory}");
         foreach (string watchPath in CollectProjectWatchPaths(project, knownProjects))
             mahocArgs.Add($"--watch={watchPath}");
@@ -965,6 +967,7 @@ public static partial class MiryoCommandLine
         TargetArch = proj.TargetArch,
         Defines = proj.Defines,
         RootDirectory = proj.ProjectDirectory,
+        ModuleVersion = proj.Version,
         ReferencedProjects = proj.ProjectsReferenced,
         ModuleReferences = moduleRefs,
         GlobalAliases = proj.GlobalAliases,

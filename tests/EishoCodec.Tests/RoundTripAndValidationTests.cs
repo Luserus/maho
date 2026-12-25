@@ -25,7 +25,7 @@ public sealed class RoundTripAndValidationTests
         b.ModuleDefs.Add(new ModuleDefRow
         {
             NameStr = modName,
-            ProjectNameStr = projName,
+            ModuleVersionStr = projName,
             Flags = ModuleDefFlags.AllowManaged | ModuleDefFlags.IsPortable | ModuleDefFlags.HasCustomAttrs,
             FingerprintGuid = fp,
             TopLevelTypeEnd = 2,

@@ -32,11 +32,12 @@ internal static class MetadataLoader
         ArgumentNullException.ThrowIfNull(reader);
         var mod = reader.ModuleDefs.Length > 0 ? reader.ModuleDefs[0] : default;
         string moduleName = mod.NameStr != 0 ? reader.Strings.GetString(mod.NameStr) : "Unknown";
-        string projectName = mod.ProjectNameStr != 0 ? reader.Strings.GetString(mod.ProjectNameStr) : moduleName;
+        string? moduleVersion = mod.ModuleVersionStr != 0 ? reader.Strings.GetString(mod.ModuleVersionStr) : null;
 
         var options = (baseOptions ?? CompilationOptions.Default) with
         {
             ModuleName = CompilationOptions.NormalizeModuleIdentifier(moduleName),
+            ModuleVersion = moduleVersion,
             AllowManaged = mod.Flags.HasFlag(ModuleDefFlags.AllowManaged)
         };
 
@@ -52,7 +53,7 @@ internal static class MetadataLoader
 
         var context = BuildContext(reader, options, refContexts);
         return new Compilation(
-            projectName,
+            moduleName,
             [],
             options,
             referencedCompilations ?? [],

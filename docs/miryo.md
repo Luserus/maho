@@ -92,6 +92,7 @@ Default : [ "TestApp" ];
 
 | Field | Type | Description |
 |---|---|---|
+| `Version` | string (optional) | Semantic module version emitted into `ModuleDef.ModuleVersionStr`; inherits from enclosing `.mrws` `Version` when omitted. |
 | `EntryFile` | string (optional) | Entry-point source file path. |
 | `ImplicitTopLevel` | bool | Allows top-level statements on the entry file without `#pragma toplevel enable`. |
 | `GlobalUnsafeEnabled` | bool | Enables unsafe operations project-wide (`--global-unsafe`). |

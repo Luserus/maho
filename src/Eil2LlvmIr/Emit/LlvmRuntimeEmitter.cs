@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using EishoCodec;
+using EishoCodec.IL;
 using Eil2LlvmIr.Graph;
 using Eil2LlvmIr.Layout;
 using Eil2LlvmIr.Target;
@@ -168,7 +169,7 @@ public sealed class LlvmRuntimeEmitter
         // Pure LLVM IR StdRuntime / StdCore.Metadata platform primitives (zero C).
         if (sysMode == SysMode.Libc)
         {
-            EmitStdRuntimePrimitives(ir);
+            EmitStdRuntimePrimitives(ir, graph);
         }
 
         if (entryMode == EntryMode.Lib)
@@ -240,43 +241,60 @@ public sealed class LlvmRuntimeEmitter
         return ir.ToString();
     }
 
-    private static void EmitStdRuntimePrimitives(LlvmIrBuilder ir)
+    private static void EmitStdRuntimePrimitives(LlvmIrBuilder ir, ModuleGraph graph)
     {
+        string FindIdentity(string modName)
+        {
+            if (string.Equals(graph.Root.ModuleName, modName, System.StringComparison.Ordinal))
+                return graph.Root.GetIdentitySegment();
+            foreach (var dep in graph.Dependencies)
+            {
+                if (string.Equals(dep.ModuleName, modName, System.StringComparison.Ordinal))
+                    return dep.GetIdentitySegment();
+            }
+            return modName;
+        }
+
+        string coreId = FindIdentity("StdCore");
+        string rtId = FindIdentity("StdRuntime");
+        string CoreMeta(string fn) => "@" + EilMangler.Mangle([coreId, "Std", "Metadata", fn]);
+        string Rt(string fn) => "@" + EilMangler.Mangle([rtId, "Std", "Runtime", fn]);
+
         ir.Comment("StdCore.Metadata & StdRuntime pure LLVM IR primitives (zero C)");
-        ir.Line("define i64 @StdCore.Metadata.SizeOf() {");
+        ir.Line($"define i64 {CoreMeta("SizeOf")}() {{");
         ir.Line("entry:");
         ir.Line("  ret i64 8");
         ir.Line("}");
         ir.BlankLine();
 
-        ir.Line("define i64 @StdCore.Metadata.AlignOf() {");
+        ir.Line($"define i64 {CoreMeta("AlignOf")}() {{");
         ir.Line("entry:");
         ir.Line("  ret i64 8");
         ir.Line("}");
         ir.BlankLine();
 
-        ir.Line("define void @StdRuntime.MemoryCopy(ptr %dst, ptr %src, i64 %len) {");
+        ir.Line($"define void {Rt("MemoryCopy")}(ptr %dst, ptr %src, i64 %len) {{");
         ir.Line("entry:");
         ir.Line("  call void @llvm.memmove.p0.p0.i64(ptr %dst, ptr %src, i64 %len, i1 false)");
         ir.Line("  ret void");
         ir.Line("}");
         ir.BlankLine();
 
-        ir.Line("define void @StdRuntime.MemorySet(ptr %dst, i8 %val, i64 %len) {");
+        ir.Line($"define void {Rt("MemorySet")}(ptr %dst, i8 %val, i64 %len) {{");
         ir.Line("entry:");
         ir.Line("  call void @llvm.memset.p0.i64(ptr %dst, i8 %val, i64 %len, i1 false)");
         ir.Line("  ret void");
         ir.Line("}");
         ir.BlankLine();
 
-        ir.Line("define i32 @StdRuntime.MemoryCompare(ptr %a, ptr %b, i64 %len) {");
+        ir.Line($"define i32 {Rt("MemoryCompare")}(ptr %a, ptr %b, i64 %len) {{");
         ir.Line("entry:");
         ir.Line("  %r = call i32 @memcmp(ptr %a, ptr %b, i64 %len)");
         ir.Line("  ret i32 %r");
         ir.Line("}");
         ir.BlankLine();
 
-        ir.Line("define i64 @StdRuntime.SysPageSize() {");
+        ir.Line($"define i64 {Rt("SysPageSize")}() {{");
         ir.Line("entry:");
         ir.Line("  %p = call i32 @getpagesize()");
         ir.Line("  %p64 = sext i32 %p to i64");
@@ -285,7 +303,7 @@ public sealed class LlvmRuntimeEmitter
         ir.BlankLine();
 
         // PROT_READ|PROT_WRITE = 3, MAP_PRIVATE|MAP_ANONYMOUS = 0x22 (Linux)
-        ir.Line("define i32 @StdRuntime.SysVirtualAlloc(ptr %hint, i64 %size, { i32, [8 x i8] } %prot, ptr %out) {");
+        ir.Line($"define i32 {Rt("SysVirtualAlloc")}(ptr %hint, i64 %size, {{ i32, [8 x i8] }} %prot, ptr %out) {{");
         ir.Line("entry:");
         ir.Line("  %p = call ptr @mmap(ptr null, i64 %size, i32 3, i32 34, i32 -1, i64 0)");
         ir.Line("  %pi = ptrtoint ptr %p to i64");
@@ -299,7 +317,7 @@ public sealed class LlvmRuntimeEmitter
         ir.Line("}");
         ir.BlankLine();
 
-        ir.Line("define i32 @StdRuntime.SysVirtualFree(ptr %addr, i64 %len) {");
+        ir.Line($"define i32 {Rt("SysVirtualFree")}(ptr %addr, i64 %len) {{");
         ir.Line("entry:");
         ir.Line("  %r = call i32 @munmap(ptr %addr, i64 %len)");
         ir.Line("  %ok = icmp eq i32 %r, 0");
@@ -308,7 +326,7 @@ public sealed class LlvmRuntimeEmitter
         ir.Line("}");
         ir.BlankLine();
 
-        ir.Line("define i32 @StdRuntime.SysStdHandle(i32 %kind, ptr %out) {");
+        ir.Line($"define i32 {Rt("SysStdHandle")}(i32 %kind, ptr %out) {{");
         ir.Line("entry:");
         ir.Line("  %k64 = zext i32 %kind to i64");
         ir.Line("  store i64 %k64, ptr %out, align 8");
@@ -316,7 +334,7 @@ public sealed class LlvmRuntimeEmitter
         ir.Line("}");
         ir.BlankLine();
 
-        ir.Line("define i32 @StdRuntime.SysSeek(ptr %fd, i64 %off, i32 %whence, ptr %out) {");
+        ir.Line($"define i32 {Rt("SysSeek")}(ptr %fd, i64 %off, i32 %whence, ptr %out) {{");
         ir.Line("entry:");
         ir.Line("  %fd32 = ptrtoint ptr %fd to i32");
         ir.Line("  %pos = call i64 @lseek(i32 %fd32, i64 %off, i32 %whence)");
@@ -330,7 +348,7 @@ public sealed class LlvmRuntimeEmitter
         ir.Line("}");
         ir.BlankLine();
 
-        ir.Line("define i32 @StdRuntime.SysFlush(ptr %fd) {");
+        ir.Line($"define i32 {Rt("SysFlush")}(ptr %fd) {{");
         ir.Line("entry:");
         ir.Line("  %fd32 = ptrtoint ptr %fd to i32");
         ir.Line("  %_r = call i32 @fsync(i32 %fd32)");

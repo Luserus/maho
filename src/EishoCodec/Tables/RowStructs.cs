@@ -10,7 +10,7 @@ namespace EishoCodec.Tables;
 public struct ModuleDefRow
 {
     [FieldOffset(0)] public uint NameStr;
-    [FieldOffset(4)] public uint ProjectNameStr;
+    [FieldOffset(4)] public uint ModuleVersionStr;
     [FieldOffset(8)] public ModuleDefFlags Flags;
     [FieldOffset(12)] public MetaToken EntryPointFunc;
     [FieldOffset(16)] public uint FingerprintGuid;

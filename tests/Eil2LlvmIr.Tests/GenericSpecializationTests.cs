@@ -72,8 +72,8 @@ public sealed class GenericSpecializationTests
 
             Assert.DoesNotContain(diags, d => d.Severity == DiagnosticSeverity.Error);
             Assert.Empty(LlvmIrVerifier.Verify(modIr, "ExtMod"));
-            Assert.Contains("define i32 @ExtMod.UInt64.ToString(ptr %arg_0)", modIr);
-            Assert.Contains("define i32 @ExtMod.Int32.ToString(ptr %arg_0)", modIr);
+            Assert.Contains($"define i32 @{EilMangler.Mangle(["ExtMod", "UInt64", "ToString"])}(ptr %arg_0)", modIr);
+            Assert.Contains($"define i32 @{EilMangler.Mangle(["ExtMod", "Int32", "ToString"])}(ptr %arg_0)", modIr);
         }
         finally
         {
@@ -257,6 +257,128 @@ public sealed class GenericSpecializationTests
                 var run = RunProcess(exe, string.Empty);
                 Assert.Equal(55, run.ExitCode);
             }
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+                Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void SameNamedTypesInDifferentNamespaces_ProduceDistinctGenericAndVTableSymbols()
+    {
+        var b = new EishoBuilder();
+        uint modName = b.Strings.Add("NsMod");
+        b.Namespaces.Add(new NamespaceRow { NameStr = b.Strings.Add("Alpha"), ParentNs = EishoFormat.NoneIndex });
+        b.Namespaces.Add(new NamespaceRow { NameStr = b.Strings.Add("Beta"), ParentNs = EishoFormat.NoneIndex });
+        b.Namespaces.SetSentinel(default);
+
+        b.TypeDefs.Add(new TypeDefRow { NameStr = b.Strings.Add("Foo"), Owner = MetaToken.Make(TableId.Namespace, 0), PackedFlags = TypeDefRow.Pack(TypeFlags.None, TypeKind.Struct) });
+        b.TypeDefs.Add(new TypeDefRow { NameStr = b.Strings.Add("Foo"), Owner = MetaToken.Make(TableId.Namespace, 1), PackedFlags = TypeDefRow.Pack(TypeFlags.None, TypeKind.Struct) });
+        b.TypeDefs.SetSentinel(default);
+        b.ModuleDefs.Add(new ModuleDefRow { NameStr = modName, ConcreteIlEnd = b.Il.ConcreteLength });
+
+        string tempDir = Path.Combine(Path.GetTempPath(), "eil2llvmir_nsmangle_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            string eimPath = Path.Combine(tempDir, "NsMod.eim");
+            File.WriteAllBytes(eimPath, b.BuildMetadata());
+            var graph = ModuleGraph.Load(eimPath, []);
+
+            var alphaFoo = new ResolvedType(graph.Root, 0);
+            var betaFoo = new ResolvedType(graph.Root, 1);
+
+            var envA = new Eil2LlvmIr.Mono.GenericEnv([alphaFoo]);
+            var envB = new Eil2LlvmIr.Mono.GenericEnv([betaFoo]);
+
+            Assert.NotEqual(envA.LlvmSuffix, envB.LlvmSuffix);
+            Assert.Contains("Alpha", envA.LlvmSuffix);
+            Assert.Contains("Beta", envB.LlvmSuffix);
+            Assert.DoesNotContain("__g", envA.LlvmSuffix);
+            Assert.StartsWith("I", envA.LlvmSuffix);
+            Assert.EndsWith("E", envA.LlvmSuffix);
+
+            Assert.NotEqual(
+                LlvmVTableEmitter.ComputeTypeId(graph.Root, 0),
+                LlvmVTableEmitter.ComputeTypeId(graph.Root, 1));
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+                Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void ModuleIdentitySegment_PreservesBoundaryAndDisambiguatesByIdentityMetadataOnly()
+    {
+        byte[] BuildMod(string modName, string moduleVersion, uint abiVersion, string nsName, int retVal)
+        {
+            var b = new EishoBuilder();
+            uint nsIdx = 0;
+            uint parent = EishoFormat.NoneIndex;
+            foreach (string part in nsName.Split('.'))
+            {
+                b.Namespaces.Add(new NamespaceRow { NameStr = b.Strings.Add(part), ParentNs = parent });
+                parent = nsIdx++;
+            }
+            b.Namespaces.SetSentinel(default);
+            var i32Tok = MetaToken.Make(TableId.TypeDef, 0);
+            b.TypeDefs.Add(new TypeDefRow { NameStr = b.Strings.Add("Int32"), Owner = MetaToken.Make(TableId.Namespace, 0), PackedFlags = TypeDefRow.Pack(TypeFlags.None, TypeKind.Struct) });
+            b.TypeDefs.SetSentinel(default);
+            var body = new EilBodyBuilder(paramCount: 0);
+            uint bb = body.DefineBlock();
+            body.EmitRet(bb, EilOperand.Constant(EilConst.Int(i32Tok, retVal)));
+            var (off, len) = b.Il.AppendConcrete(body.ToBytes());
+            b.FunctionBodies.Add(new FunctionBodyRow { IlOffset = off, IlLength = len, MaxStackOrRegs = body.TotalVarCount, FirstLocalVar = EishoFormat.NoneIndex, FirstExceptionClause = EishoFormat.NoneIndex, FirstLocalFunc = EishoFormat.NoneIndex, FirstLocalType = EishoFormat.NoneIndex, DeferredConstRow = EishoFormat.NoneIndex });
+            b.FuncDefs.Add(new FuncDefRow { NameStr = b.Strings.Add("Ping"), Owner = MetaToken.Make(TableId.Namespace, parent), PackedFlags = FuncDefRow.Pack(FuncFlags.Static | FuncFlags.HasBody), BodyRow = 0 });
+            b.FuncDefs.SetSentinel(default);
+            b.ModuleDefs.Add(new ModuleDefRow
+            {
+                NameStr = b.Strings.Add(modName),
+                ModuleVersionStr = b.Strings.Add(moduleVersion),
+                AbiVersion = abiVersion,
+                ConcreteIlEnd = b.Il.ConcreteLength
+            });
+            return b.BuildMetadata();
+        }
+
+        string tempDir = Path.Combine(Path.GetTempPath(), "eil2llvmir_modid_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            string p1 = Path.Combine(tempDir, "m1.eim");
+            string p2 = Path.Combine(tempDir, "m2.eim");
+            string p3 = Path.Combine(tempDir, "m3.eim");
+            string p4 = Path.Combine(tempDir, "m4.eim");
+            string p5 = Path.Combine(tempDir, "m5.eim");
+            string p6 = Path.Combine(tempDir, "m6.eim");
+
+            // 1. Module/namespace boundary: Foo.Bar::Baz vs Foo::Bar.Baz
+            File.WriteAllBytes(p1, BuildMod("Foo.Bar", "1.0.0", 1, "Baz", 1));
+            File.WriteAllBytes(p2, BuildMod("Foo", "1.0.0", 1, "Bar.Baz", 1));
+            // 2. Same module name, different module version / ABI version / body
+            File.WriteAllBytes(p3, BuildMod("Utils", "1.0.0", 1, "Net", 10));
+            File.WriteAllBytes(p4, BuildMod("Utils", "2.0.0", 1, "Net", 10));
+            File.WriteAllBytes(p5, BuildMod("Utils", "1.0.0", 2, "Net", 10));
+            File.WriteAllBytes(p6, BuildMod("Utils", "1.0.0", 1, "Net", 99)); // body-only change
+
+            var g1 = ModuleGraph.Load(p1, []);
+            var g2 = ModuleGraph.Load(p2, []);
+            var g3 = ModuleGraph.Load(p3, []);
+            var g4 = ModuleGraph.Load(p4, []);
+            var g5 = ModuleGraph.Load(p5, []);
+            var g6 = ModuleGraph.Load(p6, []);
+
+            // Boundary separation
+            Assert.NotEqual(g1.Root.GetFullFuncLlvmName(0), g2.Root.GetFullFuncLlvmName(0));
+            // Identity metadata separation (module version and ABI version)
+            Assert.NotEqual(g3.Root.GetFullFuncLlvmName(0), g4.Root.GetFullFuncLlvmName(0));
+            Assert.NotEqual(g3.Root.GetFullFuncLlvmName(0), g5.Root.GetFullFuncLlvmName(0));
+            // Stable ABI: editing only the body does NOT change the mangled symbol
+            Assert.Equal(g3.Root.GetFullFuncLlvmName(0), g6.Root.GetFullFuncLlvmName(0));
         }
         finally
         {

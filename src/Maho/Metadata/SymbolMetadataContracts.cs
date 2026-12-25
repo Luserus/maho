@@ -355,7 +355,7 @@ public sealed class EishoSymbolMetadataProvider : ISymbolMetadataProvider
     {
         var mod = reader.ModuleDefs.Length > 0 ? reader.ModuleDefs[0] : default;
         string modName = mod.NameStr != 0 ? reader.Strings.GetString(mod.NameStr) : "Unknown";
-        string projName = mod.ProjectNameStr != 0 ? reader.Strings.GetString(mod.ProjectNameStr) : modName;
+        string projName = modName;
         var deps = new List<MetadataDependencyRef>(reader.ModuleRefs.Length);
         for (int i = 0; i < reader.ModuleRefs.Length; i++)
         {

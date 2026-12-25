@@ -105,7 +105,8 @@ public static partial class CommandLine
         string? EmitMetaPath = null,
         CompilerEmitOptions? EmitOptions = null,
         string? EmitIlPath = null,
-        bool Verbose = false);
+        bool Verbose = false,
+        string? ModuleVersion = null);
 
     // Terminal views contain protocol data only, so mahoc does not load a
     // particular compiler assembly merely to render its response.
@@ -424,6 +425,7 @@ public static partial class CommandLine
             Optimization = cliOptions.Optimization,
             TargetOS = cliOptions.TargetOS,
             TargetArch = cliOptions.TargetArch,
+            ModuleVersion = cliOptions.ModuleVersion,
             Defines = cliOptions.Defines ?? [],
             EntryFile = resolvedEntry,
             RootDirectory = rootPath,
@@ -916,6 +918,7 @@ public static partial class CommandLine
         string? resultPipeName = null;
         string? projectName = null;
         string? moduleName = null;
+        string? moduleVersion = null;
         string? projectDirectory = null;
         bool sourcePathsStdin = false;
         string? serverPath = null;
@@ -979,6 +982,7 @@ public static partial class CommandLine
                 case "--result-pipe":
                 case "--project-name":
                 case "--module-name":
+                case "--module-version":
                 case "--project-directory":
                 case "--reference-project":
                 case "--reference-compilation":
@@ -1326,6 +1330,14 @@ public static partial class CommandLine
                     }
                     break;
 
+                case string mvEq when mvEq.StartsWith("--module-version=", StringComparison.OrdinalIgnoreCase):
+                    if (!TryGetEqValue(mvEq, out moduleVersion, out errorMessage))
+                    {
+                        options = default;
+                        return false;
+                    }
+                    break;
+
                 case string pdEq when pdEq.StartsWith("--project-directory=", StringComparison.OrdinalIgnoreCase):
                     if (!TryGetEqValue(pdEq, out projectDirectory, out errorMessage))
                     {
@@ -1584,7 +1596,8 @@ public static partial class CommandLine
             emitMetaPath,
             emitOptions,
             emitIlPath,
-            verbose);
+            verbose,
+            moduleVersion);
 
         errorMessage = null;
         return true;
@@ -1720,6 +1733,7 @@ public static partial class CommandLine
         writer.WriteLine("  --source-paths-stdin                                        Read explicit source paths, one per line, from standard input.");
         writer.WriteLine("  --project-name=<PascalCase>                                 Project identity supplied by the build system.");
         writer.WriteLine("  --module-name=<PascalCase>                                  Symbolic module identity supplied by the build system.");
+        writer.WriteLine("  --module-version=<semver>                                   Optional semantic module version emitted into metadata.");
         writer.WriteLine("  --project-directory=<path>                                  Directory watched by the compiler server.");
         writer.WriteLine("  --watch=<path>                                              Arbitrary file or directory watched for cache invalidation (repeatable).");
         writer.WriteLine("  --server-path=<path>                                        Compiler server executable; defaults beside mahoc.");

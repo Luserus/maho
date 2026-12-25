@@ -32,15 +32,31 @@ public sealed class GenericEnv
         }
         else
         {
-            var names = new string[typeArgs.Length];
+            var mangleArgs = new EilMangleArg[typeArgs.Length];
             for (int i = 0; i < typeArgs.Length; i++)
-                names[i] = $"{typeArgs[i].Module.ModuleName}.{typeArgs[i].Module.GetString(typeArgs[i].Row.NameStr)}";
-            ulong h = EilMangler.ComputeInstHash(string.Join(",", names));
-            LlvmSuffix = $"__g{h:x8}";
+                mangleArgs[i] = EilMangleArg.Type(BuildTypeSegments(typeArgs[i]));
+            // Produces exact Itanium-style "I<len-prefixed-type-args>E" (no hash truncation, preserves namespaces).
+            string full = EilMangler.Mangle([], mangleArgs);
+            LlvmSuffix = full[2..]; // strip leading "_E" so it appends directly as valid EilMangler syntax
         }
     }
 
-    /// <summary>Appends this instantiation's deterministic hash suffix to <paramref name="baseLlvmName"/>.</summary>
+    private static string[] BuildTypeSegments(ResolvedType rt)
+    {
+        var segs = new List<string> { rt.Module.GetIdentitySegment() };
+        string ns = rt.Module.GetNamespacePath(rt.Row.Owner);
+        if (!string.IsNullOrEmpty(ns))
+        {
+            foreach (string part in ns.Split('.', StringSplitOptions.RemoveEmptyEntries))
+                segs.Add(part);
+        }
+        string typeName = rt.Module.GetString(rt.Row.NameStr);
+        if (!string.IsNullOrEmpty(typeName))
+            segs.Add(typeName);
+        return [.. segs];
+    }
+
+    /// <summary>Appends this instantiation's exact <see cref="EilMangler"/> generic argument suffix to <paramref name="baseLlvmName"/>.</summary>
     public string FormatMangled(string baseLlvmName) => baseLlvmName + LlvmSuffix;
 
     /// <summary>

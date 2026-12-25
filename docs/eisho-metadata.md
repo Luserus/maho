@@ -86,7 +86,7 @@ Every cross-table reference is a fixed 4-byte unsigned little-endian integer (`M
 
 | ID | Table | Stride | Invariant | Purpose |
 | --- | --- | --- | --- | --- |
-| `0x01` | `ModuleDef` | 56 B | 1 row | Module identity, flags, `EntryPointFunc`, `TopLevelTypeEnd`, `NestedTypeEnd`, `FreeFuncEnd`, `MemberFuncEnd`, `ExtensionFuncEnd`, `ConcreteIlEnd` |
+| `0x01` | `ModuleDef` | 56 B | 1 row | Module identity (`NameStr`, `ModuleVersionStr`, `AbiVersion`), flags, `EntryPointFunc`, `TopLevelTypeEnd`, `NestedTypeEnd`, `FreeFuncEnd`, `MemberFuncEnd`, `ExtensionFuncEnd`, `ConcreteIlEnd` |
 | `0x02` | `ModuleRef` | 16 B | — | Referenced external modules |
 | `0x03` | `Namespace` | 16 B | Sentinel | Topological namespace trie (`ParentNs = 0` is global root) |
 | `0x04` | `ExportedType` | 16 B | — | Type forwarders |

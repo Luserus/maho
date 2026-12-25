@@ -149,7 +149,7 @@ public sealed class Eil2LlvmIrTests
             Assert.DoesNotContain(diags, d => d.Severity == DiagnosticSeverity.Error);
             Assert.Empty(LlvmIrVerifier.Verify(modIr, "DynApp"));
             Assert.Contains("%__eisho_TypeInfo = type { i64, i64, i64, ptr }", modIr);
-            Assert.Contains("@__eisho_vt_DynApp.Counter__DynApp.Scorable", modIr);
+            Assert.Contains("@__eisho_vt_" + EilMangler.Mangle(["DynApp", "Counter"], [EilMangleArg.Type("DynApp", "Scorable")]), modIr);
             Assert.Contains("@__eisho_trait_map", modIr);
             Assert.Contains("define internal ptr @__eisho_rt_find_trait(", modIr);
             Assert.Contains("extractvalue { ptr, ptr }", modIr);
@@ -194,7 +194,7 @@ public sealed class Eil2LlvmIrTests
 
             Assert.DoesNotContain(diags, d => d.Severity == DiagnosticSeverity.Error);
             Assert.Empty(LlvmIrVerifier.Verify(modIr, "VirtApp"));
-            Assert.Contains("@__eisho_vt_VirtApp.Widget", modIr);
+            Assert.Contains("@__eisho_vt_" + EilMangler.Mangle(["VirtApp", "Widget"]), modIr);
 
             if (OperatingSystem.IsLinux() && File.Exists("/usr/bin/clang-22"))
             {
@@ -387,7 +387,7 @@ public sealed class Eil2LlvmIrTests
             var diags = new List<Eil2LlvmIrDiagnostic>();
             string ir = new LlvmModuleEmitter().Emit(graph.Root, TargetSpec.Parse("x86_64-unknown-linux-gnu"), SysMode.Libc, EhMode.Abort, GcMode.None, diags, graph);
             Assert.DoesNotContain(diags, d => d.Code == DiagnosticCodes.UnresolvedToken);
-            Assert.Contains("declare i32 @StdCore.Helper()", ir);
+            Assert.Contains($"declare i32 @{EilMangler.Mangle(["StdCore", "Helper"])}()", ir);
         }
         finally
         {
@@ -486,8 +486,9 @@ public sealed class Eil2LlvmIrTests
             var diags = new List<Eil2LlvmIrDiagnostic>();
             string ir = new LlvmModuleEmitter().Emit(graph.Root, TargetSpec.Parse("x86_64-unknown-linux-gnu"), SysMode.Libc, EhMode.Abort, GcMode.None, diags, graph);
             Assert.Empty(diags);
-            Assert.Contains("declare void @LogLib.Log__s", ir);
-            Assert.Equal(2, ir.Split("declare void @LogLib.Log__s").Length - 1);
+            string ovlPrefix = $"declare void @{EilMangler.Mangle(["LogLib", "Log"])}Z";
+            Assert.Contains(ovlPrefix, ir);
+            Assert.Equal(2, ir.Split(ovlPrefix).Length - 1);
             Assert.Empty(LlvmIrVerifier.Verify(ir, "OvlApp"));
         }
         finally
@@ -648,7 +649,7 @@ public sealed class Eil2LlvmIrTests
         b.ModuleDefs.Add(new ModuleDefRow
         {
             NameStr = modName,
-            ProjectNameStr = emptyName,
+            ModuleVersionStr = emptyName,
             EntryPointFunc = mainTok,
             ConcreteIlEnd = b.Il.ConcreteLength
         });

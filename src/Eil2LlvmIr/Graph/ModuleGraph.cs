@@ -49,6 +49,39 @@ public sealed class LoadedModule
     public Dictionary<string, List<int>> FuncRowsByName { get; } = new(StringComparer.Ordinal);
     public Dictionary<int, string> OverloadedLlvmSuffix { get; } = new();
 
+    private string? cachedIdentitySegment;
+
+    /// <summary>
+    /// Returns the single unsplit leading <see cref="EilMangler"/> segment identifying this module:
+    /// preserves <see cref="ModuleName"/> verbatim (preventing <c>Foo.Bar::Baz</c> vs <c>Foo::Bar.Baz</c> boundary clashes)
+    /// and appends a deterministic identity hash over <c>(ModuleName, ModuleVersion, AbiVersion)</c> when version metadata
+    /// is present (so distinct versions get distinct symbols without hashing module body contents).
+    /// </summary>
+    public string GetIdentitySegment()
+    {
+        if (cachedIdentitySegment is not null)
+            return cachedIdentitySegment;
+
+        string moduleVersion = string.Empty;
+        uint abiVersion = 0;
+        if (Meta.HasTable(TableId.ModuleDef) && Meta.ModuleDefs.Length > 0)
+        {
+            var md = Meta.ModuleDefs[0];
+            moduleVersion = GetString(md.ModuleVersionStr);
+            abiVersion = md.AbiVersion;
+        }
+
+        if (string.IsNullOrEmpty(moduleVersion) && abiVersion == 0)
+        {
+            cachedIdentitySegment = ModuleName;
+            return cachedIdentitySegment;
+        }
+
+        ulong idHash = EilMangler.ComputeInstHash($"{ModuleName}|{moduleVersion}|{abiVersion}");
+        cachedIdentitySegment = $"{ModuleName}_{idHash:x16}";
+        return cachedIdentitySegment;
+    }
+
     /// <summary>Reads a UTF-8 string from the module's <c>#Strings</c> heap.</summary>
     public string GetString(uint offset) => offset == 0 ? string.Empty : Meta.Strings.GetString(offset);
     /// <summary>Reads a string literal from the module's <c>#UserStrings</c> heap.</summary>
@@ -109,7 +142,7 @@ public sealed class LoadedModule
         return tok.ToNamedString();
     }
 
-    /// <summary>Computes the sanitized LLVM global symbol name for <paramref name="funcRow"/>, handling externs, exports, ModuleInit, and overloads.</summary>
+    /// <summary>Computes the collision-free <see cref="EilMangler"/> LLVM global symbol name for <paramref name="funcRow"/>, keeping <c>ModuleInit</c>, externs, and exports exact.</summary>
     public string GetFullFuncLlvmName(int funcRow)
     {
         var fd = Meta.FuncDefs[funcRow];
@@ -128,29 +161,52 @@ public sealed class LoadedModule
         if (fd.Flags.HasFlag(FuncFlags.Exported))
             return GetString(fd.NameStr);
 
-        string owner = string.Empty;
+        var segments = new List<string> { GetIdentitySegment() };
+
         if (!fd.Owner.IsNull)
         {
-            if (fd.Owner.Table == TableId.TypeDef)
+            if (fd.Owner.Table == TableId.Namespace)
             {
-                owner = GetTypeName(fd.Owner);
+                string ns = GetNamespacePath(fd.Owner);
+                if (!string.IsNullOrEmpty(ns))
+                {
+                    foreach (string part in ns.Split('.', StringSplitOptions.RemoveEmptyEntries))
+                        segments.Add(part);
+                }
+            }
+            else if (fd.Owner.Table == TableId.TypeDef && fd.Owner.Row < Meta.TypeDefs.Length)
+            {
+                var td = Meta.TypeDefs[(int)fd.Owner.Row];
+                string ns = GetNamespacePath(td.Owner);
+                if (!string.IsNullOrEmpty(ns))
+                {
+                    foreach (string part in ns.Split('.', StringSplitOptions.RemoveEmptyEntries))
+                        segments.Add(part);
+                }
+                string ownerName = GetString(td.NameStr);
+                if (!string.IsNullOrEmpty(ownerName))
+                    segments.Add(ownerName);
             }
             else if (fd.Owner.Table == TableId.ExtensionDef && fd.Owner.Row < Meta.ExtensionDefs.Length)
             {
                 var extRow = Meta.ExtensionDefs[(int)fd.Owner.Row];
-                owner = GetTypeName(extRow.TargetTypeToken);
+                string owner = GetTypeName(extRow.TargetTypeToken);
                 if (string.IsNullOrEmpty(owner) || owner.StartsWith("Type", StringComparison.Ordinal))
                     owner = ExtractExtensionTargetNameFromBlob(extRow.TargetTypeBlob);
                 if (string.IsNullOrEmpty(owner))
                     owner = ExtractReceiverTypeNameFromFuncSig(fd.SignatureBlob);
+                if (!string.IsNullOrEmpty(owner))
+                    segments.Add(owner);
             }
         }
+
         string name = GetString(fd.NameStr);
-        string baseName = string.IsNullOrEmpty(owner)
-            ? $"{ModuleName}.{name}"
-            : $"{ModuleName}.{owner}.{name}";
+        if (!string.IsNullOrEmpty(name))
+            segments.Add(name);
+
+        string mangled = EilMangler.Mangle(segments);
         string suffix = OverloadedLlvmSuffix.TryGetValue(funcRow, out string? s) ? s : string.Empty;
-        return LlvmIrBuilder.SanitizeId(baseName + suffix);
+        return mangled + suffix;
     }
 
     /// <summary>Returns the canonical LLVM symbol name for a module's <c>&lt;ModuleInit&gt;</c> function.</summary>
@@ -275,16 +331,16 @@ public sealed class LoadedModule
     private string BuildOverloadSuffix(uint sigBlob, int fallbackRow)
     {
         if (sigBlob == 0)
-            return $"__r{fallbackRow}";
+            return $"Zr{fallbackRow}";
         try
         {
+            // Lossless signature encoding (reserved tag 'Z' + byte length + raw hex) avoids hash collisions.
             var raw = Meta.Blobs.GetBlob(sigBlob);
-            ulong h = EilMangler.ComputeInstHash(Convert.ToHexString(raw));
-            return $"__s{h:x8}";
+            return $"Z{raw.Length:X2}{Convert.ToHexString(raw)}";
         }
         catch (InvalidDataException)
         {
-            return $"__r{fallbackRow}";
+            return $"Zr{fallbackRow}";
         }
     }
 
