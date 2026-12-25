@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Security.Cryptography;
 using System.Text;
 using Miryo.Toolchain;
 
@@ -10,7 +11,15 @@ namespace Miryo.Build;
 public sealed record NativeBuildResult(
     bool Success,
     string? ArtifactPath,
-    string? Diagnostics);
+    string? Diagnostics,
+    bool WasCached = false);
+
+public sealed record LowerResult(
+    bool Success,
+    string? ModuleLlPath,
+    string? RtLlPath,
+    string? Diagnostics,
+    bool WasCached = false);
 
 /// <summary>
 /// Orchestrates the post-frontend native pipeline inside <c>miryo</c>:
@@ -69,7 +78,16 @@ public static class MiryoNativeLinker
         return Path.Combine(outputDir, baseName + exeExt);
     }
 
-    public static NativeBuildResult BuildNativeExecutable(
+    public static string? FindBundlePath(string bundleDir, string projectName)
+    {
+        string primary = Path.Combine(bundleDir, projectName + ".eib");
+        if (File.Exists(primary))
+            return primary;
+        string alt = Path.Combine(bundleDir, projectName.Replace(".", "", StringComparison.Ordinal) + ".eib");
+        return File.Exists(alt) ? alt : null;
+    }
+
+    public static bool IsLinkCacheValid(
         string rootBundlePath,
         string bundleSearchDir,
         string outputDir,
@@ -78,65 +96,143 @@ public static class MiryoNativeLinker
         string projectDir,
         MiryoLinkConfiguration? linkConfig,
         MiryoConfiguration miryoConfig,
-        string? keepLlDir,
-        bool emitLlOnly,
-        Action<string>? onStageStart = null,
-        Action<bool, TimeSpan>? onStageComplete = null,
-        string? stageSuffix = null)
+        string? cacheDir,
+        string? cacheConfigTag)
+    {
+        if (string.IsNullOrWhiteSpace(cacheDir))
+            return false;
+        string? eil2llvmir = MahoPaths.FindEil2LlvmIr(miryoConfig);
+        string? clang = MahoPaths.FindClangLinker();
+        if (eil2llvmir is null || clang is null)
+            return false;
+
+        string baseName = !string.IsNullOrWhiteSpace(artifactName) ? artifactName! : ToKebabCase(projectName);
+        string tag = string.IsNullOrWhiteSpace(cacheConfigTag) ? "default" : cacheConfigTag!;
+        string stampPath = Path.Combine(cacheDir, $"{baseName}-{SanitizeCacheTag(tag)}.stamp");
+        string artifactPath = GetArtifactPath(outputDir, projectName, artifactName);
+        string key = ComputeBackendCacheKey(rootBundlePath, bundleSearchDir, eil2llvmir, clang, tag, projectName, baseName, projectDir, linkConfig);
+        return IsCacheHit(stampPath, key, artifactPath);
+    }
+
+    public static LowerResult LowerBundle(
+        string rootBundlePath,
+        string bundleSearchDir,
+        IReadOnlyList<string>? dependencyBundlePaths,
+        string workDir,
+        string projectName,
+        string? artifactName,
+        MiryoConfiguration miryoConfig,
+        bool emitRt,
+        bool keepLlFiles,
+        string? cacheDir = null,
+        string? cacheConfigTag = null,
+        bool forceRun = false)
     {
         string? eil2llvmir = MahoPaths.FindEil2LlvmIr(miryoConfig);
         if (eil2llvmir is null)
-            return new NativeBuildResult(false, null, "error: could not locate 'eil2llvmir' tool (expected in bin/eisho/tools/).");
+            return new LowerResult(false, null, null, "error: could not locate 'eil2llvmir' tool (expected in bin/eisho/tools/).");
 
-        string baseName = !string.IsNullOrWhiteSpace(artifactName)
-            ? artifactName!
-            : ToKebabCase(projectName);
+        string baseName = !string.IsNullOrWhiteSpace(artifactName) ? artifactName! : ToKebabCase(projectName);
+        string tag = string.IsNullOrWhiteSpace(cacheConfigTag) ? "default" : cacheConfigTag!;
+        string? stampPath = null;
+        string? lowerKey = null;
+        bool useCache = !keepLlFiles && !string.IsNullOrWhiteSpace(cacheDir);
 
-        string workDir = keepLlDir is not null
-            ? Path.GetFullPath(keepLlDir)
-            : Path.GetFullPath(bundleSearchDir);
+        if (useCache)
+        {
+            stampPath = Path.Combine(cacheDir!, $"{baseName}-{SanitizeCacheTag(tag)}-lower.stamp");
+            lowerKey = ComputeLowerCacheKey(rootBundlePath, dependencyBundlePaths, eil2llvmir, tag, emitRt);
+            if (!forceRun && IsLowerCacheHit(stampPath, lowerKey))
+                return new LowerResult(true, null, null, null, WasCached: true);
+        }
+
         Directory.CreateDirectory(workDir);
-
         string moduleLlPath = Path.Combine(workDir, baseName + ".ll");
-        string rtLlPath = Path.Combine(workDir, "eirt.ll");
-        string suffix = string.IsNullOrEmpty(stageSuffix) ? string.Empty : $" {stageSuffix}";
+        string? rtLlPath = emitRt ? Path.Combine(workDir, "eirt.ll") : null;
+
+        var eilArgs = new List<string>
+        {
+            rootBundlePath,
+            "-o", moduleLlPath,
+            "-L", bundleSearchDir,
+            "--verify-ir"
+        };
+        if (rtLlPath is not null)
+        {
+            eilArgs.Add("--emit-rt");
+            eilArgs.Add(rtLlPath);
+        }
+
+        var eilRes = RunProcess(eil2llvmir, eilArgs);
+        if (eilRes.ExitCode != 0)
+        {
+            TryDeleteFile(moduleLlPath);
+            if (rtLlPath is not null)
+                TryDeleteFile(rtLlPath);
+            string msg = string.IsNullOrWhiteSpace(eilRes.StdErr) ? eilRes.StdOut : eilRes.StdErr;
+            return new LowerResult(false, null, null, msg.TrimEnd());
+        }
+
+        if (useCache && stampPath is not null && lowerKey is not null)
+            WriteLowerCacheStamp(stampPath, lowerKey);
+
+        string? diag = string.IsNullOrWhiteSpace(eilRes.StdErr) ? null : eilRes.StdErr.TrimEnd();
+        return new LowerResult(true, moduleLlPath, rtLlPath, diag, WasCached: false);
+    }
+
+    public static NativeBuildResult LinkExecutable(
+        string? moduleLlPath,
+        string? rtLlPath,
+        string rootBundlePath,
+        string bundleSearchDir,
+        string outputDir,
+        string projectName,
+        string? artifactName,
+        string projectDir,
+        MiryoLinkConfiguration? linkConfig,
+        MiryoConfiguration miryoConfig,
+        bool keepLlFiles,
+        string? cacheDir = null,
+        string? cacheConfigTag = null,
+        Action<bool, TimeSpan, bool>? onComplete = null)
+    {
+        string baseName = !string.IsNullOrWhiteSpace(artifactName) ? artifactName! : ToKebabCase(projectName);
+        string artifactPath = GetArtifactPath(outputDir, projectName, artifactName);
+        string? eil2llvmir = MahoPaths.FindEil2LlvmIr(miryoConfig);
+        string? clang = MahoPaths.FindClangLinker();
+        string tag = string.IsNullOrWhiteSpace(cacheConfigTag) ? "default" : cacheConfigTag!;
+        string? stampPath = null;
+        string? cacheKey = null;
+        bool useCache = !keepLlFiles && !string.IsNullOrWhiteSpace(cacheDir) && eil2llvmir is not null && clang is not null;
 
         try
         {
-            var eilArgs = new List<string>
+            if (useCache)
             {
-                rootBundlePath,
-                "-o", moduleLlPath,
-                "--emit-rt", rtLlPath,
-                "-L", bundleSearchDir,
-                "--verify-ir"
-            };
-
-            onStageStart?.Invoke(emitLlOnly ? $"Emitting LLVM IR{suffix}..." : $"Lowering{suffix}...");
-            var lowerTimer = Stopwatch.StartNew();
-            var eilRes = RunProcess(eil2llvmir, eilArgs);
-            lowerTimer.Stop();
-            bool lowerOk = eilRes.ExitCode == 0;
-            onStageComplete?.Invoke(lowerOk, lowerTimer.Elapsed);
-            if (!lowerOk)
-            {
-                string msg = string.IsNullOrWhiteSpace(eilRes.StdErr) ? eilRes.StdOut : eilRes.StdErr;
-                return new NativeBuildResult(false, null, msg.TrimEnd());
+                var cacheTimer = Stopwatch.StartNew();
+                stampPath = Path.Combine(cacheDir!, $"{baseName}-{SanitizeCacheTag(tag)}.stamp");
+                cacheKey = ComputeBackendCacheKey(rootBundlePath, bundleSearchDir, eil2llvmir!, clang!, tag, projectName, baseName, projectDir, linkConfig);
+                if (IsCacheHit(stampPath, cacheKey, artifactPath))
+                {
+                    cacheTimer.Stop();
+                    onComplete?.Invoke(true, cacheTimer.Elapsed, true);
+                    return new NativeBuildResult(true, artifactPath, null, WasCached: true);
+                }
             }
 
-            if (emitLlOnly)
-                return new NativeBuildResult(true, moduleLlPath, string.IsNullOrWhiteSpace(eilRes.StdErr) ? null : eilRes.StdErr.TrimEnd());
-
-            string? clang = MahoPaths.FindClangLinker();
             if (clang is null)
             {
-                onStageStart?.Invoke($"Linking{suffix}...");
-                onStageComplete?.Invoke(false, TimeSpan.Zero);
+                onComplete?.Invoke(false, TimeSpan.Zero, false);
                 return new NativeBuildResult(false, null, "error: could not locate 'clang' (checked PATH and /usr/bin/clang-22..19). Install LLVM/Clang to link native executables, or pass --emit-ll.");
             }
 
+            if (string.IsNullOrEmpty(moduleLlPath) || !File.Exists(moduleLlPath))
+            {
+                onComplete?.Invoke(false, TimeSpan.Zero, false);
+                return new NativeBuildResult(false, null, $"error: lowered LLVM IR not found for '{projectName}'.");
+            }
+
             Directory.CreateDirectory(outputDir);
-            string artifactPath = GetArtifactPath(outputDir, projectName, artifactName);
 
             var clangArgs = new List<string>
             {
@@ -144,34 +240,231 @@ public static class MiryoNativeLinker
                 "-Wno-unknown-warning-option",
                 "-Wno-gcc-install-dir-libstdcxx",
                 "-o", artifactPath,
-                moduleLlPath,
-                rtLlPath
+                moduleLlPath
             };
+            if (!string.IsNullOrEmpty(rtLlPath) && File.Exists(rtLlPath))
+                clangArgs.Add(rtLlPath);
 
             AppendLinkArgs(clangArgs, projectDir, linkConfig);
 
-            onStageStart?.Invoke($"Linking{suffix}...");
             var linkTimer = Stopwatch.StartNew();
             var linkRes = RunProcess(clang, clangArgs);
             linkTimer.Stop();
             bool linkOk = linkRes.ExitCode == 0;
-            onStageComplete?.Invoke(linkOk, linkTimer.Elapsed);
+            onComplete?.Invoke(linkOk, linkTimer.Elapsed, false);
             if (!linkOk)
             {
                 string msg = string.IsNullOrWhiteSpace(linkRes.StdErr) ? linkRes.StdOut : linkRes.StdErr;
                 return new NativeBuildResult(false, null, msg.TrimEnd());
             }
 
+            if (useCache && stampPath is not null && cacheKey is not null)
+                WriteCacheStamp(stampPath, cacheKey, artifactPath);
+
             return new NativeBuildResult(true, artifactPath, string.IsNullOrWhiteSpace(linkRes.StdErr) ? null : linkRes.StdErr.TrimEnd());
         }
         finally
         {
-            if (keepLlDir is null)
+            if (!keepLlFiles)
             {
-                TryDeleteFile(moduleLlPath);
-                TryDeleteFile(rtLlPath);
+                if (!string.IsNullOrEmpty(moduleLlPath))
+                    TryDeleteFile(moduleLlPath);
+                if (!string.IsNullOrEmpty(rtLlPath))
+                    TryDeleteFile(rtLlPath);
             }
         }
+    }
+
+    private static string ComputeLowerCacheKey(
+        string rootBundlePath,
+        IReadOnlyList<string>? dependencyBundlePaths,
+        string eil2llvmirPath,
+        string configTag,
+        bool emitRt)
+    {
+        using var hasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        void HashString(string s)
+        {
+            byte[] bytes = Encoding.UTF8.GetBytes(s);
+            hasher.AppendData(BitConverter.GetBytes(bytes.Length));
+            hasher.AppendData(bytes);
+        }
+        void HashFileMeta(string path)
+        {
+            HashString(path);
+            var fi = new FileInfo(path);
+            hasher.AppendData(BitConverter.GetBytes(fi.Exists ? fi.Length : -1L));
+            hasher.AppendData(BitConverter.GetBytes(fi.Exists ? fi.LastWriteTimeUtc.Ticks : 0L));
+        }
+        void HashFileContent(string path)
+        {
+            HashString(Path.GetFileName(path));
+            if (!File.Exists(path))
+            {
+                hasher.AppendData(BitConverter.GetBytes(-1L));
+                return;
+            }
+            byte[] buffer = new byte[64 * 1024];
+            using var fs = File.OpenRead(path);
+            int read;
+            while ((read = fs.Read(buffer, 0, buffer.Length)) > 0)
+                hasher.AppendData(buffer.AsSpan(0, read));
+        }
+
+        HashString("miryo-lower-cache-v1");
+        HashString(configTag);
+        hasher.AppendData(BitConverter.GetBytes(emitRt));
+        HashFileMeta(eil2llvmirPath);
+        HashFileContent(rootBundlePath);
+
+        if (dependencyBundlePaths is { Count: > 0 })
+        {
+            var sorted = new List<string>(dependencyBundlePaths);
+            sorted.Sort(StringComparer.Ordinal);
+            foreach (string dep in sorted)
+                HashFileContent(dep);
+        }
+
+        return Convert.ToHexString(hasher.GetHashAndReset());
+    }
+
+    private static bool IsLowerCacheHit(string stampPath, string expectedKey)
+    {
+        if (!File.Exists(stampPath))
+            return false;
+        try
+        {
+            return string.Equals(File.ReadAllText(stampPath).Trim(), expectedKey, StringComparison.Ordinal);
+        }
+        catch (IOException)
+        {
+            return false;
+        }
+    }
+
+    private static void WriteLowerCacheStamp(string stampPath, string key)
+    {
+        try
+        {
+            string? dir = Path.GetDirectoryName(stampPath);
+            if (!string.IsNullOrEmpty(dir))
+                Directory.CreateDirectory(dir);
+            File.WriteAllText(stampPath, key);
+        }
+        catch (IOException) { }
+    }
+
+    public static void TryDeleteTempFile(string path) => TryDeleteFile(path);
+
+    private static string SanitizeCacheTag(string tag)
+    {
+        var sb = new StringBuilder(tag.Length);
+        foreach (char c in tag)
+            sb.Append(c is '/' or '\\' or ':' or ' ' ? '-' : c);
+        return sb.ToString();
+    }
+
+    private static string ComputeBackendCacheKey(
+        string rootBundlePath,
+        string bundleSearchDir,
+        string eil2llvmirPath,
+        string clangPath,
+        string configTag,
+        string projectName,
+        string baseName,
+        string projectDir,
+        MiryoLinkConfiguration? linkConfig)
+    {
+        using var hasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        void HashString(string s)
+        {
+            byte[] bytes = Encoding.UTF8.GetBytes(s);
+            hasher.AppendData(BitConverter.GetBytes(bytes.Length));
+            hasher.AppendData(bytes);
+        }
+        void HashFileMeta(string path)
+        {
+            HashString(path);
+            var fi = new FileInfo(path);
+            hasher.AppendData(BitConverter.GetBytes(fi.Exists ? fi.Length : -1L));
+            hasher.AppendData(BitConverter.GetBytes(fi.Exists ? fi.LastWriteTimeUtc.Ticks : 0L));
+        }
+
+        HashString("miryo-backend-cache-v1");
+        HashString(configTag);
+        HashString(projectName);
+        HashString(baseName);
+        HashString(Path.GetFullPath(rootBundlePath));
+        HashString(Path.GetFullPath(projectDir));
+        HashFileMeta(eil2llvmirPath);
+        HashFileMeta(clangPath);
+
+        if (linkConfig is not null)
+        {
+            HashString(linkConfig.Default?.ToString() ?? string.Empty);
+            if (linkConfig.SearchPaths is not null)
+                foreach (string sp in linkConfig.SearchPaths) HashString("L:" + sp);
+            if (linkConfig.RPath is not null)
+                foreach (string rp in linkConfig.RPath) HashString("R:" + rp);
+            if (linkConfig.Libraries is not null)
+                foreach (var (lib, mode) in linkConfig.Libraries) HashString($"l:{lib}:{mode}");
+        }
+
+        if (Directory.Exists(bundleSearchDir))
+        {
+            var eibs = Directory.GetFiles(bundleSearchDir, "*.eib");
+            Array.Sort(eibs, StringComparer.Ordinal);
+            byte[] buffer = new byte[64 * 1024];
+            foreach (string eib in eibs)
+            {
+                HashString(Path.GetFileName(eib));
+                using var fs = File.OpenRead(eib);
+                int read;
+                while ((read = fs.Read(buffer, 0, buffer.Length)) > 0)
+                    hasher.AppendData(buffer.AsSpan(0, read));
+            }
+        }
+
+        return Convert.ToHexString(hasher.GetHashAndReset());
+    }
+
+    private static bool IsCacheHit(string stampPath, string expectedKey, string artifactPath)
+    {
+        if (!File.Exists(stampPath) || !File.Exists(artifactPath))
+            return false;
+
+        try
+        {
+            string[] lines = File.ReadAllLines(stampPath);
+            if (lines.Length < 3)
+                return false;
+            if (!string.Equals(lines[0], expectedKey, StringComparison.Ordinal))
+                return false;
+            if (!long.TryParse(lines[1], out long storedLen) || !long.TryParse(lines[2], out long storedTicks))
+                return false;
+
+            var fi = new FileInfo(artifactPath);
+            return fi.Length == storedLen && fi.LastWriteTimeUtc.Ticks == storedTicks;
+        }
+        catch (IOException)
+        {
+            return false;
+        }
+    }
+
+    private static void WriteCacheStamp(string stampPath, string key, string artifactPath)
+    {
+        try
+        {
+            string? dir = Path.GetDirectoryName(stampPath);
+            if (!string.IsNullOrEmpty(dir))
+                Directory.CreateDirectory(dir);
+            var fi = new FileInfo(artifactPath);
+            if (!fi.Exists)
+                return;
+            File.WriteAllText(stampPath, $"{key}\n{fi.Length}\n{fi.LastWriteTimeUtc.Ticks}\n");
+        }
+        catch (IOException) { }
     }
 
     private static void TryDeleteFile(string path)

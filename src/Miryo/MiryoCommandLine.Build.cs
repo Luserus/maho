@@ -647,7 +647,7 @@ public static partial class MiryoCommandLine
         configurationTimer.Stop();
         CompletePipelineStage(stdout, success: true, configurationTimer.Elapsed, useColors);
 
-        StartPipelineStage(stdout, "Executing core compile...");
+        StartPipelineStage(stdout, "Compiling project...");
         var compileTimer = Stopwatch.StartNew();
 
         try
@@ -817,43 +817,81 @@ public static partial class MiryoCommandLine
             if (buildSuccessful && (emitLl || (wantsNativeBuild && loadedSingleProject is { OutputType: MahoOutputType.Bin })) && emitBundlePath is not null)
             {
                 string projName = loadedSingleProject?.ProjectName ?? displayProjectName;
-                string rootBundle = Path.Combine(emitBundlePath, projName + ".eib");
-                if (!File.Exists(rootBundle))
-                {
-                    // Fallback to normalized dot-stripped filename if module name omitted dots.
-                    string alt = Path.Combine(emitBundlePath, projName.Replace(".", "", StringComparison.Ordinal) + ".eib");
-                    if (File.Exists(alt)) rootBundle = alt;
-                }
-
-                if (File.Exists(rootBundle))
+                string? rootBundle = MiryoNativeLinker.FindBundlePath(emitBundlePath, projName);
+                if (rootBundle is not null)
                 {
                     string baseBinDir = loadedSingleProject?.BinDirectory ?? Path.Combine(Path.GetDirectoryName(fullTargetPath) ?? Directory.GetCurrentDirectory(), "bin");
+                    string configSubdir = GetBuildBinSubdir(isRelease, effectiveVersion);
                     string finalOutDir = outputDir is not null
                         ? Path.GetFullPath(outputDir)
-                        : Path.Combine(baseBinDir, GetBuildBinSubdir(isRelease, effectiveVersion));
-                    var linkResult = MiryoNativeLinker.BuildNativeExecutable(
+                        : Path.Combine(baseBinDir, configSubdir);
+                    string? cacheDir = outputDir is null ? Path.Combine(baseBinDir, ".cache") : null;
+                    string workDir = keepLlDir is not null ? Path.GetFullPath(keepLlDir) : Path.GetFullPath(emitBundlePath);
+                    string projDir = loadedSingleProject?.ProjectDirectory ?? Path.GetDirectoryName(fullTargetPath) ?? Directory.GetCurrentDirectory();
+                    bool keepLl = keepLlDir is not null;
+                    bool linkCacheHit = !emitLl && !keepLl && MiryoNativeLinker.IsLinkCacheValid(
+                        rootBundle, emitBundlePath, finalOutDir, projName, loadedSingleProject?.Configuration.ArtifactName,
+                        projDir, loadedSingleProject?.Configuration.Link, config, cacheDir, configSubdir);
+
+                    StartPipelineStage(stdout, emitLl ? "Emitting LLVM IR..." : "Lowering...");
+                    var lowerTimer = Stopwatch.StartNew();
+                    var lowerResult = MiryoNativeLinker.LowerBundle(
                         rootBundle,
                         emitBundlePath,
-                        finalOutDir,
+                        dependencyBundlePaths: null,
+                        workDir,
                         projName,
                         loadedSingleProject?.Configuration.ArtifactName,
-                        loadedSingleProject?.ProjectDirectory ?? Path.GetDirectoryName(fullTargetPath) ?? Directory.GetCurrentDirectory(),
-                        loadedSingleProject?.Configuration.Link,
                         config,
-                        keepLlDir,
-                        emitLlOnly: emitLl,
-                        onStageStart: stage => StartPipelineStage(stdout, stage),
-                        onStageComplete: (ok, elapsed) => CompletePipelineStage(stdout, ok, elapsed, useColors));
-                    if (!string.IsNullOrWhiteSpace(linkResult.Diagnostics))
+                        emitRt: true,
+                        keepLlFiles: keepLl,
+                        cacheDir: cacheDir,
+                        cacheConfigTag: configSubdir,
+                        forceRun: !emitLl && !linkCacheHit);
+                    lowerTimer.Stop();
+                    CompletePipelineStage(stdout, lowerResult.Success, lowerTimer.Elapsed, useColors, lowerResult.WasCached);
+
+                    if (!string.IsNullOrWhiteSpace(lowerResult.Diagnostics))
                     {
                         stdout.Flush();
-                        stderr.WriteLine(linkResult.Diagnostics);
+                        stderr.WriteLine(lowerResult.Diagnostics);
                         stderr.Flush();
                     }
-                    if (!linkResult.Success)
+
+                    if (!lowerResult.Success)
                     {
                         buildSuccessful = false;
                         errorCount++;
+                    }
+                    else if (!emitLl)
+                    {
+                        StartPipelineStage(stdout, "Linking...");
+                        var linkResult = MiryoNativeLinker.LinkExecutable(
+                            lowerResult.ModuleLlPath,
+                            lowerResult.RtLlPath,
+                            rootBundle,
+                            emitBundlePath,
+                            finalOutDir,
+                            projName,
+                            loadedSingleProject?.Configuration.ArtifactName,
+                            projDir,
+                            loadedSingleProject?.Configuration.Link,
+                            config,
+                            keepLl,
+                            cacheDir: cacheDir,
+                            cacheConfigTag: configSubdir,
+                            onComplete: (ok, elapsed, cached) => CompletePipelineStage(stdout, ok, elapsed, useColors, cached));
+                        if (!string.IsNullOrWhiteSpace(linkResult.Diagnostics))
+                        {
+                            stdout.Flush();
+                            stderr.WriteLine(linkResult.Diagnostics);
+                            stderr.Flush();
+                        }
+                        if (!linkResult.Success)
+                        {
+                            buildSuccessful = false;
+                            errorCount++;
+                        }
                     }
                 }
             }
@@ -1148,12 +1186,17 @@ public static partial class MiryoCommandLine
 
         var failedProjects = new HashSet<MahoProject>();
         var projectDiagnostics = new List<(MahoProject Project, string Diagnostics, int Errors, int Warnings, int Infos)>();
+        var loweredBins = new Dictionary<MahoProject, (string RootBundle, string? ModuleLlPath, string? RtLlPath, string FinalOutDir, string? CacheDir, string ConfigSubdir)>();
+        var tempLlFiles = new List<string>();
         var collectedProfiles = showTimings ? new List<(CompilerProfileReport Profile, MiryoProjectTimings? Miryo)>() : null;
         long planningTicks = showTimings ? Stopwatch.GetElapsedTime(planningStart).Ticks : 0;
         long printTimingsTicks = 0;
         string? currentWorkspaceScope = null;
         bool hasNestedWorkspaces = workspace.ChildWorkspaces.Count > 0;
+        bool allSuccess = false;
 
+        try
+        {
         for (int i = 0; i < plan.Count; i++)
         {
             int step = i + 1;
@@ -1238,7 +1281,7 @@ public static partial class MiryoCommandLine
                 continue;
             }
 
-            StartPipelineStage(stdout, "Executing core compile...");
+            StartPipelineStage(stdout, "Compiling project...");
             var compileResult = CompileProject(
                 projMahoc,
                 project,
@@ -1258,6 +1301,91 @@ public static partial class MiryoCommandLine
 
             CompletePipelineStage(stdout, success: compileResult.Success, compileResult.CompileElapsed, useColors);
 
+            bool lowerFailed = false;
+            int lowerErrorCount = 0;
+            string? lowerDiag = null;
+            if (compileResult.Success && (emitLlOnly || runNativeLink) && emitBundlePath is not null)
+            {
+                string? rootBundle = MiryoNativeLinker.FindBundlePath(emitBundlePath, project.ProjectName);
+                if (rootBundle is not null)
+                {
+                    var depBundlePaths = new List<string>();
+                    foreach (var dep in deps)
+                    {
+                        string? depBundle = MiryoNativeLinker.FindBundlePath(emitBundlePath, dep.ProjectName);
+                        if (depBundle is not null)
+                            depBundlePaths.Add(depBundle);
+                    }
+
+                    bool isBin = project.OutputType == MahoOutputType.Bin;
+                    bool keepLl = keepLlDir is not null;
+                    string baseBinDir = project.BinDirectory ?? workspace.BinDirectory;
+                    string projRuntimeVer = hasExplicitCliVersion
+                        ? invocation!.TargetVersion
+                        : (project.ToolchainVersion is not null ? MahoPaths.NormalizeVersion(project.ToolchainVersion) : defaultVersion);
+                    string configSubdir = GetBuildBinSubdir(isRelease, projRuntimeVer);
+                    string finalOutDir = outputDir is not null
+                        ? Path.GetFullPath(outputDir)
+                        : Path.Combine(baseBinDir, configSubdir);
+                    string? cacheDir = outputDir is null ? Path.Combine(baseBinDir, ".cache") : null;
+                    string workDir = keepLl ? Path.GetFullPath(keepLlDir!) : Path.GetFullPath(emitBundlePath);
+
+                    bool forceRun = false;
+                    if (isBin && !emitLlOnly && !keepLl)
+                    {
+                        forceRun = !MiryoNativeLinker.IsLinkCacheValid(
+                            rootBundle, emitBundlePath, finalOutDir, project.ProjectName, project.Configuration.ArtifactName,
+                            project.ProjectDirectory, project.Configuration.Link, config, cacheDir, configSubdir);
+                    }
+
+                    StartPipelineStage(stdout, emitLlOnly ? "Emitting LLVM IR..." : "Lowering...");
+                    var lowerTimer = Stopwatch.StartNew();
+                    var lowerResult = MiryoNativeLinker.LowerBundle(
+                        rootBundle,
+                        emitBundlePath,
+                        depBundlePaths,
+                        workDir,
+                        project.ProjectName,
+                        project.Configuration.ArtifactName,
+                        config,
+                        emitRt: isBin,
+                        keepLlFiles: keepLl,
+                        cacheDir: cacheDir,
+                        cacheConfigTag: configSubdir,
+                        forceRun: forceRun);
+                    lowerTimer.Stop();
+                    CompletePipelineStage(stdout, lowerResult.Success, lowerTimer.Elapsed, useColors, lowerResult.WasCached);
+
+                    if (!lowerResult.Success)
+                    {
+                        lowerFailed = true;
+                        lowerErrorCount = 1;
+                        lowerDiag = lowerResult.Diagnostics;
+                    }
+                    else if (isBin && runNativeLink)
+                    {
+                        loweredBins[project] = (rootBundle, lowerResult.ModuleLlPath, lowerResult.RtLlPath, finalOutDir, cacheDir, configSubdir);
+                        if (!keepLl)
+                        {
+                            if (!string.IsNullOrEmpty(lowerResult.ModuleLlPath))
+                                tempLlFiles.Add(lowerResult.ModuleLlPath);
+                            if (!string.IsNullOrEmpty(lowerResult.RtLlPath))
+                                tempLlFiles.Add(lowerResult.RtLlPath);
+                        }
+                    }
+                    else if (!keepLl)
+                    {
+                        if (!string.IsNullOrEmpty(lowerResult.ModuleLlPath))
+                            MiryoNativeLinker.TryDeleteTempFile(lowerResult.ModuleLlPath);
+                        if (!string.IsNullOrEmpty(lowerResult.RtLlPath))
+                            MiryoNativeLinker.TryDeleteTempFile(lowerResult.RtLlPath);
+                    }
+
+                    if (lowerResult.Success && !string.IsNullOrWhiteSpace(lowerResult.Diagnostics))
+                        lowerDiag = lowerResult.Diagnostics;
+                }
+            }
+
             if (showTimings && compileResult.Profile is not null)
             {
                 var mergedMiryo = compileResult.MiryoTimings is null
@@ -1274,17 +1402,18 @@ public static partial class MiryoCommandLine
                 printTimingsTicks += Stopwatch.GetElapsedTime(printStart).Ticks;
             }
 
-            string errorText = compileResult.ErrorCount > 0 ? FormatFailed(compileResult.ErrorCount.ToString(), useColors) : "0";
+            int projErrors = compileResult.ErrorCount + lowerErrorCount;
+            string errorText = projErrors > 0 ? FormatFailed(projErrors.ToString(), useColors) : "0";
             string warnText = compileResult.WarningCount > 0 ? (useColors ? $"{AnsiYellow}{compileResult.WarningCount}{AnsiReset}" : compileResult.WarningCount.ToString()) : "0";
             string infoText = compileResult.InfoCount > 0 ? (useColors ? $"{AnsiCyan}{compileResult.InfoCount}{AnsiReset}" : compileResult.InfoCount.ToString()) : "0";
             stdout.WriteLine($"Errors: {errorText}, Warnings: {warnText}, Info: {infoText}");
             stdout.WriteLine();
 
-            totalErrors += compileResult.ErrorCount;
+            totalErrors += projErrors;
             totalWarnings += compileResult.WarningCount;
             totalInfos += compileResult.InfoCount;
 
-            if (!compileResult.Success)
+            if (!compileResult.Success || lowerFailed)
             {
                 failedCount++;
                 RecordWorkspaceStat(project, 0, 0, 1);
@@ -1298,9 +1427,14 @@ public static partial class MiryoCommandLine
                     compileResult.CompilationKey ?? Path.GetFullPath(project.ProjectFilePath);
             }
 
-            if (!string.IsNullOrWhiteSpace(compileResult.Diagnostics))
+            string combinedDiag = string.IsNullOrWhiteSpace(compileResult.Diagnostics)
+                ? (lowerDiag ?? string.Empty)
+                : (string.IsNullOrWhiteSpace(lowerDiag)
+                    ? compileResult.Diagnostics
+                    : compileResult.Diagnostics.TrimEnd() + Environment.NewLine + lowerDiag);
+            if (!string.IsNullOrWhiteSpace(combinedDiag))
             {
-                projectDiagnostics.Add((project, compileResult.Diagnostics, compileResult.ErrorCount, compileResult.WarningCount, compileResult.InfoCount));
+                projectDiagnostics.Add((project, combinedDiag, projErrors, compileResult.WarningCount, compileResult.InfoCount));
             }
         }
 
@@ -1322,45 +1456,33 @@ public static partial class MiryoCommandLine
             stderr.Flush();
         }
 
-        bool allSuccess = failedCount == 0;
+        allSuccess = failedCount == 0;
 
-        if (allSuccess && (emitLlOnly || runNativeLink) && emitBundlePath is not null)
+        if (allSuccess && runNativeLink && emitBundlePath is not null)
         {
+            int binCount = loweredBins.Count;
             foreach (var (project, _) in plan)
             {
-                if (project.OutputType != MahoOutputType.Bin)
+                if (!loweredBins.TryGetValue(project, out var entry))
                     continue;
 
-                string rootBundle = Path.Combine(emitBundlePath, project.ProjectName + ".eib");
-                if (!File.Exists(rootBundle))
-                {
-                    string alt = Path.Combine(emitBundlePath, project.ProjectName.Replace(".", "", StringComparison.Ordinal) + ".eib");
-                    if (File.Exists(alt)) rootBundle = alt;
-                }
-                if (!File.Exists(rootBundle))
-                    continue;
-
-                string baseBinDir = project.BinDirectory ?? workspace.BinDirectory;
-                string projRuntimeVer = hasExplicitCliVersion
-                    ? invocation!.TargetVersion
-                    : (project.ToolchainVersion is not null ? MahoPaths.NormalizeVersion(project.ToolchainVersion) : defaultVersion);
-                string finalOutDir = outputDir is not null
-                    ? Path.GetFullPath(outputDir)
-                    : Path.Combine(baseBinDir, GetBuildBinSubdir(isRelease, projRuntimeVer));
-                var linkResult = MiryoNativeLinker.BuildNativeExecutable(
-                    rootBundle,
+                string linkLabel = binCount > 1 ? $"Linking '{workspace.Name} ({project.ProjectName})'..." : $"Linking '{workspace.Name}'...";
+                StartPipelineStage(stdout, linkLabel);
+                var linkResult = MiryoNativeLinker.LinkExecutable(
+                    entry.ModuleLlPath,
+                    entry.RtLlPath,
+                    entry.RootBundle,
                     emitBundlePath,
-                    finalOutDir,
+                    entry.FinalOutDir,
                     project.ProjectName,
                     project.Configuration.ArtifactName,
                     project.ProjectDirectory,
                     project.Configuration.Link,
                     config,
-                    keepLlDir,
-                    emitLlOnly: emitLlOnly,
-                    onStageStart: stage => StartPipelineStage(stdout, stage),
-                    onStageComplete: (ok, elapsed) => CompletePipelineStage(stdout, ok, elapsed, useColors),
-                    stageSuffix: $"'{project.ProjectName}'");
+                    keepLlFiles: keepLlDir is not null,
+                    cacheDir: entry.CacheDir,
+                    cacheConfigTag: entry.ConfigSubdir,
+                    onComplete: (ok, elapsed, cached) => CompletePipelineStage(stdout, ok, elapsed, useColors, cached));
                 if (!string.IsNullOrWhiteSpace(linkResult.Diagnostics))
                 {
                     stdout.Flush();
@@ -1374,6 +1496,12 @@ public static partial class MiryoCommandLine
                     totalErrors++;
                 }
             }
+        }
+        }
+        finally
+        {
+            foreach (string tmpLl in tempLlFiles)
+                MiryoNativeLinker.TryDeleteTempFile(tmpLl);
         }
 
         string statusText = allSuccess ? "succeeded" : "failed";

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Text;
 using EishoCodec;
 using EishoCodec.IL;
@@ -25,7 +26,8 @@ public sealed class LlvmModuleEmitter
         EhMode ehMode,
         GcMode gcMode,
         List<Eil2LlvmIrDiagnostic> diagnostics,
-        ModuleGraph? graph = null)
+        ModuleGraph? graph = null,
+        Dictionary<string, TimeSpan>? moduleTimings = null)
     {
         var layout = new TargetLayoutEngine(target, module, graph);
         var neededDeclares = new HashSet<string>(StringComparer.Ordinal);
@@ -108,6 +110,16 @@ public sealed class LlvmModuleEmitter
             }
         }
 
+        if (moduleTimings is not null)
+        {
+            if (graph is not null)
+            {
+                foreach (var dep in graph.Dependencies)
+                    moduleTimings.TryAdd(dep.ModuleName, TimeSpan.Zero);
+            }
+            moduleTimings.TryAdd(module.ModuleName, TimeSpan.Zero);
+        }
+
         // Drain the cross-module reachability worklist (specializing open-generic bodies via MonomorphizerEngine).
         var mono = new MonomorphizerEngine();
         while (worklist.Count > 0)
@@ -116,6 +128,7 @@ public sealed class LlvmModuleEmitter
             if (!rf.Module.TryGetBody(rf.FuncRow, out var rfBody) || rfBody is null)
                 continue;
 
+            long fnStart = moduleTimings is not null ? Stopwatch.GetTimestamp() : 0;
             string emitName = env is not null && !env.IsEmpty ? env.FormatMangled(rf.LlvmName) : rf.LlvmName;
             if (rfBody.Header.Flags.HasFlag(EilBodyFlags.IsOpenGeneric) || rf.Row.Flags.HasFlag(FuncFlags.IsOpenGenericBody))
             {
@@ -131,7 +144,11 @@ public sealed class LlvmModuleEmitter
                     ArgsAreTriviallyDrop = true
                 }, diagnostics);
                 if (spec is null)
+                {
+                    if (moduleTimings is not null)
+                        moduleTimings[rf.Module.ModuleName] = moduleTimings.GetValueOrDefault(rf.Module.ModuleName) + Stopwatch.GetElapsedTime(fnStart);
                     continue;
+                }
                 rfBody = spec.ConcreteBody;
             }
 
@@ -141,6 +158,8 @@ public sealed class LlvmModuleEmitter
             var fnEmitter = new LlvmFunctionEmitter(
                 rf.Module, modLayout, intrinsics, ehMode, gcMode, diagnostics, InternString, neededDeclares, graph, EnqueueFunc, vtables, neededStaticGlobals, EnqueueSpec, env);
             fnEmitter.EmitFunction(bodyIr, rf.FuncRow, rfBody, emitName);
+            if (moduleTimings is not null)
+                moduleTimings[rf.Module.ModuleName] = moduleTimings.GetValueOrDefault(rf.Module.ModuleName) + Stopwatch.GetElapsedTime(fnStart);
         }
 
         // Assemble final module IR in deterministic order: header -> strings -> globals -> declares -> bodies.

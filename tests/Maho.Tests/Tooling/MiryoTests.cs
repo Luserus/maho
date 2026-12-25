@@ -352,7 +352,7 @@ public sealed class MiryoTests
 
             // Pipeline stages
             Assert.Contains("Analyzing project configuration...", output);
-            Assert.Contains("Executing core compile...", output);
+            Assert.Contains("Compiling project...", output);
             Assert.Contains("failed    |", output);
 
             // End build status and stats

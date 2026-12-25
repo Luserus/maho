@@ -23,6 +23,7 @@ public static class Program
         string? entryModeArg = null;
         bool verifyIr = false;
         bool dumpMono = false;
+        bool moduleTimingsFlag = false;
         var searchPaths = new List<string>();
 
         for (int i = 0; i < args.Length; i++)
@@ -74,6 +75,9 @@ public static class Program
                     break;
                 case "--dump-mono":
                     dumpMono = true;
+                    break;
+                case "--module-timings":
+                    moduleTimingsFlag = true;
                     break;
                 default:
                     if (arg != "-" && arg.StartsWith('-'))
@@ -174,7 +178,8 @@ public static class Program
             var diagnostics = new List<Eil2LlvmIrDiagnostic>();
 
             var moduleEmitter = new LlvmModuleEmitter();
-            string moduleIr = moduleEmitter.Emit(graph.Root, target, sysMode, ehMode, gcMode, diagnostics, graph);
+            var moduleTimings = moduleTimingsFlag ? new Dictionary<string, TimeSpan>(StringComparer.Ordinal) : null;
+            string moduleIr = moduleEmitter.Emit(graph.Root, target, sysMode, ehMode, gcMode, diagnostics, graph, moduleTimings);
 
             if (verifyIr)
                 diagnostics.AddRange(LlvmIrVerifier.Verify(moduleIr, graph.Root.ModuleName));
@@ -204,6 +209,12 @@ public static class Program
                 Console.Error.WriteLine($"info: module='{graph.Root.ModuleName}', deps={graph.Dependencies.Count}, target='{target.Triple}', sys-mode={sysMode}");
                 foreach (var dep in graph.Dependencies)
                     Console.Error.WriteLine($"info:   dep '{dep.ModuleName}' ({dep.Path})");
+            }
+
+            if (moduleTimings is not null)
+            {
+                foreach (var (modName, elapsed) in moduleTimings)
+                    Console.Error.WriteLine($"info-timing: {modName}|{elapsed.Ticks}");
             }
 
             string resolvedOut = ResolveOutputPath(outputPath, inputPath, graph.Root.ModuleName, ".ll");

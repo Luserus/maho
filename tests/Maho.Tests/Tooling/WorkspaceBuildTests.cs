@@ -343,7 +343,7 @@ public sealed class WorkspaceBuildTests
             Assert.Contains("[1/2] Building 'Lib' (Tier 0)...", output);
             Assert.Contains("[2/2] Building 'App' (Tier 1)...", output);
             Assert.Contains("Analyzing project configuration...", output);
-            Assert.Contains("Executing core compile...", output);
+            Assert.Contains("Compiling project...", output);
             Assert.Contains("Errors: 0, Warnings: 0", output);
 
             // Verify final summary

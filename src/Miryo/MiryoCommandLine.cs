@@ -1239,8 +1239,9 @@ public static partial class MiryoCommandLine
     }
 
     /// <summary> Completes the current pipeline stage line with its colored status and formatted elapsed duration. </summary>
-    private static void CompletePipelineStage(TextWriter writer, bool success, TimeSpan elapsed, bool useColors)
+    private static void CompletePipelineStage(TextWriter writer, bool success, TimeSpan elapsed, bool useColors, bool cached = false)
     {
+        _ = cached;
         string status = success
             ? FormatSuccess("succeeded", useColors)
             : $"{FormatFailed("failed", useColors)}   ";
