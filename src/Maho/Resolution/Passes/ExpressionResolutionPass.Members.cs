@@ -122,7 +122,7 @@ internal sealed partial class ExpressionResolutionPass
                     deeperNamespaces.Add(nextNs);
             }
 
-            if (matchedSymbols.Count == 0 && arity == 0)
+            if (arity == 0 && (matchedSymbols.Count == 0 || matchedSymbols.Any(static s => s is FunctionSymbol or MethodSymbol)))
             {
                 foreach (var nsNode in rawNsMatches)
                 {
@@ -2193,6 +2193,41 @@ internal sealed partial class ExpressionResolutionPass
     /// <param name="isExplicitTraitAccess">Whether trait-scoped members should be included.</param>
     /// <param name="genericArity">The explicit generic arity at the access site, or <c>0</c>.</param>
     /// <returns>The matched member (if unambiguous), an ambiguity flag, and any competing ambiguity candidates.</returns>
+    private static IReadOnlyList<Symbol> LookupScopeMembersIncludingGenericCallables(Scope scope, string memberName, int genericArity)
+    {
+        var syms = scope.GetLocalSymbols(new SymbolPart(memberName, genericArity));
+        if (syms.Count == 0 && genericArity > 0)
+            return scope.GetLocalSymbols(new SymbolPart(memberName));
+
+        if (genericArity == 0)
+        {
+            if (syms.Count == 0)
+                return scope.GetLocalCallableSymbolsAnyArity(memberName);
+
+            if (syms.Any(static s => s is FunctionSymbol or MethodSymbol))
+            {
+                var anyArityCallables = scope.GetLocalCallableSymbolsAnyArity(memberName);
+                if (anyArityCallables.Count > 0)
+                {
+                    List<Symbol>? merged = null;
+                    for (int i = 0; i < anyArityCallables.Count; i++)
+                    {
+                        var cand = anyArityCallables[i];
+                        if (!syms.Contains(cand))
+                        {
+                            merged ??= [.. syms];
+                            merged.Add(cand);
+                        }
+                    }
+                    if (merged is not null)
+                        return merged;
+                }
+            }
+        }
+
+        return syms;
+    }
+
     private (Symbol? Member, bool IsAmbiguous, List<Symbol>? Ambiguities) FindMemberInTypeHierarchy(
         SymbolHandle typeHandle,
         string memberName,
@@ -2224,11 +2259,7 @@ internal sealed partial class ExpressionResolutionPass
             return ([], false, null);
 
         var recvScope = GetOwnedScope(typeSymObj);
-        var directSyms = recvScope.GetLocalSymbols(new SymbolPart(memberName, genericArity));
-        if (directSyms.Count == 0 && genericArity > 0)
-            directSyms = recvScope.GetLocalSymbols(new SymbolPart(memberName));
-        else if (directSyms.Count == 0 && genericArity == 0)
-            directSyms = recvScope.GetLocalCallableSymbolsAnyArity(memberName);
+        var directSyms = LookupScopeMembersIncludingGenericCallables(recvScope, memberName, genericArity);
         var directAccessible = FilterAccessibleMembers(directSyms, isExplicitTraitAccess);
 
         if (directAccessible.Count > 0)
@@ -2321,11 +2352,7 @@ internal sealed partial class ExpressionResolutionPass
                 continue;
 
             var bScope = GetOwnedScope(bSym);
-            var bSyms = bScope.GetLocalSymbols(new SymbolPart(memberName, genericArity));
-            if (bSyms.Count == 0 && genericArity > 0)
-                bSyms = bScope.GetLocalSymbols(new SymbolPart(memberName));
-            else if (bSyms.Count == 0 && genericArity == 0)
-                bSyms = bScope.GetLocalCallableSymbolsAnyArity(memberName);
+            var bSyms = LookupScopeMembersIncludingGenericCallables(bScope, memberName, genericArity);
             var bAccessible = FilterAccessibleMembers(bSyms, isExplicitTraitAccess);
 
             if (bAccessible.Count > 0)

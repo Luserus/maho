@@ -351,8 +351,8 @@ public sealed class MiryoTests
             string errOutput = swErr.ToString();
 
             // Pipeline stages
-            Assert.Contains("Analyzing project configuration...", output);
-            Assert.Contains("Compiling project...", output);
+            Assert.Contains("Loaded project", output);
+            Assert.Contains("Compiled project", output);
             Assert.Contains("failed    |", output);
 
             // End build status and stats

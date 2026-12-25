@@ -682,7 +682,7 @@ internal sealed partial class IlLowerer
             }
             if (callHandle.Kind is SymbolKind.Function or SymbolKind.Method)
             {
-                var callTypeArgs = CollectCallTypeArgs(res, call, boundRecvType);
+                var callTypeArgs = CollectCallTypeArgs(res, call, callHandle, boundRecvType);
                 uint dst = s.AllocTemp(bb);
                 EmitResolvedCall(s, bb, EilPlace.Var(dst), callHandle, args, callTypeArgs);
                 return EilOperand.MoveVar(dst);
@@ -710,7 +710,7 @@ internal sealed partial class IlLowerer
         return EilOperand.MoveVar(indDst);
     }
 
-    private static List<TypeRef>? CollectCallTypeArgs(ResolutionContext res, CallExpression call, TypeRef boundRecvType)
+    private static List<TypeRef>? CollectCallTypeArgs(ResolutionContext res, CallExpression call, SymbolHandle callHandle, TypeRef boundRecvType)
     {
         List<TypeRef>? list = null;
 
@@ -742,18 +742,126 @@ internal sealed partial class IlLowerer
             }
         }
 
-        // 2. Explicit turbofish method type args (e.g. ReallocCheckedSliceIn::<UInt8, GlobalAllocator>, PtrFromAddressMut::<Struct>).
+        // 2. Explicit turbofish method/function type args (e.g. ReallocCheckedSliceIn::<UInt8, GlobalAllocator>, Console.TryWriteLine::<T>).
+        bool hasExplicitCallArgs = false;
         if (call.Callee is GenericNameExpression calGn && calGn.GenericArguments.Count > 0)
         {
             list ??= [];
+            hasExplicitCallArgs = true;
             foreach (var ta in calGn.GenericArguments)
             {
                 if (res.ResolvedTree.TryGetResolvedType(ta, out var rt))
                     list.Add(rt);
             }
         }
+        else if (call.Callee is MemberAccessExpression calMa && calMa.GenericArguments is { Count: > 0 } memGenArgs)
+        {
+            list ??= [];
+            hasExplicitCallArgs = true;
+            foreach (var ta in memGenArgs)
+            {
+                if (res.ResolvedTree.TryGetResolvedType(ta, out var rt))
+                    list.Add(rt);
+            }
+        }
+
+        // 3. Inferred generic method/function type args (e.g. Console.WriteLine(b.x) -> WriteLine<Int32>).
+        if (!hasExplicitCallArgs)
+        {
+            var sym = res.GetSymbol(callHandle);
+            IReadOnlyList<SymbolHandle> gpHandles = sym switch
+            {
+                FunctionSymbol fs => fs.GenericParameters,
+                MethodSymbol ms => ms.GenericParameters,
+                _ => []
+            };
+            if (gpHandles.Count > 0)
+            {
+                IReadOnlyList<SymbolHandle> paramHandles = sym switch
+                {
+                    FunctionSymbol fs => fs.Parameters,
+                    MethodSymbol ms => ms.Parameters,
+                    _ => []
+                };
+                bool isStatic = sym is not MethodSymbol ms2 || ms2.Flags.HasFlag(FunctionFlags.Static);
+                int recvSkip = (!isStatic && paramHandles.Count > 0 && res.GetParameterSymbol(paramHandles[0])?.IsReceiver == true &&
+                                call.Callee is MemberAccessExpression maRecv && res.ResolvedTree.IsBoundMethodCall(maRecv))
+                    ? 1 : 0;
+
+                var subs = new Dictionary<SymbolHandle, TypeRef>();
+                for (int i = 0; i < call.Arguments.Count && (i + recvSkip) < paramHandles.Count; i++)
+                {
+                    if (res.GetParameterSymbol(paramHandles[i + recvSkip]) is not { } pSym)
+                        continue;
+                    if (res.GetExpressionType(call.Arguments[i]) is not { } argType)
+                        continue;
+                    UnifyTypeForLowering(pSym.Type, argType, subs);
+                }
+
+                if (subs.Count > 0)
+                {
+                    foreach (var gpH in gpHandles)
+                    {
+                        if (subs.TryGetValue(gpH, out var inferredTy))
+                        {
+                            list ??= [];
+                            list.Add(inferredTy);
+                        }
+                        else if (res.GetGenericParameterSymbol(gpH)?.DefaultType is { } defTy)
+                        {
+                            list ??= [];
+                            list.Add(defTy);
+                        }
+                    }
+                }
+            }
+        }
 
         return list is { Count: > 0 } ? list : null;
+    }
+
+    private static void UnifyTypeForLowering(TypeRef pattern, TypeRef actual, Dictionary<SymbolHandle, TypeRef> subs)
+    {
+        if (actual.IsError || actual.IsUnresolved || actual.IsLiteral || actual.IsInferred)
+            return;
+
+        pattern = TypeRef.UnwrapConformance(TypeRef.UnwrapDyn(pattern));
+        var unwrappedActual = TypeRef.UnwrapConformance(TypeRef.UnwrapDyn(actual));
+
+        if (pattern.Handle is { Kind: SymbolKind.GenericParameter } gpH)
+        {
+            if (unwrappedActual.Handle == gpH || actual.Handle == gpH)
+                return;
+            subs.TryAdd(gpH, actual);
+            return;
+        }
+
+        if (pattern.SpecialType is ReferenceSemanticType pr && unwrappedActual.SpecialType is ReferenceSemanticType ar)
+            UnifyTypeForLowering(pr.ElementType, ar.ElementType, subs);
+        else if (pattern.SpecialType is PointerSemanticType pp && unwrappedActual.SpecialType is PointerSemanticType ap)
+            UnifyTypeForLowering(pp.ElementType, ap.ElementType, subs);
+        else if (pattern.SpecialType is OptionalSemanticType po && unwrappedActual.SpecialType is OptionalSemanticType ao)
+            UnifyTypeForLowering(po.ElementType, ao.ElementType, subs);
+        else if (pattern.SpecialType is ArraySemanticType pa && unwrappedActual.SpecialType is ArraySemanticType aa)
+            UnifyTypeForLowering(pa.ElementType, aa.ElementType, subs);
+        else if (pattern.SpecialType is SliceSemanticType ps && unwrappedActual.SpecialType is SliceSemanticType as_)
+            UnifyTypeForLowering(ps.ElementType, as_.ElementType, subs);
+        else if (pattern.SpecialType is TupleSemanticType pt && unwrappedActual.SpecialType is TupleSemanticType at && pt.Elements.Count == at.Elements.Count)
+        {
+            for (int i = 0; i < pt.Elements.Count; i++)
+                UnifyTypeForLowering(pt.Elements[i].Type, at.Elements[i].Type, subs);
+        }
+        else if (pattern.SpecialType is GenericSemanticType pg && unwrappedActual.SpecialType is GenericSemanticType ag && pg.TypeArguments.Count == ag.TypeArguments.Count)
+        {
+            for (int i = 0; i < pg.TypeArguments.Count; i++)
+                UnifyTypeForLowering(pg.TypeArguments[i], ag.TypeArguments[i], subs);
+        }
+        else if (pattern.SpecialType is FunctionSemanticType pf && unwrappedActual.SpecialType is FunctionSemanticType af && pf.ParameterTypes.Count == af.ParameterTypes.Count)
+        {
+            UnifyTypeForLowering(pf.ReturnType, af.ReturnType, subs);
+            for (int i = 0; i < pf.ParameterTypes.Count; i++)
+                UnifyTypeForLowering(pf.ParameterTypes[i], af.ParameterTypes[i], subs);
+        }
     }
 
     private static EilOperand LowerConstructorCall(LowerState s, ref uint bb, ConstructorCallExpression ctorCall)

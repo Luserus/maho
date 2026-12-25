@@ -317,6 +317,11 @@ internal sealed partial class SafetyAnalysisPass
                 foreach (var entry in objInit.Initializer.Expressions)
                     CollectUsageFromExpr(entry is AssignmentExpression a ? a.RhsExpression : entry, readLocals, readParams, firstEventByLocal, false);
                 break;
+            case VariantCreationExpression varCreate:
+                CollectUsageFromExpr(varCreate.Target, readLocals, readParams, firstEventByLocal, false);
+                foreach (var entry in varCreate.Initializer.Expressions)
+                    CollectUsageFromExpr(entry is AssignmentExpression a ? a.RhsExpression : entry, readLocals, readParams, firstEventByLocal, false);
+                break;
             case ConstructorCallExpression ctor:
                 foreach (var arg in ctor.Arguments)
                     CollectUsageFromExpr(arg, readLocals, readParams, firstEventByLocal, false);

@@ -1224,13 +1224,130 @@ public static partial class MiryoCommandLine
     private static string GetBuildBinSubdir(bool isRelease, string runtimeVersion) =>
         Path.Combine(MahoPaths.FormatVersionDir(runtimeVersion), isRelease ? "release" : "debug");
 
-    /// <summary> Writes a padded pipeline stage label to <paramref name="writer"/> without a trailing newline. </summary>
-    private static void StartPipelineStage(TextWriter writer, string stage)
+    private const int PipelineStageColumnWidth = 42;
+
+    /// <summary> Begins a pipeline stage, rendering live elapsed updates in interactive TTYs and printing past-tense completion on finish. </summary>
+    private static PipelineStageScope BeginPipelineStage(
+        TextWriter writer,
+        string activeLabel,
+        string completedLabel,
+        bool useColors,
+        bool isInteractive)
     {
-        const int ColumnWidth = 42;
-        string paddedStage = stage.PadRight(ColumnWidth);
-        writer.Write(paddedStage);
-        writer.Flush();
+        var scope = new PipelineStageScope(writer, activeLabel, completedLabel, useColors, isInteractive);
+        scope.Start();
+        return scope;
+    }
+
+    private sealed class PipelineStageScope : IDisposable
+    {
+        private readonly TextWriter writer;
+        private readonly string activeLabel;
+        private readonly string completedLabel;
+        private readonly bool useColors;
+        private readonly bool isInteractive;
+        private readonly Lock @lock = new();
+        private readonly Stopwatch stopwatch = Stopwatch.StartNew();
+        private Timer? timer;
+        private bool hasActiveLine;
+        private bool completed;
+
+        public TimeSpan Elapsed => stopwatch.Elapsed;
+
+        public PipelineStageScope(
+            TextWriter writer,
+            string activeLabel,
+            string completedLabel,
+            bool useColors,
+            bool isInteractive)
+        {
+            this.writer = writer;
+            this.activeLabel = activeLabel;
+            this.completedLabel = completedLabel;
+            this.useColors = useColors;
+            this.isInteractive = isInteractive;
+        }
+
+        public void Start()
+        {
+            if (!isInteractive)
+                return;
+
+            lock (@lock)
+            {
+                if (completed || timer is not null)
+                    return;
+                RenderActiveLocked();
+                timer = new Timer(_ =>
+                {
+                    lock (@lock)
+                    {
+                        if (completed)
+                            return;
+                        RenderActiveLocked();
+                    }
+                }, null, dueTime: 100, period: 100);
+            }
+        }
+
+        public void Complete(bool success, TimeSpan? elapsedOverride = null)
+        {
+            lock (@lock)
+            {
+                if (completed)
+                    return;
+                completed = true;
+                stopwatch.Stop();
+                timer?.Dispose();
+                timer = null;
+
+                TimeSpan elapsed = elapsedOverride ?? stopwatch.Elapsed;
+                string status = success
+                    ? FormatSuccess("succeeded", useColors)
+                    : $"{FormatFailed("failed", useColors)}   ";
+
+                if (hasActiveLine)
+                {
+                    writer.Write("\r\u001b[2K");
+                    hasActiveLine = false;
+                }
+
+                writer.WriteLine($"{completedLabel.PadRight(PipelineStageColumnWidth)}{status} | {FormatElapsed(elapsed)}");
+                writer.Flush();
+            }
+        }
+
+        public void Dispose()
+        {
+            lock (@lock)
+            {
+                if (completed)
+                    return;
+                completed = true;
+                stopwatch.Stop();
+                timer?.Dispose();
+                timer = null;
+                if (hasActiveLine)
+                {
+                    writer.Write("\r\u001b[2K");
+                    writer.Flush();
+                    hasActiveLine = false;
+                }
+            }
+        }
+
+        private void RenderActiveLocked()
+        {
+            string paddedStage = activeLabel.PadRight(PipelineStageColumnWidth);
+            writer.Write($"\r\u001b[2K{paddedStage}({FormatLiveElapsed(stopwatch.Elapsed)})");
+            writer.Flush();
+            hasActiveLine = true;
+        }
+
+        private static string FormatLiveElapsed(TimeSpan elapsed) =>
+            elapsed.TotalSeconds >= 60
+                ? $"{(int)elapsed.TotalMinutes}m {elapsed.Seconds:00}s"
+                : $"{elapsed.TotalSeconds:0.0}s";
     }
 
     private sealed class MiryoBuildProgress : IDisposable
@@ -1246,6 +1363,7 @@ public static partial class MiryoCommandLine
         private bool stopped;
 
         public bool IsVerbose => verbosity == MiryoVerbosity.Verbose;
+        public bool IsInteractive => isInteractive;
 
         public MiryoBuildProgress(TextWriter stdout, MiryoVerbosity verbosity, bool isInteractive, string label = "Building")
         {
@@ -1307,16 +1425,5 @@ public static partial class MiryoCommandLine
             elapsed.TotalSeconds >= 60
                 ? $"{(int)elapsed.TotalMinutes}m {elapsed.Seconds:00}s"
                 : $"{elapsed.TotalSeconds:0.0}s";
-    }
-
-    /// <summary> Completes the current pipeline stage line with its colored status and formatted elapsed duration. </summary>
-    private static void CompletePipelineStage(TextWriter writer, bool success, TimeSpan elapsed, bool useColors, bool cached = false)
-    {
-        _ = cached;
-        string status = success
-            ? FormatSuccess("succeeded", useColors)
-            : $"{FormatFailed("failed", useColors)}   ";
-        writer.WriteLine($"{status} | {FormatElapsed(elapsed)}");
-        writer.Flush();
     }
 }

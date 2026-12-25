@@ -334,4 +334,62 @@ public sealed class ExtensionAndOverloadValidationTests
 
         Assert.False(compilation.HasErrors);
     }
+
+    [Fact]
+    public void MethodOverload_GenericOverload_IncludedAlongsideNonGenericOverloads()
+    {
+        var compilation = Compilation.FromSource($$"""
+            {{Prelude}}
+
+            public trait Numeric
+            {
+                func Value(this) -> int32;
+            }
+
+            public struct MyNum : Numeric
+            {
+                public v: int32;
+                public func Value(this) -> int32 => this.v;
+            }
+
+            public struct Printer
+            {
+                public func Print(_x: bool) -> () { }
+                public func Print<T>(_x: T) -> () where T : Numeric { }
+                public func Print() -> () { }
+            }
+
+            public func Run(n: MyNum, b: bool) -> ()
+            {
+                Printer.Print(n);
+                Printer.Print(b);
+                Printer.Print();
+            }
+            """);
+
+        Assert.Empty(compilation.Diagnostics);
+    }
+
+    [Fact]
+    public void FunctionOverload_GenericOverload_IncludedAlongsideNonGenericOverloads()
+    {
+        var compilation = Compilation.FromSource($$"""
+            {{Prelude}}
+
+            public struct Box { public v: int32; }
+
+            public func Show(_x: bool) -> () { }
+            public func Show<T>(_x: T) -> () { }
+            public func Show() -> () { }
+
+            public func Run(n: Box, b: bool) -> ()
+            {
+                Show(n);
+                Show(b);
+                Show();
+            }
+            """);
+
+        Assert.Empty(compilation.Diagnostics);
+    }
 }

@@ -1237,7 +1237,7 @@ public sealed class LlvmFunctionEmitter
                 rf.Module.Meta.TypeDefs[(int)rf.Row.Owner.Row].TypeKind == TypeKind.Trait)
             {
                 bool resolvedStatic = false;
-                if (effEnv is not null && effEnv.TryResolveTraitMethod(rf, out var concreteTraitImpl))
+                if (effEnv is not null && effEnv.TryResolveTraitMethod(rf, graph, out var concreteTraitImpl))
                 {
                     rf = concreteTraitImpl;
                     resolvedStatic = true;

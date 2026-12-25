@@ -176,5 +176,66 @@ public sealed class IncrementalBodyResolutionTests
             Directory.Delete(dir, true);
         }
     }
+
+    [Fact]
+    public void IncrementalBodyEdit_InfersAndResolvesLocalVariableTypes_WithoutUnresolvedOrError()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), $"maho-incr-locals-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        try
+        {
+            string mainPath = Path.Combine(dir, "Main.mh");
+            File.WriteAllText(mainPath, Prelude + """
+                public struct Vector2
+                {
+                    public x: Int32;
+                    public y: Int32;
+                }
+
+                public func Work(a: Int32, b: Int32) -> Int32
+                {
+                    let mut v = new Vector2{ x = a, y = b };
+                    let next = new Vector2{ x = b, y = a };
+                    v = next;
+                    return v.x;
+                }
+                """);
+
+            var opts = new CompilationOptions { RootDirectory = dir, Profile = true };
+            var initial = Compilation.FromFiles([mainPath], "locals-test", opts);
+
+            string edited = File.ReadAllText(mainPath).Replace("return v.x;", "return v.y;");
+            var incr = Compilation.FromFiles(
+                [mainPath], "locals-test", opts, cachedCompilation: initial,
+                sourceOverrides: new System.Collections.Generic.Dictionary<string, string> { [mainPath] = edited });
+
+            Assert.Contains(incr.PhaseTimers.Stages!, s => s.Name == "Incremental.BodyPasses");
+            Assert.DoesNotContain(incr.PhaseTimers.Stages!, s => s.Name == "Incremental.Bailout");
+            Assert.Equal(
+                initial.Diagnostics.Select(d => (d.Code, d.Message)).OrderBy(x => x.Code).ToArray(),
+                incr.Diagnostics.Select(d => (d.Code, d.Message)).OrderBy(x => x.Code).ToArray());
+
+            var lines = edited.ReplaceLineEndings("\n").Split('\n');
+            int vLine = Array.FindIndex(lines, l => l.Contains("let mut v = new Vector2")) + 1;
+            int vCol = lines[vLine - 1].IndexOf("v =", StringComparison.Ordinal) + 1;
+            int nextLine = Array.FindIndex(lines, l => l.Contains("let next = new Vector2")) + 1;
+            int nextCol = lines[nextLine - 1].IndexOf("next =", StringComparison.Ordinal) + 1;
+
+            var vHover = incr.GetHover(mainPath, vLine, vCol);
+            var nextHover = incr.GetHover(mainPath, nextLine, nextCol);
+            Assert.NotNull(vHover);
+            Assert.NotNull(nextHover);
+            Assert.Contains("Vector2", vHover!.DisplayString);
+            Assert.Contains("Vector2", nextHover!.DisplayString);
+            Assert.DoesNotContain("<unresolved>", vHover.DisplayString);
+            Assert.DoesNotContain("<error>", vHover.DisplayString);
+            Assert.DoesNotContain("<unresolved>", nextHover.DisplayString);
+            Assert.DoesNotContain("<error>", nextHover.DisplayString);
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
 }
 

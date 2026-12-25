@@ -1186,6 +1186,26 @@ internal sealed partial class DiagnosticsManager
             .WithPrimaryLabel(span, "invalid export declaration", source)
             .Report();
 
+    /// <summary> Reports a brace initializer without <c>new</c> targeting a non-variant or non-struct enum variant. </summary>
+    public void ReportInvalidVariantCreationTarget(
+        TextSpan span,
+        string targetDisplay,
+        bool isTypeTarget,
+        bool isNonStructVariant = false,
+        SourceText? source = null)
+    {
+        var builder = isNonStructVariant
+            ? BuildError("MH0630", $"enum variant '{targetDisplay}' is not a struct variant and cannot be constructed with '{{ ... }}'", span, source)
+                .WithPrimaryLabel(span, $"'{targetDisplay}' does not accept field initializers", source)
+            : BuildError("MH0630", $"'{targetDisplay}' is not an enum variant; brace initialization without 'new' is only valid for struct enum variants", span, source)
+                .WithPrimaryLabel(span, $"'{targetDisplay}' is not an enum variant", source);
+
+        if (isTypeTarget)
+            builder.WithHelp($"use 'new {targetDisplay} {{ ... }}' to construct a value of this type");
+
+        builder.Report();
+    }
+
     /// <summary> Reports unreachable or dead code after an unconditional control transfer. </summary>
     public void ReportUnreachableCode(TextSpan span, SourceText? source = null) =>
         BuildWarning("MH3004", "unreachable code detected", span, source)

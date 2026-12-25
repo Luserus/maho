@@ -265,6 +265,9 @@ public sealed class GenericEnv
     /// <c>Hashable.Hash</c>, <c>Equatable.Equals</c>) to a concrete method on a type argument in this environment.
     /// </summary>
     public bool TryResolveTraitMethod(ResolvedFunc traitMethod, out ResolvedFunc concrete)
+        => TryResolveTraitMethod(traitMethod, graph: null, out concrete);
+
+    public bool TryResolveTraitMethod(ResolvedFunc traitMethod, ModuleGraph? graph, out ResolvedFunc concrete)
     {
         concrete = default;
         if (TypeArgs.Length == 0)
@@ -282,7 +285,7 @@ public sealed class GenericEnv
         {
             for (int i = TypeArgs.Length - 1; i >= 0; i--)
             {
-                if (TryFindConcreteMethod(TypeArgs[i], methodName, out concrete))
+                if (TryFindConcreteMethod(TypeArgs[i], methodName, graph, out concrete))
                     return true;
             }
         }
@@ -290,14 +293,14 @@ public sealed class GenericEnv
         {
             for (int i = 0; i < TypeArgs.Length; i++)
             {
-                if (TryFindConcreteMethod(TypeArgs[i], methodName, out concrete))
+                if (TryFindConcreteMethod(TypeArgs[i], methodName, graph, out concrete))
                     return true;
             }
         }
         return false;
     }
 
-    private static bool TryFindConcreteMethod(ResolvedType concreteType, string methodName, out ResolvedFunc concrete)
+    private static bool TryFindConcreteMethod(ResolvedType concreteType, string methodName, ModuleGraph? graph, out ResolvedFunc concrete)
     {
         concrete = default;
         if (concreteType.Row.TypeKind == TypeKind.Trait)
@@ -315,6 +318,29 @@ public sealed class GenericEnv
             }
             concrete = new ResolvedFunc(concreteType.Module, rows[0]);
             return true;
+        }
+        if (graph is not null)
+        {
+            string typeName = concreteType.Module.GetTypeName(concreteType.Token);
+            if (!string.IsNullOrEmpty(typeName))
+            {
+                foreach (var mod in graph.AllModules)
+                {
+                    if (mod.ExtensionMethodsByTargetName.TryGetValue((typeName, methodName), out var extRows) && extRows.Count > 0)
+                    {
+                        foreach (int r in extRows)
+                        {
+                            if (mod.TryGetBody(r, out var body) && body is not null)
+                            {
+                                concrete = new ResolvedFunc(mod, r);
+                                return true;
+                            }
+                        }
+                        concrete = new ResolvedFunc(mod, extRows[0]);
+                        return true;
+                    }
+                }
+            }
         }
         return false;
     }
