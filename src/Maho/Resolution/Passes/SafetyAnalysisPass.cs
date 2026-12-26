@@ -357,6 +357,10 @@ internal sealed partial class SafetyAnalysisPass : ResolutionPass
                 case LocalYieldStatement yieldStmt:
                     CheckExpression(yieldStmt.Expression, isAssignmentLhs: false);
                     break;
+                case LocalConditionalDirectiveStatement condStmt:
+                    foreach (var br in condStmt.Branches)
+                        CheckLocals(br.Statements);
+                    break;
                 // Local functions and local types have their own symbols checked independently
                 case LocalFunctionDeclaration:
                 case LocalTypeDeclaration:
@@ -417,13 +421,38 @@ internal sealed partial class SafetyAnalysisPass : ResolutionPass
             case CallExpression call:
             {
                 bool handledViaCallee = false;
-                if (context.ResolvedTree.TryGetReference(call, out var callTargetHandle))
+                SymbolHandle callTargetHandle = default;
+                bool hasCallTarget = context.ResolvedTree.TryGetReference(call, out callTargetHandle);
+                if (hasCallTarget)
                 {
                     if (context.ResolvedTree.TryGetReference(call.Callee, out var calleeRef) && calleeRef == callTargetHandle)
                         handledViaCallee = true;
 
                     if (!handledViaCallee && context.GetSymbol(callTargetHandle) is { } targetSym)
                         CheckCallableUnsafeOnly(targetSym, call.GetSpan() ?? default, isAssignmentLhs: false, isOperator: false);
+                }
+                else
+                {
+                    hasCallTarget = context.ResolvedTree.TryGetReference(call.Callee, out callTargetHandle);
+                }
+
+                if (hasCallTarget &&
+                    context.DiscoveredOperators.TryGetIntrinsicFunctionKind(callTargetHandle, out var fnKind) &&
+                    fnKind == IntrinsicFunctionKind.Transmute &&
+                    call.Arguments.Count == 1)
+                {
+                    var (srcType, dstType) = KnownIntrinsics.ResolveTransmuteCallTypes(call, context);
+                    bool hasTypeVar = (srcType.Handle is { } sh && sh.Kind == SymbolKind.GenericParameter) ||
+                                      (dstType.Handle is { } dh && dh.Kind == SymbolKind.GenericParameter) ||
+                                      srcType.Kind == TypeRefKind.Unresolved || dstType.Kind == TypeRefKind.Unresolved;
+                    if (!hasTypeVar && !KnownIntrinsics.IsValidTransmutePair(srcType, dstType, context, out _, out _, out _, out _, out _))
+                    {
+                        context.Diagnostics.ReportInvalidTransmute(
+                            call.GetSpan() ?? default,
+                            srcType.ToDisplayString(context),
+                            dstType.ToDisplayString(context),
+                            currentSource);
+                    }
                 }
 
                 CheckExpression(call.Callee, isAssignmentLhs: false);

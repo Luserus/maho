@@ -126,6 +126,7 @@ public enum EilOpCode : byte
     FieldToken = 0x77,
     ConstEval = 0x78,
     InstMethodSpec = 0x79,
+    TargetDefined = 0x7A,
 
     // 0xFF — Extended Opcode Escape (followed by uleb128 extOp)
     Extended = 0xFF
@@ -365,6 +366,7 @@ public static class EilOpCodeInfo
         EilOpCode.FieldToken => "field.token",
         EilOpCode.ConstEval => "const.eval",
         EilOpCode.InstMethodSpec => "inst.method_spec",
+        EilOpCode.TargetDefined => "target.defined",
         EilOpCode.Extended => "ext",
         _ => $"op_0x{(byte)op:X2}"
     };

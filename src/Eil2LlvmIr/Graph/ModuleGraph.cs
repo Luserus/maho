@@ -159,7 +159,12 @@ public sealed class LoadedModule
             return GetString(fd.NameStr);
         }
         if (fd.Flags.HasFlag(FuncFlags.Exported))
+        {
+            var tok = MetaToken.Make(TableId.FuncDef, (uint)funcRow);
+            if (TryGetExportSymbol(tok, out string? exportSym) && !string.IsNullOrEmpty(exportSym))
+                return exportSym;
             return GetString(fd.NameStr);
+        }
 
         var segments = new List<string> { GetIdentitySegment() };
 
@@ -207,6 +212,39 @@ public sealed class LoadedModule
         string mangled = EilMangler.Mangle(segments);
         string suffix = OverloadedLlvmSuffix.TryGetValue(funcRow, out string? s) ? s : string.Empty;
         return mangled + suffix;
+    }
+
+    private bool TryGetExportSymbol(MetaToken funcTok, out string? symbol)
+    {
+        symbol = null;
+        if (!Meta.HasTable(TableId.CustomAttribute))
+            return false;
+        var attrs = Meta.CustomAttributes;
+        for (int i = 0; i < attrs.Length; i++)
+        {
+            var row = attrs[i];
+            if (row.Target != funcTok)
+                continue;
+            string attrName = GetTypeName(row.AttrToken);
+            if (!string.Equals(attrName, "Export", StringComparison.Ordinal))
+                continue;
+            var blob = Meta.Blobs.GetBlob(row.ValueBlob);
+            if (blob.Length == 0)
+                continue;
+            var decoded = EishoCodec.Heaps.CustomAttributeCodec.Decode(blob);
+            if (decoded.PositionalArgs.Count > 0 &&
+                decoded.PositionalArgs[0].Tag == EishoCodec.Heaps.AttrValueTag.Str &&
+                decoded.PositionalArgs[0].Value is uint usOff)
+            {
+                string s = GetUserString(usOff);
+                if (!string.IsNullOrEmpty(s))
+                {
+                    symbol = s;
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     /// <summary>Returns the canonical LLVM symbol name for a module's <c>&lt;ModuleInit&gt;</c> function.</summary>

@@ -1,0 +1,29 @@
+namespace Std;
+
+public enum Result<T, E>
+{
+    Ok(value: T),
+    Err(error: E);
+
+    public IsOk: Bool => match (this)
+    {
+        Ok(_) => true,
+        Err(_) => false
+    };
+
+    public IsErr: Bool => match (this)
+    {
+        Ok(_) => false,
+        Err(_) => true
+    };
+
+    public func UnwrapOr(this, fallback: T) -> T
+    {
+        return match (this)
+        {
+            Ok(value) => value,
+            Err(_) => fallback
+        };
+    }
+}
+

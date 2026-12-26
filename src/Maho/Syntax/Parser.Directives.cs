@@ -49,6 +49,12 @@ internal sealed partial class Parser
         {
             if (CurrentToken.Kind is TokenKind.Octothorpe)
             {
+                if (Peek().Kind is TokenKind.Identifier && Peek().Value is "define" or "undef")
+                {
+                    directives.Add(ParseDefineDirective());
+                    continue;
+                }
+
                 PragmaDirective pragma = ParsePragmaDirective();
                 directives.Add(pragma);
 
@@ -116,5 +122,121 @@ internal sealed partial class Parser
         Token value = ExpectIdentifierToken("for the pragma value");
 
         return new PragmaDirective(hashToken, pragmaKeyword, name, value);
+    }
+
+    /// <summary> Parses a single <c>#define &lt;ident&gt;</c> or <c>#undef &lt;ident&gt;</c> directive. </summary>
+    private DefineDirective ParseDefineDirective()
+    {
+        Token hashToken = Consume();
+        Token keyword = Consume();
+        Token name = ExpectIdentifierToken($"after '#{keyword.Value}'");
+        return new DefineDirective(hashToken, keyword, name, isUndef: keyword.Value == "undef");
+    }
+
+    /// <summary> Returns whether the parser is positioned at a <c>#if</c> conditional directive. </summary>
+    private bool IsConditionalIfDirective() =>
+        CurrentToken.Kind is TokenKind.Octothorpe && Peek().Value == "if";
+
+    /// <summary> Parses a statement-level <c>#if ... #elif ... #else ... #endif</c> block. </summary>
+    private LocalConditionalDirectiveStatement ParseLocalConditionalDirectiveStatement()
+    {
+        var branches = new List<ConditionalDirectiveBranch>();
+        Token hashToken = Consume();
+        Token keyword = Consume(); // 'if'
+        ConditionalCondition? condition = ParseConditionalOrCondition();
+        branches.Add(ParseConditionalBranchBody(hashToken, keyword, condition));
+
+        while (CurrentToken.Kind is TokenKind.Octothorpe && Peek().Value is "elif")
+        {
+            Token elifHash = Consume();
+            Token elifKw = Consume();
+            ConditionalCondition elifCond = ParseConditionalOrCondition();
+            branches.Add(ParseConditionalBranchBody(elifHash, elifKw, elifCond));
+        }
+
+        if (CurrentToken.Kind is TokenKind.Octothorpe && Peek().Value is "else")
+        {
+            Token elseHash = Consume();
+            Token elseKw = Consume();
+            branches.Add(ParseConditionalBranchBody(elseHash, elseKw, condition: null));
+        }
+
+        Token endHash = ExpectToken(TokenKind.Octothorpe, "'#endif'", "to close '#if'", MissingTokenAnchor.BeforeCurrent);
+        Token endIfKw = CurrentToken.Value == "endif"
+            ? Consume()
+            : ExpectIdentifierToken("after '#' to close '#if'");
+
+        return new LocalConditionalDirectiveStatement(branches, endHash, endIfKw);
+    }
+
+    private ConditionalDirectiveBranch ParseConditionalBranchBody(Token hashToken, Token keyword, ConditionalCondition? condition)
+    {
+        var stmts = new List<LocalStatement>();
+        while (CurrentToken.Kind is not (TokenKind.RightBrace or TokenKind.EndToken))
+        {
+            if (CurrentToken.Kind is TokenKind.Octothorpe && Peek().Value is "elif" or "else" or "endif")
+                break;
+            stmts.Add(ParseLocalStatement(StatementParseMode.Normal));
+        }
+        return new ConditionalDirectiveBranch(hashToken, keyword, condition, stmts);
+    }
+
+    private ConditionalCondition ParseConditionalOrCondition()
+    {
+        var left = ParseConditionalAndCondition();
+        while (CurrentToken.Kind is TokenKind.VerticalBarVerticalBar ||
+               (CurrentToken.Kind is TokenKind.VerticalBar && Peek().Kind is TokenKind.VerticalBar))
+        {
+            Token op = CurrentToken.Kind is TokenKind.VerticalBarVerticalBar
+                ? Consume()
+                : CombineConditionalOp(Consume(), Consume(), TokenKind.VerticalBarVerticalBar, "||");
+            var right = ParseConditionalAndCondition();
+            left = new BinaryConditionalCondition(left, op, right);
+        }
+        return left;
+    }
+
+    private ConditionalCondition ParseConditionalAndCondition()
+    {
+        var left = ParseConditionalUnaryCondition();
+        while (CurrentToken.Kind is TokenKind.AmpersandAmpersand ||
+               (CurrentToken.Kind is TokenKind.Ampersand && Peek().Kind is TokenKind.Ampersand))
+        {
+            Token op = CurrentToken.Kind is TokenKind.AmpersandAmpersand
+                ? Consume()
+                : CombineConditionalOp(Consume(), Consume(), TokenKind.AmpersandAmpersand, "&&");
+            var right = ParseConditionalUnaryCondition();
+            left = new BinaryConditionalCondition(left, op, right);
+        }
+        return left;
+    }
+
+    private Token CombineConditionalOp(Token first, Token second, TokenKind kind, string textValue) =>
+        new(first.Source ?? text, new Text.TextSpan(first.Span.Start, second.Span.End - first.Span.Start), kind, first.LeadingTrivia, second.TrailingTrivia, MatchingKeywordKind.None, textValue);
+
+    private ConditionalCondition ParseConditionalUnaryCondition()
+    {
+        if (CurrentToken.Kind is TokenKind.ExclamationMark)
+        {
+            var bang = Consume();
+            return new NotConditionalCondition(bang, ParseConditionalUnaryCondition());
+        }
+        if (CurrentToken.Kind is TokenKind.LeftParen)
+        {
+            var lp = Consume();
+            var inner = ParseConditionalOrCondition();
+            var rp = ExpectToken(TokenKind.RightParen, "')'", "to close conditional directive expression", MissingTokenAnchor.AfterPrevious);
+            return new ParenConditionalCondition(lp, inner, rp);
+        }
+        if (CurrentToken.Kind is TokenKind.Identifier)
+        {
+            if (CurrentToken.Value == "true")
+                return new LiteralConditionalCondition(Consume(), true);
+            if (CurrentToken.Value == "false")
+                return new LiteralConditionalCondition(Consume(), false);
+            return new SymbolConditionalCondition(Consume());
+        }
+        var expected = ExpectIdentifierToken("in conditional directive expression");
+        return new SymbolConditionalCondition(expected);
     }
 }

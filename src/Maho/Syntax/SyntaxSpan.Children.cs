@@ -204,6 +204,7 @@ internal static partial class SyntaxSpan
                 if (n.ColonToken is not null) visitor.Visit("ColonToken", n.ColonToken);
                 if (n.Type is not null) visitor.Visit("Type", n.Type);
                 visitor.Visit("EqualsToken", n.EqualsToken);
+                visitor.Visit("Value", n.Value);
                 break;
             case ConstructorCallExpression n:
                 visitor.Visit("Keyword", n.Keyword);
@@ -496,6 +497,17 @@ internal static partial class SyntaxSpan
             case LocalThrowStatement n:
                 visitor.Visit("Statement", n.Statement);
                 break;
+            case LocalConditionalDirectiveStatement n:
+                foreach (var br in n.Branches)
+                {
+                    visitor.Visit("HashToken", br.HashToken);
+                    visitor.Visit("Keyword", br.Keyword);
+                    if (br.Condition is not null) visitor.Visit("Condition", br.Condition);
+                    VisitList("Statements", br.Statements, ref visitor);
+                }
+                visitor.Visit("EndHashToken", n.EndHashToken);
+                visitor.Visit("EndIfKeyword", n.EndIfKeyword);
+                break;
             case LocalTypeDeclaration n:
                 visitor.Visit("Type", n.Type);
                 break;
@@ -736,6 +748,31 @@ internal static partial class SyntaxSpan
             case PointerTypeModifier n:
                 visitor.Visit("Asterisk", n.Asterisk);
                 if (n.MutToken is not null) visitor.Visit("MutToken", n.MutToken);
+                break;
+            case BinaryConditionalCondition n:
+                visitor.Visit("Left", n.Left);
+                visitor.Visit("OperatorToken", n.OperatorToken);
+                visitor.Visit("Right", n.Right);
+                break;
+            case LiteralConditionalCondition n:
+                visitor.Visit("Literal", n.Literal);
+                break;
+            case NotConditionalCondition n:
+                visitor.Visit("OperatorToken", n.OperatorToken);
+                visitor.Visit("Operand", n.Operand);
+                break;
+            case ParenConditionalCondition n:
+                visitor.Visit("LeftParen", n.LeftParen);
+                visitor.Visit("Inner", n.Inner);
+                visitor.Visit("RightParen", n.RightParen);
+                break;
+            case SymbolConditionalCondition n:
+                visitor.Visit("Name", n.Name);
+                break;
+            case DefineDirective n:
+                visitor.Visit("HashToken", n.HashToken);
+                visitor.Visit("Keyword", n.Keyword);
+                visitor.Visit("Name", n.Name);
                 break;
             case PragmaDirective n:
                 visitor.Visit("HashToken", n.HashToken);

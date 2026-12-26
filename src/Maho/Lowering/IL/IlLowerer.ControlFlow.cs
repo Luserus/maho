@@ -55,7 +55,7 @@ internal sealed partial class IlLowerer
                     var val = LowerExpr(s, ref bb, re);
                     if (!s.Body.IsBlockTerminated(bb))
                     {
-                        s.EmitScopeExit(bb, s.Scopes.Count);
+                        s.EmitScopeExit(bb, s.Scopes.Count, excludeVar: GetMovedVar(val));
                         s.Body.EmitRet(bb, val);
                     }
                 }
@@ -118,7 +118,7 @@ internal sealed partial class IlLowerer
                     var val = LowerExpr(s, ref bb, retExpr);
                     if (!s.Body.IsBlockTerminated(bb))
                     {
-                        s.EmitScopeExitNoPop(bb, s.Scopes.Count);
+                        s.EmitScopeExitNoPop(bb, s.Scopes.Count, excludeVar: GetMovedVar(val));
                         s.Body.EmitRet(bb, val);
                     }
                 }
@@ -138,7 +138,9 @@ internal sealed partial class IlLowerer
                     if (decl.Initializer is { } init)
                     {
                         string varName = decl.Identifier is SimpleName sn ? sn.Name.Value : decl.Identifier.ToString() ?? string.Empty;
-                        uint slot = s.EnsureVar(bb, varName);
+                        uint slot = s.LocalVarSlotsBySyntax is not null && s.LocalVarSlotsBySyntax.TryGetValue(varDecl.Declaration, out uint bySyn)
+                            ? bySyn
+                            : s.EnsureVar(bb, varName);
                         var rhs = LowerExpr(s, ref bb, init.Initializer);
                         if (!s.Body.IsBlockTerminated(bb))
                         {
@@ -189,6 +191,9 @@ internal sealed partial class IlLowerer
                     s.Body.EmitNop(bb);
                 return false;
 
+            case LocalConditionalDirectiveStatement condStmt:
+                return LowerConditionalDirective(s, ref bb, condStmt);
+
             default:
                 s.Ctx.Diagnostics.ReportUnloweredStatement(stmt.GetType().Name, stmt.GetSpan() ?? default, stmt.GetSource());
                 if (!s.Body.IsBlockTerminated(bb))
@@ -213,10 +218,203 @@ internal sealed partial class IlLowerer
             : EilOperand.Constant(EilConst.Null(GetUnitTypeToken(s.Ctx)));
 
         if (!s.Body.IsBlockTerminated(bb))
-            s.EmitScopeExit(bb, 1);
+            s.EmitScopeExit(bb, 1, excludeVar: GetMovedVar(result));
         else
             s.PopScopeOnly();
         return result;
+    }
+
+    private static uint? GetMovedVar(EilOperand op) =>
+        op.Kind is EilOperandKind.Move or EilOperandKind.Copy or EilOperandKind.CopyOrMove &&
+        op.Place.RootKind == EilPlaceRootKind.Var &&
+        (op.Place.Projections is null || op.Place.Projections.Length == 0)
+            ? op.Place.VarIndex
+            : null;
+
+    private static bool LowerConditionalDirective(LowerState s, ref uint bb, LocalConditionalDirectiveStatement condStmt)
+    {
+        uint? mergeBb = null;
+        uint GetMergeBb() => mergeBb ??= s.Body.DefineBlock();
+        bool hasElse = false;
+        bool anyReachedMerge = false;
+        bool definitelyTerminated = false;
+
+        foreach (var br in condStmt.Branches)
+        {
+            if (definitelyTerminated)
+                break;
+
+            if (br.Condition is null)
+            {
+                hasElse = true;
+                s.PushScope();
+                bool term = false;
+                foreach (var inner in br.Statements)
+                {
+                    if (LowerStatement(s, ref bb, inner) || s.Body.IsBlockTerminated(bb))
+                    {
+                        term = true;
+                        break;
+                    }
+                }
+                if (!term && !s.Body.IsBlockTerminated(bb))
+                {
+                    s.EmitScopeExit(bb, 1);
+                    s.Body.EmitBr(bb, GetMergeBb());
+                    anyReachedMerge = true;
+                }
+                else
+                {
+                    s.PopScopeOnly();
+                }
+                break;
+            }
+
+            var condOp = LowerConditionalCondition(s, ref bb, br.Condition);
+            if (condOp.Kind == EilOperandKind.Const && condOp.Const.Kind == EilConstKind.Int)
+            {
+                if (condOp.Const.IntValue != 0)
+                {
+                    s.PushScope();
+                    bool term = false;
+                    foreach (var inner in br.Statements)
+                    {
+                        if (LowerStatement(s, ref bb, inner) || s.Body.IsBlockTerminated(bb))
+                        {
+                            term = true;
+                            break;
+                        }
+                    }
+                    if (!term && !s.Body.IsBlockTerminated(bb))
+                    {
+                        s.EmitScopeExit(bb, 1);
+                        s.Body.EmitBr(bb, GetMergeBb());
+                        anyReachedMerge = true;
+                    }
+                    else
+                    {
+                        s.PopScopeOnly();
+                        definitelyTerminated = true;
+                    }
+                    hasElse = true; // short-circuited remaining branches
+                    break;
+                }
+                continue;
+            }
+
+            uint thenBb = s.Body.DefineBlock();
+            uint nextBb = s.Body.DefineBlock();
+            s.Body.EmitBrIf(bb, condOp, thenBb, nextBb);
+
+            uint curThen = thenBb;
+            s.PushScope();
+            bool thenTerm = false;
+            foreach (var inner in br.Statements)
+            {
+                if (LowerStatement(s, ref curThen, inner) || s.Body.IsBlockTerminated(curThen))
+                {
+                    thenTerm = true;
+                    break;
+                }
+            }
+            if (!thenTerm && !s.Body.IsBlockTerminated(curThen))
+            {
+                s.EmitScopeExit(curThen, 1);
+                s.Body.EmitBr(curThen, GetMergeBb());
+                anyReachedMerge = true;
+            }
+            else
+            {
+                s.PopScopeOnly();
+            }
+
+            bb = nextBb;
+        }
+
+        if (!hasElse && !s.Body.IsBlockTerminated(bb))
+        {
+            s.Body.EmitBr(bb, GetMergeBb());
+            anyReachedMerge = true;
+        }
+
+        if (anyReachedMerge && mergeBb is { } mbb)
+        {
+            bb = mbb;
+            return false;
+        }
+        return true;
+    }
+
+    private static EilOperand LowerConditionalCondition(LowerState s, ref uint bb, ConditionalCondition cond)
+    {
+        switch (cond)
+        {
+            case LiteralConditionalCondition lit:
+                return EilOperand.Constant(EilConst.Int(s.Ctx.BoolTypeToken, lit.Value ? 1 : 0));
+
+            case ParenConditionalCondition paren:
+                return LowerConditionalCondition(s, ref bb, paren.Inner);
+
+            case SymbolConditionalCondition sym:
+                if (s.LocalDefines is not null && s.LocalDefines.TryGetValue(sym.Name.Value, out bool localVal))
+                    return EilOperand.Constant(EilConst.Int(s.Ctx.BoolTypeToken, localVal ? 1 : 0));
+                {
+                    uint usOff = s.Ctx.Builder.UserStrings.Add(sym.Name.Value);
+                    uint tmp = s.AllocTemp(bb);
+                    s.Body.EmitTargetDefined(bb, EilPlace.Var(tmp), usOff);
+                    return EilOperand.CopyVar(tmp);
+                }
+
+            case NotConditionalCondition notCond:
+                {
+                    var inner = LowerConditionalCondition(s, ref bb, notCond.Operand);
+                    if (inner.Kind == EilOperandKind.Const && inner.Const.Kind == EilConstKind.Int)
+                        return EilOperand.Constant(EilConst.Int(s.Ctx.BoolTypeToken, inner.Const.IntValue == 0 ? 1 : 0));
+                    uint res = s.AllocTemp(bb);
+                    uint tBb = s.Body.DefineBlock();
+                    uint fBb = s.Body.DefineBlock();
+                    uint doneBb = s.Body.DefineBlock();
+                    s.Body.EmitBrIf(bb, inner, fBb, tBb);
+                    s.Body.EmitAssignInit(tBb, EilPlace.Var(res), EilOperand.Constant(EilConst.Int(s.Ctx.BoolTypeToken, 1)));
+                    s.Body.EmitBr(tBb, doneBb);
+                    s.Body.EmitAssignInit(fBb, EilPlace.Var(res), EilOperand.Constant(EilConst.Int(s.Ctx.BoolTypeToken, 0)));
+                    s.Body.EmitBr(fBb, doneBb);
+                    bb = doneBb;
+                    return EilOperand.CopyVar(res);
+                }
+
+            case BinaryConditionalCondition bin:
+                {
+                    bool isAnd = bin.OperatorToken.Kind == TokenKind.AmpersandAmpersand;
+                    var left = LowerConditionalCondition(s, ref bb, bin.Left);
+                    if (left.Kind == EilOperandKind.Const && left.Const.Kind == EilConstKind.Int)
+                    {
+                        bool lv = left.Const.IntValue != 0;
+                        if (isAnd)
+                            return lv ? LowerConditionalCondition(s, ref bb, bin.Right) : EilOperand.Constant(EilConst.Int(s.Ctx.BoolTypeToken, 0));
+                        return lv ? EilOperand.Constant(EilConst.Int(s.Ctx.BoolTypeToken, 1)) : LowerConditionalCondition(s, ref bb, bin.Right);
+                    }
+                    uint res = s.AllocTemp(bb);
+                    uint rhsBb = s.Body.DefineBlock();
+                    uint shortBb = s.Body.DefineBlock();
+                    uint doneBb = s.Body.DefineBlock();
+                    s.Body.EmitBrIf(bb, left, isAnd ? rhsBb : shortBb, isAnd ? shortBb : rhsBb);
+
+                    uint curRhs = rhsBb;
+                    var right = LowerConditionalCondition(s, ref curRhs, bin.Right);
+                    s.Body.EmitAssignInit(curRhs, EilPlace.Var(res), right);
+                    s.Body.EmitBr(curRhs, doneBb);
+
+                    s.Body.EmitAssignInit(shortBb, EilPlace.Var(res), EilOperand.Constant(EilConst.Int(s.Ctx.BoolTypeToken, isAnd ? 0 : 1)));
+                    s.Body.EmitBr(shortBb, doneBb);
+
+                    bb = doneBb;
+                    return EilOperand.CopyVar(res);
+                }
+
+            default:
+                return EilOperand.Constant(EilConst.Int(s.Ctx.BoolTypeToken, 0));
+        }
     }
 
     private static EilOperand LowerIfExpr(LowerState s, ref uint bb, IfExpression ifExpr)
@@ -442,7 +640,7 @@ internal sealed partial class IlLowerer
             if (!s.Body.IsBlockTerminated(curArm))
             {
                 anyFallsThrough = true;
-                s.EmitScopeExit(curArm, 1);
+                s.EmitScopeExit(curArm, 1, excludeVar: GetMovedVar(armVal));
                 s.Body.EmitAssignInit(curArm, EilPlace.Var(resultVar), armVal);
                 s.Body.EmitBr(curArm, joinBb);
             }

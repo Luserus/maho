@@ -1,0 +1,105 @@
+using Std;
+
+namespace Std.Math;
+
+/// <summary>Pure IEEE-754 floating-point math helpers (zero libm dependency).</summary>
+public struct FloatMath
+{
+    public func IsNaN(value: Float64) -> Bool => value != value;
+
+    public func IsInfinite(value: Float64) -> Bool
+    {
+        if (value != value)
+            return false;
+        let diff: Float64 = value - value;
+        return diff != diff;
+    }
+
+    public func IsFinite(value: Float64) -> Bool =>
+        !FloatMath.IsNaN(value) && !FloatMath.IsInfinite(value);
+
+    public func Abs(value: Float64) -> Float64 =>
+        if (value < 0.0f64) { -value } else { value };
+
+    public func Min(a: Float64, b: Float64) -> Float64
+    {
+        if (FloatMath.IsNaN(a))
+            return b;
+        if (FloatMath.IsNaN(b))
+            return a;
+        return if (a < b) { a } else { b };
+    }
+
+    public func Max(a: Float64, b: Float64) -> Float64
+    {
+        if (FloatMath.IsNaN(a))
+            return b;
+        if (FloatMath.IsNaN(b))
+            return a;
+        return if (a > b) { a } else { b };
+    }
+
+    public func Clamp(value: Float64, minVal: Float64, maxVal: Float64) -> Float64
+    {
+        if (value < minVal)
+            return minVal;
+        if (value > maxVal)
+            return maxVal;
+        return value;
+    }
+
+    public func Trunc(value: Float64) -> Float64
+    {
+        if (!FloatMath.IsFinite(value))
+            return value;
+        let maxExact: Float64 = 4503599627370496.0f64; // 2^52
+        if (FloatMath.Abs(value) >= maxExact)
+            return value;
+        return (value as Int64) as Float64;
+    }
+
+    public func Floor(value: Float64) -> Float64
+    {
+        let t: Float64 = FloatMath.Trunc(value);
+        if (value < t)
+            return t - 1.0f64;
+        return t;
+    }
+
+    public func Ceil(value: Float64) -> Float64
+    {
+        let t: Float64 = FloatMath.Trunc(value);
+        if (value > t)
+            return t + 1.0f64;
+        return t;
+    }
+
+    public func Round(value: Float64) -> Float64
+    {
+        if (value >= 0.0f64)
+            return FloatMath.Floor(value + 0.5f64);
+        return FloatMath.Ceil(value - 0.5f64);
+    }
+
+    public func Fract(value: Float64) -> Float64 => value - FloatMath.Trunc(value);
+
+    public func Sqrt(value: Float64) -> Float64
+    {
+        if (value < 0.0f64 || FloatMath.IsNaN(value))
+            return Float64.NaN;
+        if (value == 0.0f64 || FloatMath.IsInfinite(value))
+            return value;
+
+        let mut guess: Float64 = if (value > 1.0f64) { value * 0.5f64 } else { 1.0f64 };
+        let mut i: Int32 = 0;
+        while (i < 32)
+        {
+            let next: Float64 = 0.5f64 * (guess + (value / guess));
+            if (next == guess)
+                return next;
+            guess = next;
+            i = i + 1;
+        }
+        return guess;
+    }
+}

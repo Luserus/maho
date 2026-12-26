@@ -980,6 +980,19 @@ internal sealed partial class DiagnosticsManager
         builder.Report();
     }
 
+    /// <summary> Reports a safe <c>Transmute</c> call between types that are not an equal-width integer/float scalar pair. </summary>
+    public void ReportInvalidTransmute(
+        TextSpan span,
+        string sourceTypeName,
+        string targetTypeName,
+        SourceText? source = null)
+    {
+        BuildError("MH2048", $"safe 'Transmute' does not support reinterpreting '{sourceTypeName}' as '{targetTypeName}'", span, source)
+            .WithPrimaryLabel(span, "only equal-width integer and floating-point scalar pairs are currently allowed in safe 'Transmute'", source)
+            .WithHelp("use equal-width integer/float scalar types (e.g. 'UInt64' to 'Float64'), or call 'unsafe { ReinterpAs::<TSrc, TDst>(value) }' for arbitrary same-size reinterpretation")
+            .Report();
+    }
+
     /// <summary> Reports a missing or uninferred generic/literal argument on a direct invocation or reference. </summary>
     public void ReportMissingGenericArguments(
         TextSpan span,

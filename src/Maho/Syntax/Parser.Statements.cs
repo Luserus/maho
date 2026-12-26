@@ -99,6 +99,9 @@ internal sealed partial class Parser
 
             case TokenKind.Semicolon:
                 return ParseLocalEmptyStatement();
+
+            case TokenKind.Octothorpe when IsConditionalIfDirective():
+                return ParseLocalConditionalDirectiveStatement();
         }
 
         return ParseLocalExpressionStatement(parseMode);

@@ -1,0 +1,111 @@
+using Std;
+using Std.Memory;
+
+namespace Std.Text;
+
+/// <summary>Zero-allocation floating-point formatting into a <see cref="FormatBuffer"/>.</summary>
+public func FormatFloat64Precision(value: Float64, precision: UInt32, out: FormatBuffer mut&) -> ()
+{
+    if (value != value)
+    {
+        out->WriteStr("NaN");
+        return;
+    }
+
+    let diff: Float64 = value - value;
+    if (diff != diff)
+    {
+        if (value < 0.0f64)
+        {
+            out->WriteStr("-inf");
+        }
+        else
+        {
+            out->WriteStr("inf");
+        }
+        return;
+    }
+
+    let mut v: Float64 = value;
+    if (v < 0.0f64)
+    {
+        out->WriteByte(45);
+        v = -v;
+    }
+
+    let mut prec: UInt32 = precision;
+    if (prec > 9)
+        prec = 9;
+
+    let intPart: UInt64 = v as UInt64;
+    FormatUInt64(intPart, out);
+    if (prec == 0)
+        return;
+
+    let mut frac: Float64 = v - (intPart as Float64);
+    if (frac < 0.0f64)
+        frac = 0.0f64;
+
+    out->WriteByte(46); // '.'
+    let mut scale: UInt64 = 1;
+    let mut k: UInt32 = 0;
+    while (k < prec)
+    {
+        scale = scale * 10;
+        k = k + 1;
+    }
+
+    let scaled: Float64 = (frac * (scale as Float64)) + 0.5f64;
+    let mut fracInt: UInt64 = scaled as UInt64;
+    if (fracInt >= scale)
+        fracInt = scale - 1;
+
+    // Emit fixed-width fractional digits with leading zeros.
+    let mut raw: StackBuf32 = StackBuf32.Zero();
+    let mut pos: NUInt = prec as NUInt;
+    let mut n: UInt64 = fracInt;
+    unsafe
+    {
+        let basePtr: UInt8 mut* = raw as UInt8 mut*;
+        let slice: UInt8[] mut& = Slice<UInt8>.FromRawPartsMut(basePtr, 32);
+        while (pos > 0)
+        {
+            pos = pos - 1;
+            let digit: UInt8 = (n % 10) as UInt8;
+            SliceWriteUninit::<UInt8>(slice, pos, 48 + digit);
+            n = n / 10;
+        }
+        let digitSlice: UInt8[]& = Slice<UInt8>.FromRawParts(basePtr as UInt8*, prec as NUInt);
+        out->WriteBytes(digitSlice);
+    }
+}
+
+public func FormatFloat64(value: Float64, out: FormatBuffer mut&) -> () =>
+    FormatFloat64Precision(value, 6, out);
+
+public func FormatFloat32(value: Float32, out: FormatBuffer mut&) -> () =>
+    FormatFloat64Precision(value as Float64, 6, out);
+
+public extension Float64 : Display
+{
+    public func Format(this&, out: FormatBuffer mut&) -> () => FormatFloat64(*this, out);
+
+    public func ToString(this&) -> String
+    {
+        let mut raw: StackBuf256 = StackBuf256.Zero();
+        unsafe
+        {
+            let mut fb: FormatBuffer = FormatBuffer.FromRawParts(raw as UInt8 mut*, 256);
+            FormatFloat64(*this, &fb);
+            let mut s: String = new String();
+            s.PushBytes(fb as UInt8[]&);
+            return s;
+        }
+    }
+}
+
+public extension Float32 : Display
+{
+    public func Format(this&, out: FormatBuffer mut&) -> () => FormatFloat32(*this, out);
+    public func ToString(this&) -> String => ((*this) as Float64).ToString();
+}

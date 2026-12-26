@@ -347,6 +347,10 @@ internal sealed class VisibilityAnalysisPass : ResolutionPass
                     if (retStmt.Statement.Expression is { } retExpr)
                         CheckExpression(retExpr, isAssignmentLhs: false);
                     break;
+                case LocalConditionalDirectiveStatement condStmt:
+                    foreach (var br in condStmt.Branches)
+                        CheckLocals(br.Statements);
+                    break;
             }
         }
     }

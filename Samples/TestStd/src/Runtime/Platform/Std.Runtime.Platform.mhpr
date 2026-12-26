@@ -1,0 +1,7 @@
+Name: "Std.Runtime.Platform"
+OutputType: lib
+ImplicitTopLevel: false
+References: [
+    "../../Core"
+]
+

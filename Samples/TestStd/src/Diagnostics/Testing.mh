@@ -1,0 +1,32 @@
+using Std;
+
+namespace Std.Diagnostics;
+
+/// <summary>Minimal test assertions and summary counter (lives inside Std.Diagnostics).</summary>
+public struct Testing
+{
+    public func AssertTrue(condition: Bool, message: Str&) -> ()
+    {
+        if (!condition)
+            Panic(message);
+    }
+
+    public func AssertFalse(condition: Bool, message: Str&) -> ()
+    {
+        if (condition)
+            Panic(message);
+    }
+
+    public func AssertEq<T>(actual: T&, expected: T&, message: Str&) -> () where T : Equatable<T>
+    {
+        if (!actual->Equals(expected))
+            Panic(message);
+    }
+
+    public func AssertNe<T>(actual: T&, expected: T&, message: Str&) -> () where T : Equatable<T>
+    {
+        if (actual->Equals(expected))
+            Panic(message);
+    }
+}
+

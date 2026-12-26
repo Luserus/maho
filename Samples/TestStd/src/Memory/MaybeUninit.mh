@@ -1,0 +1,49 @@
+using Std;
+using Std.Runtime;
+
+namespace Std.Memory;
+
+/// <summary>Wrapper for a possibly-uninitialized value of type <typeparamref name="T"/>.</summary>
+public struct MaybeUninit<T> : Constructor<T>, ExplicitCast<T*>, ExplicitCast<T mut*> where T : Struct, Sized
+{
+    internal initialized: Bool;
+    internal value: T;
+
+    public func Uninit() -> MaybeUninit<T>
+    {
+        return new MaybeUninit<T> { initialized = false, value = default };
+    }
+
+    func Constructor.Init(this mut&, val: T) -> ()
+    {
+        this.initialized = true;
+        this.value = val;
+    }
+
+    public func Write(this mut&, val: T) -> T mut&
+    {
+        unsafe
+        {
+            let dst: T mut* = (&this.value) as T mut*;
+            WriteUninit::<T>(dst, val);
+        }
+        this.initialized = true;
+        return &this.value;
+    }
+
+    public unsafeonly func AssumeInit(this) -> T
+    {
+        return this.value;
+    }
+
+    unsafeonly func ExplicitCast.Cast(this&) -> T*
+    {
+        return (&this.value) as T*;
+    }
+
+    unsafeonly func ExplicitCast.Cast(this&) -> T mut*
+    {
+        let raw: Struct* = (&this.value) as Struct*;
+        return PtrFromAddressMut::<T>(raw.address);
+    }
+}

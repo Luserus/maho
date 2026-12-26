@@ -1,0 +1,82 @@
+using Std;
+
+namespace Std.Math;
+
+public struct IntegerMath
+{
+    public func Abs(value: Int64) -> Int64 =>
+        if (value < 0) { 0 - value } else { value };
+
+    public func Min(a: Int64, b: Int64) -> Int64 =>
+        if (a < b) { a } else { b };
+
+    public func Max(a: Int64, b: Int64) -> Int64 =>
+        if (a > b) { a } else { b };
+
+    public func Clamp(value: Int64, minVal: Int64, maxVal: Int64) -> Int64
+    {
+        if (value < minVal)
+            return minVal;
+        if (value > maxVal)
+            return maxVal;
+        return value;
+    }
+
+    public func Gcd(a: UInt64, b: UInt64) -> UInt64
+    {
+        let mut x: UInt64 = a;
+        let mut y: UInt64 = b;
+        while (y != 0)
+        {
+            let t: UInt64 = x % y;
+            x = y;
+            y = t;
+        }
+        return x;
+    }
+
+    public func Lcm(a: UInt64, b: UInt64) -> UInt64
+    {
+        if (a == 0 || b == 0)
+            return 0;
+        let g: UInt64 = IntegerMath.Gcd(a, b);
+        return (a / g) * b;
+    }
+
+    public func IsPowerOfTwo(value: UInt64) -> Bool =>
+        value != 0 && (value & (value - 1)) == 0;
+
+    public func NextPowerOfTwo(value: UInt64) -> UInt64
+    {
+        if (value <= 1)
+            return 1;
+        let mut v: UInt64 = value - 1;
+        v = v | (v >> 1);
+        v = v | (v >> 2);
+        v = v | (v >> 4);
+        v = v | (v >> 8);
+        v = v | (v >> 16);
+        v = v | (v >> 32);
+        return v + 1;
+    }
+
+    public func ILog2(value: UInt64) -> UInt32
+    {
+        let mut v: UInt64 = value;
+        let mut n: UInt32 = 0;
+        while (v > 1)
+        {
+            v = v >> 1;
+            n = n + 1;
+        }
+        return n;
+    }
+
+    public func DivCeil(a: UInt64, b: UInt64) -> UInt64
+    {
+        if (a == 0)
+            return 0;
+        return ((a - 1) / b) + 1;
+    }
+}
+

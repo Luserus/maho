@@ -1,0 +1,137 @@
+using Std;
+using Std.Memory;
+
+namespace Std.Text;
+
+func DigitValue(b: UInt8) -> Optional<UInt64>
+{
+    if (b >= 48 && b <= 57)
+        return Optional<UInt64>.Some((b - 48) as UInt64);
+    if (b >= 65 && b <= 90)
+        return Optional<UInt64>.Some(((b - 65) + 10) as UInt64);
+    if (b >= 97 && b <= 122)
+        return Optional<UInt64>.Some(((b - 97) + 10) as UInt64);
+    return Optional<UInt64>.None;
+}
+
+public func ParseUInt64Radix(bytes: UInt8[]&, radix: UInt64) -> Result<UInt64, ParseError>
+{
+    let len: NUInt = bytes->Length;
+    if (len == 0)
+        return Result<UInt64, ParseError>.Err(ParseError.Empty);
+    if (radix < 2 || radix > 36)
+        return Result<UInt64, ParseError>.Err(ParseError.InvalidFormat);
+
+    let maxVal: UInt64 = ~((0 as UInt64));
+    let cutoff: UInt64 = maxVal / radix;
+    let mut acc: UInt64 = 0;
+    let mut sawDigit: Bool = false;
+    let mut i: NUInt = 0;
+    while (i < len)
+    {
+        let b: UInt8 = bytes[i];
+        if (b == 95) // '_' separator
+        {
+            i = i + 1;
+        }
+        else
+        {
+            let dv: Optional<UInt64> = DigitValue(b);
+            let digit: UInt64 = match (dv)
+            {
+                Some(d) => d,
+                None => { return Result<UInt64, ParseError>.Err(ParseError.InvalidDigit); }
+            };
+            if (digit >= radix)
+                return Result<UInt64, ParseError>.Err(ParseError.InvalidDigit);
+            if (acc > cutoff)
+                return Result<UInt64, ParseError>.Err(ParseError.Overflow);
+            let scaled: UInt64 = acc * radix;
+            if (digit > (maxVal - scaled))
+                return Result<UInt64, ParseError>.Err(ParseError.Overflow);
+            acc = scaled + digit;
+            sawDigit = true;
+            i = i + 1;
+        }
+    }
+
+    if (!sawDigit)
+        return Result<UInt64, ParseError>.Err(ParseError.InvalidFormat);
+    return Result<UInt64, ParseError>.Ok(acc);
+}
+
+public func ParseUInt64(text: Str&) -> Result<UInt64, ParseError>
+{
+    return ParseUInt64Radix(text as UInt8[]&, 10);
+}
+
+public func ParseInt64(text: Str&) -> Result<Int64, ParseError>
+{
+    let bytes: UInt8[]& = text as UInt8[]&;
+    let len: NUInt = bytes->Length;
+    if (len == 0)
+        return Result<Int64, ParseError>.Err(ParseError.Empty);
+
+    let mut start: NUInt = 0;
+    let mut neg: Bool = false;
+    let first: UInt8 = bytes[0];
+    if (first == 45)
+    {
+        neg = true;
+        start = 1;
+    }
+    else if (first == 43)
+    {
+        start = 1;
+    }
+    if (start >= len)
+        return Result<Int64, ParseError>.Err(ParseError.InvalidFormat);
+
+    let magSlice: UInt8[]& = Subslice::<UInt8>(bytes, start, len - start);
+    let parsed: Result<UInt64, ParseError> = ParseUInt64Radix(magSlice, 10);
+    return match (parsed)
+    {
+        Err(e) => Result<Int64, ParseError>.Err(e),
+        Ok(mag) =>
+        {
+            if (neg)
+            {
+                let maxNegMag: UInt64 = 9223372036854775808;
+                if (mag > maxNegMag)
+                {
+                    Result<Int64, ParseError>.Err(ParseError.Underflow)
+                }
+                else
+                {
+                    let negVal: Int64 = ((0 as UInt64) - mag) as Int64;
+                    Result<Int64, ParseError>.Ok(negVal)
+                }
+            }
+            else
+            {
+                let maxPos: UInt64 = 9223372036854775807;
+                if (mag > maxPos)
+                {
+                    Result<Int64, ParseError>.Err(ParseError.Overflow)
+                }
+                else
+                {
+                    Result<Int64, ParseError>.Ok(mag as Int64)
+                }
+            }
+        }
+    };
+}
+
+public func ParseBool(text: Str&) -> Result<Bool, ParseError>
+{
+    let bytes: UInt8[]& = text as UInt8[]&;
+    let len: NUInt = bytes->Length;
+    if (len == 0)
+        return Result<Bool, ParseError>.Err(ParseError.Empty);
+    if (len == 4 && bytes[0] == 116 && bytes[1] == 114 && bytes[2] == 117 && bytes[3] == 101)
+        return Result<Bool, ParseError>.Ok(true);
+    if (len == 5 && bytes[0] == 102 && bytes[1] == 97 && bytes[2] == 108 && bytes[3] == 115 && bytes[4] == 101)
+        return Result<Bool, ParseError>.Ok(false);
+    return Result<Bool, ParseError>.Err(ParseError.InvalidFormat);
+}

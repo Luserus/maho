@@ -1,0 +1,29 @@
+namespace Std;
+
+[IntrinsicType("Optional")]
+public enum Optional<T>
+{
+    Some(value: T),
+    None;
+
+    public IsSome: Bool => match (this)
+    {
+        Some(_) => true,
+        None => false
+    };
+
+    public IsNone: Bool => match (this)
+    {
+        Some(_) => false,
+        None => true
+    };
+
+    public func UnwrapOr(this, fallback: T) -> T
+    {
+        return match (this)
+        {
+            Some(value) => value,
+            None => fallback
+        };
+    }
+}

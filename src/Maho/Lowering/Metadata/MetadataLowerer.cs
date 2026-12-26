@@ -736,12 +736,12 @@ internal sealed class MetadataLowerer
 
             if (eishoFlags.HasFlag(EishoCodec.FuncFlags.Extern))
             {
-                string? importLib = TryExtractImportLibrary(fn);
+                var (importLib, importSymbol) = TryExtractImportInfo(fn);
                 b.ExternImports.Add(new ExternImportRow
                 {
                     FuncToken = funcTok,
                     LibraryNameStr = importLib is not null ? b.Strings.Add(importLib) : 0,
-                    ExportNameStr = b.Strings.Add(fn.Name.Text),
+                    ExportNameStr = importSymbol is not null ? b.Strings.Add(importSymbol) : 0,
                     CallingConvention = callingConv,
                     Flags = 0
                 });
@@ -1275,7 +1275,7 @@ internal sealed class MetadataLowerer
         });
     }
 
-    private static string? TryExtractImportLibrary(Symbol fn)
+    private static (string? Library, string? Symbol) TryExtractImportInfo(Symbol fn)
     {
         var attrLists = fn switch
         {
@@ -1284,7 +1284,7 @@ internal sealed class MetadataLowerer
             _ => null
         };
         if (attrLists is null)
-            return null;
+            return (null, null);
 
         for (int i = 0; i < attrLists.Count; i++)
         {
@@ -1297,16 +1297,22 @@ internal sealed class MetadataLowerer
                 if (dot >= 0) name = name[(dot + 1)..];
                 if (!string.Equals(name, "Import", StringComparison.Ordinal))
                     continue;
-                if (app.Arguments.Count > 0 && app.Arguments[0] is LiteralExpression lit)
-                {
-                    string raw = lit.ValueWithoutSuffix;
-                    if (raw.Length >= 2 && raw[0] == '"' && raw[^1] == '"')
-                        return raw[1..^1];
-                    return raw;
-                }
+                string? lib = app.Arguments.Count > 0 ? ExtractAttrString(app.Arguments[0]) : null;
+                string? sym = app.Arguments.Count > 1 ? ExtractAttrString(app.Arguments[1]) : null;
+                return (lib, sym);
             }
         }
-        return null;
+        return (null, null);
+    }
+
+    private static string? ExtractAttrString(Expression expr)
+    {
+        if (expr is not LiteralExpression lit)
+            return null;
+        string raw = lit.ValueWithoutSuffix;
+        if (raw.Length >= 2 && raw[0] == '"' && raw[^1] == '"')
+            return raw[1..^1];
+        return raw;
     }
 
     private static uint EncodeAttributeApplication(LoweringContext ctx, AttributeApplication app)

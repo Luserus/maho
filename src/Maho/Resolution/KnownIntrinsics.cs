@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using Maho.Syntax;
 
 namespace Maho.Resolution;
 
@@ -17,6 +18,7 @@ internal static class KnownIntrinsics
     public const string DeriveHelperAttribute = "DeriveHelper";
     public const string CallingConventionAttribute = "CallingConvention";
     public const string ExportAttribute = "Export";
+    public const string ImportAttribute = "Import";
     public const string MacroDerive = "Derive";
 
     public static readonly HashSet<string> KnownIntrinsicMacroKinds = new(StringComparer.Ordinal)
@@ -238,6 +240,8 @@ internal static class KnownIntrinsics
     public const string FnMemoryMove = "Memory.Move";
     public const string FnMemorySet = "Memory.Set";
     public const string FnMemoryCompare = "Memory.Compare";
+    public const string FnReinterpAs = "Memory.ReinterpAs";
+    public const string FnTransmute = "Memory.Transmute";
     public const string FnAtomicLoad = "Atomic.Load";
     public const string FnAtomicStore = "Atomic.Store";
     public const string FnAtomicExchange = "Atomic.Exchange";
@@ -268,171 +272,6 @@ internal static class KnownIntrinsics
     public const string FnInt32UnaryPositive = "Int32.UnaryPositive(Int32)";
     public const string FnInt32BitwiseNot = "Int32.BitwiseNot(Int32)";
 
-    // Cross-platform OS syscall intrinsics (Std.Runtime.Sys)
-    public const string FnSysExit = "Sys.Exit";
-    public const string FnSysAbort = "Sys.Abort";
-    public const string FnSysStdHandle = "Sys.StdHandle";
-    public const string FnSysWrite = "Sys.Write";
-    public const string FnSysRead = "Sys.Read";
-    public const string FnSysPageSize = "Sys.PageSize";
-    public const string FnSysVirtualAlloc = "Sys.VirtualAlloc";
-    public const string FnSysVirtualFree = "Sys.VirtualFree";
-    public const string FnSysVirtualProtect = "Sys.VirtualProtect";
-    public const string FnSysOpen = "Sys.Open";
-    public const string FnSysClose = "Sys.Close";
-    public const string FnSysSeek = "Sys.Seek";
-    public const string FnSysFlush = "Sys.Flush";
-    public const string FnSysStatHandle = "Sys.StatHandle";
-    public const string FnSysMonotonicNanos = "Sys.MonotonicNanos";
-    public const string FnSysRealtimeEpochNanos = "Sys.RealtimeEpochNanos";
-    public const string FnSysRandomBytes = "Sys.RandomBytes";
-    public const string FnSysArgCount = "Sys.ArgCount";
-    public const string FnSysGetArg = "Sys.GetArg";
-
-    // Tier 4 — Filesystem Path & Directory Operations
-    public const string FnSysStatPath = "Sys.StatPath";
-    public const string FnSysOpenDir = "Sys.OpenDir";
-    public const string FnSysReadDir = "Sys.ReadDir";
-    public const string FnSysCloseDir = "Sys.CloseDir";
-    public const string FnSysCreateDir = "Sys.CreateDir";
-    public const string FnSysRemoveFile = "Sys.RemoveFile";
-    public const string FnSysRemoveDir = "Sys.RemoveDir";
-    public const string FnSysRename = "Sys.Rename";
-    public const string FnSysCurrentDir = "Sys.CurrentDir";
-    public const string FnSysSetCurrentDir = "Sys.SetCurrentDir";
-    public const string FnSysCanonicalPath = "Sys.CanonicalPath";
-
-    // Tier 5 — Environment, Process Spawning & Pipes
-    public const string FnSysEnvGet = "Sys.EnvGet";
-    public const string FnSysEnvSet = "Sys.EnvSet";
-    public const string FnSysCurrentExePath = "Sys.CurrentExePath";
-    public const string FnSysProcessId = "Sys.ProcessId";
-    public const string FnSysPipe = "Sys.Pipe";
-    public const string FnSysProcessSpawn = "Sys.ProcessSpawn";
-    public const string FnSysProcessWait = "Sys.ProcessWait";
-    public const string FnSysProcessKill = "Sys.ProcessKill";
-    public const string FnSysSleepNanos = "Sys.SleepNanos";
-    public const string FnSysIsTerminal = "Sys.IsTerminal";
-
-    // Tier 6 — OS Threading & Futex
-    public const string FnSysThreadSpawn = "Sys.ThreadSpawn";
-    public const string FnSysThreadJoin = "Sys.ThreadJoin";
-    public const string FnSysFutexWait = "Sys.FutexWait";
-    public const string FnSysFutexWake = "Sys.FutexWake";
-
-    // Tier 7 — Networking & Event Polling
-    public const string FnSysSocketCreate = "Sys.SocketCreate";
-    public const string FnSysSocketBind = "Sys.SocketBind";
-    public const string FnSysSocketListen = "Sys.SocketListen";
-    public const string FnSysSocketAccept = "Sys.SocketAccept";
-    public const string FnSysSocketConnect = "Sys.SocketConnect";
-    public const string FnSysSocketSend = "Sys.SocketSend";
-    public const string FnSysSocketRecv = "Sys.SocketRecv";
-    public const string FnSysSocketClose = "Sys.SocketClose";
-    public const string FnSysPoll = "Sys.Poll";
-
-    /// <summary>Expected structural shape for validating intrinsic type declarations.</summary>
-internal enum SysTypeShape : byte
-    {
-        Never,
-        Bool,
-        BoolMutPtr,
-        Int32,
-        Int32MutPtr,
-        Int64,
-        UInt16,
-        UInt32,
-        UInt64,
-        NUInt,
-        UInt32Enum,
-        StructPtr,
-        StructMutPtr,
-        UInt8Ptr,
-        UInt8MutPtr,
-        NUIntMutPtr,
-        UInt32Ptr,
-        UInt32MutPtr,
-        UInt64MutPtr,
-        StructMutPtrMutPtr,
-        UInt8PtrMutPtr,
-        SysFileInfoMutPtr,
-        SysSpawnConfigPtr,
-        SysPollFdMutPtr,
-        ThreadEntryFn
-    }
-
-    /// <summary>ABI verification contract describing required shape, fields, and generic arity for an intrinsic type.</summary>
-internal sealed record SysIntrinsicContract(string Signature, SysTypeShape[] Parameters, SysTypeShape ReturnType);
-
-    private static readonly Dictionary<string, SysIntrinsicContract> sysIntrinsicContracts = new()
-    {
-        [FnSysExit] = new(FnSysExit, [SysTypeShape.Int32], SysTypeShape.Never),
-        [FnSysAbort] = new(FnSysAbort, [], SysTypeShape.Never),
-        [FnSysStdHandle] = new(FnSysStdHandle, [SysTypeShape.UInt32Enum, SysTypeShape.NUIntMutPtr], SysTypeShape.UInt32Enum),
-        [FnSysWrite] = new(FnSysWrite, [SysTypeShape.NUInt, SysTypeShape.StructPtr, SysTypeShape.NUInt, SysTypeShape.NUIntMutPtr], SysTypeShape.UInt32Enum),
-        [FnSysRead] = new(FnSysRead, [SysTypeShape.NUInt, SysTypeShape.StructMutPtr, SysTypeShape.NUInt, SysTypeShape.NUIntMutPtr], SysTypeShape.UInt32Enum),
-        [FnSysPageSize] = new(FnSysPageSize, [], SysTypeShape.NUInt),
-        [FnSysVirtualAlloc] = new(FnSysVirtualAlloc, [SysTypeShape.StructMutPtr, SysTypeShape.NUInt, SysTypeShape.UInt32Enum, SysTypeShape.StructMutPtrMutPtr], SysTypeShape.UInt32Enum),
-        [FnSysVirtualFree] = new(FnSysVirtualFree, [SysTypeShape.StructMutPtr, SysTypeShape.NUInt], SysTypeShape.UInt32Enum),
-        [FnSysVirtualProtect] = new(FnSysVirtualProtect, [SysTypeShape.StructMutPtr, SysTypeShape.NUInt, SysTypeShape.UInt32Enum], SysTypeShape.UInt32Enum),
-        [FnSysOpen] = new(FnSysOpen, [SysTypeShape.UInt8Ptr, SysTypeShape.NUInt, SysTypeShape.UInt32Enum, SysTypeShape.UInt32Enum, SysTypeShape.UInt32, SysTypeShape.NUIntMutPtr], SysTypeShape.UInt32Enum),
-        [FnSysClose] = new(FnSysClose, [SysTypeShape.NUInt], SysTypeShape.UInt32Enum),
-        [FnSysSeek] = new(FnSysSeek, [SysTypeShape.NUInt, SysTypeShape.Int64, SysTypeShape.UInt32Enum, SysTypeShape.UInt64MutPtr], SysTypeShape.UInt32Enum),
-        [FnSysFlush] = new(FnSysFlush, [SysTypeShape.NUInt], SysTypeShape.UInt32Enum),
-        [FnSysStatHandle] = new(FnSysStatHandle, [SysTypeShape.NUInt, SysTypeShape.SysFileInfoMutPtr], SysTypeShape.UInt32Enum),
-        [FnSysMonotonicNanos] = new(FnSysMonotonicNanos, [SysTypeShape.UInt64MutPtr], SysTypeShape.UInt32Enum),
-        [FnSysRealtimeEpochNanos] = new(FnSysRealtimeEpochNanos, [SysTypeShape.UInt64MutPtr, SysTypeShape.UInt32MutPtr], SysTypeShape.UInt32Enum),
-        [FnSysRandomBytes] = new(FnSysRandomBytes, [SysTypeShape.StructMutPtr, SysTypeShape.NUInt], SysTypeShape.UInt32Enum),
-        [FnSysArgCount] = new(FnSysArgCount, [], SysTypeShape.NUInt),
-        [FnSysGetArg] = new(FnSysGetArg, [SysTypeShape.NUInt, SysTypeShape.UInt8PtrMutPtr, SysTypeShape.NUIntMutPtr], SysTypeShape.UInt32Enum),
-
-        // Tier 4
-        [FnSysStatPath] = new(FnSysStatPath, [SysTypeShape.UInt8Ptr, SysTypeShape.NUInt, SysTypeShape.Bool, SysTypeShape.SysFileInfoMutPtr], SysTypeShape.UInt32Enum),
-        [FnSysOpenDir] = new(FnSysOpenDir, [SysTypeShape.UInt8Ptr, SysTypeShape.NUInt, SysTypeShape.NUIntMutPtr], SysTypeShape.UInt32Enum),
-        [FnSysReadDir] = new(FnSysReadDir, [SysTypeShape.NUInt, SysTypeShape.UInt8MutPtr, SysTypeShape.NUInt, SysTypeShape.NUIntMutPtr, SysTypeShape.UInt32MutPtr, SysTypeShape.BoolMutPtr], SysTypeShape.UInt32Enum),
-        [FnSysCloseDir] = new(FnSysCloseDir, [SysTypeShape.NUInt], SysTypeShape.UInt32Enum),
-        [FnSysCreateDir] = new(FnSysCreateDir, [SysTypeShape.UInt8Ptr, SysTypeShape.NUInt, SysTypeShape.UInt32], SysTypeShape.UInt32Enum),
-        [FnSysRemoveFile] = new(FnSysRemoveFile, [SysTypeShape.UInt8Ptr, SysTypeShape.NUInt], SysTypeShape.UInt32Enum),
-        [FnSysRemoveDir] = new(FnSysRemoveDir, [SysTypeShape.UInt8Ptr, SysTypeShape.NUInt], SysTypeShape.UInt32Enum),
-        [FnSysRename] = new(FnSysRename, [SysTypeShape.UInt8Ptr, SysTypeShape.NUInt, SysTypeShape.UInt8Ptr, SysTypeShape.NUInt], SysTypeShape.UInt32Enum),
-        [FnSysCurrentDir] = new(FnSysCurrentDir, [SysTypeShape.UInt8MutPtr, SysTypeShape.NUInt, SysTypeShape.NUIntMutPtr], SysTypeShape.UInt32Enum),
-        [FnSysSetCurrentDir] = new(FnSysSetCurrentDir, [SysTypeShape.UInt8Ptr, SysTypeShape.NUInt], SysTypeShape.UInt32Enum),
-        [FnSysCanonicalPath] = new(FnSysCanonicalPath, [SysTypeShape.UInt8Ptr, SysTypeShape.NUInt, SysTypeShape.UInt8MutPtr, SysTypeShape.NUInt, SysTypeShape.NUIntMutPtr], SysTypeShape.UInt32Enum),
-
-        // Tier 5
-        [FnSysEnvGet] = new(FnSysEnvGet, [SysTypeShape.UInt8Ptr, SysTypeShape.NUInt, SysTypeShape.UInt8MutPtr, SysTypeShape.NUInt, SysTypeShape.NUIntMutPtr], SysTypeShape.UInt32Enum),
-        [FnSysEnvSet] = new(FnSysEnvSet, [SysTypeShape.UInt8Ptr, SysTypeShape.NUInt, SysTypeShape.UInt8Ptr, SysTypeShape.NUInt], SysTypeShape.UInt32Enum),
-        [FnSysCurrentExePath] = new(FnSysCurrentExePath, [SysTypeShape.UInt8MutPtr, SysTypeShape.NUInt, SysTypeShape.NUIntMutPtr], SysTypeShape.UInt32Enum),
-        [FnSysProcessId] = new(FnSysProcessId, [], SysTypeShape.UInt64),
-        [FnSysPipe] = new(FnSysPipe, [SysTypeShape.NUIntMutPtr, SysTypeShape.NUIntMutPtr], SysTypeShape.UInt32Enum),
-        [FnSysProcessSpawn] = new(FnSysProcessSpawn, [SysTypeShape.SysSpawnConfigPtr, SysTypeShape.NUIntMutPtr], SysTypeShape.UInt32Enum),
-        [FnSysProcessWait] = new(FnSysProcessWait, [SysTypeShape.NUInt, SysTypeShape.Int32MutPtr], SysTypeShape.UInt32Enum),
-        [FnSysProcessKill] = new(FnSysProcessKill, [SysTypeShape.NUInt], SysTypeShape.UInt32Enum),
-        [FnSysSleepNanos] = new(FnSysSleepNanos, [SysTypeShape.UInt64], SysTypeShape.UInt32Enum),
-        [FnSysIsTerminal] = new(FnSysIsTerminal, [SysTypeShape.NUInt, SysTypeShape.BoolMutPtr], SysTypeShape.UInt32Enum),
-
-        // Tier 6
-        [FnSysThreadSpawn] = new(FnSysThreadSpawn, [SysTypeShape.ThreadEntryFn, SysTypeShape.StructMutPtr, SysTypeShape.NUIntMutPtr], SysTypeShape.UInt32Enum),
-        [FnSysThreadJoin] = new(FnSysThreadJoin, [SysTypeShape.NUInt], SysTypeShape.UInt32Enum),
-        [FnSysFutexWait] = new(FnSysFutexWait, [SysTypeShape.UInt32Ptr, SysTypeShape.UInt32, SysTypeShape.UInt64], SysTypeShape.UInt32Enum),
-        [FnSysFutexWake] = new(FnSysFutexWake, [SysTypeShape.UInt32Ptr, SysTypeShape.Int32], SysTypeShape.UInt32Enum),
-
-        // Tier 7
-        [FnSysSocketCreate] = new(FnSysSocketCreate, [SysTypeShape.UInt32Enum, SysTypeShape.UInt32Enum, SysTypeShape.NUIntMutPtr], SysTypeShape.UInt32Enum),
-        [FnSysSocketBind] = new(FnSysSocketBind, [SysTypeShape.NUInt, SysTypeShape.UInt8Ptr, SysTypeShape.NUInt, SysTypeShape.UInt16], SysTypeShape.UInt32Enum),
-        [FnSysSocketListen] = new(FnSysSocketListen, [SysTypeShape.NUInt, SysTypeShape.Int32], SysTypeShape.UInt32Enum),
-        [FnSysSocketAccept] = new(FnSysSocketAccept, [SysTypeShape.NUInt, SysTypeShape.NUIntMutPtr], SysTypeShape.UInt32Enum),
-        [FnSysSocketConnect] = new(FnSysSocketConnect, [SysTypeShape.NUInt, SysTypeShape.UInt8Ptr, SysTypeShape.NUInt, SysTypeShape.UInt16], SysTypeShape.UInt32Enum),
-        [FnSysSocketSend] = new(FnSysSocketSend, [SysTypeShape.NUInt, SysTypeShape.StructPtr, SysTypeShape.NUInt, SysTypeShape.NUIntMutPtr], SysTypeShape.UInt32Enum),
-        [FnSysSocketRecv] = new(FnSysSocketRecv, [SysTypeShape.NUInt, SysTypeShape.StructMutPtr, SysTypeShape.NUInt, SysTypeShape.NUIntMutPtr], SysTypeShape.UInt32Enum),
-        [FnSysSocketClose] = new(FnSysSocketClose, [SysTypeShape.NUInt], SysTypeShape.UInt32Enum),
-        [FnSysPoll] = new(FnSysPoll, [SysTypeShape.SysPollFdMutPtr, SysTypeShape.NUInt, SysTypeShape.Int64, SysTypeShape.NUIntMutPtr], SysTypeShape.UInt32Enum),
-    };
-
-    /// <summary>Determines whether an intrinsic signature denotes an OS syscall intrinsic under <c>Sys.</c>.</summary>
-    internal static bool IsSysIntrinsicSignature(string signature) =>
-        signature.StartsWith("Sys.", System.StringComparison.Ordinal);
-
     /// <summary>
     /// Attempts to resolve a built-in compile-time-only method on an unconstrained <c>const</c> literal type
     /// (such as <c>ToConstStr()</c> on <c>const int</c>, <c>const float</c>, <c>const char</c>, or <c>const str</c>).
@@ -453,10 +292,6 @@ internal sealed record SysIntrinsicContract(string Signature, SysTypeShape[] Par
         returnKind = default;
         return false;
     }
-
-    /// <summary>Attempts to retrieve the syscall type-shape contract for the specified <c>Sys.*</c> intrinsic signature.</summary>
-    internal static bool TryGetSysContract(string signature, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out SysIntrinsicContract? contract) =>
-        sysIntrinsicContracts.TryGetValue(signature, out contract);
 
     public static readonly HashSet<string> AllKnownTypes =
     [
@@ -981,8 +816,91 @@ internal sealed record SysIntrinsicContract(string Signature, SysTypeShape[] Par
         {
             case FnReferenceArrow: kind = IntrinsicFunctionKind.ReferenceArrow; return true;
             case FnMutableReferenceArrow: kind = IntrinsicFunctionKind.MutableReferenceArrow; return true;
+            case FnReinterpAs: kind = IntrinsicFunctionKind.ReinterpAs; return true;
+            case FnTransmute: kind = IntrinsicFunctionKind.Transmute; return true;
             default: kind = IntrinsicFunctionKind.None; return false;
         }
+    }
+
+    /// <summary>
+    /// Returns bit width, float flag, and signedness for scalar integer/float types allowed in safe <c>const Transmute</c>.
+    /// </summary>
+    internal static bool TryGetTransmuteScalarInfo(
+        TypeRef type,
+        ResolutionContext context,
+        out int bits,
+        out bool isFloat,
+        out bool isSigned)
+    {
+        bits = 0;
+        isFloat = false;
+        isSigned = false;
+        if (type.Handle is not { } handle || handle == default)
+            return false;
+        if (!context.DiscoveredIntrinsics.TryGetKind(handle, out var kind))
+            return false;
+
+        switch (kind)
+        {
+            case IntrinsicTypeKind.Int8: bits = 8; isSigned = true; return true;
+            case IntrinsicTypeKind.UInt8: bits = 8; return true;
+            case IntrinsicTypeKind.Int16: bits = 16; isSigned = true; return true;
+            case IntrinsicTypeKind.UInt16: bits = 16; return true;
+            case IntrinsicTypeKind.Float16: bits = 16; isFloat = true; return true;
+            case IntrinsicTypeKind.Int32: bits = 32; isSigned = true; return true;
+            case IntrinsicTypeKind.UInt32: bits = 32; return true;
+            case IntrinsicTypeKind.Float32: bits = 32; isFloat = true; return true;
+            case IntrinsicTypeKind.Int64: bits = 64; isSigned = true; return true;
+            case IntrinsicTypeKind.UInt64: bits = 64; return true;
+            case IntrinsicTypeKind.Float64: bits = 64; isFloat = true; return true;
+            case IntrinsicTypeKind.Int128: bits = 128; isSigned = true; return true;
+            case IntrinsicTypeKind.UInt128: bits = 128; return true;
+            case IntrinsicTypeKind.Float128: bits = 128; isFloat = true; return true;
+            default: return false;
+        }
+    }
+
+    /// <summary>
+    /// Returns <see langword="true"/> when <paramref name="src"/> and <paramref name="dst"/> form an equal-width integer/float scalar pair allowed in safe <c>const Transmute</c>.
+    /// </summary>
+    internal static bool IsValidTransmutePair(
+        TypeRef src,
+        TypeRef dst,
+        ResolutionContext context,
+        out int bits,
+        out bool srcIsFloat,
+        out bool srcIsSigned,
+        out bool dstIsFloat,
+        out bool dstIsSigned)
+    {
+        dstIsFloat = false;
+        dstIsSigned = false;
+        if (!TryGetTransmuteScalarInfo(src, context, out bits, out srcIsFloat, out srcIsSigned))
+            return false;
+        if (!TryGetTransmuteScalarInfo(dst, context, out int dstBits, out dstIsFloat, out dstIsSigned))
+            return false;
+        return bits == dstBits;
+    }
+
+    /// <summary>
+    /// Extracts explicit <c>&lt;TSrc, TDst&gt;</c> type arguments from a <c>Transmute</c> call expression when present, falling back to argument and call expression types.
+    /// </summary>
+    internal static (TypeRef Src, TypeRef Dst) ResolveTransmuteCallTypes(CallExpression call, ResolutionContext context)
+    {
+        SeparatedSyntaxList<TypeSyntax>? genArgs = call.Callee switch
+        {
+            GenericNameExpression gne => gne.GenericArguments,
+            MemberAccessExpression mae => mae.GenericArguments,
+            _ => null
+        };
+
+        TypeRef src = genArgs is { Count: >= 1 } ga1 && context.ResolvedTree.TryGetResolvedType(ga1[0], out var s1)
+            ? s1
+            : (call.Arguments.Count >= 1 ? context.GetExpressionType(call.Arguments[0]) ?? TypeRef.Unresolved : TypeRef.Unresolved);
+        TypeRef dst = genArgs is { Count: >= 2 } ga2 && context.ResolvedTree.TryGetResolvedType(ga2[1], out var d1)
+            ? d1
+            : (context.GetExpressionType(call) ?? TypeRef.Unresolved);
+        return (src, dst);
     }
 
     /// <summary> Maps an <c>[IntrinsicMacro("...")]</c> kind string to its <see cref="IntrinsicMacroKind"/>. </summary>
@@ -1081,7 +999,9 @@ internal enum IntrinsicFunctionKind : byte
 {
     None = 0,
     ReferenceArrow,
-    MutableReferenceArrow
+    MutableReferenceArrow,
+    ReinterpAs,
+    Transmute
 }
 
 /// <summary>Canonical enum identifying compiler-known intrinsic macros.</summary>

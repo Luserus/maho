@@ -1,0 +1,437 @@
+using Std;
+using Std.Runtime.Platform;
+
+namespace Std.Runtime;
+
+// Ordinary Maho wrappers over Std.Runtime.Platform.<OS> selected via deferred #if/#elif/#else.
+// Non-target OS structs lower to abort stubs and dead #if branches are pruned by eil2llvmir.
+
+func MapPosixProt(prot: MemProt) -> Int32
+{
+    return match (prot)
+    {
+        None => 0,
+        Read => 1,
+        Write => 2,
+        ReadWrite => 3,
+        Exec => 4,
+        ReadExec => 5,
+        ReadWriteExec => 7
+    };
+}
+
+func MapPosixWhence(whence: SeekWhence) -> Int32
+{
+    return match (whence)
+    {
+        Start => 0,
+        Current => 1,
+        End => 2
+    };
+}
+
+func MapWindowsProtect(prot: MemProt) -> UInt32
+{
+    return match (prot)
+    {
+        None => Windows.PAGE_NOACCESS,
+        Read => Windows.PAGE_READONLY,
+        Write => Windows.PAGE_READWRITE,
+        ReadWrite => Windows.PAGE_READWRITE,
+        Exec => Windows.PAGE_EXECUTE,
+        ReadExec => Windows.PAGE_EXECUTE_READ,
+        ReadWriteExec => Windows.PAGE_EXECUTE_READWRITE
+    };
+}
+
+// Tier 1: Execution, Standard Streams, and Virtual Memory
+public unsafeonly func SysExit(code: Int32) -> Never
+{
+    #if LINUX
+        Linux._exit(code);
+    #elif MACOS
+        MacOs._exit(code);
+    #elif WINDOWS
+        Windows.ExitProcess(code as UInt32);
+    #elif WASI
+        Wasi.proc_exit(code);
+    #else
+        Linux.abort();
+    #endif
+}
+
+public unsafeonly func SysAbort() -> Never
+{
+    #if LINUX
+        Linux.abort();
+    #elif MACOS
+        MacOs.abort();
+    #elif WINDOWS
+        Windows.ExitProcess(134);
+    #elif WASI
+        Wasi.proc_exit(134);
+    #else
+        Linux.abort();
+    #endif
+}
+
+public unsafeonly func SysStdHandle(kind: StreamKind, outHandle: NUInt mut*) -> SysError
+{
+    #if LINUX
+        let fd: NUInt = match (kind)
+        {
+            Stdin => 0,
+            Stdout => 1,
+            Stderr => 2
+        };
+        *outHandle = fd;
+        return SysError.Ok;
+    #elif MACOS
+        let fd: NUInt = match (kind)
+        {
+            Stdin => 0,
+            Stdout => 1,
+            Stderr => 2
+        };
+        *outHandle = fd;
+        return SysError.Ok;
+    #elif WINDOWS
+        let id: Int32 = match (kind)
+        {
+            Stdin => Windows.STD_INPUT_HANDLE,
+            Stdout => Windows.STD_OUTPUT_HANDLE,
+            Stderr => Windows.STD_ERROR_HANDLE
+        };
+        *outHandle = Windows.GetStdHandle(id);
+        return SysError.Ok;
+    #elif WASI
+        let fd: NUInt = match (kind)
+        {
+            Stdin => 0,
+            Stdout => 1,
+            Stderr => 2
+        };
+        *outHandle = fd;
+        return SysError.Ok;
+    #else
+        return SysError.NotSupported;
+    #endif
+}
+
+public unsafeonly func SysWrite(handle: NUInt, buf: Struct*, len: NUInt, outWritten: NUInt mut*) -> SysError
+{
+    #if LINUX
+        let written: NInt = Linux.write(handle as Int32, buf, len);
+        if (written < 0)
+        {
+            *outWritten = 0;
+            return SysError.IoError;
+        }
+        else
+        {
+            *outWritten = written as NUInt;
+            return SysError.Ok;
+        }
+    #elif MACOS
+        let written: NInt = MacOs.write(handle as Int32, buf, len);
+        if (written < 0)
+        {
+            *outWritten = 0;
+            return SysError.IoError;
+        }
+        else
+        {
+            *outWritten = written as NUInt;
+            return SysError.Ok;
+        }
+    #elif WINDOWS
+        let mut written32: UInt32 = 0;
+        let ok: Int32 = Windows.WriteFile(handle, buf, len as UInt32, (&written32) as UInt32 mut*, PtrFromAddressMut::<Struct>(0));
+        if (ok == 0)
+        {
+            *outWritten = 0;
+            return SysError.IoError;
+        }
+        else
+        {
+            *outWritten = written32 as NUInt;
+            return SysError.Ok;
+        }
+    #else
+        *outWritten = 0;
+        return SysError.NotSupported;
+    #endif
+}
+
+public unsafeonly func SysRead(handle: NUInt, buf: Struct mut*, len: NUInt, outRead: NUInt mut*) -> SysError
+{
+    #if LINUX
+        let got: NInt = Linux.read(handle as Int32, buf, len);
+        if (got < 0)
+        {
+            *outRead = 0;
+            return SysError.IoError;
+        }
+        else
+        {
+            *outRead = got as NUInt;
+            return SysError.Ok;
+        }
+    #elif MACOS
+        let got: NInt = MacOs.read(handle as Int32, buf, len);
+        if (got < 0)
+        {
+            *outRead = 0;
+            return SysError.IoError;
+        }
+        else
+        {
+            *outRead = got as NUInt;
+            return SysError.Ok;
+        }
+    #elif WINDOWS
+        let mut got32: UInt32 = 0;
+        let ok: Int32 = Windows.ReadFile(handle, buf, len as UInt32, (&got32) as UInt32 mut*, PtrFromAddressMut::<Struct>(0));
+        if (ok == 0)
+        {
+            *outRead = 0;
+            return SysError.IoError;
+        }
+        else
+        {
+            *outRead = got32 as NUInt;
+            return SysError.Ok;
+        }
+    #else
+        *outRead = 0;
+        return SysError.NotSupported;
+    #endif
+}
+
+public unsafeonly func SysPageSize() -> NUInt
+{
+    #if LINUX
+        let p: Int32 = Linux.getpagesize();
+        return if (p > 0) { p as NUInt } else { 4096 };
+    #elif MACOS
+        let p: Int32 = MacOs.getpagesize();
+        return if (p > 0) { p as NUInt } else { 4096 };
+    #else
+        return 4096;
+    #endif
+}
+
+public unsafeonly func SysVirtualAlloc(hintAddr: Struct mut*, size: NUInt, prot: MemProt, outAddr: (Struct mut*) mut*) -> SysError
+{
+    #if LINUX
+        let zeroAddr: NUInt = 0;
+        let mapFailed: NUInt = ~zeroAddr;
+        let flags: Int32 = Linux.MAP_PRIVATE | Linux.MAP_ANONYMOUS;
+        let p: Struct mut* = Linux.mmap(hintAddr, size, MapPosixProt(prot), flags, -1, 0);
+        if (p.address == mapFailed)
+        {
+            *outAddr = PtrFromAddressMut::<Struct>(0);
+            return SysError.OutOfMemory;
+        }
+        else
+        {
+            *outAddr = p;
+            return SysError.Ok;
+        }
+    #elif MACOS
+        let zeroAddr: NUInt = 0;
+        let mapFailed: NUInt = ~zeroAddr;
+        let flags: Int32 = MacOs.MAP_PRIVATE | MacOs.MAP_ANON;
+        let p: Struct mut* = MacOs.mmap(hintAddr, size, MapPosixProt(prot), flags, -1, 0);
+        if (p.address == mapFailed)
+        {
+            *outAddr = PtrFromAddressMut::<Struct>(0);
+            return SysError.OutOfMemory;
+        }
+        else
+        {
+            *outAddr = p;
+            return SysError.Ok;
+        }
+    #elif WINDOWS
+        let allocFlags: UInt32 = Windows.MEM_COMMIT | Windows.MEM_RESERVE;
+        let p: Struct mut* = Windows.VirtualAlloc(hintAddr, size, allocFlags, MapWindowsProtect(prot));
+        if (p.address == 0)
+        {
+            *outAddr = PtrFromAddressMut::<Struct>(0);
+            return SysError.OutOfMemory;
+        }
+        else
+        {
+            *outAddr = p;
+            return SysError.Ok;
+        }
+    #else
+        *outAddr = PtrFromAddressMut::<Struct>(0);
+        return SysError.NotSupported;
+    #endif
+}
+
+public unsafeonly func SysVirtualFree(addr: Struct mut*, size: NUInt) -> SysError
+{
+    #if LINUX
+        let rc: Int32 = Linux.munmap(addr, size);
+        return if (rc == 0) { SysError.Ok } else { SysError.IoError };
+    #elif MACOS
+        let rc: Int32 = MacOs.munmap(addr, size);
+        return if (rc == 0) { SysError.Ok } else { SysError.IoError };
+    #elif WINDOWS
+        let ok: Int32 = Windows.VirtualFree(addr, 0, Windows.MEM_RELEASE);
+        return if (ok != 0) { SysError.Ok } else { SysError.IoError };
+    #else
+        return SysError.NotSupported;
+    #endif
+}
+
+public unsafeonly func SysVirtualProtect(addr: Struct mut*, size: NUInt, prot: MemProt) -> SysError
+{
+    #if LINUX
+        let rc: Int32 = Linux.mprotect(addr, size, MapPosixProt(prot));
+        return if (rc == 0) { SysError.Ok } else { SysError.IoError };
+    #elif MACOS
+        let rc: Int32 = MacOs.mprotect(addr, size, MapPosixProt(prot));
+        return if (rc == 0) { SysError.Ok } else { SysError.IoError };
+    #elif WINDOWS
+        let mut oldProt: UInt32 = 0;
+        let ok: Int32 = Windows.VirtualProtect(addr, size, MapWindowsProtect(prot), (&oldProt) as UInt32 mut*);
+        return if (ok != 0) { SysError.Ok } else { SysError.IoError };
+    #else
+        return SysError.NotSupported;
+    #endif
+}
+
+// Tier 2: Filesystem Handle and Path I/O
+public unsafeonly func SysOpen(
+    pathUtf8: UInt8*,
+    pathLen: NUInt,
+    access: OpenAccess,
+    disposition: CreateDisposition,
+    unixMode: UInt32,
+    outHandle: NUInt mut*) -> SysError
+{
+    *outHandle = 0;
+    return SysError.NotSupported;
+}
+
+public unsafeonly func SysClose(handle: NUInt) -> SysError
+{
+    #if LINUX
+        let rc: Int32 = Linux.close(handle as Int32);
+        return if (rc == 0) { SysError.Ok } else { SysError.IoError };
+    #elif MACOS
+        let rc: Int32 = MacOs.close(handle as Int32);
+        return if (rc == 0) { SysError.Ok } else { SysError.IoError };
+    #elif WINDOWS
+        let ok: Int32 = Windows.CloseHandle(handle);
+        return if (ok != 0) { SysError.Ok } else { SysError.IoError };
+    #elif WASI
+        let rc: Int32 = Wasi.fd_close(handle as Int32);
+        return if (rc == 0) { SysError.Ok } else { SysError.IoError };
+    #else
+        return SysError.NotSupported;
+    #endif
+}
+
+public unsafeonly func SysSeek(handle: NUInt, offset: Int64, whence: SeekWhence, outPosition: UInt64 mut*) -> SysError
+{
+    #if LINUX
+        let pos: Int64 = Linux.lseek(handle as Int32, offset, MapPosixWhence(whence));
+        if (pos < 0)
+        {
+            *outPosition = 0;
+            return SysError.IoError;
+        }
+        else
+        {
+            *outPosition = pos as UInt64;
+            return SysError.Ok;
+        }
+    #elif MACOS
+        let pos: Int64 = MacOs.lseek(handle as Int32, offset, MapPosixWhence(whence));
+        if (pos < 0)
+        {
+            *outPosition = 0;
+            return SysError.IoError;
+        }
+        else
+        {
+            *outPosition = pos as UInt64;
+            return SysError.Ok;
+        }
+    #else
+        *outPosition = 0;
+        return SysError.NotSupported;
+    #endif
+}
+
+public unsafeonly func SysFlush(handle: NUInt) -> SysError
+{
+    #if LINUX
+        let _rc: Int32 = Linux.fsync(handle as Int32);
+        return SysError.Ok;
+    #elif MACOS
+        let _rc: Int32 = MacOs.fsync(handle as Int32);
+        return SysError.Ok;
+    #elif WASI
+        let _rc: Int32 = Wasi.fd_sync(handle as Int32);
+        return SysError.Ok;
+    #else
+        return SysError.Ok;
+    #endif
+}
+
+public unsafeonly func SysStatHandle(handle: NUInt, outInfo: SysFileInfo mut*) -> SysError => SysError.NotSupported;
+
+// Tier 3: Time, Entropy, and Process Arguments
+public unsafeonly func SysMonotonicNanos(outNanos: UInt64 mut*) -> SysError => SysError.NotSupported;
+public unsafeonly func SysRealtimeEpochNanos(outSeconds: UInt64 mut*, outNanos: UInt32 mut*) -> SysError => SysError.NotSupported;
+public unsafeonly func SysRandomBytes(buf: Struct mut*, len: NUInt) -> SysError => SysError.NotSupported;
+public unsafeonly func SysArgCount() -> NUInt => 0;
+public unsafeonly func SysGetArg(index: NUInt, outPtr: (UInt8*) mut*, outLen: NUInt mut*) -> SysError => SysError.NotSupported;
+
+// Tier 4: Filesystem Path & Directory Operations
+public unsafeonly func SysStatPath(pathUtf8: UInt8*, pathLen: NUInt, followSymlinks: Bool, outInfo: SysFileInfo mut*) -> SysError => SysError.NotSupported;
+public unsafeonly func SysOpenDir(pathUtf8: UInt8*, pathLen: NUInt, outDirHandle: NUInt mut*) -> SysError => SysError.NotSupported;
+public unsafeonly func SysReadDir(dirHandle: NUInt, nameBuf: UInt8 mut*, nameBufLen: NUInt, outNameLen: NUInt mut*, outKind: UInt32 mut*, outHasNext: Bool mut*) -> SysError => SysError.NotSupported;
+public unsafeonly func SysCloseDir(dirHandle: NUInt) -> SysError => SysError.NotSupported;
+public unsafeonly func SysCreateDir(pathUtf8: UInt8*, pathLen: NUInt, unixMode: UInt32) -> SysError => SysError.NotSupported;
+public unsafeonly func SysRemoveFile(pathUtf8: UInt8*, pathLen: NUInt) -> SysError => SysError.NotSupported;
+public unsafeonly func SysRemoveDir(pathUtf8: UInt8*, pathLen: NUInt) -> SysError => SysError.NotSupported;
+public unsafeonly func SysRename(oldPathUtf8: UInt8*, oldPathLen: NUInt, newPathUtf8: UInt8*, newPathLen: NUInt) -> SysError => SysError.NotSupported;
+public unsafeonly func SysCurrentDir(outBuf: UInt8 mut*, bufLen: NUInt, outLen: NUInt mut*) -> SysError => SysError.NotSupported;
+public unsafeonly func SysSetCurrentDir(pathUtf8: UInt8*, pathLen: NUInt) -> SysError => SysError.NotSupported;
+public unsafeonly func SysCanonicalPath(pathUtf8: UInt8*, pathLen: NUInt, outBuf: UInt8 mut*, bufLen: NUInt, outLen: NUInt mut*) -> SysError => SysError.NotSupported;
+
+// Tier 5: Environment & Subprocess Execution
+public unsafeonly func SysEnvGet(nameUtf8: UInt8*, nameLen: NUInt, outBuf: UInt8 mut*, bufLen: NUInt, outLen: NUInt mut*) -> SysError => SysError.NotSupported;
+public unsafeonly func SysEnvSet(nameUtf8: UInt8*, nameLen: NUInt, valUtf8: UInt8*, valLen: NUInt) -> SysError => SysError.NotSupported;
+public unsafeonly func SysCurrentExePath(outBuf: UInt8 mut*, bufLen: NUInt, outLen: NUInt mut*) -> SysError => SysError.NotSupported;
+public unsafeonly func SysProcessId() -> UInt64 => 0;
+public unsafeonly func SysPipe(outReadHandle: NUInt mut*, outWriteHandle: NUInt mut*) -> SysError => SysError.NotSupported;
+public unsafeonly func SysProcessSpawn(config: SysSpawnConfig*, outProcessHandle: NUInt mut*) -> SysError => SysError.NotSupported;
+public unsafeonly func SysProcessWait(processHandle: NUInt, outExitCode: Int32 mut*) -> SysError => SysError.NotSupported;
+public unsafeonly func SysProcessKill(processHandle: NUInt) -> SysError => SysError.NotSupported;
+public unsafeonly func SysSleepNanos(nanos: UInt64) -> SysError => SysError.NotSupported;
+public unsafeonly func SysIsTerminal(handle: NUInt, outIsTty: Bool mut*) -> SysError => SysError.NotSupported;
+
+// Tier 6: Concurrency Primitives
+public unsafeonly func SysThreadSpawn(entry: Function<Struct mut*, Struct mut*>, arg: Struct mut*, outThreadHandle: NUInt mut*) -> SysError => SysError.NotSupported;
+public unsafeonly func SysThreadJoin(threadHandle: NUInt) -> SysError => SysError.NotSupported;
+public unsafeonly func SysFutexWait(addr: UInt32*, expected: UInt32, timeoutNanos: UInt64) -> SysError => SysError.NotSupported;
+public unsafeonly func SysFutexWake(addr: UInt32*, wakeCount: Int32) -> SysError => SysError.NotSupported;
+
+// Tier 7: Networking & I/O Multiplexing
+public unsafeonly func SysSocketCreate(domain: SocketDomain, kind: SocketType, outSocketHandle: NUInt mut*) -> SysError => SysError.NotSupported;
+public unsafeonly func SysSocketBind(socketHandle: NUInt, addrUtf8: UInt8*, addrLen: NUInt, port: UInt16) -> SysError => SysError.NotSupported;
+public unsafeonly func SysSocketListen(socketHandle: NUInt, backlog: Int32) -> SysError => SysError.NotSupported;
+public unsafeonly func SysSocketAccept(socketHandle: NUInt, outClientHandle: NUInt mut*) -> SysError => SysError.NotSupported;
+public unsafeonly func SysSocketConnect(socketHandle: NUInt, addrUtf8: UInt8*, addrLen: NUInt, port: UInt16) -> SysError => SysError.NotSupported;
+public unsafeonly func SysSocketSend(socketHandle: NUInt, buf: Struct*, len: NUInt, outSent: NUInt mut*) -> SysError => SysError.NotSupported;
+public unsafeonly func SysSocketRecv(socketHandle: NUInt, buf: Struct mut*, len: NUInt, outRecv: NUInt mut*) -> SysError => SysError.NotSupported;
+public unsafeonly func SysSocketClose(socketHandle: NUInt) -> SysError => SysError.NotSupported;
+public unsafeonly func SysPoll(fds: SysPollFd mut*, count: NUInt, timeoutMillis: Int64, outReadyCount: NUInt mut*) -> SysError => SysError.NotSupported;

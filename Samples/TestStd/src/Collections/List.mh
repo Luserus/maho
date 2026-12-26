@@ -1,0 +1,272 @@
+using Std;
+using Std.Runtime;
+using Std.Memory;
+
+namespace Std.Collections;
+
+public struct List<T, A = GlobalAllocator> : Destructor, IndexerGetter<NUInt, T&>, ExplicitCast<T[]&>, ExplicitCast<T[] mut&>, CollectionAdd<T>, CollectionWith<NUInt> where T : Struct, Sized where A : Allocator, Struct
+{
+    internal data: T[] mut&;
+    internal length: NUInt;
+    internal alloc: A;
+
+    public Len: NUInt { get { return this->length; } }
+    public Capacity: NUInt { get { return this->data->Length; } }
+    public IsEmpty: Bool { get { return this->length == 0; } }
+
+    public func Reserve(this mut&, minCapacity: NUInt) -> ()
+    {
+        let cap: NUInt = this->data->Length;
+        if (minCapacity <= cap)
+            return;
+
+        let mut newCap: NUInt = cap;
+        if (newCap == 0)
+            newCap = 4;
+        while (newCap < minCapacity)
+        {
+            newCap = newCap * 2;
+        }
+
+        this->data = ReallocCheckedSliceIn::<T, A>(&this->alloc, this->data, this->length, newCap);
+    }
+
+    public func Add(this mut&, item: T) -> ()
+    {
+        if (this->length >= this->data->Length)
+            this->Reserve(this->length + 1);
+
+        SliceWriteUninit::<T>(this->data, this->length, item);
+        this->length = this->length + 1;
+    }
+
+    public func RemoveAt(this mut&, index: NUInt) -> Optional<T>
+    {
+        if (index >= this->length)
+            return Optional<T>.None;
+
+        let removed: T = SliceReadMove::<T>(this->data, index);
+        let mut i: NUInt = index;
+        while ((i + 1) < this->length)
+        {
+            let next: T = SliceReadMove::<T>(this->data, i + 1);
+            SliceWriteUninit::<T>(this->data, i, next);
+            i = i + 1;
+        }
+        this->length = this->length - 1;
+        return Optional<T>.Some(removed);
+    }
+
+    public func SwapRemove(this mut&, index: NUInt) -> Optional<T>
+    {
+        if (index >= this->length)
+            return Optional<T>.None;
+
+        this->length = this->length - 1;
+        let removed: T = SliceReadMove::<T>(this->data, index);
+        if (index < this->length)
+        {
+            let last: T = SliceReadMove::<T>(this->data, this->length);
+            SliceWriteUninit::<T>(this->data, index, last);
+        }
+        return Optional<T>.Some(removed);
+    }
+
+    public func Insert(this mut&, index: NUInt, item: T) -> ()
+    {
+        let mut pos: NUInt = index;
+        if (pos > this->length)
+            pos = this->length;
+
+        if (this->length >= this->data->Length)
+            this->Reserve(this->length + 1);
+
+        let mut i: NUInt = this->length;
+        while (i > pos)
+        {
+            let moved: T = SliceReadMove::<T>(this->data, i - 1);
+            SliceWriteUninit::<T>(this->data, i, moved);
+            i = i - 1;
+        }
+        SliceWriteUninit::<T>(this->data, pos, item);
+        this->length = this->length + 1;
+    }
+
+    public func First(this&) -> Optional<T&>
+    {
+        if (this->length == 0)
+            return Optional<T&>.None;
+        return Optional<T&>.Some(SliceBorrowAt::<T>(this->data, 0));
+    }
+
+    public func Last(this&) -> Optional<T&>
+    {
+        if (this->length == 0)
+            return Optional<T&>.None;
+        return Optional<T&>.Some(SliceBorrowAt::<T>(this->data, this->length - 1));
+    }
+
+    public func Truncate(this mut&, newLen: NUInt) -> ()
+    {
+        while (this->length > newLen)
+        {
+            this->length = this->length - 1;
+            SliceDropAt::<T>(this->data, this->length);
+        }
+    }
+
+    func ExplicitCast.Cast(this&) -> T[]&
+    {
+        return Subslice::<T>(this->data, 0, this->length);
+    }
+
+    func ExplicitCast.Cast(this&) -> T[] mut&
+    {
+        return SubsliceMut::<T>(this->data, 0, this->length);
+    }
+
+    func CollectionAdd.Add(this mut&, args: T) -> () => this->Add(args);
+
+    func CollectionWith.With(this mut&, args: NUInt) -> () => this->Reserve(args);
+
+    func IndexerGetter.Get(this&, index: NUInt) -> T&
+    {
+        return SliceBorrowAt::<T>(this->data, index);
+    }
+
+    public func Clear(this mut&) -> ()
+    {
+        let mut i: NUInt = 0;
+        while (i < this->length)
+        {
+            SliceDropAt::<T>(this->data, i);
+            i = i + 1;
+        }
+        this->length = 0;
+    }
+
+    func Destructor.Drop(this mut&) -> ()
+    {
+        this->Clear();
+        FreeCheckedSliceIn::<T, A>(&this->alloc, this->data);
+        this->data = EmptyMutSlice::<T>();
+    }
+}
+
+public extension<T, A> List<T, A> : Constructor<> where T : Struct, Sized where A : Allocator, Constructor<>, Struct
+{
+    func Constructor.Init(this mut&) -> ()
+    {
+        this->data = EmptyMutSlice::<T>();
+        this->length = 0;
+        this->alloc = new A();
+    }
+
+    public func WithCapacity(cap: NUInt) -> List<T, A>
+    {
+        let allocInst: A = new A();
+        return new List<T, A>
+        {
+            data = AllocCheckedSliceIn::<T, A>(&allocInst, cap),
+            length = 0,
+            alloc = allocInst
+        };
+    }
+}
+
+public extension<T, A> List<T, A> : Constructor<A> where T : Struct, Sized where A : Allocator, Struct
+{
+    func Constructor.Init(this mut&, alloc: A) -> ()
+    {
+        this->data = EmptyMutSlice::<T>();
+        this->length = 0;
+        this->alloc = alloc;
+    }
+
+    public func NewIn(alloc: A) -> List<T, A>
+    {
+        return new List<T, A>(alloc);
+    }
+
+    public func WithCapacityIn(cap: NUInt, alloc: A) -> List<T, A>
+    {
+        let buf: T[] mut& = AllocCheckedSliceIn::<T, A>(&alloc, cap);
+        return new List<T, A>
+        {
+            data = buf,
+            length = 0,
+            alloc = alloc
+        };
+    }
+}
+
+public extension<T, A> List<T, A> where T : Struct, Sized, Copy where A : Allocator, Struct
+{
+    public func AddRangeCopy(this mut&, items: T[]&) -> ()
+    {
+        let addLen: NUInt = items->Length;
+        if (addLen == 0)
+            return;
+
+        this->Reserve(this->length + addLen);
+        let elemSize: NUInt = Metadata<T>.SizeOf();
+        if (elemSize > 0)
+        {
+            unsafe
+            {
+                let dstBase: T mut* = this->data as T mut*;
+                let srcBase: T* = items as T*;
+                MemoryCopy(
+                    PtrFromAddressMut::<Struct>(dstBase.address + (this->length * elemSize)),
+                    srcBase as Struct*,
+                    addLen * elemSize);
+            }
+        }
+        this->length = this->length + addLen;
+    }
+}
+
+public extension<T, A> List<T, A> where T : Struct, Sized, Equatable<T> where A : Allocator, Struct
+{
+    public func IndexOf(this&, target: T&) -> Optional<NUInt>
+    {
+        let mut i: NUInt = 0;
+        while (i < this->length)
+        {
+            let elem: T& = SliceBorrowAt::<T>(this->data, i);
+            if (elem->Equals(target))
+                return Optional<NUInt>.Some(i);
+            i = i + 1;
+        }
+        return Optional<NUInt>.None;
+    }
+
+    public func Contains(this&, target: T&) -> Bool
+    {
+        let mut i: NUInt = 0;
+        while (i < this->length)
+        {
+            let elem: T& = SliceBorrowAt::<T>(this->data, i);
+            if (elem->Equals(target))
+                return true;
+            i = i + 1;
+        }
+        return false;
+    }
+
+    public func Remove(this mut&, target: T&) -> Bool
+    {
+        let mut i: NUInt = 0;
+        while (i < this->length)
+        {
+            let elem: T& = SliceBorrowAt::<T>(this->data, i);
+            if (elem->Equals(target))
+            {
+                let _ignored: Optional<T> = this->RemoveAt(i);
+                return true;
+            }
+            i = i + 1;
+        }
+        return false;
+    }
+}

@@ -281,6 +281,7 @@ public static partial class MiryoCommandLine
         string? itemName = null;
         bool isRoot = false;
         bool addGitignore = false;
+        bool withSrc = false;
         string? explicitPath = null;
         string? templatePack = null;
         string? configPath = null;
@@ -298,6 +299,9 @@ public static partial class MiryoCommandLine
                     break;
                 case "--add-gitignore":
                     addGitignore = true;
+                    break;
+                case "--with-src":
+                    withSrc = true;
                     break;
                 case "-p":
                     if (i + 1 >= args.Length || args[i + 1].StartsWith('-'))
@@ -414,16 +418,22 @@ public static partial class MiryoCommandLine
                 ["artifact_name"] = ToKebabCase(itemName)
             };
 
-            string templateKey = isLib ? "lib_template" : "bin_template";
-            string projectFileContent = config.GetTemplate(templateKey, templateVars, templatePack);
-
-            string projectFilePath = Path.Combine(targetDir, $"{itemName}.mrpr");
-            File.WriteAllText(projectFilePath, projectFileContent);
-
             string sourcePathKey = isLib ? "lib_source_path" : "bin_source_path";
             string sourceContentKey = isLib ? "lib_source" : "bin_source";
 
             string relSourcePath = config.GetTemplate(sourcePathKey, templateVars, templatePack);
+            if (withSrc && !relSourcePath.Replace('\\', '/').StartsWith("src/", StringComparison.OrdinalIgnoreCase))
+                relSourcePath = "src/" + relSourcePath.TrimStart('/', '\\');
+            else if (!withSrc && relSourcePath.Replace('\\', '/').StartsWith("src/", StringComparison.OrdinalIgnoreCase) && !config.HasCustomTemplate(sourcePathKey, templatePack))
+                relSourcePath = relSourcePath[4..];
+
+            templateVars["entry_file"] = relSourcePath.Replace('\\', '/');
+
+            string templateKey = isLib ? "lib_template" : "bin_template";
+            string projectFileContent = config.GetTemplate(templateKey, templateVars, templatePack);
+            string projectFilePath = Path.Combine(targetDir, $"{itemName}.mrpr");
+            File.WriteAllText(projectFilePath, projectFileContent);
+
             string sourceContent = config.GetTemplate(sourceContentKey, templateVars, templatePack);
 
             string fullSourcePath = Path.Combine(targetDir, relSourcePath);
@@ -517,6 +527,7 @@ public static partial class MiryoCommandLine
         try
         {
             Directory.CreateDirectory(targetDir);
+            Directory.CreateDirectory(Path.Combine(targetDir, "src"));
 
             MiryoConfiguration config = MiryoConfiguration.Load(configPath);
             if (!config.IsLoadedFromDisk && !string.IsNullOrWhiteSpace(config.LoadWarning))
@@ -1046,6 +1057,7 @@ public static partial class MiryoCommandLine
         writer.WriteLine("Options:");
         writer.WriteLine("  --root                   (workspace) Mark as root workspace at CWD (or --path) and add .gitignore");
         writer.WriteLine("  -p <dir>, --path=<dir>   Create project or workspace under <dir>");
+        writer.WriteLine("  --with-src               (bin/lib) Place source files under a src/ subdirectory");
         writer.WriteLine("  --add-gitignore          Generate .gitignore even inside a workspace or non-root project");
         writer.WriteLine("  --template=<name>        Use a named template pack from miryo.config ([templates.<name>])");
         writer.WriteLine("  --config=<path>          Specify configuration file for project templates");

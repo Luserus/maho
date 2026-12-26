@@ -1,0 +1,135 @@
+using Std;
+using Std.Memory;
+
+namespace Std.Collections;
+
+/// <summary>Double-ended queue backed by a growable ring buffer.</summary>
+public struct Deque<T, A = GlobalAllocator> : Destructor where T : Struct, Sized where A : Allocator, Struct
+{
+    internal buf: T[] mut&;
+    internal head: NUInt;
+    internal count: NUInt;
+    internal alloc: A;
+
+    public Len: NUInt { get { return this->count; } }
+    public Capacity: NUInt { get { return this->buf->Length; } }
+    public IsEmpty: Bool { get { return this->count == 0; } }
+
+    func Grow(this mut&, minCap: NUInt) -> ()
+    {
+        let oldCap: NUInt = this->buf->Length;
+        let mut newCap: NUInt = oldCap;
+        if (newCap == 0)
+            newCap = 8;
+        while (newCap < minCap)
+        {
+            newCap = newCap * 2;
+        }
+
+        let nextBuf: T[] mut& = AllocCheckedSliceIn::<T, A>(&this->alloc, newCap);
+        let mut i: NUInt = 0;
+        while (i < this->count)
+        {
+            let srcIdx: NUInt = (this->head + i) % oldCap;
+            let moved: T = SliceReadMove::<T>(this->buf, srcIdx);
+            SliceWriteUninit::<T>(nextBuf, i, moved);
+            i = i + 1;
+        }
+        FreeCheckedSliceIn::<T, A>(&this->alloc, this->buf);
+        this->buf = nextBuf;
+        this->head = 0;
+    }
+
+    public func PushBack(this mut&, item: T) -> ()
+    {
+        if (this->count >= this->buf->Length)
+            this->Grow(this->count + 1);
+        let cap: NUInt = this->buf->Length;
+        let tail: NUInt = (this->head + this->count) % cap;
+        SliceWriteUninit::<T>(this->buf, tail, item);
+        this->count = this->count + 1;
+    }
+
+    public func PushFront(this mut&, item: T) -> ()
+    {
+        if (this->count >= this->buf->Length)
+            this->Grow(this->count + 1);
+        let cap: NUInt = this->buf->Length;
+        this->head = (this->head + cap - 1) % cap;
+        SliceWriteUninit::<T>(this->buf, this->head, item);
+        this->count = this->count + 1;
+    }
+
+    public func PopFront(this mut&) -> Optional<T>
+    {
+        if (this->count == 0)
+            return Optional<T>.None;
+        let cap: NUInt = this->buf->Length;
+        let item: T = SliceReadMove::<T>(this->buf, this->head);
+        this->head = (this->head + 1) % cap;
+        this->count = this->count - 1;
+        return Optional<T>.Some(item);
+    }
+
+    public func PopBack(this mut&) -> Optional<T>
+    {
+        if (this->count == 0)
+            return Optional<T>.None;
+        let cap: NUInt = this->buf->Length;
+        this->count = this->count - 1;
+        let idx: NUInt = (this->head + this->count) % cap;
+        return Optional<T>.Some(SliceReadMove::<T>(this->buf, idx));
+    }
+
+    public func Front(this&) -> Optional<T&>
+    {
+        if (this->count == 0)
+            return Optional<T&>.None;
+        return Optional<T&>.Some(SliceBorrowAt::<T>(this->buf, this->head));
+    }
+
+    public func Back(this&) -> Optional<T&>
+    {
+        if (this->count == 0)
+            return Optional<T&>.None;
+        let cap: NUInt = this->buf->Length;
+        let idx: NUInt = (this->head + this->count - 1) % cap;
+        return Optional<T&>.Some(SliceBorrowAt::<T>(this->buf, idx));
+    }
+
+    public func Clear(this mut&) -> ()
+    {
+        let cap: NUInt = this->buf->Length;
+        if (cap > 0)
+        {
+            let mut i: NUInt = 0;
+            while (i < this->count)
+            {
+                let idx: NUInt = (this->head + i) % cap;
+                SliceDropAt::<T>(this->buf, idx);
+                i = i + 1;
+            }
+        }
+        this->head = 0;
+        this->count = 0;
+    }
+
+    func Destructor.Drop(this mut&) -> ()
+    {
+        this->Clear();
+        FreeCheckedSliceIn::<T, A>(&this->alloc, this->buf);
+        this->buf = EmptyMutSlice::<T>();
+    }
+}
+
+public extension<T, A> Deque<T, A> : Constructor<> where T : Struct, Sized where A : Allocator, Constructor<>, Struct
+{
+    func Constructor.Init(this mut&) -> ()
+    {
+        this->buf = EmptyMutSlice::<T>();
+        this->head = 0;
+        this->count = 0;
+        this->alloc = new A();
+    }
+}
+

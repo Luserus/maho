@@ -1,0 +1,32 @@
+namespace Std;
+
+// Core numeric classification traits — intentionally independent of Std.Text and heap allocation.
+public unsealed trait Numeric { }
+
+public unsealed trait Integer : Numeric { }
+
+public unsealed trait SignedInteger : Integer { }
+
+public unsealed trait UnsignedInteger : Integer { }
+
+public unsealed trait FloatingPoint : Numeric { }
+
+public extension Int8 : SignedInteger { }
+public extension Int16 : SignedInteger { }
+public extension Int32 : SignedInteger { }
+public extension Int64 : SignedInteger { }
+public extension Int128 : SignedInteger { }
+public extension NInt : SignedInteger { }
+
+public extension UInt8 : UnsignedInteger { }
+public extension UInt16 : UnsignedInteger { }
+public extension UInt32 : UnsignedInteger { }
+public extension UInt64 : UnsignedInteger { }
+public extension UInt128 : UnsignedInteger { }
+public extension NUInt : UnsignedInteger { }
+
+public extension Float16 : FloatingPoint { }
+public extension Float32 : FloatingPoint { }
+public extension Float64 : FloatingPoint { }
+public extension Float128 : FloatingPoint { }
+

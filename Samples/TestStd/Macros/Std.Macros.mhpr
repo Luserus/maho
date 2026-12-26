@@ -1,7 +1,0 @@
-Name: "Std.Macros"
-OutputType: lib
-ImplicitTopLevel: false
-References: [
-    "../Core",
-    "../Meta"
-]

@@ -1,0 +1,55 @@
+using Std;
+
+namespace Std.Runtime.Platform;
+
+/// <summary>Native Windows Win32 ABI constants and <c>extern</c> declarations (PascalCase matching Win32 headers).</summary>
+public struct Windows
+{
+    public const STD_INPUT_HANDLE: Int32 = -10;
+    public const STD_OUTPUT_HANDLE: Int32 = -11;
+    public const STD_ERROR_HANDLE: Int32 = -12;
+
+    public const MEM_COMMIT: UInt32 = 4096;
+    public const MEM_RESERVE: UInt32 = 8192;
+    public const MEM_RELEASE: UInt32 = 32768;
+
+    public const PAGE_NOACCESS: UInt32 = 1;
+    public const PAGE_READONLY: UInt32 = 2;
+    public const PAGE_READWRITE: UInt32 = 4;
+    public const PAGE_EXECUTE: UInt32 = 16;
+    public const PAGE_EXECUTE_READ: UInt32 = 32;
+    public const PAGE_EXECUTE_READWRITE: UInt32 = 64;
+
+    [Import("kernel32", "ExitProcess")]
+    [CallingConvention(CallingAbi.C)]
+    public extern unsafeonly func ExitProcess(uExitCode: UInt32) -> Never;
+
+    [Import("kernel32", "GetStdHandle")]
+    [CallingConvention(CallingAbi.C)]
+    public extern unsafeonly func GetStdHandle(nStdHandle: Int32) -> NUInt;
+
+    [Import("kernel32", "WriteFile")]
+    [CallingConvention(CallingAbi.C)]
+    public extern unsafeonly func WriteFile(hFile: NUInt, lpBuffer: Struct*, nNumberOfBytesToWrite: UInt32, lpNumberOfBytesWritten: UInt32 mut*, lpOverlapped: Struct mut*) -> Int32;
+
+    [Import("kernel32", "ReadFile")]
+    [CallingConvention(CallingAbi.C)]
+    public extern unsafeonly func ReadFile(hFile: NUInt, lpBuffer: Struct mut*, nNumberOfBytesToRead: UInt32, lpNumberOfBytesRead: UInt32 mut*, lpOverlapped: Struct mut*) -> Int32;
+
+    [Import("kernel32", "CloseHandle")]
+    [CallingConvention(CallingAbi.C)]
+    public extern unsafeonly func CloseHandle(hObject: NUInt) -> Int32;
+
+    [Import("kernel32", "VirtualAlloc")]
+    [CallingConvention(CallingAbi.C)]
+    public extern unsafeonly func VirtualAlloc(lpAddress: Struct mut*, dwSize: NUInt, flAllocationType: UInt32, flProtect: UInt32) -> Struct mut*;
+
+    [Import("kernel32", "VirtualFree")]
+    [CallingConvention(CallingAbi.C)]
+    public extern unsafeonly func VirtualFree(lpAddress: Struct mut*, dwSize: NUInt, dwFreeType: UInt32) -> Int32;
+
+    [Import("kernel32", "VirtualProtect")]
+    [CallingConvention(CallingAbi.C)]
+    public extern unsafeonly func VirtualProtect(lpAddress: Struct mut*, dwSize: NUInt, flNewProtect: UInt32, lpflOldProtect: UInt32 mut*) -> Int32;
+}
+

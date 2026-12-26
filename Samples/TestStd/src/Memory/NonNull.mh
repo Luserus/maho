@@ -1,0 +1,35 @@
+using Std;
+using Std.Runtime;
+
+namespace Std.Memory;
+
+/// <summary>Wrapper guaranteeing a non-null raw mutable pointer to <typeparamref name="T"/>.</summary>
+public struct NonNull<T> : ExplicitCast<T*>, ExplicitCast<T mut*> where T : Struct, Sized
+{
+    internal ptr: T mut*;
+
+    public func FromPtr(ptr: T mut*) -> Optional<NonNull<T>>
+    {
+        if (ptr.address == 0)
+            return Optional<NonNull<T>>.None;
+        return Optional<NonNull<T>>.Some(new NonNull<T> { ptr = ptr });
+    }
+
+    public unsafeonly func FromPtrUnchecked(ptr: T mut*) -> NonNull<T>
+    {
+        return new NonNull<T> { ptr = ptr };
+    }
+
+    public Address: NUInt => this.ptr.address;
+
+    func ExplicitCast.Cast(this&) -> T*
+    {
+        return this->ptr as T*;
+    }
+
+    func ExplicitCast.Cast(this&) -> T mut*
+    {
+        return this->ptr;
+    }
+}
+

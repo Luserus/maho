@@ -30,6 +30,7 @@ internal sealed partial class ExpressionResolutionPass
         int AssignableCount,
         int ImplicitCount,
         int[] ArgRanks,
+        int[] ParamSpecificity,
         bool IsNonGeneric);
 
     /// <summary>
@@ -259,7 +260,7 @@ internal sealed partial class ExpressionResolutionPass
 
         if (!TryAsFunctionSemanticType(rawType, out var fnSig))
         {
-            return new OverloadEvaluation(entry, default!, false, false, false, false, false, false, 0, 0, 0, [], gpHandles.Count == 0);
+            return new OverloadEvaluation(entry, default!, false, false, false, false, false, false, 0, 0, 0, [], [], gpHandles.Count == 0);
         }
 
         bool hasReceiver = entry.Symbol is MethodSymbol && !isStaticMethod && paramHandles.Count > 0 &&
@@ -322,17 +323,61 @@ internal sealed partial class ExpressionResolutionPass
         else if (gpHandles.Count > 0)
         {
             genericSubst = new Dictionary<SymbolHandle, TypeRef>();
+            // Subpass 1: unify concrete non-literal arguments first so they drive inference before literals/return type.
             for (int i = 0; i < call.Arguments.Count && i < expectedParams.Count; i++)
             {
-                if (!probedArgs[i].IsLambda && !probedArgs[i].ArgType.IsError && !probedArgs[i].ArgType.IsUnresolved)
+                if (!probedArgs[i].IsLambda &&
+                    !probedArgs[i].ArgType.IsError &&
+                    !probedArgs[i].ArgType.IsUnresolved &&
+                    !ContainsUncollapsedLiteral(probedArgs[i].ArgType))
+                {
                     UnifyTypeForCallInference(expectedParams[i], probedArgs[i].ArgType, genericSubst);
+                }
             }
+
+            // Subpass 2: use expected return type to infer remaining unbound parameters (e.g. Transmute(bits)).
+            if (expectedExpressionTypes.TryGetValue(call, out var expRet) && !expRet.IsLiteral && !expRet.IsInferred)
+                UnifyTypeForCallInference(fnSig.ReturnType, expRet, genericSubst);
+
+            // Fill default type arguments for still-unbound parameters.
             foreach (var gpH in gpHandles)
             {
-                if (!genericSubst.ContainsKey(gpH) &&
-                    context.GetGenericParameterSymbol(gpH) is { } gpSym &&
-                    gpSym.Syntax?.DefaultType is null &&
-                    GetExpectedLiteralKindName(gpSym.ParameterKind) is not null)
+                if (genericSubst.ContainsKey(gpH))
+                    continue;
+
+                if (context.GetGenericParameterSymbol(gpH) is { } gpSym)
+                {
+                    if (gpSym.ParameterKind == GenericParameterKind.Lifetime)
+                    {
+                        genericSubst[gpH] = TypeRef.Lifetime(LifetimeRef.Inferred);
+                    }
+                    else if (gpSym.DefaultType is { IsResolved: true } def)
+                    {
+                        genericSubst[gpH] = def;
+                    }
+                    else if (gpSym.Syntax?.DefaultType is null && GetExpectedLiteralKindName(gpSym.ParameterKind) is not null)
+                    {
+                        genericOk = false;
+                    }
+                }
+            }
+
+            // Check generic type constraints speculatively (no diagnostics) so e.g. `where T : TraitA` vs `where T : TraitB` disambiguates cleanly.
+            if (genericOk && entry.Symbol is FunctionSymbol or MethodSymbol)
+            {
+                var orderedArgs = new List<TypeRef>(gpHandles.Count);
+                for (int i = 0; i < gpHandles.Count; i++)
+                    orderedArgs.Add(genericSubst.TryGetValue(gpHandles[i], out var subT) ? subT : TypeRef.Unresolved);
+
+                if (!context.ValidateGenericTypeArgumentConformances(
+                        ResolutionContext.GetHandle(entry.Symbol),
+                        [],
+                        orderedArgs,
+                        scope,
+                        containingFunction,
+                        reportDiagnostics: false,
+                        fallbackSyntax: call,
+                        initialSubst: genericSubst))
                 {
                     genericOk = false;
                 }
@@ -343,12 +388,16 @@ internal sealed partial class ExpressionResolutionPass
         int assignCount = 0;
         int implicitCount = 0;
         var ranks = new int[call.Arguments.Count];
+        var specificity = new int[call.Arguments.Count];
+        var gpHandleSet = gpHandles.Count > 0 ? new HashSet<SymbolHandle>(gpHandles) : null;
         bool allArgsMatch = arityOk && staticOk && genericOk;
 
         if (allArgsMatch)
         {
             for (int i = 0; i < call.Arguments.Count; i++)
             {
+                if (i < expectedParams.Count)
+                    specificity[i] = ComputePatternSpecificity(expectedParams[i], gpHandleSet);
                 if (i >= expectedParams.Count)
                 {
                     ranks[i] = 1;
@@ -434,6 +483,7 @@ internal sealed partial class ExpressionResolutionPass
             AssignableCount: assignCount,
             ImplicitCount: implicitCount,
             ArgRanks: ranks,
+            ParamSpecificity: specificity,
             IsNonGeneric: gpHandles.Count == 0);
     }
 
@@ -534,8 +584,67 @@ internal sealed partial class ExpressionResolutionPass
         // If argument conversions tie equally, non-generic overloads win over generic overloads
         if (candidate.IsNonGeneric && !other.IsNonGeneric)
             return true;
+        if (!candidate.IsNonGeneric && other.IsNonGeneric)
+            return false;
 
-        return false;
+        // Break ties between generic overloads by per-argument structural pattern specificity
+        // (e.g. `List<T>` beats `T`, `T&` beats `T`, `(T, Int32)` beats `(T, U)`), while keeping
+        // incomparable shapes like `(T, Int32)` vs `(Int32, T)` genuinely ambiguous.
+        int spN = Math.Min(candidate.ParamSpecificity.Length, other.ParamSpecificity.Length);
+        bool moreSpecific = false;
+        for (int i = 0; i < spN; i++)
+        {
+            if (candidate.ParamSpecificity[i] < other.ParamSpecificity[i])
+                return false;
+            if (candidate.ParamSpecificity[i] > other.ParamSpecificity[i])
+                moreSpecific = true;
+        }
+        return moreSpecific;
+    }
+
+    /// <summary>Computes structural concreteness score for a parameter pattern relative to the callable's generic parameters.</summary>
+    private static int ComputePatternSpecificity(TypeRef pattern, HashSet<SymbolHandle>? gpSet)
+    {
+        pattern = TypeRef.UnwrapConformance(TypeRef.UnwrapDyn(pattern));
+        if (pattern.Handle is { Kind: SymbolKind.GenericParameter } gpH && (gpSet is null || gpSet.Contains(gpH)))
+            return 0;
+
+        if (pattern.SpecialType is ReferenceSemanticType r)
+            return 1 + ComputePatternSpecificity(r.ElementType, gpSet);
+        if (pattern.SpecialType is AliasSemanticType a)
+            return 1 + ComputePatternSpecificity(a.TargetType, gpSet);
+        if (pattern.SpecialType is PointerSemanticType p)
+            return 1 + ComputePatternSpecificity(p.ElementType, gpSet);
+        if (pattern.SpecialType is OptionalSemanticType o)
+            return 1 + ComputePatternSpecificity(o.ElementType, gpSet);
+        if (pattern.SpecialType is ArraySemanticType arr)
+            return 1 + ComputePatternSpecificity(arr.ElementType, gpSet);
+        if (pattern.SpecialType is SliceSemanticType sl)
+            return 1 + ComputePatternSpecificity(sl.ElementType, gpSet);
+        if (pattern.SpecialType is TupleSemanticType tup)
+        {
+            int s = 2;
+            foreach (var e in tup.Elements)
+                s += ComputePatternSpecificity(e.Type, gpSet);
+            return s;
+        }
+        if (pattern.SpecialType is FunctionSemanticType fn)
+        {
+            int s = 2 + ComputePatternSpecificity(fn.ReturnType, gpSet);
+            foreach (var pt in fn.ParameterTypes)
+                s += ComputePatternSpecificity(pt, gpSet);
+            return s;
+        }
+        if (pattern.SpecialType is GenericSemanticType g)
+        {
+            int s = 2;
+            foreach (var ta in g.TypeArguments)
+                s += ComputePatternSpecificity(ta, gpSet);
+            return s;
+        }
+
+        // Concrete non-generic type
+        return 100;
     }
 
     /// <summary>Extracts the value parameter handles, generic parameter handles, and static flag for a callable symbol.</summary>

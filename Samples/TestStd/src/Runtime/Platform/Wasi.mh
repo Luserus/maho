@@ -1,0 +1,24 @@
+using Std;
+
+namespace Std.Runtime.Platform;
+
+/// <summary>Native WASI preview1 ABI constants and <c>extern</c> declarations (snake_case matching WASI spec).</summary>
+public struct Wasi
+{
+    public const STDIN_FD: Int32 = 0;
+    public const STDOUT_FD: Int32 = 1;
+    public const STDERR_FD: Int32 = 2;
+
+    [Import("wasi_snapshot_preview1", "proc_exit")]
+    [CallingConvention(CallingAbi.C)]
+    public extern unsafeonly func proc_exit(rval: Int32) -> Never;
+
+    [Import("wasi_snapshot_preview1", "fd_close")]
+    [CallingConvention(CallingAbi.C)]
+    public extern unsafeonly func fd_close(fd: Int32) -> Int32;
+
+    [Import("wasi_snapshot_preview1", "fd_sync")]
+    [CallingConvention(CallingAbi.C)]
+    public extern unsafeonly func fd_sync(fd: Int32) -> Int32;
+}
+

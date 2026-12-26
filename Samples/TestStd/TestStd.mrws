@@ -4,13 +4,16 @@ Version: "0.1.0"
 ToolchainVersion: "0.3"
 
 Members: [
-    "Core",
-    "Meta",
-    "Runtime",
-    "Memory",
-    "Collections",
-    "Text",
-    "IO",
-    "Macros"
+    "src/Core",
+    "src/Meta",
+    "src/Runtime/Platform",
+    "src/Runtime",
+    "src/Memory",
+    "src/Collections",
+    "src/Math",
+    "src/Numerics",
+    "src/Text",
+    "src/IO",
+    "src/Diagnostics"
 ]
 BinDirectory: "bin"

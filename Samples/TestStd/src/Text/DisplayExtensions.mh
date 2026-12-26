@@ -1,0 +1,114 @@
+using Std;
+
+namespace Std.Text;
+
+public extension UInt64 : Display
+{
+    public func Format(this&, out: FormatBuffer mut&) -> () => FormatUInt64(*this, out);
+
+    public func ToString(this&) -> String
+    {
+        let mut raw: StackBuf32 = StackBuf32.Zero();
+        unsafe
+        {
+            let mut fb: FormatBuffer = FormatBuffer.FromRawParts(raw as UInt8 mut*, 32);
+            FormatUInt64(*this, &fb);
+            let mut s: String = new String();
+            s.PushBytes(fb as UInt8[]&);
+            return s;
+        }
+    }
+}
+
+public extension UInt32 : Display
+{
+    public func Format(this&, out: FormatBuffer mut&) -> () => FormatUInt64((*this) as UInt64, out);
+    public func ToString(this&) -> String => ((*this) as UInt64).ToString();
+}
+
+public extension UInt16 : Display
+{
+    public func Format(this&, out: FormatBuffer mut&) -> () => FormatUInt64((*this) as UInt64, out);
+    public func ToString(this&) -> String => ((*this) as UInt64).ToString();
+}
+
+public extension UInt8 : Display
+{
+    public func Format(this&, out: FormatBuffer mut&) -> () => FormatUInt64((*this) as UInt64, out);
+    public func ToString(this&) -> String => ((*this) as UInt64).ToString();
+}
+
+public extension NUInt : Display
+{
+    public func Format(this&, out: FormatBuffer mut&) -> () => FormatUInt64((*this) as UInt64, out);
+    public func ToString(this&) -> String => ((*this) as UInt64).ToString();
+}
+
+public extension Int64 : Display
+{
+    public func Format(this&, out: FormatBuffer mut&) -> () => FormatInt64(*this, out);
+
+    public func ToString(this&) -> String
+    {
+        let mut raw: StackBuf32 = StackBuf32.Zero();
+        unsafe
+        {
+            let mut fb: FormatBuffer = FormatBuffer.FromRawParts(raw as UInt8 mut*, 32);
+            FormatInt64(*this, &fb);
+            let mut s: String = new String();
+            s.PushBytes(fb as UInt8[]&);
+            return s;
+        }
+    }
+}
+
+public extension Int32 : Display
+{
+    public func Format(this&, out: FormatBuffer mut&) -> () => FormatInt64((*this) as Int64, out);
+    public func ToString(this&) -> String => ((*this) as Int64).ToString();
+}
+
+public extension Int16 : Display
+{
+    public func Format(this&, out: FormatBuffer mut&) -> () => FormatInt64((*this) as Int64, out);
+    public func ToString(this&) -> String => ((*this) as Int64).ToString();
+}
+
+public extension Int8 : Display
+{
+    public func Format(this&, out: FormatBuffer mut&) -> () => FormatInt64((*this) as Int64, out);
+    public func ToString(this&) -> String => ((*this) as Int64).ToString();
+}
+
+public extension NInt : Display
+{
+    public func Format(this&, out: FormatBuffer mut&) -> () => FormatInt64((*this) as Int64, out);
+    public func ToString(this&) -> String => ((*this) as Int64).ToString();
+}
+
+public extension Bool : Display
+{
+    public func Format(this&, out: FormatBuffer mut&) -> ()
+    {
+        let v: Bool = *this;
+        if (v)
+        {
+            out->WriteStr("true");
+        }
+        else
+        {
+            out->WriteStr("false");
+        }
+    }
+}
+
+public extension Str : Display
+{
+    public func Format(this&, out: FormatBuffer mut&) -> () => out->WriteStr(this);
+}
+
+public extension String : Display
+{
+    public func Format(this&, out: FormatBuffer mut&) -> () => out->WriteBytes((*this) as UInt8[]&);
+}
+

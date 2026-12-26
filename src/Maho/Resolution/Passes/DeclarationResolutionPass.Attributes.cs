@@ -21,7 +21,8 @@ internal sealed partial class DeclarationResolutionPass
         KnownIntrinsics.IntrinsicConstFuncAttribute,
         KnownIntrinsics.IntrinsicConstPropertyAttribute,
         KnownIntrinsics.CallingConventionAttribute,
-        KnownIntrinsics.ExportAttribute
+        KnownIntrinsics.ExportAttribute,
+        KnownIntrinsics.ImportAttribute
     ];
 
     /// <summary> Resolves and validates <c>[module: ...]</c> attributes across all compilation units. </summary>
@@ -185,6 +186,7 @@ internal sealed partial class DeclarationResolutionPass
         bool hasInstanceReceiver = HasInstanceReceiver(parameters);
         bool seenCC = false;
         bool seenExport = false;
+        string? exportSymbol = null;
         CallingConventionKind abi = CallingConventionKind.Maho;
 
         foreach (var list in attributeLists)
@@ -223,6 +225,32 @@ internal sealed partial class DeclarationResolutionPass
                         onCallingConvention(parsedAbi);
                     }
                 }
+                else if (attrName == KnownIntrinsics.ImportAttribute)
+                {
+                    if (app.Arguments.Count != 2 ||
+                        app.Arguments[0] is not LiteralExpression libLit || libLit.Literal.Kind != TokenKind.String ||
+                        app.Arguments[1] is not LiteralExpression symLit || symLit.Literal.Kind != TokenKind.String)
+                    {
+                        context.Diagnostics.ReportInvalidIntrinsicAttributeSignature(
+                            app.GetSpan() ?? nameSpan,
+                            "requires two string literal arguments: library and symbol",
+                            source,
+                            KnownIntrinsics.ImportAttribute);
+                    }
+                    else
+                    {
+                        string lib = Maho.Resolution.Macros.MacroExpander.UnquoteStringLiteral(libLit.Literal.Value);
+                        string sym = Maho.Resolution.Macros.MacroExpander.UnquoteStringLiteral(symLit.Literal.Value);
+                        if (string.IsNullOrEmpty(lib) || string.IsNullOrEmpty(sym))
+                        {
+                            context.Diagnostics.ReportInvalidIntrinsicAttributeSignature(
+                                app.GetSpan() ?? nameSpan,
+                                "library and symbol names cannot be empty",
+                                source,
+                                KnownIntrinsics.ImportAttribute);
+                        }
+                    }
+                }
                 else if (attrName == KnownIntrinsics.ExportAttribute)
                 {
                     if (seenExport)
@@ -233,8 +261,18 @@ internal sealed partial class DeclarationResolutionPass
                     seenExport = true;
                     onExported();
 
-                    if (app.Arguments.Count > 0)
-                        context.Diagnostics.ReportInvalidExport(app.GetSpan() ?? nameSpan, "'[Export]' does not accept arguments", source);
+                    if (app.Arguments.Count != 1 || app.Arguments[0] is not LiteralExpression expLit || expLit.Literal.Kind != TokenKind.String)
+                    {
+                        context.Diagnostics.ReportInvalidExport(app.GetSpan() ?? nameSpan, "'[Export]' requires a single string literal symbol name argument", source);
+                    }
+                    else
+                    {
+                        string sym = Maho.Resolution.Macros.MacroExpander.UnquoteStringLiteral(expLit.Literal.Value);
+                        if (string.IsNullOrEmpty(sym))
+                            context.Diagnostics.ReportInvalidExport(app.GetSpan() ?? nameSpan, "'[Export]' symbol name cannot be empty", source);
+                        else
+                            exportSymbol = sym;
+                    }
                 }
             }
         }
@@ -263,10 +301,11 @@ internal sealed partial class DeclarationResolutionPass
             if (hasGenerics)
                 context.Diagnostics.ReportInvalidExport(nameSpan, $"exported function '{name}' cannot declare generic parameters", source);
 
-            if (exportedNames.TryGetValue(name, out _))
-                context.Diagnostics.ReportInvalidExport(nameSpan, $"duplicate exported symbol name '{name}' in this compilation", source);
+            string effectiveExportName = exportSymbol ?? name;
+            if (exportedNames.TryGetValue(effectiveExportName, out _))
+                context.Diagnostics.ReportInvalidExport(nameSpan, $"duplicate exported symbol name '{effectiveExportName}' in this compilation", source);
             else
-                exportedNames[name] = (nameSpan, source);
+                exportedNames[effectiveExportName] = (nameSpan, source);
         }
 
         bool isForeignAbi = abi is CallingConventionKind.C or CallingConventionKind.StdCall or CallingConventionKind.FastCall or CallingConventionKind.SysV64 or CallingConventionKind.Win64 or CallingConventionKind.VectorCall;

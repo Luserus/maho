@@ -16,6 +16,7 @@ public sealed class LlvmIntrinsicLowerer
 {
     private readonly TargetSpec target;
     private readonly SysMode sysMode;
+    public SysMode SysMode => sysMode;
     private readonly HashSet<string> neededDeclares;
     private readonly List<Eil2LlvmIrDiagnostic> diagnostics;
 

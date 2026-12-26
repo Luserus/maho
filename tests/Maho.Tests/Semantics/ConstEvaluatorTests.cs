@@ -23,7 +23,7 @@ public sealed class ConstEvaluatorTests
 
                 public const func New(x: int32, y: int32) -> Vec2
                 {
-                    return Vec2 { X = x, Y = y };
+                    return new Vec2 { X = x, Y = y };
                 }
             }
 
@@ -378,18 +378,18 @@ public sealed class ConstEvaluatorTests
 
                 const func Add.Add(this, rhs: Counter) -> Counter
                 {
-                    return Counter { Value = this.Value + rhs.Value };
+                    return new Counter { Value = this.Value + rhs.Value };
                 }
 
                 const func Neg.Neg(this) -> Counter
                 {
-                    return Counter { Value = 0i32 - this.Value };
+                    return new Counter { Value = 0i32 - this.Value };
                 }
             }
 
             public const C_RES: Counter = const {
-                let mut a: Counter = Counter { Value = 10i32 };
-                let b: Counter = Counter { Value = 5i32 };
+                let mut a: Counter = new Counter { Value = 10i32 };
+                let b: Counter = new Counter { Value = 5i32 };
                 a += b;
                 -a
             };
@@ -409,14 +409,14 @@ public sealed class ConstEvaluatorTests
 
                 func Addition.Add(this, rhs: NonConstVec) -> NonConstVec
                 {
-                    return NonConstVec { X = this.X + rhs.X };
+                    return new NonConstVec { X = this.X + rhs.X };
                 }
             }
 
             public func BadConstCall(m: Metadata<Int32>) -> ()
             {
                 let s: NUInt = const { m.Size() };
-                let v: NonConstVec = const { NonConstVec { X = 1 } + NonConstVec { X = 2 } };
+                let v: NonConstVec = const { new NonConstVec { X = 1 } + new NonConstVec { X = 2 } };
             }
             """);
 

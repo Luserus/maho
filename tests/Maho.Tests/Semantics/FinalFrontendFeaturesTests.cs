@@ -21,8 +21,8 @@ public sealed class FinalFrontendFeaturesTests
                 VectorCall = 6
             }
             public intrinsic attribute CallingConvention(abi: CallingAbi);
-            public intrinsic attribute Export();
-            public attribute Import(library: Str&);
+            public intrinsic attribute Export(symbol: Str&);
+            public intrinsic attribute Import(library: Str&, symbol: Str&);
             public attribute Meta(tag: Str&);
         }
         """;
@@ -117,13 +117,13 @@ public sealed class FinalFrontendFeaturesTests
             using Std;
 
             namespace Native {
-                [Export]
+                [Export("Add")]
                 [CallingConvention(CallingAbi.C)]
                 func Add(a: int32, b: int32) -> int32 {
                     return a;
                 }
 
-                [Import("c")]
+                [Import("c", "ExternalFn")]
                 [CallingConvention(CallingAbi.C)]
                 public extern func ExternalFn(x: int32) -> int32;
             }
@@ -133,15 +133,15 @@ public sealed class FinalFrontendFeaturesTests
         var bad = MahoCompiler.CompileSource(CompilerTestBed.FullPrelude + "\n" + AbiPrelude + """
             using Std;
 
-            [Export]
+            [Export("VisibleExport")]
             public func VisibleExport() -> int32 { return 1; }
 
-            [Export]
+            [Export("DupName")]
             [CallingConvention(CallingAbi.C)]
             func DupName() -> int32 { return 1; }
 
             namespace Other {
-                [Export]
+                [Export("DupName")]
                 [CallingConvention(CallingAbi.C)]
                 func DupName() -> int32 { return 2; }
             }
@@ -197,29 +197,29 @@ public sealed class FinalFrontendFeaturesTests
             public class Obj { public id: int32; }
             public managed struct ManagedBox { public v: int32; }
 
-            [Import("c")]
+            [Import("c", "BadCParam")]
             [CallingConvention(CallingAbi.C)]
             public extern func BadCParam(o: Obj) -> int32;
 
-            [Import("c")]
+            [Import("c", "BadCReturn")]
             [CallingConvention(CallingAbi.C)]
             public extern func BadCReturn() -> ManagedBox;
 
-            [Export]
+            [Export("BadVecParam")]
             [CallingConvention(CallingAbi.VectorCall)]
             func BadVecParam(b: ManagedBox) -> int32 {
                 return 0;
             }
 
-            [Import("c")]
+            [Import("c", "OkPointer")]
             [CallingConvention(CallingAbi.C)]
             public extern func OkPointer(p: int32*) -> int32;
 
-            [Import("maho")]
+            [Import("maho", "OkMahoExtern")]
             [CallingConvention(CallingAbi.Maho)]
             public extern func OkMahoExtern(o: Obj) -> ManagedBox;
 
-            [Export]
+            [Export("OkMahoExport")]
             [CallingConvention(CallingAbi.Maho)]
             func OkMahoExport(o: Obj) -> Obj {
                 return o;

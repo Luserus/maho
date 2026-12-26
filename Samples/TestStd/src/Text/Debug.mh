@@ -1,0 +1,8 @@
+namespace Std.Text;
+
+// Diagnostic text formatting trait (separate from Display and Std.Numeric).
+public unsealed trait Debug
+{
+    func FormatDebug(this&, out: FormatBuffer mut&) -> ();
+}
+

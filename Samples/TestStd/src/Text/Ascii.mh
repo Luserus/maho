@@ -1,0 +1,30 @@
+using Std;
+
+namespace Std.Text;
+
+/// <summary>Zero-allocation ASCII byte classification and case conversion helpers.</summary>
+public struct Ascii
+{
+    public func IsDigit(b: UInt8) -> Bool => b >= 48 && b <= 57;
+
+    public func IsHexDigit(b: UInt8) -> Bool =>
+        (b >= 48 && b <= 57) || (b >= 65 && b <= 70) || (b >= 97 && b <= 102);
+
+    public func IsUpper(b: UInt8) -> Bool => b >= 65 && b <= 90;
+
+    public func IsLower(b: UInt8) -> Bool => b >= 97 && b <= 122;
+
+    public func IsAlpha(b: UInt8) -> Bool => Ascii.IsUpper(b) || Ascii.IsLower(b);
+
+    public func IsAlphaNumeric(b: UInt8) -> Bool => Ascii.IsAlpha(b) || Ascii.IsDigit(b);
+
+    public func IsWhitespace(b: UInt8) -> Bool =>
+        b == 32 || b == 9 || b == 10 || b == 13 || b == 11 || b == 12;
+
+    public func ToLower(b: UInt8) -> UInt8 =>
+        if (Ascii.IsUpper(b)) { b + 32 } else { b };
+
+    public func ToUpper(b: UInt8) -> UInt8 =>
+        if (Ascii.IsLower(b)) { b - 32 } else { b };
+}
+

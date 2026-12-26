@@ -310,7 +310,8 @@ internal sealed partial class ExpressionResolutionPass
         for (int i = 0; i < call.Arguments.Count; i++)
             isDeferred[i] = IsDeferredCallableArgument(call.Arguments[i]);
 
-        // Pass 1: resolve non-lambda arguments so they drive type parameter inference before lambdas resolve.
+        // Pass 1a: resolve non-lambda arguments first (without prematurely defaulting uncollapsed literals
+        // that bind generic type parameters, so concrete arguments in later positions drive inference).
         for (int i = 0; i < call.Arguments.Count; i++)
         {
             if (isDeferred[i])
@@ -321,20 +322,41 @@ internal sealed partial class ExpressionResolutionPass
                 expectedExpressionTypes[arg] = expArg;
 
             argResults[i] = ResolveCallArgument(call, i, scope, containingFunction);
-            if (i < effectiveParamTypes.Count)
+            if (i < effectiveParamTypes.Count &&
+                !argResults[i].IsError &&
+                !argResults[i].IsUnresolved &&
+                !ContainsUncollapsedLiteral(argResults[i]))
             {
-                var curParam = SubstituteTypeRef(effectiveParamTypes[i], inferredSubs);
-                if (ContainsUncollapsedLiteral(argResults[i]) &&
-                    curParam.Handle is { Kind: SymbolKind.GenericParameter } gpLit &&
-                    genericParamSet.Contains(gpLit))
-                {
-                    argResults[i] = CollapseLiteralToDefault(argResults[i]);
-                    CollapseExpression(arg, argResults[i], scope, containingFunction, allowDefaultUnconstrained: true);
-                }
-
-                if (!argResults[i].IsError && !argResults[i].IsUnresolved)
-                    UnifyTypeForCallInference(effectiveParamTypes[i], argResults[i], inferredSubs);
+                UnifyTypeForCallInference(effectiveParamTypes[i], argResults[i], inferredSubs);
             }
+        }
+
+        // Pass 1b: use expected return type to infer any remaining unbound parameters before collapsing literals.
+        if (expectedExpressionTypes.TryGetValue(call, out var expectedRet) && !expectedRet.IsLiteral && !expectedRet.IsInferred)
+            UnifyTypeForCallInference(effectiveReturnType, expectedRet, inferredSubs);
+
+        // Pass 1c: collapse any uncollapsed literal arguments against inferred types (or default if still unbound).
+        for (int i = 0; i < call.Arguments.Count; i++)
+        {
+            if (isDeferred[i] || i >= effectiveParamTypes.Count || !ContainsUncollapsedLiteral(argResults[i]))
+                continue;
+
+            var arg = call.Arguments[i];
+            var curParam = SubstituteTypeRef(effectiveParamTypes[i], inferredSubs);
+            if (curParam.Handle is { Kind: SymbolKind.GenericParameter } gpLit &&
+                genericParamSet.Contains(gpLit))
+            {
+                argResults[i] = CollapseLiteralToDefault(argResults[i]);
+                CollapseExpression(arg, argResults[i], scope, containingFunction, allowDefaultUnconstrained: true);
+            }
+            else if (!curParam.IsError && !curParam.IsUnresolved && IsLiteralCompatibleWith(argResults[i], curParam))
+            {
+                argResults[i] = curParam;
+                CollapseExpression(arg, curParam, scope, containingFunction, allowDefaultUnconstrained: false);
+            }
+
+            if (!argResults[i].IsError && !argResults[i].IsUnresolved)
+                UnifyTypeForCallInference(effectiveParamTypes[i], argResults[i], inferredSubs);
         }
 
         // Pass 2: resolve lambdas and deferred arguments using expected callable signatures from Pass 1.
@@ -351,10 +373,6 @@ internal sealed partial class ExpressionResolutionPass
             if (i < effectiveParamTypes.Count && !argResults[i].IsError && !argResults[i].IsUnresolved)
                 UnifyTypeForCallInference(effectiveParamTypes[i], argResults[i], inferredSubs);
         }
-
-        // Use expected return type to infer any remaining unbound parameters (preferring receiver & argument bindings).
-        if (expectedExpressionTypes.TryGetValue(call, out var expectedRet) && !expectedRet.IsLiteral && !expectedRet.IsInferred)
-            UnifyTypeForCallInference(effectiveReturnType, expectedRet, inferredSubs);
 
         var inferredArgs = new List<TypeRef>(callableGenericParams.Count);
         bool reportedMissingGeneric = false;
@@ -579,13 +597,31 @@ internal sealed partial class ExpressionResolutionPass
             for (int i = 0; i < pf.ParameterTypes.Count; i++)
                 UnifyTypeForCallInference(pf.ParameterTypes[i], af.ParameterTypes[i], subs);
         }
-        else if (pattern.SpecialType is GenericSemanticType pg &&
-                 unwrappedActual.SpecialType is GenericSemanticType ag &&
-                 context.UnwrapAlias(pg.TargetHandle) == context.UnwrapAlias(ag.TargetHandle) &&
-                 pg.TypeArguments.Count == ag.TypeArguments.Count)
+        else if (pattern.SpecialType is GenericSemanticType pg)
         {
-            for (int i = 0; i < pg.TypeArguments.Count; i++)
-                UnifyTypeForCallInference(pg.TypeArguments[i], ag.TypeArguments[i], subs);
+            if (unwrappedActual.SpecialType is GenericSemanticType ag &&
+                context.UnwrapAlias(pg.TargetHandle) == context.UnwrapAlias(ag.TargetHandle) &&
+                pg.TypeArguments.Count == ag.TypeArguments.Count)
+            {
+                for (int i = 0; i < pg.TypeArguments.Count; i++)
+                    UnifyTypeForCallInference(pg.TypeArguments[i], ag.TypeArguments[i], subs);
+            }
+            else if (unwrappedActual.Handle is { } actH &&
+                     context.GetTypeSymbol(context.UnwrapAlias(actH)) is { } actType)
+            {
+                var targetH = context.UnwrapAlias(pg.TargetHandle);
+                foreach (var bt in actType.BaseTypes)
+                {
+                    if (bt.SpecialType is GenericSemanticType bg &&
+                        context.UnwrapAlias(bg.TargetHandle) == targetH &&
+                        bg.TypeArguments.Count == pg.TypeArguments.Count)
+                    {
+                        for (int i = 0; i < pg.TypeArguments.Count; i++)
+                            UnifyTypeForCallInference(pg.TypeArguments[i], bg.TypeArguments[i], subs);
+                        break;
+                    }
+                }
+            }
         }
     }
 

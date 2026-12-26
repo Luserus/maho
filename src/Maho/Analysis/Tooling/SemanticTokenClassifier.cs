@@ -107,6 +107,31 @@ internal sealed class SemanticTokenClassifier
 
     // --- Stage 1: AST Walk for Declarations, Contextual Keywords, Modifiers, and Structural Tokens ---
 
+    private void ClassifyConditionalCondition(ConditionalCondition condition)
+    {
+        switch (condition)
+        {
+            case SymbolConditionalCondition sym:
+                AddToken(sym.Name, "variable", ["readonly"], priority: 110);
+                break;
+            case LiteralConditionalCondition lit:
+                AddToken(lit.Literal, "keyword", priority: 110);
+                break;
+            case NotConditionalCondition notCond:
+                AddToken(notCond.OperatorToken, "operator", priority: 110);
+                ClassifyConditionalCondition(notCond.Operand);
+                break;
+            case BinaryConditionalCondition bin:
+                ClassifyConditionalCondition(bin.Left);
+                AddToken(bin.OperatorToken, "operator", priority: 110);
+                ClassifyConditionalCondition(bin.Right);
+                break;
+            case ParenConditionalCondition paren:
+                ClassifyConditionalCondition(paren.Inner);
+                break;
+        }
+    }
+
     /// <summary> Stage 1: walks the AST to classify declarations, modifiers, contextual keywords, and structural tokens. </summary>
     private void CollectAstDeclarationsAndKeywords(SyntaxNode node)
     {
@@ -120,6 +145,12 @@ internal sealed class SemanticTokenClassifier
                 AddToken(pragma.PragmaKeyword, "keyword", priority: 110);
                 AddToken(pragma.Name, "keyword", priority: 110);
                 AddToken(pragma.Value, "keyword", priority: 110);
+                return;
+
+            case DefineDirective defineDir:
+                AddToken(defineDir.HashToken, "keyword", priority: 110);
+                AddToken(defineDir.Keyword, "keyword", priority: 110);
+                AddToken(defineDir.Name, "variable", ["declaration", "readonly"], priority: 110);
                 return;
 
             case UsingDirective usingDir:
@@ -771,6 +802,20 @@ internal sealed class SemanticTokenClassifier
 
             case LocalLabelStatement localLabel:
                 AddToken(localLabel.Identifier, "label", ["declaration"], priority: 115);
+                return;
+
+            case LocalConditionalDirectiveStatement condStmt:
+                foreach (var br in condStmt.Branches)
+                {
+                    AddToken(br.HashToken, "keyword", priority: 110);
+                    AddToken(br.Keyword, "keyword", priority: 110);
+                    if (br.Condition is not null)
+                        ClassifyConditionalCondition(br.Condition);
+                    foreach (var inner in br.Statements)
+                        CollectAstDeclarationsAndKeywords(inner);
+                }
+                AddToken(condStmt.EndHashToken, "keyword", priority: 110);
+                AddToken(condStmt.EndIfKeyword, "keyword", priority: 110);
                 return;
 
             case LambdaExpression lambda:

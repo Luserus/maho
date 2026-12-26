@@ -146,199 +146,8 @@ internal sealed partial class DeclarationResolutionPass
             context.Diagnostics.ReportExternCannotHaveBody(span, symbol.Name.Text, symbol.Syntax.GetSource());
         }
 
-        if (symbol.Flags.HasFlag(FunctionFlags.Intrinsic) && symbol.SysContract is { } sysContract)
-        {
-            ValidateSysIntrinsicSignature(symbol, sysContract);
-        }
-
         if (symbol.Syntax?.Body is not null)
             ResolveBodyOnce(symbol.Syntax.Body, scope, ResolutionContext.GetHandle(symbol));
-    }
-
-    /// <summary>
-    /// Validates the parameter count, parameter types, and return type of an intrinsic function
-    /// against its bound system ABI contract.
-    /// </summary>
-    /// <param name="symbol">The intrinsic function symbol.</param>
-    /// <param name="contract">The bound intrinsic ABI contract.</param>
-    private void ValidateSysIntrinsicSignature(FunctionSymbol symbol, KnownIntrinsics.SysIntrinsicContract contract)
-    {
-        string signature = contract.Signature;
-
-        var span = symbol.Syntax?.Signature.Identifier.GetSpan() ?? default;
-        var source = symbol.Syntax?.GetSource();
-
-        if (symbol.Parameters.Count != contract.Parameters.Length)
-        {
-            context.Diagnostics.ReportIntrinsicAbiMismatch(
-                span,
-                symbol.Name.Text,
-                signature,
-                $"expected {contract.Parameters.Length} parameter(s) but found {symbol.Parameters.Count}",
-                source);
-            return;
-        }
-
-        for (int i = 0; i < contract.Parameters.Length; i++)
-        {
-            var param = context.GetParameterSymbol(symbol.Parameters[i]);
-            if (param is null || !MatchesSysTypeShape(param.Type, contract.Parameters[i]))
-            {
-                context.Diagnostics.ReportIntrinsicAbiMismatch(
-                    param?.Syntax?.GetSpan() ?? span,
-                    symbol.Name.Text,
-                    signature,
-                    $"parameter {i + 1} must match ABI type '{DescribeSysTypeShape(contract.Parameters[i])}'",
-                    param?.Syntax?.GetSource() ?? source);
-            }
-        }
-
-        if (!MatchesSysTypeShape(symbol.ReturnType, contract.ReturnType))
-        {
-            context.Diagnostics.ReportIntrinsicAbiMismatch(
-                symbol.Syntax?.Signature.ReturnType?.GetSpan() ?? span,
-                symbol.Name.Text,
-                signature,
-                $"return type must match ABI type '{DescribeSysTypeShape(contract.ReturnType)}'",
-                source);
-        }
-    }
-
-    /// <summary>
-    /// Determines whether <paramref name="type"/> matches the expected system intrinsic ABI type shape.
-    /// </summary>
-    private bool MatchesSysTypeShape(TypeRef type, KnownIntrinsics.SysTypeShape expected)
-    {
-        if (type.IsError || type.IsUnresolved)
-            return false;
-
-        var unwrapped = TypeRef.UnwrapDyn(type.UnwrapAlias(context));
-
-        switch (expected)
-        {
-            case KnownIntrinsics.SysTypeShape.Never:
-                return HasIntrinsicTypeHandle(unwrapped, KnownIntrinsics.Never);
-            case KnownIntrinsics.SysTypeShape.Bool:
-                return HasIntrinsicTypeHandle(unwrapped, KnownIntrinsics.Bool);
-            case KnownIntrinsics.SysTypeShape.Int32:
-                return HasIntrinsicTypeHandle(unwrapped, KnownIntrinsics.Int32);
-            case KnownIntrinsics.SysTypeShape.Int64:
-                return HasIntrinsicTypeHandle(unwrapped, KnownIntrinsics.Int64);
-            case KnownIntrinsics.SysTypeShape.UInt16:
-                return HasIntrinsicTypeHandle(unwrapped, KnownIntrinsics.UInt16);
-            case KnownIntrinsics.SysTypeShape.UInt32:
-                return HasIntrinsicTypeHandle(unwrapped, KnownIntrinsics.UInt32);
-            case KnownIntrinsics.SysTypeShape.UInt64:
-                return HasIntrinsicTypeHandle(unwrapped, KnownIntrinsics.UInt64);
-            case KnownIntrinsics.SysTypeShape.NUInt:
-                return HasIntrinsicTypeHandle(unwrapped, KnownIntrinsics.NUInt);
-            case KnownIntrinsics.SysTypeShape.UInt32Enum:
-                return IsUInt32DiscriminantEnum(unwrapped);
-            case KnownIntrinsics.SysTypeShape.StructPtr:
-                return IsPointerToIntrinsic(unwrapped, KnownIntrinsics.Struct, isMutable: false);
-            case KnownIntrinsics.SysTypeShape.StructMutPtr:
-                return IsPointerToIntrinsic(unwrapped, KnownIntrinsics.Struct, isMutable: true);
-            case KnownIntrinsics.SysTypeShape.UInt8Ptr:
-                return IsPointerToIntrinsic(unwrapped, KnownIntrinsics.UInt8, isMutable: false);
-            case KnownIntrinsics.SysTypeShape.UInt8MutPtr:
-                return IsPointerToIntrinsic(unwrapped, KnownIntrinsics.UInt8, isMutable: true);
-            case KnownIntrinsics.SysTypeShape.BoolMutPtr:
-                return IsPointerToIntrinsic(unwrapped, KnownIntrinsics.Bool, isMutable: true);
-            case KnownIntrinsics.SysTypeShape.Int32MutPtr:
-                return IsPointerToIntrinsic(unwrapped, KnownIntrinsics.Int32, isMutable: true);
-            case KnownIntrinsics.SysTypeShape.NUIntMutPtr:
-                return IsPointerToIntrinsic(unwrapped, KnownIntrinsics.NUInt, isMutable: true);
-            case KnownIntrinsics.SysTypeShape.UInt32Ptr:
-                return IsPointerToIntrinsic(unwrapped, KnownIntrinsics.UInt32, isMutable: false);
-            case KnownIntrinsics.SysTypeShape.UInt32MutPtr:
-                return IsPointerToIntrinsic(unwrapped, KnownIntrinsics.UInt32, isMutable: true);
-            case KnownIntrinsics.SysTypeShape.UInt64MutPtr:
-                return IsPointerToIntrinsic(unwrapped, KnownIntrinsics.UInt64, isMutable: true);
-            case KnownIntrinsics.SysTypeShape.StructMutPtrMutPtr:
-                return unwrapped.SpecialType is PointerSemanticType { IsMutable: true } vmpp &&
-                       IsPointerToIntrinsic(vmpp.ElementType, KnownIntrinsics.Struct, isMutable: true);
-            case KnownIntrinsics.SysTypeShape.UInt8PtrMutPtr:
-                return unwrapped.SpecialType is PointerSemanticType { IsMutable: true } u8pp &&
-                       IsPointerToIntrinsic(u8pp.ElementType, KnownIntrinsics.UInt8, isMutable: false);
-            case KnownIntrinsics.SysTypeShape.SysFileInfoMutPtr:
-                return unwrapped.SpecialType is PointerSemanticType { IsMutable: true } fip && IsSysFileInfoStruct(fip.ElementType);
-            case KnownIntrinsics.SysTypeShape.SysSpawnConfigPtr:
-                return unwrapped.SpecialType is PointerSemanticType { IsMutable: false } scp && IsSysSpawnConfigStruct(scp.ElementType);
-            case KnownIntrinsics.SysTypeShape.SysPollFdMutPtr:
-                return unwrapped.SpecialType is PointerSemanticType { IsMutable: true } pfmp && IsSysPollFdStruct(pfmp.ElementType);
-            case KnownIntrinsics.SysTypeShape.ThreadEntryFn:
-                return IsThreadEntryFunctionType(unwrapped);
-            default:
-                return false;
-        }
-    }
-
-    /// <summary>Determines whether <paramref name="type"/> is a pointer with the specified mutability pointing to an intrinsic type.</summary>
-    private bool IsPointerToIntrinsic(TypeRef type, string intrinsicName, bool isMutable) =>
-        type.SpecialType is PointerSemanticType ptr &&
-        ptr.IsMutable == isMutable &&
-        HasIntrinsicTypeHandle(ptr.ElementType, intrinsicName);
-
-    /// <summary>Determines whether <paramref name="type"/> matches the <c>Function&lt;Struct mut*, Struct mut*&gt;</c> thread entry signature.</summary>
-    private bool IsThreadEntryFunctionType(TypeRef type)
-    {
-        FunctionSemanticType? fn = type.SpecialType as FunctionSemanticType;
-        if (fn is null &&
-            type.SpecialType is GenericSemanticType gen &&
-            gen.TypeArguments.Count >= 1 &&
-            context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Function, out var fnH) &&
-            context.UnwrapAlias(gen.TargetHandle) == fnH)
-        {
-            fn = new FunctionSemanticType(gen.TypeArguments[0], gen.TypeArguments.Skip(1).ToList());
-        }
-
-        return fn is not null &&
-               !fn.IsDelegate &&
-               fn.ParameterTypes.Count == 1 &&
-               IsPointerToIntrinsic(fn.ParameterTypes[0], KnownIntrinsics.Struct, isMutable: true) &&
-               IsPointerToIntrinsic(fn.ReturnType, KnownIntrinsics.Struct, isMutable: true);
-    }
-
-    /// <summary>Determines whether <paramref name="type"/> matches the ten-field <c>SysSpawnConfig</c> ABI struct layout.</summary>
-    private bool IsSysSpawnConfigStruct(TypeRef type)
-    {
-        if (type.Handle is not { } h)
-            return false;
-        var fields = Maho.Resolution.Ownership.OwnershipTypeClassifier.GetAllStructFields(context, context.UnwrapAlias(h));
-        if (fields.Count != 10)
-            return false;
-
-        bool MatchField(int index, System.Func<TypeRef, bool> predicate) =>
-            context.GetFieldSymbol(fields[index]) is { } f && predicate(f.Type);
-
-        return MatchField(0, t => IsPointerToIntrinsic(t, KnownIntrinsics.UInt8, isMutable: false)) &&
-               MatchField(1, t => HasIntrinsicTypeHandle(t, KnownIntrinsics.NUInt)) &&
-               MatchField(2, t => t.SpecialType is PointerSemanticType { IsMutable: false } p && IsPointerToIntrinsic(p.ElementType, KnownIntrinsics.UInt8, isMutable: false)) &&
-               MatchField(3, t => IsPointerToIntrinsic(t, KnownIntrinsics.NUInt, isMutable: false)) &&
-               MatchField(4, t => HasIntrinsicTypeHandle(t, KnownIntrinsics.NUInt)) &&
-               MatchField(5, t => IsPointerToIntrinsic(t, KnownIntrinsics.UInt8, isMutable: false)) &&
-               MatchField(6, t => HasIntrinsicTypeHandle(t, KnownIntrinsics.NUInt)) &&
-               MatchField(7, t => HasIntrinsicTypeHandle(t, KnownIntrinsics.NUInt)) &&
-               MatchField(8, t => HasIntrinsicTypeHandle(t, KnownIntrinsics.NUInt)) &&
-               MatchField(9, t => HasIntrinsicTypeHandle(t, KnownIntrinsics.NUInt));
-    }
-
-    /// <summary>Determines whether <paramref name="type"/> matches the three-field <c>SysPollFd</c> ABI struct layout.</summary>
-    private bool IsSysPollFdStruct(TypeRef type)
-    {
-        if (type.Handle is not { } h)
-            return false;
-        var fields = Maho.Resolution.Ownership.OwnershipTypeClassifier.GetAllStructFields(context, context.UnwrapAlias(h));
-        if (fields.Count != 3)
-            return false;
-
-        var f0 = context.GetFieldSymbol(fields[0]);
-        var f1 = context.GetFieldSymbol(fields[1]);
-        var f2 = context.GetFieldSymbol(fields[2]);
-        return f0 is not null && f1 is not null && f2 is not null &&
-               HasIntrinsicTypeHandle(f0.Type, KnownIntrinsics.NUInt) &&
-               HasIntrinsicTypeHandle(f1.Type, KnownIntrinsics.UInt32) &&
-               HasIntrinsicTypeHandle(f2.Type, KnownIntrinsics.UInt32);
     }
 
     /// <summary>Determines whether <paramref name="type"/> resolves to the specified intrinsic type.</summary>
@@ -356,55 +165,6 @@ internal sealed partial class DeclarationResolutionPass
         return sym is ISumTypeSymbol { UnionConstituents.Count: 0, DiscriminantType: { } disc } &&
                HasIntrinsicTypeHandle(disc, KnownIntrinsics.UInt32);
     }
-
-    /// <summary>Determines whether <paramref name="type"/> matches the three-field <c>SysFileInfo</c> struct layout.</summary>
-    private bool IsSysFileInfoStruct(TypeRef type)
-    {
-        if (type.Handle is not { } h)
-            return false;
-        var fields = Maho.Resolution.Ownership.OwnershipTypeClassifier.GetAllStructFields(context, context.UnwrapAlias(h));
-        if (fields.Count != 3)
-            return false;
-
-        var f0 = context.GetFieldSymbol(fields[0]);
-        var f1 = context.GetFieldSymbol(fields[1]);
-        var f2 = context.GetFieldSymbol(fields[2]);
-        return f0 is not null && f1 is not null && f2 is not null &&
-               HasIntrinsicTypeHandle(f0.Type, KnownIntrinsics.UInt64) &&
-               HasIntrinsicTypeHandle(f1.Type, KnownIntrinsics.UInt64) &&
-               IsUInt32DiscriminantEnum(f2.Type);
-    }
-
-    /// <summary>Returns a human-readable description of a system intrinsic ABI type shape.</summary>
-    private static string DescribeSysTypeShape(KnownIntrinsics.SysTypeShape shape) => shape switch
-    {
-        KnownIntrinsics.SysTypeShape.Never => KnownIntrinsics.Never,
-        KnownIntrinsics.SysTypeShape.Bool => KnownIntrinsics.Bool,
-        KnownIntrinsics.SysTypeShape.Int32 => KnownIntrinsics.Int32,
-        KnownIntrinsics.SysTypeShape.Int64 => KnownIntrinsics.Int64,
-        KnownIntrinsics.SysTypeShape.UInt16 => KnownIntrinsics.UInt16,
-        KnownIntrinsics.SysTypeShape.UInt32 => KnownIntrinsics.UInt32,
-        KnownIntrinsics.SysTypeShape.UInt64 => KnownIntrinsics.UInt64,
-        KnownIntrinsics.SysTypeShape.NUInt => KnownIntrinsics.NUInt,
-        KnownIntrinsics.SysTypeShape.UInt32Enum => "enum with UInt32",
-        KnownIntrinsics.SysTypeShape.StructPtr => "Struct*",
-        KnownIntrinsics.SysTypeShape.StructMutPtr => "Struct mut*",
-        KnownIntrinsics.SysTypeShape.UInt8Ptr => "UInt8*",
-        KnownIntrinsics.SysTypeShape.UInt8MutPtr => "UInt8 mut*",
-        KnownIntrinsics.SysTypeShape.BoolMutPtr => "Bool mut*",
-        KnownIntrinsics.SysTypeShape.Int32MutPtr => "Int32 mut*",
-        KnownIntrinsics.SysTypeShape.NUIntMutPtr => "NUInt mut*",
-        KnownIntrinsics.SysTypeShape.UInt32Ptr => "UInt32*",
-        KnownIntrinsics.SysTypeShape.UInt32MutPtr => "UInt32 mut*",
-        KnownIntrinsics.SysTypeShape.UInt64MutPtr => "UInt64 mut*",
-        KnownIntrinsics.SysTypeShape.StructMutPtrMutPtr => "(Struct mut*) mut*",
-        KnownIntrinsics.SysTypeShape.UInt8PtrMutPtr => "(UInt8*) mut*",
-        KnownIntrinsics.SysTypeShape.SysFileInfoMutPtr => "SysFileInfo mut*",
-        KnownIntrinsics.SysTypeShape.SysSpawnConfigPtr => "SysSpawnConfig*",
-        KnownIntrinsics.SysTypeShape.SysPollFdMutPtr => "SysPollFd mut*",
-        KnownIntrinsics.SysTypeShape.ThreadEntryFn => "Function<Struct mut*, Struct mut*>",
-        _ => "unknown"
-    };
 
     /// <summary>
     /// Resolves the signature, explicit return type, parameter types, generic constraints, and body of a type member method.
@@ -914,6 +674,14 @@ internal sealed partial class DeclarationResolutionPass
                 break;
             case LocalVariableDeclarationStatement statement:
                 ResolveDeclarationSyntax(statement.Declaration, scope, containingFunction);
+                break;
+            case LocalConditionalDirectiveStatement condStmt:
+                foreach (var br in condStmt.Branches)
+                {
+                    Scope branchScope = context.GetSyntaxScope(br, scope);
+                    foreach (var inner in br.Statements)
+                        ResolveLocal(inner, branchScope, containingFunction);
+                }
                 break;
         }
     }

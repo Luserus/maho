@@ -1,0 +1,104 @@
+using Std;
+using Std.Memory;
+using Std.Collections;
+
+namespace Std.Numerics;
+
+/// <summary>Arbitrary-precision signed integer stored as little-endian base-2^32 limbs.</summary>
+public struct BigInt : Constructor<>
+{
+    internal negative: Bool;
+    internal limbs: List<UInt32>;
+
+    public IsZero: Bool { get { return this->limbs.Len == 0; } }
+    public IsNegative: Bool { get { return this->negative && this->limbs.Len > 0; } }
+    public LimbCount: NUInt { get { return this->limbs.Len; } }
+
+    func Constructor.Init(this mut&) -> ()
+    {
+        this->negative = false;
+        this->limbs = new List<UInt32>();
+    }
+
+    public func Zero() -> BigInt => new BigInt();
+
+    public func FromUInt64(value: UInt64) -> BigInt
+    {
+        let mut out: BigInt = new BigInt();
+        let lo: UInt32 = (value & 0xFFFFFFFF) as UInt32;
+        let hi: UInt32 = ((value >> 32) & 0xFFFFFFFF) as UInt32;
+        if (lo != 0 || hi != 0)
+        {
+            out.limbs.Add(lo);
+            if (hi != 0)
+                out.limbs.Add(hi);
+        }
+        return out;
+    }
+
+    func Normalize(this mut&) -> ()
+    {
+        while (this->limbs.Len > 0)
+        {
+            let lastIdx: NUInt = this->limbs.Len - 1;
+            let top: UInt32 = *this->limbs[lastIdx];
+            if (top != 0)
+                return;
+            this->limbs.Truncate(lastIdx);
+        }
+        this->negative = false;
+    }
+
+    public func Negate(this mut&) -> ()
+    {
+        if (this->limbs.Len > 0)
+            this->negative = !this->negative;
+    }
+
+    public func AddMagnitude(a: BigInt&, b: BigInt&) -> BigInt
+    {
+        let mut out: BigInt = new BigInt();
+        let lenA: NUInt = a->limbs.Len;
+        let lenB: NUInt = b->limbs.Len;
+        let maxLen: NUInt = if (lenA > lenB) { lenA } else { lenB };
+        out.limbs.Reserve(maxLen + 1);
+
+        let mut carry: UInt64 = 0;
+        let mut i: NUInt = 0;
+        while (i < maxLen || carry != 0)
+        {
+            let la: UInt64 = if (i < lenA) { (*a->limbs[i]) as UInt64 } else { 0 };
+            let lb: UInt64 = if (i < lenB) { (*b->limbs[i]) as UInt64 } else { 0 };
+            let sum: UInt64 = la + lb + carry;
+            out.limbs.Add((sum & 0xFFFFFFFF) as UInt32);
+            carry = sum >> 32;
+            i = i + 1;
+        }
+        out.Normalize();
+        return out;
+    }
+
+    public func CompareMagnitude(a: BigInt&, b: BigInt&) -> Ordering
+    {
+        let lenA: NUInt = a->limbs.Len;
+        let lenB: NUInt = b->limbs.Len;
+        if (lenA < lenB)
+            return Ordering.Less;
+        if (lenA > lenB)
+            return Ordering.Greater;
+
+        let mut i: NUInt = lenA;
+        while (i > 0)
+        {
+            i = i - 1;
+            let la: UInt32 = *a->limbs[i];
+            let lb: UInt32 = *b->limbs[i];
+            if (la < lb)
+                return Ordering.Less;
+            if (la > lb)
+                return Ordering.Greater;
+        }
+        return Ordering.Equal;
+    }
+}
+

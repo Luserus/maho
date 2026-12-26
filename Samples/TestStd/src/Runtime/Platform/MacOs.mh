@@ -1,0 +1,81 @@
+using Std;
+
+namespace Std.Runtime.Platform;
+
+/// <summary>Native macOS (Darwin) POSIX/libc ABI constants and <c>extern</c> declarations (snake_case matching platform headers).</summary>
+public struct MacOs
+{
+    public const PROT_NONE: Int32 = 0;
+    public const PROT_READ: Int32 = 1;
+    public const PROT_WRITE: Int32 = 2;
+    public const PROT_EXEC: Int32 = 4;
+
+    public const MAP_SHARED: Int32 = 1;
+    public const MAP_PRIVATE: Int32 = 2;
+    public const MAP_ANON: Int32 = 4096;
+
+    public const O_RDONLY: Int32 = 0;
+    public const O_WRONLY: Int32 = 1;
+    public const O_RDWR: Int32 = 2;
+    public const O_APPEND: Int32 = 8;
+    public const O_CREAT: Int32 = 512;
+    public const O_TRUNC: Int32 = 1024;
+    public const O_EXCL: Int32 = 2048;
+
+    public const SEEK_SET: Int32 = 0;
+    public const SEEK_CUR: Int32 = 1;
+    public const SEEK_END: Int32 = 2;
+
+    public const STDIN_FILENO: Int32 = 0;
+    public const STDOUT_FILENO: Int32 = 1;
+    public const STDERR_FILENO: Int32 = 2;
+
+    [Import("c", "_exit")]
+    [CallingConvention(CallingAbi.C)]
+    public extern unsafeonly func _exit(status: Int32) -> Never;
+
+    [Import("c", "abort")]
+    [CallingConvention(CallingAbi.C)]
+    public extern unsafeonly func abort() -> Never;
+
+    [Import("c", "read")]
+    [CallingConvention(CallingAbi.C)]
+    public extern unsafeonly func read(fd: Int32, buf: Struct mut*, count: NUInt) -> NInt;
+
+    [Import("c", "write")]
+    [CallingConvention(CallingAbi.C)]
+    public extern unsafeonly func write(fd: Int32, buf: Struct*, count: NUInt) -> NInt;
+
+    [Import("c", "close")]
+    [CallingConvention(CallingAbi.C)]
+    public extern unsafeonly func close(fd: Int32) -> Int32;
+
+    [Import("c", "open")]
+    [CallingConvention(CallingAbi.C)]
+    public extern unsafeonly func open(path: UInt8*, flags: Int32, mode: UInt32) -> Int32;
+
+    [Import("c", "lseek")]
+    [CallingConvention(CallingAbi.C)]
+    public extern unsafeonly func lseek(fd: Int32, offset: Int64, whence: Int32) -> Int64;
+
+    [Import("c", "fsync")]
+    [CallingConvention(CallingAbi.C)]
+    public extern unsafeonly func fsync(fd: Int32) -> Int32;
+
+    [Import("c", "getpagesize")]
+    [CallingConvention(CallingAbi.C)]
+    public extern unsafeonly func getpagesize() -> Int32;
+
+    [Import("c", "mmap")]
+    [CallingConvention(CallingAbi.C)]
+    public extern unsafeonly func mmap(addr: Struct mut*, length: NUInt, prot: Int32, flags: Int32, fd: Int32, offset: Int64) -> Struct mut*;
+
+    [Import("c", "munmap")]
+    [CallingConvention(CallingAbi.C)]
+    public extern unsafeonly func munmap(addr: Struct mut*, length: NUInt) -> Int32;
+
+    [Import("c", "mprotect")]
+    [CallingConvention(CallingAbi.C)]
+    public extern unsafeonly func mprotect(addr: Struct mut*, length: NUInt, prot: Int32) -> Int32;
+}
+

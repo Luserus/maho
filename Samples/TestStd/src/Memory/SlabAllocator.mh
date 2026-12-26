@@ -1,0 +1,123 @@
+using Std;
+using Std.Runtime;
+
+namespace Std.Memory;
+
+internal struct SlabNode
+{
+    public next: SlabNode mut*;
+}
+
+/// <summary>Fixed-size object pool allocator backed by contiguous page-aligned slabs.</summary>
+public struct SlabAllocator : Allocator, Destructor
+{
+    internal slotSize: NUInt;
+    internal slotsPerSlab: NUInt;
+    internal freeList: SlabNode mut*;
+    internal activeSlab: Struct mut*;
+    internal activeOffset: NUInt;
+    internal activeCap: NUInt;
+
+    public func New(objectSize: NUInt, slotsPerSlab: NUInt) -> SlabAllocator
+    {
+        let minSlot: NUInt = Metadata<SlabNode>.SizeOf();
+        let mut sSize: NUInt = objectSize;
+        if (sSize < minSlot)
+            sSize = minSlot;
+        sSize = ((sSize + 7) & ~7);
+
+        let mut count: NUInt = slotsPerSlab;
+        if (count < 16)
+            count = 16;
+
+        unsafe
+        {
+            return new SlabAllocator
+            {
+                slotSize = sSize,
+                slotsPerSlab = count,
+                freeList = PtrFromAddressMut::<SlabNode>(0),
+                activeSlab = PtrFromAddressMut::<Struct>(0),
+                activeOffset = 0,
+                activeCap = 0
+            };
+        }
+    }
+
+    func Allocator.Allocate(this&, size: NUInt, alignment: NUInt) -> Struct mut*
+    {
+        if (size > this->slotSize)
+        {
+            let g: GlobalAllocator = new GlobalAllocator();
+            return g.Allocate(size, alignment);
+        }
+
+        unsafe
+        {
+            let selfMut: SlabAllocator mut* = PtrFromAddressMut::<SlabAllocator>((this as Struct*).address);
+            if (selfMut->freeList.address != 0)
+            {
+                let node: SlabNode mut* = selfMut->freeList;
+                selfMut->freeList = node->next;
+                return PtrFromAddressMut::<Struct>(node.address);
+            }
+
+            if (selfMut->activeSlab.address == 0 || (selfMut->activeOffset + selfMut->slotSize) > selfMut->activeCap)
+            {
+                let slabBytes: NUInt = selfMut->slotSize * selfMut->slotsPerSlab;
+                let mut mapped: Struct mut* = PtrFromAddressMut::<Struct>(0);
+                let err: SysError = SysVirtualAlloc(PtrFromAddressMut::<Struct>(0), slabBytes, MemProt.ReadWrite, (&mapped) as (Struct mut*) mut*);
+                if (err != SysError.Ok || mapped.address == 0)
+                {
+                    return PtrFromAddressMut::<Struct>(0);
+                }
+                else
+                {
+                    selfMut->activeSlab = mapped;
+                    selfMut->activeOffset = 0;
+                    selfMut->activeCap = slabBytes;
+                }
+            }
+
+            let outPtr: Struct mut* = PtrByteOffsetMut(selfMut->activeSlab, selfMut->activeOffset);
+            selfMut->activeOffset = selfMut->activeOffset + selfMut->slotSize;
+            return outPtr;
+        }
+    }
+
+    func Allocator.Deallocate(this&, ptr: Struct*, size: NUInt, alignment: NUInt) -> ()
+    {
+        if (ptr.address == 0)
+            return;
+
+        if (size > this->slotSize)
+        {
+            let g: GlobalAllocator = new GlobalAllocator();
+            g.Deallocate(ptr, size, alignment);
+            return;
+        }
+
+        unsafe
+        {
+            let selfMut: SlabAllocator mut* = PtrFromAddressMut::<SlabAllocator>((this as Struct*).address);
+            let node: SlabNode mut* = PtrFromAddressMut::<SlabNode>(ptr.address);
+            node->next = selfMut->freeList;
+            selfMut->freeList = node;
+        }
+    }
+
+    func Destructor.Drop(this mut&) -> ()
+    {
+        unsafe
+        {
+            if (this->activeSlab.address != 0 && this->activeCap > 0)
+            {
+                SysVirtualFree(this->activeSlab, this->activeCap);
+                this->activeSlab = PtrFromAddressMut::<Struct>(0);
+                this->activeOffset = 0;
+                this->activeCap = 0;
+            }
+            this->freeList = PtrFromAddressMut::<SlabNode>(0);
+        }
+    }
+}

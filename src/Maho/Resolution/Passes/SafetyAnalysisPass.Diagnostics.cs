@@ -173,6 +173,10 @@ internal sealed partial class SafetyAnalysisPass
                 case LocalReturnStatement retStmt when retStmt.Statement.Expression is { } retExpr:
                     CollectUsageFromExpr(retExpr, readLocals, readParams, firstEventByLocal, trackFirstEvent: isTopBlock);
                     break;
+                case LocalConditionalDirectiveStatement condStmt:
+                    foreach (var br in condStmt.Branches)
+                        CollectUsageFromLocals(br.Statements, readLocals, readParams, firstEventByLocal, initializedLocals, localByDecl, isTopBlock: false);
+                    break;
                 case LocalThrowStatement throwStmt when throwStmt.Statement.Expression is { } throwExpr:
                     CollectUsageFromExpr(throwExpr, readLocals, readParams, firstEventByLocal, trackFirstEvent: false);
                     break;

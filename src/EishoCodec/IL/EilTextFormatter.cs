@@ -101,6 +101,7 @@ public static class EilTextFormatter
             EilOpCode.AggFnPtr or EilOpCode.AllocGcObj or EilOpCode.CatchVal or EilOpCode.TypeSizeOf or EilOpCode.TypeAlignOf or EilOpCode.TypeStrideOf or EilOpCode.TypeOffsetOf or EilOpCode.TypeToken or EilOpCode.FuncToken or EilOpCode.FieldToken or EilOpCode.ConstEval or EilOpCode.InstMethodSpec
                 => $"{FormatPlace(inst.Dst, tok, ustr, slot)} = {mn} {tok(inst.Token)}",
             EilOpCode.TypeTraitQuery => $"{FormatPlace(inst.Dst, tok, ustr, slot)} = {mn} {(EilTraitQuery)inst.Flags}, {tok(inst.Token)}",
+            EilOpCode.TargetDefined => $"{FormatPlace(inst.Dst, tok, ustr, slot)} = {mn} {ustr(inst.UserStringOffset)}",
             EilOpCode.DynMake => $"{FormatPlace(inst.Dst, tok, ustr, slot)} = {mn} {FormatOp(inst.Operands[0], tok, ustr, slot)}, {tok(inst.Token)}, {tok(inst.SecondaryToken)}",
             EilOpCode.GcWriteBarrier => $"{mn} {FormatPlace(inst.TargetPlace, tok, ustr, slot)}, {FormatOp(inst.Operands[0], tok, ustr, slot)}",
             EilOpCode.AggDiscriminant => $"{FormatPlace(inst.Dst, tok, ustr, slot)} = {mn} {FormatPlace(inst.TargetPlace, tok, ustr, slot)}",

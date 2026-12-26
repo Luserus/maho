@@ -28,8 +28,10 @@ public sealed class LlvmModuleEmitter
         GcMode gcMode,
         List<Eil2LlvmIrDiagnostic> diagnostics,
         ModuleGraph? graph = null,
-        Dictionary<string, TimeSpan>? moduleTimings = null)
+        Dictionary<string, TimeSpan>? moduleTimings = null,
+        HashSet<string>? activeDefines = null)
     {
+        activeDefines ??= target.BuildDefaultDefines(sysMode);
         var layout = new TargetLayoutEngine(target, module, graph);
         var neededDeclares = new HashSet<string>(StringComparer.Ordinal);
         var neededStaticGlobals = new Dictionary<string, LlvmTypeInfo>(StringComparer.Ordinal);
@@ -72,6 +74,8 @@ public sealed class LlvmModuleEmitter
                 var fd = funcs[i];
                 if (fd.Flags.HasFlag(FuncFlags.Extern))
                 {
+                    if (IsNonTargetPlatformFunc(module, i, target))
+                        continue;
                     string sym = module.GetFullFuncLlvmName(i);
                     var sig = layout.ResolveFuncSignature(i);
                     string ret = sig.ReturnType.IsZst ? "void" : sig.ReturnType.LlvmType;
@@ -157,7 +161,7 @@ public sealed class LlvmModuleEmitter
                 ? layout
                 : new TargetLayoutEngine(target, rf.Module, graph);
             var fnEmitter = new LlvmFunctionEmitter(
-                rf.Module, modLayout, intrinsics, ehMode, gcMode, diagnostics, InternString, neededDeclares, graph, EnqueueFunc, vtables, neededStaticGlobals, EnqueueSpec, env);
+                rf.Module, modLayout, intrinsics, ehMode, gcMode, diagnostics, InternString, neededDeclares, graph, EnqueueFunc, vtables, neededStaticGlobals, EnqueueSpec, env, activeDefines);
             fnEmitter.EmitFunction(bodyIr, rf.FuncRow, rfBody, emitName);
             if (moduleTimings is not null)
                 moduleTimings[rf.Module.ModuleName] = moduleTimings.GetValueOrDefault(rf.Module.ModuleName) + Stopwatch.GetElapsedTime(fnStart);
@@ -234,6 +238,17 @@ public sealed class LlvmModuleEmitter
 
         outIr.Raw(bodyIr.ToString());
         return outIr.ToString();
+    }
+
+    internal static bool IsNonTargetPlatformFunc(LoadedModule mod, int funcRow, TargetSpec target)
+    {
+        var fd = mod.Meta.FuncDefs[funcRow];
+        if (fd.Owner.Table != TableId.TypeDef || fd.Owner.Row >= mod.Meta.TypeDefs.Length)
+            return false;
+        var td = mod.Meta.TypeDefs[(int)fd.Owner.Row];
+        string ns = mod.GetNamespacePath(td.Owner);
+        string typeName = mod.GetString(td.NameStr);
+        return target.IsNonTargetPlatformStruct(ns, typeName);
     }
 
     private static string MapCallingConv(CallingConventionKind cc) => cc switch

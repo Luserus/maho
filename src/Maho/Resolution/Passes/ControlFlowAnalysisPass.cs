@@ -401,6 +401,37 @@ internal sealed class ControlFlowAnalysisPass : ResolutionPass
                     block.Terminator = BlockTerminator.Unreachable();
                     block = newBlock();
                     break;
+
+                case LocalConditionalDirectiveStatement condStmt:
+                {
+                    var mergeBlock = newBlock();
+                    bool hasElse = false;
+                    bool anyFallthrough = false;
+                    foreach (var br in condStmt.Branches)
+                    {
+                        if (br.Condition is null)
+                            hasElse = true;
+                        var brBlock = newBlock();
+                        block.AddSuccessor(brBlock);
+                        var endBr = ProcessLocals(br.Statements, brBlock, exit, newBlock);
+                        if (endBr.Terminator.Kind == BlockTerminatorKind.Unreachable && endBr.Successors.Count == 0)
+                        {
+                            endBr.Terminator = BlockTerminator.Fallthrough(mergeBlock);
+                            endBr.AddSuccessor(mergeBlock);
+                            anyFallthrough = true;
+                        }
+                    }
+                    if (!hasElse)
+                    {
+                        block.AddSuccessor(mergeBlock);
+                        anyFallthrough = true;
+                    }
+                    block.Terminator = anyFallthrough
+                        ? BlockTerminator.Fallthrough(mergeBlock)
+                        : BlockTerminator.Unreachable();
+                    block = mergeBlock;
+                    break;
+                }
             }
         }
 

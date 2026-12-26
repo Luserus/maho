@@ -1,0 +1,88 @@
+using Std;
+using Std.Runtime;
+using Std.Memory;
+
+namespace Std.Collections;
+
+/// <summary>Compact byte-slice interner assigning deterministic 0-based <c>UInt32</c> IDs.</summary>
+public struct StringInterner : Constructor<>
+{
+    internal storage: List<UInt8>;
+    internal offsets: List<NUInt>;
+    internal lengths: List<NUInt>;
+    internal hashes: List<UInt64>;
+
+    public Len: NUInt { get { return this->offsets.Len; } }
+    public IsEmpty: Bool { get { return this->offsets.Len == 0; } }
+
+    func Constructor.Init(this mut&) -> ()
+    {
+        this->storage = new List<UInt8>();
+        this->offsets = new List<NUInt>();
+        this->lengths = new List<NUInt>();
+        this->hashes = new List<UInt64>();
+    }
+
+    func BytesEqual(a: UInt8[]&, b: UInt8[]&) -> Bool
+    {
+        if (a->Length != b->Length)
+            return false;
+        let mut i: NUInt = 0;
+        while (i < a->Length)
+        {
+            if (a[i] != b[i])
+                return false;
+            i = i + 1;
+        }
+        return true;
+    }
+
+    public func InternBytes(this mut&, bytes: UInt8[]&) -> UInt32
+    {
+        let h: UInt64 = Fnv1a64.Compute(bytes);
+        let mut found: Bool = false;
+        let mut foundId: UInt32 = 0;
+        let count: NUInt = this->offsets.Len;
+        let mut i: NUInt = 0;
+        while (i < count && !found)
+        {
+            let slotHash: UInt64 = *this->hashes[i];
+            let slotLen: NUInt = *this->lengths[i];
+            if (slotHash == h && slotLen == bytes->Length)
+            {
+                let slotOff: NUInt = *this->offsets[i];
+                let allBytes: UInt8[]& = this->storage as UInt8[]&;
+                let existing: UInt8[]& = Subslice::<UInt8>(allBytes, slotOff, slotLen);
+                if (StringInterner.BytesEqual(existing, bytes))
+                {
+                    found = true;
+                    foundId = i as UInt32;
+                }
+            }
+            i = i + 1;
+        }
+        if (found)
+            return foundId;
+
+        let id: UInt32 = count as UInt32;
+        let off: NUInt = this->storage.Len;
+        this->storage.AddRangeCopy(bytes);
+        this->offsets.Add(off);
+        this->lengths.Add(bytes->Length);
+        this->hashes.Add(h);
+        return id;
+    }
+
+    public func ResolveBytes(this&, id: UInt32) -> Optional<UInt8[]&>
+    {
+        let idx: NUInt = id as NUInt;
+        if (idx >= this->offsets.Len)
+            return Optional<UInt8[]&>.None;
+
+        let off: NUInt = *this->offsets[idx];
+        let len: NUInt = *this->lengths[idx];
+        let allBytes: UInt8[]& = this->storage as UInt8[]&;
+        let slice: UInt8[]& = Subslice::<UInt8>(allBytes, off, len);
+        return Optional<UInt8[]&>.Some(slice);
+    }
+}

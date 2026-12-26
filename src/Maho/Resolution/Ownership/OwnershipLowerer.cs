@@ -300,6 +300,35 @@ internal sealed class OwnershipLowerer
     {
         switch (local)
         {
+            case LocalConditionalDirectiveStatement condStmt:
+            {
+                var entry = current;
+                var merge = AddBlock();
+                bool hasElse = false;
+                OwnershipBlock? firstBranch = null;
+                foreach (var br in condStmt.Branches)
+                {
+                    if (br.Condition is null)
+                        hasElse = true;
+                    Scope branchScope = context.GetSyntaxScope(br, scope);
+                    var brEntry = AddBlock();
+                    firstBranch ??= brEntry;
+                    entry.AddSuccessor(brEntry);
+                    current = brEntry;
+                    BeginScope();
+                    foreach (var inner in br.Statements)
+                        LowerLocal(inner, branchScope);
+                    EndScope();
+                    ConnectFallthrough(current, merge);
+                }
+                if (!hasElse)
+                    ConnectFallthrough(entry, merge);
+                if (firstBranch is not null)
+                    entry.Terminator = OwnershipTerminator.Branch(firstBranch);
+                current = merge;
+                break;
+            }
+
             case LocalVariableDeclarationStatement declaration:
                 LowerDeclaration(declaration.Declaration, scope);
                 break;

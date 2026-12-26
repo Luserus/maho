@@ -1867,6 +1867,13 @@ internal sealed partial class MahoConstEvaluator : IProcMacroEvaluator
             return boundContract.Handler(this, receiverCell, args, callSite);
         }
 
+        if (symHandle != default &&
+            context.DiscoveredOperators.TryGetIntrinsicFunctionKind(symHandle, out var intrFnKind) &&
+            intrFnKind == IntrinsicFunctionKind.Transmute)
+        {
+            return EvalTransmute(args, callSite);
+        }
+
         if (calleeSym is FunctionSymbol fnSym)
         {
             if (!fnSym.Flags.HasFlag(FunctionFlags.Const) || fnSym.Syntax?.Body is not { } fnBody)

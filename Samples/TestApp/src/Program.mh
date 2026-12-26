@@ -6,7 +6,6 @@ using Std.Memory;
 using Std.Collections;
 using Std.Text;
 using Std.IO;
-using Std.Macros;
 
 internal struct Vector2
 {

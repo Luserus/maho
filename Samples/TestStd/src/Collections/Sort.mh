@@ -1,0 +1,73 @@
+using Std;
+using Std.Memory;
+
+namespace Std.Collections;
+
+/// <summary>In-place sorting and binary search algorithms for comparable slices.</summary>
+public struct Sort
+{
+    public func Swap<T>(slice: T[] mut&, i: NUInt, j: NUInt) -> () where T : Struct, Sized
+    {
+        if (i == j)
+            return;
+        let a: T = SliceReadMove::<T>(slice, i);
+        let b: T = SliceReadMove::<T>(slice, j);
+        SliceWriteUninit::<T>(slice, i, b);
+        SliceWriteUninit::<T>(slice, j, a);
+    }
+
+    func CompareAt<T>(slice: T[]&, a: NUInt, b: NUInt) -> Ordering where T : Struct, Sized, Comparable<T>
+    {
+        let left: T& = SliceBorrowAt::<T>(slice, a);
+        let right: T& = SliceBorrowAt::<T>(slice, b);
+        return left->Compare(right);
+    }
+
+    public func InsertionSort<T>(slice: T[] mut&) -> () where T : Struct, Sized, Comparable<T>
+    {
+        let n: NUInt = slice->Length;
+        let mut i: NUInt = 1;
+        while (i < n)
+        {
+            let mut j: NUInt = i;
+            while (j > 0)
+            {
+                let ord: Ordering = Sort.CompareAt::<T>(slice as T[]&, j, j - 1);
+                let isLess: Bool = match (ord)
+                {
+                    Less => true,
+                    _ => false
+                };
+                if (isLess)
+                {
+                    Sort.Swap::<T>(slice, j - 1, j);
+                    j = j - 1;
+                }
+                else
+                {
+                    j = 0;
+                }
+            }
+            i = i + 1;
+        }
+    }
+
+    public func BinarySearch<T>(slice: T[]&, target: T&) -> Optional<NUInt> where T : Struct, Sized, Comparable<T>
+    {
+        let mut lo: NUInt = 0;
+        let mut hi: NUInt = slice->Length;
+        while (lo < hi)
+        {
+            let mid: NUInt = lo + ((hi - lo) / 2);
+            let elem: T& = SliceBorrowAt::<T>(slice, mid);
+            let ord: Ordering = elem->Compare(target);
+            match (ord)
+            {
+                Equal => { return Optional<NUInt>.Some(mid); },
+                Less => { lo = mid + 1; },
+                Greater => { hi = mid; }
+            }
+        }
+        return Optional<NUInt>.None;
+    }
+}

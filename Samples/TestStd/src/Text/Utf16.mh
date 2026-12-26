@@ -1,0 +1,73 @@
+using Std;
+using Std.Collections;
+
+namespace Std.Text;
+
+/// <summary>UTF-8 to/from UTF-16 code unit conversion (supports surrogate pairs for Win32 and LSP).</summary>
+public struct Utf16
+{
+    public func EncodeFromUtf8(utf8: UInt8[]&) -> List<UInt16>
+    {
+        let mut out: List<UInt16> = List<UInt16>.WithCapacity(utf8->Length);
+        let mut idx: NUInt = 0;
+        let len: NUInt = utf8->Length;
+        while (idx < len)
+        {
+            let mut nextIdx: NUInt = idx + 1;
+            let decoded: Optional<UInt32> = String.DecodeUtf8At(utf8, idx, &nextIdx);
+            let cp: UInt32 = match (decoded)
+            {
+                Some(c) => c,
+                None => 65533 // U+FFFD replacement character
+            };
+            if (cp <= 0xFFFF)
+            {
+                out.Add(cp as UInt16);
+            }
+            else
+            {
+                let adj: UInt32 = cp - 0x10000;
+                let high: UInt16 = (0xD800 | (adj >> 10)) as UInt16;
+                let low: UInt16 = (0xDC00 | (adj & 0x3FF)) as UInt16;
+                out.Add(high);
+                out.Add(low);
+            }
+            idx = nextIdx;
+        }
+        return out;
+    }
+
+    public func DecodeToUtf8(units: UInt16[]&) -> String
+    {
+        let mut out: String = new String();
+        out.Reserve(units->Length);
+        let len: NUInt = units->Length;
+        let mut i: NUInt = 0;
+        while (i < len)
+        {
+            let u0: UInt32 = units[i] as UInt32;
+            if (u0 >= 0xD800 && u0 <= 0xDBFF && (i + 1) < len)
+            {
+                let u1: UInt32 = units[i + 1] as UInt32;
+                if (u1 >= 0xDC00 && u1 <= 0xDFFF)
+                {
+                    let cp: UInt32 = 0x10000 + (((u0 - 0xD800) << 10) | (u1 - 0xDC00));
+                    out.PushChar(cp);
+                    i = i + 2;
+                }
+                else
+                {
+                    out.PushChar(65533);
+                    i = i + 1;
+                }
+            }
+            else
+            {
+                out.PushChar(u0);
+                i = i + 1;
+            }
+        }
+        return out;
+    }
+}
+

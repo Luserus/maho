@@ -1,0 +1,65 @@
+namespace Std;
+
+/// <summary>Deterministic 64-bit FNV-1a hasher for hash tables and non-cryptographic digests.</summary>
+public struct Fnv1a64 : Hasher, Default
+{
+    internal state: UInt64;
+
+    public const OffsetBasis: UInt64 = 14695981039346656037;
+    public const Prime: UInt64 = 1099511628211;
+
+    func Default.Default() -> Fnv1a64
+    {
+        return new Fnv1a64 { state = Fnv1a64.OffsetBasis };
+    }
+
+    public func New() -> Fnv1a64
+    {
+        return new Fnv1a64 { state = Fnv1a64.OffsetBasis };
+    }
+
+    public func WriteByte(this mut&, value: UInt8) -> ()
+    {
+        this->state = (this->state ^ (value as UInt64)) * Fnv1a64.Prime;
+    }
+
+    public func WriteBytes(this mut&, bytes: UInt8[]&) -> ()
+    {
+        let len: NUInt = bytes->Length;
+        let mut i: NUInt = 0;
+        let mut h: UInt64 = this->state;
+        while (i < len)
+        {
+            h = (h ^ (bytes[i] as UInt64)) * Fnv1a64.Prime;
+            i = i + 1;
+        }
+        this->state = h;
+    }
+
+    func Hasher.WriteBytes(this mut&, bytes: UInt8[]&) -> () => this->WriteBytes(bytes);
+
+    public func WriteUInt32(this mut&, value: UInt32) -> ()
+    {
+        this->WriteByte((value & 0xFF) as UInt8);
+        this->WriteByte(((value >> 8) & 0xFF) as UInt8);
+        this->WriteByte(((value >> 16) & 0xFF) as UInt8);
+        this->WriteByte(((value >> 24) & 0xFF) as UInt8);
+    }
+
+    public func WriteUInt64(this mut&, value: UInt64) -> ()
+    {
+        this->WriteUInt32((value & 0xFFFFFFFF) as UInt32);
+        this->WriteUInt32(((value >> 32) & 0xFFFFFFFF) as UInt32);
+    }
+
+    public func Finish(this&) -> UInt64 => this->state;
+
+    func Hasher.Finish(this&) -> UInt64 => this->state;
+
+    public func Compute(bytes: UInt8[]&) -> UInt64
+    {
+        let mut h: Fnv1a64 = Fnv1a64.New();
+        h.WriteBytes(bytes);
+        return h.Finish();
+    }
+}
